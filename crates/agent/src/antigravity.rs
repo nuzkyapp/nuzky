@@ -354,9 +354,12 @@ mod tests {
             let (out, _) = parse(&[&call(2, "ACTIVE", server, "get_state", "{}")]);
             assert!(out[0].as_ref().unwrap_err().1.contains(&format!("(call_mcp_tool on {server})")), "{out:?}");
         }
-        for (name, server) in
-            [("get_state", ""), ("mcp_nuzky-panel_apply_edits", ""), ("manage_task", ""), ("read_resource", "nuzky-panel")]
-        {
+        for (name, server) in [
+            ("get_state", ""),
+            ("mcp_nuzky-panel_apply_edits", ""),
+            ("manage_task", ""),
+            ("read_resource", "nuzky-panel"),
+        ] {
             assert_eq!(parse(&[&used(name, server)]).0, [], "{name}");
         }
         let other = INIT.replace("nuzky-panel", "default");
