@@ -401,13 +401,13 @@ def ai_panel_chatgpt(r):
         r.s.run("window.__nuzky.agent.setState({draft: ''})")
         click(r, 'New chat')
         check('signed out, the empty panel offers Continue with ChatGPT and how to install the missing agents',
-              wait(lambda: all(s in panel(r)['text'] for s in ('Use your ChatGPT plan', 'Continue with ChatGPT', 'Or use Claude Code, Codex or OpenCode'))
+              wait(lambda: all(s in panel(r)['text'] for s in ('Use your ChatGPT plan', 'Continue with ChatGPT', 'Or use Claude Code, Codex, OpenCode or Gemini'))
                    and 'Using ChatGPT plan' not in panel(r)['text'], 5), panel(r)['text'])
         r.shot('chatgpt-sign-in')
         r.s.run("""document.querySelector('aside[aria-label=AI] button[title="Choose the agent"]').click()""")
         items = "return [...document.querySelectorAll('[role=menu][aria-label=Agent] [role^=menuitem]')].map((b) => b.textContent.trim())"
-        check('the agent menu offers ChatGPT as not signed in, beside the three missing agents',
-              wait(lambda: (r.s.run(items) or [])[:4] == ['Claude CodeNot installed', 'CodexNot installed', 'OpenCodeNot installed', 'ChatGPTNot signed in'], 3),
+        check('the agent menu offers ChatGPT as not signed in, beside the four missing agents',
+              wait(lambda: (r.s.run(items) or [])[:5] == ['Claude CodeNot installed', 'CodexNot installed', 'OpenCodeNot installed', 'GeminiNot installed', 'ChatGPTNot signed in'], 3),
               r.s.run(items))
         r.shot('chatgpt-agent-menu')
         r.key('Escape')
