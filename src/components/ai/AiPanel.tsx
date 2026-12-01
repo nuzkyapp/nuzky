@@ -1156,7 +1156,7 @@ function Composer() {
               </Chip>
             ) : (
               !dropPlayhead && (
-                <Chip icon={<Crosshair size={12} />} label="the playhead" onRemove={() => useAgent.setState({ dropPlayhead: true })}>
+                <Chip icon={<Crosshair size={12} />} label="the playhead" onRemove={() => useAgent.setState({ dropPlayhead: true, frame: false })}>
                   <span className="tabular">Playhead {playhead}</span>
                 </Chip>
               )
