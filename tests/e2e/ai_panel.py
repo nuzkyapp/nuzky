@@ -545,10 +545,10 @@ def ai_panel_opencode(r):
     r.s.run("document.querySelector('aside[aria-label=AI] button[title=\"Choose the agent\"]').click()")
     menu = r.s.run("return document.querySelector('[role=menu][aria-label=Agent]')?.innerText")
     agents = r.s.run('return window.__nuzky.agent.getState().agents')
-    r.check('the agent menu lists OpenCode 1.18.34, with Claude Code and Codex not installed',
+    r.check('the agent menu lists OpenCode 1.18.34, with Claude Code, Codex and Gemini not installed',
             menu and 'OpenCode' in menu and '1.18.34' in menu and
             [(a['name'], bool(a['path']), a['version']) for a in agents] ==
-            [('Claude Code', False, None), ('Codex', False, None), ('OpenCode', True, '1.18.34')], menu)
+            [('Claude Code', False, None), ('Codex', False, None), ('OpenCode', True, '1.18.34'), ('Antigravity CLI', False, None)], menu)
     r.key('Escape')
     r.check('the model starts on Default', wait(lambda: r.s.run(MODEL) == 'Default', 10), r.s.run(MODEL))
     before = r.track()
@@ -656,7 +656,7 @@ def ai_panel_codex(r):
     agents = wait(lambda: r.s.run('return window.__nuzky.agent.getState().agents'), 10) or []
     r.check('Claude Code is not installed and Codex is installed with version 0.162.1',
             [(a['name'], bool(a['path']), a['version']) for a in agents] ==
-            [('Claude Code', False, None), ('Codex', True, '0.162.1'), ('OpenCode', False, None)], agents)
+            [('Claude Code', False, None), ('Codex', True, '0.162.1'), ('OpenCode', False, None), ('Antigravity CLI', False, None)], agents)
     r.check('the panel uses Codex', r.s.run("return window.__nuzky.agent.getState().agent === 'codex'")
             and 'Codex' in panel(r)['text'], panel(r)['text'])
     r.check("Codex starts on the first model it lists and that model's default effort",
@@ -1158,7 +1158,8 @@ def ai_panel(r):
             and p['slot'] == 'inspector' and not p['inspector'], p)
     r.check('the field takes focus', wait(lambda: r.s.run('return document.activeElement?.tagName') == 'TEXTAREA', 3))
     agents = wait(lambda: r.s.run('return window.__nuzky.agent.getState().agents'), 10) or []
-    r.check('Claude Code is found and Codex and OpenCode are not installed', [(a['name'], bool(a['path'])) for a in agents] == [('Claude Code', True), ('Codex', False), ('OpenCode', False)], agents)
+    r.check('Claude Code is found and Codex, OpenCode and Gemini are not installed',
+            [(a['name'], bool(a['path'])) for a in agents] == [('Claude Code', True), ('Codex', False), ('OpenCode', False), ('Antigravity CLI', False)], agents)
     click(r, 'Add captions')
     r.check('a starting point goes into the field to send or change, not straight to the agent',
             wait(lambda: agent(r)['draft'] == 'Add captions', 3) and not runs(r), agent(r))

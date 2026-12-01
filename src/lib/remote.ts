@@ -243,17 +243,11 @@ function pageItems(items: ChatItem[], past: number) {
 
 /** The AI panel's agents as its menu lists them, with what it says beside each. */
 function pageAgents() {
-  const { agents, gemini } = useAgent.getState();
+  const { agents } = useAgent.getState();
   const chatgpt = useChatGpt.getState().status;
   return [
-    ...(agents ?? []).map((a) => ({ id: a.id as AgentId, name: a.name, ready: !!a.path, note: a.path ? (a.version ?? "Installed") : "Not installed" })),
+    ...(agents ?? []).map((a) => ({ id: a.id as AgentId, name: agentName(a.id, agents), ready: !!a.path, note: a.path ? (a.version ?? "Installed") : "Not installed" })),
     { id: "chatgpt" as const, name: "ChatGPT", ready: planReady(chatgpt), note: planReady(chatgpt) ? "Signed in" : chatgpt?.state === "signedIn" ? "Plan not allowed" : "Not signed in" },
-    {
-      id: "antigravity" as const,
-      name: "Gemini",
-      ready: !!gemini?.installed && gemini.connection.state === "connected",
-      note: !gemini?.installed ? "Not installed" : gemini.connection.state === "connected" ? "Connected" : "Not connected",
-    },
   ];
 }
 

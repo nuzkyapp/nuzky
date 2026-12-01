@@ -1,6 +1,6 @@
 use crate::discover::AgentId;
 use crate::event::{AgentEvent, ErrorCode};
-use crate::{claude, codex, opencode};
+use crate::{antigravity, claude, codex, opencode};
 use anyhow::{Context, Result, bail};
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -17,6 +17,10 @@ pub struct McpServer {
     pub args: Vec<String>,
     /// Passed explicitly: an agent may give its MCP servers only a few variables of its own.
     pub env: Vec<(String, String)>,
+    /// Its tools as `tools/list` lists them, which Antigravity CLI gets in the agent's prompt.
+    pub tools: serde_json::Value,
+    /// What it tells an agent, which Antigravity CLI gets only from the agent's own prompt.
+    pub instructions: String,
 }
 
 /// What Nuzky tells the agent about where it is, on top of the MCP server's own instructions.
@@ -66,8 +70,8 @@ impl Message {
 pub struct TurnRequest {
     pub agent: AgentId,
     pub exe: PathBuf,
-    /// The conversation a later turn resumes. Claude also starts a new one under this id; Codex picks
-    /// its own and reports it in `AgentEvent::Session`.
+    /// The conversation a later turn resumes. Claude also starts a new one under this id; Codex, OpenCode and
+    /// Antigravity CLI pick their own and report it in `AgentEvent::Session`.
     pub session: String,
     pub resume: bool,
     pub model: Option<String>,
@@ -94,6 +98,7 @@ enum Parser {
     Claude(claude::Parser, String),
     Codex(codex::Parser),
     OpenCode(opencode::Parser),
+    Antigravity(antigravity::Parser),
 }
 
 impl Parser {
@@ -102,6 +107,7 @@ impl Parser {
             Parser::Claude(p, _) => p.line(line),
             Parser::Codex(p) => p.line(line),
             Parser::OpenCode(p) => p.line(line),
+            Parser::Antigravity(p) => p.line(line),
         }
     }
 
@@ -110,6 +116,7 @@ impl Parser {
             Parser::Claude(_, id) => matches!(end, AgentEvent::Done { .. }).then(|| id.clone()),
             Parser::Codex(p) => p.session(),
             Parser::OpenCode(p) => p.session(),
+            Parser::Antigravity(p) => p.session(),
         }
     }
 }
@@ -123,7 +130,8 @@ pub(crate) enum Inbox {
     Claude(Arc<Mutex<Option<ChildStdin>>>),
     /// ChatGPT's turn adds them to the conversation before it asks again.
     ChatGpt(Arc<Mutex<Option<Vec<Message>>>>),
-    /// Codex reads one message per turn; true once it has kept this turn's, so a stop for the next loses nothing.
+    /// Codex, OpenCode and Antigravity CLI read one message per turn; true once it has kept this turn's, so a stop
+    /// for the next loses nothing.
     Codex(Arc<AtomicBool>),
 }
 
@@ -145,11 +153,12 @@ fn parent_session_var(name: &str) -> bool {
         || name.starts_with("CLAUDE_AGENT_SDK")
 }
 
-fn failure_code(resume: bool, message: &str) -> ErrorCode {
+pub(crate) fn failure_code(resume: bool, message: &str) -> ErrorCode {
     if resume
         && (message.contains("No conversation found with session ID")
             || message.contains("no rollout found for thread id")
-            || message.contains("Session not found"))
+            || message.contains("Session not found")
+            || (message.starts_with("conversation \"") && message.ends_with("\" not found")))
     {
         ErrorCode::SessionGone
     } else {
@@ -162,21 +171,28 @@ impl Turn {
     pub fn start(req: TurnRequest, mut emit: impl FnMut(AgentEvent) + Send + 'static) -> Result<Turn> {
         std::fs::create_dir_all(&req.cwd).context("Creating the AI panel's folder")?;
         // Codex and OpenCode read their pictures from files themselves.
-        let first = if req.agent == AgentId::Claude { claude::message(&req.prompt)? } else { req.prompt.text.clone() };
+        let first = match req.agent {
+            AgentId::Claude => claude::message(&req.prompt)?,
+            AgentId::Antigravity if !req.prompt.images.is_empty() => {
+                bail!("Gemini can't see pictures in Nuzky's AI panel. Remove them and send again.")
+            }
+            AgentId::Antigravity => antigravity::message(&req.prompt.text),
+            _ => req.prompt.text.clone(),
+        };
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&req.cwd, std::fs::Permissions::from_mode(0o700))
                 .context("Securing the AI panel's folder")?;
         }
-        let mut cmd = match req.agent {
-            AgentId::Claude => claude::command(&req),
-            AgentId::Opencode => opencode::command(&req),
-            AgentId::Codex => codex::command(&req),
+        let (mut cmd, cwd) = match req.agent {
+            AgentId::Claude => (claude::command(&req), req.cwd.clone()),
+            AgentId::Opencode => (opencode::command(&req), req.cwd.clone()),
+            AgentId::Codex => (codex::command(&req), req.cwd.clone()),
             AgentId::ChatGpt => bail!("ChatGPT runs in Nuzky, not as a process"),
-            AgentId::Antigravity => bail!("Run Antigravity CLI in your terminal and connect it to Nuzky."),
+            AgentId::Antigravity => (antigravity::command(&req), antigravity::workspace(&req)?),
         };
-        cmd.current_dir(&req.cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        cmd.current_dir(&cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         for (name, _) in std::env::vars_os() {
             if name.to_str().is_some_and(parent_session_var) {
                 cmd.env_remove(name);
@@ -186,7 +202,11 @@ impl Turn {
         std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
         #[cfg(windows)]
         crate::discover::no_window(&mut cmd);
-        let mut child = cmd.spawn().with_context(|| format!("NOT_INSTALLED: could not start {}", req.exe.display()))?;
+        let spawned = cmd.spawn();
+        if req.agent == AgentId::Antigravity && spawned.is_err() {
+            antigravity::clean(&cwd);
+        }
+        let mut child = spawned.with_context(|| format!("NOT_INSTALLED: could not start {}", req.exe.display()))?;
         let pid = child.id();
         let stopping = Arc::new(AtomicBool::new(false));
         let finished = Arc::new(AtomicBool::new(false));
@@ -209,8 +229,14 @@ impl Turn {
         let tail = Arc::new(Mutex::new(VecDeque::<String>::new()));
         let stderr = child.stderr.take().context("Agent errors")?;
         let errors = tail.clone();
+        let signed_out = Arc::new(AtomicBool::new(false));
+        let (signing_in, antigravity) = (signed_out.clone(), req.agent == AgentId::Antigravity);
         std::thread::spawn(move || {
             for line in BufReader::new(stderr).lines().map_while(std::result::Result::ok) {
+                // It would wait for a Google sign-in nobody can finish here.
+                if antigravity && antigravity::wants_sign_in(&line) && !signing_in.swap(true, Ordering::AcqRel) {
+                    signal(pid, false);
+                }
                 let mut tail = errors.lock().unwrap();
                 if tail.len() == 8 {
                     tail.pop_front();
@@ -224,7 +250,8 @@ impl Turn {
             AgentId::Claude => Parser::Claude(claude::Parser::default(), req.session),
             AgentId::Opencode => Parser::OpenCode(opencode::Parser::new()),
             AgentId::Codex => Parser::Codex(codex::Parser::new(pid)),
-            AgentId::ChatGpt | AgentId::Antigravity => unreachable!("refused above"),
+            AgentId::Antigravity => Parser::Antigravity(antigravity::Parser::new(pid, &req)),
+            AgentId::ChatGpt => unreachable!("refused above"),
         };
         std::thread::spawn(move || {
             let mut failed: Option<(ErrorCode, String)> = None;
@@ -255,6 +282,7 @@ impl Turn {
                 let kept = match &parser {
                     Parser::Codex(p) => p.session().is_some(),
                     Parser::OpenCode(p) => p.session().is_some(),
+                    Parser::Antigravity(p) => p.session().is_some(),
                     Parser::Claude(..) => false,
                 };
                 if kept {
@@ -262,8 +290,13 @@ impl Turn {
                 }
             }
             let status = child.wait();
+            if antigravity {
+                antigravity::clean(&cwd);
+            }
             done_flag.store(true, Ordering::Release);
-            let end = if let Some((code, message)) = failed {
+            let end = if signed_out.load(Ordering::Acquire) {
+                AgentEvent::Error { code: ErrorCode::NotSignedIn, message: antigravity::SIGNED_OUT.into() }
+            } else if let Some((code, message)) = failed {
                 AgentEvent::Error { code, message }
             } else if stop_flag.load(Ordering::Acquire) {
                 AgentEvent::Done { stopped: true }
@@ -380,7 +413,13 @@ mod tests {
                             effort: effort.clone(),
                             prompt: Message::default(),
                             cwd: PathBuf::new(),
-                            mcp: McpServer { command: "nuzky".into(), args: vec![], env: vec![] },
+                            mcp: McpServer {
+                                command: "nuzky".into(),
+                                args: vec![],
+                                env: vec![],
+                                tools: serde_json::Value::Null,
+                                instructions: String::new(),
+                            },
                         };
                         let command = match agent {
                             AgentId::Claude => claude::command(&req),

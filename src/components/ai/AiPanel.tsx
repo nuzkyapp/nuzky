@@ -41,6 +41,7 @@ import {
   detach,
   choose,
   chooseAgent,
+  seesPictures,
   jobText,
   markUndone,
   loadAgents,
@@ -84,11 +85,10 @@ import { openWebPage } from "../WebPage";
 import { continueWithChatGpt, openChatGpt, planReady, useChatGpt } from "../../lib/chatgpt";
 import { EFFORTS, chooseEffort, chooseModel, effortLabel, loadModels, ownDefault, resolved, useModels } from "../../lib/models";
 import { moveFloatBy, startMove } from "./AiDock";
-import { GeminiGuide } from "./GeminiGuide";
 import { useKeyLabels } from "../../lib/keys";
 
-const INSTALL: Record<CliAgentId, WebPage> = { claude: "claudeCodeSetup", codex: "codexSetup", opencode: "openCodeSetup" };
-const COMMAND: Record<CliAgentId, string> = { claude: "claude", codex: "codex", opencode: "opencode" };
+const INSTALL: Record<CliAgentId, WebPage> = { claude: "claudeCodeSetup", codex: "codexSetup", opencode: "openCodeSetup", antigravity: "antigravitySetup" };
+const COMMAND: Record<CliAgentId, string> = { claude: "claude", codex: "codex", opencode: "opencode", antigravity: "agy" };
 
 /** A small menu under a trigger (`up`: above it): ↑/↓ move, Esc closes back to the trigger, no key reaches the editor. */
 function Menu({
@@ -249,7 +249,6 @@ function AgentMenu() {
   const agent = useAgent((s) => s.agent);
   const busy = useAgent((s) => s.status !== "idle");
   const chatgpt = useChatGpt((s) => s.status);
-  const gemini = useAgent((s) => s.gemini);
   const name = agentName(agent, agents);
   return (
     <Menu
@@ -276,13 +275,13 @@ function AgentMenu() {
               key={a.id}
               checked={a.id === agent}
               disabled={!a.path || busy}
-              reason={!a.path ? `${a.name} is not installed` : "Wait for the answer, or stop it"}
+              reason={!a.path ? `${agentName(a.id, agents)} is not installed` : "Wait for the answer, or stop it"}
               onClick={() => {
                 chooseAgent(a.id);
                 close();
               }}
             >
-              <span className="flex-1">{a.name}</span>
+              <span className="flex-1">{agentName(a.id, agents)}</span>
               <span className="text-[12px] text-muted">{a.path ? (a.version ?? "Installed") : "Not installed"}</span>
             </MenuItem>
           ))}
@@ -299,18 +298,6 @@ function AgentMenu() {
           >
             <span className="flex-1">ChatGPT</span>
             <span className="text-[12px] text-muted">{planReady(chatgpt) ? "Signed in" : chatgpt?.state === "signedIn" ? "Plan not allowed" : chatgpt ? "Not signed in" : ""}</span>
-          </MenuItem>
-          <MenuItem
-            checked={agent === "antigravity"}
-            disabled={busy}
-            reason="Wait for the answer, or stop it"
-            onClick={() => {
-              chooseAgent("antigravity");
-              close();
-            }}
-          >
-            <span className="flex-1">Gemini</span>
-            <span className="text-[12px] text-muted">{!gemini ? "" : !gemini.installed ? "Not installed" : gemini.connection.state === "connected" ? "Connected" : "Not connected"}</span>
           </MenuItem>
           <div className="mx-1.5 my-1 h-px bg-white/[.08]" />
           <MenuItem
@@ -531,9 +518,11 @@ function ErrorNotice({ code, message, retryText, retryAttachments, last = false 
     </Button>
   );
   const term = (text: string) => <code className="rounded bg-white/[.08] px-1">{text}</code>;
-  const cmd = agent === "chatgpt" || agent === "antigravity" ? null : term(COMMAND[agent]);
+  const cmd = agent === "chatgpt" ? null : term(COMMAND[agent]);
   const signIn =
-    agent === "codex" ? (
+    agent === "antigravity" ? (
+      <>run {cmd} and sign in with Google</>
+    ) : agent === "codex" ? (
       <>run {term("codex login")} and choose Sign in with ChatGPT</>
     ) : agent === "opencode" ? (
       <>run {term("opencode auth login")} and sign in to a provider (its free models work only in OpenCode itself)</>
@@ -644,7 +633,6 @@ const About = createContext<AiAbout>("project");
 /** ChatGPT chosen but not ready: signing in, or allowing the plan, is the way on. Without an agent installed, how to get one or Gemini too. */
 function ChatGptSignIn() {
   const agents = useAgent((s) => s.agents) ?? [];
-  const gemini = useAgent((s) => s.gemini);
   const signedIn = useChatGpt((s) => s.status?.state === "signedIn");
   return (
     <div className="my-auto flex flex-col items-start px-1">
@@ -657,21 +645,15 @@ function ChatGptSignIn() {
       <ContinueButton onClick={continueWithChatGpt} />
       {!agents.some((a) => a.path) && (
         <div className="mt-6 flex w-full flex-col">
-          <p className="mb-1.5 text-[12px] leading-[18px] text-muted">Or use Claude Code, Codex or OpenCode: install one, sign in from your terminal, then check again.</p>
+          <p className="mb-1.5 text-[12px] leading-[18px] text-muted">Or use Claude Code, Codex, OpenCode or Gemini: install one, sign in from your terminal, then check again.</p>
           {agents.map((a) => (
             <div key={a.id} className="flex h-9 items-center justify-between border-t border-white/[.07] text-[13px]">
-              {a.name}
+              {agentName(a.id, agents)}
               <Button variant="ghost" className="h-7 px-2 text-[12px] text-accent" onClick={() => openWebPage(INSTALL[a.id])}>
                 Install <ExternalLink size={12} />
               </Button>
             </div>
           ))}
-          <div className="flex h-9 items-center justify-between border-t border-white/[.07] text-[13px]">
-            Gemini
-            <Button variant="ghost" className="h-7 px-2 text-[12px] text-accent" onClick={() => chooseAgent("antigravity")}>
-              {gemini?.connection.state === "connected" ? "Show" : "Set up"} <ChevronRight size={12} />
-            </Button>
-          </div>
           <Button className="mt-3 h-7 self-start px-2.5 text-[12px]" onClick={() => void loadAgents()}>
             <RefreshCw size={13} /> Check again
           </Button>
@@ -1013,15 +995,14 @@ async function pickAttachments() {
   if (picked) await attach(Array.isArray(picked) ? picked : [picked]);
 }
 
-/** An agent outside the panel, such as one in a terminal, is editing: the panel waits, and the top bar stops it. With Gemini, which
- * answers only in a terminal, that is most likely the person's own ask, so it says what is editing rather than to wait. */
-function OtherRun({ label, outside = false }: { label: string; outside?: boolean }) {
+/** An agent outside the panel, such as one in a terminal, is editing: the panel waits, and the top bar stops it. */
+function OtherRun({ label }: { label: string }) {
   return (
     <div role="status" className="mb-2 grid grid-cols-[20px_1fr] gap-2 rounded-[10px] bg-raised p-3 text-[12px] leading-[18px] text-fg/85">
       <Info size={16} className="text-accent" />
       <div>
-        <div className="text-[13px] font-semibold text-fg">{outside ? "An agent outside Nuzky is editing." : "Another agent is editing."}</div>
-        {label}. {outside ? "Stop and edit in the top bar stops it." : "Wait until it finishes, or stop it with Stop and edit in the top bar."}
+        <div className="text-[13px] font-semibold text-fg">Another agent is editing.</div>
+        {label}. Wait until it finishes, or stop it with Stop and edit in the top bar.
       </div>
     </div>
   );
@@ -1066,6 +1047,7 @@ function Composer() {
   const otherRun = useEditor((s) => (s.aiRun && status === "idle" ? s.aiRun : null));
   const field = useRef<HTMLTextAreaElement>(null);
   const name = agentName(agent, agents);
+  const pictures = seesPictures(agent);
   const plan = useChatGpt((s) => agent === "chatgpt" && planReady(s.status));
   const installed = agent !== "chatgpt" && !!agents?.find((a) => a.id === agent)?.path;
   const working = status !== "idle";
@@ -1253,19 +1235,25 @@ function Composer() {
         />
         <div className="mt-1 flex items-center gap-2">
           {!demo && (
-            <IconButton label="Attach pictures or videos. You can also paste them into the field." onClick={() => void pickAttachments()} className="h-7 w-7">
+            <IconButton
+              label={pictures ? "Attach pictures or videos. You can also paste them into the field." : `${name} can't see pictures here`}
+              disabled={!pictures}
+              onClick={() => void pickAttachments()}
+              className="h-7 w-7"
+            >
               <Plus size={16} />
             </IconButton>
           )}
           {about === "project" && !demo && (
           <IconButton
-            label={frame ? "Don't show the agent the frame at the playhead" : "Show the agent the frame at the playhead"}
-            active={frame}
+            label={!pictures ? `${name} can't see the frame here` : frame ? "Don't show the agent the frame at the playhead" : "Show the agent the frame at the playhead"}
+            disabled={!pictures}
+            active={frame && pictures}
             onClick={() => useAgent.setState(frame ? { frame: false } : { frame: true, dropPlayhead: false })}
-            className={frame ? "h-7 w-auto gap-1.5 px-2 text-[12px] font-medium" : "h-7 w-7"}
+            className={frame && pictures ? "h-7 w-auto gap-1.5 px-2 text-[12px] font-medium" : "h-7 w-7"}
           >
             <Camera size={15} />
-            {frame && "Frame"}
+            {frame && pictures && "Frame"}
           </IconButton>
           )}
           {/* Hidden while the agent answers, so its progress and the reasons have the row. */}
@@ -1322,7 +1310,7 @@ function ModelMenu() {
   const list = models.lists[agent];
   const error = models.errors[agent];
   const { model, effort, efforts } = resolved(agent, models);
-  // Without a model Claude Code and OpenCode use their own setting, and so does Codex when its list didn't load.
+  // Without a model Claude Code, OpenCode and Gemini use their own setting, and so does Codex when its list didn't load.
   const name = model?.displayName ?? (ownDefault(agent) || (agent === "codex" && error) ? "Default" : error ? "No models" : "Loading models…");
   return (
     <Menu
@@ -1362,7 +1350,7 @@ function ModelMenu() {
           {ownDefault(agent) && (
             <MenuItem checked={!model} onClick={() => chooseModel(agent, null)}>
               Default
-              <span className="ml-auto text-[12px] text-muted">{agent === "claude" ? "Claude Code setting" : "OpenCode's last model"}</span>
+              <span className="ml-auto text-[12px] text-muted">{agent === "claude" ? "Claude Code setting" : agent === "antigravity" ? "Antigravity CLI setting" : "OpenCode's last model"}</span>
             </MenuItem>
           )}
           {error ? (
@@ -1432,9 +1420,6 @@ export function AiPanel({
   const projectName = useEditor((s) => s.snap?.project.name);
   // The tour's scripted turn names no agent and keeps no chat.
   const demo = useAgent((s) => s.demo) && about === "project";
-  // Gemini answers in a terminal, so the panel shows how to reach it there instead of a conversation.
-  const gemini = useAgent((s) => s.agent === "antigravity") && !demo;
-  const otherRun = useEditor((s) => s.aiRun);
   const [listing, setListing] = useState(false);
   // An answer starting elsewhere, such as Make it with AI, brings the conversation back.
   useEffect(() => {
@@ -1505,15 +1490,6 @@ export function AiPanel({
       </header>
       {listing ? (
         <ChatList onBack={() => setListing(false)} />
-      ) : gemini ? (
-        <>
-          <GeminiGuide />
-          {otherRun && (
-            <div className="shrink-0 px-2.5 pb-0.5">
-              <OtherRun label={otherRun} outside />
-            </div>
-          )}
-        </>
       ) : (
         <>
           <Conversation />

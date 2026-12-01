@@ -9,7 +9,7 @@ import { BrowserFailed, openWebPage } from "../../WebPage";
 import type { AgentKind, AgentStatus } from "../../../lib/types";
 import { Button } from "../../ui";
 import { StepActions } from "../StepActions";
-import { AskGemini, Command, ConnectRows, GUIDE, GeminiWhy, INSTALL, MAC, PASTE, RETURN, TERMINAL, connectAgent, type Run } from "../agentConnect";
+import { AskGemini, Command, ConnectRows, GUIDE, INSTALL, MAC, PASTE, RETURN, TERMINAL, connectAgent, type Run } from "../agentConnect";
 
 const AGENTS: AgentKind[] = ["claudeCode", "codex", "antigravity"];
 /** Gemini runs in Google's Antigravity CLI, `agy`, which is what gets installed and connected. */
@@ -184,7 +184,7 @@ function AgentCard({
                   ? "Signed in"
                   : "Installed";
   const canConnect = !!status?.installed && status.signedIn !== "signedOut" && !unreadable && phase !== "connected";
-  // Gemini answers in a terminal, so once it is connected, how to ask it is the next thing to do, not Done.
+  // Gemini signs in to Google only in a terminal, so once it is connected, starting it there is the next thing to do, not Done.
   const ask = useRef<HTMLDivElement>(null);
   const [browserFailed, setBrowserFailed] = useState<string | null>(null);
   useEffect(() => {
@@ -225,11 +225,6 @@ function AgentCard({
       {browserFailed && (
         <div className="mt-2">
           <BrowserFailed url={browserFailed} />
-        </div>
-      )}
-      {gemini && phase !== "connected" && (
-        <div className="mt-2">
-          <GeminiWhy />
         </div>
       )}
       {status && !status.installed && (

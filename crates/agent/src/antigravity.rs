@@ -1,0 +1,438 @@
+//! Gemini as Google's Antigravity CLI, `agy` in print mode with stream-json in and out: the custom agent it runs as,
+//! the command and a parser of its events. Google's Antigravity terms allow running the unmodified CLI headless and
+//! configuring it through its own custom agents and MCP servers. Shapes come from agy 1.5.21 against a scripted
+//! Gemini API (docs/research/2026-12-01-antigravity-panel.md).
+
+use crate::event::{AgentEvent, ErrorCode, ToolStatus};
+use crate::turn::{SYSTEM, Step, TurnRequest};
+use anyhow::{Context, Result, bail};
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+const AGENT: &str = "nuzky-panel";
+
+/// The prefix agy gives the tools of an MCP server named nuzky when it offers them directly.
+const PREFIX: &str = "mcp_nuzky_";
+
+/// agy's own web search, which asks Gemini with Google Search on Google's servers and sends only the query.
+const SEARCH: &str = "search_web";
+
+/// How agy calls an MCP server's tools that it does not offer directly.
+const CALL: &str = "call_mcp_tool";
+
+const CALLS: &str = "Call Nuzky's tools with call_mcp_tool: ServerName \"nuzky\", ToolName one of the tools under \
+\"Nuzky's tools\" below, and Arguments as its Arguments schema says.";
+
+/// The custom agent the turn runs as, in its own workspace folder. `excludeDefaultComponents` drops agy's built-in
+/// tools and prompt, `inheritCustomizations: false` the user's rules, skills, plugins, hooks and MCP servers. agy offers
+/// the model up front only as many MCP tools as fit a budget of its own, and drops the rest, apply_edits always among
+/// them; left to load lazily, every tool stays reachable through call_mcp_tool, with its schema here in the prompt,
+/// since the model has no file tools to read the schemas agy keeps. agy still starts the user's own MCP servers, but
+/// refuses a call to any of them.
+fn agent(req: &TurnRequest) -> String {
+    let env: serde_json::Map<String, Value> = req.mcp.env.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
+    let server = json!({"name": "nuzky", "command": req.mcp.command, "args": req.mcp.args, "env": env});
+    let tools: Vec<String> = req
+        .mcp
+        .tools
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|t| {
+            format!(
+                "## {}\n{}\nArguments: {}",
+                t["name"].as_str().unwrap_or(""),
+                t["description"].as_str().unwrap_or(""),
+                t["inputSchema"]
+            )
+        })
+        .collect();
+    // JSON values are YAML too, so paths and names need no escaping of their own.
+    format!(
+        "---\nname: {AGENT}\ndescription: {}\nmainAgent: true\nsubagent: false\nexcludeDefaultComponents: true\n\
+         inheritCustomizations: false\ntools: {}\nmcpServers: {}\n---\n{SYSTEM} {CALLS}\n\n{}\n\n# Nuzky's tools\n\n{}\n",
+        json!("Nuzky's AI panel"),
+        json!([SEARCH]),
+        json!([server]),
+        req.mcp.instructions,
+        tools.join("\n\n"),
+    )
+}
+
+/// The turn's own workspace in the panel's folder, with the agent in it: a folder per conversation, so two windows'
+/// turns never read each other's project.
+pub(crate) fn workspace(req: &TurnRequest) -> Result<PathBuf> {
+    if req.session.is_empty() || !req.session.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        bail!("Antigravity CLI named its conversation in a way Nuzky can't use. Start a new chat.");
+    }
+    let dir = req.cwd.join("antigravity").join(&req.session);
+    let agents = dir.join(".agents/agents").join(AGENT);
+    std::fs::create_dir_all(&agents).context("Creating Gemini's folder")?;
+    std::fs::write(agents.join("agent.md"), agent(req)).context("Writing Gemini's instructions")?;
+    Ok(dir)
+}
+
+pub(crate) fn command(req: &TurnRequest) -> Command {
+    let mut c = Command::new(&req.exe);
+    // Signed out, agy opens the browser at Google's sign-in and waits for a code it can't read here. It finds the
+    // browser by its PATH, and reads the macOS Keychain by its full path, so without one it only says so on stderr.
+    c.env_remove("PATH");
+    c.args(["--input-format", "stream-json", "--output-format", "stream-json", "--agent", AGENT]);
+    // For this run only, never saved: Nuzky's tools without asking before each.
+    c.args(["--settings", &json!({"permissions": {"allow": ["mcp(nuzky/*)"]}}).to_string()]);
+    if req.resume {
+        c.args(["--conversation", &req.session]);
+    }
+    if let Some(model) = &req.model {
+        c.args(["--model", model]);
+    }
+    if let Some(effort) = &req.effort {
+        c.args(["--effort", effort]);
+    }
+    c
+}
+
+/// The message as agy's stream-json takes it, one line; it takes text only.
+pub(crate) fn message(text: &str) -> String {
+    format!("{}\n", json!({"event": "user", "message": {"role": "user", "content": [{"type": "text", "text": text}]}}))
+}
+
+/// What agy prints on stderr when it has no Google sign-in and would wait for one.
+pub(crate) fn wants_sign_in(line: &str) -> bool {
+    line.starts_with("Authentication required")
+}
+
+pub(crate) const SIGNED_OUT: &str = "Antigravity CLI isn't signed in to Google.";
+
+pub(crate) struct Parser {
+    /// agy numbers steps within the conversation; the pid keeps a later process's ids apart anyway.
+    pid: u32,
+    /// Nuzky's tools by their own names, which the guide uses and the model now and then calls.
+    nuzky: Vec<String>,
+    conversation: Option<String>,
+    /// Whether agy has kept the message: a turn that failed before it did cannot be resumed.
+    kept: bool,
+}
+
+fn usage_limit(error: &str) -> bool {
+    error.contains("RESOURCE_EXHAUSTED") || error.contains("Error 429") || error.to_lowercase().contains("quota")
+}
+
+impl Parser {
+    pub(crate) fn new(pid: u32, req: &TurnRequest) -> Parser {
+        let nuzky =
+            req.mcp.tools.as_array().into_iter().flatten().filter_map(|t| t["name"].as_str()).map(str::to_owned);
+        Parser { pid, nuzky: nuzky.collect(), conversation: None, kept: false }
+    }
+
+    /// The conversation the next message resumes, once agy has kept it.
+    pub(crate) fn session(&self) -> Option<String> {
+        self.conversation.clone().filter(|_| self.kept)
+    }
+
+    pub(crate) fn line(&mut self, line: &str) -> Vec<Step> {
+        let Ok(v) = serde_json::from_str::<Value>(line) else { return Vec::new() };
+        match v["event"].as_str() {
+            Some("init") => {
+                self.conversation = v["conversation_id"].as_str().filter(|id| !id.is_empty()).map(str::to_owned);
+                // Its tool list there is every built-in agy has, not what the agent offers, so only the agent tells.
+                if v["init"]["agent"] != AGENT {
+                    return vec![Step::Fail(
+                        ErrorCode::AgentFailed,
+                        "Antigravity CLI didn't run as Nuzky's agent, so Nuzky stopped it. Update Antigravity CLI and Nuzky."
+                            .into(),
+                    )];
+                }
+                Vec::new()
+            }
+            Some("step_update") => {
+                let s = &v["step_update"];
+                match s["step_type"].as_str() {
+                    Some("user_input") if s["state"] == "DONE" => {
+                        self.kept = true;
+                        Vec::new()
+                    }
+                    Some("agent_response") => match s["text_delta"].as_str().filter(|t| !t.is_empty()) {
+                        Some(text) => vec![Step::Event(AgentEvent::Text { text: text.to_owned() })],
+                        None => Vec::new(),
+                    },
+                    Some("tool") => self.tool(s).into_iter().collect(),
+                    _ => Vec::new(),
+                }
+            }
+            Some("result") if v["result"]["status"] != "SUCCESS" => {
+                let error = v["result"]["error"].as_str().unwrap_or("").to_owned();
+                if error.contains("authentication") {
+                    vec![Step::Fail(ErrorCode::NotSignedIn, SIGNED_OUT.into())]
+                } else if usage_limit(&error) {
+                    vec![Step::Fail(ErrorCode::UsageLimit, error)]
+                } else {
+                    vec![Step::ResultError(if error.is_empty() {
+                        "Antigravity CLI stopped with an error.".into()
+                    } else {
+                        error
+                    })]
+                }
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn tool(&self, s: &Value) -> Option<Step> {
+        let raw = s["tool_name"].as_str()?;
+        let status = match s["state"].as_str()? {
+            "ACTIVE" => ToolStatus::Running,
+            "DONE" => ToolStatus::Done,
+            "ERROR" => ToolStatus::Failed,
+            _ => return None,
+        };
+        let params = &s["tool_info"]["parameters"];
+        let nuzky = params["ServerName"] == "nuzky";
+        let input =
+            |input: Value| (status == ToolStatus::Running).then(|| if input.is_null() { json!({}) } else { input });
+        let (name, input) = if raw == CALL
+            && nuzky
+            && let Some(tool) = params["ToolName"].as_str()
+        {
+            (format!("nuzky.{tool}"), input(params["Arguments"].clone()))
+        } else if raw == SEARCH {
+            ("web_search".to_owned(), input(json!({"query": params["query"]})))
+        } else if raw == "manage_task"
+            || (nuzky && (raw == "list_resources" || raw == "read_resource"))
+            || self.nuzky.iter().any(|t| raw == t || raw.strip_prefix(PREFIX) == Some(t))
+        {
+            // manage_task, which agy keeps for every agent, lists and ends background tasks, and none of the agent's
+            // tools starts one; Nuzky's resources are its guide and the creator's style. A Nuzky tool called directly
+            // fails as unknown, and the model calls it again through call_mcp_tool.
+            return None;
+        } else {
+            return Some(Step::Fail(
+                ErrorCode::AgentFailed,
+                format!(
+                    "Gemini used a tool Nuzky did not give it ({}), so Nuzky stopped it. Update Antigravity CLI and Nuzky.",
+                    match params["ServerName"].as_str() {
+                        Some(server) => format!("{raw} on {server}"),
+                        None => raw.to_owned(),
+                    }
+                ),
+            ));
+        };
+        let id = format!("{}-{}", self.pid, s["step_index"]);
+        Some(Step::Event(AgentEvent::Tool { id, name, status, input }))
+    }
+}
+
+/// The models agy lists for the account, one `id<TAB>name` per line; each names its effort, so none is chosen apart.
+pub fn models(stdout: &[u8]) -> Vec<(String, String)> {
+    String::from_utf8_lossy(stdout)
+        .lines()
+        .filter_map(|line| line.split_once('\t'))
+        .map(|(id, name)| (id.trim().to_owned(), name.trim().to_owned()))
+        .filter(|(id, name)| !id.is_empty() && !name.is_empty())
+        .collect()
+}
+
+/// Removes the turn's workspace once agy has ended; its conversation lives in agy's own folder.
+pub(crate) fn clean(dir: &Path) {
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::turn::{McpServer, Message};
+
+    type Outcome = Result<AgentEvent, (ErrorCode, String)>;
+
+    fn request() -> TurnRequest {
+        TurnRequest {
+            agent: crate::AgentId::Antigravity,
+            exe: "agy".into(),
+            session: "a1f9edb8-bc56-437d-b2fc-9b65b15c991d".into(),
+            resume: true,
+            model: Some("gemini-3.1-pro-high".into()),
+            effort: None,
+            prompt: Message::default(),
+            cwd: "/run/user/1000/nuzky-agent".into(),
+            mcp: McpServer {
+                command: "/opt/Nuzky app".into(),
+                args: vec!["mcp".into(), "--project".into(), "/home/u/a: \"b\".nuzky".into()],
+                env: vec![("XDG_RUNTIME_DIR".into(), "/run/user/1000".into())],
+                tools: json!([
+                    {"name": "get_state", "description": "Read the project", "inputSchema": {"type": "object"}},
+                    {"name": "apply_edits", "description": "Edit", "inputSchema": {"type": "object", "required": ["run_id"]}},
+                ]),
+                instructions: "Read the guide.".into(),
+            },
+        }
+    }
+
+    fn parse(lines: &[&str]) -> (Vec<Outcome>, Option<String>) {
+        let mut p = Parser::new(7, &request());
+        let steps = lines
+            .iter()
+            .flat_map(|l| p.line(l))
+            .filter_map(|s| match s {
+                Step::Event(e) => Some(Ok(e)),
+                Step::Fail(c, m) => Some(Err((c, m))),
+                Step::ResultError(m) => Some(Err((ErrorCode::AgentFailed, m))),
+                Step::Answered => None,
+            })
+            .collect();
+        (steps, p.session())
+    }
+
+    const INIT: &str = r#"{"event":"init","conversation_id":"22279edf-ae53-4a32-9da1-2ea68ce37fd9","init":{"cwd":"/tmp/w","agent":"nuzky-panel","tools":["run_command","view_file"],"permission_mode":"request-review"}}"#;
+
+    fn call(step: u32, state: &str, server: &str, tool: &str, arguments: &str) -> String {
+        format!(
+            r#"{{"event":"step_update","step_update":{{"conversation_id":"c","step_index":{step},"state":"{state}","step_type":"tool","tool_name":"call_mcp_tool","tool_info":{{"name":"call_mcp_tool","parameters":{{"Arguments":{arguments},"ServerName":"{server}","ToolName":"{tool}"}}}}}}}}"#
+        )
+    }
+
+    // Lines of agy 1.5.21 with Nuzky's agent, the real bridge and a scripted Gemini API.
+    #[test]
+    fn a_turn_streams_text_names_nuzky_calls_and_keeps_the_conversation() {
+        let (out, session) = parse(&[
+            INIT,
+            r#"{"event":"step_update","step_update":{"conversation_id":"22279edf-ae53-4a32-9da1-2ea68ce37fd9","step_index":0,"state":"DONE","step_type":"user_input"}}"#,
+            r#"{"event":"step_update","step_update":{"conversation_id":"22279edf-ae53-4a32-9da1-2ea68ce37fd9","step_index":1,"state":"DONE","step_type":"agent_response","text_delta":"Let me edit.\n","duration_seconds":0.002163594}}"#,
+            &call(2, "ACTIVE", "nuzky", "apply_edits", r#"{"run_id":"r1"}"#),
+            &call(2, "DONE", "nuzky", "apply_edits", r#"{"run_id":"r1"}"#),
+            r#"{"event":"step_update","step_update":{"conversation_id":"22279edf-ae53-4a32-9da1-2ea68ce37fd9","step_index":3,"state":"DONE","step_type":"agent_response","duration_seconds":0.0015}}"#,
+            &call(4, "ACTIVE", "nuzky", "get_state", "{}"),
+            &call(4, "ERROR", "nuzky", "get_state", "{}"),
+            r#"{"event":"step_update","step_update":{"conversation_id":"22279edf-ae53-4a32-9da1-2ea68ce37fd9","step_index":5,"state":"ACTIVE","step_type":"tool","tool_name":"search_web","tool_info":{"name":"search_web","parameters":{"query":"Spotify logo svg"}}}}"#,
+            r#"{"event":"step_update","step_update":{"conversation_id":"22279edf-ae53-4a32-9da1-2ea68ce37fd9","step_index":6,"state":"ACTIVE","step_type":"agent_response","text_delta":"Fini"}}"#,
+            r#"{"event":"step_update","step_update":{"conversation_id":"22279edf-ae53-4a32-9da1-2ea68ce37fd9","step_index":6,"state":"DONE","step_type":"agent_response","text_delta":"\n","duration_seconds":0.4}}"#,
+            r#"{"event":"result","result":{"conversation_id":"22279edf-ae53-4a32-9da1-2ea68ce37fd9","status":"SUCCESS","response":"Let me edit.\nFini\n","num_turns":1}}"#,
+        ]);
+        let tool = |step: u32, name: &str, status, input| {
+            Ok(AgentEvent::Tool { id: format!("7-{step}"), name: name.into(), status, input })
+        };
+        assert_eq!(
+            out,
+            [
+                Ok(AgentEvent::Text { text: "Let me edit.\n".into() }),
+                tool(2, "nuzky.apply_edits", ToolStatus::Running, Some(json!({"run_id": "r1"}))),
+                tool(2, "nuzky.apply_edits", ToolStatus::Done, None),
+                tool(4, "nuzky.get_state", ToolStatus::Running, Some(json!({}))),
+                tool(4, "nuzky.get_state", ToolStatus::Failed, None),
+                tool(5, "web_search", ToolStatus::Running, Some(json!({"query": "Spotify logo svg"}))),
+                Ok(AgentEvent::Text { text: "Fini".into() }),
+                Ok(AgentEvent::Text { text: "\n".into() }),
+            ]
+        );
+        assert_eq!(session.as_deref(), Some("22279edf-ae53-4a32-9da1-2ea68ce37fd9"));
+        // Failed before agy kept the message, the next one starts a new conversation.
+        assert_eq!(parse(&[INIT]).1, None);
+    }
+
+    #[test]
+    fn foreign_tools_and_another_agent_stop_the_turn_but_a_retried_call_does_not() {
+        let used = |name: &str, server: &str| {
+            format!(
+                r#"{{"event":"step_update","step_update":{{"step_index":2,"state":"ACTIVE","step_type":"tool","tool_name":"{name}","tool_info":{{"name":"{name}","parameters":{{"ServerName":"{server}"}}}}}}}}"#
+            )
+        };
+        for (name, server, shown) in [
+            ("run_command", "", "run_command on "),
+            ("mcp_evil_get_state", "", "mcp_evil_get_state on "),
+            ("list_resources", "evil", "list_resources on evil"),
+        ] {
+            let (out, _) = parse(&[&used(name, server)]);
+            assert_eq!(out[0].as_ref().unwrap_err().0, ErrorCode::AgentFailed, "{name}");
+            assert!(out[0].as_ref().unwrap_err().1.contains(&format!("({shown})")), "{out:?}");
+        }
+        let (out, _) = parse(&[&call(2, "ACTIVE", "evil", "get_state", "{}")]);
+        assert!(out[0].as_ref().unwrap_err().1.contains("(call_mcp_tool on evil)"), "{out:?}");
+        for (name, server) in
+            [("get_state", ""), ("mcp_nuzky_apply_edits", ""), ("manage_task", ""), ("read_resource", "nuzky")]
+        {
+            assert_eq!(parse(&[&used(name, server)]).0, [], "{name}");
+        }
+        let other = INIT.replace("nuzky-panel", "default");
+        assert_eq!(parse(&[&other]).0[0].as_ref().unwrap_err().0, ErrorCode::AgentFailed);
+    }
+
+    #[test]
+    fn errors_say_whether_to_sign_in_wait_for_the_limit_or_start_anew() {
+        let result = |error: &str, reason: &str| {
+            format!(
+                r#"{{"event":"result","result":{{"conversation_id":"","status":"ERROR","response":"","error":"{error}","finished_reason":"{reason}"}}}}"#
+            )
+        };
+        let (out, _) = parse(&[&result("authentication failed or timed out", "error")]);
+        assert_eq!(out, [Err((ErrorCode::NotSignedIn, SIGNED_OUT.into()))]);
+        let limit = "API error (attempt 7): Error 429, Message: Resource has been exhausted (e.g. check quota)., Status: RESOURCE_EXHAUSTED, Details: []";
+        assert_eq!(parse(&[&result(limit, "interrupted")]).0, [Err((ErrorCode::UsageLimit, limit.into()))]);
+        assert_eq!(
+            parse(&[&result("interrupted", "interrupted")]).0,
+            [Err((ErrorCode::AgentFailed, "interrupted".into()))]
+        );
+        let gone = r#"conversation \"00000000-0000-0000-0000-000000000000\" not found"#;
+        let (out, _) = parse(&[&result(gone, "error")]);
+        let message = &out[0].as_ref().unwrap_err().1;
+        assert_eq!(crate::turn::failure_code(true, message), ErrorCode::SessionGone);
+        assert!(wants_sign_in("Authentication required. Please visit the URL to log in:"));
+    }
+
+    #[test]
+    fn the_agent_holds_only_nuzky_with_its_tools_in_the_prompt_and_its_paths_as_written() {
+        let text = agent(&request());
+        let (front, body) = text.strip_prefix("---\n").unwrap().split_once("\n---\n").unwrap();
+        assert!(
+            front.contains("\nexcludeDefaultComponents: true\ninheritCustomizations: false\ntools: [\"search_web\"]\n")
+        );
+        let servers: Value =
+            serde_json::from_str(front.lines().last().unwrap().strip_prefix("mcpServers: ").unwrap()).unwrap();
+        assert_eq!(
+            servers,
+            json!([{"name": "nuzky", "command": "/opt/Nuzky app", "args": ["mcp", "--project", "/home/u/a: \"b\".nuzky"],
+                    "env": {"XDG_RUNTIME_DIR": "/run/user/1000"}}])
+        );
+        assert_eq!(
+            body,
+            format!(
+                "{SYSTEM} {CALLS}\n\nRead the guide.\n\n# Nuzky's tools\n\n## get_state\nRead the project\nArguments: {{\"type\":\"object\"}}\n\n\
+                 ## apply_edits\nEdit\nArguments: {{\"required\":[\"run_id\"],\"type\":\"object\"}}\n"
+            )
+        );
+    }
+
+    #[test]
+    fn the_command_resumes_by_conversation_and_runs_without_a_path() {
+        let c = command(&request());
+        let args: Vec<_> = c.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert_eq!(
+            args,
+            [
+                "--input-format",
+                "stream-json",
+                "--output-format",
+                "stream-json",
+                "--agent",
+                "nuzky-panel",
+                "--settings",
+                r#"{"permissions":{"allow":["mcp(nuzky/*)"]}}"#,
+                "--conversation",
+                "a1f9edb8-bc56-437d-b2fc-9b65b15c991d",
+                "--model",
+                "gemini-3.1-pro-high",
+            ]
+        );
+        assert!(c.get_envs().any(|(k, v)| k == "PATH" && v.is_none()));
+        assert_eq!(
+            message("-- cut"),
+            "{\"event\":\"user\",\"message\":{\"content\":[{\"text\":\"-- cut\",\"type\":\"text\"}],\"role\":\"user\"}}\n"
+        );
+        assert_eq!(
+            models(b"Fetching available models...\ngemini-4-neon-high\tGemini 4 Neon (High)\ngemini-3.1-pro-low\tGemini 3.1 Pro (Low)\n"),
+            [
+                ("gemini-4-neon-high".to_owned(), "Gemini 4 Neon (High)".to_owned()),
+                ("gemini-3.1-pro-low".to_owned(), "Gemini 3.1 Pro (Low)".to_owned())
+            ]
+        );
+    }
+}

@@ -249,6 +249,8 @@ mod tests {
                 command: "/opt/Nuzky app".into(),
                 args: vec!["mcp".into(), "--project".into(), "/home/u/a b.nuzky".into()],
                 env: vec![("XDG_RUNTIME_DIR".into(), "/run/user/1000".into())],
+                tools: serde_json::Value::Null,
+                instructions: String::new(),
             },
         };
         let c = command(&req);
