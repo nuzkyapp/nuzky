@@ -99,8 +99,10 @@ class Mouse:
         pointer('up', *points[-1])
 
     def click(self, point, shift=False, times=1):
-        """`times` clicks within the double-click time; Shift held through them when `shift`."""
+        """`times` clicks within the double-click time; Shift held through them when `shift`. A real mouse on Linux
+        counts a click that came within the double-click time before into the same series, so they start after it."""
         if times > 1:
+            time.sleep(0.6)
             if WINDOWS:
                 press_release = [{'type': 'pointerDown', 'button': 0}, {'type': 'pause', 'duration': 30}, {'type': 'pointerUp', 'button': 0}]
                 actions({'type': 'pointer', 'id': 'mouse', 'parameters': {'pointerType': 'mouse'}, 'actions': [

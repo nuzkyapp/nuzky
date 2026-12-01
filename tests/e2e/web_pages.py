@@ -1,4 +1,4 @@
-"""Buttons that open a web page: Install beside Claude Code, Codex and OpenCode in the AI panel and Install guide in
+"""Buttons that open a web page: Install beside Claude Code, Codex, OpenCode and Gemini in the AI panel and Install guide in
 Get set up's Connect your AI open the agent's own guide in the browser. When the browser cannot open, Get set up says
 so in the agent's card, since toasts sit under dialogs, and the AI panel in an error toast; both name the page, and a
 click on Copy link puts its address on the clipboard. The flow records the pages the app would open instead of a
@@ -59,11 +59,11 @@ def web_pages(r):
 def ai_panel(r):
     r.s.run("[...document.querySelectorAll('header button')].find((b) => b.textContent.trim() === 'AI').click()")
     rows = wait(lambda: 'Use your ChatGPT plan' in r.s.run(PANEL_TEXT) and r.s.run(INSTALLS), 10)
-    r.check('without an agent installed, the AI panel offers Install for Claude Code, Codex and OpenCode',
-            rows == ['Claude Code', 'Codex', 'OpenCode'], (rows, r.s.run(PANEL_TEXT)))
+    r.check('without an agent installed, the AI panel offers Install for Claude Code, Codex, OpenCode and Gemini',
+            rows == ['Claude Code', 'Codex', 'OpenCode', 'Gemini'], (rows, r.s.run(PANEL_TEXT)))
     time.sleep(0.3)
     r.shot('ai-panel-install')
-    for name, page in (('Claude Code', CLAUDE_CODE), ('Codex', CODEX), ('OpenCode', OPENCODE)):
+    for name, page in (('Claude Code', CLAUDE_CODE), ('Codex', CODEX), ('OpenCode', OPENCODE), ('Gemini', ANTIGRAVITY)):
         got = page_after(r, lambda: r.s.run(CLICK_INSTALL, name))
         r.check(f"Install beside {name} opens its guide in the browser", got == page, got)
     r.check('opening them showed no error', r.errors() == [], r.errors())
