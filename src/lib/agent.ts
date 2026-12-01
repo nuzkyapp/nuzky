@@ -473,7 +473,8 @@ function promptContext(about: AiAbout, attachments: Attachment[]): PromptContext
 
 /** Attaches pictures and videos to the draft: files the user chose, or what they pasted. */
 export async function attach(files: (string | File)[]) {
-  const chat = useAgent.getState().chat;
+  const { chat, agent } = useAgent.getState();
+  if (!seesPictures(agent)) return useEditor.getState().toast({ kind: "info", text: `${agentName(agent)} can't see pictures here.` });
   useAgent.setState((s) => ({ attaching: s.attaching + files.length }));
   for (const file of files) {
     try {
@@ -608,6 +609,7 @@ export function steerBlocked(): string | null {
   const s = useAgent.getState();
   if (s.status === "stopping") return "Wait until it stops";
   if (s.thumbnail) return "Make a thumbnail waits for the answer, or stop it";
+  if (!seesPictures(s.agent) && s.attachments.length) return `${agentName(s.agent)} can't see pictures here. Remove them to send`;
   // A second would go with the first one's selection and playhead.
   if (s.next || steering) return `${agentName(s.agent)} answers your last message first`;
   return null;

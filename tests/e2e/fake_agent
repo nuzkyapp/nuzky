@@ -246,9 +246,9 @@ elif AGY:
     expected = {'mainAgent': True, 'subagent': False, 'excludeDefaultComponents': True, 'inheritCustomizations': False,
                 'tools': ['search_web']}
     missing = [f'{k}: {json.dumps(v)}' for k, v in expected.items() if settings.get(k) != v]
-    if [s['name'] for s in settings.get('mcpServers', [])] != ['nuzky'] or not server.get('command') \
+    if [s['name'] for s in settings.get('mcpServers', [])] != ['nuzky-panel'] or not server.get('command') \
             or not server.get('env', {}).get('XDG_RUNTIME_DIR'):
-        missing.append('mcpServers: nuzky with its command and environment')
+        missing.append('mcpServers: nuzky-panel with its command and environment')
     if not prompt_text.startswith('You are the AI panel inside Nuzky, a video editor.') or 'call_mcp_tool' not in prompt_text \
             or "\n# Nuzky's tools\n\n## get_guide\n" not in prompt_text or '\n## apply_edits\n' not in prompt_text:
         missing.append("the agent's prompt with Nuzky's tools")
@@ -256,7 +256,7 @@ elif AGY:
         missing.append('no PATH')
     remaining = args[6:]
     if args[:6] != ['--input-format', 'stream-json', '--output-format', 'stream-json', '--agent', 'nuzky-panel'] \
-            or remaining[:2] != ['--settings', '{"permissions":{"allow":["mcp(nuzky/*)"]}}']:
+            or remaining[:2] != ['--settings', '{"permissions":{"allow":["mcp(nuzky-panel/*)"]}}']:
         missing.append('--input-format stream-json --output-format stream-json --agent nuzky-panel --settings')
     resume = '--conversation' in args
     session = opt('--conversation') or str(uuid.uuid4())
@@ -453,7 +453,7 @@ def say(text):
 def call(tool, arguments, text=False):
     """The tool's structured result, or with `text` the JSON its first text block holds, as inspect_image answers."""
     if AGY:
-        params = {'Arguments': arguments, 'ServerName': 'nuzky', 'ToolName': tool}
+        params = {'Arguments': arguments, 'ServerName': 'nuzky-panel', 'ToolName': tool}
         index = step('tool', 'ACTIVE', tool_name='call_mcp_tool', tool_info={'name': 'call_mcp_tool', 'parameters': params})
         result = mcp.rpc('tools/call', {'name': tool, 'arguments': arguments})['result']
         output = '\n'.join(b['text'] for b in result.get('content', []) if b['type'] == 'text')

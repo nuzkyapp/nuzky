@@ -12,8 +12,12 @@ use std::process::Command;
 
 const AGENT: &str = "nuzky-panel";
 
-/// The prefix agy gives the tools of an MCP server named nuzky when it offers them directly.
-const PREFIX: &str = "mcp_nuzky_";
+/// Nuzky's MCP server as the agent names it. Not `nuzky`, which Connect gives the one in agy's own settings for a
+/// terminal: a server there under the same name would take the agent's calls, on whichever project it attaches to.
+const SERVER: &str = "nuzky-panel";
+
+/// The prefix agy gives the tools of the agent's MCP server when it offers them directly.
+const PREFIX: &str = "mcp_nuzky-panel_";
 
 /// agy's own web search, which asks Gemini with Google Search on Google's servers and sends only the query.
 const SEARCH: &str = "search_web";
@@ -21,8 +25,8 @@ const SEARCH: &str = "search_web";
 /// How agy calls an MCP server's tools that it does not offer directly.
 const CALL: &str = "call_mcp_tool";
 
-const CALLS: &str = "Call Nuzky's tools with call_mcp_tool: ServerName \"nuzky\", ToolName one of the tools under \
-\"Nuzky's tools\" below, and Arguments as its Arguments schema says.";
+const CALLS: &str = "Call Nuzky's tools with call_mcp_tool: ServerName \"nuzky-panel\", ToolName one of the tools \
+under \"Nuzky's tools\" below, and Arguments as its Arguments schema says.";
 
 /// The custom agent the turn runs as, in its own workspace folder. `excludeDefaultComponents` drops agy's built-in
 /// tools and prompt, `inheritCustomizations: false` the user's rules, skills, plugins, hooks and MCP servers. agy offers
@@ -32,7 +36,7 @@ const CALLS: &str = "Call Nuzky's tools with call_mcp_tool: ServerName \"nuzky\"
 /// refuses a call to any of them.
 fn agent(req: &TurnRequest) -> String {
     let env: serde_json::Map<String, Value> = req.mcp.env.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
-    let server = json!({"name": "nuzky", "command": req.mcp.command, "args": req.mcp.args, "env": env});
+    let server = json!({"name": SERVER, "command": req.mcp.command, "args": req.mcp.args, "env": env});
     let tools: Vec<String> = req
         .mcp
         .tools
@@ -80,7 +84,7 @@ pub(crate) fn command(req: &TurnRequest) -> Command {
     c.env_remove("PATH");
     c.args(["--input-format", "stream-json", "--output-format", "stream-json", "--agent", AGENT]);
     // For this run only, never saved: Nuzky's tools without asking before each.
-    c.args(["--settings", &json!({"permissions": {"allow": ["mcp(nuzky/*)"]}}).to_string()]);
+    c.args(["--settings", &json!({"permissions": {"allow": [format!("mcp({SERVER}/*)")]}}).to_string()]);
     if req.resume {
         c.args(["--conversation", &req.session]);
     }
@@ -188,7 +192,7 @@ impl Parser {
             _ => return None,
         };
         let params = &s["tool_info"]["parameters"];
-        let nuzky = params["ServerName"] == "nuzky";
+        let nuzky = params["ServerName"] == SERVER;
         let input =
             |input: Value| (status == ToolStatus::Running).then(|| if input.is_null() { json!({}) } else { input });
         let (name, input) = if raw == CALL
@@ -298,11 +302,11 @@ mod tests {
             INIT,
             r#"{"event":"step_update","step_update":{"conversation_id":"22279edf-ae53-4a32-9da1-2ea68ce37fd9","step_index":0,"state":"DONE","step_type":"user_input"}}"#,
             r#"{"event":"step_update","step_update":{"conversation_id":"22279edf-ae53-4a32-9da1-2ea68ce37fd9","step_index":1,"state":"DONE","step_type":"agent_response","text_delta":"Let me edit.\n","duration_seconds":0.002163594}}"#,
-            &call(2, "ACTIVE", "nuzky", "apply_edits", r#"{"run_id":"r1"}"#),
-            &call(2, "DONE", "nuzky", "apply_edits", r#"{"run_id":"r1"}"#),
+            &call(2, "ACTIVE", SERVER, "apply_edits", r#"{"run_id":"r1"}"#),
+            &call(2, "DONE", SERVER, "apply_edits", r#"{"run_id":"r1"}"#),
             r#"{"event":"step_update","step_update":{"conversation_id":"22279edf-ae53-4a32-9da1-2ea68ce37fd9","step_index":3,"state":"DONE","step_type":"agent_response","duration_seconds":0.0015}}"#,
-            &call(4, "ACTIVE", "nuzky", "get_state", "{}"),
-            &call(4, "ERROR", "nuzky", "get_state", "{}"),
+            &call(4, "ACTIVE", SERVER, "get_state", "{}"),
+            &call(4, "ERROR", SERVER, "get_state", "{}"),
             r#"{"event":"step_update","step_update":{"conversation_id":"22279edf-ae53-4a32-9da1-2ea68ce37fd9","step_index":5,"state":"ACTIVE","step_type":"tool","tool_name":"search_web","tool_info":{"name":"search_web","parameters":{"query":"Spotify logo svg"}}}}"#,
             r#"{"event":"step_update","step_update":{"conversation_id":"22279edf-ae53-4a32-9da1-2ea68ce37fd9","step_index":6,"state":"ACTIVE","step_type":"agent_response","text_delta":"Fini"}}"#,
             r#"{"event":"step_update","step_update":{"conversation_id":"22279edf-ae53-4a32-9da1-2ea68ce37fd9","step_index":6,"state":"DONE","step_type":"agent_response","text_delta":"\n","duration_seconds":0.4}}"#,
@@ -345,10 +349,13 @@ mod tests {
             assert_eq!(out[0].as_ref().unwrap_err().0, ErrorCode::AgentFailed, "{name}");
             assert!(out[0].as_ref().unwrap_err().1.contains(&format!("({shown})")), "{out:?}");
         }
-        let (out, _) = parse(&[&call(2, "ACTIVE", "evil", "get_state", "{}")]);
-        assert!(out[0].as_ref().unwrap_err().1.contains("(call_mcp_tool on evil)"), "{out:?}");
+        // `nuzky` is the server Connect puts into agy's own settings, attached to whichever project is current.
+        for server in ["evil", "nuzky"] {
+            let (out, _) = parse(&[&call(2, "ACTIVE", server, "get_state", "{}")]);
+            assert!(out[0].as_ref().unwrap_err().1.contains(&format!("(call_mcp_tool on {server})")), "{out:?}");
+        }
         for (name, server) in
-            [("get_state", ""), ("mcp_nuzky_apply_edits", ""), ("manage_task", ""), ("read_resource", "nuzky")]
+            [("get_state", ""), ("mcp_nuzky-panel_apply_edits", ""), ("manage_task", ""), ("read_resource", "nuzky-panel")]
         {
             assert_eq!(parse(&[&used(name, server)]).0, [], "{name}");
         }
@@ -389,7 +396,7 @@ mod tests {
             serde_json::from_str(front.lines().last().unwrap().strip_prefix("mcpServers: ").unwrap()).unwrap();
         assert_eq!(
             servers,
-            json!([{"name": "nuzky", "command": "/opt/Nuzky app", "args": ["mcp", "--project", "/home/u/a: \"b\".nuzky"],
+            json!([{"name": "nuzky-panel", "command": "/opt/Nuzky app", "args": ["mcp", "--project", "/home/u/a: \"b\".nuzky"],
                     "env": {"XDG_RUNTIME_DIR": "/run/user/1000"}}])
         );
         assert_eq!(
@@ -415,7 +422,7 @@ mod tests {
                 "--agent",
                 "nuzky-panel",
                 "--settings",
-                r#"{"permissions":{"allow":["mcp(nuzky/*)"]}}"#,
+                r#"{"permissions":{"allow":["mcp(nuzky-panel/*)"]}}"#,
                 "--conversation",
                 "a1f9edb8-bc56-437d-b2fc-9b65b15c991d",
                 "--model",

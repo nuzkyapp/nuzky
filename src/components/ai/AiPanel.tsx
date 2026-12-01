@@ -83,7 +83,7 @@ import { ChatGptLogo } from "../ChatGptLogo";
 import { ContinueButton } from "../settings/ChatGptSection";
 import { openWebPage } from "../WebPage";
 import { continueWithChatGpt, openChatGpt, planReady, useChatGpt } from "../../lib/chatgpt";
-import { EFFORTS, chooseEffort, chooseModel, effortLabel, loadModels, ownDefault, resolved, useModels } from "../../lib/models";
+import { EFFORTS, chooseEffort, chooseModel, effortLabel, loadModels, ownDefault, ownDefaultLabel, resolved, useModels } from "../../lib/models";
 import { moveFloatBy, startMove } from "./AiDock";
 import { useKeyLabels } from "../../lib/keys";
 
@@ -1150,7 +1150,7 @@ function Composer() {
                 {range && <span className="tabular text-muted">· {range}</span>}
               </Chip>
             )}
-            {about !== "project" ? null : frame ? (
+            {about !== "project" ? null : frame && pictures ? (
               <Chip icon={<Camera size={12} />} label="the frame" onRemove={() => useAgent.setState({ frame: false })}>
                 <span className="tabular">Frame {playhead}</span>
               </Chip>
@@ -1350,7 +1350,7 @@ function ModelMenu() {
           {ownDefault(agent) && (
             <MenuItem checked={!model} onClick={() => chooseModel(agent, null)}>
               Default
-              <span className="ml-auto text-[12px] text-muted">{agent === "claude" ? "Claude Code setting" : agent === "antigravity" ? "Antigravity CLI setting" : "OpenCode's last model"}</span>
+              <span className="ml-auto text-[12px] text-muted">{ownDefaultLabel(agent)}</span>
             </MenuItem>
           )}
           {error ? (

@@ -6,7 +6,7 @@ import { agentName, choose, chooseAgent, loadAgents, loadChats, newChat, openCha
 import { planReady, useChatGpt } from "./chatgpt";
 import { useDock } from "./dock";
 import { blocked, newProject, openProject, refreshLibrary, useLibrary, whenLabel } from "./library";
-import { EFFORTS, chooseEffort, chooseModel, effortLabel, ownDefault, resolved, useModels } from "./models";
+import { EFFORTS, chooseEffort, chooseModel, effortLabel, ownDefault, ownDefaultLabel, resolved, useModels } from "./models";
 import { FORMATS } from "./presets";
 import {
   AI_EDITING,
@@ -301,7 +301,7 @@ function pageModels() {
   return {
     models: (models.lists[agent] ?? []).map((m) => ({ slug: m.slug, name: m.displayName })),
     model: model?.slug ?? null,
-    ownDefault: ownDefault(agent) ? (agent === "claude" ? "Claude Code setting" : "OpenCode's last model") : null,
+    ownDefault: ownDefault(agent) ? ownDefaultLabel(agent) : null,
     modelsLoading: !models.lists[agent] && !models.errors[agent],
     efforts: efforts.map((id) => ({ id, short: EFFORTS[id]?.short ?? effortLabel(id), hint: EFFORTS[id]?.hint ?? "" })),
     effort,
