@@ -6,7 +6,7 @@ import { agentName, choose, chooseAgent, loadAgents, loadChats, newChat, openCha
 import { planReady, useChatGpt } from "./chatgpt";
 import { useDock } from "./dock";
 import { blocked, newProject, openProject, refreshLibrary, useLibrary, whenLabel } from "./library";
-import { EFFORTS, chooseEffort, chooseModel, effortLabel, ownDefault, resolved, useModels } from "./models";
+import { EFFORTS, chooseEffort, chooseModel, effortLabel, ownDefault, ownDefaultLabel, resolved, useModels } from "./models";
 import { FORMATS } from "./presets";
 import {
   AI_EDITING,
@@ -243,17 +243,11 @@ function pageItems(items: ChatItem[], past: number) {
 
 /** The AI panel's agents as its menu lists them, with what it says beside each. */
 function pageAgents() {
-  const { agents, gemini } = useAgent.getState();
+  const { agents } = useAgent.getState();
   const chatgpt = useChatGpt.getState().status;
   return [
-    ...(agents ?? []).map((a) => ({ id: a.id as AgentId, name: a.name, ready: !!a.path, note: a.path ? (a.version ?? "Installed") : "Not installed" })),
+    ...(agents ?? []).map((a) => ({ id: a.id as AgentId, name: agentName(a.id, agents), ready: !!a.path, note: a.path ? (a.version ?? "Installed") : "Not installed" })),
     { id: "chatgpt" as const, name: "ChatGPT", ready: planReady(chatgpt), note: planReady(chatgpt) ? "Signed in" : chatgpt?.state === "signedIn" ? "Plan not allowed" : "Not signed in" },
-    {
-      id: "antigravity" as const,
-      name: "Gemini",
-      ready: !!gemini?.installed && gemini.connection.state === "connected",
-      note: !gemini?.installed ? "Not installed" : gemini.connection.state === "connected" ? "Connected" : "Not connected",
-    },
   ];
 }
 
@@ -307,7 +301,7 @@ function pageModels() {
   return {
     models: (models.lists[agent] ?? []).map((m) => ({ slug: m.slug, name: m.displayName })),
     model: model?.slug ?? null,
-    ownDefault: ownDefault(agent) ? (agent === "claude" ? "Claude Code setting" : "OpenCode's last model") : null,
+    ownDefault: ownDefault(agent) ? ownDefaultLabel(agent) : null,
     modelsLoading: !models.lists[agent] && !models.errors[agent],
     efforts: efforts.map((id) => ({ id, short: EFFORTS[id]?.short ?? effortLabel(id), hint: EFFORTS[id]?.hint ?? "" })),
     effort,

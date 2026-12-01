@@ -225,7 +225,13 @@ mod tests {
             effort: None,
             prompt: Message::default(),
             cwd: Default::default(),
-            mcp: crate::turn::McpServer { command: "nuzky".into(), args: vec![], env: vec![] },
+            mcp: crate::turn::McpServer {
+                command: "nuzky".into(),
+                args: vec![],
+                env: vec![],
+                tools: serde_json::Value::Null,
+                instructions: String::new(),
+            },
         };
         let args: Vec<_> = command(&req).get_args().map(|a| a.to_string_lossy().into_owned()).collect();
         assert!(args.windows(2).any(|a| a == ["--setting-sources", "user"]));

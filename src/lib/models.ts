@@ -45,11 +45,14 @@ export const EFFORTS: Record<string, { label: string; short: string; hint: strin
 
 export const effortLabel = (effort: string) => EFFORTS[effort]?.label ?? effort.charAt(0).toUpperCase() + effort.slice(1);
 
-/** Agents that keep their own model until one is chosen; OpenCode's list is every provider's, in no order of use. */
-export const ownDefault = (agent: AgentId) => agent === "claude" || agent === "opencode";
+/** Agents that keep their own model until one is chosen; OpenCode's list is every provider's, in no order of use, and Gemini's depends on the plan. */
+export const ownDefault = (agent: AgentId) => agent === "claude" || agent === "opencode" || agent === "antigravity";
+
+/** What Default runs, beside it in the model menus. */
+export const ownDefaultLabel = (agent: AgentId) => (agent === "claude" ? "Claude Code setting" : agent === "antigravity" ? "Antigravity CLI setting" : "OpenCode's last model");
 
 /**
- * What the panel sends with now. Claude Code and OpenCode keep their own setting until a model is chosen; Codex
+ * What the panel sends with now. Claude Code, OpenCode and Gemini keep their own setting until a model is chosen; Codex
  * and ChatGPT start with the first model of their list and its default effort. An effort the model does not take
  * falls back to the model's default, and comes back with a model that takes it.
  */

@@ -1,47 +1,26 @@
-"""Gemini in the AI panel: Google lets no other app run it, so choosing it shows why and leads to it in a terminal.
-Install Google's Antigravity CLI (agy), Connect, which puts Nuzky into agy's settings and lets agy use Nuzky's tools
-without asking, then ask agy in a terminal. Nuzky never runs agy for anything but its version. The agent agy starts from
-that entry edits the open project live, and the panel says so while it does."""
-import json, time
+"""Gemini in the AI panel: Google's Antigravity CLI (agy), installed by the user, runs each message in print mode as Nuzky's
+custom agent, with Nuzky's tools and Google's web search as its only tools. It edits live with Undo, keeps its conversation,
+stops within seconds, takes no pictures, and when it isn't signed in to Google, says so instead of waiting for a sign-in."""
+import json, subprocess, time
 from pathlib import Path
 
-from e2e.connect import MCP, SETTINGS
-from e2e.setup_ai import INSTALL
-from e2e.harness import MACOS, WINDOWS, Bridge, flow, press, wait, webdriver, windows_stand_in
+from e2e.ai_panel import MESSAGES, MODEL, MODELS, MENU as MODEL_MENU, SEARCHES, STEP_ROWS, UNFOLD, agent, alive, click, flag, idle, open_models, panel, runs, send
+from e2e.harness import CLI, FIXTURES, WINDOWS, flow, press, wait, webdriver, windows_stand_in
 
 HERE = Path(__file__).parent
-GUIDE = """const a = document.querySelector('aside[aria-label=AI]');
-const steps = a && [...a.querySelectorAll('ol[aria-label="How to use Gemini"] > li')];
-return a && {text: a.innerText, title: a.querySelector('h3')?.textContent ?? null, focus: document.activeElement?.textContent ?? null,
-  steps: steps.map((s) => ({text: s.innerText, buttons: [...s.querySelectorAll('button')].map((b) => b.getAttribute('aria-label') || b.textContent.trim()),
-    commands: [...s.querySelectorAll('code')].map((c) => c.textContent)})),
-  field: !!a.querySelector('textarea')};"""
 MENU = """return [...document.querySelectorAll('[role=menu] [role^=menuitem]')].map((i) => ({text: i.textContent,
   checked: i.getAttribute('aria-checked'), disabled: i.getAttribute('aria-disabled')}));"""
+BUTTON = "return document.querySelector('aside[aria-label=AI]').querySelector(`button[aria-label=\"${arguments[0]}\"]`)?.getAttribute('aria-disabled')"
 
-
-# The guide names the terminal the way the system does (src/components/setup/agentConnect.tsx).
-TITLE = 'Use Gemini from Terminal' if MACOS else 'Use Gemini from PowerShell' if WINDOWS else 'Use Gemini from a terminal'
 
 def before(r):
-    """agy's settings live in a home folder of this run; the agy Nuzky finds is a stand-in, not installed at first."""
-    home = r.work / 'home'
-    (home / '.gemini/config').mkdir(parents=True)
-    (home / '.gemini/antigravity-cli').mkdir(parents=True)
-    (home / '.gemini/config/mcp_config.json').write_text(MCP)
-    (home / '.gemini/antigravity-cli/settings.json').write_text(SETTINGS)
-    r.env['HOME'] = str(home)
+    """A project with the talk; no Claude Code, Codex or OpenCode, and agy not installed at first."""
+    project = r.work / 'data/nuzky/projects/panel.nuzky'
+    subprocess.run([str(CLI), 'new', str(project), str(FIXTURES / 'talk.mp4')], env=r.env, check=True, capture_output=True)
     (r.work / 'bin').mkdir()
-    r.env['NUZKY_AGENT_AGY'] = str(r.work / 'bin/agy')
-
-
-def guide(r):
-    return r.s.run(GUIDE, retries=3) or {}
-
-
-def click(r, label, scope='aside[aria-label=AI]'):
-    return r.s.run("""const b = [...document.querySelectorAll(arguments[1] + ' button')].find((b) => (b.getAttribute('aria-label') || b.textContent.trim()) === arguments[0]);
-        if (!b) return false; b.focus(); b.click(); return true;""", label, scope)
+    r.env.update(NUZKY_AGENT_CLAUDE=str(r.work / 'no-claude'), NUZKY_AGENT_CODEX=str(r.work / 'no-codex'),
+                 NUZKY_AGENT_OPENCODE=str(r.work / 'no-opencode'), NUZKY_AGENT_AGY=str(r.work / 'bin/agy'),
+                 NUZKY_FAKE_AGENT_LOG=str(r.work / 'fake'))
 
 
 def menu(r):
@@ -49,145 +28,123 @@ def menu(r):
     return wait(lambda: r.s.run(MENU) or None, 5) or []
 
 
-@flow('gemini', "Gemini in the AI panel: why it runs in a terminal, installing Antigravity CLI, Connect with agy's tools allowed, "
-      'and the agent agy starts from that entry editing the open project live', before=before)
+@flow('gemini', "Gemini in the AI panel through the user's own Antigravity CLI: installing it, edits live with Undo, its own models, "
+      'a resumed conversation, Stop, no pictures, and a sign-in or usage limit it cannot get past here', before=before)
 def gemini(r):
-    home = r.work / 'home'
-    r.check('AI in the top bar opens the panel', r.s.run("""const b = [...document.querySelectorAll('header button')].find((b) => b.textContent.trim() === 'AI');
-        b.click(); return true;""") and wait(lambda: r.s.run("return !!document.querySelector('aside[aria-label=AI]')"), 5))
-
-    # Without Claude Code, Codex or OpenCode the panel offers ChatGPT, and Gemini under it.
-    text = wait(lambda: (t := r.s.run("return document.querySelector('aside[aria-label=AI]').innerText")) and 'Use your ChatGPT plan' in t and t, 10)
-    r.check('without Claude Code, Codex or OpenCode, the ChatGPT view offers to set up Gemini under them', text and 'Or use Claude Code, Codex or OpenCode' in text
-            and 'Gemini' in text.split('Or use Claude Code, Codex or OpenCode')[1] and 'Set up' in text.split('Or use Claude Code, Codex or OpenCode')[1], text)
+    r.s.run('document.body.focus()')
+    r.key('j', ctrlKey=True)
+    wait(lambda: panel(r), 5)
+    text = wait(lambda: (t := panel(r)['text']) and 'Use your ChatGPT plan' in t and t, 10)
+    r.check('without an agent installed, the ChatGPT view offers to install Gemini with the others',
+            text and 'Or use Claude Code, Codex, OpenCode or Gemini' in text and 'Gemini' in text.split('Or use')[1], text)
     items = menu(r)
     row = next((i for i in items if i['text'].startswith('Gemini')), None)
-    r.check('the agent menu lists Gemini after ChatGPT, not installed', row and row['text'] == 'GeminiNot installed'
-            and [i['text'].split('Not')[0].split('Signed')[0] for i in items].index('Gemini') == 4, items)
+    r.check('the agent menu lists Gemini after OpenCode, not installed and not to choose',
+            row and row['text'] == 'GeminiNot installed' and row['disabled'] == 'true'
+            and [i['text'] for i in items].index(row['text']) == 3, items)
     press('Escape')
-    r.check('Set up beside Gemini switches the panel to it', click(r, 'Set up'))
-    g = wait(lambda: (x := guide(r)) and x.get('steps') and x, 10)
-    r.check('the panel shows how to use Gemini from a terminal, with no field to write in',
-            g and g['title'] == TITLE and not g['field'], g)
-    r.check('in two sentences it says why: Google lets no other app run Gemini on the account, so it runs in a terminal and edits here',
-            g and "Google doesn't let other apps run Gemini on your Google account" in g['text'] and 'edits the video open in Nuzky, live' in g['text'], g)
-    r.check('the focus is on the title, not on a button a stray Enter would press', g and g['focus'] == TITLE, g)
-    r.check('step 1, not installed, shows the official install command', g and 'Not installed' in g['steps'][0]['text']
-            and g['steps'][0]['commands'] == [INSTALL[2]]
-            and g['steps'][0]['buttons'] == ['Install guide', 'Copy the command', 'Check again'], g)
-    r.check('steps 2 and 3 wait', g and g['steps'][1]['buttons'] == [] and g['steps'][2]['commands'] == [], g)
-    click(r, 'Details')
-    g = guide(r)
-    r.check("Details gives Google's reasons: Gemini CLI turned off, Antigravity's terms, no sign-in for other apps",
-            '18 June 2026' in g['text'] and "Google's terms call that a breach" in g['text'] and 'unlike ChatGPT, Gemini has no way to let another app use your plan' in g['text'], g)
-    time.sleep(0.3)
-    r.shot('gemini-not-installed')
 
-    # Installed in a terminal: coming back to Nuzky's window is enough.
+    # Installed in a terminal: Check again finds it.
     agy = r.work / 'bin/agy'
     if WINDOWS:
         agy = windows_stand_in(agy, 'fake_agy')
     else:
         agy.symlink_to(HERE / 'fake_agy')
-    r.s.run("window.dispatchEvent(new Event('focus'))")
-    g = wait(lambda: (x := guide(r)) and 'Installed · 1.4.3' in x['steps'][0]['text'] and x, 10)
-    r.check('back in Nuzky, step 1 is done with the version agy reports', g, guide(r))
-    r.check('step 2 offers Connect and says what it does', g and g['steps'][1]['buttons'] == ['Connect']
-            and 'without asking before each step' in g['steps'][1]['text'], g)
-    r.check('the agent menu now says Gemini is not connected', any(i['text'] == 'GeminiNot connected' and i['checked'] == 'true' for i in menu(r)), r.s.run(MENU))
-    press('Escape')
+    click(r, 'Check again')
+    row = wait(lambda: next((i for i in menu(r) if i['text'].startswith('Gemini') and i['disabled'] != 'true'), None), 10)
+    r.check('the agent menu now offers Gemini with the version agy reports', row and row['text'] == 'Gemini1.5.21', row)
+    click(r, 'Gemini', '[role=menu]')
+    r.check('the panel uses Gemini, with a field to write to it',
+            wait(lambda: r.s.run("return window.__nuzky.agent.getState().agent") == 'antigravity'
+                 and r.s.run("return !!document.querySelector('aside[aria-label=AI] textarea[aria-label=\"Message to Gemini\"]')"), 5),
+            panel(r)['text'])
+    r.check('Gemini takes no pictures: attaching and the frame are off, with the reason',
+            r.s.run(BUTTON, "Gemini can't see pictures here") == 'true' and r.s.run(BUTTON, "Gemini can't see the frame here") == 'true',
+            r.s.run("return [...document.querySelectorAll('aside[aria-label=AI] button')].map((b) => b.getAttribute('aria-label'))"))
+    r.check("Gemini starts on its own model, Antigravity CLI's setting", wait(lambda: r.s.run(MODEL) == 'Default', 10), r.s.run(MODEL))
     time.sleep(0.3)
-    r.shot('gemini-installed')
+    r.shot('gemini-ready')
 
-    r.check('Connect', click(r, 'Connect'))
-    g = wait(lambda: (x := guide(r)) and x['steps'][2]['commands'] and x, 30)
-    r.check('Connect backs up both settings files, adds Nuzky, allows its tools and checks that the server reaches Nuzky',
-            g and all(line in g['steps'][1]['text'] for line in ('\nGemini sees Nuzky', f'Backed up {Path("~/.gemini/config/mcp_config.json")}', f'Backed up {Path("~/.gemini/antigravity-cli/settings.json")}',
-                                                                  'Added Nuzky and turned on Agent access', "Let Gemini use Nuzky's tools without asking")), guide(r))
-    r.check('step 3 says how to ask in a terminal, with the agy Nuzky found and an example',
-            g and g['steps'][2]['commands'] == [str(agy), 'Cut the pauses and retakes in the video open in Nuzky, then add captions']
-            and 'choose Google OAuth' in g['steps'][2]['text'] and 'close that window and paste the command in a new one' in g['steps'][2]['text'], g)
-    r.check('once connected, the why gives way to how to ask', g and "Google doesn't let other apps" not in g['text'], g)
-    r.check('the focus moves on from the vanished Connect to copying agy', r.s.run("return document.activeElement?.getAttribute('aria-label')") == 'Copy the command',
-            r.s.run("return document.activeElement?.outerHTML.slice(0, 120)"))
+    before_cut = r.track()
+    send(r, 'Cut the pause at the start and add captions')
+    r.check('the editor locks while Gemini edits', wait(lambda: r.state()['aiRun'], 15))
+    r.check('its steps show live with plain titles', wait(lambda: 'Read the project' in panel(r)['text'], 10), panel(r)['text'])
+    wait(lambda: agent(r)['status'] == 'idle' and 'run' in agent(r)['kinds'], 30)
+    text = panel(r)['text']
+    r.check('a card lists the cut and the captions, and a call agy refused did not stop the turn',
+            'Cut out 1 passage, 2.0 s in total' in text and 'Added 2 captions' in text and 'Hotovo.' in text, text)
+    r.check('each message streams in whole', r.s.run(MESSAGES)[:2] == ['Vystřihnu pauzu na začátku a přidám titulky.\n', 'Začínám.\n'],
+            r.s.run(MESSAGES))
+    saved = json.loads(r.saved_project().read_text())
+    main = next(t['clips'] for t in saved['tracks'] if t['id'] == 'main')
+    captions = [c for t in saved['tracks'] if t['name'] == 'Captions' for c in t['clips']]
+    r.check('the cut and both captions are in the saved project',
+            main[-1]['startUs'] + main[-1]['durationUs'] == before_cut[-1]['startUs'] + before_cut[-1]['durationUs'] - 2_000_000
+            and [c['content']['text'] for c in captions] == ['Dneska vám', 'ukážu jak'], saved['tracks'])
+    first = runs(r)[0]
+    workspace = Path(first['cwd'])
+    r.check("agy ran as Nuzky's agent with Nuzky's tools only, without a PATH, in a folder of the panel's own, not resuming",
+            not first['missing'] and workspace.parent.name == 'antigravity' and not first['cwd'].startswith(r.env['HOME'])
+            and not first['resume'], first)
+    r.check("the turn's folder with the agent is gone once agy ended", not workspace.exists(), str(workspace))
+    r.shot('gemini-run-done')
+    click(r, 'Undo')
+    r.check('Undo on the card takes back the whole run', wait(lambda: r.track() == before_cut
+            and not any(t['name'] == 'Captions' for t in r.state()['tracks']), 10), r.state()['tracks'])
+
+    open_models(r)
+    r.check("the menu lists the models agy names for the account", wait(lambda: r.s.run(MODELS) == ['DefaultAntigravity CLI setting',
+            'Gemini Test Pro (High)', 'Gemini Test Flash (Low)'], 15), r.s.run(MODELS))
+    click(r, 'Gemini Test Flash (Low)', MODEL_MENU)
+    r.key('Escape')
+    send(r, 'What options do I have?')
+    r.check('the next message resumes the same conversation with the chosen model',
+            wait(lambda: len(runs(r)) == 2, 10) and runs(r)[1]['resume'] and runs(r)[1]['session'] == first['session']
+            and flag(runs(r)[1]['argv'], '--model') == 'gemini-test-flash', runs(r)[-1])
+    buttons = "return [...document.querySelectorAll('aside[aria-label=AI] [role=group] button')].map((b) => b.textContent)"
+    r.check('its choices show as buttons', wait(lambda: r.s.run(buttons) ==
+            ['The first takeShorter, a slip in the middle', 'The last takeClean, 2 s longer'] and agent(r)['status'] == 'idle', 15),
+            r.s.run(buttons))
+
+    send(r, 'search the web')
+    idle(r)
+    r.s.run(UNFOLD)
+    rows = wait(lambda: (lambda rows: rows[-2:] if rows[-2:] == [f'Searching the web {q}' for q in SEARCHES] else None)(r.s.run(STEP_ROWS) or []), 5)
+    r.check("Gemini's own web search shows as a step of its own with each query", rows and 'error' not in agent(r)['kinds'],
+            r.s.run(STEP_ROWS))
+
+    send(r, 'slow edit please')
+    r.check('a slow edit locks the editor', wait(lambda: r.state()['aiRun'] and 'Pracuju' in panel(r)['text'], 15))
+    pid = runs(r)[-1]['pid']
+    started = time.monotonic()
+    click(r, 'Stop')
+    r.check('Stop ends agy within seconds and unlocks the editor', wait(lambda: not alive(pid), 5, 0.05)
+            and wait(lambda: not r.state()['aiRun'], 3), {'seconds': round(time.monotonic() - started, 2)})
+    idle(r)
+    send(r, 'hello after Stop')
+    r.check('a stopped turn keeps the same conversation', wait(lambda: 'Rozumím: hello after stop' in panel(r)['text'], 10)
+            and runs(r)[-1]['resume'] and runs(r)[-1]['session'] == first['session'], runs(r)[-1])
+    idle(r)
+
+    send(r, 'limit')
+    r.check('a used-up plan says so, with the way to another agent',
+            wait(lambda: 'Gemini usage limit reached.' in panel(r)['text'], 10), panel(r)['text'])
+    idle(r)
+
+    # Signed out, agy would wait for a Google sign-in nobody can finish here.
+    started = time.monotonic()
+    send(r, 'signin')
+    shown = wait(lambda: "Gemini isn't signed in." in panel(r)['text'], 10)
+    seconds = round(time.monotonic() - started, 2)
+    pid = runs(r)[-1]['pid']
+    r.check('signed out, the panel says within seconds to sign in with agy in a terminal, and agy is gone',
+            shown and 'Open a terminal, run agy and sign in with Google.' in panel(r)['text'] and wait(lambda: not alive(pid), 3),
+            {'seconds': seconds, 'text': panel(r)['text']})
+    idle(r)
     time.sleep(0.3)
-    r.shot('gemini-connected')
-
-    config = json.loads((home / '.gemini/config/mcp_config.json').read_text())
-    entry = config['mcpServers']['nuzky']
-    r.check("agy's servers keep the other one and gain only Nuzky, attached to the open project",
-            config['mcpServers']['other'] == json.loads(MCP)['mcpServers']['other'] and entry['args'] == ['mcp', '--current', '--allow-write']
-            and set(entry) == {'command', 'args'}, config)
-    settings = (home / '.gemini/antigravity-cli/settings.json').read_text()
-    r.check("agy's settings keep every other rule and gain only mcp(nuzky/*)",
-            settings == SETTINGS.replace('["command(git)"]', '["command(git)", "mcp(nuzky/*)"]'), settings)
-    backups = sorted(p.name for p in home.rglob('*.nuzky-backup-*'))
-    r.check('both files were backed up first', len(backups) == 2, backups)
-
-    # The server agy starts from that entry: an agent in a terminal edits the open project, and the panel says so.
-    agent = Bridge(r, command=[entry['command'], *entry['args']])
-    try:
-        name = r.s.run('return window.__nuzky.store.getState().snap.project.name')
-        r.check('the agent agy starts reads the project open in the app', agent.call('get_state', {})['name'] == name)
-        run = agent.call('begin_run', {'label': 'Cut the pauses'})
-        g = wait(lambda: (x := guide(r)) and 'An agent outside Nuzky is editing' in x['text'] and x, 10)
-        r.check("while it edits, the panel says an agent outside Nuzky is editing and how to stop it", g and 'Cut the pauses. Stop and edit in the top bar stops it.' in g['text'], guide(r))
-        time.sleep(0.3)
-        r.shot('gemini-editing')
-        agent.call('end_run', {'run_id': run['run_id'], 'action': 'discard'})
-        r.check('the note goes when the run ends', wait(lambda: 'is editing' not in guide(r)['text'], 10))
-    finally:
-        agent.close()
-
-    # Opened again later, it shows how to ask, and turning Agent access off shows the way back.
-    r.s.run("window.__nuzky.api.setAgentAccess(false, true)")
-    click(r, 'Close AI (Ctrl+J)')
-    r.s.run("""const b = [...document.querySelectorAll('header button')].find((b) => b.textContent.trim() === 'AI'); b.click();""")
-    g = wait(lambda: (x := guide(r)) and x.get('steps') and 'Agent access is off' in x['steps'][1]['text'] and x, 10)
-    r.check('with Agent access off, step 2 says so and offers Turn on', g and g['steps'][1]['buttons'] == ['Turn on Agent access'], guide(r))
-    r.check('Turn on', click(r, 'Turn on Agent access'))
-    g = wait(lambda: (x := guide(r)) and x['steps'][1]['buttons'] == [] and 'Connected' in x['steps'][1]['text'] and x['steps'][2]['commands'] and x, 15)
-    r.check('turns Agent access on, also when Nuzky starts, and step 3 is back',
-            g and r.s.call('window.__nuzky.api.agentAccess().then(JSON.stringify)')['value'] == '{"on":true,"atLaunch":true}', guide(r))
-    r.check('the agent menu says Gemini is connected', any(i['text'] == 'GeminiConnected' for i in menu(r)), r.s.run(MENU))
-    press('Escape')
-
+    r.shot('gemini-signed-out')
     webdriver('POST', r.s.path + '/window/rect', {'width': 1024, 'height': 640})
     wait(lambda: r.s.run('return window.innerWidth') == 1024, 5)
     time.sleep(0.5)
     r.shot('gemini-1024')
-    webdriver('POST', r.s.path + '/window/rect', {'width': 1440, 'height': 900})
-    # Back in its column the panel is drawn anew and quietly checks the connection again; that check ends first.
-    wait(lambda: (x := guide(r)) and x.get('steps') and x['steps'][2]['commands'], 10)
-    time.sleep(1)
-
-    # agy turned Nuzky off meanwhile (`agy mcp disable nuzky`): back in Nuzky, the guide no longer says Connected.
-    mcp = home / '.gemini/config/mcp_config.json'
-    config = json.loads(mcp.read_text())
-    config['mcpServers']['nuzky']['disabled'] = True
-    mcp.write_text(json.dumps(config, indent=2))
-    r.s.run("window.dispatchEvent(new Event('focus'))")
-    g = wait(lambda: (x := guide(r)) and x['steps'][1]['buttons'] == ['Connect'] and x, 10)
-    r.check('with Nuzky turned off in agy, step 2 offers Connect again and step 3 hides', g and not g['steps'][2]['commands'], guide(r))
-    r.check('Connect', click(r, 'Connect'))
-    r.check('Connect turns it back on', wait(lambda: (x := guide(r)) and x['steps'][2]['commands'], 30)
-            and 'disabled' not in mcp.read_text(), (mcp.read_text(), guide(r)))
-
-    # A settings file agy cannot start with: the check says so, though Nuzky's server would answer.
-    settings_file = home / '.gemini/antigravity-cli/settings.json'
-    good = settings_file.read_text()
-    settings_file.write_text('{"permissions":')
-    click(r, 'Close AI (Ctrl+J)')
-    r.s.run("""const b = [...document.querySelectorAll('header button')].find((b) => b.textContent.trim() === 'AI'); b.click();""")
-    g = wait(lambda: (x := guide(r)) and x.get('steps') and "Couldn't connect" in x['steps'][1]['text'] and x, 15)
-    r.check("with agy's settings broken, step 2 says it couldn't connect and why, with Try again",
-            g and "settings.json isn't valid JSON, so agy can't start" in g['steps'][1]['text'] and g['steps'][1]['buttons'] == ['Try again'], guide(r))
-    # A rule of the person's own that denies a Nuzky tool wins over the one Connect added, so the check says so.
-    settings_file.write_text(good.replace('"deny": ["mcp(other/*)"]', '"deny": ["mcp(other/*)", "mcp(nuzky/apply_edits)"]'))
-    click(r, 'Close AI (Ctrl+J)')
-    r.s.run("""const b = [...document.querySelectorAll('header button')].find((b) => b.textContent.trim() === 'AI'); b.click();""")
-    g = wait(lambda: (x := guide(r)) and x.get('steps') and "Couldn't connect" in x['steps'][1]['text'] and x, 15)
-    r.check("with a rule in agy's settings that denies a Nuzky tool, step 2 names it",
-            g and "denies or asks before Nuzky's tools (mcp(nuzky/apply_edits))" in g['steps'][1]['text'], guide(r))
-    settings_file.write_text(good)
     r.check('no error toast', not r.errors(), r.errors())

@@ -44,7 +44,11 @@ bridges.jsonl, and each message Claude got while working to steered.jsonl; sessi
 With $NUZKY_FAKE_AGENT_LOG/vanish, `--version` takes this executable's execute bit away (on Windows its .cmd), so the
 turn cannot start.
 `auth status` (Claude) and `login status` (Codex) answer as the real ones, signed out with FAKE_AGENT_SIGNED_OUT=1.
-As `fake_agy` (or a link named `agy`), `--version` reports Antigravity CLI; Nuzky runs no other agy commands.
+As `fake_agy` (or a link named `agy`), it is Antigravity CLI 1.5.21 in print mode: it refuses to run unless Nuzky started it
+without a PATH as its custom agent nuzky-panel, from the agent file in its working folder (no built-in tools but agy's web
+search, none of the user's customizations, Nuzky's tools in its prompt), reads one stream-json message from stdin, calls
+Nuzky's tools through call_mcp_tool as agy 1.5.21 does and answers in agy's stream-json; `models` lists two models. Signed out (FAKE_AGENT_SIGNED_OUT=1, or "signin"), it asks on stderr for a
+Google sign-in and waits for it, as agy does.
 With FAKE_AGENT_OLD=1, Claude is a version that does not know `--no-session-persistence`, so it names no models.
 `mcp get nuzky` reads the agent's own settings: Codex prints the entry as JSON, Claude really starts the server and
 reports whether it answered; with FAKE_AGENT_MCP=broken it starts it in an empty runtime folder, so it finds no app.
@@ -56,6 +60,7 @@ from pathlib import Path
 NAME = os.environ.get('FAKE_AGENT_AS') or Path(sys.argv[0]).name
 CODEX = NAME == 'fake_codex'
 OPENCODE = NAME == 'fake_opencode'
+AGY = NAME in ('fake_agy', 'agy')
 if len(sys.argv) > 1 and sys.argv[1] == '--version':
     if (Path(os.environ.get('NUZKY_FAKE_AGENT_LOG', '/tmp/fake-agent')) / 'vanish').exists():
         # Found, then gone before it starts, slower than the panel's polling. Windows runs any file, so there its
@@ -65,10 +70,19 @@ if len(sys.argv) > 1 and sys.argv[1] == '--version':
             os.remove(os.environ['FAKE_AGENT_LAUNCHER'])
         else:
             os.chmod(sys.argv[0], 0o644)
-    print('1.18.34' if OPENCODE else '1.4.3' if NAME in ('fake_agy', 'agy') else 'codex-cli 0.162.1' if CODEX else '2.1.292 (Claude Code)')
+    print('1.18.34' if OPENCODE else '1.5.21' if AGY else 'codex-cli 0.162.1' if CODEX else '2.1.292 (Claude Code)')
     sys.exit(0)
 
 args = sys.argv[1:]
+if AGY and args == ['models']:
+    if 'PATH' in os.environ:
+        print('fake agent: Nuzky left agy a PATH to open the browser by', file=sys.stderr)
+        sys.exit(2)
+    if os.environ.get('FAKE_AGENT_SIGNED_OUT') == '1':
+        print('Authentication required. Please visit the URL to log in:\n  https://accounts.google.com/o/oauth2/auth', file=sys.stderr, flush=True)
+        time.sleep(60)
+    print('Fetching available models...\ngemini-test-pro\tGemini Test Pro (High)\ngemini-test-flash\tGemini Test Flash (Low)')
+    sys.exit(0)
 if OPENCODE and args == ['models', '--pure']:
     if not os.environ.get('PWD') or not os.environ.get('XDG_CONFIG_HOME') == os.environ.get('OPENCODE_TEST_HOME') == os.environ['PWD'] \
             or os.environ.get('OPENCODE_DISABLE_PROJECT_CONFIG') != 'true':
@@ -223,6 +237,29 @@ if OPENCODE:
         missing.append('run --format json --pure --agent nuzky-panel without a positional message')
     resume = '--session' in args
     session = opt('--session') or f'ses_{uuid.uuid4().hex}'
+elif AGY:
+    # The agent Nuzky wrote for this turn: front matter whose values are JSON, then its prompt.
+    agent_file = Path('.agents/agents/nuzky-panel/agent.md')
+    front, prompt_text = agent_file.read_text().removeprefix('---\n').split('\n---\n', 1) if agent_file.exists() else ('', '')
+    settings = {k: json.loads(v) for k, _, v in (line.partition(': ') for line in front.splitlines()) if v[:1] in '"[{tf'}
+    server = (settings.get('mcpServers') or [{}])[0]
+    expected = {'mainAgent': True, 'subagent': False, 'excludeDefaultComponents': True, 'inheritCustomizations': False,
+                'tools': ['search_web']}
+    missing = [f'{k}: {json.dumps(v)}' for k, v in expected.items() if settings.get(k) != v]
+    if [s['name'] for s in settings.get('mcpServers', [])] != ['nuzky-panel'] or not server.get('command') \
+            or not server.get('env', {}).get('XDG_RUNTIME_DIR'):
+        missing.append('mcpServers: nuzky-panel with its command and environment')
+    if not prompt_text.startswith('You are the AI panel inside Nuzky, a video editor.') or 'call_mcp_tool' not in prompt_text \
+            or "\n# Nuzky's tools\n\n## get_guide\n" not in prompt_text or '\n## apply_edits\n' not in prompt_text:
+        missing.append("the agent's prompt with Nuzky's tools")
+    if 'PATH' in os.environ:
+        missing.append('no PATH')
+    remaining = args[6:]
+    if args[:6] != ['--input-format', 'stream-json', '--output-format', 'stream-json', '--agent', 'nuzky-panel'] \
+            or remaining[:2] != ['--settings', '{"permissions":{"allow":["mcp(nuzky-panel/*)"]}}']:
+        missing.append('--input-format stream-json --output-format stream-json --agent nuzky-panel --settings')
+    resume = '--conversation' in args
+    session = opt('--conversation') or str(uuid.uuid4())
 elif CODEX:
     settings = dict(a.split('=', 1) for i, a in enumerate(args) if i and args[i - 1] == '-c')
     required = {'default_permissions': '"nuzky"', 'permissions.nuzky.filesystem': '{":minimal"="read"}', 'approval_policy': '"never"', 'features.shell_tool': 'false',
@@ -268,7 +305,11 @@ def unpack(content):
 
 
 messages = None
-if CODEX or OPENCODE:
+if AGY:
+    line = json.loads(sys.stdin.readline())
+    prompt = '\n'.join(b['text'] for b in line['message']['content'] if b['type'] == 'text')
+    pictures = [b for b in line['message']['content'] if b['type'] != 'text']
+elif CODEX or OPENCODE:
     prompt = sys.stdin.read()
     prefix = '--file=' if OPENCODE else '--image='
     pictures = [jpeg_size(Path(a.removeprefix(prefix)).read_bytes()) for a in args if a.startswith(prefix)]
@@ -292,8 +333,17 @@ with open(LOG / 'runs.jsonl', 'a') as f:
 if missing:
     print(f'fake agent: Nuzky left out {missing}', file=sys.stderr)
     sys.exit(2)
+if AGY and (signed_out or 'signin' in prompt.split('\n\n[Nuzky]')[0].lower()):
+    # agy 1.5.21 finds no Google sign-in, would open the browser and waits for the code from Google.
+    print('Authentication required. Please visit the URL to log in:\n  https://accounts.google.com/o/oauth2/auth', file=sys.stderr, flush=True)
+    time.sleep(60)
+    sys.exit(1)
 sessions = LOG / 'sessions'
 sessions.mkdir(exist_ok=True)
+if AGY and resume and not (sessions / session).exists():
+    print(json.dumps({'event': 'result', 'result': {'conversation_id': session, 'status': 'ERROR', 'response': '',
+                      'error': f'conversation "{session}" not found', 'finished_reason': 'error'}}), flush=True)
+    sys.exit(1)
 if resume and not (sessions / session).exists():
     print(f'Error: thread/resume: thread/resume failed: no rollout found for thread id {session} (code -32600)'
           if CODEX else '\x1b[91m\x1b[1mError: \x1b[0mSession not found' if OPENCODE else f'No conversation found with session ID: {session}', file=sys.stderr)
@@ -328,6 +378,8 @@ class Mcp:
 
 if OPENCODE:
     mcp = Mcp({'command': server['command'][0], 'args': server['command'][1:], 'env': server['environment']})
+elif AGY:
+    mcp = Mcp(server)
 elif CODEX:
     server = {k.removeprefix('mcp_servers.nuzky.'): tomllib.loads('v = ' + v)['v']
               for k, v in settings.items() if k in ('mcp_servers.nuzky.command', 'mcp_servers.nuzky.args')}
@@ -338,7 +390,26 @@ else:
     mcp = Mcp(json.loads(opt('--mcp-config'))['mcpServers']['nuzky'])
 tools = [f"mcp__nuzky__{t['name']}" for t in mcp.rpc('tools/list', {})['result']['tools']]
 style = settings.get('outputStyle', 'Proactive')
-if OPENCODE:
+steps = 0
+
+
+def step(kind, state, **fields):
+    """One of agy's step updates; `fields` with `index` updates that step again."""
+    global steps
+    index = fields.pop('index', None)
+    if index is None:
+        index, steps = steps, steps + 1
+    emit({'event': 'step_update', 'step_update': {'conversation_id': session, 'step_index': index, 'state': state,
+                                                  'step_type': kind, **fields}})
+    return index
+
+
+if AGY:
+    # Its init lists every built-in tool agy has, whatever the agent offers.
+    emit({'event': 'init', 'conversation_id': session, 'init': {'cwd': os.getcwd(), 'agent': 'nuzky-panel',
+          'tools': ['run_command', 'view_file', 'search_web'], 'permission_mode': 'request-review'}})
+    step('user_input', 'DONE')
+elif OPENCODE:
     emit({'type': 'step_start', 'part': {'type': 'step-start'}})
 elif CODEX:
     emit({'type': 'thread.started', 'thread_id': session})
@@ -358,6 +429,13 @@ def item_id():
 
 
 def say(text):
+    if AGY:
+        index = step('agent_response', 'ACTIVE', text_delta=text[:12])
+        for i in range(12, len(text), 12):
+            step('agent_response', 'ACTIVE', index=index, text_delta=text[i:i + 12])
+            time.sleep(0.02)
+        step('agent_response', 'DONE', index=index, text_delta='\n')
+        return
     if OPENCODE:
         emit({'type': 'text', 'part': {'type': 'text', 'text': text, 'time': {'start': 1, 'end': 2}}})
         return
@@ -374,6 +452,18 @@ def say(text):
 
 def call(tool, arguments, text=False):
     """The tool's structured result, or with `text` the JSON its first text block holds, as inspect_image answers."""
+    if AGY:
+        params = {'Arguments': arguments, 'ServerName': 'nuzky-panel', 'ToolName': tool}
+        index = step('tool', 'ACTIVE', tool_name='call_mcp_tool', tool_info={'name': 'call_mcp_tool', 'parameters': params})
+        result = mcp.rpc('tools/call', {'name': tool, 'arguments': arguments})['result']
+        output = '\n'.join(b['text'] for b in result.get('content', []) if b['type'] == 'text')
+        failed = bool(result.get('isError'))
+        step('tool', 'ERROR' if failed else 'DONE', index=index, tool_name='call_mcp_tool', tool_info={
+            'name': 'call_mcp_tool', 'parameters': params,
+            **({'error': {'type': 'TOOL_ERROR', 'message': output}} if failed else {'output': output})})
+        if failed:
+            raise RuntimeError(output)
+        return json.loads(result['content'][0]['text']) if text else result.get('structuredContent', {})
     if OPENCODE:
         result = mcp.rpc('tools/call', {'name': tool, 'arguments': arguments})['result']
         output = '\n'.join(b['text'] for b in result.get('content', []) if b['type'] == 'text')
@@ -415,6 +505,12 @@ def call(tool, arguments, text=False):
 
 def unprefixed(tool):
     """A Nuzky tool called without Claude's prefix, as models do since the guide names them so; Claude Code 2.1.310 refuses it."""
+    if AGY:
+        # agy 1.5.21 refuses a tool it does not offer when it checks the call.
+        index = step('tool', 'ACTIVE', tool_name=tool, tool_info={'name': tool})
+        step('tool', 'ERROR', index=index, tool_name=tool,
+             tool_info={'name': tool, 'error': {'type': 'TOOL_ERROR', 'message': f'unknown tool: "{tool}" — check spelling'}})
+        return
     global calls
     calls += 1
     tid, block = f'toolu_{os.getpid()}_{calls}', {'type': 'tool_use', 'name': tool}
@@ -427,6 +523,10 @@ def unprefixed(tool):
 
 def search(query, title='File:Spotify logo.svg', url='https://commons.wikimedia.org/wiki/File:Spotify_logo.svg'):
     """The agent's own web search, which runs on its provider's servers, in the shape each one reports it."""
+    if AGY:
+        index = step('tool', 'ACTIVE', tool_name='search_web', tool_info={'name': 'search_web', 'parameters': {'query': query}})
+        step('tool', 'DONE', index=index, tool_name='search_web', tool_info={'name': 'search_web', 'parameters': {'query': query}})
+        return
     global calls
     calls += 1
     if CODEX:
@@ -448,6 +548,11 @@ def search(query, title='File:Spotify logo.svg', url='https://commons.wikimedia.
 
 
 def finish(error=False, text=''):
+    if AGY:
+        result = {'conversation_id': session, 'status': 'ERROR' if error else 'SUCCESS', 'response': ''}
+        emit({'event': 'result', 'result': {**result, 'error': text, 'finished_reason': 'interrupted'} if error else result})
+        mcp.p.stdin.close()
+        sys.exit(1 if error else 0)
     if OPENCODE:
         emit({'type': 'step_finish', 'part': {'type': 'step-finish', 'reason': 'stop', 'cost': 0,
               'tokens': {'input': 0, 'output': 0, 'reasoning': 0, 'cache': {'write': 0, 'read': 0}}}})
@@ -467,6 +572,8 @@ def finish(error=False, text=''):
 def interrupted(*_):
     if OPENCODE:
         return
+    if AGY:
+        finish(error=True, text='interrupted')
     if CODEX:
         mcp.p.stdin.close()
         sys.exit(0)
@@ -504,6 +611,9 @@ if 'signin' in message and not thumbnail:
     emit({'type': 'result', 'subtype': 'success', 'is_error': True, 'result': 'Not logged in · Please run /login'})
     sys.exit(1)
 if 'limit' in message and not thumbnail:
+    if AGY:
+        finish(error=True, text='API error (attempt 7): Error 429, Message: Resource has been exhausted (e.g. check quota)., '
+                                'Status: RESOURCE_EXHAUSTED, Details: []')
     if OPENCODE:
         emit({'type': 'error', 'error': {'name': 'APIError', 'data': {'statusCode': 429, 'isRetryable': False,
               'message': 'Rate limited'}}})

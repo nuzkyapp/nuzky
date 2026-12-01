@@ -155,6 +155,11 @@ pub fn run(
     run_with_input(program, args, env, cwd, None, timeout)
 }
 
+/// `run` without a `PATH`, so the program finds no other program by name.
+pub fn run_without_path(program: &Path, args: &[&str], timeout: Duration) -> std::io::Result<Option<Output>> {
+    run_in(program, args, &[], None, None, timeout, Some(&OsString::new()))
+}
+
 /// `run` with `input` on its stdin, which then closes.
 pub fn run_with_input(
     program: &Path,
@@ -177,8 +182,14 @@ fn run_in(
     path: Option<&OsString>,
 ) -> std::io::Result<Option<Output>> {
     let mut command = Command::new(program);
-    if let Some(path) = path {
-        command.env("PATH", path);
+    match path {
+        Some(path) if path.is_empty() => {
+            command.env_remove("PATH");
+        }
+        Some(path) => {
+            command.env("PATH", path);
+        }
+        None => {}
     }
     command
         .args(args)

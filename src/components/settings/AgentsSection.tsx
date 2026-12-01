@@ -57,9 +57,7 @@ export function AgentsSection() {
       // Connecting turns Agent access on, now and at every launch.
       setAccess(await api.agentAccess());
       const old = done.backups.length > 1 ? " Your old settings are backed up next to them." : done.backups.length ? ` Your old settings are in ${done.backups[0]}.` : "";
-      // agy may not be on a new terminal's PATH yet, so the AI panel's Gemini guide gives the command to paste.
-      const next = done.agent === "antigravity" ? "Choose Gemini in the AI panel to see how to ask it in a terminal." : `Restart ${done.name}, then ask it to edit your video.`;
-      useEditor.getState().toast({ kind: "success", text: `${done.name} is connected. ${next}${old}` });
+      useEditor.getState().toast({ kind: "success", text: `${done.name} is connected. Restart ${done.name}, then ask it to edit your video.${old}` });
     } catch (e) {
       setError(errorText(e));
     } finally {

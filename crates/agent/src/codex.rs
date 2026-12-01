@@ -377,6 +377,8 @@ mod tests {
                 command: "/opt/Nuzky \"app\"".into(),
                 args: vec!["mcp".into(), "--project".into(), "/home/u/a b.nuzky".into()],
                 env: vec![("XDG_RUNTIME_DIR".into(), "/run/user/1000".into())],
+                tools: serde_json::Value::Null,
+                instructions: String::new(),
             },
         };
         let args: Vec<String> = command(&req).get_args().map(|a| a.to_string_lossy().into_owned()).collect();

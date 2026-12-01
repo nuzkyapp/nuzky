@@ -120,29 +120,6 @@ export function Command({ parts, label = "Copy the command" }: { parts: string[]
   );
 }
 
-/** Why Gemini runs in a terminal and not in the AI panel, with Google's reasons under Details. */
-export function GeminiWhy() {
-  const [open, setOpen] = useState(false);
-  return (
-    <div className="text-[12px] leading-[18px] text-muted">
-      <p>
-        Google doesn't let other apps run Gemini on your Google account, so it can't answer in Nuzky's AI panel. You start it yourself in {TERMINAL}, with Google's Antigravity CLI, and it
-        edits the video open in Nuzky, live.
-      </p>
-      {open ? (
-        <p className="mt-1.5">
-          Google turned off Gemini CLI for personal Google accounts on 18 June 2026. Antigravity CLI, which replaced it, may not be run by another app: Google's terms call that a breach and
-          can suspend the Google account. And unlike ChatGPT, Gemini has no way to let another app use your plan.
-        </p>
-      ) : (
-        <button type="button" onClick={() => setOpen(true)} className="mt-0.5 text-[12px] text-accent hover:underline">
-          Details
-        </button>
-      )}
-    </div>
-  );
-}
-
 const EXAMPLE = "Cut the pauses and retakes in the video open in Nuzky, then add captions";
 
 /** The path as one argument to paste into a shell; `~/` stays outside the quotes, where the shell expands it. PowerShell

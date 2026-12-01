@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { create } from "zustand";
-import { api, errorText, plainError } from "./api";
+import { errorText, plainError } from "./api";
 import { check as checkChatGpt, planReady, useChatGpt } from "./chatgpt";
 import { forgetChatGptModels, loadModels as loadAgentModels, resolved, useModels } from "./models";
 import { downloadModels, loadModels, useCover } from "./cover";
@@ -9,14 +9,14 @@ import { useDock } from "./dock";
 import { languageName } from "./speech";
 import { formatTime } from "./time";
 import { useEditor } from "./store";
-import type { AgentStatus, Snapshot } from "./types";
+import type { Snapshot } from "./types";
 
 /**
- * An agent the panel can run: the user's own installed Claude Code, Codex or OpenCode, or ChatGPT on the user's plan, which runs in Nuzky.
- * Gemini (`antigravity`) never runs here: Google lets no other app run it, so the panel shows how to use it from a terminal.
+ * An agent the panel can run: the user's own installed Claude Code, Codex, OpenCode or Gemini (Google's Antigravity CLI, `antigravity`), or ChatGPT
+ * on the user's plan, which runs in Nuzky.
  */
-export type AgentId = CliAgentId | "chatgpt" | "antigravity";
-export type CliAgentId = "claude" | "codex" | "opencode";
+export type AgentId = CliAgentId | "chatgpt";
+export type CliAgentId = "claude" | "codex" | "opencode" | "antigravity";
 export interface AgentInfo {
   id: CliAgentId;
   name: string;
@@ -26,7 +26,7 @@ export interface AgentInfo {
 }
 
 /** What went wrong with a turn, so the panel can say what to do next. */
-/** `SESSION_GONE`: the chat can't go on. Claude Code, Codex or OpenCode no longer has the conversation a reopened chat would continue, or it grew longer than ChatGPT can read. */
+/** `SESSION_GONE`: the chat can't go on. Claude Code, Codex, OpenCode or Gemini no longer has the conversation a reopened chat would continue, or it grew longer than ChatGPT can read. */
 export type AgentErrorCode = "NOT_INSTALLED" | "NOT_SIGNED_IN" | "USAGE_LIMIT" | "PLAN_UNAVAILABLE" | "AGENT_FAILED" | "SESSION_GONE";
 
 /** Events from the backend for one chat, in order. */
@@ -132,8 +132,6 @@ export type AiAbout = "project" | "style";
 interface AgentState {
   agents: AgentInfo[] | null;
   agentsError: string | null;
-  /** Antigravity CLI, which Gemini runs in: installed, and whether Connect put Nuzky into its settings. */
-  gemini: AgentStatus | null;
   agent: AgentId;
   chat: string | null;
   /** How many items came from a reopened chat: their runs can no longer be undone and their choices no longer answered. */
@@ -181,13 +179,15 @@ export function agentName(id: AgentId, agents = useAgent.getState().agents): str
   return id === "chatgpt" ? "ChatGPT" : (agents?.find((a) => a.id === id)?.name ?? { claude: "Claude Code", codex: "Codex", opencode: "OpenCode" }[id]);
 }
 
+/** Gemini's Antigravity CLI takes only text from another app, so it gets no attachments and no frame. */
+export const seesPictures = (agent: AgentId) => agent !== "antigravity";
+
 /** Whether any agent can answer: an installed one, or ChatGPT signed in with its plan allowed. */
 export const anyAgent = () => !!useAgent.getState().agents?.some(usable) || planReady(useChatGpt.getState().status);
 
 export const useAgent = create<AgentState>(() => ({
   agents: null,
   agentsError: null,
-  gemini: null,
   agent: AGENTS.includes(localStorage.getItem(AGENT_KEY) as AgentId) ? (localStorage.getItem(AGENT_KEY) as AgentId) : "claude",
   chat: null,
   pastCount: null,
@@ -224,7 +224,7 @@ const agentApi = {
   save: (chat: string, title: string, items: ChatItem[]) => invoke<void>("agent_chat_save", { chat, title, items }),
 };
 
-/** Tool names as the agent reports them: `mcp__nuzky__get_state` (Claude) or `nuzky.get_state` (Codex). */
+/** Tool names as the agent reports them: `mcp__nuzky__get_state` (Claude) or `nuzky.get_state` (Codex, OpenCode and Gemini). */
 const toolName = (raw: string) => raw.replace(/^mcp__nuzky__/, "").replace(/^nuzky[./]/, "");
 
 /** Bookkeeping calls the user does not need to see as steps. */
@@ -339,26 +339,13 @@ function offered(input: unknown): Omit<Extract<ChatItem, { kind: "options" }>, "
 export async function loadAgents() {
   try {
     void checkChatGpt(false);
-    void loadGemini();
     const agents = await agentApi.list();
     const s = useAgent.getState();
-    // Keep the chosen agent when it is installed, ChatGPT or Gemini; otherwise pick one that is installed, or else ChatGPT.
-    const chosen = s.agent === "chatgpt" || s.agent === "antigravity" ? s.agent : (agents.find((a) => a.id === s.agent && usable(a)) ?? agents.find(usable))?.id;
+    // Keep the chosen agent when it is installed or ChatGPT; otherwise pick one that is installed, or else ChatGPT.
+    const chosen = s.agent === "chatgpt" ? s.agent : (agents.find((a) => a.id === s.agent && usable(a)) ?? agents.find(usable))?.id;
     useAgent.setState({ agents, agentsError: null, agent: chosen ?? "chatgpt" });
   } catch (e) {
     useAgent.setState({ agentsError: plainError(errorText(e)) });
-  }
-}
-
-let geminiLooks = 0;
-/** Looks for Antigravity CLI and reads its settings again. Only the latest look counts. */
-export async function loadGemini() {
-  const look = ++geminiLooks;
-  try {
-    const gemini = await api.agentStatus("antigravity");
-    if (look === geminiLooks) useAgent.setState({ gemini });
-  } catch (e) {
-    useEditor.getState().toast({ kind: "error", text: `Nuzky couldn't look for Antigravity CLI. ${plainError(errorText(e))}` });
   }
 }
 
@@ -473,13 +460,21 @@ async function watchJobs() {
 function promptContext(about: AiAbout, attachments: Attachment[]): PromptContext {
   if (about === "style") return { selection: null, playheadUs: null, frame: false, style: true, thumbnail: false, attachments };
   const { selection, timeUs } = useEditor.getState();
-  const { dropSelection, dropPlayhead, frame, thumbnail } = useAgent.getState();
-  return { selection: dropSelection || selection.length === 0 ? null : [...selection], playheadUs: dropPlayhead ? null : Math.round(timeUs), frame, style: false, thumbnail, attachments };
+  const { dropSelection, dropPlayhead, frame, thumbnail, agent } = useAgent.getState();
+  return {
+    selection: dropSelection || selection.length === 0 ? null : [...selection],
+    playheadUs: dropPlayhead ? null : Math.round(timeUs),
+    frame: frame && seesPictures(agent),
+    style: false,
+    thumbnail,
+    attachments,
+  };
 }
 
 /** Attaches pictures and videos to the draft: files the user chose, or what they pasted. */
 export async function attach(files: (string | File)[]) {
-  const chat = useAgent.getState().chat;
+  const { chat, agent } = useAgent.getState();
+  if (!seesPictures(agent)) return useEditor.getState().toast({ kind: "info", text: `${agentName(agent)} can't see pictures here.` });
   useAgent.setState((s) => ({ attaching: s.attaching + files.length }));
   for (const file of files) {
     try {
@@ -514,7 +509,6 @@ function describeContext(c: PromptContext): string | null {
 /** Why a message cannot be sent right now, or null; `thumbnail`: whether it asks for one. */
 export function sendBlocked(thumbnail = useAgent.getState().thumbnail): string | null {
   const s = useAgent.getState();
-  if (s.agent === "antigravity") return "Gemini works in your terminal, not in this panel. Ask it there";
   if (s.agent === "chatgpt") {
     const { status } = useChatGpt.getState();
     const error = useModels.getState().errors.chatgpt;
@@ -522,6 +516,7 @@ export function sendBlocked(thumbnail = useAgent.getState().thumbnail): string |
     if (!status.plan) return "Allow Nuzky to use your ChatGPT plan first";
     if (!resolved("chatgpt").model) return error ? `Your ChatGPT models didn't load. ${error}` : "Loading your ChatGPT models…";
   } else if (s.agents && !s.agents.find((a) => a.id === s.agent)?.path) return `${agentName(s.agent)} is not installed`;
+  if (!seesPictures(s.agent) && s.attachments.length) return `${agentName(s.agent)} can't see pictures here. Remove them to send`;
   if (s.status !== "idle") return "Wait for the answer, or stop it";
   const last = s.items[s.items.length - 1];
   if (last?.kind === "error" && last.code === "SESSION_GONE") return "Start a new chat to send this";
@@ -614,6 +609,7 @@ export function steerBlocked(): string | null {
   const s = useAgent.getState();
   if (s.status === "stopping") return "Wait until it stops";
   if (s.thumbnail) return "Make a thumbnail waits for the answer, or stop it";
+  if (!seesPictures(s.agent) && s.attachments.length) return `${agentName(s.agent)} can't see pictures here. Remove them to send`;
   // A second would go with the first one's selection and playhead.
   if (s.next || steering) return `${agentName(s.agent)} answers your last message first`;
   return null;

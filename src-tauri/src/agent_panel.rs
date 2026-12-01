@@ -349,7 +349,7 @@ fn new_id() -> String {
 #[tauri::command]
 pub async fn agent_list() -> CmdResult<Vec<AgentInfo>> {
     tauri::async_runtime::spawn_blocking(|| {
-        [AgentId::Claude, AgentId::Codex, AgentId::Opencode].map(nuzky_agent::find).to_vec()
+        [AgentId::Claude, AgentId::Codex, AgentId::Opencode, AgentId::Antigravity].map(nuzky_agent::find).to_vec()
     })
     .await
     .map_err(err)
@@ -529,7 +529,22 @@ pub async fn agent_models(agent: AgentId) -> CmdResult<Vec<AgentModel>> {
             Ok(models)
         }
         AgentId::ChatGpt => chatgpt::chatgpt().models().map_err(err),
-        AgentId::Antigravity => Err("Run Antigravity CLI in your terminal and connect it to Nuzky.".into()),
+        // Without a PATH, as in a turn: signed out, agy would open the browser at Google's sign-in and wait.
+        AgentId::Antigravity => {
+            let failed = "MODELS_FAILED: Couldn't list Gemini's models. Sign in to Antigravity CLI in a terminal, then try again.";
+            let path = nuzky_agent::find(agent).path.ok_or(failed)?;
+            let output = nuzky_agent::run_without_path(&path, &["models"], std::time::Duration::from_secs(15))
+                .map_err(|_| failed)?
+                .ok_or(failed)?;
+            let models: Vec<AgentModel> = nuzky_agent::antigravity_models(&output.stdout)
+                .into_iter()
+                .map(|(slug, display_name)| AgentModel { slug, display_name, efforts: Vec::new(), default_effort: None })
+                .collect();
+            if !output.status.success() || models.is_empty() {
+                return Err(failed.into());
+            }
+            Ok(models)
+        }
     })
     .await
     .map_err(err)?
@@ -768,6 +783,8 @@ fn send(
             .filter_map(|var| std::env::var(var).ok().map(|value| (var.to_owned(), value)))
             .collect();
         env.push((nuzky_mcp::bridge::CONVERSATION_VAR.to_owned(), owner));
+        let tools = if agent == AgentId::Antigravity { nuzky_mcp::tool_list().map_err(err)? } else { Value::Null };
+        let instructions = if agent == AgentId::Antigravity { nuzky_mcp::instructions() } else { String::new() };
         Start::Cli(TurnRequest {
             agent,
             exe,
@@ -777,7 +794,7 @@ fn send(
             effort,
             prompt: message(text, context, &project)?,
             cwd: work_dir(),
-            mcp: McpServer { command: bridge.program.into(), args, env },
+            mcp: McpServer { command: bridge.program.into(), args, env, tools, instructions },
         })
     };
     if panel.cancelled.lock().unwrap().as_deref() == Some(turn.as_str()) {

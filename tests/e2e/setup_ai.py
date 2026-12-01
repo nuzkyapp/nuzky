@@ -106,9 +106,8 @@ def agents(r, home):
     r.check('with no agents installed, all three say Not installed', c and r.s.run("return [...document.querySelectorAll('#setup-panel [role=group]')].map((g) => g.getAttribute('aria-label'))") == ['Claude Code', 'Codex', 'Gemini'], cards(r))
     r.check('each shows its official install command, with Copy and the install guide',
             c and [c[name]['command'] for name in ('Claude Code', 'Codex', 'Gemini')] == INSTALL
-            and all(c[name]['buttons'] == ['Install guide', 'Copy the command'] for name in ('Claude Code', 'Codex'))
-            and c['Gemini']['buttons'] == ['Install guide', 'Details', 'Copy the command'], c)
-    r.check('Gemini says why it runs in a terminal', c and "Google doesn't let other apps run Gemini" in c['Gemini']['text'], c)
+            and all(c[name]['buttons'] == ['Install guide', 'Copy the command'] for name in ('Claude Code', 'Codex', 'Gemini')), c)
+    r.check("Gemini no longer says it can't answer in the AI panel", c and "Google doesn't let other apps run Gemini" not in c['Gemini']['text'], c)
     d = dialog(r)
     r.check('the footer offers Check again before Skip', d and d['buttons'] == ['Check again', 'Skip'], d)
     r.check('Copy for Claude Code', press_button(r, 'Copy the command', f'{BOX} [role=group][aria-label="Claude Code"]'))
@@ -192,9 +191,9 @@ def agents(r, home):
     wait(lambda: not dialog(r), 3)
     r.s.run("window.__nuzky.setup.getState().openSetup()")
     c = wait(lambda: card_says(r, 'Claude Code', 'Connected') and card_says(r, 'Codex', 'Connected')
-             and card_says(r, 'Gemini', 'Antigravity CLI 1.4.3') and cards(r), 30)
+             and card_says(r, 'Gemini', 'Antigravity CLI 1.5.21') and cards(r), 30)
     r.check('opened again, Gemini shows its installed version and offers Connect',
-            c and c['Gemini']['buttons'] == ['Connect', 'Details'], cards(r))
+            c and c['Gemini']['buttons'] == ['Connect'], cards(r))
     r.check('Connect Gemini from the keyboard', press_button(r, 'Connect', f'{BOX} [role=group][aria-label=Gemini]'))
     # "Checking that Gemini sees Nuzky" comes first; how to ask shows once the check passed.
     c = wait(lambda: card_says(r, 'Gemini', 'ask it, for example') and cards(r), 30)
