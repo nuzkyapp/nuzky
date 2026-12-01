@@ -1,3 +1,6 @@
 # Written by src-tauri/src/typescript.rs from the Rust types. LF everywhere, so the test that compares it
 # with the Rust types also passes on Windows checkouts with core.autocrlf.
 src/lib/types.ts linguist-generated=true text eol=lf
+# Nuzky's MCP server builds the agent guide in from this file and splits its topics at LF line ends, so a Windows
+# checkout with core.autocrlf must not turn them into CRLF.
+skills/nuzky-edit/SKILL.md text eol=lf
