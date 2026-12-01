@@ -239,7 +239,7 @@ def layout(r):
         const asset = st.snap.project.assets.find((a) => a.name === 'face-open.png');
         return st.edit({type: 'addPictureInPicture', assetId: asset.id, startUs: 0, durationUs: null}); })()""")
     tone = lambda: r.s.run("""const lane = [...document.querySelectorAll('[data-lane]')].find((l) => l.querySelector('[aria-label^="face-open.png"]'));
-        const tile = lane?.querySelector('span[aria-hidden]');
+        const tile = lane?.querySelector('[data-track-tile]');
         return tile ? getComputedStyle(tile).backgroundColor : null;""")
     r.check("a track holding only a picture shows its tile in the pictures' indigo",
             wait(lambda: tone() == 'rgb(67, 70, 142)', 5), tone())

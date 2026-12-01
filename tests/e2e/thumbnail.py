@@ -498,9 +498,10 @@ def cover_images(r):
     logo.rename(away)
     click(r, '16:9 YouTube', '[aria-label="Cover format"]')
     click(r, '9:16 Cover', '[aria-label="Cover format"]')
-    missing = wait(lambda: (v := r.s.run(LOGO)) and v['alert'] and v, 10)
+    said = 'logo.png is missing. Put the file back where it was, or take the image off the cover.'
+    missing = wait(lambda: (v := r.s.run(LOGO)) and v['alert'] and said in v['alert'] and v, 10) or r.s.run(LOGO)
     r.check('a missing logo file says which, to put it back or to take it off the cover', missing
-            and 'logo.png is missing. Put the file back where it was, or take the image off the cover.' in missing['alert'], missing)
+            and said in (missing['alert'] or ''), missing)
     r.shot('cover-logo-missing')
     away.rename(logo)
     click(r, '16:9 YouTube', '[aria-label="Cover format"]')
