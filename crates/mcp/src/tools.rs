@@ -5,6 +5,8 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
+#[cfg(not(target_os = "ios"))]
+use crate::plugins;
 use anyhow::{Context, Result, anyhow, ensure};
 use base64::{Engine as _, prelude::BASE64_STANDARD};
 use nuzky_analysis::{SceneParams, SilenceParams};
@@ -26,9 +28,7 @@ use rmcp::model::{CallToolResult, ContentBlock};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-use crate::{
-    activity, chapters, inputs, media, params::*, plugins, reels, transcript, translate, vision_models, waveform,
-};
+use crate::{activity, chapters, inputs, media, params::*, reels, transcript, translate, vision_models, waveform};
 
 const PREVIEW_CHARS: usize = 400;
 /// apply_edits leaves out clips longer than this: restyling 117 captions once answered 64 thousand characters,
@@ -307,6 +307,11 @@ impl Backend {
                 let _: TextStyles = parse(arguments)?;
                 crate::caption_styles::text_styles(&state.project.canvas)
             }
+            #[cfg(target_os = "ios")]
+            "list_plugins" | "save_plugin" | "run_plugin" => {
+                anyhow::bail!("PLUGINS_UNAVAILABLE: plugins do not run on this device")
+            }
+            #[cfg(not(target_os = "ios"))]
             "list_plugins" => {
                 let a: ListPlugins = parse(arguments)?;
                 let mut result = json!({"plugins": plugins::list()?, "api": plugins::API});
@@ -315,11 +320,13 @@ impl Backend {
                 }
                 Ok(result)
             }
+            #[cfg(not(target_os = "ios"))]
             "save_plugin" => {
                 let a: SavePlugin = parse(arguments)?;
                 let (script, readme) = (a.script.as_deref(), a.readme.as_deref());
                 Ok(json!({"plugin": plugins::save_with_files(&a.manifest, script, readme, &a.files, &a.effects)?}))
             }
+            #[cfg(not(target_os = "ios"))]
             "run_plugin" => self.run_plugin(parse(arguments)?, state),
             "suggest_options" => {
                 let a: SuggestOptions = parse(arguments)?;
@@ -781,6 +788,7 @@ impl Backend {
         }
     }
 
+    #[cfg(not(target_os = "ios"))]
     fn run_plugin(&self, args: RunPlugin, state: &SessionState) -> Result<Value> {
         let (run, mode) = if args.dry_run {
             (state.open_run.as_ref().map(|run| run.run_id.clone()), plugins::Mode::DryRun)

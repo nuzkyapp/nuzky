@@ -48,17 +48,18 @@ pub unsafe fn keep_vulkan_fp32() {
 /// whisper.cpp lists a Metal device even without one and then crashes allocating the model there, before the CPU
 /// retry.
 pub fn use_gpu() -> bool {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     {
         #[link(name = "Metal", kind = "framework")]
         unsafe extern "C" {
             fn MTLCreateSystemDefaultDevice() -> *mut std::ffi::c_void;
         }
         static METAL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        // The iOS Simulator's Metal lacks what whisper.cpp's kernels use, and the app dies compiling them there.
         // SAFETY: takes no arguments; the default device stays alive for the process, as in whisper.cpp.
-        *METAL.get_or_init(|| !unsafe { MTLCreateSystemDefaultDevice() }.is_null())
+        *METAL.get_or_init(|| !cfg!(target_abi = "sim") && !unsafe { MTLCreateSystemDefaultDevice() }.is_null())
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
     {
         use whisper_rs::whisper_rs_sys as sys;
         static GPU: std::sync::OnceLock<bool> = std::sync::OnceLock::new();

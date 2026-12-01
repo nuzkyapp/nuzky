@@ -15,11 +15,17 @@ mod limits;
 mod media;
 pub mod model_download;
 mod params;
+#[cfg(not(target_os = "ios"))]
 mod plugin_data;
+#[cfg(not(target_os = "ios"))]
 mod plugin_files;
+#[cfg(not(target_os = "ios"))]
 pub mod plugin_gallery;
+#[cfg(not(target_os = "ios"))]
 pub mod plugin_system;
+#[cfg(not(target_os = "ios"))]
 mod plugin_tools;
+#[cfg(not(target_os = "ios"))]
 pub mod plugins;
 pub mod recap;
 pub mod reels;
@@ -436,6 +442,7 @@ impl ServerHandler for Server {
         let text = match request.uri.as_str() {
             "nuzky://guide" => guide(),
             "nuzky://schema" => schema_for!(nuzky_engine::Project).to_value().to_string(),
+            #[cfg(not(target_os = "ios"))]
             "nuzky://plugin-guide" => plugins::GUIDE.to_owned(),
             "nuzky://style" => style().ok_or_else(|| {
                 ErrorData::invalid_params("No EDIT.md yet: Nuzky writes one as it learns from the creator's videos (Your style in the app, or nuzky style learn)", None)

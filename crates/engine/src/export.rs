@@ -615,6 +615,10 @@ fn overlap<T: Send>(
 /// The x265 CRF an HDR export uses above the x264 one of its quality.
 const HEVC_CRF_OFFSET: u8 = 2;
 
+/// The bits per pixel of each frame Apple's hardware encoder, which takes no CRF, writes: about 9 Mbit/s at 1080p
+/// and 30 frames per second.
+const VIDEOTOOLBOX_BITS_PER_PIXEL: f64 = 0.15;
+
 /// An MP4 of H.264 video, or 10-bit HEVC in HLG for HDR, and AAC sound at 48 kHz stereo, written a frame at a time.
 pub(crate) struct Mp4Writer {
     octx: ff::format::context::Output,
@@ -676,7 +680,11 @@ impl Mp4Writer {
         for (name, value) in options.iter().filter(|(name, _)| !name.is_empty()) {
             vopts.set(name, value);
         }
-        vopts.set("crf", &crf.to_string());
+        if vcodec.name().ends_with("_videotoolbox") {
+            venc.set_bit_rate((f64::from(w) * f64::from(h) * f64::from(fps) * VIDEOTOOLBOX_BITS_PER_PIXEL) as usize);
+        } else {
+            vopts.set("crf", &crf.to_string());
+        }
         let venc = venc.open_with(vopts).with_context(|| format!("Opening the {} encoder failed", vcodec.name()))?;
         let vindex = {
             let mut st = octx.add_stream(vcodec)?;
