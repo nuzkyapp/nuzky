@@ -648,6 +648,12 @@ def swipe(phase, x, y, dx=0, dy=0):
     webdriver('POST', '/session/nuzky/nuzky/swipe', {'phase': phase, 'x': x, 'y': y, 'dx': dx, 'dy': dy})
 
 
+def pinch(phase, x, y, magnification=0):
+    """macOS: one step of two fingers pinching on the trackpad at a point of the page, `began`, `changed` by the
+    magnification AppKit reports (0.1 spreads the fingers by a tenth, negative pinches them together), or `ended`."""
+    webdriver('POST', '/session/nuzky/nuzky/pinch', {'phase': phase, 'x': x, 'y': y, 'magnification': magnification})
+
+
 def close_window(d=None, title=None):
     """Closes the app window, or on Linux the window with this title, like the title-bar button."""
     if MACOS:

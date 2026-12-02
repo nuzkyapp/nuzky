@@ -56,7 +56,9 @@ unsafe extern "C" {
         x: i32,
         z: i32,
     ) -> *mut CGEvent;
+    fn CGEventCreate(source: *const c_void) -> *mut CGEvent;
     fn CGEventSetIntegerValueField(event: *mut CGEvent, field: u32, value: i64);
+    fn CGEventSetDoubleValueField(event: *mut CGEvent, field: u32, value: f64);
     fn CGEventSetLocation(event: *mut CGEvent, location: NSPoint);
     fn CGMainDisplayID() -> u32;
     fn CGDisplayBounds(display: u32) -> NSRect;
@@ -65,6 +67,13 @@ unsafe extern "C" {
 // CoreGraphics' CGEventField numbers.
 const SCROLL_WHEEL_EVENT_IS_CONTINUOUS: u32 = 88;
 const SCROLL_WHEEL_EVENT_SCROLL_PHASE: u32 = 99;
+// The window server's private gesture fields, as trackpad gesture synthesizers use them.
+const EVENT_TYPE: u32 = 55;
+const GESTURE_HID_TYPE: u32 = 110;
+const GESTURE_ZOOM_VALUE: u32 = 113;
+const GESTURE_PHASE: u32 = 132;
+const GESTURE_EVENT: i64 = 29;
+const HID_ZOOM: i64 = 8;
 
 #[link(name = "CoreFoundation", kind = "framework")]
 unsafe extern "C" {
@@ -283,6 +292,7 @@ fn handle(app: &tauri::AppHandle, method: &str, path: &str, body: &Value) -> Res
         ("POST", "nuzky/keys") => keys(&window, serde_json::from_value(body["keys"].clone())?),
         ("POST", "nuzky/pointer") => pointer(&window, body),
         ("POST", "nuzky/swipe") => swipe(&window, body),
+        ("POST", "nuzky/pinch") => pinch(&window, body),
         ("GET", "alert/text") => on_main(&window, |_, ns_window| {
             let sheet = sheet(ns_window)?;
             Ok(json!(sheet_text(&sheet)))
@@ -523,6 +533,40 @@ fn swipe(window: &WebviewWindow, body: &Value) -> Result<Value> {
         ensure!((got.x - at.x).abs() < 0.5 && (got.y - at.y).abs() < 0.5, "the swipe landed at {got:?}, not {at:?}");
         // Straight to the view under the fingers, as `pointer` does.
         content.hitTest(at).context("nothing is under the pointer")?.scrollWheel(&event);
+        Ok(Value::Null)
+    })
+}
+
+/// One step of two fingers pinching on a trackpad at a point of the page: `began`, `changed` by `magnification`,
+/// as AppKit reports it (0.1 spreads the fingers by a tenth), or `ended`.
+fn pinch(window: &WebviewWindow, body: &Value) -> Result<Value> {
+    let (x, y) = (body["x"].as_f64().context("x")?, body["y"].as_f64().context("y")?);
+    let magnification = body["magnification"].as_f64().unwrap_or(0.0);
+    let phase = match body["phase"].as_str() {
+        Some("began") => 1,
+        Some("changed") => 2,
+        Some("ended") => 4,
+        phase => bail!("no pinch phase {phase:?}"),
+    };
+    on_main(window, move |_, ns_window| {
+        let content = ns_window.contentView().context("the window has no content")?;
+        let at = NSPoint::new(x, content.frame().size.height - y);
+        let event = unsafe {
+            let cg = CGEventCreate(std::ptr::null());
+            ensure!(!cg.is_null(), "making a pinch event");
+            CGEventSetIntegerValueField(cg, EVENT_TYPE, GESTURE_EVENT);
+            CGEventSetIntegerValueField(cg, GESTURE_HID_TYPE, HID_ZOOM);
+            CGEventSetDoubleValueField(cg, GESTURE_ZOOM_VALUE, magnification);
+            CGEventSetIntegerValueField(cg, GESTURE_PHASE, phase);
+            CGEventSetLocation(cg, NSPoint::new(at.x, CGDisplayBounds(CGMainDisplayID()).size.height - at.y));
+            let event: Option<Retained<NSEvent>> = msg_send![class!(NSEvent), eventWithCGEvent: cg];
+            CFRelease(cg.cast());
+            event.context("making a pinch event")?
+        };
+        ensure!(event.r#type() == NSEventType::Magnify, "AppKit made a {:?} event, not a pinch", event.r#type());
+        let got = event.magnification();
+        ensure!((got - magnification).abs() < 1e-6, "the pinch carries {got}, not {magnification}");
+        content.hitTest(at).context("nothing is under the pointer")?.magnifyWithEvent(&event);
         Ok(Value::Null)
     })
 }
