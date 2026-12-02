@@ -31,7 +31,7 @@ export function Markdown({ text }: { text: string }) {
       const head = cells(line);
       const align = cells(lines[i + 1]).map((d) => (d.endsWith(":") ? (d.startsWith(":") ? "text-center" : "text-right") : "text-left"));
       const rows: string[][] = [];
-      for (i += 2; i < lines.length && lines[i].includes("|"); i++) rows.push(cells(lines[i]));
+      for (i += 2; i < lines.length && lines[i].includes("|") && !ITEM.test(lines[i]); i++) rows.push(cells(lines[i]));
       const oneLine = head.map((h, c) => [h, ...rows.map((r) => r[c] ?? "")].every((t) => t.length <= 16));
       const cell = (c: number) => `pr-3 align-top last:pr-0 ${align[c]} ${oneLine[c] ? "whitespace-nowrap" : ""}`;
       blocks.push(

@@ -1322,8 +1322,9 @@ def ai_panel(r):
     send(r, 'Sum up the savings as a table')
     table = wait(lambda: idle(r) and r.s.run(TABLE), 15)
     r.check('a table in an answer is a table under its paragraph, with its cells, bold and code drawn, an escaped pipe kept, '
-            'short rows filled, the numbers aligned right, short columns on one line and no scrolling in the panel', table and table['blocks'] == [
-                'Doporučená varianta: −19,4 s.\nVšechny příběhy zůstanou | i grafiky.', 'table', 'Bez vtipu vyjde video na 2:59,3.']
+            'short rows filled, a bullet right under it left a bullet, the numbers aligned right, short columns on one line and no scrolling in the panel',
+            table and table['blocks'] == ['Doporučená varianta: −19,4 s.\nVšechny příběhy zůstanou | i grafiky.', 'table',
+                                          'Titulek Before | After zůstane', 'Bez vtipu vyjde video na 2:59,3.']
             and table['head'] == ['Čas', 'Co vypadne', 'Ušetří']
             and table['rows'] == [['0:09', '"Chápete? Jakože... sám Altman, Sam. haha." (vtip v černobílé)', '4,1 s'],
                                   ['0:40', 'Altman okamžitě napsal, že se budou muset zpoplatnit', '5,0 s'],

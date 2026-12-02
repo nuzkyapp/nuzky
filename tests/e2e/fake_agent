@@ -16,8 +16,8 @@ stream-json user messages from stdin while it works; Codex and OpenCode read one
              is at $NUZKY_WEB_TEST_URL/acme: searches, imports the page and then its first picture, reads the colours
              with inspect_image, puts the logo in from 2 s for 3 s and recolours the Captions track in one run
   "numbered list"  answers with loose Markdown lists: numbered from 1, numbered on from 4, and bullets
-  "as a table"  answers with a Markdown table right under a paragraph, with aligned columns, bold, code, an escaped pipe
-             and short rows
+  "as a table"  answers with a Markdown table right under a paragraph, with aligned columns, bold, code, an escaped pipe,
+             short rows and a bullet with a pipe right under it
   "link the file"  answers with Markdown links to a file with spaces in its name, to a missing file and to a web page
   "odd links"  answers with links to a network share, as a path and as a file:// URL, and to a file with brackets in its name
   "work as reels"  (Find reels) proposes four reels of at least 15 s from the transcript
@@ -921,7 +921,7 @@ elif 'as a table' in message:
         '| 0:09 | "Chápete? Jakože... sám Altman, Sam. haha." (vtip v černobílé) | 4,1 s |\n'
         '| 0:40 | Altman okamžitě napsal, že se budou muset **zpoplatnit** | 5,0 s |\n'
         '| celé video | 3 delší pauzy zkrácené na `190 ms` a\\|b |\n'
-        '3:01 | jen dvě buňky\n\nBez vtipu vyjde video na 2:59,3.')
+        '3:01 | jen dvě buňky\n- Titulek `Before | After` zůstane\n\nBez vtipu vyjde video na 2:59,3.')
 elif 'steer me' in message and not (CODEX or OPENCODE):
     clip = call('get_state', {})['tracks'][0]['clips'][0]
     run = call('begin_run', {'label': 'Steerable edit'})['run_id']
