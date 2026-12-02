@@ -1,7 +1,7 @@
 import json, statistics, subprocess, time
 
 from e2e.ducking import RATE, TONE, WINDOW, decode, tone_levels
-from e2e.harness import FIXTURES, MACOS, Bridge, changed_share, export, flow, preview_brightness, preview_crop, preview_rect, preview_redraw, settled, wait, webdriver
+from e2e.harness import FIXTURES, MACOS, Bridge, changed_share, export, flow, pinch, preview_brightness, preview_crop, preview_rect, preview_redraw, settled, wait, webdriver
 
 # Presses what is under the middle of a fade dot of a clip and drags it `arguments[2]` px along the timeline, without
 # letting go.
@@ -67,6 +67,11 @@ const el = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2)
 for (let i = 0; i < arguments[2]; i++) el.dispatchEvent(new WheelEvent('wheel', {bubbles: true, cancelable: true,
   ctrlKey: true, deltaY: arguments[1], clientX: b.left + b.width / 2, clientY: b.top + b.height / 2}));
 return window.__nuzky.store.getState().zoom;"""
+# The middle of the clip `arguments[0]`, and from now on a count of the Ctrl + wheel events the page gets.
+PINCH_AT = """window.__wheels = 0;
+if (!window.__countingWheels) { window.__countingWheels = true; addEventListener('wheel', (e) => e.ctrlKey && window.__wheels++, true); }
+const b = document.querySelector(`[data-clip-id='${arguments[0]}']`).getBoundingClientRect();
+return [b.left + b.width / 2, b.top + b.height / 2];"""
 # Clicks the middle of a clip with the modifier keys in `arguments[1]`.
 CLICK_CLIP = """const b = document.querySelector(`[data-clip-id='${arguments[0]}']`).getBoundingClientRect();
 const at = (type) => new PointerEvent(type, Object.assign({bubbles: true, button: 0, pointerId: 1,
@@ -101,8 +106,25 @@ def edit(r):
     r.check('clips sit back to back on the main track', clips[1]['startUs'] == clips[0]['startUs'] + clips[0]['durationUs'], clips)
     r.check('both clips get thumbnails', wait(lambda: len(r.state()['thumbs']) == 2), r.state()['thumbs'])
     r.s.run('window.__nuzky.store.getState().setZoom(60)')
+    if MACOS:
+        zoom = lambda: r.s.run('return window.__nuzky.store.getState().zoom')
+        for step, what in ((0.05, 'spreading two fingers on the trackpad zooms the timeline in as far as they spread'),
+                           (-0.05, 'pinching them together zooms it out as far')):
+            before = zoom()
+            x, y = r.s.run(PINCH_AT, clips[0]['id'])
+            pinch('began', x, y)
+            for _ in range(10):
+                pinch('changed', x, y, step)
+                time.sleep(0.016)
+            pinch('ended', x, y)
+            wait(lambda: r.s.run('return window.__wheels') >= 10, 5, 0.05)
+            fingers, timeline = (1 + step) ** 10, zoom() / before
+            r.check(what, abs(timeline / fingers - 1) < 0.05, {'fingers': fingers, 'timeline': timeline})
+            if step > 0:
+                r.shot('pinched-in')
+        r.s.run('window.__nuzky.store.getState().setZoom(60)')
     pinched = r.s.run(WHEEL, clips[0]['id'], -3, 20)
-    r.check('a touchpad pinch zooms the timeline in proportion to the gesture', 75 < pinched < 90, pinched)
+    r.check('a touchpad pinch zooms the timeline in proportion to the gesture', 100 < pinched < 120, pinched)
     notch = r.s.run(WHEEL, clips[0]['id'], -100, 1)
     r.check('one mouse wheel notch zooms by 15 %', abs(notch - pinched * 1.15) < 0.01, [pinched, notch])
     r.s.run('window.__nuzky.store.getState().setZoom(60)')
