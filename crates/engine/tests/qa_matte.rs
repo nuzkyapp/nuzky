@@ -74,8 +74,8 @@ fn phone_video(dir: &Path, name: &str, seconds: u32) -> std::path::PathBuf {
 
 /// Bright cells in the left half of the upright picture are the person, so a picture the model gets the wrong
 /// way round, or a matte turned back wrong, cuts out another part of the square.
-fn stand_in(rgba: &[u8]) -> anyhow::Result<Vec<f32>> {
-    let n = matte::SIDE as usize;
+fn stand_in(rgba: &[u8], (width, _): (u32, u32), _first: bool) -> anyhow::Result<Vec<f32>> {
+    let n = width as usize;
     Ok(rgba
         .as_chunks::<4>()
         .0
@@ -254,9 +254,9 @@ fn only_the_chunks_clips_show_are_made_and_every_frame_finds_its_matte() {
             &cache,
             &asset,
             &chunks,
-            &mut |rgba| {
+            &mut |rgba, size, first| {
                 decoded += 1;
-                stand_in(rgba)
+                stand_in(rgba, size, first)
             },
             &mut |_| Ok(()),
         )

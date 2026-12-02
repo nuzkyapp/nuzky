@@ -68,9 +68,9 @@ def link_person_model(r):
     models = r.work / 'data/nuzky/models'
     models.mkdir(parents=True, exist_ok=True)
     try:
-        os.link(MODELS / 'selfie-segmenter.onnx', models / 'selfie-segmenter.onnx')
+        os.link(MODELS / 'rvm-mobilenetv3.onnx', models / 'rvm-mobilenetv3.onnx')
     except OSError:
-        shutil.copy(MODELS / 'selfie-segmenter.onnx', models / 'selfie-segmenter.onnx')
+        shutil.copy(MODELS / 'rvm-mobilenetv3.onnx', models / 'rvm-mobilenetv3.onnx')
 
 
 def set_background(r, clip_id, background):
@@ -173,7 +173,7 @@ def background(r):
     still = np.abs(luma[1:] - luma[:-1]) < 4
     band = edge & still
     flicker = float(np.abs(alpha[1:] - alpha[:-1])[band].mean())
-    r.check('the edge around her holds still where the picture does', flicker < 0.06, {'flicker': round(flicker, 4), 'samples': int(band.sum())})
+    r.check('the edge around her holds still where the picture does', flicker < 0.03, {'flicker': round(flicker, 4), 'samples': int(band.sum())})
     engine = r.work / 'engine-green.png'
     subprocess.run([str(CLI), 'frame', str(r.saved_project()), '4.0', str(engine), '720'], env=r.env, check=True, capture_output=True)
     exported = r.work / 'export-green.png'

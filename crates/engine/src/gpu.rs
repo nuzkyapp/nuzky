@@ -313,34 +313,9 @@ fn sample_straight(t: texture_2d<f32>, uv: vec2<f32>) -> vec4<f32> {
     return mix(mix(texels[0], texels[1], f.x), mix(texels[2], texels[3], f.x), f.y);
 }
 
-// Cubic B-spline weights of the four texels around a point `t` past the second one.
-fn bspline(t: f32) -> vec4<f32> {
-    let t2 = t * t;
-    let t3 = t2 * t;
-    return vec4<f32>(1.0 - 3.0 * t + 3.0 * t2 - t3, 4.0 - 6.0 * t2 + 3.0 * t3, 1.0 + 3.0 * t + 3.0 * t2 - 3.0 * t3, t3) / 6.0;
-}
-
-// How much of the person covers `uv`. The matte is a coarse grid of probabilities: a cubic B-spline over it
-// gives a smooth outline with no corners at the cells, and the smoothstep makes it a clean edge a few pixels wide.
-fn person(uv: vec2<f32>, smooth_outline: bool) -> f32 {
-    let size = vec2<i32>(textureDimensions(matte_tex));
-    let p = uv * vec2<f32>(size) - 0.5;
-    let i = vec2<i32>(floor(p));
-    let f = fract(p);
-    var a = 0.0;
-    if smooth_outline {
-        let wx = bspline(f.x);
-        let wy = bspline(f.y);
-        for (var y = 0; y < 4; y += 1) {
-            for (var x = 0; x < 4; x += 1) {
-                a += wx[x] * wy[y] * textureLoad(matte_tex, clamp(i + vec2<i32>(x - 1, y - 1), vec2<i32>(0), size - 1), 0).a;
-            }
-        }
-    } else {
-        a = sample_straight(matte_tex, uv).a;
-    }
-    // The model is unsure about hair and a bun behind the head; leaning towards the person keeps them.
-    return smoothstep(0.15, 0.6, a);
+// How much of the person covers `uv`: the matte's alpha, at about the frame's own size, filtered between its pixels.
+fn person(uv: vec2<f32>) -> f32 {
+    return sample_straight(matte_tex, uv).a;
 }
 
 // The fill behind the person at a point, premultiplied.
@@ -385,7 +360,7 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
                 var tap = sample_premultiplied(in.uv + offset);
                 if matte {
                     // A blur transition blurs the finished picture, so no part of the room shows around the person.
-                    let a = person(in.uv + offset, false);
+                    let a = person(in.uv + offset);
                     let fill = fill_at(in.uv + offset, in.layer_uv + offset) * (1.0 - a);
                     tap *= a;
                     if picked {
@@ -398,7 +373,7 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
             }
         }
     } else if matte {
-        person_a = person(in.uv, true);
+        person_a = person(in.uv);
         if layer.matte.x < 1.5 {
             // The blurred footage is the clip's own picture: tone mapped and adjusted with the person.
             c = c * person_a + fill_at(in.uv, in.layer_uv) * (1.0 - person_a);

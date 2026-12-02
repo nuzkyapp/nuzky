@@ -60,10 +60,19 @@ pub const BLENDSHAPES: Model = Model {
 /// MediaPipe Selfie Segmenter, Apache-2.0, converted from TFLite by scripts/convert-mediapipe.py.
 pub const SELFIE: Model = Model {
     file: "selfie-segmenter.onnx",
-    label: "person outline",
+    label: "person finder",
     url: "https://raw.githubusercontent.com/tomasmach/nuzky-models/a4f7e3c99e0b1b971d69595a1c3efb64fbc18730/selfie-segmenter.onnx",
     size: 445_668,
     sha256: "7759b1df460279b03bb39813ee1cec7bc3a1a4be38006e98ddd48294c92bd9f4",
+};
+
+/// Robust Video Matting with MobileNetV3, GPL-3.0, as its authors exported it to ONNX at release v1.0.0.
+pub const MATTING: Model = Model {
+    file: "rvm-mobilenetv3.onnx",
+    label: "person outline",
+    url: "https://github.com/PeterL1n/RobustVideoMatting/releases/download/v1.0.0/rvm_mobilenetv3_fp32.onnx",
+    size: 14_975_696,
+    sha256: "88d4531297118f595bf2fd60f6f566aec2e559393802d1f436c380f0cbbd2828",
 };
 
 /// BiRefNet_lite, MIT, exported by scripts/convert-birefnet.py with native `DeformConv`: the
@@ -127,12 +136,12 @@ pub const SCENE: &[Model] = &[FLORENCE_VISION, FLORENCE_EMBED, FLORENCE_ENCODER,
 /// What choosing thumbnail frames reads.
 pub const FRAMES: &[Model] = &[YUNET, FACE_MESH, BLENDSHAPES, SELFIE];
 /// What cutting the person out of every frame for a clip's background reads.
-pub const BACKGROUND: &[Model] = &[SELFIE];
+pub const BACKGROUND: &[Model] = &[MATTING];
 /// What following a face to reframe clips reads.
 pub const REFRAME: &[Model] = &[YUNET];
 /// What masking the subject reads.
 pub const MASK: &[Model] = &[YUNET, BIREFNET];
-pub const ALL: &[Model] = &[YUNET, FACE_MESH, BLENDSHAPES, SELFIE, BIREFNET];
+pub const ALL: &[Model] = &[YUNET, FACE_MESH, BLENDSHAPES, SELFIE, MATTING, BIREFNET];
 
 pub fn missing(models: &[Model], dir: &Path) -> Vec<Model> {
     models.iter().filter(|model| !model.installed(dir)).copied().collect()

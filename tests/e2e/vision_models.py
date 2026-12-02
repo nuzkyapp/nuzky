@@ -120,7 +120,7 @@ def vision_models(r):
             return p && {{title: p.querySelector('h3').textContent, text: p.innerText,
                           buttons: [...document.querySelectorAll('{BOX} footer button:not([data-sample])')].map((b) => b.textContent.trim())}};""")
         s = wait(lambda: (s := step()) and 'MB' in s['text'] and s, 10)
-        r.check('the step offers what is left, 189 MB', s and s['title'] == 'Face and person models' and s['buttons'][0] == 'Download 189 MB', s)
+        r.check('the step offers what is left, 204 MB', s and s['title'] == 'Face and person models' and s['buttons'][0] == 'Download 204 MB', s)
         time.sleep(0.4)
         r.shot('setup')
         r.s.run(f"[...document.querySelectorAll('{BOX} footer button')].find((b) => b.textContent.startsWith('Download')).click()")

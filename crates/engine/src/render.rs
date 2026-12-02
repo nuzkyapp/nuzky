@@ -11,7 +11,7 @@ use anyhow::{Result, bail};
 use crate::color::{self, Lut3d};
 use crate::effects::{max_animation_scale, source_time, transform_at, transition_at, transition_window};
 use crate::gpu::{ClipColor, Draw, EffectPass, Fill, Gpu, GpuFault, Image, Layer, Mask, Matte, Texels};
-use crate::matte::{Mattes, SIDE};
+use crate::matte::Mattes;
 use crate::media::{RgbaFrame, Transfer, VideoDecoder, decode_size, file_key, orient};
 use crate::model::{
     Adjust, Asset, AssetKind, Background, Clip, ClipContent, Crop, Lut, MAX_BORDER_WIDTH, MAX_CLIP_EFFECTS, Project,
@@ -1000,7 +1000,7 @@ impl Renderer {
                 }
             }
         };
-        Ok(Some(Box::new(Matte { alpha: Image::new(SIDE, SIDE, alpha), fill })))
+        Ok(Some(Box::new(Matte { alpha, fill })))
     }
 
     /// Forgets the decoded images `project` no longer shows behind a person or on a cover. The images on covers stay
@@ -1158,9 +1158,9 @@ pub(crate) fn small_image(image: &Image, radius: usize) -> Image {
 }
 
 /// The frame blurred with its person left out: each part of the blur averages only what is around the person,
-/// so the room fills in behind them instead of a halo of their colours. `matte` is `SIDE` × `SIDE` RGBA over the
-/// frame with the person in alpha.
-fn behind_person(image: &Image, matte: &[u8], radius: usize) -> Image {
+/// so the room fills in behind them instead of a halo of their colours. `matte` is RGBA over the whole frame with
+/// the person in alpha.
+fn behind_person(image: &Image, matte: &Image, radius: usize) -> Image {
     shrink_blur(image, BEHIND_SIZE, radius, 1.0, Some(matte), BEHIND_SAMPLES)
 }
 
@@ -1172,18 +1172,18 @@ fn shrink_blur(
     size: f32,
     radius: usize,
     brightness: f32,
-    matte: Option<&[u8]>,
+    matte: Option<&Image>,
     samples: usize,
 ) -> Image {
     let scale = (size / image.width.max(image.height) as f32).min(1.0);
     let w = (image.width as f32 * scale).round().max(1.0) as usize;
     let h = (image.height as f32 * scale).round().max(1.0) as usize;
     let (sw, sh) = (image.width as usize, image.height as usize);
-    // The matte cell over each source column and row, and the weight of each matte value: the person still counts
+    // The matte pixel over each source column and row, and the weight of each matte value: the person still counts
     // a little, so a part of the blur they cover whole is not left empty.
-    let n = SIDE as usize;
+    let (mw, mh) = matte.map_or((1, 1), |m| (m.width as usize, m.height as usize));
     let (cols, rows): (Vec<usize>, Vec<usize>) =
-        ((0..sw).map(|x| x * n / sw).collect(), (0..sh).map(|y| y * n / sh).collect());
+        ((0..sw).map(|x| x * mw / sw).collect(), (0..sh).map(|y| y * mh / sh).collect());
     let weights: [f32; 256] = std::array::from_fn(|a| 1.0 - a as f32 / 255.0 * (1.0 - 1.0 / 64.0));
     // Each channel of a texel, 0 to 255.
     let texel = |i: usize| -> [f32; 4] {
@@ -1210,7 +1210,7 @@ fn shrink_blur(
                 for sx in (x0..x1.max(x0 + 1)).step_by(step_x) {
                     let src = texel(sy * sw + sx);
                     let alpha = src[3];
-                    let weight = matte.map_or(1.0, |m| weights[m[(rows[sy] * n + cols[sx]) * 4 + 3] as usize]);
+                    let weight = matte.map_or(1.0, |m| weights[m.data[(rows[sy] * mw + cols[sx]) * 4 + 3] as usize]);
                     for c in 0..3 {
                         sum[c] += src[c] * alpha * weight;
                     }

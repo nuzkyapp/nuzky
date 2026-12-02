@@ -3,14 +3,14 @@
 //! share it. A clip with a background (`model::Background`) draws the person over its fill with it, in the
 //! preview and in export alike.
 //!
-//! A matte covers the whole frame in the file's stored orientation on the person model's own 256 × 256 grid,
-//! so the GPU samples it with the frame's texture coordinates. Files are cut into chunks of 2 s of source time
-//! and only the chunks clips show are made: a long take cut down to a minute costs a minute. A frame is looked
-//! up by the time the decoder gave it, so a preview proxy, which keeps the original's frame times, finds the
-//! same mattes as export. Making them needs a person model, which this crate does not run: the caller passes
-//! one in (`nuzky_vision::matte`).
+//! A matte covers the whole frame in the file's stored orientation, at the frame's own size up to `LONG_SIDE`, so
+//! the GPU samples it with the frame's texture coordinates. Files are cut into chunks of 2 s of source time and only
+//! the chunks clips show are made: a long take cut down to a minute costs a minute. A frame is looked up by the time
+//! the decoder gave it, so a preview proxy, which keeps the original's frame times, finds the same mattes as export.
+//! Making them needs a person model, which this crate does not run: the caller passes one in
+//! (`nuzky_vision::matte`).
 
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -19,25 +19,26 @@ use anyhow::{Context as _, Result, bail};
 
 use crate::audio::lock_cache;
 use crate::effects::{source_time, transition_window};
-use crate::gpu::texture_uv;
+use crate::gpu::{Image, texture_uv};
 use crate::media::{VideoDecoder, file_key};
 use crate::model::{Asset, AssetKind, ClipContent, Project, TrackKind};
 use ffmpeg_next as ff;
 
 /// Raised whenever mattes are made differently, so ones made before are made again.
-pub const MATTE_VERSION: &str = "m1";
-/// Side of the grid, the person model's input and output.
-pub const SIDE: u32 = 256;
+pub const MATTE_VERSION: &str = "m2";
+/// The longer side of a matte at most: about the size the preview shows a clip at, and half of a 1080p export's,
+/// which the GPU's filtering fills in smoothly.
+pub const LONG_SIDE: u32 = 960;
 const CHUNK_US: i64 = 2_000_000;
-/// Frames on each side of a frame its matte is smoothed over.
-const RADIUS: usize = 3;
-/// Decoded around a run of chunks, so the frames at its edges have neighbours to smooth with.
+/// Decoded before a run of chunks, so the model has seen the person before the first frame it keeps.
 const CONTEXT_US: i64 = 300_000;
 /// Most frames a chunk can hold: 2 s at 240 fps, with room for odd timestamps.
 const MAX_FRAMES: usize = 1024;
 const MAGIC: &[u8; 4] = b"NZM1";
 /// How far after its own chunk a held frame is looked for: an hour of video without a new frame.
 const MAX_HELD_CHUNKS: i64 = 1800;
+/// Chunks a renderer keeps read, each a second or two of mattes.
+const KEPT_CHUNKS: usize = 8;
 
 fn chunk_of(t_us: i64) -> i64 {
     t_us.max(0) / CHUNK_US
@@ -92,8 +93,15 @@ pub fn missing(cache_dir: &Path, project: &Project) -> Vec<(Asset, BTreeSet<i64>
         .collect()
 }
 
-/// The person model: an upright `SIDE` × `SIDE` RGBA frame in, the probability of a person in each cell out.
-pub type Segment<'a> = dyn FnMut(&[u8]) -> Result<Vec<f32>> + 'a;
+/// The person model: the upright RGBA frames of a stretch of the file in order, with their width and height and
+/// whether the frame starts the stretch; the person's alpha, 0..1, in each pixel out.
+pub type Segment<'a> = dyn FnMut(&[u8], (u32, u32), bool) -> Result<Vec<f32>> + 'a;
+
+/// The size of the mattes of a frame stored at `width` × `height`.
+fn matte_size((width, height): (u32, u32)) -> (u32, u32) {
+    let scale = (LONG_SIDE as f32 / width.max(height).max(1) as f32).min(1.0);
+    ((width as f32 * scale).round().max(2.0) as u32, (height as f32 * scale).round().max(2.0) as u32)
+}
 
 /// Makes the `chunks` of `asset`'s matte that are not made yet, from the file itself, whose frames export shows.
 /// Other callers for the same file wait for this one. An error from `progress` stops it and leaves no unfinished
@@ -127,19 +135,20 @@ pub fn prepare(
     } else {
         runs.iter().map(|(a, b)| (b - a + 1) as f64 * CHUNK_US as f64 / 1e6 * fps).sum::<f64>().max(1.0)
     };
-    let n = SIDE as usize;
-    let upright = upright_cells(n, asset);
+    let size = matte_size(decoder.source_size());
+    let (upright, shown) = upright_pixels(size, asset);
     let mut done = 0.0;
     for (first, last) in runs {
         let (start, end) = (first * CHUNK_US, (last + 1) * CHUNK_US);
-        let mut writer = ChunkWriter { dir: cache_dir, key: &key, current: first, frames: Vec::new(), held: None };
-        let mut window = Window::default();
+        let mut writer =
+            ChunkWriter { dir: cache_dir, key: &key, size, current: first, frames: Vec::new(), held: None };
         if !decoder.is_image() {
             decoder.seek((start - CONTEXT_US).max(0))?;
         }
         // The frame waiting to be looked at. A decoder shows the last of frames at one time, and the last frame before
         // the run is the one shown at its start, so a later frame at the same time, or before the context, takes its place.
         let mut pending: Option<(i64, ff::frame::Video)> = None;
+        let mut fresh = true;
         loop {
             let next = if decoder.is_image() && pending.is_some() { None } else { decoder.next_frame()? };
             if let (Some((t, _)), Some((waiting, _))) = (&next, &pending) {
@@ -158,26 +167,22 @@ pub fn prepare(
                 }
                 continue;
             };
-            let small = decoder.convert(&frame, t, SIDE, SIDE)?;
+            let small = decoder.convert(&frame, t, size.0, size.1)?;
             let pixels = small.data.as_chunks::<4>().0;
-            let person = segment(upright.iter().flat_map(|&cell| pixels[cell]).collect::<Vec<u8>>().as_slice())?;
-            anyhow::ensure!(person.len() == n * n, "The person model gave {} cells", person.len());
-            let mut alpha = vec![0.0; n * n];
-            for (&cell, &p) in upright.iter().zip(&person) {
-                alpha[cell] = p;
+            let picture: Vec<u8> = shown.iter().flat_map(|&i| pixels[i]).collect();
+            let person = segment(&picture, upright, fresh)?;
+            fresh = false;
+            anyhow::ensure!(person.len() == shown.len(), "The person model gave {} pixels", person.len());
+            let mut alpha = vec![0; shown.len()];
+            for (&i, &p) in shown.iter().zip(&person) {
+                alpha[i] = (p * 255.0).round().clamp(0.0, 255.0) as u8;
             }
-            let item = Item { t, luma: luma(pixels, n), alpha };
-            for (t, alpha) in window.push(item) {
-                writer.add(t, &alpha, last)?;
-            }
+            writer.add(t, &alpha, last)?;
             done += 1.0;
             progress((done / total).min(1.0) as f32)?;
-            if pending.as_ref().is_some_and(|(t, _)| *t >= end + CONTEXT_US) {
+            if pending.as_ref().is_some_and(|(t, _)| *t >= end) {
                 break;
             }
-        }
-        for (t, alpha) in window.finish() {
-            writer.add(t, &alpha, last)?;
         }
         // Chunks past the last frame are written empty, so nothing waits for them again.
         while writer.current <= last {
@@ -187,125 +192,27 @@ pub fn prepare(
     Ok(())
 }
 
-struct Item {
-    t: i64,
-    luma: Vec<u8>,
-    alpha: Vec<f32>,
-}
-
-/// The frames around the next one to finish.
-#[derive(Default)]
-struct Window {
-    items: VecDeque<Item>,
-    /// Index in `items` of the next frame to finish.
-    next: usize,
-}
-
-impl Window {
-    /// Adds a frame; gives back the frames that now have every neighbour they are smoothed with.
-    fn push(&mut self, item: Item) -> Vec<(i64, Vec<f32>)> {
-        self.items.push_back(item);
-        let mut out = Vec::new();
-        while self.next < self.items.len() && self.items.len() - 1 - self.next >= RADIUS {
-            out.push(self.finish_next());
-        }
-        out
-    }
-
-    fn finish(&mut self) -> Vec<(i64, Vec<f32>)> {
-        let mut out = Vec::new();
-        while self.next < self.items.len() {
-            out.push(self.finish_next());
-        }
-        out
-    }
-
-    fn finish_next(&mut self) -> (i64, Vec<f32>) {
-        let items: Vec<&Item> = self.items.iter().collect();
-        let out = (items[self.next].t, smooth(&items, self.next));
-        self.next += 1;
-        if self.next > RADIUS {
-            self.items.pop_front();
-            self.next -= 1;
-        }
-        out
-    }
-}
-
-/// How far apart in time, in frames, and in brightness, in 0..1, neighbours still count.
-const SIGMA_FRAMES: f32 = 2.0;
-const SIGMA_LUMA: f32 = 8.0 / 255.0;
-
-/// Each cell of `frames[centre]` averaged with its neighbours in time, weighted by how near they are and how
-/// alike the picture is there: where the picture stands still the model's frame-to-frame jitter of the edge
-/// goes, where it moved each frame keeps its own outline, so nothing trails behind a moving person.
-fn smooth(frames: &[&Item], centre: usize) -> Vec<f32> {
-    let me = frames[centre];
-    let near: Vec<f32> = (0..frames.len())
-        .map(|k| {
-            let dt = k as f32 - centre as f32;
-            (-(dt * dt) / (2.0 * SIGMA_FRAMES * SIGMA_FRAMES)).exp()
+/// The upright size of a frame stored at `size`, and for each of its pixels the stored pixel it shows: the way the
+/// asset is shown, its rotation and then its mirroring, as `texture_uv` samples it.
+fn upright_pixels((w, h): (u32, u32), asset: &Asset) -> ((u32, u32), Vec<usize>) {
+    let (uw, uh) = if asset.rotation % 180 == 90 { (h, w) } else { (w, h) };
+    let (w, h) = (w as usize, h as usize);
+    let shown = (0..uw as usize * uh as usize)
+        .map(|i| {
+            let (x, y) = (i % uw as usize, i / uw as usize);
+            let [u, v] =
+                texture_uv((x as f32 + 0.5) / uw as f32, (y as f32 + 0.5) / uh as f32, asset.rotation, asset.mirror);
+            ((v * h as f32) as usize).min(h - 1) * w + ((u * w as f32) as usize).min(w - 1)
         })
         .collect();
-    // How alike two brightnesses are, by their difference in 1/255 steps: a table, as it is asked 300 000 times a frame.
-    let alike: [f32; 256] = std::array::from_fn(|d| {
-        let dl = d as f32 / 255.0;
-        (-(dl * dl) / (2.0 * SIGMA_LUMA * SIGMA_LUMA)).exp()
-    });
-    let mut out = Vec::with_capacity(me.alpha.len());
-    for i in 0..me.alpha.len() {
-        let (mut sum, mut weights) = (0.0, 0.0);
-        for (other, near) in frames.iter().zip(&near) {
-            let w = near * alike[other.luma[i].abs_diff(me.luma[i]) as usize];
-            sum += w * other.alpha[i];
-            weights += w;
-        }
-        out.push(sum / weights);
-    }
-    out
-}
-
-/// Rec. 709 luma of each cell, averaged over its 3 × 3 neighbours (fewer at the edges), so noise in the picture
-/// does not read as movement.
-fn luma(pixels: &[[u8; 4]], n: usize) -> Vec<u8> {
-    let plain: Vec<f32> =
-        pixels.iter().map(|p| 0.2126 * p[0] as f32 + 0.7152 * p[1] as f32 + 0.0722 * p[2] as f32).collect();
-    // Rows, then columns: each sum and how many cells it took.
-    let mut rows = vec![(0.0f32, 0.0f32); n * n];
-    for y in 0..n {
-        for x in 0..n {
-            let span = x.saturating_sub(1)..=(x + 1).min(n - 1);
-            rows[y * n + x] = (span.clone().map(|xx| plain[y * n + xx]).sum(), span.count() as f32);
-        }
-    }
-    let mut out = Vec::with_capacity(n * n);
-    for y in 0..n {
-        for x in 0..n {
-            let (sum, count) = (y.saturating_sub(1)..=(y + 1).min(n - 1))
-                .map(|yy| rows[yy * n + x])
-                .fold((0.0, 0.0), |a, b| (a.0 + b.0, a.1 + b.1));
-            out.push((sum / count).round() as u8);
-        }
-    }
-    out
-}
-
-/// For each cell of the upright `n` × `n` grid, the cell of the stored one it shows: the way the asset is shown,
-/// its rotation and then its mirroring, as `texture_uv` samples it.
-fn upright_cells(n: usize, asset: &Asset) -> Vec<usize> {
-    (0..n * n)
-        .map(|i| {
-            let (x, y) = (i % n, i / n);
-            let [u, v] =
-                texture_uv((x as f32 + 0.5) / n as f32, (y as f32 + 0.5) / n as f32, asset.rotation, asset.mirror);
-            ((v * n as f32) as usize).min(n - 1) * n + ((u * n as f32) as usize).min(n - 1)
-        })
-        .collect()
+    ((uw, uh), shown)
 }
 
 struct ChunkWriter<'a> {
     dir: &'a Path,
     key: &'a str,
+    /// Width and height of every matte, as stored.
+    size: (u32, u32),
     /// The chunk the frames collected so far belong to.
     current: i64,
     frames: Vec<(i64, Vec<u8>)>,
@@ -315,18 +222,17 @@ struct ChunkWriter<'a> {
 }
 
 impl ChunkWriter<'_> {
-    /// Keeps a finished frame of the run of chunks up to `last`; frames of the context around it only
-    /// smoothed others.
-    fn add(&mut self, t: i64, alpha: &[f32], last: i64) -> Result<()> {
+    /// Keeps the matte of a frame of the run of chunks up to `last`; frames decoded before the run only showed the
+    /// model the person.
+    fn add(&mut self, t: i64, alpha: &[u8], last: i64) -> Result<()> {
         if chunk_of(t) > last {
             return Ok(());
         }
-        let bytes: Vec<u8> = alpha.iter().map(|a| (a * 255.0).round().clamp(0.0, 255.0) as u8).collect();
         let mut png = Vec::new();
-        let mut encoder = png::Encoder::new(&mut png, SIDE, SIDE);
+        let mut encoder = png::Encoder::new(&mut png, self.size.0, self.size.1);
         encoder.set_color(png::ColorType::Grayscale);
         encoder.set_compression(png::Compression::Fast);
-        encoder.write_header()?.write_image_data(&bytes).context("Encoding a matte")?;
+        encoder.write_header()?.write_image_data(alpha).context("Encoding a matte")?;
         if chunk_of(t) < self.current {
             self.held = Some((t, png));
             return Ok(());
@@ -348,7 +254,7 @@ impl ChunkWriter<'_> {
         }
         let path = chunk_path(self.dir, self.key, self.current);
         let mut bytes = Vec::from(&MAGIC[..]);
-        for v in [SIDE, SIDE, self.frames.len() as u32] {
+        for v in [self.size.0, self.size.1, self.frames.len() as u32] {
             bytes.extend(v.to_le_bytes());
         }
         for (t, png) in &self.frames {
@@ -391,9 +297,10 @@ fn remove_others(path: &Path) {
     }
 }
 
-/// One chunk as read back: each frame's time and where its PNG lies in `bytes`.
+/// One chunk as read back: the size of its mattes, and each frame's time and where its PNG lies in `bytes`.
 struct Chunk {
     bytes: Vec<u8>,
+    size: (u32, u32),
     frames: Vec<(i64, std::ops::Range<usize>)>,
 }
 
@@ -402,7 +309,8 @@ impl Chunk {
     fn read(path: &Path) -> Option<Chunk> {
         let bytes = std::fs::read(path).ok()?;
         let u32_at = |at: usize| Some(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?));
-        if bytes.get(..4)? != MAGIC || (u32_at(4)?, u32_at(8)?) != (SIDE, SIDE) {
+        let size = (u32_at(4)?, u32_at(8)?);
+        if bytes.get(..4)? != MAGIC || size.0.max(size.1) > LONG_SIDE || size.0.min(size.1) < 2 {
             return None;
         }
         let count = u32_at(12)? as usize;
@@ -418,12 +326,12 @@ impl Chunk {
             frames.push((t, offset..offset.checked_add(len)?));
             offset += len;
         }
-        (offset == bytes.len()).then_some(Chunk { bytes, frames })
+        (offset == bytes.len()).then_some(Chunk { bytes, size, frames })
     }
 
     /// The matte of the frame at `t_us`, or with `exact` false of the last one before it, as white RGBA with the
     /// person in alpha.
-    fn alpha(&self, t_us: i64, exact: bool) -> Option<Vec<u8>> {
+    fn alpha(&self, t_us: i64, exact: bool) -> Option<Image> {
         let i = self.frames.partition_point(|(t, _)| *t <= t_us).checked_sub(1)?;
         if exact && self.frames[i].0 != t_us {
             return None;
@@ -432,9 +340,11 @@ impl Chunk {
             png::Decoder::new(std::io::Cursor::new(&self.bytes[self.frames[i].1.clone()])).read_info().ok()?;
         let mut alpha = vec![0; reader.output_buffer_size()?];
         let info = reader.next_frame(&mut alpha).ok()?;
-        let n = SIDE as usize;
-        ((info.width, info.height, info.color_type) == (SIDE, SIDE, png::ColorType::Grayscale))
-            .then(|| alpha[..n * n].iter().flat_map(|&a| [255, 255, 255, a]).collect())
+        let (w, h) = self.size;
+        ((info.width, info.height, info.color_type) == (w, h, png::ColorType::Grayscale)).then(|| {
+            let rgba = alpha[..w as usize * h as usize].iter().flat_map(|&a| [255, 255, 255, a]).collect();
+            Image::new(w, h, Arc::new(rgba))
+        })
     }
 }
 
@@ -446,7 +356,7 @@ pub(crate) struct Mattes {
     /// The chunks made of each file, by its key, and when the directory was read for them.
     made: HashMap<String, (Instant, BTreeSet<i64>)>,
     /// The last matte given per file, so a paused frame drawn again uploads nothing new.
-    last: HashMap<String, (PathBuf, i64, Arc<Vec<u8>>)>,
+    last: HashMap<String, (PathBuf, i64, Image)>,
 }
 
 /// How often the directory is read again for a chunk not found made, as a job adds chunks while it runs.
@@ -475,11 +385,10 @@ impl Mattes {
         &self.made[key].1
     }
 
-    /// The matte of the frame of `source` the decoder gave at `t_us`, `SIDE` × `SIDE` white RGBA with the person
-    /// in alpha. A frame held across chunks that were never made, as over a long pause in variable frame rate
+    /// The matte of the frame of `source` the decoder gave at `t_us`, white RGBA with the person in alpha. A frame held across chunks that were never made, as over a long pause in variable frame rate
     /// video, is in the first chunk made after its own.
     /// A matte not found is looked for in the directory again, at most every `LOOK_AGAIN`, or always with `again`.
-    pub(crate) fn alpha(&mut self, source: &str, t_us: i64, again: bool) -> Option<Arc<Vec<u8>>> {
+    pub(crate) fn alpha(&mut self, source: &str, t_us: i64, again: bool) -> Option<Image> {
         let key = file_key(source);
         if let Some(alpha) = self.find(source, &key, t_us, false) {
             return Some(alpha);
@@ -489,7 +398,7 @@ impl Mattes {
     }
 
     /// The matte in the frame's own chunk, or in the first chunk made after it, where a held frame is kept.
-    fn find(&mut self, source: &str, key: &str, t_us: i64, again: bool) -> Option<Arc<Vec<u8>>> {
+    fn find(&mut self, source: &str, key: &str, t_us: i64, again: bool) -> Option<Image> {
         let own = chunk_of(t_us);
         let made = self.made(key, again);
         let chunk = if made.contains(&own) { own } else { *made.range(own + 1..=own + MAX_HELD_CHUNKS).next()? };
@@ -497,13 +406,13 @@ impl Mattes {
     }
 
     /// The matte at `t_us` in one chunk, of exactly that frame when `exact`, else of the last one before it.
-    fn read(&mut self, source: &str, path: PathBuf, t_us: i64, exact: bool) -> Option<Arc<Vec<u8>>> {
+    fn read(&mut self, source: &str, path: PathBuf, t_us: i64, exact: bool) -> Option<Image> {
         if let Some((p, t, alpha)) = self.last.get(source)
             && (p, *t) == (&path, t_us)
         {
             return Some(alpha.clone());
         }
-        if self.chunks.len() > 32 {
+        if self.chunks.len() > KEPT_CHUNKS {
             self.chunks.clear();
         }
         let chunk = match self.chunks.get(&path) {
@@ -514,7 +423,7 @@ impl Mattes {
                 chunk
             }
         };
-        let alpha = Arc::new(chunk.alpha(t_us, exact)?);
+        let alpha = chunk.alpha(t_us, exact)?;
         self.last.insert(source.to_owned(), (path, t_us, alpha.clone()));
         Some(alpha)
     }
