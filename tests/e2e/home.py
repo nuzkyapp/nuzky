@@ -37,7 +37,7 @@ MAGENTA, CYAN, YELLOW, ORANGE = (255, 0, 255), (0, 255, 255), (255, 255, 0), (25
 # What the poster worker logs each time it draws a cover before the person is cut out of it.
 DRAFT_DRAWN = 'shows its cover without the person cut out until their mask is made'
 VISION = ('yunet-2026may.onnx', 'face-landmarks-v2.onnx', 'face-blendshapes-v2.onnx', 'selfie-segmenter.onnx',
-          'rvm-mobilenetv3.onnx', 'birefnet-lite.onnx')
+          'birefnet-lite.onnx')
 TYPE = """const el = document.querySelector(arguments[0]); el.focus();
 Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, arguments[1]);
 el.dispatchEvent(new Event('input', {bubbles: true})); return true;"""

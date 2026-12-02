@@ -281,8 +281,23 @@ fn a_frame_held_across_a_chunk_boundary_finds_its_matte() {
     let dir = dir("matte-gap");
     let cache = dir.join("cache");
     let _ = std::fs::remove_dir_all(&cache);
-    // No frames from 3.7 s to 7.6 s, as in a screen recording of a still screen: the one at 3.667 s shows until then,
-    // across chunk 2, which no clip shows, into chunk 3.
+    let path = gap_video(&dir);
+    let asset = probe(&path, "a".into()).unwrap();
+    let project = held_clip(&asset);
+    assert_eq!(matte::needed(&project)[0].1, BTreeSet::from([3]), "the clip shows source from chunk 3 only");
+    prepare(&cache, &project);
+    let (times, xs) = (pts(&path), square_xs(&path));
+    let held = times.partition_point(|&t| t <= 6_200_000) - 1;
+    assert!(times[held] < 4_000_000, "the frame shown is from chunk 1: {}", times[held]);
+    let mut strict = Renderer::new().unwrap();
+    strict.use_mattes(cache.clone(), Pending::Fail);
+    let frame = strict.render(&project, 0, W, H, Wait::Exact, false).unwrap();
+    assert_eq!(wrong_pixels(&frame, xs[held]), 0);
+}
+
+/// No frames from 3.7 s to 7.6 s, as in a screen recording of a still screen: the one at 3.667 s shows until then,
+/// across chunk 2 into chunk 3.
+fn gap_video(dir: &Path) -> std::path::PathBuf {
     let path = dir.join("gap.mp4");
     ff(
         &[
@@ -309,22 +324,54 @@ fn a_frame_held_across_a_chunk_boundary_finds_its_matte() {
         ],
         &path,
     );
-    let asset = probe(&path, "a".into()).unwrap();
-    let mut project = project_with(&asset, green());
+    path
+}
+
+/// A clip of 0.3 s from 6.2 s, which shows only the frame held from 3.667 s.
+fn held_clip(asset: &Asset) -> Project {
+    let mut project = project_with(asset, green());
     let clip = &mut project.tracks[0].clips[0];
     clip.duration_us = 300_000;
     if let ClipContent::Media { source_in_us, .. } = &mut clip.content {
         *source_in_us = 6_200_000;
     }
-    assert_eq!(matte::needed(&project)[0].1, BTreeSet::from([3]), "the clip shows source from chunk 3 only");
-    prepare(&cache, &project);
+    project
+}
+
+#[test]
+fn the_preview_moves_a_held_frame_to_its_own_chunk_once_it_is_made() {
+    if !available() {
+        return;
+    }
+    let dir = dir("matte-held-own");
+    let cache = dir.join("cache");
+    let _ = std::fs::remove_dir_all(&cache);
+    let path = gap_video(&dir);
+    let asset = probe(&path, "a".into()).unwrap();
+    let held = held_clip(&asset);
+    prepare(&cache, &held);
     let (times, xs) = (pts(&path), square_xs(&path));
-    let held = times.partition_point(|&t| t <= 6_200_000) - 1;
-    assert!(times[held] < 4_000_000, "the frame shown is from chunk 1: {}", times[held]);
-    let mut strict = Renderer::new().unwrap();
-    strict.use_mattes(cache.clone(), Pending::Fail);
-    let frame = strict.render(&project, 0, W, H, Wait::Exact, false).unwrap();
-    assert_eq!(wrong_pixels(&frame, xs[held]), 0);
+    let frame = times.partition_point(|&t| t <= 6_200_000) - 1;
+    let mut preview = Renderer::new().unwrap();
+    preview.use_mattes(cache.clone(), Pending::Original);
+    let shown = preview.render(&held, 0, W, H, Wait::Exact, false).unwrap();
+    assert_eq!(wrong_pixels(&shown, xs[frame]), 0, "the held frame's copy in chunk 3 shows first");
+    // A clip of 2-3.9 s gets chunk 1, the held frame's own, from a model that finds nobody, so its matte there
+    // differs from the copy: export reads that one, and so must the preview.
+    let mut own = project_with(&asset, green());
+    if let ClipContent::Media { source_in_us, .. } = &mut own.tracks[0].clips[0].content {
+        *source_in_us = 2_000_000;
+    }
+    own.tracks[0].clips[0].duration_us = 1_900_000;
+    assert_eq!(matte::needed(&own)[0].1, BTreeSet::from([1]));
+    for (asset, chunks) in matte::missing(&cache, &own) {
+        matte::prepare(&cache, &asset, &chunks, &mut |rgba, _, _| Ok(vec![0.0; rgba.len() / 4]), &mut |_| Ok(()))
+            .unwrap();
+    }
+    std::thread::sleep(std::time::Duration::from_millis(150));
+    let shown = preview.render(&held, 0, W, H, Wait::Exact, false).unwrap();
+    let kept = shown.as_chunks::<4>().0.iter().filter(|p| p[1] < 200 || p[0] > 60).count();
+    assert_eq!(kept, 0, "the preview still shows the copy from chunk 3");
 }
 
 #[test]

@@ -94,8 +94,8 @@ pub struct Renderer {
     proxies: Option<PathBuf>,
     /// The person mattes of clips with a background (`crate::matte`), and what to draw while one is not made.
     mattes: Option<(Mattes, Pending)>,
-    /// Each frame's copy blurred behind its person, kept while the frame is drawn.
-    behind: HashMap<(usize, usize), (Image, Image)>,
+    /// Each frame's copy blurred behind its person, by frame, matte and radius, kept while the frame is drawn.
+    behind: HashMap<(usize, usize, usize), (Image, Image, Image)>,
     /// Background images, upright, by the file as it is now (`media::file_key`), so an image saved again is read again.
     pictures: HashMap<String, Image>,
     pub late_layers: u64,
@@ -979,11 +979,13 @@ impl Renderer {
             Background::None => return Ok(None),
             Background::Blur { strength } => {
                 let radius = (1.0 + strength.clamp(0.0, 1.0) * (BEHIND_MAX_RADIUS - 1.0)).round() as usize;
-                let key = (Arc::as_ptr(&frame.data) as usize, radius);
+                let key = (Arc::as_ptr(&frame.data) as usize, Arc::as_ptr(&alpha.data) as usize, radius);
                 let image = Image { texels: frame.texels, ..Image::new(frame.width, frame.height, frame.data.clone()) };
-                let behind =
-                    self.behind.entry(key).or_insert_with(|| (image.clone(), behind_person(&image, &alpha, radius)));
-                Fill::Footage(behind.1.clone())
+                let behind = self
+                    .behind
+                    .entry(key)
+                    .or_insert_with(|| (image.clone(), alpha.clone(), behind_person(&image, &alpha, radius)));
+                Fill::Footage(behind.2.clone())
             }
             Background::Color { color } => Fill::Color(parse_color(color)),
             Background::Image { asset_id } => {

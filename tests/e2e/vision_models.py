@@ -9,9 +9,9 @@ from e2e.setup import BOX, relaunch
 from e2e.speech_model import Models
 
 # Every model with the path the loopback server answers it on: the address's host, then its path.
-# The scene model is asked for apart from these (agent_inputs).
+# The scene model (agent_inputs) and the person model of clip backgrounds (background.py) are asked for apart from these.
 URLS = {name: url for name, url in re.findall(r'file: "([^"]+)",\s*label: "[^"]+",\s*url: "https://([^"]+)"',
-        (ROOT / 'crates/vision/src/models.rs').read_text()) if not name.startswith('florence-')}
+        (ROOT / 'crates/vision/src/models.rs').read_text()) if not name.startswith(('florence-', 'rvm-'))}
 FRAMES = ('yunet-2026may.onnx', 'face-landmarks-v2.onnx', 'face-blendshapes-v2.onnx', 'selfie-segmenter.onnx')
 CARD = 'aside[aria-label=AI] [aria-labelledby=vision-question-title]'
 DIALOG = 'dialog[aria-labelledby="vision-model-title"]'
@@ -120,7 +120,7 @@ def vision_models(r):
             return p && {{title: p.querySelector('h3').textContent, text: p.innerText,
                           buttons: [...document.querySelectorAll('{BOX} footer button:not([data-sample])')].map((b) => b.textContent.trim())}};""")
         s = wait(lambda: (s := step()) and 'MB' in s['text'] and s, 10)
-        r.check('the step offers what is left, 204 MB', s and s['title'] == 'Face and person models' and s['buttons'][0] == 'Download 204 MB', s)
+        r.check('the step offers what is left, 189 MB', s and s['title'] == 'Face and person models' and s['buttons'][0] == 'Download 189 MB', s)
         time.sleep(0.4)
         r.shot('setup')
         r.s.run(f"[...document.querySelectorAll('{BOX} footer button')].find((b) => b.textContent.startsWith('Download')).click()")

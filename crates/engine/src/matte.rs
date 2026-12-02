@@ -385,15 +385,21 @@ impl Mattes {
         &self.made[key].1
     }
 
-    /// The matte of the frame of `source` the decoder gave at `t_us`, white RGBA with the person in alpha. A frame held across chunks that were never made, as over a long pause in variable frame rate
-    /// video, is in the first chunk made after its own.
-    /// A matte not found is looked for in the directory again, at most every `LOOK_AGAIN`, or always with `again`.
+    /// The matte of the frame of `source` the decoder gave at `t_us`, white RGBA with the person in alpha. A frame
+    /// held across chunks that were never made, as over a long pause in variable frame rate video, is in the first
+    /// chunk made after its own.
+    /// A matte not found, or found only in a later chunk, is looked for in the directory again, at most every
+    /// `LOOK_AGAIN`, or always with `again`: once its own chunk is made the preview shows the matte export shows.
     pub(crate) fn alpha(&mut self, source: &str, t_us: i64, again: bool) -> Option<Image> {
         let key = file_key(source);
-        if let Some(alpha) = self.find(source, &key, t_us, false) {
+        let listed = self.made.get(&key);
+        let stale = listed.is_some_and(|(at, _)| at.elapsed() >= LOOK_AGAIN);
+        let own = listed.is_some_and(|(_, made)| made.contains(&chunk_of(t_us)));
+        if (own || !stale)
+            && let Some(alpha) = self.find(source, &key, t_us, false)
+        {
             return Some(alpha);
         }
-        let stale = self.made.get(&key).is_some_and(|(at, _)| at.elapsed() >= LOOK_AGAIN);
         if again || stale { self.find(source, &key, t_us, true) } else { None }
     }
 
@@ -424,6 +430,9 @@ impl Mattes {
             }
         };
         let alpha = chunk.alpha(t_us, exact)?;
+        if self.last.len() > KEPT_CHUNKS {
+            self.last.clear();
+        }
         self.last.insert(source.to_owned(), (path, t_us, alpha.clone()));
         Some(alpha)
     }

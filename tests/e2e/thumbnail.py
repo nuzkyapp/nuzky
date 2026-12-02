@@ -9,7 +9,7 @@ from e2e.harness import CLI, FIXTURES, MODELS, WINDOWS, Session, changed_share, 
 
 FAKE = Path(__file__).resolve().parent / 'fake_agent'
 VISION = ('yunet-2026may.onnx', 'face-landmarks-v2.onnx', 'face-blendshapes-v2.onnx', 'selfie-segmenter.onnx',
-          'rvm-mobilenetv3.onnx', 'birefnet-lite.onnx')
+          'birefnet-lite.onnx')
 CLICK = """const scope = arguments[1] ? document.querySelector(arguments[1]) : document;
 const all = [...scope.querySelectorAll('button, [role=option]')];
 const b = all.find((b) => b.textContent.trim() === arguments[0] || b.getAttribute('aria-label') === arguments[0] || b.title === arguments[0])

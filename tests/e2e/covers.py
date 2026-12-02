@@ -7,7 +7,7 @@ import json, os, shutil, subprocess, time
 from e2e.harness import CLI, FIXTURES, MODELS, Bridge, comma_locale, flow, wait
 
 VISION = ('yunet-2026may.onnx', 'face-landmarks-v2.onnx', 'face-blendshapes-v2.onnx', 'selfie-segmenter.onnx',
-          'rvm-mobilenetv3.onnx', 'birefnet-lite.onnx')
+          'birefnet-lite.onnx')
 INVOKE = 'window.__TAURI_INTERNALS__.invoke(arguments[0]).then((v) => JSON.stringify(v))'
 
 
@@ -35,7 +35,7 @@ def poll(bridge, job, timeout):
       before=face_project)
 def covers(r):
     status = invoke(r, 'vision_models')
-    r.check('without models the app says what the download is', status == {'sizeMb': 211, 'downloaded': False, 'unavailable': None}, status)
+    r.check('without models the app says what the download is', status == {'sizeMb': 196, 'downloaded': False, 'unavailable': None}, status)
     models = r.work / 'data/nuzky/models'
     models.mkdir(parents=True, exist_ok=True)
     for name in VISION:

@@ -141,7 +141,7 @@ pub const BACKGROUND: &[Model] = &[MATTING];
 pub const REFRAME: &[Model] = &[YUNET];
 /// What masking the subject reads.
 pub const MASK: &[Model] = &[YUNET, BIREFNET];
-pub const ALL: &[Model] = &[YUNET, FACE_MESH, BLENDSHAPES, SELFIE, MATTING, BIREFNET];
+pub const ALL: &[Model] = &[YUNET, FACE_MESH, BLENDSHAPES, SELFIE, BIREFNET];
 
 pub fn missing(models: &[Model], dir: &Path) -> Vec<Model> {
     models.iter().filter(|model| !model.installed(dir)).copied().collect()
