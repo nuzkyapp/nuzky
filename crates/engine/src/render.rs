@@ -898,7 +898,7 @@ impl Renderer {
                 }
                 let Some(frame) = frame else { return Ok(None) };
                 if !background.is_none() {
-                    matte = self.matte_for(project, asset, &frame, background, place.size)?;
+                    matte = self.matte_for(project, asset, source_t, &frame, background, place.size)?;
                 }
                 let image = Image { texels: frame.texels, ..Image::new(frame.width, frame.height, frame.data) };
                 effects = self.effect_passes(clip, place.size, place.transform.scale, k, t_us);
@@ -960,13 +960,13 @@ impl Renderer {
         &mut self,
         project: &Project,
         asset: &Asset,
+        source_t: i64,
         frame: &RgbaFrame,
         background: &Background,
         size: (f32, f32),
     ) -> Result<Option<Box<Matte>>> {
         let original = matches!(self.mattes, Some((_, Pending::Original)));
-        // What must not draw without the matte looks in the directory again before it fails.
-        let alpha = self.mattes.as_mut().and_then(|(mattes, _)| mattes.alpha(&asset.path, frame.t_us, !original));
+        let alpha = self.mattes.as_mut().and_then(|(mattes, _)| mattes.alpha(&asset.path, source_t, frame.t_us));
         let Some(alpha) = alpha else {
             if original {
                 return Ok(None);

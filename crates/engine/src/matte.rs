@@ -5,15 +5,15 @@
 //!
 //! A matte covers the whole frame in the file's stored orientation, at the frame's own size up to `LONG_SIDE`, so
 //! the GPU samples it with the frame's texture coordinates. Files are cut into chunks of 2 s of source time and only
-//! the chunks clips show are made: a long take cut down to a minute costs a minute. A frame is looked up by the time
-//! the decoder gave it, so a preview proxy, which keeps the original's frame times, finds the same mattes as export.
-//! Making them needs a person model, which this crate does not run: the caller passes one in
-//! (`nuzky_vision::matte`).
+//! the chunks clips show are made: a long take cut down to a minute costs a minute. Each chunk also keeps the frame
+//! shown at its start, so the matte of whatever frame shows at a source time is in that time's chunk, the one file
+//! the preview and export both read. Its frame is found by the time the decoder gave it, so a preview proxy, which
+//! keeps the original's frame times, finds the same matte. Making them needs a person model, which this crate does
+//! not run: the caller passes one in (`nuzky_vision::matte`).
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail};
 
@@ -35,8 +35,6 @@ const CONTEXT_US: i64 = 300_000;
 /// Most frames a chunk can hold: 2 s at 240 fps, with room for odd timestamps.
 const MAX_FRAMES: usize = 1024;
 const MAGIC: &[u8; 4] = b"NZM1";
-/// How far after its own chunk a held frame is looked for: an hour of video without a new frame.
-const MAX_HELD_CHUNKS: i64 = 1800;
 /// Chunks a renderer keeps read, each a second or two of mattes.
 const KEPT_CHUNKS: usize = 8;
 
@@ -140,8 +138,7 @@ pub fn prepare(
     let mut done = 0.0;
     for (first, last) in runs {
         let (start, end) = (first * CHUNK_US, (last + 1) * CHUNK_US);
-        let mut writer =
-            ChunkWriter { dir: cache_dir, key: &key, size, current: first, frames: Vec::new(), held: None };
+        let mut writer = ChunkWriter { dir: cache_dir, key: &key, size, current: first, frames: Vec::new() };
         if !decoder.is_image() {
             decoder.seek((start - CONTEXT_US).max(0))?;
         }
@@ -215,10 +212,8 @@ struct ChunkWriter<'a> {
     size: (u32, u32),
     /// The chunk the frames collected so far belong to.
     current: i64,
+    /// The frames of the current chunk, after the one shown at its start when that one came before it.
     frames: Vec<(i64, Vec<u8>)>,
-    /// The last frame before the run, shown at its start until the first frame of it: kept in its first chunk too,
-    /// where the renderer looks when the chunk of the frame's own time was never made.
-    held: Option<(i64, Vec<u8>)>,
 }
 
 impl ChunkWriter<'_> {
@@ -233,25 +228,20 @@ impl ChunkWriter<'_> {
         encoder.set_color(png::ColorType::Grayscale);
         encoder.set_compression(png::Compression::Fast);
         encoder.write_header()?.write_image_data(alpha).context("Encoding a matte")?;
-        if chunk_of(t) < self.current {
-            self.held = Some((t, png));
-            return Ok(());
-        }
         while chunk_of(t) > self.current {
             self.flush()?;
         }
-        if let Some(held) = self.held.take() {
-            self.frames.push(held);
+        // Of the frames before the run, only the last shows at its start.
+        if chunk_of(t) < self.current {
+            self.frames.clear();
         }
         self.frames.push((t, png));
         Ok(())
     }
 
-    /// Writes the current chunk beside its final name and renames it into place, then moves on to the next.
+    /// Writes the current chunk beside its final name and renames it into place, then moves on to the next, which
+    /// starts with the last frame of this one, shown at its start until a frame of its own.
     fn flush(&mut self) -> Result<()> {
-        if let Some(held) = self.held.take() {
-            self.frames.insert(0, held);
-        }
         let path = chunk_path(self.dir, self.key, self.current);
         let mut bytes = Vec::from(&MAGIC[..]);
         for v in [self.size.0, self.size.1, self.frames.len() as u32] {
@@ -261,7 +251,7 @@ impl ChunkWriter<'_> {
             bytes.extend(t.to_le_bytes());
             bytes.extend((png.len() as u32).to_le_bytes());
         }
-        for (_, png) in self.frames.drain(..) {
+        for (_, png) in &self.frames {
             bytes.extend(png);
         }
         let name = path.file_name().unwrap_or_default().to_string_lossy();
@@ -273,6 +263,8 @@ impl ChunkWriter<'_> {
         result.context("CACHE_UNAVAILABLE: writing the person's outline")?;
         remove_others(&path);
         self.current += 1;
+        let shown = self.frames.pop();
+        self.frames = shown.into_iter().collect();
         Ok(())
     }
 }
@@ -353,61 +345,23 @@ pub(crate) struct Mattes {
     dir: PathBuf,
     /// Chunks read, by path.
     chunks: HashMap<PathBuf, Arc<Chunk>>,
-    /// The chunks made of each file, by its key, and when the directory was read for them.
-    made: HashMap<String, (Instant, BTreeSet<i64>)>,
     /// The last mattes given, by file and frame, so a paused frame drawn again uploads nothing new.
     last: HashMap<(String, i64), (PathBuf, Image)>,
 }
 
-/// How often the directory is read again for a chunk not found made, as a job adds chunks while it runs.
-const LOOK_AGAIN: Duration = Duration::from_millis(100);
-
 impl Mattes {
     pub(crate) fn new(dir: PathBuf) -> Self {
-        Self { dir, chunks: HashMap::new(), made: HashMap::new(), last: HashMap::new() }
+        Self { dir, chunks: HashMap::new(), last: HashMap::new() }
     }
 
-    /// The chunks of the file with `key` that are made, read from the directory the first time or when `again`.
-    fn made(&mut self, key: &str, again: bool) -> &BTreeSet<i64> {
-        if again || !self.made.contains_key(key) {
-            let (prefix, suffix) = (format!("{key}."), format!(".{MATTE_VERSION}.bin"));
-            let made = std::fs::read_dir(self.dir.join("matte"))
-                .into_iter()
-                .flatten()
-                .flatten()
-                .filter_map(|entry| {
-                    let name = entry.file_name().to_string_lossy().into_owned();
-                    name.strip_prefix(&prefix)?.strip_suffix(&suffix)?.parse().ok()
-                })
-                .collect();
-            self.made.insert(key.to_owned(), (Instant::now(), made));
-        }
-        &self.made[key].1
-    }
-
-    /// The matte of the frame of `source` the decoder gave at `t_us`, white RGBA with the person in alpha. A frame
-    /// held across chunks that were never made, as over a long pause in variable frame rate video, is in the first
-    /// chunk made after its own.
-    /// The frame's own chunk made since the directory was read is read at once, so the preview shows the matte
-    /// export shows; any other matte not found is looked for again at most every `LOOK_AGAIN`, or always with `again`.
-    pub(crate) fn alpha(&mut self, source: &str, t_us: i64, again: bool) -> Option<Image> {
+    /// The matte of the frame of `source` the decoder gave at `t_us` for source time `at_us`, white RGBA with the
+    /// person in alpha, from the chunk of `at_us`, which export reads too. A frame that is not the one shown there,
+    /// such as one late in playback, is looked for in its own chunk.
+    pub(crate) fn alpha(&mut self, source: &str, at_us: i64, t_us: i64) -> Option<Image> {
         let key = file_key(source);
-        let own = chunk_of(t_us);
-        let listed = self.made.get(&key).is_some_and(|(_, made)| made.contains(&own));
-        let new = !listed && chunk_path(&self.dir, &key, own).exists();
-        if !new && let Some(alpha) = self.find(source, &key, t_us, false) {
-            return Some(alpha);
-        }
-        let stale = self.made.get(&key).is_some_and(|(at, _)| at.elapsed() >= LOOK_AGAIN);
-        if again || new || stale { self.find(source, &key, t_us, true) } else { None }
-    }
-
-    /// The matte in the frame's own chunk, or in the first chunk made after it, where a held frame is kept.
-    fn find(&mut self, source: &str, key: &str, t_us: i64, again: bool) -> Option<Image> {
-        let own = chunk_of(t_us);
-        let made = self.made(key, again);
-        let chunk = if made.contains(&own) { own } else { *made.range(own + 1..=own + MAX_HELD_CHUNKS).next()? };
-        self.read(source, chunk_path(&self.dir, key, chunk), t_us, chunk != own)
+        let (shown, own) = (chunk_of(at_us), chunk_of(t_us));
+        self.read(source, chunk_path(&self.dir, &key, shown), t_us, own != shown)
+            .or_else(|| (own != shown).then(|| self.read(source, chunk_path(&self.dir, &key, own), t_us, false))?)
     }
 
     /// The matte at `t_us` in one chunk, of exactly that frame when `exact`, else of the last one before it.
