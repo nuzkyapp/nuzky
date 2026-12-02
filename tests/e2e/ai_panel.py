@@ -102,6 +102,15 @@ LISTS = """const p = [...document.querySelectorAll('aside[aria-label=AI] p')].fi
 return p && [...p.parentElement.children].map((e) => e.tagName === 'P' ? e.textContent
   : [...e.children].map((li, k) => [e.tagName === 'OL' ? e.start + k : '•', li.textContent]));"""
 
+# The answer's only table: the blocks around it, its cells as text, and how many lines each cell takes.
+TABLE = """const t = document.querySelector('aside[aria-label=AI] table'); if (!t) return null;
+const box = t.parentElement, row = (tr) => [...tr.cells].map((c) => c.textContent);
+const lines = (c) => { const r = document.createRange(); r.selectNodeContents(c); return r.getClientRects().length; };
+return {blocks: [...box.parentElement.children].map((e) => e === box ? 'table' : e.textContent),
+        head: row(t.tHead.rows[0]), rows: [...t.tBodies[0].rows].map(row), lines: [...t.tBodies[0].rows].map((tr) => [...tr.cells].map(lines)),
+        align: [...t.tBodies[0].rows[0].cells].map((c) => getComputedStyle(c).textAlign),
+        bold: t.querySelector('td strong')?.textContent, code: t.querySelector('td code')?.textContent, fits: box.scrollWidth <= box.clientWidth};"""
+
 
 def idle(r):
     return wait(lambda: agent(r)['status'] == 'idle', 20)
@@ -1308,6 +1317,20 @@ def ai_panel(r):
                 [['•', 'Keep the preset'], ['•', 'Keep the font, then run\n    npm run dev']],
                 'That is all.'], blocks)
     r.shot('numbered-list')
+
+    # A table once showed as its raw pipes and dashes, wrapped over the panel's lines.
+    send(r, 'Sum up the savings as a table')
+    table = wait(lambda: idle(r) and r.s.run(TABLE), 15)
+    r.check('a table in an answer is a table under its paragraph, with its cells, bold and code drawn, an escaped pipe kept, '
+            'short rows filled, the numbers aligned right, short columns on one line and no scrolling in the panel', table and table['blocks'] == [
+                'Doporučená varianta: −19,4 s.\nVšechny příběhy zůstanou | i grafiky.', 'table', 'Bez vtipu vyjde video na 2:59,3.']
+            and table['head'] == ['Čas', 'Co vypadne', 'Ušetří']
+            and table['rows'] == [['0:09', '"Chápete? Jakože... sám Altman, Sam. haha." (vtip v černobílé)', '4,1 s'],
+                                  ['0:40', 'Altman okamžitě napsal, že se budou muset zpoplatnit', '5,0 s'],
+                                  ['celé video', '3 delší pauzy zkrácené na 190 ms a|b', ''], ['3:01', 'jen dvě buňky', '']]
+            and table['bold'] == 'zpoplatnit' and table['code'] == '190 ms' and table['align'] == ['left', 'left', 'right']
+            and all(row[0] == 1 and row[2] <= 1 for row in table['lines']) and table['fits'], table)
+    r.shot('table')
 
     # A message while it works steers the same agent process, inside the same run.
     send(r, 'steer me please')

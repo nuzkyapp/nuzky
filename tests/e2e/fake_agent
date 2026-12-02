@@ -16,6 +16,8 @@ stream-json user messages from stdin while it works; Codex and OpenCode read one
              is at $NUZKY_WEB_TEST_URL/acme: searches, imports the page and then its first picture, reads the colours
              with inspect_image, puts the logo in from 2 s for 3 s and recolours the Captions track in one run
   "numbered list"  answers with loose Markdown lists: numbered from 1, numbered on from 4, and bullets
+  "as a table"  answers with a Markdown table right under a paragraph, with aligned columns, bold, code, an escaped pipe
+             and short rows
   "link the file"  answers with Markdown links to a file with spaces in its name, to a missing file and to a web page
   "odd links"  answers with links to a network share, as a path and as a file:// URL, and to a file with brackets in its name
   "work as reels"  (Find reels) proposes four reels of at least 15 s from the transcript
@@ -912,6 +914,14 @@ elif 'numbered list' in message:
         '2. **Caption position cannot be set in bulk.** Each caption moves alone.\n\n'
         '3. **Font size meant rebuilding captions.** The size lived in the preset.\n\n'
         'What I would do next:\n\n4. Add a shadow.\n\n5. Move captions together.\n\n- Keep the preset\n\n- Keep the font, then run\n      npm run dev\n\nThat is all.')
+elif 'as a table' in message:
+    # As Claude writes a table: right under the paragraph, a row without its outer pipes and rows short of cells.
+    say('Doporučená varianta: −19,4 s.\nVšechny příběhy zůstanou | i grafiky.\n'
+        '| Čas | Co vypadne | Ušetří |\n|---|:---|--:|\n'
+        '| 0:09 | "Chápete? Jakože... sám Altman, Sam. haha." (vtip v černobílé) | 4,1 s |\n'
+        '| 0:40 | Altman okamžitě napsal, že se budou muset **zpoplatnit** | 5,0 s |\n'
+        '| celé video | 3 delší pauzy zkrácené na `190 ms` a\\|b |\n'
+        '3:01 | jen dvě buňky\n\nBez vtipu vyjde video na 2:59,3.')
 elif 'steer me' in message and not (CODEX or OPENCODE):
     clip = call('get_state', {})['tracks'][0]['clips'][0]
     run = call('begin_run', {'label': 'Steerable edit'})['run_id']
