@@ -206,7 +206,7 @@ fn missing_models_fail_with_a_code_before_any_work() {
     let error =
         nuzky_vision::matte::prepare_file(&asset, &chunks, &empty, &empty, &AtomicBool::new(false), &mut |_| {})
             .unwrap_err();
-    assert!(format!("{error:#}").contains("person outline (selfie-segmenter.onnx)"), "{error:#}");
+    assert!(format!("{error:#}").contains("person outline (rvm-mobilenetv3.onnx)"), "{error:#}");
 }
 
 /// A clip of `name` from `from` to `to` with `background`, rendered strictly, after finding the person with the
@@ -244,15 +244,22 @@ fn a_background_goes_behind_the_person_along_their_outline_and_holds_still() {
         (both + (m && r) as u32, either + (m || r) as u32)
     });
     let iou = both as f32 / either as f32;
-    assert!(iou > 0.96, "IoU {iou} against the hand-drawn outline");
-    // The same picture frame after frame: the outline does not move by a pixel.
-    let at = |renderer: &mut Renderer, t: i64| -> Vec<bool> {
-        let frame = renderer.render(&project, t, 270, 480, Wait::Exact, false).unwrap();
-        frame.as_chunks::<4>().0.iter().map(|p| is_green(p)).collect()
+    eprintln!("still: IoU {iou:.4} against the hand-drawn outline");
+    assert!(iou > 0.99, "IoU {iou} against the hand-drawn outline");
+    // The same picture frame after frame: no pixel of the outline changes visibly, by a quarter of its cover.
+    let at = |renderer: &mut Renderer, t: i64| -> Vec<u8> {
+        renderer
+            .render(&project, t, 270, 480, Wait::Exact, false)
+            .unwrap()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(cover_over_green)
+            .collect()
     };
     let first = at(&mut renderer, 300_000);
     for t in (333_333..5_000_000).step_by(333_333) {
-        let moved = at(&mut renderer, t).iter().zip(&first).filter(|(a, b)| a != b).count();
+        let moved = at(&mut renderer, t).iter().zip(&first).filter(|(a, b)| a.abs_diff(**b) > 64).count();
         assert!(moved <= 20, "{moved} pixels of the outline moved at {t} us on a still picture");
     }
 
@@ -271,7 +278,7 @@ fn a_background_goes_behind_the_person_along_their_outline_and_holds_still() {
             .as_chunks::<4>()
             .0
             .iter()
-            .map(|p| 255 - p[1].saturating_sub(p[0].max(p[2])))
+            .map(cover_over_green)
             .collect();
         let picture: Vec<u8> = plain
             .render(&source, t, w as u32, h as u32, Wait::Exact, false)
@@ -294,7 +301,40 @@ fn a_background_goes_behind_the_person_along_their_outline_and_holds_still() {
     }
     let flicker = changed / band.max(1) as f64;
     eprintln!("talking head: edge flicker {flicker:.4} over {band} samples");
-    assert!(band > 10_000 && flicker < 0.05, "edge flicker {flicker:.4} over {band} samples");
+    assert!(band > 10_000 && flicker < 0.03, "edge flicker {flicker:.4} over {band} samples");
+    std::fs::remove_dir_all(cache).unwrap();
+}
+
+/// How much of a pixel over green is the person, 0 to 255.
+fn cover_over_green(p: &[u8; 4]) -> u8 {
+    255 - p[1].saturating_sub(p[0].max(p[2]))
+}
+
+#[test]
+#[ignore = "Requires scripts/fixtures.sh media and models; run with scripts/isolated.sh"]
+fn a_wide_shot_keeps_none_of_the_room_beside_the_person() {
+    let cache = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../tmp-test/matte-wide-{}", std::process::id()));
+    let mut project = timeline(&[("wide-head.mp4", 0, 10_000_000)]);
+    (project.canvas.width, project.canvas.height) = (1920, 1080);
+    if let ClipContent::Media { background, .. } = &mut project.tracks[0].clips[0].content {
+        *background = Background::Color { color: "#00ff00".into() };
+    }
+    nuzky_vision::matte::prepare(&project, &cache, &models(), &AtomicBool::new(false), &mut |_| {}).unwrap();
+    let mut renderer = Renderer::new().unwrap();
+    renderer.use_mattes(cache.clone(), Pending::Fail);
+    let (w, h) = (960usize, 540usize);
+    // She sits a third of the way across for 5 s, slides to two thirds and stays: the wall and the NASA logo to her
+    // right, the top 45 % of the picture past 55 % of its width and then past 86 %, are room in every frame.
+    for t in (0..10_000_000).step_by(500_000).filter(|t| !(5_000_000..6_500_000).contains(t)) {
+        let frame = renderer.render(&project, t + 16_000, w as u32, h as u32, Wait::Exact, false).unwrap();
+        let from = if t < 5_000_000 { w * 55 / 100 } else { w * 86 / 100 };
+        let room: Vec<&[u8; 4]> = (0..h * 45 / 100)
+            .flat_map(|y| (from..w).map(move |x| y * w + x))
+            .map(|i| &frame.as_chunks::<4>().0[i])
+            .collect();
+        let kept = room.iter().filter(|p| !is_green(&p[..])).count() as f32 / room.len() as f32;
+        assert!(kept < 0.002, "{:.1} % of the room beside her kept at {t} us", kept * 100.0);
+    }
     std::fs::remove_dir_all(cache).unwrap();
 }
 

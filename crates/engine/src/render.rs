@@ -11,7 +11,7 @@ use anyhow::{Result, bail};
 use crate::color::{self, Lut3d};
 use crate::effects::{max_animation_scale, source_time, transform_at, transition_at, transition_window};
 use crate::gpu::{ClipColor, Draw, EffectPass, Fill, Gpu, GpuFault, Image, Layer, Mask, Matte, Texels};
-use crate::matte::{Mattes, SIDE};
+use crate::matte::Mattes;
 use crate::media::{RgbaFrame, Transfer, VideoDecoder, decode_size, file_key, orient};
 use crate::model::{
     Adjust, Asset, AssetKind, Background, Clip, ClipContent, Crop, Lut, MAX_BORDER_WIDTH, MAX_CLIP_EFFECTS, Project,
@@ -94,8 +94,8 @@ pub struct Renderer {
     proxies: Option<PathBuf>,
     /// The person mattes of clips with a background (`crate::matte`), and what to draw while one is not made.
     mattes: Option<(Mattes, Pending)>,
-    /// Each frame's copy blurred behind its person, kept while the frame is drawn.
-    behind: HashMap<(usize, usize), (Image, Image)>,
+    /// Each frame's copy blurred behind its person, by frame, matte and radius, kept while the frame is drawn.
+    behind: HashMap<(usize, usize, usize), (Image, Image, Image)>,
     /// Background images, upright, by the file as it is now (`media::file_key`), so an image saved again is read again.
     pictures: HashMap<String, Image>,
     pub late_layers: u64,
@@ -668,16 +668,18 @@ impl Renderer {
             self.prefetch(project, t_us, k);
         }
         self.blurred.retain(|key, _| blur_used.contains(key));
-        let behind_used: Vec<usize> = draws
+        let behind_used: Vec<(usize, usize)> = draws
             .iter()
             .flat_map(|draw| match draw {
                 Draw::Layer(layer) | Draw::Adjustment(layer) => std::slice::from_ref(layer),
                 Draw::Transition(pair) => &pair[..],
             })
-            .filter(|layer| layer.matte.as_ref().is_some_and(|m| matches!(m.fill, Fill::Footage(_))))
-            .map(|layer| Arc::as_ptr(&layer.image.data) as usize)
+            .filter_map(|layer| {
+                let matte = layer.matte.as_ref().filter(|m| matches!(m.fill, Fill::Footage(_)))?;
+                Some((Arc::as_ptr(&layer.image.data) as usize, Arc::as_ptr(&matte.alpha.data) as usize))
+            })
             .collect();
-        self.behind.retain(|key, _| behind_used.contains(&key.0));
+        self.behind.retain(|key, _| behind_used.contains(&(key.0, key.1)));
         self.composite(out_w, out_h, parse_color(&canvas.background), &mut draws, stop)
     }
 
@@ -896,7 +898,7 @@ impl Renderer {
                 }
                 let Some(frame) = frame else { return Ok(None) };
                 if !background.is_none() {
-                    matte = self.matte_for(project, asset, &frame, background, place.size)?;
+                    matte = self.matte_for(project, asset, source_t, &frame, background, place.size)?;
                 }
                 let image = Image { texels: frame.texels, ..Image::new(frame.width, frame.height, frame.data) };
                 effects = self.effect_passes(clip, place.size, place.transform.scale, k, t_us);
@@ -958,13 +960,13 @@ impl Renderer {
         &mut self,
         project: &Project,
         asset: &Asset,
+        source_t: i64,
         frame: &RgbaFrame,
         background: &Background,
         size: (f32, f32),
     ) -> Result<Option<Box<Matte>>> {
         let original = matches!(self.mattes, Some((_, Pending::Original)));
-        // What must not draw without the matte looks in the directory again before it fails.
-        let alpha = self.mattes.as_mut().and_then(|(mattes, _)| mattes.alpha(&asset.path, frame.t_us, !original));
+        let alpha = self.mattes.as_mut().and_then(|(mattes, _)| mattes.alpha(&asset.path, source_t, frame.t_us));
         let Some(alpha) = alpha else {
             if original {
                 return Ok(None);
@@ -979,11 +981,13 @@ impl Renderer {
             Background::None => return Ok(None),
             Background::Blur { strength } => {
                 let radius = (1.0 + strength.clamp(0.0, 1.0) * (BEHIND_MAX_RADIUS - 1.0)).round() as usize;
-                let key = (Arc::as_ptr(&frame.data) as usize, radius);
+                let key = (Arc::as_ptr(&frame.data) as usize, Arc::as_ptr(&alpha.data) as usize, radius);
                 let image = Image { texels: frame.texels, ..Image::new(frame.width, frame.height, frame.data.clone()) };
-                let behind =
-                    self.behind.entry(key).or_insert_with(|| (image.clone(), behind_person(&image, &alpha, radius)));
-                Fill::Footage(behind.1.clone())
+                let behind = self
+                    .behind
+                    .entry(key)
+                    .or_insert_with(|| (image.clone(), alpha.clone(), behind_person(&image, &alpha, radius)));
+                Fill::Footage(behind.2.clone())
             }
             Background::Color { color } => Fill::Color(parse_color(color)),
             Background::Image { asset_id } => {
@@ -1000,7 +1004,7 @@ impl Renderer {
                 }
             }
         };
-        Ok(Some(Box::new(Matte { alpha: Image::new(SIDE, SIDE, alpha), fill })))
+        Ok(Some(Box::new(Matte { alpha, fill })))
     }
 
     /// Forgets the decoded images `project` no longer shows behind a person or on a cover. The images on covers stay
@@ -1158,9 +1162,9 @@ pub(crate) fn small_image(image: &Image, radius: usize) -> Image {
 }
 
 /// The frame blurred with its person left out: each part of the blur averages only what is around the person,
-/// so the room fills in behind them instead of a halo of their colours. `matte` is `SIDE` × `SIDE` RGBA over the
-/// frame with the person in alpha.
-fn behind_person(image: &Image, matte: &[u8], radius: usize) -> Image {
+/// so the room fills in behind them instead of a halo of their colours. `matte` is RGBA over the whole frame with
+/// the person in alpha.
+fn behind_person(image: &Image, matte: &Image, radius: usize) -> Image {
     shrink_blur(image, BEHIND_SIZE, radius, 1.0, Some(matte), BEHIND_SAMPLES)
 }
 
@@ -1172,18 +1176,18 @@ fn shrink_blur(
     size: f32,
     radius: usize,
     brightness: f32,
-    matte: Option<&[u8]>,
+    matte: Option<&Image>,
     samples: usize,
 ) -> Image {
     let scale = (size / image.width.max(image.height) as f32).min(1.0);
     let w = (image.width as f32 * scale).round().max(1.0) as usize;
     let h = (image.height as f32 * scale).round().max(1.0) as usize;
     let (sw, sh) = (image.width as usize, image.height as usize);
-    // The matte cell over each source column and row, and the weight of each matte value: the person still counts
+    // The matte pixel over each source column and row, and the weight of each matte value: the person still counts
     // a little, so a part of the blur they cover whole is not left empty.
-    let n = SIDE as usize;
+    let (mw, mh) = matte.map_or((1, 1), |m| (m.width as usize, m.height as usize));
     let (cols, rows): (Vec<usize>, Vec<usize>) =
-        ((0..sw).map(|x| x * n / sw).collect(), (0..sh).map(|y| y * n / sh).collect());
+        ((0..sw).map(|x| x * mw / sw).collect(), (0..sh).map(|y| y * mh / sh).collect());
     let weights: [f32; 256] = std::array::from_fn(|a| 1.0 - a as f32 / 255.0 * (1.0 - 1.0 / 64.0));
     // Each channel of a texel, 0 to 255.
     let texel = |i: usize| -> [f32; 4] {
@@ -1210,7 +1214,7 @@ fn shrink_blur(
                 for sx in (x0..x1.max(x0 + 1)).step_by(step_x) {
                     let src = texel(sy * sw + sx);
                     let alpha = src[3];
-                    let weight = matte.map_or(1.0, |m| weights[m[(rows[sy] * n + cols[sx]) * 4 + 3] as usize]);
+                    let weight = matte.map_or(1.0, |m| weights[m.data[(rows[sy] * mw + cols[sx]) * 4 + 3] as usize]);
                     for c in 0..3 {
                         sum[c] += src[c] * alpha * weight;
                     }

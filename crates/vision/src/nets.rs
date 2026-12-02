@@ -1,11 +1,12 @@
 //! ONNX Runtime sessions of the models, each with its own input layout and output decoding.
+use std::borrow::Cow;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
-use ort::session::{RunOptions, Session, builder::GraphOptimizationLevel};
-use ort::value::TensorRef;
+use ort::session::{RunOptions, Session, SessionInputValue, builder::GraphOptimizationLevel};
+use ort::value::{DynValue, Tensor, TensorRef};
 
 use crate::frame::{Frame, Rect};
 
@@ -411,6 +412,70 @@ impl Selfie {
         }
         let (kx, ky) = (frame.width as f32 / n as f32, frame.height as f32 / n as f32);
         Ok(Some([x0 as f32 * kx, y0 as f32 * ky, (x1 - x0 + 1) as f32 * kx, (y1 - y0 + 1) as f32 * ky]))
+    }
+}
+
+/// Robust Video Matting: the frames of a stretch of video in order, the person's alpha in every pixel out. It
+/// carries what it saw in the frames before to the next, so the outline holds still and hair stays hair.
+pub struct Matting {
+    session: Session,
+    /// Its recurrent state after the last frame, `r1` to `r4`; none at the start of a stretch.
+    state: Option<[DynValue; 4]>,
+}
+
+/// The longer side the model looks at the frame with; its refiner brings the alpha back to the size it was given.
+const MATTING_LOOK: f32 = 480.0;
+const MATTING_STATE: [&str; 4] = ["r1i", "r2i", "r3i", "r4i"];
+
+impl Matting {
+    /// Takes up to four cores, half of them on smaller machines, so the editor stays responsive beside it.
+    pub fn load(dir: &Path) -> Result<Self> {
+        let threads = std::thread::available_parallelism().map_or(1, |n| (n.get() / 2).clamp(1, 4));
+        Ok(Self { session: session(&crate::models::MATTING.path(dir), threads)?, state: None })
+    }
+
+    /// The person's alpha, 0..1, in each pixel of an upright RGBA frame, which follows the one given before
+    /// unless `first`.
+    pub fn alpha(
+        &mut self,
+        rgba: &[u8],
+        (width, height): (u32, u32),
+        first: bool,
+        cancel: &AtomicBool,
+    ) -> Result<Vec<f32>> {
+        let (w, h) = (width as usize, height as usize);
+        anyhow::ensure!(rgba.len() == w * h * 4, "The person model got {} bytes for {w}×{h} pixels", rgba.len());
+        let mut src = vec![0f32; 3 * w * h];
+        for (i, p) in rgba.as_chunks::<4>().0.iter().enumerate() {
+            for c in 0..3 {
+                src[c * w * h + i] = p[c] as f32 / 255.0;
+            }
+        }
+        let zeros = || Tensor::from_array((vec![1usize, 1, 1, 1], vec![0f32])).map(|t| t.into_dyn()).map_err(ort_error);
+        let state = match self.state.take().filter(|_| !first) {
+            Some(state) => state,
+            None => [zeros()?, zeros()?, zeros()?, zeros()?],
+        };
+        let ratio = (MATTING_LOOK / width.max(height) as f32).min(1.0);
+        let mut inputs: Vec<(Cow<'_, str>, SessionInputValue<'_>)> = vec![
+            ("src".into(), Tensor::from_array((vec![1usize, 3, h, w], src)).map_err(ort_error)?.into()),
+            ("downsample_ratio".into(), Tensor::from_array((vec![1usize], vec![ratio])).map_err(ort_error)?.into()),
+        ];
+        inputs.extend(MATTING_STATE.into_iter().zip(state).map(|(name, value)| (Cow::from(name), value.into())));
+        let session = &mut self.session;
+        let (alpha, state) = cancellable(cancel, |options| {
+            let mut outputs = session.run_with_options(inputs, options).map_err(ort_error)?;
+            let mut take =
+                |name: &str| outputs.remove(name).with_context(|| format!("The person model gave no {name}"));
+            let alpha = take("pha")?;
+            let state = [take("r1o")?, take("r2o")?, take("r3o")?, take("r4o")?];
+            Ok((alpha, state))
+        })?;
+        let (shape, alpha) = alpha.try_extract_tensor::<f32>().map_err(ort_error)?;
+        anyhow::ensure!(alpha.len() == w * h, "Unexpected person alpha of shape {shape:?}");
+        let alpha = alpha.to_vec();
+        self.state = Some(state);
+        Ok(alpha)
     }
 }
 

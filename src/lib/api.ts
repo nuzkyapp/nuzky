@@ -465,7 +465,7 @@ const PLAIN: Record<string, string | ((detail: string) => string)> = {
   VISION_UNAVAILABLE:
     "Faces and people can't be found on this computer. Covers still let you choose the frame and add text, and a clip's background stays None.",
   MODEL_MISSING: (detail) =>
-    detail.startsWith("person outline (selfie-segmenter.onnx) not installed")
+    detail.startsWith("person outline (rvm-mobilenetv3.onnx) not installed")
       ? "The background needs the person model. Download it in the clip's Background section."
       : "The face and person models are not installed. Pick for me downloads them.",
   THUMBNAIL_MISSING: "This project has no cover in that format yet.",

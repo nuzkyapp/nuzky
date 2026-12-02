@@ -74,8 +74,8 @@ fn phone_video(dir: &Path, name: &str, seconds: u32) -> std::path::PathBuf {
 
 /// Bright cells in the left half of the upright picture are the person, so a picture the model gets the wrong
 /// way round, or a matte turned back wrong, cuts out another part of the square.
-fn stand_in(rgba: &[u8]) -> anyhow::Result<Vec<f32>> {
-    let n = matte::SIDE as usize;
+fn stand_in(rgba: &[u8], (width, _): (u32, u32), _first: bool) -> anyhow::Result<Vec<f32>> {
+    let n = width as usize;
     Ok(rgba
         .as_chunks::<4>()
         .0
@@ -254,9 +254,9 @@ fn only_the_chunks_clips_show_are_made_and_every_frame_finds_its_matte() {
             &cache,
             &asset,
             &chunks,
-            &mut |rgba| {
+            &mut |rgba, size, first| {
                 decoded += 1;
-                stand_in(rgba)
+                stand_in(rgba, size, first)
             },
             &mut |_| Ok(()),
         )
@@ -281,34 +281,7 @@ fn a_frame_held_across_a_chunk_boundary_finds_its_matte() {
     let dir = dir("matte-gap");
     let cache = dir.join("cache");
     let _ = std::fs::remove_dir_all(&cache);
-    // No frames from 3.7 s to 7.6 s, as in a screen recording of a still screen: the one at 3.667 s shows until then,
-    // across chunk 2, which no clip shows, into chunk 3.
-    let path = dir.join("gap.mp4");
-    ff(
-        &[
-            "-f",
-            "lavfi",
-            "-i",
-            &format!("color=black:s={W}x{H}:r=30:d=9"),
-            "-f",
-            "lavfi",
-            "-i",
-            &format!("color=white:s={SQUARE}x{SQUARE}:r=30:d=9"),
-            "-filter_complex",
-            &format!("[0:v][1:v]overlay=x='20+{STEP}*mod(n\\,8)':y={SQUARE_Y},select='not(between(t\\,3.7\\,7.6))'"),
-            "-fps_mode",
-            "vfr",
-            "-c:v",
-            "libx264",
-            "-preset",
-            "veryfast",
-            "-crf",
-            "10",
-            "-pix_fmt",
-            "yuv420p",
-        ],
-        &path,
-    );
+    let path = gap_video(&dir, "gap.mp4", 3.7);
     let asset = probe(&path, "a".into()).unwrap();
     let mut project = project_with(&asset, green());
     let clip = &mut project.tracks[0].clips[0];
@@ -325,6 +298,104 @@ fn a_frame_held_across_a_chunk_boundary_finds_its_matte() {
     strict.use_mattes(cache.clone(), Pending::Fail);
     let frame = strict.render(&project, 0, W, H, Wait::Exact, false).unwrap();
     assert_eq!(wrong_pixels(&frame, xs[held]), 0);
+}
+
+/// No frames from `gap` s to 7.6 s, as in a screen recording of a still screen: the last one before shows until then,
+/// across chunk 2 into chunk 3.
+fn gap_video(dir: &Path, name: &str, gap: f32) -> std::path::PathBuf {
+    let path = dir.join(name);
+    ff(
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            &format!("color=black:s={W}x{H}:r=30:d=9"),
+            "-f",
+            "lavfi",
+            "-i",
+            &format!("color=white:s={SQUARE}x{SQUARE}:r=30:d=9"),
+            "-filter_complex",
+            &format!("[0:v][1:v]overlay=x='20+{STEP}*mod(n\\,8)':y={SQUARE_Y},select='not(between(t\\,{gap}\\,7.6))'"),
+            "-fps_mode",
+            "vfr",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-crf",
+            "10",
+            "-pix_fmt",
+            "yuv420p",
+        ],
+        &path,
+    );
+    path
+}
+
+#[test]
+fn the_preview_and_a_new_export_show_the_same_matte_whatever_order_chunks_are_made_in() {
+    if !available() {
+        return;
+    }
+    let dir = dir("matte-orders");
+    // The frame at 3.833 s shows until 7.6 s: a run from chunk 2 decodes it after others, one from chunk 3 first.
+    let path = gap_video(&dir, "gap-late.mp4", 3.85);
+    let asset = probe(&path, "a".into()).unwrap();
+    // 2-3.9 s, 4.1-5.6 s and 6.2-6.5 s of the file, back to back: chunks 1, 2 and 3.
+    let mut project = project_with(&asset, green());
+    let template = project.tracks[0].clips.remove(0);
+    let mut start = 0;
+    for (i, (from, to)) in
+        [(2_000_000, 3_900_000), (4_100_000, 5_600_000), (6_200_000, 6_500_000)].into_iter().enumerate()
+    {
+        let mut c = template.clone();
+        (c.id, c.start_us, c.duration_us) = (format!("c{i}"), start, to - from);
+        if let ClipContent::Media { source_in_us, .. } = &mut c.content {
+            *source_in_us = from;
+        }
+        start += to - from;
+        project.tracks[0].clips.push(c);
+    }
+    assert_eq!(matte::needed(&project)[0].1, BTreeSet::from([1, 2, 3]));
+    let times = [50_000, 1_000_000, 1_850_000, 1_950_000, 2_600_000, 3_350_000, 3_450_000, 3_650_000];
+    let orders: [&[&[i64]]; 8] = [
+        &[&[1], &[2], &[3]],
+        &[&[1], &[3], &[2]],
+        &[&[2], &[1], &[3]],
+        &[&[2], &[3], &[1]],
+        &[&[3], &[1], &[2]],
+        &[&[3], &[2], &[1]],
+        &[&[1, 2, 3]],
+        &[&[3], &[1, 2]],
+    ];
+    let (w, h) = (W / 2, H / 2);
+    for order in orders {
+        let cache = dir.join("cache");
+        let _ = std::fs::remove_dir_all(&cache);
+        let mut preview = Renderer::new().unwrap();
+        preview.use_mattes(cache.clone(), Pending::Original);
+        for step in order {
+            for &t in &times {
+                preview.render(&project, t, w, h, Wait::Exact, false).unwrap();
+            }
+            // Like the real model, it is less sure of the first frame of a run than of those after it.
+            let mut seen = 0;
+            let mut model = |rgba: &[u8], size, first| {
+                seen = if first { 1 } else { seen + 1 };
+                let k = if seen == 1 { 0.5 } else { 1.0 };
+                Ok(stand_in(rgba, size, first)?.into_iter().map(|a| a * k).collect())
+            };
+            matte::prepare(&cache, &asset, &step.iter().copied().collect(), &mut model, &mut |_| Ok(())).unwrap();
+            let mut export = Renderer::new().unwrap();
+            export.use_mattes(cache.clone(), Pending::Fail);
+            for &t in &times {
+                let Ok(strict) = export.render(&project, t, w, h, Wait::Exact, false) else { continue };
+                let shown = preview.render(&project, t, w, h, Wait::Exact, false).unwrap();
+                let differ = shown.iter().zip(&strict).filter(|(a, b)| a.abs_diff(**b) > 2).count();
+                assert_eq!(differ, 0, "made {order:?} up to {step:?}: the preview differs at {t} us");
+            }
+        }
+    }
 }
 
 #[test]
@@ -384,7 +455,6 @@ fn the_preview_finds_a_chunk_made_after_a_later_one() {
     let plain = preview.render(&whole, times[early], W, H, Wait::Exact, false).unwrap();
     assert!(wrong_pixels(&plain, xs[early]) > 1000, "shown as recorded while its chunk is missing");
     prepare(&cache, &whole);
-    std::thread::sleep(std::time::Duration::from_millis(150));
     let shown = preview.render(&whole, times[early], W, H, Wait::Exact, false).unwrap();
     assert_eq!(wrong_pixels(&shown, xs[early]), 0, "the preview shows the chunk once it is made");
 }
