@@ -355,8 +355,8 @@ pub(crate) struct Mattes {
     chunks: HashMap<PathBuf, Arc<Chunk>>,
     /// The chunks made of each file, by its key, and when the directory was read for them.
     made: HashMap<String, (Instant, BTreeSet<i64>)>,
-    /// The last matte given per file, so a paused frame drawn again uploads nothing new.
-    last: HashMap<String, (PathBuf, i64, Image)>,
+    /// The last mattes given, by file and frame, so a paused frame drawn again uploads nothing new.
+    last: HashMap<(String, i64), (PathBuf, Image)>,
 }
 
 /// How often the directory is read again for a chunk not found made, as a job adds chunks while it runs.
@@ -388,19 +388,18 @@ impl Mattes {
     /// The matte of the frame of `source` the decoder gave at `t_us`, white RGBA with the person in alpha. A frame
     /// held across chunks that were never made, as over a long pause in variable frame rate video, is in the first
     /// chunk made after its own.
-    /// A matte not found, or found only in a later chunk, is looked for in the directory again, at most every
-    /// `LOOK_AGAIN`, or always with `again`: once its own chunk is made the preview shows the matte export shows.
+    /// The frame's own chunk made since the directory was read is read at once, so the preview shows the matte
+    /// export shows; any other matte not found is looked for again at most every `LOOK_AGAIN`, or always with `again`.
     pub(crate) fn alpha(&mut self, source: &str, t_us: i64, again: bool) -> Option<Image> {
         let key = file_key(source);
-        let listed = self.made.get(&key);
-        let stale = listed.is_some_and(|(at, _)| at.elapsed() >= LOOK_AGAIN);
-        let own = listed.is_some_and(|(_, made)| made.contains(&chunk_of(t_us)));
-        if (own || !stale)
-            && let Some(alpha) = self.find(source, &key, t_us, false)
-        {
+        let own = chunk_of(t_us);
+        let listed = self.made.get(&key).is_some_and(|(_, made)| made.contains(&own));
+        let new = !listed && chunk_path(&self.dir, &key, own).exists();
+        if !new && let Some(alpha) = self.find(source, &key, t_us, false) {
             return Some(alpha);
         }
-        if again || stale { self.find(source, &key, t_us, true) } else { None }
+        let stale = self.made.get(&key).is_some_and(|(at, _)| at.elapsed() >= LOOK_AGAIN);
+        if again || new || stale { self.find(source, &key, t_us, true) } else { None }
     }
 
     /// The matte in the frame's own chunk, or in the first chunk made after it, where a held frame is kept.
@@ -413,8 +412,9 @@ impl Mattes {
 
     /// The matte at `t_us` in one chunk, of exactly that frame when `exact`, else of the last one before it.
     fn read(&mut self, source: &str, path: PathBuf, t_us: i64, exact: bool) -> Option<Image> {
-        if let Some((p, t, alpha)) = self.last.get(source)
-            && (p, *t) == (&path, t_us)
+        let frame = (source.to_owned(), t_us);
+        if let Some((p, alpha)) = self.last.get(&frame)
+            && *p == path
         {
             return Some(alpha.clone());
         }
@@ -433,7 +433,7 @@ impl Mattes {
         if self.last.len() > KEPT_CHUNKS {
             self.last.clear();
         }
-        self.last.insert(source.to_owned(), (path, t_us, alpha.clone()));
+        self.last.insert(frame, (path, alpha.clone()));
         Some(alpha)
     }
 }

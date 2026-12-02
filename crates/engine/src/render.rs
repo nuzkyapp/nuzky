@@ -668,16 +668,18 @@ impl Renderer {
             self.prefetch(project, t_us, k);
         }
         self.blurred.retain(|key, _| blur_used.contains(key));
-        let behind_used: Vec<usize> = draws
+        let behind_used: Vec<(usize, usize)> = draws
             .iter()
             .flat_map(|draw| match draw {
                 Draw::Layer(layer) | Draw::Adjustment(layer) => std::slice::from_ref(layer),
                 Draw::Transition(pair) => &pair[..],
             })
-            .filter(|layer| layer.matte.as_ref().is_some_and(|m| matches!(m.fill, Fill::Footage(_))))
-            .map(|layer| Arc::as_ptr(&layer.image.data) as usize)
+            .filter_map(|layer| {
+                let matte = layer.matte.as_ref().filter(|m| matches!(m.fill, Fill::Footage(_)))?;
+                Some((Arc::as_ptr(&layer.image.data) as usize, Arc::as_ptr(&matte.alpha.data) as usize))
+            })
             .collect();
-        self.behind.retain(|key, _| behind_used.contains(&key.0));
+        self.behind.retain(|key, _| behind_used.contains(&(key.0, key.1)));
         self.composite(out_w, out_h, parse_color(&canvas.background), &mut draws, stop)
     }
 

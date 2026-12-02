@@ -368,7 +368,6 @@ fn the_preview_moves_a_held_frame_to_its_own_chunk_once_it_is_made() {
         matte::prepare(&cache, &asset, &chunks, &mut |rgba, _, _| Ok(vec![0.0; rgba.len() / 4]), &mut |_| Ok(()))
             .unwrap();
     }
-    std::thread::sleep(std::time::Duration::from_millis(150));
     let shown = preview.render(&held, 0, W, H, Wait::Exact, false).unwrap();
     let kept = shown.as_chunks::<4>().0.iter().filter(|p| p[1] < 200 || p[0] > 60).count();
     assert_eq!(kept, 0, "the preview still shows the copy from chunk 3");
