@@ -40,9 +40,14 @@ pub struct ProjectSummary {
     pub duration_us: i64,
 }
 
+/// The project at `path` as far as this Nuzky understands it, also one a newer Nuzky saved.
 pub fn load(path: &Path) -> Result<Project> {
-    let json = std::fs::read_to_string(path).with_context(|| format!("Cannot read {}", path.display()))?;
-    serde_json::from_str(&json).with_context(|| format!("{} is not a Nuzky project", path.display()))
+    let bytes = std::fs::read(path).with_context(|| format!("Cannot read {}", path.display()))?;
+    match nuzky_engine::format::read(&bytes) {
+        Ok(opened) => Ok(opened.project),
+        Err(error) if error.to_string().starts_with("NEWER_FORMAT:") => Err(error),
+        Err(error) => Err(error).with_context(|| format!("{} is not a Nuzky project", path.display())),
+    }
 }
 
 /// The error of `open` for a project another window or an agent holds.
@@ -67,7 +72,7 @@ pub fn save(path: &Path, project: &Project) -> Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    nuzky_session::write_json_atomic(path, project)
+    nuzky_session::save_project(path, project)
 }
 
 pub fn new_project_path() -> PathBuf {

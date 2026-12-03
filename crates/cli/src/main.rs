@@ -80,11 +80,19 @@ fn cache_dir() -> PathBuf {
     dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join("nuzky")
 }
 
+/// A project a newer Nuzky saved is read as far as this one understands it, and says so.
 fn load(path: &str) -> Result<Project> {
-    let json = std::fs::read_to_string(path).with_context(|| format!("Cannot read {path}"))?;
-    let project = serde_json::from_str(&json).with_context(|| format!("{path} is not a valid project"))?;
-    nuzky_session::validate(&project).with_context(|| format!("{path} is not a valid project"))?;
-    Ok(project)
+    let bytes = std::fs::read(path).with_context(|| format!("Cannot read {path}"))?;
+    let opened = nuzky_engine::format::read(&bytes).with_context(|| format!("{path} is not a valid project"))?;
+    nuzky_session::validate(&opened.project).with_context(|| format!("{path} is not a valid project"))?;
+    if opened.newer() {
+        let by = opened.saved_by.as_deref().map_or_else(|| "a newer Nuzky".into(), |v| format!("Nuzky {v}"));
+        eprintln!(
+            "Warning: {path} was saved by {by} with what this Nuzky ({}) doesn't know, which is left out here.",
+            nuzky_engine::format::NUZKY_VERSION
+        );
+    }
+    Ok(opened.project)
 }
 
 /// Frames must fit the renderer's textures, like the canvas itself.

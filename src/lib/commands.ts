@@ -62,7 +62,7 @@ import { useSource } from "./source";
 import { openSettings } from "./settings";
 import { useSounds } from "./sounds";
 import { useStickers } from "./stickers";
-import { AI_EDITING, freezeBlocker, nothingCopied, pasteAttributesBlocker, projectDuration, splitBlocker, useEditor, type PanelTab } from "./store";
+import { AI_EDITING, READ_ONLY, freezeBlocker, nothingCopied, pasteAttributesBlocker, projectDuration, splitBlocker, useEditor, type PanelTab } from "./store";
 import { useVoiceover } from "./voiceover";
 import { openYoutube } from "./youtube";
 
@@ -95,6 +95,7 @@ function whyNot(action: ActionId): string | null {
   if (useCover.getState().open && RESTS_IN_COVER.has(action)) return "Close the cover editor first.";
   if (useReels.getState().open && !WORKS_IN_REELS.has(action)) return "Leave reels first.";
   if (usePreview.getState().full && RESTS_IN_FULL.has(action)) return FULL;
+  if (EDITS.has(action) && s.snap.readOnly) return READ_ONLY;
   if (EDITS.has(action) && s.aiRun && s.lockShown) return AI_EDITING;
   const t = Math.round(s.timeUs);
   switch (action) {

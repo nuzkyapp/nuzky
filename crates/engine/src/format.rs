@@ -1,0 +1,266 @@
+//! The project file as Nuzky reads and writes it. `version` is its format, what a reader has to know to read it whole;
+//! `savedBy` is the Nuzky that wrote it. A file in an older format is brought up to this one step by step
+//! (`MIGRATIONS`). A file from a newer Nuzky is read as far as this one understands it, and says so (`Opened::newer`),
+//! so that nothing saves it again and loses what this Nuzky left out.
+//!
+//! Nuzky 0.1.15 and older read format 1 only, refuse any other, and drop what they do not know when they save. So a
+//! file says format 1 for as long as format 1 holds all of it: a format that adds a field makes the files of projects
+//! that use it say that format, and a format that changes how something is kept makes every file say it, with a step
+//! in `MIGRATIONS` from the format before.
+use std::collections::HashMap;
+
+use anyhow::{Context, Result, bail};
+use serde::Serialize;
+use serde_json::{Map, Value};
+
+use crate::model::{PROJECT_VERSION, Project};
+
+/// This Nuzky, as the files it saves name it.
+pub const NUZKY_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// One step from format `from` to the next, on the file's JSON before it is read as a project. It renames, moves or
+/// fills in what the next format keeps differently; the reader sets `version` after it.
+pub struct Migration {
+    pub from: u32,
+    pub run: fn(&mut Map<String, Value>) -> Result<()>,
+}
+
+/// Every step, oldest first. Format 1, the first, is still the newest.
+pub const MIGRATIONS: &[Migration] = &[];
+
+/// A project file as this Nuzky reads it.
+#[derive(Debug)]
+pub struct Opened {
+    /// In this Nuzky's format, `version` included.
+    pub project: Project,
+    /// The format of the file, before any step.
+    pub version: u32,
+    /// The Nuzky that saved it; none from Nuzky 0.1.15 and older, which did not say.
+    pub saved_by: Option<String>,
+    /// Where the file holds what this Nuzky does not know, such as `tracks[1].clips[0].content.glow`.
+    pub unknown: Vec<String>,
+}
+
+impl Opened {
+    /// The file is in an older format, which the project has been brought up from.
+    pub fn migrated(&self) -> bool {
+        self.version < PROJECT_VERSION
+    }
+
+    /// A newer Nuzky saved it with what this one does not know, which saving it here would lose.
+    pub fn newer(&self) -> bool {
+        self.version > PROJECT_VERSION || !self.unknown.is_empty()
+    }
+
+    /// Why this Nuzky must not save the project, in words for the person; none when it may.
+    pub fn refusal(&self) -> Option<String> {
+        self.newer().then(|| {
+            let by = self.saved_by.as_deref().map_or_else(|| "a newer Nuzky".into(), |v| format!("Nuzky {v}"));
+            format!(
+                "“{}” was saved by {by} with things this Nuzky ({NUZKY_VERSION}) doesn't know, which saving it here would lose. Update Nuzky to edit it.",
+                self.project.name
+            )
+        })
+    }
+}
+
+/// The project in `bytes`, brought up to this Nuzky's format.
+pub fn read(bytes: &[u8]) -> Result<Opened> {
+    read_with(bytes, MIGRATIONS)
+}
+
+/// As `read`, with `migrations` in place of `MIGRATIONS`.
+pub fn read_with(bytes: &[u8], migrations: &[Migration]) -> Result<Opened> {
+    read_value_with(serde_json::from_slice(bytes).context("Parsing project")?, migrations)
+}
+
+/// As `read_with`, of a project another file holds, such as an unfinished AI edit's checkpoint.
+pub fn read_value_with(mut value: Value, migrations: &[Migration]) -> Result<Opened> {
+    let file = value.as_object_mut().context("Parsing project: not a project")?;
+    let saved_by = match file.remove("savedBy") {
+        Some(Value::String(by)) => Some(by),
+        _ => None,
+    };
+    let version = file
+        .get("version")
+        .and_then(Value::as_u64)
+        .and_then(|v| u32::try_from(v).ok())
+        .context("Parsing project: no format version")?;
+    for from in version..PROJECT_VERSION {
+        let step = migrations.iter().find(|m| m.from == from).context("INVALID_PROJECT: unsupported version")?;
+        (step.run)(file).with_context(|| format!("Bringing the project up from format {from}"))?;
+        file.insert("version".into(), (from + 1).into());
+    }
+    let mut project: Project = match serde_json::from_value(value.clone()) {
+        Ok(project) => project,
+        // Another Nuzky's file: most likely a newer one's, with something this one cannot read at all.
+        Err(error) if version > PROJECT_VERSION || saved_by.as_deref().is_some_and(|by| by != NUZKY_VERSION) => {
+            let name = value.get("name").and_then(Value::as_str).unwrap_or("This project");
+            let by = saved_by.as_deref().map_or_else(|| "a newer Nuzky".into(), |v| format!("Nuzky {v}"));
+            log::warn!("Cannot read a project of format {version} from {by}: {error}");
+            bail!(
+                "NEWER_FORMAT: “{name}” was saved by {by}, and this Nuzky ({NUZKY_VERSION}) can't read it. Update Nuzky to open it."
+            );
+        }
+        Err(error) => return Err(error).context("Parsing project"),
+    };
+    project.version = PROJECT_VERSION;
+    let unknown = unknown(&value, &project)?;
+    Ok(Opened { project, version, saved_by, unknown })
+}
+
+/// The project as its file holds it, with the Nuzky that saves it.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Saved<'a> {
+    #[serde(flatten)]
+    project: &'a Project,
+    saved_by: &'static str,
+}
+
+impl<'a> Saved<'a> {
+    pub fn new(project: &'a Project) -> Self {
+        Self { project, saved_by: NUZKY_VERSION }
+    }
+}
+
+struct Absent {
+    pointer: String,
+    path: String,
+    /// The same field of every clip, word or track, which needs checking once.
+    pattern: String,
+}
+
+/// The keys of `file` that the project read from it does not keep, less those of fields it knows and leaves out of
+/// its JSON because they hold their default.
+fn unknown(file: &Value, project: &Project) -> Result<Vec<String>> {
+    let kept = serde_json::to_value(project).context("Serializing project")?;
+    let mut absent = Vec::new();
+    walk(file, &kept, (String::new(), String::new(), String::new()), &mut absent);
+    let mut known: HashMap<String, bool> = HashMap::new();
+    Ok(absent
+        .into_iter()
+        .filter(|a| !*known.entry(a.pattern.clone()).or_insert_with(|| knows(file, &a.pointer)))
+        .map(|a| a.path)
+        .collect())
+}
+
+fn walk(file: &Value, kept: &Value, (pointer, path, pattern): (String, String, String), out: &mut Vec<Absent>) {
+    match (file, kept) {
+        (Value::Object(file), Value::Object(kept)) => {
+            // The same key can be a field of one kind of clip and not of another.
+            let kind = file.get("type").and_then(Value::as_str).map_or_else(String::new, |t| format!("<{t}>"));
+            for (key, value) in file {
+                let pointer = format!("{pointer}/{}", key.replace('~', "~0").replace('/', "~1"));
+                let path = if path.is_empty() { key.clone() } else { format!("{path}.{key}") };
+                let pattern = format!("{pattern}{kind}.{key}");
+                match kept.get(key) {
+                    Some(kept) => walk(value, kept, (pointer, path, pattern), out),
+                    None => out.push(Absent { pointer, path, pattern }),
+                }
+            }
+        }
+        (Value::Array(file), Value::Array(kept)) => {
+            for (i, (value, kept)) in file.iter().zip(kept).enumerate() {
+                walk(value, kept, (format!("{pointer}/{i}"), format!("{path}[{i}]"), format!("{pattern}[]")), out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Whether the project knows the field at `pointer`: a field it knows refuses one of two values no field takes both
+/// of, while one it does not know is skipped whatever it holds.
+fn knows(file: &Value, pointer: &str) -> bool {
+    [Value::from("\u{0}nuzky"), serde_json::json!({ "\u{0}nuzky": 0 })].into_iter().any(|probe| {
+        let mut value = file.clone();
+        let Some(slot) = value.pointer_mut(pointer) else { return false };
+        *slot = probe;
+        serde_json::from_value::<Project>(value).is_err()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A project as Nuzky 0.1.15 saved it, with fields it wrote at their defaults, which Nuzky now leaves out.
+    const OLD: &str = r##"{"version":1,"name":"Trip","canvas":{"width":1080,"height":1920,"fps":30,"background":"#000000","backgroundBlur":0.0},"assets":[],"tracks":[{"id":"main","kind":"video","name":"Main","muted":false,"hidden":false,"clips":[]},{"id":"t","kind":"text","name":"Text","muted":false,"hidden":false,"keepInPlace":false,"clips":[{"id":"c","startUs":0,"durationUs":1000000,"content":{"type":"text","text":"Hi","style":{"fontFamily":null,"fontSize":95.0,"color":"#ffffff","bold":false,"strokeWidth":7.5,"strokeColor":"#000000","background":null,"align":"center","letterCase":"none","boxRadius":0.25},"transform":{"x":0.0,"y":0.15,"scale":1.0,"rotation":0.0,"opacity":1.0}}}]}],"wordCorrections":[],"script":""}"##;
+
+    /// `OLD` as this Nuzky saves it.
+    fn today() -> Value {
+        serde_json::to_value(Saved::new(&read(OLD.as_bytes()).unwrap().project)).unwrap()
+    }
+
+    #[test]
+    fn a_project_of_0_1_15_reads_whole_and_saves_as_it_was_with_the_nuzky_that_saved_it() {
+        let opened = read(OLD.as_bytes()).unwrap();
+        assert!(opened.unknown.is_empty(), "{:?}", opened.unknown);
+        assert!(!opened.migrated() && !opened.newer() && opened.refusal().is_none());
+        assert_eq!((opened.version, opened.saved_by.as_deref()), (1, None));
+        assert_eq!(opened.project, serde_json::from_str::<Project>(OLD).unwrap());
+
+        // Format 1 still: Nuzky 0.1.15 opens it again, and drops only which Nuzky saved it.
+        let saved = today();
+        assert_eq!((saved["version"].clone(), saved["savedBy"].clone()), (1.into(), NUZKY_VERSION.into()));
+        let mut without = saved.clone();
+        without.as_object_mut().unwrap().remove("savedBy");
+        assert_eq!(without, serde_json::to_value(&opened.project).unwrap());
+        let again = read(&serde_json::to_vec_pretty(&saved).unwrap()).unwrap();
+        assert_eq!(again.project, opened.project);
+        assert_eq!((again.version, again.saved_by.as_deref()), (1, Some(NUZKY_VERSION)));
+        assert!(!again.newer());
+    }
+
+    #[test]
+    fn what_a_newer_nuzky_added_is_found_wherever_it_is() {
+        let mut file = today();
+        file["savedBy"] = "0.3.0".into();
+        file["grade"] = serde_json::json!({ "look": "warm" });
+        file["tracks"][1]["clips"][0]["content"]["style"]["glow"] = 0.5.into();
+        file["tracks"][1]["clips"][0]["content"]["style"]["outline"] = false.into();
+        // Known fields a newer Nuzky wrote at their defaults are not new.
+        file["tracks"][1]["clips"][0]["content"]["style"]["letterSpacing"] = 0.0.into();
+        file["script"] = "".into();
+        let opened = read(&serde_json::to_vec(&file).unwrap()).unwrap();
+        assert_eq!(
+            opened.unknown,
+            ["grade", "tracks[1].clips[0].content.style.glow", "tracks[1].clips[0].content.style.outline"]
+        );
+        assert!(opened.newer() && !opened.migrated());
+        let refusal = opened.refusal().unwrap();
+        assert!(refusal.starts_with("“Trip” was saved by Nuzky 0.3.0 with things this Nuzky"), "{refusal}");
+
+        // A newer format is read as far as this Nuzky knows it, and in its own format.
+        let mut file = today();
+        file["version"] = 2.into();
+        file.as_object_mut().unwrap().remove("savedBy");
+        let opened = read(&serde_json::to_vec(&file).unwrap()).unwrap();
+        assert!(opened.newer() && opened.unknown.is_empty());
+        assert_eq!((opened.version, opened.project.version), (2, PROJECT_VERSION));
+        assert!(opened.refusal().unwrap().contains("a newer Nuzky"));
+
+        // One it cannot read at all says why.
+        file["tracks"][1]["clips"][0]["content"]["type"] = "hologram".into();
+        file["savedBy"] = "0.3.0".into();
+        file["version"] = 1.into();
+        let error = read(&serde_json::to_vec(&file).unwrap()).unwrap_err().to_string();
+        assert!(error.starts_with("NEWER_FORMAT: “Trip” was saved by Nuzky 0.3.0, and this Nuzky"), "{error}");
+    }
+
+    #[test]
+    fn an_older_format_is_brought_up_step_by_step() {
+        fn title_to_name(file: &mut Map<String, Value>) -> Result<()> {
+            let title = file.remove("title").context("no title")?;
+            file.insert("name".into(), title);
+            Ok(())
+        }
+        let steps = [Migration { from: 0, run: title_to_name }];
+        let old = OLD.replace(r#""version":1,"name""#, r#""version":0,"title""#);
+        let opened = read_with(old.as_bytes(), &steps).unwrap();
+        assert_eq!((opened.version, opened.project.version, opened.project.name.as_str()), (0, 1, "Trip"));
+        assert!(opened.migrated() && !opened.newer());
+        // Without a step from its format it is not read.
+        assert!(read(old.as_bytes()).unwrap_err().to_string().contains("unsupported version"));
+    }
+}

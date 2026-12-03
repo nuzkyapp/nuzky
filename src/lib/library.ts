@@ -20,6 +20,15 @@ export interface PendingSwitch {
   atUs?: number;
   /** What to show once it is open, such as Reels from a long video. */
   then?: () => void;
+  /** The project it opens, to offer looking at it or a copy when a newer Nuzky saved it (`newer`). */
+  project?: { path: string; name: string };
+}
+
+/** A project a newer Nuzky saved, which this one does not open to edit, with why. */
+export interface NewerProject {
+  path: string;
+  name: string;
+  why: string;
 }
 
 interface LibraryState {
@@ -36,6 +45,7 @@ interface LibraryState {
   /** The poster of each project, by path, with the poster key it was drawn for (null for a draft cover, asked for again) and its width over height. */
   posters: Record<string, { version: string | null; url: string | null; ratio: number | null }>;
   pendingSwitch: PendingSwitch | null;
+  newer: NewerProject | null;
   /** A card to focus once it is listed, e.g. a duplicate. */
   focusPath: string | null;
   /** A project being renamed on its card. */
@@ -55,6 +65,7 @@ export const useLibrary = create<LibraryState>(() => ({
   selection: [],
   posters: {},
   pendingSwitch: null,
+  newer: null,
   focusPath: null,
   renaming: null,
   loadError: null,
@@ -270,7 +281,9 @@ async function runSwitch(pending: PendingSwitch) {
   try {
     await switchProject(pending.run);
   } catch (e) {
-    failed(e);
+    const text = errorText(e);
+    if (pending.project && text.startsWith("NEWER_PROJECT:")) useLibrary.setState({ newer: { ...pending.project, why: plainError(text) } });
+    else failed(e);
     void refreshLibrary();
     return;
   }
@@ -296,7 +309,26 @@ export function openProject(p: Pick<LibraryProject, "path" | "name">, atUs?: num
     showEditor(atUs);
     return then?.();
   }
-  switchTo({ what: `open “${p.name}”`, verb: "open", run: () => api.openProject(p.path), atUs, then });
+  switchTo({ what: `open “${p.name}”`, verb: "open", run: () => api.openProject(p.path), atUs, then, project: { path: p.path, name: p.name } });
+}
+
+/** The answer to `newer`: look at the project without changing it, edit a copy of it, or neither. */
+export function resolveNewer(choice: "look" | "copy" | "cancel") {
+  const newer = useLibrary.getState().newer;
+  useLibrary.setState({ newer: null });
+  if (!newer || choice === "cancel") return;
+  if (choice === "look") switchTo({ what: `open “${newer.name}”`, verb: "open", run: () => api.openProject(newer.path, true) });
+  else void editCopy(newer.path, newer.name);
+}
+
+/** A copy of the project next to the other projects, opened to edit; the project itself stays as it is. */
+export async function editCopy(path: string, name: string) {
+  try {
+    const copy = await api.duplicateProject(path);
+    openProject({ path: copy, name: `${name} copy` });
+  } catch (e) {
+    failed(e);
+  }
 }
 
 /** An empty untitled project open now takes the format instead of leaving a second empty file. */

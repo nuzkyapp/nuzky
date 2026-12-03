@@ -60,7 +60,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use nuzky_engine::Project;
 use nuzky_engine::edit::{EditCmd, new_id};
 use nuzky_engine::media::{probe, unplayable_sound};
-use nuzky_session::{Expect, Origin, RecoveryAction, SessionEvent, host::Host};
+use nuzky_session::{Expect, Origin, ProjectSession, RecoveryAction, SessionEvent, host::Host};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -140,6 +140,8 @@ pub struct Snapshot {
     select: Vec<String>,
     /// Set when agents cannot attach to this project live; editing works without them.
     agent_bridge_error: Option<String>,
+    /// Opened to look at only, because a newer Nuzky saved it with what this one does not know.
+    read_only: bool,
 }
 
 fn snapshot_project<S: serde::Serializer>(project: &Project, serializer: S) -> Result<S::Ok, S::Error> {
@@ -223,6 +225,11 @@ static HOSTS: Mutex<Vec<(PathBuf, std::sync::Weak<Host>)>> = Mutex::new(Vec::new
 
 impl OpenSession {
     fn open(path: PathBuf) -> anyhow::Result<(Self, Receiver<SessionEvent>)> {
+        Self::open_as(path, false)
+    }
+
+    /// Without the project's lock and agents, and never saving it: for a project a newer Nuzky saved.
+    fn open_as(path: PathBuf, read_only: bool) -> anyhow::Result<(Self, Receiver<SessionEvent>)> {
         // The home screen and the editor compare projects by this path.
         let path = dunce::canonicalize(&path).unwrap_or(path);
         {
@@ -235,9 +242,15 @@ impl OpenSession {
             );
         }
         let (tx, rx) = mpsc::channel();
-        let host = Arc::new(Host::new(store::open(&path, Some(tx))?, store::cache_dir())?);
+        let session = if read_only {
+            ProjectSession::open(&path, nuzky_session::Mode::ReadOnly, Some(tx))?
+        } else {
+            store::open(&path, Some(tx))?
+        };
+        let host = Arc::new(Host::new(session, store::cache_dir())?);
         host.session.keep_awake_with(Arc::new(|| Box::new(awake::hold())));
-        HOSTS.lock().unwrap().push((host.session.locked_path()?, Arc::downgrade(&host)));
+        let held = if read_only { host.session.path() } else { host.session.locked_path()? };
+        HOSTS.lock().unwrap().push((held, Arc::downgrade(&host)));
         let mut session = Self {
             host,
             listener: None,
@@ -246,7 +259,9 @@ impl OpenSession {
             stopped: Arc::new(AtomicBool::new(false)),
             learn_at: Arc::default(),
         };
-        session.start_bridge();
+        if !read_only {
+            session.start_bridge();
+        }
         Ok((session, rx))
     }
 
@@ -291,6 +306,7 @@ impl OpenSession {
             path: self.path.to_string_lossy().into_owned(),
             select,
             agent_bridge_error: self.bridge_error.clone(),
+            read_only: state.read_only,
         })
     }
 
@@ -519,15 +535,15 @@ impl AppState {
         Ok(value)
     }
 
-    fn replace_project(&self, current: &mut OpenSession, path: PathBuf) -> CmdResult<Snapshot> {
-        let (next, rx) = OpenSession::open(path).map_err(err)?;
+    fn replace_project(&self, current: &mut OpenSession, path: PathBuf, read_only: bool) -> CmdResult<Snapshot> {
+        let (next, rx) = OpenSession::open_as(path, read_only).map_err(err)?;
         let snap = next.snapshot(Vec::new())?;
         current.prepare_switch().map_err(err)?;
         jobs::stop_project_work(self, &snap.project);
         *current = next;
         self.source_preview.lock().unwrap().take();
         // The home screen and the startup picker list projects by modification time, so opening one is a change too.
-        if let Err(error) = current.host.session.mark_opened() {
+        if !read_only && let Err(error) = current.host.session.mark_opened() {
             log::error!("Cannot mark the project opened: {error:#}");
         }
         self.thumbs.lock().unwrap().clear();
@@ -539,6 +555,12 @@ impl AppState {
         jobs::prepare_media(self, &snap.project);
         Ok(snap)
     }
+}
+
+/// What was said about settings files kept aside since the last call, for the UI to show.
+#[tauri::command]
+fn settings_set_aside() -> Vec<String> {
+    nuzky_session::take_set_aside()
 }
 
 #[tauri::command]
@@ -1081,7 +1103,7 @@ fn new_project(
     project.canvas.height = height & !1;
     let path = store::new_project_path();
     store::create(&path, &project).map_err(err)?;
-    state.replace_project(&mut state.session.lock().unwrap(), path)
+    state.replace_project(&mut state.session.lock().unwrap(), path, false)
 }
 
 #[tauri::command]
@@ -1110,7 +1132,7 @@ fn open_new_project(
     // The panel's agent works on the open project only; never stopped while holding the session.
     app.state::<agent_panel::AgentPanel>().stop();
     let state = app.state::<AppState>();
-    let snapshot = state.replace_project(&mut state.session.lock().unwrap(), path)?;
+    let snapshot = state.replace_project(&mut state.session.lock().unwrap(), path, false)?;
     Ok(ImportResult { snapshot, added, failed, silent })
 }
 
@@ -1147,7 +1169,7 @@ async fn open_capcut_draft(app: AppHandle, path: String) -> CmdResult<Snapshot> 
     // The panel's agent works on the open project only; never stopped while holding the session.
     app.state::<agent_panel::AgentPanel>().stop();
     let state = app.state::<AppState>();
-    state.replace_project(&mut state.session.lock().unwrap(), path)
+    state.replace_project(&mut state.session.lock().unwrap(), path, false)
 }
 
 /// The canvas for a picture of this size: a common format of the same shape, or 1080 on its short side.
@@ -1163,10 +1185,12 @@ fn canvas_for(width: u32, height: u32) -> (u32, u32) {
 }
 
 #[tauri::command]
+/// `read_only` opens a project a newer Nuzky saved, which opening it to edit refuses with NEWER_PROJECT, to look at.
 fn open_project(
     state: State<'_, AppState>,
     panel: State<'_, agent_panel::AgentPanel>,
     path: String,
+    read_only: Option<bool>,
 ) -> CmdResult<Snapshot> {
     log::info!(target: "action", "open project");
     let path = dunce::canonicalize(path).map_err(err)?;
@@ -1178,7 +1202,7 @@ fn open_project(
     if current.path == path {
         return current.snapshot(Vec::new());
     }
-    let snapshot = state.replace_project(&mut current, path.clone())?;
+    let snapshot = state.replace_project(&mut current, path.clone(), read_only.unwrap_or(false))?;
     drop(current);
     state.library.remember(&path);
     Ok(snapshot)
@@ -1366,6 +1390,11 @@ fn skipped_notice(name: &str, instead: Option<&str>, error: &anyhow::Error) -> S
             "“{name}” is open in another Nuzky window or an AI agent is editing it, so {}. Close it there, then open it from Projects.",
             lowercase_first(&instead).trim_end_matches('.')
         )
+    } else if error.to_string().starts_with("NEWER_PROJECT:") {
+        format!(
+            "“{name}” was saved by a newer Nuzky, so {}. Update Nuzky to edit it, or open it from Projects to look at it or edit a copy.",
+            lowercase_first(&instead).trim_end_matches('.')
+        )
     } else {
         format!("“{name}” could not be opened ({error:#}). {instead}")
     }
@@ -1418,6 +1447,10 @@ pub fn run() {
             if let Some(window) = app.get_webview_window("main") {
                 window.set_theme(Some(tauri::Theme::Dark))?;
             }
+            let handle = app.handle().clone();
+            nuzky_session::on_set_aside(move || {
+                let _ = handle.emit("settings-set-aside", ());
+            });
             let handle = app.handle().clone();
             nuzky_mcp::transcript::ask_for_model_with(move |cancel, progress| {
                 model_question::ask_speech(&handle, cancel, progress)
@@ -1489,6 +1522,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            settings_set_aside,
             remote::remote_export_path,
             remote::remote_publish,
             remote::remote_start,

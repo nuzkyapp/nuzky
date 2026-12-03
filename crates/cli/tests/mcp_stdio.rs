@@ -2444,8 +2444,16 @@ fn text_styles_over_stdio() {
     assert_eq!(titles.len(), text_presets().len());
     assert_eq!(titles[0]["name"], "Classic");
     assert!(listed["captions"].as_array().unwrap().iter().any(|p| p["name"] == "Lilac"));
+    // A damaged file is kept aside, and My styles start anew.
     assert_eq!(listed["my_styles"], json!([]));
-    assert!(listed["my_styles_error"].as_str().unwrap().starts_with("STORE_UNREADABLE"), "{listed}");
+    assert!(listed["my_styles_error"].is_null(), "{listed}");
+    let aside: Vec<_> = std::fs::read_dir(c.dir.join("data/nuzky"))
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with("caption-styles.json.unreadable-"))
+        .collect();
+    assert_eq!(aside.len(), 1);
+    assert_eq!(std::fs::read(aside[0].path()).unwrap(), b"{damaged");
     // A 4K canvas has twice a 1080p preset's sizes, so the style goes on as listed.
     let mut own = nuzky_engine::edit::caption_preset("neon_blue").unwrap().clone();
     own.name = "My neon".into();
@@ -6696,4 +6704,48 @@ fn chapters_are_timed_on_the_cut_and_sped_up_video_over_stdio() {
     let again = c.error("export_video", args);
     assert!(again.contains("CHAPTERS_INVALID"), "leaving out 5 s brings the chapters too close: {again}");
     c.finish();
+}
+
+/// A project a newer Nuzky saved with what this one does not know: an agent may read it, never save it.
+#[test]
+fn an_agent_reads_a_project_a_newer_nuzky_saved_and_never_saves_it() {
+    let dir = std::env::temp_dir().join(format!("nuzky-mcp-{}", new_id()));
+    std::fs::create_dir_all(dir.join("runtime")).unwrap();
+    let project = dir.join("project.nuzky");
+    let mut file = serde_json::to_value(nuzky_engine::format::Saved::new(&Project::new("From the future"))).unwrap();
+    file["savedBy"] = "9.0.0".into();
+    file["grade"] = json!({"look": "warm"});
+    let bytes = serde_json::to_vec_pretty(&file).unwrap();
+    std::fs::write(&project, &bytes).unwrap();
+
+    let nuzky = |args: &[&std::ffi::OsStr]| {
+        Command::new(env!("CARGO_BIN_EXE_nuzky"))
+            .args(args)
+            .env("HOME", dir.join("home"))
+            .env("XDG_DATA_HOME", dir.join("data"))
+            .env("XDG_CACHE_HOME", dir.join("cache"))
+            .env("XDG_RUNTIME_DIR", dir.join("runtime"))
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    };
+    let refused = nuzky(&["mcp".as_ref(), "--project".as_ref(), project.as_os_str(), "--allow-write".as_ref()]);
+    let said = String::from_utf8_lossy(&refused.stderr);
+    assert!(!refused.status.success(), "{said}");
+    assert!(
+        said.contains("NEWER_PROJECT: “From the future” was saved by Nuzky 9.0.0 with things this Nuzky"),
+        "{said}"
+    );
+    assert!(said.contains("Without --allow-write it opens to read"), "{said}");
+
+    let mut c = Client::spawn_at(dir.clone(), &project, false, Some(None));
+    assert_eq!(c.call("get_state", json!({}))["name"], "From the future");
+    assert!(c.error("begin_run", json!({"label": "edit"})).contains("READ_ONLY"));
+    c.finish();
+
+    let out = dir.join("frame.png");
+    let frame = nuzky(&["frame".as_ref(), project.as_os_str(), "0".as_ref(), out.as_os_str(), "64".as_ref()]);
+    let said = String::from_utf8_lossy(&frame.stderr);
+    assert!(said.contains("was saved by Nuzky 9.0.0 with what this Nuzky"), "{said}");
+    assert_eq!(std::fs::read(&project).unwrap(), bytes);
 }

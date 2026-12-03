@@ -185,7 +185,8 @@ fn save(
     snapshot: Snapshot,
     versions_error: &Option<String>,
 ) -> Result<()> {
-    let result = storage::save_waiting(path, &snapshot.project).context("SAVE_FAILED: saving project");
+    let result = storage::save_waiting(path, &nuzky_engine::format::Saved::new(&snapshot.project))
+        .context("SAVE_FAILED: saving project");
     let error = result.as_ref().err().map(|error| format!("{error:#}")).or_else(|| versions_error.clone());
     notify(events, snapshot.revision, error);
     result

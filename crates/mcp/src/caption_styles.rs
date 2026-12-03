@@ -44,13 +44,10 @@ fn validate(style: &CaptionPreset) -> Result<()> {
     Ok(())
 }
 
+/// A file that is not valid is kept aside, and My styles start anew.
 pub fn list() -> Result<Vec<CaptionPreset>> {
-    let bytes = match std::fs::read(path()?) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
-        Err(error) => return Err(error).context("STORE_UNREADABLE: cannot read your caption styles"),
-    };
-    serde_json::from_slice(&bytes).context("STORE_UNREADABLE: your caption styles file is damaged")
+    nuzky_session::read_settings(&path()?, "Your caption styles")
+        .context("STORE_UNREADABLE: cannot read your caption styles")
 }
 
 /// Held while My styles are read and written again, so the app, agents and syncing never write

@@ -393,8 +393,10 @@ impl Library {
     fn remove_pristine(&self, path: &Path) -> bool {
         let Ok(lock) = nuzky_session::lock_project(path, true) else { return false };
         // Read again under the lock: it may have changed since it was listed.
-        // Its versions may hold what it had before it was emptied.
-        let Some(project) = store::load(path).ok().filter(pristine) else { return false };
+        // Its versions may hold what it had before it was emptied, and a newer Nuzky may keep there what this one
+        // does not see.
+        let opened = std::fs::read(path).ok().and_then(|bytes| nuzky_engine::format::read(&bytes).ok());
+        let Some(project) = opened.filter(|o| !o.newer()).map(|o| o.project).filter(pristine) else { return false };
         if sidecar(path, ".checkpoint.json").exists()
             || nuzky_session::other_versions(path, &project)
             || crate::agent_panel::chats_dir(path).exists()

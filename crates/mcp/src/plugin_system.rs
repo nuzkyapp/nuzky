@@ -42,12 +42,11 @@ fn store() -> Result<PathBuf> {
     Ok(nuzky_engine::data_dir().context("STORE_UNAVAILABLE: no data directory")?.join("plugin-access.json"))
 }
 
-fn read_store() -> BTreeMap<String, String> {
-    store()
-        .ok()
-        .and_then(|path| std::fs::read(path).ok())
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
+const ALLOWED: &str = "The plugins you allowed full access";
+
+/// A file that is not valid is kept aside, so the plugins it named ask again; one that cannot be read is an error.
+fn read_store() -> Result<BTreeMap<String, String>> {
+    nuzky_session::read_settings(&store()?, ALLOWED).context("STORE_UNREADABLE: cannot read which plugins you allowed")
 }
 
 fn write_store(allowed: &BTreeMap<String, String>) -> Result<()> {
@@ -58,7 +57,7 @@ fn write_store(allowed: &BTreeMap<String, String>) -> Result<()> {
 }
 
 pub(crate) fn allowed(id: &str, key: &str) -> bool {
-    read_store().get(id).is_some_and(|allowed| allowed == key)
+    read_store().unwrap_or_default().get(id).is_some_and(|allowed| allowed == key)
 }
 
 /// Records that the user allowed plugin `id` as it is now, which `key` must still name.
@@ -69,13 +68,13 @@ pub fn allow(id: &str, key: &str) -> Result<()> {
         plugin.access_key.as_deref() == Some(key),
         "PLUGIN_CHANGED: The plugin changed since you looked at it. Check it again, then allow it."
     );
-    let mut allowed = read_store();
+    let mut allowed = read_store()?;
     allowed.insert(id.to_owned(), key.to_owned());
     write_store(&allowed)
 }
 
 pub fn forget(id: &str) -> Result<()> {
-    let mut allowed = read_store();
+    let mut allowed = read_store()?;
     if allowed.remove(id).is_some() {
         write_store(&allowed)?;
     }

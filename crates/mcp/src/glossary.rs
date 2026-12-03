@@ -90,13 +90,9 @@ fn remove_at(path: &Path, name: &str) -> Result<Vec<String>> {
 }
 
 fn read(path: &Path) -> Result<Vec<String>> {
-    let bytes = match std::fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
-        Err(error) => return Err(error).context("NAMES_UNREADABLE: your saved names could not be read"),
-    };
-    let names: Vec<String> =
-        serde_json::from_slice(&bytes).context("NAMES_UNREADABLE: the file of your saved names is damaged")?;
+    // A file that is not valid is kept aside, and the names start anew.
+    let names: Vec<String> = nuzky_session::read_settings(path, "Your saved names")
+        .context("NAMES_UNREADABLE: your saved names could not be read")?;
     // A file edited by hand still gives the speech model only names it can read.
     Ok(names.iter().filter_map(|n| check_name(n).ok()).take(MAX_NAMES).collect())
 }
@@ -160,11 +156,29 @@ mod tests {
     }
 
     #[test]
-    fn a_damaged_file_is_reported_and_never_overwritten() {
+    fn a_damaged_file_is_kept_aside_and_never_overwritten() {
         let (path, _gone) = store();
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let dir = path.parent().unwrap();
+        std::fs::create_dir_all(dir).unwrap();
         std::fs::write(&path, b"{not json").unwrap();
+        assert_eq!(add_at(&path, "Codex").unwrap(), ["Codex"]);
+        let aside: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with("glossary.json.unreadable-"))
+            .collect();
+        assert_eq!(aside.len(), 1);
+        assert_eq!(std::fs::read(aside[0].path()).unwrap(), b"{not json");
+        let said = nuzky_session::take_set_aside();
+        assert!(
+            said.iter().any(|s| s
+                .starts_with("Your saved names could not be read. Nuzky kept the file as glossary.json.unreadable-")),
+            "{said:?}"
+        );
+        // One that cannot be read at all is never written over.
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
         assert!(add_at(&path, "Codex").unwrap_err().to_string().starts_with("NAMES_UNREADABLE"));
-        assert_eq!(std::fs::read(&path).unwrap(), b"{not json");
+        assert!(path.is_dir());
     }
 }

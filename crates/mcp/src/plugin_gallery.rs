@@ -494,11 +494,13 @@ fn root(plugins: &Path) -> Result<&Path> {
 
 /// An unreadable record counts as none, so a plugin it named needs the user's consent to replace.
 fn record(plugins: &Path) -> Record {
-    let path = root(plugins).map(|root| root.join(RECORD));
-    path.ok()
-        .and_then(|path| std::fs::read(path).ok())
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
+    stored(plugins).unwrap_or_default()
+}
+
+/// The record, before it is written again: one that is not valid is kept aside, one that cannot be read is an error.
+fn stored(plugins: &Path) -> Result<Record> {
+    nuzky_session::read_settings(&root(plugins)?.join(RECORD), "Where your plugins from the Gallery came from")
+        .context("STORE_UNREADABLE: cannot read where your plugins from the Gallery came from")
 }
 
 fn save_record(plugins: &Path, record: &Record) -> Result<()> {
@@ -508,7 +510,7 @@ fn save_record(plugins: &Path, record: &Record) -> Result<()> {
 
 /// Forgets that the plugin came from the gallery, once it is gone.
 pub fn forget(plugins: &Path, id: &str) -> Result<()> {
-    let mut record = record(plugins);
+    let mut record = stored(plugins)?;
     if record.remove(id).is_some() { save_record(plugins, &record) } else { Ok(()) }
 }
 
@@ -799,7 +801,9 @@ fn swap(
 ) -> Result<()> {
     let id = listed.manifest["id"].as_str().context("an id")?;
     let folder = plugins.join(id);
-    let mut record = record(plugins);
+    let readable = stored(plugins);
+    let unreadable = readable.as_ref().err().map(|error| format!("{error:#}"));
+    let mut record = readable.unwrap_or_default();
     ensure!(
         state_of(plugins, &record, id, &listed.files) == seen,
         "GALLERY_CHANGED: The plugin changed on this computer while it downloaded. Look again before replacing it."
@@ -815,8 +819,14 @@ fn swap(
     // The plugin is in place, so the install succeeded; without the record the gallery only asks before replacing it.
     let files = listed.files.iter().map(|f| (f.path.clone(), f.sha256.clone())).collect();
     record.insert(id.to_owned(), Provenance { commit: gallery.commit.clone(), files });
-    if let Err(error) = save_record(plugins, &record) {
-        log::warn!("The gallery's record doesn't name {id}: {error:#}");
+    match unreadable {
+        // Written over, it would lose where the other plugins came from.
+        Some(error) => log::warn!("The gallery's record doesn't name {id}: {error}"),
+        None => {
+            if let Err(error) = save_record(plugins, &record) {
+                log::warn!("The gallery's record doesn't name {id}: {error:#}");
+            }
+        }
     }
     Ok(())
 }

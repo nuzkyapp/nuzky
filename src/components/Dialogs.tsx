@@ -4,6 +4,7 @@ import { BugReportDialog } from "./BugReportDialog";
 import { ExportDialog } from "./ExportDialog";
 import { HistoryDialog } from "./HistoryDialog";
 import { Launcher } from "./home/Launcher";
+import { NewerProjectDialog } from "./home/NewerProjectDialog";
 import { OpenedDraftDialog } from "./home/OpenedDraftDialog";
 import { ImproveDialog } from "./ImproveDialog";
 import { KeysQuestionDialog } from "./KeysQuestionDialog";
@@ -27,6 +28,7 @@ export default function Dialogs() {
       <SetupDialog />
       {learnOpen && <LearnDialog />}
       <SwitchDialog />
+      <NewerProjectDialog />
       <ModelQuestionDialog kind="speech" />
       <ModelQuestionDialog kind="vision" />
       <ModelQuestionDialog kind="scene" />

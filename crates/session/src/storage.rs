@@ -1,9 +1,11 @@
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 
 use anyhow::{Context, Result, bail};
-use serde::Serialize;
+use nuzky_engine::{Project, format::Saved};
+use serde::{Serialize, de::DeserializeOwned};
 
 pub(crate) fn sidecar(path: &Path, suffix: &str) -> PathBuf {
     let mut name = path.as_os_str().to_os_string();
@@ -64,11 +66,20 @@ fn replace(from: &Path, to: &Path, wait: bool) -> std::io::Result<()> {
 }
 
 /// Writes a new project file without ever replacing one, also one created since the caller looked.
-pub fn publish_new(path: &Path, value: &impl Serialize) -> Result<()> {
+pub fn publish_new(path: &Path, project: &Project) -> Result<()> {
+    publish_new_bytes(path, &serde_json::to_vec_pretty(&Saved::new(project))?)
+}
+
+/// Saves the project at `path` as `save` does, with the Nuzky that saved it.
+pub fn save_project(path: &Path, project: &Project) -> Result<()> {
+    save(path, &Saved::new(project))
+}
+
+fn publish_new_bytes(path: &Path, bytes: &[u8]) -> Result<()> {
     let tmp = json_temp_path(path);
     let mut file = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
     let result = (|| {
-        file.write_all(&serde_json::to_vec_pretty(value)?)?;
+        file.write_all(bytes)?;
         file.sync_all()?;
         // Unlike rename, hard_link refuses a destination created since the existence check.
         match fs::hard_link(&tmp, path) {
@@ -90,6 +101,82 @@ pub fn publish_new(path: &Path, value: &impl Serialize) -> Result<()> {
     drop(file);
     let _ = fs::remove_file(tmp);
     result
+}
+
+/// What was said about settings files kept aside, until the app shows it.
+static SET_ASIDE: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static ON_SET_ASIDE: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
+
+/// Calls `notify` each time a settings file is kept aside, for the app to show what `take_set_aside` returns.
+pub fn on_set_aside(notify: impl Fn() + Send + Sync + 'static) {
+    let _ = ON_SET_ASIDE.set(Box::new(notify));
+}
+
+/// What was said about the settings files kept aside since the last call.
+pub fn take_set_aside() -> Vec<String> {
+    std::mem::take(&mut SET_ASIDE.lock().unwrap())
+}
+
+/// The settings `path` holds, or their default when there is no file. A file that is not valid is kept aside as
+/// `<file>.unreadable-<id>`, so nothing writes over it, and the default comes back; the app says so, naming the
+/// settings as `what` ("Your caption styles"). A file that cannot be read is an error, so nothing writes over it either.
+pub fn read_settings<T: DeserializeOwned + Default>(path: &Path, what: &str) -> Result<T> {
+    let unreadable = || format!("STORE_UNREADABLE: {what} could not be read");
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(T::default()),
+        Err(error) => return Err(error).with_context(unreadable),
+    };
+    let error = match serde_json::from_slice(&bytes) {
+        Ok(value) => return Ok(value),
+        Err(error) => error,
+    };
+    let aside = sidecar(path, &format!(".unreadable-{}", nuzky_engine::edit::new_id()));
+    match fs::rename(path, &aside) {
+        Ok(()) => {}
+        // Another reader kept it aside first and says so.
+        Err(gone) if gone.kind() == std::io::ErrorKind::NotFound => return Ok(T::default()),
+        Err(failed) => return Err(failed).with_context(unreadable),
+    }
+    log::error!("{} is not valid ({error}); keeping it as {}", path.display(), aside.display());
+    let name = aside.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    SET_ASIDE
+        .lock()
+        .unwrap()
+        .push(format!("{what} could not be read. Nuzky kept the file as {name} and started anew."));
+    if let Some(notify) = ON_SET_ASIDE.get() {
+        notify();
+    }
+    Ok(T::default())
+}
+
+/// Keeps `bytes`, the project file as the Nuzky `saved_by` left it, beside it as `<project>.v<saved_by>.bak` before
+/// this Nuzky saves it in a newer format. Never replaces a backup: one that holds something else leaves the name to it.
+pub(crate) fn back_up(path: &Path, bytes: &[u8], saved_by: Option<&str>) -> Result<PathBuf> {
+    // The file names it; a name it cannot have is not used.
+    let by = match saved_by {
+        None => "0.1.15-or-older",
+        Some(by)
+            if !by.is_empty()
+                && by.len() <= 40
+                && by.bytes().all(|b| b.is_ascii_alphanumeric() || b"+-.".contains(&b)) =>
+        {
+            by
+        }
+        Some(_) => "unknown",
+    };
+    for n in 1..=100 {
+        let backup = sidecar(path, &if n == 1 { format!(".v{by}.bak") } else { format!(".v{by}-{n}.bak") });
+        match publish_new_bytes(&backup, bytes) {
+            Ok(()) => return Ok(backup),
+            Err(_) if fs::read(&backup).is_ok_and(|kept| kept == bytes) => return Ok(backup),
+            Err(_) if backup.symlink_metadata().is_ok() => continue,
+            Err(error) => {
+                return Err(error).context("BACKUP_FAILED: keeping the project as it was before this Nuzky's format");
+            }
+        }
+    }
+    bail!("BACKUP_FAILED: a hundred backups of this project are already kept beside it")
 }
 
 /// No project at `path`, and no history or checkpoint left from one, which a new project there would inherit.

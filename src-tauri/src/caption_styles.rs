@@ -89,11 +89,18 @@ mod tests {
         assert_eq!(save_caption_style(boundary.clone()).unwrap(), vec![boundary.clone()]);
         assert!(delete_caption_style(boundary.name).unwrap().is_empty());
         let path = nuzky_engine::data_dir().unwrap().join("caption-styles.json");
+        // A damaged file is kept aside, never written over, and My styles start anew.
         std::fs::write(&path, b"broken").unwrap();
-        assert!(caption_styles().unwrap_err().starts_with("STORE_UNREADABLE"));
-        assert!(save_caption_style(style.clone()).unwrap_err().starts_with("STORE_UNREADABLE"));
+        assert_eq!(caption_styles().unwrap(), []);
+        let aside: Vec<_> = std::fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with("caption-styles.json.unreadable-"))
+            .collect();
+        assert_eq!(aside.len(), 1);
+        assert_eq!(std::fs::read(aside[0].path()).unwrap(), b"broken");
         assert_eq!(caption_styles::find("reel").unwrap(), *caption_preset("reel").unwrap());
-        assert_eq!(std::fs::read(&path).unwrap(), b"broken");
+        assert_eq!(save_caption_style(style.clone()).unwrap(), vec![style.clone()]);
         std::fs::remove_file(&path).unwrap();
         std::fs::create_dir(&path).unwrap();
         assert!(caption_styles().unwrap_err().starts_with("STORE_UNREADABLE"));

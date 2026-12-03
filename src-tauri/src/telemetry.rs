@@ -106,10 +106,8 @@ fn rounds() -> (Duration, Duration) {
 /// Before anything logs, so a panic at start counts.
 pub fn init() {
     let dir = store::data_dir().join("telemetry");
-    let mut settings: Settings = std::fs::read(dir.join("settings.json"))
-        .ok()
-        .and_then(|json| serde_json::from_slice(&json).ok())
-        .unwrap_or_default();
+    let mut settings: Settings =
+        nuzky_session::read_settings(&dir.join("settings.json"), "Your privacy choices").unwrap_or_default();
     if uuid::Uuid::parse_str(&settings.install).is_err() {
         settings.install = new_install();
     }

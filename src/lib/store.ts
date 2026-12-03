@@ -324,6 +324,9 @@ export async function restoreVersion(version: ProjectVersion) {
 /** Why editing is locked while an agent's run is open. */
 export const AI_EDITING = "AI is editing. Stop it to edit yourself.";
 
+/** Why a project a newer Nuzky saved, open to look at, takes no edits. */
+export const READ_ONLY = "This project is open to look at only. Edit a copy to change it.";
+
 /**
  * Says that the AI is editing, with a way to take over. It stays until the run ends; dismissed,
  * it comes back with the next refused edit, so an edit never goes unanswered.
@@ -333,9 +336,13 @@ function noticeAiRun() {
   useEditor.getState().toast({ kind: "info", sticky: true, text: AI_EDITING, action: { label: "Stop and edit", run: () => void stopAiRun(), valid: () => !!useEditor.getState().aiRun } });
 }
 
-/** True while an agent's run is open: the edit is not sent, and the notice shows once. */
+/** True while an agent's run is open or the project is open to look at: the edit is not sent, and the notice shows once. */
 export function aiLocked(): boolean {
-  const { aiRun, toasts, toast } = useEditor.getState();
+  const { aiRun, toasts, toast, snap } = useEditor.getState();
+  if (snap?.readOnly) {
+    if (!toasts.some((t) => t.text === READ_ONLY)) toast({ kind: "info", text: READ_ONLY });
+    return true;
+  }
   if (!aiRun) return false;
   if (aiRun.startsWith(PLUGIN_RUN)) {
     const text = `${aiRun.slice(PLUGIN_RUN.length)} is still running. Edit when it's done.`;

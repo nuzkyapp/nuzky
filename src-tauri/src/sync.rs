@@ -523,7 +523,9 @@ fn sync_captions(
     // What the next attempt merges against when writing here was refused: the list this computer had.
     let mut base: Option<Vec<Value>> = None;
     for _ in 0..ATTEMPTS {
-        if kept.as_ref().is_some_and(|kept| kept.revision > remote.revision) {
+        // Once styles were saved here the file stays, also as []. Without it, as when a damaged one was kept aside,
+        // this computer starts from the account, which an empty list here would otherwise empty.
+        if kept.as_ref().is_some_and(|kept| kept.revision > remote.revision) || !caption_styles::path()?.exists() {
             *kept = None;
         }
         let local = caption_styles::list()?;

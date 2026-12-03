@@ -94,7 +94,13 @@ type PreparedSticker = (Value, crate::stickers::Prepared, Expect);
 
 impl Backend {
     pub fn open(project: &Path, allow_write: bool, cache: PathBuf) -> Result<Self> {
-        let session = ProjectSession::open(project, if allow_write { Mode::Write } else { Mode::ReadOnly }, None)?;
+        let session = ProjectSession::open(project, if allow_write { Mode::Write } else { Mode::ReadOnly }, None)
+            .map_err(|error| match error.to_string() {
+                newer if newer.starts_with("NEWER_PROJECT:") => anyhow::anyhow!(
+                    "{newer} Without --allow-write it opens to read; in the Nuzky app the user can look at it or edit a copy."
+                ),
+                _ => error,
+            })?;
         Self::shared(
             Arc::new(Host::new(session, cache)?),
             project,
