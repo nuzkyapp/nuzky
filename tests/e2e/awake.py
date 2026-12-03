@@ -9,6 +9,7 @@ from e2e.harness import LINUX, MACOS, WINDOWS, flow, kill_hard, wait
 
 START_EXPORT = 'window.__nuzky.api.startExport(arguments[0], arguments[1], arguments[2], arguments[3])'
 START_TRANSCRIPT = 'window.__nuzky.api.startTranscript(arguments[0], arguments[1], arguments[2], arguments[3])'
+REASON = 'Finishing an export, a transcription or an AI edit'
 JOBS = "return Object.values(window.__nuzky.store.getState().jobs).map((j) => ({id: j.id, kind: j.kind, status: j.status}))"
 
 
@@ -21,20 +22,21 @@ def needs():
 
 
 def holds(r, pid=None):
-    """What keeps the computer from sleeping for this run's app, or the process `pid`, as the system lists it."""
+    """What keeps the computer from sleeping for this run's app, or the process `pid`, as the system lists it: the
+    hold of the work by its reason, as on macOS the flows' test bridge keeps an assertion of its own."""
     pid = pid or app_pid(r)
     if pid is None:
         return []
     if LINUX:
         listed = subprocess.run(['systemd-inhibit', '--list', '--no-pager', '--no-legend'], capture_output=True, text=True, check=True).stdout
-        return [line for line in listed.splitlines() if line.split()[:1] == ['Nuzky'] and line.split()[3] == str(pid)]
+        return [line for line in listed.splitlines() if line.split()[:1] == ['Nuzky'] and line.split()[3] == str(pid) and REASON in line]
     if MACOS:
         listed = subprocess.run(['pmset', '-g', 'assertions'], capture_output=True, text=True, check=True).stdout
         return [line.strip() for line in listed.splitlines()
-                if re.match(rf'\s*pid {pid}\(', line) and 'PreventUserIdleSystemSleep' in line]
+                if re.match(rf'\s*pid {pid}\(', line) and f'PreventUserIdleSystemSleep named: "{REASON}"' in line]
     listed = subprocess.run(['powercfg', '/requests'], capture_output=True, text=True, check=True).stdout
     system = listed.split('SYSTEM:', 1)[-1].split('AWAYMODE:', 1)[0]
-    return [line.strip() for line in system.splitlines() if 'nuzky-app' in line.lower()]
+    return [line.strip() for line in system.splitlines() if REASON in line]
 
 
 def listing(r, name):
