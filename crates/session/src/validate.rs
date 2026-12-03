@@ -8,9 +8,9 @@ use nuzky_engine::{
         Adjust, Asset, AssetKind, Background, Clip, ClipContent, EffectValue, LETTER_SPACING, LINE_SPACING, Lut,
         MAX_BORDER_WIDTH, MAX_CANVAS_SIDE, MAX_CHAPTER_TITLE_CHARS, MAX_CHAPTERS, MAX_CLIP_EFFECTS,
         MAX_CORRECTION_CHARS, MAX_FONT_HEIGHT_RATIO, MAX_LEFT_OUT, MAX_LEFT_OUT_CHARS, MAX_MASK_OFFSET, MAX_MASK_SIZE,
-        MAX_REEL_HOOK_CHARS, MAX_REEL_TITLE_CHARS, MAX_REEL_WHY_CHARS, MAX_SCRIPT_CHARS, MAX_SHADOW,
-        MAX_TEXT_WIDTH_RATIO, PROJECT_VERSION, ReelCandidate, ReelStatus, TextStyle, Thumbnail, TrackKind, Transform,
-        language_name, max_stroke_width, unit_of,
+        MAX_REEL_HOOK_CHARS, MAX_REEL_TITLE_CHARS, MAX_REEL_WHY_CHARS, MAX_SCRIPT_CHARS, MAX_SHADOW, MAX_SHAPE_SIDE,
+        MAX_SHAPE_STROKE, MAX_TEXT_WIDTH_RATIO, PROJECT_VERSION, ReelCandidate, ReelStatus, TextStyle, Thumbnail,
+        TrackKind, Transform, language_name, max_stroke_width, unit_of,
     },
 };
 
@@ -71,8 +71,8 @@ pub fn validate(project: &Project) -> Result<()> {
             if track.id == "main" {
                 ensure!(clip.start_us == end, "INVALID_PROJECT: main track is magnetic and must have no gaps");
                 ensure!(
-                    !matches!(clip.content, ClipContent::Adjustment { .. }),
-                    "INVALID_PROJECT: an adjustment layer goes on a track above the main track"
+                    !matches!(clip.content, ClipContent::Adjustment { .. } | ClipContent::Shape { .. }),
+                    "INVALID_PROJECT: an adjustment layer or a shape goes on a track above the main track"
                 );
             }
             validate_clip(project, clip, track.kind)?;
@@ -567,6 +567,21 @@ fn validate_clip(project: &Project, clip: &Clip, kind: TrackKind) -> Result<()> 
             lut_of(clip, lut)?;
             adjustments(adjust)?;
         }
+        ClipContent::Shape { kind: shape_kind, style, transform: t } => {
+            ensure!(kind == TrackKind::Video, "INVALID_PROJECT: shape {} must be on a video track", clip.id);
+            ensure!(
+                *style == style.bounded(*shape_kind, &project.canvas),
+                "INVALID_PROJECT: shape {} needs a size from 1 px up to {MAX_SHAPE_SIDE} times the canvas's shorter side, an outline up \
+                 to {MAX_SHAPE_STROKE} px of a 1080p picture, at least 1 px on a line or an arrow, no fill on them, and \
+                 corners from 0 to 1 on a rounded rectangle only",
+                clip.id
+            );
+            if let Some(fill) = &style.fill {
+                color(fill, "shape fill")?;
+            }
+            color(&style.stroke_color, "shape outline color")?;
+            transform(t)?;
+        }
         ClipContent::Text { style, transform: t, words, .. } => {
             text_style(style, (project.canvas.width, project.canvas.height))?;
             // Words that no longer spell the text are kept but ignored, so only their times are checked.
@@ -685,6 +700,38 @@ mod tests {
         edit::EditCmd,
         model::{Adjust, Asset},
     };
+
+    #[test]
+    fn the_largest_shape_stays_valid_on_every_canvas_and_a_wrong_one_is_refused() {
+        use nuzky_engine::model::{ShapeKind, ShapeStyle};
+        let mut project = Project::new("shapes");
+        let set =
+            |width, height| EditCmd::SetCanvas { width, height, background: None, background_blur: None, fps: None };
+        project.apply(set(1920, 1080)).unwrap();
+        let huge = ShapeStyle { width: 1e6, height: 1e6, ..ShapeStyle::new(ShapeKind::Ellipse, &project.canvas) };
+        let add = |style| EditCmd::AddShape {
+            start_us: 0,
+            duration_us: None,
+            kind: ShapeKind::Ellipse,
+            style,
+            transform: None,
+        };
+        project.apply(add(Some(huge))).unwrap();
+        validate(&project).unwrap();
+        // A square or vertical format keeps the shorter side, which the largest shape is measured in.
+        for (width, height) in [(1080, 1080), (1080, 1920), (3840, 2160), (640, 360), (1920, 1080)] {
+            project.apply(set(width, height)).unwrap();
+            validate(&project).unwrap_or_else(|e| panic!("{width}×{height}: {e}"));
+        }
+        let wrong = |change: &dyn Fn(&mut ShapeStyle)| {
+            let mut p = project.clone();
+            let ClipContent::Shape { style, .. } = &mut p.tracks[1].clips[0].content else { panic!() };
+            change(style);
+            validate(&p).unwrap_err().to_string()
+        };
+        assert!(wrong(&|s| s.fill = Some("red".into())).contains("INVALID_COLOR"));
+        assert!(wrong(&|s| s.radius = 0.5).contains("corners from 0 to 1 on a rounded rectangle only"));
+    }
 
     #[test]
     fn text_styles_require_finite_canvas_relative_bounds() {

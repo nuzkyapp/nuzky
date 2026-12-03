@@ -1,5 +1,5 @@
 import { memo, type ReactNode } from "react";
-import { AudioLines, Captions, Eye, EyeOff, Film, SlidersHorizontal, Type, Volume2, VolumeX } from "lucide-react";
+import { AudioLines, Captions, Eye, EyeOff, Film, Shapes, SlidersHorizontal, Type, Volume2, VolumeX } from "lucide-react";
 import { languageName } from "../../lib/speech";
 import { MAIN_TRACK, isCaptionTrack, pictureAssets, useEditor } from "../../lib/store";
 import { CoverTile } from "../cover/CoverTile";
@@ -31,8 +31,9 @@ function TrackToggle({ off, label, onIcon, offIcon, onClick, locked }: { off: bo
 export const TrackHeader = memo(function TrackHeader({ track, width, locked }: { track: Track; width: number; locked: boolean }) {
   const { edit, select } = useEditor.getState();
   // A video track holding only adjustment layers says so, in their colour.
-  const adjusting = track.kind === "video" && track.clips.length > 0 && track.clips.every((c) => c.content.type === "adjustment");
-  const KindIcon = track.kind === "audio" ? AudioLines : track.kind === "text" ? (isCaptionTrack(track) ? Captions : Type) : adjusting ? SlidersHorizontal : Film;
+  const only = (type: "adjustment" | "shape") => track.kind === "video" && track.clips.length > 0 && track.clips.every((c) => c.content.type === type);
+  const [adjusting, shaped] = [only("adjustment"), only("shape")];
+  const KindIcon = track.kind === "audio" ? AudioLines : track.kind === "text" ? (isCaptionTrack(track) ? Captions : Type) : adjusting ? SlidersHorizontal : shaped ? Shapes : Film;
   // The colour of the track's clips: a video track holding only pictures takes the pictures' colour.
   const pictures = useEditor((s) => {
     const ids = s.snap && track.kind === "video" && track.clips.length > 0 ? pictureAssets(s.snap.project) : null;
@@ -41,7 +42,7 @@ export const TrackHeader = memo(function TrackHeader({ track, width, locked }: {
   // Translated captions go by their language, so the two caption tracks read apart.
   const name = track.translation ? languageName(track.translation) : track.name || track.kind;
   const tone =
-    track.kind === "audio" ? "bg-clip-audio" : track.kind === "text" ? (isCaptionTrack(track) ? "bg-clip-captions" : "bg-clip-title") : adjusting ? "bg-clip-adjustment" : pictures ? "bg-clip-image" : "bg-clip-video";
+    track.kind === "audio" ? "bg-clip-audio" : track.kind === "text" ? (isCaptionTrack(track) ? "bg-clip-captions" : "bg-clip-title") : adjusting ? "bg-clip-adjustment" : shaped ? "bg-clip-shape" : pictures ? "bg-clip-image" : "bg-clip-video";
   return (
     // 22 px toggles and the 24 px tile leave the name about 50 px, enough for "Captions" and "Overlay".
     <div className="sticky left-0 z-[47] flex shrink-0 items-center gap-0.5 border-r border-white/[.07] bg-panel pl-2 pr-1" style={{ width }}>

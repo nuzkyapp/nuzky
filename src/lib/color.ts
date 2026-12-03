@@ -103,7 +103,7 @@ export function applyLut(clipId: string, lut: LutInfo) {
   const s = useEditor.getState();
   const found = s.snap && findClip(s.snap.project, clipId);
   const content = found?.clip.content;
-  const had = content && content.type !== "text" ? lutOf(content.lut) : null;
+  const had = content && (content.type === "media" || content.type === "adjustment") ? lutOf(content.lut) : null;
   return s.edit({ type: "updateClip", clipId, lut: { type: "file", id: lut.id, name: lut.name, strength: had?.strength ?? 1 } });
 }
 

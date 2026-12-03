@@ -67,7 +67,7 @@ export function ColorSection({ clip, content }: { clip: Clip; content: Graded })
                 editClip(
                   clip.id,
                   (c) => {
-                    const had = c.content.type !== "text" ? lutOf(c.content.lut) : null;
+                    const had = c.content.type === "media" || c.content.type === "adjustment" ? lutOf(c.content.lut) : null;
                     return had ? { type: "updateClip", clipId: c.id, lut: { ...had, strength: v / 100 } } : null;
                   },
                   `${clip.id}:lut:strength`,
@@ -98,7 +98,7 @@ function AdjustRow({ clip, adjust, k }: { clip: Clip; adjust: Adjust; k: keyof A
   const row = ADJUST_ROWS.find((r) => r.key === k)!;
   // Built from the latest confirmed values, so a second slider never overwrites the first.
   const set = (v: number) =>
-    editClip(clip.id, (c) => (c.content.type !== "text" ? { type: "updateClip", clipId: c.id, adjust: { ...c.content.adjust, [k]: v / 100 } } : null), `${clip.id}:adjust:${k}`);
+    editClip(clip.id, (c) => (c.content.type === "media" || c.content.type === "adjustment" ? { type: "updateClip", clipId: c.id, adjust: { ...c.content.adjust, [k]: v / 100 } } : null), `${clip.id}:adjust:${k}`);
   return <Slider label={row.label} neutral={0} tint={TINTS[k]} value={adjust[k] * 100} min={row.min} max={100} step={1} format={(v) => String(Math.round(v))} onChange={set} />;
 }
 

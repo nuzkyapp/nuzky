@@ -35,7 +35,7 @@ pub fn targets<'a>(project: &'a Project, clip_ids: Option<&[String]>) -> Result<
         .collect();
     let pictured = |clip: &'a Clip| match &clip.content {
         ClipContent::Media { asset_id, .. } => project.asset(asset_id).filter(|a| a.kind != AssetKind::Audio),
-        ClipContent::Text { .. } | ClipContent::Adjustment { .. } => None,
+        ClipContent::Text { .. } | ClipContent::Adjustment { .. } | ClipContent::Shape { .. } => None,
     };
     let chosen: Vec<&Clip> = match clip_ids {
         Some(ids) => {
@@ -127,7 +127,12 @@ pub(crate) fn is_copy(copy: &Clip, of: &Clip) -> bool {
 pub fn base(clip: &Clip) -> Transform {
     match (&clip.content, clip.keyframes.first()) {
         (_, Some(key)) => key.transform,
-        (ClipContent::Media { transform, .. } | ClipContent::Text { transform, .. }, None) => *transform,
+        (
+            ClipContent::Media { transform, .. }
+            | ClipContent::Text { transform, .. }
+            | ClipContent::Shape { transform, .. },
+            None,
+        ) => *transform,
         (ClipContent::Adjustment { .. }, None) => Transform::default(),
     }
 }

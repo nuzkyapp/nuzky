@@ -174,6 +174,12 @@ struct Layer {
     cutout: vec4<f32>, // mask: 0 none, 1 circle, 2 rectangle, 3 linear; inverted (1); feather in output pixels; turn in radians
     cutout_at: vec4<f32>, // its centre in the whole layer, upright, 0..1; the layer's width and height in output pixels
     cutout_half: vec4<f32>, // its half width and height in output pixels
+    // A shape drawn instead of the image: 0 none, 1 rectangle, 2 rounded rectangle, 3 ellipse, 4 arrow, 5 line; its
+    // outline or thickness in output pixels; a rounded rectangle's radius as a share of half its shorter side
+    vector: vec4<f32>,
+    vector_half: vec4<f32>, // half the whole layer's width and height, an arrow's head length and half width, in output pixels
+    vector_fill: vec4<f32>, // premultiplied
+    vector_stroke: vec4<f32>, // premultiplied
 };
 @group(0) @binding(0) var<uniform> layer: Layer;
 @group(0) @binding(1) var tex: texture_2d<f32>;
@@ -226,6 +232,77 @@ fn cutout(layer_uv: vec2<f32>) -> f32 {
     let w = max(layer.cutout.z, 1.0);
     let shown = 1.0 - smoothstep(-w / 2.0, w / 2.0, d);
     return select(shown, 1.0 - shown, layer.cutout.y > 0.5);
+}
+
+// Distance from an ellipse centred on 0, negative inside: the nearest point of its edge found by a few steps along it
+// (Chris Rhodes' method), exact enough on any ellipse that an outline inside it stays as wide all round.
+fn ellipse_distance(p: vec2<f32>, half: vec2<f32>) -> f32 {
+    let q = abs(p);
+    let ab = max(half, vec2<f32>(1e-3));
+    let squash = ab.x * ab.x - ab.y * ab.y;
+    var t = vec2<f32>(0.70710678);
+    for (var i = 0; i < 4; i += 1) {
+        let e = vec2<f32>(squash / ab.x, -squash / ab.y) * t * t * t;
+        let r = length(ab * t - e);
+        let d = q - e;
+        t = clamp((d * r / max(length(d), 1e-6) + e) / ab, vec2<f32>(0.0), vec2<f32>(1.0));
+        t /= max(length(t), 1e-6);
+    }
+    let distance = length(q - ab * t);
+    return select(distance, -distance, dot(q / ab, q / ab) < 1.0);
+}
+
+fn segment_distance(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> f32 {
+    let pa = p - a;
+    let ba = b - a;
+    return length(pa - ba * clamp(dot(pa, ba) / max(dot(ba, ba), 1e-6), 0.0, 1.0));
+}
+
+// Distance from a triangle with its tip on 0, `q.y` long down the y axis and `q.x` wide each side of it at its base,
+// negative inside (Inigo Quilez's isosceles triangle).
+fn triangle_distance(p: vec2<f32>, q: vec2<f32>) -> f32 {
+    let x = vec2<f32>(abs(p.x), p.y);
+    let a = x - q * clamp(dot(x, q) / dot(q, q), 0.0, 1.0);
+    let b = x - q * vec2<f32>(clamp(x.x / q.x, 0.0, 1.0), 1.0);
+    let d = min(vec2<f32>(dot(a, a), x.y * q.x - x.x * q.y), vec2<f32>(dot(b, b), q.y - x.y));
+    return -sqrt(d.x) * sign(d.y);
+}
+
+// The shape a layer draws instead of its image at `layer_uv`, premultiplied: coverage comes from the distance to its
+// edge in output pixels, so the edge is sharp and the outline as wide at any size. `visible` is how much of the pixel
+// the crop leaves.
+fn vector(layer_uv: vec2<f32>, visible: f32) -> vec4<f32> {
+    let half = layer.vector_half.xy;
+    let p = (layer_uv - 0.5) * 2.0 * half;
+    let kind = layer.vector.x;
+    let stroke = layer.vector.y;
+    if kind > 3.5 {
+        let r = stroke / 2.0;
+        let tail = vec2<f32>(min(r - half.x, 0.0), 0.0);
+        var d = 0.0;
+        if kind < 4.5 {
+            let head = max(layer.vector_half.zw, vec2<f32>(1e-3));
+            // The shaft ends flat inside the head, so no seam shows between them and nothing passes the tip, however
+            // short and thick the arrow.
+            let front = half.x - head.x * 0.5;
+            let shaft = max(segment_distance(p, tail, vec2<f32>(max(front, tail.x), 0.0)) - r, p.x - front);
+            let tip = triangle_distance(vec2<f32>(p.y, half.x - p.x), vec2<f32>(head.y, head.x));
+            d = min(shaft, tip);
+        } else {
+            d = segment_distance(p, tail, vec2<f32>(max(half.x - r, 0.0), 0.0)) - r;
+        }
+        return layer.vector_stroke * min(clamp(0.5 - d, 0.0, 1.0), visible);
+    }
+    var d = 0.0;
+    if kind < 2.5 {
+        d = rounded_box(p, half, layer.vector.z * min(half.x, half.y));
+    } else {
+        d = ellipse_distance(p, half);
+    }
+    let outer = min(clamp(0.5 - d, 0.0, 1.0), visible);
+    // The fill ends where the outline starts, so their shared edge is smoothed once.
+    let inner = min(select(outer, clamp(0.5 - d - stroke, 0.0, 1.0), stroke > 0.0), visible);
+    return layer.vector_fill * inner + layer.vector_stroke * (outer - inner);
 }
 
 const BT709_LUMA = vec3<f32>(0.2126, 0.7152, 0.0722);
@@ -347,7 +424,14 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
     let matte = layer.matte.x > 0.5;
     // A colour or picture shows as picked, after the clip's own adjustments.
     let picked = layer.matte.x > 1.5;
-    var c = sample_premultiplied(in.uv);
+    let drawn = layer.vector.x > 0.5;
+    var c: vec4<f32>;
+    if drawn {
+        let cropped = clamp(0.5 - rounded_box(in.local, layer.mask.xy, 0.0), 0.0, 1.0);
+        c = vector(in.layer_uv, select(1.0, cropped, layer.mask.x > 0.0));
+    } else {
+        c = sample_premultiplied(in.uv);
+    }
     var person_a = 1.0;
     // What a blur transition takes of a picked fill, added after the adjustments.
     var picked_fill = vec4<f32>(0.0);
@@ -474,7 +558,7 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
     } else if picked {
         color += picked_fill;
     }
-    if layer.mask.x > 0.0 {
+    if layer.mask.x > 0.0 && !drawn {
         // Coverage of the visible part and of it with the border, smoothed over one pixel.
         let d = rounded_box(in.local, layer.mask.xy, layer.mask.z);
         let inside = clamp(0.5 - d, 0.0, 1.0);
@@ -513,6 +597,23 @@ struct LayerUniform {
     cutout: [f32; 4],
     cutout_at: [f32; 4],
     cutout_half: [f32; 4],
+    vector: [f32; 4],
+    vector_half: [f32; 4],
+    vector_fill: [f32; 4],
+    vector_stroke: [f32; 4],
+}
+
+/// A shape a layer draws instead of its image, filling the layer's whole quad.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Vector {
+    pub kind: model::ShapeKind,
+    /// Straight RGBA; transparent for none.
+    pub fill: [f32; 4],
+    pub stroke: [f32; 4],
+    /// Output pixels.
+    pub stroke_width: f32,
+    /// A rounded rectangle's corner radius as a share of half its shorter side.
+    pub radius: f32,
 }
 
 /// Straight-alpha RGBA image shared between frames without copying.
@@ -577,6 +678,8 @@ pub struct Layer {
     /// Plugin effects the image goes through first, in order; each must be prepared (`Gpu::prepare_effect`).
     pub effects: Vec<EffectPass>,
     pub color: ClipColor,
+    /// A shape drawn in place of `image`, which is then not read.
+    pub vector: Option<Vector>,
 }
 
 /// What a layer's colour goes through before its adjustments: its log profile's conversion, then the user's LUT
@@ -1243,6 +1346,23 @@ impl Gpu {
             Some(Fill::Picture { scale, .. }) => ([3.0, scale[0], scale[1], 0.0], [0.0; 4]),
         };
         let [cutout, cutout_at, cutout_half] = layer.shape_mask.map_or([[0.0; 4]; 3], |m| cutout(&m, size));
+        let premultiplied = |[r, g, b, a]: [f32; 4]| [r * a, g * a, b * a, a];
+        let [vector, vector_half, vector_fill, vector_stroke] = layer.vector.map_or([[0.0; 4]; 4], |v| {
+            let kind = match v.kind {
+                model::ShapeKind::Rectangle => 1.0,
+                model::ShapeKind::RoundedRectangle => 2.0,
+                model::ShapeKind::Ellipse => 3.0,
+                model::ShapeKind::Arrow => 4.0,
+                model::ShapeKind::Line => 5.0,
+            };
+            let (head, spread) = model::ShapeStyle::arrow_head(size[0], v.stroke_width);
+            [
+                [kind, v.stroke_width, v.radius, 0.0],
+                [size[0] / 2.0, size[1] / 2.0, head, spread],
+                premultiplied(v.fill),
+                premultiplied(v.stroke),
+            ]
+        });
         let a = layer.adjust;
         let uniform = LayerUniform {
             corners,
@@ -1267,6 +1387,10 @@ impl Gpu {
             cutout,
             cutout_at,
             cutout_half,
+            vector,
+            vector_half,
+            vector_fill,
+            vector_stroke,
         };
         let buffer = self.uniform_buffer("layer", bytemuck::bytes_of(&uniform));
         self.bind_group(&buffer, textures.map(|t| t.create_view(&Default::default())))
@@ -1692,6 +1816,10 @@ impl Gpu {
                         cutout: [0.0; 4],
                         cutout_at: [0.0; 4],
                         cutout_half: [0.0; 4],
+                        vector: [0.0; 4],
+                        vector_half: [0.0; 4],
+                        vector_fill: [0.0; 4],
+                        vector_stroke: [0.0; 4],
                     };
                     self.queue.write_buffer(&target.uniform, 0, bytemuck::bytes_of(&uniform));
                     bind_groups.push(target.bind_group.clone());
@@ -1829,6 +1957,7 @@ mod tests {
             matte: None,
             effects: Vec::new(),
             color: Default::default(),
+            vector: None,
         };
         let draws = [Draw::Transition([layer.clone(), layer])];
         let first = gpu.render(2, 2, [0.0; 4], &draws).unwrap();
@@ -1865,6 +1994,7 @@ mod tests {
             matte: None,
             effects: Vec::new(),
             color: Default::default(),
+            vector: None,
         };
         for adjust in [false, true] {
             layer.adjust.contrast = if adjust { 0.2 } else { 0.0 };
@@ -1907,6 +2037,7 @@ mod tests {
             matte: Some(Box::new(matte)),
             effects: Vec::new(),
             color: Default::default(),
+            vector: None,
         };
         let without = gpu.render(2, 2, [0.0, 0.0, 0.0, 1.0], &[Draw::Layer(layer.clone())]).unwrap();
         assert!(without[0] < 140, "the footage is tone mapped: {:?}", &without[..4]);
@@ -1942,6 +2073,7 @@ mod tests {
                 matte: None,
                 effects: Vec::new(),
                 color: Default::default(),
+                vector: None,
             };
             assert_eq!(gpu.render(1, 1, [0.0; 4], &[Draw::Layer(layer)]).unwrap(), [80, 100, 120, 255]);
         };
@@ -1986,6 +2118,7 @@ mod tests {
             matte: None,
             effects: Vec::new(),
             color: Default::default(),
+            vector: None,
         };
         assert_eq!(gpu.render(2, 2, [0.0; 4], &[Draw::Layer(layer.clone())]).unwrap(), pixels);
         let mut half = layer.clone();

@@ -39,7 +39,9 @@ pub fn transition_at(track: &Track, t_us: i64) -> Option<(&Clip, &Clip, Transiti
 /// The clip's own transform at a timeline time: its keyframes followed, without its animations.
 pub fn framing_at(clip: &Clip, t_us: i64) -> Transform {
     let base = match clip.content {
-        ClipContent::Media { transform, .. } | ClipContent::Text { transform, .. } => transform,
+        ClipContent::Media { transform, .. }
+        | ClipContent::Text { transform, .. }
+        | ClipContent::Shape { transform, .. } => transform,
         ClipContent::Adjustment { .. } => Transform::default(),
     };
     keyframed(clip, t_us - clip.start_us).unwrap_or(base)

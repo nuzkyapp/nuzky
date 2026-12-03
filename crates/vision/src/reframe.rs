@@ -329,6 +329,7 @@ pub(crate) fn update(clip_id: &str, transform: Transform) -> EditCmd {
         background: None,
         log: None,
         lut: None,
+        shape_style: None,
     }
 }
 

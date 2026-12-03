@@ -5,7 +5,7 @@ import { closeSource, sourceOpen, toggleSourcePlay } from "./source";
 import { clipOffset, keyframeTolerance, ownTransform, transformAt, upsertKeyframe } from "./keyframes";
 import { canvasUnit, scaleStyle } from "./presets";
 import { US } from "./time";
-import type { Animation, Asset, Background, Clip, CopiedClip, Delivery, EditCmd, Filmstrip, JobEvent, Project, ProjectVersion, Snapshot, ModelQuestion, TextStyle, TimeRange, Track, Transform, Transition, ZoomsApplied } from "./types";
+import type { Animation, Asset, Background, Clip, CopiedClip, Delivery, EditCmd, Filmstrip, JobEvent, Project, ProjectVersion, ShapeKind, Snapshot, ModelQuestion, TextStyle, TimeRange, Track, Transform, Transition, ZoomsApplied } from "./types";
 import type { CaptionLook } from "./speech";
 import { keysOf } from "./keys";
 import { usePreview } from "./preview";
@@ -988,12 +988,16 @@ export async function pasteClips() {
   });
 }
 
+/** Which clips share a look: those on a kind of track, but a shape or an adjustment layer only with its own kind, as the engine pastes. */
+const lookOf = (trackKind: Track["kind"], content: Clip["content"]) => (content.type === "shape" || content.type === "adjustment" ? content.type : trackKind);
+
 /** Each selected clip with the copied clip it takes its attributes from: the earliest copied clip of its kind. */
 export function attributeTargets(project: Project, selection: string[], clipboard: CopiedClip[] | null): { source: CopiedClip; clipIds: string[] }[] {
   const groups = new Map<string, { source: CopiedClip; clipIds: string[] }>();
   for (const id of selection) {
-    const kind = findClip(project, id)?.track.kind;
-    const source = clipboard?.find((c) => c.trackKind === kind);
+    const found = findClip(project, id);
+    const kind = found && lookOf(found.track.kind, found.clip.content);
+    const source = clipboard?.find((c) => lookOf(c.trackKind, c.clip.content) === kind);
     if (!kind || !source) continue;
     groups.set(kind, { source, clipIds: [...(groups.get(kind)?.clipIds ?? []), id] });
   }
@@ -1004,8 +1008,8 @@ export function attributeTargets(project: Project, selection: string[], clipboar
 export function pasteAttributesBlocker(project: Project, selection: string[], clipboard: CopiedClip[] | null): string | null {
   if (!clipboard) return nothingCopied();
   if (attributeTargets(project, selection, clipboard).length > 0) return null;
-  const names = { text: "a text clip", video: "a video or image clip", audio: "an audio clip" };
-  return `Select ${[...new Set(clipboard.map((c) => names[c.trackKind]))].join(" or ")} to paste the copied attributes onto.`;
+  const names = { text: "a text clip", video: "a video or image clip", audio: "an audio clip", shape: "a shape", adjustment: "an adjustment layer" };
+  return `Select ${[...new Set(clipboard.map((c) => names[lookOf(c.trackKind, c.clip.content)]))].join(" or ")} to paste the copied attributes onto.`;
 }
 
 /** Gives the selected clips the attributes of the copied clip of their kind, as one undo step; a toast offers Undo. */
@@ -1093,6 +1097,12 @@ export async function detachAudio(clipIds: string[]) {
   const snap = await edit(clipIds.map((clipId): EditCmd => ({ type: "detachAudio", clipId })));
   const text = clipIds.length === 1 ? "Audio moved to its own track" : `Audio of ${clipIds.length} clips detached`;
   if (snap) toast({ kind: "info", text, action: undoAction(snap) });
+}
+
+/** Adds the shape at the playhead, centred, for 3 s, and selects it, so the inspector shows its Shape tab. */
+export function addShape(kind: ShapeKind) {
+  const { edit, timeUs } = useEditor.getState();
+  return edit({ type: "addShape", startUs: Math.round(timeUs), durationUs: null, kind, style: null, transform: null });
 }
 
 /** Adds an adjustment layer from the playhead for 3 s and selects it, so the inspector shows its Adjust tab. */

@@ -262,6 +262,7 @@ fn update_speed(id: &str, speed: f32) -> EditCmd {
         background: None,
         log: None,
         lut: None,
+        shape_style: None,
     }
 }
 fn invariants(p: &Project) -> Result<(), String> {

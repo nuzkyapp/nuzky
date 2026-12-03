@@ -255,6 +255,7 @@ fn prompt(text: &str, context: &PromptContext, project: &nuzky_engine::Project) 
                     format!("{} ({name:?}, {kind})", clip.id)
                 }
                 ClipContent::Adjustment { .. } => format!("{} (adjustment layer)", clip.id),
+                ClipContent::Shape { kind, .. } => format!("{} ({} shape)", clip.id, kind.name().to_lowercase()),
             })
             .collect();
         lines.push(format!("[Nuzky] Selected clips: {}{range}.", names.join(", ")));

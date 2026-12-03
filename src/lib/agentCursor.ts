@@ -576,11 +576,11 @@ function settingsTab(a: Clip, b: Clip) {
   const [ca, cb] = [a.content as Record<string, unknown>, b.content as Record<string, unknown>];
   const differs = (keys: string[]) => keys.some((k) => !same(ca[k], cb[k]));
   if (!same([a.animIn, a.animOut], [b.animIn, b.animOut])) return "animation";
-  if (differs(["text", "style"])) return "text";
+  if (differs(["text", "style"])) return cb.type === "shape" ? "shape" : "text";
   if (differs(AUDIO)) return "audio";
   if (differs(SPEED)) return "speed";
   if (differs(["adjust", "lut", "log"]) || !same(a.effects, b.effects)) return "adjust";
-  return cb.type === "text" ? "transform" : "video";
+  return cb.type === "text" || cb.type === "shape" ? "transform" : "video";
 }
 
 /** After a click on a changed clip: the pointer opens the inspector's tab of the setting that changed. */
@@ -606,7 +606,7 @@ function source(first: Action, after: Project): PanelTab | null {
   const track = after.tracks.find((t) => t.id === first.trackId);
   const content = track?.clips.find((c) => first.clipIds.includes(c.id))?.content;
   if (!track || !content) return null;
-  return isCaptionTrack(track) ? "captions" : content.type === "text" ? "text" : track.kind === "audio" ? "audio" : content.type === "media" ? "media" : null;
+  return isCaptionTrack(track) ? "captions" : content.type === "text" || content.type === "shape" ? "text" : track.kind === "audio" ? "audio" : content.type === "media" ? "media" : null;
 }
 
 /** The label says only the agent's name again, a moment after what it did. */
