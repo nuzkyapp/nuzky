@@ -527,9 +527,9 @@ fn sync_captions(
             *kept = None;
         }
         let local = caption_styles::list()?;
-        // Once styles were saved here the file stays, also as []. Without it, as when reading it just now kept a
-        // damaged one aside, this computer starts from the account, which an empty list here would otherwise empty.
-        let fresh = !caption_styles::path()?.exists();
+        // As on a new computer when My styles started anew here, as when a damaged file was kept aside: what the
+        // account has is not taken as deleted here.
+        let fresh = caption_styles::started_anew()?;
         let theirs = match &remote.body {
             Some(body) if remote.revision > 0 => {
                 serde_json::from_value::<Body>(body.clone())
@@ -552,10 +552,12 @@ fn sync_captions(
         }
         if mine == local {
             *kept = Some(Kept { revision: remote.revision, content: merged });
+            caption_styles::synced()?;
             return Ok(false);
         }
         if caption_styles::replace(&local, mine)? {
             *kept = Some(Kept { revision: remote.revision, content: merged });
+            caption_styles::synced()?;
             return Ok(true);
         }
         // Changed here meanwhile: the account has the merge, so merge again against the list this

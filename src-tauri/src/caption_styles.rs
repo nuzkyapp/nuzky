@@ -101,6 +101,10 @@ mod tests {
         assert_eq!(std::fs::read(aside[0].path()).unwrap(), b"broken");
         assert_eq!(caption_styles::find("reel").unwrap(), *caption_preset("reel").unwrap());
         assert_eq!(save_caption_style(style.clone()).unwrap(), vec![style.clone()]);
+        // Until they sync, syncing takes none of the account's styles as deleted here.
+        assert!(caption_styles::started_anew().unwrap());
+        caption_styles::synced().unwrap();
+        assert!(!caption_styles::started_anew().unwrap());
         std::fs::remove_file(&path).unwrap();
         std::fs::create_dir(&path).unwrap();
         assert!(caption_styles().unwrap_err().starts_with("STORE_UNREADABLE"));

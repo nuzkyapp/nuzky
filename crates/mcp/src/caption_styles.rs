@@ -44,10 +44,37 @@ fn validate(style: &CaptionPreset) -> Result<()> {
     Ok(())
 }
 
+/// There while My styles have started anew since they last synced.
+fn anew_path() -> Result<PathBuf> {
+    Ok(path()?.with_file_name("caption-styles.anew"))
+}
+
 /// A file that is not valid is kept aside, and My styles start anew.
 pub fn list() -> Result<Vec<CaptionPreset>> {
-    nuzky_session::read_settings(&path()?, "Your caption styles")
-        .context("STORE_UNREADABLE: cannot read your caption styles")
+    let path = path()?;
+    let existed = path.exists();
+    let styles = nuzky_session::read_settings(&path, "Your caption styles")
+        .context("STORE_UNREADABLE: cannot read your caption styles")?;
+    if existed && !path.exists() {
+        std::fs::write(anew_path()?, b"").context("STORE_WRITE_FAILED: cannot save your caption styles")?;
+    }
+    Ok(styles)
+}
+
+/// My styles started anew since they last synced, or were never saved here, so syncing takes none of the account's as
+/// deleted here, even after a style was saved since.
+pub fn started_anew() -> Result<bool> {
+    Ok(anew_path()?.exists() || !path()?.exists())
+}
+
+/// Syncing merged the account's styles in.
+pub fn synced() -> Result<()> {
+    match std::fs::remove_file(anew_path()?) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            Err(error).context("STORE_WRITE_FAILED: cannot save your caption styles")
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Held while My styles are read and written again, so the app, agents and syncing never write
