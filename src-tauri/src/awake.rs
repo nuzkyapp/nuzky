@@ -37,6 +37,11 @@ fn holders() -> MutexGuard<'static, usize> {
     HOLDERS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+#[cfg(target_os = "linux")]
+fn wanted() -> bool {
+    *holders() > 0
+}
+
 /// Asks the system to stay awake once the first holder comes and lets go once the last one is gone. A system that
 /// cannot be asked leaves the work running as before, which the log says.
 fn keep() {
@@ -161,6 +166,7 @@ mod platform {
     use dbus::message::MatchRule;
 
     const TIMEOUT: Duration = Duration::from_secs(5);
+    const POLL: Duration = Duration::from_millis(100);
     const PORTAL: &str = "org.freedesktop.portal.Desktop";
     const SUSPEND: u32 = 4;
 
@@ -204,7 +210,8 @@ mod platform {
     }
 
     /// The portal keeps it until the request closes or this connection ends, once its answer says the desktop took
-    /// it: a desktop that cannot stop its suspend refuses only in that answer.
+    /// it: a desktop that cannot stop its suspend refuses only in that answer. Waiting for it ends as soon as the work
+    /// does, so logind's lock never outlasts the work, and a request left unanswered ends with this connection.
     fn portal() -> anyhow::Result<Portal> {
         let bus = Connection::new_session()?;
         let token = "nuzky_awake";
@@ -228,12 +235,12 @@ mod platform {
             ("", SUSPEND, options),
         )?;
         let deadline = Instant::now() + TIMEOUT;
-        while answer.load(Ordering::Acquire) == u32::MAX && Instant::now() < deadline {
-            bus.process(deadline.saturating_duration_since(Instant::now()))?;
+        while answer.load(Ordering::Acquire) == u32::MAX && Instant::now() < deadline && super::wanted() {
+            bus.process(POLL.min(deadline.saturating_duration_since(Instant::now())))?;
         }
-        let portal = Portal { bus, request };
         match answer.load(Ordering::Acquire) {
-            0 => Ok(portal),
+            0 => Ok(Portal { bus, request }),
+            u32::MAX if !super::wanted() => anyhow::bail!("the work ended before the desktop answered"),
             u32::MAX => anyhow::bail!("the desktop did not answer"),
             code => anyhow::bail!("the desktop refused ({code})"),
         }
