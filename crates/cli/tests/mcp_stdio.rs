@@ -4666,7 +4666,9 @@ fn a_project_from_before_thumbnails_saves_unchanged_over_stdio() {
     c.call("end_run", json!({"run_id":run,"action":"keep"}));
     c.call("undo_run", json!({"run_id":run}));
     c.finish();
-    let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let mut saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    // Exactly as it was, saying which Nuzky saved it, which Nuzky 0.1.15 ignores.
+    assert_eq!(saved.as_object_mut().unwrap().remove("savedBy").unwrap(), nuzky_engine::format::NUZKY_VERSION);
     assert_eq!(saved, serde_json::from_str::<Value>(old).unwrap());
     assert!(saved.get("thumbnails").is_none());
 }
