@@ -8,6 +8,9 @@ use anyhow::Result;
 
 use crate::{ProjectSession, jobs::Jobs, transcripts::TranscriptStore};
 
+/// Jobs an agent starts that the person may leave the computer to, which keeps it awake until they end.
+const KEEPS_AWAKE: [&str; 2] = ["export", "transcription"];
+
 pub struct Host {
     pub session: ProjectSession,
     pub jobs: Jobs,
@@ -33,6 +36,11 @@ impl Host {
         stamp: crate::Stamp,
         work: impl FnOnce(Arc<AtomicBool>, crate::jobs::Progress) -> Result<Value> + Send + 'static,
     ) -> Result<Value> {
+        let awake = KEEPS_AWAKE.contains(&kind).then(|| self.session.awake()).flatten();
+        let work = move |cancel, progress| {
+            let _awake = awake;
+            work(cancel, progress)
+        };
         self.session.register_job(run, || self.jobs.start(client, run, kind, stamp, work))
     }
 
@@ -219,6 +227,89 @@ mod tests {
         release_a.send(()).unwrap();
         release_b.send(()).unwrap();
         release_idle.send(()).unwrap();
+        drop(host);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn runs_and_agent_exports_and_transcriptions_keep_the_computer_awake_until_they_end() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::{Duration, Instant};
+        struct Held(Arc<AtomicUsize>);
+        impl Drop for Held {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
+        let dir = std::env::temp_dir().join(format!("host-awake-{}", new_id()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("p.nuzky");
+        std::fs::write(&path, serde_json::to_vec(&Project::new("awake")).unwrap()).unwrap();
+        let host = Host::new(ProjectSession::open(&path, Mode::Write, None).unwrap(), dir.join("cache")).unwrap();
+        let holds = Arc::new(AtomicUsize::new(0));
+        let counter = holds.clone();
+        host.session.keep_awake_with(Arc::new(move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+            Box::new(Held(counter.clone()))
+        }));
+        let held = || holds.load(Ordering::SeqCst);
+        let settles = |holders: usize| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while held() != holders && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            held() == holders
+        };
+        let id = |job: Value| job["job_id"].as_str().unwrap().to_owned();
+        let stamp = || host.session.stamp();
+
+        let (release, wait) = mpsc::channel::<()>();
+        host.start_job("client", None, "analysis", stamp(), move |_, _| {
+            wait.recv().unwrap();
+            Ok(json!({}))
+        })
+        .unwrap();
+        assert_eq!(held(), 0, "an analysis is not worth staying awake for");
+        release.send(()).unwrap();
+
+        let run = host.session.begin_run("AI".into()).unwrap();
+        assert_eq!(held(), 1, "an open run holds");
+        let export = host
+            .start_job("client", Some(&run.run_id), "export", stamp(), |cancel, _| {
+                while !cancel.load(Ordering::Relaxed) {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                anyhow::bail!("CANCELLED: job cancelled")
+            })
+            .unwrap();
+        assert_eq!(held(), 2, "so does an export beside it");
+        host.jobs.get(&id(export), true).unwrap();
+        assert!(settles(1), "a cancelled export lets go and the run keeps holding");
+
+        let (fail, failing) = mpsc::channel::<()>();
+        host.start_job("client", None, "transcription", stamp(), move |_, _| {
+            failing.recv().unwrap();
+            anyhow::bail!("MODEL_MISSING: the speech model could not be downloaded")
+        })
+        .unwrap();
+        assert_eq!(held(), 2);
+        fail.send(()).unwrap();
+        assert!(settles(1), "a failed transcription lets go");
+
+        host.session.end_run(&run.run_id, EndAction::Keep).unwrap();
+        assert_eq!(held(), 0, "an ended run lets go");
+        host.session.begin_run("AI".into()).unwrap();
+        host.end_open_run(EndAction::Discard).unwrap();
+        assert_eq!(held(), 0, "a run the user stops lets go");
+        host.session.begin_run("AI".into()).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert!(host.stop_run().unwrap_err().to_string().contains("SAVE_FAILED"));
+        assert_eq!(held(), 0, "so does one stopped while the project cannot be saved");
+
+        host.jobs.cancel_owner("gone");
+        assert!(host.start_job("gone", None, "export", stamp(), |_, _| Ok(json!({}))).is_err());
+        assert_eq!(held(), 0, "a refused job never holds");
         drop(host);
         std::fs::remove_dir_all(dir).unwrap();
     }

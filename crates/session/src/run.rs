@@ -17,6 +17,7 @@ pub(crate) struct Run {
     ending: Option<EndAction>,
     /// The project when the run began, to tell the user what it changed.
     before: Project,
+    awake: Option<Box<dyn Send>>,
 }
 
 fn run_key(id: &str) -> String {
@@ -55,6 +56,7 @@ impl ProjectSession {
 
     /// `agent`: the name of the agent's MCP client, which the editor shows on the agent's pointer.
     pub fn begin_run_as(&self, label: String, agent: Option<String>) -> Result<RunResult> {
+        let awake = self.awake();
         let mut inner = self.inner.lock().unwrap();
         inner.expire()?;
         inner.writable()?;
@@ -79,7 +81,7 @@ impl ProjectSession {
             .checkpoint(serde_json::to_value(checkpoint).context("Serializing checkpoint")?)?;
         let info = RunInfo { run_id: run_id.clone(), label, agent };
         let before = inner.editor.project.clone();
-        inner.run = Some(Run { info: info.clone(), touched: Instant::now(), ending: None, before });
+        inner.run = Some(Run { info: info.clone(), touched: Instant::now(), ending: None, before, awake });
         log::info!(target: "action", "ai run started");
         inner.emit(SessionEvent::Run(Some(info)));
         Ok(RunResult { run_id, stamp: inner.stamp() })
@@ -200,6 +202,7 @@ impl Inner {
     pub(super) fn finish(&mut self, action: EndAction) -> Result<()> {
         let run = self.run.as_mut().context("INVALID_RUN: no open run")?;
         let action = *run.ending.get_or_insert(action);
+        let _awake = run.awake.take();
         if matches!(action, EndAction::Discard) && self.editor.drop_last(&run_key(&run.info.run_id)) {
             self.changed(self.run_origin()?);
             // Back to how the run found the project, which is the newest version.

@@ -73,6 +73,7 @@ struct Inner {
     ui: UiContext,
     timeout: Duration,
     events: Option<Sender<SessionEvent>>,
+    awake: Option<KeepAwake>,
 }
 
 /// The project an undo or redo step would restore and what the step was called.
@@ -83,6 +84,10 @@ pub struct HistoryPeek {
     pub revision: u64,
     pub project: Project,
 }
+
+/// Keeps the computer awake while the value it gives lives. The app gives one, so the computer does not go to sleep
+/// while an AI run is open or a job the person may leave it to runs (`host::KEEPS_AWAKE`).
+pub type KeepAwake = Arc<dyn Fn() -> Box<dyn Send> + Send + Sync>;
 
 pub struct ProjectSession {
     inner: Arc<Mutex<Inner>>,
@@ -129,6 +134,7 @@ impl ProjectSession {
             ui: UiContext::default(),
             timeout,
             events,
+            awake: None,
         };
         inner.record();
         let inner = Arc::new(Mutex::new(inner));
@@ -152,6 +158,15 @@ impl ProjectSession {
             undo_run_id: inner.editor.last_key().and_then(|key| key.strip_prefix("run:")).map(str::to_owned),
             read_only: inner.mode == Mode::ReadOnly,
         })
+    }
+
+    pub fn keep_awake_with(&self, hook: KeepAwake) {
+        self.inner.lock().unwrap().awake = Some(hook);
+    }
+
+    pub(crate) fn awake(&self) -> Option<Box<dyn Send>> {
+        let hook = self.inner.lock().unwrap().awake.clone();
+        hook.map(|hook| hook())
     }
 
     /// Revision and session epoch without copying the project.
