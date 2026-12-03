@@ -160,7 +160,7 @@ export const ClipView = memo(function ClipView({
   const innerH = height - 8;
   const isCaption = c.type === "text" && isCaptionTrack(track);
   // Captions run the video's length, so they are a quiet tint of their colour with a full-colour top edge; selected, solid.
-  const bg = c.type === "adjustment" ? "bg-clip-adjustment" : c.type === "shape" ? "bg-clip-shape" : c.type === "text" ? (isCaption ? (selected ? "bg-clip-captions" : "bg-clip-captions/55 shadow-[inset_0_1px_0_var(--color-clip-captions)]") : "bg-clip-title") : sound ? "bg-clip-audio" : asset?.kind === "image" ? "bg-clip-image" : "bg-clip-video";
+  const bg = c.type === "adjustment" ? "bg-clip-adjustment" : c.type === "shape" ? "bg-clip-shape" : c.type === "text" ? (isCaption ? (selected ? "bg-clip-captions" : "bg-clip-captions/55 caption-edge") : "bg-clip-title") : sound ? "bg-clip-audio" : asset?.kind === "image" ? "bg-clip-image" : "bg-clip-video";
   const speed = c.type === "media" ? c.speed : 1;
   const Icon = c.type === "adjustment" ? SlidersHorizontal : c.type === "shape" ? Shapes : c.type === "text" ? Type : sound ? AudioLines : asset?.kind === "image" ? ImageIcon : speed === 0 ? Snowflake : Film;
   const label = c.type === "text" ? c.text : c.type === "adjustment" ? "Adjustment" : c.type === "shape" ? shapeName(c.kind) : (asset?.name ?? "Missing media");
@@ -189,8 +189,9 @@ export const ClipView = memo(function ClipView({
       tabIndex={ghost ? undefined : tabbable ? 0 : -1}
       onPointerDown={onPointerDown ? (e) => onPointerDown(e, clip, track) : undefined}
       onContextMenu={onContextMenu ? (e) => onContextMenu(e, clip) : undefined}
-      // No blur or large shadow here: there is one of these per clip. Only the dragged copy casts a small shadow.
-      className={`group absolute top-1 bottom-1 overflow-hidden ${"rounded-[4px]"} ${bg} ${ghost ? "z-30 opacity-85 shadow-[0_4px_12px_rgb(0_0_0/.5)]" : selected ? "z-10" : ""} ${
+      // No blur or large shadow here: there is one of these per clip. Only the dragged copy casts a small shadow. A clip off
+      // screen is not laid out or drawn inside, so a zoom costs only the clips in view.
+      className={`group absolute top-1 bottom-1 overflow-hidden ${"rounded-[4px]"} ${bg} ${ghost ? "z-30 opacity-85 shadow-[0_4px_12px_rgb(0_0_0/.5)]" : `[content-visibility:auto] ${selected ? "z-10" : ""}`} ${
         track.hidden ? "opacity-40" : dimmed ? "opacity-35" : ""
       } ${locked ? "cursor-default" : "cursor-grab active:cursor-grabbing"}`}
       style={{
@@ -266,7 +267,8 @@ export const ClipView = memo(function ClipView({
         </div>
       )}
 
-      {/* The edge goes over the frames: a hairline, or the selection ring. */}
+      {/* The edge goes over the frames: a hairline with its top and bottom edges, or the selection ring. */}
+      {!mark && !replacing && !selected && <span aria-hidden className="clip-bevel pointer-events-none absolute inset-0 overflow-hidden rounded-[4px]" />}
       <span
         className={`pointer-events-none absolute inset-0 rounded-[4px] ${
           mark === "back"
@@ -279,7 +281,7 @@ export const ClipView = memo(function ClipView({
                   ? "inset-ring-2 inset-ring-accent"
                 : selected
                   ? "inset-ring-2 inset-ring-accent"
-                  : "shadow-[inset_0_1px_0_rgb(255_255_255/.2),inset_0_-1px_0_rgb(0_0_0/.35)] inset-ring inset-ring-white/10 group-hover:inset-ring-white/30"
+                  : "border border-white/10 group-hover:border-white/30"
         }`}
       />
 
