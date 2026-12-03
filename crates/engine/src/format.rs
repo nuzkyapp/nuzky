@@ -93,8 +93,8 @@ pub fn read_value_with(mut value: Value, migrations: &[Migration]) -> Result<Ope
     }
     let mut project: Project = match serde_json::from_value(value.clone()) {
         Ok(project) => project,
-        // Another Nuzky's file: most likely a newer one's, with something this one cannot read at all.
-        Err(error) if version > PROJECT_VERSION || saved_by.as_deref().is_some_and(|by| by != NUZKY_VERSION) => {
+        // A newer Nuzky's file, with something this one cannot read at all.
+        Err(error) if version > PROJECT_VERSION || saved_by.as_deref().is_some_and(newer_than_this) => {
             let name = value.get("name").and_then(Value::as_str).unwrap_or("This project");
             let by = saved_by.as_deref().map_or_else(|| "a newer Nuzky".into(), |v| format!("Nuzky {v}"));
             log::warn!("Cannot read a project of format {version} from {by}: {error}");
@@ -107,6 +107,15 @@ pub fn read_value_with(mut value: Value, migrations: &[Migration]) -> Result<Ope
     project.version = PROJECT_VERSION;
     let unknown = unknown(&value, &project)?;
     Ok(Opened { project, version, saved_by, unknown })
+}
+
+/// Whether the Nuzky `by` is newer than this one, by its numbers ("0.1.16" in "0.1.16-alpha"); one that does not say
+/// them counts as newer.
+fn newer_than_this(by: &str) -> bool {
+    let numbers = |version: &str| -> Option<Vec<u64>> {
+        version.split(['-', '+']).next()?.split('.').map(|n| n.parse().ok()).collect()
+    };
+    numbers(by).zip(numbers(NUZKY_VERSION)).is_none_or(|(by, this)| by > this)
 }
 
 /// The project as its file holds it, with the Nuzky that saves it.
@@ -246,6 +255,11 @@ mod tests {
         file["version"] = 1.into();
         let error = read(&serde_json::to_vec(&file).unwrap()).unwrap_err().to_string();
         assert!(error.starts_with("NEWER_FORMAT: “Trip” was saved by Nuzky 0.3.0, and this Nuzky"), "{error}");
+        // A damaged file of an older Nuzky is not taken for a newer one's.
+        file["savedBy"] = "0.1.0".into();
+        let error = read(&serde_json::to_vec(&file).unwrap()).unwrap_err().to_string();
+        assert!(error.starts_with("Parsing project"), "{error}");
+        assert!(newer_than_this("99.0.0-alpha") && newer_than_this("next") && !newer_than_this(NUZKY_VERSION));
     }
 
     #[test]
