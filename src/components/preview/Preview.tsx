@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { useFrameStream } from "../../lib/frameStream";
+import { glowFade, makeGlow, type GlowLayout } from "../../lib/glow";
 import { AudioLines, Maximize, Minimize, Pause, Play, SkipBack, SkipForward, ScreenShare, Smartphone, SquareSplitHorizontal, Volume2, VolumeX, X } from "lucide-react";
 import { api } from "../../lib/api";
 import { useCover } from "../../lib/cover";
@@ -185,16 +186,30 @@ export function Preview() {
   const boxRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [box, setBox] = useState({ w: 0, h: 0 });
-  const connected = useFrameStream(url, canvasRef, followPlayhead);
+  const glowRef = useRef<HTMLCanvasElement>(null);
+  const [glow] = useState(makeGlow);
+  const glowLayout = useRef<GlowLayout | null>(null);
+  const fadeRef = useRef<HTMLDivElement>(null);
+  const toGlow = (pixels: Uint8ClampedArray, width: number, height: number, framePlaying: boolean) => glow(glowRef.current, pixels, width, height, framePlaying, glowLayout.current);
   // A media item from the library shows in place of the timeline; the cover editor and reels keep the preview.
   const sourceAsset = useSource((s) => s.asset);
   const sourcePreview = useSource((s) => s.preview);
   const sourceError = useSource((s) => s.error);
   const source = sourceAsset && !cover && !reels ? sourceAsset : null;
+  // In full screen the light of what plays fills the black around it; the cover editor and reels keep their black.
+  const glowing = full && !cover && !reels;
+  const connected = useFrameStream(url, canvasRef, followPlayhead, glowing && !source ? toGlow : undefined);
   const sourceCanvasRef = useRef<HTMLCanvasElement>(null);
   const sourceConnected = useFrameStream(sourcePreview?.url ?? "", sourceCanvasRef, (t, framePlaying, generation) => {
     const s = useSource.getState();
     if (framePlaying && s.playing && generation >= s.generation) useSource.setState({ timeUs: t });
+  }, glowing && source ? toGlow : undefined);
+  // Where the frame shown sits on the screen, read once its layout changes rather than on every frame.
+  useLayoutEffect(() => {
+    const frame = (source ? sourceCanvasRef : canvasRef).current?.getBoundingClientRect();
+    const screen = sectionRef.current?.getBoundingClientRect();
+    glowLayout.current = glowing && frame && screen ? { width: screen.width, height: screen.height, frame: { x: frame.left - screen.left, y: frame.top - screen.top, w: frame.width, h: frame.height } } : null;
+    if (glowLayout.current && fadeRef.current) fadeRef.current.style.background = glowFade(glowLayout.current);
   });
   const assetGone = useEditor((s) => !!sourceAsset && !s.snap?.project.assets.some((a) => a.id === sourceAsset.id && a.path === sourceAsset.path));
   useEffect(() => {
@@ -429,6 +444,13 @@ export function Preview() {
           </div>
         </div>}
       </div>
+      {/* Last, so it never comes before the frame among the preview's canvases; it draws under everything. */}
+      {glowing && (
+        <>
+          <canvas ref={glowRef} aria-hidden data-glow className="pointer-events-none absolute inset-0 -z-10 h-full w-full opacity-0 transition-opacity duration-300 ease-out motion-reduce:transition-none" />
+          <div ref={fadeRef} aria-hidden className="pointer-events-none absolute inset-0 -z-10" />
+        </>
+      )}
     </section>
   );
 }
