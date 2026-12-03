@@ -300,7 +300,8 @@ impl OpenSession {
             session_epoch: state.stamp.session_epoch,
             open_run_agent: state.open_run.as_ref().and_then(|run| run.agent.clone()),
             open_run_label: state.open_run.map(|run| run.label),
-            recovery: state.recovery_checkpoint.is_some(),
+            // A project open to look at keeps its checkpoint for a Nuzky that can save it.
+            recovery: state.recovery_checkpoint.is_some() && !state.read_only,
             can_undo,
             can_redo,
             path: self.path.to_string_lossy().into_owned(),

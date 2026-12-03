@@ -334,7 +334,7 @@ export async function editCopy(path: string, name: string) {
 /** An empty untitled project open now takes the format instead of leaving a second empty file. */
 export function newProject(width: number, height: number) {
   const { snap, aiRun, edit } = useEditor.getState();
-  if (snap && !aiRun && pristine(snap.project)) {
+  if (snap && !aiRun && !snap.readOnly && pristine(snap.project)) {
     const filter = useLibrary.getState().filter;
     void edit({ type: "setCanvas", width, height });
     if (filter !== "all") void api.setCollection([snap.path], filter).then(() => refreshLibrary(), failed);
@@ -427,9 +427,19 @@ export function trashBlocked(paths: string[]): string | null {
 
 /** The open project is about to go: the most recent other one that opens takes its place, or a new empty one. */
 async function leaveOpen(paths: string[]) {
-  const next = useLibrary.getState().projects?.find((p) => !paths.includes(p.path) && !blocked(p));
+  const next = useLibrary.getState().projects?.filter((p) => !paths.includes(p.path) && !blocked(p)) ?? [];
   const { width, height } = useEditor.getState().snap!.project.canvas;
-  await switchProject(() => (next ? api.openProject(next.path) : api.newProject(width, height)));
+  await switchProject(async () => {
+    // One a newer Nuzky saved doesn't open to edit; the next one does.
+    for (const p of next) {
+      try {
+        return await api.openProject(p.path);
+      } catch (e) {
+        if (!errorText(e).startsWith("NEWER_PROJECT:")) throw e;
+      }
+    }
+    return api.newProject(width, height);
+  });
 }
 
 /** Hides them at once; Undo in the toast brings them back until they really go to the Trash. */

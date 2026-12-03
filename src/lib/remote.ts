@@ -11,6 +11,7 @@ import { FORMATS } from "./presets";
 import { shapeName } from "./shapes";
 import {
   AI_EDITING,
+  READ_ONLY,
   MAIN_TRACK,
   canSplitClip,
   currentEpoch,
@@ -147,7 +148,10 @@ const projectId = (path: string) => {
 };
 
 /** Why the page cannot edit now; the same lock the editor's controls show. */
-const editBlocked = () => (useEditor.getState().aiRun ? AI_EDITING : null);
+const editBlocked = () => {
+  const { aiRun, snap } = useEditor.getState();
+  return snap?.readOnly ? READ_ONLY : aiRun ? AI_EDITING : null;
+};
 
 /** A clip action from the page, on the clip it names, as if it was selected and clicked here. */
 function onClip(clipId: string, run: () => unknown) {

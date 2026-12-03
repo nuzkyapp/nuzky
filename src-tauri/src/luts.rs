@@ -51,6 +51,7 @@ pub fn import(dir: &Path, path: &Path) -> Result<LutInfo, String> {
     let stem = path.file_stem().map(|s| s.to_string_lossy().trim().to_owned()).unwrap_or_default();
     let name: String = if stem.is_empty() { "LUT".into() } else { stem.chars().take(255).collect() };
     let _turn = INDEX.lock().unwrap_or_else(|e| e.into_inner());
+    let mut list = read_index(dir)?;
     std::fs::create_dir_all(dir).map_err(|e| format!("Couldn't make Nuzky's LUT folder: {e}."))?;
     let file = color::lut_file(dir, &id).expect("a hash is an id");
     if !file.is_file() {
@@ -59,7 +60,6 @@ pub fn import(dir: &Path, path: &Path) -> Result<LutInfo, String> {
             .and_then(|()| std::fs::rename(&part, &file))
             .map_err(|e| format!("Couldn't copy the LUT into Nuzky's folder: {e}."))?;
     }
-    let mut list = read_index(dir)?;
     let info = match list.iter().find(|l| l.id == id) {
         Some(known) => known.clone(),
         None => {
@@ -105,10 +105,10 @@ pub async fn remove_lut(app: AppHandle, id: String) -> CmdResult<()> {
     let removed = tauri::async_runtime::spawn_blocking(move || {
         let _turn = INDEX.lock().unwrap_or_else(|e| e.into_inner());
         let file = color::lut_file(&dir, &id).ok_or("That isn't one of Nuzky's LUTs.")?;
+        let list: Vec<LutInfo> = read_index(&dir)?.into_iter().filter(|l| l.id != id).collect();
         if file.is_file() {
             trash::delete(&file).map_err(|e| format!("Couldn't move the LUT to the Trash: {e}."))?;
         }
-        let list: Vec<LutInfo> = read_index(&dir)?.into_iter().filter(|l| l.id != id).collect();
         write_index(&dir, &list).map_err(|e| format!("Couldn't save the list of LUTs: {e}."))
     })
     .await

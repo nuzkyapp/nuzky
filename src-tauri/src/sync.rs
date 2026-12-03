@@ -523,12 +523,13 @@ fn sync_captions(
     // What the next attempt merges against when writing here was refused: the list this computer had.
     let mut base: Option<Vec<Value>> = None;
     for _ in 0..ATTEMPTS {
-        // Once styles were saved here the file stays, also as []. Without it, as when a damaged one was kept aside,
-        // this computer starts from the account, which an empty list here would otherwise empty.
-        if kept.as_ref().is_some_and(|kept| kept.revision > remote.revision) || !caption_styles::path()?.exists() {
+        if kept.as_ref().is_some_and(|kept| kept.revision > remote.revision) {
             *kept = None;
         }
         let local = caption_styles::list()?;
+        // Once styles were saved here the file stays, also as []. Without it, as when reading it just now kept a
+        // damaged one aside, this computer starts from the account, which an empty list here would otherwise empty.
+        let fresh = !caption_styles::path()?.exists();
         let theirs = match &remote.body {
             Some(body) if remote.revision > 0 => {
                 serde_json::from_value::<Body>(body.clone())
@@ -537,7 +538,7 @@ fn sync_captions(
             }
             _ => body::<Vec<Value>>(&remote, kept)?.unwrap_or_default(),
         };
-        let agreed = kept.as_ref().map_or(&[][..], |kept| &kept.content[..]);
+        let agreed = kept.as_ref().filter(|_| !fresh).map_or(&[][..], |kept| &kept.content[..]);
         let (merged, mine) = merge(base.as_deref().unwrap_or(agreed), &local, &theirs);
         if merged != theirs {
             let label = described(&theirs, &merged);

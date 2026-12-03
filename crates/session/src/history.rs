@@ -470,8 +470,10 @@ pub fn other_versions(path: &Path, project: &Project) -> bool {
     let history = History::load(&storage::sidecar(path, HISTORY_SUFFIX));
     let current = serde_json::to_string(project).map(|json| sha256(json.as_bytes())).unwrap_or_default();
     // A version kept in an older format is the same project when it reads as this one.
+    // One a newer Nuzky kept may hold what this one does not see.
     let other = |v: &Version| {
-        v.hash != current && format::read(v.json.as_bytes()).map(|o| o.project).ok().as_ref() != Some(project)
+        v.hash != current
+            && format::read(v.json.as_bytes()).ok().filter(|o| !o.newer()).map(|o| o.project).as_ref() != Some(project)
     };
     history.broken.load(Ordering::Relaxed) || history.versions.iter().any(other)
 }

@@ -7,7 +7,7 @@
 //! file says format 1 for as long as format 1 holds all of it: a format that adds a field makes the files of projects
 //! that use it say that format, and a format that changes how something is kept makes every file say it, with a step
 //! in `MIGRATIONS` from the format before.
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
@@ -140,40 +140,78 @@ struct Absent {
     pattern: String,
 }
 
-/// The keys of `file` that the project read from it does not keep, less those of fields it knows and leaves out of
-/// its JSON because they hold their default.
-fn unknown(file: &Value, project: &Project) -> Result<Vec<String>> {
-    let kept = serde_json::to_value(project).context("Serializing project")?;
-    let mut absent = Vec::new();
-    walk(file, &kept, (String::new(), String::new(), String::new()), &mut absent);
-    let mut known: HashMap<String, bool> = HashMap::new();
-    Ok(absent
-        .into_iter()
-        .filter(|a| !*known.entry(a.pattern.clone()).or_insert_with(|| knows(file, &a.pointer)))
-        .map(|a| a.path)
-        .collect())
+impl Absent {
+    /// `key` of the object at this place, whose `kind` is its `type`, if any.
+    fn key(&self, kind: &str, key: &str) -> Self {
+        Self {
+            pointer: format!("{}/{}", self.pointer, key.replace('~', "~0").replace('/', "~1")),
+            path: if self.path.is_empty() { key.to_owned() } else { format!("{}.{key}", self.path) },
+            pattern: format!("{}{kind}.{key}", self.pattern),
+        }
+    }
+
+    fn item(&self, i: usize) -> Self {
+        Self {
+            pointer: format!("{}/{i}", self.pointer),
+            path: format!("{}[{i}]", self.path),
+            pattern: format!("{}[]", self.pattern),
+        }
+    }
 }
 
-fn walk(file: &Value, kept: &Value, (pointer, path, pattern): (String, String, String), out: &mut Vec<Absent>) {
+/// The same key can be a field of one kind of clip and not of another.
+fn kind(object: &Map<String, Value>) -> String {
+    object.get("type").and_then(Value::as_str).map_or_else(String::new, |t| format!("<{t}>"))
+}
+
+/// The keys of `file` that the project read from it does not keep, less those of fields it knows and leaves out of
+/// its JSON because they hold their default; inside those, every key is checked the same way.
+fn unknown(file: &Value, project: &Project) -> Result<Vec<String>> {
+    let kept = serde_json::to_value(project).context("Serializing project")?;
+    let mut absent = VecDeque::new();
+    let root = Absent { pointer: String::new(), path: String::new(), pattern: String::new() };
+    walk(file, &kept, &root, &mut absent);
+    let mut known: HashMap<String, bool> = HashMap::new();
+    let mut unknown = Vec::new();
+    while let Some(field) = absent.pop_front() {
+        if !*known.entry(field.pattern.clone()).or_insert_with(|| knows(file, &field.pointer)) {
+            unknown.push(field.path);
+        } else if let Some(value) = file.pointer(&field.pointer) {
+            keys(value, &field, &mut absent);
+        }
+    }
+    Ok(unknown)
+}
+
+fn walk(file: &Value, kept: &Value, at: &Absent, out: &mut VecDeque<Absent>) {
     match (file, kept) {
         (Value::Object(file), Value::Object(kept)) => {
-            // The same key can be a field of one kind of clip and not of another.
-            let kind = file.get("type").and_then(Value::as_str).map_or_else(String::new, |t| format!("<{t}>"));
+            let kind = kind(file);
             for (key, value) in file {
-                let pointer = format!("{pointer}/{}", key.replace('~', "~0").replace('/', "~1"));
-                let path = if path.is_empty() { key.clone() } else { format!("{path}.{key}") };
-                let pattern = format!("{pattern}{kind}.{key}");
+                let field = at.key(&kind, key);
                 match kept.get(key) {
-                    Some(kept) => walk(value, kept, (pointer, path, pattern), out),
-                    None => out.push(Absent { pointer, path, pattern }),
+                    Some(kept) => walk(value, kept, &field, out),
+                    None => out.push_back(field),
                 }
             }
         }
         (Value::Array(file), Value::Array(kept)) => {
             for (i, (value, kept)) in file.iter().zip(kept).enumerate() {
-                walk(value, kept, (format!("{pointer}/{i}"), format!("{path}[{i}]"), format!("{pattern}[]")), out);
+                walk(value, kept, &at.item(i), out);
             }
         }
+        _ => {}
+    }
+}
+
+/// The keys right under `value`, a field the project knows but left out, with nothing kept to compare them with.
+fn keys(value: &Value, at: &Absent, out: &mut VecDeque<Absent>) {
+    match value {
+        Value::Object(object) => {
+            let kind = kind(object);
+            out.extend(object.keys().map(|key| at.key(&kind, key)));
+        }
+        Value::Array(items) => items.iter().enumerate().for_each(|(i, item)| keys(item, &at.item(i), out)),
         _ => {}
     }
 }
@@ -228,13 +266,24 @@ mod tests {
         file["grade"] = serde_json::json!({ "look": "warm" });
         file["tracks"][1]["clips"][0]["content"]["style"]["glow"] = 0.5.into();
         file["tracks"][1]["clips"][0]["content"]["style"]["outline"] = false.into();
-        // Known fields a newer Nuzky wrote at their defaults are not new.
+        // Known fields a newer Nuzky wrote at their defaults are not new, but what it added inside them is.
         file["tracks"][1]["clips"][0]["content"]["style"]["letterSpacing"] = 0.0.into();
         file["script"] = "".into();
+        file["tracks"][1]["clips"][0]["content"]["style"]["background"] = Value::Null;
+        file["thumbnails"] = serde_json::json!([]);
+        file["tracks"][0]["clips"] = serde_json::json!([{"id": "m", "startUs": 0, "durationUs": 1_000_000, "content": {
+            "type": "media", "assetId": "a", "sourceInUs": 0, "volume": 1.0, "speed": 1.0, "fadeInUs": 0, "fadeOutUs": 0,
+            "transform": {"x": 0.0, "y": 0.0, "scale": 1.0, "rotation": 0.0, "opacity": 1.0}, "cleanVoice": false,
+            "background": {"type": "none", "edge": 0.2}}}]);
         let opened = read(&serde_json::to_vec(&file).unwrap()).unwrap();
         assert_eq!(
             opened.unknown,
-            ["grade", "tracks[1].clips[0].content.style.glow", "tracks[1].clips[0].content.style.outline"]
+            [
+                "grade",
+                "tracks[1].clips[0].content.style.glow",
+                "tracks[1].clips[0].content.style.outline",
+                "tracks[0].clips[0].content.background.edge"
+            ]
         );
         assert!(opened.newer() && !opened.migrated());
         let refusal = opened.refusal().unwrap();
