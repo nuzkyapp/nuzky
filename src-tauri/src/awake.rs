@@ -151,10 +151,14 @@ mod platform {
 #[cfg(target_os = "linux")]
 mod platform {
     use std::collections::HashMap;
-    use std::time::Duration;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::time::{Duration, Instant};
 
+    use dbus::Message;
     use dbus::arg::{OwnedFd, PropMap, Variant};
     use dbus::blocking::Connection;
+    use dbus::message::MatchRule;
 
     const TIMEOUT: Duration = Duration::from_secs(5);
     const PORTAL: &str = "org.freedesktop.portal.Desktop";
@@ -170,10 +174,13 @@ mod platform {
             let logind = logind();
             let portal = portal();
             if let (Err(logind), Err(portal)) = (&logind, &portal) {
-                anyhow::bail!("logind: {logind}; desktop portal: {portal}");
+                anyhow::bail!("logind: {logind}; desktop portal: {portal:#}");
             }
-            for error in [logind.as_ref().err(), portal.as_ref().err()].into_iter().flatten() {
-                log::info!("Keeping the computer awake without one of its holds: {error}");
+            if let Err(error) = &logind {
+                log::info!("Keeping the computer awake without logind: {error}");
+            }
+            if let Err(error) = &portal {
+                log::info!("Keeping the computer awake without the desktop portal: {error:#}");
             }
             Ok(Hold { _logind: logind.ok(), _portal: portal.ok() })
         }
@@ -196,16 +203,40 @@ mod platform {
         request: dbus::Path<'static>,
     }
 
-    /// The portal keeps it until the request closes or this connection ends.
-    fn portal() -> Result<Portal, dbus::Error> {
+    /// The portal keeps it until the request closes or this connection ends, once its answer says the desktop took
+    /// it: a desktop that cannot stop its suspend refuses only in that answer.
+    fn portal() -> anyhow::Result<Portal> {
         let bus = Connection::new_session()?;
-        let options: PropMap = HashMap::from([("reason".to_owned(), Variant(Box::new(super::REASON.to_owned()) as _))]);
+        let token = "nuzky_awake";
+        let sender = bus.unique_name().trim_start_matches(':').replace('.', "_");
+        let path = format!("/org/freedesktop/portal/desktop/request/{sender}/{token}");
+        let answer = Arc::new(AtomicU32::new(u32::MAX));
+        let heard = answer.clone();
+        let rule = MatchRule::new_signal("org.freedesktop.portal.Request", "Response")
+            .with_path(dbus::Path::new(path).map_err(anyhow::Error::msg)?);
+        bus.add_match(rule, move |(): (), _: &Connection, message: &Message| {
+            heard.store(message.read1::<u32>().unwrap_or(2), Ordering::Release);
+            false
+        })?;
+        let options: PropMap = HashMap::from([
+            ("handle_token".to_owned(), Variant(Box::new(token.to_owned()) as _)),
+            ("reason".to_owned(), Variant(Box::new(super::REASON.to_owned()) as _)),
+        ]);
         let (request,) = bus.with_proxy(PORTAL, "/org/freedesktop/portal/desktop", TIMEOUT).method_call(
             "org.freedesktop.portal.Inhibit",
             "Inhibit",
             ("", SUSPEND, options),
         )?;
-        Ok(Portal { bus, request })
+        let deadline = Instant::now() + TIMEOUT;
+        while answer.load(Ordering::Acquire) == u32::MAX && Instant::now() < deadline {
+            bus.process(deadline.saturating_duration_since(Instant::now()))?;
+        }
+        let portal = Portal { bus, request };
+        match answer.load(Ordering::Acquire) {
+            0 => Ok(portal),
+            u32::MAX => anyhow::bail!("the desktop did not answer"),
+            code => anyhow::bail!("the desktop refused ({code})"),
+        }
     }
 
     impl Drop for Portal {

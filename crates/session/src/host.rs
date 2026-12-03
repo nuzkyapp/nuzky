@@ -301,6 +301,11 @@ mod tests {
         host.session.begin_run("AI".into()).unwrap();
         host.end_open_run(EndAction::Discard).unwrap();
         assert_eq!(held(), 0, "a run the user stops lets go");
+        host.session.begin_run("AI".into()).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert!(host.stop_run().unwrap_err().to_string().contains("SAVE_FAILED"));
+        assert_eq!(held(), 0, "so does one stopped while the project cannot be saved");
 
         host.jobs.cancel_owner("gone");
         assert!(host.start_job("gone", None, "export", stamp(), |_, _| Ok(json!({}))).is_err());

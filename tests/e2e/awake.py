@@ -26,13 +26,13 @@ def holds(r, pid=None):
     if pid is None:
         return []
     if LINUX:
-        listed = subprocess.run(['systemd-inhibit', '--list', '--no-pager', '--no-legend'], capture_output=True, text=True).stdout
+        listed = subprocess.run(['systemd-inhibit', '--list', '--no-pager', '--no-legend'], capture_output=True, text=True, check=True).stdout
         return [line for line in listed.splitlines() if line.split()[:1] == ['Nuzky'] and line.split()[3] == str(pid)]
     if MACOS:
-        listed = subprocess.run(['pmset', '-g', 'assertions'], capture_output=True, text=True).stdout
+        listed = subprocess.run(['pmset', '-g', 'assertions'], capture_output=True, text=True, check=True).stdout
         return [line.strip() for line in listed.splitlines()
                 if re.match(rf'\s*pid {pid}\(', line) and 'PreventUserIdleSystemSleep' in line]
-    listed = subprocess.run(['powercfg', '/requests'], capture_output=True, text=True).stdout
+    listed = subprocess.run(['powercfg', '/requests'], capture_output=True, text=True, check=True).stdout
     system = listed.split('SYSTEM:', 1)[-1].split('AWAYMODE:', 1)[0]
     return [line.strip() for line in system.splitlines() if 'nuzky-app' in line.lower()]
 
@@ -77,7 +77,7 @@ def status(r, id):
 
 
 @flow('awake', 'The computer stays awake while Nuzky exports, transcribes or its AI agent edits, one hold for all of them, '
-      'and may sleep again once the last one is done, stopped or fails; an idle or playing editor keeps nothing awake', before=before)
+      'and may sleep again once the last one is done, stopped or fails; an idle or playing editor keeps nothing awake', before=before, needs=needs)
 def awake(r):
     epoch = r.state()['epoch']
     r.check('the project opens with its sound prepared', wait(lambda: all(j['status'] != 'running' for j in r.s.run(JOBS)), 60), r.s.run(JOBS))
