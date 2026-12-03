@@ -90,13 +90,21 @@ pub(crate) fn list_in(dir: &Path) -> Vec<ProjectSummary> {
         .flatten()
         .filter(|e| e.path().extension().is_some_and(|x| x == EXTENSION))
         .filter_map(|e| {
-            let project = load(&e.path()).ok()?;
+            let (name, duration_us) = match load(&e.path()) {
+                Ok(project) => (project.name.clone(), project.duration_us()),
+                // Listed all the same, so opening it says that a newer Nuzky saved it.
+                Err(error) if error.to_string().starts_with("NEWER_FORMAT:") => {
+                    let file: serde_json::Value = serde_json::from_slice(&std::fs::read(e.path()).ok()?).ok()?;
+                    (file["name"].as_str()?.to_owned(), 0)
+                }
+                Err(_) => return None,
+            };
             let modified = e.metadata().ok()?.modified().ok()?.duration_since(SystemTime::UNIX_EPOCH).ok()?;
             Some(ProjectSummary {
                 path: e.path().to_string_lossy().into_owned(),
-                name: project.name.clone(),
+                name,
                 modified_ms: modified.as_millis() as u64,
-                duration_us: project.duration_us(),
+                duration_us,
             })
         })
         .collect();

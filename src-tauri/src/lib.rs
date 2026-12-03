@@ -1396,6 +1396,11 @@ fn skipped_notice(name: &str, instead: Option<&str>, error: &anyhow::Error) -> S
             "“{name}” was saved by a newer Nuzky, so {}. Update Nuzky to edit it, or open it from Projects to look at it or edit a copy.",
             lowercase_first(&instead).trim_end_matches('.')
         )
+    } else if error.to_string().starts_with("NEWER_FORMAT:") {
+        format!(
+            "“{name}” was saved by a newer Nuzky that this one can't read, so {}. Update Nuzky to open it.",
+            lowercase_first(&instead).trim_end_matches('.')
+        )
     } else {
         format!("“{name}” could not be opened ({error:#}). {instead}")
     }

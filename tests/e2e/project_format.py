@@ -53,16 +53,17 @@ def project_format(r):
             saved and {k: saved.get(k) for k in ('version', 'savedBy')})
 
     # A settings file that is not valid is kept aside, with a message, and starts anew.
-    styles = r.s.call('window.__nuzky.api.captionStyles()')
+    styles = r.s.call('window.__nuzky.api.captionStyles().then(JSON.stringify)')
     aside = list((r.work / 'data/nuzky').glob('caption-styles.json.unreadable-*'))
     said = wait(lambda: next((t for t in r.s.run(TOASTS) if t.startswith('Your caption styles could not be read.')), None), 5)
     r.check('a damaged caption styles file is kept aside and Nuzky says where',
-            styles['ok'] and styles['value'] == [] and len(aside) == 1 and aside[0].read_text() == '{damaged'
+            styles['ok'] and json.loads(styles['value']) == [] and len(aside) == 1 and aside[0].read_text() == '{damaged'
             and said and aside[0].name in said, {'styles': styles, 'aside': [p.name for p in aside], 'said': said})
 
     r.s.run("window.__nuzky.store.setState({view: 'home'})")
     r.s.run("window.__nuzky.openProject({path: arguments[0], name: 'From the future'})", str(newer))
     dialog = wait(lambda: r.s.run(DIALOG), 10)
+    time.sleep(0.6)
     r.check('opening it says why it does not open to edit and offers to look at it or edit a copy',
             dialog and dialog['title'] == 'Open “From the future” to look at?'
             and dialog['text'].startswith('“From the future” was saved by Nuzky 9.0.0 with things this Nuzky')
@@ -73,7 +74,7 @@ def project_format(r):
     looked = wait(lambda: (s := r.s.run(SNAP))['name'] == 'From the future' and s, 15)
     r.check('Open to look at opens it read-only', looked and looked['readOnly'], looked)
     r.s.run("window.__nuzky.store.setState({view: 'editor'})")
-    status = wait(lambda: r.s.run(STATUS), 5)
+    status = wait(lambda: (r.s.run(STATUS) or '').strip(), 5)
     r.check('the top bar says it is read-only with a way to edit a copy', status == 'Read-onlyEdit a copy', status)
     r.shot('read-only')
     r.s.call("window.__nuzky.store.getState().edit({type: 'renameProject', name: 'Changed'})")
@@ -86,7 +87,9 @@ def project_format(r):
 
     r.s.run(CLICK, 'Edit a copy', 'header')
     copy = wait(lambda: (s := r.s.run(SNAP))['name'] == 'From the future copy' and s, 15)
-    r.check('Edit a copy opens a copy to edit', copy and not copy['readOnly'], copy)
+    r.check('Edit a copy opens a copy to edit, and the read-only notice goes',
+            copy and not copy['readOnly'] and not any(t.startswith('This project is open to look at only.') for t in r.s.run(TOASTS)),
+            {'copy': copy, 'toasts': r.s.run(TOASTS)})
     r.s.call("window.__nuzky.store.getState().edit({type: 'renameProject', name: 'My copy'})")
     copied = wait(lambda: (p := json.loads(open(copy['path']).read()))['name'] == 'My copy' and p, 10) if copy else None
     r.check('the copy saves, without what this Nuzky does not know, and the original stays',

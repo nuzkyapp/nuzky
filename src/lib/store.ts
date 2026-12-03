@@ -636,10 +636,10 @@ export const useEditor = create<EditorState>((set, get) => ({
   },
 }));
 
-// When the run ends its notice goes.
+// When the run ends its notice goes, and so does the read-only one when a project that saves opens.
 useEditor.subscribe((s, prev) => {
-  if (!prev.aiRun || s.aiRun) return;
-  if (s.toasts.some((t) => t.text === AI_EDITING)) useEditor.setState({ toasts: s.toasts.filter((t) => t.text !== AI_EDITING) });
+  const gone = [prev.aiRun && !s.aiRun && AI_EDITING, prev.snap?.readOnly && !s.snap?.readOnly && READ_ONLY].filter(Boolean);
+  if (gone.length && s.toasts.some((t) => gone.includes(t.text))) useEditor.setState({ toasts: s.toasts.filter((t) => !gone.includes(t.text)) });
 });
 
 /** The label of the run a plugin started from the Plugins tab. */

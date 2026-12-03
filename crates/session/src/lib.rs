@@ -301,6 +301,11 @@ impl ProjectSession {
         self.inner.lock().unwrap().path.clone()
     }
 
+    /// Opened to read only: it never saves.
+    pub fn read_only(&self) -> bool {
+        self.inner.lock().unwrap().mode == Mode::ReadOnly
+    }
+
     /// IPC listeners may remove stale endpoints only while this session owns the project lock.
     pub fn locked_path(&self) -> Result<PathBuf> {
         let inner = self.inner.lock().unwrap();

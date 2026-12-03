@@ -345,6 +345,7 @@ function pageState() {
     stopping: agent.status === "stopping",
     sendBlocked: agent.status === "working" ? steerBlocked() : sendBlocked(false),
     lock: aiRun,
+    readOnly: !!snap?.readOnly,
     items: pageItems(agent.items, agent.pastCount ?? 0),
     exportBlocked: exportBlocked(),
     exportId: exportJob?.id ?? null,
