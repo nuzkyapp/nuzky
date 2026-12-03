@@ -145,7 +145,8 @@ def account_sync(r):
         r.check('a caption style saved right after', r.s.call('window.__nuzky.api.saveCaptionStyle(arguments[0])', caption('After'))['ok'])
         every = ['After', 'Mine', 'Mine 2', 'Team yellow', 'Theirs 2']
         r.check("syncing brings the account's styles back beside it and deletes none",
-                wait(lambda: sorted(other.captions()) == every and sorted(mine(r)) == every, 20), {'here': mine(r), 'there': other.captions()})
+                # Once a second: the account server takes at most 120 syncs a minute.
+                wait(lambda: sorted(other.captions()) == every and sorted(mine(r)) == every, 20, 1), {'here': mine(r), 'there': other.captions()})
 
         other.write('style', {'text': THEIRS + '- An older change.\n', 'accepted': {}, 'frozen': {}, 'atMs': int(time.time() * 1000) - 60_000})
         set_style(r, NEWER_HERE)
