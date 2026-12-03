@@ -203,6 +203,7 @@ function render() {
   if (hasClips && $("frame").hidden) loadFrame();
   if (!hasClips) $("frame").hidden = true;
   for (const id of ["add", "add-first", "projects", "title"]) $(id).disabled = closed;
+  for (const id of ["add", "add-first"]) gate($(id), s?.readOnly ? s.editBlocked : null);
   renderTransport(hasClips);
   renderTimeline(hasClips || busyAdding || uploads.length > 0);
   renderClipbar();
@@ -842,7 +843,8 @@ const FORMATS = [
 
 function projectsSheet() {
   const s = state;
-  const why = editReason();
+  // A project open only to look at still lets another open or a new one start.
+  const why = offReason() ?? (s.readOnly ? null : s.editBlocked);
   const formats = el("div", "formats");
   for (const [format, w, h] of FORMATS) {
     const b = el("button", "fmt");

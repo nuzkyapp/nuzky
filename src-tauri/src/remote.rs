@@ -473,7 +473,9 @@ fn serve(share: &Arc<Share>, mut stream: TcpStream) {
         ("GET", "/frame.jpg") => frame(share),
         ("GET", "/video") => return video(share, stream, &req),
         ("GET", path) if path.starts_with("/thumb/") => thumb(share, &path["/thumb/".len()..]),
-        ("POST", "/upload") => refused_unread(&mut stream, &req).unwrap_or_else(|| upload(share, &mut stream, req)),
+        ("POST", "/upload") => {
+            refused_unread(&mut stream, &req, looked_at(share)).unwrap_or_else(|| upload(share, &mut stream, req))
+        }
         ("POST", "/action") => action(share, &mut stream, req),
         _ => Response::empty(404),
     };
@@ -607,13 +609,24 @@ fn clean_name(name: &str) -> Option<String> {
     (!cleaned.is_empty()).then_some(cleaned)
 }
 
+/// The open project is one a newer Nuzky saved, open to look at, which takes no files.
+fn looked_at(share: &Share) -> bool {
+    share.app.state::<crate::AppState>().session.lock().unwrap().host.session.read_only()
+}
+
 /// A file from the page, kept in Nuzky's own folder under its own name; then the editor imports it.
 /// Why an upload is refused before its body is read. A small body is read first, as a browser sending it would
 /// otherwise see the connection reset instead of the answer.
-fn refused_unread(stream: &mut TcpStream, req: &Request) -> Option<Response> {
+fn refused_unread(stream: &mut TcpStream, req: &Request, read_only: bool) -> Option<Response> {
     let name = req.param("name").as_deref().and_then(clean_name);
     let extension = name.as_deref().and_then(|n| Path::new(n).extension()?.to_str()).map(str::to_ascii_lowercase);
-    let refused = if !extension.is_some_and(|e| MEDIA_EXTENSIONS.contains(&e.as_str())) {
+    let refused = if read_only {
+        Response::new(
+            409,
+            "text/plain; charset=utf-8",
+            "This project is open to look at only. Edit a copy on the computer to add to it",
+        )
+    } else if !extension.is_some_and(|e| MEDIA_EXTENSIONS.contains(&e.as_str())) {
         Response::new(400, "text/plain; charset=utf-8", "Nuzky takes videos, photos and sound only")
     } else {
         match req.content_length() {

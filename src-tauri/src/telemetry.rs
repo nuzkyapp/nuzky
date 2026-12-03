@@ -32,6 +32,7 @@ const SENT_KEPT: usize = 5;
 const TAKEN_EXPIRES: Duration = Duration::from_secs(60 * 60);
 const STARTING: &str = "Nuzky is still starting. Try again in a moment.";
 const UNREACHABLE: &str = "Nuzky couldn't reach its server. Check your connection and try again.";
+const UNREADABLE_CHOICES: &str = "Nuzky can't read your privacy choices, so it shares nothing and leaves them as they are. Check that its data folder can be read, then restart Nuzky.";
 
 #[derive(Serialize, Deserialize, Clone, Default)]
 #[serde(rename_all = "camelCase", default)]
@@ -71,6 +72,8 @@ struct State {
     started: bool,
     /// The open project's name and its files' names, taken out of everything sent.
     names: Vec<String>,
+    /// The privacy choices could not be read at start: nothing is shared and the file is never written this run.
+    unreadable: bool,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -106,10 +109,9 @@ fn rounds() -> (Duration, Duration) {
 /// Before anything logs, so a panic at start counts.
 pub fn init() {
     let dir = store::data_dir().join("telemetry");
-    let mut settings: Settings = std::fs::read(dir.join("settings.json"))
-        .ok()
-        .and_then(|json| serde_json::from_slice(&json).ok())
-        .unwrap_or_default();
+    let read = nuzky_session::read_settings::<Settings>(&dir.join("settings.json"), "Your privacy choices");
+    let unreadable = read.is_err();
+    let mut settings = read.unwrap_or_default();
     if uuid::Uuid::parse_str(&settings.install).is_err() {
         settings.install = new_install();
     }
@@ -125,6 +127,7 @@ pub fn init() {
         last_error: String::new(),
         started: false,
         names: Vec::new(),
+        unreadable,
     });
 }
 
@@ -228,6 +231,10 @@ impl State {
 
     /// What another Nuzky window saved since, so no window writes back a choice the person changed in another.
     fn reload(&mut self) {
+        // Choices that could not be read at start stay off until Nuzky starts again, even once the file reads.
+        if self.unreadable {
+            return;
+        }
         let saved = std::fs::read(self.dir.join("settings.json")).ok();
         if let Some(mut saved) = saved.and_then(|json| serde_json::from_slice::<Settings>(&json).ok()) {
             if uuid::Uuid::parse_str(&saved.install).is_err() {
@@ -250,10 +257,19 @@ impl State {
     }
 
     fn save(&self) -> std::io::Result<()> {
+        self.readable()?;
         std::fs::create_dir_all(&self.dir)?;
         let temp = self.dir.join(format!("settings.json.{}", std::process::id()));
         std::fs::write(&temp, serde_json::to_vec_pretty(&self.settings)?)?;
         std::fs::rename(temp, self.dir.join("settings.json"))
+    }
+
+    /// Before anything changes the choices, so they never differ from what the file holds.
+    fn readable(&self) -> std::io::Result<()> {
+        if self.unreadable {
+            return Err(std::io::Error::other(UNREADABLE_CHOICES));
+        }
+        Ok(())
     }
 
     fn status(&self) -> TelemetryStatus {
@@ -659,6 +675,7 @@ pub fn telemetry_status() -> TelemetryStatus {
 #[tauri::command]
 pub fn set_telemetry(problems: bool, conversations: bool) -> CmdResult<TelemetryStatus> {
     with(|s| {
+        s.readable()?;
         s.reload();
         s.settings.problems = problems;
         s.settings.conversations = conversations;
@@ -685,6 +702,7 @@ pub fn set_telemetry(problems: bool, conversations: bool) -> CmdResult<Telemetry
 #[tauri::command]
 pub fn telemetry_not_now() -> CmdResult<()> {
     with(|s| {
+        s.readable()?;
         s.reload();
         s.settings.asked = true;
         s.save()
@@ -696,7 +714,7 @@ pub fn telemetry_not_now() -> CmdResult<()> {
 /// Deletes everything this install sent from the server, then goes on as a new install with both off.
 #[tauri::command]
 pub async fn delete_telemetry() -> CmdResult<TelemetryStatus> {
-    let install = with(|s| s.settings.install.clone()).ok_or(STARTING)?;
+    let install = with(|s| s.readable().map(|()| s.settings.install.clone())).ok_or(STARTING)?.map_err(err)?;
     let url = format!("{}/delete", server());
     tauri::async_runtime::spawn_blocking(move || post(&url, &json!({ "install": install })))
         .await

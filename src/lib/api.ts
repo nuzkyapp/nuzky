@@ -106,7 +106,10 @@ export const api = {
   maximizeWindow: () => invoke<void>("maximize_window"),
   /** While the editor is shown, closing the window goes back to the projects (`close-to-home`). */
   setEditorShown: (shown: boolean) => invoke<void>("set_editor_shown", { shown }),
-  openProject: (path: string) => invoke<Snapshot>("open_project", { path }),
+  /** `readOnly` opens a project a newer Nuzky saved, which opening it to edit refuses with NEWER_PROJECT, to look at. */
+  /** What was said about settings files Nuzky kept aside because they were not valid, once each. */
+  settingsSetAside: () => invoke<string[]>("settings_set_aside"),
+  openProject: (path: string, readOnly?: boolean) => invoke<Snapshot>("open_project", { path, readOnly }),
   /** A new project with the media on its timeline, in the format of the first picture. */
   newProjectFromMedia: (paths: string[]) =>
     invoke<{ snapshot: Snapshot; added: string[]; failed: { path: string; error: string }[]; silent: { path: string; error: string }[] }>("new_project_from_media", { paths }),
@@ -413,7 +416,10 @@ const sentence = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
 /** What the backend's error codes mean for someone editing, with what to do next. */
 const PLAIN: Record<string, string | ((detail: string) => string)> = {
-  READ_ONLY: "This project cannot be changed in this window. Open it again from Projects.",
+  READ_ONLY: "This project is open to look at only. Edit a copy to change it.",
+  NEWER_PROJECT: (detail) => detail,
+  SETTINGS_UNREADABLE: (detail) => `${sentence(detail.split(":")[0])}. Check that Nuzky's data folder can be read, then try again.`,
+  NEWER_FORMAT: (detail) => detail,
   RECOVERY_PENDING: "Choose what happens to the unfinished AI edit first.",
   RUN_ACTIVE: "AI is editing. Stop it to edit yourself.",
   RUN_BUSY: "An AI edit is still open. Stop it first.",

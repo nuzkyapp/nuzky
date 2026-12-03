@@ -44,13 +44,49 @@ fn validate(style: &CaptionPreset) -> Result<()> {
     Ok(())
 }
 
+/// There while My styles have started anew since they last synced.
+fn anew_path() -> Result<PathBuf> {
+    Ok(path()?.with_file_name("caption-styles.anew"))
+}
+
+/// My styles. A file that is not valid is kept aside, and they start anew.
 pub fn list() -> Result<Vec<CaptionPreset>> {
-    let bytes = match std::fs::read(path()?) {
-        Ok(bytes) => bytes,
+    match std::fs::read(path()?) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
-        Err(error) => return Err(error).context("STORE_UNREADABLE: cannot read your caption styles"),
-    };
-    serde_json::from_slice(&bytes).context("STORE_UNREADABLE: your caption styles file is damaged")
+        Ok(bytes) if let Ok(styles) = serde_json::from_slice(&bytes) => return Ok(styles),
+        _ => {}
+    }
+    // Only keeping a file aside takes the lock, so no save comes between it and the note that they started anew.
+    let _lock = lock()?;
+    read()
+}
+
+/// As `list`, while the lock is held.
+fn read() -> Result<Vec<CaptionPreset>> {
+    let path = path()?;
+    let existed = path.exists();
+    let styles = nuzky_session::read_settings(&path, "Your caption styles")
+        .context("STORE_UNREADABLE: cannot read your caption styles")?;
+    if existed && !path.exists() {
+        std::fs::write(anew_path()?, b"").context("STORE_WRITE_FAILED: cannot save your caption styles")?;
+    }
+    Ok(styles)
+}
+
+/// My styles started anew since they last synced, or were never saved here, so syncing takes none of the account's as
+/// deleted here, even after a style was saved since.
+pub fn started_anew() -> Result<bool> {
+    Ok(anew_path()?.exists() || !path()?.exists())
+}
+
+/// Syncing merged the account's styles in.
+pub fn synced() -> Result<()> {
+    match std::fs::remove_file(anew_path()?) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            Err(error).context("STORE_WRITE_FAILED: cannot save your caption styles")
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Held while My styles are read and written again, so the app, agents and syncing never write
@@ -78,7 +114,7 @@ fn write(styles: Vec<CaptionPreset>) -> Result<Vec<CaptionPreset>> {
 
 pub fn save(mut style: CaptionPreset) -> Result<Vec<CaptionPreset>> {
     let _lock = lock()?;
-    let mut styles = list()?;
+    let mut styles = read()?;
     style.name = style.name.trim().into();
     name_available(&style.name, &styles)?;
     validate(&style)?;
@@ -88,7 +124,7 @@ pub fn save(mut style: CaptionPreset) -> Result<Vec<CaptionPreset>> {
 
 pub fn rename(from: &str, to: &str) -> Result<Vec<CaptionPreset>> {
     let _lock = lock()?;
-    let mut styles = list()?;
+    let mut styles = read()?;
     let index = styles
         .iter()
         .position(|style| normalized(&style.name) == normalized(from))
@@ -102,7 +138,7 @@ pub fn rename(from: &str, to: &str) -> Result<Vec<CaptionPreset>> {
 
 pub fn delete(name: &str) -> Result<Vec<CaptionPreset>> {
     let _lock = lock()?;
-    let mut styles = list()?;
+    let mut styles = read()?;
     let index = styles
         .iter()
         .position(|style| normalized(&style.name) == normalized(name))
@@ -122,7 +158,7 @@ pub fn check(style: &CaptionPreset, styles: &[CaptionPreset]) -> Result<()> {
 /// false when they changed meanwhile.
 pub fn replace(over: &[CaptionPreset], styles: Vec<CaptionPreset>) -> Result<bool> {
     let _lock = lock()?;
-    if list()? != over {
+    if read()? != over {
         return Ok(false);
     }
     write(styles)?;

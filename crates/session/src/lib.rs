@@ -15,7 +15,10 @@ mod validate;
 mod writer;
 
 pub use history::{HISTORY_SUFFIX, HistoryList, MAX_VERSIONS, Restored, Target, VersionInfo, other_versions};
-pub use storage::{json_temp_path, lock_project, publish_new, save as write_json_atomic, vacant};
+pub use storage::{
+    json_temp_path, lock_project, on_set_aside, publish_new, read_settings, save as write_json_atomic, save_project,
+    show_set_aside, take_set_aside, vacant,
+};
 pub use types::*;
 pub use validate::{local_media_path, text_style, validate};
 
@@ -26,10 +29,11 @@ use std::sync::{Arc, Condvar, Mutex, mpsc::Sender};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use nuzky_engine::{
     Project,
     edit::{EditCmd, Editor, new_id},
+    format::{self, Migration, Opened},
     speech::speech_layout_key,
 };
 use serde_json::Value;
@@ -74,6 +78,8 @@ struct Inner {
     timeout: Duration,
     events: Option<Sender<SessionEvent>>,
     awake: Option<KeepAwake>,
+    /// The steps that bring an older project, version or checkpoint up to this format.
+    migrations: &'static [Migration],
 }
 
 /// The project an undo or redo step would restore and what the step was called.
@@ -106,10 +112,37 @@ impl ProjectSession {
         timeout: Duration,
         events: Option<Sender<SessionEvent>>,
     ) -> Result<Self> {
+        Self::open_migrating(path.as_ref(), mode, timeout, events, format::MIGRATIONS)
+    }
+
+    /// Opening for writing refuses a project a newer Nuzky saved with what this one does not know, and keeps the
+    /// file of one in an older format beside it before anything saves it in this one.
+    fn open_migrating(
+        path: &Path,
+        mode: Mode,
+        timeout: Duration,
+        events: Option<Sender<SessionEvent>>,
+        migrations: &'static [Migration],
+    ) -> Result<Self> {
         ensure!(!timeout.is_zero(), "Idle timeout must be positive");
-        let path = dunce::canonicalize(path.as_ref()).context("Resolving project path")?;
+        let path = dunce::canonicalize(path).context("Resolving project path")?;
         let lock = if mode == Mode::Write { Some(lock_project(&path, true)?) } else { None };
-        let editor = Editor::new(load(&path)?);
+        let bytes = fs::read(&path).context("Reading project")?;
+        let opened = read(&bytes, migrations)?;
+        if mode == Mode::Write {
+            if let Some(why) = opened.refusal() {
+                bail!("NEWER_PROJECT: {why}");
+            }
+            if opened.migrated() {
+                let backup = storage::back_up(&path, &bytes, opened.saved_by.as_deref())?;
+                log::info!(
+                    "Kept the project as it was before format {}: {}",
+                    nuzky_engine::model::PROJECT_VERSION,
+                    backup.display()
+                );
+            }
+        }
+        let editor = Editor::new(opened.project);
         let checkpoint = storage::sidecar(&path, ".checkpoint.json");
         let mut history = History::default();
         let mut writer = None;
@@ -135,6 +168,7 @@ impl ProjectSession {
             timeout,
             events,
             awake: None,
+            migrations,
         };
         inner.record();
         let inner = Arc::new(Mutex::new(inner));
@@ -267,6 +301,11 @@ impl ProjectSession {
         self.inner.lock().unwrap().path.clone()
     }
 
+    /// Opened to read only: it never saves.
+    pub fn read_only(&self) -> bool {
+        self.inner.lock().unwrap().mode == Mode::ReadOnly
+    }
+
     /// IPC listeners may remove stale endpoints only while this session owns the project lock.
     pub fn locked_path(&self) -> Result<PathBuf> {
         let inner = self.inner.lock().unwrap();
@@ -316,7 +355,7 @@ impl Inner {
     /// A read-only session follows the project file another session writes.
     fn refresh(&mut self) -> Result<()> {
         if self.mode == Mode::ReadOnly {
-            let project = load(&self.path)?;
+            let project = read(&fs::read(&self.path).context("Reading project")?, self.migrations)?.project;
             if self.editor.project != project {
                 self.editor.project = project;
                 self.editor.revision += 1;
@@ -409,10 +448,11 @@ impl Inner {
     }
 }
 
-fn load(path: &Path) -> Result<Project> {
-    let project = serde_json::from_slice(&fs::read(path).context("Reading project")?).context("Parsing project")?;
-    validate(&project)?;
-    Ok(project)
+/// The project in `bytes` in this Nuzky's format, valid.
+fn read(bytes: &[u8], migrations: &[Migration]) -> Result<Opened> {
+    let opened = format::read_with(bytes, migrations)?;
+    validate(&opened.project)?;
+    Ok(opened)
 }
 
 fn spawn_idle_worker(

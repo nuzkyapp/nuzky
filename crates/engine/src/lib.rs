@@ -11,6 +11,7 @@ pub mod dereverb;
 pub mod edit;
 pub mod effects;
 pub mod export;
+pub mod format;
 pub mod gpu;
 mod hevc;
 pub mod join;

@@ -89,12 +89,35 @@ mod tests {
         assert_eq!(save_caption_style(boundary.clone()).unwrap(), vec![boundary.clone()]);
         assert!(delete_caption_style(boundary.name).unwrap().is_empty());
         let path = nuzky_engine::data_dir().unwrap().join("caption-styles.json");
+        // In the app a damaged file is kept aside, never written over, and My styles start anew.
+        nuzky_session::show_set_aside();
         std::fs::write(&path, b"broken").unwrap();
-        assert!(caption_styles().unwrap_err().starts_with("STORE_UNREADABLE"));
-        assert!(save_caption_style(style.clone()).unwrap_err().starts_with("STORE_UNREADABLE"));
+        assert_eq!(caption_styles().unwrap(), []);
+        let aside: Vec<_> = std::fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with("caption-styles.json.unreadable-"))
+            .collect();
+        assert_eq!(aside.len(), 1);
+        assert_eq!(std::fs::read(aside[0].path()).unwrap(), b"broken");
         assert_eq!(caption_styles::find("reel").unwrap(), *caption_preset("reel").unwrap());
-        assert_eq!(std::fs::read(&path).unwrap(), b"broken");
-        std::fs::remove_file(&path).unwrap();
+        assert_eq!(save_caption_style(style.clone()).unwrap(), vec![style.clone()]);
+        // Until they sync, syncing takes none of the account's styles as deleted here.
+        assert!(caption_styles::started_anew().unwrap());
+        caption_styles::synced().unwrap();
+        assert!(!caption_styles::started_anew().unwrap());
+        // A damaged file is kept aside only while no save holds the styles, so none comes between it and the note.
+        std::fs::write(&path, b"broken again").unwrap();
+        let held = std::fs::File::options().write(true).open(path.with_file_name("caption-styles.lock")).unwrap();
+        held.lock().unwrap();
+        let reading = std::thread::spawn(caption_styles);
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert_eq!(std::fs::read(&path).unwrap(), b"broken again");
+        drop(held);
+        assert_eq!(reading.join().unwrap().unwrap(), []);
+        assert!(!path.exists() && caption_styles::started_anew().unwrap());
+        caption_styles::synced().unwrap();
+        std::fs::remove_file(&path).ok();
         std::fs::create_dir(&path).unwrap();
         assert!(caption_styles().unwrap_err().starts_with("STORE_UNREADABLE"));
         assert!(save_caption_style(style).unwrap_err().starts_with("STORE_UNREADABLE"));

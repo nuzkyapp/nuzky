@@ -34,11 +34,22 @@ impl Registration {
         dir.join("chatgpt.json")
     }
 
-    /// None when there is none yet; an unreadable file counts as none and is replaced by the next
-    /// sign-in.
+    /// None when there is none yet. A file that is not valid is kept aside as `chatgpt.json.unreadable-<id>`, where its
+    /// host id still names the sign-in in the keychain, and counts as none; the next sign-in starts a new one.
     pub fn load(dir: &Path) -> Option<Self> {
-        let text = fs::read(Self::path(dir)).ok()?;
-        serde_json::from_slice(&text).inspect_err(|error| log::warn!("Reading chatgpt.json failed: {error}")).ok()
+        let path = Self::path(dir);
+        let text = fs::read(&path).ok()?;
+        match serde_json::from_slice(&text) {
+            Ok(reg) => Some(reg),
+            Err(error) => {
+                let aside = dir.join(format!("chatgpt.json.unreadable-{}", uuid::Uuid::new_v4()));
+                log::warn!("Reading chatgpt.json failed: {error}; keeping it as {}", aside.display());
+                if let Err(error) = fs::rename(&path, &aside) {
+                    log::warn!("Cannot keep chatgpt.json aside: {error}");
+                }
+                None
+            }
+        }
     }
 
     /// The host id is kept before the first sign-in uses it.
@@ -46,6 +57,10 @@ impl Registration {
         if let Some(reg) = Self::load(dir) {
             return Ok(reg);
         }
+        anyhow::ensure!(
+            !Self::path(dir).exists(),
+            "Nuzky can't read chatgpt.json in its data folder, so it doesn't replace it. Check that the folder is readable."
+        );
         let reg =
             Self { host_id: format!("urn:uuid:{}", uuid::Uuid::new_v4()), client_id: None, subject: None, email: None };
         reg.save(dir)?;

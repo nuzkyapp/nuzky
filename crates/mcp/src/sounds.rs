@@ -236,8 +236,15 @@ fn settings_path() -> PathBuf {
     data_dir().join("sound-library.json")
 }
 
+const SETTINGS: &str = "Your sound library settings";
+
 pub fn settings() -> Settings {
-    std::fs::read_to_string(settings_path()).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
+    nuzky_session::read_settings(&settings_path(), SETTINGS).unwrap_or_default()
+}
+
+/// Why the settings `settings` returns are the default rather than the user's.
+pub fn settings_error() -> Option<String> {
+    nuzky_session::read_settings::<Settings>(&settings_path(), SETTINGS).err().map(|error| format!("{error:#}"))
 }
 
 pub fn save_settings(settings: &Settings) -> Result<()> {
@@ -247,6 +254,8 @@ pub fn save_settings(settings: &Settings) -> Result<()> {
         "INVALID_KEY: a Freesound API key is letters and digits only"
     );
     let path = settings_path();
+    // Never over a file that cannot be read; one that is not valid is kept aside first.
+    nuzky_session::read_settings::<Settings>(&path, SETTINGS)?;
     std::fs::create_dir_all(data_dir())?;
     let tmp = path.with_extension(format!("{}.tmp", new_id()));
     let mut options = std::fs::OpenOptions::new();

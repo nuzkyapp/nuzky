@@ -1873,6 +1873,10 @@ export type Snapshot = {
    * Set when agents cannot attach to this project live; editing works without them.
    */
   agentBridgeError: string | null,
+  /**
+   * Opened to look at only, because a newer Nuzky saved it with what this one does not know.
+   */
+  readOnly: boolean,
 };
 
 /**

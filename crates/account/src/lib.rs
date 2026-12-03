@@ -520,16 +520,32 @@ impl Registration {
         dir.join("account.json")
     }
 
-    /// None when there is none yet; an unreadable file counts as none and is replaced by the next sign-in.
+    /// None when there is none yet. A file that is not valid is kept aside as `account.json.unreadable-<id>`, where its
+    /// host id still names the sign-in in the keychain, and counts as none; the next sign-in starts a new one.
     fn load(dir: &Path) -> Option<Self> {
-        let text = fs::read(Self::path(dir)).ok()?;
-        serde_json::from_slice(&text).inspect_err(|error| log::warn!("Reading account.json failed: {error}")).ok()
+        let path = Self::path(dir);
+        let text = fs::read(&path).ok()?;
+        match serde_json::from_slice(&text) {
+            Ok(reg) => Some(reg),
+            Err(error) => {
+                let aside = dir.join(format!("account.json.unreadable-{}", uuid::Uuid::new_v4()));
+                log::warn!("Reading account.json failed: {error}; keeping it as {}", aside.display());
+                if let Err(error) = fs::rename(&path, &aside) {
+                    log::warn!("Cannot keep account.json aside: {error}");
+                }
+                None
+            }
+        }
     }
 
     fn load_or_create(dir: &Path) -> Result<Self> {
         if let Some(reg) = Self::load(dir) {
             return Ok(reg);
         }
+        anyhow::ensure!(
+            !Self::path(dir).exists(),
+            "Nuzky can't read account.json in its data folder, so it doesn't replace it. Check that the folder is readable."
+        );
         let reg =
             Self { host_id: format!("urn:uuid:{}", uuid::Uuid::new_v4()), subject: None, email: None, name: None };
         reg.save(dir)?;

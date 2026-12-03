@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { AlertCircle, ChevronLeft, Download, FolderOpen, History, Loader2, Puzzle, Redo2, Settings, Sparkles, Undo2 } from "lucide-react";
+import { AlertCircle, ChevronLeft, Download, Eye, FolderOpen, History, Loader2, Puzzle, Redo2, Settings, Sparkles, Undo2 } from "lucide-react";
 import { useAgent } from "../lib/agent";
 import { api, errorText } from "../lib/api";
 import { togglePanel, useDock, useWindowSize } from "../lib/dock";
@@ -8,7 +8,8 @@ import { useReels } from "../lib/reels";
 import { stopRecording, useScreen, watchScreenRecording } from "../lib/screen";
 import { useStyle } from "../lib/style";
 import { formatLength, when } from "../lib/time";
-import { AI_EDITING, PLUGIN_RUN, openExport, projectDuration, restoreVersion, stopAiRun, useAiLocked, useEditor, whenIdle } from "../lib/store";
+import { editCopy } from "../lib/library";
+import { AI_EDITING, PLUGIN_RUN, READ_ONLY, openExport, projectDuration, restoreVersion, stopAiRun, useAiLocked, useEditor, whenIdle } from "../lib/store";
 import type { ProjectVersion } from "../lib/types";
 import { Button, IconButton, Menu, ProgressBar } from "./ui";
 import { ShareButton } from "./ShareDialog";
@@ -40,17 +41,32 @@ function SaveStatus() {
   );
 }
 
+/** A project a newer Nuzky saved, open to look at: it saves nothing, and a copy is the way to edit it. */
+function ReadOnlyStatus() {
+  const snap = useEditor((s) => s.snap);
+  if (!snap) return null;
+  return (
+    <span className="flex shrink-0 items-center gap-2 whitespace-nowrap text-[12px] text-muted" role="status" title={READ_ONLY}>
+      <Eye size={13} /> Read-only
+      <Button pill className="h-6 px-2.5 text-[12px]" onClick={() => void editCopy(snap.path, snap.project.name)}>
+        Edit a copy
+      </Button>
+    </span>
+  );
+}
+
 function ProjectName() {
   const name = useEditor((s) => s.snap?.project.name ?? "");
   const edit = useEditor((s) => s.edit);
-  const locked = useAiLocked();
+  const readOnly = useEditor((s) => !!s.snap?.readOnly);
+  const locked = useAiLocked() || readOnly;
   const [draft, setDraft] = useState<string | null>(null);
 
   if (draft === null)
     return (
       <button
         type="button"
-        title={locked ? AI_EDITING : "Rename project"}
+        title={readOnly ? READ_ONLY : locked ? AI_EDITING : "Rename project"}
         aria-disabled={locked || undefined}
         onClick={locked ? undefined : () => setDraft(name)}
         className="max-w-[260px] truncate rounded-md px-1.5 py-0.5 text-[13px] font-semibold text-fg hover:bg-white/[.08] aria-disabled:cursor-not-allowed aria-disabled:hover:bg-transparent"
@@ -335,6 +351,7 @@ export function TopBar() {
   // Choosing reels makes them, each a project to export on its own; the long video is not exported there.
   const reels = useReels((s) => s.open);
   const buttonsInBar = useWindowButtons((s) => s.inBar);
+  const readOnly = !!snap?.readOnly;
   return (
     // The middle column centres the name on the window; the side columns are equal until one side needs more room, and
     // only then does the name move away from it.
@@ -368,14 +385,18 @@ export function TopBar() {
           ) : (
             <ProjectName />
           )}
-          <div className="relative shrink-0">
-            <span aria-hidden className="invisible flex items-center gap-1.5 text-[12px]">
-              <span className="h-1.5 w-1.5" /> Saved
-            </span>
-            <div className="absolute inset-y-0 left-0 flex items-center whitespace-nowrap">
-              <SaveStatus />
+          {readOnly ? (
+            <ReadOnlyStatus />
+          ) : (
+            <div className="relative shrink-0">
+              <span aria-hidden className="invisible flex items-center gap-1.5 text-[12px]">
+                <span className="h-1.5 w-1.5" /> Saved
+              </span>
+              <div className="absolute inset-y-0 left-0 flex items-center whitespace-nowrap">
+                <SaveStatus />
+              </div>
             </div>
-          </div>
+          )}
         </div>
       </div>
       <div className="flex items-center justify-end gap-2">

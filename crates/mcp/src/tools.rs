@@ -94,7 +94,13 @@ type PreparedSticker = (Value, crate::stickers::Prepared, Expect);
 
 impl Backend {
     pub fn open(project: &Path, allow_write: bool, cache: PathBuf) -> Result<Self> {
-        let session = ProjectSession::open(project, if allow_write { Mode::Write } else { Mode::ReadOnly }, None)?;
+        let session = ProjectSession::open(project, if allow_write { Mode::Write } else { Mode::ReadOnly }, None)
+            .map_err(|error| match error.to_string() {
+                newer if newer.starts_with("NEWER_PROJECT:") => anyhow::anyhow!(
+                    "{newer} Without --allow-write it opens to read; in the Nuzky app the user can look at it or edit a copy."
+                ),
+                _ => error,
+            })?;
         Self::shared(
             Arc::new(Host::new(session, cache)?),
             project,
@@ -1655,7 +1661,13 @@ impl Backend {
             object.remove("pauses");
         }
         result["transcript_key"] = json!(key);
-        result["names"] = json!(crate::glossary::list().unwrap_or_default());
+        match crate::glossary::list() {
+            Ok(names) => result["names"] = json!(names),
+            Err(error) => {
+                result["names"] = json!([]);
+                result["names_error"] = json!(format!("{error:#}"));
+            }
+        }
         Ok(result)
     }
 
@@ -2658,12 +2670,20 @@ fn texts(thumbnail: &Thumbnail, hidden: &[f32]) -> Value {
 /// those still come back.
 fn search_sounds(args: SearchSounds) -> Result<Value> {
     use crate::sounds::{Kind, built_in, search};
+    // Without the user's settings, effects come from Openverse and YouTube rights count as not confirmed.
+    let settings_error = crate::sounds::settings_error();
+    let said = |mut result: Value| {
+        if let Some(error) = &settings_error {
+            result["settings_error"] = json!(error);
+        }
+        result
+    };
     if crate::youtube::is_link(&args.query) {
         let sound = crate::sounds::link(&args.query)?;
         let rights_confirmed = crate::sounds::settings().youtube_rights;
-        return Ok(
+        return Ok(said(
             json!({"sounds": [sound], "more": false, "online": "YouTube", "rights_confirmed": rights_confirmed}),
-        );
+        ));
     }
     let page = args.page.unwrap_or(1);
     let mut sounds = Vec::new();
@@ -2684,10 +2704,10 @@ fn search_sounds(args: SearchSounds) -> Result<Value> {
     match search(&args.query, args.kind, args.license, page) {
         Ok(found) => {
             sounds.extend(found.sounds);
-            Ok(json!({"sounds": sounds, "more": found.more, "online": found.service}))
+            Ok(said(json!({"sounds": sounds, "more": found.more, "online": found.service})))
         }
         Err(error) if !sounds.is_empty() => {
-            Ok(json!({"sounds": sounds, "more": false, "online_error": format!("{error:#}")}))
+            Ok(said(json!({"sounds": sounds, "more": false, "online_error": format!("{error:#}")})))
         }
         Err(error) => Err(error),
     }

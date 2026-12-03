@@ -28,10 +28,11 @@ fn dir() -> Result<PathBuf, String> {
     color::luts_dir().ok_or_else(|| "Nuzky can't find its data folder to keep LUTs in.".to_owned())
 }
 
-fn read_index(dir: &Path) -> Vec<LutInfo> {
-    let listed: Vec<LutInfo> =
-        std::fs::read(dir.join("index.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-    listed.into_iter().filter(|l| color::lut_file(dir, &l.id).is_some_and(|f| f.is_file())).collect()
+/// The LUTs listed whose file is there. A list that is not valid is kept aside; one that cannot be read is an error.
+fn read_index(dir: &Path) -> Result<Vec<LutInfo>, String> {
+    let listed: Vec<LutInfo> = nuzky_session::read_settings(&dir.join("index.json"), "Your list of LUTs")
+        .map_err(|e| format!("Couldn't read the list of LUTs: {e:#}."))?;
+    Ok(listed.into_iter().filter(|l| color::lut_file(dir, &l.id).is_some_and(|f| f.is_file())).collect())
 }
 
 fn write_index(dir: &Path, list: &[LutInfo]) -> std::io::Result<()> {
@@ -50,6 +51,7 @@ pub fn import(dir: &Path, path: &Path) -> Result<LutInfo, String> {
     let stem = path.file_stem().map(|s| s.to_string_lossy().trim().to_owned()).unwrap_or_default();
     let name: String = if stem.is_empty() { "LUT".into() } else { stem.chars().take(255).collect() };
     let _turn = INDEX.lock().unwrap_or_else(|e| e.into_inner());
+    let mut list = read_index(dir)?;
     std::fs::create_dir_all(dir).map_err(|e| format!("Couldn't make Nuzky's LUT folder: {e}."))?;
     let file = color::lut_file(dir, &id).expect("a hash is an id");
     if !file.is_file() {
@@ -58,7 +60,6 @@ pub fn import(dir: &Path, path: &Path) -> Result<LutInfo, String> {
             .and_then(|()| std::fs::rename(&part, &file))
             .map_err(|e| format!("Couldn't copy the LUT into Nuzky's folder: {e}."))?;
     }
-    let mut list = read_index(dir);
     let info = match list.iter().find(|l| l.id == id) {
         Some(known) => known.clone(),
         None => {
@@ -79,7 +80,7 @@ pub async fn list_luts() -> CmdResult<Vec<LutInfo>> {
         read_index(&dir)
     })
     .await
-    .map_err(err)
+    .map_err(err)?
 }
 
 /// A paused preview draws again, so a clip whose LUT just came or went shows as the export will.
@@ -104,10 +105,10 @@ pub async fn remove_lut(app: AppHandle, id: String) -> CmdResult<()> {
     let removed = tauri::async_runtime::spawn_blocking(move || {
         let _turn = INDEX.lock().unwrap_or_else(|e| e.into_inner());
         let file = color::lut_file(&dir, &id).ok_or("That isn't one of Nuzky's LUTs.")?;
+        let list: Vec<LutInfo> = read_index(&dir)?.into_iter().filter(|l| l.id != id).collect();
         if file.is_file() {
             trash::delete(&file).map_err(|e| format!("Couldn't move the LUT to the Trash: {e}."))?;
         }
-        let list: Vec<LutInfo> = read_index(&dir).into_iter().filter(|l| l.id != id).collect();
         write_index(&dir, &list).map_err(|e| format!("Couldn't save the list of LUTs: {e}."))
     })
     .await
@@ -218,12 +219,12 @@ mod tests {
         let again = picked.join("Copy.cube");
         std::fs::copy(&file, &again).unwrap();
         assert_eq!(import(&dir, &again).unwrap(), info);
-        assert_eq!(read_index(&dir), [info]);
+        assert_eq!(read_index(&dir).unwrap(), [info]);
         // A broken file says why and leaves the library as it was.
         let broken = picked.join("Broken.cube");
         std::fs::write(&broken, "LUT_3D_SIZE 2\n0 0 0\n").unwrap();
         assert!(import(&dir, &broken).unwrap_err().contains("cut short"));
-        assert_eq!(read_index(&dir).len(), 1);
+        assert_eq!(read_index(&dir).unwrap().len(), 1);
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "only the LUT and the index");
         std::fs::remove_dir_all(&root).unwrap();
     }

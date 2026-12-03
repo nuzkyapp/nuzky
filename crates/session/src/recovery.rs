@@ -1,11 +1,4 @@
-use serde::Deserialize;
-
 use super::*;
-
-#[derive(Deserialize)]
-struct RecoveryCheckpoint {
-    project: Project,
-}
 
 impl ProjectSession {
     pub fn resolve_recovery(&self, action: RecoveryAction) -> Result<Stamp> {
@@ -14,9 +7,15 @@ impl ProjectSession {
         ensure!(inner.run.is_none(), "RUN_BUSY: end the open run before recovery");
         let path = inner.recovery.as_ref().context("NO_RECOVERY: no leftover checkpoint")?.clone();
         if matches!(action, RecoveryAction::Restore) {
-            let checkpoint: RecoveryCheckpoint =
-                serde_json::from_slice(&fs::read(&path).context("Reading recovery checkpoint")?)
-                    .context("Parsing recovery checkpoint")?;
+            let checkpoint: Value = serde_json::from_slice(&fs::read(&path).context("Reading recovery checkpoint")?)
+                .context("Parsing recovery checkpoint")?;
+            let checkpoint = format::read_value_with(checkpoint["project"].clone(), inner.migrations)
+                .context("Parsing recovery checkpoint")?;
+            if checkpoint.newer() {
+                bail!(
+                    "NEWER_PROJECT: the unfinished AI edit was saved by a newer Nuzky with what this one doesn't know, which restoring it here would lose. Keep the project as it is, or update Nuzky to restore it."
+                );
+            }
             inner.record();
             let revision = inner.editor.revision;
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {

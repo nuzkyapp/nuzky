@@ -148,6 +148,7 @@ pub const COMMANDS: &[&str] = &[
     "set_style_settings",
     "set_telemetry",
     "set_ui_context",
+    "settings_set_aside",
     "show_bug_report",
     "show_plugin_folder",
     "show_telemetry",

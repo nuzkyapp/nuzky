@@ -1338,3 +1338,115 @@ fn replace_newest_is_one_step_and_refuses_as_a_whole() {
     s.undo().unwrap();
     assert_eq!(s.state().unwrap().project, original);
 }
+
+/// A project in format 0, which keeps its name as `title`, as the Nuzky `by` saved it.
+fn format_0(name: &str, by: Option<&str>) -> String {
+    let by = by.map(|by| format!(r#","savedBy":"{by}""#)).unwrap_or_default();
+    format!(
+        r##"{{"version":0,"title":"{name}","canvas":{{"width":1080,"height":1920,"fps":30,"background":"#000000"}},"assets":[],"tracks":[{{"id":"main","kind":"video","name":"Main","muted":false,"hidden":false,"clips":[]}}]{by}}}"##
+    )
+}
+
+fn title_to_name(file: &mut serde_json::Map<String, Value>) -> Result<()> {
+    let title = file.remove("title").context("no title")?;
+    file.insert("name".into(), title);
+    Ok(())
+}
+
+/// The step from format 0, which no Nuzky wrote: format 1 is the first. It stands in for the first real step.
+const STEPS: &[Migration] = &[Migration { from: 0, run: title_to_name }];
+
+fn open_old(path: &Path) -> Result<ProjectSession> {
+    ProjectSession::open_migrating(path, Mode::Write, IDLE_TIMEOUT, None, STEPS)
+}
+
+fn backups(path: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(path.parent().unwrap())
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.ends_with(".bak"))
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn an_older_format_is_kept_beside_the_project_before_this_nuzky_saves_it_in_its_own() {
+    use sha2::Digest;
+    let f = Fixture::new();
+    let old = format_0("Trip", Some("0.1.16"));
+    fs::write(&f.0, &old).unwrap();
+    // Its versions and an unfinished AI edit, in the same format.
+    let before = format_0("Before", None);
+    let hash: String = sha2::Sha256::digest(before.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+    let line = format!(r#"{{"index":0,"hash":"{hash}","label":"Rename project","at_ms":1,"project":{before}}}"#);
+    fs::write(storage::sidecar(&f.0, HISTORY_SUFFIX), format!("{line}\n")).unwrap();
+    fs::write(storage::sidecar(&f.0, ".checkpoint.json"), format!(r#"{{"project":{}}}"#, format_0("Checkpoint", None)))
+        .unwrap();
+    // Read-only, nothing is kept: nothing is saved.
+    drop(ProjectSession::open(&f.0, Mode::ReadOnly, None).err());
+    assert!(backups(&f.0).is_empty());
+
+    let s = open_old(&f.0).unwrap();
+    assert_eq!(backups(&f.0), ["project.nuzky.v0.1.16.bak"]);
+    assert_eq!(fs::read_to_string(storage::sidecar(&f.0, ".v0.1.16.bak")).unwrap(), old);
+    // Opening changes nothing on disk; in memory the project is in this Nuzky's format.
+    assert_eq!(fs::read_to_string(&f.0).unwrap(), old);
+    assert_eq!(s.state().unwrap().project.name, "Trip");
+
+    s.resolve_recovery(RecoveryAction::Restore).unwrap();
+    assert_eq!(f.disk().name, "Checkpoint");
+    let saved: Value = serde_json::from_slice(&fs::read(&f.0).unwrap()).unwrap();
+    assert_eq!((saved["version"].clone(), saved["savedBy"].clone()), (1.into(), format::NUZKY_VERSION.into()));
+    let kept = s.list_history(10).unwrap().versions.into_iter().find(|v| v.index == 0).unwrap();
+    assert!(s.undo_to(Target::Index(kept.index)).unwrap().changed);
+    assert_eq!(f.disk().name, "Before");
+    drop(s);
+
+    // Now in this Nuzky's format, it needs no step and nothing more is kept.
+    drop(open_old(&f.0).unwrap());
+    assert_eq!(backups(&f.0).len(), 1);
+    // The same file saved again by the Nuzky before keeps a backup of its own; none replaces another, and a file
+    // that does not say which Nuzky saved it is named as Nuzky 0.1.15 and older saved it.
+    fs::write(&f.0, format_0("Edited", Some("0.1.16"))).unwrap();
+    drop(open_old(&f.0).unwrap());
+    fs::write(&f.0, format_0("Edited again", None)).unwrap();
+    drop(open_old(&f.0).unwrap());
+    assert_eq!(
+        backups(&f.0),
+        ["project.nuzky.v0.1.15-or-older.bak", "project.nuzky.v0.1.16-2.bak", "project.nuzky.v0.1.16.bak"]
+    );
+    assert_eq!(fs::read_to_string(storage::sidecar(&f.0, ".v0.1.16.bak")).unwrap(), old);
+    assert_eq!(
+        fs::read_to_string(storage::sidecar(&f.0, ".v0.1.16-2.bak")).unwrap(),
+        format_0("Edited", Some("0.1.16"))
+    );
+}
+
+#[test]
+fn a_project_a_newer_nuzky_saved_opens_only_to_read_and_stays_as_it_was() {
+    let f = Fixture::new();
+    let mut file = serde_json::to_value(format::Saved::new(&Project::new("From the future"))).unwrap();
+    file["savedBy"] = "9.0.0".into();
+    file["tracks"][0]["glow"] = 0.5.into();
+    let bytes = serde_json::to_vec_pretty(&file).unwrap();
+    fs::write(&f.0, &bytes).unwrap();
+
+    let refused = ProjectSession::open(&f.0, Mode::Write, None).err().unwrap().to_string();
+    assert!(refused.starts_with("NEWER_PROJECT: “From the future” was saved by Nuzky 9.0.0 with things"), "{refused}");
+    let s = ProjectSession::open(&f.0, Mode::ReadOnly, None).unwrap();
+    let state = s.state().unwrap();
+    assert!(state.read_only && state.project.name == "From the future");
+    assert!(s.edit(rename("Changed"), None, Expect::default()).unwrap_err().to_string().starts_with("READ_ONLY"));
+    drop(s);
+    // A newer format is refused the same way, even with nothing this Nuzky does not know.
+    let mut newer = file.clone();
+    newer["version"] = (nuzky_engine::model::PROJECT_VERSION + 1).into();
+    newer["tracks"][0].as_object_mut().unwrap().remove("glow");
+    fs::write(&f.0, serde_json::to_vec(&newer).unwrap()).unwrap();
+    assert!(ProjectSession::open(&f.0, Mode::Write, None).err().unwrap().to_string().starts_with("NEWER_PROJECT:"));
+    fs::write(&f.0, &bytes).unwrap();
+    assert_eq!(fs::read(&f.0).unwrap(), bytes);
+    assert!(backups(&f.0).is_empty());
+}

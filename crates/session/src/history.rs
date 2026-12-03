@@ -10,8 +10,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use anyhow::{Context, Result, ensure};
-use nuzky_engine::{Project, edit::EditCmd, model::ReelStatus};
+use anyhow::{Context, Result, bail, ensure};
+use nuzky_engine::{
+    Project,
+    edit::EditCmd,
+    format::{self, Migration},
+    model::ReelStatus,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use sha2::{Digest, Sha256};
@@ -442,10 +447,11 @@ impl History {
     }
 
     /// The project after the newest kept AI run, and the version before that run.
-    fn run_versions(&self) -> Result<Option<(Project, Option<Project>)>> {
+    fn run_versions(&self, migrations: &[Migration]) -> Result<Option<(Project, Option<Project>)>> {
         let Some(at) = self.versions.iter().rposition(|v| v.run_id.is_some()) else { return Ok(None) };
         let read = |v: &Version| {
-            serde_json::from_str::<Project>(&v.json)
+            format::read_with(v.json.as_bytes(), migrations)
+                .map(|opened| opened.project)
                 .with_context(|| format!("HISTORY_CORRUPT: version {} cannot be read", v.index))
         };
         let before = at.checked_sub(1).map(|i| read(&self.versions[i])).transpose()?;
@@ -463,7 +469,13 @@ impl History {
 pub fn other_versions(path: &Path, project: &Project) -> bool {
     let history = History::load(&storage::sidecar(path, HISTORY_SUFFIX));
     let current = serde_json::to_string(project).map(|json| sha256(json.as_bytes())).unwrap_or_default();
-    history.broken.load(Ordering::Relaxed) || history.versions.iter().any(|v| v.hash != current)
+    // A version kept in an older format is the same project when it reads as this one.
+    // One a newer Nuzky kept may hold what this one does not see.
+    let other = |v: &Version| {
+        v.hash != current
+            && format::read(v.json.as_bytes()).ok().filter(|o| !o.newer()).map(|o| o.project).as_ref() != Some(project)
+    };
+    history.broken.load(Ordering::Relaxed) || history.versions.iter().any(other)
 }
 
 impl ProjectSession {
@@ -485,14 +497,14 @@ impl ProjectSession {
     pub fn run_versions(&self) -> Result<Option<(Project, Option<Project>)>> {
         let inner = self.inner.lock().unwrap();
         if inner.mode == Mode::ReadOnly {
-            return History::load(&storage::sidecar(&inner.path, HISTORY_SUFFIX)).run_versions();
+            return History::load(&storage::sidecar(&inner.path, HISTORY_SUFFIX)).run_versions(inner.migrations);
         }
-        inner.history.run_versions()
+        inner.history.run_versions(inner.migrations)
     }
 
     /// The project just before an AI run and as the run left it, from the kept versions.
     pub fn run_pair(&self, run_id: &str) -> Result<(Project, Project)> {
-        let versions = {
+        let (versions, migrations) = {
             let inner = self.inner.lock().unwrap();
             let disk =
                 (inner.mode == Mode::ReadOnly).then(|| History::load(&storage::sidecar(&inner.path, HISTORY_SUFFIX)));
@@ -502,29 +514,34 @@ impl ProjectSession {
             let before = first.and_then(|i| i.checked_sub(1));
             match (before, last) {
                 (Some(before), Some(after)) => {
-                    (history.versions[before].json.clone(), history.versions[after].json.clone())
+                    ((history.versions[before].json.clone(), history.versions[after].json.clone()), inner.migrations)
                 }
                 _ => anyhow::bail!("RUN_UNAVAILABLE: the run or its before-project is no longer kept"),
             }
         };
-        let read = |json: &str| serde_json::from_str(json).context("RUN_UNAVAILABLE: the run's project cannot be read");
+        let read = |json: &str| {
+            format::read_with(json.as_bytes(), migrations)
+                .map(|opened| opened.project)
+                .context("RUN_UNAVAILABLE: the run's project cannot be read")
+        };
         Ok((read(&versions.0)?, read(&versions.1)?))
     }
 
     /// The files the main track plays in any kept version, in the order they first appear and as the newest of
     /// those versions describes them, so a take dropped since the import, even from the library, is still known.
     pub fn kept_main_assets(&self) -> Result<Vec<nuzky_engine::model::Asset>> {
-        let versions: Vec<_> = {
+        let (versions, migrations): (Vec<_>, _) = {
             let inner = self.inner.lock().unwrap();
             let disk =
                 (inner.mode == Mode::ReadOnly).then(|| History::load(&storage::sidecar(&inner.path, HISTORY_SUFFIX)));
             let history = disk.as_ref().unwrap_or(&inner.history);
-            history.versions.iter().map(|v| v.json.clone()).collect()
+            (history.versions.iter().map(|v| v.json.clone()).collect(), inner.migrations)
         };
         let mut assets: Vec<nuzky_engine::model::Asset> = Vec::new();
         for json in versions {
-            let project: Project =
-                serde_json::from_str(&json).context("HISTORY_CORRUPT: a kept project cannot be read")?;
+            let project = format::read_with(json.as_bytes(), migrations)
+                .context("HISTORY_CORRUPT: a kept project cannot be read")?
+                .project;
             for clip in project.tracks.iter().filter(|t| t.id == nuzky_engine::edit::MAIN_TRACK).flat_map(|t| &t.clips)
             {
                 if let nuzky_engine::model::ClipContent::Media { asset_id, .. } = &clip.content
@@ -546,8 +563,15 @@ impl ProjectSession {
         inner.user_editable()?;
         inner.record();
         let version = inner.history.find(&target)?.clone();
-        let project: Project = serde_json::from_str(&version.json)
+        let opened = format::read_with(version.json.as_bytes(), inner.migrations)
             .with_context(|| format!("HISTORY_CORRUPT: version {} cannot be read", version.index))?;
+        if opened.newer() {
+            bail!(
+                "NEWER_PROJECT: version {} was saved by a newer Nuzky with what this one doesn't know, which restoring it here would lose. Update Nuzky to restore it.",
+                version.index
+            );
+        }
+        let project = opened.project;
         let revision = inner.editor.revision;
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             inner.editor.replace_project_checked(project, None, validate)
