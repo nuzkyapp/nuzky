@@ -1,6 +1,7 @@
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use anyhow::{Context, Result, bail};
@@ -106,6 +107,13 @@ fn publish_new_bytes(path: &Path, bytes: &[u8]) -> Result<()> {
 /// What was said about settings files kept aside, until the app shows it.
 static SET_ASIDE: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static ON_SET_ASIDE: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
+static SHOWN: AtomicBool = AtomicBool::new(false);
+
+/// This process shows the person what `take_set_aside` returns, so a settings file that is not valid may be kept
+/// aside here. Elsewhere, as in an agent or the CLI started on their own, nobody would hear of it: it is an error.
+pub fn show_set_aside() {
+    SHOWN.store(true, Ordering::Relaxed);
+}
 
 /// Calls `notify` each time a settings file is kept aside, for the app to show what `take_set_aside` returns.
 pub fn on_set_aside(notify: impl Fn() + Send + Sync + 'static) {
@@ -117,9 +125,10 @@ pub fn take_set_aside() -> Vec<String> {
     std::mem::take(&mut SET_ASIDE.lock().unwrap())
 }
 
-/// The settings `path` holds, or their default when there is no file. A file that is not valid is kept aside as
-/// `<file>.unreadable-<id>`, so nothing writes over it, and the default comes back; the app says so, naming the
-/// settings as `what` ("Your caption styles"). A file that cannot be read is an error, so nothing writes over it either.
+/// The settings `path` holds, or their default when there is no file. In the app (`show_set_aside`), a file that is not
+/// valid is kept aside as `<file>.unreadable-<id>`, so nothing writes over it, and the default comes back; the app says
+/// so, naming the settings as `what` ("Your caption styles"). A file that cannot be read, or is not valid elsewhere, is
+/// an error, so nothing writes over it either.
 pub fn read_settings<T: DeserializeOwned + Default>(path: &Path, what: &str) -> Result<T> {
     let unreadable = || format!("STORE_UNREADABLE: {what} could not be read");
     let bytes = match fs::read(path) {
@@ -129,6 +138,7 @@ pub fn read_settings<T: DeserializeOwned + Default>(path: &Path, what: &str) -> 
     };
     let error = match serde_json::from_slice(&bytes) {
         Ok(value) => return Ok(value),
+        Err(error) if !SHOWN.load(Ordering::Relaxed) => return Err(error).with_context(unreadable),
         Err(error) => error,
     };
     let aside = sidecar(path, &format!(".unreadable-{}", nuzky_engine::edit::new_id()));

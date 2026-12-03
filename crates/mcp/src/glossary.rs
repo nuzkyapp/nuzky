@@ -157,6 +157,7 @@ mod tests {
 
     #[test]
     fn a_damaged_file_is_kept_aside_and_never_overwritten() {
+        nuzky_session::show_set_aside();
         let (path, _gone) = store();
         let dir = path.parent().unwrap();
         std::fs::create_dir_all(dir).unwrap();

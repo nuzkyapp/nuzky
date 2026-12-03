@@ -1413,6 +1413,8 @@ fn lowercase_first(text: &str) -> String {
 
 pub fn run() {
     diagnostics::init();
+    // Toasts say which settings files were kept aside, so they may be.
+    nuzky_session::show_set_aside();
     telemetry::init();
     let (builder, context) = (tauri::Builder::default(), tauri::generate_context!());
     #[cfg(all(target_os = "macos", debug_assertions))]

@@ -17,7 +17,7 @@ mod writer;
 pub use history::{HISTORY_SUFFIX, HistoryList, MAX_VERSIONS, Restored, Target, VersionInfo, other_versions};
 pub use storage::{
     json_temp_path, lock_project, on_set_aside, publish_new, read_settings, save as write_json_atomic, save_project,
-    take_set_aside, vacant,
+    show_set_aside, take_set_aside, vacant,
 };
 pub use types::*;
 pub use validate::{local_media_path, text_style, validate};

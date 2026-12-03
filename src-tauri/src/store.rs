@@ -94,8 +94,10 @@ pub(crate) fn list_in(dir: &Path) -> Vec<ProjectSummary> {
                 Ok(project) => (project.name.clone(), project.duration_us()),
                 // Listed all the same, so opening it says that a newer Nuzky saved it.
                 Err(error) if error.to_string().starts_with("NEWER_FORMAT:") => {
-                    let file: serde_json::Value = serde_json::from_slice(&std::fs::read(e.path()).ok()?).ok()?;
-                    (file["name"].as_str()?.to_owned(), 0)
+                    let file: serde_json::Value =
+                        std::fs::read(e.path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+                    let stem = || e.path().file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                    (file["name"].as_str().map_or_else(stem, str::to_owned), 0)
                 }
                 Err(_) => return None,
             };

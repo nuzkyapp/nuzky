@@ -49,8 +49,20 @@ fn anew_path() -> Result<PathBuf> {
     Ok(path()?.with_file_name("caption-styles.anew"))
 }
 
-/// A file that is not valid is kept aside, and My styles start anew.
+/// My styles. A file that is not valid is kept aside, and they start anew.
 pub fn list() -> Result<Vec<CaptionPreset>> {
+    match std::fs::read(path()?) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+        Ok(bytes) if let Ok(styles) = serde_json::from_slice(&bytes) => return Ok(styles),
+        _ => {}
+    }
+    // Only keeping a file aside takes the lock, so no save comes between it and the note that they started anew.
+    let _lock = lock()?;
+    read()
+}
+
+/// As `list`, while the lock is held.
+fn read() -> Result<Vec<CaptionPreset>> {
     let path = path()?;
     let existed = path.exists();
     let styles = nuzky_session::read_settings(&path, "Your caption styles")
@@ -102,7 +114,7 @@ fn write(styles: Vec<CaptionPreset>) -> Result<Vec<CaptionPreset>> {
 
 pub fn save(mut style: CaptionPreset) -> Result<Vec<CaptionPreset>> {
     let _lock = lock()?;
-    let mut styles = list()?;
+    let mut styles = read()?;
     style.name = style.name.trim().into();
     name_available(&style.name, &styles)?;
     validate(&style)?;
@@ -112,7 +124,7 @@ pub fn save(mut style: CaptionPreset) -> Result<Vec<CaptionPreset>> {
 
 pub fn rename(from: &str, to: &str) -> Result<Vec<CaptionPreset>> {
     let _lock = lock()?;
-    let mut styles = list()?;
+    let mut styles = read()?;
     let index = styles
         .iter()
         .position(|style| normalized(&style.name) == normalized(from))
@@ -126,7 +138,7 @@ pub fn rename(from: &str, to: &str) -> Result<Vec<CaptionPreset>> {
 
 pub fn delete(name: &str) -> Result<Vec<CaptionPreset>> {
     let _lock = lock()?;
-    let mut styles = list()?;
+    let mut styles = read()?;
     let index = styles
         .iter()
         .position(|style| normalized(&style.name) == normalized(name))
@@ -146,7 +158,7 @@ pub fn check(style: &CaptionPreset, styles: &[CaptionPreset]) -> Result<()> {
 /// false when they changed meanwhile.
 pub fn replace(over: &[CaptionPreset], styles: Vec<CaptionPreset>) -> Result<bool> {
     let _lock = lock()?;
-    if list()? != over {
+    if read()? != over {
         return Ok(false);
     }
     write(styles)?;

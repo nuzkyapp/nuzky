@@ -247,15 +247,7 @@ impl State {
         self.actions.iter().cloned().collect()
     }
 
-    /// Never over a file that cannot be read: it holds the person's choices. One found damaged at start was kept aside.
     fn save(&self) -> std::io::Result<()> {
-        match std::fs::read(self.dir.join("settings.json")) {
-            Ok(saved) if serde_json::from_slice::<Settings>(&saved).is_err() => {
-                return Err(std::io::Error::other("settings.json is not valid"));
-            }
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
-            _ => {}
-        }
         std::fs::create_dir_all(&self.dir)?;
         let temp = self.dir.join(format!("settings.json.{}", std::process::id()));
         std::fs::write(&temp, serde_json::to_vec_pretty(&self.settings)?)?;
