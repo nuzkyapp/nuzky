@@ -1158,6 +1158,137 @@ impl Project {
         }
     }
 
+    /// Keeps every track that follows the main track over the same picture after `old`, a main-track clip, played at
+    /// another speed: what lies over it moves and stretches with the frames under it, what follows it moves by the
+    /// change in length. What plays the same moments of its file with it, as its detached sound or a Stack copy does,
+    /// plays as it now does; other video and sound over it play faster or slower by as much as their time changes, so
+    /// they keep their part of their file.
+    fn retime_others(&mut self, old: &Clip) -> Result<()> {
+        let Some((ti, ci)) = self.find_clip(&old.id) else { return Ok(()) };
+        let new = self.tracks[ti].clips[ci].clone();
+        let (Some(was), Some(plays), ClipContent::Media { source_in_us, speed, ramp, reverse, keep_pitch, .. }) =
+            (crate::retime::Retime::of(old), crate::retime::Retime::of(&new), &new.content)
+        else {
+            return Ok(());
+        };
+        let ClipContent::Media { source_in_us: was_in, speed: was_speed, ramp: was_ramp, reverse: was_reverse, .. } =
+            &old.content
+        else {
+            return Ok(());
+        };
+        if (new.duration_us, source_in_us, speed, ramp, reverse)
+            == (old.duration_us, was_in, was_speed, was_ramp, was_reverse)
+        {
+            return Ok(());
+        }
+        // Mapped in the old direction, so a clip turned backwards in the same edit keeps what is over it in order.
+        let now = crate::retime::Retime::new(*source_in_us, new.duration_us, *speed, was.reverse(), ramp);
+        let (start, end, delta) = (old.start_us, old.end_us(), new.duration_us - old.duration_us);
+        // How long the clip now plays before UpdateClip rounded it down to whole microseconds, or held it at one frame.
+        let length = (old.duration_us as f64 * *was_speed as f64 / *speed as f64).max(new.duration_us as f64);
+        let place = |t: i64| match t {
+            _ if t <= start => t as f64,
+            _ if t >= end => (t - end + start) as f64 + length,
+            _ => start as f64 + now.offset_of(was.source_at((t - start) as f64)).clamp(0.0, length),
+        };
+        let at = |t: i64| match t {
+            _ if t >= end => t + delta,
+            _ => (place(t).round() as i64).min(start + new.duration_us),
+        };
+        let kept = matches!(old.content, ClipContent::Media { keep_pitch, .. } if keep_pitch);
+        for thumbnail in &mut self.thumbnails {
+            thumbnail.time_us = at(thumbnail.time_us);
+        }
+        for tj in 0..self.tracks.len() {
+            if self.tracks[tj].id == MAIN_TRACK || stays_in_place(&self.tracks[tj]) {
+                continue;
+            }
+            // Cut at the clip's edges, sound detached before either was split has a piece that plays with it alone.
+            for edge in [start, end] {
+                let clips = &self.tracks[tj].clips;
+                if let Some(cj) = clips.iter().position(|c| c.start_us < edge && edge < c.end_us() && in_step(c, old)) {
+                    self.split_one(tj, cj, edge);
+                }
+            }
+            for cj in 0..self.tracks[tj].clips.len() {
+                let clip = &self.tracks[tj].clips[cj];
+                if clip.end_us() <= start {
+                    continue;
+                }
+                if clip.start_us >= end {
+                    self.tracks[tj].clips[cj].start_us += delta;
+                    continue;
+                }
+                let (from, to) = (at(clip.start_us), at(clip.end_us()));
+                let duration = (to - from).max(1);
+                let (follows, timed) = (in_step(clip, old), self.source_limit(clip).is_some());
+                // From the times before rounding, so 1x over a clip made 10x faster plays at 10x, not 10.00001x.
+                let factor = clip.duration_us as f64 / (place(clip.end_us()) - place(clip.start_us)).max(1.0);
+                if !follows
+                    && timed
+                    && let ClipContent::Media { asset_id, speed: sp, ramp: rp, .. } = &clip.content
+                    && *sp > 0.0
+                {
+                    let speeds = rp.iter().map(|p| p.speed).chain([*sp]).map(|x| x as f64 * factor);
+                    let (slowest, fastest) = speeds.fold((f64::MAX, 0.0_f64), |(a, b), x| (a.min(x), b.max(x)));
+                    // Only rounding is let through: a clamp drops at most a 100 000th of its part of the file.
+                    let (min, max) = (MIN_SPEED as f64 * (1.0 - 1e-5), MAX_SPEED as f64 * (1.0 + 1e-5));
+                    let how = match fastest > max {
+                        true => format!("faster than {MAX_SPEED}x"),
+                        false => format!("slower than {MIN_SPEED}x"),
+                    };
+                    ensure!(
+                        slowest >= min && fastest <= max,
+                        "{} over this clip would have to play {how} to stay over the same picture; trim it or change its speed first",
+                        self.asset(asset_id).map_or("A clip", |a| a.name.as_str())
+                    );
+                }
+                let clip = &mut self.tracks[tj].clips[cj];
+                let was_at = clip.start_us;
+                for k in &mut clip.keyframes {
+                    k.t_us = at(was_at + k.t_us) - from;
+                }
+                clip.keyframes.dedup_by_key(|k| k.t_us);
+                match &mut clip.content {
+                    ClipContent::Text { words, .. } => {
+                        for w in words {
+                            (w.start_us, w.end_us) = (at(was_at + w.start_us) - from, at(was_at + w.end_us) - from);
+                        }
+                    }
+                    // Its piece of the clip's new timing; all of it when it lies under the whole clip, so a Stack copy
+                    // stays a copy.
+                    ClipContent::Media {
+                        source_in_us: src, speed: sp, ramp: rp, reverse: rv, keep_pitch: kp, ..
+                    } if follows => {
+                        (*src, *sp, *rp) = if (from, to) == (start, new.end_us()) {
+                            (*source_in_us, *speed, ramp.clone())
+                        } else {
+                            let (s, x, r) = plays.part(from - start, to - start);
+                            (s.max(0), x, r)
+                        };
+                        *rv = *reverse;
+                        if *kp == kept {
+                            *kp = *keep_pitch;
+                        }
+                    }
+                    ClipContent::Media { speed: sp, ramp: rp, keep_pitch: kp, .. } if timed && factor != 1.0 => {
+                        if *sp == 1.0 {
+                            *kp = true;
+                        }
+                        *sp = ((*sp as f64 * factor) as f32).clamp(MIN_SPEED, MAX_SPEED);
+                        for p in rp.iter_mut() {
+                            p.speed = ((p.speed as f64 * factor) as f32).clamp(MIN_SPEED, MAX_SPEED);
+                        }
+                    }
+                    ClipContent::Media { .. } | ClipContent::Adjustment { .. } | ClipContent::Shape { .. } => {}
+                }
+                clip.start_us = from;
+                clip.duration_us = duration;
+            }
+        }
+        Ok(())
+    }
+
     /// Source length a media clip may read, or `None` for images, freeze frames and text, which have no end.
     fn source_limit(&self, clip: &Clip) -> Option<i64> {
         match &clip.content {
@@ -1931,6 +2062,8 @@ impl Project {
                     "Only shape clips have a shape style"
                 );
                 let changes_length = speed.is_some() || ramp.is_some();
+                let retimed =
+                    (changes_length && self.tracks[ti].id == MAIN_TRACK).then(|| self.tracks[ti].clips[ci].clone());
                 ensure!(speed.is_none() || ramp.is_none(), "Set a speed or a speed ramp, not both at once");
                 ensure!(
                     !self.tracks[ti].clips[ci].is_freeze()
@@ -2159,6 +2292,9 @@ impl Project {
                 let clip = &self.tracks[ti].clips[ci];
                 if changes_length && ti != 0 && !self.is_free(ti, clip.start_us, clip.end_us(), Some(&clip_id)) {
                     bail!("There is no room on this track for the clip at the new speed");
+                }
+                if let Some(old) = retimed {
+                    self.retime_others(&old)?;
                 }
             }
             EditCmd::SetAnimation { clip_id, slot, animation } => {
@@ -3067,6 +3203,30 @@ fn heard_sides(clip: &Clip, from: i64, to: i64) -> Option<(Vec<CaptionWord>, Vec
         heard.iter().filter(|w| keep((w.start_us + w.end_us) / 2)).map(|&w| w.clone()).collect()
     };
     Some((side(&|middle| middle < from), side(&|middle| middle >= to)))
+}
+
+/// Whether `clip`, while it plays together with `of`, shows the same moments of the same file, as `of`'s detached sound
+/// or a Stack copy does, however either was cut or ramped: within half a millisecond, well under a frame.
+fn in_step(clip: &Clip, of: &Clip) -> bool {
+    let (ClipContent::Media { asset_id: a, ramp: p, .. }, ClipContent::Media { asset_id: b, ramp: q, .. }) =
+        (&clip.content, &of.content)
+    else {
+        return false;
+    };
+    let (Some(x), Some(y)) = (crate::retime::Retime::of(clip), crate::retime::Retime::of(of)) else { return false };
+    let (from, to) = (clip.start_us.max(of.start_us) as f64, clip.end_us().min(of.end_us()) as f64);
+    let mut ts = vec![from, to];
+    for (c, r) in [(clip, p), (of, q)] {
+        let at = r.iter().map(|k| c.start_us as f64 + k.at as f64 * c.duration_us as f64);
+        ts.extend(at.filter(|t| (from..=to).contains(t)));
+    }
+    ts.sort_by(f64::total_cmp);
+    let gap = |t: f64| (x.source_at(t - clip.start_us as f64) - y.source_at(t - of.start_us as f64)).abs();
+    // Between two ramp points of either clip the gap is a quadratic, at most 5/4 of its largest at their ends and middle.
+    a == b
+        && from < to
+        && ts.iter().all(|&t| gap(t) <= 400.0)
+        && ts.windows(2).all(|w| gap((w[0] + w[1]) / 2.0) <= 400.0)
 }
 
 /// Makes a generated caption say exactly `kept`.
@@ -4349,6 +4509,329 @@ mod tests {
         .unwrap();
         let text = p.tracks.iter().find(|t| t.kind == TrackKind::Text).unwrap();
         assert_eq!(text.clips[0].start_us, 6_000_000);
+    }
+
+    /// Captions, titles, b-roll and detached sound stay over the frames they were over when a main-track clip plays
+    /// faster, slower or on a ramp; music kept in place stays, and undo brings everything back in one step.
+    #[test]
+    fn changing_a_main_clips_speed_keeps_the_other_tracks_over_the_same_picture() {
+        let cmd = |v: serde_json::Value| serde_json::from_value::<EditCmd>(v).unwrap();
+        let style: TextStyle =
+            serde_json::from_value(serde_json::json!({"fontSize": 60.0, "color": "#ffffff"})).unwrap();
+        let word = |text: &str, start_us| CaptionWord {
+            text: text.into(),
+            start_us,
+            end_us: start_us + 400_000,
+            key: false,
+            marked: None,
+        };
+        let mut p = project();
+        let add = |p: &mut Project, cmd| p.apply(cmd).unwrap().select[0].clone();
+        let a = add(&mut p, EditCmd::AddClip { asset_id: "a".into(), start_us: None, track_id: None });
+        let b = add(&mut p, EditCmd::AddClip { asset_id: "b".into(), start_us: None, track_id: None });
+        p.apply(EditCmd::AddCaptions {
+            segments: vec![CaptionSegment {
+                start_us: 1_000_000,
+                end_us: 3_000_000,
+                text: "one two".into(),
+                words: vec![word("one", 1_100_000), word("two", 2_200_000)],
+            }],
+            style: style.clone(),
+            anim_in: None,
+            anim_out: None,
+            transform: None,
+            translation: None,
+        })
+        .unwrap();
+        // A title across a's end with motion on both sides of it, b-roll over a, a's sound detached and music kept
+        // in place.
+        let across = add(&mut p, EditCmd::AddText { start_us: 4_000_000, text: "across".into(), style });
+        let key = |t_us| Keyframe { t_us, transform: Transform::default(), ease: Default::default() };
+        p.apply(EditCmd::SetKeyframes { clip_id: across.clone(), keyframes: vec![key(0), key(2_000_000)] }).unwrap();
+        let broll = add(
+            &mut p,
+            EditCmd::AddOverlay { asset_id: "b".into(), start_us: 1_000_000, duration_us: Some(2_000_000) },
+        );
+        let sound = add(&mut p, EditCmd::DetachAudio { clip_id: a.clone() });
+        let music = add(&mut p, EditCmd::AddClip { asset_id: "m".into(), start_us: Some(5_000_000), track_id: None });
+        let start = p.clone();
+
+        let clip = |p: &Project, id: &str| {
+            let (ti, ci) = p.find_clip(id).unwrap();
+            p.tracks[ti].clips[ci].clone()
+        };
+        let caption = |p: &Project| {
+            let c = &p.tracks.iter().find(|t| t.is_captions()).unwrap().clips[0];
+            let ClipContent::Text { words, .. } = &c.content else { unreachable!() };
+            (c.start_us, c.end_us(), words.iter().map(|w| c.start_us + w.start_us).collect::<Vec<_>>())
+        };
+        let title = |p: &Project| {
+            let c = clip(p, &across);
+            (c.start_us, c.end_us(), c.keyframes.iter().map(|k| c.start_us + k.t_us).collect::<Vec<_>>())
+        };
+        let media = |p: &Project, id: &str| {
+            let c = clip(p, id);
+            let ClipContent::Media { source_in_us, speed, keep_pitch, .. } = c.content else { unreachable!() };
+            (c.start_us, c.end_us(), source_in_us, speed, keep_pitch)
+        };
+        // The file and the moment of it a main-track clip shows at timeline time `t`.
+        let picture = |p: &Project, t: i64| {
+            let c = p.tracks[0].clips.iter().find(|c| c.contains(t)).unwrap();
+            let ClipContent::Media { asset_id, .. } = &c.content else { unreachable!() };
+            let source = crate::retime::Retime::of(c).unwrap().source_at((t - c.start_us) as f64);
+            (asset_id.clone(), source.round() as i64)
+        };
+        let moments = |p: &Project| {
+            let (from, to, words) = caption(p);
+            let (title_from, title_to, keys) = title(p);
+            [vec![from, to, title_from, title_to], words, keys].concat()
+        };
+        let same_picture = |before: &Project, after: &Project, step: &str| {
+            for (t, u) in moments(before).into_iter().zip(moments(after)) {
+                let ((file, at), (now, then)) = (picture(before, t), picture(after, u));
+                assert!(
+                    file == now && (at - then).abs() <= 10,
+                    "{step}: {t} shows {file} at {at}, {u} {now} at {then}"
+                );
+            }
+        };
+
+        // Twice as fast: what is over a takes half the time, what follows moves 2.5 s earlier.
+        let mut e = Editor::new(p);
+        e.apply(cmd(serde_json::json!({"type": "updateClip", "clipId": a, "speed": 2.0})), None).unwrap();
+        let p = &e.project;
+        assert_eq!(main_layout(p), vec![(0, 2500), (2500, 3000)]);
+        assert_eq!(caption(p), (500_000, 1_500_000, vec![550_000, 1_100_000]));
+        assert_eq!(title(p), (2_000_000, 4_500_000, vec![2_000_000, 3_500_000]));
+        assert_eq!(media(p, &broll), (500_000, 1_500_000, 0, 2.0, true), "b-roll plays its part of the file faster");
+        assert_eq!(media(p, &sound), (0, 2_500_000, 0, 2.0, true), "detached sound plays with its picture");
+        assert_eq!(media(p, &music), media(&start, &music), "music kept in place stays");
+        same_picture(&start, p, "2x");
+        assert!(e.undo());
+        assert_eq!(e.project, start, "one undo step brings everything back");
+
+        // Half as fast: what is over a takes twice the time.
+        e.apply(cmd(serde_json::json!({"type": "updateClip", "clipId": a, "speed": 0.5})), None).unwrap();
+        let p = &e.project;
+        assert_eq!(main_layout(p), vec![(0, 10_000), (10_000, 3000)]);
+        assert_eq!(caption(p), (2_000_000, 6_000_000, vec![2_200_000, 4_400_000]));
+        assert_eq!(title(p), (8_000_000, 12_000_000, vec![8_000_000, 11_000_000]));
+        assert_eq!(media(p, &broll), (2_000_000, 6_000_000, 0, 0.5, true));
+        assert_eq!(media(p, &sound), (0, 10_000_000, 0, 0.5, true));
+        assert_eq!(media(p, &music), media(&start, &music));
+        same_picture(&start, p, "0.5x");
+        // Back at 1x, as a slider dragged down and up again leaves it, everything is where it was.
+        e.apply(cmd(serde_json::json!({"type": "updateClip", "clipId": a, "speed": 1.0})), None).unwrap();
+        let p = &e.project;
+        assert_eq!((caption(p), title(p)), (caption(&start), title(&start)));
+        assert_eq!(media(p, &broll), (1_000_000, 3_000_000, 0, 1.0, true));
+        while e.undo() {}
+
+        // On a ramp the picture moves unevenly, and so does what is over it.
+        let ramp = serde_json::json!([{"at": 0.0, "speed": 0.5}, {"at": 0.5, "speed": 3.0}, {"at": 1.0, "speed": 1.0}]);
+        e.apply(cmd(serde_json::json!({"type": "updateClip", "clipId": a, "ramp": ramp})), None).unwrap();
+        same_picture(&start, &e.project, "ramp");
+        let ramped = clip(&e.project, &a);
+        let sound_now = clip(&e.project, &sound);
+        assert_eq!((sound_now.start_us, sound_now.duration_us), (ramped.start_us, ramped.duration_us));
+        assert!(matches!(
+            (&sound_now.content, &ramped.content),
+            (ClipContent::Media { ramp: x, speed: s, .. }, ClipContent::Media { ramp: y, speed: t, .. }) if x == y && s == t
+        ));
+        // Faster again on the ramp, then several main-track clips at once in one undo step.
+        e.apply(cmd(serde_json::json!({"type": "updateClip", "clipId": a, "speed": 3.0})), None).unwrap();
+        same_picture(&start, &e.project, "faster ramp");
+        while e.undo() {}
+        let both = [&a, &b].map(|id| cmd(serde_json::json!({"type": "updateClip", "clipId": id, "speed": 2.0})));
+        e.apply_batch(both.into(), None).unwrap();
+        assert_eq!(main_layout(&e.project), vec![(0, 2500), (2500, 1500)]);
+        assert_eq!(title(&e.project), (2_000_000, 3_500_000, vec![2_000_000, 3_000_000]));
+        same_picture(&start, &e.project, "both");
+        assert!(e.undo());
+        assert_eq!(e.project, start);
+        // Set in one batch with it, main track first as the inspector sends them, its detached sound plays with it at
+        // the speed asked for.
+        let together =
+            [&a, &sound].map(|id| cmd(serde_json::json!({"type": "updateClip", "clipId": id, "speed": 2.0})));
+        e.apply_batch(together.into(), None).unwrap();
+        assert_eq!(media(&e.project, &sound), (0, 2_500_000, 0, 2.0, true));
+        assert!(e.undo());
+
+        // Speed on another track changes only that clip, as before.
+        e.apply(cmd(serde_json::json!({"type": "updateClip", "clipId": broll, "speed": 2.0})), None).unwrap();
+        assert_eq!(media(&e.project, &broll), (1_000_000, 2_000_000, 0, 2.0, true));
+        assert_eq!((caption(&e.project), title(&e.project)), (caption(&start), title(&start)));
+    }
+
+    /// Detached sound plays the same moments of the file as its picture after a speed change, whether the picture or the
+    /// sound was split after detaching and however the ramp's points lie. B-roll on a ramp keeps its part of the file
+    /// and the shape of its ramp; a change it could only follow past 10x is refused.
+    #[test]
+    fn detached_sound_stays_in_step_and_b_roll_keeps_its_ramp() {
+        use crate::retime::Retime;
+        let cmd = |v: serde_json::Value| serde_json::from_value::<EditCmd>(v).unwrap();
+        let add = |p: &mut Project, cmd| p.apply(cmd).unwrap().select[0].clone();
+        let in_step = |p: &Project| {
+            let main = &p.tracks[0].clips[0];
+            let sound = p.tracks.iter().find(|t| t.kind == TrackKind::Audio).unwrap();
+            (0..50).all(|i| {
+                let t = main.start_us + main.duration_us * i / 50;
+                let piece = sound.clips.iter().find(|c| c.contains(t)).unwrap();
+                let at = |c: &Clip| Retime::of(c).unwrap().source_at((t - c.start_us) as f64);
+                (at(main) - at(piece)).abs() <= 1_000.0
+            })
+        };
+
+        // The picture split after detaching: the piece of the sound under the half that changes takes its speed.
+        let mut p = project();
+        let a = add(&mut p, EditCmd::AddClip { asset_id: "a".into(), start_us: None, track_id: None });
+        let sound = add(&mut p, EditCmd::DetachAudio { clip_id: a.clone() });
+        p.apply(EditCmd::SplitClip { clip_id: a.clone(), at_us: 2_000_000 }).unwrap();
+        // The speed it has, chosen again, turns Keep pitch on and leaves the sound whole with its fade.
+        p.apply(cmd(serde_json::json!({"type": "updateClip", "clipId": sound, "fadeOutUs": 2_000_000}))).unwrap();
+        p.apply(cmd(serde_json::json!({"type": "updateClip", "clipId": a, "speed": 1.0}))).unwrap();
+        let track = &p.tracks[p.find_clip(&sound).unwrap().0];
+        assert!(
+            matches!(&track.clips[..], [c] if matches!(c.content, ClipContent::Media { fade_out_us: 2_000_000, .. }))
+        );
+        p.apply(cmd(serde_json::json!({"type": "updateClip", "clipId": a, "speed": 3.0}))).unwrap();
+        let track = &p.tracks[p.find_clip(&sound).unwrap().0];
+        let pieces: Vec<_> = track
+            .clips
+            .iter()
+            .map(|c| match c.content {
+                ClipContent::Media { source_in_us, speed, .. } => (c.start_us, c.duration_us, source_in_us, speed),
+                ClipContent::Text { .. } | ClipContent::Adjustment { .. } | ClipContent::Shape { .. } => unreachable!(),
+            })
+            .collect();
+        assert_eq!(pieces, vec![(0, 666_666, 0, 3.0), (666_666, 3_000_000, 2_000_000, 1.0)]);
+        assert!(in_step(&p));
+
+        // The sound split after detaching, and a ramp with a point in its flat part, then another ramp.
+        let mut p = project();
+        let a = add(&mut p, EditCmd::AddClip { asset_id: "a".into(), start_us: None, track_id: None });
+        let sound = add(&mut p, EditCmd::DetachAudio { clip_id: a.clone() });
+        p.apply(EditCmd::SplitClip { clip_id: sound, at_us: 1_500_000 }).unwrap();
+        let point = |at: f64, speed: f64| serde_json::json!({"at": at, "speed": speed});
+        for ramp in [
+            vec![point(0.0, 1.0), point(0.4, 0.25), point(0.5, 0.25), point(0.6, 0.25), point(1.0, 1.0)],
+            vec![point(0.0, 2.0), point(1.0, 0.5)],
+        ] {
+            p.apply(cmd(serde_json::json!({"type": "updateClip", "clipId": a, "ramp": ramp}))).unwrap();
+            assert!(in_step(&p), "{:?}", p.tracks);
+        }
+
+        // B-roll on a ramp from 1x to 4x over a clip twice as fast and back keeps its file and its shape.
+        let mut p = project();
+        let a = add(&mut p, EditCmd::AddClip { asset_id: "a".into(), start_us: None, track_id: None });
+        let broll =
+            add(&mut p, EditCmd::AddOverlay { asset_id: "b".into(), start_us: 500_000, duration_us: Some(1_000_000) });
+        let ramp = serde_json::json!([point(0.0, 1.0), point(1.0, 4.0)]);
+        p.apply(cmd(serde_json::json!({"type": "updateClip", "clipId": broll, "ramp": ramp}))).unwrap();
+        let played = |p: &Project| {
+            let (ti, ci) = p.find_clip(&broll).unwrap();
+            let c = &p.tracks[ti].clips[ci];
+            let ClipContent::Media { source_in_us, speed, ramp, .. } = &c.content else { unreachable!() };
+            (*source_in_us, c.duration_us as f64 * *speed as f64, ramp[1].speed / ramp[0].speed)
+        };
+        let file = played(&p);
+        let mut e = Editor::new(p);
+        for speed in [2.0, 1.0] {
+            e.apply(cmd(serde_json::json!({"type": "updateClip", "clipId": a, "speed": speed})), None).unwrap();
+            let ((src, span, shape), (was_src, was_span, was_shape)) = (played(&e.project), file);
+            assert!(src == was_src && (span - was_span).abs() < 10.0, "{span} of the file, was {was_span}");
+            assert!((shape - was_shape).abs() < 1e-4, "{shape}, was {was_shape}");
+        }
+        let before = e.project.clone();
+        let error = e.apply(cmd(serde_json::json!({"type": "updateClip", "clipId": a, "speed": 3.0})), None);
+        assert!(error.unwrap_err().to_string().starts_with("b over this clip would have to play faster than 10x"));
+        assert_eq!(e.project, before, "nothing changes");
+    }
+
+    /// A ramp as long as the speed it replaces still moves what is over the clip where its picture moved, and b-roll that
+    /// has to play exactly 10x is kept at 10x and comes back to exactly 1x.
+    #[test]
+    fn a_ramp_of_the_same_length_and_a_change_to_the_limit_still_move_the_other_tracks() {
+        use crate::retime::Retime;
+        let cmd = |v: serde_json::Value| serde_json::from_value::<EditCmd>(v).unwrap();
+        let add = |p: &mut Project, cmd| p.apply(cmd).unwrap().select[0].clone();
+        let find = |p: &Project, id: &str| {
+            let (ti, ci) = p.find_clip(id).unwrap();
+            p.tracks[ti].clips[ci].clone()
+        };
+        let mut p = project();
+        p.apply(EditCmd::AddAssets { assets: vec![asset("c", AssetKind::Video, 10)] }).unwrap();
+        let main = add(&mut p, EditCmd::AddClip { asset_id: "c".into(), start_us: None, track_id: None });
+        let sound = add(&mut p, EditCmd::DetachAudio { clip_id: main.clone() });
+        let style: TextStyle =
+            serde_json::from_value(serde_json::json!({"fontSize": 60.0, "color": "#ffffff"})).unwrap();
+        let title = add(&mut p, EditCmd::AddText { start_us: 3_300_000, text: "bump".into(), style });
+        // A bump between 3.1 s and 3.7 s whose average is 1x: the clip keeps its length and its frames move inside it.
+        let point = |at: f64, speed: f64| serde_json::json!({"at": at / 1024.0, "speed": speed});
+        let ramp = [point(0.0, 1.0), point(320.0, 1.0), point(341.0, 1.75), point(362.0, 0.25), point(383.0, 1.0)];
+        let ramp = [ramp.as_slice(), &[point(1024.0, 1.0)]].concat();
+        p.apply(cmd(serde_json::json!({"type": "updateClip", "clipId": main, "ramp": ramp}))).unwrap();
+        let ramped = find(&p, &main);
+        assert_eq!(ramped.duration_us, 10_000_000);
+        let moved = Retime::of(&ramped).unwrap().offset_of(3_300_000.0).round() as i64;
+        assert!(moved != 3_300_000 && find(&p, &title).start_us == moved, "{moved}");
+        let timing = |c: &Clip| match &c.content {
+            ClipContent::Media { source_in_us, speed, ramp, .. } => {
+                (c.start_us, c.duration_us, *source_in_us, *speed, ramp.clone())
+            }
+            ClipContent::Text { .. } | ClipContent::Adjustment { .. } | ClipContent::Shape { .. } => unreachable!(),
+        };
+        assert_eq!(timing(&find(&p, &sound)), timing(&ramped), "its detached sound plays with it");
+
+        let mut p = project();
+        p.apply(EditCmd::AddAssets { assets: vec![asset("c", AssetKind::Video, 10)] }).unwrap();
+        let main = add(&mut p, EditCmd::AddClip { asset_id: "c".into(), start_us: None, track_id: None });
+        let broll = add(
+            &mut p,
+            EditCmd::AddOverlay { asset_id: "b".into(), start_us: 1_234_567, duration_us: Some(2_098_766) },
+        );
+        let speed = |p: &Project| match find(p, &broll).content {
+            ClipContent::Media { speed, .. } => speed,
+            ClipContent::Text { .. } | ClipContent::Adjustment { .. } | ClipContent::Shape { .. } => unreachable!(),
+        };
+        // Another that ends with the clip, whose length at 10x is rounded down to whole microseconds.
+        p.apply(EditCmd::TrimClip { clip_id: main.clone(), start_us: 0, duration_us: 9_999_999, source_in_us: None })
+            .unwrap();
+        let last = add(
+            &mut p,
+            EditCmd::AddOverlay { asset_id: "b".into(), start_us: 7_999_999, duration_us: Some(2_000_000) },
+        );
+        p.apply(cmd(serde_json::json!({"type": "updateClip", "clipId": main, "speed": 10.0}))).unwrap();
+        assert_eq!(speed(&p), 10.0);
+        assert!(matches!(find(&p, &last).content, ClipContent::Media { speed, .. } if speed == 10.0));
+        p.apply(cmd(serde_json::json!({"type": "updateClip", "clipId": main, "speed": 1.0}))).unwrap();
+        assert_eq!(speed(&p), 1.0);
+        // A hair past 10x is refused rather than dropping the end of its part of the file.
+        p.apply(cmd(serde_json::json!({"type": "updateClip", "clipId": broll, "speed": 1.0005}))).unwrap();
+        assert!(p.apply(cmd(serde_json::json!({"type": "updateClip", "clipId": main, "speed": 10.0}))).is_err());
+
+        // Played backwards at an odd length, b-roll as long as it needs exactly 10x too.
+        let mut p = project();
+        let main = add(&mut p, EditCmd::AddClip { asset_id: "a".into(), start_us: None, track_id: None });
+        p.apply(EditCmd::TrimClip { clip_id: main.clone(), start_us: 0, duration_us: 499_999, source_in_us: None })
+            .unwrap();
+        p.apply(cmd(serde_json::json!({"type": "updateClip", "clipId": main, "reverse": true}))).unwrap();
+        let broll = add(&mut p, EditCmd::AddOverlay { asset_id: "b".into(), start_us: 0, duration_us: Some(499_999) });
+        p.apply(cmd(serde_json::json!({"type": "updateClip", "clipId": main, "speed": 10.0}))).unwrap();
+        assert!(matches!(find(&p, &broll).content, ClipContent::Media { speed, .. } if speed == 10.0));
+
+        // A one-frame clip keeps its frame at 10x, so b-roll across its cut keeps its time and its speed.
+        let mut p = project();
+        let main = add(&mut p, EditCmd::AddClip { asset_id: "a".into(), start_us: None, track_id: None });
+        add(&mut p, EditCmd::AddClip { asset_id: "a".into(), start_us: None, track_id: None });
+        let frame = min_duration(&p);
+        p.apply(EditCmd::TrimClip { clip_id: main.clone(), start_us: 0, duration_us: frame, source_in_us: None })
+            .unwrap();
+        let broll = add(&mut p, EditCmd::AddOverlay { asset_id: "b".into(), start_us: 0, duration_us: Some(300_000) });
+        p.apply(cmd(serde_json::json!({"type": "updateClip", "clipId": main, "speed": 10.0}))).unwrap();
+        assert_eq!(find(&p, &main).duration_us, frame);
+        let c = find(&p, &broll);
+        assert!(matches!(c.content, ClipContent::Media { speed, .. } if speed == 1.0) && c.duration_us == 300_000);
     }
 
     #[test]
