@@ -500,7 +500,6 @@ fn record(plugins: &Path) -> Record {
 /// The record, before it is written again: one that is not valid is kept aside, one that cannot be read is an error.
 fn stored(plugins: &Path) -> Result<Record> {
     nuzky_session::read_settings(&root(plugins)?.join(RECORD), "Where your plugins from the Gallery came from")
-        .context("STORE_UNREADABLE: cannot read where your plugins from the Gallery came from")
 }
 
 fn save_record(plugins: &Path, record: &Record) -> Result<()> {

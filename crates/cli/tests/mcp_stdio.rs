@@ -2446,8 +2446,13 @@ fn text_styles_over_stdio() {
     assert!(listed["captions"].as_array().unwrap().iter().any(|p| p["name"] == "Lilac"));
     assert_eq!(listed["my_styles"], json!([]));
     assert!(listed["my_styles_error"].as_str().unwrap().starts_with("STORE_UNREADABLE"), "{listed}");
-    // An agent started on its own, which nobody watches, leaves a damaged file where it is.
+    // An agent started on its own, which nobody watches, leaves a damaged file where it is, and hears why.
     assert_eq!(std::fs::read(c.dir.join("data/nuzky/caption-styles.json")).unwrap(), b"{damaged");
+    std::fs::write(c.dir.join("data/nuzky/glossary.json"), b"{damaged").unwrap();
+    let transcript = c.call("get_transcript", json!({}));
+    assert_eq!(transcript["names"], json!([]));
+    assert!(transcript["names_error"].as_str().unwrap().starts_with("NAMES_UNREADABLE"), "{transcript}");
+    assert_eq!(std::fs::read(c.dir.join("data/nuzky/glossary.json")).unwrap(), b"{damaged");
     // A 4K canvas has twice a 1080p preset's sizes, so the style goes on as listed.
     let mut own = nuzky_engine::edit::caption_preset("neon_blue").unwrap().clone();
     own.name = "My neon".into();

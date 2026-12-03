@@ -46,7 +46,7 @@ const ALLOWED: &str = "The plugins you allowed full access";
 
 /// A file that is not valid is kept aside, so the plugins it named ask again; one that cannot be read is an error.
 fn read_store() -> Result<BTreeMap<String, String>> {
-    nuzky_session::read_settings(&store()?, ALLOWED).context("STORE_UNREADABLE: cannot read which plugins you allowed")
+    nuzky_session::read_settings(&store()?, ALLOWED)
 }
 
 fn write_store(allowed: &BTreeMap<String, String>) -> Result<()> {

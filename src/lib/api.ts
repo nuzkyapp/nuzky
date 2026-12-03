@@ -418,6 +418,7 @@ const sentence = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 const PLAIN: Record<string, string | ((detail: string) => string)> = {
   READ_ONLY: "This project is open to look at only. Edit a copy to change it.",
   NEWER_PROJECT: (detail) => detail,
+  SETTINGS_UNREADABLE: (detail) => `${sentence(detail.split(":")[0])}. Check that Nuzky's data folder can be read, then try again.`,
   NEWER_FORMAT: (detail) => detail,
   RECOVERY_PENDING: "Choose what happens to the unfinished AI edit first.",
   RUN_ACTIVE: "AI is editing. Stop it to edit yourself.",

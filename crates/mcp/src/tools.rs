@@ -1661,7 +1661,13 @@ impl Backend {
             object.remove("pauses");
         }
         result["transcript_key"] = json!(key);
-        result["names"] = json!(crate::glossary::list().unwrap_or_default());
+        match crate::glossary::list() {
+            Ok(names) => result["names"] = json!(names),
+            Err(error) => {
+                result["names"] = json!([]);
+                result["names_error"] = json!(format!("{error:#}"));
+            }
+        }
         Ok(result)
     }
 
@@ -2690,7 +2696,12 @@ fn search_sounds(args: SearchSounds) -> Result<Value> {
     match search(&args.query, args.kind, args.license, page) {
         Ok(found) => {
             sounds.extend(found.sounds);
-            Ok(json!({"sounds": sounds, "more": found.more, "online": found.service}))
+            let mut result = json!({"sounds": sounds, "more": found.more, "online": found.service});
+            // Searched without the user's Freesound key, which their settings file would give.
+            if let Some(error) = crate::sounds::settings_error() {
+                result["settings_error"] = json!(error);
+            }
+            Ok(result)
         }
         Err(error) if !sounds.is_empty() => {
             Ok(json!({"sounds": sounds, "more": false, "online_error": format!("{error:#}")}))

@@ -242,6 +242,11 @@ pub fn settings() -> Settings {
     nuzky_session::read_settings(&settings_path(), SETTINGS).unwrap_or_default()
 }
 
+/// Why the settings `settings` returns are the default rather than the user's.
+pub fn settings_error() -> Option<String> {
+    nuzky_session::read_settings::<Settings>(&settings_path(), SETTINGS).err().map(|error| format!("{error:#}"))
+}
+
 pub fn save_settings(settings: &Settings) -> Result<()> {
     let key = settings.freesound_key.trim();
     ensure!(

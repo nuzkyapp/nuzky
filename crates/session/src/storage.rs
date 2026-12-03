@@ -130,7 +130,7 @@ pub fn take_set_aside() -> Vec<String> {
 /// so, naming the settings as `what` ("Your caption styles"). A file that cannot be read, or is not valid elsewhere, is
 /// an error, so nothing writes over it either.
 pub fn read_settings<T: DeserializeOwned + Default>(path: &Path, what: &str) -> Result<T> {
-    let unreadable = || format!("STORE_UNREADABLE: {what} could not be read");
+    let unreadable = || format!("SETTINGS_UNREADABLE: {what} could not be read");
     let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(T::default()),
