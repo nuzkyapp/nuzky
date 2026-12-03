@@ -50,7 +50,12 @@ pub(crate) struct Reporter {
     event: JobEvent,
     last: Instant,
     started: Instant,
+    _awake: Option<crate::awake::Awake>,
 }
+
+/// Work the person may leave the computer to, which keeps it awake until the job ends. Speech recognition downloads its
+/// model within its own job.
+const KEEPS_AWAKE: [&str; 3] = ["export", "captions", "transcript"];
 
 impl Reporter {
     pub(crate) fn new(app: &AppHandle, id: &str, kind: &'static str, label: String) -> Self {
@@ -66,7 +71,8 @@ impl Reporter {
             output: None,
         };
         app.emit("job", &event).ok();
-        Self { app: app.clone(), event, last: Instant::now(), started: Instant::now() }
+        let awake = KEEPS_AWAKE.contains(&kind).then(crate::awake::hold);
+        Self { app: app.clone(), event, last: Instant::now(), started: Instant::now(), _awake: awake }
     }
 
     pub(crate) fn progress(&mut self, p: f32, phase: Option<&str>) {

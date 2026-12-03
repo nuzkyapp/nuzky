@@ -4,6 +4,7 @@ mod acl_tests;
 mod agent_panel;
 mod attachments;
 mod audio_out;
+mod awake;
 mod beats;
 mod broll;
 mod caption_styles;
@@ -235,6 +236,7 @@ impl OpenSession {
         }
         let (tx, rx) = mpsc::channel();
         let host = Arc::new(Host::new(store::open(&path, Some(tx))?, store::cache_dir())?);
+        host.session.keep_awake_with(Arc::new(|| Box::new(awake::hold())));
         HOSTS.lock().unwrap().push((host.session.locked_path()?, Arc::downgrade(&host)));
         let mut session = Self {
             host,

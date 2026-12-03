@@ -804,7 +804,10 @@ fn send(
     }
     let (handle, chat_id) = (app.clone(), id.clone());
     let mut telemetry = crate::telemetry::AiTurn::new(agent.name(), telemetry_model.as_deref(), &id, text);
+    // Kept by the turn's reader, which ends with the turn.
+    let awake = crate::awake::hold();
     let emit = move |event| {
+        let _ = &awake;
         if let Some(turn) = &mut telemetry {
             turn.see(&event);
         }
