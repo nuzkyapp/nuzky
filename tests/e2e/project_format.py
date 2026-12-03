@@ -76,6 +76,8 @@ def project_format(r):
     r.s.run("window.__nuzky.store.setState({view: 'editor'})")
     status = wait(lambda: (r.s.run(STATUS) or '').strip(), 5)
     r.check('the top bar says it is read-only with a way to edit a copy', status == 'Read-onlyEdit a copy', status)
+    # The closed dialog's copy fades out for 230 ms (src/lib/exit.ts).
+    wait(lambda: not r.s.run("return !!document.querySelector('.exit-ghost')"), 2)
     r.shot('read-only')
     r.s.call("window.__nuzky.store.getState().edit({type: 'renameProject', name: 'Changed'})")
     refused = wait(lambda: any(t.startswith('This project is open to look at only.') for t in r.s.run(TOASTS)), 5)
