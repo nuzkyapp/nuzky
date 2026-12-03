@@ -25,6 +25,22 @@ TRANSPORT = """const bar = document.querySelector('section[aria-label=Preview] .
 const parts = [...bar.children].map((e) => e.getBoundingClientRect());
 return {fits: parts.every((p, i) => p.left >= b.left && p.right <= (parts[i + 1]?.left ?? b.right)),
         parts: parts.map((p) => [Math.round(p.left), Math.round(p.right)]), bar: [b.left, b.right]};"""
+# Notes every painted frame whose video is not the size its box gives it, as the frame that blinked in the middle of
+# the screen before full screen filled it. A ResizeObserver made after the preview's runs after it, just before the paint.
+STALE = """const c = document.querySelector('[data-preview-frame]'), box = c.parentElement.parentElement.parentElement.parentElement;
+const p = window.__nuzky.store.getState().snap.project.canvas;
+window.__stale = [];
+window.__staleProbe?.disconnect();
+window.__staleProbe = new ResizeObserver(() => {
+  const b = box.getBoundingClientRect(), f = c.getBoundingClientRect();
+  if (Math.abs(f.width - Math.min(b.width, b.height * p.width / p.height)) > 1) window.__stale.push([b.width, b.height, f.width, f.height].map(Math.round));
+});
+window.__staleProbe.observe(box);"""
+# The video's place on screen, and the AI run's beside the transport.
+RUN_LAYOUT = """const rect = (e) => e && (({left, top, right, bottom}) => [left, top, right, bottom].map(Math.round))(e.getBoundingClientRect());
+const s = document.querySelector('section[aria-label=Preview]');
+return {frame: rect(s.querySelector('[data-preview-frame]')), run: rect(s.querySelector('[role=status]')),
+        transport: rect(s.querySelector('.bar.grid')), window: [innerWidth, innerHeight]};"""
 SOUND = """const p = window.__nuzky.store.getState().snap.project;
 return {muted: p.tracks[0].muted, volume: p.tracks[0].clips[0].content.volume};"""
 CAPTION = {'type': 'addCaptions', 'segments': [{'startUs': 0, 'endUs': 6_000_000, 'text': 'Poslední dva', 'words': []}],
@@ -87,6 +103,7 @@ def preview(r):
     allowed = r.s.call("window.__TAURI_INTERNALS__.invoke('plugin:window|set_fullscreen', {label: 'main', value: false})")
     r.check('the app may take its window to full screen and back', allowed['ok'], allowed)
     r.s.run(STUB)
+    r.s.run(STALE)
     r.key('f')
     full = wait(lambda: (lambda l: l if l['frame'][1] > normal['frame'][1] else None)(layout(r)), 10) or layout(r)
     r.check('F shows the preview over the whole window', full['section'] == [0, 0, *full['window']], full)
@@ -98,6 +115,8 @@ def preview(r):
     back = wait(lambda: (lambda l: l if l['section'] == normal['section'] else None)(layout(r)), 5) or layout(r)
     r.check('Esc brings the editor back as it was and the window out of full screen',
             back['section'] == normal['section'] and r.s.run('return window.__fullscreen') == [True, False], back)
+    r.check('going into full screen and back, no frame shows the video at the size it had before',
+            r.s.run('window.__staleProbe.disconnect(); return window.__stale') == [], r.s.run('return window.__stale'))
 
     r.s.run(BUTTON + '.click()', 'Full screen')
     r.check('the button opens full screen too', wait(lambda: layout(r)['section'] == [0, 0, *normal['window']], 5), layout(r))
@@ -118,9 +137,16 @@ def preview(r):
     r.key('f')
     r.check('full screen takes the keyboard from the editor hidden behind it', wait(lambda: r.s.run(FOCUS_IN_PREVIEW), 5))
     r.key('Delete')
+    time.sleep(0.3)
+    alone = r.s.run(RUN_LAYOUT)
     r.s.run("window.__nuzky.store.setState({aiRun: 'Cutting pauses'})")
     run_bar = r.s.run("return document.querySelector('section[aria-label=Preview] [role=status]')?.textContent")
-    r.check('an AI run shows what it does and its Stop over the full screen video', 'Stop and edit' in (run_bar or ''), run_bar)
+    r.check('an AI run shows what it does and its Stop in the full screen preview', 'Stop and edit' in (run_bar or ''), run_bar)
+    time.sleep(0.2)
+    run = r.s.run(RUN_LAYOUT)
+    r.check('the run sits left of the transport, so the video keeps the size it has without it',
+            run['frame'] == alone['frame'] and run['run'][2] <= run['transport'][0] and run['run'][1] >= run['transport'][1]
+            and run['run'][3] <= run['transport'][3], [alone, run])
     r.shot('full-screen-ai-run')
     r.s.run("window.__nuzky.store.setState({aiRun: null})")
     r.key('Escape')
@@ -146,5 +172,17 @@ def preview(r):
                 narrow['fits'] and time_width > 40, narrow)
         time.sleep(0.3)
         r.shot('small-window')
+        r.key('f')
+        r.s.run("window.__nuzky.store.setState({aiRun: 'Cutting pauses'})")
+        time.sleep(0.3)
+        small = r.s.run(RUN_LAYOUT)
+        overlap = lambda a, b: a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
+        r.check('on a small screen the run and its Stop still show whole, clear of the transport and the video',
+                small['run'] and small['run'][0] >= 0 and small['run'][2] <= small['window'][0]
+                and not overlap(small['run'], small['transport']) and not overlap(small['run'], small['frame']), small)
+        r.shot('small-full-screen-ai-run')
+        r.s.run("window.__nuzky.store.setState({aiRun: null})")
+        r.key('Escape')
+        wait(lambda: layout(r)['window'] == [1024, 640] and layout(r)['section'][0] > 0, 5)
         webdriver('POST', r.s.path + '/window/rect', {'width': size[0], 'height': size[1]})
     r.check('no error toast', not r.errors(), r.errors())

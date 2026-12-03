@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { useFrameStream } from "../../lib/frameStream";
 import { AudioLines, Maximize, Minimize, Pause, Play, SkipBack, SkipForward, ScreenShare, Smartphone, SquareSplitHorizontal, Volume2, VolumeX, X } from "lucide-react";
 import { api } from "../../lib/api";
@@ -227,15 +228,24 @@ export function Preview() {
     const el = boxRef.current;
     if (!el) return;
     let timer = 0;
+    const send = (width: number, height: number) => {
+      const dpr = window.devicePixelRatio || 1;
+      const next = { w: Math.round(width * dpr), h: Math.round(height * dpr) };
+      if (next.w === deviceBox.current.w && next.h === deviceBox.current.h) return;
+      deviceBox.current = next;
+      api.setPreviewBox(next.w, next.h);
+      if (useSource.getState().preview) void api.sourcePreviewResize(next.w, next.h);
+    };
     const ro = new ResizeObserver(([entry]) => {
       const { width, height } = entry.contentRect;
-      setBox({ w: width, h: height });
+      // The frame takes its new size in the same paint as its box, so full screen never shows it at the old one first.
+      flushSync(() => setBox({ w: width, h: height }));
+      // A jump such as full screen is drawn at its size at once; a window being dragged waits until it rests.
+      if (!timer) send(width, height);
       window.clearTimeout(timer);
       timer = window.setTimeout(() => {
-        const dpr = window.devicePixelRatio || 1;
-        deviceBox.current = { w: Math.round(width * dpr), h: Math.round(height * dpr) };
-        api.setPreviewBox(deviceBox.current.w, deviceBox.current.h);
-        if (useSource.getState().preview) void api.sourcePreviewResize(deviceBox.current.w, deviceBox.current.h);
+        timer = 0;
+        send(width, height);
       }, 80);
     });
     ro.observe(el);
@@ -285,12 +295,6 @@ export function Preview() {
       className={`@container flex min-w-0 flex-col outline-none ${full ? "fixed inset-0 z-[70] bg-black" : "flex-1 rounded-xl bg-stage shadow-[inset_0_0_0_1px_rgb(255_255_255/.05)]"}`}
       aria-label="Preview"
     >
-      {/* The top bar is hidden; what the AI is doing and its Stop stay in view. */}
-      {full && (
-        <div className="flex justify-center pt-3 empty:hidden">
-          <AiRunBar />
-        </div>
-      )}
       {/* Clips the selection box of a layer scaled or rotated past the frame to the preview area. */}
       <div ref={boxRef} className="relative mx-4 mt-3 min-h-0 flex-1 overflow-hidden">
         {cover && box.w > 0 && <CoverStage format={cover} box={box} />}
@@ -352,7 +356,17 @@ export function Preview() {
           </div>
         </div>
       </div>
-      <div className="flex shrink-0 justify-center px-5 py-2.5 @max-[460px]:px-2">
+      <div className={`flex shrink-0 justify-center px-5 py-2.5 @max-[460px]:px-2 ${full ? "relative flex-col items-center gap-2 @min-[1280px]:flex-row" : ""}`}>
+        {/* The top bar is hidden; what the AI is doing and its Stop stay in view beside the transport, where they take
+            nothing from the video. A screen too narrow for both puts them above it. */}
+        {full && (
+          <div
+            className="flex empty:hidden @min-[1280px]:absolute @min-[1280px]:inset-y-0 @min-[1280px]:right-[calc(50%+var(--transport-half)+12px)] @min-[1280px]:max-w-[calc(50%-var(--transport-half)-32px)] @min-[1280px]:items-center"
+            style={{ "--transport-half": cover || reels || source ? "310px" : "380px" } as React.CSSProperties}
+          >
+            <AiRunBar />
+          </div>
+        )}
         {cover ? <CoverBar format={cover} /> : reels ? <ReelBar /> : source ? (
           <SourceTransport>
             {muteButton}
