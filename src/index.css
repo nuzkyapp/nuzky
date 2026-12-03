@@ -158,6 +158,40 @@ select {
     }
   }
 
+  /*
+   * A timeline clip's 1 px top and bottom edges: the inside of a 16 px border whose inner edge is the clip, 4 px radius
+   * and all, moved down (top edge) or up (bottom edge) by 1 px; the clip's own rounded corners cut the rest away. These
+   * are the pixels of `inset 0 ±1px 0` shadows, which WebKit draws through a shadow layer of their own on a rounded box,
+   * a cost every clip paid on every frame of a zoom. `clip-bevel` is a layer under the clip's hairline that rounds its
+   * own corners too, as the shadows it replaces were cut by the hairline's corners and the clip's; `caption-edge` the top edge of a
+   * caption under its text.
+   */
+  .clip-bevel::before,
+  .clip-bevel::after,
+  .caption-edge::before {
+    content: "";
+    position: absolute;
+    left: -16px;
+    right: -16px;
+    border: 16px solid;
+    border-radius: 20px;
+    pointer-events: none;
+  }
+  .clip-bevel::before {
+    top: -17px;
+    bottom: -15px;
+    border-color: rgb(0 0 0 / 0.35);
+  }
+  .clip-bevel::after,
+  .caption-edge::before {
+    top: -15px;
+    bottom: -17px;
+    border-color: rgb(255 255 255 / 0.2);
+  }
+  .caption-edge::before {
+    border-color: var(--color-clip-captions);
+  }
+
   /* Segmented controls and tab tracks: a recessed track, the chosen segment lifted out of it. */
   .seg-track {
     background: rgb(255 255 255 / 0.045);

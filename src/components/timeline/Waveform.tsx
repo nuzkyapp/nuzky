@@ -96,10 +96,21 @@ export function Waveform({
   const firstBlock = Math.max(0, Math.floor(low / PEAKS_PER_BLOCK) - 1);
   const lastBlock = Math.floor(high / PEAKS_PER_BLOCK) + 1;
   useEffect(() => (shown ? useEditor.getState().showWaveform(assetId, firstBlock, lastBlock) : undefined), [assetId, firstBlock, lastBlock, shown, epoch]);
+  // The canvas's height in CSS px, read when it first draws and again only when it resizes. A zoom changes only the
+  // width of every canvas, and reading the height right after another one changed would lay the page out again, once
+  // per clip on every step of the zoom.
+  const height = useRef(0);
+  const [resized, setResized] = useState(0);
   useEffect(() => {
     const el = ref.current;
-    if (!fits || !el) return;
-    const observer = new ResizeObserver(() => setFitted(el.clientWidth));
+    if (!el) return;
+    const observer = new ResizeObserver(() => {
+      if (fits) setFitted(el.clientWidth);
+      if (el.clientHeight && el.clientHeight !== height.current) {
+        height.current = el.clientHeight;
+        setResized((n) => n + 1);
+      }
+    });
     observer.observe(el);
     return () => observer.disconnect();
   }, [fits, shown]);
@@ -113,10 +124,13 @@ export function Waveform({
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
+    height.current ||= el.clientHeight;
     el.width = Math.round((to - from) * dpr);
-    el.height = Math.round((el.clientHeight || 24) * dpr);
+    el.height = Math.round((height.current || 24) * dpr);
     const h = el.height;
-    const ctx = el.getContext("2d")!;
+    // As one that is read often, WebKit keeps the canvas in memory rather than on the GPU, where redrawing a row of
+    // small canvases on every step of a zoom cost each of them a round trip.
+    const ctx = el.getContext("2d", { willReadFrequently: true })!;
     ctx.fillStyle = color;
     // Bars never overlap, so alpha here looks the same as CSS opacity and spares a transparency layer per canvas.
     ctx.globalAlpha = 0.95;
@@ -129,7 +143,7 @@ export function Waveform({
       const left = Math.round((x - from) * dpr);
       ctx.fillRect(left, h - bar, Math.round((x + BAR - from) * dpr) - left, bar);
     }
-  }, [blocks, from, to, peakAtX, gain, across, color, dpr]);
+  }, [blocks, from, to, peakAtX, gain, across, color, dpr, resized]);
   if (!shown) return null;
   return <canvas ref={ref} className={`pointer-events-none ${fits ? "w-full" : ""} ${className}`} style={visible && { left: from, width: to - from }} />;
 }
