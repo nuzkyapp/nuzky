@@ -6,7 +6,14 @@ use std::sync::{Condvar, Mutex, MutexGuard, Once, PoisonError};
 
 const REASON: &str = "Finishing an export, a transcription or an AI edit";
 
-static HOLDERS: Mutex<usize> = Mutex::new(0);
+/// How many holders live, and how many times work began while none did: a hold asked for when work began is not the
+/// one for work that began again after it ended.
+struct Holders {
+    count: usize,
+    began: u64,
+}
+
+static HOLDERS: Mutex<Holders> = Mutex::new(Holders { count: 0, began: 0 });
 static CHANGED: Condvar = Condvar::new();
 static KEEPER: Once = Once::new();
 
@@ -21,43 +28,48 @@ pub(crate) fn hold() -> Awake {
             log::warn!("Cannot keep the computer awake while Nuzky works: {error}");
         }
     });
-    *holders() += 1;
+    let mut holders = holders();
+    if holders.count == 0 {
+        holders.began += 1;
+    }
+    holders.count += 1;
     CHANGED.notify_one();
     Awake(())
 }
 
 impl Drop for Awake {
     fn drop(&mut self) {
-        *holders() -= 1;
+        holders().count -= 1;
         CHANGED.notify_one();
     }
 }
 
-fn holders() -> MutexGuard<'static, usize> {
+fn holders() -> MutexGuard<'static, Holders> {
     HOLDERS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 #[cfg(target_os = "linux")]
 fn wanted() -> bool {
-    *holders() > 0
+    holders().count > 0
 }
 
-/// Asks the system to stay awake once the first holder comes and lets go once the last one is gone. A system that
-/// cannot be asked leaves the work running as before, which the log says.
+/// Asks the system to stay awake once the first holder comes and lets go once the last one is gone; work that ended
+/// and began again while the system was asked is asked for again. A system that cannot be asked leaves the work
+/// running as before, which the log says.
 fn keep() {
     let mut _held: Option<platform::Hold> = None;
-    let mut awake = false;
+    let mut held_for = None;
     let mut holders = holders();
     loop {
-        let wanted = *holders > 0;
-        if wanted == awake {
+        let wanted = (holders.count > 0).then_some(holders.began);
+        if wanted == held_for {
             holders = CHANGED.wait(holders).unwrap_or_else(PoisonError::into_inner);
             continue;
         }
-        awake = wanted;
+        held_for = wanted;
         drop(holders);
         _held = None;
-        if wanted {
+        if wanted.is_some() {
             _held = platform::Hold::new()
                 .inspect(|_| log::info!("Keeping the computer awake while Nuzky works"))
                 .inspect_err(|error| log::warn!("Cannot keep the computer awake while Nuzky works: {error:#}"))
