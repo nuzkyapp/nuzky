@@ -210,6 +210,8 @@ pub const COMMANDS: &[&str] = &[
     "telemetry_not_now",
     "telemetry_status",
     "thumbnail",
+    "tile_frames",
+    "tile_motion",
     "transcript_view",
     "trash_projects",
     "undo",

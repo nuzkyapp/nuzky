@@ -164,6 +164,12 @@ export type CaptionLook = { style: TextStyle; animIn: Animation | null; animOut:
 /** What each transcript or captions job was asked for and in which project, so Try again repeats that job there. */
 const asked = new Map<string, { captions: CaptionLook | null; refresh: boolean; clipIds: string[] | null; epoch: string | undefined }>();
 
+/** How many words and characters Generate puts in a caption for Words per caption `words`; null for whole phrases. */
+export function captionLimits(words: number) {
+  const maxWords = words || null;
+  return { maxWords, maxChars: maxWords ? SHORT_CAPTION_CHARS : null };
+}
+
 /**
  * Starts recognition for the transcript, of every heard file with `refresh`, or for captions in `captions`, only over
  * `clipIds` when given.
@@ -177,9 +183,9 @@ export async function startSpeech(captions: CaptionLook | null, refresh = false,
   // The backend transcribes the project as it is when the job starts; wait for queued edits.
   await whenIdle();
   try {
-    const words = captionWords || null;
+    const { maxWords, maxChars } = captionLimits(captionWords);
     const job = captions
-      ? await api.startCaptions(model, language, captions, words, words ? SHORT_CAPTION_CHARS : null, clipIds, epoch)
+      ? await api.startCaptions(model, language, captions, maxWords, maxChars, clipIds, epoch)
       : await api.startTranscript(model, language, refresh, epoch);
     asked.set(job, { captions, refresh, clipIds, epoch });
   } catch (e) {

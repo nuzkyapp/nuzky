@@ -1185,11 +1185,14 @@ export function presetOver(preset: TextStyle, style: TextStyle, unit: number): T
 /** The captions track `trackId`, or the captions of the speech. */
 const captionTrack = (project: Project, trackId?: string) => (trackId ? project.tracks.find((t) => t.id === trackId) : project.tracks.find(isSpeechCaptionTrack));
 
-/** The edits that give every caption of the track the look, made for 1080p, its style as `presetOver` puts it and its animations. */
-export function captionLookCmds(project: Project, look: CaptionLook, trackId?: string): EditCmd[] | null {
+/**
+ * The edits that give every caption of the track the look, made for 1080p, its style as `presetOver` puts it and its
+ * animations; with `only`, the captions it keeps alone.
+ */
+export function captionLookCmds(project: Project, look: CaptionLook, trackId?: string, only?: (clip: Clip) => boolean): EditCmd[] | null {
   return (
     captionTrack(project, trackId)?.clips.flatMap((c): EditCmd[] => {
-      if (c.content.type !== "text") return [];
+      if (c.content.type !== "text" || (only && !only(c))) return [];
       return [
         { type: "updateClip", clipId: c.id, style: presetOver(look.style, c.content.style, canvasUnit(project.canvas)) },
         { type: "setAnimation", clipId: c.id, slot: "in", animation: look.animIn },

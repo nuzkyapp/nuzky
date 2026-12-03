@@ -1,4 +1,4 @@
-import { useState, type CSSProperties } from "react";
+import { useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Ban, Blend, ChevronsDown, ChevronsLeft, ChevronsRight, ChevronsUp, Droplet, Moon, RotateCw, Sun, Trash2, ZoomIn, ZoomOut, type LucideIcon } from "lucide-react";
 import { LIMITS } from "../../lib/limits";
@@ -6,7 +6,8 @@ import { DEFAULT_TRANSITION_US, TRANSITIONS } from "../../lib/presets";
 import { deleteSelection, editClip, mainClips, transitionTarget, useEditor, type Cut } from "../../lib/store";
 import { US, formatTime } from "../../lib/time";
 import type { TransitionKind } from "../../lib/types";
-import { Button, PresetTile, Slider } from "../ui";
+import { Button, PictureGrid, PresetTile, Slider } from "../ui";
+import type { TileSource } from "../../lib/tiles";
 import { useKeyLabels } from "../../lib/keys";
 
 export const TRANSITION_ICONS: Record<TransitionKind, LucideIcon> = {
@@ -27,55 +28,8 @@ export const TRANSITION_ICONS: Record<TransitionKind, LucideIcon> = {
   blur: Droplet,
 };
 
-/** Animation names per layer, defined in index.css. */
-const MOTION: Record<TransitionKind, { a?: string; b: string; flash?: string }> = {
-  dissolve: { b: "t-dissolve-b" },
-  fadeBlack: { b: "t-swap-b", flash: "#000" },
-  fadeWhite: { b: "t-swap-b", flash: "#fff" },
-  slideLeft: { a: "t-slide-left-a", b: "t-slide-left-b" },
-  slideRight: { a: "t-slide-right-a", b: "t-slide-right-b" },
-  slideUp: { a: "t-slide-up-a", b: "t-slide-up-b" },
-  slideDown: { a: "t-slide-down-a", b: "t-slide-down-b" },
-  zoomIn: { a: "t-zoom-a", b: "t-zoom-b" },
-  zoomOut: { b: "t-zoom-out-b" },
-  wipeLeft: { b: "t-wipe-b" },
-  wipeRight: { b: "t-wipe-right-b" },
-  wipeUp: { b: "t-wipe-up-b" },
-  wipeDown: { b: "t-wipe-down-b" },
-  spin: { a: "t-spin-a", b: "t-spin-b" },
-  blur: { a: "t-blur-a", b: "t-blur-b" },
-};
-
-function layer(url: string | null | undefined, fallback: string): CSSProperties {
-  return url ? { backgroundImage: `url(${url})`, backgroundSize: "cover", backgroundPosition: "center" } : { background: fallback };
-}
-
-/** The two clips around the cut, playing the transition between them. */
-function TransitionPreview({ kind, a, b }: { kind: TransitionKind; a?: string | null; b?: string | null }) {
-  const m = MOTION[kind];
-  return (
-    <span className="absolute inset-0 overflow-hidden">
-      <span className={`absolute inset-0 ${m.a ? "pv" : ""}`} style={{ ...layer(a, "var(--color-clip-video)"), animationName: m.a }} />
-      <span className="pv absolute inset-0" style={{ ...layer(b, "var(--color-clip-title)"), animationName: m.b }} />
-      {m.flash && <span className="pv absolute inset-0" style={{ background: m.flash, animationName: "t-flash" }} />}
-    </span>
-  );
-}
-
-/** Thumbnails of the clips before and after the cut. */
-function useCutThumbs(cut: Cut | null): [string | null, string | null] {
-  return useEditor(
-    useShallow((s): [string | null, string | null] => {
-      const clips = s.snap ? mainClips(s.snap.project) : [];
-      const i = cut ? clips.findIndex((c) => c.id === cut.clipId) : -1;
-      const thumb = (k: number) => {
-        const c = clips[k]?.content;
-        return c?.type === "media" ? (s.thumbs[c.assetId] ?? null) : null;
-      };
-      return i > 0 ? [thumb(i - 1), thumb(i)] : [null, null];
-    }),
-  );
-}
+/** A transition tile plays its transition with this much of each clip around it, so the change reads as one. */
+const AROUND_US = 400_000;
 
 /** Longest transition the cut allows: 2 s, and no longer than the shorter neighbouring clip. */
 function useMaxTransitionUs(clipId: string) {
@@ -102,9 +56,21 @@ function TransitionEditor({ cut }: { cut: Cut }) {
   const edit = useEditor((s) => s.edit);
   const selectCut = useEditor((s) => s.selectCut);
   const [defaultUs, setDefaultUs] = useState(DEFAULT_TRANSITION_US);
-  const [a, b] = useCutThumbs(cut);
   const maxUs = useMaxTransitionUs(cut.clipId);
   const durationUs = cut.transition?.durationUs ?? Math.min(defaultUs, maxUs);
+  const epoch = useEditor((s) => s.snap?.sessionEpoch);
+  const revision = useEditor((s) => s.snap?.revision);
+  // The cut with the transition, drawn half way through it, where the engine centres it on the cut, and playing it.
+  const picture = (kind: TransitionKind): TileSource => ({
+    key: `transition ${epoch} ${revision} ${cut.clipId} ${kind} ${durationUs}`,
+    scene: () => ({
+      type: "edits",
+      cmds: [{ type: "setTransition", clipId: cut.clipId, transition: { kind, durationUs } }],
+      atUs: cut.atUs,
+      fromUs: cut.atUs - durationUs / 2 - AROUND_US,
+      untilUs: cut.atUs + durationUs / 2 + AROUND_US,
+    }),
+  });
 
   const apply = (kind: TransitionKind | null) => {
     edit({ type: "setTransition", clipId: cut.clipId, transition: kind ? { kind, durationUs } : null });
@@ -117,18 +83,16 @@ function TransitionEditor({ cut }: { cut: Cut }) {
 
   return (
     <div className="flex flex-col gap-3">
-      <div className="grid grid-cols-[repeat(auto-fill,minmax(84px,1fr))] gap-2">
-        <PresetTile label="None" selected={!cut.transition} onClick={() => apply(null)} title="No transition (hard cut)">
+      <PictureGrid dense>
+        <PresetTile label="None" selected={!cut.transition} onClick={() => apply(null)} title="No transition (hard cut)" canvas>
           <span className="absolute inset-0 flex items-center justify-center text-muted">
             <Ban size={18} />
           </span>
         </PresetTile>
         {TRANSITIONS.map((t) => (
-          <PresetTile key={t.kind} label={t.label} selected={cut.transition?.kind === t.kind} onClick={() => apply(t.kind)}>
-            <TransitionPreview kind={t.kind} a={a} b={b} />
-          </PresetTile>
+          <PresetTile key={t.kind} label={t.label} selected={cut.transition?.kind === t.kind} onClick={() => apply(t.kind)} picture={picture(t.kind)} />
         ))}
-      </div>
+      </PictureGrid>
       <DurationSlider valueUs={durationUs} maxUs={maxUs} onChange={setDuration} title={cut.transition ? undefined : "Duration for the transition you pick next"} />
     </div>
   );

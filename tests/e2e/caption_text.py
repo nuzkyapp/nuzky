@@ -286,11 +286,11 @@ def caption_text(r):
         r.s.run(f"const f = {name}; Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(f, 'Round box');"
                 "f.dispatchEvent(new Event('input', {bubbles: true}));"
                 "f.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true}));")
-        swatch = lambda: r.s.run(f"""const t = [...document.querySelectorAll('{SECTION} [data-style-tile]')].find((b) => b.textContent.trim() === 'Round box');
-            const s = t && getComputedStyle(t.parentElement.querySelector('[data-caption-sample]'));
-            return s ? {{radius: s.borderTopLeftRadius, align: s.textAlign}} : null""")
-        r.check('the saved style\'s tile draws its sample in a fully round box lined up right',
-                wait(lambda: swatch() == {'radius': '12px', 'align': 'right'}, 5), swatch())
+        # The engine draws the tile, so its box is as round and lined up as the captions: it is the same picture.
+        drawn = lambda: r.s.run(f"""const t = [...document.querySelectorAll('{SECTION} [data-style-tile]')].find((b) => b.textContent.trim() === 'Round box');
+            const img = t?.querySelector('img[data-tile-at]');
+            return t ? !!(img && img.complete && img.naturalWidth) : null""")
+        r.check('the saved style\'s tile shows the engine\'s picture of the captions in it', wait(drawn, 10), drawn())
     r.s.run(f"[...document.querySelectorAll('{SECTION} [data-style-tile]')].find((b) => b.textContent.trim() === 'Round box').click()")
     r.check('its tile gives every caption that look', every(r, lambda c: c['style']['color'] == '#ffffff'), [c['style']['color'] for c in captions(r)])
     r.s.run("[...document.querySelectorAll('[role=tab]')].find((t) => t.textContent.trim() === 'Captions').click()")

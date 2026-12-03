@@ -85,7 +85,8 @@ function ClipInspector({ clip, kind, asset, music, chosen, onChoose }: { clip: C
     <>
       <InspectorHeader icon={KIND_ICON[kind]} title={title} detail={detail} tone={kind} />
       <TabBar group="clip" label="Clip settings" className="mx-3 mb-1" tabs={tabs} value={tab} onChange={(id) => onChoose({ ...chosen, [kind]: id })} />
-      <TabPanel group="clip" id={tab} className="scroll-shown min-h-0 flex-1 overflow-y-auto">
+      {/* A tab of its own scroll, so another tab opens at its top rather than where the last one was scrolled to. */}
+      <TabPanel key={tab} group="clip" id={tab} className="scroll-shown min-h-0 flex-1 overflow-y-auto">
         <AiLock>
           {(tab === "video" || tab === "transform") && <TransformSection clip={clip} asset={asset} caption={kind === "caption"} fold={tab === "video"} follow={asset?.kind === "video"} />}
           {tab === "video" && c.type === "media" && (
