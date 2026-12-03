@@ -231,6 +231,10 @@ impl State {
 
     /// What another Nuzky window saved since, so no window writes back a choice the person changed in another.
     fn reload(&mut self) {
+        // Choices that could not be read at start stay off until Nuzky starts again, even once the file reads.
+        if self.unreadable {
+            return;
+        }
         let saved = std::fs::read(self.dir.join("settings.json")).ok();
         if let Some(mut saved) = saved.and_then(|json| serde_json::from_slice::<Settings>(&json).ok()) {
             if uuid::Uuid::parse_str(&saved.install).is_err() {
