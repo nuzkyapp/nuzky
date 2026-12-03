@@ -10,11 +10,19 @@ type Frame = { buf: ArrayBuffer; due: number; playing: boolean };
  * Receives rendered frames from an engine and paints them; `onFrame` gets each one's time and the generation of the
  * transport it was drawn in (`Transport.generation`), which a seek, pause or play changes. A paused frame paints on
  * the next display frame. A playing frame comes ahead of its time and paints on the display frame nearest to when it
- * is due, so frames stay on screen equally long however unevenly they took to draw and arrive.
+ * is due, so frames stay on screen equally long however unevenly they took to draw and arrive. `onPixels`, while
+ * given, gets each painted frame's pixels.
  */
-export function useFrameStream(url: string, canvas: React.RefObject<HTMLCanvasElement | null>, onFrame: (t: number, playing: boolean, generation: number) => void) {
+export function useFrameStream(
+  url: string,
+  canvas: React.RefObject<HTMLCanvasElement | null>,
+  onFrame: (t: number, playing: boolean, generation: number) => void,
+  onPixels?: (pixels: Uint8ClampedArray, width: number, height: number, playing: boolean) => void,
+) {
   const frame = useRef(onFrame);
   frame.current = onFrame;
+  const pixels = useRef(onPixels);
+  pixels.current = onPixels;
   const [connected, setConnected] = useState(false);
   useEffect(() => {
     if (!url) return;
@@ -47,7 +55,9 @@ export function useFrameStream(url: string, canvas: React.RefObject<HTMLCanvasEl
         el.height = h;
       }
       // Opaque: frames have no transparency, and an opaque canvas needs no blending with what is behind it.
-      el.getContext("2d", { alpha: false })?.putImageData(new ImageData(new Uint8ClampedArray(buf, HEADER, w * h * 4), w, h), 0, 0);
+      const data = new Uint8ClampedArray(buf, HEADER, w * h * 4);
+      el.getContext("2d", { alpha: false })?.putImageData(new ImageData(data, w, h), 0, 0);
+      pixels.current?.(data, w, h, playing);
       // The time of the frame on screen. After a seek the previous frame stays a moment; the UI flows wait for this.
       el.dataset.us = String(t);
       // How many frames this canvas has shown, so a frame drawn after a change can be told from one drawn before it.
