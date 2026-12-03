@@ -203,7 +203,8 @@ function AdjustRows({ found, coalesce }: { found: Found[]; coalesce: string }) {
 const speedOf = (clip: Clip) => (clip.content.type === "media" ? clip.content.speed : 1);
 
 function SpeedRows({ found, coalesce }: { found: Found[]; coalesce: string }) {
-  const ids = found.map((f) => f.clip.id);
+  // Main-track clips first: the clips over them follow their speed, then take the typed one.
+  const ids = [...found].sort((a, b) => Number(b.track.id === "main") - Number(a.track.id === "main")).map((f) => f.clip.id);
   const s = shared(found.map((f) => speedOf(f.clip)));
   const edit = useEditor((st) => st.edit);
   const speed = (v: number) => Math.round(v * 100) / 100;
