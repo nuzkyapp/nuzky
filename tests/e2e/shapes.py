@@ -9,7 +9,7 @@ import json, subprocess, time
 import numpy as np
 from PIL import Image
 
-from e2e.harness import CLI, Bridge, changed_share, flow, preview_crop, preview_rect, wait
+from e2e.harness import CLI, Bridge, changed_share, flow, preview_crop, preview_rect, unfold, wait
 from e2e.layout import resize
 
 AT_US = 1_000_000
@@ -24,6 +24,18 @@ COLOR = """const input = document.querySelector(`input[type=color][aria-label="$
 Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, arguments[1]);
 input.dispatchEvent(new Event('input', {bubbles: true})); return true;"""
 KINDS = ['rectangle', 'roundedRectangle', 'ellipse', 'arrow', 'line']
+SELECTION = 'return window.__nuzky.store.getState().selection'
+# A click on the preview at a share of the frame's width and height.
+CLICK_AT = """const o = document.querySelector('[data-testid="layer-overlay"]'); const b = o.getBoundingClientRect();
+const x = b.left + arguments[0] * b.width, y = b.top + arguments[1] * b.height;
+const e = (type) => new PointerEvent(type, {bubbles: true, button: 0, clientX: x, clientY: y, pointerId: 1});
+o.dispatchEvent(e('pointerdown')); window.dispatchEvent(e('pointerup')); return true;"""
+# Drags a handle of the selection box `arguments[1]` px to the right.
+DRAG_X = """const h = document.querySelector(`[data-handle="${arguments[0]}"]`); if (!h) return false;
+const b = h.getBoundingClientRect(); const x = b.left + b.width / 2, y = b.top + b.height / 2;
+const at = (type, dx) => new PointerEvent(type, {bubbles: true, button: 0, clientX: x + dx, clientY: y, pointerId: 1});
+h.dispatchEvent(at('pointerdown', 0)); window.dispatchEvent(at('pointermove', arguments[1])); window.dispatchEvent(at('pointerup', arguments[1]));
+return true;"""
 
 
 def project(r):
@@ -104,8 +116,9 @@ def shapes_flow(r):
     r.s.run(CLICK, '#text-tab-shapes')
     tiles = wait(lambda: r.s.run("return [...document.querySelectorAll('[data-shape]')].map((b) => b.dataset.shape)"), 5)
     r.check('the Shapes tab offers a rectangle, a rounded rectangle, an ellipse, an arrow and a line', tiles == KINDS, tiles)
-    names = r.s.run("return [...document.querySelectorAll('[data-shape]')].map((b) => b.textContent.trim())")
-    r.check('each tile is named under its drawing', names == ['Rectangle', 'Rounded rectangle', 'Ellipse', 'Arrow', 'Line'], names)
+    names = r.s.run("return [...document.querySelectorAll('[data-shape]')].map((b) => b.getAttribute('aria-label'))")
+    r.check('each tile says what it adds', names == ['Add a rectangle', 'Add a rounded rectangle', 'Add an ellipse', 'Add an arrow', 'Add a line'], names)
+    time.sleep(0.5)  # The tabs' plates slide over.
     r.shot('shapes-tab')
 
     # A red arrow on a white picture, as the user of #469 wanted instead of the white sticker.
@@ -201,6 +214,14 @@ def shapes_flow(r):
     r.key('z', ctrlKey=True)
     r.check('one undo takes the stretch back', wait(lambda: shape(r, ellipse['id'])['content']['style']['height'] == 420, 5))
 
+    # A click outside the ellipse's curve, in the corner of its box, reaches the picture below it; inside, the ellipse.
+    main = project(r)['tracks'][0]['clips'][0]['id']
+    select(r, [])
+    r.s.run(CLICK_AT, 60 / 1920, 350 / 1080)
+    r.check('a click in the corner of the ellipse\'s box selects the picture below', wait(lambda: r.s.run(SELECTION) == [main], 5), r.s.run(SELECTION))
+    r.s.run(CLICK_AT, 100 / 1920, 540 / 1080)
+    r.check('a click inside its curve selects the ellipse', wait(lambda: r.s.run(SELECTION) == [ellipse['id']], 5), r.s.run(SELECTION))
+
     # A rounded rectangle, its corners from the inspector.
     r.seek(AT_US)
     select(r, [])
@@ -223,6 +244,20 @@ def shapes_flow(r):
     time.sleep(1.5)  # The preview draws the moved frame and the tab's plate slides over.
     r.shot('rounded-rectangle-inspector')
 
+    # Cropped by a quarter on the left, stretched by its right bar: what shows of its left edge stays put.
+    unfold(r, 'Crop')
+    r.s.run(NUMBER, 'Crop left', '25')
+    wait(lambda: (shape(r, rounded['id'])['content']['transform'].get('crop') or {}).get('left') == 0.25, 5)
+    before = wait(lambda: (b := bounds(r, rounded['id'])) and abs(b['frame'][1][0] - b['frame'][0][0] - 540) < 1 and b['corners'][0][0] > b['frame'][0][0] + 100 and b, 5)
+    r.check('the cropped rectangle has a bar on its right edge', r.s.run(DRAG_X, 'stretch-right', 40))
+    after = wait(lambda: (b := bounds(r, rounded['id'])) and b['corners'] != before['corners'] and b, 5)
+    r.check('stretching it keeps its visible left edge where it was', before and after and abs(after['corners'][0][0] - before['corners'][0][0]) < 1.5,
+            before and after and (before['corners'], after['corners']))
+    r.key('z', ctrlKey=True)
+    r.key('z', ctrlKey=True)
+    r.check('two undos take the stretch and the crop back', wait(lambda: not shape(r, rounded['id'])['content']['transform'].get('crop')
+                                                            and shape(r, rounded['id'])['content']['style']['width'] == 540, 5))
+
     # Under the AI lock the tiles add nothing; an agent adds a shape with apply_edits and the app shows it at once.
     bridge = Bridge(r, r.saved_project())
     try:
@@ -232,6 +267,8 @@ def shapes_flow(r):
         r.s.run(CLICK, '#text-tab-shapes')
         r.check('the tiles are disabled with the reason', wait(lambda: r.s.run(
             "const b = document.querySelector('[data-shape=\"line\"]'); return b?.getAttribute('aria-disabled') === 'true' && !!b.title"), 5))
+        time.sleep(0.5)
+        r.shot('shapes-locked')
         count = len(shapes(r))
         r.s.run(CLICK, '[data-shape="line"]')
         time.sleep(1)
@@ -244,6 +281,13 @@ def shapes_flow(r):
                 done)
     finally:
         bridge.close()
+
+    # The line is a few pixels thick on screen, yet a click 6 px beside it still selects it.
+    line = done['select'][0]
+    select(r, [])
+    off = 6 * 1080 / preview_rect(r)['height']
+    r.s.run(CLICK_AT, 960 / 1920, (918 + off) / 1080)
+    r.check('a click 6 px beside a thin line selects it', wait(lambda: r.s.run(SELECTION) == [line], 5), r.s.run(SELECTION))
 
     # A 4K export draws every shape as the renderer does for the preview, sharp at the export's own size.
     select(r, [])

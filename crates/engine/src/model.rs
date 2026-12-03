@@ -906,8 +906,8 @@ pub struct ShapeStyle {
     pub radius: f32,
 }
 
-/// The largest side of a shape, as a share of the canvas's longer side, and its widest outline in pixels of a 1080p
-/// picture.
+/// The largest side of a shape, in the canvas's shorter sides, which a new resolution scales shapes by, and its widest
+/// outline in pixels of a 1080p picture.
 pub const MAX_SHAPE_SIDE: f32 = 4.0;
 pub const MAX_SHAPE_STROKE: f32 = 100.0;
 
@@ -934,7 +934,7 @@ impl ShapeStyle {
     /// what the renderer draws.
     pub fn bounded(&self, kind: ShapeKind, canvas: &Canvas) -> Self {
         let finite = |value: f32, fallback: f32| if value.is_finite() { value } else { fallback };
-        let side = MAX_SHAPE_SIDE * canvas.width.max(canvas.height).max(1) as f32;
+        let side = MAX_SHAPE_SIDE * canvas.width.min(canvas.height).max(1) as f32;
         let height = if kind.is_line() { 0.0 } else { finite(self.height, 1.0).clamp(1.0, side) };
         let thinnest = if kind.is_line() { 1.0 } else { 0.0 };
         Self {
@@ -1816,7 +1816,7 @@ mod tests {
         assert!(!serde_json::to_string(&ShapeStyle::new(ShapeKind::Rectangle, &canvas)).unwrap().contains("radius"));
 
         // A file that skipped validation draws within bounds: no fill or corners where none draw, a line at least a
-        // pixel thick, nothing larger than four canvases.
+        // pixel thick, no side longer than four times the canvas's shorter side.
         let wild = ShapeStyle {
             width: f32::NAN,
             height: 1e9,
@@ -1828,7 +1828,7 @@ mod tests {
         let line = wild.bounded(ShapeKind::Line, &canvas);
         assert_eq!((line.width, line.height, line.fill, line.stroke_width, line.radius), (1.0, 0.0, None, 1.0, 0.0));
         let rounded = wild.bounded(ShapeKind::RoundedRectangle, &canvas);
-        assert_eq!((rounded.height, rounded.stroke_width, rounded.radius), (MAX_SHAPE_SIDE * 1920.0, 0.0, 1.0));
+        assert_eq!((rounded.height, rounded.stroke_width, rounded.radius), (MAX_SHAPE_SIDE * 1080.0, 0.0, 1.0));
         assert_eq!(
             ShapeStyle::new(ShapeKind::Ellipse, &canvas).bounded(ShapeKind::Ellipse, &canvas),
             ShapeStyle::new(ShapeKind::Ellipse, &canvas)

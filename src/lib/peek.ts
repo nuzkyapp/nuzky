@@ -1,6 +1,6 @@
 import { ADJUST_ROWS, FILTERS, sameAdjust } from "./presets";
 import { ownTransform } from "./keyframes";
-import { shapeName } from "./shapes";
+import { aShape } from "./shapes";
 import { isCaptionTrack, projectDuration } from "./store";
 import { formatDuration, formatTime } from "./time";
 import type { Clip, ClipContent, Project, Transform } from "./types";
@@ -23,7 +23,7 @@ function clipName(project: Project, clip: Clip) {
   const c = clip.content;
   if (c.type === "text") return `“${c.text.length > 24 ? `${c.text.slice(0, 23)}…` : c.text}”`;
   if (c.type === "adjustment") return "an adjustment layer";
-  if (c.type === "shape") return `a ${shapeName(c.kind).toLowerCase()}`;
+  if (c.type === "shape") return aShape(c.kind);
   return project.assets.find((a) => a.id === c.assetId)?.name ?? "a clip";
 }
 

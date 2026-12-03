@@ -11,6 +11,12 @@ export const SHAPES: { kind: ShapeKind; name: string }[] = [
 
 export const shapeName = (kind: ShapeKind) => SHAPES.find((s) => s.kind === kind)?.name ?? "Shape";
 
+/** "an ellipse", "a rounded rectangle". */
+export const aShape = (kind: ShapeKind) => {
+  const name = shapeName(kind).toLowerCase();
+  return `${/^[aeiou]/.test(name) ? "an" : "a"} ${name}`;
+};
+
 /** A line or an arrow: one colour and a thickness, its height set by them. */
 export const isLine = (kind: ShapeKind) => kind === "arrow" || kind === "line";
 

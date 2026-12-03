@@ -282,8 +282,10 @@ fn vector(layer_uv: vec2<f32>, visible: f32) -> vec4<f32> {
         var d = 0.0;
         if kind < 4.5 {
             let head = max(layer.vector_half.zw, vec2<f32>(1e-3));
-            // The shaft ends inside the head, so no seam shows between them.
-            let shaft = segment_distance(p, tail, vec2<f32>(max(half.x - head.x * 0.5, tail.x), 0.0)) - r;
+            // The shaft ends flat inside the head, so no seam shows between them and nothing passes the tip, however
+            // short and thick the arrow.
+            let front = half.x - head.x * 0.5;
+            let shaft = max(segment_distance(p, tail, vec2<f32>(max(front, tail.x), 0.0)) - r, p.x - front);
             let tip = triangle_distance(vec2<f32>(p.y, half.x - p.x), vec2<f32>(head.y, head.x));
             d = min(shaft, tip);
         } else {

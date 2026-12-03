@@ -2,7 +2,7 @@ import { useEffect } from "react";
 import { TEXT_GROUPS, canvasUnit, scaleStyle } from "../../lib/presets";
 import { addSticker, loadCatalog, loadThumbs, thumbKey, useStickers, type TextTab as Tab } from "../../lib/stickers";
 import { api } from "../../lib/api";
-import { SHAPES } from "../../lib/shapes";
+import { SHAPES, aShape } from "../../lib/shapes";
 import { addShape, aiLocked, endPreview, enqueue, previewHandlers, showPastEntry, useEditor } from "../../lib/store";
 import type { EditCmd, Project, ShapeKind, Snapshot, StickerItem, TextPreset } from "../../lib/types";
 import { AnimatedSwatch, TabBar, TabPanel, TextSwatch, gridKeys, lockedProps, useLockReason } from "../ui";
@@ -133,7 +133,7 @@ function Stickers() {
 function ShapeDrawing({ kind }: { kind: ShapeKind }) {
   const line = { stroke: SHAPE_COLOR, strokeWidth: 4, fill: "none", strokeLinecap: "round" as const };
   return (
-    <svg viewBox="0 0 100 64" className="h-12 w-[75px]" aria-hidden>
+    <svg viewBox="0 0 100 64" className="w-[72%]" aria-hidden>
       {kind === "rectangle" && <rect x={14} y={12} width={72} height={40} {...line} strokeLinecap="butt" />}
       {kind === "roundedRectangle" && <rect x={14} y={12} width={72} height={40} rx={10} {...line} />}
       {kind === "ellipse" && <ellipse cx={50} cy={32} rx={34} ry={22} {...line} />}
@@ -154,22 +154,20 @@ const SHAPE_COLOR = "#ff453a";
 function Shapes() {
   const lock = useLockReason();
   return (
-    <div onKeyDown={gridKeys("[data-shape]")} className="scroll-shown grid grid-cols-[repeat(auto-fill,minmax(100px,1fr))] content-start gap-x-2 gap-y-3 overflow-y-auto px-3.5 pt-1 pb-6">
+    <div onKeyDown={gridKeys("[data-shape]")} className="grid grid-cols-[repeat(auto-fill,minmax(72px,1fr))] content-start gap-2 overflow-y-auto px-3.5 pt-1 pb-3.5">
       {SHAPES.map((s, i) => (
         <button
           key={s.kind}
           type="button"
           data-shape={s.kind}
           tabIndex={i === 0 ? 0 : -1}
-          title={lock ?? `Add a ${s.name.toLowerCase()} at the playhead`}
+          aria-label={`Add ${aShape(s.kind)}`}
+          title={`Add ${aShape(s.kind)} at the playhead`}
           onClick={() => void addShape(s.kind)}
           {...lockedProps(lock)}
-          className="group flex min-w-0 flex-col gap-1.5 text-left aria-disabled:cursor-not-allowed aria-disabled:opacity-40"
+          className="flex aspect-square min-w-0 items-center justify-center rounded-[10px] border border-white/[.08] bg-white/[.06] transition-colors duration-[120ms] ease-out hover:border-white/30 aria-disabled:cursor-not-allowed aria-disabled:opacity-40 aria-disabled:hover:border-white/[.08]"
         >
-          <span className="flex h-20 w-full items-center justify-center rounded-[10px] border border-white/[.08] bg-white/[.06] transition-colors duration-[120ms] ease-out group-hover:border-white/30 group-aria-disabled:group-hover:border-white/[.08]">
-            <ShapeDrawing kind={s.kind} />
-          </span>
-          <span className="truncate text-[11px] text-muted">{s.name}</span>
+          <ShapeDrawing kind={s.kind} />
         </button>
       ))}
     </div>

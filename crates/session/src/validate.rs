@@ -571,7 +571,7 @@ fn validate_clip(project: &Project, clip: &Clip, kind: TrackKind) -> Result<()> 
             ensure!(kind == TrackKind::Video, "INVALID_PROJECT: shape {} must be on a video track", clip.id);
             ensure!(
                 *style == style.bounded(*shape_kind, &project.canvas),
-                "INVALID_PROJECT: shape {} needs a size from 1 px up to {MAX_SHAPE_SIDE} times the canvas, an outline up \
+                "INVALID_PROJECT: shape {} needs a size from 1 px up to {MAX_SHAPE_SIDE} times the canvas's shorter side, an outline up \
                  to {MAX_SHAPE_STROKE} px of a 1080p picture, at least 1 px on a line or an arrow, no fill on them, and \
                  corners from 0 to 1 on a rounded rectangle only",
                 clip.id
@@ -700,6 +700,38 @@ mod tests {
         edit::EditCmd,
         model::{Adjust, Asset},
     };
+
+    #[test]
+    fn the_largest_shape_stays_valid_on_every_canvas_and_a_wrong_one_is_refused() {
+        use nuzky_engine::model::{ShapeKind, ShapeStyle};
+        let mut project = Project::new("shapes");
+        let set =
+            |width, height| EditCmd::SetCanvas { width, height, background: None, background_blur: None, fps: None };
+        project.apply(set(1920, 1080)).unwrap();
+        let huge = ShapeStyle { width: 1e6, height: 1e6, ..ShapeStyle::new(ShapeKind::Ellipse, &project.canvas) };
+        let add = |style| EditCmd::AddShape {
+            start_us: 0,
+            duration_us: None,
+            kind: ShapeKind::Ellipse,
+            style,
+            transform: None,
+        };
+        project.apply(add(Some(huge))).unwrap();
+        validate(&project).unwrap();
+        // A square or vertical format keeps the shorter side, which the largest shape is measured in.
+        for (width, height) in [(1080, 1080), (1080, 1920), (3840, 2160), (640, 360), (1920, 1080)] {
+            project.apply(set(width, height)).unwrap();
+            validate(&project).unwrap_or_else(|e| panic!("{width}×{height}: {e}"));
+        }
+        let mut wrong = |change: &dyn Fn(&mut ShapeStyle)| {
+            let mut p = project.clone();
+            let ClipContent::Shape { style, .. } = &mut p.tracks[1].clips[0].content else { panic!() };
+            change(style);
+            validate(&p).unwrap_err().to_string()
+        };
+        assert!(wrong(&|s| s.fill = Some("red".into())).contains("INVALID_COLOR"));
+        assert!(wrong(&|s| s.radius = 0.5).contains("corners from 0 to 1 on a rounded rectangle only"));
+    }
 
     #[test]
     fn text_styles_require_finite_canvas_relative_bounds() {

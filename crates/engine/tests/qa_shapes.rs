@@ -128,6 +128,20 @@ fn fills_corners_lines_and_arrows_take_their_colours() {
 }
 
 #[test]
+fn a_short_thick_arrow_still_ends_in_a_point() {
+    // 480 px long and 40 px thick, scaled to a tenth: 48 px long with its line thicker than its head is wide.
+    let mut p = white(1920, 1080);
+    add(&mut p, ShapeKind::Arrow, outline(480.0, 0.0, "#ff0000", 40.0), at(0.0, 0.0, 0.1));
+    let frame = Renderer::new().unwrap().render(&p, 0, 1920, 1080, Wait::Exact, false).unwrap();
+    let red = |x: u32, y: u32| pixel(&frame, 1920, x, y)[1] < 128;
+    let tall = |x: u32| (500..580).filter(|&y| red(x, y)).count();
+    // The tip is at x 984: two pixels before it the arrow is about two pixels high, not the round end of its line.
+    assert!(tall(982) <= 4, "two pixels before the tip the arrow is {} px high", tall(982));
+    assert!((38..=42).contains(&tall(962)), "the line is {} px thick", tall(962));
+    assert!(!(985..1000).any(|x| red(x, 540)), "nothing passes the tip");
+}
+
+#[test]
 fn the_export_draws_shapes_as_the_preview_does() {
     if !available() {
         return;

@@ -24,6 +24,8 @@ const HANDLE = 10;
 const CROP_BAR = 18;
 const ROTATE_GAP = 26;
 const SNAP_SCREEN_PX = 6;
+/** A layer thinner than this on screen, such as a line, still catches a click this wide. */
+const MIN_HIT = 20;
 
 /** Convex quad test: the point is on the same side of every edge. */
 function inQuad(p: Pt, q: Pt[]) {
@@ -58,10 +60,29 @@ export function alongQuad(q: Pt[], p: Pt): Pt {
   return [along(q[1]), along(q[3])];
 }
 
-/** The corner radius of a video or image, as a share of half its shorter visible side. */
+/** The corner radius of a video, an image or a rounded rectangle, as a share of half its shorter visible side. */
 function shapeRadius(project: Project, clipId: string) {
   const content = findClip(project, clipId)?.clip.content;
+  if (content?.type === "shape") return content.kind === "roundedRectangle" ? (content.style.radius ?? 0) : 0;
   return content?.type === "media" ? (content.shape?.radius ?? 0) : 0;
+}
+
+/** An ellipse fills its whole box: as a mask of the box, so a click outside its curve reaches the layer below. */
+const ELLIPSE: Mask = { kind: "circle", x: 0, y: 0, width: 1, height: 1, rotation: 0, feather: 0 };
+
+/** The quad made at least `min` across each way about its centre, so a thin line can be clicked. */
+function widened(q: Pt[], min: number): Pt[] {
+  const grow = (a: Pt, b: Pt): Pt => {
+    const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    if (len >= min) return [0, 0];
+    // A box with no length at all has no direction to grow in.
+    const k = len > 1e-6 ? (min - len) / 2 / len : 0;
+    return [(b[0] - a[0]) * k, (b[1] - a[1]) * k];
+  };
+  const [w, h] = [grow(q[0], q[1]), grow(q[0], q[3])];
+  const sx = [-1, 1, 1, -1];
+  const sy = [-1, -1, 1, 1];
+  return q.map(([x, y], i): Pt => [x + sx[i] * w[0] + sy[i] * h[0], y + sx[i] * w[1] + sy[i] * h[1]]);
 }
 
 /** Whether `p` is inside a quad with rounded corners, so a click beside a circle reaches the layer below. */
@@ -215,6 +236,8 @@ export interface LayerSource {
   stretch?: (id: string, size: Partial<ShapeSize>, patch: Partial<Transform>, key: string) => Promise<unknown>;
   /** Corner radius as a share of half the shorter visible side, so a click beside a circle reaches the layer below. */
   radius: (id: string) => number;
+  /** An ellipse, so a click outside its curve reaches the layer below. */
+  ellipse?: (id: string) => boolean;
   /** While the AI edits, a click still selects but nothing moves. */
   locked: () => boolean;
   /** The box hides, e.g. while the video plays. */
@@ -293,6 +316,10 @@ export function LayerOverlay({ width, height, bleed }: { width: number; height: 
       );
     },
     radius: (id) => shapeRadius(project(), id),
+    ellipse: (id) => {
+      const c = findClip(project(), id)?.clip.content;
+      return c?.type === "shape" && c.kind === "ellipse";
+    },
     locked: () => !!useEditor.getState().aiRun,
     hidden: playing,
   };
@@ -355,23 +382,33 @@ export function LayerBox({ width, height, bleed, source }: { width: number; heig
       t.rotation = Math.round(rot * 10) / 10;
       corners = g.corners.map((q) => rotateAbout(q, pivot, t.rotation - g.base.rotation));
     } else if (g.shape) {
-      // The dragged edge follows the pointer along the shape's own axis and the edge across from it stays put.
+      // The dragged visible edge follows the pointer along the shape's own axis and the visible edge across from it
+      // stays put. The whole shape grows by `f`, its crop keeping its shares, so it moves by `shift` of its old size.
       const edge = g.mode as Edge;
       const across = edge === "left" || edge === "right";
       const [[u, v], [u0, v0]] = [alongQuad(g.frame, p), alongQuad(g.frame, g.start)];
       const sign = edge === "right" || edge === "bottom" ? 1 : -1;
       const axis: Pt = across ? [g.frame[1][0] - g.frame[0][0], g.frame[1][1] - g.frame[0][1]] : [g.frame[3][0] - g.frame[0][0], g.frame[3][1] - g.frame[0][1]];
-      const { from, to } = EDGE_CORNERS.find((e) => e.edge === edge)!;
-      const stretched = (f: number) => g.frame.map(([x, y], i): Pt => (i === from || i === to ? [x + sign * (f - 1) * axis[0], y + sign * (f - 1) * axis[1]] : [x, y]));
       const crop = g.base.crop ?? NO_CROP;
-      vel = g.corners.map((_, i): Pt => (i === from || i === to ? [sign * axis[0], sign * axis[1]] : [0, 0]));
-      let f = 1 + sign * (across ? u - u0 : v - v0);
+      const [near, far] = across ? [crop.left, crop.right] : [crop.top, crop.bottom];
+      const shown = Math.max(1e-6, 1 - near - far);
+      const anchor = sign > 0 ? near : far;
+      const shift = (f: number) => sign * (f - 1) * (0.5 - anchor);
+      // Corners on the axis's start side and on its end side move by the shift less and plus half the growth.
+      const end = across ? [1, 2] : [2, 3];
+      const stretched = (f: number) => g.frame.map(([x, y], i): Pt => {
+        const by = shift(f) + ((end.includes(i) ? 1 : -1) * (f - 1)) / 2;
+        return [x + by * axis[0], y + by * axis[1]];
+      });
+      const { from, to } = EDGE_CORNERS.find((e) => e.edge === edge)!;
+      vel = g.corners.map((_, i): Pt => (i === from || i === to ? [sign * shown * axis[0], sign * shown * axis[1]] : [0, 0]));
+      let f = 1 + (sign * (across ? u - u0 : v - v0)) / shown;
       f += snapBy(cropQuad(stretched(f), crop), vel, size, tol, false);
       // At least one canvas pixel, whatever the scale.
       const base = across ? g.shape.width : g.shape.height;
       f = Math.max(1 / base, f);
-      t.x = g.base.x + (sign * (f - 1) * axis[0]) / 2 / canvas.width;
-      t.y = g.base.y + (sign * (f - 1) * axis[1]) / 2 / canvas.height;
+      t.x = g.base.x + (shift(f) * axis[0]) / canvas.width;
+      t.y = g.base.y + (shift(f) * axis[1]) / canvas.height;
       corners = cropQuad(stretched(f), crop);
       const length = Math.round(base * f);
       return { patch: { x: t.x, y: t.y }, size: across ? { width: length } : { height: length }, corners, guides: guidesOf(corners, vel, size, false) };
@@ -482,7 +519,13 @@ export function LayerBox({ width, height, bleed, source }: { width: number; heig
     const p = toCanvas(down.clientX, down.clientY);
     const hit = [...list]
       .reverse()
-      .find((b) => inQuad(p, b.corners as Pt[]) && inRounded(p, b.corners as Pt[], at.radius(b.clipId)) && inMask(p, b.frame as Pt[], at.transform(b.clipId)?.mask));
+      .find(
+        (b) =>
+          inQuad(p, widened(b.corners as Pt[], MIN_HIT / k)) &&
+          inRounded(p, b.corners as Pt[], at.radius(b.clipId)) &&
+          inMask(p, b.frame as Pt[], at.transform(b.clipId)?.mask) &&
+          inMask(p, b.frame as Pt[], at.ellipse?.(b.clipId) ? ELLIPSE : null),
+      );
     if (!hit) {
       at.select(null);
       return;
