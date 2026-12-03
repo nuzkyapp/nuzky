@@ -16,7 +16,7 @@ use base64::Engine as _;
 use nuzky_analysis::CaptionGrouping;
 use nuzky_engine::edit::{CaptionPreset, EditCmd, TimeRange};
 use nuzky_engine::export::frame_time_us;
-use nuzky_engine::model::{Animation, AssetKind, ClipContent, Project, TextStyle, Transform};
+use nuzky_engine::model::{Animation, AssetKind, ClipContent, Project, TextStyle, Thumbnail, Transform};
 use nuzky_engine::speech::TimelineWord;
 use nuzky_engine::{Pending, Renderer, Wait};
 use nuzky_mcp::transcript;
@@ -42,8 +42,14 @@ pub struct TileLook {
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum TileScene {
     /// The project with `cmds` applied, as clicking the tile would leave it, at `at_us`; pointed at, it plays from
-    /// `from_us` to `until_us`.
+    /// `from_us` to `until_us`, sped up to 4 s when longer. A setAnimation for the clip `added` goes to the clip the
+    /// command before it added, as a new text's animations do.
     Edits { cmds: Vec<EditCmd>, at_us: i64, from_us: i64, until_us: i64 },
+    /// As `Edits`, over the sample video filling a project of the canvas, whose clip is `sample`: a look's tile while
+    /// there is no clip of the user's to show it on.
+    Sample { cmds: Vec<EditCmd>, at_us: i64, from_us: i64, until_us: i64 },
+    /// The cover with `draft` in place of its cover of that format, as the cover's export draws it.
+    Cover { draft: Thumbnail },
     /// The captions in `look` Generate would make with these limits, over the clips `clip_ids` or the whole video,
     /// at the one said at `at_us` or next; the sample video and its words when the project has no picture or no
     /// transcript.
@@ -89,6 +95,9 @@ const MOTION_FPS: u32 = 15;
 const CAPTIONS_MOTION_US: i64 = 3_000_000;
 /// Where the sample video's tile is: "spotlight effect", the first words long enough to show a style.
 const SAMPLE_AT_US: i64 = 590_000;
+/// The sample video's clip in a `Sample` scene, and the clip a command before added in an `Edits` scene.
+const SAMPLE_CLIP: &str = "sample";
+const ADDED_CLIP: &str = "added";
 /// About 40 MB of pictures are kept.
 const KEPT_BYTES: usize = 40_000_000;
 const IDLE: Duration = Duration::from_secs(30);
@@ -175,6 +184,7 @@ fn spawn_worker() -> Sender<Job> {
                 Ok(job) => job,
                 Err(RecvTimeoutError::Timeout) => {
                     worker.renderer = None;
+                    worker.covers = None;
                     continue;
                 }
                 Err(RecvTimeoutError::Disconnected) => break,
@@ -220,42 +230,116 @@ struct Worker {
     keys: Option<(String, Vec<bool>)>,
     /// When the renderer last failed to start, so the tiles after it do not each wait for it to fail again.
     failed: Option<Instant>,
+    /// The renderer of cover tiles, the one the cover editor uses, which keeps the cover's frame between them.
+    covers: Option<crate::cover::Covers>,
+    /// The LUT library's files when the last tiles were drawn.
+    luts: Vec<std::ffi::OsString>,
 }
 
 impl Worker {
     fn job(&mut self, job: &Job) -> Vec<Option<TileFrame>> {
-        // Person outlines made since a frame was drawn change it, as they do the preview's.
+        // Person outlines made since a frame was drawn change it, as they do the preview's, and so does a LUT imported or
+        // moved to the Trash.
         let waiting: usize = nuzky_engine::matte::missing(&job.cache, &job.project).iter().map(|(_, c)| c.len()).sum();
-        let base = hash(&(serde_json::to_vec(&job.project).unwrap_or_default(), waiting));
+        let luts = luts();
+        if luts != self.luts {
+            // The cover's renderer keeps the frame it drew, LUTs and all.
+            self.covers = None;
+            self.luts.clone_from(&luts);
+        }
+        let base = hash(&(serde_json::to_vec(&job.project).unwrap_or_default(), waiting, luts));
         let mut words: HashMap<Option<Vec<String>>, Option<Words>> = HashMap::new();
-        job.requests
-            .iter()
-            .map(|request| {
-                let request = request.as_ref()?;
-                let shot = match &request.scene {
-                    TileScene::Edits { cmds, at_us, from_us, until_us } => {
-                        edits_shot(&job.project, base, cmds, *at_us, (*from_us, *until_us))
-                    }
-                    TileScene::Captions { look, at_us, max_words, max_chars, clip_ids } => {
-                        let words = words
-                            .entry(clip_ids.clone())
-                            .or_insert_with(|| {
-                                self.words(&job.project, base, &job.store, &job.cache, clip_ids.as_deref())
-                                    .inspect_err(|e| log::warn!("No words for caption tiles: {e:#}"))
-                                    .ok()
-                            })
-                            .as_ref();
-                        words.context("no words").and_then(|words| {
-                            let grouping = crate::jobs::grouping(*max_words, *max_chars);
-                            captions_shot(words, look, *at_us, grouping, clip_ids.as_deref())
+        let mut sample: Option<Option<(Project, u64)>> = None;
+        let mut frames = Vec::with_capacity(job.requests.len());
+        for request in &job.requests {
+            let Some(request) = request else {
+                frames.push(None);
+                continue;
+            };
+            let shot = match &request.scene {
+                TileScene::Edits { cmds, at_us, from_us, until_us } => {
+                    edits_shot(&job.project, base, cmds, *at_us, (*from_us, *until_us))
+                }
+                TileScene::Sample { cmds, at_us, from_us, until_us } => sample
+                    .get_or_insert_with(|| {
+                        sample_scene(&job.project, &job.store)
+                            .inspect_err(|e| log::warn!("No sample video for tiles: {e:#}"))
+                            .ok()
+                    })
+                    .as_ref()
+                    .context("no sample video")
+                    .and_then(|(scene, seed)| edits_shot(scene, *seed, cmds, *at_us, (*from_us, *until_us))),
+                TileScene::Captions { look, at_us, max_words, max_chars, clip_ids } => {
+                    let words = words
+                        .entry(clip_ids.clone())
+                        .or_insert_with(|| {
+                            self.words(&job.project, base, &job.store, &job.cache, clip_ids.as_deref())
+                                .inspect_err(|e| log::warn!("No words for caption tiles: {e:#}"))
+                                .ok()
                         })
-                    }
-                };
+                        .as_ref();
+                    words.context("no words").and_then(|words| {
+                        let grouping = crate::jobs::grouping(*max_words, *max_chars);
+                        captions_shot(words, look, *at_us, grouping, clip_ids.as_deref())
+                    })
+                }
+                TileScene::Cover { draft } => {
+                    frames.push(
+                        self.cover(&job.project, base, draft, request.width, &job.cache)
+                            .inspect_err(|e| log::warn!("A cover tile cannot be drawn: {e:#}"))
+                            .ok(),
+                    );
+                    continue;
+                }
+            };
+            frames.push(
                 shot.and_then(|shot| self.picture(&shot, request.width, job.motion, &job.cache))
                     .inspect_err(|e| log::warn!("A tile picture cannot be drawn: {e:#}"))
-                    .ok()
-            })
-            .collect()
+                    .ok(),
+            );
+        }
+        frames
+    }
+
+    /// The cover with `draft` in its place, drawn by the cover's renderer as its export draws it; still, also pointed
+    /// at. Not kept while the person it cuts out is not found yet, so it shows them once they are.
+    fn cover(
+        &mut self,
+        project: &Project,
+        base: u64,
+        draft: &Thumbnail,
+        width: u32,
+        cache: &Path,
+    ) -> Result<TileFrame> {
+        let (fw, fh) = draft.format.size();
+        let width = width.clamp(32, MAX_SIDE).min(MAX_SIDE * fw / fh.max(1));
+        let key = hash(&("cover", base, serde_json::to_vec(draft).unwrap_or_default(), width));
+        if let Some(kept) = self.kept.get(&key) {
+            return Ok(kept.clone());
+        }
+        let mut project = project.clone();
+        project.thumbnails.retain(|t| t.format != draft.format);
+        project.thumbnails.push(draft.clone());
+        nuzky_session::validate(&project)?;
+        let covers = self.covers.get_or_insert_default();
+        let drawn = catch_unwind(AssertUnwindSafe(|| covers.view(&project, draft.format, width, true, cache)));
+        let (view, rgba) = drawn.unwrap_or_else(|_| {
+            self.covers = None;
+            Err(anyhow!("the cover renderer failed"))
+        })?;
+        let jpeg = nuzky_engine::thumbnail::jpeg(&rgba, view.width, view.height, 3)?;
+        let frame = TileFrame {
+            url: format!("data:image/jpeg;base64,{}", base64::engine::general_purpose::STANDARD.encode(jpeg)),
+            at_us: draft.time_us,
+            width: view.width,
+            height: view.height,
+            frames: 1,
+            fps: 0.0,
+        };
+        if !view.mask_missing {
+            self.keep(key, frame.clone());
+        }
+        Ok(frame)
     }
 
     /// The project's words when it has a picture and Generate would caption it from transcripts already there, over
@@ -337,7 +421,8 @@ impl Worker {
         }
         let renderer = self.renderer.as_mut().expect("the renderer was just made");
         let project = &shot.project;
-        let times = if motion { motion_times(project, shot.from_us, shot.until_us) } else { vec![shot.at_us] };
+        let (times, fps) =
+            if motion { motion_times(project, shot.from_us, shot.until_us) } else { (vec![shot.at_us], 0.0) };
         let count = times.len() as u32;
         let mut sprite = vec![0; (w * count * h * 4) as usize];
         let row = w as usize * 4;
@@ -351,7 +436,6 @@ impl Worker {
         // Many small pictures side by side take a lower quality than one picture alone.
         let quality = if motion { 6 } else { 3 };
         let jpeg = nuzky_engine::thumbnail::jpeg(&sprite, w * count, h, quality)?;
-        let fps = if motion { project.canvas.fps.max(1) as f32 / step(project) as f32 } else { 0.0 };
         Ok(TileFrame {
             url: format!("data:image/jpeg;base64,{}", base64::engine::general_purpose::STANDARD.encode(jpeg)),
             at_us: shot.at_us,
@@ -374,6 +458,14 @@ impl Worker {
             }
         }
     }
+}
+
+/// The files of the LUT library, which name their contents.
+fn luts() -> Vec<std::ffi::OsString> {
+    let dir = nuzky_engine::color::luts_dir().and_then(|dir| std::fs::read_dir(dir).ok());
+    let mut names: Vec<_> = dir.into_iter().flatten().filter_map(|e| e.ok().map(|e| e.file_name())).collect();
+    names.sort();
+    names
 }
 
 fn hash(value: &impl Hash) -> u64 {
@@ -410,22 +502,43 @@ fn step(project: &Project) -> u64 {
     (project.canvas.fps.max(1) as u64).div_ceil(MOTION_FPS as u64).max(1)
 }
 
-/// The export's frames a tile plays from `from_us` to `until_us`, at most `MAX_MOTION_US` of them.
-fn motion_times(project: &Project, from_us: i64, until_us: i64) -> Vec<i64> {
+/// The export's frames a tile plays from `from_us` to `until_us`, and how many a second: about `MOTION_FPS`, or for a
+/// stretch longer than `MAX_MOTION_US`, as a Motion preset's whole clip, as many spread over all of it, so it plays
+/// sped up in that time.
+fn motion_times(project: &Project, from_us: i64, until_us: i64) -> (Vec<i64>, f32) {
     let fps = project.canvas.fps.max(1);
     let end = project.duration_us().max(1);
     let from = from_us.clamp(0, end - 1);
-    let until = until_us.clamp(from, (from + MAX_MOTION_US).min(end));
+    let until = until_us.clamp(from, end);
     let first = frame_from(from, fps);
+    if until - from > MAX_MOTION_US {
+        let count = (MAX_MOTION_US * MOTION_FPS as i64 / 1_000_000) as u64;
+        let last = frame_from(until, fps).saturating_sub(1).max(first);
+        let mut frames: Vec<u64> = (0..count).map(|i| first + (last - first) * i / (count - 1)).collect();
+        frames.dedup();
+        let rate = frames.len() as f32 * 1e6 / MAX_MOTION_US as f32;
+        return (frames.into_iter().map(|n| frame_time_us(n, fps)).collect(), rate);
+    }
     let times: Vec<i64> =
         (first..).step_by(step(project) as usize).map(|n| frame_time_us(n, fps)).take_while(|&t| t < until).collect();
-    if times.is_empty() { vec![on_frame(project, from)] } else { times }
+    let rate = fps as f32 / step(project) as f32;
+    (if times.is_empty() { vec![on_frame(project, from)] } else { times }, rate)
 }
 
 fn edits_shot(base: &Project, seed: u64, cmds: &[EditCmd], at_us: i64, window: (i64, i64)) -> Result<Shot> {
     let mut project = base.clone();
     let applied = catch_unwind(AssertUnwindSafe(|| {
-        cmds.iter().cloned().try_for_each(|cmd| project.apply(cmd).map(drop))?;
+        let mut added: Option<String> = None;
+        for mut cmd in cmds.iter().cloned() {
+            if let (EditCmd::SetAnimation { clip_id, .. }, Some(id)) = (&mut cmd, &added)
+                && clip_id == ADDED_CLIP
+            {
+                clip_id.clone_from(id);
+            }
+            if let Some(id) = project.apply(cmd)?.select.into_iter().next() {
+                added = Some(id);
+            }
+        }
         nuzky_session::validate(&project)
     }));
     match applied {
@@ -447,6 +560,14 @@ fn has_picture(project: &Project) -> bool {
 
 /// The sample video filling a project of `project`'s canvas, with its words.
 fn sample_words(project: &Project, store: &TranscriptStore) -> Result<Words> {
+    let (scene, seed) = sample_scene(project, store)?;
+    let derived = transcript::derive(&scene, store)?;
+    let keys = nuzky_analysis::key_words(&derived.words, &vec![Default::default(); derived.words.len()]);
+    Ok(Words { project: scene, words: derived.words, keys, at_us: Some(SAMPLE_AT_US), ranges: None, seed })
+}
+
+/// The sample video filling a project of `project`'s canvas as its clip `SAMPLE_CLIP`, with a key of what it shows.
+fn sample_scene(project: &Project, store: &TranscriptStore) -> Result<(Project, u64)> {
     static ASSET: Mutex<Option<nuzky_engine::model::Asset>> = Mutex::new(None);
     let asset = {
         let mut kept = ASSET.lock().unwrap();
@@ -467,16 +588,17 @@ fn sample_words(project: &Project, store: &TranscriptStore) -> Result<Words> {
     scene.apply(EditCmd::AddAssets { assets: vec![asset.clone()] })?;
     let added = scene.apply(EditCmd::AddClip { asset_id: asset.id.clone(), start_us: Some(0), track_id: None })?;
     let clip_id = added.select.first().context("the sample clip was not added")?.clone();
+    // A name the tile's edits can give before the clip exists; the scene is the tile's own and never saved.
+    let clip = scene.tracks.iter_mut().flat_map(|t| &mut t.clips).find(|c| c.id == clip_id);
+    clip.context("the sample clip was not added")?.id = SAMPLE_CLIP.into();
     let fill: EditCmd = serde_json::from_value(serde_json::json!({
         "type": "updateClip",
-        "clipId": clip_id,
+        "clipId": SAMPLE_CLIP,
         "transform": Transform { scale: cover, ..Transform::default() },
     }))?;
     scene.apply(fill)?;
-    let derived = transcript::derive(&scene, store)?;
-    let keys = nuzky_analysis::key_words(&derived.words, &vec![Default::default(); derived.words.len()]);
     let seed = hash(&("sample", serde_json::to_vec(&scene.canvas).unwrap_or_default(), &asset.path));
-    Ok(Words { project: scene, words: derived.words, keys, at_us: Some(SAMPLE_AT_US), ranges: None, seed })
+    Ok((scene, seed))
 }
 
 /// The captions Generate would make, all of them so they group as Generate groups them, keeping only those the tile
@@ -570,16 +692,37 @@ mod tests {
         .unwrap();
         project.apply(text).unwrap();
         let end = project.duration_us();
-        let times = motion_times(&project, 0, 1_000_000.min(end));
-        assert_eq!(step(&project), 2);
+        let (times, fps) = motion_times(&project, 0, 1_000_000.min(end));
+        assert_eq!((step(&project), fps), (2, 15.0));
         assert!(times.iter().all(|&t| t < end));
         assert_eq!(times[..3], [frame_time_us(0, 30), frame_time_us(2, 30), frame_time_us(4, 30)]);
         project.canvas.fps = 60;
         assert_eq!(step(&project), 4);
         assert_eq!(
-            motion_times(&project, 0, 10_000_000).len() as i64,
+            motion_times(&project, 0, 10_000_000).0.len() as i64,
             (end.min(MAX_MOTION_US) * 15 + 999_999) / 1_000_000
         );
+    }
+
+    #[test]
+    fn a_stretch_longer_than_a_tile_plays_is_spread_over_its_time() {
+        let mut project = Project::new("tiles");
+        project.canvas.fps = 30;
+        let text: EditCmd = serde_json::from_value(serde_json::json!({
+            "type": "addText", "startUs": 27_000_000, "text": "Hi", "style": {"fontSize": 80, "color": "#ffffff"}
+        }))
+        .unwrap();
+        project.apply(text).unwrap();
+        let (times, fps) = motion_times(&project, 1_000_000, 31_000_000);
+        // 60 frames over the 29 s up to the end, played in 4 s: the move from start to end, not its first 4 s.
+        assert_eq!((times.len(), fps), (60, 15.0));
+        assert_eq!(times[0], frame_time_us(30, 30));
+        assert_eq!(*times.last().unwrap(), frame_time_us(899, 30));
+        assert!(times.windows(2).all(|w| w[0] < w[1]));
+        // At 1 fps 5 s has five frames, each played once.
+        project.canvas.fps = 1;
+        let (times, fps) = motion_times(&project, 0, 5_000_000);
+        assert_eq!((times.len(), fps), (5, 1.25));
     }
 
     #[test]

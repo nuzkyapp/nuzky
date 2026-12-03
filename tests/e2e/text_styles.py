@@ -108,9 +108,13 @@ def text_styles(r):
     r.check('the Text tab lists 30 styles in the groups Basic, Outline, Shadow, Glow, Box, Bold and Animated',
             listed and [n for n, _ in listed] == ['Basic', 'Outline', 'Shadow', 'Glow', 'Box', 'Bold', 'Animated']
             and sum(c for _, c in listed) == 30, listed)
+    pictured = ("return [...document.querySelectorAll(`" + LIBRARY + " [data-text-preset]`)]"
+                ".filter((b) => { const i = b.querySelector('img[data-tile-at]'); return i && i.complete && i.naturalWidth; }).length")
     for width, height, suffix in ((1024, 640, '-1024'), (1440, 900, '')):
         window(r, width, height)
-        whole(r, f'at {width} px every style\'s text fits its tile in the Text tab', f'{LIBRARY} [data-text-preset] > span:first-child .truncate')
+        r.check(f'at {width} px every style\'s tile shows the engine\'s picture of its text', wait(lambda: r.s.run(pictured) == 30, 30),
+                r.s.run(pictured))
+        whole(r, f'at {width} px every style\'s name fits its tile in the Text tab', f'{LIBRARY} [data-text-preset] > span.truncate')
         r.shot(f'library{suffix}')
     time.sleep(1)
     before = r.s.run(REVISION)

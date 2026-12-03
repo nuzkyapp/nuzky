@@ -1,5 +1,6 @@
 import hashlib, json, subprocess, time
 
+from e2e.caption_style_tiles import image
 from e2e.harness import CLI, ROOT, export, flow, preview_crop, preview_rect, press, wait, webdriver
 
 WIDTH, HEIGHT = 360, 640
@@ -19,9 +20,10 @@ ALERT = f"const a = {SECTION}.querySelector('[role=alert]'); return a ? a.textCo
 INSPECTOR = "const s = [...document.querySelectorAll('aside[aria-label=Inspector] section')].find((s) => s.querySelector('h3')?.textContent === 'Log and LUT'); return s ? s.innerText : null"
 TOGGLE = """const b = [...document.querySelectorAll('section[aria-label=Preview] button')].find((b) => b.querySelector('.lucide-square-split-horizontal'));
 if (!b) return null; if (arguments[0]) b.click(); return b.getAttribute('aria-pressed') === 'true'"""
-# The tile's picture, inside its border.
-TILE_RECT = f"""const b = [...{SECTION}.querySelectorAll('button[aria-pressed]')].find((b) => b.textContent.trim() === arguments[1]).querySelector('span').getBoundingClientRect();
-return {{left: b.left + 3, top: b.top + 3, width: b.width - 6, height: b.height - 6, viewport: window.innerWidth}};"""
+# A split tile's two pictures, the engine's frames of the clip as it starts and with the tile's look, once both are drawn.
+PICTURES = f"""const b = [...{SECTION}.querySelectorAll('button[aria-pressed]')].find((b) => b.textContent.trim() === arguments[1]);
+const imgs = b ? [...b.querySelectorAll('img[data-tile-at]')] : [];
+return imgs.length === 2 && imgs.every((i) => i.complete && i.naturalWidth) ? imgs.map((i) => i.src) : null"""
 
 
 def apple_log_video(work):
@@ -108,19 +110,12 @@ def log_lut(r):
     r.check('Log footage offers the phones and common cameras, with Show all for the rest',
             shown == ['Apple Log', 'Apple Log 2', 'Xiaomi Log', 'S-Log3 Cine', 'Canon Log 3', 'V-Log'], shown)
 
-    # The tile's bottom right half is the clip converted, the top left half as recorded.
-    def tile_halves(name, section, label):
-        r.shot(name)
-        crop = preview_crop(r.work / f'{name}.png', r.s.run(TILE_RECT, section, label))
-        w, h = crop.size
-        px = crop.load()
-        upper = [px[x, y] for y in range(h) for x in range(w) if x / w + y / h < 0.75]
-        lower = [px[x, y] for y in range(h) for x in range(w) if x / w + y / h > 1.25]
-        sat = lambda pixels: sum(max(p) - min(p) for p in pixels) / len(pixels)
-        return sat(upper), sat(lower)
-
-    halves = wait(lambda: (h := tile_halves('log-tiles', 'Log footage', 'Apple Log')) and h[1] > h[0] + 8 and h, 10) or tile_halves('log-tiles', 'Log footage', 'Apple Log')
-    r.check('the Apple Log tile shows the clip flat top left and converted bottom right', halves[1] > halves[0] + 8, halves)
+    # The tile's top left half is the clip as recorded, its bottom right half converted, as the preview turns it below.
+    pictures = wait(lambda: r.s.run(PICTURES, 'Log footage', 'Apple Log'), 20, 0.2)
+    halves = pictures and [stats(image(url)) for url in pictures]
+    r.check('the Apple Log tile shows the clip flat top left and converted bottom right',
+            halves and halves[1]['saturation'] > halves[0]['saturation'] * 1.6 and halves[1]['contrast'] > halves[0]['contrast'] * 1.3, halves)
+    r.shot('log-tiles')
 
     r.s.run(CLICK, 'Log footage', 'Apple Log')
     r.check('one click on Apple Log converts the clip', wait(lambda: content().get('log') == 'appleLog', 5), content().get('log'))

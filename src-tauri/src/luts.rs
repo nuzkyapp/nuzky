@@ -2,18 +2,15 @@
 //! of its bytes, so a project names a LUT by an id that is never a path. `index.json` keeps the names they were
 //! imported under, in the order they were imported.
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::Mutex;
 
-use base64::Engine as _;
-use nuzky_engine::color::{self, Lut3d};
-use nuzky_engine::model::LogProfile;
+use nuzky_engine::color;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Manager};
 
-use crate::{AppState, CmdResult, err, thumbs};
+use crate::{AppState, CmdResult, err};
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct LutInfo {
@@ -115,77 +112,6 @@ pub async fn remove_lut(app: AppHandle, id: String) -> CmdResult<()> {
     .map_err(err)?;
     redraw(&app);
     removed
-}
-
-/// A look a Filters tile shows: a log profile, then a LUT of the library at a strength.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Look {
-    #[serde(default)]
-    log: LogProfile,
-    lut: Option<String>,
-    #[serde(default = "full")]
-    strength: f32,
-}
-
-fn full() -> f32 {
-    1.0
-}
-
-/// Each LUT read once: an id names the bytes of its file.
-fn cached(dir: &Path, id: &str) -> Option<Arc<Lut3d>> {
-    static READ: OnceLock<Mutex<HashMap<String, Arc<Lut3d>>>> = OnceLock::new();
-    let read = READ.get_or_init(Default::default);
-    if let Some(lut) = read.lock().unwrap().get(id) {
-        return Some(lut.clone());
-    }
-    let lut = Arc::new(color::read_cube(&color::lut_file(dir, id)?).ok()?);
-    read.lock().unwrap().insert(id.to_owned(), lut.clone());
-    Some(lut)
-}
-
-/// The asset's thumbnail picture in each look, as PNG data URLs, `None` for a look whose LUT is not in the
-/// library; the tiles of the Filters tab show them beside the picture as recorded.
-#[tauri::command]
-pub async fn color_previews(
-    app: AppHandle,
-    asset_id: String,
-    looks: Vec<Look>,
-) -> CmdResult<Option<Vec<Option<String>>>> {
-    let state = app.state::<AppState>();
-    let Some(asset) = state.project()?.asset(&asset_id).cloned() else { return Ok(None) };
-    let cache = state.cache_dir.clone();
-    let dir = color::luts_dir();
-    tauri::async_runtime::spawn_blocking(move || {
-        let Some((rgba, w, h)) = thumbs::frame(&cache, &asset, 120.0, 240).map_err(err)? else { return Ok(None) };
-        let previews = looks
-            .iter()
-            .map(|look| {
-                let lut = match &look.lut {
-                    Some(id) => Some(cached(dir.as_deref()?, id)?),
-                    None => None,
-                };
-                let mut picture = rgba.clone();
-                color::apply_to_rgba(
-                    &mut picture,
-                    look.log,
-                    lut.as_deref().map(|l| (l, look.strength.clamp(0.0, 1.0))),
-                );
-                png_url(&picture, w, h)
-            })
-            .collect();
-        Ok(Some(previews))
-    })
-    .await
-    .map_err(err)?
-}
-
-fn png_url(rgba: &[u8], w: u32, h: u32) -> Option<String> {
-    let mut bytes = Vec::new();
-    let mut encoder = png::Encoder::new(&mut bytes, w, h);
-    encoder.set_color(png::ColorType::Rgba);
-    encoder.write_header().ok()?.write_image_data(rgba).ok()?;
-    Some(format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
 }
 
 #[cfg(test)]

@@ -3,11 +3,8 @@ import { createPortal } from "react-dom";
 import { AlertTriangle, Check, ChevronDown, ChevronRight, ImageOff, Minus, Search, X } from "lucide-react";
 import { followPointer } from "../lib/drag";
 import { chose } from "../lib/exit";
-import { fontCss } from "../lib/fonts";
-import { weightOf } from "../lib/presets";
 import { AI_EDITING, previewHandlers, useAiLocked, type EditInput } from "../lib/store";
 import { reducedMotion, useCanvasRatio, useTilePicture, type TileSource } from "../lib/tiles";
-import type { AnimationKind, TextShadow, TextStyle } from "../lib/types";
 
 type Variant = "primary" | "secondary" | "ghost" | "plain" | "danger" | "bar" | "accent";
 
@@ -1071,8 +1068,19 @@ export function FadeImg({ className = "", onLoad, onError, ...props }: Component
  * Tiles of pictures of the project fill the row, as many as fit at the least width a caption still reads at in the
  * canvas's shape: two in a pane at its default width for a tall or square canvas, one for a wide one.
  */
-export function PictureGrid({ dense = false, children }: { /** Pictures whose whole frame changes, as a transition's, which read smaller: one column more. */ dense?: boolean; children: ReactNode }) {
-  const least = (useCanvasRatio() > 1.25 ? 180 : 112) * (dense ? 0.66 : 1);
+export function PictureGrid({
+  dense = false,
+  ratio,
+  children,
+}: {
+  /** Pictures whose whole frame changes, as a transition's or a filter's, which read smaller: one column more. */
+  dense?: boolean;
+  /** The pictures' width over their height when it is not the canvas's, as a cover's. */
+  ratio?: number;
+  children: ReactNode;
+}) {
+  const canvas = useCanvasRatio();
+  const least = ((ratio ?? canvas) > 1.25 ? 180 : 112) * (dense ? 0.66 : 1);
   return (
     <div className="grid gap-2" style={{ gridTemplateColumns: `repeat(auto-fill, minmax(${least}px, 1fr))` }}>
       {children}
@@ -1085,12 +1093,12 @@ export function PictureGrid({ dense = false, children }: { /** Pictures whose wh
  * the first arrives, then the still, playing its frames while `playing` once they are drawn; a muted mark when it cannot
  * be drawn, as of a missing file.
  */
-export function TilePicture({ source, playing, className = "" }: { source: TileSource | null; playing: boolean; className?: string }) {
+export function TilePicture({ source, playing, ratio, className = "" }: { source: TileSource | null; playing: boolean; ratio?: number; className?: string }) {
   const ref = useRef<HTMLSpanElement>(null);
-  const ratio = useCanvasRatio();
+  const canvas = useCanvasRatio();
   const { still, motion } = useTilePicture(ref, source, playing);
   return (
-    <span ref={ref} className={`relative block w-full overflow-hidden bg-black ${className}`} style={{ aspectRatio: ratio }}>
+    <span ref={ref} className={`relative block w-full overflow-hidden bg-black ${className}`} style={{ aspectRatio: ratio ?? canvas }}>
       {still ? (
         <FadeImg src={still.url} alt="" draggable={false} data-tile-at={still.atUs} className="absolute inset-0 h-full w-full" />
       ) : still === null ? (
@@ -1129,6 +1137,7 @@ export function PresetTile({
   menuItem = false,
   preview,
   canvas = false,
+  ratio,
   picture,
   children,
 }: {
@@ -1147,13 +1156,15 @@ export function PresetTile({
   menuItem?: boolean;
   /** The box takes the canvas's shape, as a picture of the project does. */
   canvas?: boolean;
+  /** The picture's width over its height when it is not the canvas's, as a cover's. */
+  ratio?: number;
   /** A picture of the project drawn by the engine, in the canvas's shape, playing while the tile is pointed at or focused. */
   picture?: TileSource | null;
   children?: ReactNode;
 }) {
   const lock = useLockReason();
   disabled = disabled || !!lock;
-  const ratio = useCanvasRatio();
+  const shape = useCanvasRatio();
   const [playing, setPlaying] = useState(false);
   const shown = previewHandlers(disabled ? null : preview);
   const play = (on: boolean) => picture && setPlaying(on && !reducedMotion.matches);
@@ -1183,12 +1194,12 @@ export function PresetTile({
       className={`group flex min-w-0 flex-col gap-1.5 rounded-[10px] text-left ${menuItem ? "focus-visible:outline-offset-[3px]" : ""} disabled:cursor-not-allowed disabled:opacity-40 aria-disabled:cursor-not-allowed aria-disabled:opacity-40`}
     >
       <span
-        style={canvas && !picture ? { aspectRatio: ratio } : undefined}
+        style={canvas && !picture ? { aspectRatio: ratio ?? shape } : undefined}
         className={`relative block w-full overflow-hidden rounded-[10px] border ${canvas || picture ? "bg-bg" : named ? "h-12 bg-white/[.06]" : short ? "h-9 bg-white/[.06]" : "aspect-[4/3] bg-bg"} ${
           selected ? "border-accent shadow-[0_0_0_1px_var(--color-accent)]" : disabled ? "border-white/[.08]" : "border-white/[.08] group-enabled:group-hover:border-white/30"
         }`}
       >
-        {picture !== undefined && <TilePicture source={picture} playing={playing && !disabled} />}
+        {picture !== undefined && <TilePicture source={picture} playing={playing && !disabled} ratio={ratio} />}
         {children}
         {selected && (
           <span className="absolute right-1 top-1 flex h-4 w-4 items-center justify-center rounded-full bg-accent-strong text-white shadow-[0_1px_2px_rgb(0_0_0/.5)]">
@@ -1313,118 +1324,6 @@ export function Bars({ lit }: { lit: number }) {
       {[5, 8, 11].map((h, i) => (
         <span key={h} className={`w-[3px] rounded-[1px] ${i < lit ? "bg-fg/85" : "bg-white/20"}`} style={{ height: h }} />
       ))}
-    </span>
-  );
-}
-
-const CASE_CSS = { none: undefined, upper: "uppercase", lower: "lowercase", title: "capitalize" } as const;
-
-/** The engine's text shadow in CSS, on text `size` pixels high. */
-function swatchShadow(shadow: TextShadow, size: number) {
-  const angle = (shadow.angle * Math.PI) / 180;
-  const distance = (shadow.distance / 100) * size;
-  const [x, y] = [Math.cos(angle) * distance, -Math.sin(angle) * distance];
-  const alpha = Math.round(Math.min(1, Math.max(0, shadow.opacity)) * 255).toString(16).padStart(2, "0");
-  return `${x.toFixed(2)}px ${y.toFixed(2)}px ${((shadow.blur / 200) * size).toFixed(2)}px ${shadow.color.slice(0, 7)}${alpha}`;
-}
-
-/** A text style in CSS, as the engine draws it, on text `size` pixels high. */
-function swatchCss(style: TextStyle, size: number): CSSProperties {
-  return {
-    fontSize: size,
-    fontFamily: fontCss(style.fontFamily),
-    color: style.color,
-    fontWeight: weightOf(style),
-    background: style.background ?? undefined,
-    // As the engine rounds the box and lines up a label of two lines; without either, the usual look.
-    borderRadius: style.boxRadius !== undefined ? `${style.boxRadius * size}px` : undefined,
-    textAlign: style.align && style.align !== "center" ? style.align : undefined,
-    WebkitTextStroke: style.strokeWidth > 0 ? `${Math.min(2, style.strokeWidth / 4)}px ${style.strokeColor}` : undefined,
-    paintOrder: "stroke fill",
-    textShadow: style.shadow ? swatchShadow(style.shadow, size) : undefined,
-    textTransform: CASE_CSS[style.letterCase ?? "none"],
-    letterSpacing: style.letterSpacing ? `${style.letterSpacing}em` : undefined,
-  };
-}
-
-/** A style preview in the font the engine draws it with. */
-export function TextSwatch({
-  style,
-  label,
-  size = 15,
-  lines = 1,
-  fit = false,
-}: {
-  style: TextStyle;
-  label: string;
-  /** Font size in px. */
-  size?: number;
-  /** A long label wraps onto two. */
-  lines?: 1 | 2;
-  /** Shrinks the label until it fits the width of the nearest `@container`, so a wide style is not cut to "W I …". */
-  fit?: boolean;
-}) {
-  const ref = useRef<HTMLSpanElement>(null);
-  // Font size per px of the label's width, measured as drawn; the size that fits follows from the container's width in CSS.
-  const [perPx, setPerPx] = useState<number | null>(null);
-  const looks = fit ? `${size}|${label}|${JSON.stringify(style)}` : "";
-  useLayoutEffect(() => {
-    const el = ref.current;
-    if (!looks || !el) return;
-    const measure = () => {
-      // WebKit measures a cut label only up to its ellipsis, so an uncut copy gives the label's whole width.
-      const copy = el.cloneNode(true) as HTMLSpanElement;
-      Object.assign(copy.style, { position: "absolute", visibility: "hidden", maxWidth: "none", overflow: "visible", textOverflow: "clip" });
-      el.after(copy);
-      const width = copy.offsetWidth - 8;
-      const px = parseFloat(getComputedStyle(copy).fontSize);
-      copy.remove();
-      if (width <= 0) return;
-      const next = Math.round((px / width) * 1e4) / 1e4;
-      setPerPx((prev) => (prev === next ? prev : next));
-    };
-    measure();
-    const css = getComputedStyle(el);
-    void document.fonts.load(`${css.fontStyle} ${css.fontWeight} ${size}px ${css.fontFamily}`, label).then(measure);
-    document.fonts.addEventListener("loadingdone", measure);
-    return () => document.fonts.removeEventListener("loadingdone", measure);
-  }, [looks, label, size]);
-  // Karaoke styles show the moment a word is spoken: the last word, or the end of a one-word label, lit.
-  // Key words take the first word, or the start of a one-word label.
-  const split = label.lastIndexOf(" ") + 1 || Math.ceil(label.length / 2);
-  const key = style.keywords ? label.indexOf(" ") + 1 || Math.floor(label.length / 2) : 0;
-  return (
-    <span
-      ref={ref}
-      className={`inline-block max-w-full rounded px-1 ${lines === 2 ? "line-clamp-2 text-center leading-[15px]" : "truncate leading-6"}`}
-      style={{
-        ...swatchCss(style, size),
-        // The swatch's own 8 px of padding and a few pixels for rounding stay out of the room the label gets.
-        fontSize: fit && perPx ? `min(${size}px, calc((100cqi - 12px) * ${perPx}))` : size,
-      }}
-    >
-      {key > 0 && <span style={{ color: style.keywords?.color }}>{label.slice(0, Math.min(key, style.highlight ? split : label.length))}</span>}
-      {style.highlight ? (
-        <>
-          {label.slice(key, split)}
-          <span style={{ color: style.highlight }}>{label.slice(Math.max(key, split))}</span>
-        </>
-      ) : (
-        label.slice(key)
-      )}
-    </span>
-  );
-}
-
-/**
- * A text style's preview that plays the entry animation the style brings, in a loop while its button is pointed at or
- * focused; at rest it shows the text fully in.
- */
-export function AnimatedSwatch({ animation, children }: { animation: AnimationKind | null | undefined; children: ReactNode }) {
-  if (!animation) return children;
-  return (
-    <span className={`pv inline-flex max-w-full ${animation === "typewriter" ? "a-typewriter" : ""}`} style={{ animationName: `a-${animation}`, animationDelay: "-0.98s" }}>
-      {children}
     </span>
   );
 }
