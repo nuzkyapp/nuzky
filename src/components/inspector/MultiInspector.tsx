@@ -25,7 +25,7 @@ function facts(project: Project, { clip, track }: Found) {
     sound: c.type === "media" && c.speed !== 0 && (onAudioTrack || !!asset?.hasAudio),
     speed: c.type === "media" && c.speed !== 0 && !c.ramp?.length && asset?.kind !== "image",
     text: c.type === "text",
-    kind: c.type === "text" ? (isCaptionTrack(track) ? "caption" : "text") : c.type === "adjustment" ? "adjustment" : onAudioTrack ? "audio" : (asset?.kind ?? "video"),
+    kind: c.type === "text" ? (isCaptionTrack(track) ? "caption" : "text") : c.type === "adjustment" || c.type === "shape" ? c.type : onAudioTrack ? "audio" : (asset?.kind ?? "video"),
   };
 }
 
@@ -37,7 +37,7 @@ function shared(values: number[]) {
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
 /** Nouns for the selection summary: "2 videos · 3 captions · 1 audio clip". */
-const KIND_NOUNS: Record<string, string> = { video: "video", image: "image", caption: "caption", text: "text clip", audio: "audio clip", adjustment: "adjustment layer" };
+const KIND_NOUNS: Record<string, string> = { video: "video", image: "image", caption: "caption", text: "text clip", audio: "audio clip", adjustment: "adjustment layer", shape: "shape" };
 
 const KEYS = ["x", "y", "scale", "rotation", "opacity"] as const;
 

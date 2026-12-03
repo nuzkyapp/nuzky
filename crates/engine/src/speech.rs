@@ -194,6 +194,7 @@ mod tests {
             background: None,
             log: None,
             lut: None,
+            shape_style: None,
         })
         .unwrap();
         let got = placed(&p, &words);
@@ -325,6 +326,7 @@ mod tests {
             background: None,
             log: None,
             lut: None,
+            shape_style: None,
         })
         .unwrap();
         assert_eq!(speech_layout_key(&p), key);

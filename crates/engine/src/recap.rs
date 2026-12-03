@@ -497,6 +497,7 @@ fn layer(image: Image, [x, y, w, h]: [f32; 4]) -> Layer {
         matte: None,
         effects: Vec::new(),
         color: Default::default(),
+        vector: None,
     }
 }
 

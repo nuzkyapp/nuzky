@@ -62,6 +62,35 @@ const EDGES: { key: keyof Crop; label: string }[] = [
   { key: "bottom", label: "Bottom" },
 ];
 
+/** Left, Right, Top and Bottom, two to a row, at the playhead. */
+export function CropFields({ clip }: { clip: Clip }) {
+  // Plain values, so playback re-renders the fields only when a keyframed crop moves.
+  const crop = useEditor(useShallow((s) => transformAtPlayhead(clip, readoutTime(s)).crop ?? NO_CROP));
+  const setEdge = (edge: keyof Crop, v: number) =>
+    setClipTransform(clip.id, (t) => ({ crop: withEdge(t.crop ?? NO_CROP, edge, v / 100) }), `${clip.id}:crop:${edge}`);
+  return (
+    <div className="grid grid-cols-2 gap-2" role="group" aria-label="Crop">
+      {EDGES.map((e) => (
+        <span key={e.key} className="relative flex items-center">
+          <span aria-hidden className={`pointer-events-none absolute left-2 text-[12px] ${crop[e.key] > 0 ? "text-fg" : "text-muted"}`}>
+            {e.label}
+          </span>
+          <NumberInput label={`Crop ${e.key}`} value={crop[e.key] * 100} min={0} max={95} step={0.5} format={half} onChange={(v) => setEdge(e.key, v)} className="h-7 w-full pr-[18px] pl-14" />
+          <span aria-hidden className="pointer-events-none absolute right-1.5 text-[11px] text-muted">
+            %
+          </span>
+        </span>
+      ))}
+    </div>
+  );
+}
+
+/** Whether the clip's crop cuts anything, at the playhead or in a keyframe. */
+export function useCropped(clip: Clip) {
+  const crop = useEditor(useShallow((s) => transformAtPlayhead(clip, readoutTime(s)).crop ?? NO_CROP));
+  return Object.values(crop).some((v) => v > 0) || clip.keyframes.some((k) => k.transform.crop && Object.values(k.transform.crop).some((v) => v > 0));
+}
+
 export function ShapeSection({ clip, content, asset }: { clip: Clip; content: Media; asset?: Asset }) {
   // Plain values, so playback re-renders the section only when a keyframed crop moves.
   const crop = useEditor(useShallow((s) => transformAtPlayhead(clip, readoutTime(s)).crop ?? NO_CROP));
@@ -70,8 +99,6 @@ export function ShapeSection({ clip, content, asset }: { clip: Clip; content: Me
   const unit = useCanvasUnit();
   const plain = !content.shape && Object.values(crop).every((v) => v === 0) && !clip.keyframes.some((k) => k.transform.crop);
 
-  const setEdge = (edge: keyof Crop, v: number) =>
-    setClipTransform(clip.id, (t) => ({ crop: withEdge(t.crop ?? NO_CROP, edge, v / 100) }), `${clip.id}:crop:${edge}`);
   // Built from the latest confirmed shape, so a second slider never overwrites the first.
   const setShape = (patch: Partial<Shape>, key: string) =>
     editClip(clip.id, (c) => (c.content.type === "media" ? { type: "updateClip", clipId: c.id, shape: { ...NO_SHAPE, ...c.content.shape, ...patch } } : null), `${clip.id}:shape:${key}`);
@@ -93,7 +120,7 @@ export function ShapeSection({ clip, content, asset }: { clip: Clip; content: Me
       return cmds;
     });
   const kind = kindOf(shape.radius);
-  const cropped = Object.values(crop).some((v) => v > 0) || clip.keyframes.some((k) => k.transform.crop && Object.values(k.transform.crop).some((v) => v > 0));
+  const cropped = useCropped(clip);
   const said = summaryOf([kind !== "rectangle" && kind, cropped && "cropped", shape.borderWidth > 0 && "border", shape.shadow > 0 && "shadow"].filter((p): p is string => !!p));
   const fold = useFold("shape", said, said !== "None");
 
@@ -108,19 +135,7 @@ export function ShapeSection({ clip, content, asset }: { clip: Clip; content: Me
       }
     >
       {keyed && <p className="text-[12px] text-muted">The crop follows the transform keyframes</p>}
-      <div className="grid grid-cols-2 gap-2" role="group" aria-label="Crop">
-        {EDGES.map((e) => (
-          <span key={e.key} className="relative flex items-center">
-            <span aria-hidden className={`pointer-events-none absolute left-2 text-[12px] ${crop[e.key] > 0 ? "text-fg" : "text-muted"}`}>
-              {e.label}
-            </span>
-            <NumberInput label={`Crop ${e.key}`} value={crop[e.key] * 100} min={0} max={95} step={0.5} format={half} onChange={(v) => setEdge(e.key, v)} className="h-7 w-full pr-[18px] pl-14" />
-            <span aria-hidden className="pointer-events-none absolute right-1.5 text-[11px] text-muted">
-              %
-            </span>
-          </span>
-        ))}
-      </div>
+      <CropFields clip={clip} />
       <Segmented
         label="Shape"
         value={kind}

@@ -3,7 +3,7 @@ import { api, errorText } from "./api";
 import { aiLocked, enqueue, useEditor } from "./store";
 import type { StickerCatalog, StickerItem } from "./types";
 
-export type TextTab = "text" | "stickers" | "emoji";
+export type TextTab = "text" | "stickers" | "emoji" | "shapes";
 
 /** 0 is the yellow default; 1–5 light to dark, the order of `StickerItem.tones`. */
 export type SkinTone = 0 | 1 | 2 | 3 | 4 | 5;

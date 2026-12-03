@@ -5,7 +5,7 @@ import { closeSource, sourceOpen, toggleSourcePlay } from "./source";
 import { clipOffset, keyframeTolerance, ownTransform, transformAt, upsertKeyframe } from "./keyframes";
 import { canvasUnit, scaleStyle } from "./presets";
 import { US } from "./time";
-import type { Animation, Asset, Background, Clip, CopiedClip, Delivery, EditCmd, Filmstrip, JobEvent, Project, ProjectVersion, Snapshot, ModelQuestion, TextStyle, TimeRange, Track, Transform, Transition, ZoomsApplied } from "./types";
+import type { Animation, Asset, Background, Clip, CopiedClip, Delivery, EditCmd, Filmstrip, JobEvent, Project, ProjectVersion, ShapeKind, Snapshot, ModelQuestion, TextStyle, TimeRange, Track, Transform, Transition, ZoomsApplied } from "./types";
 import type { CaptionLook } from "./speech";
 import { keysOf } from "./keys";
 import { usePreview } from "./preview";
@@ -1093,6 +1093,12 @@ export async function detachAudio(clipIds: string[]) {
   const snap = await edit(clipIds.map((clipId): EditCmd => ({ type: "detachAudio", clipId })));
   const text = clipIds.length === 1 ? "Audio moved to its own track" : `Audio of ${clipIds.length} clips detached`;
   if (snap) toast({ kind: "info", text, action: undoAction(snap) });
+}
+
+/** Adds the shape at the playhead, centred, for 3 s, and selects it, so the inspector shows its Shape tab. */
+export function addShape(kind: ShapeKind) {
+  const { edit, timeUs } = useEditor.getState();
+  return edit({ type: "addShape", startUs: Math.round(timeUs), durationUs: null, kind, style: null, transform: null });
 }
 
 /** Adds an adjustment layer from the playhead for 3 s and selects it, so the inspector shows its Adjust tab. */

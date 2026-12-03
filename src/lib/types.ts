@@ -543,6 +543,11 @@ export type ClipContent = {
   "type": "adjustment",
   adjust: Adjust,
   lut?: Lut,
+} | {
+  "type": "shape",
+  kind: ShapeKind,
+  style: ShapeStyle,
+  transform: Transform,
 };
 
 export type Collection = {
@@ -728,6 +733,13 @@ export type EditCmd = {
   text: string,
   style: TextStyle,
 } | {
+  "type": "addShape",
+  startUs: number,
+  durationUs?: number | null,
+  kind: ShapeKind,
+  style?: ShapeStyle | null,
+  transform?: Transform | null,
+} | {
   "type": "addAdjustment",
   startUs: number,
   durationUs?: number | null,
@@ -851,6 +863,10 @@ export type EditCmd = {
    * library over the clip at a strength from 0 to 1; `{"type": "none"}` removes it.
    */
   lut?: Lut | null,
+  /**
+   * Shape clips: their size, fill, outline and corners, all at once.
+   */
+  shapeStyle?: ShapeStyle | null,
 } | {
   "type": "setAnimation",
   clipId: string,
@@ -1797,6 +1813,37 @@ export type Shape = {
    * A soft shadow under the layer, 0 (none) to 1.
    */
   shadow: number,
+};
+
+export type ShapeKind = "rectangle" | "roundedRectangle" | "ellipse" | "arrow" | "line";
+
+/**
+ * How a shape looks. Sizes are canvas pixels: `width` and `height` before the transform's scale, `stroke_width`
+ * after it, so a shape scaled up keeps its outline. Multiply a 1080-short-side value by min(width, height)/1080.
+ */
+export type ShapeStyle = {
+  width: number,
+  /**
+   * Rectangles and ellipses; a line or an arrow is as high as its thickness and head.
+   */
+  height: number,
+  /**
+   * `#rrggbb` or `#rrggbbaa` inside a rectangle or an ellipse; `None` leaves it see-through.
+   */
+  fill?: string | null,
+  /**
+   * `#rrggbb` or `#rrggbbaa` of the outline, or of the whole line or arrow.
+   */
+  strokeColor: string,
+  /**
+   * The outline inside a rectangle's or an ellipse's edge, 0 for none, or a line's thickness.
+   */
+  strokeWidth: number,
+  /**
+   * A rounded rectangle's corner radius as a share of half its shorter side, 0 to 1; 1 rounds the shorter sides
+   * fully.
+   */
+  radius?: number,
 };
 
 export type SignIn = "signedIn" | "signedOut" | "unknown";

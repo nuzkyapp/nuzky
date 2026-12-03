@@ -2,8 +2,9 @@ import { useEffect } from "react";
 import { TEXT_GROUPS, canvasUnit, scaleStyle } from "../../lib/presets";
 import { addSticker, loadCatalog, loadThumbs, thumbKey, useStickers, type TextTab as Tab } from "../../lib/stickers";
 import { api } from "../../lib/api";
-import { aiLocked, endPreview, enqueue, previewHandlers, showPastEntry, useEditor } from "../../lib/store";
-import type { EditCmd, Project, Snapshot, StickerItem, TextPreset } from "../../lib/types";
+import { SHAPES } from "../../lib/shapes";
+import { addShape, aiLocked, endPreview, enqueue, previewHandlers, showPastEntry, useEditor } from "../../lib/store";
+import type { EditCmd, Project, ShapeKind, Snapshot, StickerItem, TextPreset } from "../../lib/types";
 import { AnimatedSwatch, TabBar, TabPanel, TextSwatch, gridKeys, lockedProps, useLockReason } from "../ui";
 import { EmojiPicker } from "./EmojiPicker";
 
@@ -11,6 +12,7 @@ const TABS: { id: Tab; label: string }[] = [
   { id: "text", label: "Text" },
   { id: "stickers", label: "Stickers" },
   { id: "emoji", label: "Emoji" },
+  { id: "shapes", label: "Shapes" },
 ];
 
 /** Sticker tiles are about 72 px; twice that keeps them sharp on a HiDPI screen. */
@@ -127,6 +129,53 @@ function Stickers() {
   );
 }
 
+/** Each shape as a new one looks: the red of a new shape, outlined, in a 100 × 64 box. */
+function ShapeDrawing({ kind }: { kind: ShapeKind }) {
+  const line = { stroke: SHAPE_COLOR, strokeWidth: 4, fill: "none", strokeLinecap: "round" as const };
+  return (
+    <svg viewBox="0 0 100 64" className="h-12 w-[75px]" aria-hidden>
+      {kind === "rectangle" && <rect x={14} y={12} width={72} height={40} {...line} strokeLinecap="butt" />}
+      {kind === "roundedRectangle" && <rect x={14} y={12} width={72} height={40} rx={10} {...line} />}
+      {kind === "ellipse" && <ellipse cx={50} cy={32} rx={34} ry={22} {...line} />}
+      {kind === "arrow" && (
+        <>
+          <line x1={14} y1={32} x2={74} y2={32} {...line} />
+          <path d="M70 22 L86 32 L70 42 Z" fill={SHAPE_COLOR} />
+        </>
+      )}
+      {kind === "line" && <line x1={16} y1={32} x2={84} y2={32} {...line} />}
+    </svg>
+  );
+}
+
+/** The engine's `SHAPE_COLOR`, which a new shape is drawn in. */
+const SHAPE_COLOR = "#ff453a";
+
+function Shapes() {
+  const lock = useLockReason();
+  return (
+    <div onKeyDown={gridKeys("[data-shape]")} className="scroll-shown grid grid-cols-[repeat(auto-fill,minmax(100px,1fr))] content-start gap-x-2 gap-y-3 overflow-y-auto px-3.5 pt-1 pb-6">
+      {SHAPES.map((s, i) => (
+        <button
+          key={s.kind}
+          type="button"
+          data-shape={s.kind}
+          tabIndex={i === 0 ? 0 : -1}
+          title={lock ?? `Add a ${s.name.toLowerCase()} at the playhead`}
+          onClick={() => void addShape(s.kind)}
+          {...lockedProps(lock)}
+          className="group flex min-w-0 flex-col gap-1.5 text-left aria-disabled:cursor-not-allowed aria-disabled:opacity-40"
+        >
+          <span className="flex h-20 w-full items-center justify-center rounded-[10px] border border-white/[.08] bg-white/[.06] transition-colors duration-[120ms] ease-out group-hover:border-white/30 group-aria-disabled:group-hover:border-white/[.08]">
+            <ShapeDrawing kind={s.kind} />
+          </span>
+          <span className="truncate text-[11px] text-muted">{s.name}</span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
 export function TextTab() {
   const tab = useStickers((s) => s.tab);
   return (
@@ -136,6 +185,7 @@ export function TextTab() {
         {tab === "text" && <TextStyles />}
         {tab === "stickers" && <Stickers />}
         {tab === "emoji" && <EmojiPicker />}
+        {tab === "shapes" && <Shapes />}
       </TabPanel>
     </div>
   );

@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { api } from "../../lib/api";
 import { followPointer } from "../../lib/drag";
 import { NO_CROP } from "../../lib/presets";
-import { findClip, isCaptionTrack, placeCaptions, setClipTransform, transformAtPlayhead, useAiLocked, useEditor } from "../../lib/store";
+import { isLine } from "../../lib/shapes";
+import { editClip, findClip, isCaptionTrack, placeCaptions, setClipTransform, transformAtPlayhead, transformEdit, useAiLocked, useEditor } from "../../lib/store";
 import type { Crop, LayerBounds, Mask, Project, Transform } from "../../lib/types";
 import { withEdge } from "../inspector/ShapeSection";
 import { useStyleUi } from "../inspector/TextSection";
@@ -167,6 +168,8 @@ interface Guides {
 
 interface Gesture {
   mode: Mode;
+  /** The edge bars stretch a shape instead of cropping: its size at the start, which they change. */
+  shape: ShapeSize | null;
   clipId: string;
   base: Transform;
   corners: Pt[];
@@ -174,6 +177,12 @@ interface Gesture {
   frame: Pt[];
   start: Pt;
   key: string;
+}
+
+/** A shape's width and height in canvas pixels before its scale. */
+interface ShapeSize {
+  width: number;
+  height: number;
 }
 
 /**
@@ -199,6 +208,11 @@ export interface LayerSource {
   change: (id: string, patch: Partial<Transform>, key: string) => Promise<unknown>;
   /** Videos and images crop; text does not. */
   croppable: (id: string) => boolean;
+  /** A rectangle or an ellipse, whose edge bars stretch it; its size now. A line or an arrow has none: its corners
+   * make it longer, keeping its thickness. */
+  shape?: (id: string) => ShapeSize | null;
+  /** Gives the shape a new size and moves it by `patch`, so the edge across from the dragged one stays put. */
+  stretch?: (id: string, size: Partial<ShapeSize>, patch: Partial<Transform>, key: string) => Promise<unknown>;
   /** Corner radius as a share of half the shorter visible side, so a click beside a circle reaches the layer below. */
   radius: (id: string) => number;
   /** While the AI edits, a click still selects but nothing moves. */
@@ -210,8 +224,8 @@ export interface LayerSource {
 /**
  * Selection box over the preview frame: click selects the top-most layer under the pointer,
  * dragging moves it, corners scale it, the top handle rotates it (Shift snaps to 15°). On videos and
- * images the bars in the middle of each edge crop that edge. Moving, scaling and cropping snap the box to the edges
- * and middle of the frame.
+ * images the bars in the middle of each edge crop that edge; on shapes they stretch it, keeping its outline as wide.
+ * Moving, scaling, cropping and stretching snap the box to the edges and middle of the frame.
  * Draws nothing while the engine reports no layer bounds.
  *
  * `bleed` is how far the visible preview area reaches past the frame on each side. The box may
@@ -266,6 +280,18 @@ export function LayerOverlay({ width, height, bleed }: { width: number; height: 
       return everyCaption ? placeCaptions(patch, key, found.track.id) : setClipTransform(id, patch, key);
     },
     croppable: (id) => id === selection[0] && media,
+    shape: (id) => {
+      const c = findClip(project(), id)?.clip.content;
+      return c?.type === "shape" && !isLine(c.kind) ? { width: c.style.width, height: c.style.height } : null;
+    },
+    stretch: (id, size, patch, key) => {
+      const timeUs = useEditor.getState().timeUs;
+      return editClip(
+        id,
+        (c, _track, project) => (c.content.type === "shape" ? [{ type: "updateClip", clipId: c.id, shapeStyle: { ...c.content.style, ...size } }, transformEdit(c, project, timeUs, patch)] : null),
+        key,
+      );
+    },
     radius: (id) => shapeRadius(project(), id),
     locked: () => !!useEditor.getState().aiRun,
     hidden: playing,
@@ -294,7 +320,7 @@ export function LayerBox({ width, height, bleed, source }: { width: number; heig
   };
 
   /** Changed transform fields, box and guides for the pointer at `p` during gesture `g`. */
-  const solve = (g: Gesture, p: Pt, shift: boolean): { patch: Partial<Transform>; corners: Pt[]; guides: Guides } => {
+  const solve = (g: Gesture, p: Pt, shift: boolean): { patch: Partial<Transform>; size?: Partial<ShapeSize>; corners: Pt[]; guides: Guides } => {
     // The layer scales and turns about the centre of the whole picture, which a crop moves off the box's centre.
     const pivot = centreOf(g.frame);
     const size: Pt = [canvas.width, canvas.height];
@@ -328,6 +354,27 @@ export function LayerBox({ width, height, bleed, source }: { width: number; heig
       if (shift) rot = Math.round(rot / 15) * 15;
       t.rotation = Math.round(rot * 10) / 10;
       corners = g.corners.map((q) => rotateAbout(q, pivot, t.rotation - g.base.rotation));
+    } else if (g.shape) {
+      // The dragged edge follows the pointer along the shape's own axis and the edge across from it stays put.
+      const edge = g.mode as Edge;
+      const across = edge === "left" || edge === "right";
+      const [[u, v], [u0, v0]] = [alongQuad(g.frame, p), alongQuad(g.frame, g.start)];
+      const sign = edge === "right" || edge === "bottom" ? 1 : -1;
+      const axis: Pt = across ? [g.frame[1][0] - g.frame[0][0], g.frame[1][1] - g.frame[0][1]] : [g.frame[3][0] - g.frame[0][0], g.frame[3][1] - g.frame[0][1]];
+      const { from, to } = EDGE_CORNERS.find((e) => e.edge === edge)!;
+      const stretched = (f: number) => g.frame.map(([x, y], i): Pt => (i === from || i === to ? [x + sign * (f - 1) * axis[0], y + sign * (f - 1) * axis[1]] : [x, y]));
+      const crop = g.base.crop ?? NO_CROP;
+      vel = g.corners.map((_, i): Pt => (i === from || i === to ? [sign * axis[0], sign * axis[1]] : [0, 0]));
+      let f = 1 + sign * (across ? u - u0 : v - v0);
+      f += snapBy(cropQuad(stretched(f), crop), vel, size, tol, false);
+      // At least one canvas pixel, whatever the scale.
+      const base = across ? g.shape.width : g.shape.height;
+      f = Math.max(1 / base, f);
+      t.x = g.base.x + (sign * (f - 1) * axis[0]) / 2 / canvas.width;
+      t.y = g.base.y + (sign * (f - 1) * axis[1]) / 2 / canvas.height;
+      corners = cropQuad(stretched(f), crop);
+      const length = Math.round(base * f);
+      return { patch: { x: t.x, y: t.y }, size: across ? { width: length } : { height: length }, corners, guides: guidesOf(corners, vel, size, false) };
     } else {
       // The dragged edge moves as far as the pointer, which may have grabbed a bar pinned to the edge of
       // the preview area; the picture itself stays put.
@@ -355,10 +402,10 @@ export function LayerBox({ width, height, bleed, source }: { width: number; heig
     const apply = () => {
       raf = 0;
       if (!ref.current) return;
-      const { patch, corners, guides } = solve(g, toCanvas(latest.x, latest.y), latest.shift);
+      const { patch, size, corners, guides } = solve(g, toCanvas(latest.x, latest.y), latest.shift);
       // While cropping, a dashed outline shows the whole layer.
-      setLive({ corners, frame: g.mode in NO_CROP ? g.frame : undefined, guides });
-      lastEdit = src.current.change(g.clipId, patch, g.key);
+      setLive({ corners, frame: g.mode in NO_CROP && !g.shape ? g.frame : undefined, guides });
+      lastEdit = size && src.current.stretch ? src.current.stretch(g.clipId, size, patch, g.key) : src.current.change(g.clipId, patch, g.key);
     };
     const halt = () => {
       cancelAnimationFrame(raf);
@@ -401,7 +448,8 @@ export function LayerBox({ width, height, bleed, source }: { width: number; heig
   const begin = (mode: Mode, b: LayerBounds, e: { clientX: number; clientY: number }) => {
     const base = src.current.transform(b.clipId);
     if (!base) return null;
-    return { mode, clipId: b.clipId, corners: b.corners as Pt[], frame: b.frame as Pt[], base, start: toCanvas(e.clientX, e.clientY), key: `preview:${b.clipId}:${Date.now()}` };
+    const shape = mode in NO_CROP ? (src.current.shape?.(b.clipId) ?? null) : null;
+    return { mode, shape, clipId: b.clipId, corners: b.corners as Pt[], frame: b.frame as Pt[], base, start: toCanvas(e.clientX, e.clientY), key: `preview:${b.clipId}:${Date.now()}` };
   };
 
   // Moves that arrive while the bounds request is in flight are replayed once it resolves.
@@ -457,6 +505,7 @@ export function LayerBox({ width, height, bleed, source }: { width: number; heig
   const corners = live?.corners ?? (selected?.corners as Pt[] | undefined);
   const screen = corners?.map(([x, y]) => [x * k, y * k] as Pt);
   const croppable = !!selected && source.croppable(selected.clipId);
+  const shape = selected && selected.clipId === source.selected ? (source.shape?.(selected.clipId) ?? null) : null;
   // The mask's edge, dashed, while the box shows the layer where the engine put it.
   const mask = selected && !live ? source.transform(selected.clipId)?.mask : null;
   const maskEdge = mask && selected ? maskOutline(selected.frame as Pt[], mask).map(([x, y]) => `${x * k},${y * k}`).join(" ") : null;
@@ -525,9 +574,9 @@ export function LayerBox({ width, height, bleed, source }: { width: number; heig
             />
           ))}
           {!locked &&
-            croppable &&
+            (croppable || shape) &&
             EDGE_CORNERS.map(({ edge, from, to }) => {
-              // On a short edge the bar would cover the corner handles; the inspector still crops it.
+              // On a short edge the bar would cover the corner handles; the inspector still crops or sizes it.
               if (Math.hypot(screen[to][0] - screen[from][0], screen[to][1] - screen[from][1]) < CROP_BAR + 2 * HANDLE + 8) return null;
               const [x, y] = pin([(screen[from][0] + screen[to][0]) / 2, (screen[from][1] + screen[to][1]) / 2]);
               const angle = angleOf(screen[from], screen[to]);
@@ -535,8 +584,8 @@ export function LayerBox({ width, height, bleed, source }: { width: number; heig
                 <div
                   key={edge}
                   role="presentation"
-                  title={`Drag to crop the ${edge} edge`}
-                  data-handle={`crop-${edge}`}
+                  title={shape ? `Drag to stretch the ${edge} edge` : `Drag to crop the ${edge} edge`}
+                  data-handle={`${shape ? "stretch" : "crop"}-${edge}`}
                   onPointerDown={onHandle(edge, selected)}
                   className="absolute rounded-full border border-black/60 bg-fg"
                   style={{

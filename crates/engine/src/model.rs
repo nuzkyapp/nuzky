@@ -836,7 +836,150 @@ pub enum ClipContent {
         #[serde(default, skip_serializing_if = "Lut::is_none")]
         lut: Lut,
     },
+    /// A shape the renderer draws at the output's own resolution, so its edge is sharp at any size and its outline
+    /// stays as wide as set however the shape is scaled. Only on a video track above the main track.
+    #[serde(rename_all = "camelCase")]
+    Shape {
+        kind: ShapeKind,
+        style: ShapeStyle,
+        #[serde(default)]
+        transform: Transform,
+    },
 }
+
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "camelCase")]
+pub enum ShapeKind {
+    Rectangle,
+    /// A rectangle whose corners `style.radius` rounds.
+    RoundedRectangle,
+    /// An ellipse filling `width` × `height`; a circle when they are equal.
+    Ellipse,
+    /// A line `width` long, left to right before the rotation, ending in a head that grows with its thickness.
+    Arrow,
+    /// A line `width` long with round ends, left to right before the rotation.
+    Line,
+}
+
+impl ShapeKind {
+    /// A line or an arrow, which is drawn in `stroke_color` only and has no height of its own.
+    pub fn is_line(self) -> bool {
+        matches!(self, ShapeKind::Arrow | ShapeKind::Line)
+    }
+
+    /// "Rounded rectangle".
+    pub fn name(self) -> &'static str {
+        match self {
+            ShapeKind::Rectangle => "Rectangle",
+            ShapeKind::RoundedRectangle => "Rounded rectangle",
+            ShapeKind::Ellipse => "Ellipse",
+            ShapeKind::Arrow => "Arrow",
+            ShapeKind::Line => "Line",
+        }
+    }
+}
+
+/// How a shape looks. Sizes are canvas pixels: `width` and `height` before the transform's scale, `stroke_width`
+/// after it, so a shape scaled up keeps its outline. Multiply a 1080-short-side value by min(width, height)/1080.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ShapeStyle {
+    pub width: f32,
+    /// Rectangles and ellipses; a line or an arrow is as high as its thickness and head.
+    #[serde(default)]
+    pub height: f32,
+    /// `#rrggbb` or `#rrggbbaa` inside a rectangle or an ellipse; `None` leaves it see-through.
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub fill: Option<String>,
+    /// `#rrggbb` or `#rrggbbaa` of the outline, or of the whole line or arrow.
+    pub stroke_color: String,
+    /// The outline inside a rectangle's or an ellipse's edge, 0 for none, or a line's thickness.
+    pub stroke_width: f32,
+    /// A rounded rectangle's corner radius as a share of half its shorter side, 0 to 1; 1 rounds the shorter sides
+    /// fully.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub radius: f32,
+}
+
+/// The largest side of a shape, as a share of the canvas's longer side, and its widest outline in pixels of a 1080p
+/// picture.
+pub const MAX_SHAPE_SIDE: f32 = 4.0;
+pub const MAX_SHAPE_STROKE: f32 = 100.0;
+
+impl ShapeStyle {
+    /// How a new shape of `kind` looks on `canvas`: red, outlined 12 px of a 1080p picture, without a fill.
+    pub fn new(kind: ShapeKind, canvas: &Canvas) -> Self {
+        let unit = canvas.unit();
+        let (width, height) = match kind {
+            ShapeKind::Rectangle | ShapeKind::RoundedRectangle => (540.0, 360.0),
+            ShapeKind::Ellipse => (480.0, 360.0),
+            ShapeKind::Arrow | ShapeKind::Line => (480.0, 0.0),
+        };
+        Self {
+            width: width * unit,
+            height: height * unit,
+            fill: None,
+            stroke_color: SHAPE_COLOR.into(),
+            stroke_width: 12.0 * unit,
+            radius: if kind == ShapeKind::RoundedRectangle { 0.3 } else { 0.0 },
+        }
+    }
+
+    /// Values a project file may hold that no edit makes, as from a file that skipped validation, brought within
+    /// what the renderer draws.
+    pub fn bounded(&self, kind: ShapeKind, canvas: &Canvas) -> Self {
+        let finite = |value: f32, fallback: f32| if value.is_finite() { value } else { fallback };
+        let side = MAX_SHAPE_SIDE * canvas.width.max(canvas.height).max(1) as f32;
+        let height = if kind.is_line() { 0.0 } else { finite(self.height, 1.0).clamp(1.0, side) };
+        let thinnest = if kind.is_line() { 1.0 } else { 0.0 };
+        Self {
+            width: finite(self.width, 1.0).clamp(1.0, side),
+            height,
+            fill: self.fill.clone().filter(|_| !kind.is_line()),
+            stroke_color: self.stroke_color.clone(),
+            stroke_width: finite(self.stroke_width, 0.0).clamp(thinnest, MAX_SHAPE_STROKE * canvas.unit().max(1.0)),
+            radius: if kind == ShapeKind::RoundedRectangle { finite(self.radius, 0.0).clamp(0.0, 1.0) } else { 0.0 },
+        }
+    }
+
+    /// The length of an arrow's head and half its width, in the pixels its `length` and `stroke` are in.
+    pub fn arrow_head(length: f32, stroke: f32) -> (f32, f32) {
+        let head = (ARROW_HEAD * stroke).min(length * 0.5);
+        (head, head * ARROW_HEAD_SPREAD)
+    }
+
+    /// The size the shape takes on the canvas before the transform's scale `scale`: a line or an arrow keeps its
+    /// thickness and head whatever the scale.
+    pub fn size(&self, kind: ShapeKind, scale: f32) -> (f32, f32) {
+        if !kind.is_line() {
+            return (self.width, self.height);
+        }
+        let mut extent = self.stroke_width;
+        if kind == ShapeKind::Arrow {
+            extent = extent.max(2.0 * Self::arrow_head(self.width * scale, self.stroke_width).1);
+        }
+        (self.width, extent / scale.max(1e-6))
+    }
+
+    /// Multiplies the sizes in canvas pixels by `k`, for a canvas `k` times bigger.
+    pub fn scale_pixels(&mut self, k: f32) {
+        self.width *= k;
+        self.height *= k;
+        self.stroke_width *= k;
+    }
+}
+
+/// The colour of a new shape, the dark-mode system red the stickers use.
+pub const SHAPE_COLOR: &str = "#ff453a";
+/// How long an arrow's head is, in its line's thicknesses, and how far each side reaches from the line, as a share
+/// of that length.
+const ARROW_HEAD: f32 = 4.0;
+const ARROW_HEAD_SPREAD: f32 = 0.6;
 
 /// Which sound a clip plays in both ears.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -1642,6 +1785,59 @@ mod tests {
         let linear: Mask = serde_json::from_str(r#"{"kind":"linear","feather":0.3}"#).unwrap();
         assert_eq!(linear, Mask { kind: MaskKind::Linear, feather: 0.3, ..Mask::default() });
         assert!(serde_json::to_value(linear).unwrap().get("invert").is_none());
+    }
+
+    #[test]
+    fn a_shape_saves_and_opens_as_it_was_and_is_kept_within_what_draws() {
+        let canvas = Project::new("Shapes").canvas;
+        let mut p = Project::new("Shapes");
+        let style = ShapeStyle {
+            radius: 0.4,
+            fill: Some("#30d15880".into()),
+            ..ShapeStyle::new(ShapeKind::RoundedRectangle, &canvas)
+        };
+        let content = ClipContent::Shape { kind: ShapeKind::RoundedRectangle, style, transform: Transform::default() };
+        p.tracks.push(Track {
+            id: "v1".into(),
+            kind: TrackKind::Video,
+            clips: vec![Clip::new("s".into(), 0, 3_000_000, content)],
+            ..p.tracks[0].clone()
+        });
+        let json = serde_json::to_string(&p).unwrap();
+        assert!(json.contains(r##""content":{"type":"shape","kind":"roundedRectangle","style":{"width":540.0,"height":360.0,"fill":"#30d15880","strokeColor":"#ff453a","strokeWidth":12.0,"radius":0.4}"##), "{json}");
+        assert_eq!(serde_json::from_str::<Project>(&json).unwrap(), p);
+        // A sharp rectangle saves no corners; an arrow written by hand without a height opens.
+        let arrow: ClipContent = serde_json::from_str(
+            r##"{"type":"shape","kind":"arrow","style":{"width":400,"strokeColor":"#fff","strokeWidth":8}}"##,
+        )
+        .unwrap();
+        let ClipContent::Shape { style, transform, .. } = &arrow else { panic!() };
+        assert_eq!((style.height, style.fill.as_deref(), *transform), (0.0, None, Transform::default()));
+        assert!(!serde_json::to_string(&ShapeStyle::new(ShapeKind::Rectangle, &canvas)).unwrap().contains("radius"));
+
+        // A file that skipped validation draws within bounds: no fill or corners where none draw, a line at least a
+        // pixel thick, nothing larger than four canvases.
+        let wild = ShapeStyle {
+            width: f32::NAN,
+            height: 1e9,
+            fill: Some("#fff".into()),
+            stroke_color: "#000".into(),
+            stroke_width: -3.0,
+            radius: 7.0,
+        };
+        let line = wild.bounded(ShapeKind::Line, &canvas);
+        assert_eq!((line.width, line.height, line.fill, line.stroke_width, line.radius), (1.0, 0.0, None, 1.0, 0.0));
+        let rounded = wild.bounded(ShapeKind::RoundedRectangle, &canvas);
+        assert_eq!((rounded.height, rounded.stroke_width, rounded.radius), (MAX_SHAPE_SIDE * 1920.0, 0.0, 1.0));
+        assert_eq!(
+            ShapeStyle::new(ShapeKind::Ellipse, &canvas).bounded(ShapeKind::Ellipse, &canvas),
+            ShapeStyle::new(ShapeKind::Ellipse, &canvas)
+        );
+        // A line keeps its thickness and an arrow its head on the picture however it is scaled; a rectangle scales.
+        let arrow = ShapeStyle::new(ShapeKind::Arrow, &canvas);
+        assert_eq!(arrow.size(ShapeKind::Arrow, 1.0), (480.0, 2.0 * 0.6 * 48.0));
+        assert_eq!(arrow.size(ShapeKind::Arrow, 2.0).1 * 2.0, 2.0 * 0.6 * 48.0);
+        assert_eq!(ShapeStyle::new(ShapeKind::Rectangle, &canvas).size(ShapeKind::Rectangle, 2.0), (540.0, 360.0));
     }
 
     #[test]

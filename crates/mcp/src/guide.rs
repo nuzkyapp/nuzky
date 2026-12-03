@@ -32,6 +32,7 @@ pub(crate) const TOPICS: &[Topic] = &[
     topic("titles", "Titles and text styles", "a title or a named text or caption look"),
     topic("transitions", "Transitions, effects and keyframe curves", "transitions, effects, easing"),
     topic("broll", "B-roll and picture in picture", "B-roll, a web or generated picture, stickers"),
+    topic("shapes", "Boxes, circles, arrows and lines", "a box, circle, arrow or line over the video"),
     topic("layout", "Split screen and one look over several clips", "split screen, one grade over many clips"),
     topic("brand", "A brand's logo and its colours", "a brand's logo, captions in its colours"),
     topic("music", "Music and sound effects", "music, sound effects, a YouTube link"),

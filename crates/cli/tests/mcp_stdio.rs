@@ -1485,6 +1485,50 @@ fn split_screen_and_an_adjustment_layer_over_stdio() {
     );
 }
 
+/// An agent adds a white arrow, then turns it red over a white picture and makes it thinner, as the user of issue
+/// #469 wanted: the shape is a clip of its own above the main track, the saved project holds its style, a style a
+/// shape cannot have is refused, and undoing the run takes all of it back.
+#[test]
+fn an_agent_adds_and_restyles_a_shape_and_undoes_it_over_stdio() {
+    let mut c = Client::new(true);
+    let white = c.dir.join("white.ppm");
+    std::fs::write(&white, [b"P6\n4 4\n255\n".as_slice(), &[255; 48]].concat()).unwrap();
+    let run = c.call("begin_run", json!({"label":"arrow"}));
+    let edit = |request: &str, edits: Value| json!({"run_id":run["run_id"],"request_id":request,"edits":edits});
+    let ids = c.call("import_media", json!({"run_id":run["run_id"],"paths":[white]}))["asset_ids"].clone();
+    let picture =
+        c.call("apply_edits", edit("picture", json!([{"type":"addClip","assetId":ids[0]}])))["select"][0].clone();
+    let arrow = json!({"type":"addShape","startUs":0,"kind":"arrow",
+        "style":{"width":400,"strokeColor":"#ffffff","strokeWidth":16},
+        "transform":{"x":0,"y":0,"scale":1,"rotation":90,"opacity":1}});
+    let done = c.call("apply_edits", edit("arrow", json!([arrow])));
+    let id = done["select"][0].clone();
+    let red = json!({"width":400,"height":0,"strokeColor":"#ff453a","strokeWidth":8});
+    let filled = json!({"width":400,"height":0,"fill":"#ff453a","strokeColor":"#ff453a","strokeWidth":8});
+    let refused =
+        c.error("apply_edits", edit("fill", json!([{"type":"updateClip","clipId":picture,"shapeStyle":filled}])));
+    assert!(refused.contains("Only shape clips have a shape style"), "{refused}");
+    c.call("apply_edits", edit("red", json!([{"type":"updateClip","clipId":id,"shapeStyle":red}])));
+    let state = c.call("get_state", json!({}));
+    let clip = &state["tracks"][1]["clips"][0];
+    assert_eq!(clip["id"], id, "{state}");
+    assert_eq!(
+        clip["content"],
+        json!({"type":"shape","kind":"arrow","style":{"width":400.0,"height":0.0,"fill":null,"strokeColor":"#ff453a",
+            "strokeWidth":8.0},"transform":{"x":0.0,"y":0.0,"scale":1.0,"rotation":90.0,"opacity":1.0}}),
+        "{state}"
+    );
+    c.call("end_run", json!({"run_id":run["run_id"],"action":"keep"}));
+    let disk: Value = serde_json::from_slice(&std::fs::read(c.dir.join("project.nuzky")).unwrap()).unwrap();
+    assert_eq!(disk["tracks"][1]["clips"][0]["content"]["style"]["strokeColor"], "#ff453a", "{disk}");
+
+    c.call("undo_run", json!({"run_id":run["run_id"]}));
+    let state = c.call("get_state", json!({}));
+    assert_eq!(state["tracks"].as_array().unwrap().len(), 1, "the shape and its track are gone: {state}");
+    assert_eq!(state["tracks"][0]["clips"], json!([]), "{state}");
+    c.finish();
+}
+
 /// Reframe's Stack and Fade need no face model: Stack lays the clip over the top half and a silent copy of it over
 /// the bottom half, and Fade then takes the copy away and fits the picture whole over the canvas's blur.
 #[test]

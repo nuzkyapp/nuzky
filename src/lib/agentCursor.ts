@@ -606,7 +606,7 @@ function source(first: Action, after: Project): PanelTab | null {
   const track = after.tracks.find((t) => t.id === first.trackId);
   const content = track?.clips.find((c) => first.clipIds.includes(c.id))?.content;
   if (!track || !content) return null;
-  return isCaptionTrack(track) ? "captions" : content.type === "text" ? "text" : track.kind === "audio" ? "audio" : content.type === "media" ? "media" : null;
+  return isCaptionTrack(track) ? "captions" : content.type === "text" || content.type === "shape" ? "text" : track.kind === "audio" ? "audio" : content.type === "media" ? "media" : null;
 }
 
 /** The label says only the agent's name again, a moment after what it did. */

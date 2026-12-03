@@ -5,7 +5,8 @@
 use nuzky_engine::Project;
 use nuzky_engine::edit::MAIN_TRACK;
 use nuzky_engine::model::{
-    Background, Clip, ClipContent, Crop, Mask, ReelStatus, Thumbnail, ThumbnailFormat, Track, TrackKind, language_name,
+    Background, Clip, ClipContent, Crop, Mask, ReelStatus, ShapeKind, Thumbnail, ThumbnailFormat, Track, TrackKind,
+    language_name,
 };
 use nuzky_engine::recap::duration_text;
 use serde::Serialize;
@@ -63,7 +64,7 @@ fn caption_lines(out: &mut Vec<RunChange>, before: &[Clip], after: &[Clip], lang
     } else {
         let style = |c: &Clip| match &c.content {
             ClipContent::Text { style, .. } => Some(style.clone()),
-            ClipContent::Media { .. } | ClipContent::Adjustment { .. } => None,
+            ClipContent::Media { .. } | ClipContent::Adjustment { .. } | ClipContent::Shape { .. } => None,
         };
         let restyled: Vec<&Clip> =
             after.iter().filter(|c| before.iter().any(|b| b.id == c.id && style(b) != style(c))).collect();
@@ -79,7 +80,7 @@ fn source(clip: &Clip) -> Option<(&str, i64, i64)> {
         ClipContent::Media { asset_id, source_in_us, speed, .. } => {
             Some((asset_id, *source_in_us, source_in_us + (clip.duration_us as f64 * *speed as f64).round() as i64))
         }
-        ClipContent::Text { .. } | ClipContent::Adjustment { .. } => None,
+        ClipContent::Text { .. } | ClipContent::Adjustment { .. } | ClipContent::Shape { .. } => None,
     }
 }
 
@@ -185,28 +186,36 @@ fn origins<'a>(before: &'a Project, after: &'a Project) -> Vec<(&'a Clip, Option
 
 fn scale(clip: &Clip) -> f32 {
     match &clip.content {
-        ClipContent::Media { transform, .. } | ClipContent::Text { transform, .. } => transform.scale,
+        ClipContent::Media { transform, .. }
+        | ClipContent::Text { transform, .. }
+        | ClipContent::Shape { transform, .. } => transform.scale,
         ClipContent::Adjustment { .. } => 1.0,
     }
 }
 
 fn position(clip: &Clip) -> (f32, f32) {
     match &clip.content {
-        ClipContent::Media { transform, .. } | ClipContent::Text { transform, .. } => (transform.x, transform.y),
+        ClipContent::Media { transform, .. }
+        | ClipContent::Text { transform, .. }
+        | ClipContent::Shape { transform, .. } => (transform.x, transform.y),
         ClipContent::Adjustment { .. } => (0.0, 0.0),
     }
 }
 
 fn crop(clip: &Clip) -> Option<Crop> {
     match &clip.content {
-        ClipContent::Media { transform, .. } | ClipContent::Text { transform, .. } => transform.crop,
+        ClipContent::Media { transform, .. }
+        | ClipContent::Text { transform, .. }
+        | ClipContent::Shape { transform, .. } => transform.crop,
         ClipContent::Adjustment { .. } => None,
     }
 }
 
 fn mask(clip: &Clip) -> Option<Mask> {
     match &clip.content {
-        ClipContent::Media { transform, .. } | ClipContent::Text { transform, .. } => transform.mask,
+        ClipContent::Media { transform, .. }
+        | ClipContent::Text { transform, .. }
+        | ClipContent::Shape { transform, .. } => transform.mask,
         ClipContent::Adjustment { .. } => None,
     }
 }
@@ -286,6 +295,21 @@ pub fn summarize(before: &Project, after: &Project) -> Vec<RunChange> {
     if !layers.is_empty() {
         out.push(line(format!("Added {}", count(layers.len(), "adjustment layer", "adjustment layers")), &layers));
     }
+    let mut shapes: Vec<(ShapeKind, Vec<&Clip>)> = Vec::new();
+    for (clip, origin) in &pairs {
+        let ClipContent::Shape { kind, .. } = clip.content else { continue };
+        if origin.is_some() {
+            continue;
+        }
+        match shapes.iter_mut().find(|(k, _)| *k == kind) {
+            Some((_, clips)) => clips.push(clip),
+            None => shapes.push((kind, vec![clip])),
+        }
+    }
+    for (kind, clips) in &shapes {
+        let name = kind.name().to_lowercase();
+        out.push(line(format!("Added {}", count(clips.len(), &name, &format!("{name}s"))), clips));
+    }
 
     // Captions of the speech, their translations and titles.
     let clips_of = |p: &'_ Project, keep: &dyn Fn(&Track) -> bool| -> Vec<Clip> {
@@ -310,7 +334,7 @@ pub fn summarize(before: &Project, after: &Project) -> Vec<RunChange> {
     let (titles_before, titles_after) = (text_clips(before), text_clips(after));
     let text_of = |c: &Clip| match &c.content {
         ClipContent::Text { text, .. } => text.clone(),
-        ClipContent::Media { .. } | ClipContent::Adjustment { .. } => String::new(),
+        ClipContent::Media { .. } | ClipContent::Adjustment { .. } | ClipContent::Shape { .. } => String::new(),
     };
     for t in &titles_after {
         match titles_before.iter().find(|b| b.id == t.id) {
@@ -472,6 +496,12 @@ pub fn summarize(before: &Project, after: &Project) -> Vec<RunChange> {
             && (a1 != a2 || l1 != l2)
         {
             push("Changed the colour of");
+        }
+        if let (ClipContent::Shape { style: s1, .. }, ClipContent::Shape { style: s2, .. }) =
+            (&o.content, &clip.content)
+            && s1 != s2
+        {
+            push("Changed the look of");
         }
         if clip.keyframes != o.keyframes {
             push(if clip.keyframes.is_empty() { "Removed the motion of" } else { "Added motion to" });

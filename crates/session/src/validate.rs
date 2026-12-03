@@ -8,9 +8,9 @@ use nuzky_engine::{
         Adjust, Asset, AssetKind, Background, Clip, ClipContent, EffectValue, LETTER_SPACING, LINE_SPACING, Lut,
         MAX_BORDER_WIDTH, MAX_CANVAS_SIDE, MAX_CHAPTER_TITLE_CHARS, MAX_CHAPTERS, MAX_CLIP_EFFECTS,
         MAX_CORRECTION_CHARS, MAX_FONT_HEIGHT_RATIO, MAX_LEFT_OUT, MAX_LEFT_OUT_CHARS, MAX_MASK_OFFSET, MAX_MASK_SIZE,
-        MAX_REEL_HOOK_CHARS, MAX_REEL_TITLE_CHARS, MAX_REEL_WHY_CHARS, MAX_SCRIPT_CHARS, MAX_SHADOW,
-        MAX_TEXT_WIDTH_RATIO, PROJECT_VERSION, ReelCandidate, ReelStatus, TextStyle, Thumbnail, TrackKind, Transform,
-        language_name, max_stroke_width, unit_of,
+        MAX_REEL_HOOK_CHARS, MAX_REEL_TITLE_CHARS, MAX_REEL_WHY_CHARS, MAX_SCRIPT_CHARS, MAX_SHADOW, MAX_SHAPE_SIDE,
+        MAX_SHAPE_STROKE, MAX_TEXT_WIDTH_RATIO, PROJECT_VERSION, ReelCandidate, ReelStatus, TextStyle, Thumbnail,
+        TrackKind, Transform, language_name, max_stroke_width, unit_of,
     },
 };
 
@@ -71,8 +71,8 @@ pub fn validate(project: &Project) -> Result<()> {
             if track.id == "main" {
                 ensure!(clip.start_us == end, "INVALID_PROJECT: main track is magnetic and must have no gaps");
                 ensure!(
-                    !matches!(clip.content, ClipContent::Adjustment { .. }),
-                    "INVALID_PROJECT: an adjustment layer goes on a track above the main track"
+                    !matches!(clip.content, ClipContent::Adjustment { .. } | ClipContent::Shape { .. }),
+                    "INVALID_PROJECT: an adjustment layer or a shape goes on a track above the main track"
                 );
             }
             validate_clip(project, clip, track.kind)?;
@@ -566,6 +566,21 @@ fn validate_clip(project: &Project, clip: &Clip, kind: TrackKind) -> Result<()> 
             ensure!(kind == TrackKind::Video, "INVALID_PROJECT: adjustment layer {} must be on a video track", clip.id);
             lut_of(clip, lut)?;
             adjustments(adjust)?;
+        }
+        ClipContent::Shape { kind: shape_kind, style, transform: t } => {
+            ensure!(kind == TrackKind::Video, "INVALID_PROJECT: shape {} must be on a video track", clip.id);
+            ensure!(
+                *style == style.bounded(*shape_kind, &project.canvas),
+                "INVALID_PROJECT: shape {} needs a size from 1 px up to {MAX_SHAPE_SIDE} times the canvas, an outline up \
+                 to {MAX_SHAPE_STROKE} px of a 1080p picture, at least 1 px on a line or an arrow, no fill on them, and \
+                 corners from 0 to 1 on a rounded rectangle only",
+                clip.id
+            );
+            if let Some(fill) = &style.fill {
+                color(fill, "shape fill")?;
+            }
+            color(&style.stroke_color, "shape outline color")?;
+            transform(t)?;
         }
         ClipContent::Text { style, transform: t, words, .. } => {
             text_style(style, (project.canvas.width, project.canvas.height))?;

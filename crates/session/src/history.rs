@@ -251,6 +251,7 @@ pub(crate) fn label(cmds: &[EditCmd]) -> &'static str {
         EditCmd::AddPictureInPicture { .. } => "Picture in picture",
         EditCmd::AddOverlay { .. } => "Overlay",
         EditCmd::AddAdjustment { .. } => "Adjustment layer",
+        EditCmd::AddShape { kind, .. } => kind.name(),
         EditCmd::SplitScreen { .. } => "Split screen",
         EditCmd::SetLayout { .. } => "Layout",
         EditCmd::MoveClip { .. } => "Move clip",

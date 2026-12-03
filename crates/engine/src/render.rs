@@ -10,7 +10,7 @@ use anyhow::{Result, bail};
 
 use crate::color::{self, Lut3d};
 use crate::effects::{max_animation_scale, source_time, transform_at, transition_at, transition_window};
-use crate::gpu::{ClipColor, Draw, EffectPass, Fill, Gpu, GpuFault, Image, Layer, Mask, Matte, Texels};
+use crate::gpu::{ClipColor, Draw, EffectPass, Fill, Gpu, GpuFault, Image, Layer, Mask, Matte, Texels, Vector};
 use crate::matte::Mattes;
 use crate::media::{RgbaFrame, Transfer, VideoDecoder, decode_size, file_key, orient};
 use crate::model::{
@@ -234,6 +234,7 @@ fn placement(
             let text = text_renderer.render_spoken(&text[..end], &style, scale, wrap * scale, spoken, &keys);
             ((text.image.width as f32 / text.scale, text.image.height as f32 / text.scale), Some(text.image))
         }
+        ClipContent::Shape { kind, style, .. } => (style.bounded(*kind, canvas).size(*kind, transform.scale), None),
         ClipContent::Adjustment { .. } => return None,
     };
     Some(Placement { transform, size, text })
@@ -282,10 +283,12 @@ pub(crate) fn sub_quad(q: &Quad, rect: [f32; 4]) -> Quad {
 fn layer_mask(project: &Project, clip: &Clip, transform: &Transform, k: f32) -> Option<Mask> {
     let shape = match &clip.content {
         ClipContent::Media { shape, .. } => shape.clone().unwrap_or_default(),
-        ClipContent::Text { .. } | ClipContent::Adjustment { .. } => Default::default(),
+        ClipContent::Text { .. } | ClipContent::Adjustment { .. } | ClipContent::Shape { .. } => Default::default(),
     };
     let rect = Crop::visible(transform.crop);
-    if rect == WHOLE && !(shape.radius > 0.0 || shape.border_width > 0.0 || shape.shadow > 0.0) {
+    // A shape always has one, so its quad reaches a pixel past its edge, which is smoothed there.
+    let drawn = matches!(clip.content, ClipContent::Shape { .. });
+    if rect == WHOLE && !drawn && !(shape.radius > 0.0 || shape.border_width > 0.0 || shape.shadow > 0.0) {
         return None;
     }
     let canvas = &project.canvas;
@@ -334,7 +337,9 @@ fn placement_quad(project: &Project, place: &Placement, k: f32) -> Quad {
 
 fn decode_resolution(project: &Project, clip: &Clip, asset: &Asset, k: f32, max_side: u32) -> (u32, u32) {
     let base = match clip.content {
-        ClipContent::Media { transform, .. } | ClipContent::Text { transform, .. } => transform.scale,
+        ClipContent::Media { transform, .. }
+        | ClipContent::Text { transform, .. }
+        | ClipContent::Shape { transform, .. } => transform.scale,
         ClipContent::Adjustment { .. } => 1.0,
     };
     let mut scale = clip.keyframes.iter().map(|key| key.transform.scale).reduce(f32::max).unwrap_or(base);
@@ -695,7 +700,7 @@ impl Renderer {
             .flat_map(|t| &t.clips)
             .filter_map(|c| match &c.content {
                 ClipContent::Media { asset_id, .. } => Some((c.id.as_str(), project.asset(asset_id)?.path.as_str())),
-                ClipContent::Text { .. } | ClipContent::Adjustment { .. } => None,
+                ClipContent::Text { .. } | ClipContent::Adjustment { .. } | ClipContent::Shape { .. } => None,
             })
             .collect();
         let stale: Vec<VideoWorker> = self
@@ -757,6 +762,7 @@ impl Renderer {
             matte: None,
             effects: Vec::new(),
             color: layer.color.clone(),
+            vector: None,
         }
     }
 
@@ -852,6 +858,7 @@ impl Renderer {
         let mut matte = None;
         let mut effects = Vec::new();
         let mut color = ClipColor::default();
+        let mut vector = None;
         let (image, (rotation, mirror), adjust, transfer) = match &clip.content {
             ClipContent::Media { asset_id, adjust, background, log, lut, .. } => {
                 let Some(asset) = project.asset(asset_id) else { return Ok(None) };
@@ -911,6 +918,17 @@ impl Renderer {
                 let Some(text) = place.text else { return Ok(None) };
                 (text, (0, false), Adjust::default(), Transfer::Sdr)
             }
+            ClipContent::Shape { kind, style, .. } => {
+                let style = style.bounded(*kind, &project.canvas);
+                vector = Some(Vector {
+                    kind: *kind,
+                    fill: style.fill.as_deref().map_or([0.0; 4], parse_color),
+                    stroke: parse_color(&style.stroke_color),
+                    stroke_width: style.stroke_width * k,
+                    radius: style.radius,
+                });
+                (self.solids[0].clone(), (0, false), Adjust::default(), Transfer::Sdr)
+            }
             ClipContent::Adjustment { .. } => return Ok(None),
         };
         Ok(Some(Layer {
@@ -928,6 +946,7 @@ impl Renderer {
             matte,
             effects,
             color,
+            vector,
         }))
     }
 
@@ -1154,6 +1173,7 @@ pub(crate) fn solid(image: &Image, w: u32, h: u32) -> Layer {
         matte: None,
         effects: Vec::new(),
         color: Default::default(),
+        vector: None,
     }
 }
 
