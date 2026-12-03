@@ -1,5 +1,6 @@
 import { RotateCcw } from "lucide-react";
 import { ownTransform } from "../../lib/keyframes";
+import { LIMITS } from "../../lib/limits";
 import { isLine } from "../../lib/shapes";
 import { editClip, useCanvasUnit, useEditor } from "../../lib/store";
 import type { Clip, EditCmd, ShapeStyle } from "../../lib/types";
@@ -37,17 +38,19 @@ export function ShapeStyleSection({ clip, content }: { clip: Clip; content: Draw
       if (c.keyframes.length > 0) cmds.push({ type: "setKeyframes", clipId: c.id, keyframes: c.keyframes.map((k) => ({ ...k, transform: whole(k.transform) })) });
       return cmds;
     });
-  const side = Math.max(canvas.width, canvas.height);
+  // Twice the picture, but never past the longest side the engine keeps.
+  const most = LIMITS.maxShapeSide * Math.min(canvas.width, canvas.height);
+  const reach = (side: number) => Math.min(REACH * side, most);
 
   return (
     <>
       <Section title="Shape">
         {line ? (
-          <Slider label="Length" value={style.width} min={1} max={REACH * side} step={1} unit="px" format={px} onChange={(v) => set({ width: v }, "width")} />
+          <Slider label="Length" value={style.width} min={1} max={reach(Math.max(canvas.width, canvas.height))} step={1} unit="px" format={px} onChange={(v) => set({ width: v }, "width")} />
         ) : (
           <>
-            <Slider label="Width" value={style.width} min={1} max={REACH * canvas.width} step={1} unit="px" format={px} onChange={(v) => set({ width: v }, "width")} />
-            <Slider label="Height" value={style.height} min={1} max={REACH * canvas.height} step={1} unit="px" format={px} onChange={(v) => set({ height: v }, "height")} />
+            <Slider label="Width" value={style.width} min={1} max={reach(canvas.width)} step={1} unit="px" format={px} onChange={(v) => set({ width: v }, "width")} />
+            <Slider label="Height" value={style.height} min={1} max={reach(canvas.height)} step={1} unit="px" format={px} onChange={(v) => set({ height: v }, "height")} />
           </>
         )}
         {kind === "roundedRectangle" && <Slider label="Corners" value={(style.radius ?? 0) * 100} min={0} max={100} step={1} unit="%" format={pct} onChange={(v) => set({ radius: v / 100 }, "radius")} />}

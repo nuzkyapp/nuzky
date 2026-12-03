@@ -723,7 +723,7 @@ mod tests {
             project.apply(set(width, height)).unwrap();
             validate(&project).unwrap_or_else(|e| panic!("{width}×{height}: {e}"));
         }
-        let mut wrong = |change: &dyn Fn(&mut ShapeStyle)| {
+        let wrong = |change: &dyn Fn(&mut ShapeStyle)| {
             let mut p = project.clone();
             let ClipContent::Shape { style, .. } = &mut p.tracks[1].clips[0].content else { panic!() };
             change(style);

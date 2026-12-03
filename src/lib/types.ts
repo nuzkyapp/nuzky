@@ -1257,6 +1257,10 @@ export type Limits = {
   maxDuckDb: number,
   minMotionStrength: number,
   maxMotionStrength: number,
+  /**
+   * The longest side of a shape, in the canvas's shorter sides.
+   */
+  maxShapeSide: number,
 };
 
 /**

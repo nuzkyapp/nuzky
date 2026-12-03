@@ -2,9 +2,10 @@ import { useEffect, useRef, useState } from "react";
 import { api } from "../../lib/api";
 import { followPointer } from "../../lib/drag";
 import { NO_CROP } from "../../lib/presets";
+import { LIMITS } from "../../lib/limits";
 import { isLine } from "../../lib/shapes";
 import { editClip, findClip, isCaptionTrack, placeCaptions, setClipTransform, transformAtPlayhead, transformEdit, useAiLocked, useEditor } from "../../lib/store";
-import type { Crop, LayerBounds, Mask, Project, Transform } from "../../lib/types";
+import type { Crop, LayerBounds, Mask, Project, ShapeKind, Transform } from "../../lib/types";
 import { withEdge } from "../inspector/ShapeSection";
 import { useStyleUi } from "../inspector/TextSection";
 
@@ -24,7 +25,7 @@ const HANDLE = 10;
 const CROP_BAR = 18;
 const ROTATE_GAP = 26;
 const SNAP_SCREEN_PX = 6;
-/** A layer thinner than this on screen, such as a line, still catches a click this wide. */
+/** A line or an arrow thinner than this on screen still catches a click this wide. */
 const MIN_HIT = 20;
 
 /** Convex quad test: the point is on the same side of every edge. */
@@ -60,15 +61,22 @@ export function alongQuad(q: Pt[], p: Pt): Pt {
   return [along(q[1]), along(q[3])];
 }
 
-/** The corner radius of a video, an image or a rounded rectangle, as a share of half its shorter visible side. */
+/** The corner radius of a video or image, as a share of half its shorter visible side. */
 function shapeRadius(project: Project, clipId: string) {
   const content = findClip(project, clipId)?.clip.content;
-  if (content?.type === "shape") return content.kind === "roundedRectangle" ? (content.style.radius ?? 0) : 0;
   return content?.type === "media" ? (content.shape?.radius ?? 0) : 0;
 }
 
 /** An ellipse fills its whole box: as a mask of the box, so a click outside its curve reaches the layer below. */
 const ELLIPSE: Mask = { kind: "circle", x: 0, y: 0, width: 1, height: 1, rotation: 0, feather: 0 };
+
+/** Whether a click at `p` lands on a shape drawn over its whole box `frame`: inside an ellipse's curve or a rounded
+ * rectangle's corners, which a crop does not change. */
+function inShape(p: Pt, frame: Pt[], shape: ShapeHit | null | undefined) {
+  if (shape?.kind === "ellipse") return inMask(p, frame, ELLIPSE);
+  if (shape?.kind === "roundedRectangle") return inRounded(p, frame, shape.radius);
+  return true;
+}
 
 /** The quad made at least `min` across each way about its centre, so a thin line can be clicked. */
 function widened(q: Pt[], min: number): Pt[] {
@@ -200,6 +208,12 @@ interface Gesture {
   key: string;
 }
 
+/** A shape's kind and a rounded rectangle's corner radius, for clicks. */
+interface ShapeHit {
+  kind: ShapeKind;
+  radius: number;
+}
+
 /** A shape's width and height in canvas pixels before its scale. */
 interface ShapeSize {
   width: number;
@@ -236,8 +250,9 @@ export interface LayerSource {
   stretch?: (id: string, size: Partial<ShapeSize>, patch: Partial<Transform>, key: string) => Promise<unknown>;
   /** Corner radius as a share of half the shorter visible side, so a click beside a circle reaches the layer below. */
   radius: (id: string) => number;
-  /** An ellipse, so a click outside its curve reaches the layer below. */
-  ellipse?: (id: string) => boolean;
+  /** A shape: a click outside an ellipse's curve or a rounded rectangle's corners reaches the layer below, and a line or
+   * an arrow thinner than a click on screen still catches one. */
+  shapeHit?: (id: string) => ShapeHit | null;
   /** While the AI edits, a click still selects but nothing moves. */
   locked: () => boolean;
   /** The box hides, e.g. while the video plays. */
@@ -316,9 +331,9 @@ export function LayerOverlay({ width, height, bleed }: { width: number; height: 
       );
     },
     radius: (id) => shapeRadius(project(), id),
-    ellipse: (id) => {
+    shapeHit: (id) => {
       const c = findClip(project(), id)?.clip.content;
-      return c?.type === "shape" && c.kind === "ellipse";
+      return c?.type === "shape" ? { kind: c.kind, radius: c.style.radius ?? 0 } : null;
     },
     locked: () => !!useEditor.getState().aiRun,
     hidden: playing,
@@ -404,13 +419,14 @@ export function LayerBox({ width, height, bleed, source }: { width: number; heig
       vel = g.corners.map((_, i): Pt => (i === from || i === to ? [sign * shown * axis[0], sign * shown * axis[1]] : [0, 0]));
       let f = 1 + (sign * (across ? u - u0 : v - v0)) / shown;
       f += snapBy(cropQuad(stretched(f), crop), vel, size, tol, false);
-      // At least one canvas pixel, whatever the scale.
+      // From one canvas pixel, whatever the scale, to the longest side the engine keeps, in whole pixels.
       const base = across ? g.shape.width : g.shape.height;
-      f = Math.max(1 / base, f);
+      const most = LIMITS.maxShapeSide * Math.min(canvas.width, canvas.height);
+      const length = Math.max(1, Math.min(most, Math.round(base * f)));
+      f = length / base;
       t.x = g.base.x + (shift(f) * axis[0]) / canvas.width;
       t.y = g.base.y + (shift(f) * axis[1]) / canvas.height;
       corners = cropQuad(stretched(f), crop);
-      const length = Math.round(base * f);
       return { patch: { x: t.x, y: t.y }, size: across ? { width: length } : { height: length }, corners, guides: guidesOf(corners, vel, size, false) };
     } else {
       // The dragged edge moves as far as the pointer, which may have grabbed a bar pinned to the edge of
@@ -519,13 +535,16 @@ export function LayerBox({ width, height, bleed, source }: { width: number; heig
     const p = toCanvas(down.clientX, down.clientY);
     const hit = [...list]
       .reverse()
-      .find(
-        (b) =>
-          inQuad(p, widened(b.corners as Pt[], MIN_HIT / k)) &&
+      .find((b) => {
+        const shape = at.shapeHit?.(b.clipId);
+        const box = shape && isLine(shape.kind) ? widened(b.corners as Pt[], MIN_HIT / k) : (b.corners as Pt[]);
+        return (
+          inQuad(p, box) &&
           inRounded(p, b.corners as Pt[], at.radius(b.clipId)) &&
           inMask(p, b.frame as Pt[], at.transform(b.clipId)?.mask) &&
-          inMask(p, b.frame as Pt[], at.ellipse?.(b.clipId) ? ELLIPSE : null),
-      );
+          inShape(p, b.frame as Pt[], shape)
+        );
+      });
     if (!hit) {
       at.select(null);
       return;

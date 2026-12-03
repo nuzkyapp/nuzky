@@ -104,6 +104,8 @@ pub struct Limits {
     pub max_duck_db: f32,
     pub min_motion_strength: f64,
     pub max_motion_strength: f64,
+    /// The longest side of a shape, in the canvas's shorter sides.
+    pub max_shape_side: f32,
 }
 
 pub const LIMITS: Limits = Limits {
@@ -114,6 +116,7 @@ pub const LIMITS: Limits = Limits {
     max_duck_db: MAX_DUCK_DB,
     min_motion_strength: *MOTION_STRENGTHS.start(),
     max_motion_strength: *MOTION_STRENGTHS.end(),
+    max_shape_side: crate::model::MAX_SHAPE_SIDE,
 };
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
