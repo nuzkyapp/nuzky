@@ -105,9 +105,19 @@ export function makeGlow() {
   };
 }
 
-/** The black over the glow: none at the frame's middle, 55 % just past its sides, all of it by the reach past them. */
+/** How far in from each edge of the screen the black fades out, in CSS pixels, so no edge ever glows. */
+const BORDER = 32;
+
+/**
+ * The black over the glow: none at the frame's middle, 55 % just past its sides, all of it by the reach past them,
+ * and all of it at every edge of the screen.
+ */
 export function glowFade({ width, height, frame }: GlowLayout) {
   const rx = frame.w / 2 + REACH_X * width;
   const ry = frame.h / 2 + REACH_Y * height;
-  return `radial-gradient(ellipse ${rx}px ${ry}px at ${frame.x + frame.w / 2}px ${frame.y + frame.h / 2}px, transparent, rgb(0 0 0 / 0.55) 55%, #000)`;
+  return [
+    `linear-gradient(to right, #000, transparent ${BORDER}px, transparent calc(100% - ${BORDER}px), #000)`,
+    `linear-gradient(to bottom, #000, transparent ${BORDER}px, transparent calc(100% - ${BORDER}px), #000)`,
+    `radial-gradient(ellipse ${rx}px ${ry}px at ${frame.x + frame.w / 2}px ${frame.y + frame.h / 2}px, transparent, rgb(0 0 0 / 0.55) 55%, #000)`,
+  ].join(", ");
 }

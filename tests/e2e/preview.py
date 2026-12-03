@@ -61,14 +61,20 @@ def setup(r):
 
 
 def glow(r, name):
-    """The mean colour halfway down the screen 40 px beside the full screen video and 60 px in from the screen's edges."""
+    """The mean colour 40 px beside the full screen video halfway down it, and at the screen's four edges: 60 px in
+    from the left and right, 3 px from the top and bottom in the middle."""
     image = np.asarray(Image.open(r.work / f'{name}.png').convert('RGB')).astype(int)
     at = r.s.run(RUN_LAYOUT)
     left, top, right, bottom = at['frame']
     scale = image.shape[1] / at['window'][0]
-    y = round((top + bottom) / 2 * scale)
-    patch = lambda x: image[y - 10:y + 10, round(x * scale) - 10:round(x * scale) + 10].reshape(-1, 3).mean(0).round().tolist()
-    return {'beside': [patch(left - 40), patch(right + 40)], 'edges': [patch(60), patch(at['window'][0] - 60)]}
+    width, height = at['window']
+
+    def patch(x, y, rows=10):
+        x, y = round(x * scale), round(y * scale)
+        return image[y - rows:y + rows, x - 10:x + 10].reshape(-1, 3).mean(0).round().tolist()
+    middle = (top + bottom) / 2
+    return {'beside': [patch(left - 40, middle), patch(right + 40, middle)],
+            'edges': [patch(60, middle), patch(width - 60, middle), patch(width / 2, 3, 2), patch(width / 2, height - 3, 2)]}
 
 
 def layout(r):
@@ -131,7 +137,7 @@ def preview(r):
     r.check('beside the video a dim glow of its own edges lights the black: red from the red bar at its left edge, cyan '
             'from the cyan bar at its right edge, both far darker than the video, and it fades to black before the '
             "screen's edges", 15 < left[0] < 128 and left[0] > 2 * max(left[1:]) and min(right[1:]) > 15 and max(right) < 128
-            and min(right[1:]) > 2 * right[0] and max(edges[0] + edges[1]) <= 6, sides)
+            and min(right[1:]) > 2 * right[0] and max(sum(edges, [])) <= 6, sides)
     r.key('Escape')
     back = wait(lambda: (lambda l: l if l['section'] == normal['section'] else None)(layout(r)), 5) or layout(r)
     r.check('Esc brings the editor back as it was and the window out of full screen',

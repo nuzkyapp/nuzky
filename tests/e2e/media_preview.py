@@ -3,7 +3,7 @@ at its own shape with its own Play, time and slider; the project and the timelin
 Esc or moving the playhead brings the timeline back."""
 import subprocess, time
 
-from PIL import ImageStat
+from PIL import Image, ImageStat
 
 from e2e.harness import CLI, flow, leave_editor, preview_crop, preview_rect, wait, webdriver
 
@@ -12,6 +12,10 @@ TILE = "document.querySelector('[aria-label=\"Add clip.mp4 at playhead\"]').clos
 SOURCE = "return window.__nuzky.source.getState()"
 CHIP = "return document.querySelector('section[aria-label=Preview] [aria-label^=\"Back to the timeline\"]')?.parentElement.textContent ?? null"
 SHOWN = "return document.querySelector('section[aria-label=Preview] canvas[aria-label=\"Preview of clip.mp4\"]')?.dataset.us ?? null"
+# Records the window's full screen instead of taking the screen of whoever runs the flows.
+FULL = """const win = window.__nuzky.previewWindow;
+win.isFullscreen = () => Promise.resolve(false);
+win.setFullscreen = () => Promise.resolve();"""
 
 
 def setup(r):
@@ -32,6 +36,17 @@ def colour(r, name):
     crop = preview_crop(r.work / f'{name}.png', preview_rect(r))
     w, h = crop.size
     return [round(v) for v in ImageStat.Stat(crop.crop((w // 2 - 20, h // 2 - 20, w // 2 + 20, h // 2 + 20))).mean]
+
+
+def beside(r, name):
+    """Average colour 40 px left of the full screen video, halfway down it, as on screen."""
+    r.shot(name)
+    rect = r.s.run("const b = document.querySelector('[data-preview-frame]').getBoundingClientRect();"
+                   "return {left: b.left, top: b.top, height: b.height, viewport: innerWidth}")
+    image = Image.open(r.work / f'{name}.png').convert('RGB')
+    scale = image.width / rect['viewport']
+    x, y = round((rect['left'] - 40) * scale), round((rect['top'] + rect['height'] / 2) * scale)
+    return [round(v) for v in ImageStat.Stat(image.crop((x - 10, y - 10, x + 10, y + 10))).mean]
 
 
 def is_(rgb, channel):
@@ -119,6 +134,19 @@ def media_preview(r):
     r.seek(2_000_000)
     r.check('moving the playhead shows the timeline again', wait(lambda: r.s.run(CHIP) is None, 5)
             and wait(lambda: drawn() == '2000000', 8), drawn())
+    r.s.run(FULL)
+    r.s.run(f'{TILE}.click()')
+    wait(lambda: r.s.run(SHOWN) == '0', 15)
+    r.key('f')
+    time.sleep(0.8)
+    r.s.run("document.querySelector('section[aria-label=Preview] [aria-label^=\"Back to the timeline\"]').click()")
+    wait(lambda: r.s.run(CHIP) is None, 5)
+    time.sleep(0.8)
+    glow = beside(r, 'full-screen-back')
+    r.check('in full screen, back from the blue item to the paused red timeline, the glow beside the video is red at once',
+            glow[0] > 15 and glow[0] > 2 * max(glow[1:]), glow)
+    r.key('Escape')
+    wait(lambda: r.s.run("return document.querySelector('section[aria-label=Preview]').getBoundingClientRect().left") > 0, 5)
     r.check('the project is as it was', r.state()['tracks'] == before, r.state()['tracks'])
     r.check('no error toast', not r.errors(), r.errors())
 

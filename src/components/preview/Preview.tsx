@@ -205,11 +205,24 @@ export function Preview() {
     if (framePlaying && s.playing && generation >= s.generation) useSource.setState({ timeUs: t });
   }, glowing && source ? toGlow : undefined);
   // Where the frame shown sits on the screen, read once its layout changes rather than on every frame.
+  const glowShows = useRef<HTMLCanvasElement | null>(null);
   useLayoutEffect(() => {
-    const frame = (source ? sourceCanvasRef : canvasRef).current?.getBoundingClientRect();
+    const shown = (source ? sourceCanvasRef : canvasRef).current;
+    const frame = shown?.getBoundingClientRect();
     const screen = sectionRef.current?.getBoundingClientRect();
     glowLayout.current = glowing && frame && screen ? { width: screen.width, height: screen.height, frame: { x: frame.left - screen.left, y: frame.top - screen.top, w: frame.width, h: frame.height } } : null;
-    if (glowLayout.current && fadeRef.current) fadeRef.current.style.background = glowFade(glowLayout.current);
+    if (!glowLayout.current) {
+      glowShows.current = null;
+      return;
+    }
+    if (fadeRef.current) fadeRef.current.style.background = glowFade(glowLayout.current);
+    // A paused frame stays on screen without a new one arriving, so the glow starts from the frame shown whenever
+    // full screen opens or the preview turns from a library item back to the timeline.
+    if (shown && shown !== glowShows.current) {
+      glowShows.current = shown;
+      const pixels = shown.dataset.n ? shown.getContext("2d")?.getImageData(0, 0, shown.width, shown.height).data : undefined;
+      if (pixels) toGlow(pixels, shown.width, shown.height, false);
+    }
   });
   const assetGone = useEditor((s) => !!sourceAsset && !s.snap?.project.assets.some((a) => a.id === sourceAsset.id && a.path === sourceAsset.path));
   useEffect(() => {
