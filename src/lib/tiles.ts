@@ -1,9 +1,8 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { create } from "zustand";
 import { api } from "./api";
-import { useLuts } from "./color";
 import { currentEpoch, useEditor } from "./store";
-import type { Project, TileFrame, TileRequest, TileScene } from "./types";
+import type { TileFrame, TileRequest, TileScene } from "./types";
 
 /**
  * Pictures of tiles drawn by the renderer the export uses (src-tauri/src/tiles.rs), by a key that names everything
@@ -179,9 +178,7 @@ export function useTilePicture(ref: RefObject<HTMLElement | null>, source: TileS
   // Work done in the background, such as a person found by the background's job or a cover's, can change a frame
   // without an edit: each job that ends asks again, and a frame nothing changed for comes back kept at once.
   const ended = useEditor((s) => Object.values(s.jobs).filter((j) => j.status !== "running").length);
-  // A LUT imported or moved to the Trash changes every frame with it, as the preview's.
-  const luts = useLuts((s) => (s.list ? s.list.map((l) => l.id).join(",") : "unread"));
-  const shot = source && width ? { key: `${source.key}|${width}|${ended}|${luts}`, request: () => ({ scene: whole(source.scene()), width }) } : null;
+  const shot = source && width ? { key: `${source.key}|${width}|${ended}`, request: () => ({ scene: whole(source.scene()), width }) } : null;
   return { still: useTileStill(shot, epoch), motion: useTileMotion(shot, playing) };
 }
 
@@ -206,37 +203,6 @@ export function frameIn(t: number, start: number, end: number, fps: number) {
 
 /** Times in whole microseconds, as the engine takes them; half a transition can fall between two. */
 function whole(scene: TileScene): TileScene {
-  switch (scene.type) {
-    case "edits":
-    case "sample":
-      return { ...scene, atUs: Math.round(scene.atUs), fromUs: Math.round(scene.fromUs), untilUs: Math.round(scene.untilUs) };
-    case "captions":
-      return { ...scene, atUs: Math.round(scene.atUs) };
-    case "cover":
-      return scene;
-  }
-}
-
-/** The playhead while paused; playing keeps the moment it started from, so tiles are not drawn again every frame. */
-export function usePausedPlayhead(): number {
-  const at = useEditor((s) => (s.playing ? null : s.timeUs));
-  const last = useRef(0);
-  if (at !== null) last.current = at;
-  return last.current;
-}
-
-/** The sample video's clip in a "sample" scene, and in an "edits" scene the clip the command before added, as `SAMPLE_CLIP` and `ADDED_CLIP` in src-tauri/src/tiles.rs. */
-export const SAMPLE_CLIP = "sample";
-export const ADDED_CLIP = "added";
-
-/** The project shows a video or picture somewhere, as `has_picture` in src-tauri/src/tiles.rs. */
-export function hasPicture(project: Project) {
-  return project.tracks.some(
-    (t) =>
-      !t.hidden &&
-      t.clips.some((c) => {
-        const asset = c.content.type === "media" ? project.assets.find((a) => a.id === (c.content as { assetId: string }).assetId) : undefined;
-        return !!asset && asset.kind !== "audio";
-      }),
-  );
+  const atUs = Math.round(scene.atUs);
+  return scene.type === "edits" ? { ...scene, atUs, fromUs: Math.round(scene.fromUs), untilUs: Math.round(scene.untilUs) } : { ...scene, atUs };
 }

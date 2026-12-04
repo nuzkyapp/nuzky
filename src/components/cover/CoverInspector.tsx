@@ -23,12 +23,11 @@ import {
 } from "../../lib/cover";
 import { DEFAULT_TRANSFORM, sameStyle } from "../../lib/presets";
 import { aiLocked, patched, undoAction, useEditor, type StylePatch } from "../../lib/store";
-import type { TileSource } from "../../lib/tiles";
-import type { TextStyle, Thumbnail, ThumbnailFormat } from "../../lib/types";
+import type { Thumbnail, ThumbnailFormat } from "../../lib/types";
 import { InspectorHeader } from "../inspector/Header";
 import { MainStyle, MoreStyleFold } from "../inspector/TextSection";
 import { IMAGE_EXTENSIONS, importPaths } from "../panel/assets";
-import { AiLock, Button, ColorInput, Disclosure, IconButton, Menu, PictureGrid, PresetTile, Section, Segmented, Slider, Switch, useLockReason } from "../ui";
+import { AiLock, Button, ColorInput, Disclosure, IconButton, Menu, PresetTile, Section, Segmented, Slider, Switch, TextSwatch, useLockReason } from "../ui";
 import { COVERED_TOO_MUCH, useShownCover } from "./CoverStage";
 import { useKeyLabels } from "../../lib/keys";
 
@@ -321,10 +320,7 @@ function useCoverHidden(): number[] {
 function TextInspector({ format, index }: { format: ThumbnailFormat; index: number }) {
   const { withKey } = useKeyLabels();
   const [position, setPosition] = useState(false);
-  const cover = useEditor((s) => thumbnailOf(s.snap?.project, format));
-  const text = cover?.texts[index];
-  const epoch = useEditor((s) => s.snap?.sessionEpoch);
-  const revision = useEditor((s) => s.snap?.revision);
+  const text = useEditor((s) => thumbnailOf(s.snap?.project, format)?.texts[index]);
   const hidden = useCoverHidden()[index] ?? 0;
   if (!text) return null;
   const setStyle = (patch: StylePatch, key: string) => void editText(format, index, (t) => ({ ...t, style: patched(t.style, patch) }), `style:${key}`);
@@ -336,8 +332,6 @@ function TextInspector({ format, index }: { format: ThumbnailFormat; index: numb
     if (snap) useCover.setState({ selected: count - 1 });
   };
   const t = text.transform;
-  const [width, height] = format === "cover_9x16" ? [9, 16] : [16, 9];
-  const ratio = width / height;
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-testid="cover-text-inspector">
       <div className="flex items-start justify-between pr-2">
@@ -354,27 +348,23 @@ function TextInspector({ format, index }: { format: ThumbnailFormat; index: numb
       <div className="min-h-0 flex-1 overflow-y-auto">
         <Section>
           <CoverTextField format={format} index={index} text={text.text} />
-          <PictureGrid dense ratio={ratio}>
+          <div className="grid grid-cols-3 gap-2">
             {COVER_PRESETS.map((p) => {
               const look = presetText(format, p).style;
-              // The cover with this text in the look, as the cover's export draws it.
-              const picture: TileSource | null = cover && {
-                key: `cover ${epoch} ${revision} ${format} ${index} ${p.name}`,
-                scene: () => ({ type: "cover", draft: { ...cover, texts: cover.texts.map((t, i) => (i === index ? { ...t, style: withLook(look, t.style) } : t)) } }),
-              };
               return (
                 <PresetTile
                   key={p.name}
                   label={p.name}
                   selected={sameStyle(look, text.style)}
                   title={`Apply the ${p.name} look`}
-                  onClick={() => void editText(format, index, (x) => ({ ...x, style: withLook(look, x.style) }))}
-                  ratio={ratio}
-                  picture={picture}
-                />
+                  // A look keeps the text's font, case and where it wraps, as text presets do.
+                  onClick={() => void editText(format, index, (x) => ({ ...x, style: { ...look, fontFamily: x.style.fontFamily, letterCase: look.letterCase ?? x.style.letterCase, maxWidth: x.style.maxWidth } }))}
+                >
+                  <PresetLook preset={p} />
+                </PresetTile>
               );
             })}
-          </PictureGrid>
+          </div>
           <PersonSwitch label="Behind person" checked={text.behind} onChange={(behind) => void editText(format, index, (x) => ({ ...x, behind }), "behind")} />
           {text.behind && hidden > COVERED_TOO_MUCH && (
             <p className="flex items-start gap-1.5 text-[12px] text-fg" role="status">
@@ -427,7 +417,11 @@ function CoverTextField({ format, index, text }: { format: ThumbnailFormat; inde
   );
 }
 
-/** A text's style in a look, which keeps the text's font, case and where it wraps, as text presets do. */
-function withLook(look: TextStyle, style: TextStyle): TextStyle {
-  return { ...look, fontFamily: style.fontFamily, letterCase: look.letterCase ?? style.letterCase, maxWidth: style.maxWidth };
+/** A cover look's tile: its "Aa" in the look, as large as the look is, over a grey its outline shows on. */
+function PresetLook({ preset }: { preset: (typeof COVER_PRESETS)[number] }) {
+  return (
+    <span className="absolute inset-0 flex items-center justify-center overflow-hidden bg-[#5c5c63]">
+      <TextSwatch style={preset.style} label="Aa" size={Math.round(12 + preset.style.fontSize / 22)} />
+    </span>
+  );
 }

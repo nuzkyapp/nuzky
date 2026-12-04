@@ -7,7 +7,7 @@ import { CAPTION_STYLES, scaleStyle } from "../../lib/presets";
 import { captionLimits, useSpeech, type CaptionLook } from "../../lib/speech";
 import { previewHandlers, useEditor, type EditInput } from "../../lib/store";
 import type { CaptionPreset, Clip, EditCmd, Project } from "../../lib/types";
-import { frameIn, reducedMotion, useCanvasRatio, usePausedPlayhead, type TileSource } from "../../lib/tiles";
+import { frameIn, reducedMotion, useCanvasRatio, type TileSource } from "../../lib/tiles";
 import { TRANSLATION_SIZE } from "../panel/CaptionLanguages";
 import { Button, IconButton, Menu, PictureGrid, TilePicture, lockedProps, useLockReason } from "../ui";
 
@@ -21,6 +21,14 @@ export const builtInStyles = (translation: boolean) => (translation ? CAPTION_ST
 export function forTrack(preset: CaptionPreset, translation: boolean, own: boolean): CaptionPreset {
   if (!translation) return preset;
   return { ...preset, style: { ...(own ? preset.style : scaleStyle(preset.style, TRANSLATION_SIZE)), highlight: null, keywords: null } };
+}
+
+/** The playhead while paused; playing keeps the moment it started from, so tiles are not drawn again every frame. */
+export function usePausedPlayhead(): number {
+  const at = useEditor((s) => (s.playing ? null : s.timeUs));
+  const last = useRef(0);
+  if (at !== null) last.current = at;
+  return last.current;
 }
 
 /** How long a caption style tile plays at most from the caption it shows: that caption and the next ones. */

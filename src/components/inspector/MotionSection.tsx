@@ -4,10 +4,9 @@ import { api, errorText } from "../../lib/api";
 import { clipOffset, motionOf, ownTransform, transformAt } from "../../lib/keyframes";
 import { useSpeech } from "../../lib/speech";
 import { editClip, undoAction, useEditor } from "../../lib/store";
-import { frameIn, usePausedPlayhead, type TileSource } from "../../lib/tiles";
 import { US } from "../../lib/time";
-import type { Clip, EditCmd, MotionKind, Project, TimeRange } from "../../lib/types";
-import { PictureGrid, PresetTile, Section, Segmented } from "../ui";
+import type { Clip, EditCmd, MotionKind, TimeRange } from "../../lib/types";
+import { PresetTile, Section, Segmented } from "../ui";
 import { useFold } from "./folds";
 
 const MOTIONS: { kind: MotionKind; label: string; title: string; icon: LucideIcon }[] = [
@@ -42,18 +41,6 @@ async function sentenceRange(clip: Clip): Promise<TimeRange | string> {
   return { startUs: Math.round(timeUs), endUs: Math.min(end, (last ?? words[words.length - 1]).endUs) };
 }
 
-/** Keyframes of the user's own on `c`, which a preset replaces: none when it has none or its motion is a preset's. */
-const ownKeyframes = (c: Clip, project: Project) => (c.keyframes.length > 0 && !motionOf(c, project.canvas) ? c.keyframes.length : 0);
-
-/** The edits that give `c` the motion over `range`, or the whole clip with null, starting from the picture at `timeUs` when it has keyframes of its own. */
-function motionCmds(c: Clip, project: Project, kind: MotionKind | null, strength: number, range: TimeRange | null, timeUs: number): EditCmd[] {
-  const cmds: EditCmd[] = [];
-  if (ownKeyframes(c, project) > 0) cmds.push({ type: "updateClip", clipId: c.id, transform: transformAt(c, ownTransform(c), clipOffset(c, timeUs)) });
-  if (c.keyframes.length > 0) cmds.push({ type: "setKeyframes", clipId: c.id, keyframes: [] });
-  if (kind) cmds.push({ type: "applyMotion", clipId: c.id, range, kind, strength });
-  return cmds;
-}
-
 /**
  * Writes the motion as one undo step, or removes it with `kind` null. Keyframes of the user's own
  * are replaced, starting from the picture at the playhead, with a toast that offers Undo.
@@ -71,8 +58,11 @@ async function applyMotion(clip: Clip, kind: MotionKind | null, strength: number
   }
   let own = 0;
   const done = await editClip(clip.id, (c, _track, project) => {
-    own = ownKeyframes(c, project);
-    const cmds = motionCmds(c, project, kind, strength, range, timeUs);
+    own = c.keyframes.length > 0 && !motionOf(c, project.canvas) ? c.keyframes.length : 0;
+    const cmds: EditCmd[] = [];
+    if (own > 0) cmds.push({ type: "updateClip", clipId: c.id, transform: transformAt(c, ownTransform(c), clipOffset(c, timeUs)) });
+    if (c.keyframes.length > 0) cmds.push({ type: "setKeyframes", clipId: c.id, keyframes: [] });
+    if (kind) cmds.push({ type: "applyMotion", clipId: c.id, range, kind, strength });
     return cmds.length > 0 ? cmds : null;
   });
   if (!done || own === 0) return;
@@ -81,20 +71,24 @@ async function applyMotion(clip: Clip, kind: MotionKind | null, strength: number
   toast({ kind: "info", text: label ? `Replaced ${n} with ${label}` : `Removed ${n}`, action: undoAction(done) });
 }
 
-/** The preset's direction in a corner chip, which tells the tiles apart while still. */
-function Direction({ icon: Icon }: { icon: LucideIcon }) {
+/** The clip's thumbnail moving as the preset moves the picture, and its direction in a corner chip, which tells the tiles apart while still. */
+function MotionPreview({ kind, icon: Icon, thumb }: { kind: MotionKind; icon: LucideIcon; thumb: string | null }) {
   return (
-    <span className="absolute bottom-1 right-1 flex h-4 w-4 items-center justify-center rounded-[4px] bg-black/60 text-fg">
-      <Icon size={11} />
-    </span>
+    <>
+      <span
+        className={`pv m-${kind} absolute inset-0 bg-clip-video bg-cover bg-center`}
+        style={{ animationName: kind === "pullOut" ? "m-pullOut" : "m-pushIn", ...(thumb ? { backgroundImage: `url(${thumb})` } : {}) }}
+      />
+      <span className="absolute bottom-1 right-1 flex h-4 w-4 items-center justify-center rounded-[4px] bg-black/60 text-fg">
+        <Icon size={11} />
+      </span>
+    </>
   );
 }
 
 export function MotionSection({ clip }: { clip: Clip }) {
   const canvas = useEditor((s) => s.snap!.project.canvas);
-  const epoch = useEditor((s) => s.snap?.sessionEpoch);
-  const revision = useEditor((s) => s.snap?.revision);
-  const playhead = usePausedPlayhead();
+  const thumb = useEditor((s) => (clip.content.type === "media" ? (s.thumbs[clip.content.assetId] ?? null) : null));
   const motion = motionOf(clip, canvas);
   const ks = clip.keyframes;
   // The section shows the clip's motion; changing the strength or the range rewrites it. A new
@@ -109,37 +103,22 @@ export function MotionSection({ clip }: { clip: Clip }) {
     if (shown !== undefined) lastStrength = shown;
   }, [shown]);
 
-  // The clip with the preset, drawn where the picture is zoomed in most, playing the whole move sped up when pointed at.
-  const picture = (kind: MotionKind): TileSource => {
-    // Only the clip's part of a range an agent ran over several clips, so the tile never shows the clip beside it.
-    const end = clip.startUs + clip.durationUs;
-    const [fromUs, untilUs] = range === "clip" ? [clip.startUs, end] : [Math.max(range.startUs, clip.startUs), Math.min(range.endUs, end)];
-    const atUs = frameIn(kind === "pullOut" ? fromUs : untilUs - 1, fromUs, untilUs, canvas.fps);
-    return {
-      key: `motion ${epoch} ${revision} ${clip.id} ${kind} ${strength} ${fromUs} ${untilUs} ${playhead}`,
-      scene: () => {
-        const project = useEditor.getState().snap!.project;
-        return { type: "edits", cmds: motionCmds(clip, project, kind, strength, range === "clip" ? null : range, playhead), atUs, fromUs, untilUs };
-      },
-    };
-  };
-
   const fold = useFold("motion", motion ? `${MOTIONS.find((m) => m.kind === motion.kind)?.label ?? "Motion"} · ${Math.round(motion.strength * 100)}%` : "None", !!motion);
 
   return (
     <Section title="Motion" fold={fold}>
-      <PictureGrid dense>
-        <PresetTile label="None" selected={ks.length === 0} title="No motion" onClick={() => applyMotion(clip, null, strength, range)} canvas>
+      <div className="grid grid-cols-4 gap-2">
+        <PresetTile label="None" selected={ks.length === 0} title="No motion" onClick={() => applyMotion(clip, null, strength, range)}>
           <span className="absolute inset-0 flex items-center justify-center text-muted">
             <Ban size={18} />
           </span>
         </PresetTile>
         {MOTIONS.map((m) => (
-          <PresetTile key={m.kind} label={m.label} title={m.title} selected={motion?.kind === m.kind} onClick={() => applyMotion(clip, m.kind, strength, range)} picture={picture(m.kind)}>
-            <Direction icon={m.icon} />
+          <PresetTile key={m.kind} label={m.label} title={m.title} selected={motion?.kind === m.kind} onClick={() => applyMotion(clip, m.kind, strength, range)}>
+            <MotionPreview kind={m.kind} icon={m.icon} thumb={thumb} />
           </PresetTile>
         ))}
-      </PictureGrid>
+      </div>
       <div className="flex flex-col gap-0.5">
         <span className="text-[12px] leading-4 text-muted">Strength</span>
         <Segmented

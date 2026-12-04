@@ -183,6 +183,20 @@ export function sameAdjust(a: Adjust, b: Adjust) {
   return (Object.keys(NO_ADJUST) as (keyof Adjust)[]).every((k) => Math.abs(a[k] - b[k]) < 0.005);
 }
 
+/** Rough CSS approximation of an Adjust, for preset tiles only. The engine does the real grading. */
+export function adjustCss(a: Adjust): { filter: string; tint: string | null; vignette: number } {
+  const wb = [1.15 * a.temperature + 0.9 * a.tint, 0.15 * a.temperature - 0.9 * a.tint, -1.15 * a.temperature + 0.9 * a.tint].map((v) => 2 ** v);
+  const y = 0.2126 * wb[0] + 0.7152 * wb[1] + 0.0722 * wb[2];
+  const gain = wb.map((v) => (v / y) ** (1 / 2.4));
+  const top = Math.max(...gain);
+  const light = 2 ** (0.83 * a.exposure + 0.9 * a.brightness) * (1 + a.fade * 0.2) + a.highlights * 0.1 + a.shadows * 0.1;
+  const contrast = ((1 + 0.55 * a.contrast + a.highlights * 0.1 - a.shadows * 0.1) * (1 - a.fade * 0.3)) / (1 + a.fade * 0.2);
+  // Contrast before brightness: brightness above 1 would clip a bright sky before fade's contrast could bring it back.
+  const filter = `contrast(${Math.max(0, contrast)}) brightness(${Math.max(0, light * top)}) saturate(${1 + a.saturation})`;
+  const tint = a.temperature === 0 && a.tint === 0 ? null : `rgb(${gain.map((v) => Math.round((255 * v) / top)).join(",")})`;
+  return { filter, tint, vignette: a.vignette };
+}
+
 export const SPEED_PRESETS = [0.5, 1, 1.5, 2, 3];
 
 /** Shapes of a speed ramp, at the speeds they start from; the points' `at` runs from 0, the clip's start, to 1, its end. */

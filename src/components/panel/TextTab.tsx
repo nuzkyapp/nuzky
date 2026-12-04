@@ -1,12 +1,11 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect } from "react";
 import { TEXT_GROUPS, canvasUnit, scaleStyle } from "../../lib/presets";
 import { addSticker, loadCatalog, loadThumbs, thumbKey, useStickers, type TextTab as Tab } from "../../lib/stickers";
 import { api } from "../../lib/api";
 import { SHAPES, aShape } from "../../lib/shapes";
 import { addShape, aiLocked, endPreview, enqueue, previewHandlers, showPastEntry, useEditor } from "../../lib/store";
-import { ADDED_CLIP, SAMPLE_CLIP, hasPicture, reducedMotion, usePausedPlayhead, type TileSource } from "../../lib/tiles";
 import type { EditCmd, Project, ShapeKind, Snapshot, StickerItem, TextPreset } from "../../lib/types";
-import { PictureGrid, TabBar, TabPanel, TilePicture, gridKeys, lockedProps, useLockReason } from "../ui";
+import { AnimatedSwatch, TabBar, TabPanel, TextSwatch, gridKeys, lockedProps, useLockReason } from "../ui";
 import { EmojiPicker } from "./EmojiPicker";
 
 const TABS: { id: Tab; label: string }[] = [
@@ -19,78 +18,9 @@ const TABS: { id: Tab; label: string }[] = [
 /** Sticker tiles are about 72 px; twice that keeps them sharp on a HiDPI screen. */
 const STICKER_PX = 144;
 
-/** The edit a text style's tile makes: its text at `startUs`, the playhead unless given, centred. */
-function addCmds(p: TextPreset, project: Project, startUs = useEditor.getState().timeUs): EditCmd {
-  return { type: "addText", startUs, text: p.text, style: scaleStyle(p.style, canvasUnit(project.canvas)) };
-}
-
-/** How long a new text is, as `TEXT_DURATION_US` in the engine. */
-const TEXT_US = 3_000_000;
-
-/**
- * What a style's tile shows: its text added at the playhead with its animations, as a click leaves the project, past
- * its entry as the click shows it, and playing from its start when pointed at; over the sample video while the project
- * has no picture to put it on.
- */
-function useStyleSource() {
-  const epoch = useEditor((s) => s.snap?.sessionEpoch);
-  const revision = useEditor((s) => s.snap?.revision);
-  const project = useEditor((s) => s.snap?.project);
-  const sample = useMemo(() => !!project && !hasPicture(project), [project]);
-  const playhead = usePausedPlayhead();
-  const startUs = sample ? 0 : playhead;
-  return (p: TextPreset): TileSource => ({
-    key: `text ${epoch} ${revision} ${sample ? SAMPLE_CLIP : startUs} ${p.name}`,
-    scene: () => {
-      const animations: EditCmd[] = [
-        { type: "setAnimation", clipId: ADDED_CLIP, slot: "in", animation: p.animIn ?? null },
-        { type: "setAnimation", clipId: ADDED_CLIP, slot: "out", animation: p.animOut ?? null },
-      ];
-      const cmds = [addCmds(p, useEditor.getState().snap!.project, startUs), ...(p.animIn || p.animOut ? animations : [])];
-      const shown = { cmds, atUs: startUs + (p.animIn?.durationUs ?? 0), fromUs: startUs, untilUs: startUs + TEXT_US };
-      return sample ? { type: "sample", ...shown } : { type: "edits", ...shown };
-    },
-  });
-}
-
-/** A style's tile: its picture, playing while pointed at or focused, with its name under it. */
-function StyleTile({ preset: p, source }: { preset: TextPreset; source: TileSource }) {
-  const lock = useLockReason();
-  const [playing, setPlaying] = useState(false);
-  const shown = previewHandlers(lock ? null : (project: Project) => addCmds(p, project));
-  const play = (on: boolean) => setPlaying(on && !reducedMotion.matches);
-  return (
-    <button
-      type="button"
-      title={lock ?? `Add "${p.name}" text at the playhead`}
-      data-text-preset={p.name}
-      onClick={() => void addStyled(p)}
-      {...shown}
-      onPointerEnter={() => {
-        play(true);
-        shown.onPointerEnter?.();
-      }}
-      onPointerLeave={() => {
-        play(false);
-        shown.onPointerLeave();
-      }}
-      onFocus={(e) => {
-        if (e.currentTarget.matches(":focus-visible")) play(true);
-        shown.onFocus?.();
-      }}
-      onBlur={() => {
-        play(false);
-        shown.onBlur();
-      }}
-      {...lockedProps(lock)}
-      className="group flex min-w-0 flex-col gap-1.5 text-left aria-disabled:cursor-not-allowed aria-disabled:opacity-40"
-    >
-      <span className="relative block w-full overflow-hidden rounded-[10px] border border-white/[.08] bg-bg transition-colors duration-[120ms] ease-out group-hover:border-white/30 group-aria-disabled:group-hover:border-white/[.08]">
-        <TilePicture source={source} playing={playing && !lock} />
-      </span>
-      <span className="truncate text-[11px] text-muted">{p.name}</span>
-    </button>
-  );
+/** The edits a text style's tile makes: its text at the playhead, centred, with the style's animations. */
+function addCmds(p: TextPreset, project: Project): EditCmd {
+  return { type: "addText", startUs: useEditor.getState().timeUs, text: p.text, style: scaleStyle(p.style, canvasUnit(project.canvas)) };
 }
 
 let adds = 0;
@@ -126,18 +56,35 @@ async function addStyled(p: TextPreset) {
 }
 
 function TextStyles() {
-  const source = useStyleSource();
+  const lock = useLockReason();
   useEffect(() => endPreview, []);
   return (
     <div onKeyDown={gridKeys("[data-text-preset]")} className="scroll-shown flex flex-col gap-4 overflow-y-auto px-3.5 pt-1 pb-6">
       {TEXT_GROUPS.map((g) => (
         <section key={g.name} aria-label={g.name} className="flex flex-col gap-2">
           <h3 className="text-[13px] font-semibold text-fg">{g.name}</h3>
-          <PictureGrid>
+          <div className="grid grid-cols-[repeat(auto-fill,minmax(100px,1fr))] gap-x-2 gap-y-3">
             {g.presets.map((p) => (
-              <StyleTile key={p.name} preset={p} source={source(p)} />
+              <button
+                key={p.name}
+                type="button"
+                title={lock ?? `Add "${p.name}" text at the playhead`}
+                data-text-preset={p.name}
+                onClick={() => void addStyled(p)}
+                {...previewHandlers(lock ? null : (project: Project) => addCmds(p, project))}
+                {...lockedProps(lock)}
+                className="group flex min-w-0 flex-col gap-1.5 text-left aria-disabled:cursor-not-allowed aria-disabled:opacity-40"
+              >
+                {/* The text each style adds, drawn large in it and playing its entry animation on hover, with the name under the tile. */}
+                <span className="@container flex h-20 w-full items-center justify-center overflow-hidden rounded-[10px] border border-white/[.08] bg-white/[.06] px-2 transition-colors duration-[120ms] ease-out group-hover:border-white/30 group-aria-disabled:group-hover:border-white/[.08]">
+                  <AnimatedSwatch animation={p.animIn?.kind}>
+                    <TextSwatch style={p.style} label={p.text} size={19} fit />
+                  </AnimatedSwatch>
+                </span>
+                <span className="truncate text-[11px] text-muted">{p.name}</span>
+              </button>
             ))}
-          </PictureGrid>
+          </div>
         </section>
       ))}
     </div>

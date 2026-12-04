@@ -121,7 +121,7 @@ pub async fn cover_close(app: AppHandle) {
 }
 
 impl Covers {
-    pub(crate) fn view(
+    fn view(
         &mut self,
         project: &Project,
         format: ThumbnailFormat,

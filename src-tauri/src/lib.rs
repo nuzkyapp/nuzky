@@ -1711,6 +1711,7 @@ pub fn run() {
             luts::list_luts,
             luts::import_lut,
             luts::remove_lut,
+            luts::color_previews,
             plugins::effect_issues,
             plugins::preview_plugin,
             plugins::cancel_plugin_preview,

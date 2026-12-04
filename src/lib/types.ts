@@ -2639,15 +2639,6 @@ export type TileScene = {
   fromUs: number,
   untilUs: number,
 } | {
-  "type": "sample",
-  cmds: Array<EditCmd>,
-  atUs: number,
-  fromUs: number,
-  untilUs: number,
-} | {
-  "type": "cover",
-  draft: Thumbnail,
-} | {
   "type": "captions",
   look: TileLook,
   atUs: number,

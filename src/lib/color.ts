@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { create } from "zustand";
 import { open as pickFile } from "@tauri-apps/plugin-dialog";
 import { api, errorText, plainError } from "./api";
@@ -11,6 +12,12 @@ export interface LutInfo {
 }
 
 /** A look a Filters tile shows: a log profile, then a LUT of the library at a strength. */
+export interface ColorLook {
+  log: LogProfile;
+  lut: string | null;
+  strength: number;
+}
+
 type Profile = { id: Exclude<LogProfile, "none">; label: string; name: string; recordedOn?: string };
 
 /** The camera log profiles Nuzky converts (crates/engine/src/color.rs), grouped as the Filters tab lists them. */
@@ -133,4 +140,38 @@ export async function removeLut(lut: LutInfo) {
     useEditor.getState().toast({ kind: "error", text: `Couldn't remove “${lut.name}”: ${plainError(errorText(e))}` });
   }
   await loadLuts();
+}
+
+const lookKey = (l: ColorLook) => `${l.log}:${l.lut ?? ""}:${l.strength}`;
+/** Previews made this session, by asset and look; a few hundred small PNGs at most. */
+const made = new Map<string, string | null>();
+
+/** The asset's thumbnail in each look, made in one call when a look is new; `undefined` while it is being made. */
+export function useColorPreviews(assetId: string | null, looks: ColorLook[]): (string | null | undefined)[] {
+  const key = looks.map(lookKey).join("|");
+  const [, setVersion] = useState(0);
+  useEffect(() => {
+    if (!assetId) return;
+    const wanted = looks.filter((l) => !made.has(`${assetId}|${lookKey(l)}`));
+    if (wanted.length === 0) return;
+    if (made.size > 400) made.clear();
+    let live = true;
+    api
+      .colorPreviews(assetId, wanted)
+      .then((urls) => {
+        wanted.forEach((l, i) => made.set(`${assetId}|${lookKey(l)}`, urls?.[i] ?? null));
+        if (live) setVersion((v) => v + 1);
+      })
+      .catch((e) => {
+        console.warn("Filters tile previews failed", e);
+        wanted.forEach((l) => made.set(`${assetId}|${lookKey(l)}`, null));
+        if (live) setVersion((v) => v + 1);
+      });
+    return () => {
+      live = false;
+    };
+    // `key` stands for `looks`, which is a new array on every render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [assetId, key]);
+  return looks.map((l) => (assetId ? made.get(`${assetId}|${lookKey(l)}`) : null));
 }

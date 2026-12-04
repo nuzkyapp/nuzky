@@ -43,6 +43,7 @@ pub const COMMANDS: &[&str] = &[
     "check_for_update",
     "clear_storage",
     "close_preview_window",
+    "color_previews",
     "confirm_youtube_rights",
     "connect_agent",
     "correct_words",

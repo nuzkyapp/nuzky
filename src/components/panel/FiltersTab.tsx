@@ -1,58 +1,57 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { AlertCircle, AlertTriangle, Ellipsis, Palette, Plus } from "lucide-react";
-import { COMMON_PROFILES, LOG_GROUPS, LOG_PROFILES, applyLut, loadLuts, lutOf, pickAndImportLut, removeLut, useLuts, type LutInfo } from "../../lib/color";
-import { FILTERS, sameAdjust } from "../../lib/presets";
-import { addAdjustmentLayer, findClip, useEditor } from "../../lib/store";
-import { SAMPLE_CLIP, frameIn, useCanvasRatio, usePausedPlayhead, type TileSource } from "../../lib/tiles";
-import type { EditCmd, LogProfile, Lut } from "../../lib/types";
-import { BeforeAfter, Button, LockReason, Menu, PictureGrid, PresetTile, TilePicture, lockedProps, useLockReason } from "../ui";
+import { COMMON_PROFILES, LOG_GROUPS, LOG_PROFILES, applyLut, loadLuts, lutOf, pickAndImportLut, removeLut, useColorPreviews, useLuts, type ColorLook, type LutInfo } from "../../lib/color";
+import { FILTERS, adjustCss, sameAdjust } from "../../lib/presets";
+import { addAdjustmentLayer, findClip, mainClips, useEditor } from "../../lib/store";
+import type { Adjust, LogProfile, Lut } from "../../lib/types";
+import { BeforeAfter, Button, LockReason, Menu, PresetTile, lockedProps, useLockReason } from "../ui";
 import { ImportTile } from "./assets";
 
+// Shown when the clip has no thumbnail yet: a sky, a horizon and grass reveal colour shifts.
+const SCENE = "linear-gradient(180deg, #7fb2e5 0%, #d9c7a3 52%, #4f7d3f 53%, #2c4a25 100%)";
+const GRID = "grid grid-cols-[repeat(auto-fill,minmax(75px,1fr))] gap-2";
 const NO_CLIP = "Select a video, image or adjustment clip first";
 const NO_LOG = "An adjustment layer has no camera footage; convert the clip itself";
 
-type Change = Partial<Pick<Extract<EditCmd, { type: "updateClip" }>, "adjust" | "lut" | "log">>;
-
-/** A tile's picture: split as `before` top left and with its look bottom right, or `before` alone. */
-function Look({ before, after }: { before: TileSource; after?: TileSource }) {
-  const picture = (source: TileSource) => <TilePicture source={source} playing={false} />;
-  return after ? <BeforeAfter before={picture(before)} after={picture(after)} /> : picture(before);
+function Picture({ thumb }: { thumb: string | null | undefined }) {
+  // A little above the middle, so a portrait phone clip shows the face.
+  return <span className="absolute inset-0" style={thumb ? { backgroundImage: `url(${thumb})`, backgroundSize: "cover", backgroundPosition: "center 30%" } : { background: SCENE }} />;
 }
 
-/**
- * What a tile shows: `clipId` with a change, drawn by the engine as the export draws it, at the playhead when it is on
- * the clip and else at the clip's nearest frame; the sample video with the change while there is no clip to show it on.
- */
-function useLooks(clipId: string | null, startUs: number, endUs: number) {
-  const epoch = useEditor((s) => s.snap?.sessionEpoch);
-  const revision = useEditor((s) => s.snap?.revision);
-  const fps = useEditor((s) => s.snap?.project.canvas.fps ?? 30);
-  const playhead = usePausedPlayhead();
-  const atUs = clipId ? frameIn(playhead, startUs, endUs, fps) : 0;
-  return (name: string, change: Change): TileSource => ({
-    key: `look ${epoch} ${revision} ${clipId ?? SAMPLE_CLIP} ${atUs} ${name}`,
-    scene: () => {
-      const cmds: EditCmd[] = [{ type: "updateClip", clipId: clipId ?? SAMPLE_CLIP, ...change }];
-      return clipId ? { type: "edits", cmds, atUs, fromUs: atUs, untilUs: atUs } : { type: "sample", cmds, atUs, fromUs: atUs, untilUs: atUs };
-    },
-  });
+/** A tile's picture: split as recorded and with its look once the look's picture is made, else as recorded alone. */
+function Look({ before, after }: { before: string | null | undefined; after: string | null | undefined }) {
+  return after ? <BeforeAfter before={<Picture thumb={before} />} after={<Picture thumb={after} />} /> : <Picture thumb={before} />;
 }
 
-/** The single selected video, image or adjustment clip, if any, and where it is on the timeline. */
+function FilterPreview({ adjust, thumb }: { adjust: Adjust; thumb: string | null }) {
+  const css = adjustCss(adjust);
+  return (
+    <span className="absolute inset-0" style={{ filter: css.filter }}>
+      <Picture thumb={thumb} />
+      {css.tint && <span className="absolute inset-0 mix-blend-multiply" style={{ background: css.tint }} />}
+      {css.vignette > 0 && <span className="absolute inset-0" style={{ background: `radial-gradient(ellipse at center, transparent 45%, rgba(0,0,0,${css.vignette}) 100%)` }} />}
+    </span>
+  );
+}
+
+/** The single selected video, image or adjustment clip, if any; an adjustment layer's tiles show the main track's picture under its start. */
 function useFilterTarget() {
   return useEditor(
     useShallow((s) => {
-      const none = { clipId: null, startUs: 0, endUs: 0, adjust: null, log: "none" as LogProfile, lut: null as Lut | null, adjustment: false };
+      const none = { clipId: null, assetId: null, adjust: null, log: "none" as LogProfile, lut: null as Lut | null, thumb: null, adjustment: false };
       if (!s.snap || s.selection.length !== 1) return none;
       const found = findClip(s.snap.project, s.selection[0]);
       const c = found?.clip.content;
-      if (!found || !c) return none;
-      const place = { clipId: found.clip.id, startUs: found.clip.startUs, endUs: found.clip.startUs + found.clip.durationUs };
-      if (c.type === "adjustment") return { ...place, adjust: c.adjust, log: "none" as LogProfile, lut: c.lut ?? null, adjustment: true };
-      const asset = c.type === "media" ? s.snap.project.assets.find((a) => a.id === c.assetId) : undefined;
-      if (c.type !== "media" || !asset || asset.kind === "audio") return none;
-      return { ...place, adjust: c.adjust, log: c.log ?? "none", lut: c.lut ?? null, adjustment: false };
+      if (found && c?.type === "adjustment") {
+        const at = found.clip.startUs;
+        const under = mainClips(s.snap.project).find((m) => m.startUs <= at && at < m.startUs + m.durationUs)?.content;
+        const picture = under?.type === "media" ? s.snap.project.assets.find((a) => a.id === under.assetId && a.kind !== "audio") : undefined;
+        return { clipId: found.clip.id, assetId: picture?.id ?? null, adjust: c.adjust, log: "none" as LogProfile, lut: c.lut ?? null, thumb: picture ? (s.thumbs[picture.id] ?? null) : null, adjustment: true };
+      }
+      const asset = c?.type === "media" ? s.snap.project.assets.find((a) => a.id === c.assetId) : undefined;
+      if (!found || c?.type !== "media" || !asset || asset.kind === "audio") return none;
+      return { clipId: found.clip.id, assetId: asset.id, adjust: c.adjust, log: c.log ?? "none", lut: c.lut ?? null, thumb: s.thumbs[asset.id] ?? null, adjustment: false };
     }),
   );
 }
@@ -68,10 +67,16 @@ function Heading({ title, children }: { title: string; children?: ReactNode }) {
 
 export function FiltersTab() {
   const target = useFilterTarget();
-  const { clipId, adjust } = target;
+  const { clipId, assetId, adjust, log } = target;
   const edit = useEditor((s) => s.edit);
-  const look = useLooks(clipId, target.startUs, target.endUs);
-  const before = look("filter none", { adjust: FILTERS[0].adjust });
+  // Filters go over the colour the clip's log profile and LUT give, so their tiles start from it, without a LUT
+  // this computer lacks, as the clip draws; the strength in tenths, so dragging it makes a handful of pictures.
+  const luts = useLuts((s) => s.list);
+  const named = lutOf(target.lut ?? undefined);
+  const lut = named && luts?.some((l) => l.id === named.id) ? named : null;
+  const graded = log !== "none" || !!lut;
+  const [look] = useColorPreviews(graded ? assetId : null, [{ log, lut: lut?.id ?? null, strength: Math.round((lut?.strength ?? 1) * 10) / 10 }]);
+  const thumb = graded ? (look ?? target.thumb) : target.thumb;
   return (
     <div className="scroll-shown flex flex-col gap-4 overflow-y-auto p-3.5">
       <ImportTile label="Adjustment layer" onClick={() => void addAdjustmentLayer()} className="w-full" data-add-adjustment title="Add a layer from the playhead whose LUT, filter and adjustments change every clip below it" />
@@ -82,7 +87,7 @@ export function FiltersTab() {
       )}
       <section className="flex flex-col gap-2" aria-label="Filters">
         <Heading title="Filters" />
-        <PictureGrid dense>
+        <div className={GRID}>
           {FILTERS.map((f) => (
             <PresetTile
               key={f.id}
@@ -91,35 +96,34 @@ export function FiltersTab() {
               disabled={!clipId}
               title={clipId ? `Apply ${f.label}` : NO_CLIP}
               onClick={() => clipId && edit({ type: "updateClip", clipId, adjust: f.adjust })}
-              canvas
             >
-              <Look before={before} after={f.id === "none" ? undefined : look(`filter ${f.id}`, { adjust: f.adjust })} />
+              {f.id === "none" ? <Picture thumb={thumb} /> : <BeforeAfter before={<Picture thumb={thumb} />} after={<FilterPreview adjust={f.adjust} thumb={thumb} />} />}
             </PresetTile>
           ))}
-        </PictureGrid>
+        </div>
         {clipId && adjust && !FILTERS.some((f) => sameAdjust(adjust, f.adjust)) && <p className="text-[12px] text-muted">This clip uses custom adjustments. Picking a filter replaces them.</p>}
       </section>
-      <Luts target={target} look={look} />
-      <LogFootage target={target} look={look} />
+      <Luts target={target} />
+      <LogFootage target={target} />
     </div>
   );
 }
 
 type Target = ReturnType<typeof useFilterTarget>;
-type Looks = ReturnType<typeof useLooks>;
 
 /** Camera log profiles: each tile splits the clip's picture as recorded and converted, and one click converts it. */
-function LogFootage({ target, look }: { target: Target; look: Looks }) {
-  const { clipId, log, adjustment } = target;
+function LogFootage({ target }: { target: Target }) {
+  const { clipId, assetId, log, thumb, adjustment } = target;
   const edit = useEditor((s) => s.edit);
   const [all, setAll] = useState(false);
   const why = !clipId ? NO_CLIP : adjustment ? NO_LOG : null;
   const shown = all ? LOG_PROFILES : LOG_PROFILES.filter((p) => COMMON_PROFILES.includes(p.id) || p.id === log);
-  // An adjustment layer has no log profile to convert, so its tiles show the sample video converted.
-  const sample = useLooks(null, 0, 0);
-  const converted = adjustment ? sample : look;
-  const before = converted("log none", { log: "none" });
+  const previews = useColorPreviews(
+    assetId,
+    shown.map((p) => ({ log: p.id, lut: null, strength: 1 })),
+  );
   const tile = (p: (typeof LOG_PROFILES)[number]) => {
+    const i = shown.indexOf(p);
     const selected = log === p.id;
     return (
       <PresetTile
@@ -129,9 +133,8 @@ function LogFootage({ target, look }: { target: Target; look: Looks }) {
         disabled={!!why}
         title={why ?? (selected ? `Show ${p.name} as recorded` : `Convert from ${p.name}${p.recordedOn ? `, ${p.recordedOn}` : ""}`)}
         onClick={() => clipId && !why && edit({ type: "updateClip", clipId, log: selected ? "none" : p.id })}
-        canvas
       >
-        <Look before={before} after={converted(`log ${p.id}`, { log: p.id })} />
+        <Look before={thumb} after={previews[i]} />
       </PresetTile>
     );
   };
@@ -150,33 +153,32 @@ function LogFootage({ target, look }: { target: Target; look: Looks }) {
           {LOG_GROUPS.map((g) => (
             <div key={g.name} className="flex flex-col gap-1.5">
               <span className="text-[12px] text-muted">{g.name}</span>
-              <PictureGrid dense>{g.profiles.map(tile)}</PictureGrid>
+              <div className={GRID}>{g.profiles.map(tile)}</div>
             </div>
           ))}
         </div>
       ) : (
-        <PictureGrid dense>{shown.map(tile)}</PictureGrid>
+        <div className={GRID}>{shown.map(tile)}</div>
       )}
     </section>
   );
 }
 
 /** The user's LUTs, over the colour the clip's log profile gives; Import copies .cube files into the library. */
-function Luts({ target, look }: { target: Target; look: Looks }) {
-  const { clipId, lut } = target;
+function Luts({ target }: { target: Target }) {
+  const { clipId, assetId, log, lut, thumb } = target;
   const { list, error } = useLuts();
   const lock = useLockReason();
   const edit = useEditor((s) => s.edit);
-  const ratio = useCanvasRatio();
   const [menu, setMenu] = useState<{ lut: LutInfo; at: { x: number; y: number }; keyboard: boolean } | null>(null);
   useEffect(() => {
     if (list === null) void loadLuts();
   }, [list]);
   const luts = list ?? [];
+  const looks: ColorLook[] = [{ log, lut: null, strength: 1 }, ...luts.map((l) => ({ log, lut: l.id, strength: 1 }))];
+  const [base, ...previews] = useColorPreviews(assetId, looks);
+  const before = log === "none" ? thumb : (base ?? thumb);
   const current = lutOf(lut ?? undefined);
-  // The strength the clip's LUT has, which another LUT keeps when it replaces it.
-  const strength = current?.strength ?? 1;
-  const before = look("lut none", { lut: { type: "none" } });
   const elsewhere = current && list !== null && !luts.some((l) => l.id === current.id);
   const openMenu = (l: LutInfo, at: { x: number; y: number }, keyboard: boolean) => !lock && setMenu({ lut: l, at, keyboard });
   return (
@@ -198,8 +200,8 @@ function Luts({ target, look }: { target: Target; look: Looks }) {
           <span>{`This clip's ${current.name} LUT isn't on this computer.`}</span>
         </p>
       )}
-      <PictureGrid dense>
-        {luts.map((l) => {
+      <div className={GRID}>
+        {luts.map((l, i) => {
           const selected = current?.id === l.id;
           return (
             <div key={l.id} className="group relative min-w-0" data-lut={l.name}>
@@ -223,14 +225,13 @@ function Luts({ target, look }: { target: Target; look: Looks }) {
                   disabled={!clipId}
                   title={!clipId ? NO_CLIP : selected ? `Remove ${l.name} from the clip` : `Apply ${l.name}`}
                   onClick={() => clipId && (selected ? edit({ type: "updateClip", clipId, lut: { type: "none" } }) : applyLut(clipId, l))}
-                  canvas
                 >
-                  <Look before={before} after={look(`lut ${l.id} ${strength}`, { lut: { type: "file", id: l.id, name: l.name, strength } })} />
+                  <Look before={before} after={previews[i]} />
                 </PresetTile>
               </div>
               {!lock && (
-                // Over the bottom right corner of the tile's picture, which is as wide as the tile and in the canvas's shape.
-                <span className="pointer-events-none absolute inset-x-0 top-0" style={{ aspectRatio: ratio }}>
+                // Over the bottom right corner of the tile's picture, which is as wide as the tile and 4:3.
+                <span className="pointer-events-none absolute inset-x-0 top-0 aspect-[4/3]">
                   <button
                     type="button"
                     tabIndex={-1}
@@ -254,13 +255,12 @@ function Luts({ target, look }: { target: Target; look: Looks }) {
             type="button"
             {...lockedProps(lock)}
             onClick={lock ? undefined : () => void pickAndImportLut()}
-            style={{ aspectRatio: ratio }}
-            className="flex min-w-0 flex-col items-center justify-center gap-1 rounded-[10px] border border-dashed border-white/[.15] px-1 text-center text-[11px] text-muted transition-colors duration-[120ms] hover:border-white/30 hover:text-fg aria-disabled:cursor-not-allowed aria-disabled:opacity-40"
+            className="flex aspect-[4/3] min-w-0 flex-col items-center justify-center gap-1 rounded-[10px] border border-dashed border-white/[.15] px-1 text-center text-[11px] text-muted transition-colors duration-[120ms] hover:border-white/30 hover:text-fg aria-disabled:cursor-not-allowed aria-disabled:opacity-40"
           >
             <Plus size={12} /> Import .cube
           </button>
         )}
-      </PictureGrid>
+      </div>
       {menu && (
         <Menu
           label={`${menu.lut.name} LUT`}
