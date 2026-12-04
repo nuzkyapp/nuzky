@@ -38,7 +38,7 @@
   --font-sans: "Inter UI", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
 }
 
-/* The root stays at 16 px, so Tailwind's rem sizes are the px values in DESIGN.md; body text is 13 px. */
+/* The root stays at 16 px, so Tailwind's rem sizes are px values; body text is 13 px. */
 html {
   font-size: 16px;
 }

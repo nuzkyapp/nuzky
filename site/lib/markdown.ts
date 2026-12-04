@@ -181,7 +181,7 @@ ${list(guides.map((g) => `[${g.title}](${url}${g.path}.md): ${g.description}`))}
 
 ## Optional
 
-- [Behaviour of the editor](${raw}/docs/INTERACTION.md): Every interaction and keyboard shortcut in detail
+- [Behaviour of the editor](${raw}/docs/INTERACTION.md): How every part of the app behaves, in detail
 - [Release notes](${r.notes})
 - [All releases](${releases})
 - [License](${license}): GPL-3.0-or-later
