@@ -1,6 +1,6 @@
 @import "tailwindcss";
 
-/* The app's own tokens (DESIGN.md), plus the page's own darks: `site` behind everything and `bg`, a shade above it, for
+/* The app's own tokens (src/index.css), plus the page's own darks: `site` behind everything and `bg`, a shade above it, for
    the page's frames. `window` is the app's window behind its panes, as the editor mock draws it. */
 @theme {
   --color-site: #08080a;

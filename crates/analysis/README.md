@@ -97,7 +97,7 @@ cargo run -p nuzky-analysis --bin nuzky-analyze -- clip.mp4 words --lang cs \
   --model /path/ggml-small.bin --vad-model /path/ggml-silero-v5.1.2.bin
 ```
 
-Commands: `loudness`, `silences`, `scenes`, `words`, `fillers`. `words` prints Whisper's
+Commands: `loudness`, `silences`, `scenes`, `beats`, `words`, `fillers`. `words` prints Whisper's
 own estimates, before `align_to_sound`. Output is one compact
 JSON value on stdout; errors and native diagnostics go to stderr. Loudness reports
 100 ms RMS windows plus `integrated_lufs` (null for silence) and `true_peak_dbtp`. `--cache` selects
@@ -111,8 +111,9 @@ on macOS) and `tmp-test/xdg/data/nuzky/models`. Explicit model paths take priori
 
 ## Verification
 
-`cargo test -p nuzky-analysis` includes synthetic tones/noisy pauses, UTF-8 token
-joining and time mapping, conservative filler/stutter cases, and FFmpeg-generated
-hard cuts, slow fades, rotation and VFR. FFmpeg with libx264 must be available.
+The tests include synthetic tones/noisy pauses, UTF-8 token joining and time mapping,
+conservative filler/stutter cases, and FFmpeg-generated hard cuts, slow fades, rotation
+and VFR; run them by name with `cargo test --workspace <name>`. FFmpeg with libx264 must
+be available.
 Fixtures stay under `tmp-test/analysis`. Real model checks are separate so ordinary
 tests do not require hundreds of MB of model files.
