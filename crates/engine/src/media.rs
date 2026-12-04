@@ -1193,7 +1193,7 @@ const SEEK_BACK_OFF_US: i64 = 1_000_000;
 
 /// VideoToolbox, the video decoder of Apple's GPUs, when FFmpeg was built with it.
 fn hardware_device() -> Result<*mut ff::ffi::AVBufferRef> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     {
         let mut device = std::ptr::null_mut();
         let kind = ff::ffi::AVHWDeviceType::AV_HWDEVICE_TYPE_VIDEOTOOLBOX;

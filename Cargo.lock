@@ -3903,6 +3903,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "nuzky-mobile"
+version = "0.1.15-alpha"
+dependencies = [
+ "anyhow",
+ "cpal",
+ "libc",
+ "log",
+ "nuzky-analysis",
+ "nuzky-engine",
+ "nuzky-mcp",
+ "nuzky-session",
+ "png 0.18.1",
+ "rtrb",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "nuzky-oauth"
 version = "0.1.15-alpha"
 dependencies = [

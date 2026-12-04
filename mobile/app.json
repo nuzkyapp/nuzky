@@ -1,0 +1,47 @@
+{
+  "expo": {
+    "name": "Nuzky",
+    "slug": "nuzky",
+    "version": "0.0.1",
+    "orientation": "portrait",
+    "userInterfaceStyle": "dark",
+    "backgroundColor": "#060607",
+    "icon": "./assets/icon.png",
+    "ios": {
+      "bundleIdentifier": "app.nuzky.spike",
+      "supportsTablet": false,
+      "infoPlist": {
+        "NSPhotoLibraryUsageDescription": "Nuzky opens the videos you choose to edit them.",
+        "NSPhotoLibraryAddUsageDescription": "Nuzky saves the videos you export to Photos.",
+        "ITSAppUsesNonExemptEncryption": false
+      }
+    },
+    "plugins": [
+      "expo-font",
+      [
+        "expo-build-properties",
+        {
+          "ios": {
+            "deploymentTarget": "17.0"
+          }
+        }
+      ],
+      [
+        "expo-media-library",
+        {
+          "savePhotosPermission": "Nuzky saves the videos you export to Photos.",
+          "photosPermission": "Nuzky opens the videos you choose to edit them."
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Nuzky opens the videos you choose to edit them.",
+          "cameraPermission": false,
+          "microphonePermission": false
+        }
+      ]
+    ],
+    "scheme": "nuzky"
+  }
+}
