@@ -2050,7 +2050,7 @@ fn a_creator_style_reaches_the_agent_and_without_one_nothing_changes() {
     let rules = plain.init["result"]["instructions"].as_str().unwrap().to_owned();
     assert!(rules.starts_with("# Edit with Nuzky\n") && rules.len() <= 4096 && !rules.contains("\n## "), "{rules}");
     assert!(rules.contains("`begin_run` once per request") && rules.contains("MODEL_DECLINED"), "{rules}");
-    assert!(rules.ends_with("read it with get_guide(topics), several in one call: cut, translate, capcut, footage, clips, reframe, cover, reels, chapters, hooks, zoom, titles, transitions, broll, shapes, layout, brand, music, beats, headless, voiceover, edits, plugins, style, ask, copy, sound, look, speed."), "{rules}");
+    assert!(rules.ends_with("read it with get_guide(topics), several in one call: cut, translate, capcut, footage, clips, reframe, cover, reels, chapters, hooks, zoom, titles, transitions, broll, shapes, layout, brand, music, beats, headless, voiceover, edits, plugins, style, ask, copy, sound, look, speed, fit-length, asides, speed-through-waits, cold-open, punch-in, choosing-transitions, clean-voice, music-under-speech, color-match, frame-screen, sponsor-segue."), "{rules}");
     assert_eq!(plain.rpc("resources/list", json!({}))["result"]["resources"].as_array().unwrap().len(), 3);
     assert_eq!(plain.rpc("resources/read", json!({"uri":"nuzky://guide"}))["result"]["contents"][0]["text"], guide);
     assert!(
@@ -2135,7 +2135,12 @@ fn the_guide_is_read_by_topic_and_every_description_fits_a_client() {
     assert_eq!(described["annotations"]["readOnlyHint"], true);
     // Every section of the guide is a topic an agent can find in the tool's description.
     let topics = described["description"].as_str().unwrap();
-    assert_eq!(topics.matches("\n- ").count(), guide.matches("\n## ").count(), "{topics}");
+    // Every skill file beside the guide is a topic too.
+    let names = std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../skills/nuzky-edit")).unwrap();
+    let names: Vec<String> = names.map(|f| f.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    let skills =
+        names.iter().filter(|n| n.ends_with(".md") && !["SKILL.md", "AGENTS.md"].contains(&n.as_str())).count();
+    assert_eq!(topics.matches("\n- ").count(), guide.matches("\n## ").count() + skills, "{topics}");
     for tool in tools {
         // Claude Code cuts a description it loads at the start at 4,096 characters.
         let length = tool["description"].as_str().unwrap().len();

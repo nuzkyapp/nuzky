@@ -1,0 +1,23 @@
+## Speed through waits in a screen recording
+
+A wait where nobody speaks while the screen shows work going on, such as a build log scrolling, an install, a progress bar or a page loading, plays fast instead of being cut, so the viewer sees time pass and the result arrive.
+
+### Which waits
+
+- Find them among the long `pauses` of get_transcript before `edit_transcript`, which would shorten their silence like any pause. In a rough cut they come first, in the run the cut then uses, and get_transcript is read again after them.
+- Judge each by its frames, with `frame_sheet` or `inspect_frames(times_us)` spread over it, since `activity` barely moves when only text changes. Lines scrolling, a bar growing or a page filling in is work on screen. A screen that stays the same is better cut: leave it to edit_transcript.
+- Speed one up only when `get_state(range_us)` over it shows one main-track clip that plays its own sound, with nothing over it but text and music kept in place. Under detached sound, a voice-over, a webcam overlay or a sound effect, leave it at 1x and tell the user which waits you left and why.
+
+### How fast
+
+- About 3 to 5 s on screen whatever its length, at most 10x. From a wait that 10x still leaves much longer, cut a stretch out of its middle, where the screen changes least, with `splitClip` at both its ends and `deleteClips`.
+- Never speed up speech. The result plays at normal speed and stays on screen until the speaker talks.
+- Muted: keyboard clatter and fans played fast only distract.
+
+### In Nuzky
+
+Inside a run, `splitClip` the main-track clip after the last word before the wait, just before the result appears and where the speaker talks again, the latest point first, as the left piece keeps the clip's id. Then one `updateClip` of the wait with `speed` and `volume` 0 (Freeze, speed, slow motion and reverse). Pieces without words, the fast wait and the result alike, are left as they are by edit_transcript afterwards.
+
+### Check it
+
+`inspect_frames` in the fast wait and on the result, and get_waveform over the joins with speech.
