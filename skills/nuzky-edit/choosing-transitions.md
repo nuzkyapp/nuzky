@@ -19,4 +19,4 @@ A straight cut is the default, and most cuts stay straight: a transition tells t
 
 ### Check it
 
-No word may be in that shade. Look at the frames on both sides of the cut with `inspect_frames` for a blink or a false start.
+No word may be in that shade. Beside a ramped or reversed clip get_waveform draws no shade, so leave such a cut straight. Look at the frames on both sides of the cut with `inspect_frames` for a blink or a false start.

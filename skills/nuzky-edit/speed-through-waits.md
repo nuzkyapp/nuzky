@@ -4,9 +4,9 @@ A wait where nobody speaks while the screen shows work going on, such as a build
 
 ### Which waits
 
-- Find them among the long `pauses` of get_transcript before `edit_transcript`, which would shorten their silence like any pause. In a rough cut they come first, in the run the cut then uses, and get_transcript is read again after them.
+- Find them among the long `pauses` of get_transcript and in the time before the first word and after the last, before `edit_transcript`, which would shorten that silence like any pause. A recording without speech has no words to find them by: look for them in its frames alone. In a rough cut they come first, in the run the cut then uses, and get_transcript is read again after them.
 - Judge each by its frames, with `frame_sheet` or `inspect_frames(times_us)` spread over it, since `activity` barely moves when only text changes. Lines scrolling, a bar growing or a page filling in is work on screen. A screen that stays the same is better cut: leave it to edit_transcript.
-- Speed one up only when `get_state(range_us)` over it shows one main-track clip that plays its own sound, with nothing over it but text and music kept in place. Under detached sound, a voice-over, a webcam overlay or a sound effect, leave it at 1x and tell the user which waits you left and why.
+- Speed one up only when `get_state(range: …)` over it shows one main-track clip that plays its own sound, with nothing over it but text and music kept in place. Under detached sound, a voice-over, a webcam overlay or a sound effect, edit_transcript cuts it like any pause: tell the user which waits were cut instead of played fast, and why.
 
 ### How fast
 
@@ -18,7 +18,7 @@ A wait where nobody speaks while the screen shows work going on, such as a build
 
 Inside a run, before `edit_transcript`:
 
-1. `splitClip` the main-track clip at three points, the latest first, as the left piece keeps the clip's id: just before the speaker talks again, just before the result appears, and after the last word before the wait. The wait and the result are then pieces of their own without words, which edit_transcript leaves as they are.
+1. `splitClip` the main-track clip at the points of these three that the wait has, the latest first, as the left piece keeps the clip's id: just before the speaker talks again, just before the result appears, and after the last word before the wait. The wait and the result are then pieces of their own without words, which edit_transcript leaves as they are.
 2. One `updateClip` of the wait with `speed` and `volume` 0 (Freeze, speed, slow motion and reverse).
 3. Read get_transcript again and go on with the cut in the same run.
 

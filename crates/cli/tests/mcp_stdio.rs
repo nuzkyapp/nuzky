@@ -2070,7 +2070,7 @@ fn a_creator_style_reaches_the_agent_and_without_one_nothing_changes() {
     let instructions = styled.init["result"]["instructions"].as_str().unwrap().to_owned();
     assert!(instructions.starts_with("This creator has their own editing style"), "{instructions}");
     assert!(at(&instructions, "read it whole with get_style") < at(&instructions, "# Edit with Nuzky"));
-    assert!(at(&instructions, "look, speed.") < at(&instructions, style) && at(&instructions, style) < 4096);
+    assert!(at(&instructions, "frame-screen, sponsor-segue.") < at(&instructions, style) && at(&instructions, style) < 4096);
     assert!(instructions.ends_with(style) && !instructions.contains("\n## "), "{instructions}");
     let resources = styled.rpc("resources/list", json!({}));
     let uris: Vec<&str> =

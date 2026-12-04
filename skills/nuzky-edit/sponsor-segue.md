@@ -11,12 +11,10 @@ A sponsor read recorded apart, often after the outro, goes where it interrupts t
 
 After the cuts and before `build_captions`, inside a run:
 
-1. Find the quiet place before the segment's first word, after its last word and at the chosen break with `quiet_point`. As for a hook (cold-open), only the main-track clip, its detached sound, captions and music kept in place may play across these points; else choose other points.
+1. Find the quiet place before the segment's first word, after its last word and at the chosen break with `quiet_point`. Check with `get_state(range: …)` around each point that only the main-track clip, its detached sound and music kept in place play across it; where a caption, B-roll, a title or a sticker does, move that point to where it starts or ends when that is quiet too, else ask the user.
 2. `splitClip` the main-track clip and its detached sound at each point unless a cut already is there, the latest point first.
-3. In one `apply_edits` batch, `pasteClips` the segment's pieces, without captions and music, at the break, then `deleteClips` the original pieces, which takes their time and their captions out of the video.
-4. The move can leave two pauses meeting where the segment was: shorten them with `edit_transcript` without deletions.
-5. When the video has captions already, caption the moved segment with `build_captions(clip_ids: [its main-track clips])` and give them the look of the others with `pasteAttributes`.
+3. In one `apply_edits` batch, `pasteClips` the segment's pieces with what starts over them, its captions and their translations included but not music, at the break, then `deleteClips` the original pieces, which takes their time out of every other track. The captions keep the user's own edits.
 
 ### Check it
 
-Hear the joins at both ends of the segment and where it was with get_waveform, and read the sentences around them with get_transcript. Tell the user where it went and the next best place.
+Hear the joins at both ends of the segment and where it was with get_waveform, and read the sentences around them with get_transcript. Where it was, the pauses before and after it now meet: tell the user when they play as one long pause. Tell the user where it went and the next best place.
