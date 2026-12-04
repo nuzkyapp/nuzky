@@ -140,7 +140,7 @@ Decided on 4 Dec 2026. The guide says how to call each tool and also when an edi
 | A hook from later in the video, which the user picks | Guide, Hooks | The guide, with `suggest_options` for the choice and `pasteClips` for the copy, only where the moment's edges cut nothing but the take, its sound and captions. A tool that copies a range with everything over it would lift that limit |
 | Punch-ins: how long to hold one, where to change it, where the face goes | Guide, Make it dynamic | The guide. How often the creator zooms and how far is in their style |
 | Muttered self-talk, directions to the crew and notes to the editor | Guide, Cut slips and pauses (step 4) | The guide. The agent reads them in the transcript, as it reads slips |
-| J and L cuts | Not in the guide | An `EditCmd` that moves the sound of a main-track cut apart from its picture. Trimming a clip of the magnetic main track also cuts or moves the captions and the detached sound over it, and moving sound past a cut plays what the cut removed and needs source times worked out by hand, which the guide forbids |
+| J and L cuts | Not in the guide | Picture on an overlay track, such as B-roll or a second camera, already changes apart from the voice under it, since its edges move without touching the main track. Moving the picture and the sound of a main-track cut apart needs an `EditCmd`: trimming a clip of the magnetic main track also cuts or moves the captions and the detached sound over it, and moving sound past a cut plays what the cut removed and needs source times worked out by hand, which the guide forbids |
 
 ## Agent setup
 
