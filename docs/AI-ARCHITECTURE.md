@@ -60,7 +60,7 @@ All times are integer microseconds on the timeline unless a field says `source`.
 
 | Tool | Purpose |
 |---|---|
-| `get_guide(topics?)` | The editing guide by topic (`crates/mcp/src/guide.rs`): each `## ` section of `skills/nuzky-edit/SKILL.md` is a topic with an id, and the tool returns the sections asked for as plain text, or without topics the guide's opening rules and the list of topics. The bridge answers it itself, also while no app has a project open. A test fails while a section has no topic |
+| `get_guide(topics?)` | The editing guide by topic (`crates/mcp/src/guide.rs`): each `## ` section of `skills/nuzky-edit/SKILL.md` is a topic with an id, so is each editing skill beside it (`skills/nuzky-edit/<id>.md`, Editing judgment below), and the tool returns the sections asked for as plain text, or without topics the guide's opening rules and the list of topics. The bridge answers it itself, also while no app has a project open. A test fails while a section has no topic |
 | `get_state(range?, clip_ids?)` | Project, tracks, clips with ids and times, the user's selection and playhead, revision, open run. Without filters, clips leave out fields that are null or empty and an Adjust of zeros, and while the state is longer than 45,000 characters the track with the longest clips, text tracks first, gives `clips_omitted` instead of its clips, so the state of a long video still reaches the agent (What a client keeps, below) |
 | `begin_run(label)` / `end_run(run_id, action)` / `undo_run(run_id)` | Run lifecycle |
 | `list_history(limit?)` / `undo_to(index \| hash)` | Kept versions of the project, and restoring one as a new undo step |
@@ -127,6 +127,19 @@ Resources: `nuzky://guide` (the whole editing skill, for clients that read resou
 - The MCP server reads `EDIT.md` on each request, so an agent gets exactly the accepted style with the creator's own rules and never a suggestion. With it, `nuzky://guide` and the prompts give a short note, then the style, then the guide, so the style is what the agent reads first; `nuzky://style` serves it alone. The instructions, which the AI panel's ChatGPT gets too, give the note, then the guide's rules and topics, then the style, so a client that cuts instructions short keeps the note, which says to read the style whole with `get_style`. Its rules override the guide's defaults, and the creator's own rules win over everything. The AI panel's own system prompt adds that the style decides how to cut, caption and zoom unless the user says otherwise. Without it, everything is exactly as before.
 - `nuzky style compare <recording> <cut> <project>` scores a project by the recording's words: recall is the share of the creator's kept words the project plays, precision the share of the project's words the creator kept. It also lists the passages that differ.
 - Recordings, transcripts and `EDIT.md` stay on the computer. An agent connected through MCP reads `EDIT.md`, which quotes the recordings, the same way it reads transcripts.
+
+## Editing judgment
+
+Decided on 4 Dec 2026, after Scarlet's editing skills. The guide's sections say how to call the tools; a skill says when an editor would do a kind of work and when not, what goes first, how far, and how to check it. Each skill is a short file of its own beside the guide, `skills/nuzky-edit/<id>.md`, which `get_guide` serves as a topic like a section (`SKILLS` in `crates/mcp/src/guide.rs`), so the guide does not grow and an agent reads only the skill it needs. A skill names the tools and points to the guide's section for their mechanics. The `rough_cut` prompt carries `asides` with the cut, and step 4 of the cut points to `fit-length` and `speed-through-waits`. Judgment that the existing tools carry belongs in a skill; a tool belongs in Nuzky only when an agent cannot do the work reliably with the tools there are, and a setting only when a creator wants the same answer on every video, which their style (`EDIT.md`) already holds.
+
+| Skill | Where it belongs |
+|---|---|
+| `fit-length`, `asides`, `choosing-transitions`, `punch-in`, `clean-voice`, `music-under-speech`, `color-match` | A skill. The user's request decides each case; numbers a creator always wants, such as how often they zoom, are in their style |
+| `speed-through-waits` | A skill, for a wait that is one main-track clip with its own sound or none and nothing over it but text and music kept in place; elsewhere edit_transcript cuts it like any pause and the agent says so. A tool that speeds up a range together with what plays over it would lift that limit |
+| `cold-open`, `sponsor-segue` | A skill, with `suggest_options` for the hook the user picks and `pasteClips` and `deleteClips` for the copy or the move, only where nothing else plays across the edges of the moment. A tool that copies or moves a range with everything over it would lift that limit |
+| `frame-screen` | A skill, with `follow_object` keeping the boxed part of the screen in view |
+| J and L cuts | Not built. Picture on an overlay track, such as B-roll or a second camera, already changes apart from the voice under it. Moving the picture and the sound of a main-track cut apart needs an `EditCmd`: trimming a clip of the magnetic main track also cuts or moves the captions and the detached sound over it, and moving sound past a cut plays what the cut removed and needs source times worked out by hand, which the guide forbids |
+| Multi-camera editing, motion graphics | Not built: Nuzky has no tool that syncs cameras or draws animated graphics |
 
 ## Agent setup
 
