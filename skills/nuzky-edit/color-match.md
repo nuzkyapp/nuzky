@@ -11,7 +11,7 @@ Clips from different cameras, rooms or times of day should look like one video. 
 ### How
 
 - Look at the clips side by side: `frame_sheet` of each, or `inspect_frames` at one time in each.
-- Change each clip's `adjust` with `updateClip`, starting from its own values, since `adjust` replaces all of them, in small steps, then look again. `pasteAttributes` would also copy crop, shape and motion, so use it only between clips of the same camera that should look the same in every way.
+- Change each clip's `adjust` with `updateClip`, starting from its own values, in small steps, then look again. `pasteAttributes` would also copy crop, shape and motion, so use it only between clips of the same camera that should look the same in every way.
 - A LUT the user chose stays; only its strength may change.
 
 ### Check it

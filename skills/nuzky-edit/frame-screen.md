@@ -12,4 +12,4 @@ Inside a run, `splitClip` the main-track clip where the framing changes, at a `q
 
 ### Check it
 
-`inspect_frames(times_us, safe_area: true)` in every piece: the text being talked about is whole, readable and inside the safe area. follow_object fills the frame and centres the box, so a part wider than the frame shows at that size is cut: show that piece whole with `reframe(layout: "fade", clip_ids: [it])` instead.
+`inspect_frames(times_us, safe_area: true)` in every piece: the text being talked about is whole, readable and inside the safe area. follow_object fills the frame and centres the box, so a part wider than the frame shows at that size is cut: show that piece whole instead: `setKeyframes` with no keyframes and an `updateClip` transform of scale 1, which fits the whole picture inside the frame.
