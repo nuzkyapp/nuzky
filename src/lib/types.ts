@@ -2600,6 +2600,54 @@ export type ThumbnailText = {
 };
 
 /**
+ * A tile's picture: a JPEG data URL, at `at_us` of the project it shows, as the export draws that frame. Pointed at,
+ * `frames` pictures side by side, `fps` a second.
+ */
+export type TileFrame = {
+  url: string,
+  atUs: number,
+  width: number,
+  height: number,
+  frames: number,
+  fps: number,
+};
+
+/**
+ * The look a caption style gives, as Generate takes it.
+ */
+export type TileLook = {
+  style: TextStyle,
+  animIn: Animation | null,
+  animOut: Animation | null,
+};
+
+export type TileRequest = {
+  scene: TileScene,
+  /**
+   * Pixels across; the height follows the canvas.
+   */
+  width: number,
+};
+
+/**
+ * What a tile shows.
+ */
+export type TileScene = {
+  "type": "edits",
+  cmds: Array<EditCmd>,
+  atUs: number,
+  fromUs: number,
+  untilUs: number,
+} | {
+  "type": "captions",
+  look: TileLook,
+  atUs: number,
+  maxWords?: number | null,
+  maxChars?: number | null,
+  clipIds?: Array<string> | null,
+};
+
+/**
  * Timeline range `[start_us, end_us)`.
  */
 export type TimeRange = {

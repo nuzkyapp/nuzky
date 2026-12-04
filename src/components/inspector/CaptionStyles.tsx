@@ -1,17 +1,15 @@
 import { listen } from "@tauri-apps/api/event";
 import { Check, Ellipsis, Plus } from "lucide-react";
-import { Fragment, type CSSProperties, type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { create } from "zustand";
 import { api, errorText, plainError } from "../../lib/api";
 import { CAPTION_STYLES, scaleStyle } from "../../lib/presets";
-import type { CaptionLook } from "../../lib/speech";
+import { captionLimits, useSpeech, type CaptionLook } from "../../lib/speech";
 import { previewHandlers, useEditor, type EditInput } from "../../lib/store";
-import type { Animation, CaptionPreset } from "../../lib/types";
+import type { CaptionPreset, Clip, EditCmd, Project } from "../../lib/types";
+import { frameIn, reducedMotion, useCanvasRatio, type TileSource } from "../../lib/tiles";
 import { TRANSLATION_SIZE } from "../panel/CaptionLanguages";
-import { Button, IconButton, Menu, lockedProps, swatchCss, useLockReason } from "../ui";
-
-/** Caption style tiles fill the row, as many as fit. */
-export const STYLE_GRID = "grid grid-cols-[repeat(auto-fill,minmax(96px,1fr))] gap-2";
+import { Button, IconButton, Menu, PictureGrid, TilePicture, lockedProps, useLockReason } from "../ui";
 
 /** The built-in styles for a captions track: a translation has no spoken words, so none of the styles that light or colour them. */
 export const builtInStyles = (translation: boolean) => (translation ? CAPTION_STYLES.filter((s) => !s.style.highlight && !s.style.keywords) : CAPTION_STYLES);
@@ -23,6 +21,67 @@ export const builtInStyles = (translation: boolean) => (translation ? CAPTION_ST
 export function forTrack(preset: CaptionPreset, translation: boolean, own: boolean): CaptionPreset {
   if (!translation) return preset;
   return { ...preset, style: { ...(own ? preset.style : scaleStyle(preset.style, TRANSLATION_SIZE)), highlight: null, keywords: null } };
+}
+
+/** The playhead while paused; playing keeps the moment it started from, so tiles are not drawn again every frame. */
+export function usePausedPlayhead(): number {
+  const at = useEditor((s) => (s.playing ? null : s.timeUs));
+  const last = useRef(0);
+  if (at !== null) last.current = at;
+  return last.current;
+}
+
+/** How long a caption style tile plays at most from the caption it shows: that caption and the next ones. */
+const PLAYS_US = 3_000_000;
+
+/**
+ * What a style's tile shows before there are captions: the captions Generate would make in the look, over the clips
+ * `clipIds` or the whole video, at the playhead, over the video there, or over the sample video and its words without
+ * a video or a transcript.
+ */
+export function useGenerateSource(clipIds: string[] | null): (look: CaptionLook) => TileSource {
+  const epoch = useEditor((s) => s.snap?.sessionEpoch);
+  const revision = useEditor((s) => s.snap?.revision);
+  const stored = useSpeech((s) => s.stored);
+  const words = useSpeech((s) => s.captionWords);
+  const atUs = usePausedPlayhead();
+  const { maxWords, maxChars } = captionLimits(words);
+  return (look) => ({
+    key: `generate ${epoch} ${revision} ${stored} ${atUs} ${maxWords} ${clipIds?.join(" ")} ${JSON.stringify(look)}`,
+    scene: () => ({ type: "captions", look, atUs, maxWords, maxChars, clipIds }),
+  });
+}
+
+/**
+ * What a style's tile shows for captions on the timeline: `clip` as `cmds` leave it, at the playhead when it is on the
+ * clip, else where its second word is said, past the style's entry and before its exit; it plays from the clip's start.
+ * `cmds` builds the edits from the project for the time the tile plays, which they need not reach beyond.
+ */
+export function useRestyleSource(clip: Clip): (look: CaptionLook, scope: string, cmds: (project: Project, from: number, until: number) => EditCmd[] | null) => TileSource {
+  const epoch = useEditor((s) => s.snap?.sessionEpoch);
+  const revision = useEditor((s) => s.snap?.revision);
+  const fps = useEditor((s) => s.snap?.project.canvas.fps || 30);
+  const frameUs = 1e6 / fps;
+  const playhead = usePausedPlayhead();
+  const end = clip.startUs + clip.durationUs;
+  const on = playhead >= clip.startUs && playhead < end;
+  const words = clip.content.type === "text" ? (clip.content.words ?? []) : [];
+  const said = words[1] ?? words[0];
+  const fromUs = clip.startUs;
+  const untilUs = clip.startUs + Math.max(clip.durationUs, PLAYS_US);
+  return (look, scope, cmds) => {
+    const low = clip.startUs + (look.animIn?.durationUs ?? 0);
+    const high = end - (look.animOut?.durationUs ?? 0) - Math.ceil(frameUs);
+    const base = on ? playhead : said ? clip.startUs + (said.startUs + said.endUs) / 2 : clip.startUs + clip.durationUs / 2;
+    const atUs = frameIn(low > high ? clip.startUs + clip.durationUs / 2 : Math.min(Math.max(base, low), high), clip.startUs, end, fps);
+    return {
+      key: `restyle ${epoch} ${revision} ${clip.id} ${scope} ${atUs} ${JSON.stringify(look)}`,
+      scene: () => {
+        const project = useEditor.getState().snap?.project;
+        return { type: "edits", cmds: (project && cmds(project, fromUs, untilUs)) ?? [], atUs, fromUs, untilUs };
+      },
+    };
+  };
 }
 
 /** The user's own caption styles, one list for the Captions tab and every caption's inspector. */
@@ -63,131 +122,13 @@ export type OwnTile = { menu: (at: { x: number; y: number }, keyboard: boolean) 
 
 export type Tile = (preset: CaptionPreset, own?: OwnTile) => ReactNode;
 
-/** The sentence a style tile plays, two captions timed as Whisper times speech; `key` the words Emphasis marks, a number. */
-const SAMPLE = [
-  { words: ["I", "made", "$500"], key: [2] },
-  { words: ["in", "one", "day"], key: [] },
-];
-const WORD_MS = 360;
-const GAP_MS = 80;
-const HOLD_MS = 500;
-/** At rest: the first caption fully in, its second word being said. */
-const REST: SampleFrame = { loop: -1, cue: 0, lit: 1, out: false };
-const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
-
-type SampleFrame = { loop: number; cue: number | null; lit: number | null; out: boolean };
-
-/** A caption of the sample, held long enough after its words for a saved style's long animations to play out whole. */
-const cueMs = (words: number, inMs: number, outMs: number) => words * WORD_MS + Math.max(HOLD_MS, inMs + outMs);
-
-/** What the engine draws `t` ms into the sample: which caption, the word being said and whether it is leaving. */
-function sampleAt(t: number, inMs: number, outMs: number): SampleFrame {
-  const sampleMs = SAMPLE.reduce((sum, c) => sum + cueMs(c.words.length, inMs, outMs), 0) + 400;
-  const loop = Math.floor(t / sampleMs);
-  let at = loop * sampleMs;
-  for (const [cue, c] of SAMPLE.entries()) {
-    const length = cueMs(c.words.length, inMs, outMs);
-    const local = t - at;
-    if (local < length) {
-      const word = Math.floor(local / WORD_MS);
-      return { loop, cue, lit: word < c.words.length && local % WORD_MS < WORD_MS - GAP_MS ? word : null, out: local >= length - outMs };
-    }
-    at += length;
-  }
-  return { loop, cue: null, lit: null, out: false };
-}
-
-/** The words `keywords` colours, as `key_words` in the engine picks them. */
-function keyWords(cue: (typeof SAMPLE)[number], keywords: CaptionPreset["style"]["keywords"]): number[] {
-  const letters = (w: string) => w.replace(/[^\p{L}\p{N}]/gu, "").length;
-  switch (keywords?.pick) {
-    case "emphasis":
-      return cue.key;
-    case "first":
-      return [0];
-    case "last":
-      return [cue.words.length - 1];
-    case "longest":
-      return [cue.words.reduce((best, w, i) => (letters(w) > letters(cue.words[best]) ? i : best), 0)];
-    default:
-      return [];
-  }
-}
-
-/** Exits the engine carries on in the entry's direction, which the entry played backwards would undo. */
-const EXITS = new Set(["zoomIn", "zoomOut", "slideUp", "slideDown", "slideLeft", "slideRight"]);
-
-/** A one-shot run of the `a-*` keyframes, whose move spans 15 %–70 %, over the animation's real duration. */
-function animationCss(animation: Animation | null | undefined, out: boolean): CSSProperties {
-  if (!animation) return {};
-  const length = animation.durationUs / 1000 / 0.55;
-  const own = out && EXITS.has(animation.kind);
-  const reverse = out && !own;
-  return {
-    animationName: own ? `a-${animation.kind}-out` : `a-${animation.kind}`,
-    animationDuration: `${length}ms`,
-    animationDelay: `${-(reverse ? 0.3 : 0.15) * length}ms`,
-    animationDirection: reverse ? "reverse" : "normal",
-    animationFillMode: "both",
-    // Played backwards, ease-out turns into the ease-in the engine exits with.
-    animationTimingFunction: animation.kind === "typewriter" ? "steps(5, end)" : own ? "ease-in" : "ease-out",
-  };
-}
-
 /**
- * A style's captions as the engine draws them: each enters and leaves with the style's animations, karaoke lights the
- * word being said and key words take their colour. Still at rest; plays in a loop while `playing`.
+ * A caption style tile: a frame the engine draws of captions in the style, over the user's video in the canvas's shape,
+ * playing its frames while pointed at or focused, over the style's name; checked while the captions have the look.
  */
-function CaptionSample({ preset, font, playing }: { preset: CaptionPreset; font: string | null | undefined; playing: boolean }) {
-  const inMs = preset.animIn ? preset.animIn.durationUs / 1000 : 0;
-  const outMs = preset.animOut ? preset.animOut.durationUs / 1000 : 0;
-  const [frame, setFrame] = useState<SampleFrame | null>(null);
-  useEffect(() => {
-    if (!playing) return;
-    const start = performance.now();
-    let last = "";
-    const timer = window.setInterval(() => {
-      const next = sampleAt(performance.now() - start, inMs, outMs);
-      const id = `${next.loop} ${next.cue} ${next.lit} ${next.out}`;
-      if (id !== last) {
-        last = id;
-        setFrame(next);
-      }
-    }, 30);
-    return () => {
-      window.clearInterval(timer);
-      setFrame(null);
-    };
-  }, [playing, inMs, outMs]);
-  const at = playing ? (frame ?? sampleAt(0, inMs, outMs)) : REST;
-  if (at.cue === null) return null;
-  const cue = SAMPLE[at.cue];
-  const style = { ...preset.style, fontFamily: preset.style.fontFamily ?? font };
-  const keys = keyWords(cue, style.keywords);
-  return (
-    <span
-      key={`${at.loop} ${at.cue} ${at.out}`}
-      data-caption-sample
-      className="inline-block max-w-full overflow-hidden whitespace-nowrap rounded px-1 leading-6"
-      style={{ ...swatchCss(style, 12), ...(at.loop < 0 ? {} : animationCss(at.out ? preset.animOut : preset.animIn, at.out)) }}
-    >
-      {cue.words.map((word, i) => {
-        const color = style.highlight && i === at.lit ? style.highlight : keys.includes(i) ? style.keywords?.color : undefined;
-        return (
-          <Fragment key={i}>
-            {i > 0 && " "}
-            {color ? <span style={{ color }}>{word}</span> : word}
-          </Fragment>
-        );
-      })}
-    </span>
-  );
-}
-
-/** A caption style tile: its captions playing in the style over its name, checked while the captions have the look. */
 export function StyleTile({
   preset,
-  font,
+  source,
   current,
   disabled,
   title,
@@ -196,8 +137,8 @@ export function StyleTile({
   own,
 }: {
   preset: CaptionPreset;
-  /** The captions' font, which a style without its own keeps. */
-  font: string | null | undefined;
+  /** What the tile's picture shows: what clicking it would leave, or Generate would make. */
+  source: TileSource | null;
   current: boolean;
   disabled: boolean;
   title: string;
@@ -214,13 +155,6 @@ export function StyleTile({
   const play = (on: boolean) => setPlaying(on && !reducedMotion.matches);
   return (
     <div className="group relative min-w-0">
-      {/* Beside the button, under its clear box, so the button's text stays the style's name. */}
-      <span
-        aria-hidden
-        className={`pointer-events-none absolute inset-x-0 top-0 flex h-16 items-center justify-center overflow-hidden rounded-[10px] bg-white/[.16] px-1 ${disabled ? "opacity-40" : ""}`}
-      >
-        <CaptionSample preset={preset} font={font} playing={playing} />
-      </span>
       <button
         type="button"
         ref={own?.ref}
@@ -265,10 +199,11 @@ export function StyleTile({
         className="flex w-full min-w-0 flex-col gap-1.5 rounded-[10px] text-left aria-disabled:cursor-not-allowed"
       >
         <span
-          className={`relative block h-16 w-full rounded-[10px] border transition-colors duration-[120ms] ease-out ${
+          className={`relative block w-full overflow-hidden rounded-[10px] border transition-colors duration-[120ms] ease-out ${
             current ? "border-accent shadow-[0_0_0_1px_var(--color-accent)]" : disabled ? "border-white/[.08]" : "border-white/[.08] group-hover:border-white/30"
           }`}
         >
+          <TilePicture source={source} playing={playing && !disabled} className={disabled ? "opacity-40" : ""} />
           {current && (
             <span aria-hidden className="absolute top-1 right-1 flex h-3.5 w-3.5 items-center justify-center rounded-full bg-accent-strong text-white shadow-[0_1px_2px_rgb(0_0_0/.5)]">
               <Check size={10} strokeWidth={3} />
@@ -287,7 +222,7 @@ export function StyleTile({
             const r = e.currentTarget.getBoundingClientRect();
             openMenu({ x: r.left, y: r.bottom + 4 }, false);
           }}
-          className="absolute top-10 right-1 flex h-5 w-5 items-center justify-center rounded-full bg-black/55 text-fg opacity-0 transition-opacity duration-[120ms] group-hover:opacity-100 hover:bg-black/75"
+          className="absolute top-6 right-1 flex h-5 w-5 items-center justify-center rounded-full bg-black/55 text-fg opacity-0 transition-opacity duration-[120ms] group-hover:opacity-100 hover:bg-black/75"
         >
           <Ellipsis size={12} />
         </button>
@@ -297,8 +232,9 @@ export function StyleTile({
 }
 
 /** The user's own styles: save the current look under a name, apply, rename and delete. */
-export function MyStyles({ look, mine, tile, grid = STYLE_GRID }: { look: CaptionLook; mine: ReturnType<typeof useMyStyles>; tile: Tile; grid?: string }) {
+export function MyStyles({ look, mine, tile }: { look: CaptionLook; mine: ReturnType<typeof useMyStyles>; tile: Tile }) {
   const lock = useLockReason();
+  const ratio = useCanvasRatio();
   const [naming, setNaming] = useState<{ from: string | null; error?: string } | null>(null);
   const [menu, setMenu] = useState<{ name: string; at: { x: number; y: number }; keyboard: boolean } | null>(null);
   const add = useRef<HTMLButtonElement>(null);
@@ -349,7 +285,7 @@ export function MyStyles({ look, mine, tile, grid = STYLE_GRID }: { look: Captio
       {naming && <NameField key={naming.from ?? ""} initial={naming.from ?? unique("My style")} error={naming.error} onSave={save} onCancel={() => done(naming.from)} />}
       {mine.error && <p className="text-[12px] text-danger">{mine.error}</p>}
       {mine.styles.length > 0 ? (
-        <div className={grid}>
+        <PictureGrid>
           {mine.styles.map((s) =>
             tile(s, {
               menu: (at, keyboard) => setMenu({ name: s.name, at, keyboard }),
@@ -357,20 +293,21 @@ export function MyStyles({ look, mine, tile, grid = STYLE_GRID }: { look: Captio
               ref: (el) => void (el ? tiles.current.set(s.name, el) : tiles.current.delete(s.name)),
             }),
           )}
-        </div>
+        </PictureGrid>
       ) : (
         !naming &&
         !mine.error && (
-          <div className={grid}>
+          <PictureGrid>
             <button
               type="button"
               {...lockedProps(lock)}
               onClick={lock ? undefined : () => setNaming({ from: null })}
-              className="flex h-16 min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-[10px] border border-dashed border-white/[.15] text-[11px] text-muted transition-colors duration-[120ms] hover:border-white/30 hover:text-fg aria-disabled:cursor-not-allowed aria-disabled:opacity-40"
+              style={{ aspectRatio: ratio }}
+              className="flex min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-[10px] border border-dashed border-white/[.15] text-[11px] text-muted transition-colors duration-[120ms] hover:border-white/30 hover:text-fg aria-disabled:cursor-not-allowed aria-disabled:opacity-40"
             >
               <Plus size={12} /> Save look
             </button>
-          </div>
+          </PictureGrid>
         )
       )}
       {menu && (

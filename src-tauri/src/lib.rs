@@ -43,6 +43,7 @@ mod telemetry;
 #[cfg(all(target_os = "macos", debug_assertions))]
 pub mod test_bridge;
 mod thumbs;
+mod tiles;
 mod transcripts;
 #[cfg(test)]
 mod typescript;
@@ -93,6 +94,7 @@ pub struct AppState {
     preview_locks: Mutex<HashMap<String, PreviewLock>>,
     bounds_text: Mutex<Option<nuzky_engine::text::TextRenderer>>,
     covers: Mutex<cover::Covers>,
+    tiles: tiles::Tiles,
     fonts: OnceLock<FontFamilies>,
     /// Why the most recent project was not opened at startup.
     startup_notice: Option<String>,
@@ -1494,6 +1496,7 @@ pub fn run() {
                 preview_locks: Mutex::new(HashMap::new()),
                 bounds_text: Mutex::new(None),
                 covers: Mutex::default(),
+                tiles: tiles::Tiles::default(),
                 fonts: OnceLock::new(),
                 startup_notice,
                 library: Arc::default(),
@@ -1600,6 +1603,8 @@ pub fn run() {
             apply_edit,
             apply_edits,
             preview_edits,
+            tiles::tile_frames,
+            tiles::tile_motion,
             undo,
             redo,
             peek_history,

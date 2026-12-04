@@ -1,11 +1,12 @@
 import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type ComponentProps, type CSSProperties, type KeyboardEvent, type ReactNode, type Ref } from "react";
 import { createPortal } from "react-dom";
-import { AlertTriangle, Check, ChevronDown, ChevronRight, Minus, Search, X } from "lucide-react";
+import { AlertTriangle, Check, ChevronDown, ChevronRight, ImageOff, Minus, Search, X } from "lucide-react";
 import { followPointer } from "../lib/drag";
 import { chose } from "../lib/exit";
 import { fontCss } from "../lib/fonts";
 import { weightOf } from "../lib/presets";
 import { AI_EDITING, previewHandlers, useAiLocked, type EditInput } from "../lib/store";
+import { reducedMotion, useCanvasRatio, useTilePicture, type TileSource } from "../lib/tiles";
 import type { AnimationKind, TextShadow, TextStyle } from "../lib/types";
 
 type Variant = "primary" | "secondary" | "ghost" | "plain" | "danger" | "bar" | "accent";
@@ -1066,6 +1067,56 @@ export function FadeImg({ className = "", onLoad, onError, ...props }: Component
   );
 }
 
+/**
+ * Tiles of pictures of the project fill the row, as many as fit at the least width a caption still reads at in the
+ * canvas's shape: two in a pane at its default width for a tall or square canvas, one for a wide one.
+ */
+export function PictureGrid({ dense = false, children }: { /** Pictures whose whole frame changes, as a transition's, which read smaller: one column more. */ dense?: boolean; children: ReactNode }) {
+  const least = (useCanvasRatio() > 1.25 ? 180 : 112) * (dense ? 0.66 : 1);
+  return (
+    <div className="grid gap-2" style={{ gridTemplateColumns: `repeat(auto-fill, minmax(${least}px, 1fr))` }}>
+      {children}
+    </div>
+  );
+}
+
+/**
+ * A tile's picture drawn by the renderer the export uses (`src/lib/tiles.ts`), in the canvas's shape: a skeleton until
+ * the first arrives, then the still, playing its frames while `playing` once they are drawn; a muted mark when it cannot
+ * be drawn, as of a missing file.
+ */
+export function TilePicture({ source, playing, className = "" }: { source: TileSource | null; playing: boolean; className?: string }) {
+  const ref = useRef<HTMLSpanElement>(null);
+  const ratio = useCanvasRatio();
+  const { still, motion } = useTilePicture(ref, source, playing);
+  return (
+    <span ref={ref} className={`relative block w-full overflow-hidden bg-black ${className}`} style={{ aspectRatio: ratio }}>
+      {still ? (
+        <FadeImg src={still.url} alt="" draggable={false} data-tile-at={still.atUs} className="absolute inset-0 h-full w-full" />
+      ) : still === null ? (
+        <span className="absolute inset-0 flex items-center justify-center bg-white/[.06] text-muted">
+          <ImageOff size={16} />
+        </span>
+      ) : (
+        <span className="skeleton absolute inset-0 opacity-60" />
+      )}
+      {motion && motion.frames > 1 && (
+        <span
+          aria-hidden
+          data-tile-motion={motion.frames}
+          className="tile-play absolute inset-0"
+          style={{
+            backgroundImage: `url(${motion.url})`,
+            backgroundSize: `${motion.frames * 100}% 100%`,
+            animationDuration: `${motion.frames / motion.fps}s`,
+            animationTimingFunction: `steps(${motion.frames}, jump-none)`,
+          }}
+        />
+      )}
+    </span>
+  );
+}
+
 /** Preset grid item: preview on top, label below; the selected one carries a check. */
 export function PresetTile({
   label,
@@ -1077,6 +1128,8 @@ export function PresetTile({
   short = false,
   menuItem = false,
   preview,
+  canvas = false,
+  picture,
   children,
 }: {
   label: string;
@@ -1092,24 +1145,50 @@ export function PresetTile({
   short?: boolean;
   /** An item of a menu, which ↑ and ↓ reach, rather than a toggle. */
   menuItem?: boolean;
-  children: ReactNode;
+  /** The box takes the canvas's shape, as a picture of the project does. */
+  canvas?: boolean;
+  /** A picture of the project drawn by the engine, in the canvas's shape, playing while the tile is pointed at or focused. */
+  picture?: TileSource | null;
+  children?: ReactNode;
 }) {
   const lock = useLockReason();
   disabled = disabled || !!lock;
+  const ratio = useCanvasRatio();
+  const [playing, setPlaying] = useState(false);
+  const shown = previewHandlers(disabled ? null : preview);
+  const play = (on: boolean) => picture && setPlaying(on && !reducedMotion.matches);
   return (
     <button
       type="button"
       {...(menuItem ? { role: "menuitem" } : { "aria-pressed": selected })}
       title={lock ?? title ?? label}
       {...disabledProps(disabled, onClick)}
-      {...previewHandlers(disabled ? null : preview)}
+      {...shown}
+      onPointerEnter={() => {
+        play(true);
+        shown.onPointerEnter?.();
+      }}
+      onPointerLeave={() => {
+        play(false);
+        shown.onPointerLeave();
+      }}
+      onFocus={(e) => {
+        if (e.currentTarget.matches(":focus-visible")) play(true);
+        shown.onFocus?.();
+      }}
+      onBlur={() => {
+        play(false);
+        shown.onBlur();
+      }}
       className={`group flex min-w-0 flex-col gap-1.5 rounded-[10px] text-left ${menuItem ? "focus-visible:outline-offset-[3px]" : ""} disabled:cursor-not-allowed disabled:opacity-40 aria-disabled:cursor-not-allowed aria-disabled:opacity-40`}
     >
       <span
-        className={`relative block w-full overflow-hidden rounded-[10px] border ${named ? "h-12 bg-white/[.06]" : short ? "h-9 bg-white/[.06]" : "aspect-[4/3] bg-bg"} ${
+        style={canvas && !picture ? { aspectRatio: ratio } : undefined}
+        className={`relative block w-full overflow-hidden rounded-[10px] border ${canvas || picture ? "bg-bg" : named ? "h-12 bg-white/[.06]" : short ? "h-9 bg-white/[.06]" : "aspect-[4/3] bg-bg"} ${
           selected ? "border-accent shadow-[0_0_0_1px_var(--color-accent)]" : disabled ? "border-white/[.08]" : "border-white/[.08] group-enabled:group-hover:border-white/30"
         }`}
       >
+        {picture !== undefined && <TilePicture source={picture} playing={playing && !disabled} />}
         {children}
         {selected && (
           <span className="absolute right-1 top-1 flex h-4 w-4 items-center justify-center rounded-full bg-accent-strong text-white shadow-[0_1px_2px_rgb(0_0_0/.5)]">
@@ -1250,7 +1329,7 @@ function swatchShadow(shadow: TextShadow, size: number) {
 }
 
 /** A text style in CSS, as the engine draws it, on text `size` pixels high. */
-export function swatchCss(style: TextStyle, size: number): CSSProperties {
+function swatchCss(style: TextStyle, size: number): CSSProperties {
   return {
     fontSize: size,
     fontFamily: fontCss(style.fontFamily),

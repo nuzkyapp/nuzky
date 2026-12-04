@@ -12,7 +12,7 @@ use anyhow::Context;
 use nuzky_analysis::CaptionGrouping;
 use nuzky_analysis::models_dir;
 use nuzky_engine::audio::{Chain, chains, ensure_pcm, has_audio};
-use nuzky_engine::edit::{CaptionPreset, new_id};
+use nuzky_engine::edit::{CaptionPreset, TimeRange, new_id};
 use nuzky_engine::export::{Delivery, ExportOptions, Quality, check_options, export};
 use nuzky_engine::model::{Animation, Asset, AssetKind, ClipContent, Project, TextStyle};
 use nuzky_engine::proxy;
@@ -1033,11 +1033,40 @@ const PHRASE_MAX_CHARS: usize = 42;
 
 impl CaptionRequest {
     fn grouping(&self) -> CaptionGrouping {
-        CaptionGrouping {
-            max_words: self.max_words.map(usize::from).unwrap_or(PHRASE_MAX_WORDS),
-            max_chars: self.max_chars.map(usize::from).unwrap_or(PHRASE_MAX_CHARS),
-            ..CaptionGrouping::default()
+        grouping(self.max_words, self.max_chars)
+    }
+}
+
+/// What Generate captions: the timeline ranges of the clips `clip_ids`, or the whole video, and the heard files there,
+/// which it transcribes first when they have no transcript. Caption style tiles show what it would make from the same.
+pub(crate) struct CaptionScope {
+    pub ranges: Option<Vec<TimeRange>>,
+    pub heard: HashSet<String>,
+}
+
+pub(crate) fn caption_scope(project: &Project, clip_ids: Option<&[String]>) -> anyhow::Result<CaptionScope> {
+    Ok(match clip_ids {
+        Some(ids) => {
+            let ranges = transcript::clip_ranges(project, ids).context(GONE)?;
+            CaptionScope { heard: transcript::heard_assets_in(project, &ranges), ranges: Some(ranges) }
         }
+        None => CaptionScope { ranges: None, heard: transcript::heard_assets(project) },
+    })
+}
+
+impl CaptionScope {
+    /// Every heard file it captions has a transcript.
+    pub(crate) fn ready(&self, derived: &transcript::Derived) -> bool {
+        derived.untranscribed.iter().all(|id| !self.heard.contains(id))
+    }
+}
+
+/// How Generate groups words into captions: at most `max_words` and `max_chars`, whole phrases without them.
+pub(crate) fn grouping(max_words: Option<u8>, max_chars: Option<u8>) -> CaptionGrouping {
+    CaptionGrouping {
+        max_words: max_words.map(usize::from).unwrap_or(PHRASE_MAX_WORDS),
+        max_chars: max_chars.map(usize::from).unwrap_or(PHRASE_MAX_CHARS),
+        ..CaptionGrouping::default()
     }
 }
 
@@ -1275,13 +1304,8 @@ fn start_speech(app: AppHandle, request: SpeechRequest, expected_epoch: Option<&
         let current = crate::lock_session(&state.session, expected_epoch)?;
         (Arc::downgrade(&current.host), current.host.session.state().map_err(crate::err)?.project)
     };
-    let heard = match request.captions.as_ref().and_then(|c| c.clip_ids.as_deref()) {
-        Some(ids) => {
-            let ranges = transcript::clip_ranges(&project, ids).map_err(|_| GONE.to_owned())?;
-            transcript::heard_assets_in(&project, &ranges)
-        }
-        None => transcript::heard_assets(&project),
-    };
+    let clip_ids = request.captions.as_ref().and_then(|c| c.clip_ids.as_deref());
+    let heard = caption_scope(&project, clip_ids).map_err(|_| GONE.to_owned())?.heard;
     if heard.is_empty() {
         return Err(if request.captions.as_ref().is_some_and(|c| c.clip_ids.is_some()) {
             "None of the selected clips has sound to caption.".into()
@@ -1350,16 +1374,8 @@ fn run_speech_job(
     let Some(captions) = &request.captions else {
         return Ok(Some(count_label(derived.words.len(), "word", "words") + note));
     };
-    let scope = captions
-        .clip_ids
-        .as_deref()
-        .map(|ids| transcript::clip_ranges(&view.project, ids).context(GONE))
-        .transpose()?;
-    let needed = scope.as_deref().map(|ranges| transcript::heard_assets_in(&view.project, ranges));
-    anyhow::ensure!(
-        derived.untranscribed.iter().all(|id| needed.as_ref().is_some_and(|needed| !needed.contains(id))),
-        "A clip was added during recognition. Generate the captions again."
-    );
+    let scope = caption_scope(&view.project, captions.clip_ids.as_deref())?;
+    anyhow::ensure!(scope.ready(&derived), "A clip was added during recognition. Generate the captions again.");
     rep.progress(1.0, Some("Grouping captions"));
     let energy = nuzky_analysis::prepared_word_energy(&view.project, &derived.words, &derived.sources, &cache)?;
     let keys = nuzky_analysis::key_words(&derived.words, &energy);
@@ -1369,8 +1385,14 @@ fn run_speech_job(
         anim_in: captions.anim_in,
         anim_out: captions.anim_out,
     };
-    let (cmd, count) =
-        transcript::caption_edit_in(&derived.words, &keys, &view.project, look, captions.grouping(), scope.as_deref())?;
+    let (cmd, count) = transcript::caption_edit_in(
+        &derived.words,
+        &keys,
+        &view.project,
+        look,
+        captions.grouping(),
+        scope.ranges.as_deref(),
+    )?;
     check_cancelled(cancel)?;
     // Edits made meanwhile that move the speech refuse the captions through the speech layout key.
     let current = state.session.lock().unwrap();

@@ -9,10 +9,10 @@ import { type CaptionLook, languageName, speaks, speechBlocker, startSpeech, use
 import { MAIN_TRACK, isCaptionTrack, isSpeechCaptionTrack, presetOver, useCanvasUnit, useEditor } from "../../lib/store";
 import type { CaptionPreset, Clip, Track } from "../../lib/types";
 import { CaptionLanguages, useSpeechLanguage } from "./CaptionLanguages";
-import { MyStyles, STYLE_GRID, StyleTile, builtInStyles, forTrack, useMyStyles, type Tile } from "../inspector/CaptionStyles";
+import { MyStyles, StyleTile, builtInStyles, forTrack, useGenerateSource, useMyStyles, type Tile } from "../inspector/CaptionStyles";
 import { showCaptionText } from "../inspector/Inspector";
 import { showInspector } from "../../lib/dock";
-import { Button, LockReason, Segmented, useLockReason } from "../ui";
+import { Button, LockReason, PictureGrid, Segmented, useLockReason } from "../ui";
 import { JobError, SpeechFields, SpeechJobCard, useSpeechJobs } from "./SpeechControls";
 
 const WORDS = [
@@ -114,11 +114,13 @@ export function CaptionsTab() {
   // Before there are captions, a style is the look waiting for Generate; a style without its own font or case keeps the one waiting.
   const choose = (preset: CaptionPreset) =>
     useSpeech.setState({ captionLook: { style: presetOver(preset.style, pending.style, 1), animIn: preset.animIn ?? null, animOut: preset.animOut ?? null } });
+  const generated = useGenerateSource(ids.length > 0 ? ids : null);
+  // What Generate would give the captions after a click on the tile: the style over the look waiting, for this canvas.
   const tile: Tile = (preset, own) => (
     <StyleTile
       key={preset.name}
       preset={preset}
-      font={pending.style.fontFamily}
+      source={generated({ style: scaleStyle(presetOver(preset.style, pending.style, 1), unit), animIn: preset.animIn ?? null, animOut: preset.animOut ?? null })}
       current={isLook(preset, pending.style, pending.animIn, pending.animOut)}
       disabled={busy || !!lock}
       title={lock ?? (busy ? BUSY : `Use ${preset.name} for new captions`)}
@@ -166,7 +168,7 @@ export function CaptionsTab() {
             <>
               <div className="flex flex-col gap-1.5">
                 <h3 className="text-[13px] font-semibold text-fg">{heading}</h3>
-                <div className={STYLE_GRID}>{builtInStyles(false).map((s) => tile(s))}</div>
+                <PictureGrid>{builtInStyles(false).map((s) => tile(s))}</PictureGrid>
               </div>
               <MyStyles look={pending} mine={mine} tile={tile} />
             </>

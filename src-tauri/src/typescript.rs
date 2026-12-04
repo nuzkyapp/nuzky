@@ -153,6 +153,8 @@ fn generate() -> String {
     types.visit::<crate::transcripts::TranscriptCut>();
     types.visit::<crate::transcripts::WordsCorrected>();
     types.visit::<crate::sample::SampleRun>();
+    types.visit::<crate::tiles::TileRequest>();
+    types.visit::<crate::tiles::TileFrame>();
     types.visit::<crate::zooms::ZoomSuggestions>();
     types.visit::<crate::zooms::ZoomsApplied>();
     types.visit::<crate::broll::BrollSuggestions>();

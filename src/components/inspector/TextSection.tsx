@@ -10,9 +10,9 @@ import type { Animation, CaptionPreset, Clip, EditCmd, LetterCase, Project, Text
 import { FontPicker } from "../FontPicker";
 import { Select } from "../panel/SpeechControls";
 import { useSpeechLanguage } from "../panel/CaptionLanguages";
-import { MyStyles, STYLE_GRID, StyleTile, builtInStyles, forTrack, useMyStyles, type Tile } from "./CaptionStyles";
+import { MyStyles, StyleTile, builtInStyles, forTrack, useMyStyles, useRestyleSource, type Tile } from "./CaptionStyles";
 import { ALL_WEIGHTS, DEFAULT_FONT, WEIGHT_NAMES, useFontWeights } from "../../lib/fonts";
-import { AnimatedSwatch, Button, Checkbox, Chip, ColorInput, Disclosure, LockReason, PresetTile, Section, Segmented, Slider, TextSwatch, lockedProps, parseNumber, useLockReason } from "../ui";
+import { Button, Checkbox, Chip, ColorInput, Disclosure, LockReason, PictureGrid, PresetTile, Section, Segmented, Slider, lockedProps, parseNumber, useLockReason } from "../ui";
 import { captionKeys, keyAsText, markKeyWords } from "../../lib/keywords";
 
 /** Which text folds are open and whether a caption's inspector styles every caption, for this session, wherever they show. */
@@ -157,17 +157,21 @@ function TitleLooks({ clip, style, unit }: { clip: Clip; style: TextStyle; unit:
   const all = useStyleUi((s) => s.allTitleStyles);
   useEffect(() => endPreview, []);
   const current = TEXT_PRESETS.find((p) => sameStyle(p.style, style, unit));
+  const restyled = useRestyleSource(clip);
   const tile = (p: TextPreset) => {
     const cmds = titleCmds(p, clip, style, unit);
+    // The text as the click leaves it, with the animations it then has, drawn by the engine over the video.
+    const look = { style: presetOver(p.style, style, unit), animIn: p.animIn ?? clip.animIn ?? null, animOut: p.animOut ?? clip.animOut ?? null };
     return (
-      <PresetTile key={p.name} named label={p.name} selected={p === current} title={`Apply ${p.name} style`} onClick={() => void edit(cmds).then((done) => done && showPastEntry(clip.startUs, p.animIn))} preview={cmds}>
-        {/* As the Captions tab draws its styles: the name in the style, so the two lists read as one. */}
-        <span className="@container absolute inset-0 flex items-center justify-center px-1">
-          <AnimatedSwatch animation={p.animIn?.kind}>
-            <TextSwatch style={{ ...p.style, fontFamily: p.style.fontFamily ?? style.fontFamily }} label={p.name} size={13} fit />
-          </AnimatedSwatch>
-        </span>
-      </PresetTile>
+      <PresetTile
+        key={p.name}
+        label={p.name}
+        selected={p === current}
+        title={`Apply ${p.name} style`}
+        onClick={() => void edit(cmds).then((done) => done && showPastEntry(clip.startUs, p.animIn))}
+        preview={cmds}
+        picture={restyled(look, "text", () => cmds)}
+      />
     );
   };
   const first = TEXT_GROUPS[0];
@@ -177,11 +181,11 @@ function TitleLooks({ clip, style, unit }: { clip: Clip; style: TextStyle; unit:
         TEXT_GROUPS.map((g) => (
           <div key={g.name} role="group" aria-label={g.name} className="flex flex-col gap-1.5">
             <span className="text-[12px] text-muted">{g.name}</span>
-            <div className="grid grid-cols-3 gap-2">{g.presets.map(tile)}</div>
+            <PictureGrid>{g.presets.map(tile)}</PictureGrid>
           </div>
         ))
       ) : (
-        <div className="grid grid-cols-3 gap-2">{[...first.presets, ...(current && current.group !== first.name ? [current] : [])].map(tile)}</div>
+        <PictureGrid>{[...first.presets, ...(current && current.group !== first.name ? [current] : [])].map(tile)}</PictureGrid>
       )}
       {/* It only changes what the list shows, so it stays open while an agent edits. */}
       <LockReason.Provider value={null}>
@@ -222,6 +226,10 @@ function CaptionLooks({
   const apply = (look: CaptionPreset) => (everyCaption ? void applyCaptionLook(captionLook(look), look.name, trackId) : edit(thisCaption(look)));
   // What a tile under the pointer draws in the preview: the edits its click makes.
   const preview = (look: CaptionPreset) => (everyCaption ? (project: Project) => captionLookCmds(project, captionLook(look), trackId) : thisCaption(look));
+  const restyled = useRestyleSource(clip);
+  // Only the captions the tile plays need the look: the edits for the others would only slow drawing it down.
+  const tileCmds = (look: CaptionPreset) => (project: Project, from: number, until: number) =>
+    everyCaption ? captionLookCmds(project, captionLook(look), trackId, (c) => c.startUs < until && c.startUs + c.durationUs > from) : thisCaption(look);
   const tile: Tile = (original, own) => {
     const look = forTrack(original, translation, !!own);
     const current = (everyCaption ?? [clip]).every((c) => c.content.type === "text" && isLook(look, c.content.style, c.animIn, c.animOut, unit));
@@ -229,7 +237,7 @@ function CaptionLooks({
       <StyleTile
         key={original.name}
         preset={look}
-        font={style.fontFamily}
+        source={restyled(captionLook(look), everyCaption ? "all" : "this", tileCmds(look))}
         current={current}
         disabled={!!lock}
         title={lock ?? (everyCaption ? `Apply ${look.name} to all captions` : `Apply ${look.name} style`)}
@@ -239,12 +247,11 @@ function CaptionLooks({
       />
     );
   };
-  const grid = STYLE_GRID;
   return (
     <>
-      <div className={grid}>{builtInStyles(translation).map((p) => tile(p))}</div>
+      <PictureGrid>{builtInStyles(translation).map((p) => tile(p))}</PictureGrid>
       {/* Saved like the built-in ones, for 1080p, so a style looks the same on any canvas. */}
-      <MyStyles look={{ style: scaleStyle(style, 1 / unit), animIn: clip.animIn ?? null, animOut: clip.animOut ?? null }} mine={mine} tile={tile} grid={grid} />
+      <MyStyles look={{ style: scaleStyle(style, 1 / unit), animIn: clip.animIn ?? null, animOut: clip.animOut ?? null }} mine={mine} tile={tile} />
     </>
   );
 }

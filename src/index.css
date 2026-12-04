@@ -512,7 +512,7 @@ img[data-loaded="fade"] {
 }
 
 /*
- * Motion previews on transition and animation tiles. At rest a tile shows a frame from the
+ * Motion previews on the Text tab's style tiles and the motion tiles. At rest a tile shows a frame from the
  * middle of the effect; hovering or focusing the tile plays it in a loop.
  */
 .pv {
@@ -527,32 +527,20 @@ button:hover .pv,
 button:focus-visible .pv {
   animation-play-state: running;
 }
-.pv-out {
-  animation-direction: reverse;
-}
 
-@keyframes t-dissolve-b { 0%, 15% { opacity: 0 } 85%, 100% { opacity: 1 } }
-@keyframes t-swap-b { 0%, 49.9% { opacity: 0 } 50%, 100% { opacity: 1 } }
-@keyframes t-flash { 0%, 10% { opacity: 0 } 50% { opacity: 1 } 90%, 100% { opacity: 0 } }
-@keyframes t-slide-left-a { 0%, 15% { transform: translateX(0) } 85%, 100% { transform: translateX(-100%) } }
-@keyframes t-slide-left-b { 0%, 15% { transform: translateX(100%) } 85%, 100% { transform: translateX(0) } }
-@keyframes t-slide-up-a { 0%, 15% { transform: translateY(0) } 85%, 100% { transform: translateY(-100%) } }
-@keyframes t-slide-up-b { 0%, 15% { transform: translateY(100%) } 85%, 100% { transform: translateY(0) } }
-@keyframes t-zoom-a { 0%, 15% { transform: scale(1); opacity: 1 } 55%, 100% { transform: scale(1.9); opacity: 0 } }
-@keyframes t-zoom-b { 0%, 40% { transform: scale(0.85); opacity: 0 } 85%, 100% { transform: scale(1); opacity: 1 } }
-@keyframes t-wipe-b { 0%, 15% { clip-path: inset(0 0 0 100%) } 85%, 100% { clip-path: inset(0 0 0 0) } }
-@keyframes t-blur-a { 0%, 10% { filter: blur(0) } 50%, 100% { filter: blur(6px) } }
-@keyframes t-slide-right-a { 0%, 15% { transform: translateX(0) } 85%, 100% { transform: translateX(100%) } }
-@keyframes t-slide-right-b { 0%, 15% { transform: translateX(-100%) } 85%, 100% { transform: translateX(0) } }
-@keyframes t-slide-down-a { 0%, 15% { transform: translateY(0) } 85%, 100% { transform: translateY(100%) } }
-@keyframes t-slide-down-b { 0%, 15% { transform: translateY(-100%) } 85%, 100% { transform: translateY(0) } }
-@keyframes t-zoom-out-b { 0%, 15% { transform: scale(2); opacity: 0 } 85%, 100% { transform: scale(1); opacity: 1 } }
-@keyframes t-wipe-right-b { 0%, 15% { clip-path: inset(0 100% 0 0) } 85%, 100% { clip-path: inset(0 0 0 0) } }
-@keyframes t-wipe-up-b { 0%, 15% { clip-path: inset(100% 0 0 0) } 85%, 100% { clip-path: inset(0 0 0 0) } }
-@keyframes t-wipe-down-b { 0%, 15% { clip-path: inset(0 0 100% 0) } 85%, 100% { clip-path: inset(0 0 0 0) } }
-@keyframes t-spin-a { 0%, 15% { transform: rotate(0) scale(1); opacity: 1 } 49.9% { opacity: 1 } 50%, 100% { transform: rotate(180deg) scale(0.7); opacity: 0 } }
-@keyframes t-spin-b { 0%, 49.9% { transform: rotate(-180deg) scale(0.7); opacity: 0 } 50% { opacity: 1 } 85%, 100% { transform: rotate(0) scale(1); opacity: 1 } }
-@keyframes t-blur-b { 0%, 49.9% { opacity: 0; filter: blur(6px) } 50% { opacity: 1; filter: blur(6px) } 90%, 100% { opacity: 1; filter: blur(0) } }
+/* TilePicture (ui.tsx): frames of the engine side by side, one shown at a time for its share of the loop. */
+@keyframes tile-play {
+  from {
+    background-position-x: 0%;
+  }
+  to {
+    background-position-x: 100%;
+  }
+}
+.tile-play {
+  animation-name: tile-play;
+  animation-iteration-count: infinite;
+}
 
 @keyframes a-fade { 0%, 15% { opacity: 0 } 70%, 100% { opacity: 1 } }
 @keyframes a-zoomIn { 0%, 15% { opacity: 0; transform: scale(0.3) } 70%, 100% { opacity: 1; transform: scale(1) } }
@@ -566,13 +554,6 @@ button:focus-visible .pv {
 .a-typewriter {
   animation-timing-function: steps(5, end);
 }
-/* Exits as the engine draws them, carrying on where the entry was heading: zoom in grows, zoom out shrinks, a slide goes on out. */
-@keyframes a-zoomIn-out { 0%, 15% { opacity: 1; transform: scale(1) } 70%, 100% { opacity: 0; transform: scale(1.5) } }
-@keyframes a-zoomOut-out { 0%, 15% { opacity: 1; transform: scale(1) } 70%, 100% { opacity: 0; transform: scale(0.5) } }
-@keyframes a-slideUp-out { 0%, 15% { opacity: 1; transform: translateY(0) } 70%, 100% { opacity: 0; transform: translateY(-120%) } }
-@keyframes a-slideDown-out { 0%, 15% { opacity: 1; transform: translateY(0) } 70%, 100% { opacity: 0; transform: translateY(120%) } }
-@keyframes a-slideLeft-out { 0%, 15% { opacity: 1; transform: translateX(0) } 70%, 100% { opacity: 0; transform: translateX(-120%) } }
-@keyframes a-slideRight-out { 0%, 15% { opacity: 1; transform: translateX(0) } 70%, 100% { opacity: 0; transform: translateX(120%) } }
 
 /* Motion presets, stronger than the real move so it reads at tile size. Ken Burns grows from the right edge, as the engine zooms it. */
 @keyframes m-pushIn { 0%, 10% { transform: scale(1) } 90%, 100% { transform: scale(1.4) } }

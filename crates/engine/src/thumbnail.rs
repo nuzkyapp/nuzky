@@ -515,7 +515,7 @@ pub fn encode(rendered: &RenderedThumbnail, kind: ImageKind) -> Result<Vec<u8>> 
 }
 
 /// FFmpeg's own JPEG encoder at `quality` (2 best, 31 smallest), full-range BT.601 as JPEG files are read.
-fn jpeg(rgba: &[u8], w: u32, h: u32, quality: i32) -> Result<Vec<u8>> {
+pub fn jpeg(rgba: &[u8], w: u32, h: u32, quality: i32) -> Result<Vec<u8>> {
     init();
     let codec =
         ff::encoder::find(ff::codec::Id::MJPEG).ok_or_else(|| anyhow!("This FFmpeg build has no JPEG encoder"))?;
