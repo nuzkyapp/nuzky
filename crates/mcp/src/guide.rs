@@ -18,7 +18,11 @@ const fn topic(id: &'static str, heading: &'static str, when: &'static str) -> T
 }
 
 pub(crate) const TOPICS: &[Topic] = &[
-    topic("cut", "Cut slips and pauses, then caption", "a rough cut by words, captions, checking cuts, export"),
+    topic(
+        "cut",
+        "Cut slips and pauses, then caption",
+        "a rough cut by words, a length the user names, captions, checking cuts, export",
+    ),
     topic("translate", "Captions in another language", "captions in a second language"),
     topic("capcut", "Finish a draft from CapCut", "get_state has imported, or a CapCut look to copy"),
     topic("footage", "See the footage", "finding where something happens"),
@@ -27,10 +31,10 @@ pub(crate) const TOPICS: &[Topic] = &[
     topic("cover", "Pick a cover frame", "a cover or YouTube thumbnail"),
     topic("reels", "Reels from a long video", "several reels from one recording"),
     topic("chapters", "YouTube chapters", "chapters or a YouTube description"),
-    topic("hooks", "Hook variants", "a file per recorded hook"),
+    topic("hooks", "Hooks", "a hook from later in the video, a file per recorded hook"),
     topic("zoom", "Make it dynamic, when asked or the style zooms", "zooms, punch-ins, slow camera moves"),
     topic("titles", "Titles and text styles", "a title or a named text or caption look"),
-    topic("transitions", "Transitions, effects and keyframe curves", "transitions, effects, easing"),
+    topic("transitions", "Transitions, effects and keyframe curves", "transitions or a straight cut, effects, easing"),
     topic("broll", "B-roll and picture in picture", "B-roll, a web or generated picture, stickers"),
     topic("shapes", "Boxes, circles, arrows and lines", "a box, circle, arrow or line over the video"),
     topic("layout", "Split screen and one look over several clips", "split screen, one grade over many clips"),
@@ -46,7 +50,11 @@ pub(crate) const TOPICS: &[Topic] = &[
     topic("copy", "Repeat, restyle and replace clips", "repeating clips, copying a look, other media in a clip"),
     topic("sound", "How a voice and music sound", "noise, echo, loudness, one ear, music under speech"),
     topic("look", "Log footage and what is behind a person", "log footage, LUT, a blurred or replaced background"),
-    topic("speed", "Freeze, speed, slow motion and reverse", "a freeze frame, speed, slow motion, reverse"),
+    topic(
+        "speed",
+        "Freeze, speed, slow motion and reverse",
+        "a freeze frame, speed, waits in a screen recording, slow motion, reverse",
+    ),
 ];
 
 pub(crate) static DESCRIPTION: LazyLock<String> = LazyLock::new(|| {

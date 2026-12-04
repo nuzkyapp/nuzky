@@ -128,6 +128,20 @@ Resources: `nuzky://guide` (the whole editing skill, for clients that read resou
 - `nuzky style compare <recording> <cut> <project>` scores a project by the recording's words: recall is the share of the creator's kept words the project plays, precision the share of the project's words the creator kept. It also lists the passages that differ.
 - Recordings, transcripts and `EDIT.md` stay on the computer. An agent connected through MCP reads `EDIT.md`, which quotes the recordings, the same way it reads transcripts.
 
+## Editing judgment
+
+Decided on 4 Dec 2026. The guide says how to call each tool and also when an editor would use it and when not. Judgment that the existing tools can carry belongs in the guide. A tool belongs in Nuzky only when an agent cannot do the work reliably with the tools there are, and a setting only when a creator wants the same answer on every video, which their style (`EDIT.md`) already holds.
+
+| Judgment | Where it is | Where it belongs |
+|---|---|---|
+| Cut to a length the user names: whole passages first, stop at the length, offer the rest | Guide, Cut slips and pauses (A length the user names) | The guide. The length changes with every request, and the dry run of `edit_transcript` already measures each try |
+| A transition only where time, place or part changes, else a straight cut | Guide, Transitions | The guide. A creator's own transitions would go in their style, which does not learn them yet |
+| Waits in a screen recording play fast and muted, speech never | Guide, Freeze, speed | The guide, with `get_transcript` pauses, frames from `frame_sheet` and `splitClip`. A tool that finds the waits would come only if agents miss them |
+| A hook from later in the video, which the user picks | Guide, Hooks | The guide, with `suggest_options` for the choice and `pasteClips` for the copy |
+| Punch-ins: how long to hold one, where to change it, where the face goes | Guide, Make it dynamic | The guide. How often the creator zooms and how far is in their style |
+| Muttered self-talk, directions to the crew and notes to the editor | Guide, Cut slips and pauses (step 4) | The guide. The agent reads them in the transcript, as it reads slips |
+| J and L cuts | Not in the guide | An `EditCmd` that moves the sound of a main-track cut apart from its picture. Trimming a clip of the magnetic main track also cuts or moves the captions and the detached sound over it, and moving sound past a cut plays what the cut removed and needs source times worked out by hand, which the guide forbids |
+
 ## Agent setup
 
 - The app ships `skills/nuzky-edit/SKILL.md` and an `AGENTS.md` template: units, magnetic main track, ripple behaviour, analyse → edit → inspect frames → export, and never editing the JSON directly.
