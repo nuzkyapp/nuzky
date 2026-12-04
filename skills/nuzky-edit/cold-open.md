@@ -17,7 +17,7 @@ After the cuts and before `build_captions`, inside a run:
 
 1. Find the quiet place before the moment's first word and after its last with `quiet_point`. Check with `get_state(range: …)` around each point that only the main-track clip, its detached sound, captions and music kept in place play across it; where B-roll, a title or a sticker does, move that point to where it starts or ends when that is quiet too, else offer another moment.
 2. `splitClip` the main-track clip and its detached sound at both points unless a cut already is there, the later point first.
-3. Copy the pieces between, without captions and music, to the start with `pasteClips` at `atUs` 0 (Repeat, restyle and replace clips).
+3. Copy the pieces between, without captions and music kept in place, to the start with `pasteClips` at `atUs` 0 (Repeat, restyle and replace clips).
 4. When the video has captions already, caption the hook with `build_captions(clip_ids: [its main-track clips])`, then give them the look of the captions after them with `pasteAttributes`, as in step 7 of Cut slips and pauses.
 
 ### Check it

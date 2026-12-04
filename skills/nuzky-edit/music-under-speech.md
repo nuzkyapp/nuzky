@@ -14,4 +14,4 @@ When the user wants a passage bare, such as a serious moment, leave the music ou
 
 ### Check it
 
-`activity(range_us)` gives the loudness of the whole mix, music and ducking included: over a pause it is the music alone, so a pause much quieter than the speech around it means the music sits low. No tool tells whether the words stay clear over it, so tell the user what you set, so they can listen.
+`activity(range_us)` gives the loudness of the whole mix, music, ducking and every other sound included; it cannot tell whether the words stay clear over the music. Tell the user the `duckDb` you set, so they can listen.
