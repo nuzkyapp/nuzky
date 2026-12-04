@@ -3284,3 +3284,107 @@ mod transcript_tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
+
+#[cfg(test)]
+mod project_surface_tests {
+    use super::*;
+    use std::collections::{BTreeMap, BTreeSet};
+
+    const REQUIRED: &str = include_str!("project_required_fields.txt");
+
+    /// The required fields of every type in the project schema.
+    fn required(value: &Value, owner: &str, out: &mut BTreeMap<String, BTreeSet<String>>) {
+        match value {
+            Value::Object(map) => {
+                let fields = out.entry(owner.into()).or_default();
+                if let Some(Value::Array(names)) = map.get("required") {
+                    fields.extend(names.iter().filter_map(Value::as_str).map(String::from));
+                }
+                for (key, child) in map {
+                    match child.as_object().filter(|_| key == "$defs") {
+                        Some(defs) => defs.iter().for_each(|(name, def)| required(def, name, out)),
+                        None => required(child, owner, out),
+                    }
+                }
+            }
+            Value::Array(items) => items.iter().for_each(|item| required(item, owner, out)),
+            _ => {}
+        }
+    }
+
+    fn line(name: &str, fields: &BTreeSet<String>) -> String {
+        format!("{name}:{}", fields.iter().map(|f| format!(" {f}")).collect::<String>())
+    }
+
+    #[test]
+    fn a_project_saved_by_an_older_version_still_opens() {
+        let mut now = BTreeMap::new();
+        required(&schemars::schema_for!(Project).to_value(), "Project", &mut now);
+        let known: BTreeMap<String, BTreeSet<String>> = REQUIRED
+            .lines()
+            .filter_map(|line| line.split_once(':'))
+            .map(|(name, fields)| (name.to_string(), fields.split_whitespace().map(String::from).collect()))
+            .collect();
+        let mut problems = Vec::new();
+        for (name, fields) in &now {
+            match known.get(name) {
+                None => problems.push(format!(
+                    "{name} is a new type of the project: add the line `{}` to crates/mcp/src/project_required_fields.txt",
+                    line(name, fields)
+                )),
+                Some(was) => {
+                    for field in fields.difference(was) {
+                        problems.push(format!(
+                            "{name}.{field} is new and required, so a project saved before it no longer opens: give it #[serde(default)] or make it an Option"
+                        ));
+                    }
+                    if was.difference(fields).next().is_some() {
+                        problems.push(format!("{name} requires fewer fields: change its line to `{}`", line(name, fields)));
+                    }
+                }
+            }
+        }
+        problems.extend(
+            known.keys().filter(|name| !now.contains_key(*name)).map(|name| format!("{name} is gone: remove its line")),
+        );
+        assert!(problems.is_empty(), "{}", problems.join("\n"));
+    }
+
+    #[test]
+    fn get_state_shows_every_part_of_the_project() {
+        // Agents read these elsewhere: the corrections in get_transcript's words, the chapters from the chapters tool.
+        let elsewhere = ["version", "word_corrections", "chapters"];
+        let schema = schemars::schema_for!(Project).to_value();
+        let project = Project { script: "Say hi".into(), ..Project::new("Shown") };
+        let state = SessionState {
+            project,
+            speech_layout_key: String::new(),
+            stamp: nuzky_session::Stamp { revision: 0, session_epoch: "epoch".into() },
+            open_run: None,
+            recovery_checkpoint: None,
+            selection: Vec::new(),
+            playhead_us: 0,
+            undo_run_id: None,
+            read_only: false,
+        };
+        let shown = state_value(&state, crate::params::State { range: None, clip_ids: None }).unwrap();
+        let fields = schema["properties"].as_object().unwrap().keys();
+        let snake = |field: &str| {
+            field
+                .chars()
+                .flat_map(|c| match c.is_uppercase() {
+                    true => vec!['_', c.to_ascii_lowercase()],
+                    false => vec![c],
+                })
+                .collect::<String>()
+        };
+        let hidden: Vec<_> = fields
+            .map(|field| snake(field))
+            .filter(|field| !elsewhere.contains(&field.as_str()) && shown.get(field).is_none())
+            .collect();
+        assert!(
+            hidden.is_empty(),
+            "get_state (state_value in crates/mcp/src/tools.rs) leaves out {hidden:?}, so an agent does not see what the app shows"
+        );
+    }
+}

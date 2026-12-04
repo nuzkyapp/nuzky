@@ -1,4 +1,10 @@
 disallowed-methods = [
     { path = "std::fs::canonicalize", reason = "Use dunce::canonicalize to keep Windows paths compatible across projects, tools and UI." },
     { path = "std::path::Path::canonicalize", reason = "Use dunce::canonicalize to keep Windows paths compatible across projects, tools and UI." },
+    { path = "ffmpeg_next::format::input", reason = "Open media with media::open_input: it lets FFmpeg read local files only, so a shared project naming an http:// path cannot make Nuzky download from a foreign server." },
+    { path = "ffmpeg_next::format::input_with_dictionary", reason = "Open media with media::open_input: it lets FFmpeg read local files only, so a shared project naming an http:// path cannot make Nuzky download from a foreign server." },
+    { path = "ffmpeg_next::format::input_with_interrupt", reason = "Open media with media::open_input: it lets FFmpeg read local files only, so a shared project naming an http:// path cannot make Nuzky download from a foreign server." },
+    { path = "ffmpeg_next::format::input_with_interrupt_and_dictionary", reason = "Open media with media::open_input: it lets FFmpeg read local files only, so a shared project naming an http:// path cannot make Nuzky download from a foreign server." },
+    { path = "ffmpeg_next::format::open", reason = "Open media with media::open_input: it lets FFmpeg read local files only, so a shared project naming an http:// path cannot make Nuzky download from a foreign server." },
+    { path = "ffmpeg_next::format::open_with", reason = "Open media with media::open_input: it lets FFmpeg read local files only, so a shared project naming an http:// path cannot make Nuzky download from a foreign server." },
 ]

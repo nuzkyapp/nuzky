@@ -1,0 +1,50 @@
+Adjust:
+Animation: durationUs kind
+AnimationKind:
+Asset: durationUs fps hasAudio height id kind name path width
+AssetKind:
+Background: assetId color strength type
+Canvas: background fps height width
+CaptionWord: endUs startUs text
+Chapter: assetId sourceUs title
+Clip: content durationUs id startUs
+ClipContent: assetId kind sourceInUs style text type
+Credit: author id license licenseUrl licenseVersion source title
+Crop:
+Ease:
+Effect: effect name plugin
+EffectValue:
+Imported: editor leftOut path
+Keyframe: tUs transform
+KeywordPick:
+Keywords: color
+LetterCase:
+License:
+LogProfile:
+Lut: id name strength type
+Mask:
+MaskKind:
+Mono:
+Part: endUs startUs
+Project: assets canvas name tracks version
+ReelCandidate: durationUs endUs from hook id score startUs status title to why
+ReelStatus:
+Shape:
+ShapeKind:
+ShapeStyle: strokeColor strokeWidth width
+SpeedPoint: at speed
+TextAlign:
+TextShadow: angle blur color distance opacity
+TextStyle: color fontSize
+Thumbnail: format timeUs
+ThumbnailBackground:
+ThumbnailFormat:
+ThumbnailOutline: color width
+ThumbnailOverlay: assetId transform
+ThumbnailText: style text
+Track: clips id kind
+TrackKind:
+Transform: opacity rotation scale x y
+Transition: durationUs kind
+TransitionKind:
+WordCorrection: assetId original sourceStartUs text

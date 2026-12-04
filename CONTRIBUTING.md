@@ -2,7 +2,7 @@
 
 Thanks for helping. Nuzky is a prototype, so the code moves fast; open an issue before a large change, so we can agree on the direction first.
 
-The rules for code changes are in [AGENTS.md](AGENTS.md), for people and coding agents alike. The two that surprise people most: everything on GitHub is in English, and a fix is not done until an end-to-end test would have caught the bug.
+Two rules surprise people most: everything on GitHub is in English, and a fix is not done until an end-to-end test would have caught the bug. Coding agents also read [AGENTS.md](AGENTS.md); the tests and lints enforce the rest.
 
 ## Set up a checkout
 
