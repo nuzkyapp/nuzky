@@ -61,6 +61,7 @@ fn input_options() -> ff::Dictionary<'static> {
     options
 }
 
+#[expect(clippy::disallowed_methods, reason = "the one place that opens media, with only local files allowed")]
 pub(crate) fn open_input(path: &Path) -> Result<ff::format::context::Input> {
     init();
     ff::format::input_with_dictionary(path, input_options()).with_context(|| format!("Cannot open {}", path.display()))

@@ -748,6 +748,7 @@ fn cold_seek_immediately_before_keyframe_uses_previous_frame() {
     }
     // Diagnose the proposed repair without changing VideoDecoder: seek in stream ticks,
     // explicitly rounding the upper bound down. A 1/12800 tick must not round up to .4s.
+    #[expect(clippy::disallowed_methods, reason = "the FFmpeg reference reads a file the test made")]
     let mut input = ffmpeg_next::format::input(&path).unwrap();
     let stream = input.streams().best(ffmpeg_next::media::Type::Video).unwrap();
     let index = stream.index();
