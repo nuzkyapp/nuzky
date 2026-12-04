@@ -47,22 +47,24 @@ Inter everywhere, weights 400 to 800. Screen titles 28 bold, sheet titles 17 sem
 - **Segmented control**: `well` track 32 tall, the chosen segment `raised`.
 - **Toggle**: 44 × 26, on is `ok`.
 - **Tab bar** (outside the editor): floating capsule 60 tall, Projects, Reels, Style, Settings. The chosen tab is `accent` on an `accent` tinted capsule.
+- **Error notice** (component `Error Notice`): every error uses it. A `panel` card 12 pt from the screen edges and 28 pt above the bottom, over a dimmed screen, radius 20. A `danger` icon in a tinted 36 circle, title 17 semibold, one or two sentences in `muted` that say what happened and what to do, and one full-width `accent-strong` button for the next step.
+- **Offline note** (component `Offline Note`): a `well` row with a `wifi-off` icon and one sentence in `muted`, placed above the part that needs the internet. That part is dimmed to 35 % and does not respond. There is no separate offline screen.
 
 ## Screens
 
 | # | Screen | What it is | How the user gets there |
 |---|---|---|---|
-| 01 | Get Set Up | First launch: download the captions and face models, sign in for AI, try the sample video | First start, Settings |
+| 01 | Get Set Up | First launch: download the captions model (small with exact word timing by default, with its size and progress) and the face models, sign in for AI, try the sample video | First start, Settings |
 | 02 | Home | All projects, New project, Make reels from a long video | Projects tab |
 | 03 | New Project | Pick videos and photos, format, optional first cut by AI | New project |
 | 04 | Empty Project | Editor with nothing in it yet | Create without media |
 | 05 | Your Style | The rules the AI follows, and suggestions learned from the user's edits | Style tab |
-| 06 | Settings | Account, AI, models on the phone, export defaults | Settings tab |
+| 06 | Settings | Account, AI, models on the phone with their size, export defaults | Settings tab |
 | 07 | Editor | The main editor | Open a project |
 | 08 | Editor Landscape | A 16:9 project in the editor | Open a 16:9 project |
 | 09 | Editor Phone Landscape | The editor with the phone held sideways: tools on the left, AI on the right | Rotate the phone |
 | 10 | Editor AI Chat | The AI panel while it edits: steps, progress, AI is editing with Stop | AI in the dock |
-| 11 | AI Agent Picker | Choose ChatGPT, Claude or Nuzky on the computer | The model name in the AI panel |
+| 11 | AI Agent Picker | Choose ChatGPT on the phone, or Nuzky on the computer with its Claude Code or Codex | The model name in the AI panel |
 | 12 | Edit Panel | Edit with nothing selected: Transcript, Format, Split here, Remove pauses, Auto zoom, Select clips | Edit in the dock |
 | 13 | Transcript Edit | Edit by words: select words, Cut, Caption, remove pauses | Transcript in the Edit panel |
 | 14 | Editor Clip Edit | A video clip selected, Speed open | Tap a video clip |
@@ -71,22 +73,36 @@ Inter everywhere, weights 400 to 800. Screen titles 28 bold, sheet titles 17 sem
 | 17 | Transitions | A cut selected, choose its transition | Tap the square on a cut |
 | 18 | Filters And Adjust | Filters on the real frame, intensity, Adjust | Adjust in the dock |
 | 19 | Ratio And Reframe | Format, with Reframe following the face | Format in the Edit panel |
-| 20 | Add Media | Add from Photos, Files, Record or YouTube; Add, Overlay, Replace | `+` in the timeline |
+| 20 | Add Media | Add from Photos, Files or Record; Add, Overlay, Replace | `+` in the timeline |
 | 21 | Sound Library | In project, Music, Sound effects, with licences | Audio in the dock |
-| 22 | Video From YouTube | Pasted link, pick the part, rights, download | YouTube in Add media |
 | 23 | Text And Stickers | Text presets, stickers, emoji | Text in the dock |
 | 24 | Text Edit | Text selected, keyboard up, font list | Tap a text |
-| 25 | Editor Captions | Caption styles and options | Captions in the dock |
+| 25 | Editor Captions | Caption styles and options, the captions model in use | Captions in the dock |
 | 26 | Cover Editor | 9:16 cover or YouTube thumbnail | The Cover tile |
 | 27 | Export | Resolution, frame rate, size, progress with Cancel | Export |
 | 28 | Export Done | Saved to Photos, post to TikTok, Instagram, Shorts | After export |
 | 29 | Reels Pick Video | A long video, analysis progress, reel settings | Make reels from a long video |
 | 30 | Reels Moments | Moments the AI found, choose which become reels | After analysis |
 | 31 | Reels Review | Swipe through the reels, trim, export | Make reels |
+| 36 | Captions Model | Base 141 MB, small 465 MB (default), large 547 MB; exact word timing adds 356 MB (on by default); download progress | Captions model in Settings, Change in Get Set Up or Captions |
+| 37 | Mobile Data Warning | The one warning before a model downloads over mobile data: Wait for Wi-Fi or Download now | Starting a model download without Wi-Fi |
+| 38 | Editor Captions Getting Model | Captions opened before the model is on the phone: size, progress, Change, Cancel | Captions in the dock without the model |
+| 39 | Export Failed | Export failed or iOS stopped it: Try again | Export |
+| 40 | Missing Source File | A video in the project was moved or deleted: Find video | Opening the project |
+| 41 | Not Enough Space | The export needs more space than the phone has, with both numbers: Try again | Export |
+| 42 | No Photos Access | Nuzky has no access to Photos: Open Settings | Photos in Add media |
+| 43 | Model Download Failed | A model download failed or stopped, with how far it got: Try again continues it | A model download |
+| 44 | Editor AI Chat Offline | AI chat dimmed with an offline note; the editor keeps working | AI in the dock without internet |
+| 45 | Sound Library Offline | Built-in sounds work; Openverse and Freesound results dimmed | Audio in the dock without internet |
+| 46 | Settings Offline | AI for editing and model downloads dimmed | Settings tab without internet |
 
 ## iOS and Android
 
-Screens 01 to 31 are the Android app, and the iOS app except for what Liquid Glass changes. Screens 32 to 35 show those changes on iOS 26 and later:
+There is no 22: the mobile app cannot download video from YouTube. Sharing to YouTube Shorts and the YouTube thumbnail in the cover editor stay.
+
+Without internet the preview, editing, export and captions (once the model is on the phone) work. AI chat, model downloads and the online sound search do not.
+
+Screens 01 to 31 and 36 to 46 are the Android app, and the iOS app except for what Liquid Glass changes. Screens 32 to 35 and 47 show those changes on iOS 26 and later:
 
 | # | Screen | Change on iOS |
 |---|---|---|
@@ -94,9 +110,10 @@ Screens 01 to 31 are the Android app, and the iOS app except for what Liquid Gla
 | 33 | Home Liquid Glass | Glass tab bar with a separate round glass search button beside it |
 | 34 | Editor AI Chat Liquid Glass | The AI panel is a glass sheet inset 8 pt with radius 40; the video stays visible above it |
 | 35 | Editor Clip Edit Liquid Glass | The item toolbar and the tool panel float as glass over the timeline |
+| 47 | Mobile Data Warning Liquid Glass | The warning is a glass alert with capsule buttons |
 
-Apply the same rule to every other screen on iOS: bars, toolbars, panels and sheets float as glass over content that runs underneath, and Export and other prominent buttons are glass tinted `accent-strong`. Use the system's Liquid Glass material, not a copy of it. The design imitates it with a blur, a light rim and a top highlight only because the design tool cannot draw refraction. On Android and on iOS before 26 the panels stay solid, as in 01 to 31.
+Apply the same rule to every other screen on iOS: bars, toolbars, panels and sheets float as glass over content that runs underneath, and Export and other prominent buttons are glass tinted `accent-strong`. Use the system's Liquid Glass material, not a copy of it. The design imitates it with a blur, a light rim and a top highlight only because the design tool cannot draw refraction. On Android and on iOS before 26 the panels stay solid, as in 01 to 31 and 36 to 46. The error notice is a short overlay, so on iOS 26 it floats as glass too.
 
 ## Not designed yet
 
-Decide these with the maintainer before building them, do not invent them: error states (a failed export, a missing file, a full disk, no access to Photos), offline, tablets.
+Decide these with the maintainer before building them, do not invent them: tablets.
