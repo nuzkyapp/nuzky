@@ -16,7 +16,11 @@ A wait where nobody speaks while the screen shows work going on, such as a build
 
 ### In Nuzky
 
-Inside a run, `splitClip` the main-track clip after the last word before the wait, just before the result appears and where the speaker talks again, the latest point first, as the left piece keeps the clip's id. Then one `updateClip` of the wait with `speed` and `volume` 0 (Freeze, speed, slow motion and reverse). Pieces without words, the fast wait and the result alike, are left as they are by edit_transcript afterwards.
+Inside a run, before `edit_transcript`:
+
+1. `splitClip` the main-track clip at three points, the latest first, as the left piece keeps the clip's id: just before the speaker talks again, just before the result appears, and after the last word before the wait. The wait and the result are then pieces of their own without words, which edit_transcript leaves as they are.
+2. One `updateClip` of the wait with `speed` and `volume` 0 (Freeze, speed, slow motion and reverse).
+3. Read get_transcript again and go on with the cut in the same run.
 
 ### Check it
 
