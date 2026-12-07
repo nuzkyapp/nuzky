@@ -122,10 +122,15 @@ function Status({ children, mark }: { mark?: React.ReactNode; children: React.Re
   );
 }
 
+const copyIcons = [
+  { state: "", Icon: Copy, tone: "" },
+  { state: "done", Icon: Check, tone: "text-accent" },
+  { state: "failed", Icon: TriangleAlert, tone: "text-warn" },
+] as const;
+
 function CommandPill({ command, className = "" }: { command: string; className?: string }) {
   const { copy, copied } = useCopy(command);
   const code = useRef<HTMLElement>(null);
-  const Icon = copied === "done" ? Check : copied === "failed" ? TriangleAlert : Copy;
   const onCopy = () =>
     copy().then((result) => {
       if (result === "failed" && code.current) window.getSelection()?.selectAllChildren(code.current);
@@ -142,8 +147,16 @@ function CommandPill({ command, className = "" }: { command: string; className?:
         <code ref={code} className="min-w-0 text-fg [overflow-wrap:anywhere]">
           {command}
         </code>
-        <button type="button" aria-label="Copy command" className="flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted transition-colors group-hover:text-fg">
-          <Icon aria-hidden className={`size-4 ${copied === "done" ? "text-accent" : copied === "failed" ? "text-warn" : ""}`} />
+        <button type="button" aria-label="Copy command" className="grid size-7 shrink-0 cursor-pointer place-items-center rounded-full text-muted transition-colors group-hover:text-fg">
+          {copyIcons.map(({ state, Icon, tone }) => (
+            <Icon
+              key={state}
+              aria-hidden
+              className={`col-start-1 row-start-1 size-4 transition-[opacity,scale,filter] ${tone} ${
+                copied === state ? "scale-100 opacity-100 blur-[0px] duration-300 ease-[cubic-bezier(0.34,1.45,0.64,1)]" : "scale-50 opacity-0 blur-[2px] duration-150 ease-out"
+              }`}
+            />
+          ))}
         </button>
       </div>
       <p aria-live="polite" className={copied === "failed" ? "text-[13px] leading-[1.5] text-muted" : "sr-only"}>
