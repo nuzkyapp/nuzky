@@ -114,11 +114,13 @@ fn vfr_and_hevc_10_bit_seek_matches_ffmpeg() {
         let mut args =
             vec!["-f", "lavfi", "-i", "testsrc2=size=96x64:rate=30:duration=2", "-vf", filter, "-fps_mode", "vfr"];
         if hevc && has_x265 {
+            // Centre-sited chroma: from FFmpeg 9.1 the CLI places the usual left-sited chroma where the file says, half
+            // a pixel from where the engine's swscale context, which takes every file as centre-sited, draws it.
             args.extend([
                 "-c:v",
                 "libx265",
                 "-x265-params",
-                "pools=1:frame-threads=1:keyint=250:bframes=3:log-level=error",
+                "pools=1:frame-threads=1:keyint=250:bframes=3:chromaloc=1:log-level=error",
                 "-pix_fmt",
                 "yuv420p10le",
             ]);
