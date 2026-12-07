@@ -16,7 +16,7 @@ npm ci
 npm run tauri dev
 ```
 
-Ubuntu 24.04 ships [FFmpeg 6.1](https://packages.ubuntu.com/noble/libavcodec-dev). `ffmpeg-next 9.0.0` supports older FFmpeg releases, including 6.1, through build-time version detection; its crate version does not require FFmpeg 9. CI deliberately uses distribution packages here. [Upstream build notes](https://github.com/zmwangx/rust-ffmpeg/wiki/Notes-on-building) describe the native-library requirement. Local Fedora/Nobara development uses FFmpeg 8. Both routes must keep headers and runtime SONAMEs matched.
+Ubuntu 24.04 ships [FFmpeg 6.1](https://packages.ubuntu.com/noble/libavcodec-dev). `ffmpeg-next 9.1.0` supports older FFmpeg releases, including 6.1, through build-time version detection; its crate version does not require FFmpeg 9. CI deliberately uses distribution packages here. [Upstream build notes](https://github.com/zmwangx/rust-ffmpeg/wiki/Notes-on-building) describe the native-library requirement. Local Fedora/Nobara development uses FFmpeg 8. Both routes must keep headers and runtime SONAMEs matched.
 
 Fedora/Nobara with root:
 
@@ -241,9 +241,9 @@ The script puts each FFmpeg DLL next to `nuzky-app.exe` in the NSIS installer. T
 
 ## What ffmpeg-sys-next actually reads
 
-Inspected `~/.cargo/registry/src/*/ffmpeg-sys-next-9.0.0/build.rs`, particularly `main()` and `link_to_libraries()`:
+Inspected `~/.cargo/registry/src/*/ffmpeg-sys-next-9.1.1/build.rs`, particularly `main()` and `link_to_libraries()`:
 
-- `FFMPEG_DIR` selects a prebuilt prefix with `include/` and `lib/` (or `lib/amd64` for x86_64). It takes precedence over vcpkg and pkg-config. Use it on Windows.
+- `FFMPEG_DIR` selects a prebuilt prefix with `include/` and `lib/` (or `lib/amd64` or `lib/x64` for x86_64). It takes precedence over vcpkg and pkg-config. Use it on Windows.
 - Otherwise the crate tries vcpkg, then probes `libavutil`, the enabled components and `libavcodec` through pkg-config. `PKG_CONFIG_PATH` works. `FFMPEG_PKG_CONFIG_PATH` is not read.
 - Dynamic linking is the default. The Cargo `static` feature sets `CARGO_FEATURE_STATIC`; do not set that internal variable manually. The `build` feature invokes the crate's FFmpeg source build instead of these prebuilt paths. Nuzky enables neither.
 - `LIBCLANG_PATH` locates libclang for bindgen. `BINDGEN_EXTRA_CLANG_ARGS` can supply missing compiler include paths (used by the no-root Linux setup). These are bindgen inputs, not FFmpeg runtime paths.
