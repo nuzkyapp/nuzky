@@ -1,0 +1,74 @@
+name: Update the Homebrew cask
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: A published release, for example v0.1.15-alpha
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: homebrew
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    # The third-party source pre-release has a tag of its own and no dmg.
+    if: ${{ github.event_name == 'workflow_dispatch' || (!github.event.release.prerelease && startsWith(github.event.release.tag_name, 'v')) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Put the release's version and the dmg's checksum into the cask
+        run: |
+          set -euo pipefail
+          if ! [[ $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
+            echo "::error::$TAG is not a version tag"
+            exit 1
+          fi
+          version=${TAG#v}
+          curl -fsSL --proto '=https' --retry 3 -o "$RUNNER_TEMP/nuzky.dmg" \
+            "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/Nuzky_${version}_aarch64.dmg"
+          sha256=$(sha256sum "$RUNNER_TEMP/nuzky.dmg" | cut -d ' ' -f 1)
+          sed -e "s/^  version \".*\"$/  version \"$version\"/" -e "s/^  sha256 \".*\"$/  sha256 \"$sha256\"/" \
+            packaging/homebrew/nuzky.rb > "$RUNNER_TEMP/nuzky.rb"
+          grep -Fxq "  version \"$version\"" "$RUNNER_TEMP/nuzky.rb"
+          grep -Fxq "  sha256 \"$sha256\"" "$RUNNER_TEMP/nuzky.rb"
+          cat "$RUNNER_TEMP/nuzky.rb"
+
+      - name: Push the cask to nuzkyapp/homebrew-tap
+        env:
+          HOMEBREW_TAP_SSH_PRIVATE_KEY: ${{ secrets.HOMEBREW_TAP_SSH_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "$HOMEBREW_TAP_SSH_PRIVATE_KEY" ]; then
+            echo "::error::The HOMEBREW_TAP_SSH_PRIVATE_KEY secret is missing (docs/BUILDING.md, Homebrew)"
+            exit 1
+          fi
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$HOMEBREW_TAP_SSH_PRIVATE_KEY" > ~/.ssh/homebrew-tap
+          chmod 600 ~/.ssh/homebrew-tap
+          # The key GitHub publishes at https://api.github.com/meta.
+          echo 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' > ~/.ssh/known_hosts
+          export GIT_SSH_COMMAND="ssh -i $HOME/.ssh/homebrew-tap -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes"
+          git clone git@github.com:nuzkyapp/homebrew-tap.git "$RUNNER_TEMP/tap"
+          cp "$RUNNER_TEMP/nuzky.rb" "$RUNNER_TEMP/tap/Casks/nuzky.rb"
+          cd "$RUNNER_TEMP/tap"
+          git add Casks/nuzky.rb
+          if git diff --cached --quiet; then
+            echo "The tap already has this cask."
+            exit 0
+          fi
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit -m "nuzky ${TAG#v}"
+          git push origin HEAD:main

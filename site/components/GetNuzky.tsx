@@ -1,9 +1,9 @@
 "use client";
 
-import { Fragment, useState } from "react";
-import { ArrowDown, ArrowDownToLine, CircleMinus, Link2, Monitor, Share, Smartphone, TriangleAlert } from "lucide-react";
+import { Fragment, useRef, useState } from "react";
+import { ArrowDown, ArrowDownToLine, Check, CircleMinus, Copy, Link2, Monitor, Share, Smartphone, TriangleAlert } from "lucide-react";
 import { GitHubLogo, systemLogo } from "./Logos";
-import { type FileId, type Release, type SystemId, repo, systems, url } from "@/lib/site";
+import { type FileId, type Release, type SystemId, homebrew, repo, systems, url } from "@/lib/site";
 
 // The visitor's system goes on <html> as `data-os` while the page is still parsing, so the first paint already shows
 // the right download and nothing jumps. Elements with `data-show` show only for the systems they list (globals.css);
@@ -83,13 +83,11 @@ function useStep(release: Release) {
   return { start, after };
 }
 
-// A phone can't install Nuzky, so it sends the page to the visitor's computer: the share sheet, or the link copied.
-function useSend() {
+function useCopy(text: string) {
   const [copied, setCopied] = useState<"" | "done" | "failed">("");
-  const page = `${url}/#download`;
   const copy = () =>
     Promise.resolve()
-      .then(() => navigator.clipboard.writeText(page))
+      .then(() => navigator.clipboard.writeText(text))
       .then(
         () => "done" as const,
         () => "failed" as const,
@@ -97,7 +95,14 @@ function useSend() {
       .then((result) => {
         setCopied(result);
         window.setTimeout(() => setCopied(""), 2500);
+        return result;
       });
+  return { copy, copied };
+}
+
+function useSend() {
+  const page = `${url}/#download`;
+  const { copy, copied } = useCopy(page);
   const send = () => {
     if (!navigator.share) return void copy();
     navigator.share({ title: "Nuzky", text: "Nuzky, a free video editor for Mac, Windows and Linux", url: page }).catch((e) => {
@@ -114,6 +119,37 @@ function Status({ children, mark }: { mark?: React.ReactNode; children: React.Re
       {mark}
       {children}
     </p>
+  );
+}
+
+function CommandPill({ command, className = "" }: { command: string; className?: string }) {
+  const { copy, copied } = useCopy(command);
+  const code = useRef<HTMLElement>(null);
+  const Icon = copied === "done" ? Check : copied === "failed" ? TriangleAlert : Copy;
+  const onCopy = () =>
+    copy().then((result) => {
+      if (result === "failed" && code.current) window.getSelection()?.selectAllChildren(code.current);
+    });
+  return (
+    <div className={`flex flex-col gap-1.5 ${className}`}>
+      <div
+        onClick={onCopy}
+        className="glass group flex min-h-10 w-fit max-w-full cursor-pointer items-center gap-2.5 rounded-[20px] py-1.5 pl-4 pr-1.5 font-mono text-[13px] transition-colors hover:bg-white/10"
+      >
+        <span aria-hidden className="select-none text-muted">
+          $
+        </span>
+        <code ref={code} className="min-w-0 text-fg [overflow-wrap:anywhere]">
+          {command}
+        </code>
+        <button type="button" aria-label="Copy command" className="flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted transition-colors group-hover:text-fg">
+          <Icon aria-hidden className={`size-4 ${copied === "done" ? "text-accent" : copied === "failed" ? "text-warn" : ""}`} />
+        </button>
+      </div>
+      <p aria-live="polite" className={copied === "failed" ? "text-[13px] leading-[1.5] text-muted" : "sr-only"}>
+        {copied === "done" ? "Copied" : copied === "failed" ? "Couldn't copy. Press ⌘C to copy the selected command." : ""}
+      </p>
+    </div>
   );
 }
 
@@ -158,6 +194,7 @@ export function HeroDownload({ release, base = "" }: { release: Release; base?: 
           </a>
           {star}
         </div>
+        <CommandPill command={homebrew} className="items-center" />
         {after(
           ["dmg"],
           true,
@@ -331,14 +368,15 @@ export function DownloadRows({ release }: { release: Release }) {
 
       {systems.map((s, i) => {
         const Logo = systemLogo[s.id];
+        const span = s.homebrew ? "@3xl:row-span-2" : "";
         return (
           <Fragment key={s.id}>
             {i > 0 && <div className="mx-5 h-px bg-white/[0.07]" />}
             <div id={`dl-${s.id}`} className="@container relative scroll-mt-28 rounded-[20px] p-5 @3xl:px-6">
               <span aria-hidden data-show={s.id} className="absolute inset-0 rounded-[20px] bg-white/[0.05] ring-1 ring-inset ring-accent/45" />
               {s.id === "mac" && <span aria-hidden data-show="intel" className="absolute inset-0 rounded-[20px] ring-1 ring-inset ring-white/[0.12]" />}
-              <div className="relative grid gap-4 @3xl:grid-cols-[minmax(0,1fr)_minmax(0,1.3fr)_208px] @3xl:items-start @3xl:gap-8">
-                <div className="flex items-start gap-3.5">
+              <div className="relative grid gap-4 @3xl:grid-cols-[minmax(0,1fr)_minmax(0,1.3fr)_208px] @3xl:items-start @3xl:gap-x-8 @3xl:gap-y-3">
+                <div className={`flex items-start gap-3.5 ${span}`}>
                   <Logo className="mt-[3px] size-[22px] shrink-0" />
                   <div className="flex flex-col gap-1">
                     <h3 className="flex flex-wrap items-baseline gap-x-2.5 text-[17px] font-semibold tracking-[-0.01em]">
@@ -372,7 +410,7 @@ export function DownloadRows({ release }: { release: Release }) {
                   )}
                 </div>
 
-                <div data-show={desktop} className="flex flex-col gap-3">
+                <div data-show={desktop} className={`flex flex-col gap-3 ${span}`}>
                   {s.files.map((f, k) => {
                     const href = release.files[f.id].href;
                     const content = (
@@ -396,11 +434,16 @@ export function DownloadRows({ release }: { release: Release }) {
                     );
                   })}
                 </div>
-                <ul data-show="phone" className="flex flex-col gap-1 text-[13px] leading-[1.45] text-muted">
+                <ul data-show="phone" className={`flex flex-col gap-1 text-[13px] leading-[1.45] text-muted ${span}`}>
                   {s.files.map((f) => (
                     <li key={f.id}>{f.phone}</li>
                   ))}
                 </ul>
+                {s.homebrew && (
+                  <div data-show={desktop} className="@3xl:col-start-2 @3xl:row-start-2">
+                    <CommandPill command={s.homebrew} className="items-start" />
+                  </div>
+                )}
               </div>
               {/* Empty until a download starts, so it takes no room; the step then gets the row's whole width. */}
               {after(
