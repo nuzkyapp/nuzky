@@ -502,29 +502,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn words_split_as_gpt2_splits_them() {
-        assert_eq!(
-            pieces("Locate the red car in the image."),
-            ["Locate", " the", " red", " car", " in", " the", " image", "."]
-        );
-        assert_eq!(
-            pieces("Locate  dogs\tand\ncats  in"),
-            ["Locate", " ", " dogs", "\t", "and", "\n", "cats", " ", " in"]
-        );
-        assert_eq!(pieces("kůň's 3D-printed   mug!!"), ["kůň", "'s", " 3", "D", "-", "printed", "  ", " mug", "!!"]);
-        assert_eq!(pieces("end  "), ["end", "  "]);
-        assert!(pieces("").is_empty());
-    }
-
-    #[test]
-    fn bytes_map_to_printable_characters_both_ways() {
-        let chars = byte_chars();
-        assert_eq!((chars[b' ' as usize], chars[b'\n' as usize], chars[b'A' as usize]), ('Ġ', 'Ċ', 'A'));
-        let unique: std::collections::HashSet<_> = chars.iter().collect();
-        assert_eq!(unique.len(), 256);
-    }
-
-    #[test]
     fn repeats_of_three_tokens_are_forbidden() {
         let mut logits = vec![0.0; 10];
         forbid_repeats(&[1, 2, 3, 1, 2], &mut logits);

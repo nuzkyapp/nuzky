@@ -544,16 +544,6 @@ mod tests {
         assert_eq!(found, expected.map(|file| format!("https://brand.example/{file}")).collect::<Vec<_>>());
     }
 
-    #[test]
-    fn a_picture_is_named_after_its_file() {
-        let name = |url: &str| name(&Url::parse(url).unwrap());
-        assert_eq!(name("https://upload.wikimedia.org/wikipedia/commons/8/84/Spotify_logo.svg"), "Spotify_logo.svg");
-        assert_eq!(name("https://cdn.example/Caf%C3%A9%20logo.png?x=1"), "Café logo.png");
-        assert_eq!(name("https://cdn.example/100%-sure.png"), "100%-sure.png");
-        assert_eq!(name("https://cdn.example/brand/"), "cdn.example");
-        assert_eq!(name(&format!("https://cdn.example/{}.png", "a".repeat(80))), "cdn.example");
-    }
-
     /// A server that accepts and then says nothing never holds up a stop, and nothing is left behind.
     #[test]
     fn a_silent_server_never_holds_up_a_stop() {

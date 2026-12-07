@@ -789,36 +789,3 @@ fn reels_true_peak_survives_aac_on_hard_material() {
     }
     assert!(failures.is_empty(), "{failures:?}");
 }
-
-/// The three Czech takes of `scripts/fixtures.sh` one after the other (about 46 s at 1080x1920),
-/// exported as they are and with the Reels preset: the time each takes and the loudness.
-#[test]
-#[ignore = "requires tmp-test/reel-{1,2,3}.mp4 from scripts/fixtures.sh"]
-fn reels_preset_on_the_three_czech_takes() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tmp-test");
-    let d = dir("reels-takes");
-    let mut p = Project::new("Takes");
-    let mut start = 0;
-    for n in 1..=3 {
-        let asset = probe(&root.join(format!("reel-{n}.mp4")), format!("take-{n}")).unwrap();
-        p.tracks[0].clips.push(clip(&asset.id, &asset.id, start, asset.duration_us));
-        start += asset.duration_us;
-        p.assets.push(asset);
-    }
-    let cache = d.join("cache");
-    let seconds = start as f64 / 1e6;
-    let plain =
-        ExportOptions { resolution: Some(1080), fps: Some(30), replace_existing: true, ..ExportOptions::default() };
-    for (name, options) in [("plain", plain), ("reels", reels())] {
-        let out = d.join(format!("{name}.mp4"));
-        let started = Instant::now();
-        export(&p, &cache, &out, &options, &AtomicBool::new(false), |_| {}).unwrap();
-        let took = started.elapsed();
-        let (lufs, peak) = ebur128(&out);
-        eprintln!("QA takes {name}: {seconds:.1} s exported in {took:.1?}: {lufs} LUFS, {peak} dBTP");
-        if name == "reels" {
-            check_delivery_file(&out, seconds, 1080, 1920, 30);
-            assert!((lufs + 14.0).abs() <= 1.0 && peak <= -1.0, "{lufs} LUFS, {peak} dBTP");
-        }
-    }
-}

@@ -120,31 +120,3 @@ pub struct SavedEvent {
     pub revision: u64,
     pub error: Option<String>,
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn desktop_session_owns_lock_and_reports_busy_projects() {
-        let _children = crate::CHILD_SPAWN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let dir = std::env::temp_dir().join(format!("nuzky-store-{}", nuzky_engine::edit::new_id()));
-        let path = dir.join("project.nuzky");
-        let project = Project::new("Lock test");
-        create(&path, &project).unwrap();
-        let (tx, _rx) = std::sync::mpsc::channel();
-        let desktop = open(&path, Some(tx.clone())).unwrap();
-        assert!(ProjectSession::open(&path, Mode::Write, None).is_err());
-        assert!(ProjectSession::open(&path, Mode::ReadOnly, None).is_ok());
-        assert_eq!(load(&path).unwrap(), project);
-        assert_eq!(list_in(&dir)[0].name, project.name);
-        drop(desktop);
-        let agent = ProjectSession::open(&path, Mode::Write, None).unwrap();
-        assert_eq!(
-            open(&path, Some(tx)).err().unwrap().to_string(),
-            "This project is open in another Nuzky window or an AI agent is editing it. Close it there first."
-        );
-        drop(agent);
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-}

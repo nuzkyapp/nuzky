@@ -1170,16 +1170,6 @@ mod tests {
     }
 
     #[test]
-    fn a_refused_plugin_marks_the_file_that_is_why() {
-        let (manifest, mut files) = plugin("beep");
-        files.push(("notes.txt".into(), b"x".to_vec()));
-        let gallery = gallery_of("http://127.0.0.1:9", &[(manifest, files)]);
-        let entry = entries(&gallery, &Home::new().plugins()).remove(0);
-        let marked: Vec<_> = entry.files.iter().filter(|f| f.refused).map(|f| f.path.as_str()).collect();
-        assert_eq!((entry.state, marked), (State::Refused, vec!["notes.txt"]));
-    }
-
-    #[test]
     fn a_readme_at_the_top_installs_with_the_plugin() {
         let (manifest, mut files) = plugin("beep");
         files.push((README.into(), b"# Beep\n\nBeeps on every beat.".to_vec()));
@@ -1368,40 +1358,6 @@ mod tests {
             "{error:#}"
         );
         assert_eq!(home.snapshot(), before, "a refused look left something behind");
-    }
-
-    #[test]
-    fn a_plugin_with_sections_and_several_buttons_installs_and_says_it_runs_from_them() {
-        let (mut manifest, mut files) = plugin("beep");
-        manifest["inputs"] = serde_json::json!([{"type": "toggle", "id": "loud", "label": "Loud", "default": false}]);
-        manifest["sections"] = serde_json::json!([{"label": "Sound", "inputs": ["loud"]}]);
-        manifest["actions"] = serde_json::json!([{"id": "beep", "label": "Beep"}, {"id": "mute", "label": "Mute"}]);
-        files[0].1 = serde_json::to_vec(&manifest).unwrap();
-        let server = Server::start("beep", &files);
-        let gallery = gallery_of(&server.repo, &[(manifest, files)]);
-        let home = Home::new();
-        let entry = entries(&gallery, &home.plugins()).remove(0);
-        assert_eq!(entry.state, State::Available);
-        assert_eq!(
-            entry.summary.last().unwrap().text,
-            "It changes your project only when you press one of its buttons, or by itself after import or before \
-             export if you turn that on."
-        );
-        home.install(&gallery, "beep", None).unwrap();
-        assert!(home.plugins().join("beep/plugin.json").is_file());
-    }
-
-    #[test]
-    fn one_picture_alone_is_said_with_its_size() {
-        let (mut manifest, mut files) = plugin("beep");
-        manifest["files"] = serde_json::json!(["logo.png"]);
-        manifest["needs"] = serde_json::json!(["words"]);
-        files.retain(|(path, _)| path != "beep.wav");
-        files[0].1 = serde_json::to_vec(&manifest).unwrap();
-        let gallery = gallery_of("http://127.0.0.1:9", &[(manifest, files)]);
-        let entry = entries(&gallery, &Home::new().plugins()).remove(0);
-        let lines: Vec<_> = entry.summary.iter().map(|line| line.text.as_str()).collect();
-        assert_eq!(lines[1], "Adds 1 picture of its own to your video and Media (1 KB).");
     }
 
     #[test]

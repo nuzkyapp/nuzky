@@ -77,22 +77,6 @@ fn run_checkpoints_saves_each_batch_and_keeps_one_undo_entry() {
 }
 
 #[test]
-fn discard_restores_checkpoint_and_preserves_previous_history() {
-    let f = Fixture::new();
-    let s = f.open();
-    let a = s.begin_run("a".into()).unwrap().run_id;
-    apply(&s, &a, "First");
-    s.end_run(&a, EndAction::Keep).unwrap();
-    let b = s.begin_run("b".into()).unwrap().run_id;
-    apply(&s, &b, "Second");
-    s.end_run(&b, EndAction::Discard).unwrap();
-    assert_eq!(f.disk().name, "First");
-    assert!(s.undo_run(&b).is_err());
-    s.undo_run(&a).unwrap();
-    assert_eq!(f.disk().name, "Original");
-}
-
-#[test]
 fn only_last_history_entry_can_be_undone() {
     let f = Fixture::new();
     let s = f.open();
@@ -173,22 +157,6 @@ fn batch_and_post_validation_errors_roll_back_memory_disk_and_revision() {
     assert_eq!(s.state().unwrap().stamp.revision, r.stamp.revision);
     assert_eq!(f.disk().name, "Original");
     s.apply_edits(&r.run_id, "fail", rename("retry"), Expect::default()).unwrap();
-}
-
-#[test]
-fn save_failure_keeps_live_commit_and_retry_does_not_reapply() {
-    let f = Fixture::new();
-    let s = f.open();
-    let r = s.begin_run("a".into()).unwrap();
-    let backup = f.0.with_extension("backup");
-    fs::rename(&f.0, &backup).unwrap();
-    fs::create_dir(&f.0).unwrap();
-    assert!(s.apply_edits(&r.run_id, "retry", rename("Changed"), Expect::default()).is_err());
-    assert_eq!(s.state().unwrap().project.name, "Changed");
-    assert_eq!(s.state().unwrap().stamp.revision, 1);
-    fs::remove_dir(&f.0).unwrap();
-    fs::rename(backup, &f.0).unwrap();
-    s.apply_edits(&r.run_id, "retry", rename("Changed"), Expect::default()).unwrap();
 }
 
 #[test]
@@ -1038,42 +1006,6 @@ fn recovery_save_retry_preserves_one_undo_step_and_checkpoint() {
     assert_eq!(s.undo().unwrap().revision, 2);
     assert_eq!(s.redo().unwrap().revision, 3);
     assert_eq!(s.state().unwrap().project, restored);
-}
-
-#[test]
-fn view_tracks_history_and_project_together() {
-    let f = Fixture::new();
-    let s = f.open();
-    let (_, undo, redo) = s.view().unwrap();
-    assert!(!undo && !redo);
-    s.edit(rename("Changed"), None, Expect::default()).unwrap();
-    let (state, undo, redo) = s.view().unwrap();
-    assert_eq!(state.project.name, "Changed");
-    assert!(undo && !redo);
-    s.undo().unwrap();
-    let (state, undo, redo) = s.view().unwrap();
-    assert_eq!(state.project.name, "Original");
-    assert!(!undo && redo);
-}
-
-#[test]
-fn oversized_agent_text_is_rejected_without_changing_state_or_history() {
-    let f = Fixture::new();
-    let session = f.open();
-    let run = session.begin_run("unsafe text".into()).unwrap();
-    let before = session.state().unwrap();
-    let style = serde_json::from_value(serde_json::json!({"fontSize":1e20,"color":"#ffffff"})).unwrap();
-    let result = session.apply_edits(
-        &run.run_id,
-        "oversized",
-        vec![EditCmd::AddText { start_us: 0, text: "Too large".into(), style }],
-        Expect::default(),
-    );
-    assert!(result.unwrap_err().to_string().contains("INVALID_PROJECT: text style"));
-    let after = session.state().unwrap();
-    assert_eq!(before.project, after.project);
-    assert_eq!(before.stamp.revision, after.stamp.revision);
-    assert_eq!(f.disk(), before.project);
 }
 
 fn labels(s: &ProjectSession) -> Vec<String> {

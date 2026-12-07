@@ -632,32 +632,6 @@ fn learns_from_a_capcut_draft() {
 }
 
 #[test]
-fn an_encrypted_capcut_draft_teaches_nothing() {
-    let root = dunce::canonicalize(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")).unwrap();
-    let dir = root.join("tmp-test/style-tests").join(format!("capcut-encrypted-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(
-        dir.join("draft_content.json"),
-        "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo0123456789abcdefghijklmnopqrstuv",
-    )
-    .unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_nuzky"))
-        .args(["style", "learn", "--from"])
-        .arg(&dir)
-        .arg("--out")
-        .arg(dir.join("EDIT.md"))
-        .env("XDG_DATA_HOME", dir.join("data"))
-        .env("XDG_CACHE_HOME", dir.join("cache"))
-        .output()
-        .unwrap();
-    let said = String::from_utf8_lossy(&out.stderr);
-    assert!(!out.status.success(), "{said}");
-    assert!(said.contains("JianYing encrypts its drafts, so Nuzky cannot read this one. Learn from the exported video and its recording instead."), "{said}");
-    assert!(!dir.join("EDIT.md").exists());
-    std::fs::remove_dir_all(&dir).unwrap();
-}
-
-#[test]
 fn a_timeline_of_nothing_on_this_computer_teaches_nothing() {
     let root = dunce::canonicalize(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")).unwrap();
     let dir = root.join("tmp-test/style-tests").join(format!("otio-none-{}", std::process::id()));

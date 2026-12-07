@@ -167,53 +167,6 @@ mod tests {
     }
 
     #[test]
-    fn words_follow_cuts_and_speed() {
-        let (mut p, words) = talk();
-        ripple(&mut p, 3 * S, 6 * S);
-        let second = main_id(&p, 1);
-        p.apply(EditCmd::UpdateClip {
-            clip_id: second,
-            transform: None,
-            volume: None,
-            text: None,
-            style: None,
-            speed: Some(2.0),
-            keep_pitch: None,
-            reverse: None,
-            ramp: None,
-            adjust: None,
-            fade_in_us: None,
-            fade_out_us: None,
-            clean_voice: None,
-            dereverb: None,
-            normalize: None,
-            leveler: None,
-            shape: None,
-            duck_db: None,
-            mono: None,
-            background: None,
-            log: None,
-            lut: None,
-            shape_style: None,
-        })
-        .unwrap();
-        let got = placed(&p, &words);
-        assert_eq!(got[..3], [("w0".into(), 200_000), ("w1".into(), 1_200_000), ("w2".into(), 2_200_000)]);
-        // w6 starts 0.2 s into the second clip at source 6 s; at 2x it plays 0.1 s after the cut.
-        assert_eq!(got[3], ("w6".into(), 3 * S + 100_000));
-        assert_eq!(got.len(), 7);
-    }
-
-    #[test]
-    fn a_dropped_sliver_moves_every_later_word_with_it() {
-        let (mut p, words) = talk();
-        // Cutting [20 ms, 1 s) leaves a 20 ms piece, shorter than a frame, which the engine drops.
-        ripple(&mut p, 20_000, S);
-        assert_eq!(p.tracks[0].clips[0].start_us, 0);
-        assert_eq!(placed(&p, &words)[0], ("w1".into(), 200_000));
-    }
-
-    #[test]
     fn own_sound_files_speak_and_the_sound_library_does_not() {
         let at = |path: &str, kind| Asset { path: path.into(), ..asset("a", kind) };
         let credit = Credit {

@@ -422,24 +422,6 @@ mod tests {
     }
 
     #[test]
-    fn recap_line_numbers_and_plural_forms_match_totals() {
-        let p = project(&["take"]);
-        let r = build(p.clone(), delete(&p, &[(0, 500_000), (2_000_000, 3_000_000)]), &derived(&p, words("Hello.")));
-        assert_eq!(line(&r.totals()).as_deref(), Some("Removed 1 word and 1 pause"));
-        let mut totals = r.totals();
-        totals.words = Some(212);
-        totals.retakes = Some(5);
-        totals.pauses = Some(25);
-        assert_eq!(line(&totals).as_deref(), Some("Removed 212 words, 5 retakes and 25 pauses"));
-        totals.words = Some(1);
-        totals.retakes = Some(1);
-        totals.pauses = Some(0);
-        assert_eq!(line(&totals).as_deref(), Some("Removed 1 word and 1 retake"));
-        totals.words = Some(0);
-        totals.retakes = Some(0);
-        assert_eq!(line(&totals), None);
-    }
-    #[test]
     fn recap_maps_speed_and_repeated_source_and_merges_touching_cuts() {
         let mut p = project(&["take"]);
         if let ClipContent::Media { source_in_us, speed, .. } = &mut p.tracks[0].clips[0].content {

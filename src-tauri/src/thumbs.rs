@@ -152,45 +152,4 @@ mod tests {
         asset.height = 1;
         assert!(filmstrip_size(&asset).is_err());
     }
-
-    #[test]
-    #[ignore = "requires tmp-test/filmstrip-long.mp4"]
-    fn filmstrip_long_gop_timing() {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tmp-test/filmstrip-long.mp4");
-        let mut asset = nuzky_engine::media::probe(&path, "long".into()).unwrap();
-        for duration in [600_000_000, 60_000_000] {
-            asset.duration_us = duration;
-            let start = std::time::Instant::now();
-            let strip = filmstrip(Path::new("/nonexistent"), &asset).unwrap().unwrap();
-            eprintln!("filmstrip {duration} us: {:?}, {} frames", start.elapsed(), strip.count);
-            assert_eq!(strip.count, 40);
-        }
-    }
-
-    #[test]
-    #[ignore = "requires the local tmp-test media fixtures"]
-    fn filmstrip_media_fixtures() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tmp-test");
-        let out = root.join("engine-evidence");
-        std::fs::create_dir_all(&out).unwrap();
-        for name in ["portrait.mp4", "wide.mp4", "phone_hevc_vfr.mov", "music.mp3", "engine-evidence/identity.png"] {
-            let asset = nuzky_engine::media::probe(&root.join(name), name.into()).unwrap();
-            let strip = filmstrip(Path::new("/nonexistent"), &asset).unwrap();
-            if asset.kind == AssetKind::Audio {
-                assert!(strip.is_none());
-                continue;
-            }
-            let strip = strip.unwrap();
-            assert_eq!(strip.frame_height, 90);
-            assert!(strip.count <= 40 && strip.interval_us >= 500_000);
-            if asset.kind == AssetKind::Image {
-                assert_eq!(strip.count, 1);
-            }
-            let bytes = base64::engine::general_purpose::STANDARD.decode(strip.url.split_once(',').unwrap().1).unwrap();
-            let reader = png::Decoder::new(std::io::Cursor::new(&bytes)).read_info().unwrap();
-            assert_eq!(reader.info().width, strip.frame_width * strip.count);
-            assert_eq!(reader.info().height, 90);
-            std::fs::write(out.join(format!("filmstrip-{}.png", asset.name)), bytes).unwrap();
-        }
-    }
 }

@@ -96,7 +96,7 @@ The UI flows of `scripts/repro.py` and `scripts/fixtures.sh`, which prepares the
 urpmi gamescope python3-xlib python3-pillow python3-numpy espeak-ng yt-dlp
 ```
 
-Six engine tests cannot make their fixtures with Mageia 10's FFmpeg and fail: its `libx265` encodes only 8-bit pictures and its `scale` filter has no `out_color_matrix=bt2020nc`, which `qa_describe`, `qa_proxy` and the HDR tests of `qa_video` use, and FFmpeg 7.1 counts the average frame rate of `qa_describe`'s VFR fixture as 900/41, not the 21.43 the test expects; Nuzky reports what `ffprobe` reports. The HDR and 10-bit paths are therefore not tested on Mageia. The `heic` flow fails there too: it makes an HLG photo, and its reference is `ffmpeg`'s own picture of the file, which FFmpeg 7.1 draws as one tile. Nuzky joins the tiles with FFmpeg 7.1 but shows a rotated or mirrored HEIC photo as stored, because FFmpeg reads the rotation and mirroring of a tile grid only from 8.0 on.
+Some engine tests cannot make their fixtures with Mageia 10's FFmpeg and fail: its `libx265` encodes only 8-bit pictures and its `scale` filter has no `out_color_matrix=bt2020nc`, which `qa_describe`, `qa_proxy` and the HDR tests of `qa_video` use. The HDR and 10-bit paths are therefore not tested on Mageia. The `heic` flow fails there too: it makes an HLG photo, and its reference is `ffmpeg`'s own picture of the file, which FFmpeg 7.1 draws as one tile. Nuzky joins the tiles with FFmpeg 7.1 but shows a rotated or mirrored HEIC photo as stored, because FFmpeg reads the rotation and mirroring of a tile grid only from 8.0 on.
 
 ### Arch Linux and Omarchy
 

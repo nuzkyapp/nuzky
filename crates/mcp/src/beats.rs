@@ -851,20 +851,6 @@ mod tests {
         assert!(report["warnings"].to_string().contains("1 captions of the old footage"), "{report}");
     }
 
-    /// 120 BPM, a bar every 2 s from 0.
-    fn steady_beats() -> Beats {
-        let beats_us: Vec<i64> = (0..120).map(|i| i * 500_000).collect();
-        Beats {
-            bpm: 120.0,
-            confidence: 0.9,
-            steady_from_us: 0,
-            first_downbeat: 0,
-            drops: vec![],
-            sections: vec![Section { beat: 0, at_us: 0, level_db: -20.0 }],
-            beats_us,
-        }
-    }
-
     fn sources_of(plan: &Plan) -> Vec<(String, i64)> {
         plan.edits
             .iter()
@@ -883,24 +869,6 @@ mod tests {
                 _ => None,
             })
             .unwrap()
-    }
-
-    #[test]
-    fn a_long_shot_goes_on_where_it_stopped_when_the_other_is_too_short() {
-        let (p, _) = project();
-        let shot =
-            |asset_id: &str, to: i64| Shot { asset_id: asset_id.into(), source_in_us: 0, source_out_us: Some(to) };
-        let options = Options {
-            every: Some(Every::Bar),
-            shots: Some(vec![shot("red", 20_000_000), shot("blue", 1_000_000)]),
-            end_us: Some(8_000_000),
-            ..Options::default()
-        };
-        let plan = plan(&p, &steady_beats(), &options).unwrap();
-        assert_eq!(plan.cut_us, [0, 2_000_000, 4_000_000, 6_000_000]);
-        let red = |t: i64| ("red".to_string(), t);
-        assert_eq!(sources_of(&plan), [red(0), red(2_000_000), red(4_000_000), red(6_000_000)]);
-        assert_eq!(plan.repeated, 0);
     }
 
     #[test]

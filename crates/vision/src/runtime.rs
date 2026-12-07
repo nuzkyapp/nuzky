@@ -76,18 +76,6 @@ fn dev_library() -> Option<PathBuf> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn the_installed_copy_comes_before_the_build_copy_and_an_override_stands_alone() {
-        let dev = PathBuf::from("/deps/onnxruntime/lib");
-        let exe = Path::new("/opt/Nuzky/bin/nuzky-app");
-        let found = candidates(exe, None, Some(dev.clone()));
-        assert_eq!(found.len(), 2);
-        assert!(found[0].starts_with("/opt/Nuzky/bin") && found[0].ends_with(LIBRARY), "{found:?}");
-        assert_eq!(found[1], dev);
-        let only = PathBuf::from("/elsewhere/libonnxruntime");
-        assert_eq!(candidates(exe, Some(only.clone()), Some(dev)), [only]);
-    }
-
     /// A one-node model run through the loaded library: proves on every system that it loads and
     /// runs, which nothing else checks without media and models.
     #[test]

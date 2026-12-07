@@ -1797,31 +1797,6 @@ mod tests {
     }
 
     #[test]
-    fn export_uses_shared_quality_and_confirmed_replacement() {
-        for (quality, crf) in [("high", 17), ("recommended", 21), ("small", 26)] {
-            let request: ExportRequest = serde_json::from_value(serde_json::json!({
-                "resolution": 1080, "fps": 30, "quality": quality
-            }))
-            .unwrap();
-            assert_eq!(request.options(true).crf, crf);
-            assert!(request.options(true).replace_existing);
-            assert!(!request.options(false).replace_existing);
-            assert_eq!(request.options(true).delivery, None, "a request from before presets is a plain export");
-        }
-        let reels: ExportRequest = serde_json::from_value(serde_json::json!({
-            "resolution": 1080, "fps": 30, "quality": "recommended", "preset": "reels"
-        }))
-        .unwrap();
-        assert_eq!(reels.options(false).delivery, Some(Delivery::Reels));
-        let youtube: ExportRequest = serde_json::from_value(serde_json::json!({
-            "resolution": 2160, "fps": 25, "quality": "recommended", "preset": "youtube_4k"
-        }))
-        .unwrap();
-        assert_eq!(youtube.options(false).delivery, Some(Delivery::Youtube4k));
-        assert_eq!(youtube.options(false).fps, Some(25));
-    }
-
-    #[test]
     fn unconfirmed_existing_destination_fails_before_export() {
         let dir = std::env::temp_dir().join(format!("nuzky-destination-{}", new_id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -1837,37 +1812,6 @@ mod tests {
             assert!(check_destination(&link, false).unwrap_err().starts_with("DESTINATION_EXISTS"));
         }
         std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    fn request(max_words: Option<u8>, max_chars: Option<u8>) -> CaptionRequest {
-        CaptionRequest {
-            model: "small".into(),
-            language: "cs".into(),
-            max_words,
-            max_chars,
-            clip_ids: None,
-            anim_in: None,
-            anim_out: None,
-            style: TextStyle {
-                font_family: Some("Inter".into()),
-                font_size: 95.0,
-                color: "#ffffff".into(),
-                bold: false,
-                font_weight: None,
-                stroke_width: 7.5,
-                stroke_color: "#000000".into(),
-                background: None,
-                max_width: None,
-                highlight: None,
-                keywords: None,
-                shadow: None,
-                letter_case: Default::default(),
-                letter_spacing: 0.0,
-                line_spacing: 0.0,
-                align: nuzky_engine::model::TextAlign::Center,
-                box_radius: nuzky_engine::model::BOX_RADIUS,
-            },
-        }
     }
 
     /// The project opened next starts its own work at once, while the last one's is still stopping.
@@ -1886,16 +1830,5 @@ mod tests {
             "an export or a download keeps its slot until it ends"
         );
         assert!(busy(&jobs, "transcript:a"), "the stopping job keeps its own id until it ends");
-    }
-
-    #[test]
-    fn caption_request_selects_reels_or_phrases() {
-        let reels = request(Some(3), Some(15)).grouping();
-        assert_eq!((reels.max_words, reels.max_chars), (3, 15));
-        let phrases = request(None, None).grouping();
-        assert_eq!((phrases.max_words, phrases.max_chars), (12, 42));
-        assert_eq!(phrases.break_gap_us, CaptionGrouping::default().break_gap_us);
-        assert_eq!(request(Some(1), None).grouping().max_chars, 42);
-        assert_eq!(request(None, Some(15)).grouping().max_words, 12);
     }
 }

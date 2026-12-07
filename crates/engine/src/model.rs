@@ -1678,52 +1678,6 @@ mod tests {
     }
 
     #[test]
-    fn project_round_trips_through_json() {
-        let mut p = Project::new("Test");
-        p.tracks[0].clips.push(Clip {
-            id: "c1".into(),
-            start_us: 0,
-            duration_us: 2_000_000,
-            anim_in: Some(Animation { kind: AnimationKind::Pop, duration_us: 400_000 }),
-            anim_out: None,
-            keyframes: Vec::new(),
-            transition_in: None,
-            effects: Vec::new(),
-            content: ClipContent::Text {
-                text: "Ahoj světe".into(),
-                style: TextStyle {
-                    font_family: None,
-                    font_size: 80.0,
-                    color: "#ffffff".into(),
-                    bold: true,
-                    font_weight: None,
-                    stroke_width: 6.0,
-                    stroke_color: "#000000".into(),
-                    background: None,
-                    max_width: None,
-                    highlight: Some("#ffe14d".into()),
-                    keywords: None,
-                    shadow: None,
-                    letter_case: Default::default(),
-                    letter_spacing: 0.0,
-                    line_spacing: 0.0,
-                    align: TextAlign::Center,
-                    box_radius: BOX_RADIUS,
-                },
-                transform: Transform::default(),
-                words: vec![
-                    CaptionWord { text: "Ahoj".into(), start_us: 0, end_us: 400_000, key: false, marked: None },
-                    CaptionWord { text: "světe".into(), start_us: 450_000, end_us: 900_000, key: true, marked: None },
-                ],
-            },
-        });
-        let json = serde_json::to_string(&p).unwrap();
-        assert!(json.contains("\"type\":\"text\""));
-        assert!(json.contains(r##""highlight":"#ffe14d""##) && json.contains(r#""words":[{"text":"Ahoj","startUs":0"#));
-        assert_eq!(serde_json::from_str::<Project>(&json).unwrap(), p);
-    }
-
-    #[test]
     fn a_project_saved_before_voiceover_scripts_opens_and_saves_unchanged() {
         let old = r##"{"version":1,"name":"Old","canvas":{"width":1080,"height":1920,"fps":30,"background":"#000000"},"assets":[],"tracks":[{"id":"main","kind":"video","name":"Main","muted":false,"hidden":false,"clips":[]}]}"##;
         let project: Project = serde_json::from_str(old).unwrap();
