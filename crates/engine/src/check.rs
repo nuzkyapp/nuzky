@@ -804,7 +804,7 @@ fn powers(frame: &ff::util::frame::Audio) -> Vec<f64> {
             Sample::I64(_) => i64::from_ne_bytes(bytes[..8].try_into().unwrap()) as f64 / 9_223_372_036_854_775_808.0,
             Sample::F32(_) => f64::from(f32::from_ne_bytes(bytes[..4].try_into().unwrap())),
             Sample::F64(_) => f64::from_ne_bytes(bytes[..8].try_into().unwrap()),
-            Sample::None => 0.0,
+            _ => 0.0,
         }
     };
     let mut powers = vec![0.0; n];
