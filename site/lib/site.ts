@@ -47,6 +47,8 @@ export async function getRelease(): Promise<Release> {
   return { version, notes: version ? `${releases}/tag/v${version}` : latest, files };
 }
 
+export const homebrew = "brew install nuzkyapp/tap/nuzky";
+
 export type SystemId = "mac" | "linux" | "windows";
 // What each system needs. Claim nothing past this.
 export const systems: {
@@ -63,7 +65,7 @@ export const systems: {
     name: "Mac",
     requirement: "Apple silicon (M1 or newer), macOS 15 or newer",
     note: "Apple notarized it, so macOS opens it after one question.",
-    homebrew: "brew install nuzkyapp/tap/nuzky",
+    homebrew,
     files: [{ id: "dmg", label: "Download .dmg", what: "Disk image. Drag Nuzky to Applications.", phone: "A .dmg disk image" }],
   },
   {

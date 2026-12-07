@@ -1,9 +1,9 @@
 "use client";
 
-import { Fragment, useState } from "react";
+import { Fragment, useRef, useState } from "react";
 import { ArrowDown, ArrowDownToLine, Check, CircleMinus, Copy, Link2, Monitor, Share, Smartphone, TriangleAlert } from "lucide-react";
 import { GitHubLogo, systemLogo } from "./Logos";
-import { type FileId, type Release, type SystemId, repo, systems, url } from "@/lib/site";
+import { type FileId, type Release, type SystemId, homebrew, repo, systems, url } from "@/lib/site";
 
 // The visitor's system goes on <html> as `data-os` while the page is still parsing, so the first paint already shows
 // the right download and nothing jumps. Elements with `data-show` show only for the systems they list (globals.css);
@@ -95,6 +95,7 @@ function useCopy(text: string) {
       .then((result) => {
         setCopied(result);
         window.setTimeout(() => setCopied(""), 2500);
+        return result;
       });
   return { copy, copied };
 }
@@ -121,26 +122,32 @@ function Status({ children, mark }: { mark?: React.ReactNode; children: React.Re
   );
 }
 
-function Command({ label, command }: { label: string; command: string }) {
+function CommandPill({ command, className = "" }: { command: string; className?: string }) {
   const { copy, copied } = useCopy(command);
+  const code = useRef<HTMLElement>(null);
   const Icon = copied === "done" ? Check : copied === "failed" ? TriangleAlert : Copy;
+  const onCopy = () =>
+    copy().then((result) => {
+      if (result === "failed" && code.current) window.getSelection()?.selectAllChildren(code.current);
+    });
   return (
-    <div className="flex flex-col gap-1.5">
-      <p className="text-[14px] leading-[1.5] text-muted">{label}</p>
-      <div className="flex items-center gap-1 rounded-xl bg-black/30 py-1 pl-3 pr-1 ring-1 ring-inset ring-white/[0.08]">
-        <code className="min-w-0 flex-1 select-all py-1 font-mono text-[12.5px] leading-[1.5] text-fg [overflow-wrap:anywhere]">{command}</code>
-        <button
-          type="button"
-          onClick={copy}
-          aria-label="Copy command"
-          title="Copy command"
-          className="flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-lg text-muted transition-colors hover:bg-white/10 hover:text-fg"
-        >
+    <div className={`flex flex-col gap-1.5 ${className}`}>
+      <div
+        onClick={onCopy}
+        className="glass group flex min-h-10 w-fit max-w-full cursor-pointer items-center gap-2.5 rounded-[20px] py-1.5 pl-4 pr-1.5 font-mono text-[13px] transition-colors hover:bg-white/10"
+      >
+        <span aria-hidden className="select-none text-muted">
+          $
+        </span>
+        <code ref={code} className="min-w-0 text-fg [overflow-wrap:anywhere]">
+          {command}
+        </code>
+        <button type="button" aria-label="Copy command" className="flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted transition-colors group-hover:text-fg">
           <Icon aria-hidden className={`size-4 ${copied === "done" ? "text-accent" : copied === "failed" ? "text-warn" : ""}`} />
         </button>
       </div>
       <p aria-live="polite" className={copied === "failed" ? "text-[13px] leading-[1.5] text-muted" : "sr-only"}>
-        {copied === "done" ? "Copied" : copied === "failed" ? "Couldn't copy. Click the command to select it." : ""}
+        {copied === "done" ? "Copied" : copied === "failed" ? "Couldn't copy. Press ⌘C to copy the selected command." : ""}
       </p>
     </div>
   );
@@ -187,6 +194,7 @@ export function HeroDownload({ release, base = "" }: { release: Release; base?: 
           </a>
           {star}
         </div>
+        <CommandPill command={homebrew} className="items-center" />
         {after(
           ["dmg"],
           true,
@@ -433,7 +441,7 @@ export function DownloadRows({ release }: { release: Release }) {
                 </ul>
                 {s.homebrew && (
                   <div data-show={desktop} className="@3xl:col-start-2 @3xl:row-start-2">
-                    <Command label="Or install it with Homebrew:" command={s.homebrew} />
+                    <CommandPill command={s.homebrew} className="items-start" />
                   </div>
                 )}
               </div>
