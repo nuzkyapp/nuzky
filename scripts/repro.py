@@ -66,7 +66,7 @@ def preflight(names, jobs):
             __import__(module)
         except ImportError:
             problems.append(f'Python package {package} is missing')
-    if (not (FIXTURES / 'talk.mp4').exists() or ('captions_some_clips' in names and not (MODELS / 'ggml-small.bin').exists())
+    if (not (FIXTURES / 'talk.mp4').exists() or ('captions' in names and not (MODELS / 'ggml-small.bin').exists())
             or ('waveform' in names and not (FIXTURES / 'hour.m4a').exists())
             or ('reel' in names and not all((FIXTURES / f).exists() for f in (
                 'reel-1.mp4', 'reel-2.mp4', 'reel-3.mp4', 'xdg/data/nuzky/models/ggml-large-v3-turbo-q5_0.bin')))
