@@ -203,6 +203,12 @@ hdiutil detach /Volumes/Nuzky
 
 `release.yml` reads that line. When it says `Developer ID, notarized and stapled`, the draft's notes leave out the macOS line about Open Anyway. A rerun writes the draft's notes again and drops edits made on GitHub, so change the text in `scripts/release-notes.md`. The README is not generated and says the dmg is notarized, so a release whose dmg is not notarized also changes what the README says about macOS.
 
+### Homebrew
+
+Users install the app with `brew install --cask nuzkyapp/tap/nuzky`. The cask is `packaging/homebrew/nuzky.rb`, and `nuzkyapp/homebrew-tap` holds a copy with the release's version and the dmg's checksum. It says `auto_updates true`, so `brew upgrade` leaves Nuzky to its own updater. `brew uninstall --zap nuzky` moves the data folder, the projects in it included, and the caches to the Trash.
+
+`.github/workflows/homebrew.yml` puts each published release into the tap. To fix the cask for a version already out, change it in a pull request and, once it is merged, run the workflow by hand with that release's tag. Its `HOMEBREW_TAP_SSH_PRIVATE_KEY` secret is the private half of a deploy key with write access in the tap (Settings › Deploy keys); the `nuzkyapp` organization allows deploy keys for it. Homebrew's own cask repository takes a cask its author submits once the repository has 225 stars, 90 forks or 90 watchers.
+
 ## Windows x64
 
 Install Rust with the MSVC toolchain, Node 22, Visual Studio 2022 Build Tools with **Desktop development with C++** and the Windows SDK. Install LLVM x64 and CMake if missing, FFmpeg's command-line tools, which the tests and UI flows run, and OpenSSL, whose command makes the RSA key the ChatGPT sign-in tests sign with; put `C:\Program Files\OpenSSL-Win64\bin` on your `PATH` if its installer did not:
@@ -285,7 +291,7 @@ Only the maintainer tags and publishes. The drafts stay invisible until they are
 4. **Installers.** The Linux installers are ready about 15 minutes after the tag, long before the drafts, which wait for the slowest job: take them from the run with `gh run download <run> -n nuzky-ubuntu-24.04` and test them right away. The maintainer installs the draft's installers on a clean machine of each system and tests importing a phone video, preview with sound, H.264/AAC export and captions, the macOS app with Homebrew absent and Windows with no FFmpeg on PATH. On macOS, a notarized app opens after one question whether to open an app from the internet, and an app that is not notarized opens with Open Anyway. On Windows, More info → Run anyway starts it. Both match the draft's notes, and the foot of the home screen's sidebar shows the new version.
 5. **Third-party source.** The `reuse-third-party-source` job copies the archives that did not change to `third-party-source-<version>`, and its run summary names the rest with the build-info lines that changed. The maintainer collects those and attaches them, as Redistribution below describes, so the draft carries all four.
 6. **Publish.** Once the local gate has passed, publish the draft as a regular release, with "Set as a pre-release" off and "Set as the latest release" on. Installed copies and `update-notice.yml` read `releases/latest`, which GitHub never points at a prerelease, so an alpha published as a prerelease would never be announced. The `-alpha` in the version already says what it is. At the same time, publish `third-party-source-<version>` with "Set as a pre-release" on; it must never become the latest release.
-7. **Announcement.** On publishing, `update-notice.yml` reads `latest.json` as an installed copy does and fails, which GitHub reports by email, unless it shows the new tag. `aur.yml` puts the new version into the AUR's `nuzky-bin` and fails the same way when it cannot.
+7. **Announcement.** On publishing, `update-notice.yml` reads `latest.json` as an installed copy does and fails, which GitHub reports by email, unless it shows the new tag. `aur.yml` puts the new version into the AUR's `nuzky-bin` and `homebrew.yml` into the Homebrew tap; each fails the same way when it cannot.
 
 A change to the notes alone needs neither a new tag nor another gate: edit the version draft's text (`gh release edit v<version> --notes-file <file>`). A rerun of the release job puts the tag's `scripts/release-notes.md` back.
 
