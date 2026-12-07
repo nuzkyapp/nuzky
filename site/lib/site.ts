@@ -54,6 +54,7 @@ export const systems: {
   name: string;
   requirement: string;
   note?: string;
+  homebrew?: string;
   warnings?: string[];
   files: { id: FileId; label: string; what: string; phone: string }[];
 }[] = [
@@ -62,6 +63,7 @@ export const systems: {
     name: "Mac",
     requirement: "Apple silicon (M1 or newer), macOS 15 or newer",
     note: "Apple notarized it, so macOS opens it after one question.",
+    homebrew: "brew install nuzkyapp/tap/nuzky",
     files: [{ id: "dmg", label: "Download .dmg", what: "Disk image. Drag Nuzky to Applications.", phone: "A .dmg disk image" }],
   },
   {
