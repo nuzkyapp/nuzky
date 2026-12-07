@@ -1,26 +1,23 @@
-The fifteenth alpha of Nuzky, a free, open-source video editor for your computer. It's early, so expect rough edges. Nuzky never changes or deletes your original videos.
+The sixteenth alpha of Nuzky, a free, open-source video editor for your computer. It's early, so expect rough edges. Nuzky never changes or deletes your original videos.
 
 ## What's new
 
-- **Gemini in the AI panel.** If you have a Google plan, choose Gemini in the AI panel and it edits your project like Claude Code or Codex do, through the Antigravity CLI (`agy`) you installed and signed in to yourself.
-- **Speed for several clips.** Select several clips and change their speed in the inspector at once, for example every piece of a talking head you cut up.
-- **See the edge you drag.** While you drag a clip's edge on the timeline, the preview shows the frame at that edge, so you see where the clip will start or end.
-- **Delete a whole sentence.** In the Transcript tab, triple-click a sentence, drag across words or Shift-click to select several words, then press Delete once. The bar under the transcript says how.
-- **Faster captions.** Measuring when each word starts and ends takes about half the time, so captions are ready about a third sooner.
-- **Faster Video from YouTube.** A pasted video is ready in about 4 s instead of 6.
-- **The agent's pointer keeps working.** While the agent reads the transcript, checks frames or changes a clip's settings, its pointer looks through the clips and goes where it works, instead of standing still.
-- **Music first.** In a project without sound, the Audio panel opens on Music, where you search for free music or paste a YouTube link.
-- **Track tiles select.** Click the coloured tile in a track header to select that track's clips and open their settings in the inspector.
+- **Shapes.** Library › Text has a new Shapes tab: a rectangle, a rounded rectangle, an ellipse, an arrow and a line. Each has its own colour and outline and stays sharp at any size, in a 4K export too, and its outline keeps its width however you scale it. A project with a shape doesn't open in an older Nuzky.
+- **A cleaner cut-out behind you.** A clip's Background cuts the person out with clean edges and hair, at the video's own resolution. It needs a new 15 MB model, which the Background section offers to download, and a clip that already has a background finds the person again once. Finding the person takes longer than before, about a minute for each minute of 1080p video.
+- **Caption styles as they will look.** The style tiles in the Captions tab show your own words over your own video, drawn as the export draws them. The tiles in a caption's inspector, a title's style tiles and the animation and transition tiles show the real frame too.
+- **Your computer stays awake** while Nuzky exports, transcribes or its AI agent edits, so the work doesn't stop when you walk away. The display still turns off as usual.
+- **Projects from a newer Nuzky stay whole.** A project saved by a newer version opens to look at, or you edit a copy, so this version never drops what it doesn't know. A settings file that can't be read is kept aside under a new name, and Nuzky says where.
+- **A glow in full screen.** In the full screen preview, the black beside the video glows softly with the colours at its edges.
+- **Tables in the AI panel.** When the agent answers with a table, the AI panel draws it as a table.
+- **Editing skills for the agent.** The agent knows 11 editing techniques, for example cutting a video to a length you name, playing a wait in a screen recording fast, opening with a hook from later in the video or keeping music under speech.
+- **Homebrew.** On a Mac with Homebrew, `brew install nuzkyapp/tap/nuzky` installs Nuzky.
 
 ## Fixes
 
-- The AI panel's agent now reads the whole editing guide and the state of a long project. Before, Claude Code saw only the start of the guide and couldn't read a 5-minute project with captions.
-- When you ask the agent to change the colours, it grades the clips themselves instead of adding an adjustment layer for each change.
-- Longer songs from Freesound finish downloading. Before, most songs over about 2 MB failed with "The download from Freesound stopped."
-- Selecting a cropped clip with keyframes no longer breaks the window with "Something went wrong in this window".
-- Media no longer snaps to the start and end of every caption when you move, trim or drop it.
-- Before and After over an Adjust slider go away as soon as you let go, so they no longer cover the sliders below.
-- A project you only opened and closed keeps its date on the home screen instead of jumping back to Today.
+- Changing the speed of a clip on the main track keeps captions, titles and b-roll over the same picture, as trimming already did.
+- Pinching on a Mac trackpad zooms the timeline as far as your fingers move. Before, it zoomed about half as far.
+- Zooming the timeline of a project with many clips is as smooth as in an empty one.
+- Full screen opens and closes without a flash of the video at the wrong size, and an AI run no longer shrinks the video in full screen.
 
 ## Not yet
 
@@ -48,4 +45,4 @@ Open an issue at https://github.com/nuzkyapp/nuzky/issues, or use Send feedback 
 
 ## Source
 
-Nuzky is GPL-3.0-or-later, and its source is the Source code archive below. The installers include FFmpeg, ONNX Runtime and other libraries. Their source, and what each installer was built from, is in [Third-party source for Nuzky v0.1.15-alpha](https://github.com/nuzkyapp/nuzky/releases/tag/third-party-source-0.1.15-alpha).
+Nuzky is GPL-3.0-or-later, and its source is the Source code archive below. The installers include FFmpeg, ONNX Runtime and other libraries. Their source, and what each installer was built from, is in [Third-party source for Nuzky v0.1.16-alpha](https://github.com/nuzkyapp/nuzky/releases/tag/third-party-source-0.1.16-alpha).
