@@ -46,6 +46,11 @@ opt-level = 0
 [profile.dev.build-override]
 debug = "line-tables-only"
 
+# Unoptimised, the bindgen in ffmpeg-sys-next 9.1.1's build script overflows the 1 MB main thread stack of Windows.
+# Release build scripts get the opt-level that `[profile.dev.package."*"]` already gives them in dev builds.
+[profile.release.build-override]
+opt-level = 2
+
 # wgpu 30.0.1 with gfx-rs/wgpu#10124, which no wgpu release has yet (docs/BUILDING.md, Patched wgpu).
 # whisper-rs 0.16.0 and whisper-rs-sys 0.15.0 with whisper.cpp and ggml as shared libraries and ggml's CPU code built
 # once per instruction set, which no whisper-rs release offers yet (docs/BUILDING.md, Patched whisper-rs).
