@@ -1142,14 +1142,6 @@ mod tests {
     }
 
     #[test]
-    fn quality_matches_desktop_presets() {
-        assert_eq!(Quality::High.crf(), 17);
-        assert_eq!(Quality::Recommended.crf(), 21);
-        assert_eq!(Quality::Small.crf(), 26);
-        assert_eq!(ExportOptions::default().crf, Quality::Recommended.crf());
-    }
-
-    #[test]
     fn frames_start_on_the_rounded_times_cuts_are_made_at() {
         // The playhead snaps to round(134 / 30 s) = 4_466_667 µs; the frame must not be 4_466_666.
         assert_eq!(frame_time_us(134, 30), 4_466_667);

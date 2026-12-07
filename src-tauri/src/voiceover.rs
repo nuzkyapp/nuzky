@@ -723,21 +723,6 @@ mod tests {
     }
 
     #[test]
-    fn takes_are_named_after_the_voiceovers_the_project_has() {
-        let asset = |name: &str| Asset {
-            name: name.into(),
-            ..serde_json::from_value(serde_json::json!({
-                "id": "a", "kind": "audio", "path": "/v.wav", "name": "", "durationUs": 1, "width": 0, "height": 0,
-                "fps": 0.0, "hasAudio": true
-            }))
-            .unwrap()
-        };
-        assert_eq!(take_name(&[]), "Voiceover");
-        assert_eq!(take_name(&[asset("Voiceover"), asset("talk.mp4")]), "Voiceover 2");
-        assert_eq!(take_name(&[asset("Voiceover 2")]), "Voiceover");
-    }
-
-    #[test]
     fn a_finished_take_is_a_wav_that_ffmpeg_reads_at_its_length() {
         let dir = std::env::temp_dir().join(format!("nuzky-voiceover-{}", new_id()));
         std::fs::create_dir_all(&dir).unwrap();

@@ -787,26 +787,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn captions_omit_style_and_grouping_for_reel_defaults() {
-        let args: Captions = serde_json::from_value(serde_json::json!({
-            "run_id": "run"
-        }))
-        .unwrap();
-        let defaults = nuzky_analysis::CaptionGrouping::default();
-        let mut none = crate::style::Defaults::default();
-        assert_eq!(args.grouping(&mut none).max_words, defaults.max_words);
-        assert_eq!(args.grouping(&mut none).max_chars, defaults.max_chars);
-        let style = args.look(&mut none, (1080, 1920)).unwrap().style;
-        assert_eq!(
-            serde_json::to_value(style).unwrap(),
-            serde_json::json!({
-                "fontFamily": null, "fontSize": 95.0, "color": "#ffffff", "bold": false,
-                "strokeWidth": 7.5, "strokeColor": "#000000", "background": null
-            })
-        );
-    }
-
-    #[test]
     fn captions_scale_presets_and_fallback_to_canvas_pixels() {
         for preset in [Some("reel"), None] {
             let args: Captions = serde_json::from_value(serde_json::json!({

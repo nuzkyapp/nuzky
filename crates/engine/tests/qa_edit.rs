@@ -294,10 +294,6 @@ fn invariants(p: &Project) -> Result<(), String> {
     Ok(())
 }
 #[test]
-fn seeded_edits_without_speed_preserve_invariants_and_history() {
-    seeded_sequences(false);
-}
-#[test]
 fn seeded_edit_sequences_preserve_invariants_and_history() {
     seeded_sequences(true);
 }

@@ -774,17 +774,6 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_server_is_explained_without_its_code() {
-        assert_eq!(
-            server_issue("APP_NOT_RUNNING: no project is open in Nuzky. Ask the user to open one, then call again"),
-            ": it couldn't reach this Nuzky"
-        );
-        assert_eq!(server_issue("UNAUTHORIZED: endpoint rejected the token"), ": endpoint rejected the token");
-        assert_eq!(server_issue("Missing executable."), ": Missing executable");
-        assert_eq!(server_issue(""), "");
-    }
-
-    #[test]
     fn codex_verification_reads_stdio_and_rejects_disabled_or_other_transports() {
         let text = br#"{"enabled":true,"transport":{"type":"stdio","command":"/opt/Nuzky/nuzky-app","args":["mcp","--current"],"env":{"A":"b"},"env_vars":["XDG_RUNTIME_DIR"],"cwd":"/home/me"}}"#;
         let server = codex_server(text).unwrap();

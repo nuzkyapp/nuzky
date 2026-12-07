@@ -133,12 +133,10 @@ export class Browser {
     return response;
   }
 
-  async follow(url: string, stopAt: (url: URL) => boolean): Promise<{ final: URL; hops: URL[] }> {
-    const hops: URL[] = [];
+  async follow(url: string, stopAt: (url: URL) => boolean): Promise<{ final: URL }> {
     let next = new URL(url, this.base);
     for (let i = 0; i < 20; i++) {
-      hops.push(next);
-      if (stopAt(next)) return { final: next, hops };
+      if (stopAt(next)) return { final: next };
       const response = await this.get(next.toString());
       const location = response.headers.get("location");
       if (!location) throw new Error(`${next} answered ${response.status} without a redirect: ${(await response.text()).slice(0, 300)}`);

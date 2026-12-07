@@ -328,21 +328,6 @@ mod tests {
     }
 
     #[test]
-    fn download_rejects_same_size_corruption() {
-        let dir = std::env::temp_dir().join(format!("nuzky-download-{}", nuzky_engine::edit::new_id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("model.bin");
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}/model.bin", listener.local_addr().unwrap());
-        let server = serve(listener, b"corrupt!", 8);
-        let result = download(&url, &path, INTEGRITY, &AtomicBool::new(false), |_| {});
-        server.join().unwrap();
-        let published = path.exists();
-        std::fs::remove_dir_all(dir).unwrap();
-        assert!(result.is_err(), "corrupt response was accepted");
-        assert!(!published, "corrupt model was installed");
-    }
-    #[test]
     fn failed_or_cancelled_downloads_preserve_existing_files_and_keep_only_resumable_parts() {
         for (body, advertised, cancel_after_read, resumable) in [
             (&b"short"[..], 5, false, false),

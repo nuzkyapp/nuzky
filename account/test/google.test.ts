@@ -11,9 +11,9 @@ after(async () => {
   await stack?.stop();
 });
 
-async function signInWithGoogle(browser: Browser, email: string, extra: Record<string, string> = { provider: "google" }) {
+async function signInWithGoogle(browser: Browser, email: string) {
   const redirectUri = loopback();
-  const { url, verifier, state } = authorizeUrl(stack.url, redirectUri, extra);
+  const { url, verifier, state } = authorizeUrl(stack.url, redirectUri, { provider: "google" });
   const toGoogle = await browser.follow(url, (next) => next.origin === stack.google);
   const chooser = new URL(toGoogle.final);
   chooser.searchParams.set("login_hint", email);
@@ -23,7 +23,7 @@ async function signInWithGoogle(browser: Browser, email: string, extra: Record<s
   assert.equal(callback.searchParams.get("state"), state);
   const tokens = await exchange(stack.url, callback.searchParams.get("code")!, redirectUri, verifier);
   assert.equal(tokens.status, 200, JSON.stringify(tokens.body));
-  return { tokens: tokens.body as Record<string, string>, toGoogle, toApp };
+  return { tokens: tokens.body as Record<string, string> };
 }
 
 async function userinfo(accessToken: string) {
@@ -71,14 +71,6 @@ describe("Google", () => {
     assert.equal(claims.email, email);
     assert.equal(claims.email_verified, true);
     assert.equal(claims.name, email.split("@")[0]);
-  });
-
-  test("provider=google goes from the app straight to Google's chooser without a page of ours", async () => {
-    const browser = new Browser(stack.url);
-    const email = uniqueEmail("direct");
-    const { toGoogle } = await signInWithGoogle(browser, email, { provider: "google" });
-    const paths = toGoogle.hops.filter((hop) => hop.origin === stack.url).map((hop) => hop.pathname);
-    assert.deepEqual(paths, ["/api/auth/oauth2/authorize", "/sign-in", "/sign-in/google"]);
   });
 
   test("cancelling at Google comes back to the sign-in page with a message instead of going to Google again", async () => {

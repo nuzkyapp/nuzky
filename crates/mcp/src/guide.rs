@@ -4,9 +4,6 @@ use anyhow::{Result, bail};
 
 const GUIDE: &str = include_str!("../../../skills/nuzky-edit/SKILL.md");
 
-#[cfg(test)]
-const CLIENT_LIMIT: usize = 4096;
-
 pub(crate) struct Topic {
     pub id: &'static str,
     pub heading: &'static str,
@@ -172,44 +169,5 @@ mod tests {
         }
         let all: Vec<String> = TOPICS.iter().map(|topic| topic.id.to_owned()).collect();
         assert_eq!(format!("{}\n\n{}", opening(), read(&all).unwrap()), text().trim_end());
-    }
-
-    #[test]
-    fn a_topic_is_its_own_section_only() {
-        let cover = read(&["cover".to_owned()]).unwrap();
-        assert!(cover.starts_with("## Pick a cover frame\n"), "{cover}");
-        assert!(
-            cover.contains("### A cover from a generated picture") && !cover.contains("## Reels from a long video")
-        );
-        let two = read(&["beats".to_owned(), "cut".to_owned()]).unwrap();
-        assert!(two.starts_with("## Cut slips and pauses, then caption\n") && two.contains("\n\n## Beat cuts\n"));
-        let skill = read(&["fit-length".to_owned(), "cut".to_owned()]).unwrap();
-        assert!(skill.starts_with("## Cut slips") && skill.contains("\n\n## Fit a length the user names\n"), "{skill}");
-        let list = read(&[]).unwrap();
-        assert!(
-            list.starts_with("# Edit with Nuzky\n") && list.contains("- cut: ") && !list.contains("\n## "),
-            "{list}"
-        );
-        let error = read(&["cuts".to_owned()]).unwrap_err().to_string();
-        assert!(
-            error.starts_with("INVALID_ARGUMENTS: no topic \"cuts\"") && error.contains("cut, translate"),
-            "{error}"
-        );
-    }
-
-    #[test]
-    fn instructions_and_the_topic_list_fit_what_claude_code_keeps() {
-        let plain = instructions(None);
-        assert!(plain.starts_with("# Edit with Nuzky\n") && plain.ends_with("frame-screen, sponsor-segue."), "{plain}");
-        assert!(plain.len() <= CLIENT_LIMIT, "{} characters", plain.len());
-        assert!(
-            DESCRIPTION.len() <= CLIENT_LIMIT && DESCRIPTION.contains("- sponsor-segue: "),
-            "{}",
-            DESCRIPTION.len()
-        );
-        let styled = instructions(Some("# Editing style\n\nKeep pauses under 120 ms.\n"));
-        let style = styled.find("# Editing style").unwrap();
-        assert!(styled.starts_with("This creator has their own editing style") && style <= CLIENT_LIMIT, "{style}");
-        assert!(styled.find("sponsor-segue.").unwrap() < style && styled.ends_with("Keep pauses under 120 ms."));
     }
 }

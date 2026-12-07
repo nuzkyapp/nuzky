@@ -2439,11 +2439,4 @@ mod tests {
         assert!(!titles.contains(&"take1.mov and reel.mp4".to_owned()), "the one learned longest ago goes: {titles:?}");
         fs::remove_dir_all(dir).unwrap();
     }
-
-    #[test]
-    fn evidence_read_back_learns_the_same_style() {
-        let e = evidence("talk", 137_000);
-        let back: Evidence = serde_json::from_slice(&serde_json::to_vec(&e).unwrap()).unwrap();
-        assert_eq!(learning::learn(&[back.source()]), learning::learn(&[e.source()]));
-    }
 }

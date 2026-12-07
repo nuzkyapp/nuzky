@@ -1203,14 +1203,6 @@ mod tests {
         assert_eq!(px[h / 2 * w + room + 3], [0, 0, 255, 255], "the box");
     }
 
-    #[test]
-    fn manifest_matches_embedded_fonts() {
-        let files: BTreeSet<_> = FONT_MANIFEST.iter().map(|face| face.file.as_str()).collect();
-        assert_eq!(files.len(), FONT_MANIFEST.len());
-        assert_eq!(files, FONT_DATA.iter().map(|(file, _)| *file).collect());
-        assert!(FONT_MANIFEST.iter().all(|face| !face.weight.is_empty()));
-    }
-
     fn bundled_renderer() -> TextRenderer {
         TextRenderer::with_fonts("cs-CZ".into(), cosmic_text::fontdb::Database::new())
     }

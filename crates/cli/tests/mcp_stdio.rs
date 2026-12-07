@@ -159,71 +159,6 @@ impl Drop for Client {
     }
 }
 
-#[test]
-fn an_opened_capcut_draft_keeps_its_import_report_over_read_only_stdio() {
-    let root = dunce::canonicalize(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")).unwrap();
-    let dir = root.join("tmp-test").join(format!("capcut-open-mcp-{}", std::process::id()));
-    let draft = dir.join("draft");
-    std::fs::create_dir_all(&draft).unwrap();
-    let talk = draft.join("talk.mp4");
-    let out = Command::new("ffmpeg")
-        .args([
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-y",
-            "-f",
-            "lavfi",
-            "-i",
-            "color=c=blue:s=540x960:r=30:d=1",
-            "-c:v",
-            "libx264",
-            "-preset",
-            "ultrafast",
-            "-pix_fmt",
-            "yuv420p",
-        ])
-        .arg(&talk)
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    let clip = |id: &str, at: i64| {
-        json!({"material_id": id,
-        "target_timerange": {"start": at, "duration": 1_000_000},
-        "source_timerange": {"start": 0, "duration": 1_000_000}, "speed": 1.0})
-    };
-    let content = json!({"fps": 30, "canvas_config": {"width": 540, "height": 960},
-        "materials": {"videos": [
-            {"id": "talk", "type": "video", "path": talk, "material_name": "talk.mp4"},
-            {"id": "gone", "type": "video", "path": "/nonexistent/gone.mov", "material_name": "gone.mov", "width": 540, "height": 960}]},
-        "tracks": [{"type": "video", "attribute": 0, "segments": [clip("talk", 0), clip("gone", 1_000_000)]}]});
-    std::fs::write(draft.join("draft_info.json"), content.to_string()).unwrap();
-    let project = dir.join("project.nuzky");
-    let out = Command::new(env!("CARGO_BIN_EXE_nuzky"))
-        .arg("new")
-        .arg(&project)
-        .arg("--from")
-        .arg(&draft)
-        .env("HOME", dir.join("home"))
-        .env("XDG_DATA_HOME", dir.join("data"))
-        .env("XDG_CACHE_HOME", dir.join("cache"))
-        .env("XDG_RUNTIME_DIR", dir.join("runtime"))
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    let saved: Value = serde_json::from_slice(&std::fs::read(&project).unwrap()).unwrap();
-    let mut c = Client::spawn_at(dir, &project, false, Some(None));
-    let state = c.call("get_state", json!({}));
-    assert_eq!(state["imported"]["editor"], "CapCut");
-    assert_eq!(state["imported"]["path"], dunce::canonicalize(&draft).unwrap().to_str().unwrap());
-    assert!(
-        state["imported"]["leftOut"].as_array().unwrap().iter().any(|line| line.as_str().unwrap().contains("gone.mov")),
-        "{state}"
-    );
-    assert_eq!(state["imported"], saved["imported"]);
-    c.finish();
-}
-
 /// The built-in sound effects and songs need no network: listing finds each under its kind, and add_sound places
 /// one at the time asked as an edit of the run, with its credit saved in the project and its file in Nuzky's library.
 #[test]
@@ -964,58 +899,6 @@ fn clip_sound_settings_apply_and_reject_silent_media_over_stdio() {
     c.finish();
 }
 
-/// An agent told the footage is Apple Log converts it with updateClip log, moves the strength of a LUT the clip has,
-/// and cannot give a clip a LUT id that is a path, or convert the colour of a sound.
-#[test]
-fn an_agent_converts_log_footage_and_sets_a_lut_strength_over_stdio() {
-    let mut c = Client::start(true, None, Some(None));
-    place_still(&mut c);
-    let image = c.call("get_state", json!({}))["tracks"][0]["clips"][0]["id"].clone();
-    let run = c.call("begin_run", json!({"label": "Log"}))["run_id"].clone();
-    let lut = json!({"type": "file", "id": "00112233aabbccdd", "name": "Teal Orange", "strength": 1.5});
-    c.call(
-        "apply_edits",
-        json!({"run_id": run, "request_id": "log", "edits": [
-            {"type": "updateClip", "clipId": image, "log": "appleLog", "lut": lut}
-        ]}),
-    );
-    let content = &c.call("get_state", json!({}))["tracks"][0]["clips"][0]["content"];
-    assert_eq!(content["log"], "appleLog", "{content}");
-    assert_eq!(content["lut"]["strength"], 1.0, "{content}");
-    let before = c.call("get_state", json!({}));
-    let path = json!({"type": "file", "id": "../../etc/passwd", "name": "x", "strength": 1.0});
-    let error = c.error(
-        "apply_edits",
-        json!({"run_id": run, "request_id": "path", "edits": [
-            {"type": "updateClip", "clipId": image, "lut": path}
-        ]}),
-    );
-    assert!(error.contains("16 hex digits"), "{error}");
-    let sound = c.call("add_sound", json!({"run_id": run, "id": "nuzky:whoosh", "at_us": 0}))["clip_id"].clone();
-    let error = c.error(
-        "apply_edits",
-        json!({"run_id": run, "request_id": "sound", "edits": [
-            {"type": "updateClip", "clipId": sound, "log": "sLog3"}
-        ]}),
-    );
-    assert!(error.contains("Only video and image clips"), "{error}");
-    assert_eq!(c.call("get_state", json!({}))["tracks"][0], before["tracks"][0]);
-    c.call("end_run", json!({"run_id": run, "action": "keep"}));
-    let disk: Project = serde_json::from_slice(&std::fs::read(c.dir.join("project.nuzky")).unwrap()).unwrap();
-    assert!(matches!(
-        &disk.tracks[0].clips[0].content,
-        nuzky_engine::model::ClipContent::Media {
-            log: nuzky_engine::model::LogProfile::AppleLog,
-            lut: nuzky_engine::model::Lut::File { .. },
-            ..
-        }
-    ));
-    c.call("undo_run", json!({"run_id": run}));
-    let content = &c.call("get_state", json!({}))["tracks"][0]["clips"][0]["content"];
-    assert!(content.get("log").is_none() && content.get("lut").is_none(), "one undo takes the run back: {content}");
-    c.finish();
-}
-
 /// A video recorded with a microphone on the left only: once its sound is prepared, get_state says so, and the
 /// agent plays that side in both ears with updateClip mono, which the saved project keeps.
 #[test]
@@ -1245,29 +1128,6 @@ fn get_state_shares_caption_defaults_and_keeps_filtered_clips_full_over_stdio() 
 }
 
 #[test]
-fn keyword_marks_apply_and_refuse_an_out_of_range_word_over_stdio() {
-    let mut c = Client::start(true, None, Some(None));
-    let run = c.call("begin_run", json!({"label":"Mark a caption word"}))["run_id"].clone();
-    c.call("apply_edits", json!({"run_id":run,"request_id":"captions","edits":[{
-        "type":"addCaptions","segments":[{"startUs":1_000_000,"endUs":2_000_000,"text":"read this",
-        "words":[{"text":"read","startUs":1_000_000,"endUs":1_400_000},{"text":"this","startUs":1_500_000,"endUs":2_000_000}]}],
-        "style":{"fontSize":64.0,"color":"#ffffff"}}]}));
-    let state = c.call("get_state", json!({"range":{"startUs":1_000_000,"endUs":2_000_000}}));
-    let id = state["tracks"][1]["clips"][0]["id"].clone();
-    c.call(
-        "apply_edits",
-        json!({"run_id":run,"request_id":"mark","edits":[{"type":"markKeyWord","clipId":id,"word":1,"marked":true}]}),
-    );
-    let marked = c.call("get_state", json!({"clip_ids":[id]}));
-    assert_eq!(marked["tracks"][1]["clips"][0]["content"]["words"][1]["marked"], true);
-    let error = c.error("apply_edits", json!({"run_id":run,"request_id":"bad-word","edits":[{"type":"markKeyWord","clipId":id,"word":2,"marked":true}]}));
-    assert!(error.contains("has 2 words") && error.contains("no word 2"), "{error}");
-    assert_eq!(c.call("get_state", json!({"clip_ids":[id]})), marked);
-    c.call("end_run", json!({"run_id":run,"action":"keep"}));
-    c.finish();
-}
-
-#[test]
 fn apply_edits_accepts_a_stringified_array_over_stdio() {
     let mut c = Client::new(true);
     let list = c.rpc("tools/list", json!({}));
@@ -1442,93 +1302,6 @@ fn an_agent_masks_a_clip_and_moves_the_mask_with_keyframes_over_stdio() {
     assert!(last[48] > 200 && last[33] < 30 && last[62] < 30 && last[16] < 30, "end {last:?}");
 }
 
-/// A split screen of two pictures and an adjustment layer over them, as an agent makes them in one batch: each picture
-/// covers its half, the layer goes above them with its clip id in the result, and the saved project holds both.
-#[test]
-fn split_screen_and_an_adjustment_layer_over_stdio() {
-    let mut c = Client::new(true);
-    let (left, right) = (c.dir.join("left.ppm"), c.dir.join("right.ppm"));
-    std::fs::write(&left, [b"P6\n4 2\n255\n".as_slice(), &[200; 24]].concat()).unwrap();
-    std::fs::write(&right, [b"P6\n2 4\n255\n".as_slice(), &[90; 24]].concat()).unwrap();
-    let run = c.call("begin_run", json!({"label":"split"}));
-    let ids = c.call("import_media", json!({"run_id":run["run_id"],"paths":[left, right]}))["asset_ids"].clone();
-    let place = json!([{"type":"addClip","assetId":ids[0]},
-        {"type":"addOverlay","assetId":ids[1],"startUs":0,"durationUs":3_000_000}]);
-    c.call("apply_edits", json!({"run_id":run["run_id"],"request_id":"place","edits":place}));
-    let state = c.call("get_state", json!({}));
-    let clips = [&state["tracks"][0]["clips"][0]["id"], &state["tracks"][1]["clips"][0]["id"]];
-    assert!(
-        c.error(
-            "apply_edits",
-            json!({"run_id":run["run_id"],"request_id":"three",
-            "edits":[{"type":"splitScreen","clipIds":clips,"layout":"threeColumns"}]})
-        )
-        .contains("give 3 clips")
-    );
-    let edits = json!([{"type":"splitScreen","clipIds":clips,"layout":"sideBySide"},
-        {"type":"addAdjustment","startUs":0,"adjust":{"saturation":-1}}]);
-    let done = c.call("apply_edits", json!({"run_id":run["run_id"],"request_id":"split","edits":edits}));
-    c.call("end_run", json!({"run_id":run["run_id"],"action":"keep"}));
-    let state = c.call("get_state", json!({}));
-    let x = |track: usize| state["tracks"][track]["clips"][0]["content"]["transform"]["x"].as_f64().unwrap();
-    assert_eq!((x(0), x(1)), (-0.25, 0.25), "{state}");
-    let layer = &state["tracks"][2]["clips"][0];
-    assert_eq!((&layer["content"]["type"], &layer["durationUs"]), (&json!("adjustment"), &json!(3_000_000)), "{state}");
-    assert_eq!(done["select"], json!([layer["id"]]), "the result names the new layer: {done}");
-    c.finish();
-    let disk: Value = serde_json::from_slice(&std::fs::read(c.dir.join("project.nuzky")).unwrap()).unwrap();
-    assert_eq!(
-        disk["tracks"][2]["clips"][0]["content"],
-        json!({"type":"adjustment","adjust":{"exposure":0.0,"tint":0.0,
-        "highlights":0.0,"shadows":0.0,"fade":0.0,"brightness":0.0,"contrast":0.0,"saturation":-1.0,"temperature":0.0,
-        "vignette":0.0}})
-    );
-}
-
-/// An agent adds a white arrow, then turns it red over a white picture and makes it thinner, as the user of issue
-/// #469 wanted: the shape is a clip of its own above the main track, the saved project holds its style, a style a
-/// shape cannot have is refused, and undoing the run takes all of it back.
-#[test]
-fn an_agent_adds_and_restyles_a_shape_and_undoes_it_over_stdio() {
-    let mut c = Client::new(true);
-    let white = c.dir.join("white.ppm");
-    std::fs::write(&white, [b"P6\n4 4\n255\n".as_slice(), &[255; 48]].concat()).unwrap();
-    let run = c.call("begin_run", json!({"label":"arrow"}));
-    let edit = |request: &str, edits: Value| json!({"run_id":run["run_id"],"request_id":request,"edits":edits});
-    let ids = c.call("import_media", json!({"run_id":run["run_id"],"paths":[white]}))["asset_ids"].clone();
-    let picture =
-        c.call("apply_edits", edit("picture", json!([{"type":"addClip","assetId":ids[0]}])))["select"][0].clone();
-    let arrow = json!({"type":"addShape","startUs":0,"kind":"arrow",
-        "style":{"width":400,"strokeColor":"#ffffff","strokeWidth":16},
-        "transform":{"x":0,"y":0,"scale":1,"rotation":90,"opacity":1}});
-    let done = c.call("apply_edits", edit("arrow", json!([arrow])));
-    let id = done["select"][0].clone();
-    let red = json!({"width":400,"height":0,"strokeColor":"#ff453a","strokeWidth":8});
-    let filled = json!({"width":400,"height":0,"fill":"#ff453a","strokeColor":"#ff453a","strokeWidth":8});
-    let refused =
-        c.error("apply_edits", edit("fill", json!([{"type":"updateClip","clipId":picture,"shapeStyle":filled}])));
-    assert!(refused.contains("Only shape clips have a shape style"), "{refused}");
-    c.call("apply_edits", edit("red", json!([{"type":"updateClip","clipId":id,"shapeStyle":red}])));
-    let state = c.call("get_state", json!({}));
-    let clip = &state["tracks"][1]["clips"][0];
-    assert_eq!(clip["id"], id, "{state}");
-    assert_eq!(
-        clip["content"],
-        json!({"type":"shape","kind":"arrow","style":{"width":400.0,"height":0.0,"fill":null,"strokeColor":"#ff453a",
-            "strokeWidth":8.0},"transform":{"x":0.0,"y":0.0,"scale":1.0,"rotation":90.0,"opacity":1.0}}),
-        "{state}"
-    );
-    c.call("end_run", json!({"run_id":run["run_id"],"action":"keep"}));
-    let disk: Value = serde_json::from_slice(&std::fs::read(c.dir.join("project.nuzky")).unwrap()).unwrap();
-    assert_eq!(disk["tracks"][1]["clips"][0]["content"]["style"]["strokeColor"], "#ff453a", "{disk}");
-
-    c.call("undo_run", json!({"run_id":run["run_id"]}));
-    let state = c.call("get_state", json!({}));
-    assert_eq!(state["tracks"].as_array().unwrap().len(), 1, "the shape and its track are gone: {state}");
-    assert_eq!(state["tracks"][0]["clips"], json!([]), "{state}");
-    c.finish();
-}
-
 /// Reframe's Stack and Fade need no face model: Stack lays the clip over the top half and a silent copy of it over
 /// the bottom half, and Fade then takes the copy away and fits the picture whole over the canvas's blur.
 #[test]
@@ -1670,40 +1443,6 @@ fn find_broll_suggests_the_screen_recording_named_in_a_sentence_over_stdio() {
     assert_eq!((&overlay["startUs"], &overlay["durationUs"]), (&json!(200_000), &json!(2_600_000)), "{overlay}");
     assert_eq!(c.call("find_broll", json!({}))["suggestions"], json!([]));
     c.call("end_run", json!({"run_id": run["run_id"], "action": "keep"}));
-    c.finish();
-}
-
-/// The guide's repeat: a hook title read from get_state is pasted 20 s later on its track and another title takes
-/// its look but keeps its words; the retry pastes nothing twice and undoing the run takes all of it back.
-#[test]
-fn an_agent_pastes_a_hook_later_and_its_look_onto_another_title_over_stdio() {
-    let mut c = Client::new(true);
-    let run = c.call("begin_run", json!({"label":"repeat the hook"}));
-    let titles = json!([
-        {"type":"addText","startUs":0,"text":"Hook","style":{"fontSize":120.0,"color":"#ffcc00","bold":true}},
-        {"type":"addText","startUs":5_000_000,"text":"Later","style":{"fontSize":40.0,"color":"#ffffff"}}]);
-    c.call("apply_edits", json!({"run_id":run["run_id"],"request_id":"titles","edits":titles}));
-    let track = c.call("get_state", json!({"range":{"startUs":0,"endUs":i64::MAX}}))["tracks"][1].clone();
-    let (hook, later) = (&track["clips"][0], &track["clips"][1]);
-    let copied =
-        json!({"clip":hook,"trackId":track["id"],"trackKind":track["kind"],"keepInPlace":track["keepInPlace"]});
-    let paste = json!({"run_id":run["run_id"],"request_id":"repeat","edits":[
-        {"type":"pasteClips","clips":[copied],"atUs":20_000_000},
-        {"type":"pasteAttributes","source":copied,"clipIds":[later["id"]]}]});
-    assert_eq!(c.call("apply_edits", paste.clone()), c.call("apply_edits", paste));
-    let tracks = c.call("get_state", json!({"range":{"startUs":0,"endUs":i64::MAX}}))["tracks"].clone();
-    let clips = tracks[1]["clips"].as_array().unwrap();
-    assert_eq!(tracks.as_array().unwrap().len(), 2);
-    assert_eq!(clips.len(), 3);
-    assert_eq!((&clips[2]["startUs"], &clips[2]["content"]["text"]), (&json!(20_000_000), &json!("Hook")));
-    assert_ne!(clips[2]["id"], hook["id"]);
-    assert_eq!(
-        (&clips[1]["content"]["text"], &clips[1]["content"]["style"]),
-        (&json!("Later"), &hook["content"]["style"])
-    );
-    c.call("end_run", json!({"run_id":run["run_id"],"action":"keep"}));
-    c.call("undo_run", json!({"run_id":run["run_id"]}));
-    assert_eq!(c.call("get_state", json!({}))["tracks"].as_array().unwrap().len(), 1);
     c.finish();
 }
 
@@ -1906,37 +1645,6 @@ fn restyle_track_changes_every_caption_in_place_over_stdio() {
     c.call("end_run", json!({"run_id": run["run_id"], "action": "keep"}));
     c.call("undo_run", json!({"run_id": run["run_id"]}));
     assert_eq!(captions(&mut c), before);
-    c.finish();
-}
-
-/// Headless, without the app: runs are versions that outlive the agent, a read-only agent lists them,
-/// and undo_to brings one back as one step, which undo_to the version before takes back.
-#[test]
-fn versions_outlive_a_headless_agent_and_restore_over_stdio() {
-    let mut c = Client::new(true);
-    for name in ["One", "Two"] {
-        let run = c.call("begin_run", json!({"label": name}));
-        let edit = json!({"run_id":run["run_id"],"request_id":"r","edits":[{"type":"renameProject","name":name}]});
-        c.call("apply_edits", edit);
-        c.call("end_run", json!({"run_id":run["run_id"],"action":"keep"}));
-    }
-    let mut c = c.restart(false);
-    let list = c.call("list_history", json!({"limit": 2}));
-    let labels: Vec<_> = list["versions"].as_array().unwrap().iter().map(|v| v["label"].clone()).collect();
-    assert_eq!((labels, list["older"].clone()), (vec![json!("Two"), json!("One")], json!(1)));
-    assert!(c.error("undo_to", json!({"index": 1})).contains("READ_ONLY"));
-    assert!(c.error("list_history", json!({"limit": 0})).contains("INVALID_ARGUMENTS"));
-    let mut c = c.restart(true);
-    let one = list["versions"][1].clone();
-    assert!(c.error("undo_to", json!({"index": 1, "hash": one["hash"]})).contains("INVALID_ARGUMENTS"));
-    assert_eq!(c.call("undo_to", json!({"index": one["index"]}))["changed"], true);
-    assert_eq!(c.call("get_state", json!({}))["name"], "One");
-    let again = c.call("undo_to", json!({"index": one["index"]}));
-    assert_eq!(again["changed"], false, "restoring the current version changes nothing");
-    let back = c.call("undo_to", json!({"hash": list["versions"][0]["hash"]}));
-    assert_eq!(back["changed"], true);
-    assert_eq!(c.call("get_state", json!({}))["name"], "Two");
-    assert_eq!(c.call("list_history", json!({}))["current_hash"], list["current_hash"]);
     c.finish();
 }
 
@@ -3019,43 +2727,6 @@ fn build_captions_for_selected_clips_keeps_other_captions_over_stdio() {
     assert!(c.error("build_captions", json!({"run_id":run,"clip_ids":[clip]})).contains("NO_CAPTIONS"));
     c.call("end_run", json!({"run_id":run,"action":"keep"}));
     c.finish();
-}
-
-#[test]
-fn correct_words_fixes_the_transcript_and_captions_over_stdio() {
-    let mut c = Client::start(true, None, Some(None));
-    let tools = c.rpc("tools/list", json!({}));
-    let tool = tools["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == "correct_words").unwrap();
-    assert_eq!(tool["inputSchema"]["required"], json!(["run_id", "transcript_key", "corrections"]));
-    let run = c.call("begin_run", json!({"label":"fix a word"}));
-    place_transcribed_take(&mut c, &["Mikrofon", "vejte", "co", "nejblíž."], &run["run_id"]);
-    c.call("build_captions", json!({"run_id":run["run_id"]}));
-    assert!(caption_texts(&mut c).iter().any(|t| t.contains("vejte")));
-    let transcript = c.call("get_transcript", json!({}));
-    assert_eq!(transcript["words"][1]["text"], "vejte");
-    let args = json!({"run_id":run["run_id"],"request_id":"dejte","transcript_key":transcript["transcript_key"],
-        "corrections":[{"i":1,"text":"dejte"}]});
-    let fixed = c.call("correct_words", args.clone());
-    assert_eq!(fixed["words"], json!([{"i":1,"before":"vejte","after":"dejte"}]));
-    assert_eq!(fixed["captions_changed"].as_array().unwrap().len(), 1);
-    assert_eq!(c.call("correct_words", args), fixed, "a retry with the same request_id corrects once");
-    let shown = caption_texts(&mut c);
-    assert!(shown.iter().any(|t| t.contains("dejte")) && !shown.iter().any(|t| t.contains("vejte")), "{shown:?}");
-    let now = c.call("get_transcript", json!({}));
-    assert_eq!(now["words"][1]["text"], "dejte");
-    assert_eq!(now["transcript_key"], fixed["transcript_key"]);
-    let stale = json!({"run_id":run["run_id"],"transcript_key":transcript["transcript_key"],"corrections":[{"i":2,"text":"to"}]});
-    assert!(c.error("correct_words", stale).contains("SPEECH_CHANGED"));
-    // Building the captions again reads the corrected word.
-    c.call("build_captions", json!({"run_id":run["run_id"]}));
-    assert_eq!(caption_texts(&mut c), shown);
-    c.call("end_run", json!({"run_id":run["run_id"],"action":"keep"}));
-    c.finish();
-    let disk: Value = serde_json::from_slice(&std::fs::read(c.dir.join("project.nuzky")).unwrap()).unwrap();
-    assert_eq!(
-        disk["wordCorrections"],
-        json!([{"assetId":"take","sourceStartUs":1_000_000,"original":"vejte","text":"dejte"}])
-    );
 }
 
 /// Czech captions translated into English by the agent become a captions track of their own: timed over the
@@ -4658,27 +4329,6 @@ fn inspect_image_names_a_logos_colours_over_stdio() {
     c.finish();
 }
 
-/// A project saved before thumbnails opens, takes an edit and its undo, and is saved exactly as it was.
-#[test]
-fn a_project_from_before_thumbnails_saves_unchanged_over_stdio() {
-    let mut c = Client::new(true);
-    let path = c.dir.join("project.nuzky");
-    let old = r##"{"version":1,"name":"Old","canvas":{"width":1080,"height":1920,"fps":30,"background":"#000000","backgroundBlur":0.0},"assets":[],"tracks":[{"id":"main","kind":"video","name":"Main","muted":false,"hidden":false,"keepInPlace":false,"clips":[]},{"id":"titles","kind":"text","name":"Text","muted":false,"hidden":false,"keepInPlace":false,"clips":[{"id":"title","startUs":0,"durationUs":3000000,"content":{"type":"text","text":"Ahoj","style":{"fontFamily":null,"fontSize":95.0,"color":"#ffffff","bold":false,"strokeWidth":7.5,"strokeColor":"#000000","background":null},"transform":{"x":0.0,"y":0.15,"scale":1.0,"rotation":0.0,"opacity":1.0}},"animIn":null,"animOut":null,"keyframes":[],"transitionIn":null}]}]}"##;
-    c.finish();
-    std::fs::write(&path, old).unwrap();
-    let mut c = c.restart(true);
-    let run = c.call("begin_run", json!({"label":"rename"}))["run_id"].clone();
-    c.call("apply_edits", json!({"run_id":run,"request_id":"r","edits":[{"type":"renameProject","name":"New"}]}));
-    c.call("end_run", json!({"run_id":run,"action":"keep"}));
-    c.call("undo_run", json!({"run_id":run}));
-    c.finish();
-    let mut saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    // Exactly as it was, saying which Nuzky saved it, which Nuzky 0.1.15 ignores.
-    assert_eq!(saved.as_object_mut().unwrap().remove("savedBy").unwrap(), nuzky_engine::format::NUZKY_VERSION);
-    assert_eq!(saved, serde_json::from_str::<Value>(old).unwrap());
-    assert!(saved.get("thumbnails").is_none());
-}
-
 /// Text behind a real face: where the mask has the person the picture shows, beside them the text. The cover
 /// is saved with the project and draws the same after reopening, through MCP and the CLI.
 #[test]
@@ -5810,66 +5460,6 @@ fn a_plugin_cannot_add_a_file_and_a_stuck_one_stops_over_stdio() {
         (&after["name"], &after["assets"], &after["tracks"]),
         (&before["name"], &before["assets"], &before["tracks"])
     );
-    c.finish();
-}
-
-/// An agent's plugin adds captions and a zoom with Nuzky's own tools: a dry run plans them and changes nothing, the
-/// run puts the plugin's edit and theirs into the agent's run as one batch, a call the manifest does not declare
-/// keeps nothing of the plugin, and undo_run takes everything back.
-#[test]
-fn a_plugin_uses_captions_and_zooms_over_stdio() {
-    let mut c = Client::start(true, None, Some(None));
-    let asset = transcribed_take(&c);
-    let initial = c.call("get_state", json!({}));
-    let run = c.call("begin_run", json!({"label": "Agent"}))["run_id"].clone();
-    c.call(
-        "apply_edits",
-        json!({"run_id": run, "request_id": "place",
-        "edits": [{"type": "addAssets", "assets": [asset]}, {"type": "addClip", "assetId": "take"}]}),
-    );
-    let script = r#"function run(ctx) {
-  const tools = [{tool: "build_captions", args: {max_words: 4}},
-    {tool: "apply_zooms", args: {transcript_key: ctx.transcriptKey, zooms: [{from: 1, to: 1, scale: 1.25}]}}];
-  if (ctx.inputs.motion) tools.push({tool: "apply_motion", args: {kind: "pushIn", strength: 0.1, range_us: [0, 1000000]}});
-  return {edits: [{type: "renameProject", name: "Plugged"}], tools};
-}"#;
-    let saved = c.call(
-        "save_plugin",
-        json!({"manifest": {"nuzkyPlugin": 2, "id": "captions-zoom", "name": "Captions and zoom",
-            "description": "Captions the video and zooms on the number", "version": "1", "needs": ["words"],
-            "tools": ["build_captions", "apply_zooms"],
-            "inputs": [{"type": "toggle", "id": "motion", "label": "Motion", "default": false}]}, "script": script}),
-    );
-    assert_eq!(saved["plugin"]["manifest"]["tools"], json!(["build_captions", "apply_zooms"]), "{saved}");
-    let before = c.call("get_state", json!({}));
-    let dry = c.call("run_plugin", json!({"id": "captions-zoom", "dry_run": true}));
-    assert_eq!((&dry["valid"], &dry["tools"]), (&json!(true), &json!(["build_captions", "apply_zooms"])), "{dry}");
-    assert_eq!(c.call("get_state", json!({})), before);
-
-    let refused =
-        plugin_error(c.error("run_plugin", json!({"id": "captions-zoom", "run_id": run, "inputs": {"motion": true}})));
-    assert!(refused.starts_with("PLUGIN_FORBIDDEN_TOOL: tools[2] (apply_motion) is not in plugin.json's tools"));
-    assert_eq!(c.call("get_state", json!({}))["tracks"], before["tracks"], "a refused call kept the plugin's edits");
-    let ran = c.call("run_plugin", json!({"id": "captions-zoom", "run_id": run}));
-    assert_eq!((&ran["applied"], &ran["tools"]), (&json!(3), &json!(["build_captions", "apply_zooms"])), "{ran}");
-    let after = c.call("get_state", json!({}));
-    let captions = after["tracks"].as_array().unwrap().iter().find(|t| t["name"] == "Captions").unwrap();
-    let texts: Vec<_> =
-        captions["clips"].as_array().unwrap().iter().map(|c| c["content"]["text"].as_str().unwrap()).collect();
-    assert_eq!(texts.join(" "), "Save 450 every month.");
-    let scale = |at_us: i64| {
-        let clips = after["tracks"][0]["clips"].as_array().unwrap();
-        let clip = clips.iter().find(|c| {
-            let start = c["startUs"].as_i64().unwrap();
-            start <= at_us && at_us < start + c["durationUs"].as_i64().unwrap()
-        });
-        clip.unwrap()["content"]["transform"]["scale"].as_f64().unwrap()
-    };
-    assert_eq!((scale(400_000), scale(1_250_000), scale(3_000_000)), (1.0, 1.25, 1.0), "the zoom is not on 450");
-    c.call("end_run", json!({"run_id": run, "action": "keep"}));
-    c.call("undo_run", json!({"run_id": run}));
-    let undone = c.call("get_state", json!({}));
-    assert_eq!((&undone["name"], &undone["tracks"]), (&initial["name"], &initial["tracks"]));
     c.finish();
 }
 

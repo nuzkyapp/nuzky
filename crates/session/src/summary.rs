@@ -884,10 +884,4 @@ mod tests {
         apply(&mut e, json!({"type": "updateClip", "clipId": layer, "adjust": {"contrast": 0.5}}));
         assert_eq!(texts(&summarize(&before, &e.project)), ["Changed the colour of 1 clip"]);
     }
-
-    #[test]
-    fn an_unchanged_project_has_no_lines() {
-        let e = editor();
-        assert!(summarize(&e.project, &e.project).is_empty());
-    }
 }

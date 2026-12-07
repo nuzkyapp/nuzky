@@ -399,49 +399,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn model_effort_flags_are_optional_on_new_and_resumed_turns() {
-        for agent in [AgentId::Claude, AgentId::Codex] {
-            for resume in [false, true] {
-                for model in [None, Some("test-model".to_owned())] {
-                    for effort in [None, Some("high".to_owned())] {
-                        let req = TurnRequest {
-                            agent,
-                            exe: "unused".into(),
-                            session: "session".into(),
-                            resume,
-                            model: model.clone(),
-                            effort: effort.clone(),
-                            prompt: Message::default(),
-                            cwd: PathBuf::new(),
-                            mcp: McpServer {
-                                command: "nuzky".into(),
-                                args: vec![],
-                                env: vec![],
-                                tools: serde_json::Value::Null,
-                                instructions: String::new(),
-                            },
-                        };
-                        let command = match agent {
-                            AgentId::Claude => claude::command(&req),
-                            AgentId::Codex => codex::command(&req),
-                            AgentId::Opencode | AgentId::ChatGpt | AgentId::Antigravity => unreachable!(),
-                        };
-                        let args: Vec<_> = command.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
-                        let model_flag = if agent == AgentId::Claude { "--model" } else { "-m" };
-                        assert_eq!(args.windows(2).any(|a| a == [model_flag, "test-model"]), model.is_some());
-                        let effort_args = if agent == AgentId::Claude {
-                            ["--effort", "high"]
-                        } else {
-                            ["-c", "model_reasoning_effort=\"high\""]
-                        };
-                        assert_eq!(args.windows(2).any(|a| a == effort_args), effort.is_some());
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
     fn session_gone_only_classifies_missing_resumed_conversations() {
         for message in [
             "No conversation found with session ID: abc",

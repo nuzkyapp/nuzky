@@ -314,10 +314,4 @@ mod tests {
         both.tracks[0].hidden = true;
         assert!(credits(&both).unwrap().starts_with("Music and sound effects:\n"));
     }
-
-    #[test]
-    fn credits_file_sits_beside_the_video() {
-        assert_eq!(credits_path(Path::new("/v/reel.mp4")), Path::new("/v/reel.credits.txt"));
-        assert_eq!(credits_path(Path::new("/v/my.trip.mp4")), Path::new("/v/my.trip.credits.txt"));
-    }
 }

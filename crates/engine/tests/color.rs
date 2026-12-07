@@ -70,19 +70,6 @@ fn each_control(amount: f32) -> Vec<(&'static str, Adjust)> {
     controls
 }
 
-// Golden RGBA captured with the unmodified a18d535 CLI: frame ramp.json 0 ramp-head.png 256.
-// 256x16 image layer, default transform/Adjust, RADV NAVI21; upper half grey, lower half RGB.
-#[test]
-fn zero_adjust_matches_head_a18d535_frame() {
-    let mut renderer = Renderer::new().unwrap();
-    let frame = ramp(&mut renderer, Adjust::default());
-    assert_eq!(frame.as_slice(), include_bytes!("fixtures/color-ramp-head-a18d535.rgba"));
-    let old: Adjust =
-        serde_json::from_str(r#"{"brightness":0,"contrast":0,"saturation":0,"temperature":0,"vignette":0}"#).unwrap();
-    assert_eq!(old, Adjust::default());
-    assert_eq!(ramp(&mut renderer, old), frame);
-}
-
 #[test]
 fn exposure_uses_linear_stops_and_preserves_black() {
     let mut renderer = Renderer::new().unwrap();

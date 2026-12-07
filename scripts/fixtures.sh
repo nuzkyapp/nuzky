@@ -12,7 +12,7 @@ cd "$(dirname "$0")/.."
 out=tmp-test
 models=$out/xdg/data/nuzky/models
 shared=${NUZKY_DEPS:-$HOME/.cache/nuzky/deps}/fixtures
-mkdir -p "$out/engine-evidence" "$models" "$shared"
+mkdir -p "$models" "$shared"
 # An interrupted run leaves none of its temporary files behind.
 trap 'find "$out" "$shared" \( -name ".part-$$-*" -o -name "*.part.$$" \) -delete 2>/dev/null' EXIT
 for tool in ffmpeg espeak-ng yt-dlp curl sha256sum; do
@@ -93,14 +93,13 @@ media phone_hevc_vfr.mov ff -f lavfi -i testsrc2=s=1920x1080:r=60:d=4 -f lavfi -
   -pix_fmt yuv420p -c:a aac -b:a 128k
 media music.mp3 ff -f lavfi -i "aevalsrc=0.3*sin(2*PI*(330+110*floor(mod(t\,4)))*t):s=44100:d=20" \
   -c:a libmp3lame -b:a 128k
-# Ten minutes with a keyframe every ten seconds, for filmstrip timing.
+# Ten minutes with a keyframe every ten seconds, for the update download in tests/e2e/updates.py.
 media filmstrip-long.mp4 ff -f lavfi -i testsrc=s=1920x1080:r=25:d=600 -c:v libx264 -preset ultrafast \
   -g 250 -pix_fmt yuv420p -an
 # An hour of speech-like sound with pauses, for loading the waveform of a long recording (tests/e2e/waveform.py).
 media hour.m4a ff -f lavfi \
   -i "aevalsrc=0.5*sin(2*PI*180*t)*(0.55+0.45*sin(2*PI*0.37*t))*gt(sin(2*PI*0.11*t)+0.3\,0):s=48000:c=stereo:d=3600" \
   -c:a aac -b:a 128k
-media engine-evidence/identity.png ff -f lavfi -i testsrc2=s=540x960 -frames:v 1 -update 1
 
 # The Czech talking head of the reel flow, spoken from tests/e2e/reel_takes.tsv: one file per take, each
 # phrase followed by its pause. Quiet pink room tone, so pauses are not digital silence, and speech around

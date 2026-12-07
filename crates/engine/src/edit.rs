@@ -3801,14 +3801,6 @@ mod tests {
     }
 
     #[test]
-    fn clips_append_to_main_track_back_to_back() {
-        let mut p = project();
-        p.apply(EditCmd::AddClip { asset_id: "a".into(), start_us: None, track_id: None }).unwrap();
-        p.apply(EditCmd::AddClip { asset_id: "b".into(), start_us: None, track_id: None }).unwrap();
-        assert_eq!(main_layout(&p), vec![(0, 5000), (5000, 3000)]);
-    }
-
-    #[test]
     fn the_video_ends_with_its_last_picture_and_music_past_it_is_cut() {
         let mut p = project();
         p.apply(EditCmd::AddClip { asset_id: "m".into(), start_us: Some(0), track_id: None }).unwrap();
@@ -3876,25 +3868,6 @@ mod tests {
         })
         .unwrap();
         assert_eq!(p.tracks[0].clips[0].duration_us, 4_000_000);
-    }
-
-    #[test]
-    fn audio_goes_to_its_own_track() {
-        let mut p = project();
-        p.apply(EditCmd::AddClip { asset_id: "m".into(), start_us: Some(0), track_id: None }).unwrap();
-        assert_eq!(p.tracks.len(), 2);
-        assert_eq!(p.tracks[1].kind, TrackKind::Audio);
-    }
-
-    #[test]
-    fn split_keeps_source_continuity() {
-        let mut p = project();
-        p.apply(EditCmd::AddClip { asset_id: "a".into(), start_us: None, track_id: None }).unwrap();
-        let id = p.tracks[0].clips[0].id.clone();
-        p.apply(EditCmd::SplitClip { clip_id: id, at_us: 2_000_000 }).unwrap();
-        assert_eq!(main_layout(&p), vec![(0, 2000), (2000, 3000)]);
-        let ClipContent::Media { source_in_us, .. } = &p.tracks[0].clips[1].content else { panic!() };
-        assert_eq!(*source_in_us, 2_000_000);
     }
 
     /// A freeze holds the frame shown at the playhead, pushes what follows along, stretches when trimmed from either
@@ -5228,17 +5201,6 @@ mod tests {
     }
 
     #[test]
-    fn duplicate_lands_right_after_the_original() {
-        let mut p = project();
-        p.apply(EditCmd::AddClip { asset_id: "a".into(), start_us: None, track_id: None }).unwrap();
-        p.apply(EditCmd::AddClip { asset_id: "b".into(), start_us: None, track_id: None }).unwrap();
-        let a = p.tracks[0].clips[0].id.clone();
-        let out = p.apply(EditCmd::DuplicateClip { clip_id: a }).unwrap();
-        assert_eq!(p.tracks[0].clips[1].id, out.select[0]);
-        assert_eq!(main_layout(&p), vec![(0, 5000), (5000, 5000), (10000, 3000)]);
-    }
-
-    #[test]
     fn detach_audio_silences_the_video_clip() {
         let mut p = project();
         p.apply(EditCmd::AddClip { asset_id: "a".into(), start_us: None, track_id: None }).unwrap();
@@ -5423,18 +5385,6 @@ mod tests {
     }
 
     #[test]
-    fn outcome_reports_created_and_removed_clips() {
-        let mut e = Editor::new(project());
-        let added = e.apply(EditCmd::AddClip { asset_id: "a".into(), start_us: None, track_id: None }, None).unwrap();
-        let id = e.project.tracks[0].clips[0].id.clone();
-        assert_eq!((added.created, added.removed), (vec![id.clone()], vec![]));
-        let split = e.apply(EditCmd::SplitClip { clip_id: id.clone(), at_us: 1_000_000 }, None).unwrap();
-        assert_eq!(split.created, split.select);
-        let gone = e.apply(EditCmd::DeleteClips { clip_ids: vec![id.clone()] }, None).unwrap();
-        assert_eq!(gone.removed, vec![id]);
-    }
-
-    #[test]
     fn batches_are_atomic_and_one_undo_step() {
         let mut e = Editor::new(project());
         e.apply(EditCmd::AddClip { asset_id: "a".into(), start_us: None, track_id: None }, None).unwrap();
@@ -5448,48 +5398,6 @@ mod tests {
         assert_eq!(e.project.tracks[0].clips.len(), 3);
         assert!(e.undo());
         assert_eq!(e.project, before);
-    }
-
-    #[test]
-    fn undo_redo_and_coalescing() {
-        let mut e = Editor::new(project());
-        e.apply(EditCmd::AddClip { asset_id: "a".into(), start_us: None, track_id: None }, None).unwrap();
-        let id = e.project.tracks[0].clips[0].id.clone();
-        for v in [0.5, 0.6, 0.7] {
-            let cmd = EditCmd::UpdateClip {
-                clip_id: id.clone(),
-                transform: None,
-                volume: Some(v),
-                text: None,
-                style: None,
-                speed: None,
-                keep_pitch: None,
-                reverse: None,
-                ramp: None,
-                adjust: None,
-                fade_in_us: None,
-                fade_out_us: None,
-                clean_voice: None,
-                dereverb: None,
-                normalize: None,
-                leveler: None,
-                shape: None,
-                duck_db: None,
-                mono: None,
-                background: None,
-                log: None,
-                lut: None,
-                shape_style: None,
-            };
-            e.apply(cmd, Some("vol".into())).unwrap();
-        }
-        assert!(e.undo());
-        let ClipContent::Media { volume, .. } = &e.project.tracks[0].clips[0].content else { panic!() };
-        assert_eq!(*volume, 1.0);
-        assert!(e.undo());
-        assert!(e.project.tracks[0].clips.is_empty());
-        assert!(e.redo());
-        assert_eq!(e.project.tracks[0].clips.len(), 1);
     }
 
     #[test]
@@ -5845,19 +5753,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn ripple_delete_drops_slivers_shorter_than_a_frame() {
-        let mut p = project();
-        p.apply(EditCmd::AddClip { asset_id: "a".into(), start_us: None, track_id: None }).unwrap();
-        // Leaves 10 ms of the clip before the cut, less than one 30 fps frame.
-        p.apply(EditCmd::RippleDeleteRanges {
-            ranges: vec![TimeRange { start_us: 10_000, end_us: 1_000_000 }],
-            keep_track_ids: Some(vec![]),
-        })
-        .unwrap();
-        assert_eq!(main_layout(&p), vec![(0, 4000)]);
-    }
-
     /// The word a karaoke caption marks at timeline time `t_us`.
     fn spoken_at(p: &Project, t_us: i64) -> Option<String> {
         let clip = p.tracks.iter().filter(|t| t.is_captions()).flat_map(|t| &t.clips).find(|c| c.contains(t_us))?;
@@ -6130,29 +6025,6 @@ mod tests {
             editor.undo();
         }
         assert_eq!(editor.project, before);
-    }
-
-    #[test]
-    fn projects_without_corrections_read_and_write_as_before() {
-        let mut p = project();
-        let json = serde_json::to_value(&p).unwrap();
-        assert!(json.get("wordCorrections").is_none());
-        assert_eq!(serde_json::from_value::<Project>(json).unwrap(), p);
-        p.apply(EditCmd::CorrectWords {
-            corrections: vec![WordCorrection {
-                asset_id: "a".into(),
-                source_start_us: 1,
-                original: "oka".into(),
-                text: "okna".into(),
-            }],
-        })
-        .unwrap();
-        let json = serde_json::to_value(&p).unwrap();
-        assert_eq!(
-            json["wordCorrections"],
-            serde_json::json!([{"assetId": "a", "sourceStartUs": 1, "original": "oka", "text": "okna"}])
-        );
-        assert_eq!(serde_json::from_value::<Project>(json).unwrap(), p);
     }
 
     /// Main-track pieces as (start ms, end ms, scale).

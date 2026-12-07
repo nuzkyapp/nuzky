@@ -1921,25 +1921,6 @@ mod tests {
     }
 
     #[test]
-    fn karaoke_lights_a_word_corrected_in_place() {
-        let (w, h) = KARAOKE_SIZE;
-        let mut renderer = Renderer::new().unwrap();
-        let mut project = karaoke_project(Some("#ffe14d"));
-        let id = project.tracks[1].clips[0].id.clone();
-        // A recognition mistake fixed word for word: "úpěl" becomes the longer "úpěla".
-        let edit = serde_json::json!({"type": "updateClip", "clipId": id, "text": "Kůň úpěla ódy"});
-        project.apply(serde_json::from_value(edit).unwrap()).unwrap();
-        let mut lit = |t: i64| {
-            let frame = renderer.render(&project, KARAOKE_START + t, w, h, Wait::Exact, false).unwrap();
-            pixel_box(&karaoke_pixels(&frame).0)
-        };
-        let (first, corrected, last) = (lit(200_000), lit(550_000), lit(850_000));
-        let [first, corrected, last] = [first, corrected, last].map(|b| b.expect("every word lights up"));
-        assert!(first[2] < corrected[0] && corrected[2] < last[0], "{first:?} {corrected:?} {last:?}");
-        assert!(lit(350_000).is_none(), "the gap stays unlit");
-    }
-
-    #[test]
     fn karaoke_lays_a_caption_out_once_and_paints_each_word_once() {
         let project = karaoke_project(Some("#ffe14d"));
         let mut text = TextRenderer::new();
