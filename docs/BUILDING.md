@@ -205,7 +205,7 @@ hdiutil detach /Volumes/Nuzky
 
 ### Homebrew
 
-Users install the app with `brew install --cask nuzkyapp/tap/nuzky`. The cask is `packaging/homebrew/nuzky.rb`, and `nuzkyapp/homebrew-tap` holds a copy with the release's version and the dmg's checksum. It says `auto_updates true`, so `brew upgrade` leaves Nuzky to its own updater. `brew uninstall --zap nuzky` moves the data folder, the projects in it included, and the caches to the Trash.
+Users install the app with `brew install nuzkyapp/tap/nuzky`. The cask is `packaging/homebrew/nuzky.rb`, and `nuzkyapp/homebrew-tap` holds a copy with the release's version and the dmg's checksum. It says `auto_updates true`, so `brew upgrade` leaves Nuzky to its own updater. `brew uninstall --zap nuzky` moves the data folder, the projects in it included, and the caches to the Trash.
 
 `.github/workflows/homebrew.yml` puts each published release into the tap. To fix the cask for a version already out, change it in a pull request and, once it is merged, run the workflow by hand with that release's tag. Its `HOMEBREW_TAP_SSH_PRIVATE_KEY` secret is the private half of a deploy key with write access in the tap (Settings › Deploy keys); the `nuzkyapp` organization allows deploy keys for it. Homebrew's own cask repository takes a cask its author submits once the repository has 225 stars, 90 forks or 90 watchers.
 

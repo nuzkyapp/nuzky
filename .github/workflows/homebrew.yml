@@ -1,8 +1,5 @@
 name: Update the Homebrew cask
 
-# macOS installs Nuzky with brew install --cask nuzkyapp/tap/nuzky. The cask is packaging/homebrew/nuzky.rb, and each
-# published release puts its version and the dmg's checksum into nuzkyapp/homebrew-tap. Run workflow does the same for
-# a published tag, for example after a fix of the cask.
 on:
   release:
     types: [published]
