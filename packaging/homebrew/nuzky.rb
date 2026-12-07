@@ -21,7 +21,6 @@ cask "nuzky" do
   app "Nuzky.app"
 
   zap trash: [
-    "~/Library/Application Support/nuzky",
     "~/Library/Caches/app.nuzky",
     "~/Library/Caches/nuzky",
     "~/Library/WebKit/app.nuzky",
