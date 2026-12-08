@@ -1,4 +1,4 @@
-import { Blend, Gauge, Image as ImageIcon, Music, Type } from 'lucide-react-native';
+import { Blend, Film, Gauge, Image as ImageIcon, Music, Plus, Type } from 'lucide-react-native';
 import { useEffect, useRef, useState } from 'react';
 import {
   Image,
@@ -16,6 +16,7 @@ import { router } from 'expo-router';
 import { edit, message, useEngine } from '../engine';
 import type { Clip, Project, Track } from '../types';
 import { TRANSITIONS } from './panels/Transition';
+import { Waveform } from './panels/Waveform';
 import { color, font, time } from '../theme';
 import {
   MAIN_TRACK,
@@ -114,7 +115,9 @@ export function Timeline({ project, tUs, thumbs, bottomInset, onSeek, onScrubbin
               onTrimming={setTrimming}
             />
           ))}
-          {!hasAudio && <Ghost left={x(0)} icon={<Music size={11} color={color.muted} />} label="Add sound" />}
+          {!hasAudio && (
+            <Ghost left={x(0)} icon={<Music size={11} color={color.muted} />} label="Add sound" onPress={() => router.push('/sounds')} />
+          )}
           {!hasText && <Ghost left={x(0)} icon={<Type size={11} color={color.muted} />} label="Add text" />}
         </Pressable>
       </ScrollView>
@@ -225,19 +228,16 @@ function Lane({
     useEditor.setState({ picked: picked.includes(clip.id) ? picked.filter((id) => id !== clip.id) : [...picked, clip.id] });
   };
   const chosen = track.clips.find((c) => c.id === selectedClip);
+  const mainEnd = track.id === MAIN_TRACK ? Math.max(0, ...track.clips.map((c) => c.startUs + c.durationUs)) : 0;
   const name = (clip: Clip) => {
     if (clip.content.type === 'text') return clip.content.text;
     if (clip.content.type !== 'media') return '';
     const assetId = clip.content.assetId;
-    return (
-      project.assets
-        .find((a) => a.id === assetId)
-        ?.path.split('/')
-        .pop() ?? ''
-    );
+    const asset = project.assets.find((a) => a.id === assetId);
+    return (kind === 'audio' && asset?.credit ? asset.name : asset?.path.split('/').pop()) ?? '';
   };
   return (
-    <View style={[styles.lane, { height: HEIGHT[kind] }]}>
+    <View style={[styles.lane, { height: kind === 'audio' && chosen ? 52 : HEIGHT[kind] }]}>
       {track.id === MAIN_TRACK && (
         <Pressable
           accessibilityRole="button"
@@ -248,6 +248,15 @@ function Lane({
           <Text style={styles.coverLabel}>Cover</Text>
         </Pressable>
       )}
+      {track.id === MAIN_TRACK && (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Add media"
+          onPress={() => router.push('/add-media')}
+          style={[styles.addMedia, { left: x(mainEnd) + 3 }]}>
+          <Plus size={20} color="#000" />
+        </Pressable>
+      )}
       {track.clips.map((clip) => {
         const at = place(clip);
         return (
@@ -255,6 +264,7 @@ function Lane({
             key={clip.id}
             clip={clip}
             kind={kind}
+            project={project}
             label={name(clip)}
             left={x(at.startUs)}
             width={width(at.durationUs)}
@@ -306,6 +316,7 @@ function Lane({
 function ClipView({
   clip,
   kind,
+  project,
   label,
   left,
   width: w,
@@ -316,6 +327,7 @@ function ClipView({
 }: {
   clip: Clip;
   kind: ClipKind;
+  project: Project;
   label: string;
   left: number;
   width: number;
@@ -344,7 +356,20 @@ function ClipView({
           <Text style={styles.badgeLabel}>{`${Math.round(speed * 100) / 100}×`}</Text>
         </View>
       )}
-      {kind !== 'video' && w > 34 && label !== '' && (
+      {(kind === 'audio' || kind === 'overlay') && w > 34 && (
+        <View style={[styles.clipBody, handles && styles.clipBodyOn]}>
+          <View style={styles.clipTitle}>
+            <ClipIcon kind={kind} project={project} clip={clip} />
+            {label !== '' && (
+              <Text numberOfLines={1} style={styles.clipName}>
+                {label}
+              </Text>
+            )}
+          </View>
+          {kind === 'audio' && handles && <Waveform project={project} clip={clip} width={w - 24} pxPerSecond={PX_PER_SECOND} />}
+        </View>
+      )}
+      {kind !== 'video' && kind !== 'audio' && kind !== 'overlay' && w > 34 && label !== '' && (
         <Text numberOfLines={1} style={styles.clipLabel}>
           {label}
         </Text>
@@ -359,13 +384,20 @@ function ClipView({
   );
 }
 
-function Ghost({ left, icon, label }: { left: number; icon: React.ReactNode; label: string }) {
+function ClipIcon({ kind, project, clip }: { kind: ClipKind; project: Project; clip: Clip }) {
+  if (kind === 'audio') return <Music size={11} color={color.fg} />;
+  const assetId = clip.content.type === 'media' ? clip.content.assetId : null;
+  const video = project.assets.find((a) => a.id === assetId)?.kind === 'video';
+  return video ? <Film size={11} color={color.fg} /> : <ImageIcon size={11} color={color.fg} />;
+}
+
+function Ghost({ left, icon, label, onPress }: { left: number; icon: React.ReactNode; label: string; onPress?: () => void }) {
   return (
     <View style={[styles.lane, { height: 24 }]}>
-      <View style={[styles.ghost, { left }]}>
+      <Pressable accessibilityRole="button" disabled={!onPress} onPress={onPress} style={[styles.ghost, { left }]}>
         {icon}
         <Text style={styles.ghostLabel}>{label}</Text>
-      </View>
+      </Pressable>
     </View>
   );
 }
@@ -407,6 +439,20 @@ const styles = StyleSheet.create({
   },
   badgeLabel: { color: color.fg, fontFamily: font.semibold, fontSize: 10 },
   clipLabel: { color: color.fg, fontFamily: font.medium, fontSize: 11, paddingHorizontal: 6 },
+  clipBody: { flex: 1, paddingHorizontal: 6, gap: 3 },
+  clipBodyOn: { paddingHorizontal: 12 },
+  clipTitle: { flexDirection: 'row', alignItems: 'center', gap: 5 },
+  clipName: { flexShrink: 1, color: color.fg, fontFamily: font.medium, fontSize: 11 },
+  addMedia: {
+    position: 'absolute',
+    top: 10,
+    width: 36,
+    height: 36,
+    borderRadius: 8,
+    backgroundColor: color.fg,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   cover: {
     position: 'absolute',
     top: 2,
