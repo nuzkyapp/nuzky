@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 
 import { listen } from '../modules/nuzky-engine';
-import { call, latestJob, message, runJob, useEngine } from './engine';
+import { call, latestJob, loadProjects, message, openProject, runJob, useEngine } from './engine';
 import { selected, useEditor } from './editor/state';
 import { setSettings, useSettings } from './settings';
 
@@ -77,26 +77,46 @@ export function followProject(epoch: string | null) {
   if (epoch && useAi.getState().epoch !== epoch) set({ epoch, items: [], turn: null });
 }
 
-export async function send(text: string) {
-  const s = useAi.getState();
+/** What a message is about: the open project, or from Your style, how the AI edits every video. */
+export type AiAbout = 'project' | 'style';
+
+export async function send(text: string, about: AiAbout = 'project') {
   const model = useSettings.getState().aiModel;
-  if (!text.trim() || s.turn || !model) return;
+  if (!text.trim() || useAi.getState().turn || !model) return;
+  if (about === 'style' && !useEngine.getState().snapshot && !(await openForStyle())) return;
+  const s = useAi.getState();
   const turn = Math.random().toString(36).slice(2);
   const items = s.items.map((it) => (it.kind === 'options' && it.chosen === null ? { ...it, chosen: '' } : it));
   set({ items: [...items, { kind: 'user', text }], turn });
   const { transport, snapshot } = useEngine.getState();
-  const item = selected(snapshot?.project ?? null, useEditor.getState().selection);
+  const item = about === 'project' ? selected(snapshot?.project ?? null, useEditor.getState().selection) : null;
   const effort = useAi.getState().models?.find((m) => m.slug === model)?.defaultEffort ?? undefined;
+  const playheadUs = about === 'project' ? transport.tUs : undefined;
   try {
-    await call('aiSend', { turn, text, model, effort, playheadUs: transport.tUs, selection: item ? [item.clip.id] : [] });
+    await call('aiSend', { turn, text, model, effort, playheadUs, selection: item ? [item.clip.id] : [], style: about === 'style' });
   } catch (e) {
     if (useAi.getState().turn === turn) fail(message(e), true);
   }
 }
 
-export function choose(id: string, label: string) {
+/** ChatGPT works through a project's tools, so talking about the style opens the newest project behind the page. */
+async function openForStyle() {
+  try {
+    await loadProjects();
+    const newest = useEngine.getState().projects?.[0];
+    if (!newest) throw new Error('Make a project first, then talk your style through with AI.');
+    await openProject(newest.path);
+    followProject(useEngine.getState().snapshot?.sessionEpoch ?? null);
+    return true;
+  } catch (e) {
+    set((s) => ({ items: [...s.items, { kind: 'error', message: message(e) }] }));
+    return false;
+  }
+}
+
+export function choose(id: string, label: string, about: AiAbout = 'project') {
   set((s) => ({ items: s.items.map((it) => (it.kind === 'options' && it.id === id ? { ...it, chosen: label } : it)) }));
-  send(label);
+  send(label, about);
 }
 
 export async function stop() {

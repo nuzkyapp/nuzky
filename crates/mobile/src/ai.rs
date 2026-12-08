@@ -18,6 +18,9 @@ use crate::{emit, jobs};
 /// Tools that cannot work on the phone: plugins are compiled out and there is no yt-dlp.
 const LEFT_OUT: [&str; 4] = ["list_plugins", "save_plugin", "run_plugin", "add_youtube_video"];
 
+/// As the desktop's AI panel says it beside Your style (`src-tauri/src/agent_panel.rs`).
+const STYLE: &str = "[Nuzky] The user writes from the Your style page: this is about how you edit all their videos, not the open project. Read their style with get_style. Agree on the exact change with them first, then make it with change_style (their words as setOwn) and say in a sentence what changed; the page shows it at once.";
+
 /// The conversation with the open project, the message ChatGPT works on, and the owner its jobs run under.
 struct Panel {
     project: PathBuf,
@@ -81,6 +84,8 @@ pub struct Send {
     pub effort: Option<String>,
     pub playhead_us: Option<i64>,
     pub selection: Vec<String>,
+    /// Sent from Your style: the message is about how the AI edits every video, not the open project.
+    pub style: bool,
 }
 
 /// Sends a message about the open project under the id the shell gave it; the answer arrives as `agent` events
@@ -128,7 +133,7 @@ pub fn send(host: &Arc<Host>, path: &Path, send: Send) -> Result<Value> {
         effort: send.effort,
         guide: nuzky_mcp::instructions(),
         tools,
-        prompt: Message { text: prompt(&send.text, send.playhead_us, &send.selection), images: Vec::new() },
+        prompt: Message { text: prompt(&send.text, send.playhead_us, &send.selection, send.style), images: Vec::new() },
         history: panel.history.clone(),
         token: Arc::new(|renew| chatgpt().access_token(renew)),
         run: Arc::new(InApp(Backend::shared(host.clone(), path, client)?)),
@@ -147,8 +152,11 @@ pub fn send(host: &Arc<Host>, path: &Path, send: Send) -> Result<Value> {
 }
 
 /// The message as ChatGPT gets it: the user's words, then where the playhead was and what was selected.
-fn prompt(text: &str, playhead_us: Option<i64>, selection: &[String]) -> String {
+fn prompt(text: &str, playhead_us: Option<i64>, selection: &[String], style: bool) -> String {
     let mut lines = Vec::new();
+    if style {
+        lines.push(STYLE.to_owned());
+    }
     if !selection.is_empty() {
         lines.push(format!("[Nuzky] Selected clips: {}.", selection.join(", ")));
     }

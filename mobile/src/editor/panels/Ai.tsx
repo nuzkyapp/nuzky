@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, type ComponentRef } from 'react';
 import { ActivityIndicator, Alert, Keyboard, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { choose, followProject, loadModels, loadStatus, planReady, send, signIn, stop, useAi, type ChatItem, type Step } from '../../ai';
+import { choose, followProject, loadModels, loadStatus, planReady, send, signIn, stop, useAi, type AiAbout, type ChatItem, type Step } from '../../ai';
 import { message, useEngine } from '../../engine';
 import { Glass } from '../../Glass';
 import { useOnline, useSettings } from '../../settings';
@@ -48,6 +48,11 @@ function useKeyboard() {
 }
 
 export function AiTool() {
+  return <AiPanel />;
+}
+
+/** The AI sheet: about the open project in the editor, or about the style over Your style, which `onClose` leaves. */
+export function AiPanel({ about = 'project', onClose }: { about?: AiAbout; onClose?: () => void }) {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const window = useWindowDimensions();
@@ -88,7 +93,7 @@ export function AiTool() {
     const text = draft.trim();
     if (!text || turn || !model || !online) return;
     setDraft('');
-    send(text);
+    send(text, about);
   };
 
   const body = (
@@ -105,7 +110,7 @@ export function AiTool() {
           <Text style={styles.pickerLabel}>ChatGPT</Text>
           <ChevronDown size={12} color={color.muted} />
         </Pressable>
-        <Pressable accessibilityRole="button" accessibilityLabel="Close AI" onPress={() => openPanel(null)} style={styles.close}>
+        <Pressable accessibilityRole="button" accessibilityLabel="Close AI" onPress={() => (onClose ? onClose() : openPanel(null))} style={styles.close}>
           <ChevronDown size={16} color={color.muted} />
         </Pressable>
       </View>
@@ -129,7 +134,9 @@ export function AiTool() {
                   ? "ChatGPT hasn't allowed Nuzky to use your plan yet. Sign in again and allow it."
                   : status.notice === 'ended'
                     ? 'Your ChatGPT sign-in ended. Sign in again to edit with AI.'
-                    : 'Tell AI what to change in your own words. It edits this video on your ChatGPT plan.'}
+                    : about === 'style'
+                      ? 'Talk your style through with AI on your ChatGPT plan. It changes how it edits every video.'
+                      : 'Tell AI what to change in your own words. It edits this video on your ChatGPT plan.'}
               </Text>
               <Button kind="white" Icon={Sparkles} label="Continue with ChatGPT" disabled={signingIn} onPress={startSignIn} />
             </View>
@@ -141,12 +148,12 @@ export function AiTool() {
             </View>
           )}
           {items.map((item, i) => (
-            <Item key={i} item={item} onRetry={setDraft} />
+            <Item key={i} item={item} about={about} onRetry={setDraft} />
           ))}
           {turn && job && <JobRow job={job} />}
           {turn && !job && items.at(-1)?.kind === 'user' && <ActivityIndicator color={color.accent} style={styles.waiting} />}
         </ScrollView>
-        {ready && !turn && (
+        {ready && !turn && about === 'project' && (
           <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chipsRow} contentContainerStyle={styles.chips}>
             {STARTERS.map((text) => (
               <Pressable key={text} accessibilityRole="button" onPress={() => setDraft(text)} style={styles.chip}>
@@ -218,7 +225,7 @@ export function RunPill({ label }: { label: string }) {
   );
 }
 
-function Item({ item, onRetry }: { item: ChatItem; onRetry: (text: string) => void }) {
+function Item({ item, about, onRetry }: { item: ChatItem; about: AiAbout; onRetry: (text: string) => void }) {
   if (item.kind === 'user')
     return (
       <View style={styles.userRow}>
@@ -251,7 +258,7 @@ function Item({ item, onRetry }: { item: ChatItem; onRetry: (text: string) => vo
             accessibilityRole="button"
             accessibilityState={{ selected: item.chosen === option.label, disabled: item.chosen !== null }}
             disabled={item.chosen !== null}
-            onPress={() => choose(item.id, option.label)}
+            onPress={() => choose(item.id, option.label, about)}
             style={[styles.chip, item.chosen === option.label && styles.chipChosen, item.chosen !== null && item.chosen !== option.label && styles.dim]}>
             <Text style={styles.chipLabel}>{option.label}</Text>
           </Pressable>

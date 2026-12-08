@@ -14,6 +14,7 @@ mod jobs;
 mod look;
 mod media;
 mod open;
+mod reels;
 mod transcript;
 mod work;
 
@@ -96,6 +97,11 @@ fn call(method: &str, args: &Value) -> Result<Value> {
             return Ok(Value::Null);
         }
         "aiModels" => return ai::models(),
+        "styleView" => return Ok(serde_json::to_value(nuzky_mcp::style::Store::default().view()?)?),
+        "styleAct" => {
+            let action = serde_json::from_value(args["action"].clone())?;
+            return Ok(serde_json::to_value(nuzky_mcp::style::Store::default().act(action)?)?);
+        }
         _ => {}
     }
     if method == "stickerThumbs" {
@@ -113,6 +119,10 @@ fn call(method: &str, args: &Value) -> Result<Value> {
             open::open(app, &path)
         }
         "sampleProject" => Ok(json!(work::sample_project()?)),
+        "projectFrame" => {
+            let project = nuzky_session::store::load(&PathBuf::from(text("path")?))?;
+            work::frame(project, int("tUs")?, (int("width")? as u32, int("height")? as u32), &cache)
+        }
         "open" => open::open(app, &PathBuf::from(text("path")?)),
         "close" => {
             open::close(app);
@@ -204,6 +214,7 @@ fn call(method: &str, args: &Value) -> Result<Value> {
                         effort: args["effort"].as_str().map(str::to_owned),
                         playhead_us: args["playheadUs"].as_i64(),
                         selection: serde_json::from_value(args["selection"].clone()).unwrap_or_default(),
+                        style: args["style"].as_bool().unwrap_or(false),
                     },
                 ),
                 "aiStop" => ai::stop(&open.host, args["turn"].as_str()),
@@ -232,7 +243,7 @@ fn call(method: &str, args: &Value) -> Result<Value> {
                 "pause" => open.preview(nuzky_preview::Msg::Pause),
                 "seek" => open.preview(nuzky_preview::Msg::Seek(int("tUs")?)),
                 "export" => work::export(
-                    open.project()?,
+                    &open.host,
                     cache,
                     PathBuf::from(text("path")?),
                     args["resolution"].as_u64().map(|v| v as u32),
@@ -245,6 +256,23 @@ fn call(method: &str, args: &Value) -> Result<Value> {
                     args["measureWords"].as_bool().unwrap_or(true),
                     text("preset")?,
                 ),
+                "transcribe" => {
+                    open.check_epoch(args["epoch"].as_str())?;
+                    work::transcribe(
+                        open.host.clone(),
+                        text("model")?,
+                        args["language"].as_str().unwrap_or("auto").to_owned(),
+                        args["measureWords"].as_bool().unwrap_or(true),
+                    )
+                }
+                "makeReels" => {
+                    open.check_epoch(args["epoch"].as_str())?;
+                    reels::make(
+                        &open.host,
+                        serde_json::from_value(args["ids"].clone())?,
+                        serde_json::from_value(args["finish"].clone())?,
+                    )
+                }
                 "frame" => {
                     let project = match args.get("project") {
                         Some(project) if !project.is_null() => serde_json::from_value(project.clone())?,
@@ -268,6 +296,15 @@ fn call(method: &str, args: &Value) -> Result<Value> {
             }
         }
     }
+}
+
+/// Whether `host` is still the open project's.
+pub(crate) fn is_open(host: &std::sync::Arc<nuzky_session::host::Host>) -> bool {
+    APP.lock()
+        .unwrap()
+        .as_ref()
+        .and_then(|app| app.open.as_ref())
+        .is_some_and(|open| std::sync::Arc::ptr_eq(&open.host, host))
 }
 
 /// The project to show while a control is dragged, before its edit: the one given, or the session's again.

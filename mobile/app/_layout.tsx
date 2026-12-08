@@ -44,6 +44,7 @@ export default function Root() {
         <Stack.Screen name="setup" options={{ gestureEnabled: false }} />
         <Stack.Screen name="add-media" options={sheet(0.72)} />
         <Stack.Screen name="sounds" options={sheet(0.78)} />
+        <Stack.Screen name="reels-review" options={{ gestureEnabled: false }} />
         <Stack.Screen
           name="ai-picker"
           options={{

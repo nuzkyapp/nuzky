@@ -1,5 +1,5 @@
 import { Redirect, useFocusEffect, useRouter } from 'expo-router';
-import { Plus, Search } from 'lucide-react-native';
+import { ChevronRight, Plus, Scissors, Search } from 'lucide-react-native';
 import { useCallback } from 'react';
 import { Image, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -81,6 +81,13 @@ export default function Home() {
           </View>
           <Text style={styles.newLabel}>New project</Text>
         </Pressable>
+        <Pressable accessibilityRole="button" onPress={() => router.push('/reels-from-video')} style={styles.reels}>
+          <View style={styles.reelsIcon}>
+            <Scissors size={17} color="#fff" />
+          </View>
+          <Text style={styles.reelsLabel}>Make reels from a long video</Text>
+          <ChevronRight size={18} color={color.muted} />
+        </Pressable>
         {projects && projects.length > 0 && (
           <>
             <View style={styles.recentHeader}>
@@ -142,6 +149,9 @@ const styles = StyleSheet.create({
     gap: 14,
     paddingHorizontal: 20,
   },
+  reels: { height: 56, borderRadius: 14, backgroundColor: color.panel, flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14 },
+  reelsIcon: { width: 32, height: 32, borderRadius: 9, backgroundColor: color.captions, alignItems: 'center', justifyContent: 'center' },
+  reelsLabel: { flex: 1, color: color.fg, fontFamily: font.medium, fontSize: 15 },
   plus: { width: 48, height: 48, borderRadius: 24, backgroundColor: '#ffffff26', alignItems: 'center', justifyContent: 'center' },
   newLabel: { color: '#fff', fontFamily: font.bold, fontSize: 20 },
   recentHeader: { paddingTop: 8 },
