@@ -10,7 +10,7 @@ use tiny_skia::Transform;
 
 use super::anim::Track;
 use super::draw::{intersect, local, map_rect, own_box, wipe_rect};
-use super::layout::{Content, LNode, Laid};
+use super::layout::{Content, LNode, Laid, ShapeData};
 use super::{Parts, cue_times, laid_in, state};
 use crate::model::{Clip, Project};
 use crate::text::TextRenderer;
@@ -218,13 +218,17 @@ fn shows(n: &LNode, seen: &Seen, t: f64) -> bool {
     drawn(n, t) && seen.opacity >= 0.05 && area(boxes(n, seen).1) > 0.0
 }
 
-/// Whether a shape's `trim` leaves any of it to draw at `t`: a path that draws itself shows nothing before it starts.
+/// Whether the renderer draws any of the node at `t`, as `draw_shape` decides: a fill that is not clear, or a stroke
+/// that is not clear and whole or trimmed to at least 0.05 u, so a path that draws itself shows nothing before it starts.
 fn drawn(n: &LNode, t: f64) -> bool {
+    let paints = |shape: &ShapeData, (start, end): (f32, f32)| {
+        let whole = start <= 0.0001 && end >= 0.9999;
+        let stroked = shape.stroke.is_some_and(|(color, _)| color[3] > 0.0);
+        shape.fill.is_some_and(|fill| fill[3] > 0.0) || (stroked && (whole || (end - start) * shape.total >= 0.05))
+    };
     match &n.content {
-        Content::Shape(shape) if shape.fill.is_none() => {
-            let (start, end) = n.motion.trim(t);
-            (end - start) * shape.total >= 0.05
-        }
+        Content::Shape(shape) => paints(shape, n.motion.trim(t)),
+        Content::Container { bg: Some(bg), .. } => paints(bg, (0.0, 1.0)),
         _ => true,
     }
 }
