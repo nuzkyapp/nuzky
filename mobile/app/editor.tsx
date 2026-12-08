@@ -1,25 +1,28 @@
 import { Directory, File, Paths } from 'expo-file-system';
-import { Asset, requestPermissionsAsync } from 'expo-media-library/next';
+import * as ImagePicker from 'expo-image-picker';
 import { useRouter } from 'expo-router';
-import { ChevronLeft, HardDrive, Pause, Play, Redo2, Undo2, VideoOff } from 'lucide-react-native';
-import { useEffect, useState } from 'react';
+import { ChevronLeft, FileX, HardDrive, Maximize2, Pause, Play, Redo2, Undo2, VideoOff } from 'lucide-react-native';
+import { useEffect, useMemo, useState } from 'react';
 import { Linking, PixelRatio, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { AI_EDITING } from '../src/editor/state';
+import { continueInBackground } from '../modules/nuzky-engine';
+import { AI_EDITING, EditorWidth } from '../src/editor/state';
 import { Notice } from '../src/components/Notice';
-import { ExportDone, type Exported } from '../src/editor/ExportDone';
+import { ExportDone, saveToPhotos, type Exported, type Target } from '../src/editor/ExportDone';
 import { ExportSheet, RESOLUTIONS, format } from '../src/editor/ExportSheet';
-import { RunPill, useAiPanelHeight } from '../src/editor/panels/Ai';
+import { FullScreen } from '../src/editor/FullScreen';
+import { AiPanel, RunPill, useAiPanelHeight } from '../src/editor/panels/Ai';
 import { useCaptionsAfterDownload } from '../src/editor/panels/Captions';
 import { PickBar } from '../src/editor/panels/Edit';
 import type { Project } from '../src/types';
+import type { Asset as MediaAsset, ThumbnailFormat } from '../../src/lib/types';
 import { openPanel, projectDuration, select, selected, useEditor } from '../src/editor/state';
 import { Timeline } from '../src/editor/Timeline';
-import { PhotosNotice } from '../src/editor/panels/Media';
+import { PhotosNotice, keep } from '../src/editor/panels/Media';
 import { OverlayBox, overlayRect } from '../src/editor/panels/Overlay';
 import { DOCK_TOOLS, ITEM_TOOLS, ItemToolbar } from '../src/editor/tools';
-import { Preview, call, closeProject, latestJob, localPath, message, redo, startJob, undo, useEngine } from '../src/engine';
+import { Preview, call, closeProject, edit, latestJob, localPath, message, redo, startJob, undo, useEngine } from '../src/engine';
 import { Glass } from '../src/Glass';
 import { refreshModels } from '../src/models';
 import { useSettings } from '../src/settings';
@@ -34,10 +37,10 @@ export default function Editor() {
   const transport = useEngine((s) => s.transport);
   const saved = useEngine((s) => s.saved);
   const error = useEngine((s) => s.error);
+  const expired = useEngine((s) => s.expired);
   const settings = useSettings();
   const thumbsJob = useEngine(latestJob('thumbs'));
   const exportJob = useEngine(latestJob('export'));
-  const stillJob = useEngine(latestJob('still'));
   const panel = useEditor((s) => s.panel);
   const selection = useEditor((s) => s.selection);
   const picking = useEditor((s) => s.picked !== null);
@@ -46,12 +49,19 @@ export default function Editor() {
   const [saving, setSaving] = useState(false);
   const [side, setSide] = useState(settings.exportResolution);
   const [fps, setFps] = useState(30);
+  const [postTo, setPostTo] = useState<Target | undefined>();
   const [exported, setExported] = useState<Exported | null>(null);
+  const [extras, setExtras] = useState<{ cover: ThumbnailFormat | null; recap: boolean }>({ cover: null, recap: false });
   const [stopped, setStopped] = useState<'failed' | 'space' | 'photos' | null>(null);
+  const [fullScreen, setFullScreen] = useState(false);
+  const [finding, setFinding] = useState(false);
   const [box, setBox] = useState({ width: 0, height: 0 });
+  const [middle, setMiddle] = useState(0);
   const window = useWindowDimensions();
+  const sideways = window.width > window.height;
   const aiHeight = useAiPanelHeight();
   const project = snapshot?.project ?? null;
+  const missing = useMemo(() => (project ? missingAsset(project) : null), [snapshot?.sessionEpoch, snapshot?.revision]);
 
   useEffect(() => {
     if (!project) return;
@@ -59,14 +69,14 @@ export default function Editor() {
     const k = 160 / Math.max(width, height);
     startJob('thumbs', { count: 40, width: Math.round(width * k) & ~1, height: Math.round(height * k) & ~1 }).catch(() => {});
     refreshModels().catch(() => {});
-  }, [snapshot?.sessionEpoch]);
+  }, [snapshot?.sessionEpoch, missing?.id]);
 
   useEffect(() => {
-    if (project && box.width > 0) {
+    if (project && box.width > 0 && !fullScreen) {
       const pixels = PixelRatio.get();
       call('view', { width: Math.round(box.width * pixels), height: Math.round(box.height * pixels) }).catch(() => {});
     }
-  }, [project !== null, box.width, box.height]);
+  }, [project !== null, box.width, box.height, fullScreen]);
 
   useCaptionsAfterDownload();
   useEffect(() => () => select(null), []);
@@ -75,7 +85,7 @@ export default function Editor() {
     if (!exportJob?.done || !saving || !project) return;
     if (exportJob.error) {
       setSaving(false);
-      if (!exportJob.cancelled) setStopped(exportJob.error.startsWith('NO_SPACE') ? 'space' : 'failed');
+      if (!exportJob.cancelled || expired === exportJob.id) setStopped(exportJob.error.startsWith('NO_SPACE') ? 'space' : 'failed');
       return;
     }
     finishExport(exportJob.result.path, exportJob.result.bytes).finally(() => setSaving(false));
@@ -90,15 +100,18 @@ export default function Editor() {
   const overlay = item?.kind === 'overlay' && shown ? overlayRect(project, item.clip, box) : null;
   const thumbs: string[] = thumbsJob?.done && thumbsJob.result ? thumbsJob.result.map((p: string) => `file://${p}`) : [];
   const dockBottom = liquidGlass ? Math.max(insets.bottom - 8, 12) : 0;
+  const video = fitted(box, project.canvas.width / project.canvas.height);
 
-  async function startExport() {
+  async function startExport(post?: Target) {
     setSaving(true);
     setStopped(null);
+    setPostTo(post);
     try {
       const dir = exportsDir();
       if (!dir.exists) dir.create({ intermediates: true });
       const out = `${localPath(dir.uri)}/${project!.name.replace(/[/\\:]/g, ' ')} ${Date.now()}.mp4`;
-      await startJob('export', { path: out, resolution: side, fps });
+      const job = await startJob('export', { path: out, resolution: side, fps });
+      console.log(`background export: ${continueInBackground(job, project!.name)}`);
     } catch (e) {
       setSaving(false);
       useEngine.setState({ error: message(e) });
@@ -106,32 +119,33 @@ export default function Editor() {
   }
 
   async function finishExport(path: string, bytes: number) {
-    if (useSettings.getState().saveToAlbum) {
-      const permission = await requestPermissionsAsync(true);
-      if (!permission.granted) {
-        setStopped('photos');
-        return;
-      }
-      await Asset.create(`file://${path}`);
+    let photo: string | undefined;
+    try {
+      photo = await saveToPhotos(path);
+    } catch {
+      setStopped('photos');
+      return;
     }
     const { width, height } = project!.canvas;
-    const k = 960 / Math.max(width, height);
-    await startJob('thumbs', { still: true, count: 1, width: Math.round(width * k) & ~1, height: Math.round(height * k) & ~1 }).catch(
-      () => {},
-    );
+    setExtras(await call<typeof extras>('exportExtras').catch(() => ({ cover: null, recap: false })));
     setExporting(false);
+    const label = RESOLUTIONS.find((r) => r.side === side)?.label ?? `${side}p`;
     setExported({
       path,
-      bytes,
-      fps,
-      label: RESOLUTIONS.find((r) => r.side === side)?.label ?? `${side}p`,
-      durationUs,
+      photo,
+      post: postTo,
+      meta: `${label} · ${fps} fps · ${time(durationUs)} · ${Math.round(bytes / 1_048_576)} MB`,
       aspect: width / height,
     });
   }
 
-  const closeExported = () => {
-    if (exported) new File(`file://${exported.path}`).delete();
+  const closeExported = (files: string[]) => {
+    for (const path of [exported?.path, ...files]) {
+      if (!path) continue;
+      new File(`file://${path}`).delete();
+      const credits = new File(`file://${path.replace(/\.mp4$/, '.credits.txt')}`);
+      if (credits.exists) credits.delete();
+    }
     setExported(null);
   };
 
@@ -140,101 +154,234 @@ export default function Editor() {
     router.back();
   };
 
+  async function findVideo(asset: MediaAsset) {
+    setFinding(true);
+    try {
+      const picked = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: [asset.kind === 'image' ? 'images' : 'videos'],
+        preferredAssetRepresentationMode: ImagePicker.UIImagePickerPreferredAssetRepresentationMode.Current,
+        videoExportPreset: ImagePicker.VideoExportPreset.Passthrough,
+      });
+      const chosen = picked.assets?.[0];
+      if (picked.canceled || !chosen) return;
+      const source = new File(chosen.uri);
+      const probed = await call<{ assets: MediaAsset[] }>('probe', { paths: [keep(source, chosen.fileName ?? source.name)] });
+      const found = probed.assets[0];
+      if (!found) throw new Error(`${fileName(missing!.path)} could not be read. Pick the same video again.`);
+      const clips = project!.tracks.flatMap((t) => t.clips).filter((c) => c.content.type === 'media' && c.content.assetId === asset.id);
+      await edit([
+        { type: 'addAssets', assets: [found] },
+        ...clips.flatMap((clip) => [
+          { type: 'replaceClip', clipId: clip.id, assetId: found.id },
+          {
+            type: 'trimClip',
+            clipId: clip.id,
+            startUs: clip.startUs,
+            durationUs: clip.durationUs,
+            sourceInUs: clip.content.type === 'media' ? clip.content.sourceInUs : null,
+          },
+        ]),
+      ]);
+    } catch (e) {
+      useEngine.setState({ error: message(e) });
+    } finally {
+      setFinding(false);
+    }
+  }
+
+  const back = (
+    <Pressable accessibilityRole="button" accessibilityLabel="Back to projects" onPress={leave} style={styles.round36}>
+      <ChevronLeft size={sideways ? 18 : 20} color={color.fg} />
+    </Pressable>
+  );
+  const undoRedo = (
+    <>
+      <Pressable accessibilityRole="button" accessibilityLabel="Undo" disabled={!snapshot.canUndo} onPress={() => undo().catch(() => {})}>
+        <Undo2 size={16} color={snapshot.canUndo ? color.fg : '#ffffff66'} />
+      </Pressable>
+      <Pressable accessibilityRole="button" accessibilityLabel="Redo" disabled={!snapshot.canRedo} onPress={() => redo().catch(() => {})}>
+        <Redo2 size={16} color={snapshot.canRedo ? color.fg : '#ffffff66'} />
+      </Pressable>
+    </>
+  );
+  const playButton = (size: number) => (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={transport.playing ? 'Pause' : 'Play'}
+      onPress={() => call(transport.playing ? 'pause' : 'play')}
+      style={[styles.play, { width: size, height: size, borderRadius: size / 2 }]}>
+      {transport.playing ? <Pause size={size * 0.45} color="#000" fill="#000" /> : <Play size={size * 0.45} color="#000" />}
+    </Pressable>
+  );
+  const timeline = (
+    <Timeline
+      project={project}
+      tUs={transport.tUs}
+      thumbs={thumbs}
+      compact={sideways}
+      bottomInset={liquidGlass && !sideways ? 90 + insets.bottom : 0}
+      onScrubbing={(on) => {
+        useEngine.setState({ scrubbing: on });
+        if (on && transport.playing) call('pause');
+      }}
+      onSeek={(tUs) => {
+        useEngine.setState((s) => ({ transport: { ...s.transport, tUs } }));
+        call('seek', { tUs }).catch(() => {});
+      }}
+    />
+  );
+  const bottom = picking ? (
+    <PickBar project={project} />
+  ) : (
+    <Bottom project={project} panel={panel} item={item} dockBottom={dockBottom} safeBottom={insets.bottom} />
+  );
+
   return (
     <View style={styles.screen}>
-      <View
-        style={[
-          styles.previewArea,
-          {
-            height:
-              panel === 'ai'
-                ? window.height - aiHeight - (liquidGlass ? 16 : 0)
-                : (full ? 350 : panel ? 300 : wide ? 340 : 470) + insets.top - 62,
-          },
-        ]}>
-        <Preview ambient style={StyleSheet.absoluteFill} />
-        <View style={{ height: insets.top }} />
-        <View style={styles.topBar}>
-          <Glass radius={18} solid="#26262c73">
-            <Pressable accessibilityRole="button" accessibilityLabel="Back to projects" onPress={leave} style={styles.round36}>
-              <ChevronLeft size={20} color={color.fg} />
-            </Pressable>
-          </Glass>
-          <View style={styles.titleGroup}>
-            <Text numberOfLines={1} style={styles.projectTitle}>
-              {project.name}
-            </Text>
-            <Text style={styles.projectMeta}>
-              {time(durationUs)} · {format(project)} · {saved ? 'Saved' : 'Saving…'}
-            </Text>
+      {sideways ? (
+        <View style={styles.row}>
+          <View
+            style={[
+              styles.rail,
+              {
+                width: 76 + insets.left,
+                paddingLeft: insets.left + 14,
+                paddingTop: Math.max(insets.top, 10),
+                paddingBottom: Math.max(insets.bottom, 10),
+              },
+            ]}>
+            <View style={styles.railBack}>{back}</View>
+            <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.railTools}>
+              {DOCK_TOOLS.filter((t) => !t.hidden).map(({ id, label, Icon, open }) => {
+                const on = id === 'ai' || id === panel;
+                return (
+                  <Pressable
+                    key={id}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: on }}
+                    onPress={() => (id === 'ai' ? openPanel(null) : open ? open() : openPanel(panel === id ? null : id))}
+                    style={[styles.railTool, on && styles.railToolOn]}>
+                    <Icon size={19} color={on ? color.accent : color.fg} />
+                    <Text style={[styles.railLabel, on && { color: color.accent }]}>{label}</Text>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
           </View>
-          <Glass radius={18} tint={liquidGlass ? '#0071e3cc' : undefined} solid={color.accentStrong}>
-            <Pressable accessibilityRole="button" onPress={() => setExporting(true)} style={styles.exportButton}>
-              <Text style={styles.exportLabel}>Export</Text>
-            </Pressable>
-          </Glass>
-        </View>
-        <View style={[styles.videoWrap, wide && !panel && styles.videoWide]} onLayout={(e) => setBox(e.nativeEvent.layout)}>
-          <Preview style={StyleSheet.absoluteFill} />
-          {overlay && <OverlayBox rect={overlay} />}
-        </View>
-        {snapshot.openRunLabel && <RunPill label={snapshot.openRunLabel} />}
-        <View style={[styles.playbackRow, snapshot.openRunLabel ? styles.gone : null]}>
-          <Glass radius={14} solid="#26262c73">
-            <View style={styles.pill}>
-              <Text style={styles.timecode}>
-                {time(transport.tUs, true)} / {time(durationUs)}
-              </Text>
+          <EditorWidth.Provider value={middle || null}>
+            <View style={styles.middle} onLayout={(e) => setMiddle(e.nativeEvent.layout.width)}>
+              <View style={[styles.sidePreview, { paddingTop: Math.max(insets.top, 10) }]}>
+                <View style={styles.sideVideo} onLayout={(e) => setBox(e.nativeEvent.layout)}>
+                  <Preview style={StyleSheet.absoluteFill} />
+                  {overlay && <OverlayBox rect={overlay} />}
+                </View>
+                {snapshot.openRunLabel ? (
+                  <RunPill label={snapshot.openRunLabel} />
+                ) : (
+                  <View style={styles.sidePlayback}>
+                    <Text style={styles.sideTime}>
+                      {time(transport.tUs, true)} / {time(durationUs)}
+                    </Text>
+                    {playButton(36)}
+                    <View style={styles.sideActions}>
+                      {undoRedo}
+                      <Pressable accessibilityRole="button" accessibilityLabel="Full screen" onPress={() => setFullScreen(true)}>
+                        <Maximize2 size={16} color={color.muted} />
+                      </Pressable>
+                    </View>
+                  </View>
+                )}
+              </View>
+              {!full && timeline}
+              {(item || picking || (panel && panel !== 'ai')) && bottom}
             </View>
-          </Glass>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={transport.playing ? 'Pause' : 'Play'}
-            onPress={() => call(transport.playing ? 'pause' : 'play')}
-            style={styles.play}>
-            {transport.playing ? <Pause size={20} color="#000" fill="#000" /> : <Play size={20} color="#000" />}
-          </Pressable>
-          <Glass radius={14} solid="#26262c73">
-            <View style={[styles.pill, { gap: 14 }]}>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Undo"
-                disabled={!snapshot.canUndo}
-                onPress={() => undo().catch(() => {})}>
-                <Undo2 size={16} color={snapshot.canUndo ? color.fg : '#ffffff66'} />
-              </Pressable>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Redo"
-                disabled={!snapshot.canRedo}
-                onPress={() => redo().catch(() => {})}>
-                <Redo2 size={16} color={snapshot.canRedo ? color.fg : '#ffffff66'} />
-              </Pressable>
-            </View>
-          </Glass>
+          </EditorWidth.Provider>
+          <View style={[styles.aiColumn, { width: 250 + insets.right, paddingRight: insets.right, paddingTop: Math.max(insets.top, 14) }]}>
+            <AiPanel
+              header={
+                <View style={styles.aiHeader}>
+                  <Text numberOfLines={1} style={styles.aiTitle}>
+                    {project.name}
+                  </Text>
+                  <Glass radius={15} tint={liquidGlass ? '#0071e3cc' : undefined} solid={color.accentStrong}>
+                    <Pressable accessibilityRole="button" onPress={() => setExporting(true)} style={styles.sideExport}>
+                      <Text style={styles.sideExportLabel}>Export</Text>
+                    </Pressable>
+                  </Glass>
+                </View>
+              }
+            />
+          </View>
         </View>
-      </View>
-      {!full && (
-        <Timeline
-          project={project}
-          tUs={transport.tUs}
-          thumbs={thumbs}
-          bottomInset={liquidGlass ? 90 + insets.bottom : 0}
-          onScrubbing={(on) => {
-            useEngine.setState({ scrubbing: on });
-            if (on && transport.playing) call('pause');
-          }}
-          onSeek={(tUs) => {
-            useEngine.setState((s) => ({ transport: { ...s.transport, tUs } }));
-            call('seek', { tUs }).catch(() => {});
-          }}
-        />
-      )}
-      {picking ? (
-        <PickBar project={project} />
       ) : (
-        <Bottom project={project} panel={panel} item={item} dockBottom={dockBottom} safeBottom={insets.bottom} />
+        <>
+          <View
+            style={[
+              styles.previewArea,
+              {
+                height:
+                  panel === 'ai'
+                    ? window.height - aiHeight - (liquidGlass ? 16 : 0)
+                    : (full ? 350 : panel ? 300 : wide ? 340 : 470) + insets.top - 62,
+              },
+            ]}>
+            <Preview ambient style={StyleSheet.absoluteFill} />
+            <View style={{ height: insets.top }} />
+            <View style={styles.topBar}>
+              <Glass radius={18} solid="#26262c73">
+                {back}
+              </Glass>
+              <View style={styles.titleGroup}>
+                <Text numberOfLines={1} style={styles.projectTitle}>
+                  {project.name}
+                </Text>
+                <Text style={styles.projectMeta}>
+                  {time(durationUs)} · {format(project)} · {saved ? 'Saved' : 'Saving…'}
+                </Text>
+              </View>
+              <Glass radius={18} tint={liquidGlass ? '#0071e3cc' : undefined} solid={color.accentStrong}>
+                <Pressable accessibilityRole="button" onPress={() => setExporting(true)} style={styles.exportButton}>
+                  <Text style={styles.exportLabel}>Export</Text>
+                </Pressable>
+              </Glass>
+            </View>
+            <View style={[styles.videoWrap, wide && !panel && styles.videoWide]} onLayout={(e) => setBox(e.nativeEvent.layout)}>
+              <Preview style={StyleSheet.absoluteFill} />
+              {overlay && <OverlayBox rect={overlay} />}
+              {wide && !panel && video && (
+                <View style={[styles.fullScreenButton, { top: video.top + 8, right: video.right + 8 }]}>
+                  <Glass radius={14} solid="#1c1c20b8">
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel="Full screen"
+                      onPress={() => setFullScreen(true)}
+                      style={styles.round28}>
+                      <Maximize2 size={14} color={color.fg} />
+                    </Pressable>
+                  </Glass>
+                </View>
+              )}
+            </View>
+            {snapshot.openRunLabel && <RunPill label={snapshot.openRunLabel} />}
+            <View style={[styles.playbackRow, snapshot.openRunLabel ? styles.gone : null]}>
+              <Glass radius={14} solid="#26262c73">
+                <View style={styles.pill}>
+                  <Text style={styles.timecode}>
+                    {time(transport.tUs, true)} / {time(durationUs)}
+                  </Text>
+                </View>
+              </Glass>
+              {playButton(44)}
+              <Glass radius={14} solid="#26262c73">
+                <View style={[styles.pill, { gap: 14 }]}>{undoRedo}</View>
+              </Glass>
+            </View>
+          </View>
+          {!full && timeline}
+          {bottom}
+        </>
       )}
+      {fullScreen && <FullScreen durationUs={durationUs} onClose={() => setFullScreen(false)} />}
       {error && (
         <Pressable
           accessibilityRole="alert"
@@ -262,28 +409,45 @@ export default function Editor() {
       )}
       {exported && (
         <ExportDone
-          result={{ ...exported, thumb: stillJob?.result?.[0] ? `file://${stillJob.result[0]}` : undefined }}
+          result={exported}
+          cover={extras.cover}
+          recap={extras.recap}
           top={insets.top}
           bottom={insets.bottom}
           onKeepEditing={closeExported}
-          onDone={() => {
-            closeExported();
+          onDone={(files) => {
+            closeExported(files);
             leave();
           }}
         />
       )}
       <PhotosNotice />
+      {missing && !exporting && !exported && !fullScreen && (
+        <Notice
+          Icon={FileX}
+          title={missing.kind === 'image' ? 'A photo is missing' : 'A video is missing'}
+          text={`${fileName(missing.path)} was moved or deleted. Pick the same ${missing.kind === 'image' ? 'photo' : 'video'} again to put the clip back.`}
+          action={finding ? 'Finding…' : missing.kind === 'image' ? 'Find photo' : 'Find video'}
+          onAction={() => !finding && findVideo(missing)}
+        />
+      )}
       {stopped === 'failed' && (
         <Notice
           Icon={VideoOff}
           title="Export stopped"
           text="iOS closed Nuzky while it was saving. Your project is safe. Keep Nuzky open until the export finishes."
           action="Try again"
-          onAction={startExport}
+          onAction={() => startExport()}
         />
       )}
       {stopped === 'space' && (
-        <Notice Icon={HardDrive} title="Not enough space" text={spaceText(exportJob?.error)} action="Try again" onAction={startExport} />
+        <Notice
+          Icon={HardDrive}
+          title="Not enough space"
+          text={spaceText(exportJob?.error)}
+          action="Try again"
+          onAction={() => startExport()}
+        />
       )}
       {stopped === 'photos' && (
         <Notice
@@ -296,6 +460,22 @@ export default function Editor() {
       )}
     </View>
   );
+}
+
+const fileName = (path: string) => path.split('/').pop() ?? path;
+
+/** The first video or photo on the timeline whose file is gone. */
+function missingAsset(project: Project): MediaAsset | null {
+  const used = new Set(project.tracks.flatMap((t) => t.clips.flatMap((c) => (c.content.type === 'media' ? [c.content.assetId] : []))));
+  return project.assets.find((a) => a.kind !== 'audio' && used.has(a.id) && !new File(encodeURI(`file://${a.path}`)).exists) ?? null;
+}
+
+/** Where the video sits in the preview box, drawn to fit as the native preview draws it. */
+function fitted(box: { width: number; height: number }, aspect: number) {
+  if (!box.width || !box.height) return null;
+  const width = Math.min(box.width, box.height * aspect);
+  const height = width / aspect;
+  return { top: (box.height - height) / 2, right: (box.width - width) / 2 };
 }
 
 const spaceText = (error?: string) => {
@@ -375,6 +555,31 @@ const styles = StyleSheet.create({
   previewArea: { overflow: 'hidden' },
   topBar: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 16 },
   round36: { width: 36, height: 36, alignItems: 'center', justifyContent: 'center' },
+  round28: { width: 28, height: 28, alignItems: 'center', justifyContent: 'center' },
+  fullScreenButton: { position: 'absolute' },
+  row: { flex: 1, flexDirection: 'row' },
+  rail: {
+    backgroundColor: color.panel,
+    borderRightWidth: 1,
+    borderRightColor: '#ffffff12',
+    alignItems: 'center',
+  },
+  railBack: { borderRadius: 18, backgroundColor: color.raised, marginBottom: 6 },
+  railTools: { gap: 2 },
+  railTool: { width: 62, borderRadius: 10, alignItems: 'center', gap: 3, paddingVertical: 7 },
+  railToolOn: { backgroundColor: '#2997ff1f' },
+  railLabel: { color: color.muted, fontFamily: font.medium, fontSize: 10 },
+  middle: { flex: 1 },
+  sidePreview: { flex: 1, backgroundColor: '#000', gap: 8 },
+  sideVideo: { flex: 1 },
+  sidePlayback: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 14, paddingBottom: 8 },
+  sideTime: { color: color.muted, fontFamily: font.regular, fontSize: 12, fontVariant: ['tabular-nums'] },
+  sideActions: { flexDirection: 'row', alignItems: 'center', gap: 16 },
+  aiColumn: { backgroundColor: color.panel, borderLeftWidth: 1, borderLeftColor: '#ffffff12' },
+  aiHeader: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 14, paddingBottom: 10 },
+  aiTitle: { flex: 1, color: color.fg, fontFamily: font.semibold, fontSize: 13 },
+  sideExport: { height: 30, paddingHorizontal: 12, justifyContent: 'center' },
+  sideExportLabel: { color: '#fff', fontFamily: font.semibold, fontSize: 12 },
   titleGroup: { flex: 1, alignItems: 'center', gap: 1 },
   projectTitle: { color: color.fg, fontFamily: font.semibold, fontSize: 15 },
   projectMeta: { color: '#ffffffb3', fontFamily: font.regular, fontSize: 11 },
@@ -385,7 +590,7 @@ const styles = StyleSheet.create({
   playbackRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 16, paddingBottom: 12 },
   pill: { height: 28, paddingHorizontal: 10, flexDirection: 'row', alignItems: 'center' },
   timecode: { color: color.fg, fontFamily: font.medium, fontSize: 12, fontVariant: ['tabular-nums'] },
-  play: { width: 44, height: 44, borderRadius: 22, backgroundColor: color.fg, alignItems: 'center', justifyContent: 'center' },
+  play: { backgroundColor: color.fg, alignItems: 'center', justifyContent: 'center' },
   floatingPanel: { position: 'absolute', left: 12, right: 12, gap: 8 },
   solidDock: { backgroundColor: color.panel, borderTopWidth: 1, borderTopColor: color.hairline },
   dockItems: { paddingVertical: 4, paddingHorizontal: 6 },

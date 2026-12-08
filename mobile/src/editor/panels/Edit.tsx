@@ -9,14 +9,14 @@ import {
   type LucideIcon,
 } from 'lucide-react-native';
 import { useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { acceptSnapshot, call, edit, message, useEngine } from '../../engine';
 import { Glass } from '../../Glass';
 import { color, font, liquidGlass } from '../../theme';
 import type { Project, Snapshot } from '../../types';
-import { mainClips, openPanel, select, useEditor, useLock, type Item } from '../state';
+import { mainClips, openPanel, select, useEditor, useEditorWidth, useLock, type Item } from '../state';
 import { ToolPanel } from '../ToolPanel';
 
 export const PAUSE_US = 500_000;
@@ -73,7 +73,7 @@ async function autoZoom() {
 }
 
 export function EditTool({ project }: { project: Project }) {
-  const half = (useWindowDimensions().width - 24 - 32 - 10) / 2;
+  const half = (useEditorWidth() - 24 - 32 - 10) / 2;
   const lock = useLock();
   const [busy, setBusy] = useState<string | null>(null);
   const [said, setSaid] = useState<string | null>(null);

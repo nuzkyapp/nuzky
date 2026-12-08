@@ -2,14 +2,16 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result, bail, ensure};
 use nuzky_analysis::{CaptionGrouping, VAD_MODEL, align_model, models_dir};
 use nuzky_engine::edit::{EditCmd, caption_preset, new_id};
 use nuzky_engine::export::{ExportOptions, export as render_export};
-use nuzky_engine::model::{Asset, Project};
+use nuzky_engine::model::{Asset, Project, ThumbnailFormat};
+use nuzky_engine::recap::{Recap, RecapOptions};
 use nuzky_engine::render::{Renderer, Wait};
+use nuzky_engine::thumbnail::{self, ImageKind};
 use nuzky_mcp::model_download::{self, Integrity, huggingface};
 use nuzky_mcp::{sample, transcript};
 use nuzky_session::host::Host;
@@ -350,6 +352,57 @@ pub fn transcribe(host: Arc<Host>, model: String, language: String, measure_word
     jobs::spawn("transcribe", move |cancel, report| {
         let language = hear(&host, &model, &language, measure_words, cancel, report)?;
         Ok(json!({ "language": language }))
+    })
+}
+
+/// The project's cover in `format` as a JPEG at its full size, drawn as the desktop exports it.
+pub fn export_cover(project: Project, format: ThumbnailFormat, out: PathBuf) -> Result<Value> {
+    let thumbnail = project.thumbnail(format).cloned().context("Make the cover first.")?;
+    ensure!(!thumbnail.needs_mask(), "This cover needs the person cut out, which the phone cannot do yet");
+    jobs::spawn("cover-export", move |cancel, report| {
+        report(0.0, "Rendering");
+        let mut renderer = Renderer::new()?;
+        let frame = renderer.thumbnail_frame_until(&project, &thumbnail, cancel)?;
+        jobs::check(cancel)?;
+        let rendered = renderer.render_thumbnail(&project, &thumbnail, &frame, None, format.size().0)?;
+        let bytes = thumbnail::encode(&rendered, ImageKind::Jpeg)?;
+        thumbnail::save(&out, &bytes, false, cancel)?;
+        Ok(json!({ "path": out, "bytes": bytes.len(), "width": rendered.width, "height": rendered.height }))
+    })
+}
+
+fn recap(host: &Host) -> Result<Recap> {
+    let project = host.session.state()?.project;
+    let before = nuzky_mcp::recap::raw_import(&project, &host.session.kept_main_assets()?)?;
+    Ok(nuzky_mcp::recap::recap(before, project, &host.transcripts)?.0)
+}
+
+/// What the export's done screen offers besides the video: the cover the phone can draw, the one in the project's
+/// shape first, and whether a recap of the cut can be made, which needs a cut and no person outlines.
+pub fn export_extras(host: &Host) -> Result<Value> {
+    let project = host.session.state()?.project;
+    let tall = project.canvas.height >= project.canvas.width;
+    let mut covers: Vec<_> = project.thumbnails.iter().filter(|t| !t.needs_mask()).map(|t| t.format).collect();
+    covers.sort_by_key(|f| (*f == ThumbnailFormat::Cover9x16) != tall);
+    let recap = recap(host)
+        .ok()
+        .filter(|r| !r.cuts.is_empty() && nuzky_engine::matte::missing(&host.cache_dir, &r.after).is_empty());
+    Ok(json!({ "cover": covers.first(), "recap": recap.is_some() }))
+}
+
+/// The recap of the cut with its end card, as the desktop's Recap export makes it.
+pub fn export_recap(host: Arc<Host>, cache: PathBuf, out: PathBuf) -> Result<Value> {
+    let mut recap = recap(&host)?;
+    ensure!(!recap.cuts.is_empty(), "Cut something first: a recap shows what the edit removed.");
+    jobs::spawn("recap", move |cancel, report| {
+        let sound = |id: &str| nuzky_mcp::sounds::asset(id, &cache, || cancel.load(Ordering::Relaxed), |_| {});
+        recap.swish = Some(sound("nuzky:swish-tiny")?);
+        recap.whoosh = Some(sound("nuzky:swish-short")?);
+        recap.land = Some(sound("nuzky:soft-hit")?);
+        let options = RecapOptions { end_card: true, replace_existing: false };
+        nuzky_engine::recap::render(&recap, &cache, &out, &options, cancel, |p| report(p, "Rendering recap"))?;
+        let duration_us = nuzky_engine::recap::duration_us(&recap, true);
+        Ok(json!({ "path": out, "bytes": std::fs::metadata(&out)?.len(), "durationUs": duration_us }))
     })
 }
 

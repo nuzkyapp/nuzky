@@ -249,6 +249,13 @@ fn call(method: &str, args: &Value) -> Result<Value> {
                     args["resolution"].as_u64().map(|v| v as u32),
                     args["fps"].as_u64().map(|v| v as u32),
                 ),
+                "exportCover" => work::export_cover(
+                    open.project()?,
+                    serde_json::from_value(args["format"].clone())?,
+                    PathBuf::from(text("path")?),
+                ),
+                "exportExtras" => work::export_extras(&open.host),
+                "exportRecap" => work::export_recap(open.host.clone(), cache, PathBuf::from(text("path")?)),
                 "captions" => work::captions(
                     open.host.clone(),
                     text("model")?,

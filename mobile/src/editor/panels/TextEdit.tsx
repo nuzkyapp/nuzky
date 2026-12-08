@@ -1,14 +1,14 @@
 import { Image } from 'expo-image';
 import { Check } from 'lucide-react-native';
 import { useEffect, useRef, useState } from 'react';
-import { Keyboard, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
+import { Keyboard, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { edit, message, useEngine } from '../../engine';
 import { Glass } from '../../Glass';
 import { color, font, liquidGlass } from '../../theme';
 import type { Project } from '../../types';
 import { KeyboardRoom, LockNote, SliderRow } from '../parts';
-import { openPanel } from '../state';
+import { openPanel, useEditorWidth } from '../state';
 import { ANIMATIONS, ANIMATION_US, canvasUnit, presetOver, useFonts, useLock, usePresets, useSamples, type TextStyle } from '../styles';
 import type { Item } from '../tools';
 
@@ -37,7 +37,7 @@ let sessions = 0;
 /** A selected text: its words with the keyboard up, and its font, style, colour, animation and place. */
 export function TextEditPanel({ project, item }: { project: Project; item: Item }) {
   const lock = useLock();
-  const { width } = useWindowDimensions();
+  const width = useEditorWidth();
   const { clip } = item;
   const content = clip.content.type === 'text' ? clip.content : null;
   const [tab, setTab] = useState<Tab>('font');

@@ -12,7 +12,7 @@ Pod::Spec.new do |s|
   s.source_files = '*.{h,swift}'
   s.public_header_files = 'nuzky.h'
   s.vendored_frameworks = 'NuzkyEngine.xcframework'
-  s.frameworks = %w[VideoToolbox AudioToolbox CoreMedia CoreVideo Metal MetalKit QuartzCore Accelerate AVFAudio CoreAudio Security CoreGraphics AuthenticationServices]
+  s.frameworks = %w[VideoToolbox AudioToolbox CoreMedia CoreVideo Metal MetalKit QuartzCore Accelerate AVFAudio CoreAudio Security CoreGraphics AuthenticationServices BackgroundTasks]
   s.libraries = %w[c++ z iconv]
   s.pod_target_xcconfig = { 'DEFINES_MODULE' => 'YES' }
 end

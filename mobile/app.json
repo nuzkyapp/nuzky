@@ -3,7 +3,7 @@
     "name": "Nuzky",
     "slug": "nuzky",
     "version": "0.0.1",
-    "orientation": "portrait",
+    "orientation": "default",
     "userInterfaceStyle": "dark",
     "backgroundColor": "#060607",
     "icon": "./assets/icon.png",
@@ -13,7 +13,12 @@
       "infoPlist": {
         "NSPhotoLibraryUsageDescription": "Nuzky opens the videos you choose to edit them.",
         "NSPhotoLibraryAddUsageDescription": "Nuzky saves the videos you export to Photos.",
-        "ITSAppUsesNonExemptEncryption": false
+        "ITSAppUsesNonExemptEncryption": false,
+        "BGTaskSchedulerPermittedIdentifiers": ["app.nuzky.mobile.export.*"],
+        "LSApplicationQueriesSchemes": ["instagram"]
+      },
+      "entitlements": {
+        "com.apple.developer.background-tasks.continued-processing.gpu": true
       }
     },
     "plugins": [

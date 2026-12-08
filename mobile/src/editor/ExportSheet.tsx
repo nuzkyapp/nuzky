@@ -1,8 +1,10 @@
 import { Camera, Music2, Share, X, SquarePlay } from 'lucide-react-native';
-import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Image, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Glass } from '../Glass';
 import type { Job, Project } from '../types';
+import type { Target } from './ExportDone';
 import { color, font, liquidGlass, time } from '../theme';
 
 export const RESOLUTIONS = [
@@ -23,7 +25,7 @@ type Props = {
   bottom: number;
   onSide: (side: number) => void;
   onFps: (fps: number) => void;
-  onExport: () => void;
+  onExport: (post?: Target) => void;
   onCancel: () => void;
   onClose: () => void;
 };
@@ -42,6 +44,8 @@ export function format(project: Project): string {
 }
 
 export function ExportSheet(p: Props) {
+  const window = useWindowDimensions();
+  const insets = useSafeAreaInsets();
   const [w, h] = outputSize(p.project, p.side);
   const aspect = p.project.canvas.width / p.project.canvas.height;
   const thumbSize = aspect > 1 ? { width: 128, height: 128 / aspect } : { width: 128 * aspect, height: 128 };
@@ -64,6 +68,7 @@ export function ExportSheet(p: Props) {
 
   const content = (
     <View style={[styles.sheet, { paddingBottom: p.bottom }]}>
+      <View style={styles.grabber} />
       <View style={styles.previewRow}>
         {p.thumb ? <Image source={{ uri: p.thumb }} style={[styles.thumb, thumbSize]} /> : <View style={[styles.thumb, thumbSize]} />}
         <View style={styles.info}>
@@ -75,7 +80,7 @@ export function ExportSheet(p: Props) {
           </Text>
         </View>
         <Pressable accessibilityLabel="Close" disabled={!!running} onPress={p.onClose} style={[styles.close, running && { opacity: 0.4 }]}>
-          <X size={18} color={color.fg} />
+          <X size={16} color={color.fg} />
         </Pressable>
       </View>
       <View style={styles.group}>
@@ -110,16 +115,16 @@ export function ExportSheet(p: Props) {
           </Pressable>
         </View>
       ) : (
-        <Pressable onPress={p.onExport} style={styles.save}>
+        <Pressable onPress={() => p.onExport()} style={styles.save}>
           <Text style={styles.progressLabel}>Save to Photos</Text>
         </Pressable>
       )}
       {p.job?.error && !p.job.cancelled && <Text style={styles.error}>{p.job.error}</Text>}
-      <View style={[styles.targets, { opacity: 0.4 }]}>
-        <Target icon={<Music2 size={22} color="#fff" />} fill="#000" label="TikTok" />
-        <Target icon={<Camera size={22} color="#fff" />} fill="#c13584" label="Instagram" />
-        <Target icon={<SquarePlay size={22} color="#fff" />} fill="#e62117" label="YouTube Shorts" />
-        <Target icon={<Share size={22} color="#fff" />} fill={color.raised} label="More" />
+      <View style={[styles.targets, running && { opacity: 0.4 }]} pointerEvents={running ? 'none' : 'auto'}>
+        <Tile icon={<Music2 size={22} color="#fff" />} fill="#000" label="TikTok" onPress={() => p.onExport('tiktok')} />
+        <Tile icon={<Camera size={22} color="#fff" />} fill="#c13584" label="Instagram" onPress={() => p.onExport('instagram')} />
+        <Tile icon={<SquarePlay size={22} color="#fff" />} fill="#e62117" label="YouTube Shorts" onPress={() => p.onExport('shorts')} />
+        <Tile icon={<Share size={22} color="#fff" />} fill={color.raised} label="More" onPress={() => p.onExport('more')} />
       </View>
     </View>
   );
@@ -128,33 +133,39 @@ export function ExportSheet(p: Props) {
     <View style={StyleSheet.absoluteFill}>
       <Pressable style={styles.scrim} onPress={running ? undefined : p.onClose} />
       {liquidGlass ? (
-        <Glass radius={40} fill style={styles.glass}>
-          {content}
+        <Glass radius={40} fill style={[styles.glass, { maxHeight: window.height - insets.top - 16 }]}>
+          <ScrollView bounces={false}>{content}</ScrollView>
         </Glass>
       ) : (
-        <View style={styles.solid}>{content}</View>
+        <View style={[styles.solid, { maxHeight: window.height - insets.top }]}>
+          <ScrollView bounces={false}>{content}</ScrollView>
+        </View>
       )}
     </View>
   );
 }
 
-function Target({ icon, fill, label }: { icon: React.ReactNode; fill: string; label: string }) {
+function Tile({ icon, fill, label, onPress }: { icon: React.ReactNode; fill: string; label: string; onPress: () => void }) {
   return (
-    <View style={styles.target}>
+    <Pressable accessibilityRole="button" accessibilityLabel={`Export and post to ${label}`} onPress={onPress} style={styles.target}>
       <View style={[styles.targetIcon, { backgroundColor: fill }]}>{icon}</View>
-      <Text style={styles.targetLabel}>{label}</Text>
-    </View>
+      <Text numberOfLines={1} style={styles.targetLabel}>
+        {label}
+      </Text>
+    </Pressable>
   );
 }
 
 const styles = StyleSheet.create({
   scrim: { ...StyleSheet.absoluteFill, backgroundColor: '#000000a6' },
-  glass: { position: 'absolute', left: 8, right: 8, bottom: 8 },
+  glass: { position: 'absolute', left: 8, right: 8, bottom: 8, maxWidth: 440, alignSelf: 'center' },
   solid: {
     position: 'absolute',
     left: 0,
     right: 0,
     bottom: 0,
+    maxWidth: 440,
+    alignSelf: 'center',
     backgroundColor: color.panel,
     borderTopLeftRadius: 24,
     borderTopRightRadius: 24,
@@ -162,7 +173,7 @@ const styles = StyleSheet.create({
     borderColor: color.hairline,
   },
   sheet: { paddingTop: 8, paddingHorizontal: 16, gap: 16 },
-  grabber: { alignSelf: 'center', width: 36, height: 5, borderRadius: 3, backgroundColor: '#ffffff40' },
+  grabber: { alignSelf: 'center', width: 36, height: 5, borderRadius: 3, backgroundColor: '#ffffff33' },
   previewRow: { flexDirection: 'row', alignItems: 'center', gap: 14 },
   thumb: { borderRadius: 10, backgroundColor: color.raised },
   info: { flex: 1, gap: 4 },
@@ -196,7 +207,7 @@ const styles = StyleSheet.create({
   save: { height: 52, borderRadius: 26, backgroundColor: color.accentStrong, alignItems: 'center', justifyContent: 'center' },
   error: { color: color.danger, fontFamily: font.regular, fontSize: 12 },
   targets: { flexDirection: 'row', justifyContent: 'space-around' },
-  target: { width: 76, alignItems: 'center', gap: 6 },
+  target: { minWidth: 76, alignItems: 'center', gap: 6 },
   targetIcon: {
     width: 52,
     height: 52,
