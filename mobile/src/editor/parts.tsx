@@ -1,38 +1,55 @@
 import { Check } from 'lucide-react-native';
 import { useEffect, useRef, useState, type ComponentRef, type ReactNode } from 'react';
-import { Keyboard, Pressable, StyleSheet, Text, View, useWindowDimensions, type GestureResponderEvent, type StyleProp, type ViewStyle } from 'react-native';
+import { Keyboard, Pressable, StyleSheet, Text, View, useWindowDimensions, type StyleProp, type ViewStyle } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Glass } from '../Glass';
 import { color, font, liquidGlass } from '../theme';
+import { Slider } from './panels/Slider';
 import { openPanel, useEditorWidth } from './state';
 
-/** A dock tool's panel in the dock's place: floating glass on iOS 26, a solid sheet elsewhere. */
-export function PanelFrame({ children, gap = 12 }: { children: ReactNode; gap?: number }) {
+/** A tool's panel: floating glass on iOS 26, a solid sheet elsewhere. It takes the dock's place, or with `above` sits
+ * over the selected item's toolbar. */
+export function PanelFrame({ children, gap = 12, above }: { children: ReactNode; gap?: number; above?: boolean }) {
   const insets = useSafeAreaInsets();
   const width = useEditorWidth();
   const content = <View style={[styles.content, { gap }, liquidGlass && { width: width - 24 }]}>{children}</View>;
   if (liquidGlass) {
     return (
-      <Glass radius={28} fill style={[styles.floating, { bottom: Math.max(insets.bottom - 8, 12) }]}>
+      <Glass radius={28} fill style={above ? styles.above : [styles.floating, { bottom: Math.max(insets.bottom - 8, 12) }]}>
         {content}
       </Glass>
     );
   }
-  return <View style={[styles.solid, { paddingBottom: insets.bottom }]}>{content}</View>;
+  return <View style={[styles.solid, !above && { paddingBottom: insets.bottom }]}>{content}</View>;
 }
 
-/** The panel's title, its detail in muted, and the white round check that closes it. */
-export function PanelHead({ title, detail, onClose }: { title: string; detail?: string; onClose?: () => void }) {
+/** The panel's title, its detail in muted, what the panel adds on the right, and the white round check that closes it. */
+export function PanelHead({
+  title,
+  detail,
+  right,
+  done = true,
+  onClose,
+}: {
+  title: string;
+  detail?: string;
+  right?: ReactNode;
+  done?: boolean;
+  onClose?: () => void;
+}) {
   return (
     <View style={styles.head}>
       <Text style={styles.title}>{title}</Text>
-      <Text numberOfLines={1} style={styles.detail}>
+      <Text numberOfLines={1} style={[styles.detail, !done && !right && styles.detailEnd]}>
         {detail}
       </Text>
-      <Pressable accessibilityRole="button" accessibilityLabel="Done" onPress={onClose ?? (() => openPanel(null))} style={styles.check}>
-        <Check size={16} color="#000" strokeWidth={2.5} />
-      </Pressable>
+      {right}
+      {done && (
+        <Pressable accessibilityRole="button" accessibilityLabel="Done" onPress={onClose ?? (() => openPanel(null))} style={styles.check}>
+          <Check size={16} color="#000" strokeWidth={3} />
+        </Pressable>
+      )}
     </View>
   );
 }
@@ -101,43 +118,28 @@ export function SliderRow({
   onDone: (value: number, key: string) => void;
 }) {
   const [drag, setDrag] = useState<number | null>(null);
-  const width = useRef(0);
   const key = useRef('');
   const shown = drag ?? value;
-  const at = (x: number) => Math.round(min + Math.max(0, Math.min(1, x / Math.max(1, width.current))) * (max - min));
-  const move = (e: GestureResponderEvent) => {
-    const v = at(e.nativeEvent.locationX);
-    setDrag(v);
-    onMove?.(v);
-    return v;
-  };
-  const share = (shown - min) / (max - min);
+  const at = (share: number) => Math.round(min + share * (max - min));
   return (
-    <View style={[styles.sliderRow, disabled && styles.off]} pointerEvents={disabled ? 'none' : 'auto'}>
+    <View style={[styles.sliderRow, disabled && styles.off]}>
       <Text style={styles.sliderLabel}>{label}</Text>
-      <View
-        accessibilityRole="adjustable"
-        accessibilityLabel={label}
-        accessibilityValue={{ min, max, now: shown }}
-        style={styles.slider}
-        onLayout={(e) => (width.current = e.nativeEvent.layout.width)}
-        onStartShouldSetResponder={() => true}
-        onMoveShouldSetResponder={() => true}
-        onResponderTerminationRequest={() => false}
-        onResponderGrant={(e) => {
-          key.current = `slider:${label}:${++drags}`;
-          move(e);
-        }}
-        onResponderMove={move}
-        onResponderRelease={(e) => {
-          const v = move(e);
-          setDrag(null);
-          onDone(v, key.current);
-        }}>
-        <View pointerEvents="none" style={styles.track}>
-          <View style={[styles.fill, { width: `${share * 100}%` }]} />
-        </View>
-        <View pointerEvents="none" style={[styles.knob, { left: `${share * 100}%` }]} />
+      <View style={styles.slider}>
+        <Slider
+          label={label}
+          knob={22}
+          disabled={disabled}
+          value={(shown - min) / (max - min)}
+          onChange={(share) => {
+            if (drag === null) key.current = `slider:${label}:${++drags}`;
+            setDrag(at(share));
+            onMove?.(at(share));
+          }}
+          onDone={(share) => {
+            setDrag(null);
+            onDone(at(share), key.current);
+          }}
+        />
       </View>
       <Text style={styles.sliderValue}>{format(shown)}</Text>
     </View>
@@ -171,11 +173,13 @@ export function KeyboardRoom() {
 
 const styles = StyleSheet.create({
   floating: { position: 'absolute', left: 12, right: 12 },
+  above: { width: '100%' },
   solid: { backgroundColor: color.panel, borderTopColor: color.hairline, borderTopWidth: 1 },
   content: { paddingTop: 12, paddingHorizontal: 16, paddingBottom: 14 },
-  head: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  head: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 30 },
   title: { color: color.fg, fontFamily: font.semibold, fontSize: 15 },
   detail: { flex: 1, color: color.muted, fontFamily: font.regular, fontSize: 12 },
+  detailEnd: { textAlign: 'right' },
   check: { width: 30, height: 30, borderRadius: 15, backgroundColor: color.fg, alignItems: 'center', justifyContent: 'center' },
   tabs: { height: 32, flexDirection: 'row', backgroundColor: color.well, borderRadius: 9, padding: 2, gap: 2 },
   tab: { flex: 1, borderRadius: 7, alignItems: 'center', justifyContent: 'center' },
@@ -186,9 +190,6 @@ const styles = StyleSheet.create({
   off: { opacity: 0.4 },
   sliderRow: { flexDirection: 'row', alignItems: 'center', gap: 12, height: 28 },
   sliderLabel: { width: 72, color: color.fg, fontFamily: font.regular, fontSize: 13 },
-  slider: { flex: 1, height: 28, justifyContent: 'center' },
-  track: { height: 4, borderRadius: 2, backgroundColor: color.raised, overflow: 'hidden' },
-  fill: { height: 4, backgroundColor: color.accent },
-  knob: { position: 'absolute', width: 22, height: 22, marginLeft: -11, borderRadius: 11, backgroundColor: '#fff' },
+  slider: { flex: 1 },
   sliderValue: { width: 40, textAlign: 'right', color: color.muted, fontFamily: font.regular, fontSize: 12, fontVariant: ['tabular-nums'] },
 });
