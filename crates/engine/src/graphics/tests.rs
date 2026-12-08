@@ -297,6 +297,18 @@ fn the_guide_examples_and_a_lower_third_have_no_findings_and_mistakes_each_have_
     let id = add(&mut p, empty, 0, 4_000_000, None);
     assert_eq!(kinds(&p, &id), ["empty_plate"]);
 
+    let said = json!({"artboard": {"anchor": "center"}, "root": {"type": "plate", "enter": "fade", "children": [
+        {"type": "text", "role": "title", "text": "Said on the cue", "enter": {"preset": "words", "at": 1.5}}]}});
+    let id = add(&mut p, said, 0, 4_000_000, None);
+    assert_eq!(kinds(&p, &id), ["empty_plate"], "a text whose words have not come in shows nothing");
+
+    let underline = json!({"artboard": {"anchor": "center"}, "root": {"type": "group", "children": [
+        {"type": "text", "id": "line", "role": "title", "spans": ["The ", {"text": "spotlight", "color": "accent"}]},
+        {"type": "path", "on": "line#1", "d": "M0 120 L100 120", "stroke": "accent", "strokeWidth": 8,
+            "enter": {"preset": "draw", "at": 1.0, "dur": 0.1}}]}});
+    let id = add(&mut p, underline, 0, 4_000_000, None);
+    assert_eq!(kinds(&p, &id), ["fast_move"], "a flat line shows by its stroke");
+
     let quick = json!({"artboard": {"anchor": "center"}, "root": {"type": "text", "role": "body",
         "text": "A sentence far too long to read in this little time"}});
     let id = add(&mut p, quick, 0, 1_200_000, None);

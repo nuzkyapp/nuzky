@@ -83,8 +83,8 @@ pub struct Inspection {
     pub without_texts: Value,
 }
 
-/// A node at one moment: its transform from its box to canvas u, its opacity, the part of the canvas it may show in,
-/// and whether its words have all come in.
+/// A node at one moment: its transform from its box to canvas u, its opacity (its first word's in a text revealed by
+/// word), the part of the canvas it may show in, and whether its words have all come in.
 #[derive(Clone, Copy)]
 struct Seen {
     world: Transform,
@@ -190,21 +190,26 @@ fn walk(n: &LNode, t: f64, parent: Transform, op: f32, region: Option<[f32; 4]>,
     if let Some((p, d)) = n.motion.wipe(t) {
         region = isect(region, map_rect(wipe_rect(n, p, d), world));
     }
-    let words_done = match (&n.motion.words, &n.content) {
-        (Some(w), Content::Text { tl, .. }) => t >= w.end(tl.words.len()),
-        _ => true,
+    let (words_done, first_word) = match (&n.motion.words, &n.content) {
+        (Some(w), Content::Text { tl, .. }) => (t >= w.end(tl.words.len()), w.word(0, t).1),
+        _ => (true, 1.0),
     };
     if let Some(slot) = out.get_mut(n.index) {
-        *slot = Some(Seen { world, opacity, region, words_done });
+        *slot = Some(Seen { world, opacity: opacity * first_word, region, words_done });
     }
     for c in &n.children {
         walk(c, t, world, opacity, region, out);
     }
 }
 
-/// The node's box on the canvas in u while `seen`, and the part of it that shows.
+/// The node's box on the canvas in u while `seen`, its stroke included, and the part of it that shows.
 fn boxes(n: &LNode, seen: &Seen) -> ([f32; 4], [f32; 4]) {
-    let whole = map_rect(own_box(n), seen.world);
+    let b = own_box(n);
+    let pad = match &n.content {
+        Content::Shape(shape) => shape.stroke.map_or(0.0, |(_, width)| width / 2.0),
+        _ => 0.0,
+    };
+    let whole = map_rect([b[0] - pad, b[1] - pad, b[2] + pad, b[3] + pad], seen.world);
     let shown = seen.region.map_or(whole, |r| intersect(whole, r));
     (whole, shown)
 }
