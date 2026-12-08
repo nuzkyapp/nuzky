@@ -1,25 +1,28 @@
 import { useEffect, useRef, useState } from "react";
 import { api, errorText, plainError } from "../lib/api";
 import { usePreview } from "../lib/preview";
+import { useSpeech } from "../lib/speech";
 import { useEditor } from "../lib/store";
-import type { ModelKind } from "../lib/types";
+import type { ModelKind, ModelQuestion } from "../lib/types";
 import { Button, trapTab } from "./ui";
 
-export const MODEL_QUESTION: Record<ModelKind, { title: string; text: (mb: number) => string }> = {
+const ofSize = (mb: number | null) => (mb === null ? "" : ` of ${mb} MB`);
+
+export const MODEL_QUESTION: Record<ModelKind, { title: string; text: (mb: number | null) => string }> = {
   speech: {
     title: "Download the speech model?",
     text: (mb) =>
-      `The AI needs to know what is said in your video. Nuzky recognises speech on this computer with a speech model, a one-time download of ${mb} MB. Once it is downloaded, the AI goes on by itself; with Not now, it goes on without a transcript.`,
+      `The AI needs to know what is said in your video. Nuzky recognises speech on this computer with a speech model, a one-time download${ofSize(mb)}. Once it is downloaded, the AI goes on by itself; with Not now, it goes on without a transcript.`,
   },
   vision: {
     title: "Download the face and person models?",
     text: (mb) =>
-      `The AI needs them to find faces and cut out the person, for covers, reframing and backgrounds. They run on this computer, a one-time download of ${mb} MB. Once they are downloaded, the AI goes on by itself; with Not now, it goes on without them.`,
+      `The AI needs them to find faces and cut out the person, for covers, reframing and backgrounds. They run on this computer, a one-time download${ofSize(mb)}. Once they are downloaded, the AI goes on by itself; with Not now, it goes on without them.`,
   },
   scene: {
     title: "Download the scene model?",
     text: (mb) =>
-      `The AI needs it to see what is in your clips and to follow what you name in them. It runs on this computer, a one-time download of ${mb} MB. Once it is downloaded, the AI goes on by itself; with Not now, it goes on without it.`,
+      `The AI needs it to see what is in your clips and to follow what you name in them. It runs on this computer, a one-time download${ofSize(mb)}. Once it is downloaded, the AI goes on by itself; with Not now, it goes on without it.`,
   },
 };
 
@@ -31,20 +34,48 @@ const question = (kind: ModelKind) => QUESTION[kind];
 /** The job of the download the user agreed to, as src-tauri/src/model_question.rs names it. */
 const DOWNLOAD = { vision: ["visionModelJob", "vision-models"], scene: ["sceneModelJob", "scene-model"] } as const;
 
-/** Answers what an agent's job waits for. */
-export function answerModelQuestion(kind: ModelKind, download: boolean) {
+/** Answers what an agent's job waits for; for the speech model, Download gets `speech`. */
+export function answerModelQuestion(kind: ModelKind, download: boolean, speech?: SpeechChoice) {
   const asked = useEditor.getState()[question(kind)];
   if (!asked) return;
   const job = kind !== "speech" && download ? { [DOWNLOAD[kind][0]]: `${DOWNLOAD[kind][1]}:${asked.id}` } : {};
   useEditor.setState({ [question(kind)]: null, ...job });
-  api.answerModelQuestion(asked.id, download).catch((e) => useEditor.getState().toast({ kind: "error", text: plainError(errorText(e)) }));
+  api.answerModelQuestion(asked.id, download, speech).catch((e) => useEditor.getState().toast({ kind: "error", text: plainError(errorText(e)) }));
+}
+
+type SpeechChoice = { model: string; language: string };
+
+/**
+ * The speech model question with what its Download gets: the model Captions and Transcript use, the voice detector and
+ * the spoken language's word timing model, so the size is all the first transcript downloads. Null until known.
+ */
+function useSpeechQuestion(question: ModelQuestion | null) {
+  const [known, setKnown] = useState<(ModelQuestion & SpeechChoice) | null>(null);
+  useEffect(() => {
+    if (!question) return;
+    const { model, language } = useSpeech.getState();
+    let live = true;
+    api.speechSetup(language).then(
+      (s) => {
+        const sizeMb = (s.models.find((m) => m.id === model)?.missingMb ?? 0) + s.voiceDetectorMissingMb + s.wordTimingMissingMb;
+        if (live) setKnown({ ...question, model, language, sizeMb });
+      },
+      () => live && setKnown({ ...question, model, language }),
+    );
+    return () => {
+      live = false;
+    };
+  }, [question]);
+  return known && known.id === question?.id ? known : null;
 }
 
 /** Asks whether to download a model an agent needs; the agent waits for the answer. The editor's AI panel asks for the face and person models and the scene model itself while it is on screen. */
 export function ModelQuestionDialog({ kind }: { kind: ModelKind }) {
   // The editor stays behind the home screen with its panel, and the full screen preview hides the panel.
   const full = usePreview((s) => s.full);
-  const asked = useEditor((s) => (kind !== "speech" && s.aiChats > 0 && s.view === "editor" && !full ? null : s[question(kind)]));
+  const pending = useEditor((s) => (kind !== "speech" && s.aiChats > 0 && s.view === "editor" && !full ? null : s[question(kind)]));
+  const speech = useSpeechQuestion(kind === "speech" ? pending : null);
+  const asked = kind === "speech" ? speech : pending;
   // What it asked stays while it closes, so it fades out whole.
   const [shown, setShown] = useState(asked);
   if (asked && asked !== shown) setShown(asked);
@@ -59,7 +90,7 @@ export function ModelQuestionDialog({ kind }: { kind: ModelKind }) {
     // It opens unasked, so the dialog takes focus rather than a button: a Space typed meanwhile starts nothing.
     d.focus();
   }, [asked]);
-  const answer = (download: boolean) => void answerModelQuestion(kind, download);
+  const answer = (download: boolean) => void answerModelQuestion(kind, download, speech ? { model: speech.model, language: speech.language } : undefined);
   return (
     <dialog
       data-exit

@@ -4,7 +4,6 @@ import { api, errorText, plainError } from "../../../lib/api";
 import { pickOneVideo } from "../../../lib/library";
 import { useSetup } from "../../../lib/setup";
 import { useEditor } from "../../../lib/store";
-import { useTour } from "../../../lib/tour";
 import { BrowserFailed, openWebPage } from "../../WebPage";
 import type { AgentKind, AgentStatus } from "../../../lib/types";
 import { Button } from "../../ui";
@@ -265,10 +264,8 @@ function AgentCard({
 
 /** Skipped: the way to cut by hand in the transcript, and the video to start with. */
 function WithoutAi({ onAgents }: { onAgents: () => void }) {
-  // Pressing Skip leaves the focus on the footer's Done that took its place; the prominent button is the way on: Open a
-  // video…, or on the first launch Try the sample video.
-  const firstSetup = useTour((s) => s.firstSetup);
-  const ended = useSetup((s) => !!s.states.ai);
+  // Pressing Skip leaves the focus on the footer's Done that took its place; the prominent button is the way on, Open a
+  // video….
   useEffect(() => {
     const focus = document.activeElement;
     if (focus === document.body || focus?.closest("#setup-panel footer")) document.querySelector<HTMLElement>("#setup-panel footer .btn-prominent")?.focus();
@@ -296,7 +293,7 @@ function WithoutAi({ onAgents }: { onAgents: () => void }) {
         Set up Claude Code, Codex or Gemini instead
       </button>
       <StepActions>
-        <Button pill variant={firstSetup && ended ? "secondary" : "primary"} onClick={openVideo}>
+        <Button pill variant="primary" onClick={openVideo}>
           Open a video…
         </Button>
       </StepActions>

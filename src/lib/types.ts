@@ -1364,9 +1364,9 @@ export type ModelQuestion = {
   id: string,
   kind: ModelKind,
   /**
-   * What the download adds up to.
+   * What the download adds up to; for the speech model the app says it, as it picks the model and the language.
    */
-  sizeMb: number,
+  sizeMb: number | null,
 };
 
 /**

@@ -6,15 +6,14 @@ model depends on the language, the chosen model follows the language while it is
 downloaded and at least as big. Czech is only the test's system language here."""
 import json, time
 
-from e2e.harness import FIXTURES, MACOS, MODELS, WINDOWS, flow, missing_locale, press, share_recognition_lock, system_locale, wait
+from e2e.harness import FIXTURES, MODELS, flow, missing_locale, press, share_recognition_lock, system_locale, wait
 from e2e.home import focus_card, make, resize, wait_library
 from e2e.setup import BOX, CLICK, FOCUS_TEXT, relaunch
-from e2e.speech_model import Models
+from e2e.speech_model import TIMING as CS_TIMING, TIMING_PATH as CS_TIMING_PATH, Models
 
 SMALL, TURBO, VAD = 'ggml-small.bin', 'ggml-large-v3-turbo-q5_0.bin', 'ggml-silero-v5.1.2.bin'
-CS_TIMING, EN_TIMING = 'wav2vec2-xls-r-300m-cs-250-q8_0.gguf', 'wav2vec2-base-960h.gguf'
+EN_TIMING = 'wav2vec2-base-960h.gguf'
 # The addresses the app asks Hugging Face for, as in src-tauri/src/jobs.rs and ALIGN_MODELS in crates/analysis/src/align.rs.
-CS_TIMING_PATH = f'/cstr/wav2vec2-xls-r-300m-cs-250-GGUF/resolve/a264af811793d1f32a6ff3ce7de7ad9b2dcfdd40/{CS_TIMING}'
 EN_TIMING_PATH = f'/cstr/wav2vec2-base-960h-GGUF/resolve/7c025ea07cffc65b211b360e5865dfe59df7e8af/{EN_TIMING}'
 SMALL_PATH = f'/ggerganov/whisper.cpp/resolve/main/{SMALL}'
 PATHS = {SMALL_PATH: MODELS / SMALL,
@@ -63,11 +62,6 @@ def before(r):
     r.models = Models(PATHS)
     r.env.update(NUZKY_MODEL_URL=f'http://127.0.0.1:{r.models.http.server_port}', NUZKY_TEST_FREE_MB=str(FREE_MB))
     system_locale(r, 'cs_CZ')
-    if MACOS:
-        r.args = ['-AppleLanguages', '(cs)']
-    if WINDOWS:
-        # WebView2 otherwise takes the display language of Windows.
-        r.env['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'] = '--lang=cs'
 
 
 def step(r):

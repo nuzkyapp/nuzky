@@ -16,7 +16,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::AppState;
-use crate::jobs::{Reporter, download_failed, download_speech, ensure_mattes, missing_speech_mb, register, unregister};
+use crate::jobs::{Reporter, download_failed, download_speech_setup, ensure_mattes, register, unregister};
 
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Serialize, Clone, Copy, PartialEq)]
@@ -35,8 +35,8 @@ pub enum ModelKind {
 pub struct ModelQuestion {
     pub id: String,
     pub kind: ModelKind,
-    /// What the download adds up to.
-    pub size_mb: u32,
+    /// What the download adds up to; for the speech model the app says it, as it picks the model and the language.
+    pub size_mb: Option<u32>,
 }
 
 /// One question to the user and the download that follows it.
@@ -98,13 +98,12 @@ impl ModelKind {
 
 /// Blocks an agent's transcription job until the speech model is installed, asking the user first.
 pub fn ask_speech(app: &AppHandle, cancel: &AtomicBool, progress: &Progress) -> anyhow::Result<()> {
-    let model = transcript::best_model();
+    let installed = || transcript::models(transcript::best_model()).is_ok();
     // Installed meanwhile, by another agent's answer or a panel.
-    if transcript::models(model).is_ok() {
+    if installed() {
         return Ok(());
     }
-    let installed = || transcript::models(model).is_ok();
-    ask(app, ModelKind::Speech, Vec::new(), missing_speech_mb(model), &installed, cancel, progress)
+    ask(app, ModelKind::Speech, Vec::new(), None, &installed, cancel, progress)
 }
 
 /// Blocks an agent's job until the face and person models, or the scene model, it needs are installed, asking the
@@ -119,7 +118,7 @@ pub fn ask_vision(app: &AppHandle, needed: &[Model], cancel: &AtomicBool, progre
         }
         let size_mb = missing.iter().map(|m| m.size).sum::<u64>().div_ceil(1_000_000) as u32;
         let installed = || models::missing(needed, &models_dir()).is_empty();
-        ask(app, kind, missing, size_mb, &installed, cancel, progress)?;
+        ask(app, kind, missing, Some(size_mb), &installed, cancel, progress)?;
     }
 }
 
@@ -127,7 +126,7 @@ fn ask(
     app: &AppHandle,
     kind: ModelKind,
     vision: Vec<Model>,
-    size_mb: u32,
+    size_mb: Option<u32>,
     installed: &dyn Fn() -> bool,
     cancel: &AtomicBool,
     progress: &Progress,
@@ -189,9 +188,16 @@ fn ask(
     }
 }
 
-/// The user's answer to question `id`: Download starts the download as a job with Stop; Not now tells the agents.
+/// The user's answer to question `id`: Download starts the download as a job with Stop; Not now tells the agents. For
+/// the speech model Download names the `model` and the spoken `language`, whose word timing model it gets too.
 #[tauri::command]
-pub fn answer_model_question(app: AppHandle, id: String, download: bool) -> Result<(), String> {
+pub fn answer_model_question(
+    app: AppHandle,
+    id: String,
+    download: bool,
+    model: Option<String>,
+    language: Option<String>,
+) -> Result<(), String> {
     let mut rounds = ROUNDS.lock().unwrap();
     // Answered already, or no agent waits for it any more.
     let Some(slot) = rounds.iter().position(|r| r.as_ref().is_some_and(|r| r.question.id == id && !r.downloading))
@@ -228,10 +234,10 @@ pub fn answer_model_question(app: AppHandle, id: String, download: bool) -> Resu
         let result = match kind {
             ModelKind::Speech => {
                 let mut rep = Reporter::new(&worker_app, &worker_job, "speech-model", "Speech model".into());
-                let result =
-                    download_speech(transcript::best_model(), &cancel, |done, phase| rep.progress(done, Some(phase)));
+                let (model, language) = (model.unwrap_or_default(), language.unwrap_or_default());
+                let result = download_speech_setup(&model, &language, &cancel, &mut rep);
                 let failed = result.as_ref().err().map(|error| format!("{error:#}"));
-                rep.finish(result.map(|_| None), cancel.load(Ordering::Relaxed));
+                rep.finish(result.map(|()| None), cancel.load(Ordering::Relaxed));
                 failed
             }
             ModelKind::Vision => {
