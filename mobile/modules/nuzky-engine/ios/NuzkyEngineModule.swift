@@ -16,6 +16,13 @@ public class NuzkyEngineModule: Module {
       try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
       try? AVAudioSession.sharedInstance().setActive(true)
       nz_listen(listener)
+      let center = NotificationCenter.default
+      center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: nil) { _ in
+        if let answer = nz_call("background", "{\"on\":true}") { nz_free(answer) }
+      }
+      center.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: nil) { _ in
+        if let answer = nz_call("background", "{\"on\":false}") { nz_free(answer) }
+      }
       DispatchQueue.main.async { UIApplication.shared.isIdleTimerDisabled = true }
     }
 

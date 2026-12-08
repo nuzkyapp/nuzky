@@ -463,7 +463,7 @@ fn recognise(
         }
         transcript::Stage::Aligning(part) => report(0.6 + part * 0.4, "Measuring word times"),
         transcript::Stage::DownloadingAligner(part) => report(0.6 + part * 0.1, "Getting the word timing model"),
-        transcript::Stage::Waiting => {}
+        transcript::Stage::Waiting => report(0.0, "Waiting for the other recognition"),
     };
     let store = &host.transcripts;
     if measure_words {

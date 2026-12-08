@@ -28,11 +28,15 @@ pub fn spawn(
     let cancel = Arc::new(AtomicBool::new(false));
     JOBS.lock().unwrap().get_or_insert_default().insert(id.clone(), cancel.clone());
     let job = id.clone();
+    log::info!("{id} started");
     std::thread::Builder::new().name(kind.into()).spawn(move || {
         let started = Instant::now();
         let (mut last, mut last_phase) = (-1.0f32, String::new());
         let mut report = |progress: f32, phase: &str| {
             if progress - last >= 0.005 || phase != last_phase {
+                if phase != last_phase {
+                    log::info!("{job} {phase}");
+                }
                 (last, last_phase) = (progress, phase.to_owned());
                 emit("job", &json!({ "id": job, "kind": kind, "progress": progress, "phase": phase }), &[]);
             }
@@ -52,6 +56,18 @@ pub fn spawn(
         emit("job", &end, &[]);
     })?;
     Ok(json!(id))
+}
+
+/// The jobs that do not belong to a project and go on when it closes.
+const APP_JOBS: [&str; 6] = ["models", "vision-models", "signIn", "posters", "soundSearch", "soundPreview"];
+
+/// Stops the jobs of the project that is closing, so none keeps it locked after it.
+pub fn cancel_project() {
+    for (id, flag) in JOBS.lock().unwrap().get_or_insert_default().iter() {
+        if !APP_JOBS.iter().any(|kind| id.starts_with(&format!("{kind}:"))) {
+            flag.store(true, Ordering::Relaxed);
+        }
+    }
 }
 
 pub fn cancel(id: &str) -> Result<Value> {

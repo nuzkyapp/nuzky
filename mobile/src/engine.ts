@@ -27,6 +27,8 @@ type EngineState = {
   projects: ProjectSummary[] | null;
   /** The export iOS stopped in the background. */
   expired: string | null;
+  /** What the preview last failed with, cleared when it draws again. */
+  previewError: string | null;
 };
 
 export const useEngine = create<EngineState>(() => ({
@@ -40,6 +42,7 @@ export const useEngine = create<EngineState>(() => ({
   jobs: {},
   projects: null,
   expired: null,
+  previewError: null,
 }));
 
 const set = useEngine.setState;
@@ -54,6 +57,10 @@ export async function startEngine() {
     else if (kind === 'project') acceptSnapshot(value);
     else if (kind === 'saved') set({ saved: true });
     else if (kind === 'error') set({ error: message(value.message) });
+    else if (kind === 'previewError') {
+      const said = value.message ? message(value.message) : null;
+      set((s) => (said ? { error: said, previewError: said } : { previewError: null, error: s.error === s.previewError ? null : s.error }));
+    }
     else if (kind === 'backgroundExpired') set({ expired: value.id });
     else if (kind === 'job') {
       set((s) => ({ jobs: { ...s.jobs, [value.id]: { ...s.jobs[value.id], ...value } } }));

@@ -89,6 +89,12 @@ fn call(method: &str, args: &Value) -> Result<Value> {
     }
     match method {
         "cancel" => return jobs::cancel(&text("id")?),
+        "background" => {
+            let on = args["on"].as_bool().unwrap_or(false);
+            log::info!("background {on}");
+            nuzky_analysis::hold_recognition(on);
+            return Ok(Value::Null);
+        }
         "chatgptStatus" => return ai::status(args["renew"].as_bool().unwrap_or(false)),
         "chatgptSignIn" => return ai::sign_in(args["anotherAccount"].as_bool().unwrap_or(false)),
         "chatgptSignOut" => return ai::sign_out(),
@@ -108,6 +114,12 @@ fn call(method: &str, args: &Value) -> Result<Value> {
     if method == "stickerThumbs" {
         let keys: Vec<String> = serde_json::from_value(args["keys"].clone())?;
         return Ok(look::sticker_thumbs(&keys, int("px")? as u32));
+    }
+    if method == "open" {
+        if let Some(app) = APP.lock().unwrap().as_mut() {
+            open::close(app);
+        }
+        open::wait_released(&PathBuf::from(text("path")?));
     }
     let mut guard = APP.lock().unwrap();
     let app = guard.as_mut().context("Call setup first")?;

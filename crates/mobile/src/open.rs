@@ -38,6 +38,29 @@ struct Shared {
     mattes: Mutex<HashMap<String, Option<String>>>,
 }
 
+/// Projects that were closed, each until its jobs let go of it and its lock is free.
+static CLOSING: Mutex<Vec<(PathBuf, Weak<Host>)>> = Mutex::new(Vec::new());
+
+/// Waits, a few seconds at most, until a project closed moments ago is free to open again: its jobs were told to
+/// stop when it closed and hold its lock until they do.
+pub fn wait_released(path: &Path) {
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        let held = {
+            let mut closing = CLOSING.lock().unwrap();
+            closing.retain(|(_, host)| host.strong_count() > 0);
+            closing.iter().any(|(closed, _)| closed == path)
+        };
+        if !held || Instant::now() > deadline {
+            if held {
+                log::warn!("{} is still held by its jobs", path.display());
+            }
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 pub fn open(app: &mut App, path: &Path) -> Result<Value> {
     close(app);
     crate::work::relocate(path)?;
@@ -72,7 +95,10 @@ pub fn open(app: &mut App, path: &Path) -> Result<Value> {
 /// Lets go of the open project: its jobs finish or stop on another thread, and its edits are saved.
 pub fn close(app: &mut App) {
     if let Some(open) = app.open.take() {
+        log::info!("closing {}", open.path.display());
         crate::ai::stop_all();
+        jobs::cancel_project();
+        CLOSING.lock().unwrap().push((open.path.clone(), Arc::downgrade(&open.host)));
         open.shared.alive.store(false, Ordering::Release);
         open.backend.disconnect().ok();
         open.engine.send(Msg::Pause);
@@ -277,9 +303,7 @@ impl Events for Shell {
     }
 
     fn error(&self, error: Option<&str>) {
-        if let Some(error) = error {
-            emit("error", &json!({ "message": error }), &[]);
-        }
+        emit("previewError", &json!({ "message": error }), &[]);
     }
 }
 
