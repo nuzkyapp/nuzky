@@ -1171,8 +1171,10 @@ fn transition_geometry(
             let reach = if band { w / 2.0 } else { w.hypot(h) / 2.0 };
             let radius = p * (reach + 1.0) - 0.5;
             reveal = Some(Reveal { centre, radius, band, outside: !incoming });
-            let (top, bottom) = if band { (0.0, h) } else { (centre[1] - radius, centre[1] + radius) };
-            incoming.then_some([centre[0] - radius, top, centre[0] + radius, bottom])
+            // The rectangle keeps the half pixel the edge is smoothed over, so the two clips still add up there.
+            let edge = radius + 0.5;
+            let (top, bottom) = if band { (0.0, h) } else { (centre[1] - edge, centre[1] + edge) };
+            incoming.then_some([centre[0] - edge, top, centre[0] + edge, bottom])
         }
         _ => None,
     };
@@ -1398,9 +1400,10 @@ mod tests {
         assert_eq!(at(ZoomOut, true).0[0], [-37.5, -75.0], "the incoming clip starts larger");
         assert!(at(Spin, false).0[0][0] > 0.0, "the outgoing clip turns");
         let r = 0.25 * (100f32.hypot(200.0) / 2.0 + 1.0) - 0.5;
-        assert_eq!(at(Circle, true).2, Some([50.0 - r, 100.0 - r, 50.0 + r, 100.0 + r]), "a circle from the middle");
+        let e = r + 0.5;
+        assert_eq!(at(Circle, true).2, Some([50.0 - e, 100.0 - e, 50.0 + e, 100.0 + e]), "a circle from the middle");
         assert_eq!(at(Circle, false).3, Some(Reveal { centre: [50.0, 100.0], radius: r, band: false, outside: true }));
-        assert_eq!(at(Split, true).2, Some([37.75, 0.0, 62.25, 200.0]), "a band down the middle");
+        assert_eq!(at(Split, true).2, Some([37.25, 0.0, 62.75, 200.0]), "a band down the middle");
         assert!(at(WhipRight, true).0[0][0] < -90.0, "a whip starts slower than a slide");
         assert_eq!(at(CrossZoom, true).0, at(ZoomOut, true).0, "the incoming clip of a cross zoom starts larger");
         let glitch = |p, incoming| transition_geometry(frame, 1.0, Glitch, p, incoming, w, h).1;

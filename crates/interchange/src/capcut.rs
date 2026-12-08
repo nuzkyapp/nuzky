@@ -507,18 +507,18 @@ fn transition_kind(name: &str) -> TransitionKind {
     let has = |part: &str| name.contains(part);
     if has("mix") || has("dissolve") || name == "fade" {
         TransitionKind::Dissolve
+    } else if has("glitch") {
+        TransitionKind::Glitch
+    } else if has("whip") {
+        if has("right") { TransitionKind::WhipRight } else { TransitionKind::WhipLeft }
+    } else if has("circle") {
+        TransitionKind::Circle
     } else if has("black") && has("fade") {
         TransitionKind::FadeBlack
     } else if has("zoom") || has("pull in") || has("pull out") {
         TransitionKind::Zoom
     } else if has("slide") || has("push") {
         TransitionKind::Slide
-    } else if has("circle") {
-        TransitionKind::Circle
-    } else if has("whip") {
-        TransitionKind::Whip
-    } else if has("glitch") {
-        TransitionKind::Glitch
     } else {
         TransitionKind::Other
     }
@@ -1067,8 +1067,9 @@ mod tests {
             ("Zoom Transition", TransitionKind::Zoom),
             ("Slide", TransitionKind::Slide),
             ("Circle", TransitionKind::Circle),
-            ("Whip Pan", TransitionKind::Whip),
-            ("Glitch", TransitionKind::Glitch),
+            ("Whip Pan", TransitionKind::WhipLeft),
+            ("Whip Right", TransitionKind::WhipRight),
+            ("Glitch Zoom", TransitionKind::Glitch),
             ("Woosh", TransitionKind::Other),
             ("Black smoke", TransitionKind::Other),
         ] {
