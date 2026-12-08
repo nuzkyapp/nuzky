@@ -180,6 +180,7 @@ fn call(method: &str, args: &Value) -> Result<Value> {
                     args["key"].as_str(),
                     args["epoch"].as_str(),
                 ),
+                "bounds" => Ok(look::bounds(&open.project()?, &text("clipId")?, int("tUs")?)),
                 "undo" => open.undo(false, args["epoch"].as_str()),
                 "redo" => open.undo(true, args["epoch"].as_str()),
                 "transcript" => transcript::view(&open.host, int("pauseUs")?).map_err(transcript::explain),

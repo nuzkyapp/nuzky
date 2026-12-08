@@ -52,7 +52,9 @@ export default function ReelsMoments() {
       for (const c of list) {
         if (!live || thumbs[c.id]) continue;
         const tUs = Math.min(c.endUs - 1, c.startUs + 1_000_000);
-        const path = await call<string>('frame', { tUs, width: Math.round(source.width * k), height: Math.round(source.height * k) }).catch(() => null);
+        const path = await call<string>('frame', { tUs, width: Math.round(source.width * k), height: Math.round(source.height * k) }).catch(
+          () => null,
+        );
         if (live && path) setThumbs((all) => ({ ...all, [c.id]: `file://${path}` }));
       }
     })();
@@ -147,7 +149,9 @@ function Moment({ c, thumb, disabled }: { c: ReelCandidate; thumb?: string; disa
       disabled={disabled}
       onPress={toggle}
       style={[styles.moment, !on && styles.momentOff]}>
-      <View style={[styles.momentThumb, !on && styles.half]}>{thumb && <Image source={{ uri: thumb }} style={StyleSheet.absoluteFill} resizeMode="cover" />}</View>
+      <View style={[styles.momentThumb, !on && styles.half]}>
+        {thumb && <Image source={{ uri: thumb }} style={StyleSheet.absoluteFill} resizeMode="cover" />}
+      </View>
       <View style={styles.momentText}>
         <Text style={[styles.hook, !on && styles.hookOff]}>{c.title}</Text>
         <Text style={styles.time}>
@@ -175,7 +179,16 @@ const styles = StyleSheet.create({
   scale: { flexDirection: 'row', justifyContent: 'space-between' },
   scaleLabel: { color: color.muted, fontFamily: font.regular, fontSize: 10 },
   list: { gap: 8, paddingBottom: 12 },
-  moment: { flexDirection: 'row', alignItems: 'center', gap: 12, backgroundColor: color.panel, borderRadius: 12, paddingVertical: 8, paddingLeft: 8, paddingRight: 10 },
+  moment: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    backgroundColor: color.panel,
+    borderRadius: 12,
+    paddingVertical: 8,
+    paddingLeft: 8,
+    paddingRight: 10,
+  },
   momentOff: { backgroundColor: color.well },
   momentThumb: { width: 54, height: 96, borderRadius: 8, overflow: 'hidden', backgroundColor: color.raised },
   half: { opacity: 0.5 },

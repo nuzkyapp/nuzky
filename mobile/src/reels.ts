@@ -58,7 +58,17 @@ export async function chooseSource(file: string, name: string) {
   new File(file).copy(target);
   const snapshot = await createProject([localPath(target.uri)], 'original');
   const { width, height } = snapshot.project.canvas;
-  set({ source: { path: snapshot.path, name: snapshot.project.name, durationUs: projectDuration(snapshot.project), width, height, bytes: target.size ?? 0 }, phase: 'idle' });
+  set({
+    source: {
+      path: snapshot.path,
+      name: snapshot.project.name,
+      durationUs: projectDuration(snapshot.project),
+      width,
+      height,
+      bytes: target.size ?? 0,
+    },
+    phase: 'idle',
+  });
 }
 
 /** The long video is the open project again, after a reel was opened to play or export it. */
@@ -171,7 +181,8 @@ export async function exportReels(reels: Reel[], onProgress: (index: number, pro
     const id = await startJob('export', { path: out, resolution: useSettings.getState().exportResolution, fps: 30 });
     const stopWatching = useEngine.subscribe((s) => onProgress(index, s.jobs[id]?.progress ?? 0));
     const job = await waitJob(id).finally(stopWatching);
-    if (job.error) return job.cancelled ? null : job.error.startsWith('NO_SPACE') ? 'The phone is out of space for this reel.' : message(job.error);
+    if (job.error)
+      return job.cancelled ? null : job.error.startsWith('NO_SPACE') ? 'The phone is out of space for this reel.' : message(job.error);
     if (toAlbum) {
       await Asset.create(`file://${out}`);
       new File(`file://${out}`).delete();

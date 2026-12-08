@@ -32,9 +32,11 @@ type EditorState = {
   cut: string | null;
   /** Clips picked with Select clips; `null` when the timeline is not picking. */
   picked: string[] | null;
+  /** The clip an open dock panel changes while nothing is selected, shown framed on the timeline. */
+  marked: string | null;
 };
 
-export const useEditor = create<EditorState>(() => ({ panel: null, selection: null, cut: null, picked: null }));
+export const useEditor = create<EditorState>(() => ({ panel: null, selection: null, cut: null, picked: null, marked: null }));
 
 /** The panel a selected text opens with: its words with the keyboard up, font, style and the rest. */
 export const TEXT_EDIT = 'textEdit';
@@ -59,10 +61,10 @@ export function clipKind(track: Track): ClipKind {
   return track.id === MAIN_TRACK ? 'video' : 'overlay';
 }
 
-/** Tracks from top to bottom as the timeline shows them: text and pictures above the main track, sound below. */
+/** Tracks from top to bottom as the timeline shows them: captions, pictures over the video, the main track, sound, text. */
 export function displayTracks(project: Project): Track[] {
-  const visual = project.tracks.filter((t) => t.kind !== 'audio').reverse();
-  return [...visual, ...project.tracks.filter((t) => t.kind === 'audio')];
+  const of = (kind: ClipKind) => project.tracks.filter((t) => clipKind(t) === kind).reverse();
+  return [...of('caption'), ...of('overlay'), ...of('video'), ...project.tracks.filter((t) => t.kind === 'audio'), ...of('text')];
 }
 
 export function selected(project: Project | null, selection: Selection | null): { track: Track; clip: Clip; kind: ClipKind } | null {

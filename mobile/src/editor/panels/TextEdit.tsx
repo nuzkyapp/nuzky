@@ -1,6 +1,6 @@
 import { Image } from 'expo-image';
 import { Check } from 'lucide-react-native';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Keyboard, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { edit, message, useEngine } from '../../engine';
@@ -94,7 +94,12 @@ export function TextEditPanel({ project, item }: { project: Project; item: Item 
       <LockNote reason={lock} />
       <ScrollView horizontal keyboardShouldPersistTaps="handled" showsHorizontalScrollIndicator={false} contentContainerStyle={styles.tabs}>
         {TABS.map((t) => (
-          <Pressable key={t.id} accessibilityRole="tab" accessibilityState={{ selected: tab === t.id }} onPress={() => setTab(t.id)} style={styles.tab}>
+          <Pressable
+            key={t.id}
+            accessibilityRole="tab"
+            accessibilityState={{ selected: tab === t.id }}
+            onPress={() => setTab(t.id)}
+            style={styles.tab}>
             <Text style={[styles.tabLabel, tab === t.id && styles.tabLabelOn]}>{t.label}</Text>
             <View style={[styles.underline, tab === t.id && styles.underlineOn]} />
           </Pressable>
@@ -118,7 +123,14 @@ export function TextEditPanel({ project, item }: { project: Project; item: Item 
             ))}
           </View>
         )}
-        {tab === 'animation' && <Animations clipId={clip.id} animIn={clip.animIn?.kind ?? null} animOut={clip.animOut?.kind ?? null} durationUs={clip.durationUs} />}
+        {tab === 'animation' && (
+          <Animations
+            clipId={clip.id}
+            animIn={clip.animIn?.kind ?? null}
+            animOut={clip.animOut?.kind ?? null}
+            durationUs={clip.durationUs}
+          />
+        )}
         {tab === 'position' && (
           <View style={styles.position}>
             <View style={styles.row}>
@@ -141,7 +153,9 @@ export function TextEditPanel({ project, item }: { project: Project; item: Item 
               value={Math.round(content.transform.scale * 100)}
               min={20}
               max={300}
-              onDone={(v, key) => edit([{ type: 'updateClip', clipId: clip.id, transform: { ...content.transform, scale: v / 100 } }], key).catch(fail)}
+              onDone={(v, key) =>
+                edit([{ type: 'updateClip', clipId: clip.id, transform: { ...content.transform, scale: v / 100 } }], key).catch(fail)
+              }
             />
           </View>
         )}
@@ -166,8 +180,13 @@ export function TextEditPanel({ project, item }: { project: Project; item: Item 
 const shortName = (family: string) => family.split(' ')[0];
 
 function Fonts({ style, onPick }: { style: TextStyle; onPick: (family: string) => void }) {
-  const fonts = useFonts();
-  const samples = useSamples(fonts && fonts.map((family) => ['Aa', { fontFamily: family, fontSize: 60, color: '#f2f2f5', bold: true } as TextStyle]), 60);
+  const all = useFonts();
+  const opened = useRef(style.fontFamily ?? 'Inter').current;
+  const fonts = useMemo(() => all && [...all.filter((f) => f === opened), ...all.filter((f) => f !== opened)], [all, opened]);
+  const samples = useSamples(
+    fonts && fonts.map((family) => ['Aa', { fontFamily: family, fontSize: 60, color: '#f2f2f5', bold: true } as TextStyle]),
+    60,
+  );
   const current = style.fontFamily ?? 'Inter';
   return (
     <ScrollView horizontal keyboardShouldPersistTaps="handled" showsHorizontalScrollIndicator={false} contentContainerStyle={styles.list}>
@@ -181,7 +200,11 @@ function Fonts({ style, onPick }: { style: TextStyle; onPick: (family: string) =
             accessibilityState={{ selected: on }}
             onPress={() => onPick(family)}
             style={[styles.font, on && styles.fontOn]}>
-            {samples[i] ? <Image source={{ uri: samples[i] }} cachePolicy="none" contentFit="contain" style={styles.fontSample} /> : <View style={styles.fontSample} />}
+            {samples[i] ? (
+              <Image source={{ uri: samples[i] }} cachePolicy="none" contentFit="contain" style={styles.fontSample} />
+            ) : (
+              <View style={styles.fontSample} />
+            )}
             <Text numberOfLines={1} style={styles.fontName}>
               {shortName(family)}
             </Text>
@@ -204,7 +227,11 @@ function Styles({ project, style, onPick }: { project: Project; style: TextStyle
           accessibilityLabel={`Style ${preset.name}`}
           onPress={() => onPick(presetOver(preset.style, style, canvasUnit(project.canvas)))}
           style={styles.font}>
-          {samples[i] ? <Image source={{ uri: samples[i] }} cachePolicy="none" contentFit="contain" style={styles.fontSample} /> : <View style={styles.fontSample} />}
+          {samples[i] ? (
+            <Image source={{ uri: samples[i] }} cachePolicy="none" contentFit="contain" style={styles.fontSample} />
+          ) : (
+            <View style={styles.fontSample} />
+          )}
           <Text numberOfLines={1} style={styles.fontName}>
             {preset.name}
           </Text>
@@ -214,7 +241,17 @@ function Styles({ project, style, onPick }: { project: Project; style: TextStyle
   );
 }
 
-function Animations({ clipId, animIn, animOut, durationUs }: { clipId: string; animIn: string | null; animOut: string | null; durationUs: number }) {
+function Animations({
+  clipId,
+  animIn,
+  animOut,
+  durationUs,
+}: {
+  clipId: string;
+  animIn: string | null;
+  animOut: string | null;
+  durationUs: number;
+}) {
   const length = Math.min(ANIMATION_US, Math.floor(durationUs / 2));
   const pick = (slot: 'in' | 'out', kind: string | null) =>
     edit([{ type: 'setAnimation', clipId, slot, animation: kind ? { kind, durationUs: length } : null }]).catch(fail);

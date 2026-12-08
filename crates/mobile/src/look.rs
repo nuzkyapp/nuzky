@@ -27,6 +27,14 @@ pub fn presets() -> Result<Value> {
 
 static TEXT: Mutex<Option<TextRenderer>> = Mutex::new(None);
 
+/// The corners of clip `clip_id` as it is drawn at `t_us`, in canvas pixels, or null while it is not on screen.
+pub fn bounds(project: &Project, clip_id: &str, t_us: i64) -> Value {
+    let mut text = TEXT.lock().unwrap();
+    let text = text.get_or_insert_with(TextRenderer::new);
+    let found = nuzky_engine::render::layer_bounds(project, t_us, text).into_iter().find(|(id, ..)| id == clip_id);
+    json!(found.map(|(_, corners, _)| corners))
+}
+
 pub fn fonts() -> Value {
     json!(TEXT.lock().unwrap().get_or_insert_with(TextRenderer::new).font_families())
 }

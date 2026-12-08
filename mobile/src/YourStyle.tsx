@@ -71,7 +71,13 @@ export function YourStyle({ bottom, onTalk }: { bottom: number; onTalk?: () => v
 
   const removeRule = (title: string, summary: string) =>
     ActionSheetIOS.showActionSheetWithOptions(
-      { title: summary, options: ['Remove from my style', 'Cancel'], destructiveButtonIndex: 0, cancelButtonIndex: 1, userInterfaceStyle: 'dark' },
+      {
+        title: summary,
+        options: ['Remove from my style', 'Cancel'],
+        destructiveButtonIndex: 0,
+        cancelButtonIndex: 1,
+        userInterfaceStyle: 'dark',
+      },
       (i) => i === 0 && act({ type: 'remove', title }),
     );
 
@@ -147,13 +153,28 @@ function SuggestionCard({ s, busy }: { s: Suggestion; busy: boolean }) {
       </Text>
       <View style={styles.buttons}>
         <CardButton label="Not my style" disabled={busy} onPress={() => act({ type: 'reject', title: s.title })} />
-        <CardButton label="Add to my style" prominent disabled={busy} onPress={() => act({ type: 'accept', titles: [s.title], seen: [s.text] })} />
+        <CardButton
+          label="Add to my style"
+          prominent
+          disabled={busy}
+          onPress={() => act({ type: 'accept', titles: [s.title], seen: [s.text] })}
+        />
       </View>
     </View>
   );
 }
 
-function CardButton({ label, prominent, disabled, onPress }: { label: string; prominent?: boolean; disabled: boolean; onPress: () => void }) {
+function CardButton({
+  label,
+  prominent,
+  disabled,
+  onPress,
+}: {
+  label: string;
+  prominent?: boolean;
+  disabled: boolean;
+  onPress: () => void;
+}) {
   return (
     <Pressable
       accessibilityRole="button"
@@ -165,7 +186,19 @@ function CardButton({ label, prominent, disabled, onPress }: { label: string; pr
   );
 }
 
-function RuleRow({ Icon, label, value, last, onPress }: { Icon: LucideIcon; label: string; value?: string; last?: boolean; onPress: () => void }) {
+function RuleRow({
+  Icon,
+  label,
+  value,
+  last,
+  onPress,
+}: {
+  Icon: LucideIcon;
+  label: string;
+  value?: string;
+  last?: boolean;
+  onPress: () => void;
+}) {
   return (
     <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={onPress} style={[styles.row, !last && styles.rowLine]}>
       <Icon size={18} color={color.muted} />
@@ -191,7 +224,15 @@ const styles = StyleSheet.create({
   section: { gap: 8 },
   sectionHead: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   sectionTitle: { color: color.fg, fontFamily: font.semibold, fontSize: 13 },
-  count: { height: 20, minWidth: 20, borderRadius: 10, paddingHorizontal: 7, backgroundColor: color.accent, alignItems: 'center', justifyContent: 'center' },
+  count: {
+    height: 20,
+    minWidth: 20,
+    borderRadius: 10,
+    paddingHorizontal: 7,
+    backgroundColor: color.accent,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   countLabel: { color: '#000', fontFamily: font.bold, fontSize: 11 },
   card: { backgroundColor: color.panel, borderRadius: 14, padding: 14, gap: 10 },
   cardTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
@@ -210,6 +251,14 @@ const styles = StyleSheet.create({
   rowLine: { borderBottomWidth: 1, borderBottomColor: '#ffffff0d' },
   rowLabel: { flex: 1, color: color.fg, fontFamily: font.regular, fontSize: 14 },
   rowValue: { maxWidth: '50%', color: color.muted, fontFamily: font.regular, fontSize: 13 },
-  talk: { height: 46, borderRadius: 14, backgroundColor: color.raised, flexDirection: 'row', gap: 8, alignItems: 'center', justifyContent: 'center' },
+  talk: {
+    height: 46,
+    borderRadius: 14,
+    backgroundColor: color.raised,
+    flexDirection: 'row',
+    gap: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   talkLabel: { color: color.fg, fontFamily: font.semibold, fontSize: 13 },
 });

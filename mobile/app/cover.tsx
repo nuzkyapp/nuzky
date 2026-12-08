@@ -52,7 +52,12 @@ function newText(format: ThumbnailFormat, preset: CoverPreset, wide: boolean): T
   const k = format === 'youtube_16x9' ? 2 / 3 : 1;
   return {
     text: 'YOUR HOOK',
-    style: { ...preset.style, fontSize: Math.round(preset.style.fontSize * k), strokeWidth: preset.style.strokeWidth * k, ...(wide ? { maxWidth: WIDE_TEXT.maxWidth } : {}) },
+    style: {
+      ...preset.style,
+      fontSize: Math.round(preset.style.fontSize * k),
+      strokeWidth: preset.style.strokeWidth * k,
+      ...(wide ? { maxWidth: WIDE_TEXT.maxWidth } : {}),
+    },
     transform: { ...FLAT, ...(wide ? { x: WIDE_TEXT.x, y: WIDE_TEXT.y } : { y: format === 'youtube_16x9' ? -0.2 : 0.12 }) },
     behind: false,
   };
@@ -139,7 +144,10 @@ export default function Cover() {
     if (!draft) return;
     let live = true;
     const timer = setTimeout(() => {
-      call<{ path: string; width: number; height: number; maskMissing: boolean }>('cover', { thumbnail: draft, width: draft.format === 'cover_9x16' ? 720 : 960 }).then(
+      call<{ path: string; width: number; height: number; maskMissing: boolean }>('cover', {
+        thumbnail: draft,
+        width: draft.format === 'cover_9x16' ? 720 : 960,
+      }).then(
         (r) => {
           if (!live) return;
           setPicture({ uri: `file://${r.path}`, width: r.width, height: r.height });
@@ -160,7 +168,8 @@ export default function Cover() {
   const wide = format === 'youtube_16x9' && vertical(project);
   const change = (next: Partial<Thumbnail>) => setDrafts((d) => ({ ...d, [format]: { ...draft, ...next } }));
   const text = draft.texts[selected] ?? null;
-  const changeText = (next: Partial<ThumbnailText>) => change({ texts: draft.texts.map((t, i) => (i === selected ? { ...t, ...next } : t)) });
+  const changeText = (next: Partial<ThumbnailText>) =>
+    change({ texts: draft.texts.map((t, i) => (i === selected ? { ...t, ...next } : t)) });
   const addText = () => {
     const outlined = covers.find((p) => p.name === 'Outlined') ?? covers[0];
     if (!outlined) return;
@@ -184,7 +193,10 @@ export default function Cover() {
       const good = found.filter((c) => c.score >= (found[0]?.score ?? 0) * 0.4);
       if (epoch) picked = { epoch, picks: good };
       setPicks(good);
-      if (good[0]) setDrafts((d) => ((d[format] ?? draft).timeUs === from ? { ...d, [format]: { ...(d[format] ?? draft), timeUs: good[0].timeUs } } : d));
+      if (good[0])
+        setDrafts((d) =>
+          (d[format] ?? draft).timeUs === from ? { ...d, [format]: { ...(d[format] ?? draft), timeUs: good[0].timeUs } } : d,
+        );
     } catch (e) {
       setError(message(e));
     }
@@ -233,7 +245,11 @@ export default function Cover() {
               {running(maskJob) && (
                 <View style={styles.pill}>
                   <Text style={styles.pillLabel}>{maskJob?.phase ?? 'Finding the person'}</Text>
-                  <Pressable accessibilityRole="button" accessibilityLabel="Stop finding the person" hitSlop={8} onPress={() => stop(maskJob)}>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Stop finding the person"
+                    hitSlop={8}
+                    onPress={() => stop(maskJob)}>
                     <Text style={styles.pillStop}>Stop</Text>
                   </Pressable>
                 </View>
@@ -261,9 +277,18 @@ export default function Cover() {
         <LockNote reason={lock} />
         {tool === 'text' ? (
           <View style={styles.section} pointerEvents={lock ? 'none' : 'auto'}>
-            <ScrollView horizontal keyboardShouldPersistTaps="handled" showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chips}>
+            <ScrollView
+              horizontal
+              keyboardShouldPersistTaps="handled"
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.chips}>
               {draft.texts.map((t, i) => (
-                <Pressable key={i} accessibilityRole="button" accessibilityState={{ selected: i === selected }} onPress={() => setSelected(i)} style={[styles.chip, i === selected && styles.chipOn]}>
+                <Pressable
+                  key={i}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: i === selected }}
+                  onPress={() => setSelected(i)}
+                  style={[styles.chip, i === selected && styles.chipOn]}>
                   <Text numberOfLines={1} style={[styles.chipLabel, i === selected && { color: color.accent }]}>
                     {t.text || 'Text'}
                   </Text>
@@ -283,7 +308,11 @@ export default function Cover() {
                   selectionColor={color.accent}
                   style={styles.field}
                 />
-                <ScrollView horizontal keyboardShouldPersistTaps="handled" showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chips}>
+                <ScrollView
+                  horizontal
+                  keyboardShouldPersistTaps="handled"
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={styles.chips}>
                   {covers.map((p) => (
                     <Pressable
                       key={p.name}
@@ -332,8 +361,20 @@ export default function Cover() {
                 </Pressable>
               ))}
             </View>
-            <SliderRow label="Blur" value={Math.round(draft.background.blur * 100)} min={0} max={100} onDone={(v) => change({ background: { ...draft.background, blur: v / 100 } })} />
-            <SliderRow label="Dim" value={Math.round(draft.background.dim * 100)} min={0} max={100} onDone={(v) => change({ background: { ...draft.background, dim: v / 100 } })} />
+            <SliderRow
+              label="Blur"
+              value={Math.round(draft.background.blur * 100)}
+              min={0}
+              max={100}
+              onDone={(v) => change({ background: { ...draft.background, blur: v / 100 } })}
+            />
+            <SliderRow
+              label="Dim"
+              value={Math.round(draft.background.dim * 100)}
+              min={0}
+              max={100}
+              onDone={(v) => change({ background: { ...draft.background, dim: v / 100 } })}
+            />
             <View style={styles.frameHead}>
               <Text style={styles.option}>Line around person</Text>
               <Toggle
@@ -355,7 +396,13 @@ export default function Cover() {
               onStartShouldSetResponder={() => !lock}
               onResponderGrant={pickAt}
               onResponderMove={pickAt}>
-              {shown.map((uri, i) => (uri ? <Image key={i} source={{ uri: `file://${uri}` }} contentFit="cover" style={styles.stripTile} /> : <View key={i} style={styles.stripTile} />))}
+              {shown.map((uri, i) =>
+                uri ? (
+                  <Image key={i} source={{ uri: `file://${uri}` }} contentFit="cover" style={styles.stripTile} />
+                ) : (
+                  <View key={i} style={styles.stripTile} />
+                ),
+              )}
               <View pointerEvents="none" style={[styles.pick, { width: pickWidth, left: share * (strip - pickWidth) }]} />
             </View>
             <View style={styles.picks}>
@@ -382,7 +429,11 @@ export default function Cover() {
                       <Image
                         source={{ uri: `file://${c.still}` }}
                         contentFit="cover"
-                        style={[styles.pickThumb, { aspectRatio: project.canvas.width / project.canvas.height }, c.timeUs === draft.timeUs && styles.pickThumbOn]}
+                        style={[
+                          styles.pickThumb,
+                          { aspectRatio: project.canvas.width / project.canvas.height },
+                          c.timeUs === draft.timeUs && styles.pickThumbOn,
+                        ]}
                       />
                     </Pressable>
                   ))}
@@ -397,8 +448,18 @@ export default function Cover() {
         )}
       </View>
       <View style={[styles.toolbar, { paddingBottom: Math.max(insets.bottom, 8) }]}>
-        <ToolButton Icon={Type} label="Text" on={tool === 'text'} onPress={() => (draft.texts.length ? setTool(tool === 'text' ? null : 'text') : addText())} />
-        <ToolButton Icon={PaintBucket} label="Background" on={tool === 'background'} onPress={() => setTool(tool === 'background' ? null : 'background')} />
+        <ToolButton
+          Icon={Type}
+          label="Text"
+          on={tool === 'text'}
+          onPress={() => (draft.texts.length ? setTool(tool === 'text' ? null : 'text') : addText())}
+        />
+        <ToolButton
+          Icon={PaintBucket}
+          label="Background"
+          on={tool === 'background'}
+          onPress={() => setTool(tool === 'background' ? null : 'background')}
+        />
       </View>
     </View>
   );
@@ -421,7 +482,15 @@ const styles = StyleSheet.create({
   saveLabel: { color: '#fff', fontFamily: font.semibold, fontSize: 13 },
   stage: { flex: 1, backgroundColor: '#000', padding: 12, alignItems: 'center', justifyContent: 'center' },
   person: { position: 'absolute', left: 10, bottom: 12, gap: 6, alignItems: 'flex-start' },
-  pill: { height: 26, borderRadius: 13, paddingHorizontal: 10, gap: 6, flexDirection: 'row', alignItems: 'center', backgroundColor: '#1c1c20d0' },
+  pill: {
+    height: 26,
+    borderRadius: 13,
+    paddingHorizontal: 10,
+    gap: 6,
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#1c1c20d0',
+  },
   pillLabel: { color: color.fg, fontFamily: font.medium, fontSize: 11 },
   pillStop: { color: color.accent, fontFamily: font.semibold, fontSize: 11 },
   mini: { width: 26, height: 16, borderRadius: 8, padding: 2, backgroundColor: color.raised },
@@ -432,8 +501,24 @@ const styles = StyleSheet.create({
   pickThumb: { height: 48, borderRadius: 6, borderWidth: 2, borderColor: 'transparent', backgroundColor: color.raised },
   pickThumbOn: { borderColor: '#fff' },
   option: { color: color.fg, fontFamily: font.regular, fontSize: 13 },
-  error: { position: 'absolute', bottom: 12, left: 16, right: 16, color: color.muted, fontFamily: font.regular, fontSize: 12, textAlign: 'center' },
-  panel: { backgroundColor: color.panel, borderTopWidth: 1, borderTopColor: color.hairline, paddingTop: 12, paddingHorizontal: 16, gap: 12 },
+  error: {
+    position: 'absolute',
+    bottom: 12,
+    left: 16,
+    right: 16,
+    color: color.muted,
+    fontFamily: font.regular,
+    fontSize: 12,
+    textAlign: 'center',
+  },
+  panel: {
+    backgroundColor: color.panel,
+    borderTopWidth: 1,
+    borderTopColor: color.hairline,
+    paddingTop: 12,
+    paddingHorizontal: 16,
+    gap: 12,
+  },
   section: { gap: 12 },
   heading: { color: color.fg, fontFamily: font.semibold, fontSize: 13 },
   frameHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
@@ -442,10 +527,26 @@ const styles = StyleSheet.create({
   stripTile: { flex: 1, height: 44, backgroundColor: color.raised },
   pick: { position: 'absolute', top: 0, height: 44, borderRadius: 6, borderWidth: 2, borderColor: '#fff' },
   chips: { gap: 8 },
-  chip: { height: 32, minWidth: 32, paddingHorizontal: 12, borderRadius: 16, backgroundColor: color.raised, justifyContent: 'center', alignItems: 'center' },
+  chip: {
+    height: 32,
+    minWidth: 32,
+    paddingHorizontal: 12,
+    borderRadius: 16,
+    backgroundColor: color.raised,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
   chipOn: { backgroundColor: '#2997ff26' },
   chipLabel: { color: color.fg, fontFamily: font.medium, fontSize: 12, maxWidth: 140 },
-  field: { height: 38, borderRadius: 10, backgroundColor: color.raised, paddingHorizontal: 12, color: color.fg, fontFamily: font.regular, fontSize: 15 },
+  field: {
+    height: 38,
+    borderRadius: 10,
+    backgroundColor: color.raised,
+    paddingHorizontal: 12,
+    color: color.fg,
+    fontFamily: font.regular,
+    fontSize: 15,
+  },
   swatches: { flexDirection: 'row', gap: 8 },
   swatch: { width: 36, height: 36, borderRadius: 18, borderWidth: 2, borderColor: 'transparent', padding: 3 },
   swatchOn: { borderColor: color.accent },

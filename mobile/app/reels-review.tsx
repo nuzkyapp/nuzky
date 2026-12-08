@@ -13,7 +13,9 @@ const STRIP = 7;
 
 /** Draws a picture of a reel's project, which does not have to be open. */
 const still = (reel: Reel, tUs: number, width: number, height: number) =>
-  call<string>('projectFrame', { path: reel.path, tUs: Math.round(tUs), width: width & ~1, height: height & ~1 }).then((p) => `file://${p}`);
+  call<string>('projectFrame', { path: reel.path, tUs: Math.round(tUs), width: width & ~1, height: height & ~1 }).then(
+    (p) => `file://${p}`,
+  );
 
 /** The reels just made: swipe through them, play them, open one in the editor, export one or all. */
 export default function ReelsReview() {
@@ -98,7 +100,9 @@ export default function ReelsReview() {
 
   if (!reel) return <View style={styles.screen} />;
   const busy = exporting !== null;
-  const exportLabel = exporting ? `${exporting.of > 1 ? `${exporting.index + 1} of ${exporting.of} · ` : ''}${Math.round(exporting.progress * 100)}%` : 'Export';
+  const exportLabel = exporting
+    ? `${exporting.of > 1 ? `${exporting.index + 1} of ${exporting.of} · ` : ''}${Math.round(exporting.progress * 100)}%`
+    : 'Export';
 
   return (
     <SafeAreaView edges={['top']} style={styles.screen}>
@@ -114,7 +118,11 @@ export default function ReelsReview() {
             {reel.title} · {time(reel.durationUs)}
           </Text>
         </View>
-        <Pressable accessibilityRole="button" disabled={busy} onPress={() => exportSome(reels)} style={[styles.exportAll, busy && styles.dim]}>
+        <Pressable
+          accessibilityRole="button"
+          disabled={busy}
+          onPress={() => exportSome(reels)}
+          style={[styles.exportAll, busy && styles.dim]}>
           <Text style={styles.exportAllLabel}>Export all</Text>
         </Pressable>
       </View>
@@ -135,7 +143,12 @@ export default function ReelsReview() {
               const current = i === index;
               return (
                 <View style={{ width: cardW, height: cardH, transform: [{ scale: current ? 1 : 0.9 }], opacity: current ? 1 : 0.35 }}>
-                  <Pressable accessibilityRole="button" accessibilityLabel={`Play ${item.title}`} disabled={!current || busy} onPress={togglePlay} style={styles.card}>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={`Play ${item.title}`}
+                    disabled={!current || busy}
+                    onPress={togglePlay}
+                    style={styles.card}>
                     {stills[item.path] && <Image source={{ uri: stills[item.path] }} style={StyleSheet.absoluteFill} />}
                     {current && live === item.path && (
                       <Preview
@@ -149,7 +162,11 @@ export default function ReelsReview() {
                     )}
                     {current && (
                       <View style={styles.playPill}>
-                        {live === item.path && playing ? <Pause size={16} color={color.fg} fill={color.fg} /> : <Play size={16} color={color.fg} />}
+                        {live === item.path && playing ? (
+                          <Pause size={16} color={color.fg} fill={color.fg} />
+                        ) : (
+                          <Play size={16} color={color.fg} />
+                        )}
                       </View>
                     )}
                   </Pressable>

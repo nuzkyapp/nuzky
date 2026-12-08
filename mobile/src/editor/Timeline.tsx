@@ -58,8 +58,6 @@ export function Timeline({ project, thumbs, bottomInset, compact, onSeek, onScru
   const x = (us: number) => half + (us / 1e6) * PX_PER_SECOND;
   const tracks = displayTracks(project);
   const seconds = Array.from({ length: Math.floor(durationUs / 2e6) + 1 }, (_, i) => i * 2);
-  const hasAudio = tracks.some((t) => t.kind === 'audio');
-  const hasText = tracks.some((t) => t.kind === 'text' && clipKind(t) === 'text');
 
   useEffect(() => {
     const follow = (tUs: number) => {
@@ -101,7 +99,7 @@ export function Timeline({ project, thumbs, bottomInset, compact, onSeek, onScru
           {!compact && (
             <View style={styles.ruler}>
               {seconds.map((s) => (
-                <Text key={s} style={[styles.tick, { left: x(s * 1e6) - 4 }]}>
+                <Text key={s} style={[styles.tick, { left: x(s * 1e6) + 4 }]}>
                   {time(s * 1e6)}
                 </Text>
               ))}
@@ -119,10 +117,8 @@ export function Timeline({ project, thumbs, bottomInset, compact, onSeek, onScru
               onTrimming={setTrimming}
             />
           ))}
-          {!compact && !hasAudio && (
-            <Ghost left={x(0)} icon={<Music size={11} color={color.muted} />} label="Add sound" onPress={() => router.push('/sounds')} />
-          )}
-          {!compact && !hasText && <Ghost left={x(0)} icon={<Type size={11} color={color.muted} />} label="Add text" />}
+          {!compact && <Ghost left={x(0)} label="Add sound" onPress={() => router.push('/sounds')} />}
+          {!compact && <Ghost left={x(0)} label="Add text" onPress={() => openPanel('text')} />}
         </Pressable>
       </ScrollView>
       <View pointerEvents="none" style={[styles.playhead, { left: half - 1, bottom: bottomInset }]} />
@@ -214,6 +210,7 @@ function Lane({
   const kind = clipKind(track);
   const lock = useLock();
   const picked = useEditor((s) => s.picked);
+  const marked = useEditor((s) => s.marked);
   const cut = useEditor((s) => s.cut);
   const [trim, setTrim] = useState<Trim | null>(null);
   const place = (clip: Clip) => (trim?.clipId === clip.id ? trimmed(clip, project, trim) : clip);
@@ -282,7 +279,7 @@ function Lane({
             left={x(at.startUs)}
             width={width(at.durationUs)}
             thumbs={kind === 'video' ? thumbs : []}
-            selected={clip.id === selectedClip || !!picked?.includes(clip.id)}
+            selected={clip.id === selectedClip || clip.id === marked || !!picked?.includes(clip.id)}
             handles={clip.id === selectedClip}
             onPress={() => press(clip)}
           />
@@ -385,7 +382,7 @@ function ClipView({
         </View>
       )}
       {kind !== 'audio' && kind !== 'overlay' && (kind !== 'video' || !thumbs.length) && w > 34 && label !== '' && (
-        <Text numberOfLines={1} style={styles.clipLabel}>
+        <Text numberOfLines={1} style={[styles.clipLabel, handles && w >= NARROW && styles.clipLabelOn]}>
           {label}
         </Text>
       )}
@@ -410,11 +407,11 @@ function ClipIcon({ kind, project, clip }: { kind: ClipKind; project: Project; c
   return video ? <Film size={11} color={color.fg} /> : <ImageIcon size={11} color={color.fg} />;
 }
 
-function Ghost({ left, icon, label, onPress }: { left: number; icon: React.ReactNode; label: string; onPress?: () => void }) {
+function Ghost({ left, label, onPress }: { left: number; label: string; onPress: () => void }) {
   return (
     <View style={[styles.lane, { height: 24 }]}>
-      <Pressable accessibilityRole="button" disabled={!onPress} onPress={onPress} style={[styles.ghost, { left }]}>
-        {icon}
+      <Pressable accessibilityRole="button" onPress={onPress} style={[styles.ghost, { left }]}>
+        <Plus size={11} color={color.muted} />
         <Text style={styles.ghostLabel}>{label}</Text>
       </Pressable>
     </View>
@@ -461,6 +458,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#000000b3',
   },
   badgeLabel: { color: color.fg, fontFamily: font.semibold, fontSize: 10 },
+  clipLabelOn: { paddingLeft: 16 },
   clipLabel: { color: color.fg, fontFamily: font.medium, fontSize: 11, paddingHorizontal: 6 },
   clipBody: { flex: 1, paddingHorizontal: 6, gap: 3 },
   clipBodyOn: { paddingHorizontal: 12 },

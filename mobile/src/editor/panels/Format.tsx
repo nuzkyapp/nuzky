@@ -42,7 +42,8 @@ function original(project: Project): Size | null {
   return asset && asset.width > 0 && asset.height > 0 ? { width: asset.width, height: asset.height } : null;
 }
 
-export const formatLabel = (canvas: Size) => FORMATS.find((f) => f.ratio && sameRatio(f.ratio, canvas))?.label ?? `${canvas.width}×${canvas.height}`;
+export const formatLabel = (canvas: Size) =>
+  FORMATS.find((f) => f.ratio && sameRatio(f.ratio, canvas))?.label ?? `${canvas.width}×${canvas.height}`;
 
 const fail = (e: unknown) => useEngine.setState({ error: message(e) });
 
@@ -61,7 +62,11 @@ async function follow(size: Size, cellular: boolean) {
     const { width, height } = project.canvas;
     const revision: number | null = job.result.revision;
     useReframe.setState({
-      made: { epoch, revision: revision ?? useEngine.getState().snapshot?.revision ?? 0, from: revision === null ? null : { width, height } },
+      made: {
+        epoch,
+        revision: revision ?? useEngine.getState().snapshot?.revision ?? 0,
+        from: revision === null ? null : { width, height },
+      },
     });
   } catch (e) {
     fail(e);
@@ -150,18 +155,29 @@ export function FormatTool({ project }: { project: Project }) {
           <View style={styles.reframeText}>
             <Text style={styles.reframeTitle}>Reframe</Text>
             <Text style={styles.reframeDetail}>
-              {following ? `${job.phase ?? 'Following the face'} · ${Math.round((job.progress ?? 0) * 100)} %` : "Follows the speaker's face in every clip"}
+              {following
+                ? `${job.phase ?? 'Following the face'} · ${Math.round((job.progress ?? 0) * 100)} %`
+                : "Follows the speaker's face in every clip"}
             </Text>
           </View>
           {following ? (
-            <Pressable accessibilityRole="button" accessibilityLabel="Stop reframing" hitSlop={8} onPress={() => call('cancel', { id: job.id }).catch(fail)}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Stop reframing"
+              hitSlop={8}
+              onPress={() => call('cancel', { id: job.id }).catch(fail)}>
               <Text style={styles.stop}>Stop</Text>
             </Pressable>
           ) : (
             <Toggle label="Reframe" value={reframe} onChange={(on) => (on ? follow(canvas, cellular) : unfollow().catch(fail))} />
           )}
         </View>
-        <Pressable accessibilityRole="button" accessibilityLabel="Empty space" disabled={following} onPress={emptySpace} style={styles.option}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Empty space"
+          disabled={following}
+          onPress={emptySpace}
+          style={styles.option}>
           <Text style={styles.optionLabel}>Empty space</Text>
           <View style={styles.value}>
             <Text style={styles.valueLabel}>{blur ? 'Blur' : 'Black'}</Text>

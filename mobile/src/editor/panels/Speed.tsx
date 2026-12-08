@@ -10,7 +10,7 @@ import { ToolPanel } from '../ToolPanel';
 import { Slider } from './Slider';
 
 const [LOW, HIGH] = [Math.log10(0.25), 1];
-const TICKS = ['0.25×', '0.5×', '1×', '2×', '5×', '10×'];
+const TICKS = [0.25, 0.5, 1, 2, 5, 10];
 
 const toSpeed = (v: number) => {
   const speed = Math.max(0.25, Math.round(10 ** (LOW + v * (HIGH - LOW)) * 20) / 20);
@@ -33,7 +33,10 @@ export function SpeedPanel({ project, item }: { project: Project; item: Item }) 
     edit([{ type: 'updateClip', clipId: item.clip.id, ...cmd }]).catch((e) => useEngine.setState({ error: message(e) }));
 
   return (
-    <ToolPanel title="Speed" detail={`${times(speed)}  ·  ${seconds(sourceUs)} → ${seconds(sourceUs / speed)}`} done={false}>
+    <ToolPanel
+      title="Speed"
+      detail={speed === 1 ? `1×  ·  ${seconds(sourceUs)}` : `${times(speed)}  ·  ${seconds(sourceUs)} → ${seconds(sourceUs / speed)}`}
+      done={false}>
       <View style={styles.slider}>
         <Slider
           label="Speed"
@@ -43,9 +46,18 @@ export function SpeedPanel({ project, item }: { project: Project; item: Item }) 
           onDone={(v) => toSpeed(v) !== saved && run({ speed: toSpeed(v) })}
         />
         <View style={styles.ticks}>
-          {TICKS.map((tick) => (
-            <Text key={tick} style={styles.tick}>
-              {tick}
+          {TICKS.map((tick, i) => (
+            <Text
+              key={tick}
+              style={[
+                styles.tick,
+                i === 0
+                  ? { left: 0 }
+                  : i === TICKS.length - 1
+                    ? { right: 0 }
+                    : { left: `${toValue(tick) * 100}%`, width: 40, marginLeft: -20, textAlign: 'center' },
+              ]}>
+              {tick}×
             </Text>
           ))}
         </View>
@@ -67,8 +79,8 @@ export function SpeedPanel({ project, item }: { project: Project; item: Item }) 
 
 const styles = StyleSheet.create({
   slider: { gap: 6 },
-  ticks: { flexDirection: 'row', justifyContent: 'space-between' },
-  tick: { color: color.muted, fontFamily: font.regular, fontSize: 11 },
+  ticks: { height: 14 },
+  tick: { position: 'absolute', color: color.muted, fontFamily: font.regular, fontSize: 11 },
   row: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   label: { color: color.fg, fontFamily: font.regular, fontSize: 13 },
 });

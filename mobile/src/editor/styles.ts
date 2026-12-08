@@ -22,7 +22,11 @@ const usePresetStore = create<{ presets: Presets | null; fonts: string[] | null 
 export function usePresets() {
   const presets = usePresetStore((s) => s.presets);
   useEffect(() => {
-    if (!presets) call<Presets>('presets').then((p) => usePresetStore.setState({ presets: p }), () => {});
+    if (!presets)
+      call<Presets>('presets').then(
+        (p) => usePresetStore.setState({ presets: p }),
+        () => {},
+      );
   }, []);
   return presets;
 }
@@ -31,7 +35,11 @@ export function usePresets() {
 export function useFonts() {
   const fonts = usePresetStore((s) => s.fonts);
   useEffect(() => {
-    if (!fonts) call<string[]>('fonts').then((f) => usePresetStore.setState({ fonts: f }), () => {});
+    if (!fonts)
+      call<string[]>('fonts').then(
+        (f) => usePresetStore.setState({ fonts: f }),
+        () => {},
+      );
   }, []);
   return fonts;
 }
@@ -59,12 +67,22 @@ export const canvasUnit = (canvas: { width: number; height: number }) => Math.mi
 
 export function scaleStyle(style: TextStyle, k: number): TextStyle {
   if (k === 1) return style;
-  return { ...style, fontSize: style.fontSize * k, strokeWidth: style.strokeWidth * k, maxWidth: style.maxWidth == null ? style.maxWidth : style.maxWidth * k };
+  return {
+    ...style,
+    fontSize: style.fontSize * k,
+    strokeWidth: style.strokeWidth * k,
+    maxWidth: style.maxWidth == null ? style.maxWidth : style.maxWidth * k,
+  };
 }
 
 /** `preset` over `style`, as the desktop applies it: a preset without a font or case keeps the text's, and where it wraps. */
 export function presetOver(preset: TextStyle, style: TextStyle, unit: number): TextStyle {
-  return { ...scaleStyle(preset, unit), fontFamily: preset.fontFamily ?? style.fontFamily, letterCase: preset.letterCase ?? style.letterCase, maxWidth: style.maxWidth };
+  return {
+    ...scaleStyle(preset, unit),
+    fontFamily: preset.fontFamily ?? style.fontFamily,
+    letterCase: preset.letterCase ?? style.letterCase,
+    maxWidth: style.maxWidth,
+  };
 }
 
 export const ANIMATIONS: { kind: Animation['kind']; label: string; textOnly?: boolean }[] = [

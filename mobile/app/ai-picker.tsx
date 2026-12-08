@@ -38,7 +38,11 @@ export default function AiPicker() {
     const pick = (i: number) => i < models.length && setSettings({ aiModel: models[i].slug });
     if (Platform.OS === 'ios')
       ActionSheetIOS.showActionSheetWithOptions({ options: [...labels, 'Cancel'], cancelButtonIndex: labels.length, title: 'Model' }, pick);
-    else Alert.alert('Model', undefined, [...labels.map((text, i) => ({ text, onPress: () => pick(i) })), { text: 'Cancel', style: 'cancel' }]);
+    else
+      Alert.alert('Model', undefined, [
+        ...labels.map((text, i) => ({ text, onPress: () => pick(i) })),
+        { text: 'Cancel', style: 'cancel' },
+      ]);
   };
 
   const detail =

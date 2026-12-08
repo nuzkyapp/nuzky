@@ -184,7 +184,7 @@ const styles = StyleSheet.create({
   group: { gap: 8 },
   groupTitle: { color: color.muted, fontFamily: font.semibold, fontSize: 13 },
   rows: { backgroundColor: color.panel, borderRadius: 14, overflow: 'hidden' },
-  divider: { height: StyleSheet.hairlineWidth, backgroundColor: '#ffffff17', marginLeft: 14 },
+  divider: { height: StyleSheet.hairlineWidth, backgroundColor: '#ffffff17' },
   row: { minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14 },
   rowTall: { minHeight: 58, paddingVertical: 8 },
   rowText: { flex: 1, gap: 2 },

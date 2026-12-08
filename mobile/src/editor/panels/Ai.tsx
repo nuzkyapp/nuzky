@@ -1,10 +1,34 @@
 import { useRouter } from 'expo-router';
 import { ArrowUp, ChevronDown, CircleCheck, CircleSlash, CircleX, Sparkles, Square, WifiOff } from 'lucide-react-native';
 import { useEffect, useRef, useState, type ComponentRef, type ReactNode } from 'react';
-import { ActivityIndicator, Alert, Keyboard, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
+import {
+  ActivityIndicator,
+  Alert,
+  Keyboard,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+  useWindowDimensions,
+} from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { choose, followProject, loadModels, loadStatus, planReady, send, signIn, stop, useAi, type AiAbout, type ChatItem, type Step } from '../../ai';
+import {
+  choose,
+  followProject,
+  loadModels,
+  loadStatus,
+  planReady,
+  send,
+  signIn,
+  stop,
+  useAi,
+  type AiAbout,
+  type ChatItem,
+  type Step,
+} from '../../ai';
 import { message, useEngine } from '../../engine';
 import { Glass } from '../../Glass';
 import { useOnline, useSettings } from '../../settings';
@@ -67,7 +91,11 @@ export function AiPanel({ about = 'project', onClose, header }: { about?: AiAbou
   const models = useAi((s) => s.models);
   const modelsError = useAi((s) => s.modelsError);
   const model = useSettings((s) => s.aiModel);
-  const job = useEngine((s) => Object.values(s.jobs).filter((j) => j.id.startsWith('agent:') && !j.done).at(-1));
+  const job = useEngine((s) =>
+    Object.values(s.jobs)
+      .filter((j) => j.id.startsWith('agent:') && !j.done)
+      .at(-1),
+  );
   const [draft, setDraft] = useState('');
   const [signingIn, setSigningIn] = useState(false);
   const thread = useRef<ComponentRef<typeof ScrollView>>(null);
@@ -100,22 +128,26 @@ export function AiPanel({ about = 'project', onClose, header }: { about?: AiAbou
   const body = (
     <View style={header ? styles.flex : { height, width: liquidGlass ? window.width - 16 : window.width }}>
       {header ?? (
-      <View style={styles.head}>
-        <Sparkles size={16} color={color.accent} />
-        <Text style={styles.title}>AI</Text>
-        <View style={styles.spacer} />
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Choose who edits"
-          onPress={() => router.push('/ai-picker')}
-          style={[styles.picker, !online && styles.dim]}>
-          <Text style={styles.pickerLabel}>ChatGPT</Text>
-          <ChevronDown size={12} color={color.muted} />
-        </Pressable>
-        <Pressable accessibilityRole="button" accessibilityLabel="Close AI" onPress={() => (onClose ? onClose() : openPanel(null))} style={styles.close}>
-          <ChevronDown size={16} color={color.muted} />
-        </Pressable>
-      </View>
+        <View style={styles.head}>
+          <Sparkles size={16} color={color.accent} />
+          <Text style={styles.title}>AI</Text>
+          <View style={styles.spacer} />
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Choose who edits"
+            onPress={() => router.push('/ai-picker')}
+            style={[styles.picker, !online && styles.dim]}>
+            <Text style={styles.pickerLabel}>ChatGPT</Text>
+            <ChevronDown size={12} color={color.muted} />
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Close AI"
+            onPress={() => (onClose ? onClose() : openPanel(null))}
+            style={styles.close}>
+            <ChevronDown size={16} color={color.muted} />
+          </Pressable>
+        </View>
       )}
       {!online && (
         <View style={styles.offline}>
@@ -166,10 +198,7 @@ export function AiPanel({ about = 'project', onClose, header }: { about?: AiAbou
           </ScrollView>
         )}
         <View
-          style={[
-            styles.composerWrap,
-            { paddingBottom: header ? keyboard + 14 : keyboard ? 10 : liquidGlass ? 14 : insets.bottom + 8 },
-          ]}>
+          style={[styles.composerWrap, { paddingBottom: header ? keyboard + 14 : keyboard ? 10 : liquidGlass ? 14 : insets.bottom + 8 }]}>
           <View style={[styles.composer, !ready && styles.dim]}>
             <TextInput
               value={draft}
@@ -243,7 +272,14 @@ function Item({ item, about, onRetry }: { item: ChatItem; about: AiAbout; onRetr
       </View>
     );
   if (item.kind === 'agent') return <Text style={styles.agentText}>{item.text.trim()}</Text>;
-  if (item.kind === 'steps') return <View style={styles.steps}>{item.steps.map((step) => <StepRow key={step.id} step={step} />)}</View>;
+  if (item.kind === 'steps')
+    return (
+      <View style={styles.steps}>
+        {item.steps.map((step) => (
+          <StepRow key={step.id} step={step} />
+        ))}
+      </View>
+    );
   if (item.kind === 'stopped') return <Text style={styles.muted}>Stopped. Its edits so far stay; Undo removes them.</Text>;
   if (item.kind === 'error')
     return (
@@ -267,7 +303,11 @@ function Item({ item, about, onRetry }: { item: ChatItem; about: AiAbout; onRetr
             accessibilityState={{ selected: item.chosen === option.label, disabled: item.chosen !== null }}
             disabled={item.chosen !== null}
             onPress={() => choose(item.id, option.label, about)}
-            style={[styles.chip, item.chosen === option.label && styles.chipChosen, item.chosen !== null && item.chosen !== option.label && styles.dim]}>
+            style={[
+              styles.chip,
+              item.chosen === option.label && styles.chipChosen,
+              item.chosen !== null && item.chosen !== option.label && styles.dim,
+            ]}>
             <Text style={styles.chipLabel}>{option.label}</Text>
           </Pressable>
         ))}
@@ -321,7 +361,15 @@ const styles = StyleSheet.create({
   head: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingTop: 14, paddingHorizontal: 16, paddingBottom: 10 },
   title: { color: color.fg, fontFamily: font.semibold, fontSize: 15 },
   spacer: { flex: 1 },
-  picker: { height: 26, borderRadius: 13, paddingHorizontal: 10, gap: 4, flexDirection: 'row', alignItems: 'center', backgroundColor: '#ffffff1a' },
+  picker: {
+    height: 26,
+    borderRadius: 13,
+    paddingHorizontal: 10,
+    gap: 4,
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#ffffff1a',
+  },
   pickerLabel: { color: color.fg, fontFamily: font.medium, fontSize: 12 },
   close: { width: 28, height: 28, borderRadius: 14, backgroundColor: '#ffffff1a', alignItems: 'center', justifyContent: 'center' },
   offline: {
@@ -382,12 +430,29 @@ const styles = StyleSheet.create({
     paddingRight: 6,
     paddingLeft: 14,
   },
-  input: { flex: 1, maxHeight: 96, minHeight: 32, paddingTop: 7, paddingBottom: 7, color: color.fg, fontFamily: font.regular, fontSize: 15 },
+  input: {
+    flex: 1,
+    maxHeight: 96,
+    minHeight: 32,
+    paddingTop: 7,
+    paddingBottom: 7,
+    color: color.fg,
+    fontFamily: font.regular,
+    fontSize: 15,
+  },
   runRow: { alignItems: 'center', paddingBottom: 12 },
   runPill: { height: 30, paddingLeft: 12, paddingRight: 4, gap: 8, flexDirection: 'row', alignItems: 'center' },
   liveDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: color.accent },
   runLabel: { color: color.fg, fontFamily: font.medium, fontSize: 12 },
-  stopButton: { height: 22, borderRadius: 11, paddingHorizontal: 9, gap: 4, flexDirection: 'row', alignItems: 'center', backgroundColor: '#ffffff1f' },
+  stopButton: {
+    height: 22,
+    borderRadius: 11,
+    paddingHorizontal: 9,
+    gap: 4,
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#ffffff1f',
+  },
   stopSquare: { width: 8, height: 8, borderRadius: 1.5, backgroundColor: color.fg },
   stopLabel: { color: color.fg, fontFamily: font.semibold, fontSize: 11 },
   send: { width: 32, height: 32, borderRadius: 16, backgroundColor: color.accentStrong, alignItems: 'center', justifyContent: 'center' },

@@ -24,7 +24,11 @@ const TABS: { id: Tab; label: string }[] = [
 const useStickers = create<{ catalog: StickerCatalog | null; thumbs: Record<string, string> }>(() => ({ catalog: null, thumbs: {} }));
 
 function loadCatalog() {
-  if (!useStickers.getState().catalog) call<StickerCatalog>('stickers').then((catalog) => useStickers.setState({ catalog }), () => {});
+  if (!useStickers.getState().catalog)
+    call<StickerCatalog>('stickers').then(
+      (catalog) => useStickers.setState({ catalog }),
+      () => {},
+    );
 }
 
 async function loadThumbs(keys: string[], px: number) {
@@ -142,7 +146,11 @@ function StickerTile({ item, size }: { item: StickerItem; size: number }) {
 function StickerGrid() {
   const items = useStickers((s) => s.catalog)?.groups[0]?.items ?? [];
   useEffect(() => {
-    if (items.length) loadThumbs(items.map((i) => i.key), 112).catch(() => {});
+    if (items.length)
+      loadThumbs(
+        items.map((i) => i.key),
+        112,
+      ).catch(() => {});
   }, [items.length]);
   return (
     <View style={styles.wrap}>
@@ -158,7 +166,11 @@ function EmojiGrid() {
   const [group, setGroup] = useState(0);
   const items = groups[group]?.items ?? [];
   useEffect(() => {
-    if (items.length) loadThumbs(items.map((i) => i.key), 72).catch(() => {});
+    if (items.length)
+      loadThumbs(
+        items.map((i) => i.key),
+        72,
+      ).catch(() => {});
   }, [group, items.length]);
   return (
     <>
@@ -186,7 +198,11 @@ function EmojiGrid() {
 function Emoji({ item }: { item: StickerItem }) {
   const url = useStickers((s) => s.thumbs[`${item.key}@72`]);
   return (
-    <Pressable accessibilityRole="button" accessibilityLabel={`Add ${item.name}`} onPress={() => addSticker(item.key)} style={styles.emojiTile}>
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={`Add ${item.name}`}
+      onPress={() => addSticker(item.key)}
+      style={styles.emojiTile}>
       {url && <Image source={{ uri: url }} contentFit="contain" style={styles.emojiPicture} />}
     </Pressable>
   );

@@ -1,5 +1,17 @@
 import { Image } from 'expo-image';
-import { Aperture, Blend, CircleDashed, Contrast, Droplet, Moon, Palette, Sun, SunDim, Thermometer, type LucideIcon } from 'lucide-react-native';
+import {
+  Aperture,
+  Blend,
+  CircleDashed,
+  Contrast,
+  Droplet,
+  Moon,
+  Palette,
+  Sun,
+  SunDim,
+  Thermometer,
+  type LucideIcon,
+} from 'lucide-react-native';
 import { useEffect, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
@@ -8,10 +20,21 @@ import { color, font } from '../../theme';
 import type { Clip, Project } from '../../types';
 import type { Adjust } from '../../../../src/lib/types';
 import { LockNote, PanelFrame, PanelHead, PanelTabs, SliderRow } from '../parts';
-import { MAIN_TRACK } from '../state';
+import { MAIN_TRACK, mainClips, useEditor } from '../state';
 import { peek, useLock } from '../styles';
 
-const NO_ADJUST: Adjust = { exposure: 0, tint: 0, highlights: 0, shadows: 0, fade: 0, brightness: 0, contrast: 0, saturation: 0, temperature: 0, vignette: 0 };
+const NO_ADJUST: Adjust = {
+  exposure: 0,
+  tint: 0,
+  highlights: 0,
+  shadows: 0,
+  fade: 0,
+  brightness: 0,
+  contrast: 0,
+  saturation: 0,
+  temperature: 0,
+  vignette: 0,
+};
 
 /** The desktop's filters (src/lib/presets.ts): each is a set of adjustments the engine grades with. */
 const FILTERS: { id: string; label: string; adjust: Adjust }[] = [
@@ -63,7 +86,12 @@ function filterOf(adjust: Adjust): { id: string; k: number } | null {
 /** The main track's picture clip at `tUs`, or the nearest before it. */
 function clipAt(project: Project, tUs: number): Clip | null {
   const clips = project.tracks.find((t) => t.id === MAIN_TRACK)?.clips.filter((c) => c.content.type === 'media') ?? [];
-  return clips.find((c) => c.startUs <= tUs && tUs < c.startUs + c.durationUs) ?? clips.filter((c) => c.startUs <= tUs).at(-1) ?? clips[0] ?? null;
+  return (
+    clips.find((c) => c.startUs <= tUs && tUs < c.startUs + c.durationUs) ??
+    clips.filter((c) => c.startUs <= tUs).at(-1) ??
+    clips[0] ??
+    null
+  );
 }
 
 /** `project` with `clipId` graded by `adjust`. */
@@ -80,14 +108,18 @@ function withAdjust(project: Project, clipId: string, adjust: Adjust): Project {
 const fail = (e: unknown) => useEngine.setState({ error: message(e) });
 
 export function LookTool({ project }: { project: Project }) {
-  const tUs = useEngine((s) => s.transport.tUs);
+  const clipId = useEngine((s) => clipAt(project, s.transport.tUs)?.id ?? null);
   const lock = useLock();
   const [tab, setTab] = useState<'filters' | 'adjust'>('filters');
   const [key, setKey] = useState<keyof Adjust>('brightness');
-  const clip = clipAt(project, tUs);
+  const clip = mainClips(project).find((c) => c.id === clipId) ?? null;
   const content = clip?.content.type === 'media' ? clip.content : null;
   const asset = content ? project.assets.find((a) => a.id === content.assetId) : undefined;
   useEffect(() => () => void peek(), []);
+  useEffect(() => {
+    useEditor.setState({ marked: clipId });
+    return () => useEditor.setState({ marked: null });
+  }, [clipId]);
 
   if (!clip || !content) {
     return (
@@ -124,7 +156,7 @@ export function LookTool({ project }: { project: Project }) {
       <View pointerEvents={lock ? 'none' : 'auto'} style={[styles.body, lock && styles.off]}>
         {tab === 'filters' ? (
           <>
-            <FilterRow project={project} clip={clip} tUs={tUs} chosen={filter?.id ?? null} onPick={(f) => apply(f.adjust)} />
+            <FilterRow project={project} clip={clip} tUs={useEngine.getState().transport.tUs} chosen={filter?.id ?? null} onPick={(f) => apply(f.adjust)} />
             {chosen && chosen.id !== 'none' && (
               <SliderRow
                 label="Intensity"
@@ -161,7 +193,12 @@ function Chips({ current, onPick }: { current: keyof Adjust | null; onPick: (key
       {ADJUSTS.map(({ key, label, Icon }) => {
         const on = key === current;
         return (
-          <Pressable key={key} accessibilityRole="button" accessibilityState={{ selected: on }} onPress={() => onPick(key)} style={[styles.chip, on && styles.chipOn]}>
+          <Pressable
+            key={key}
+            accessibilityRole="button"
+            accessibilityState={{ selected: on }}
+            onPress={() => onPick(key)}
+            style={[styles.chip, on && styles.chipOn]}>
             <Icon size={14} color={on ? color.accent : color.muted} />
             <Text style={[styles.chipLabel, on && { color: color.accent }]}>{label}</Text>
           </Pressable>
@@ -174,7 +211,19 @@ function Chips({ current, onPick }: { current: keyof Adjust | null; onPick: (key
 const TILE = { width: 58, height: 76 };
 
 /** Each filter on the clip's own frame, drawn by the engine from a changed copy of the project. */
-function FilterRow({ project, clip, tUs, chosen, onPick }: { project: Project; clip: Clip; tUs: number; chosen: string | null; onPick: (f: (typeof FILTERS)[number]) => void }) {
+function FilterRow({
+  project,
+  clip,
+  tUs,
+  chosen,
+  onPick,
+}: {
+  project: Project;
+  clip: Clip;
+  tUs: number;
+  chosen: string | null;
+  onPick: (f: (typeof FILTERS)[number]) => void;
+}) {
   const [tiles, setTiles] = useState<Record<string, string>>({});
   const at = tUs >= clip.startUs && tUs < clip.startUs + clip.durationUs ? tUs : clip.startUs + clip.durationUs / 3;
   const scrubbing = useEngine((s) => s.transport.playing || s.scrubbing);
@@ -201,7 +250,13 @@ function FilterRow({ project, clip, tUs, chosen, onPick }: { project: Project; c
       {FILTERS.map((f) => {
         const on = f.id === chosen;
         return (
-          <Pressable key={f.id} accessibilityRole="button" accessibilityLabel={f.label} accessibilityState={{ selected: on }} onPress={() => onPick(f)} style={styles.filter}>
+          <Pressable
+            key={f.id}
+            accessibilityRole="button"
+            accessibilityLabel={f.label}
+            accessibilityState={{ selected: on }}
+            onPress={() => onPick(f)}
+            style={styles.filter}>
             <View style={[styles.thumb, on && styles.thumbOn]}>
               {tiles[f.id] && <Image source={{ uri: tiles[f.id] }} contentFit="cover" style={StyleSheet.absoluteFill} />}
             </View>
@@ -223,7 +278,15 @@ const styles = StyleSheet.create({
   thumbOn: { borderColor: color.accent },
   filterLabel: { color: color.muted, fontFamily: font.medium, fontSize: 11 },
   chips: { gap: 8 },
-  chip: { height: 34, paddingHorizontal: 12, gap: 6, borderRadius: 17, backgroundColor: color.raised, flexDirection: 'row', alignItems: 'center' },
+  chip: {
+    height: 34,
+    paddingHorizontal: 12,
+    gap: 6,
+    borderRadius: 17,
+    backgroundColor: color.raised,
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
   chipOn: { backgroundColor: '#2997ff26' },
   chipLabel: { color: color.fg, fontFamily: font.medium, fontSize: 12 },
 });

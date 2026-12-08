@@ -38,7 +38,9 @@ const filmstripKey = (project: Project) =>
     mainClips(project).map((c) => [
       c.startUs,
       c.durationUs,
-      c.content.type === 'media' ? [c.content.assetId, c.content.sourceInUs, c.content.speed, c.content.reverse, c.content.transform] : null,
+      c.content.type === 'media'
+        ? [c.content.assetId, c.content.sourceInUs, c.content.speed, c.content.reverse, c.content.transform]
+        : null,
       c.keyframes,
     ]),
   ]);
@@ -123,11 +125,39 @@ export default function Editor() {
     (s) => !!item && s.transport.tUs >= item.clip.startUs && s.transport.tUs < item.clip.startUs + item.clip.durationUs,
   );
 
+  const textId = item?.kind === 'text' && shown ? item.clip.id : null;
+  const [textBox, setTextBox] = useState<ReturnType<typeof overlayRect>>(null);
+  useEffect(() => {
+    setTextBox(null);
+    if (!textId || !project || !box.width) return;
+    let stale = false;
+    call<[number, number][] | null>('bounds', { clipId: textId, tUs: useEngine.getState().transport.tUs })
+      .then((corners) => {
+        if (stale || !corners) return;
+        const { width: cw, height: ch } = project.canvas;
+        const k = Math.min(box.width / cw, box.height / ch);
+        const xs = corners.map((c) => c[0]);
+        const ys = corners.map((c) => c[1]);
+        setTextBox({
+          left: (box.width - cw * k) / 2 + Math.min(...xs) * k,
+          top: (box.height - ch * k) / 2 + Math.min(...ys) * k,
+          width: (Math.max(...xs) - Math.min(...xs)) * k,
+          height: (Math.max(...ys) - Math.min(...ys)) * k,
+          rotation: 0,
+        });
+      })
+      .catch(() => {});
+    return () => {
+      stale = true;
+    };
+  }, [textId, snapshot?.revision, box.width, box.height]);
+
   if (!project || !snapshot) return <View style={styles.screen} />;
 
   const wide = project.canvas.width > project.canvas.height;
   const durationUs = projectDuration(project);
-  const overlay = item?.kind === 'overlay' && shown ? overlayRect(project, item.clip, box) : null;
+  const overlay =
+    item?.kind === 'overlay' && shown ? overlayRect(project, item.clip, box) : item?.kind === 'text' && shown ? textBox : null;
   const thumbs: string[] = thumbsJob?.done && thumbsJob.result ? thumbsJob.result.map((p: string) => `file://${p}`) : [];
   const dockBottom = liquidGlass ? Math.max(insets.bottom - 8, 12) : 0;
   const video = fitted(box, project.canvas.width / project.canvas.height);
@@ -374,7 +404,9 @@ export default function Editor() {
                 </Pressable>
               </Glass>
             </View>
-            <View style={[styles.videoWrap, wide && !panel && styles.videoWide]} onLayout={(e) => setBox(e.nativeEvent.layout)}>
+            <View
+              style={[styles.videoWrap, wide && (!panel || panel === 'ai') && styles.videoWide]}
+              onLayout={(e) => setBox(e.nativeEvent.layout)}>
               <Preview style={StyleSheet.absoluteFill} />
               {overlay && <OverlayBox rect={overlay} />}
               {wide && !panel && video && (

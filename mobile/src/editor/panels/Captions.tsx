@@ -67,7 +67,7 @@ function isLook(preset: CaptionPreset, style: TextStyle, clip: Clip) {
   return (
     lower(p.color) === lower(style.color) &&
     weight(p) === weight(style) &&
-    (p.strokeWidth > 0) === (style.strokeWidth > 0) &&
+    p.strokeWidth > 0 === style.strokeWidth > 0 &&
     lower(p.highlight) === lower(style.highlight) &&
     lower(p.background) === lower(style.background) &&
     lower(p.keywords?.color) === lower(style.keywords?.color) &&
@@ -137,8 +137,20 @@ const KEYWORD_COLOR = '#ffd400';
 
 /** Hermes has no `Intl.DisplayNames`, so the languages captions are most often in are named here. */
 const LANGUAGES: Record<string, string> = {
-  en: 'English', cs: 'Czech', sk: 'Slovak', de: 'German', es: 'Spanish', fr: 'French', it: 'Italian',
-  pt: 'Portuguese', pl: 'Polish', nl: 'Dutch', uk: 'Ukrainian', ru: 'Russian', ja: 'Japanese', zh: 'Chinese',
+  en: 'English',
+  cs: 'Czech',
+  sk: 'Slovak',
+  de: 'German',
+  es: 'Spanish',
+  fr: 'French',
+  it: 'Italian',
+  pt: 'Portuguese',
+  pl: 'Polish',
+  nl: 'Dutch',
+  uk: 'Ukrainian',
+  ru: 'Russian',
+  ja: 'Japanese',
+  zh: 'Chinese',
 };
 
 const languageName = (code: string | undefined) => (!code || code === 'auto' ? undefined : (LANGUAGES[code] ?? code));
@@ -163,7 +175,8 @@ export function CaptionsTool({ project }: { project: Project }) {
   const style = first?.content.type === 'text' ? first.content.style : null;
   const transform = first?.content.type === 'text' ? first.content.transform : null;
   const unit = canvasUnit(project.canvas);
-  const words = track?.clips.reduce((n, c) => n + (c.content.type === 'text' ? c.content.text.split(/\s+/).filter(Boolean).length : 0), 0) ?? 0;
+  const words =
+    track?.clips.reduce((n, c) => n + (c.content.type === 'text' ? c.content.text.split(/\s+/).filter(Boolean).length : 0), 0) ?? 0;
   const running = captionsJob && !captionsJob.done ? captionsJob : null;
   const chooseModel = () => router.push({ pathname: '/captions-model', params: { from: 'Captions' } });
 
@@ -233,7 +246,11 @@ export function CaptionsTool({ project }: { project: Project }) {
             <View style={styles.options}>
               {track && style && (
                 <Option label="Highlight the spoken word">
-                  <Toggle label="Highlight the spoken word" value={!!style.highlight} onChange={(on) => restyle({ highlight: on ? highlight : null })} />
+                  <Toggle
+                    label="Highlight the spoken word"
+                    value={!!style.highlight}
+                    onChange={(on) => restyle({ highlight: on ? highlight : null })}
+                  />
                 </Option>
               )}
               {track && <Option label="Size" value={size.label} onPress={chooseSize} />}
@@ -260,7 +277,9 @@ export function CaptionsTool({ project }: { project: Project }) {
             onPick={(y) => y !== null && place({ x: 0, y })}
           />
         )}
-        {track && first && tab === 'animation' &&
+        {track &&
+          first &&
+          tab === 'animation' &&
           (['in', 'out'] as const).map((slot) => (
             <Chips
               key={slot}
@@ -281,26 +300,40 @@ export function CaptionsTool({ project }: { project: Project }) {
             </Pressable>
           </View>
         ) : (
-          <Button
-            label="Make captions"
-            disabled={!!lock}
-            onPress={() => makeCaptions(pending, cellular).catch(fail)}
-          />
+          <Button label="Make captions" disabled={!!lock} onPress={() => makeCaptions(pending, cellular).catch(fail)} />
         ))}
       {captionsJob?.error && !captionsJob.cancelled && !running && <Text style={styles.error}>{message(captionsJob.error)}</Text>}
     </PanelFrame>
   );
 }
 
-function StyleTiles({ presets, current, onPick }: { presets: CaptionPreset[] | null; current: string | null; onPick: (p: CaptionPreset) => void }) {
+function StyleTiles({
+  presets,
+  current,
+  onPick,
+}: {
+  presets: CaptionPreset[] | null;
+  current: string | null;
+  onPick: (p: CaptionPreset) => void;
+}) {
   const tiles = presets ? ordered(presets) : [];
-  const samples = useSamples(tiles.length ? tiles.map(({ preset }) => [preset.style.highlight ? 'best ride' : 'best', preset.style]) : null, 42, 0);
+  const samples = useSamples(
+    tiles.length ? tiles.map(({ preset }) => [preset.style.highlight ? 'best ride' : 'best', preset.style]) : null,
+    42,
+    0,
+  );
   return (
     <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.tiles}>
       {tiles.map(({ preset, label }, i) => {
         const on = preset.name === current;
         return (
-          <Pressable key={preset.name} accessibilityRole="radio" accessibilityLabel={label} accessibilityState={{ selected: on }} onPress={() => onPick(preset)} style={styles.tile}>
+          <Pressable
+            key={preset.name}
+            accessibilityRole="radio"
+            accessibilityLabel={label}
+            accessibilityState={{ selected: on }}
+            onPress={() => onPick(preset)}
+            style={styles.tile}>
             <View style={[styles.swatch, on && styles.swatchOn]}>
               {samples[i] && <Image source={{ uri: samples[i] }} cachePolicy="none" contentFit="contain" style={styles.sample} />}
             </View>
@@ -314,7 +347,19 @@ function StyleTiles({ presets, current, onPick }: { presets: CaptionPreset[] | n
   );
 }
 
-function Option({ label, value, onPress, children, last }: { label: string; value?: string; onPress?: () => void; children?: ReactNode; last?: boolean }) {
+function Option({
+  label,
+  value,
+  onPress,
+  children,
+  last,
+}: {
+  label: string;
+  value?: string;
+  onPress?: () => void;
+  children?: ReactNode;
+  last?: boolean;
+}) {
   const body = (
     <View style={[styles.option, !last && styles.optionLine]}>
       <Text style={styles.optionLabel}>{label}</Text>
@@ -336,7 +381,17 @@ function Option({ label, value, onPress, children, last }: { label: string; valu
   );
 }
 
-function Chips<T>({ label, items, current, onPick }: { label: string; items: readonly { id: T; label: string }[]; current: T | null; onPick: (id: T) => void }) {
+function Chips<T>({
+  label,
+  items,
+  current,
+  onPick,
+}: {
+  label: string;
+  items: readonly { id: T; label: string }[];
+  current: T | null;
+  onPick: (id: T) => void;
+}) {
   return (
     <View style={styles.chipRow}>
       <Text style={styles.chipsLabel}>{label}</Text>
@@ -344,7 +399,12 @@ function Chips<T>({ label, items, current, onPick }: { label: string; items: rea
         {items.map((item) => {
           const on = item.id === current;
           return (
-            <Pressable key={item.label} accessibilityRole="button" accessibilityState={{ selected: on }} onPress={() => onPick(item.id)} style={[styles.chip, on && styles.chipOn]}>
+            <Pressable
+              key={item.label}
+              accessibilityRole="button"
+              accessibilityState={{ selected: on }}
+              onPress={() => onPick(item.id)}
+              style={[styles.chip, on && styles.chipOn]}>
               <Text style={[styles.chipLabel, on && { color: color.accent }]}>{item.label}</Text>
             </Pressable>
           );
@@ -363,7 +423,7 @@ const styles = StyleSheet.create({
   cardTitle: { flex: 1, color: color.fg, fontFamily: font.medium, fontSize: 13 },
   link: { color: color.accent, fontFamily: font.medium, fontSize: 13 },
   tiles: { gap: 8 },
-  tile: { width: 82, alignItems: 'center', gap: 6 },
+  tile: { width: 76, alignItems: 'center', gap: 6 },
   swatch: {
     alignSelf: 'stretch',
     height: 64,

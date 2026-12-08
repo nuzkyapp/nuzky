@@ -149,7 +149,11 @@ function CutOutPanel({ item }: { project: Project; item: Item }) {
   };
   const job = [getting, finding].find((j) => j && !j.done);
   const failed = background.type !== 'none' && finding?.done && finding.error && !finding.cancelled;
-  const detail = job ? `${job.phase ?? 'Finding the person'} · ${Math.round((job.progress ?? 0) * 100)} %` : failed ? 'The person was not found' : undefined;
+  const detail = job
+    ? `${job.phase ?? 'Finding the person'} · ${Math.round((job.progress ?? 0) * 100)} %`
+    : failed
+      ? 'The person was not found'
+      : undefined;
   return (
     <ToolPanel
       title="Cut out"
@@ -157,7 +161,11 @@ function CutOutPanel({ item }: { project: Project; item: Item }) {
       done={false}
       right={
         job === finding && job ? (
-          <Pressable accessibilityRole="button" accessibilityLabel="Stop finding the person" hitSlop={8} onPress={() => set({ type: 'none' })}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Stop finding the person"
+            hitSlop={8}
+            onPress={() => set({ type: 'none' })}>
             <Text style={styles.stop}>Stop</Text>
           </Pressable>
         ) : undefined

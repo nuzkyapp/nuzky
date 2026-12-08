@@ -128,10 +128,18 @@ export const ITEM_TOOLS: ItemTool[] = [
   },
 ];
 
+/** The tools that come last in a kind's toolbar, in this order, so Delete stays where the design has it. */
+const LAST: Partial<Record<ClipKind, string[]>> = {
+  video: ['delete', 'detach'],
+  overlay: ['delete', 'split'],
+};
+
 /** The selected item's tools, in place of the dock, with a chevron back to the dock. */
 export function ItemToolbar({ item, project, active }: { item: Item; project: Project; active: string | null }) {
   const lock = useLock();
-  const tools = ITEM_TOOLS.filter((tool) => tool.kinds.includes(item.kind) && (tool.when?.(item, project) ?? true));
+  const last = LAST[item.kind] ?? [];
+  const fits = ITEM_TOOLS.filter((tool) => tool.kinds.includes(item.kind) && (tool.when?.(item, project) ?? true));
+  const tools = [...fits.filter((t) => !last.includes(t.id)), ...last.flatMap((id) => fits.filter((t) => t.id === id))];
   const press = (tool: ItemTool) => {
     if (tool.Panel) return openPanel(active === tool.id ? null : tool.id);
     if (lock) return useEngine.setState({ error: lock });
@@ -198,7 +206,7 @@ const styles = StyleSheet.create({
   toolbar: { flexDirection: 'row', alignItems: 'center' },
   back: { width: 40, alignItems: 'center', justifyContent: 'center', alignSelf: 'stretch' },
   items: { paddingVertical: 4, paddingRight: 6 },
-  tool: { minWidth: 56, paddingHorizontal: 2, alignItems: 'center', gap: 5, paddingVertical: 7 },
+  tool: { minWidth: 52, paddingHorizontal: 2, alignItems: 'center', gap: 5, paddingVertical: 7 },
   toolLabel: { fontFamily: font.medium, fontSize: 11 },
   locked: { opacity: 0.35 },
 });

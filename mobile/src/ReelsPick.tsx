@@ -42,7 +42,13 @@ export function ReelsPick({ bottom, onBack }: { bottom: number; onBack?: () => v
     if (!source) return;
     const k = 640 / Math.max(source.width, source.height);
     openSource()
-      .then(() => call<string>('frame', { tUs: Math.round(source.durationUs / 3), width: Math.round(source.width * k), height: Math.round(source.height * k) }))
+      .then(() =>
+        call<string>('frame', {
+          tUs: Math.round(source.durationUs / 3),
+          width: Math.round(source.width * k),
+          height: Math.round(source.height * k),
+        }),
+      )
       .then((path) => setThumb(`file://${path}`))
       .catch(() => {});
   }, [source?.path]);
@@ -228,7 +234,12 @@ export function ReelsPick({ bottom, onBack }: { bottom: number; onBack?: () => v
             <Button kind="white" Icon={Sparkles} label="Continue with ChatGPT" disabled={signingIn || !online} onPress={startSignIn} />
           </>
         ) : (
-          <Button label="Find moments" disabled={!source || busy || !online || !model} onPress={find} style={!source || busy ? styles.half : null} />
+          <Button
+            label="Find moments"
+            disabled={!source || busy || !online || !model}
+            onPress={find}
+            style={!source || busy ? styles.half : null}
+          />
         )}
       </View>
     </SafeAreaView>
@@ -244,11 +255,7 @@ const styles = StyleSheet.create({
   content: { gap: 20, paddingTop: 8, paddingHorizontal: 16, paddingBottom: 12 },
   block: { gap: 12 },
   thumb: { height: 160, borderRadius: 16, overflow: 'hidden', backgroundColor: color.panel, justifyContent: 'flex-end', padding: 10 },
-  center: { position: 'absolute',
-    top: 0,
-    left: 0,
-    right: 0,
-    bottom: 0, alignItems: 'center', justifyContent: 'center', gap: 8 },
+  center: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, alignItems: 'center', justifyContent: 'center', gap: 8 },
   chooseLabel: { color: color.fg, fontFamily: font.semibold, fontSize: 15 },
   thumbRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   pill: {
