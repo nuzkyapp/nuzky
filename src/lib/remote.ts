@@ -8,6 +8,7 @@ import { useDock } from "./dock";
 import { blocked, newProject, openProject, refreshLibrary, useLibrary, whenLabel } from "./library";
 import { EFFORTS, chooseEffort, chooseModel, effortLabel, ownDefault, ownDefaultLabel, resolved, useModels } from "./models";
 import { FORMATS } from "./presets";
+import { graphicName } from "./graphics";
 import { shapeName } from "./shapes";
 import {
   AI_EDITING,
@@ -286,10 +287,10 @@ function pageTracks() {
       }
       return {
         id: c.id,
-        kind: c.content.type === "text" ? "text" : c.content.type === "adjustment" || c.content.type === "shape" ? c.content.type : t.kind === "audio" ? "audio" : (media?.kind ?? "video"),
+        kind: c.content.type === "text" ? "text" : c.content.type === "adjustment" || c.content.type === "shape" || c.content.type === "graphic" ? c.content.type : t.kind === "audio" ? "audio" : (media?.kind ?? "video"),
         assetId: asset && asset.kind !== "audio" ? asset.id : null,
         thumb: asset && asset.kind !== "audio" ? `/thumb/${encodeURIComponent(asset.id)}?v=${fileVersion(asset)}` : null,
-        label: c.content.type === "text" ? c.content.text : c.content.type === "adjustment" ? "Adjustment" : c.content.type === "shape" ? shapeName(c.content.kind) : (media?.name ?? ""),
+        label: c.content.type === "text" ? c.content.text : c.content.type === "adjustment" ? "Adjustment" : c.content.type === "shape" ? shapeName(c.content.kind) : c.content.type === "graphic" ? graphicName(c.content.scene) : (media?.name ?? ""),
         startUs: c.startUs,
         durationUs: c.durationUs,
         can: Object.fromEntries(["split", "duplicate", "detachAudio", "delete"].map((k) => [k, !why[k]])),

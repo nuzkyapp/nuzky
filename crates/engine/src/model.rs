@@ -343,6 +343,12 @@ impl Canvas {
             bottom: h - h * 500.0 / 1920.0,
         })
     }
+
+    /// Where a title belongs: the safe area on vertical videos, else 5% in from every edge.
+    pub fn title_safe(&self) -> SafeArea {
+        let (w, h) = (self.width as f32, self.height as f32);
+        self.safe_area().unwrap_or(SafeArea { left: w * 0.05, top: h * 0.05, right: w * 0.95, bottom: h * 0.95 })
+    }
 }
 
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -855,6 +861,57 @@ pub enum ClipContent {
         #[serde(default)]
         transform: Transform,
     },
+    /// A motion graphic an agent wrote as a scene (`crate::graphics`, the guide's motion-graphics topic), drawn by the renderer
+    /// at the output's resolution. The clip shows the scene from `offset_us` for its length; the scene is `scene_us`
+    /// long, so its entrance plays at its start and its exit before its end. Only on a video track above the main
+    /// track. A scene this Nuzky cannot draw is kept as it was saved and draws nothing.
+    #[serde(rename_all = "camelCase")]
+    Graphic {
+        #[cfg_attr(feature = "ts", ts(type = "unknown"))]
+        scene: serde_json::Value,
+        /// The user's values of the scene's inputs, by input name.
+        #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+        values: std::collections::BTreeMap<String, GraphicValue>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        cues: Vec<Cue>,
+        scene_us: i64,
+        #[serde(default, skip_serializing_if = "is_zero_us")]
+        offset_us: i64,
+        #[serde(default)]
+        transform: Transform,
+    },
+}
+
+/// The value of a graphic's input: a text or a number.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(untagged)]
+pub enum GraphicValue {
+    Number(f64),
+    Text(String),
+}
+
+/// A named moment of a graphic's scene tied to a spoken word: the moment `source_us` of the media file `asset_id`. The
+/// renderer finds where that moment plays on the timeline nearest the graphic, so the cue follows cuts, speed changes
+/// and a moved voice-over. While it plays nowhere, or without a file, the cue keeps `at_us`, its time in the scene.
+/// An edit may give `time_us` instead, a time on the timeline such as a word's `start_us` from get_transcript: the cue
+/// takes the moment of the speech heard there.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Cue {
+    pub name: String,
+    #[serde(default)]
+    pub asset_id: String,
+    #[serde(default)]
+    pub source_us: i64,
+    #[serde(default)]
+    pub at_us: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub time_us: Option<i64>,
 }
 
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -1581,6 +1638,10 @@ fn one() -> f32 {
 
 fn is_zero(value: &f32) -> bool {
     *value == 0.0
+}
+
+fn is_zero_us(value: &i64) -> bool {
+    *value == 0
 }
 
 fn black() -> String {

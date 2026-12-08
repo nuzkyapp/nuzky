@@ -1,0 +1,135 @@
+## Motion graphics
+
+A small animated graphic that belongs to this video: a name, a number that counts, a list that ticks, a chart, a quote, a word underlined as it is said. You write it as a **scene**, plain JSON that Nuzky lays out, animates and draws over the footage, the same in the preview and the export. You never place pixels: layout, type roles, the theme and the motion presets decide spacing, hierarchy and timing; your work is the content, the structure and the timing against the speech. It has to look like a motion designer made it for this video. Look at it, fix it, look again.
+
+### Workflow
+
+1. Read get_transcript. A graphic belongs to a moment: the words it supports, their `start_us`.
+2. `inspect_frames` where it goes, on the video's canvas: where faces, hands and what a screen recording shows are, and how bright the background is.
+3. Inside a run, `apply_edits` `{"type":"addGraphic","startUs":…,"durationUs":…,"scene":{…},"cues":[{"name":"price","timeUs":<start_us of the word>}]}`. The result names the new clip in `select`. A scene Nuzky cannot draw is refused with `GRAPHIC_BROKEN` and the node's path; fix it and send it again.
+4. `inspect_frames` at its entrance, on each cue, while it holds and in its exit, with `safe_area: true` on a vertical video. Judge it as a person would publish it: spacing, alignment, what it covers, whether its text reads over the footage.
+5. Change it with `{"type":"updateGraphic","clipId":…,"scene":{…}}` until it is right. `get_state` lists in `graphic_issues` a graphic that draws nothing, a text cut short because it does not fit and a cue whose word was cut.
+
+The user may later change the graphic's inputs, trim it, split it, cut words under it or switch the video between 16:9 and 9:16. Trimming keeps its entrance and exit, a split carries its motion on, a cut under it keeps it one clip, and cues follow their words. Make it survive a name twice as long and a number with three more digits.
+
+### Units, canvas, safe area
+
+- Sizes are in **u**: 1/1080 of the canvas's shorter side on 16:9 and square videos. On vertical videos a graphic is drawn 1.25 times larger, so it reads on a phone: a u there is 1.25/1080 of the width.
+- The graphic stays in the **safe area**. On 16:9 that is 5% in from every edge (x 96 to 1824 u, y 54 to 1026 u). On 9:16 it leaves room for the Reels and TikTok interface: x 48 to 720 u, y 200 to 1136 u, 672 u wide.
+- Keep gaps and paddings on an 8 u grid (8, 16, 24, 32, 48). Text sizes come from roles.
+
+### Scene
+
+```json
+{
+  "name": "Lower third",
+  "inputs": { "name": "nameNode" },
+  "theme": { "accent": "#FFD400" },
+  "artboard": { "anchor": "bottomLeft", "w": 800, "offset": [0, -16] },
+  "root": { "type": "plate", "children": [ … ] }
+}
+```
+
+- `name` shows on the timeline. `inputs` maps an input name to the id of a text or number node; the user changes them later without you, and `values` in addGraphic or updateGraphic sets them (`{"name": "Jana Nováková"}`). Make the name, the title, the numbers and the list items inputs.
+- Times are seconds from the graphic's start. Anywhere a time goes you can write a number, a cue's name, `"price+0.3"`, `"price-0.2"`, `"end-0.5"` or `"start+1"`. A **cue** is a word of the speech: give `timeUs`, the word's `start_us` from get_transcript, and Nuzky ties the cue to that moment of the recording, so it stays on the word after later cuts.
+- `theme` (all optional): `font` (bundled only: Inter, Montserrat, Oswald, Bebas Neue, Anton, Lexend, Poppins, Roboto; default Inter), colours `text` (#FFFFFF), `muted` (#FFFFFFB8), `accent` (#FFD400), `plate` (#0C0C0EE0), `ink` (#0C0C0E, text on accent or light plates), `radius` (14 u, a plate's corners), `shadow` (true: a soft shadow under text that is not on a plate), `separator` ("," between thousands). Take the creator's colours and font from their style or their captions when there are any.
+- `artboard`: `anchor` is a corner, edge or the centre of the safe area (`topLeft`, `top`, `topRight`, `left`, `center`, `right`, `bottomLeft`, `bottom`, `bottomRight`). `w` and `h` (u) are optional; without them it hugs its content. It is never larger than the safe area. `offset` [x, y] nudges it in u. The clip's transform moves it from there.
+- `portrait` (optional) `{ "artboard": {…}, "root": {…} }` replaces either on vertical videos, when the graphic needs another layout there.
+- Colours: a theme name (`text`, `muted`, `accent`, `plate`, `ink`, `white`, `black`, `transparent`) or `#RGB`, `#RRGGBB`, `#RRGGBBAA`.
+
+### Nodes
+
+Every node has `type` and optionally `id` (for inputs, `on` targets and sizes). Unknown fields are errors.
+
+**Text** `{"type": "text", "text": "Hello"}` or `"spans": ["Cut ", {"text": "silences", "color": "accent", "weight": 800}, " fast"]`. A changed input keeps each span's look on its words while they are still there.
+- `role` picks from the type scale; pick by role, not by size:
+
+  | role | size | weight | minimum | lines | |
+  |---|---|---|---|---|---|
+  | `display` | 112 | 800 | 64 | 2 | big numbers, one-word statements |
+  | `title` | 56 | 700 | 36 | 2 | names, headlines |
+  | `body` | 36 | 500 | 28 | 3 | supporting lines, list items |
+  | `label` | 24 | 650 | 20 | 1 | a small kicker or unit, uppercase and tracked |
+
+- Optional: `color` (default `text`), `size` (u, near the role's), `weight`, `font`, `case` (`upper`, `none`), `tracking` (em), `lineHeight`, `textAlign` (`left`, `center`, `right`), `maxLines`, `shadow`. Text wraps up to its lines, then shrinks to its role's minimum, then ends in an ellipsis; `maxLines: 1` keeps a name on one line. Lines are balanced.
+- A text's box runs from the cap height of its first line to the baseline of its last, so gaps between texts are optical.
+
+**Number** `{"type": "number", "value": 12400, "prefix": "$", "suffix": "%", "decimals": 1, "separator": " "}`: tabular figures, its width reserved for its widest value, so digits do not jump while counting. Role `display` by default. Animate it with the `count` preset or `value` keyframes; an input sets its final value.
+
+**Box** `{"type": "box", "w": 200, "h": 8, "fill": "accent", "radius": 4}`, optional `stroke`, `strokeWidth`, `dash` [on, off] in u. **Ellipse** the same with `w` and `h`.
+
+A size may be a share of numbers, so a chart keeps true proportions when the user changes a value: `"w": {"value": "p2", "of": ["p1", "p2", "p3"], "max": 600}` is 600 u for the largest of the three number nodes and less for the others.
+
+**Path** `{"type": "path", "d": "M0 50 L100 50", "stroke": "accent", "strokeWidth": 6}` (SVG path data; optional `fill`, `cap` `round` or `butt`, `dash`):
+- with `w` and `h`, `d` is in 0 to 100 on both axes of that box,
+- with `"on": "id"` or `"on": "id#2"`, `d` is in 0 to 100 of that node's box, or of span 2 of that text (spans count from 0): y 0 is the cap height and y 100 the baseline, so an underline is at y 115 to 130. `pad` (u) grows the box. It takes no space in the layout; put it in the same container as its target or above it,
+- otherwise `d` is in u.
+`trim` (0 to 1, animatable) draws part of the stroke; `trimStart` cuts its start.
+
+**Containers**, each with `children`:
+- `stack`: top to bottom. `gap` (u), `align` (`start`, `center`, `end`: across), `justify` (`start`, `center`, `end`, `between`: along, with a fixed `h`), `padding` (u, `[v, h]` or `[t, r, b, l]`).
+- `row`: left to right, the same options; `align: "end"` lines up the baselines of one-line texts.
+- `group`: on top of each other, each child placed by its `place` (`topLeft` … `bottomRight`).
+- `plate`: a stack on a rounded background (`fill` the theme's `plate`, `radius` the theme's); its padding and gap come from its first text unless set. Text on a plate gets no shadow.
+- Any container takes `fill`, `stroke`, `strokeWidth`, `radius`, `w`, `h` and `clip: true`, which hides what moves outside it, so text can rise from behind an edge.
+- `"w": "fill"` or `"h": "fill"` stretches a child to its container.
+
+### Motion
+
+Every node animates `x`, `y` (offsets in u from its place in the layout), `scale`, `scaleX`, `scaleY`, `rotation` (degrees) and `opacity` around its `pivot` (`center`, `left`, `bottomLeft` … or [fx, fy] of its box). Sizes come from the layout and do not animate: grow a bar with `scaleX` and a pivot.
+
+A property is a constant or keyframes: `"y": [{"at": 0, "value": 40}, {"at": 0.6, "value": 0, "ease": "outQuint"}]`; the `ease` on a keyframe shapes the move into it. Eases: `out`, `in`, `inOut` (default), `outQuint`, `outExpo`, `outBack` (10% overshoot), `spring` (about 7%), `linear`, `hold`.
+
+**Presets** are tuned by a designer; prefer them to keyframes. `"enter": "rise"` or `"enter": {"preset": "rise", "at": "price", "dur": 0.6, "distance": 24, "from": "left", "ease": "outQuint"}`:
+
+| enter | what | default |
+|---|---|---|
+| `fade` | opacity 0 to 1 | 400 ms |
+| `rise` / `drop` | moves up / down by `distance` (24 u) into place while fading in | 600 ms outQuint |
+| `slide` | from `from` (left, right, top, bottom) by 40 u while fading in | 600 ms outQuint |
+| `pop` | scales up from 0.6 with a spring while fading in | 550 ms |
+| `grow` | scales from 0 along one axis from `from` (bottom by default) | 700 ms outQuint |
+| `wipe` | revealed from `from` (left by default) by a moving edge | 600 ms outQuint |
+| `draw` | a path's stroke draws itself; other nodes wipe | 700 ms inOut |
+| `words` | text: words rise and fade in one after another (`stagger` 0.09 s) | 500 ms a word |
+| `count` | number: counts from `fromValue` (0) to its value | 1.4 s outExpo |
+
+`exit` presets end at the scene's end unless given `at`: `fade` (300 ms), `sink`, `lift`, `slide`, `pop`, `shrink`, `wipe`, `none`. The root fades out unless it has an exit, and fades in when nothing enters.
+
+**Stagger**: an `enter` or `exit` with `"stagger": 0.1` on a container plays on each child in turn; a plate behind them fades on its own. A child's own `enter` wins.
+
+### What looks designed
+
+- One idea per graphic, supporting what is said then. Short words and a real hierarchy: one big thing, one small thing, at most three roles.
+- One accent colour, for the one thing that matters: the number, the key word, the tick.
+- Choose the look from the creator's style and the footage, not from habit: a plate, text with an outline or shadow straight on calm footage, a block of colour, type set large over an empty part of the frame. A plate is for text over busy or bright footage; ten graphics on the same dark plate read as a template.
+- Align everything to one edge or the centre; keep inner spacing on the 8 u grid; let a plate's padding come from its text.
+- Never over a face, eyes or mouth, or what a screen recording shows. A lower third goes bottom left, or bottom right when the person is on the left.
+- Enter on or just before the word (`"price-0.1"`), leave when the idea is over. Entrances 300 to 600 ms with ease-out or a gentle spring, exits 200 to 400 ms with ease-in, 80 to 120 ms between items, never linear for a move. Hold long enough to read: 0.4 s plus a second for every 17 characters, at least a second.
+- Two or three kinds of motion per graphic: a plate wipes in, its text rises after it, a tick draws on its word. A plate enters with its content, never empty before it.
+- Lists and charts come in item by item on the words that name them.
+
+### Examples
+
+A lower third: the plate wipes in, an accent bar grows, the name and role rise from behind the clipped edge one after the other, the plate wipes out.
+
+```json
+{"name": "Lower third", "inputs": {"name": "name", "role": "role"}, "artboard": {"anchor": "bottomLeft"},
+ "root": {"type": "plate", "enter": {"preset": "wipe", "dur": 0.6}, "exit": {"preset": "wipe", "from": "right"}, "children": [
+   {"type": "row", "gap": 20, "children": [
+     {"type": "box", "w": 6, "h": "fill", "fill": "accent", "radius": 3, "enter": {"preset": "grow", "from": "top", "at": 0.2, "dur": 0.5}},
+     {"type": "stack", "gap": 12, "clip": true, "enter": {"preset": "rise", "at": 0.25, "stagger": 0.08}, "children": [
+       {"type": "text", "id": "name", "role": "title", "text": "Jana Nováková", "maxLines": 1},
+       {"type": "text", "id": "role", "role": "label", "text": "Founder", "color": "muted"}]}]}]}}
+```
+
+A number that counts on the word that says it, with what it counts under it:
+
+```json
+{"name": "Customers", "inputs": {"count": "count", "label": "label"}, "artboard": {"anchor": "center"},
+ "root": {"type": "plate", "enter": {"preset": "rise", "at": "twelve-0.3"}, "children": [
+   {"type": "number", "id": "count", "value": 12400, "color": "accent", "enter": {"preset": "count", "at": "twelve"}},
+   {"type": "text", "id": "label", "role": "label", "text": "customers in a year", "color": "muted"}]}}
+```
+
+with `"cues": [{"name": "twelve", "timeUs": <start_us of "twelve">}]` in addGraphic.

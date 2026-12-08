@@ -548,6 +548,19 @@ export type ClipContent = {
   kind: ShapeKind,
   style: ShapeStyle,
   transform: Transform,
+} | {
+  "type": "graphic",
+  scene: unknown,
+  /**
+   * The user's values of the scene's inputs, by input name.
+   */
+  values?: {
+    [key in string]: GraphicValue
+  },
+  cues?: Array<Cue>,
+  sceneUs: number,
+  offsetUs?: number,
+  transform: Transform,
 };
 
 export type Collection = {
@@ -672,6 +685,21 @@ export type Crop = {
   bottom: number,
 };
 
+/**
+ * A named moment of a graphic's scene tied to a spoken word: the moment `source_us` of the media file `asset_id`. The
+ * renderer finds where that moment plays on the timeline nearest the graphic, so the cue follows cuts, speed changes
+ * and a moved voice-over. While it plays nowhere, or without a file, the cue keeps `at_us`, its time in the scene.
+ * An edit may give `time_us` instead, a time on the timeline such as a word's `start_us` from get_transcript: the cue
+ * takes the moment of the speech heard there.
+ */
+export type Cue = {
+  name: string,
+  assetId: string,
+  sourceUs: number,
+  atUs: number,
+  timeUs?: number,
+};
+
 export type CurrentCut = {
   rhythm: Rhythm,
   /**
@@ -739,6 +767,24 @@ export type EditCmd = {
   kind: ShapeKind,
   style?: ShapeStyle | null,
   transform?: Transform | null,
+} | {
+  "type": "addGraphic",
+  startUs: number,
+  durationUs?: number | null,
+  scene: unknown,
+  values?: {
+    [key in string]: GraphicValue
+  } | null,
+  cues?: Array<Cue> | null,
+  transform?: Transform | null,
+} | {
+  "type": "updateGraphic",
+  clipId: string,
+  scene?: unknown,
+  values?: {
+    [key in string]: GraphicValue
+  } | null,
+  cues?: Array<Cue> | null,
 } | {
   "type": "addAdjustment",
   startUs: number,
@@ -1073,6 +1119,11 @@ export type FontFamilies = {
   bundled: Array<string>,
   system: Array<string>,
 };
+
+/**
+ * The value of a graphic's input: a text or a number.
+ */
+export type GraphicValue = number | string;
 
 /**
  * The project an undo or redo step would restore, for the timeline to show before the click.

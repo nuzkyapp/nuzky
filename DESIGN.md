@@ -89,6 +89,7 @@ Clip tokens. They always come with an icon and a label, never colour alone; capt
 | `clip-captions` | Captions: a step quieter than the other clip colours, as a row of them runs the length of the video |
 | `clip-shape` | Shape, with the shapes icon and the shape's name straight on the colour, as text clips have |
 | `clip-adjustment` | Adjustment layer, with the sliders icon and its name straight on the colour, as text clips have |
+| `clip-graphic` | Motion graphic, with the layers icon and its scene's name straight on the colour, as text clips have |
 
 ## Type
 

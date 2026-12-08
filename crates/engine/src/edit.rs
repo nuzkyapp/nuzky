@@ -7,9 +7,10 @@ use serde::{Deserialize, Serialize};
 use crate::layout::{DEFAULT_BACKGROUND_BLUR, Layout};
 use crate::model::{
     Adjust, Animation, Asset, AssetKind, Background, CAPTIONS_TRACK, Canvas, CaptionWord, Chapter, Clip, ClipContent,
-    Crop, Ease, Effect, Keyframe, Keywords, LetterCase, LogProfile, Lut, MAX_CANVAS_SIDE, MAX_CLIP_EFFECTS, MAX_FPS,
-    MAX_SCRIPT_CHARS, Mono, Project, ReelCandidate, Shape, ShapeKind, ShapeStyle, SpeedPoint, TextAlign, TextShadow,
-    TextStyle, Thumbnail, ThumbnailFormat, Track, TrackKind, Transform, Transition, WordCorrection, word_ranges,
+    Crop, Cue, Ease, Effect, GraphicValue, Keyframe, Keywords, LetterCase, LogProfile, Lut, MAX_CANVAS_SIDE,
+    MAX_CLIP_EFFECTS, MAX_FPS, MAX_SCRIPT_CHARS, Mono, Project, ReelCandidate, Shape, ShapeKind, ShapeStyle,
+    SpeedPoint, TextAlign, TextShadow, TextStyle, Thumbnail, ThumbnailFormat, Track, TrackKind, Transform, Transition,
+    WordCorrection, word_ranges,
 };
 
 pub const MAIN_TRACK: &str = "main";
@@ -18,6 +19,7 @@ pub const FREEZE_DURATION_US: i64 = 3_000_000;
 const TEXT_DURATION_US: i64 = 3_000_000;
 const ADJUSTMENT_DURATION_US: i64 = 3_000_000;
 const SHAPE_DURATION_US: i64 = 3_000_000;
+const GRAPHIC_DURATION_US: i64 = 4_000_000;
 const UNDO_LIMIT: usize = 200;
 pub const MIN_SPEED: f32 = 0.1;
 pub const MAX_SPEED: f32 = 10.0;
@@ -254,6 +256,30 @@ pub enum EditCmd {
         style: Option<ShapeStyle>,
         transform: Option<Transform>,
     },
+    /// Adds a motion graphic written as a scene (the guide's motion-graphics topic) from `start_us` for `duration_us` (4 s by
+    /// default) on the first video track above the main track that is free then, else on a new one above the others.
+    /// `values` sets its inputs by name, `cues` ties named times of the scene to moments of media files, where words
+    /// are said. Without `transform` it sits where its scene's artboard anchors it; a transform moves it from there.
+    #[cfg_attr(feature = "ts", ts(optional_fields = nullable))]
+    AddGraphic {
+        start_us: i64,
+        duration_us: Option<i64>,
+        #[cfg_attr(feature = "ts", ts(type = "unknown"))]
+        scene: serde_json::Value,
+        values: Option<std::collections::BTreeMap<String, GraphicValue>>,
+        cues: Option<Vec<Cue>>,
+        transform: Option<Transform>,
+    },
+    /// Changes a graphic: a new scene keeps the user's values of the inputs it still has, `values` sets inputs by name
+    /// (the others keep theirs), `cues` replaces its cues. Its place, length and transform change as for any clip.
+    #[cfg_attr(feature = "ts", ts(optional_fields = nullable))]
+    UpdateGraphic {
+        clip_id: String,
+        #[cfg_attr(feature = "ts", ts(optional = nullable, type = "unknown"))]
+        scene: Option<serde_json::Value>,
+        values: Option<std::collections::BTreeMap<String, GraphicValue>>,
+        cues: Option<Vec<Cue>>,
+    },
     /// Adds an adjustment layer from `start_us` for `duration_us` (3 s by default) on the highest video track, or on
     /// a new one above it: while it lasts, its LUT, its `adjust` and its effects (`setEffects`) change the whole picture
     /// below it, every video, image and text there, but not text tracks above it such as captions. Change it later with
@@ -426,7 +452,8 @@ pub enum EditCmd {
     /// Gives clips of the source's kind its look. Text: style, font, transform, keyframes and animations, never
     /// the text; a caption keeps its wrap width. Video and images: log profile, LUT, Adjust, effects, background, crop and shape, mask, motion
     /// (keyframes, moving each clip from its own framing) and animations. Sound: volume, fades, Voice and
-    /// ducking. Keyframes stretch to each clip's length, and what the source lacks the clips lose. Clips of
+    /// ducking. Graphics: transform and keyframes, never the scene. Keyframes stretch to each clip's length, and what
+    /// the source lacks the clips lose. Clips of
     /// another kind are left alone and listed in the outcome's `skipped`.
     PasteAttributes {
         source: CopiedClip,
@@ -1052,6 +1079,9 @@ impl Project {
             k.t_us -= offset;
         }
         shift_words(&mut second, offset);
+        if let ClipContent::Graphic { offset_us, .. } = &mut second.content {
+            *offset_us += offset;
+        }
         clip.duration_us = offset;
         self.tracks[ti].clips.insert(ci + 1, second);
         ci + 1
@@ -1094,8 +1124,13 @@ impl Project {
                 None => {}
             }
         }
+        for clip in &mut self.tracks[ti].clips {
+            cut_graphic(clip, range);
+        }
         for at in [range.start_us, range.end_us] {
-            if let Some(ci) = self.tracks[ti].clips.iter().position(|c| c.start_us < at && at < c.end_us()) {
+            let crosses =
+                |c: &Clip| c.start_us < at && at < c.end_us() && !matches!(c.content, ClipContent::Graphic { .. });
+            if let Some(ci) = self.tracks[ti].clips.iter().position(crosses) {
                 self.split_clip(ti, ci, at);
             }
         }
@@ -1142,6 +1177,10 @@ impl Project {
                             k.t_us += delta;
                         }
                         clip.duration_us += delta;
+                        if let ClipContent::Graphic { scene, scene_us, offset_us, .. } = &mut clip.content {
+                            crate::graphics::shift_times(scene, (*offset_us + offset) as f64 / 1e6, delta as f64 / 1e6);
+                            *scene_us += delta;
+                        }
                     }
                     sides => {
                         if let Some((_, after)) = &sides {
@@ -1244,7 +1283,7 @@ impl Project {
                     );
                 }
                 let clip = &mut self.tracks[tj].clips[cj];
-                let was_at = clip.start_us;
+                let (was_at, was_end) = (clip.start_us, clip.end_us());
                 for k in &mut clip.keyframes {
                     k.t_us = at(was_at + k.t_us) - from;
                 }
@@ -1280,6 +1319,9 @@ impl Project {
                             p.speed = ((p.speed as f64 * factor) as f32).clamp(MIN_SPEED, MAX_SPEED);
                         }
                     }
+                    ClipContent::Graphic { scene_us, offset_us, .. } => {
+                        crate::graphics::retime_edges(scene_us, offset_us, (was_at, was_end), (from, from + duration));
+                    }
                     ClipContent::Media { .. } | ClipContent::Adjustment { .. } | ClipContent::Shape { .. } => {}
                 }
                 clip.start_us = from;
@@ -1289,6 +1331,13 @@ impl Project {
         Ok(())
     }
 
+    /// Ties a graphic's cues to the words they name and checks the graphic.
+    fn settle_graphic(&self, clip: &mut Clip) -> Result<()> {
+        crate::graphics::settle_cues(self, clip);
+        let parts = crate::graphics::Parts::of(clip).expect("a graphic");
+        crate::graphics::check(self, parts, clip.duration_us).map_err(|why| anyhow!("GRAPHIC_BROKEN: {why}"))
+    }
+
     /// Source length a media clip may read, or `None` for images, freeze frames and text, which have no end.
     fn source_limit(&self, clip: &Clip) -> Option<i64> {
         match &clip.content {
@@ -1296,7 +1345,10 @@ impl Project {
             ClipContent::Media { asset_id, .. } => {
                 self.asset(asset_id).filter(|a| a.kind != AssetKind::Image).map(|a| a.duration_us)
             }
-            ClipContent::Text { .. } | ClipContent::Adjustment { .. } | ClipContent::Shape { .. } => None,
+            ClipContent::Text { .. }
+            | ClipContent::Adjustment { .. }
+            | ClipContent::Shape { .. }
+            | ClipContent::Graphic { .. } => None,
         }
     }
 
@@ -1349,6 +1401,8 @@ impl Project {
             | EditCmd::AddSticker { .. }
             | EditCmd::AddText { .. }
             | EditCmd::AddShape { .. }
+            | EditCmd::AddGraphic { .. }
+            | EditCmd::UpdateGraphic { .. }
             | EditCmd::AddAdjustment { .. }
             | EditCmd::DetachAudio { .. }
             | EditCmd::ReplaceClip { .. } => self.apply_media(cmd, &mut out, &mut moved)?,
@@ -1578,6 +1632,40 @@ impl Project {
                 out.select.push(clip.id.clone());
                 self.tracks[track].clips.push(clip);
             }
+            EditCmd::AddGraphic { start_us, duration_us, scene, values, cues, transform } => {
+                let start = start_us.max(0);
+                let duration = duration_us.unwrap_or(GRAPHIC_DURATION_US).max(min);
+                let content = ClipContent::Graphic {
+                    scene,
+                    values: values.unwrap_or_default(),
+                    cues: cues.unwrap_or_default(),
+                    scene_us: duration,
+                    offset_us: 0,
+                    transform: transform.unwrap_or_default(),
+                };
+                let mut clip = Clip::new(new_id(), start, duration, content);
+                self.settle_graphic(&mut clip)?;
+                let track = self.free_track(TrackKind::Video, start, start + duration, false);
+                out.select.push(clip.id.clone());
+                self.tracks[track].clips.push(clip);
+            }
+            EditCmd::UpdateGraphic { clip_id, scene, values, cues } => {
+                let (ti, ci) = self.find_clip(&clip_id).ok_or_else(|| anyhow!("Unknown clip"))?;
+                let mut clip = self.tracks[ti].clips[ci].clone();
+                let ClipContent::Graphic { scene: was, values: kept, cues: tied, .. } = &mut clip.content else {
+                    bail!("Only a graphic has a scene");
+                };
+                if let Some(scene) = scene {
+                    kept.retain(|name, value| crate::graphics::scene::takes(&scene, name, value));
+                    *was = scene;
+                }
+                kept.extend(values.unwrap_or_default());
+                if let Some(cues) = cues {
+                    *tied = cues;
+                }
+                self.settle_graphic(&mut clip)?;
+                self.tracks[ti].clips[ci] = clip;
+            }
             EditCmd::AddAdjustment { start_us, duration_us, adjust } => {
                 let start = start_us.max(0);
                 let duration = duration_us.unwrap_or(ADJUSTMENT_DURATION_US).max(min);
@@ -1801,7 +1889,10 @@ impl Project {
                 let freeze = self.tracks[ti].clips[ci].is_freeze();
                 let (speed, old_src) = match &self.tracks[ti].clips[ci].content {
                     ClipContent::Media { speed, source_in_us, .. } => (*speed as f64, *source_in_us),
-                    ClipContent::Text { .. } | ClipContent::Adjustment { .. } | ClipContent::Shape { .. } => (1.0, 0),
+                    ClipContent::Text { .. }
+                    | ClipContent::Adjustment { .. }
+                    | ClipContent::Shape { .. }
+                    | ClipContent::Graphic { .. } => (1.0, 0),
                 };
                 let main = self.tracks[ti].id == MAIN_TRACK;
                 let clip = &mut self.tracks[ti].clips[ci];
@@ -1873,6 +1964,9 @@ impl Project {
                 shift_words(clip, shift);
                 clip.start_us = if main { old_start } else { start };
                 clip.duration_us = duration;
+                if let ClipContent::Graphic { scene_us, offset_us, .. } = &mut clip.content {
+                    crate::graphics::retime_edges(scene_us, offset_us, (old_start, old_end), (start, start + duration));
+                }
                 if main {
                     // Packing keeps the clip's start, so the other tracks gain or lose the time at the moved edge.
                     if left_edge {
@@ -2087,7 +2181,10 @@ impl Project {
                         self.tracks[ti].kind == TrackKind::Video
                             && self.asset(asset_id).is_some_and(|a| a.kind != AssetKind::Audio)
                     }
-                    ClipContent::Text { .. } | ClipContent::Adjustment { .. } | ClipContent::Shape { .. } => false,
+                    ClipContent::Text { .. }
+                    | ClipContent::Adjustment { .. }
+                    | ClipContent::Shape { .. }
+                    | ClipContent::Graphic { .. } => false,
                 };
                 let adjustment = matches!(self.tracks[ti].clips[ci].content, ClipContent::Adjustment { .. });
                 ensure!(
@@ -2116,7 +2213,10 @@ impl Project {
                         ClipContent::Media { asset_id, .. } => {
                             self.asset(asset_id).is_some_and(|a| a.kind != AssetKind::Image)
                         }
-                        ClipContent::Text { .. } | ClipContent::Adjustment { .. } | ClipContent::Shape { .. } => false,
+                        ClipContent::Text { .. }
+                        | ClipContent::Adjustment { .. }
+                        | ClipContent::Shape { .. }
+                        | ClipContent::Graphic { .. } => false,
                     };
                     ensure!(timed, "Only video and sound clips play backwards or on a speed ramp");
                 }
@@ -2138,7 +2238,10 @@ impl Project {
                         ClipContent::Media { asset_id, .. } => {
                             !clip.is_freeze() && self.asset(asset_id).is_some_and(crate::audio::has_audio)
                         }
-                        ClipContent::Text { .. } | ClipContent::Adjustment { .. } | ClipContent::Shape { .. } => false,
+                        ClipContent::Text { .. }
+                        | ClipContent::Adjustment { .. }
+                        | ClipContent::Shape { .. }
+                        | ClipContent::Graphic { .. } => false,
                     };
                     ensure!(sound, "This clip has no sound to change");
                 }
@@ -2288,6 +2391,11 @@ impl Project {
                             *st = x.bounded(*kind, &self.canvas);
                         }
                     }
+                    ClipContent::Graphic { transform: tr, .. } => {
+                        if let Some(x) = transform {
+                            *tr = x;
+                        }
+                    }
                 }
                 let clip = &self.tracks[ti].clips[ci];
                 if changes_length && ti != 0 && !self.is_free(ti, clip.start_us, clip.end_us(), Some(&clip_id)) {
@@ -2300,6 +2408,10 @@ impl Project {
             EditCmd::SetAnimation { clip_id, slot, animation } => {
                 let (ti, ci) = self.find_clip(&clip_id).ok_or_else(|| anyhow!("Unknown clip"))?;
                 let clip = &mut self.tracks[ti].clips[ci];
+                ensure!(
+                    animation.is_none() || !matches!(clip.content, ClipContent::Graphic { .. }),
+                    "A graphic moves by its scene's enter and exit"
+                );
                 // A clip shorter than a frame, as after a lower frame rate was chosen, takes an animation as long as it.
                 let fit = min.min(clip.duration_us);
                 let animation =
@@ -2334,7 +2446,7 @@ impl Project {
                             self.asset(asset_id).is_some_and(|a| a.kind != AssetKind::Audio)
                         }
                         ClipContent::Adjustment { .. } => true,
-                        ClipContent::Text { .. } | ClipContent::Shape { .. } => false,
+                        ClipContent::Text { .. } | ClipContent::Shape { .. } | ClipContent::Graphic { .. } => false,
                     };
                 ensure!(picture || effects.is_empty(), "Effects go on video, image and adjustment clips");
                 ensure!(effects.len() <= MAX_CLIP_EFFECTS, "A clip has at most {MAX_CLIP_EFFECTS} effects");
@@ -2393,7 +2505,9 @@ impl Project {
                                 *style = style.bounded(*kind, &canvas);
                             }
                             ClipContent::Media { shape: Some(shape), .. } => shape.border_width *= k,
-                            ClipContent::Media { .. } | ClipContent::Adjustment { .. } => {}
+                            ClipContent::Media { .. }
+                            | ClipContent::Adjustment { .. }
+                            | ClipContent::Graphic { .. } => {}
                         }
                     }
                 }
@@ -2574,7 +2688,10 @@ impl Project {
                 let (c0, c1) = (clip.start_us, clip.end_us());
                 let (fade_in, fade_out) = match &clip.content {
                     ClipContent::Media { fade_in_us, fade_out_us, .. } => (*fade_in_us, *fade_out_us),
-                    ClipContent::Text { .. } | ClipContent::Adjustment { .. } | ClipContent::Shape { .. } => (0, 0),
+                    ClipContent::Text { .. }
+                    | ClipContent::Adjustment { .. }
+                    | ClipContent::Shape { .. }
+                    | ClipContent::Graphic { .. } => (0, 0),
                 };
                 let length = |a: Option<Animation>| a.map_or(0, |a| a.duration_us);
                 let transition = |c: Option<&Clip>| c.and_then(|c| c.transition_in).map_or(0, |t| t.duration_us);
@@ -2623,7 +2740,10 @@ impl Project {
         );
         let picture = |p: &Project, c: &Clip| match &c.content {
             ClipContent::Media { asset_id, .. } => p.asset(asset_id).is_some_and(|a| a.kind != AssetKind::Audio),
-            ClipContent::Text { .. } | ClipContent::Adjustment { .. } | ClipContent::Shape { .. } => false,
+            ClipContent::Text { .. }
+            | ClipContent::Adjustment { .. }
+            | ClipContent::Shape { .. }
+            | ClipContent::Graphic { .. } => false,
         };
         let targets: Vec<(usize, usize)> = match &clip_id {
             Some(id) => {
@@ -2672,7 +2792,7 @@ impl Project {
                 ClipContent::Media { transform, .. }
                 | ClipContent::Text { transform, .. }
                 | ClipContent::Shape { transform, .. } => *transform,
-                ClipContent::Adjustment { .. } => continue,
+                ClipContent::Adjustment { .. } | ClipContent::Graphic { .. } => continue,
             };
             // Scaled about (fx, fy), so the picture there stays where it is.
             let (x, y) = (base.x + (zoom - 1.0) * (base.x - fx), base.y + (zoom - 1.0) * (base.y - fy));
@@ -2782,7 +2902,9 @@ impl Project {
                     );
                     copied.track_kind != TrackKind::Text
                 }
-                ClipContent::Adjustment { .. } | ClipContent::Shape { .. } => copied.track_kind == TrackKind::Video,
+                ClipContent::Adjustment { .. } | ClipContent::Shape { .. } | ClipContent::Graphic { .. } => {
+                    copied.track_kind == TrackKind::Video
+                }
             };
             ensure!(kind_fits, "A copied clip names a track of another kind");
         }
@@ -2866,7 +2988,10 @@ impl Project {
         for clip in &clips {
             let picture = match &clip.content {
                 ClipContent::Media { asset_id, .. } => self.asset(asset_id).map(|a| a.kind != AssetKind::Audio),
-                ClipContent::Text { .. } | ClipContent::Adjustment { .. } | ClipContent::Shape { .. } => Some(false),
+                ClipContent::Text { .. }
+                | ClipContent::Adjustment { .. }
+                | ClipContent::Shape { .. }
+                | ClipContent::Graphic { .. } => Some(false),
             };
             ensure!(picture.is_some(), "The media is no longer in the project");
             ensure!(picture == Some(true), "The main track takes video and pictures only");
@@ -2897,7 +3022,10 @@ impl Project {
             let (kind, caption) = (track.kind, track.is_captions());
             let sound = match &track.clips[ci].content {
                 ClipContent::Media { asset_id, .. } => self.asset(asset_id).is_some_and(crate::audio::has_audio),
-                ClipContent::Text { .. } | ClipContent::Adjustment { .. } | ClipContent::Shape { .. } => false,
+                ClipContent::Text { .. }
+                | ClipContent::Adjustment { .. }
+                | ClipContent::Shape { .. }
+                | ClipContent::Graphic { .. } => false,
             };
             let clip = &mut self.tracks[ti].clips[ci];
             let span = clip.duration_us;
@@ -2910,6 +3038,10 @@ impl Project {
                 (ClipContent::Text { style, transform, .. }, ClipContent::Text { style: s, transform: t, .. }) => {
                     let max_width = if caption { s.max_width } else { style.max_width };
                     *s = TextStyle { max_width, ..style.clone() };
+                    *t = *transform;
+                    clip.keyframes = from.keyframes.iter().map(|k| Keyframe { t_us: stretch(k.t_us), ..*k }).collect();
+                }
+                (ClipContent::Graphic { transform, .. }, ClipContent::Graphic { transform: t, .. }) => {
                     *t = *transform;
                     clip.keyframes = from.keyframes.iter().map(|k| Keyframe { t_us: stretch(k.t_us), ..*k }).collect();
                 }
@@ -3149,7 +3281,10 @@ fn keep_marks(old: &[Clip], new: &mut [Clip]) {
                 .filter(|w| (0..clip.duration_us).contains(&((w.start_us + w.end_us) / 2)))
                 .filter_map(|w| Some((clip.start_us + (w.start_us + w.end_us) / 2, plain(&w.text), w.marked?)))
                 .collect(),
-            ClipContent::Media { .. } | ClipContent::Adjustment { .. } | ClipContent::Shape { .. } => Vec::new(),
+            ClipContent::Media { .. }
+            | ClipContent::Adjustment { .. }
+            | ClipContent::Shape { .. }
+            | ClipContent::Graphic { .. } => Vec::new(),
         })
         .collect();
     if marks.is_empty() {
@@ -3253,6 +3388,38 @@ fn keep_side(clip: &mut Clip, before: bool, range: TimeRange) {
 }
 
 /// Keeps a text clip's spoken words on the same moments when its start moves `by` later.
+/// Takes `range` out of a graphic that crosses it, keeping one clip: from inside it, the scene loses that time and its
+/// later times move with the footage; at its end or its start, it is trimmed there and keeps its entrance and exit.
+fn cut_graphic(clip: &mut Clip, range: TimeRange) {
+    let (from, to) = (range.start_us - clip.start_us, range.end_us - clip.start_us);
+    let old = (clip.start_us, clip.end_us());
+    let ClipContent::Graphic { scene, scene_us, offset_us, .. } = &mut clip.content else { return };
+    if to <= 0 || from >= clip.duration_us || (from <= 0 && to >= clip.duration_us) {
+        return;
+    }
+    if from > 0 && to < clip.duration_us {
+        let length = to - from;
+        crate::graphics::shift_times(scene, (*offset_us + from) as f64 / 1e6, -(length as f64) / 1e6);
+        *scene_us -= length;
+        clip.duration_us -= length;
+        clip.keyframes.retain(|k| k.t_us <= from || k.t_us >= to);
+        for k in clip.keyframes.iter_mut().filter(|k| k.t_us >= to) {
+            k.t_us -= length;
+        }
+        clip.keyframes.dedup_by_key(|k| k.t_us);
+    } else if from > 0 {
+        crate::graphics::retime_edges(scene_us, offset_us, old, (old.0, range.start_us));
+        clip.duration_us = from;
+    } else {
+        crate::graphics::retime_edges(scene_us, offset_us, old, (range.end_us, old.1));
+        for k in &mut clip.keyframes {
+            k.t_us -= to;
+        }
+        clip.start_us = range.end_us;
+        clip.duration_us = old.1 - range.end_us;
+    }
+}
+
 fn shift_words(clip: &mut Clip, by: i64) {
     if let ClipContent::Text { words, .. } = &mut clip.content {
         for word in words {
@@ -4174,7 +4341,10 @@ mod tests {
             .clone();
         let shape = |p: &Project| match &p.tracks[0].clips[0].content {
             ClipContent::Media { shape, .. } => shape.clone(),
-            ClipContent::Text { .. } | ClipContent::Adjustment { .. } | ClipContent::Shape { .. } => unreachable!(),
+            ClipContent::Text { .. }
+            | ClipContent::Adjustment { .. }
+            | ClipContent::Shape { .. }
+            | ClipContent::Graphic { .. } => unreachable!(),
         };
         let set = |clip_id: &str, shape: Shape| {
             serde_json::from_value::<EditCmd>(
@@ -4437,7 +4607,10 @@ mod tests {
             .iter()
             .map(|c| match &c.content {
                 ClipContent::Text { text, words, .. } => (text.clone(), c.start_us + words[0].start_us),
-                ClipContent::Media { .. } | ClipContent::Adjustment { .. } | ClipContent::Shape { .. } => {
+                ClipContent::Media { .. }
+                | ClipContent::Adjustment { .. }
+                | ClipContent::Shape { .. }
+                | ClipContent::Graphic { .. } => {
                     unreachable!()
                 }
             })
@@ -4457,7 +4630,10 @@ mod tests {
             .iter()
             .map(|c| match c.content {
                 ClipContent::Media { source_in_us, .. } => (c.start_us, source_in_us),
-                ClipContent::Text { .. } | ClipContent::Adjustment { .. } | ClipContent::Shape { .. } => unreachable!(),
+                ClipContent::Text { .. }
+                | ClipContent::Adjustment { .. }
+                | ClipContent::Shape { .. }
+                | ClipContent::Graphic { .. } => unreachable!(),
             })
             .collect();
         assert_eq!(pieces, vec![(1_000_000, 0), (4_000_000, 2_000_000)]);
@@ -4674,7 +4850,10 @@ mod tests {
             .iter()
             .map(|c| match c.content {
                 ClipContent::Media { source_in_us, speed, .. } => (c.start_us, c.duration_us, source_in_us, speed),
-                ClipContent::Text { .. } | ClipContent::Adjustment { .. } | ClipContent::Shape { .. } => unreachable!(),
+                ClipContent::Text { .. }
+                | ClipContent::Adjustment { .. }
+                | ClipContent::Shape { .. }
+                | ClipContent::Graphic { .. } => unreachable!(),
             })
             .collect();
         assert_eq!(pieces, vec![(0, 666_666, 0, 3.0), (666_666, 3_000_000, 2_000_000, 1.0)]);
@@ -4752,7 +4931,10 @@ mod tests {
             ClipContent::Media { source_in_us, speed, ramp, .. } => {
                 (c.start_us, c.duration_us, *source_in_us, *speed, ramp.clone())
             }
-            ClipContent::Text { .. } | ClipContent::Adjustment { .. } | ClipContent::Shape { .. } => unreachable!(),
+            ClipContent::Text { .. }
+            | ClipContent::Adjustment { .. }
+            | ClipContent::Shape { .. }
+            | ClipContent::Graphic { .. } => unreachable!(),
         };
         assert_eq!(timing(&find(&p, &sound)), timing(&ramped), "its detached sound plays with it");
 
@@ -4765,7 +4947,10 @@ mod tests {
         );
         let speed = |p: &Project| match find(p, &broll).content {
             ClipContent::Media { speed, .. } => speed,
-            ClipContent::Text { .. } | ClipContent::Adjustment { .. } | ClipContent::Shape { .. } => unreachable!(),
+            ClipContent::Text { .. }
+            | ClipContent::Adjustment { .. }
+            | ClipContent::Shape { .. }
+            | ClipContent::Graphic { .. } => unreachable!(),
         };
         // Another that ends with the clip, whose length at 10x is rounded down to whole microseconds.
         p.apply(EditCmd::TrimClip { clip_id: main.clone(), start_us: 0, duration_us: 9_999_999, source_in_us: None })
@@ -5238,7 +5423,10 @@ mod tests {
                 .iter()
                 .map(|c| match &c.content {
                     ClipContent::Media { fade_in_us, fade_out_us, .. } => (*fade_in_us / 1000, *fade_out_us / 1000),
-                    ClipContent::Text { .. } | ClipContent::Adjustment { .. } | ClipContent::Shape { .. } => panic!(),
+                    ClipContent::Text { .. }
+                    | ClipContent::Adjustment { .. }
+                    | ClipContent::Shape { .. }
+                    | ClipContent::Graphic { .. } => panic!(),
                 })
                 .collect::<Vec<_>>()
         };
@@ -6097,7 +6285,10 @@ mod tests {
             .iter()
             .map(|c| match &c.content {
                 ClipContent::Media { source_in_us, .. } => *source_in_us,
-                ClipContent::Text { .. } | ClipContent::Adjustment { .. } | ClipContent::Shape { .. } => panic!(),
+                ClipContent::Text { .. }
+                | ClipContent::Adjustment { .. }
+                | ClipContent::Shape { .. }
+                | ClipContent::Graphic { .. } => panic!(),
             })
             .collect();
         assert_eq!(sources, [0, 1_000_000, 2_500_000, 0, 1_000_000]);
@@ -6115,7 +6306,10 @@ mod tests {
         p.apply(changes(&first, serde_json::json!({"fadeInUs": 1_000_000}))).unwrap();
         let fade = |p: &Project| match p.tracks[0].clips[0].content {
             ClipContent::Media { fade_in_us, .. } => fade_in_us,
-            ClipContent::Text { .. } | ClipContent::Adjustment { .. } | ClipContent::Shape { .. } => panic!(),
+            ClipContent::Text { .. }
+            | ClipContent::Adjustment { .. }
+            | ClipContent::Shape { .. }
+            | ClipContent::Graphic { .. } => panic!(),
         };
         // 0.1 s after a clip starts, and 0.2 s before it ends: both edges go to the cuts.
         let mut q = p.clone();
@@ -6479,7 +6673,10 @@ mod tests {
             .unwrap();
         let framing = |p: &Project| match &p.tracks[1].clips[0].content {
             ClipContent::Media { transform, .. } => *transform,
-            ClipContent::Text { .. } | ClipContent::Adjustment { .. } | ClipContent::Shape { .. } => unreachable!(),
+            ClipContent::Text { .. }
+            | ClipContent::Adjustment { .. }
+            | ClipContent::Shape { .. }
+            | ClipContent::Graphic { .. } => unreachable!(),
         };
         let own = framing(&p);
 

@@ -674,7 +674,10 @@ mod tests {
             .iter()
             .map(|c| match &c.content {
                 ClipContent::Media { asset_id, .. } => asset_id.as_str(),
-                ClipContent::Text { .. } | ClipContent::Adjustment { .. } | ClipContent::Shape { .. } => "",
+                ClipContent::Text { .. }
+                | ClipContent::Adjustment { .. }
+                | ClipContent::Shape { .. }
+                | ClipContent::Graphic { .. } => "",
             })
             .collect();
         assert!(assets.iter().all(|a| *a == "talk"), "{assets:?}");

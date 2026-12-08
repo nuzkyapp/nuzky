@@ -117,6 +117,36 @@ impl Fallback for EmojiFirst {
 /// looks the same on every machine.
 pub const DEFAULT_FAMILY: &str = "Inter";
 
+/// The fonts in `db` with the bundled ones in place of any installed copy of them, and the names of their families.
+fn font_system(locale: String, mut db: cosmic_text::fontdb::Database) -> (FontSystem, HashSet<String>) {
+    // An installed copy of a bundled family, often another version, would draw instead of ours.
+    let bundled = |name: &str| name == EMOJI_FAMILY || BUNDLED_FONT_FAMILIES.contains(&name);
+    let installed: Vec<_> =
+        db.faces().filter(|face| face.families.iter().any(|(name, _)| bundled(name))).map(|face| face.id).collect();
+    for id in installed {
+        db.remove_face(id);
+    }
+    for data in BUNDLED_FONTS.iter() {
+        db.load_font_data(data.to_vec());
+    }
+    // cosmic-text falls back only to faces of the weight it draws, and the emoji font has only a regular one, so
+    // text of any other weight would take its emoji from an installed font.
+    for id in db.load_font_source(cosmic_text::fontdb::Source::Binary(Arc::new(EMOJI_FONT))) {
+        let face = db.face(id).expect("just loaded").clone();
+        for weight in (100..=900).step_by(100).filter(|&w| w != face.weight.0) {
+            db.push_face_info(cosmic_text::fontdb::FaceInfo { weight: Weight(weight), ..face.clone() });
+        }
+    }
+    db.set_sans_serif_family(DEFAULT_FAMILY);
+    let families = db.faces().flat_map(|face| face.families.iter().map(|(name, _)| name.clone())).collect();
+    (FontSystem::new_with_locale_and_db_and_fallback(locale, db, EmojiFirst::new()), families)
+}
+
+/// Only the bundled fonts, for text that must lay out the same on every computer, as motion graphics do.
+pub(crate) fn bundled_font_system() -> FontSystem {
+    font_system("en-US".into(), cosmic_text::fontdb::Database::new()).0
+}
+
 pub struct TextRenderer {
     fonts: FontSystem,
     families: HashSet<String>,
@@ -142,28 +172,8 @@ impl TextRenderer {
     }
 
     /// A renderer with the installed fonts in `db` and the bundled ones.
-    fn with_fonts(locale: String, mut db: cosmic_text::fontdb::Database) -> Self {
-        // An installed copy of a bundled family, often another version, would draw instead of ours.
-        let bundled = |name: &str| name == EMOJI_FAMILY || BUNDLED_FONT_FAMILIES.contains(&name);
-        let installed: Vec<_> =
-            db.faces().filter(|face| face.families.iter().any(|(name, _)| bundled(name))).map(|face| face.id).collect();
-        for id in installed {
-            db.remove_face(id);
-        }
-        for data in BUNDLED_FONTS.iter() {
-            db.load_font_data(data.to_vec());
-        }
-        // cosmic-text falls back only to faces of the weight it draws, and the emoji font has only a regular one, so
-        // text of any other weight would take its emoji from an installed font.
-        for id in db.load_font_source(cosmic_text::fontdb::Source::Binary(Arc::new(EMOJI_FONT))) {
-            let face = db.face(id).expect("just loaded").clone();
-            for weight in (100..=900).step_by(100).filter(|&w| w != face.weight.0) {
-                db.push_face_info(cosmic_text::fontdb::FaceInfo { weight: Weight(weight), ..face.clone() });
-            }
-        }
-        db.set_sans_serif_family(DEFAULT_FAMILY);
-        let families = db.faces().flat_map(|face| face.families.iter().map(|(name, _)| name.clone())).collect();
-        let fonts = FontSystem::new_with_locale_and_db_and_fallback(locale, db, EmojiFirst::new());
+    fn with_fonts(locale: String, db: cosmic_text::fontdb::Database) -> Self {
+        let (fonts, families) = font_system(locale, db);
         Self {
             fonts,
             families,
