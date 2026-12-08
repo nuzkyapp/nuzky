@@ -4,7 +4,7 @@ import { api, errorText, plainError } from "./api";
 import { aiLocked, currentEpoch, enqueue, undoAction, useEditor, whenIdle } from "./store";
 import { CAPTION_STYLES } from "./presets";
 import { MAX_NAMES, MAX_NAME_CHARS, isSaved, loadNames, nameOf, rememberName, useNames } from "./names";
-import type { Animation, Asset, Project, TextStyle, TranscriptCut, TranscriptView, WordsCorrected } from "./types";
+import type { Animation, Asset, Project, SpeechSetup, TextStyle, TranscriptCut, TranscriptView, WordsCorrected } from "./types";
 
 /** Characters per caption when captions show 1–3 words, like reels. */
 export const SHORT_CAPTION_CHARS = 15;
@@ -47,7 +47,7 @@ function initialLanguage(): string {
 export function setSpeechLanguage(language: string) {
   localStorage.setItem(LANGUAGE_KEY, language);
   useSpeech.setState({ language });
-  void followRecommendedModel();
+  void followDefaultModel();
 }
 
 const MODEL_KEY = "nuzky.speechModel";
@@ -90,18 +90,21 @@ export function setSpeechModel(model: string) {
   useSpeech.setState({ model });
 }
 
+/** The model used until one is picked: the most accurate already downloaded, as agents use, else the recommended one. */
+export function defaultSpeechModel(setup: SpeechSetup, language: string) {
+  const downloaded = SPEECH_MODEL_IDS.filter((id) => setup.models.find((m) => m.id === id)?.missingMb === 0).at(-1);
+  return downloaded ?? recommendSpeechModel(language, setup.gpu);
+}
+
 /**
- * Until a model is picked, Captions, Transcript and the AI's question to download one use the most accurate model
- * already downloaded, as agents do, else the one Get set up recommends for this computer and the spoken language; while
- * that is unknown, the most accurate.
+ * Until a model is picked, Captions, Transcript and the AI's question to download one use the default model; while it
+ * is unknown, the most accurate.
  */
-export async function followRecommendedModel() {
+export async function followDefaultModel() {
   if (speechModelPicked()) return;
   const { language } = useSpeech.getState();
   const setup = await api.speechSetup(language).catch(() => null);
-  if (!setup || speechModelPicked() || useSpeech.getState().language !== language) return;
-  const downloaded = SPEECH_MODEL_IDS.filter((id) => setup.models.find((m) => m.id === id)?.missingMb === 0).at(-1);
-  useSpeech.setState({ model: downloaded ?? recommendSpeechModel(language, setup.gpu) });
+  if (setup && !speechModelPicked() && useSpeech.getState().language === language) useSpeech.setState({ model: defaultSpeechModel(setup, language) });
 }
 
 interface SpeechState {
@@ -221,7 +224,7 @@ export async function startSpeech(captions: CaptionLook | null, refresh = false,
   if (captions && aiLocked()) return;
   // Taken before waiting, so a project opened meanwhile refuses the request instead of running it.
   const epoch = currentEpoch();
-  await followRecommendedModel();
+  await followDefaultModel();
   const { model, language, captionWords } = useSpeech.getState();
   // The backend transcribes the project as it is when the job starts; wait for queued edits.
   await whenIdle();

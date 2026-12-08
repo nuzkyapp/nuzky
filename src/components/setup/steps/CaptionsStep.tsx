@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { AlertTriangle, Check, Loader2 } from "lucide-react";
 import { api, errorText, plainError } from "../../../lib/api";
 import { useSetup } from "../../../lib/setup";
-import { SPEECH_LANGUAGES, SPEECH_MODEL_IDS, SPEECH_WER, recommendSpeechModel, setSpeechLanguage, setSpeechModel, speechModelPicked, useSpeech } from "../../../lib/speech";
+import { SPEECH_LANGUAGES, SPEECH_MODEL_IDS, SPEECH_WER, defaultSpeechModel, recommendSpeechModel, setSpeechLanguage, setSpeechModel, speechModelPicked, useSpeech } from "../../../lib/speech";
 import { useEditor } from "../../../lib/store";
 import type { SpeechModel, SpeechSetup } from "../../../lib/types";
 import { JobError, Select } from "../../panel/SpeechControls";
@@ -82,10 +82,10 @@ function Step({ manage }: { manage: boolean }) {
   }, [language, downloads]);
 
   const recommended = setup && recommendSpeechModel(language, setup.gpu);
-  // Until a model is picked anywhere, the step starts on the one it recommends.
+  // Until a model is picked anywhere, the step starts on the one Captions and Transcript use.
   useEffect(() => {
-    if (recommended && !speechModelPicked()) setSpeechModel(recommended);
-  }, [recommended]);
+    if (setup && !speechModelPicked()) setSpeechModel(defaultSpeechModel(setup, language));
+  }, [setup, language]);
 
   const downloaded = !!models?.find((m) => m.id === model)?.downloaded;
   useEffect(() => {
