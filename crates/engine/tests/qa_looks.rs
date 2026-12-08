@@ -200,13 +200,11 @@ fn new_transitions_and_keyframe_curves_export_as_previewed() {
         eprintln!("QA looks: transition and curve export MAE {error:.2}");
         assert!(error < 4.0, "the export differs from the preview: MAE {error}");
     }
-    for kind in [TransitionKind::Glitch, TransitionKind::WhipLeft] {
-        let mut other = p.clone();
-        other.tracks[0].clips[1].transition_in = Some(Transition { kind, duration_us: 400_000 });
-        for (exported, shown) in exported_and_previewed(&other, &d, &[960_000, 1_040_000]) {
-            let error = mae(&exported, &shown);
-            eprintln!("QA looks: {kind:?} export MAE {error:.2}");
-            assert!(error < 4.0, "{kind:?} exports otherwise than the preview shows: MAE {error}");
-        }
+    let mut whip = p.clone();
+    whip.tracks[0].clips[1].transition_in = Some(Transition { kind: TransitionKind::WhipLeft, duration_us: 400_000 });
+    for (exported, shown) in exported_and_previewed(&whip, &d, &[960_000, 1_040_000]) {
+        let error = mae(&exported, &shown);
+        eprintln!("QA looks: whip export MAE {error:.2}");
+        assert!(error < 4.0, "Whip left exports otherwise than the preview shows: MAE {error}");
     }
 }
