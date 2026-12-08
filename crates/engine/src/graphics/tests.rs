@@ -95,7 +95,8 @@ fn trimming_the_end_keeps_the_exit_and_trimming_a_split_edge_shows_less() {
     assert_eq!((parts.scene_us, parts.offset_us), (4_000_000, 0));
     assert_eq!(pixels(&p, &id, 4_800_000), fading, "the fade now plays before the new end");
 
-    let second = p.apply(EditCmd::SplitClip { clip_id: id.clone(), at_us: 3_000_000 }).unwrap().created[0].clone();
+    p.apply(EditCmd::SplitClip { clip_id: id.clone(), at_us: 3_000_000 }).unwrap();
+    let second = graphics(&p).into_iter().find(|c| c.start_us == 3_000_000).unwrap().id.clone();
     let shown = pixels(&p, &second, 4_000_000);
     p.apply(EditCmd::TrimClip {
         clip_id: second.clone(),
@@ -151,7 +152,7 @@ fn a_cue_follows_its_word_through_a_cut_and_says_when_the_word_is_gone() {
         keep_track_ids: None,
     })
     .unwrap();
-    assert_eq!(cue_times(&p, clip(&p, &id))["said"], 3.0, "a cue whose word was cut keeps the time it had when added");
+    assert_eq!(cue_times(&p, clip(&p, &id))["said"], 2.0, "a cue whose word was cut stays where the cut is");
     assert!(issues(&p).iter().any(|(c, m)| *c == id && m.contains("plays nowhere")));
 }
 

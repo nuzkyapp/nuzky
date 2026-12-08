@@ -40,6 +40,7 @@ def graphics_flow(r):
     r.seek(3_000_000)
     time.sleep(1)
     plain = preview(r)
+    r.shot('graphic-none')
 
     bridge = Bridge(r, r.saved_project())
     try:
