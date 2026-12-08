@@ -35,7 +35,7 @@ export function DownloadProgress() {
     <View style={styles.progress}>
       <Progress value={total ? done / total : 0} />
       <Text style={styles.bytes}>
-        {Math.round(done / 1e6)} of {megabytes(total)}
+        {Math.round(done / 1024 ** 2)} of {megabytes(total)}
       </Text>
       <Pressable accessibilityRole="button" onPress={() => cancelDownload()} hitSlop={8}>
         <Text style={styles.link}>Cancel</Text>
@@ -54,7 +54,7 @@ export function DownloadStopped() {
     <Notice
       Icon={CloudOff}
       title="Download stopped"
-      text={`The captions model stopped at ${Math.round(done / 1e6)} of ${megabytes(total)}. Check your connection, then continue where it stopped.`}
+      text={`The captions model stopped at ${Math.round(done / 1024 ** 2)} of ${megabytes(total)}. Check your connection, then continue where it stopped.`}
       action="Try again"
       onAction={() => downloadSpeech(cellular)}
       onClose={() => useModels.setState({ download: null })}

@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 
 mod ai;
 mod jobs;
+mod look;
 mod open;
 mod transcript;
 mod work;
@@ -82,6 +83,10 @@ fn call(method: &str, args: &Value) -> Result<Value> {
         "aiModels" => return ai::models(),
         _ => {}
     }
+    if method == "stickerThumbs" {
+        let keys: Vec<String> = serde_json::from_value(args["keys"].clone())?;
+        return Ok(look::sticker_thumbs(&keys, int("px")? as u32));
+    }
     let mut guard = APP.lock().unwrap();
     let app = guard.as_mut().context("Call setup first")?;
     let cache = app.cache.clone();
@@ -109,6 +114,15 @@ fn call(method: &str, args: &Value) -> Result<Value> {
             let ids: Vec<String> = serde_json::from_value(args["models"].clone())?;
             work::download_models(ids, args["wordTiming"].as_bool().unwrap_or(true))
         }
+        "presets" => look::presets(),
+        "fonts" => Ok(look::fonts()),
+        "stickers" => Ok(look::sticker_catalog()),
+        "textSamples" => look::samples(
+            serde_json::from_value(args["items"].clone())?,
+            args["spoken"].as_u64().map(|n| n as usize),
+            args["px"].as_f64().context("px is missing")? as f32,
+            &cache,
+        ),
         "cacheSize" => Ok(json!(work::folder_size(&cache))),
         "clearCache" => {
             anyhow::ensure!(app.open.is_none(), "Close the project first.");
@@ -119,7 +133,11 @@ fn call(method: &str, args: &Value) -> Result<Value> {
             let open = app.open.as_ref().context("No project is open")?;
             match method {
                 "snapshot" => open.snapshot(),
-                "edit" => open.edit(serde_json::from_value(args["cmds"].clone())?, args["epoch"].as_str()),
+                "edit" => open.edit(
+                    serde_json::from_value(args["cmds"].clone())?,
+                    args["key"].as_str(),
+                    args["epoch"].as_str(),
+                ),
                 "undo" => open.undo(false, args["epoch"].as_str()),
                 "redo" => open.undo(true, args["epoch"].as_str()),
                 "transcript" => transcript::view(&open.host, int("pauseUs")?).map_err(transcript::explain),
@@ -160,6 +178,17 @@ fn call(method: &str, args: &Value) -> Result<Value> {
                     },
                 ),
                 "aiStop" => ai::stop(&open.host, args["turn"].as_str()),
+                "addSticker" => {
+                    let cmds = look::sticker_edits(&open.project()?, &text("key")?, int("startUs")?)?;
+                    open.edit(cmds, None, args["epoch"].as_str())
+                }
+                "peek" => open.preview(nuzky_preview::Msg::Project(std::sync::Arc::new(peeked(open, args)?))),
+                "cover" => look::cover(
+                    open.project()?,
+                    serde_json::from_value(args["thumbnail"].clone())?,
+                    int("width")? as u32,
+                    &cache,
+                ),
                 "view" => open.preview(nuzky_preview::Msg::Resize(int("width")? as u32, int("height")? as u32)),
                 "play" => open.preview(nuzky_preview::Msg::Play),
                 "pause" => open.preview(nuzky_preview::Msg::Pause),
@@ -200,6 +229,18 @@ fn call(method: &str, args: &Value) -> Result<Value> {
                 _ => Err(anyhow!("Unknown method {method}")),
             }
         }
+    }
+}
+
+/// The project to show while a control is dragged, before its edit: the one given, or the session's again.
+fn peeked(open: &open::Open, args: &Value) -> Result<nuzky_engine::model::Project> {
+    match args.get("project") {
+        Some(project) if !project.is_null() => {
+            let project = serde_json::from_value(project.clone())?;
+            nuzky_session::validate(&project)?;
+            Ok(project)
+        }
+        _ => open.project(),
     }
 }
 

@@ -25,6 +25,9 @@ type EditorState = {
 
 export const useEditor = create<EditorState>(() => ({ panel: null, selection: null, cut: null, picked: null }));
 
+/** The panel a selected text opens with: its words with the keyboard up, font, style and the rest. */
+export const TEXT_EDIT = 'textEdit';
+
 export const openPanel = (panel: string | null) => useEditor.setState(panel ? { panel } : { panel, cut: null });
 
 /** Selects a clip, which swaps the dock for its toolbar; `null` goes back to the dock. */

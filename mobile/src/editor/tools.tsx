@@ -1,4 +1,18 @@
-import { Blend, Captions, ChevronLeft, Copy, Crop, Gauge, Scissors, Sparkles, Trash2, Volume2, type LucideIcon } from 'lucide-react-native';
+import {
+  Blend,
+  Captions,
+  ChevronLeft,
+  Copy,
+  Crop,
+  Gauge,
+  Scissors,
+  SlidersHorizontal,
+  Sparkles,
+  Trash2,
+  Type,
+  Volume2,
+  type LucideIcon,
+} from 'lucide-react-native';
 import type { ComponentType } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
@@ -13,7 +27,11 @@ import { SpeedPanel } from './panels/Speed';
 import { TranscriptTool } from './panels/Transcript';
 import { TransitionTool } from './panels/Transition';
 import { VolumePanel } from './panels/Volume';
-import { openPanel, select, useLock, type ClipKind, type Item } from './state';
+import { FormatTool } from './panels/Format';
+import { LookTool } from './panels/Look';
+import { TextTool } from './panels/Text';
+import { TextEditPanel } from './panels/TextEdit';
+import { TEXT_EDIT, openPanel, select, useLock, type ClipKind, type Item } from './state';
 
 export type { Item } from './state';
 export { ToolPanel } from './ToolPanel';
@@ -38,16 +56,19 @@ export type ItemTool = {
   danger?: boolean;
   /** Whether the tool fits this item, beyond its kind. */
   when?: (item: Item, project: Project) => boolean;
-  run?: (item: Item, project: Project) => Promise<void>;
+  run?: (item: Item, project: Project) => Promise<unknown>;
   Panel?: ComponentType<{ project: Project; item: Item }>;
 };
 
 export const DOCK_TOOLS: DockTool[] = [
   { id: 'ai', label: 'AI', Icon: Sparkles, Panel: AiTool },
   { id: 'edit', label: 'Edit', Icon: Scissors, Panel: EditTool },
+  { id: 'text', label: 'Text', Icon: Type, Panel: TextTool },
   { id: 'captions', label: 'Captions', Icon: Captions, Panel: CaptionsTool },
+  { id: 'adjust', label: 'Adjust', Icon: SlidersHorizontal, Panel: LookTool },
   { id: 'transcript', label: 'Transcript', Icon: Scissors, Panel: TranscriptTool, hidden: true, full: true },
   { id: 'transition', label: 'Transition', Icon: Blend, Panel: TransitionTool, hidden: true },
+  { id: 'format', label: 'Format', Icon: SlidersHorizontal, Panel: FormatTool, hidden: true },
 ];
 
 const media = (clip: Clip) => (clip.content.type === 'media' ? clip.content : null);
@@ -59,12 +80,15 @@ const hasSound = ({ clip }: Item, project: Project) => {
 const playhead = () => useEngine.getState().transport.tUs;
 
 export const ITEM_TOOLS: ItemTool[] = [
+  { id: TEXT_EDIT, label: 'Edit', Icon: Type, kinds: ['text'], Panel: TextEditPanel },
   {
     id: 'split',
     label: 'Split',
     Icon: Scissors,
     kinds: ['video', 'overlay', 'audio', 'text', 'caption'],
-    run: ({ clip }) => edit([{ type: 'splitClip', clipId: clip.id, atUs: playhead() }]),
+    run: async ({ clip }) => {
+      await edit([{ type: 'splitClip', clipId: clip.id, atUs: playhead() }]);
+    },
   },
   { id: 'speed', label: 'Speed', Icon: Gauge, kinds: ['video'], when: ({ clip }) => (media(clip)?.speed ?? 0) > 0, Panel: SpeedPanel },
   { id: 'volume', label: 'Volume', Icon: Volume2, kinds: ['video'], when: hasSound, Panel: VolumePanel },

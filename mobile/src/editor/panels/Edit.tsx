@@ -1,4 +1,13 @@
-import { AudioWaveform, Scissors, SquareDashedMousePointer, TextCursorInput, Trash2, ZoomIn, type LucideIcon } from 'lucide-react-native';
+import {
+  AudioWaveform,
+  Proportions,
+  Scissors,
+  SquareDashedMousePointer,
+  TextCursorInput,
+  Trash2,
+  ZoomIn,
+  type LucideIcon,
+} from 'lucide-react-native';
 import { useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -92,15 +101,26 @@ export function EditTool({ project }: { project: Project }) {
 
   return (
     <ToolPanel title="Edit" detail={said ?? 'Whole video'} dock>
-      <Pressable accessibilityRole="button" onPress={() => openPanel('transcript')} style={styles.entry}>
-        <View style={styles.entryIcon}>
-          <TextCursorInput size={18} color={color.accent} />
-        </View>
-        <View style={styles.entryText}>
-          <Text style={styles.entryTitle}>Transcript</Text>
-          <Text style={styles.entryDetail}>Cut by deleting words</Text>
-        </View>
-      </Pressable>
+      <View style={styles.entries}>
+        <Pressable accessibilityRole="button" onPress={() => openPanel('transcript')} style={styles.entry}>
+          <View style={styles.entryIcon}>
+            <TextCursorInput size={18} color={color.accent} />
+          </View>
+          <View style={styles.entryText}>
+            <Text style={styles.entryTitle}>Transcript</Text>
+            <Text style={styles.entryDetail}>Cut by deleting words</Text>
+          </View>
+        </Pressable>
+        <Pressable accessibilityRole="button" onPress={() => openPanel('format')} style={styles.entry}>
+          <View style={styles.entryIcon}>
+            <Proportions size={18} color={color.accent} />
+          </View>
+          <View style={styles.entryText}>
+            <Text style={styles.entryTitle}>Format</Text>
+            <Text style={styles.entryDetail}>{formatName(project)}</Text>
+          </View>
+        </Pressable>
+      </View>
       <View style={styles.actions}>
         {actions.map(({ id, label, Icon, onPress }) => (
           <Pressable
@@ -195,7 +215,8 @@ export function PickBar({ project }: { project: Project }) {
 }
 
 const styles = StyleSheet.create({
-  entry: { backgroundColor: color.raised, borderRadius: 14, padding: 14, gap: 10 },
+  entries: { flexDirection: 'row', gap: 10 },
+  entry: { flex: 1, backgroundColor: color.raised, borderRadius: 14, padding: 14, gap: 10 },
   entryIcon: { width: 34, height: 34, borderRadius: 10, backgroundColor: '#2997ff26', alignItems: 'center', justifyContent: 'center' },
   entryText: { gap: 2 },
   entryTitle: { color: color.fg, fontFamily: font.semibold, fontSize: 15 },
@@ -225,3 +246,14 @@ const styles = StyleSheet.create({
   check: { height: 40, borderRadius: 20, paddingHorizontal: 14, justifyContent: 'center', backgroundColor: color.raised },
   checkLabel: { color: color.fg, fontFamily: font.semibold, fontSize: 13 },
 });
+
+const formatName = ({ canvas }: Project) => {
+  const r = canvas.width / canvas.height;
+  const known = [
+    ['9:16', 9 / 16],
+    ['16:9', 16 / 9],
+    ['1:1', 1],
+    ['4:5', 4 / 5],
+  ] as const;
+  return known.find(([, v]) => Math.abs(r - v) < 0.02)?.[0] ?? `${canvas.width}×${canvas.height}`;
+};

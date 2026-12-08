@@ -110,10 +110,15 @@ export async function closeProject() {
   set({ snapshot: null, transport: { tUs: 0, playing: false } });
 }
 
-/** Applies edits as one undo step; the project of another open session is refused by the engine. */
-export async function edit(cmds: object[]) {
+/**
+ * Applies edits as one undo step, or into the step before when it had the same `key`; the project of another open
+ * session is refused by the engine. Resolves to the snapshot, whose `select` names the clips the edit made.
+ */
+export async function edit(cmds: object[], key?: string) {
   const epoch = useEngine.getState().snapshot?.sessionEpoch;
-  acceptSnapshot(await call<Snapshot>('edit', { cmds, epoch }));
+  const snapshot = await call<Snapshot>('edit', { cmds, epoch, key });
+  acceptSnapshot(snapshot);
+  return snapshot;
 }
 
 export async function undo() {

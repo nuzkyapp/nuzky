@@ -92,10 +92,14 @@ impl Open {
         Ok(())
     }
 
-    pub fn edit(&self, cmds: Vec<EditCmd>, epoch: Option<&str>) -> Result<Value> {
+    /// Applies `cmds` as one undo step, or into the step before when it had the same `key`; the snapshot selects the
+    /// clips the edit made.
+    pub fn edit(&self, cmds: Vec<EditCmd>, key: Option<&str>, epoch: Option<&str>) -> Result<Value> {
         self.check_epoch(epoch)?;
-        self.host.session.edit(cmds, None, Expect::default())?;
-        self.snapshot()
+        let result = self.host.session.edit(cmds, key.map(str::to_owned), Expect::default())?;
+        let mut snapshot = self.snapshot()?;
+        snapshot["select"] = json!(result.outcome.select);
+        Ok(snapshot)
     }
 
     pub fn undo(&self, redo: bool, epoch: Option<&str>) -> Result<Value> {

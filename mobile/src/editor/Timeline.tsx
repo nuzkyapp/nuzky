@@ -11,12 +11,25 @@ import {
   useWindowDimensions,
   type ScrollViewInstance,
 } from 'react-native';
+import { router } from 'expo-router';
 
 import { edit, message, useEngine } from '../engine';
 import type { Clip, Project, Track } from '../types';
 import { TRANSITIONS } from './panels/Transition';
 import { color, font, time } from '../theme';
-import { MAIN_TRACK, clipKind, displayTracks, projectDuration, select, selectCut, useEditor, useLock, type ClipKind } from './state';
+import {
+  MAIN_TRACK,
+  TEXT_EDIT,
+  clipKind,
+  displayTracks,
+  openPanel,
+  projectDuration,
+  select,
+  selectCut,
+  useEditor,
+  useLock,
+  type ClipKind,
+} from './state';
 
 export const PX_PER_SECOND = 30;
 const TILE = 44;
@@ -204,7 +217,11 @@ function Lane({
     edit([{ type: 'trimClip', clipId: clip.id, ...to }]).catch((e) => useEngine.setState({ error: message(e) }));
   };
   const press = (clip: Clip) => {
-    if (picked === null) return select({ trackId: track.id, clipId: clip.id });
+    if (picked === null) {
+      select({ trackId: track.id, clipId: clip.id });
+      if (kind === 'text') openPanel(TEXT_EDIT);
+      return;
+    }
     useEditor.setState({ picked: picked.includes(clip.id) ? picked.filter((id) => id !== clip.id) : [...picked, clip.id] });
   };
   const chosen = track.clips.find((c) => c.id === selectedClip);
@@ -222,10 +239,14 @@ function Lane({
   return (
     <View style={[styles.lane, { height: HEIGHT[kind] }]}>
       {track.id === MAIN_TRACK && (
-        <View style={[styles.cover, { left: x(0) - 52 - 24 }]}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Cover"
+          onPress={() => router.push('/cover')}
+          style={[styles.cover, { left: x(0) - 52 - 24 }]}>
           <ImageIcon size={16} color={color.muted} />
           <Text style={styles.coverLabel}>Cover</Text>
-        </View>
+        </Pressable>
       )}
       {track.clips.map((clip) => {
         const at = place(clip);
