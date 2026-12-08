@@ -2511,6 +2511,12 @@ pub(crate) fn state_value(state: &SessionState, args: State) -> Result<Value> {
             .collect();
         object.insert("effect_issues".into(), json!(issues));
     }
+    let graphics = nuzky_engine::graphics::issues(&state.project);
+    if !graphics.is_empty() {
+        let issues: Vec<Value> =
+            graphics.iter().map(|(clip, message)| json!({"clip_id": clip, "message": message})).collect();
+        object.insert("graphic_issues".into(), json!(issues));
+    }
     object.insert("filtered".into(), json!(args.range.is_some() || args.clip_ids.is_some()));
     Ok(value)
 }

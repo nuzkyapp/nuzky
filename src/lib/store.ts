@@ -1067,8 +1067,8 @@ export async function pasteClips() {
   });
 }
 
-/** Which clips share a look: those on a kind of track, but a shape or an adjustment layer only with its own kind, as the engine pastes. */
-const lookOf = (trackKind: Track["kind"], content: Clip["content"]) => (content.type === "shape" || content.type === "adjustment" ? content.type : trackKind);
+/** Which clips share a look: those on a kind of track, but a shape, an adjustment layer or a graphic only with its own kind, as the engine pastes. */
+const lookOf = (trackKind: Track["kind"], content: Clip["content"]) => (content.type === "shape" || content.type === "adjustment" || content.type === "graphic" ? content.type : trackKind);
 
 /** Each selected clip with the copied clip it takes its attributes from: the earliest copied clip of its kind. */
 export function attributeTargets(project: Project, selection: string[], clipboard: CopiedClip[] | null): { source: CopiedClip; clipIds: string[] }[] {
@@ -1087,7 +1087,7 @@ export function attributeTargets(project: Project, selection: string[], clipboar
 export function pasteAttributesBlocker(project: Project, selection: string[], clipboard: CopiedClip[] | null): string | null {
   if (!clipboard) return nothingCopied();
   if (attributeTargets(project, selection, clipboard).length > 0) return null;
-  const names = { text: "a text clip", video: "a video or image clip", audio: "an audio clip", shape: "a shape", adjustment: "an adjustment layer" };
+  const names = { text: "a text clip", video: "a video or image clip", audio: "an audio clip", shape: "a shape", adjustment: "an adjustment layer", graphic: "a graphic" };
   return `Select ${[...new Set(clipboard.map((c) => names[lookOf(c.trackKind, c.clip.content)]))].join(" or ")} to paste the copied attributes onto.`;
 }
 

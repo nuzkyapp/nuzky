@@ -203,7 +203,7 @@ fn placement(
     text_renderer: &mut TextRenderer,
 ) -> Option<Placement> {
     let clip = visible.clip;
-    let (transform, reveal) = transform_at(clip, t_us);
+    let (mut transform, reveal) = transform_at(clip, t_us);
     if transform.opacity <= 0.0 || transform.scale <= 0.0 || reveal <= 0.0 {
         return None;
     }
@@ -233,6 +233,12 @@ fn placement(
             ((text.image.width as f32 / text.scale, text.image.height as f32 / text.scale), Some(text.image))
         }
         ClipContent::Shape { kind, style, .. } => (style.bounded(*kind, canvas).size(*kind, transform.scale), None),
+        ClipContent::Graphic { .. } => {
+            let frame = crate::graphics::frame(project, clip)?;
+            transform.x += frame.centre[0] / canvas.width.max(1) as f32 - 0.5;
+            transform.y += frame.centre[1] / canvas.height.max(1) as f32 - 0.5;
+            (frame.size, None)
+        }
         ClipContent::Adjustment { .. } => return None,
     };
     Some(Placement { transform, size, text })
@@ -245,6 +251,12 @@ pub fn layer_bounds(project: &Project, t_us: i64, text: &mut TextRenderer) -> Ve
     for visible in project.tracks.iter().flat_map(|track| visible_clips(track, t_us)) {
         let Some(place) = placement(project, visible, t_us, 1.0, text) else { continue };
         let mut corners = placement_quad(project, &place, 1.0);
+        if let ClipContent::Graphic { .. } = visible.clip.content
+            && let Some(frame) = crate::graphics::frame(project, visible.clip)
+        {
+            let (x, y) = (frame.margin / frame.size.0, frame.margin / frame.size.1);
+            corners = sub_quad(&corners, [x, y, 1.0 - x, 1.0 - y]);
+        }
         let mut opacity = place.transform.opacity;
         let mut clip_rect = None;
         if let Some(role) = visible.transition {
@@ -281,7 +293,10 @@ pub(crate) fn sub_quad(q: &Quad, rect: [f32; 4]) -> Quad {
 fn layer_mask(project: &Project, clip: &Clip, transform: &Transform, k: f32) -> Option<Mask> {
     let shape = match &clip.content {
         ClipContent::Media { shape, .. } => shape.clone().unwrap_or_default(),
-        ClipContent::Text { .. } | ClipContent::Adjustment { .. } | ClipContent::Shape { .. } => Default::default(),
+        ClipContent::Text { .. }
+        | ClipContent::Adjustment { .. }
+        | ClipContent::Shape { .. }
+        | ClipContent::Graphic { .. } => Default::default(),
     };
     let rect = Crop::visible(transform.crop);
     // A shape always has one, so its quad reaches a pixel past its edge, which is smoothed there.
@@ -337,7 +352,8 @@ fn decode_resolution(project: &Project, clip: &Clip, asset: &Asset, k: f32, max_
     let base = match clip.content {
         ClipContent::Media { transform, .. }
         | ClipContent::Text { transform, .. }
-        | ClipContent::Shape { transform, .. } => transform.scale,
+        | ClipContent::Shape { transform, .. }
+        | ClipContent::Graphic { transform, .. } => transform.scale,
         ClipContent::Adjustment { .. } => 1.0,
     };
     let mut scale = clip.keyframes.iter().map(|key| key.transform.scale).reduce(f32::max).unwrap_or(base);
@@ -706,7 +722,10 @@ impl Renderer {
             .flat_map(|t| &t.clips)
             .filter_map(|c| match &c.content {
                 ClipContent::Media { asset_id, .. } => Some((c.id.as_str(), project.asset(asset_id)?.path.as_str())),
-                ClipContent::Text { .. } | ClipContent::Adjustment { .. } | ClipContent::Shape { .. } => None,
+                ClipContent::Text { .. }
+                | ClipContent::Adjustment { .. }
+                | ClipContent::Shape { .. }
+                | ClipContent::Graphic { .. } => None,
             })
             .collect();
         let stale: Vec<VideoWorker> = self
@@ -925,6 +944,14 @@ impl Renderer {
             ClipContent::Text { .. } => {
                 let Some(text) = place.text else { return Ok(None) };
                 (text, (0, false), Adjust::default(), Transfer::Sdr)
+            }
+            ClipContent::Graphic { .. } => {
+                let wanted = 2.0_f32.powf((k * place.transform.scale).clamp(1.0 / 64.0, MAX_TEXT_SCALE).log2().ceil());
+                let fits = (self.gpu.max_texture_dimension() - 1) as f32 / place.size.0.max(place.size.1).max(1.0);
+                let Some(image) = crate::graphics::picture(project, clip, t_us, wanted.min(fits)) else {
+                    return Ok(None);
+                };
+                (image, (0, false), Adjust::default(), Transfer::Sdr)
             }
             ClipContent::Shape { kind, style, .. } => {
                 let style = style.bounded(*kind, &project.canvas);

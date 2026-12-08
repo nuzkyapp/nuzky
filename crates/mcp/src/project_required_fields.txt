@@ -8,12 +8,14 @@ Canvas: background fps height width
 CaptionWord: endUs startUs text
 Chapter: assetId sourceUs title
 Clip: content durationUs id startUs
-ClipContent: assetId kind sourceInUs style text type
+ClipContent: assetId kind scene sceneUs sourceInUs style text type
 Credit: author id license licenseUrl licenseVersion source title
 Crop:
+Cue: name
 Ease:
 Effect: effect name plugin
 EffectValue:
+GraphicValue:
 Imported: editor leftOut path
 Keyframe: tUs transform
 KeywordPick:
