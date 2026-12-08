@@ -1,0 +1,79 @@
+import { useRef, useState } from 'react';
+import { PanResponder, StyleSheet, View } from 'react-native';
+
+import { color } from '../../theme';
+
+type Props = {
+  /** 0 to 1 along the track. */
+  value: number;
+  onChange: (value: number) => void;
+  /** Where the finger let go, the value to keep as one edit. */
+  onDone: (value: number) => void;
+  disabled?: boolean;
+  knob?: number;
+  label: string;
+};
+
+const clamp = (v: number) => Math.min(1, Math.max(0, v));
+
+/** A track with an `accent` fill and a white knob, dragged or tapped anywhere along it. */
+export function Slider({ value, onChange, onDone, disabled, knob = 24, label }: Props) {
+  const [width, setWidth] = useState(0);
+  const start = useRef(0);
+  const last = useRef(value);
+  const props = useRef({ width, onChange, onDone });
+  props.current = { width, onChange, onDone };
+  const responder = useRef(
+    PanResponder.create({
+      onStartShouldSetPanResponder: () => true,
+      onPanResponderTerminationRequest: () => false,
+      onPanResponderGrant: (e) => {
+        start.current = clamp(e.nativeEvent.locationX / Math.max(1, props.current.width));
+        last.current = start.current;
+        props.current.onChange(start.current);
+      },
+      onPanResponderMove: (_, g) => {
+        last.current = clamp(start.current + g.dx / Math.max(1, props.current.width));
+        props.current.onChange(last.current);
+      },
+      onPanResponderRelease: () => props.current.onDone(last.current),
+      onPanResponderTerminate: () => props.current.onDone(last.current),
+    }),
+  ).current;
+  const x = clamp(value) * width;
+  return (
+    <View
+      accessible
+      accessibilityRole="adjustable"
+      accessibilityLabel={label}
+      accessibilityState={{ disabled }}
+      onLayout={(e) => setWidth(e.nativeEvent.layout.width)}
+      pointerEvents={disabled ? 'none' : 'auto'}
+      style={[styles.track, { height: knob + 4, opacity: disabled ? 0.4 : 1 }]}
+      {...responder.panHandlers}>
+      <View pointerEvents="none" style={styles.base} />
+      <View pointerEvents="none" style={[styles.fill, { width: x }]} />
+      <View
+        pointerEvents="none"
+        style={[
+          styles.knob,
+          { width: knob, height: knob, borderRadius: knob / 2, left: Math.min(Math.max(0, x - knob / 2), width - knob) },
+        ]}
+      />
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  track: { justifyContent: 'center' },
+  base: { height: 4, borderRadius: 2, backgroundColor: color.raised },
+  fill: { position: 'absolute', left: 0, height: 4, borderRadius: 2, backgroundColor: color.accent },
+  knob: {
+    position: 'absolute',
+    backgroundColor: '#fff',
+    shadowColor: '#000',
+    shadowOpacity: 0.5,
+    shadowRadius: 4,
+    shadowOffset: { width: 0, height: 2 },
+  },
+});

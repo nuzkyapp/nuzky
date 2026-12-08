@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 
 mod jobs;
 mod open;
+mod transcript;
 mod work;
 
 pub type Listener = extern "C" fn(kind: *const c_char, json: *const c_char, data: *const u8, len: usize);
@@ -115,6 +116,30 @@ fn call(method: &str, args: &Value) -> Result<Value> {
                 "edit" => open.edit(serde_json::from_value(args["cmds"].clone())?, args["epoch"].as_str()),
                 "undo" => open.undo(false, args["epoch"].as_str()),
                 "redo" => open.undo(true, args["epoch"].as_str()),
+                "transcript" => transcript::view(&open.host, int("pauseUs")?).map_err(transcript::explain),
+                "cutWords" | "removePauses" | "autoZoom" => {
+                    open.check_epoch(args["epoch"].as_str())?;
+                    let done = match method {
+                        "cutWords" => transcript::cut(
+                            &open.host,
+                            &text("key")?,
+                            Some(serde_json::from_value(args["delete"].clone())?),
+                            None,
+                            None,
+                        ),
+                        "removePauses" => transcript::cut(
+                            &open.host,
+                            &text("key")?,
+                            None,
+                            Some(int("pauseUs")?),
+                            serde_json::from_value(args["only"].clone())?,
+                        ),
+                        _ => transcript::auto_zoom(&open.host),
+                    };
+                    let mut done = done.map_err(transcript::explain)?;
+                    done["snapshot"] = open.snapshot()?;
+                    Ok(done)
+                }
                 "tool" => open.tool(&text("name")?, args["args"].clone()),
                 "view" => open.preview(nuzky_preview::Msg::Resize(int("width")? as u32, int("height")? as u32)),
                 "play" => open.preview(nuzky_preview::Msg::Play),

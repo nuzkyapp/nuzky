@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 
+import { useEngine } from '../engine';
 import type { Clip, Project, Track } from '../types';
 
 export const MAIN_TRACK = 'main';
@@ -13,14 +14,25 @@ type EditorState = {
   /** The dock tool whose panel is open, or the item tool open over the item toolbar. */
   panel: string | null;
   selection: Selection | null;
+  /** The main-track clip whose cut before it is selected, to choose its transition. */
+  cut: string | null;
+  /** Clips picked with Select clips; `null` when the timeline is not picking. */
+  picked: string[] | null;
 };
 
-export const useEditor = create<EditorState>(() => ({ panel: null, selection: null }));
+export const useEditor = create<EditorState>(() => ({ panel: null, selection: null, cut: null, picked: null }));
 
-export const openPanel = (panel: string | null) => useEditor.setState({ panel });
+export const openPanel = (panel: string | null) => useEditor.setState(panel ? { panel } : { panel, cut: null });
 
 /** Selects a clip, which swaps the dock for its toolbar; `null` goes back to the dock. */
-export const select = (selection: Selection | null) => useEditor.setState({ selection, panel: null });
+export const select = (selection: Selection | null) => useEditor.setState({ selection, panel: null, cut: null, picked: null });
+
+export const selectCut = (clipId: string) => useEditor.setState({ cut: clipId, selection: null, picked: null, panel: 'transition' });
+
+export const AI_EDITING = 'AI is editing. You can edit again when it finishes.';
+
+/** Why editing is off, or null: an AI run holds the project. */
+export const useLock = () => useEngine((s) => (s.snapshot?.openRunLabel ? AI_EDITING : null));
 
 export const isCaptionTrack = (track: Track) => track.kind === 'text' && track.name === 'Captions';
 
@@ -44,3 +56,16 @@ export function selected(project: Project | null, selection: Selection | null): 
 
 export const projectDuration = (project: Project) =>
   Math.max(0, ...project.tracks.flatMap((t) => t.clips.map((c) => c.startUs + c.durationUs)));
+
+export const mainClips = (project: Project) => project.tracks.find((t) => t.id === MAIN_TRACK)?.clips ?? [];
+
+export const assetName = (project: Project, clip: Clip) => {
+  const content = clip.content;
+  if (content.type !== 'media') return '';
+  return (
+    project.assets
+      .find((a) => a.id === content.assetId)
+      ?.path.split('/')
+      .pop() ?? ''
+  );
+};

@@ -10,6 +10,7 @@ import { Notice } from '../src/components/Notice';
 import { ExportDone, type Exported } from '../src/editor/ExportDone';
 import { ExportSheet, RESOLUTIONS, format } from '../src/editor/ExportSheet';
 import { useCaptionsAfterDownload } from '../src/editor/panels/Captions';
+import { PickBar } from '../src/editor/panels/Edit';
 import type { Project } from '../src/types';
 import { openPanel, projectDuration, select, selected, useEditor } from '../src/editor/state';
 import { Timeline } from '../src/editor/Timeline';
@@ -35,6 +36,8 @@ export default function Editor() {
   const stillJob = useEngine(latestJob('still'));
   const panel = useEditor((s) => s.panel);
   const selection = useEditor((s) => s.selection);
+  const picking = useEditor((s) => s.picked !== null);
+  const full = DOCK_TOOLS.some((t) => t.id === panel && t.full);
   const [exporting, setExporting] = useState(false);
   const [saving, setSaving] = useState(false);
   const [side, setSide] = useState(settings.exportResolution);
@@ -129,7 +132,7 @@ export default function Editor() {
 
   return (
     <View style={styles.screen}>
-      <View style={[styles.previewArea, { height: (panel ? 300 : 470) + insets.top - 62 }]}>
+      <View style={[styles.previewArea, { height: (full ? 350 : panel ? 300 : 470) + insets.top - 62 }]}>
         <Preview ambient style={StyleSheet.absoluteFill} />
         <View style={{ height: insets.top }} />
         <View style={styles.topBar}>
@@ -190,21 +193,27 @@ export default function Editor() {
           </Glass>
         </View>
       </View>
-      <Timeline
-        project={project}
-        tUs={transport.tUs}
-        thumbs={thumbs}
-        bottomInset={liquidGlass ? 90 + insets.bottom : 0}
-        onScrubbing={(on) => {
-          useEngine.setState({ scrubbing: on });
-          if (on && transport.playing) call('pause');
-        }}
-        onSeek={(tUs) => {
-          useEngine.setState((s) => ({ transport: { ...s.transport, tUs } }));
-          call('seek', { tUs }).catch(() => {});
-        }}
-      />
-      <Bottom project={project} panel={panel} item={selected(project, selection)} dockBottom={dockBottom} safeBottom={insets.bottom} />
+      {!full && (
+        <Timeline
+          project={project}
+          tUs={transport.tUs}
+          thumbs={thumbs}
+          bottomInset={liquidGlass ? 90 + insets.bottom : 0}
+          onScrubbing={(on) => {
+            useEngine.setState({ scrubbing: on });
+            if (on && transport.playing) call('pause');
+          }}
+          onSeek={(tUs) => {
+            useEngine.setState((s) => ({ transport: { ...s.transport, tUs } }));
+            call('seek', { tUs }).catch(() => {});
+          }}
+        />
+      )}
+      {picking ? (
+        <PickBar project={project} />
+      ) : (
+        <Bottom project={project} panel={panel} item={selected(project, selection)} dockBottom={dockBottom} safeBottom={insets.bottom} />
+      )}
       {error && (
         <Pressable
           accessibilityRole="alert"
@@ -307,7 +316,7 @@ function Bottom({
       style={liquidGlass ? [styles.floatingPanel, { bottom: dockBottom }] : { paddingBottom: safeBottom, backgroundColor: color.panel }}>
       <Bar floating={liquidGlass}>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.dockItems}>
-          {DOCK_TOOLS.map(({ id, label, Icon }) => (
+          {DOCK_TOOLS.filter((t) => !t.hidden).map(({ id, label, Icon }) => (
             <Pressable key={id} accessibilityRole="button" onPress={() => openPanel(id)} style={styles.tool}>
               <Icon size={22} color={color.fg} />
               <Text style={styles.toolLabel}>{label}</Text>

@@ -84,7 +84,7 @@ impl Open {
         Ok(self.host.session.state()?.project)
     }
 
-    fn check_epoch(&self, epoch: Option<&str>) -> Result<()> {
+    pub fn check_epoch(&self, epoch: Option<&str>) -> Result<()> {
         let current = self.host.session.stamp().session_epoch;
         ensure!(epoch.is_none_or(|e| e == current), "EPOCH_CHANGED: another project is open now");
         Ok(())
