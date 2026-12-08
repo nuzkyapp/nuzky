@@ -67,6 +67,15 @@ pub struct EditResult {
     pub changed: Vec<String>,
     /// Actual positions after magnetic packing, for created and changed clips.
     pub clips: Vec<ClipChange>,
+    /// What an agent's batch left wrong in each graphic it added or changed; empty outside a run.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub graphics: Vec<GraphicFindings>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct GraphicFindings {
+    pub clip_id: String,
+    pub findings: Vec<nuzky_engine::graphics::check::Finding>,
 }
 
 #[derive(Clone, Debug, Serialize)]

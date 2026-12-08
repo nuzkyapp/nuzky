@@ -448,7 +448,7 @@ impl Inner {
                 self.record();
             }
         }
-        Ok(EditResult { stamp: self.stamp(), outcome, changed, clips })
+        Ok(EditResult { stamp: self.stamp(), outcome, changed, clips, graphics: Vec::new() })
     }
 
     fn schedule(&self) -> Result<()> {

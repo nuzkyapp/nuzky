@@ -64,6 +64,21 @@ pub fn contact_sheet(
     })
 }
 
+/// The timeline as exported at `times`, each frame `width` pixels wide, in straight RGBA.
+pub fn frames(project: &Project, times: &[i64], width: u32, cache_dir: &Path) -> Result<Vec<Vec<u8>>> {
+    if times.is_empty() {
+        return Ok(Vec::new());
+    }
+    check_media(project)?;
+    let height = ((width as u64 * project.canvas.height as u64 / project.canvas.width.max(1) as u64) as u32).max(2);
+    let mut renderer = Renderer::new().context("Starting frame renderer")?;
+    renderer.use_mattes(cache_dir.to_path_buf(), Pending::Fail);
+    times
+        .iter()
+        .map(|t| renderer.render(project, *t, width, height, Wait::Exact, false).context("Rendering a frame"))
+        .collect()
+}
+
 /// A frame up to this much after a time asked for still counts as at it: frame times are rounded to microseconds.
 const FRAME_SLACK_US: i64 = 500;
 /// The next time asked for is decoded on from the last frame shown, without seeking, up to this far ahead.

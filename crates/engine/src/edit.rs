@@ -260,6 +260,7 @@ pub enum EditCmd {
     /// default) on the first video track above the main track that is free then, else on a new one above the others.
     /// `values` sets its inputs by name, `cues` ties named times of the scene to moments of media files, where words
     /// are said. Without `transform` it sits where its scene's artboard anchors it; a transform moves it from there.
+    /// In a run the answer lists its findings in `graphics`.
     #[cfg_attr(feature = "ts", ts(optional_fields = nullable))]
     AddGraphic {
         start_us: i64,
@@ -272,6 +273,7 @@ pub enum EditCmd {
     },
     /// Changes a graphic: a new scene keeps the user's values of the inputs it still has, `values` sets inputs by name
     /// (the others keep theirs), `cues` replaces its cues. Its place, length and transform change as for any clip.
+    /// In a run the answer lists its findings in `graphics`.
     #[cfg_attr(feature = "ts", ts(optional_fields = nullable))]
     UpdateGraphic {
         clip_id: String,

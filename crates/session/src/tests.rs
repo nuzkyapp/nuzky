@@ -401,6 +401,22 @@ fn result_reports_created_changed_removed_and_actual_magnetic_positions() {
 }
 
 #[test]
+fn an_agent_hears_what_is_wrong_with_each_graphic_its_batch_adds_or_changes() {
+    let f = Fixture::new();
+    let s = f.open();
+    let r = s.begin_run("a".into()).unwrap().run_id;
+    let scene = serde_json::json!({"artboard": {"anchor": "center"},
+        "root": {"type": "text", "text": "Hi there", "enter": {"preset": "fade", "dur": 0.1}}});
+    let add = EditCmd::AddGraphic { start_us: 0, duration_us: None, scene, values: None, cues: None, transform: None };
+    let result = s.apply_edits(&r, "add", vec![add], Expect::default()).unwrap();
+    assert_eq!(result.graphics.len(), 1);
+    assert_eq!(result.graphics[0].clip_id, result.outcome.created[0]);
+    let kinds: Vec<&str> = result.graphics[0].findings.iter().map(|f| f.kind).collect();
+    assert_eq!(kinds, ["fast_move"]);
+    assert!(s.apply_edits(&r, "rename", rename("Other"), Expect::default()).unwrap().graphics.is_empty());
+}
+
+#[test]
 fn checkpoint_cleanup_failure_leaves_discard_consistent_and_retryable() {
     let f = Fixture::new();
     let s = f.open();

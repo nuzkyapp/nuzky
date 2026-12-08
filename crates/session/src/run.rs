@@ -1,5 +1,7 @@
 use serde::Serialize;
 
+use nuzky_engine::model::ClipContent;
+
 use super::*;
 
 #[derive(Serialize)]
@@ -118,7 +120,17 @@ impl ProjectSession {
         }
         inner.check_expect(&expect)?;
         let origin = inner.run_origin()?;
-        let result = inner.apply(cmds, Some(run_key(run_id)), origin)?;
+        let mut result = inner.apply(cmds, Some(run_key(run_id)), origin)?;
+        let project = &inner.editor.project;
+        result.graphics = result
+            .clips
+            .iter()
+            .filter(|change| matches!(change.clip.content, ClipContent::Graphic { .. }))
+            .map(|change| GraphicFindings {
+                clip_id: change.clip.id.clone(),
+                findings: nuzky_engine::graphics::check::findings(project, &change.clip),
+            })
+            .collect();
         inner.requests.insert(key, Request { content, expect, result: result.clone() });
         inner.flush()?;
         Ok(result)

@@ -246,3 +246,130 @@ fn a_cue_keeps_the_occurrence_it_was_tied_to_and_a_fixed_cue_moves_with_a_cut() 
     .unwrap();
     assert_eq!(cue_times(&p, clip(&p, &id))["fixed"], 2.5, "a cue tied to no speech moves with the footage");
 }
+
+/// The scenes of the guide's examples, in order.
+fn guide_examples() -> Vec<Value> {
+    include_str!("../../../../skills/nuzky-edit/motion-graphics.md")
+        .split("```json\n")
+        .skip(1)
+        .filter_map(|block| serde_json::from_str::<Value>(block.split("\n```").next()?).ok())
+        .filter(|scene| scene.get("root").is_some())
+        .collect()
+}
+
+/// The counter example's cue on the word said at timeline time `time_us`.
+fn twelve(time_us: i64) -> Cue {
+    Cue { name: "twelve".into(), asset_id: String::new(), source_us: 0, at_us: 0, time_us: Some(time_us) }
+}
+
+fn kinds(p: &Project, id: &str) -> Vec<&'static str> {
+    check::findings(p, clip(p, id)).into_iter().map(|f| f.kind).collect()
+}
+
+#[test]
+fn the_guide_examples_and_a_lower_third_have_no_findings_and_mistakes_each_have_theirs() {
+    let mut p = project();
+    let examples = guide_examples();
+    assert_eq!(examples.len(), 2);
+    for (scene, cues) in [(examples[0].clone(), None), (examples[1].clone(), Some(vec![twelve(7_120_000)]))] {
+        let id = add(&mut p, scene, 6_500_000, 5_000_000, cues);
+        assert_eq!(check::findings(&p, clip(&p, &id)), vec![]);
+    }
+
+    let mut cut = examples[0].clone();
+    cut["artboard"]["w"] = 420.into();
+    cut["root"]["children"][0]["children"][1]["children"][0]["text"] = "Dianne Glavaš-Montgomery Wellingtonová".into();
+    let id = add(&mut p, cut, 12_000_000, 5_000_000, None);
+    assert_eq!(kinds(&p, &id), ["text_cut"]);
+
+    let mut fast = examples[0].clone();
+    fast["root"]["children"][0]["children"][1]["enter"] = json!({"preset": "rise", "at": 0.25, "dur": 0.1});
+    let id = add(&mut p, fast, 18_000_000, 5_000_000, None);
+    assert_eq!(kinds(&p, &id), ["fast_move"]);
+
+    let linear = json!({"artboard": {"anchor": "center"}, "root": {"type": "text", "role": "title", "text": "Slide",
+        "x": [{"at": 1.0, "value": 0}, {"at": 1.25, "value": 100, "ease": "linear"}, {"at": 1.5, "value": 200, "ease": "linear"}]}});
+    let id = add(&mut p, linear, 0, 3_000_000, None);
+    assert_eq!(kinds(&p, &id), ["speed_jump", "speed_jump"], "where it starts and stops, not where it carries on");
+
+    let empty = json!({"artboard": {"anchor": "left"}, "root": {"type": "plate", "enter": "fade", "children": [
+        {"type": "text", "role": "body", "text": "Late", "enter": {"preset": "rise", "at": 1.5}}]}});
+    let id = add(&mut p, empty, 0, 4_000_000, None);
+    assert_eq!(kinds(&p, &id), ["empty_plate"]);
+
+    let said = json!({"artboard": {"anchor": "center"}, "root": {"type": "plate", "enter": "fade", "children": [
+        {"type": "text", "role": "title", "text": "Said on the cue", "enter": {"preset": "words", "at": 1.5}}]}});
+    let id = add(&mut p, said, 0, 4_000_000, None);
+    assert_eq!(kinds(&p, &id), ["empty_plate"], "a text whose words have not come in shows nothing");
+
+    let ring = json!({"artboard": {"anchor": "center"}, "root": {"type": "plate", "enter": "fade", "children": [
+        {"type": "ellipse", "w": 80, "h": 80, "stroke": "accent", "fill": "transparent", "strokeWidth": 6,
+            "enter": {"preset": "draw", "at": 1.5}}]}});
+    let id = add(&mut p, ring, 0, 4_000_000, None);
+    assert_eq!(kinds(&p, &id), ["empty_plate"], "a path that draws itself shows nothing before it starts");
+
+    let underline = json!({"artboard": {"anchor": "center"}, "root": {"type": "group", "children": [
+        {"type": "text", "id": "line", "role": "title", "spans": ["The ", {"text": "spotlight", "color": "accent"}]},
+        {"type": "path", "on": "line#1", "d": "M0 120 L100 120", "stroke": "accent", "strokeWidth": 8,
+            "enter": {"preset": "draw", "at": 1.0, "dur": 0.1}}]}});
+    let id = add(&mut p, underline, 0, 4_000_000, None);
+    assert_eq!(kinds(&p, &id), ["fast_move"], "a flat line shows by its stroke");
+
+    let quick = json!({"artboard": {"anchor": "center"}, "root": {"type": "text", "role": "body",
+        "text": "A sentence far too long to read in this little time"}});
+    let id = add(&mut p, quick, 0, 1_200_000, None);
+    assert_eq!(kinds(&p, &id), ["reading_time"]);
+}
+
+#[test]
+fn findings_see_the_safe_area_of_a_vertical_video_and_a_pop_overshooting_its_edge() {
+    let mut p = project();
+    (p.canvas.width, p.canvas.height) = (1080, 1920);
+    let past = json!({"artboard": {"anchor": "right", "offset": [90, 0]}, "root": {"type": "text", "id": "line",
+        "role": "title", "text": "Light from the window"}});
+    let id = add(&mut p, past, 0, 3_000_000, None);
+    let found = check::findings(&p, clip(&p, &id));
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!((found[0].kind, found[0].node.as_str()), ("outside_safe_area", "line"));
+    assert!(found[0].message.contains("right edge"), "{}", found[0].message);
+
+    let pop = json!({"artboard": {"anchor": "right"}, "root": {"type": "text", "role": "display", "text": "WOW",
+        "enter": "pop"}});
+    let id = add(&mut p, pop.clone(), 4_000_000, 3_000_000, None);
+    assert_eq!(kinds(&p, &id), ["outside_safe_area"], "only while it overshoots");
+    let mut still = pop;
+    still["root"]["enter"] = "fade".into();
+    let id = add(&mut p, still, 8_000_000, 3_000_000, None);
+    assert_eq!(kinds(&p, &id), Vec::<&str>::new());
+}
+
+#[test]
+fn a_wipe_settles_when_it_ends_and_numbers_show_their_progress_at_each_frame() {
+    let mut p = project();
+    let examples = guide_examples();
+    let lower = add(&mut p, lower_third(), 1_000_000, 5_000_000, None);
+    let times = [1_000_000, 1_300_000, 1_600_000, 3_000_000];
+    let seen = check::inspect(&p, clip(&p, &lower), &times).unwrap();
+    let plate = seen.motion.iter().find(|m| m.node == "root").unwrap();
+    assert_eq!((plate.enter, plate.settle, plate.overshoot), (0.0, 0.6, 0.0));
+    let reveal = plate.reveal.as_ref().unwrap();
+    assert!(reveal[0] == 0.0 && reveal[1] > 0.5 && reveal[1] < 1.0 && reveal[3] == 1.0, "{reveal:?}");
+    let texts: Vec<&str> = seen.texts.iter().map(|t| t.node.as_str()).collect();
+    assert_eq!(texts, ["name"]);
+    assert!(seen.without_texts["root"]["children"][0]["opacity"] == 0, "{}", seen.without_texts);
+
+    let counter = add(&mut p, examples[1].clone(), 1_000_000, 5_000_000, Some(vec![twelve(2_000_000)]));
+    let seen = check::inspect(&p, clip(&p, &counter), &[1_000_000, 2_000_000, 5_000_000]).unwrap();
+    let count = seen.motion.iter().find(|m| m.node == "count").unwrap();
+    assert_eq!(count.value.as_deref(), Some(&[0.0, 0.0, 12400.0][..]));
+}
+
+#[test]
+fn contrast_is_the_wcag_ratio_of_text_over_what_is_behind_it() {
+    let black = [[0u8, 0, 0, 255]; 16].concat();
+    let (white, lowest) = check::contrast(&black, 4, [0.0, 0.0, 4.0, 4.0], [1.0, 1.0, 1.0, 1.0]).unwrap();
+    assert!((white - 21.0).abs() < 1e-3 && white == lowest, "{white} {lowest}");
+    let (half, _) = check::contrast(&black, 4, [0.0, 0.0, 4.0, 4.0], [1.0, 1.0, 1.0, 0.5]).unwrap();
+    assert!((5.0..6.0).contains(&half), "{half}");
+    assert_eq!(check::contrast(&black, 4, [8.0, 8.0, 9.0, 9.0], [1.0; 4]), None);
+}

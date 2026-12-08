@@ -163,6 +163,8 @@ impl NumFmt {
 
 pub struct NumberContent {
     pub style: TextStyle,
+    /// The smallest its role may be drawn, in u.
+    pub min: f32,
     pub color: [f32; 4],
     pub weight: u16,
     pub fmt: NumFmt,
@@ -173,8 +175,16 @@ pub struct NumberContent {
 }
 
 pub enum Content {
-    Container { bg: Option<ShapeData>, clip: bool },
-    Text { tl: TextLayout, shadow: Option<Shadow> },
+    Container {
+        bg: Option<ShapeData>,
+        clip: bool,
+    },
+    /// `min` is the smallest its role may be drawn, in u.
+    Text {
+        tl: TextLayout,
+        shadow: Option<Shadow>,
+        min: f32,
+    },
     Number(Box<NumberContent>),
     Shape(ShapeData),
     Pending(Box<PendingPath>),
@@ -194,6 +204,9 @@ pub struct LNode {
     /// The node's place in the scene in the order it was laid out, which keys its cached text.
     pub index: usize,
     pub id: Option<String>,
+    /// Where the node is in the scene, as `root.children[1]`.
+    pub path: String,
+    pub kind: &'static str,
     pub x: f32,
     pub y: f32,
     pub w: f32,
@@ -395,6 +408,7 @@ fn build(
     }
     let index = ctx.nodes;
     let kind = spec.kind.clone();
+    let kind_name = KINDS.iter().copied().find(|k| *k == kind).unwrap_or("group");
     let mut motion = Motion::default();
     let mut pivot_preset: Option<[f32; 2]> = None;
 
@@ -559,7 +573,7 @@ fn build(
                 let tl = lay_out(ctx.fonts, &runs, &style, avail, forced_w);
                 w = tl.w;
                 h = tl.h;
-                content = Content::Text { tl, shadow };
+                content = Content::Text { tl, shadow, min: r.min };
             } else {
                 let fmt = NumFmt {
                     decimals: spec.decimals.unwrap_or(0).min(6),
@@ -593,6 +607,7 @@ fn build(
                 h = tl.h;
                 content = Content::Number(Box::new(NumberContent {
                     style: fixed,
+                    min: r.min,
                     color: base_color,
                     weight,
                     fmt,
@@ -886,6 +901,8 @@ fn build(
     Ok(LNode {
         index,
         id: spec.id.clone(),
+        path,
+        kind: kind_name,
         x: 0.0,
         y: 0.0,
         w,
@@ -1005,6 +1022,8 @@ pub struct Laid {
     pub artboard: [f32; 4],
     pub u_px: f32,
     pub duration: f64,
+    /// Laid out from the scene's `portrait` root.
+    pub portrait: bool,
 }
 
 fn any_enter(v: &Value) -> bool {
@@ -1091,6 +1110,8 @@ pub fn lay_out_scene(
     let mut holder = LNode {
         index: 0,
         id: None,
+        path: String::new(),
+        kind: "group",
         x: 0.0,
         y: 0.0,
         w: 0.0,
@@ -1102,5 +1123,6 @@ pub fn lay_out_scene(
     };
     resolve_pending(&mut holder, 0.0, 0.0, &boxes, moves)?;
     let root = holder.children.pop().expect("the root went in");
-    Ok(Laid { root, artboard: [ax, ay, ax + aw, ay + ah], u_px: canvas.u_px(), duration })
+    let portrait = portrait.is_some_and(|p| p.root.is_some());
+    Ok(Laid { root, artboard: [ax, ay, ax + aw, ay + ah], u_px: canvas.u_px(), duration, portrait })
 }
