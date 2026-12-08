@@ -17,7 +17,7 @@ import { useCaptionsAfterDownload } from '../src/editor/panels/Captions';
 import { PickBar } from '../src/editor/panels/Edit';
 import type { Project } from '../src/types';
 import type { Asset as MediaAsset, ThumbnailFormat } from '../../src/lib/types';
-import { openPanel, projectDuration, select, selected, useEditor } from '../src/editor/state';
+import { mainClips, openPanel, projectDuration, select, selected, useEditor } from '../src/editor/state';
 import { Timeline } from '../src/editor/Timeline';
 import { PhotosNotice, keep } from '../src/editor/panels/Media';
 import { OverlayBox, overlayRect } from '../src/editor/panels/Overlay';
@@ -30,11 +30,29 @@ import { color, font, liquidGlass, time } from '../src/theme';
 
 const exportsDir = () => new Directory(Paths.cache, 'exports');
 
+/** What the main track's pictures depend on, so its filmstrip is drawn again only when they change. */
+const filmstripKey = (project: Project) =>
+  JSON.stringify([
+    project.canvas.width,
+    project.canvas.height,
+    mainClips(project).map((c) => [
+      c.startUs,
+      c.durationUs,
+      c.content.type === 'media' ? [c.content.assetId, c.content.sourceInUs, c.content.speed, c.content.reverse] : null,
+    ]),
+  ]);
+
+/** The playhead's time, which changes every frame, on its own so the editor around it does not redraw. */
+function Timecode() {
+  const tUs = useEngine((s) => s.transport.tUs);
+  return <>{time(tUs, true)}</>;
+}
+
 export default function Editor() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const snapshot = useEngine((s) => s.snapshot);
-  const transport = useEngine((s) => s.transport);
+  const playing = useEngine((s) => s.transport.playing);
   const saved = useEngine((s) => s.saved);
   const error = useEngine((s) => s.error);
   const expired = useEngine((s) => s.expired);
@@ -63,13 +81,21 @@ export default function Editor() {
   const project = snapshot?.project ?? null;
   const missing = useMemo(() => (project ? missingAsset(project) : null), [snapshot?.sessionEpoch, snapshot?.revision]);
 
+  const filmstrip = useMemo(() => (project ? filmstripKey(project) : ''), [snapshot?.sessionEpoch, snapshot?.revision]);
+
+  useEffect(() => {
+    refreshModels().catch(() => {});
+  }, [snapshot?.sessionEpoch]);
+
   useEffect(() => {
     if (!project) return;
     const { width, height } = project.canvas;
     const k = 160 / Math.max(width, height);
-    startJob('thumbs', { count: 40, width: Math.round(width * k) & ~1, height: Math.round(height * k) & ~1 }).catch(() => {});
-    refreshModels().catch(() => {});
-  }, [snapshot?.sessionEpoch, missing?.id]);
+    const draw = () =>
+      startJob('thumbs', { count: 40, width: Math.round(width * k) & ~1, height: Math.round(height * k) & ~1 }).catch(() => {});
+    const timer = setTimeout(draw, 400);
+    return () => clearTimeout(timer);
+  }, [snapshot?.sessionEpoch, missing?.id, filmstrip]);
 
   useEffect(() => {
     if (project && box.width > 0 && !fullScreen) {
@@ -91,12 +117,15 @@ export default function Editor() {
     finishExport(exportJob.result.path, exportJob.result.bytes).finally(() => setSaving(false));
   }, [exportJob?.done]);
 
+  const item = selected(project, selection);
+  const shown = useEngine(
+    (s) => !!item && s.transport.tUs >= item.clip.startUs && s.transport.tUs < item.clip.startUs + item.clip.durationUs,
+  );
+
   if (!project || !snapshot) return <View style={styles.screen} />;
 
   const wide = project.canvas.width > project.canvas.height;
   const durationUs = projectDuration(project);
-  const item = selected(project, selection);
-  const shown = item && transport.tUs >= item.clip.startUs && transport.tUs < item.clip.startUs + item.clip.durationUs;
   const overlay = item?.kind === 'overlay' && shown ? overlayRect(project, item.clip, box) : null;
   const thumbs: string[] = thumbsJob?.done && thumbsJob.result ? thumbsJob.result.map((p: string) => `file://${p}`) : [];
   const dockBottom = liquidGlass ? Math.max(insets.bottom - 8, 12) : 0;
@@ -207,22 +236,21 @@ export default function Editor() {
   const playButton = (size: number) => (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={transport.playing ? 'Pause' : 'Play'}
-      onPress={() => call(transport.playing ? 'pause' : 'play')}
+      accessibilityLabel={playing ? 'Pause' : 'Play'}
+      onPress={() => call(playing ? 'pause' : 'play')}
       style={[styles.play, { width: size, height: size, borderRadius: size / 2 }]}>
-      {transport.playing ? <Pause size={size * 0.45} color="#000" fill="#000" /> : <Play size={size * 0.45} color="#000" />}
+      {playing ? <Pause size={size * 0.45} color="#000" fill="#000" /> : <Play size={size * 0.45} color="#000" />}
     </Pressable>
   );
   const timeline = (
     <Timeline
       project={project}
-      tUs={transport.tUs}
       thumbs={thumbs}
       compact={sideways}
       bottomInset={liquidGlass && !sideways ? 90 + insets.bottom : 0}
       onScrubbing={(on) => {
         useEngine.setState({ scrubbing: on });
-        if (on && transport.playing) call('pause');
+        if (on && playing) call('pause');
       }}
       onSeek={(tUs) => {
         useEngine.setState((s) => ({ transport: { ...s.transport, tUs } }));
@@ -280,7 +308,7 @@ export default function Editor() {
                 ) : (
                   <View style={styles.sidePlayback}>
                     <Text style={styles.sideTime}>
-                      {time(transport.tUs, true)} / {time(durationUs)}
+                      <Timecode /> / {time(durationUs)}
                     </Text>
                     {playButton(36)}
                     <View style={styles.sideActions}>
@@ -367,7 +395,7 @@ export default function Editor() {
               <Glass radius={14} solid="#26262c73">
                 <View style={styles.pill}>
                   <Text style={styles.timecode}>
-                    {time(transport.tUs, true)} / {time(durationUs)}
+                    <Timecode /> / {time(durationUs)}
                   </Text>
                 </View>
               </Glass>

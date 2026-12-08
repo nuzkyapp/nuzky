@@ -1,15 +1,6 @@
 import { Blend, Film, Gauge, Image as ImageIcon, Music, Plus, Type } from 'lucide-react-native';
 import { useEffect, useRef, useState } from 'react';
-import {
-  Image,
-  PanResponder,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  View,
-  type ScrollViewInstance,
-} from 'react-native';
+import { Image, PanResponder, Pressable, ScrollView, StyleSheet, Text, View, type ScrollViewInstance } from 'react-native';
 import { router } from 'expo-router';
 
 import { edit, message, useEngine } from '../engine';
@@ -46,7 +37,6 @@ const FILL: Record<ClipKind, string> = {
 
 type Props = {
   project: Project;
-  tUs: number;
   thumbs: string[];
   bottomInset: number;
   /** The short timeline beside the preview with the phone held sideways: no ruler, cover or empty lanes. */
@@ -55,7 +45,7 @@ type Props = {
   onScrubbing: (scrubbing: boolean) => void;
 };
 
-export function Timeline({ project, tUs, thumbs, bottomInset, compact, onSeek, onScrubbing }: Props) {
+export function Timeline({ project, thumbs, bottomInset, compact, onSeek, onScrubbing }: Props) {
   const width = useEditorWidth();
   const half = width / 2;
   const scroll = useRef<ScrollViewInstance>(null);
@@ -70,8 +60,14 @@ export function Timeline({ project, tUs, thumbs, bottomInset, compact, onSeek, o
   const hasText = tracks.some((t) => t.kind === 'text' && clipKind(t) === 'text');
 
   useEffect(() => {
-    if (!dragging.current) scroll.current?.scrollTo({ x: (tUs / 1e6) * PX_PER_SECOND, animated: false });
-  }, [tUs]);
+    const follow = (tUs: number) => {
+      if (!dragging.current) scroll.current?.scrollTo({ x: (tUs / 1e6) * PX_PER_SECOND, animated: false });
+    };
+    follow(useEngine.getState().transport.tUs);
+    return useEngine.subscribe((state, before) => {
+      if (state.transport.tUs !== before.transport.tUs) follow(state.transport.tUs);
+    });
+  }, []);
 
   const scrub = (offset: number) => onSeek(Math.round((Math.max(0, offset) / PX_PER_SECOND) * 1e6));
 
@@ -101,13 +97,13 @@ export function Timeline({ project, tUs, thumbs, bottomInset, compact, onSeek, o
         }}>
         <Pressable accessible={false} onPress={() => select(null)} style={styles.content}>
           {!compact && (
-          <View style={styles.ruler}>
-            {seconds.map((s) => (
-              <Text key={s} style={[styles.tick, { left: x(s * 1e6) - 4 }]}>
-                {time(s * 1e6)}
-              </Text>
-            ))}
-          </View>
+            <View style={styles.ruler}>
+              {seconds.map((s) => (
+                <Text key={s} style={[styles.tick, { left: x(s * 1e6) - 4 }]}>
+                  {time(s * 1e6)}
+                </Text>
+              ))}
+            </View>
           )}
           {tracks.map((track) => (
             <Lane
@@ -245,7 +241,12 @@ function Lane({
     return (kind === 'audio' && asset?.credit ? asset.name : asset?.path.split('/').pop()) ?? '';
   };
   return (
-    <View style={[styles.lane, { height: kind === 'audio' && chosen ? 52 : (compact ? COMPACT : HEIGHT)[kind] }, compact && styles.compactLane]}>
+    <View
+      style={[
+        styles.lane,
+        { height: kind === 'audio' && chosen ? 52 : (compact ? COMPACT : HEIGHT)[kind] },
+        compact && styles.compactLane,
+      ]}>
       {track.id === MAIN_TRACK && !compact && (
         <Pressable
           accessibilityRole="button"
