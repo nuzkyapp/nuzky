@@ -1,0 +1,99 @@
+//! Editing by words: the timeline's speech, cuts of words and pauses, and zooms on emphasis, planned as the desktop's
+//! Transcript panel plans them.
+
+use anyhow::{Context, Result, ensure};
+use nuzky_engine::edit::{EditCmd, TimeRange, merge_ranges};
+use nuzky_mcp::transcript;
+use nuzky_mcp::zooms::{self, WordZoom};
+use nuzky_session::Expect;
+use nuzky_session::host::Host;
+use serde_json::{Value, json};
+
+/// The words where they are heard on the timeline, the pauses longer than `pause_us`, and the key a cut sends back.
+pub fn view(host: &Host, pause_us: i64) -> Result<Value> {
+    let project = host.session.state()?.project;
+    let derived = transcript::derive(&project, &host.transcripts)?;
+    let pauses = transcript::pauses(&project, &derived, pause_us).unwrap_or_default();
+    Ok(json!({
+        "key": transcript::word_key(&project, &derived.words),
+        "words": derived.words.iter().map(|w| json!({ "startUs": w.start_us, "endUs": w.end_us, "text": w.text })).collect::<Vec<_>>(),
+        "pauses": pauses,
+        "untranscribed": derived.untranscribed,
+    }))
+}
+
+/// Cuts the inclusive word ranges `delete`, or with `pause_us` the pauses longer than it (those numbered `only`, or
+/// all), as one undo step. Answers where the cut starts and how much it removed.
+pub fn cut(
+    host: &Host,
+    key: &str,
+    delete: Option<Vec<[usize; 2]>>,
+    pause_us: Option<i64>,
+    only: Option<Vec<usize>>,
+) -> Result<Value> {
+    let state = host.session.state()?;
+    let derived = transcript::derive(&state.project, &host.transcripts)?;
+    transcript::check_key(&state.project, &derived, key)?;
+    let ranges = match (delete, pause_us) {
+        (Some(delete), _) => {
+            transcript::edit_ranges(&state.project, &derived, Some(delete.as_slice()), None, None, &[])?
+        }
+        (None, Some(pause_us)) => {
+            let pauses = transcript::pauses(&state.project, &derived, pause_us)?;
+            let picked = match only {
+                Some(only) => only
+                    .iter()
+                    .map(|&i| pauses.get(i).context("INVALID_PAUSE: no such pause"))
+                    .collect::<Result<Vec<_>>>()?,
+                None => pauses.iter().collect(),
+            };
+            merge_ranges(picked.into_iter().map(|p| TimeRange { start_us: p.start_us, end_us: p.end_us }).collect())
+        }
+        (None, None) => anyhow::bail!("Nothing to cut"),
+    };
+    ensure!(!ranges.is_empty(), "Nothing to cut");
+    let plan = transcript::plan_cut(&state.project, &derived, ranges)?;
+    host.session.edit(
+        vec![plan.edit],
+        None,
+        Expect { revision: None, speech_layout_key: Some(state.speech_layout_key) },
+    )?;
+    Ok(json!({
+        "startUs": plan.ranges[0].start_us,
+        "removedUs": state.project.duration_us() - plan.preview.duration_us(),
+    }))
+}
+
+/// Zooms in on every sentence said with emphasis, as one undo step. Answers how many zooms went in.
+pub fn auto_zoom(host: &Host) -> Result<Value> {
+    let state = host.session.state()?;
+    let derived = transcript::derive(&state.project, &host.transcripts)?;
+    let found = zooms::suggest(&state.project, &derived, &host.cache_dir)?;
+    if found.is_empty() {
+        return Ok(json!({ "zooms": 0 }));
+    }
+    let picked: Vec<WordZoom> = found.iter().map(|z| WordZoom { from: z.from, to: z.to, scale: z.scale }).collect();
+    let ranges = zooms::ranges(&state.project, &derived.words, &picked)?;
+    host.session.edit(
+        vec![EditCmd::ZoomRanges { ranges }],
+        None,
+        Expect { revision: None, speech_layout_key: Some(state.speech_layout_key) },
+    )?;
+    Ok(json!({ "zooms": picked.len() }))
+}
+
+/// The panel says what happened; agents read the codes.
+pub fn explain(error: anyhow::Error) -> anyhow::Error {
+    let text = format!("{error:#}");
+    let said = match text.split_once(':').map(|(code, _)| code) {
+        Some("SPEECH_CHANGED" | "INVALID_PAUSE" | "WORD_MISMATCH") => {
+            "The transcript changed in the meantime. Try again."
+        }
+        Some("TRANSCRIPT_MISSING") => "Make captions or transcribe every clip first.",
+        Some("OVERLAPPING_SPEECH" | "UNSAFE_CUT") => {
+            "These words overlap other speech, so they cannot be cut on their own."
+        }
+        _ => return error,
+    };
+    anyhow::anyhow!("{said}")
+}

@@ -64,7 +64,7 @@ export async function startEngine() {
   set({ ready: true, version });
 }
 
-function acceptSnapshot(snapshot: Snapshot) {
+export function acceptSnapshot(snapshot: Snapshot) {
   const current = useEngine.getState().snapshot;
   if (current && current.sessionEpoch === snapshot.sessionEpoch && current.revision > snapshot.revision) return;
   set({ snapshot, saved: snapshot.saved ?? false });

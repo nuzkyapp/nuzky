@@ -1,10 +1,22 @@
-import { Image as ImageIcon, Music, Type } from 'lucide-react-native';
-import { useEffect, useRef } from 'react';
-import { Image, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions, type ScrollViewInstance } from 'react-native';
+import { Blend, Gauge, Image as ImageIcon, Music, Type } from 'lucide-react-native';
+import { useEffect, useRef, useState } from 'react';
+import {
+  Image,
+  PanResponder,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+  useWindowDimensions,
+  type ScrollViewInstance,
+} from 'react-native';
 
+import { edit, message, useEngine } from '../engine';
 import type { Clip, Project, Track } from '../types';
+import { TRANSITIONS } from './panels/Transition';
 import { color, font, time } from '../theme';
-import { MAIN_TRACK, clipKind, displayTracks, projectDuration, select, useEditor, type ClipKind } from './state';
+import { MAIN_TRACK, clipKind, displayTracks, projectDuration, select, selectCut, useEditor, useLock, type ClipKind } from './state';
 
 export const PX_PER_SECOND = 30;
 const TILE = 44;
@@ -32,6 +44,7 @@ export function Timeline({ project, tUs, thumbs, bottomInset, onSeek, onScrubbin
   const scroll = useRef<ScrollViewInstance>(null);
   const dragging = useRef(false);
   const selection = useEditor((s) => s.selection);
+  const [trimming, setTrimming] = useState(false);
   const durationUs = projectDuration(project);
   const x = (us: number) => half + (us / 1e6) * PX_PER_SECOND;
   const tracks = displayTracks(project);
@@ -50,6 +63,7 @@ export function Timeline({ project, tUs, thumbs, bottomInset, onSeek, onScrubbin
       <ScrollView
         ref={scroll}
         horizontal
+        scrollEnabled={!trimming}
         showsHorizontalScrollIndicator={false}
         scrollEventThrottle={16}
         contentContainerStyle={{ width: x(durationUs) + half, paddingBottom: bottomInset }}
@@ -84,6 +98,7 @@ export function Timeline({ project, tUs, thumbs, bottomInset, onSeek, onScrubbin
               x={x}
               thumbs={thumbs}
               selectedClip={selection?.trackId === track.id ? selection.clipId : null}
+              onTrimming={setTrimming}
             />
           ))}
           {!hasAudio && <Ghost left={x(0)} icon={<Music size={11} color={color.muted} />} label="Add sound" />}
@@ -95,20 +110,104 @@ export function Timeline({ project, tUs, thumbs, bottomInset, onSeek, onScrubbin
   );
 }
 
+type Trim = { clipId: string; side: 'left' | 'right'; dxUs: number };
+
+/** Where a trim leaves the clip, clamped as the engine clamps it: within its file and at least a frame long. */
+function trimmed(clip: Clip, project: Project, trim: Trim) {
+  const content = clip.content.type === 'media' ? clip.content : null;
+  const asset = content && project.assets.find((a) => a.id === content.assetId);
+  const speed = content?.speed ?? 0;
+  const timed = !!content && speed > 0 && asset?.kind !== 'image';
+  const minUs = 1e6 / project.canvas.fps;
+  if (trim.side === 'right') {
+    const maxUs = timed ? (asset!.durationUs - content!.sourceInUs) / speed : Infinity;
+    return {
+      startUs: clip.startUs,
+      durationUs: Math.round(Math.max(minUs, Math.min(clip.durationUs + trim.dxUs, maxUs))),
+      sourceInUs: null,
+    };
+  }
+  const lower = Math.max(timed ? -content!.sourceInUs / speed : -Infinity, -clip.startUs);
+  const delta = Math.round(Math.min(Math.max(trim.dxUs, lower), clip.durationUs - minUs));
+  return {
+    startUs: clip.startUs + delta,
+    durationUs: clip.durationUs - delta,
+    sourceInUs: timed ? Math.max(0, content!.sourceInUs + Math.round(delta * speed)) : null,
+  };
+}
+
+/** A side of the selected clip: dragging it trims the clip, as one edit when the finger lets go. */
+function Handle({
+  side,
+  left,
+  onMove,
+  onEnd,
+}: {
+  side: 'left' | 'right';
+  left: number;
+  onMove: (dxUs: number) => void;
+  onEnd: (dxUs: number | null) => void;
+}) {
+  const props = useRef({ onMove, onEnd });
+  props.current = { onMove, onEnd };
+  const dx = (g: { dx: number }) => (g.dx / PX_PER_SECOND) * 1e6;
+  const responder = useRef(
+    PanResponder.create({
+      onStartShouldSetPanResponder: () => true,
+      onPanResponderTerminationRequest: () => false,
+      onPanResponderGrant: () => props.current.onMove(0),
+      onPanResponderMove: (_, g) => props.current.onMove(dx(g)),
+      onPanResponderRelease: (_, g) => props.current.onEnd(Math.abs(g.dx) < 2 ? null : dx(g)),
+      onPanResponderTerminate: () => props.current.onEnd(null),
+    }),
+  ).current;
+  return (
+    <View
+      accessibilityRole="adjustable"
+      accessibilityLabel={side === 'left' ? 'Trim the start' : 'Trim the end'}
+      hitSlop={{ left: 12, right: 12, top: 6, bottom: 6 }}
+      style={[styles.handle, { left }]}
+      {...responder.panHandlers}
+    />
+  );
+}
+
 function Lane({
   track,
   project,
   x,
   thumbs,
   selectedClip,
+  onTrimming,
 }: {
   track: Track;
   project: Project;
   x: (us: number) => number;
   thumbs: string[];
   selectedClip: string | null;
+  onTrimming: (on: boolean) => void;
 }) {
   const kind = clipKind(track);
+  const lock = useLock();
+  const picked = useEditor((s) => s.picked);
+  const cut = useEditor((s) => s.cut);
+  const [trim, setTrim] = useState<Trim | null>(null);
+  const place = (clip: Clip) => (trim?.clipId === clip.id ? trimmed(clip, project, trim) : clip);
+  const width = (us: number) => Math.max(4, (us / 1e6) * PX_PER_SECOND - 2);
+  const endTrim = (clip: Clip, side: Trim['side'], dxUs: number | null) => {
+    setTrim(null);
+    onTrimming(false);
+    if (dxUs === null) return;
+    if (lock) return useEngine.setState({ error: lock });
+    const to = trimmed(clip, project, { clipId: clip.id, side, dxUs });
+    if (to.startUs === clip.startUs && to.durationUs === clip.durationUs) return;
+    edit([{ type: 'trimClip', clipId: clip.id, ...to }]).catch((e) => useEngine.setState({ error: message(e) }));
+  };
+  const press = (clip: Clip) => {
+    if (picked === null) return select({ trackId: track.id, clipId: clip.id });
+    useEditor.setState({ picked: picked.includes(clip.id) ? picked.filter((id) => id !== clip.id) : [...picked, clip.id] });
+  };
+  const chosen = track.clips.find((c) => c.id === selectedClip);
   const name = (clip: Clip) => {
     if (clip.content.type === 'text') return clip.content.text;
     if (clip.content.type !== 'media') return '';
@@ -128,18 +227,57 @@ function Lane({
           <Text style={styles.coverLabel}>Cover</Text>
         </View>
       )}
-      {track.clips.map((clip) => (
-        <ClipView
-          key={clip.id}
-          clip={clip}
-          kind={kind}
-          label={name(clip)}
-          left={x(clip.startUs)}
-          thumbs={kind === 'video' ? thumbs : []}
-          selected={clip.id === selectedClip}
-          onPress={() => select({ trackId: track.id, clipId: clip.id })}
-        />
-      ))}
+      {track.clips.map((clip) => {
+        const at = place(clip);
+        return (
+          <ClipView
+            key={clip.id}
+            clip={clip}
+            kind={kind}
+            label={name(clip)}
+            left={x(at.startUs)}
+            width={width(at.durationUs)}
+            thumbs={kind === 'video' ? thumbs : []}
+            selected={clip.id === selectedClip || !!picked?.includes(clip.id)}
+            handles={clip.id === selectedClip}
+            onPress={() => press(clip)}
+          />
+        );
+      })}
+      {track.id === MAIN_TRACK &&
+        track.clips.slice(1).map((clip) => {
+          const on = cut === clip.id || !!clip.transitionIn;
+          const Icon = TRANSITIONS.find((t) => t.kind === clip.transitionIn?.kind)?.Icon ?? Blend;
+          return (
+            <Pressable
+              key={`cut-${clip.id}`}
+              accessibilityRole="button"
+              accessibilityLabel="Transition"
+              accessibilityState={{ selected: cut === clip.id }}
+              hitSlop={8}
+              onPress={() => selectCut(clip.id)}
+              style={[styles.cut, { left: x(clip.startUs) - 13 }, on ? styles.cutOn : styles.cutOff]}>
+              <Icon size={14} color={on ? '#000' : color.fg} />
+            </Pressable>
+          );
+        })}
+      {chosen &&
+        picked === null &&
+        (['left', 'right'] as const).map((side) => {
+          const at = place(chosen);
+          return (
+            <Handle
+              key={side}
+              side={side}
+              left={side === 'left' ? x(at.startUs) : x(at.startUs) + width(at.durationUs) - 10}
+              onMove={(dxUs) => {
+                onTrimming(true);
+                setTrim({ clipId: chosen.id, side, dxUs });
+              }}
+              onEnd={(dxUs) => endTrim(chosen, side, dxUs)}
+            />
+          );
+        })}
     </View>
   );
 }
@@ -149,19 +287,23 @@ function ClipView({
   kind,
   label,
   left,
+  width: w,
   thumbs,
   selected,
+  handles,
   onPress,
 }: {
   clip: Clip;
   kind: ClipKind;
   label: string;
   left: number;
+  width: number;
   thumbs: string[];
   selected: boolean;
+  handles: boolean;
   onPress: () => void;
 }) {
-  const w = Math.max(4, (clip.durationUs / 1e6) * PX_PER_SECOND - 2);
+  const speed = clip.content.type === 'media' ? clip.content.speed : 1;
   const tiles = Math.max(1, Math.ceil(w / TILE));
   return (
     <Pressable
@@ -169,20 +311,28 @@ function ClipView({
       accessibilityLabel={`${kind === 'video' ? 'Video clip' : kind === 'audio' ? 'Sound' : kind === 'caption' ? 'Caption' : kind === 'text' ? 'Text' : 'Overlay'}${label ? `, ${label}` : ''}`}
       accessibilityState={{ selected }}
       onPress={onPress}
-      style={[
-        styles.clip,
-        { left, width: w, backgroundColor: FILL[kind], borderRadius: kind === 'video' ? 6 : 5 },
-        selected && styles.selected,
-      ]}>
+      style={[styles.clip, { left, width: w, backgroundColor: FILL[kind], borderRadius: kind === 'video' ? 6 : 5 }]}>
       {kind === 'video' &&
         Array.from({ length: tiles }, (_, i) => {
           const thumb = thumbs[Math.min(thumbs.length - 1, Math.floor((i / tiles) * thumbs.length))];
           return thumb ? <Image key={i} source={{ uri: thumb }} style={styles.tile} /> : null;
         })}
+      {kind === 'video' && speed !== 1 && speed > 0 && w > 50 && (
+        <View style={styles.badge}>
+          <Gauge size={10} color={color.fg} />
+          <Text style={styles.badgeLabel}>{`${Math.round(speed * 100) / 100}×`}</Text>
+        </View>
+      )}
       {kind !== 'video' && w > 34 && label !== '' && (
         <Text numberOfLines={1} style={styles.clipLabel}>
           {label}
         </Text>
+      )}
+      {selected && (
+        <View
+          pointerEvents="none"
+          style={[StyleSheet.absoluteFill, handles ? styles.selected : styles.picked, { borderRadius: kind === 'video' ? 6 : 5 }]}
+        />
       )}
     </Pressable>
   );
@@ -207,6 +357,34 @@ const styles = StyleSheet.create({
   lane: { marginBottom: 6 },
   clip: { position: 'absolute', top: 0, bottom: 0, overflow: 'hidden', flexDirection: 'row', alignItems: 'center', paddingHorizontal: 0 },
   selected: { borderColor: color.fg, borderTopWidth: 2, borderBottomWidth: 2, borderLeftWidth: 10, borderRightWidth: 10 },
+  picked: { borderColor: color.fg, borderWidth: 2 },
+  handle: { position: 'absolute', top: 0, bottom: 0, width: 10 },
+  cut: {
+    position: 'absolute',
+    top: 16,
+    width: 24,
+    height: 24,
+    borderRadius: 6,
+    borderWidth: 1,
+    borderColor: '#000',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  cutOn: { backgroundColor: color.fg },
+  cutOff: { backgroundColor: '#000000b3', borderColor: '#ffffff33' },
+  badge: {
+    position: 'absolute',
+    top: 4,
+    left: 4,
+    height: 18,
+    borderRadius: 9,
+    paddingHorizontal: 6,
+    gap: 3,
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#000000b3',
+  },
+  badgeLabel: { color: color.fg, fontFamily: font.semibold, fontSize: 10 },
   clipLabel: { color: color.fg, fontFamily: font.medium, fontSize: 11, paddingHorizontal: 6 },
   cover: {
     position: 'absolute',
