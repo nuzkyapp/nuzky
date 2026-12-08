@@ -118,7 +118,7 @@ A property is a constant or keyframes: `"y": [{"at": 0, "value": 40}, {"at": 0.6
 | `outside_safe_area` | text past the safe area, even for a moment, as when a `pop` overshoots at the edge |
 | `text_small` | text drawn under its role's minimum, through `size` or `scale` |
 | `text_cut` | text that does not fit its lines and ends in an ellipsis |
-| `fast_move` | a move, fade, wipe, draw or word reveal under 150 ms |
+| `fast_move` | under 150 ms: a move of 8 u or more (5° turning, 10 % scaling), a fade, wipe or draw over half its range, or a word coming in |
 | `speed_jump` | a move that starts or stops faster than 120 u/s (60° a second turning, 50 % a second scaling) while it shows: a linear move, or an `in` ease that stops in view |
 | `reading_time` | text shown whole for less than 0.4 s plus a second for every 17 characters, at least a second |
 | `empty_plate` | a plate, or any container with a fill, shown whole for more than 0.1 s before anything inside it shows |
@@ -126,8 +126,8 @@ A property is a constant or keyframes: `"y": [{"at": 0, "value": 40}, {"at": 0.6
 | `covers_captions` | a text or plate over the captions |
 | `past_edge` | a text past the edge of its row, stack, plate or group |
 
-`inspect_frames` with `clip_id` adds, measured on the frames it shows:
-- `contrast` of each text against what is behind it while it shows whole, as a WCAG ratio: `contrast`, the median over the pixels behind it, and `lowest`, the ratio the tenth of them that contrast least stay under. Aim for 4.5 or more, 3 for title sizes and up; its shadow is not counted, so a shadowed text over busy footage may read better than its number.
+`inspect_frames` with `clip_id` adds:
+- `contrast` of each text against what is behind it, at `time_us` in the middle of the longest time it shows whole, as a WCAG ratio: `contrast`, the median over the pixels behind it, and `lowest`, the ratio the tenth of them that contrast least stay under. Aim for 4.5 or more, 3 for title sizes and up; its shadow is not counted, so a shadowed text over busy footage may read better than its number.
 - `motion` of each node that moves: `enter` and `settle`, the scene seconds its first move starts and comes to rest; `overshoot`, how far past rest it goes in percent of the move (`outBack` about 10, `spring` about 7); `peak_speed` in u/s, `peak_scale` in percent a second and `peak_turn` in degrees a second; and at each frame of the sheet `trim` [start, end] of a path, `reveal`, the share of its words or its wipe shown, and `value` of a number.
 
 ### Examples

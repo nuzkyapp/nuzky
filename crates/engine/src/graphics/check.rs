@@ -32,6 +32,9 @@ const MIN_READ_S: f64 = 1.0;
 const MAX_EMPTY_S: f64 = 0.1;
 /// How far past an edge counts, in u.
 const SLACK: f32 = 1.0;
+/// Motion numbers look at a node this often, at most `MAX_SAMPLES` times over the scene or one move.
+const SAMPLES_PER_S: f64 = 240.0;
+const MAX_SAMPLES: f64 = 4800.0;
 
 /// Something about the graphic an agent should fix: the node (its id, else its path), when in scene seconds, and what.
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -294,8 +297,9 @@ fn moments(laid: &Laid) -> Vec<f64> {
     let keys: Vec<f64> = dedupe(keys.into_iter().filter(|t| (0.0..=end).contains(t)).collect());
     let keys = if keys.len() > MAX_MOMENTS { spread(&keys, MAX_MOMENTS) } else { keys };
     let room = MAX_MOMENTS - keys.len();
-    let grid = ((end / GRID).floor() as usize + 1).min(room);
-    let step = if grid > 1 { (end / (grid - 1) as f64).max(GRID) } else { GRID };
+    let every = (end / GRID).floor() as usize + 1;
+    let grid = every.min(room);
+    let step = if grid < every && grid > 1 { end / (grid - 1) as f64 } else { GRID };
     let mut all = keys;
     all.extend((0..grid).map(|i| i as f64 * step).filter(|t| *t <= end));
     let mut all = dedupe(all);
@@ -658,16 +662,17 @@ impl Graphic<'_> {
                     settle = settle.max(b);
                 }
             }
+            let duration = self.laid.duration;
+            let (enter, settle) = (enter.clamp(0.0, duration), settle.clamp(0.0, duration));
             let m = &n.motion;
             let pos = |t: f64| (m.x(t) as f64, m.y(t) as f64, m.sx(t) as f64, m.sy(t) as f64);
             let (start, rest) = (pos(enter), pos(settle));
             let travel = ((rest.0 - start.0).powi(2) + (rest.1 - start.1).powi(2)).sqrt();
             let grow = (rest.2 - start.2).abs().max((rest.3 - start.3).abs());
-            let step = 1.0 / 240.0;
             let mut overshoot: f64 = 0.0;
-            let mut t = enter;
-            while t <= settle {
-                let p = pos(t);
+            let steps = ((settle - enter) * SAMPLES_PER_S).ceil().clamp(1.0, MAX_SAMPLES) as usize;
+            for i in 0..=steps {
+                let p = pos(enter + (settle - enter) * i as f64 / steps as f64);
                 if travel > 1.0 {
                     let beyond = ((p.0 - rest.0) * (rest.0 - start.0) + (p.1 - rest.1) * (rest.1 - start.1)) / travel;
                     overshoot = overshoot.max(beyond / travel);
@@ -676,16 +681,16 @@ impl Graphic<'_> {
                     let sign = if rest.2.max(rest.3) >= start.2.max(start.3) { 1.0 } else { -1.0 };
                     overshoot = overshoot.max(sign * (p.2.max(p.3) - rest.2.max(rest.3)) / grow);
                 }
-                t += step;
             }
             let (mut speed, mut scaling, mut turning) = (0.0f64, 0.0f64, 0.0f64);
-            let mut t = 0.0;
-            while t + step < self.laid.duration {
+            let steps = (duration * SAMPLES_PER_S).ceil().clamp(1.0, MAX_SAMPLES) as usize;
+            let step = duration / steps as f64;
+            for i in 0..steps {
+                let t = i as f64 * step;
                 let (a, b) = (pos(t), pos(t + step));
                 speed = speed.max(((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt() / step);
                 scaling = scaling.max((b.2 - a.2).abs().max((b.3 - a.3).abs()) / step);
                 turning = turning.max((m.rot(t + step) - m.rot(t)).abs() as f64 / step);
-                t += step;
             }
             let trim = (!m.trim.is_empty() || m.trim_start.is_some())
                 .then(|| times.iter().map(|t| m.trim(*t)).map(|(s, e)| [share(s as f64), share(e as f64)]).collect());

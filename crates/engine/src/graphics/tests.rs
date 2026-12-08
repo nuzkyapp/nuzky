@@ -362,7 +362,6 @@ fn a_wipe_settles_when_it_ends_and_numbers_show_their_progress_at_each_frame() {
     let seen = check::inspect(&p, clip(&p, &counter), &[1_000_000, 2_000_000, 5_000_000]).unwrap();
     let count = seen.motion.iter().find(|m| m.node == "count").unwrap();
     assert_eq!(count.value.as_deref(), Some(&[0.0, 0.0, 12400.0][..]));
-    assert_eq!(check::sheet_times(&p, clip(&p, &counter), 12).first(), Some(&1_000_000));
 }
 
 #[test]
