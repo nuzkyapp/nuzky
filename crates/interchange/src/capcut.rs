@@ -513,6 +513,10 @@ fn transition_kind(name: &str) -> TransitionKind {
         if has("right") { TransitionKind::WhipRight } else { TransitionKind::WhipLeft }
     } else if has("circle") {
         TransitionKind::Circle
+    } else if has("split") {
+        TransitionKind::Split
+    } else if has("cross zoom") || has("crosszoom") {
+        TransitionKind::CrossZoom
     } else if has("black") && has("fade") {
         TransitionKind::FadeBlack
     } else if has("zoom") || has("pull in") || has("pull out") {
@@ -1070,6 +1074,8 @@ mod tests {
             ("Whip Pan", TransitionKind::WhipLeft),
             ("Whip Right", TransitionKind::WhipRight),
             ("Glitch Zoom", TransitionKind::Glitch),
+            ("Split", TransitionKind::Split),
+            ("Cross Zoom", TransitionKind::CrossZoom),
             ("Woosh", TransitionKind::Other),
             ("Black smoke", TransitionKind::Other),
         ] {

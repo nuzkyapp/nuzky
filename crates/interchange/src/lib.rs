@@ -126,6 +126,8 @@ pub enum TransitionKind {
     Zoom,
     Slide,
     Circle,
+    Split,
+    CrossZoom,
     WhipLeft,
     WhipRight,
     Glitch,
