@@ -1,6 +1,19 @@
-# Plan: motion graphics the agent programs (v4, 8 Dec 2026)
+# Plan: motion graphics the agent programs (v5, 8 Dec 2026)
 
-Status: plan, nothing built. Three council rounds (GPT-6.2 Sol and Claude Opus 5.5): 7 and 6, 7 and 7, 7 and 8 out of 10. This version takes in round 3; it was not reviewed again. Changes since v3 are listed at the end.
+Status: plan, nothing built in Nuzky. Three council rounds (GPT-6.2 Sol and Claude Opus 5.5): 7 and 6, 7 and 7, 7 and 8 out of 10; v4 took in round 3 and was not reviewed again. v5 adds what a prototype outside the app found (below); the maintainer was happy with its results. Changes since v4 are listed at the end.
+
+## Prototype
+
+A standalone renderer of a subset of this scene format (tiny-skia, bundled fonts, ffmpeg for footage) and a guide with four example scenes. Ten briefs, five close to an example and five not (a bar chart of three prices, a ticker of named tools, a pull quote, a route map card, myth versus reality), each went to a fresh Claude Opus 5.5 agent that saw only the guide, the brief, the transcript and the prototype's commands, and iterated on contact sheets, findings and motion numbers. Footage: the bundled talking head, a bright outdoor shot, a screen recording; 16:9 and 9:16.
+
+- All ten agents would ship their graphic; the prototype's author judged 8 or 9 of 10 shippable, the ticker borderline (clean but plain and small).
+- Re-rendered without an agent with longer names and bigger numbers, 8 of 10 held. The bar chart kept its old proportions after a price changed, and the ticker cut "Amazon Web Services" (a finding reported it). All ten held in the other orientation; the counter's plate covered chart labels in the footage on 9:16.
+- Weak: every graphic sat on a plate, mostly near-black, so ten clean graphics read as one template pack; graphics on 9:16 came out small because roles are sized for 16:9; plates sometimes showed empty before their content.
+- Helped: the presets (`wipe`, `rise` with clip, `grow`, `draw`, `count`, word reveal), `plate` padding, roles and `maxLines`, the findings (safe area including a pop's overshoot, reading time, cut text, fast moves), motion numbers, and rendering with other values and the other canvas, which every agent did on its own.
+- Drawing time, one core, median per frame over each scene, 5 interleaved runs within 2 %: 0.5 to 2.0 ms at 1080p, 2.0 to 7.9 ms at 4K; the heaviest scene, a full-screen quote, reached p95 13.8 ms and max 18.3 ms at 4K. Cost follows the graphic's area: compositing pixels and clearing layers for opacity, wipes and clips. Not included: straight-alpha conversion (6.3 ms at 4K over a whole canvas, less over an artboard) and GPU upload.
+- Not checked: audio; timing came from transcript word times.
+
+The prototype lives in `tmp-test/motion-graphics-prototype/` of its own worktree and is not part of this repository.
 
 ## Goal
 
@@ -48,7 +61,7 @@ ClipContent::Graphic {
     name: String,              // "Lower third", shown in the timeline and Inspector
     api: u32,                  // freezes presets and components
     scene: Scene,              // a newer api, or a scene that fails its checks, is kept as it was saved and drawn as nothing
-    inputs: Vec<GraphicInput>, // text, colour, number; each bound to node ids
+    inputs: Vec<GraphicInput>, // text, colour, number; bound to node ids, a number also to sizes (below)
     values: BTreeMap<String, GraphicValue>,
     theme: Theme,              // the creator's colours and a bundled font, copied in when added
     cues: Vec<Cue>,            // named moments bound to transcript words
@@ -62,10 +75,11 @@ Only on video tracks above the main track, like shapes. The clip's transform, ke
 
 ### Scene
 
-- **Artboard.** A size in `u` (1/1080 of the shorter side) and an `anchor` to a corner, edge or the centre of the safe area: `safe_area()` on vertical canvases, a new `Canvas::title_safe()` on the others, so the 21 callers of `safe_area` stay as they are. The artboard's width and height are clamped to that area. Text in it shrinks to its role's minimum, then wraps up to the role's lines, then ends in an ellipsis and a finding. The settled size is computed once per scene, values and canvas, not per frame, so nothing jumps while nodes enter; the clip's position is the anchor plus its transform offset. The renderer and `layer_bounds` use the same function.
-- **Nodes.** `text` (role `title`, `label`, `body` from a type scale; accent spans; outline and shadow from the theme), `number` (a value that animates, explicit separators, prefix and suffix, tabular figures reserved at the width of its final value), `box` (radius, fill, stroke), `ellipse`, `path` (SVG `d`, stroke, fill, `trim`).
-- **Layout,** resolved before motion: `stack` and `row` with `gap` and `align`; `plate` hugs its child with padding from cap height and baseline; `clip: true` on a box, plate or stack hides what moves outside it, so text can rise from behind a bar.
-- **Motion.** Per node `x`, `y`, `scale`, `rotation` and `opacity` with a `pivot`, applied after layout as offsets; sizes from layout do not animate. Also animatable: `trim`, a number's value, a text's `reveal` by word. Keyframes `{at, value, ease}`; eases `out`, `in`, `inOut` (cubic), `outQuint`, `outExpo`, `outBack`, `spring`. Presets `enter` (`rise`, `fade`, `pop`, `wipe`, `draw`) and `exit`, and `stagger` on a stack's children.
+- **Artboard.** A size in `u` (1/1080 of the shorter side) and an `anchor` to a corner, edge or the centre of the safe area: `safe_area()` on vertical canvases, a new `Canvas::title_safe()` on the others, so the 21 callers of `safe_area` stay as they are. The artboard's width and height are clamped to that area. Roles are larger on vertical canvases, by a factor tuned with the templates, and a scene may give a `portrait` artboard, anchor and layout for vertical canvases. Text wraps up to its node's `maxLines`, then shrinks to its role's minimum, then ends in an ellipsis and a finding; `maxLines: 1` makes a name shrink first. The settled size is computed once per scene, values and canvas, not per frame, so nothing jumps while nodes enter; the clip's position is the anchor plus its transform offset. The renderer and `layer_bounds` use the same function.
+- **Nodes.** `text` (role `title`, `label`, `body` from a type scale; accent spans; outline and shadow from the theme), `number` (a value that animates, explicit separators, decimals, prefix and suffix, tabular figures reserved at the width of its final value), `box` (radius, fill, stroke), `ellipse`, `path` (SVG `d`, stroke, fill, `trim`). Strokes may be dashed or dotted.
+- **Inputs.** A text input replaces a node's text and keeps its accent spans on the words that remain; an underline or mark whose words an edit removed disappears with a finding, and the scene stays valid. A number input sets a number's final value, or a size through a linear map or as its share of the largest of a group of inputs, so a bar chart or a progress bar keeps true proportions after an Inspector edit.
+- **Layout,** resolved before motion: `stack` and `row` with `gap` and `align`; `plate` hugs its child with padding from cap height and baseline; `sameWidth` makes siblings as wide as the widest; `clip: true` on a box, plate or stack hides what moves outside it, so text can rise from behind a bar.
+- **Motion.** Per node `x`, `y`, `scale`, `rotation` and `opacity` with a `pivot`, applied after layout as offsets; sizes from layout do not animate. Also animatable: `trim`, colours, a number's value, a text's `reveal` by word, which can follow the transcript's word times. Keyframes `{at, value, ease}`; eases `out`, `in`, `inOut` (cubic), `outQuint`, `outExpo`, `outBack`, `spring`. Presets `enter` (`rise`, `fade`, `pop`, `wipe`, `draw`) and `exit`, and `stagger` on a stack's children.
 - **Bounds,** so an untrusted file cannot hang the app or allocate without limit: 200 nodes, 4 levels, 2000 characters of text, 8 KB of path data and 64 keyframes per property per scene; strokes, outlines and shadows up to 100 u; graphic pictures cached up to 128 MB.
 
 Left out of v1: reveal by letter (shaped clusters), images (a logo on an end card stays a sticker clip over the graphic), gradients, blend modes, motion blur, morphing.
@@ -87,14 +101,15 @@ A cue stores the word as its media file and source time, resolved from the `tran
 ### Agent workflow
 
 - `apply_edits` `{"type":"addGraphic", startUs, durationUs, name, scene | script, inputs, values, cues, anchor}` and `updateClip` with `scene` or `script`. A script runs in the sandbox outside the session lock; its scene is applied in the run only when the clip still exists and the revision matches, with the call's `request_id`, so a late build never overwrites a newer change and one Undo removes the run. A new scene keeps the user's `values` for inputs whose id and type it still has. A script error is `GRAPHIC_BROKEN: line:column: message`; a scene error names the node id. Edits reject a scene that fails its checks.
-- The answer lists findings at the scene's keyframes and every 250 ms, at most 64 moments, at low resolution: outside the safe area, text under its role's minimum or cut by an ellipsis, a move whose speed jumps at its start or end, an entrance under 150 ms, text shown shorter than its reading time, texts overlapping each other or the captions.
-- `inspect_frames` with `clip_id` returns a contact sheet across the graphic over the real footage, the contrast of each text against what is behind it, and per node its settle time, overshoot, peak speed and the progress of trim, reveal and number at each sampled frame, because stills hide easing.
+- The answer lists findings at the scene's keyframes and every 250 ms, at most 64 moments, at low resolution: outside the safe area, text under its role's minimum or cut by an ellipsis, a move whose speed jumps at its start or end, an entrance under 150 ms, text shown shorter than its reading time, a plate shown empty, texts overlapping each other, the captions or the edge of their row.
+- `inspect_frames` with `clip_id` returns a contact sheet across the graphic over the real footage, the contrast of each text against what is behind it while it is fully shown, and per node its settle time, overshoot, peak speed and the progress of trim, reveal and number at each sampled frame, because stills hide easing.
 - The guide gets a short topic pointing to `nuzky://graphics-guide`: the scene reference, the design rules and the templates as worked examples.
 
 ### Looking good
 
 - Layout, roles, the 8 u grid and the theme decide spacing, hierarchy and colour before the model chooses anything.
-- Presets tuned by a person: entrances 300 to 600 ms ease-out or a gentle spring, exits 200 to 400 ms ease-in, stagger 80 to 120 ms per word, never linear for a move, a plate or outline behind text over footage by default.
+- Presets tuned by a person: entrances 300 to 600 ms ease-out or a gentle spring, exits 200 to 400 ms ease-in, stagger 80 to 120 ms per word, never linear for a move, a plate enters with its content instead of before it.
+- Variety: the prototype's ten graphics all sat on near-black plates because the guide and its examples did. The guide asks for a look from the creator's style or the footage, and a plate only where the footage behind the text needs one; the examples differ in look (plate, outline only, colour block, type over footage).
 - Four first-party templates in the scene format: lower third, counter, checklist, underline or circle that draws itself. Their look is chosen from static mocks A, B, C first; they set the bar and are the guide's examples.
 - Acceptance before release: the model the AI panel picks first for a ChatGPT sign-in, named in the result, gets 10 prompts, half matching a template and half not ("a bar chart of my three prices", "a ticker of the tools I name"), on a talking head, a bright outdoor shot and a screen recording, vertical and 16:9. Pass: a person would ship at least 8 of 10 as they are, nothing breaks after a long name or the other orientation is set in the Inspector, and they beat the same prompts done today from text and shape clips.
 
@@ -114,8 +129,12 @@ Later, when needed: graphics in `covered_faces`, findings under the Inspector in
 
 ## Risks
 
-- A full-screen graphic that moves all the time costs about 16.5 ms to draw per frame at 4K before conversion and upload, so it slows a 4K export; held frames cost nothing. Measure in phase 1 and draw at a lower internal size only if needed.
+- A full-screen graphic that moves all the time costs up to about 18 ms to draw per frame at 4K before conversion and upload (prototype max 18.3 ms), so it slows a 4K export; held frames cost nothing. Convert alpha over the artboard only; measure in phase 1 and draw at a lower internal size only if needed.
 - Scenes that pass every check and still look generic: the templates and the acceptance run are the guard.
+
+## Changes since v4
+
+From the prototype: number inputs can drive sizes; text edits keep accents and degrade a lost mark instead of invalidating the scene; larger roles and an optional `portrait` layout on vertical canvases; wrap before shrink; dashed strokes, `sameWidth`, colour keyframes, decimals and word reveal on transcript times; a guide and examples that vary the look; findings for empty plates and row overflow, contrast only while text is fully shown; 4K numbers from real scenes.
 
 ## Changes since v3
 
