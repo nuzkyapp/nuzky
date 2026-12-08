@@ -9,7 +9,7 @@ import {
   type LucideIcon,
 } from 'lucide-react-native';
 import { useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { acceptSnapshot, call, edit, message, useEngine } from '../../engine';
@@ -73,6 +73,7 @@ async function autoZoom() {
 }
 
 export function EditTool({ project }: { project: Project }) {
+  const half = (useWindowDimensions().width - 24 - 32 - 10) / 2;
   const lock = useLock();
   const [busy, setBusy] = useState<string | null>(null);
   const [said, setSaid] = useState<string | null>(null);
@@ -102,7 +103,7 @@ export function EditTool({ project }: { project: Project }) {
   return (
     <ToolPanel title="Edit" detail={said ?? 'Whole video'} dock>
       <View style={styles.entries}>
-        <Pressable accessibilityRole="button" onPress={() => openPanel('transcript')} style={styles.entry}>
+        <Pressable accessibilityRole="button" onPress={() => openPanel('transcript')} style={[styles.entry, { width: half }]}>
           <View style={styles.entryIcon}>
             <TextCursorInput size={18} color={color.accent} />
           </View>
@@ -111,7 +112,7 @@ export function EditTool({ project }: { project: Project }) {
             <Text style={styles.entryDetail}>Cut by deleting words</Text>
           </View>
         </Pressable>
-        <Pressable accessibilityRole="button" onPress={() => openPanel('format')} style={styles.entry}>
+        <Pressable accessibilityRole="button" onPress={() => openPanel('format')} style={[styles.entry, { width: half }]}>
           <View style={styles.entryIcon}>
             <Proportions size={18} color={color.accent} />
           </View>
@@ -216,7 +217,7 @@ export function PickBar({ project }: { project: Project }) {
 
 const styles = StyleSheet.create({
   entries: { flexDirection: 'row', gap: 10 },
-  entry: { flex: 1, backgroundColor: color.raised, borderRadius: 14, padding: 14, gap: 10 },
+  entry: { backgroundColor: color.raised, borderRadius: 14, padding: 14, gap: 10 },
   entryIcon: { width: 34, height: 34, borderRadius: 10, backgroundColor: '#2997ff26', alignItems: 'center', justifyContent: 'center' },
   entryText: { gap: 2 },
   entryTitle: { color: color.fg, fontFamily: font.semibold, fontSize: 15 },
