@@ -19,9 +19,10 @@ export function useVisionDownload() {
   // The job counts only what was missing when it started, which is what `all` holds until it ends well.
   const done = all ? total - all.missing * (1 - (job?.progress ?? 0)) : 0;
 
+  const downloaded = !!job?.done && !job.error;
   useEffect(() => {
-    if (job?.done && !job.error) refreshVision().catch(() => {});
-  }, [job?.done]);
+    if (downloaded) refreshVision().catch(() => {});
+  }, [downloaded]);
 
   return { running, failed, done, total, ready: !!all && all.missing === 0 };
 }

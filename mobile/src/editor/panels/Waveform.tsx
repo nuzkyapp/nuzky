@@ -22,14 +22,16 @@ export function Waveform({ project, clip, width, pxPerSecond }: { project: Proje
   const peaks = usePeaks((s) => (asset ? s[asset.path] : undefined));
   useBeats((s) => s.shown);
 
+  const assetId = asset?.id;
+  const path = asset?.path;
   useEffect(() => {
-    if (!asset || peaks?.complete) return;
+    if (!assetId || !path || peaks?.complete) return;
     let alive = true;
     const load = () =>
-      call<Peaks>('peaks', { assetId: asset.id })
+      call<Peaks>('peaks', { assetId })
         .then((p) => {
           if (!alive) return;
-          usePeaks.setState({ [asset.path]: p });
+          usePeaks.setState({ [path]: p });
           if (!p.complete) setTimeout(load, 1000);
         })
         .catch(() => {});
@@ -37,7 +39,7 @@ export function Waveform({ project, clip, width, pxPerSecond }: { project: Proje
     return () => {
       alive = false;
     };
-  }, [asset?.path, peaks?.complete]);
+  }, [assetId, path, peaks?.complete]);
 
   if (!content || !asset) return null;
   const speed = content.speed || 1;

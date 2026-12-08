@@ -3,7 +3,7 @@ import { Directory, File, Paths } from 'expo-file-system';
 import { Album, Asset, AssetField, MediaType, Query, requestPermissionsAsync, type AssetMetadata } from 'expo-media-library/next';
 import { useRouter } from 'expo-router';
 import { ImageOff, Images, RectangleHorizontal, RectangleVertical, Square, X } from 'lucide-react-native';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { ActionSheetIOS, ActivityIndicator, FlatList, Linking, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -54,20 +54,23 @@ export default function NewProject() {
       .catch(() => setAccess('denied'));
   }, []);
 
-  const load = async (offset: number) => {
-    let query = new Query().orderBy({ key: AssetField.CREATION_TIME, ascending: false }).limit(PAGE).offset(offset);
-    if (album) query = query.album(album);
-    if (filter === 'Videos') query = query.eq(AssetField.MEDIA_TYPE, MediaType.VIDEO);
-    else if (filter === 'Photos') query = query.eq(AssetField.MEDIA_TYPE, MediaType.IMAGE);
-    else query = query.within(AssetField.MEDIA_TYPE, [MediaType.VIDEO, MediaType.IMAGE]);
-    const page = await query.exeForMetadata();
-    setItems((all) => (offset === 0 ? page : [...all, ...page]));
-    setDone(page.length < PAGE);
-  };
+  const load = useCallback(
+    async (offset: number) => {
+      let query = new Query().orderBy({ key: AssetField.CREATION_TIME, ascending: false }).limit(PAGE).offset(offset);
+      if (album) query = query.album(album);
+      if (filter === 'Videos') query = query.eq(AssetField.MEDIA_TYPE, MediaType.VIDEO);
+      else if (filter === 'Photos') query = query.eq(AssetField.MEDIA_TYPE, MediaType.IMAGE);
+      else query = query.within(AssetField.MEDIA_TYPE, [MediaType.VIDEO, MediaType.IMAGE]);
+      const page = await query.exeForMetadata();
+      setItems((all) => (offset === 0 ? page : [...all, ...page]));
+      setDone(page.length < PAGE);
+    },
+    [album, filter],
+  );
 
   useEffect(() => {
     if (access === 'granted') load(0).catch((e) => useEngine.setState({ error: message(e) }));
-  }, [access, filter, album]);
+  }, [access, load]);
 
   const chooseAlbum = async () => {
     const albums = await Album.getAll();

@@ -34,7 +34,8 @@ export function CropPanel({ item }: { project: Project; item: Item }) {
   const own = item.clip.content.type === 'media' ? item.clip.content.transform.crop : null;
   const saved = item.clip.keyframes[0]?.transform.crop ?? own ?? NONE;
   const [crop, setCrop] = useState<Crop>(saved);
-  useEffect(() => setCrop(saved), [JSON.stringify(saved), item.clip.id]);
+  const { left, top, right, bottom } = saved;
+  useEffect(() => setCrop({ left, top, right, bottom }), [left, top, right, bottom, item.clip.id]);
   const cropped = EDGES.some((e) => saved[e.key] > 0);
   const apply = (next: Crop | null) => edit([cropEdit(item.clip, next)]).catch((e) => useEngine.setState({ error: message(e) }));
   const withEdge = (edge: Edge, opposite: Edge, v: number) => ({

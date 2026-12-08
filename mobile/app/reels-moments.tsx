@@ -1,6 +1,6 @@
 import { useFocusEffect, useRouter } from 'expo-router';
 import { Check, ChevronLeft } from 'lucide-react-native';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useEffectEvent, useState } from 'react';
 import { Alert, Image, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -25,6 +25,7 @@ export default function ReelsMoments() {
   const list = moments(project?.reelCandidates);
   const picked = list.filter((c) => c.status === 'picked');
   const durationUs = source?.durationUs ?? 1;
+  const hasProject = project !== null;
 
   useFocusEffect(
     useCallback(() => {
@@ -33,7 +34,7 @@ export default function ReelsMoments() {
   );
 
   useEffect(() => {
-    if (!project) return;
+    if (!hasProject) return;
     call<{ words: { startUs: number; endUs: number }[] }>('transcript', { pauseUs: 300_000 })
       .then(({ words }) => {
         const heard = new Array(BARS).fill(0);
@@ -41,27 +42,28 @@ export default function ReelsMoments() {
         setSpeech(heard.map((us) => Math.min(1, us / (durationUs / BARS))));
       })
       .catch(() => {});
-  }, [project !== null]);
+  }, [hasProject, durationUs]);
 
   const ids = list.map((c) => c.id).join();
-  useEffect(() => {
+  const draw = useEffectEvent(async (live: () => boolean) => {
     if (!project || !source) return;
+    const k = 192 / Math.max(source.width, source.height);
+    for (const c of list) {
+      if (!live() || thumbs[c.id]) continue;
+      const tUs = Math.min(c.endUs - 1, c.startUs + 1_000_000);
+      const path = await call<string>('frame', { tUs, width: Math.round(source.width * k), height: Math.round(source.height * k) }).catch(
+        () => null,
+      );
+      if (live() && path) setThumbs((all) => ({ ...all, [c.id]: `file://${path}` }));
+    }
+  });
+  useEffect(() => {
     let live = true;
-    (async () => {
-      const k = 192 / Math.max(source.width, source.height);
-      for (const c of list) {
-        if (!live || thumbs[c.id]) continue;
-        const tUs = Math.min(c.endUs - 1, c.startUs + 1_000_000);
-        const path = await call<string>('frame', { tUs, width: Math.round(source.width * k), height: Math.round(source.height * k) }).catch(
-          () => null,
-        );
-        if (live && path) setThumbs((all) => ({ ...all, [c.id]: `file://${path}` }));
-      }
-    })();
+    draw(() => live);
     return () => {
       live = false;
     };
-  }, [ids, project !== null]);
+  }, [ids, hasProject]);
 
   const make = async () => {
     setMaking(true);

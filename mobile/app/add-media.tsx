@@ -1,7 +1,7 @@
 import { Image } from 'expo-image';
 import { useRouter } from 'expo-router';
 import { Folder, Images, Layers, Plus, Replace, X, type LucideIcon } from 'lucide-react-native';
-import { useEffect, useState } from 'react';
+import { useEffect, useEffectEvent, useState } from 'react';
 import { ActivityIndicator, FlatList, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -157,9 +157,10 @@ function Tile({
   onAdd: () => void;
 }) {
   const thumb = useThumbs((s) => s[asset.path]);
-  useEffect(() => {
+  const load = useEffectEvent(() => {
     if (asset.kind !== 'audio') loadThumb(asset).catch(() => {});
-  }, [asset.path]);
+  });
+  useEffect(() => load(), [asset.path]);
   const length = asset.kind === 'image' ? 'Photo' : time(asset.durationUs);
   return (
     <Pressable

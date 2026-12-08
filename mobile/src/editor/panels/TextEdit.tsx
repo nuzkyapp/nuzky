@@ -45,9 +45,10 @@ export function TextEditPanel({ project, item }: { project: Project; item: Item 
   const typing = useRef<ReturnType<typeof setTimeout> | null>(null);
   const session = useRef(`text-words:${clip.id}:${++sessions}`);
 
+  const text = content?.text;
   useEffect(() => {
-    if (!typing.current && content) setWords(content.text);
-  }, [content?.text]);
+    if (!typing.current && text !== undefined) setWords(text);
+  }, [text]);
 
   if (!content) return null;
   const style = content.style;

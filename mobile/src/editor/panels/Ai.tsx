@@ -100,14 +100,15 @@ export function AiPanel({ about = 'project', onClose, header }: { about?: AiAbou
   const [signingIn, setSigningIn] = useState(false);
   const thread = useRef<ComponentRef<typeof ScrollView>>(null);
   const ready = planReady(status);
+  const hasModels = models !== null;
 
   useEffect(() => followProject(epoch), [epoch]);
   useEffect(() => {
     loadStatus().catch(() => {});
   }, []);
   useEffect(() => {
-    if (ready && online && !models) loadModels();
-  }, [ready, online, models === null]);
+    if (ready && online && !hasModels) loadModels();
+  }, [ready, online, hasModels]);
 
   const height = keyboard ? Math.min(fullHeight, window.height - keyboard - insets.top - 24) : fullHeight;
 

@@ -2,7 +2,7 @@ import { Directory, File, Paths } from 'expo-file-system';
 import * as ImagePicker from 'expo-image-picker';
 import { useRouter } from 'expo-router';
 import { ChevronLeft, FileX, HardDrive, Maximize2, Pause, Play, Redo2, Undo2, VideoOff } from 'lucide-react-native';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useEffectEvent, useMemo, useState } from 'react';
 import { Alert, Linking, PixelRatio, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -96,30 +96,32 @@ export default function Editor() {
   const sideways = window.width > window.height;
   const aiHeight = useAiPanelHeight();
   const project = snapshot?.project ?? null;
-  const missing = useMemo(() => (project ? missingAsset(project) : null), [snapshot?.sessionEpoch, snapshot?.revision]);
+  const hasProject = project !== null;
+  const canvasWidth = project?.canvas.width ?? 0;
+  const canvasHeight = project?.canvas.height ?? 0;
+  const missing = useMemo(() => (project ? missingAsset(project) : null), [project]);
 
-  const filmstrip = useMemo(() => (project ? filmstripKey(project) : ''), [snapshot?.sessionEpoch, snapshot?.revision]);
+  const filmstrip = useMemo(() => (project ? filmstripKey(project) : ''), [project]);
 
   useEffect(() => {
     refreshModels().catch(() => {});
   }, [snapshot?.sessionEpoch]);
 
   useEffect(() => {
-    if (!project) return;
-    const { width, height } = project.canvas;
-    const k = 160 / Math.max(width, height);
+    if (!hasProject) return;
+    const k = 160 / Math.max(canvasWidth, canvasHeight);
     const draw = () =>
-      startJob('thumbs', { count: 40, width: Math.round(width * k) & ~1, height: Math.round(height * k) & ~1 }).catch(() => {});
+      startJob('thumbs', { count: 40, width: Math.round(canvasWidth * k) & ~1, height: Math.round(canvasHeight * k) & ~1 }).catch(() => {});
     const timer = setTimeout(draw, 400);
     return () => clearTimeout(timer);
-  }, [snapshot?.sessionEpoch, missing?.id, filmstrip]);
+  }, [snapshot?.sessionEpoch, missing?.id, filmstrip, hasProject, canvasWidth, canvasHeight]);
 
   useEffect(() => {
-    if (project && box.width > 0 && !fullScreen) {
+    if (hasProject && box.width > 0 && !fullScreen) {
       const pixels = PixelRatio.get();
       call('view', { width: Math.round(box.width * pixels), height: Math.round(box.height * pixels) }).catch(() => {});
     }
-  }, [project !== null, box.width, box.height, fullScreen]);
+  }, [hasProject, box.width, box.height, fullScreen]);
 
   useCaptionsAfterDownload();
   useEffect(() => {
@@ -138,7 +140,7 @@ export default function Editor() {
   }, [snapshot?.sessionEpoch, snapshot?.recovery]);
   useEffect(() => () => select(null), []);
 
-  useEffect(() => {
+  const exportEnded = useEffectEvent(() => {
     if (!exportJob?.done || !saving || !project) return;
     if (exportJob.error) {
       setSaving(false);
@@ -146,7 +148,8 @@ export default function Editor() {
       return;
     }
     finishExport(exportJob.result.path, exportJob.result.bytes).finally(() => setSaving(false));
-  }, [exportJob?.done]);
+  });
+  useEffect(() => exportEnded(), [exportJob?.done]);
 
   const item = selected(project, selection);
   const shown = useEngine(
@@ -157,18 +160,17 @@ export default function Editor() {
   const [textBox, setTextBox] = useState<ReturnType<typeof overlayRect>>(null);
   useEffect(() => {
     setTextBox(null);
-    if (!textId || !project || !box.width) return;
+    if (!textId || !hasProject || !box.width) return;
     let stale = false;
     call<[number, number][] | null>('bounds', { clipId: textId, tUs: useEngine.getState().transport.tUs })
       .then((corners) => {
         if (stale || !corners) return;
-        const { width: cw, height: ch } = project.canvas;
-        const k = Math.min(box.width / cw, box.height / ch);
+        const k = Math.min(box.width / canvasWidth, box.height / canvasHeight);
         const xs = corners.map((c) => c[0]);
         const ys = corners.map((c) => c[1]);
         setTextBox({
-          left: (box.width - cw * k) / 2 + Math.min(...xs) * k,
-          top: (box.height - ch * k) / 2 + Math.min(...ys) * k,
+          left: (box.width - canvasWidth * k) / 2 + Math.min(...xs) * k,
+          top: (box.height - canvasHeight * k) / 2 + Math.min(...ys) * k,
           width: (Math.max(...xs) - Math.min(...xs)) * k,
           height: (Math.max(...ys) - Math.min(...ys)) * k,
           rotation: 0,
@@ -178,7 +180,7 @@ export default function Editor() {
     return () => {
       stale = true;
     };
-  }, [textId, snapshot?.revision, box.width, box.height]);
+  }, [textId, snapshot?.revision, box.width, box.height, hasProject, canvasWidth, canvasHeight]);
 
   if (!project || !snapshot) return <View style={styles.screen} />;
 

@@ -1,7 +1,7 @@
 import { Image } from 'expo-image';
 import { useRouter } from 'expo-router';
 import { ChevronLeft, PaintBucket, Plus, Sparkles, Type, UserRound, type LucideIcon } from 'lucide-react-native';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View, type GestureResponderEvent } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -119,7 +119,7 @@ export default function Cover() {
   const key = JSON.stringify(draft);
 
   /** Cuts the person out of the cover's frame, getting the model first, then draws the cover again with them. */
-  const cutOut = async (cover: Thumbnail) => {
+  const cutOut = useEffectEvent(async (cover: Thumbnail) => {
     if (cutting.current) return;
     cutting.current = true;
     const plain = (why?: unknown) => {
@@ -138,21 +138,22 @@ export default function Cover() {
     } finally {
       cutting.current = false;
     }
-  };
+  });
 
   useEffect(() => {
-    if (!draft) return;
+    const cover: Thumbnail | null = JSON.parse(key);
+    if (!cover) return;
     let live = true;
     const timer = setTimeout(() => {
       call<{ path: string; width: number; height: number; maskMissing: boolean }>('cover', {
-        thumbnail: draft,
-        width: draft.format === 'cover_9x16' ? 720 : 960,
+        thumbnail: cover,
+        width: cover.format === 'cover_9x16' ? 720 : 960,
       }).then(
         (r) => {
           if (!live) return;
           setPicture({ uri: `file://${r.path}`, width: r.width, height: r.height });
           setError(null);
-          if (r.maskMissing) cutOut(draft);
+          if (r.maskMissing) cutOut(cover);
         },
         (e) => live && setError(message(e)),
       );

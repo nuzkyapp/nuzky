@@ -63,8 +63,9 @@ export function TransitionTool({ project }: { project: Project }) {
   const i = clips.findIndex((c) => c.id === cut);
   const transition = i > 0 ? clips[i].transitionIn : null;
   const maxUs = i > 0 ? longest(clips, i) : MAX_US;
-  const [durationUs, setDurationUs] = useState(Math.min(transition?.durationUs ?? DEFAULT_US, maxUs));
-  useEffect(() => setDurationUs(Math.min(transition?.durationUs ?? DEFAULT_US, maxUs)), [transition?.durationUs, cut]);
+  const savedUs = Math.min(transition?.durationUs ?? DEFAULT_US, maxUs);
+  const [durationUs, setDurationUs] = useState(savedUs);
+  useEffect(() => setDurationUs(savedUs), [savedUs, cut]);
   if (i <= 0) return null;
   const clipId = clips[i].id;
   const run = (cmds: object[]) => {

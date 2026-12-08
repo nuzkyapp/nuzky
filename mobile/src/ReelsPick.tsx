@@ -27,6 +27,7 @@ export function ReelsPick({ bottom, onBack }: { bottom: number; onBack?: () => v
   const [choosing, setChoosing] = useState(false);
   const [signingIn, setSigningIn] = useState(false);
   const ready = planReady(status);
+  const hasModels = models !== null;
 
   useFocusEffect(
     useCallback(() => {
@@ -35,8 +36,8 @@ export function ReelsPick({ bottom, onBack }: { bottom: number; onBack?: () => v
     }, []),
   );
   useEffect(() => {
-    if (ready && online && !models) loadModels();
-  }, [ready, online, models === null]);
+    if (ready && online && !hasModels) loadModels();
+  }, [ready, online, hasModels]);
   useEffect(() => {
     setThumb(null);
     if (!source) return;
@@ -51,7 +52,7 @@ export function ReelsPick({ bottom, onBack }: { bottom: number; onBack?: () => v
       )
       .then((path) => setThumb(`file://${path}`))
       .catch(() => {});
-  }, [source?.path]);
+  }, [source]);
 
   const choose = async () => {
     const picked = await ImagePicker.launchImageLibraryAsync({

@@ -1,7 +1,7 @@
 import { Image } from 'expo-image';
 import { useRouter } from 'expo-router';
 import { ChevronRight } from 'lucide-react-native';
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useEffectEvent, useState, type ReactNode } from 'react';
 import { ActionSheetIOS, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { create } from 'zustand';
 
@@ -34,13 +34,14 @@ export function useCaptionsAfterDownload() {
   const downloadId = useModels((s) => s.download);
   const download = useEngine((s) => (downloadId ? s.jobs[downloadId] : undefined));
   const { cellular } = useOnline();
-  useEffect(() => {
+  const downloadEnded = useEffectEvent(() => {
     const { preset, epoch } = useAfterDownload.getState();
     if (!download?.done || preset === null) return;
     useAfterDownload.setState({ preset: null });
     if (!download.error && epoch === useEngine.getState().snapshot?.sessionEpoch)
       makeCaptions(preset, cellular).catch((e) => useEngine.setState({ error: message(e) }));
-  }, [download?.done]);
+  });
+  useEffect(() => downloadEnded(), [download?.done]);
 }
 
 /** The engine's caption styles in the design's order: its four first, under the names it gives them. */

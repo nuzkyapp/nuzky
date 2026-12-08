@@ -131,7 +131,7 @@ function StickerTile({ item, size }: { item: StickerItem; size: number }) {
   const url = useStickers((s) => s.thumbs[`${item.key}@${px}`]);
   useEffect(() => {
     loadThumbs([item.key], px).catch(() => {});
-  }, [item.key]);
+  }, [item.key, px]);
   return (
     <Pressable
       accessibilityRole="button"
@@ -144,17 +144,17 @@ function StickerTile({ item, size }: { item: StickerItem; size: number }) {
 }
 
 function StickerGrid() {
-  const items = useStickers((s) => s.catalog)?.groups[0]?.items ?? [];
+  const items = useStickers((s) => s.catalog)?.groups[0]?.items;
   useEffect(() => {
-    if (items.length)
+    if (items?.length)
       loadThumbs(
         items.map((i) => i.key),
         112,
       ).catch(() => {});
-  }, [items.length]);
+  }, [items]);
   return (
     <View style={styles.wrap}>
-      {items.map((item) => (
+      {items?.map((item) => (
         <StickerTile key={item.key} item={item} size={56} />
       ))}
     </View>
@@ -164,14 +164,14 @@ function StickerGrid() {
 function EmojiGrid() {
   const groups = useStickers((s) => s.catalog)?.groups.slice(1) ?? [];
   const [group, setGroup] = useState(0);
-  const items = groups[group]?.items ?? [];
+  const items = groups[group]?.items;
   useEffect(() => {
-    if (items.length)
+    if (items?.length)
       loadThumbs(
         items.map((i) => i.key),
         72,
       ).catch(() => {});
-  }, [group, items.length]);
+  }, [items]);
   return (
     <>
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chips}>
@@ -187,7 +187,7 @@ function EmojiGrid() {
         ))}
       </ScrollView>
       <ScrollView style={styles.emoji} contentContainerStyle={styles.wrap} showsVerticalScrollIndicator={false}>
-        {items.map((item) => (
+        {items?.map((item) => (
           <Emoji key={item.key} item={item} />
         ))}
       </ScrollView>

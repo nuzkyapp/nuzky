@@ -1,6 +1,6 @@
 import { useRouter } from 'expo-router';
 import { Pause, Play, SlidersHorizontal, X } from 'lucide-react-native';
-import { useEffect, useState } from 'react';
+import { useEffect, useEffectEvent, useState } from 'react';
 import { Alert, FlatList, Image, PixelRatio, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -35,27 +35,29 @@ export default function ReelsReview() {
   const cardH = Math.max(0, Math.min(area - 56, ((window.width * 262) / 390) * (16 / 9)));
   const cardW = Math.round((cardH * 9) / 16);
 
+  const drawStills = useEffectEvent(async (alive: () => boolean) => {
+    for (const r of reels) {
+      if (stills[r.path]) continue;
+      const path = await still(r, Math.min(1_500_000, r.durationUs / 2), 540, 960).catch(() => null);
+      if (alive() && path) setStills((all) => ({ ...all, [r.path]: path }));
+    }
+  });
   useEffect(() => {
     let alive = true;
-    (async () => {
-      for (const r of reels) {
-        if (stills[r.path]) continue;
-        const path = await still(r, Math.min(1_500_000, r.durationUs / 2), 540, 960).catch(() => null);
-        if (alive && path) setStills((all) => ({ ...all, [r.path]: path }));
-      }
-    })();
+    drawStills(() => alive);
     return () => {
       alive = false;
     };
   }, [reels]);
 
-  useEffect(() => {
+  const drawStrip = useEffectEvent(() => {
     if (!reel || strip[reel.path]) return;
     const times = Array.from({ length: STRIP }, (_, i) => ((i + 0.5) / STRIP) * reel.durationUs);
     Promise.all(times.map((t) => still(reel, t, 104, 88)))
       .then((paths) => setStrip((all) => ({ ...all, [reel.path]: paths })))
       .catch(() => {});
-  }, [reel?.path]);
+  });
+  useEffect(() => drawStrip(), [reel?.path]);
 
   const show = (i: number) => {
     if (i === index) return;

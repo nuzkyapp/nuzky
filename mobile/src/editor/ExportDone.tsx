@@ -73,7 +73,7 @@ export function ExportDone({ result, cover, recap, top, bottom, onKeepEditing, o
 
   useEffect(() => {
     if (result.post) post(result.post, result).catch(() => {});
-  }, []);
+  }, [result]);
 
   const make = async (next: Tab) => {
     setTab(next);

@@ -12,7 +12,7 @@ import {
   Thermometer,
   type LucideIcon,
 } from 'lucide-react-native';
-import { useEffect, useState } from 'react';
+import { useEffect, useEffectEvent, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { call, edit, message, useEngine } from '../../engine';
@@ -156,7 +156,13 @@ export function LookTool({ project }: { project: Project }) {
       <View pointerEvents={lock ? 'none' : 'auto'} style={[styles.body, lock && styles.off]}>
         {tab === 'filters' ? (
           <>
-            <FilterRow project={project} clip={clip} tUs={useEngine.getState().transport.tUs} chosen={filter?.id ?? null} onPick={(f) => apply(f.adjust)} />
+            <FilterRow
+              project={project}
+              clip={clip}
+              tUs={useEngine.getState().transport.tUs}
+              chosen={filter?.id ?? null}
+              onPick={(f) => apply(f.adjust)}
+            />
             {chosen && chosen.id !== 'none' && (
               <SliderRow
                 label="Intensity"
@@ -228,19 +234,20 @@ function FilterRow({
   const at = tUs >= clip.startUs && tUs < clip.startUs + clip.durationUs ? tUs : clip.startUs + clip.durationUs / 3;
   const scrubbing = useEngine((s) => s.transport.playing || s.scrubbing);
   const moment = Math.round(at / 500_000);
-  useEffect(() => {
-    if (scrubbing) return;
-    let live = true;
+  const draw = useEffectEvent(async (live: () => boolean) => {
     const pictures: Project = { ...project, tracks: project.tracks.filter((t) => t.kind === 'video') };
     const k = Math.max((TILE.width * 3) / project.canvas.width, (TILE.height * 3) / project.canvas.height);
     const size = { width: Math.round(project.canvas.width * k) & ~1, height: Math.round(project.canvas.height * k) & ~1 };
-    (async () => {
-      for (const f of FILTERS) {
-        const path = await call<string>('frame', { ...size, tUs: Math.round(at), project: withAdjust(pictures, clip.id, f.adjust) });
-        if (!live) return;
-        setTiles((t) => ({ ...t, [f.id]: `file://${path}` }));
-      }
-    })().catch(() => {});
+    for (const f of FILTERS) {
+      const path = await call<string>('frame', { ...size, tUs: Math.round(at), project: withAdjust(pictures, clip.id, f.adjust) });
+      if (!live()) return;
+      setTiles((t) => ({ ...t, [f.id]: `file://${path}` }));
+    }
+  });
+  useEffect(() => {
+    if (scrubbing) return;
+    let live = true;
+    draw(() => live).catch(() => {});
     return () => {
       live = false;
     };

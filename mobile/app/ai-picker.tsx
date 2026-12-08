@@ -16,13 +16,14 @@ export default function AiPicker() {
   const { online } = useOnline();
   const [signingIn, setSigningIn] = useState(false);
   const ready = planReady(status);
+  const hasModels = models !== null;
 
   useEffect(() => {
     loadStatus().catch(() => {});
   }, []);
   useEffect(() => {
-    if (ready && online && !models) loadModels();
-  }, [ready, online]);
+    if (ready && online && !hasModels) loadModels();
+  }, [ready, online, hasModels]);
 
   const chatGpt = async () => {
     if (ready) return;

@@ -27,7 +27,7 @@ export function usePresets() {
         (p) => usePresetStore.setState({ presets: p }),
         () => {},
       );
-  }, []);
+  }, [presets]);
   return presets;
 }
 
@@ -40,7 +40,7 @@ export function useFonts() {
         (f) => usePresetStore.setState({ fonts: f }),
         () => {},
       );
-  }, []);
+  }, [fonts]);
   return fonts;
 }
 
@@ -49,9 +49,10 @@ export function useSamples(items: [string, TextStyle][] | null, px: number, spok
   const [uris, setUris] = useState<string[]>([]);
   const key = JSON.stringify(items);
   useEffect(() => {
-    if (!items?.length) return;
+    const pairs: [string, TextStyle][] | null = JSON.parse(key);
+    if (!pairs?.length) return;
     let live = true;
-    call<string[]>('textSamples', { items, px, spoken }).then(
+    call<string[]>('textSamples', { items: pairs, px, spoken }).then(
       (paths) => live && setUris(paths.map((p) => `file://${p}`)),
       () => {},
     );
