@@ -1,0 +1,128 @@
+import { Paths } from 'expo-file-system';
+import { create } from 'zustand';
+
+import { call, listen } from '../modules/nuzky-engine';
+import type { Job, ProjectSummary, Snapshot } from './types';
+
+export { call, Preview } from '../modules/nuzky-engine';
+
+export const localPath = (uri: string) => decodeURI(uri.replace(/^file:\/\//, ''));
+export const dataDir = () => localPath(Paths.document.uri) + 'nuzky';
+export const cacheDir = () => localPath(Paths.cache.uri) + 'nuzky';
+
+/** The message an error shows a person: without the code the engine puts in front of it. */
+export const message = (error: unknown) => String(error instanceof Error ? error.message : error).replace(/^[A-Z_]{4,}: /, '');
+
+type Transport = { tUs: number; playing: boolean };
+
+type EngineState = {
+  ready: boolean;
+  error: string | null;
+  snapshot: Snapshot | null;
+  transport: Transport;
+  scrubbing: boolean;
+  saved: boolean;
+  jobs: Record<string, Job>;
+  projects: ProjectSummary[] | null;
+};
+
+export const useEngine = create<EngineState>(() => ({
+  ready: false,
+  error: null,
+  snapshot: null,
+  transport: { tUs: 0, playing: false },
+  scrubbing: false,
+  saved: true,
+  jobs: {},
+  projects: null,
+}));
+
+const set = useEngine.setState;
+const waiting = new Map<string, (job: Job) => void>();
+
+/** Starts the engine once and routes its events into the store. */
+export async function startEngine() {
+  if (useEngine.getState().ready) return;
+  listen((kind, value) => {
+    if (kind === 'frame' && !useEngine.getState().scrubbing) set((s) => ({ transport: { ...s.transport, tUs: value.tUs } }));
+    else if (kind === 'transport') set((s) => ({ transport: { ...s.transport, playing: value.playing } }));
+    else if (kind === 'project') acceptSnapshot(value);
+    else if (kind === 'saved') set({ saved: true });
+    else if (kind === 'error') set({ error: message(value.message) });
+    else if (kind === 'job') {
+      set((s) => ({ jobs: { ...s.jobs, [value.id]: { ...s.jobs[value.id], ...value } } }));
+      if (value.done) {
+        if (value.kind === 'posters') loadProjects().catch(() => {});
+        waiting.get(value.id)?.(useEngine.getState().jobs[value.id]);
+        waiting.delete(value.id);
+      }
+    }
+  });
+  await call('setup', { dataDir: dataDir(), cacheDir: cacheDir() });
+  set({ ready: true });
+}
+
+function acceptSnapshot(snapshot: Snapshot) {
+  const current = useEngine.getState().snapshot;
+  if (current && current.sessionEpoch === snapshot.sessionEpoch && current.revision > snapshot.revision) return;
+  set({ snapshot, saved: snapshot.saved ?? false });
+}
+
+/** Starts a job and resolves when it ends, with its last state. */
+export async function runJob(method: string, args: object = {}): Promise<Job> {
+  const id = await call<string>(method, args);
+  set((s) => ({ jobs: { ...s.jobs, [id]: { id, kind: jobKind(id) } } }));
+  return new Promise((resolve) => waiting.set(id, resolve));
+}
+
+/** A job's kind is the start of its id, as the engine names it: `export:…`, `still:…`. */
+const jobKind = (id: string) => id.split(':')[0];
+
+export async function startJob(method: string, args: object = {}): Promise<string> {
+  const id = await call<string>(method, args);
+  set((s) => ({ jobs: { ...s.jobs, [id]: { id, kind: jobKind(id) } } }));
+  return id;
+}
+
+export const latestJob = (kind: string) => (s: EngineState) =>
+  Object.values(s.jobs)
+    .filter((job) => job.kind === kind)
+    .at(-1) ?? null;
+
+export async function loadProjects() {
+  set({ projects: await call<ProjectSummary[]>('projects') });
+}
+
+export async function openProject(path: string) {
+  acceptSnapshot(await call<Snapshot>('open', { path }));
+}
+
+export async function createProject(media: string[], format: string) {
+  const snapshot = await call<Snapshot>('create', { media, format });
+  acceptSnapshot(snapshot);
+  return snapshot;
+}
+
+export async function closeProject() {
+  await call('close');
+  set({ snapshot: null, transport: { tUs: 0, playing: false } });
+}
+
+/** Applies edits as one undo step; the project of another open session is refused by the engine. */
+export async function edit(cmds: object[]) {
+  const epoch = useEngine.getState().snapshot?.sessionEpoch;
+  acceptSnapshot(await call<Snapshot>('edit', { cmds, epoch }));
+}
+
+export async function undo() {
+  acceptSnapshot(await call<Snapshot>('undo', { epoch: useEngine.getState().snapshot?.sessionEpoch }));
+}
+
+export async function redo() {
+  acceptSnapshot(await call<Snapshot>('redo', { epoch: useEngine.getState().snapshot?.sessionEpoch }));
+}
+
+/** Calls one of the tools the AI agents use, for actions the editor shares with them. */
+export function tool<T = unknown>(name: string, args: object = {}) {
+  return call<T>('tool', { name, args });
+}

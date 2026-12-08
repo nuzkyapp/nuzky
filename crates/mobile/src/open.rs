@@ -1,0 +1,219 @@
+//! The open project: its session, the tools agents use on it, the preview, and the events the shell hears.
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, channel};
+use std::sync::{Arc, Mutex, Weak};
+use std::time::Instant;
+
+use anyhow::{Result, ensure};
+use nuzky_engine::audio::{ensure_pcm, has_audio, pcm_path};
+use nuzky_engine::edit::{EditCmd, new_id};
+use nuzky_engine::model::Project;
+use nuzky_mcp::{Access, Backend, Client};
+use nuzky_preview::{Engine, Events, FLAG_PLAYING, FrameSink, Msg, Transport};
+use nuzky_session::host::Host;
+use nuzky_session::{Expect, SessionEvent, store};
+use serde_json::{Value, json};
+
+use crate::{App, emit, jobs};
+
+pub struct Open {
+    pub host: Arc<Host>,
+    backend: Backend,
+    engine: Arc<Engine>,
+    shared: Arc<Shared>,
+}
+
+/// What the open project's event pump shares with calls: whether this project is still the open one, and what is
+/// saved.
+struct Shared {
+    alive: AtomicBool,
+    saved: AtomicU64,
+    preparing: Mutex<HashSet<PathBuf>>,
+}
+
+pub fn open(app: &mut App, path: &Path) -> Result<Value> {
+    close(app);
+    crate::work::relocate(path)?;
+    let (tx, rx) = channel();
+    let session = store::open(path, Some(tx))?;
+    session.mark_opened().ok();
+    let host = Arc::new(Host::new(session, app.cache.clone())?);
+    let backend = Backend::shared(host.clone(), path, Client { id: new_id(), access: Access::Write })?;
+    let project = Arc::new(host.session.state()?.project);
+    let engine = Arc::new(Engine::start(
+        Shell,
+        Arc::new(Shell),
+        project.clone(),
+        app.cache.clone(),
+        nuzky_preview::renderer(app.cache.clone()),
+    ));
+    let shared = Arc::new(Shared {
+        alive: AtomicBool::new(true),
+        saved: AtomicU64::new(host.session.state()?.stamp.revision),
+        preparing: Mutex::default(),
+    });
+    prepare_sound(&shared, &project, &app.cache);
+    pump(rx, Arc::downgrade(&host), engine.clone(), shared.clone(), app.cache.clone());
+    let open = Open { host, backend, engine, shared };
+    let snapshot = open.snapshot()?;
+    app.open = Some(open);
+    Ok(snapshot)
+}
+
+/// Lets go of the open project: its jobs finish or stop on another thread, and its edits are saved.
+pub fn close(app: &mut App) {
+    if let Some(open) = app.open.take() {
+        open.shared.alive.store(false, Ordering::Release);
+        open.backend.disconnect().ok();
+        open.engine.send(Msg::Pause);
+        if let Err(error) = open.host.retire() {
+            log::warn!("closing the project: {error:#}");
+        }
+    }
+}
+
+impl Open {
+    pub fn snapshot(&self) -> Result<Value> {
+        snapshot(&self.host, &self.shared)
+    }
+
+    pub fn project(&self) -> Result<Project> {
+        Ok(self.host.session.state()?.project)
+    }
+
+    fn check_epoch(&self, epoch: Option<&str>) -> Result<()> {
+        let current = self.host.session.stamp().session_epoch;
+        ensure!(epoch.is_none_or(|e| e == current), "EPOCH_CHANGED: another project is open now");
+        Ok(())
+    }
+
+    pub fn edit(&self, cmds: Vec<EditCmd>, epoch: Option<&str>) -> Result<Value> {
+        self.check_epoch(epoch)?;
+        self.host.session.edit(cmds, None, Expect::default())?;
+        self.snapshot()
+    }
+
+    pub fn undo(&self, redo: bool, epoch: Option<&str>) -> Result<Value> {
+        self.check_epoch(epoch)?;
+        if redo {
+            self.host.session.redo()?
+        } else {
+            self.host.session.undo()?
+        };
+        self.snapshot()
+    }
+
+    /// Runs one of the agents' tools for the editor, with the same checks and the same result an agent gets.
+    pub fn tool(&self, name: &str, args: Value) -> Result<Value> {
+        Ok(serde_json::to_value(self.backend.answer(name, args))?)
+    }
+
+    pub fn preview(&self, msg: Msg) -> Result<Value> {
+        self.engine.send(msg);
+        Ok(Value::Null)
+    }
+}
+
+fn snapshot(host: &Host, shared: &Shared) -> Result<Value> {
+    let mut value = serde_json::to_value(host.session.snapshot(Vec::new(), None)?)?;
+    let revision = value["revision"].as_u64().unwrap_or(0);
+    value["saved"] = json!(revision <= shared.saved.load(Ordering::Acquire));
+    Ok(value)
+}
+
+/// Turns the session's events into the shell's: the project after every change, from the editor, a job or an
+/// agent, what is saved, and the agents' jobs.
+fn pump(rx: Receiver<SessionEvent>, host: Weak<Host>, engine: Arc<Engine>, shared: Arc<Shared>, cache: PathBuf) {
+    let spawned = std::thread::Builder::new().name("session-events".into()).spawn(move || {
+        while let Ok(event) = rx.recv() {
+            let Some(host) = host.upgrade() else { break };
+            if !shared.alive.load(Ordering::Acquire) {
+                continue;
+            }
+            match event {
+                SessionEvent::Changed { .. } | SessionEvent::Run(_) => {
+                    if let Ok(state) = host.session.state() {
+                        let project = Arc::new(state.project);
+                        prepare_sound(&shared, &project, &cache);
+                        engine.send(Msg::Project(project));
+                    }
+                    if let Ok(snapshot) = snapshot(&host, &shared) {
+                        emit("project", &snapshot, &[]);
+                    }
+                }
+                SessionEvent::Saved { revision, error } => {
+                    if error.is_none() {
+                        shared.saved.fetch_max(revision, Ordering::AcqRel);
+                    }
+                    emit("saved", &json!({ "revision": revision, "error": error }), &[]);
+                }
+                SessionEvent::Job { id, kind, status, progress, error } => {
+                    let done = status != "running";
+                    emit(
+                        "job",
+                        &json!({
+                            "id": format!("agent:{id}"), "kind": kind, "progress": progress, "done": done,
+                            "cancelled": status == "cancelled", "error": error,
+                        }),
+                        &[],
+                    );
+                }
+                SessionEvent::TranscriptsChanged => emit("transcripts", &Value::Null, &[]),
+                SessionEvent::Tool { name } => emit("tool", &json!({ "name": name }), &[]),
+                SessionEvent::RunSummary { .. } => {}
+            }
+        }
+    });
+    if let Err(error) = spawned {
+        log::warn!("session events: {error}");
+    }
+}
+
+/// Decodes the sound of each file on the timeline once into the cache, which playback and export mix from.
+fn prepare_sound(shared: &Arc<Shared>, project: &Project, cache: &Path) {
+    for asset in project.assets.iter().filter(|a| has_audio(a) && Path::new(&a.path).is_file()) {
+        let target = pcm_path(cache, asset);
+        if target.exists() || !shared.preparing.lock().unwrap().insert(target.clone()) {
+            continue;
+        }
+        let (asset, cache, shared) = (asset.clone(), cache.to_path_buf(), shared.clone());
+        jobs::spawn("audio", move |cancel, report| {
+            let result = ensure_pcm(&cache, &asset, |part| {
+                report(part, "Preparing sound");
+                jobs::check(cancel)
+            });
+            shared.preparing.lock().unwrap().remove(&target);
+            result.map(|_| Value::Null)
+        })
+        .ok();
+    }
+}
+
+/// Where the preview reports: the shell, which shows frames in a native layer.
+struct Shell;
+
+impl Events for Shell {
+    fn transport(&self, transport: Transport) {
+        emit("transport", &serde_json::to_value(transport).unwrap_or_default(), &[]);
+    }
+
+    fn error(&self, error: Option<&str>) {
+        if let Some(error) = error {
+            emit("error", &json!({ "message": error }), &[]);
+        }
+    }
+}
+
+impl FrameSink for Shell {
+    fn publish(&self, width: u32, height: u32, flags: u32, t_us: i64, due: Instant, generation: u32, rgba: &[u8]) {
+        let delay = due.saturating_duration_since(Instant::now()).as_secs_f64();
+        let info = json!({
+            "width": width, "height": height, "tUs": t_us, "delay": delay, "generation": generation,
+            "playing": flags & FLAG_PLAYING != 0,
+        });
+        emit("frame", &info, rgba);
+    }
+}

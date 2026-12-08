@@ -1,0 +1,212 @@
+import { Image } from 'expo-image';
+import { Directory, File, Paths } from 'expo-file-system';
+import { Asset, AssetField, MediaType, Query, requestPermissionsAsync, type AssetMetadata } from 'expo-media-library/next';
+import { useRouter } from 'expo-router';
+import { ImageOff, RectangleHorizontal, RectangleVertical, Square, X } from 'lucide-react-native';
+import { useEffect, useState } from 'react';
+import { ActivityIndicator, FlatList, Linking, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+
+import { Notice } from '../src/components/Notice';
+import { createProject, localPath, message, useEngine } from '../src/engine';
+import { color, font, time } from '../src/theme';
+import { Button } from '../src/ui';
+
+const FILTERS = ['All', 'Videos', 'Photos'] as const;
+const FORMATS = [
+  { value: '9:16', label: '9:16', Icon: RectangleVertical },
+  { value: '16:9', label: '16:9', Icon: RectangleHorizontal },
+  { value: '1:1', label: '1:1', Icon: Square },
+  { value: 'original', label: 'Original', Icon: null },
+] as const;
+const PAGE = 90;
+
+/** Copies the chosen Photos items into Nuzky's own folder, so the project keeps working after Photos changes. */
+async function copyIn(id: string) {
+  const asset = new Asset(id);
+  const source = new File(await asset.getUri());
+  const media = new Directory(Paths.document, 'nuzky', 'media');
+  if (!media.exists) media.create({ intermediates: true });
+  const name = `${id.replace(/[^A-Za-z0-9]/g, '')}-${source.name}`;
+  const target = new File(media, name);
+  if (!target.exists) source.copy(target);
+  return localPath(target.uri);
+}
+
+export default function NewProject() {
+  const insets = useSafeAreaInsets();
+  const router = useRouter();
+  const { width } = useWindowDimensions();
+  const [access, setAccess] = useState<'asking' | 'granted' | 'denied'>('asking');
+  const [filter, setFilter] = useState<(typeof FILTERS)[number]>('All');
+  const [items, setItems] = useState<AssetMetadata[]>([]);
+  const [done, setDone] = useState(false);
+  const [chosen, setChosen] = useState<string[]>([]);
+  const [format, setFormat] = useState<string>('9:16');
+  const [creating, setCreating] = useState(false);
+  const tile = (width - 4) / 3;
+
+  useEffect(() => {
+    requestPermissionsAsync()
+      .then((p) => setAccess(p.granted ? 'granted' : 'denied'))
+      .catch(() => setAccess('denied'));
+  }, []);
+
+  const load = async (offset: number) => {
+    let query = new Query().orderBy({ key: AssetField.CREATION_TIME, ascending: false }).limit(PAGE).offset(offset);
+    if (filter === 'Videos') query = query.eq(AssetField.MEDIA_TYPE, MediaType.VIDEO);
+    else if (filter === 'Photos') query = query.eq(AssetField.MEDIA_TYPE, MediaType.IMAGE);
+    else query = query.within(AssetField.MEDIA_TYPE, [MediaType.VIDEO, MediaType.IMAGE]);
+    const page = await query.exeForMetadata();
+    setItems((all) => (offset === 0 ? page : [...all, ...page]));
+    setDone(page.length < PAGE);
+  };
+
+  useEffect(() => {
+    if (access === 'granted') load(0).catch((e) => useEngine.setState({ error: message(e) }));
+  }, [access, filter]);
+
+  const toggle = (id: string) => setChosen((all) => (all.includes(id) ? all.filter((x) => x !== id) : [...all, id]));
+
+  const create = async () => {
+    setCreating(true);
+    try {
+      const paths = [];
+      for (const id of chosen) paths.push(await copyIn(id));
+      await createProject(paths, format);
+      router.dismiss();
+      router.push('/editor');
+    } catch (e) {
+      useEngine.setState({ error: message(e) });
+      setCreating(false);
+    }
+  };
+
+  return (
+    <View style={[styles.screen, { paddingTop: 12 }]}>
+      <View style={styles.header}>
+        <Pressable accessibilityRole="button" accessibilityLabel="Close" onPress={() => router.back()} style={styles.close}>
+          <X size={18} color={color.fg} />
+        </Pressable>
+        <Text style={styles.title}>New project</Text>
+        <View style={styles.close} />
+      </View>
+      <View style={styles.chips}>
+        {FILTERS.map((name) => (
+          <Pressable
+            key={name}
+            accessibilityRole="button"
+            accessibilityState={{ selected: name === filter }}
+            onPress={() => setFilter(name)}
+            style={[styles.chip, name === filter && styles.chipOn]}>
+            <Text style={[styles.chipLabel, name === filter && styles.chipLabelOn]}>{name}</Text>
+          </Pressable>
+        ))}
+      </View>
+      <FlatList
+        data={items}
+        numColumns={3}
+        keyExtractor={(item) => item.id}
+        columnWrapperStyle={styles.gridRow}
+        contentContainerStyle={styles.grid}
+        onEndReached={() => !done && load(items.length).catch(() => {})}
+        renderItem={({ item }) => {
+          const order = chosen.indexOf(item.id);
+          return (
+            <Pressable
+              accessibilityRole="checkbox"
+              accessibilityState={{ checked: order >= 0 }}
+              accessibilityLabel={item.filename ?? 'Item'}
+              onPress={() => toggle(item.id)}
+              style={[styles.tile, { width: tile }, order >= 0 && styles.tileOn]}>
+              <Image source={{ uri: `ph://${item.id}` }} style={StyleSheet.absoluteFill} contentFit="cover" recyclingKey={item.id} />
+              <View style={[styles.select, order >= 0 && styles.selectOn]}>
+                {order >= 0 && <Text style={styles.order}>{order + 1}</Text>}
+              </View>
+              {item.mediaType === MediaType.VIDEO && item.duration !== null && (
+                <Text style={styles.duration}>{time(item.duration * 1e3)}</Text>
+              )}
+            </Pressable>
+          );
+        }}
+      />
+      <View style={[styles.panel, { paddingBottom: insets.bottom + 12 }]}>
+        <Text style={styles.panelLabel}>Format</Text>
+        <View style={styles.formats}>
+          {FORMATS.map(({ value, label, Icon }) => (
+            <Pressable
+              key={value}
+              accessibilityRole="radio"
+              accessibilityState={{ selected: value === format }}
+              onPress={() => setFormat(value)}
+              style={[styles.format, value === format && styles.formatOn]}>
+              {Icon && <Icon size={16} color={value === format ? color.fg : color.muted} />}
+              <Text style={[styles.formatLabel, value === format && styles.formatLabelOn]}>{label}</Text>
+            </Pressable>
+          ))}
+        </View>
+        <Button
+          label={creating ? 'Creating…' : chosen.length ? `Create  ${chosen.length} ${chosen.length === 1 ? 'clip' : 'clips'}` : 'Create'}
+          disabled={chosen.length === 0 || creating}
+          onPress={create}
+        />
+      </View>
+      {creating && <ActivityIndicator style={StyleSheet.absoluteFill} color={color.fg} />}
+      {access === 'denied' && (
+        <Notice
+          Icon={ImageOff}
+          title="Nuzky can't see your photos"
+          text="Allow access to Photos in Settings to add videos from your library."
+          action="Open Settings"
+          onAction={() => Linking.openSettings()}
+        />
+      )}
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  screen: { flex: 1, backgroundColor: color.bg },
+  header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 16, paddingBottom: 12 },
+  close: { width: 36, height: 36, borderRadius: 18, backgroundColor: color.panel, alignItems: 'center', justifyContent: 'center' },
+  title: { color: color.fg, fontFamily: font.semibold, fontSize: 17 },
+  chips: { flexDirection: 'row', gap: 8, paddingHorizontal: 16, paddingBottom: 10 },
+  chip: { height: 30, borderRadius: 15, paddingHorizontal: 14, justifyContent: 'center', backgroundColor: color.panel },
+  chipOn: { backgroundColor: color.fg },
+  chipLabel: { color: color.fg, fontFamily: font.medium, fontSize: 13 },
+  chipLabelOn: { color: '#000' },
+  grid: { gap: 2, paddingBottom: 8 },
+  gridRow: { gap: 2 },
+  tile: { height: 128, backgroundColor: color.raised, overflow: 'hidden' },
+  tileOn: { borderWidth: 2, borderColor: color.accent },
+  select: {
+    position: 'absolute',
+    top: 6,
+    right: 6,
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    borderWidth: 1.5,
+    borderColor: '#ffffffd9',
+    backgroundColor: '#00000040',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  selectOn: { backgroundColor: color.accentStrong, borderColor: '#fff' },
+  order: { color: '#fff', fontFamily: font.bold, fontSize: 12 },
+  duration: { position: 'absolute', left: 6, bottom: 6, color: '#fff', fontFamily: font.semibold, fontSize: 12 },
+  panel: {
+    backgroundColor: color.panel,
+    paddingHorizontal: 16,
+    paddingTop: 16,
+    gap: 12,
+    borderTopLeftRadius: 20,
+    borderTopRightRadius: 20,
+  },
+  panelLabel: { color: color.muted, fontFamily: font.regular, fontSize: 13 },
+  formats: { flexDirection: 'row', backgroundColor: color.well, borderRadius: 10, padding: 3, gap: 2 },
+  format: { flex: 1, height: 36, borderRadius: 8, flexDirection: 'row', gap: 6, alignItems: 'center', justifyContent: 'center' },
+  formatOn: { backgroundColor: color.raised },
+  formatLabel: { color: color.muted, fontFamily: font.regular, fontSize: 13 },
+  formatLabelOn: { color: color.fg, fontFamily: font.semibold },
+});

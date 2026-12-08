@@ -1,0 +1,192 @@
+//! The engine of the phone app. The native shell calls three C functions: `nz_call` runs a method with JSON
+//! arguments and answers `{"ok": …}` or `{"error": "…"}`, `nz_listen` names the function that receives preview
+//! frames, playback, job progress and project changes, and `nz_free` frees an answer.
+
+use std::ffi::{CStr, CString, c_char};
+use std::path::PathBuf;
+use std::sync::Mutex;
+
+use anyhow::{Context, Result, anyhow};
+use serde_json::{Value, json};
+
+mod jobs;
+mod open;
+mod work;
+
+pub type Listener = extern "C" fn(kind: *const c_char, json: *const c_char, data: *const u8, len: usize);
+
+static LISTENER: Mutex<Option<Listener>> = Mutex::new(None);
+static APP: Mutex<Option<App>> = Mutex::new(None);
+
+struct App {
+    cache: PathBuf,
+    open: Option<open::Open>,
+}
+
+pub(crate) fn emit(kind: &str, value: &Value, data: &[u8]) {
+    let Some(listener) = *LISTENER.lock().unwrap() else { return };
+    let (Ok(kind), Ok(text)) = (CString::new(kind), CString::new(value.to_string())) else { return };
+    listener(kind.as_ptr(), text.as_ptr(), data.as_ptr(), data.len());
+}
+
+/// # Safety
+/// `listener` stays callable from any thread for the life of the process.
+#[unsafe(no_mangle)]
+pub extern "C" fn nz_listen(listener: Listener) {
+    *LISTENER.lock().unwrap() = Some(listener);
+}
+
+/// # Safety
+/// `method` and `args` are NUL-terminated UTF-8; the answer is freed with `nz_free`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nz_call(method: *const c_char, args: *const c_char) -> *mut c_char {
+    let text = |ptr: *const c_char| unsafe { CStr::from_ptr(ptr) }.to_string_lossy().into_owned();
+    let (method, args) = (text(method), text(args));
+    let answer = std::panic::catch_unwind(|| {
+        let args: Value = serde_json::from_str(&args).unwrap_or(Value::Null);
+        call(&method, &args)
+    })
+    .unwrap_or_else(|_| Err(anyhow!("{method} crashed")));
+    let answer = match answer {
+        Ok(value) => json!({ "ok": value }),
+        Err(error) => {
+            log::warn!("{method}: {error:#}");
+            json!({ "error": format!("{error:#}") })
+        }
+    };
+    CString::new(answer.to_string()).unwrap_or_default().into_raw()
+}
+
+/// # Safety
+/// `answer` came from `nz_call` and is freed once.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nz_free(answer: *mut c_char) {
+    if !answer.is_null() {
+        drop(unsafe { CString::from_raw(answer) });
+    }
+}
+
+fn call(method: &str, args: &Value) -> Result<Value> {
+    let text = |name: &str| args[name].as_str().map(str::to_owned).with_context(|| format!("{name} is missing"));
+    let int = |name: &str| args[name].as_i64().with_context(|| format!("{name} is missing"));
+    if method == "setup" {
+        return setup(PathBuf::from(text("dataDir")?), PathBuf::from(text("cacheDir")?));
+    }
+    if method == "cancel" {
+        return jobs::cancel(&text("id")?);
+    }
+    let mut guard = APP.lock().unwrap();
+    let app = guard.as_mut().context("Call setup first")?;
+    let cache = app.cache.clone();
+    match method {
+        "projects" => work::projects(&cache),
+        "create" => {
+            let media: Vec<PathBuf> = serde_json::from_value(args["media"].clone())?;
+            let path = work::create(&media, args["format"].as_str().unwrap_or("original"))?;
+            open::open(app, &path)
+        }
+        "sampleProject" => Ok(json!(work::sample_project()?)),
+        "open" => open::open(app, &PathBuf::from(text("path")?)),
+        "close" => {
+            open::close(app);
+            Ok(Value::Null)
+        }
+        "flush" => {
+            if let Some(open) = &app.open {
+                open.host.session.flush()?;
+            }
+            Ok(Value::Null)
+        }
+        "speechModels" => Ok(work::speech_models()),
+        "downloadModels" => {
+            let ids: Vec<String> = serde_json::from_value(args["models"].clone())?;
+            work::download_models(ids, args["wordTiming"].as_bool().unwrap_or(true))
+        }
+        "cacheSize" => Ok(json!(work::folder_size(&cache))),
+        "clearCache" => {
+            anyhow::ensure!(app.open.is_none(), "Close the project first.");
+            work::clear_cache(&cache)?;
+            Ok(Value::Null)
+        }
+        _ => {
+            let open = app.open.as_ref().context("No project is open")?;
+            match method {
+                "snapshot" => open.snapshot(),
+                "edit" => open.edit(serde_json::from_value(args["cmds"].clone())?, args["epoch"].as_str()),
+                "undo" => open.undo(false, args["epoch"].as_str()),
+                "redo" => open.undo(true, args["epoch"].as_str()),
+                "tool" => open.tool(&text("name")?, args["args"].clone()),
+                "view" => open.preview(nuzky_preview::Msg::Resize(int("width")? as u32, int("height")? as u32)),
+                "play" => open.preview(nuzky_preview::Msg::Play),
+                "pause" => open.preview(nuzky_preview::Msg::Pause),
+                "seek" => open.preview(nuzky_preview::Msg::Seek(int("tUs")?)),
+                "export" => work::export(
+                    open.project()?,
+                    cache,
+                    PathBuf::from(text("path")?),
+                    args["resolution"].as_u64().map(|v| v as u32),
+                    args["fps"].as_u64().map(|v| v as u32),
+                ),
+                "captions" => work::captions(
+                    open.host.clone(),
+                    text("model")?,
+                    args["language"].as_str().unwrap_or("auto").to_owned(),
+                    args["measureWords"].as_bool().unwrap_or(true),
+                    text("preset")?,
+                ),
+                "frame" => {
+                    let project = match args.get("project") {
+                        Some(project) if !project.is_null() => serde_json::from_value(project.clone())?,
+                        _ => open.project()?,
+                    };
+                    let size = (int("width")? as u32, int("height")? as u32);
+                    work::frame(project, int("tUs")?, size, &cache)
+                }
+                "thumbs" => {
+                    let size = (int("width")? as u32, int("height")? as u32);
+                    let still = args["still"].as_bool().unwrap_or(false);
+                    work::thumbs(
+                        if still { "still" } else { "thumbs" },
+                        open.project()?,
+                        cache,
+                        int("count")? as usize,
+                        size,
+                    )
+                }
+                _ => Err(anyhow!("Unknown method {method}")),
+            }
+        }
+    }
+}
+
+fn setup(data: PathBuf, cache: PathBuf) -> Result<Value> {
+    std::fs::create_dir_all(&data)?;
+    std::fs::create_dir_all(&cache)?;
+    // SAFETY: the shell calls setup once, before anything in the engine reads the environment.
+    unsafe { std::env::set_var("NUZKY_DATA_DIR", &data) };
+    let log = std::fs::OpenOptions::new().create(true).append(true).open(cache.join("nuzky.log"))?;
+    log::set_boxed_logger(Box::new(FileLog(Mutex::new(log)))).ok();
+    log::set_max_level(log::LevelFilter::Info);
+    let mut app = APP.lock().unwrap();
+    if app.is_none() {
+        *app = Some(App { cache, open: None });
+    }
+    Ok(json!({ "dataDir": data }))
+}
+
+struct FileLog(Mutex<std::fs::File>);
+
+impl log::Log for FileLog {
+    fn enabled(&self, _: &log::Metadata) -> bool {
+        true
+    }
+
+    fn log(&self, record: &log::Record) {
+        use std::io::Write;
+        let line =
+            format!("{:?} {} {}: {}\n", std::time::SystemTime::now(), record.level(), record.target(), record.args());
+        self.0.lock().unwrap().write_all(line.as_bytes()).ok();
+    }
+
+    fn flush(&self) {}
+}

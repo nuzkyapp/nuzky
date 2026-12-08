@@ -11,7 +11,7 @@ pub const RUNTIME_VERSION: &str = "1.28.0";
 
 #[cfg(target_os = "linux")]
 const LIBRARY: &str = "libonnxruntime.so.1";
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 const LIBRARY: &str = "libonnxruntime.1.dylib";
 #[cfg(windows)]
 const LIBRARY: &str = "onnxruntime.dll";
