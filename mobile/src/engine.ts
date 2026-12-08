@@ -25,6 +25,8 @@ type EngineState = {
   saved: boolean;
   jobs: Record<string, Job>;
   projects: ProjectSummary[] | null;
+  /** The export iOS stopped in the background. */
+  expired: string | null;
 };
 
 export const useEngine = create<EngineState>(() => ({
@@ -37,6 +39,7 @@ export const useEngine = create<EngineState>(() => ({
   saved: true,
   jobs: {},
   projects: null,
+  expired: null,
 }));
 
 const set = useEngine.setState;
@@ -51,6 +54,7 @@ export async function startEngine() {
     else if (kind === 'project') acceptSnapshot(value);
     else if (kind === 'saved') set({ saved: true });
     else if (kind === 'error') set({ error: message(value.message) });
+    else if (kind === 'backgroundExpired') set({ expired: value.id });
     else if (kind === 'job') {
       set((s) => ({ jobs: { ...s.jobs, [value.id]: { ...s.jobs[value.id], ...value } } }));
       if (value.done) {

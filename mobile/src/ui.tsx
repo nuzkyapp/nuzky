@@ -159,7 +159,9 @@ export function Button({
       onPress={onPress}
       style={[styles.button, styles[kind], disabled && styles.disabled, style]}>
       {Icon && <Icon size={17} color={fg} />}
-      <Text style={[styles.buttonLabel, { color: fg }]}>{label}</Text>
+      <Text numberOfLines={1} adjustsFontSizeToFit style={[styles.buttonLabel, { color: fg }]}>
+        {label}
+      </Text>
     </Pressable>
   );
 }

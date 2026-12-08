@@ -1,9 +1,20 @@
+import { createContext, useContext } from 'react';
+import { useWindowDimensions } from 'react-native';
 import { create } from 'zustand';
 
 import { useEngine } from '../engine';
 import type { Clip, Project, Track } from '../types';
 
 export const MAIN_TRACK = 'main';
+
+/** How wide the editor's middle is when it does not fill the screen, as with the phone held sideways. */
+export const EditorWidth = createContext<number | null>(null);
+
+/** The width the timeline and the tool panels have. */
+export function useEditorWidth() {
+  const window = useWindowDimensions().width;
+  return useContext(EditorWidth) ?? window;
+}
 
 /** What a selected clip is, which decides its toolbar: the main video, a picture over it, sound, text or a caption. */
 export type ClipKind = 'video' | 'overlay' | 'audio' | 'text' | 'caption';

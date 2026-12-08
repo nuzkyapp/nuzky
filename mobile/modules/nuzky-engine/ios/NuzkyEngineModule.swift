@@ -1,5 +1,6 @@
 import AVFoundation
 import AuthenticationServices
+import BackgroundTasks
 import ExpoModulesCore
 import UIKit
 
@@ -24,6 +25,13 @@ public class NuzkyEngineModule: Module {
       return String(cString: answer)
     }
 
+    Function("continueInBackground") { (job: String, title: String) -> String in
+      if #available(iOS 26.0, *) {
+        return BackgroundExport.shared.start(job: job, title: title)
+      }
+      return "unavailable"
+    }
+
     View(PreviewView.self) {
       Prop("ambient") { (view: PreviewView, ambient: Bool) in view.setAmbient(ambient) }
     }
@@ -41,7 +49,102 @@ private let listener: NzListener = { kind, json, data, len in
   if name == "frame", let data, len > 0 {
     PreviewView.show(text, Data(bytes: data, count: len))
   }
+  if name == "job", #available(iOS 26.0, *) {
+    BackgroundExport.shared.report(text)
+  }
   NuzkyEngineModule.current?.sendEvent("onEngine", ["kind": name, "json": text])
+}
+
+/// Lets an export the user started finish after they leave Nuzky: iOS 26 shows its progress and keeps the app running,
+/// with the GPU where the phone supports it, until the export ends or iOS stops the task. The engine's job events drive
+/// the progress here, so it moves while JavaScript is paused. When iOS stops the task, the export is cancelled and
+/// JavaScript hears `backgroundExpired`.
+@available(iOS 26.0, *)
+final class BackgroundExport {
+  static let shared = BackgroundExport()
+  private let lock = NSLock()
+  private var job: String?
+  private var task: BGContinuedProcessingTask?
+  private var pending: (fraction: Double, done: Bool, ok: Bool)?
+
+  func start(job: String, title: String) -> String {
+    let supported = BGTaskScheduler.supportedResources
+    NSLog("Nuzky background export: supportedResources=%ld (gpu=%@)", supported.rawValue, supported.contains(.gpu) ? "yes" : "no")
+    lock.withLock {
+      self.job = job
+      task = nil
+      pending = nil
+    }
+    let identifier = "\(Bundle.main.bundleIdentifier ?? "app.nuzky.mobile").export.\(UUID().uuidString)"
+    let registered = BGTaskScheduler.shared.register(forTaskWithIdentifier: identifier, using: nil) { task in
+      guard let task = task as? BGContinuedProcessingTask else { return task.setTaskCompleted(success: false) }
+      self.run(task, job: job)
+    }
+    guard registered else { return "notRegistered" }
+    let submit = { (gpu: Bool) throws in
+      let request = BGContinuedProcessingTaskRequest(identifier: identifier, title: title, subtitle: "Exporting")
+      request.strategy = .fail
+      if gpu { request.requiredResources = .gpu }
+      try BGTaskScheduler.shared.submit(request)
+    }
+    do {
+      try submit(supported.contains(.gpu))
+      return supported.contains(.gpu) ? "gpu" : "cpu"
+    } catch {
+      NSLog("Nuzky background export: submitting failed: %@", String(describing: error))
+      guard supported.contains(.gpu), (try? submit(false)) != nil else { return "failed" }
+      return "cpu"
+    }
+  }
+
+  private func run(_ task: BGContinuedProcessingTask, job: String) {
+    task.progress.totalUnitCount = 1000
+    task.expirationHandler = {
+      NSLog("Nuzky background export: iOS stopped the task")
+      if let answer = nz_call("cancel", "{\"id\":\"\(job)\"}") { nz_free(answer) }
+      NuzkyEngineModule.current?.sendEvent("onEngine", ["kind": "backgroundExpired", "json": "{\"id\":\"\(job)\"}"])
+      self.finish(task, ok: false)
+    }
+    let early: (fraction: Double, done: Bool, ok: Bool)? = lock.withLock {
+      guard self.job == job else { return (0, true, false) }
+      self.task = task
+      return pending
+    }
+    if let early { apply(early, to: task) }
+  }
+
+  func report(_ json: String) {
+    guard let info = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
+      let id = info["id"] as? String
+    else { return }
+    let state = (
+      fraction: (info["progress"] as? Double) ?? 0, done: (info["done"] as? Bool) ?? false,
+      ok: info["error"] == nil || info["error"] is NSNull
+    )
+    let task: BGContinuedProcessingTask? = lock.withLock {
+      guard id == job else { return nil }
+      if self.task == nil { pending = state }
+      return self.task
+    }
+    if let task { apply(state, to: task) }
+  }
+
+  private func apply(_ state: (fraction: Double, done: Bool, ok: Bool), to task: BGContinuedProcessingTask) {
+    if state.done { return finish(task, ok: state.ok) }
+    task.progress.completedUnitCount = Int64(min(max(state.fraction, 0), 1) * 1000)
+  }
+
+  private func finish(_ task: BGContinuedProcessingTask, ok: Bool) {
+    let current = lock.withLock {
+      guard self.task === task else { return false }
+      self.task = nil
+      job = nil
+      return true
+    }
+    guard current else { return }
+    if ok { task.progress.completedUnitCount = task.progress.totalUnitCount }
+    task.setTaskCompleted(success: ok)
+  }
 }
 
 /// Sign in with ChatGPT inside the app: the app stays in the foreground, so the engine's listener on 127.0.0.1 gets

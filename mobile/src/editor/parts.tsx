@@ -5,12 +5,12 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Glass } from '../Glass';
 import { color, font, liquidGlass } from '../theme';
-import { openPanel } from './state';
+import { openPanel, useEditorWidth } from './state';
 
 /** A dock tool's panel in the dock's place: floating glass on iOS 26, a solid sheet elsewhere. */
 export function PanelFrame({ children, gap = 12 }: { children: ReactNode; gap?: number }) {
   const insets = useSafeAreaInsets();
-  const { width } = useWindowDimensions();
+  const width = useEditorWidth();
   const content = <View style={[styles.content, { gap }, liquidGlass && { width: width - 24 }]}>{children}</View>;
   if (liquidGlass) {
     return (

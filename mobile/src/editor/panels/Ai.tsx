@@ -1,6 +1,6 @@
 import { useRouter } from 'expo-router';
 import { ArrowUp, ChevronDown, CircleCheck, CircleSlash, CircleX, Sparkles, Square, WifiOff } from 'lucide-react-native';
-import { useEffect, useRef, useState, type ComponentRef } from 'react';
+import { useEffect, useRef, useState, type ComponentRef, type ReactNode } from 'react';
 import { ActivityIndicator, Alert, Keyboard, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -51,8 +51,9 @@ export function AiTool() {
   return <AiPanel />;
 }
 
-/** The AI sheet: about the open project in the editor, or about the style over Your style, which `onClose` leaves. */
-export function AiPanel({ about = 'project', onClose }: { about?: AiAbout; onClose?: () => void }) {
+/** The AI sheet: about the open project in the editor, or about the style over Your style, which `onClose` leaves. With
+ * `header` it is the AI column beside the editor with the phone held sideways. */
+export function AiPanel({ about = 'project', onClose, header }: { about?: AiAbout; onClose?: () => void; header?: ReactNode }) {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const window = useWindowDimensions();
@@ -97,7 +98,8 @@ export function AiPanel({ about = 'project', onClose }: { about?: AiAbout; onClo
   };
 
   const body = (
-    <View style={{ height, width: liquidGlass ? window.width - 16 : window.width }}>
+    <View style={header ? styles.flex : { height, width: liquidGlass ? window.width - 16 : window.width }}>
+      {header ?? (
       <View style={styles.head}>
         <Sparkles size={16} color={color.accent} />
         <Text style={styles.title}>AI</Text>
@@ -114,6 +116,7 @@ export function AiPanel({ about = 'project', onClose }: { about?: AiAbout; onClo
           <ChevronDown size={16} color={color.muted} />
         </Pressable>
       </View>
+      )}
       {!online && (
         <View style={styles.offline}>
           <WifiOff size={18} color={color.muted} />
@@ -124,7 +127,7 @@ export function AiPanel({ about = 'project', onClose }: { about?: AiAbout; onClo
         <ScrollView
           ref={thread}
           style={styles.flex}
-          contentContainerStyle={styles.thread}
+          contentContainerStyle={[styles.thread, !!header && styles.columnThread]}
           keyboardShouldPersistTaps="handled"
           onContentSizeChange={() => thread.current?.scrollToEnd({ animated: true })}>
           {!ready && status && (
@@ -162,7 +165,11 @@ export function AiPanel({ about = 'project', onClose }: { about?: AiAbout; onClo
             ))}
           </ScrollView>
         )}
-        <View style={[styles.composerWrap, { paddingBottom: keyboard ? 10 : liquidGlass ? 14 : insets.bottom + 8 }]}>
+        <View
+          style={[
+            styles.composerWrap,
+            { paddingBottom: header ? keyboard + 14 : keyboard ? 10 : liquidGlass ? 14 : insets.bottom + 8 },
+          ]}>
           <View style={[styles.composer, !ready && styles.dim]}>
             <TextInput
               value={draft}
@@ -171,7 +178,7 @@ export function AiPanel({ about = 'project', onClose }: { about?: AiAbout; onClo
               multiline
               placeholder="Tell AI what to change…"
               placeholderTextColor={color.muted}
-              style={styles.input}
+              style={[styles.input, !!header && styles.columnInput]}
             />
             {turn ? (
               <Pressable accessibilityRole="button" accessibilityLabel="Stop" onPress={() => stop().catch(() => {})} style={styles.send}>
@@ -193,6 +200,7 @@ export function AiPanel({ about = 'project', onClose }: { about?: AiAbout; onClo
     </View>
   );
 
+  if (header) return body;
   if (!liquidGlass) return <View style={[styles.solid, { bottom: keyboard, height }]}>{body}</View>;
   return (
     <View style={[styles.floating, { bottom: keyboard, height: height + 16 }]}>
@@ -328,6 +336,8 @@ const styles = StyleSheet.create({
   },
   offlineText: { flex: 1, color: color.muted, fontFamily: font.regular, fontSize: 13, lineHeight: 18 },
   thread: { gap: 12, paddingTop: 4, paddingHorizontal: 16, paddingBottom: 8 },
+  columnThread: { paddingHorizontal: 14 },
+  columnInput: { fontSize: 13 },
   signIn: { gap: 12 },
   userRow: { flexDirection: 'row', justifyContent: 'flex-end' },
   bubble: {

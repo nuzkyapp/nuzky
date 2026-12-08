@@ -8,7 +8,6 @@ import {
   StyleSheet,
   Text,
   View,
-  useWindowDimensions,
   type ScrollViewInstance,
 } from 'react-native';
 import { router } from 'expo-router';
@@ -28,6 +27,7 @@ import {
   select,
   selectCut,
   useEditor,
+  useEditorWidth,
   useLock,
   type ClipKind,
 } from './state';
@@ -35,6 +35,7 @@ import {
 export const PX_PER_SECOND = 30;
 const TILE = 44;
 const HEIGHT: Record<ClipKind, number> = { caption: 22, text: 24, overlay: 30, video: 56, audio: 26 };
+const COMPACT: Record<ClipKind, number> = { caption: 20, text: 20, overlay: 24, video: 44, audio: 20 };
 const FILL: Record<ClipKind, string> = {
   caption: color.captions,
   text: color.text,
@@ -48,12 +49,14 @@ type Props = {
   tUs: number;
   thumbs: string[];
   bottomInset: number;
+  /** The short timeline beside the preview with the phone held sideways: no ruler, cover or empty lanes. */
+  compact?: boolean;
   onSeek: (tUs: number) => void;
   onScrubbing: (scrubbing: boolean) => void;
 };
 
-export function Timeline({ project, tUs, thumbs, bottomInset, onSeek, onScrubbing }: Props) {
-  const { width } = useWindowDimensions();
+export function Timeline({ project, tUs, thumbs, bottomInset, compact, onSeek, onScrubbing }: Props) {
+  const width = useEditorWidth();
   const half = width / 2;
   const scroll = useRef<ScrollViewInstance>(null);
   const dragging = useRef(false);
@@ -73,7 +76,7 @@ export function Timeline({ project, tUs, thumbs, bottomInset, onSeek, onScrubbin
   const scrub = (offset: number) => onSeek(Math.round((Math.max(0, offset) / PX_PER_SECOND) * 1e6));
 
   return (
-    <View style={styles.timeline}>
+    <View style={[styles.timeline, compact && styles.compact]}>
       <ScrollView
         ref={scroll}
         horizontal
@@ -97,6 +100,7 @@ export function Timeline({ project, tUs, thumbs, bottomInset, onSeek, onScrubbin
           onScrubbing(false);
         }}>
         <Pressable accessible={false} onPress={() => select(null)} style={styles.content}>
+          {!compact && (
           <View style={styles.ruler}>
             {seconds.map((s) => (
               <Text key={s} style={[styles.tick, { left: x(s * 1e6) - 4 }]}>
@@ -104,21 +108,23 @@ export function Timeline({ project, tUs, thumbs, bottomInset, onSeek, onScrubbin
               </Text>
             ))}
           </View>
+          )}
           {tracks.map((track) => (
             <Lane
               key={track.id}
               track={track}
               project={project}
               x={x}
-              thumbs={thumbs}
+              thumbs={compact ? [] : thumbs}
+              compact={compact}
               selectedClip={selection?.trackId === track.id ? selection.clipId : null}
               onTrimming={setTrimming}
             />
           ))}
-          {!hasAudio && (
+          {!compact && !hasAudio && (
             <Ghost left={x(0)} icon={<Music size={11} color={color.muted} />} label="Add sound" onPress={() => router.push('/sounds')} />
           )}
-          {!hasText && <Ghost left={x(0)} icon={<Type size={11} color={color.muted} />} label="Add text" />}
+          {!compact && !hasText && <Ghost left={x(0)} icon={<Type size={11} color={color.muted} />} label="Add text" />}
         </Pressable>
       </ScrollView>
       <View pointerEvents="none" style={[styles.playhead, { left: half - 1, bottom: bottomInset }]} />
@@ -193,6 +199,7 @@ function Lane({
   project,
   x,
   thumbs,
+  compact,
   selectedClip,
   onTrimming,
 }: {
@@ -200,6 +207,7 @@ function Lane({
   project: Project;
   x: (us: number) => number;
   thumbs: string[];
+  compact?: boolean;
   selectedClip: string | null;
   onTrimming: (on: boolean) => void;
 }) {
@@ -237,8 +245,8 @@ function Lane({
     return (kind === 'audio' && asset?.credit ? asset.name : asset?.path.split('/').pop()) ?? '';
   };
   return (
-    <View style={[styles.lane, { height: kind === 'audio' && chosen ? 52 : HEIGHT[kind] }]}>
-      {track.id === MAIN_TRACK && (
+    <View style={[styles.lane, { height: kind === 'audio' && chosen ? 52 : (compact ? COMPACT : HEIGHT)[kind] }, compact && styles.compactLane]}>
+      {track.id === MAIN_TRACK && !compact && (
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Cover"
@@ -248,7 +256,7 @@ function Lane({
           <Text style={styles.coverLabel}>Cover</Text>
         </Pressable>
       )}
-      {track.id === MAIN_TRACK && (
+      {track.id === MAIN_TRACK && !compact && (
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Add media"
@@ -287,7 +295,7 @@ function Lane({
               accessibilityState={{ selected: cut === clip.id }}
               hitSlop={8}
               onPress={() => selectCut(clip.id)}
-              style={[styles.cut, { left: x(clip.startUs) - 13 }, on ? styles.cutOn : styles.cutOff]}>
+              style={[styles.cut, { left: x(clip.startUs) - 13 }, compact && { top: 10 }, on ? styles.cutOn : styles.cutOff]}>
               <Icon size={14} color={on ? '#000' : color.fg} />
             </Pressable>
           );
@@ -369,7 +377,7 @@ function ClipView({
           {kind === 'audio' && handles && <Waveform project={project} clip={clip} width={w - 24} pxPerSecond={PX_PER_SECOND} />}
         </View>
       )}
-      {kind !== 'video' && kind !== 'audio' && kind !== 'overlay' && w > 34 && label !== '' && (
+      {kind !== 'audio' && kind !== 'overlay' && (kind !== 'video' || !thumbs.length) && w > 34 && label !== '' && (
         <Text numberOfLines={1} style={styles.clipLabel}>
           {label}
         </Text>
@@ -404,6 +412,8 @@ function Ghost({ left, icon, label, onPress }: { left: number; icon: React.React
 
 const styles = StyleSheet.create({
   timeline: { flex: 1, backgroundColor: color.well, paddingTop: 10 },
+  compact: { flex: 0, height: 128 },
+  compactLane: { marginBottom: 5 },
   content: { flex: 1 },
   ruler: { height: 16, marginBottom: 6 },
   tick: { position: 'absolute', color: '#6e6e75', fontFamily: font.regular, fontSize: 11 },
