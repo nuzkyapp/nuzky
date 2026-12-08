@@ -43,7 +43,7 @@ pub fn local(n: &LNode, t: f64) -> Option<(Transform, f32)> {
     Some((tf, m.opacity(t)))
 }
 
-fn map_rect(r: [f32; 4], tf: Transform) -> [f32; 4] {
+pub(super) fn map_rect(r: [f32; 4], tf: Transform) -> [f32; 4] {
     let mut pts = [
         Point::from_xy(r[0], r[1]),
         Point::from_xy(r[2], r[1]),
@@ -68,11 +68,11 @@ fn union(a: Option<[f32; 4]>, b: [f32; 4]) -> Option<[f32; 4]> {
     })
 }
 
-fn intersect(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+pub(super) fn intersect(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
     [a[0].max(b[0]), a[1].max(b[1]), a[2].min(b[2]), a[3].min(b[3])]
 }
 
-fn wipe_rect(n: &LNode, p: f32, d: Dir) -> [f32; 4] {
+pub(super) fn wipe_rect(n: &LNode, p: f32, d: Dir) -> [f32; 4] {
     let (w, h) = (n.w, n.h);
     let along = 4.0;
     let across_y = 0.4 * h + 12.0;
@@ -91,7 +91,7 @@ fn reach(shadow: &Option<Shadow>) -> f32 {
 
 fn margin(n: &LNode) -> f32 {
     match &n.content {
-        Content::Text { tl, shadow } => tl.size * 0.6 + reach(shadow),
+        Content::Text { tl, shadow, .. } => tl.size * 0.6 + reach(shadow),
         Content::Number(num) => num.style.size * 0.6 + reach(&num.shadow),
         Content::Shape(s) => s.stroke.map_or(0.0, |(_, w)| w / 2.0) + 2.0,
         Content::Container { bg, .. } => bg.as_ref().and_then(|b| b.stroke).map_or(0.0, |(_, w)| w / 2.0) + 2.0,
@@ -99,7 +99,7 @@ fn margin(n: &LNode) -> f32 {
     }
 }
 
-fn own_box(n: &LNode) -> [f32; 4] {
+pub(super) fn own_box(n: &LNode) -> [f32; 4] {
     if let Content::Shape(s) = &n.content {
         let b = kurbo::Shape::bounding_box(&s.path);
         return [b.x0 as f32, b.y0 as f32, b.x1 as f32, b.y1 as f32];
@@ -322,7 +322,7 @@ impl Painter<'_> {
                     self.draw_node(c, t, world, op, target);
                 }
             }
-            Content::Text { tl, shadow } => self.draw_text(n, tl, *shadow, t, world, op, target, String::new()),
+            Content::Text { tl, shadow, .. } => self.draw_text(n, tl, *shadow, t, world, op, target, String::new()),
             Content::Number(num) => {
                 let s = num.fmt.format(n.motion.value(t, num.base));
                 let key = (self.key, n.index, s.clone());

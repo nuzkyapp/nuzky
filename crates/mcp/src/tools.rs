@@ -12,6 +12,7 @@ use nuzky_engine::{
     Pending, Project, Renderer, check,
     edit::{EditCmd, TimeRange, new_id},
     export::{ExportOptions, ExportPhase, Quality, check_options, export},
+    graphics,
     layout::Layout,
     media::{probe, unplayable_sound},
     model::{ClipContent, ReelStatus, Thumbnail, ThumbnailFormat},
@@ -38,6 +39,10 @@ const MAX_CLIPS_CHARS: usize = 8_000;
 /// read, so the unfiltered state and a page of the transcript stay under it.
 const MAX_STATE_CHARS: usize = 45_000;
 const MAX_TRANSCRIPT_CHARS: usize = 45_000;
+/// inspect_frames of a graphic shows this many frames across it unless times_us gives them.
+const GRAPHIC_FRAMES: usize = 12;
+/// Width of the frames the contrast of a graphic's texts is measured on.
+const CONTRAST_WIDTH: u32 = 960;
 /// How long activity waits for its job before handing it over to the client.
 const ANSWER_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
@@ -405,7 +410,11 @@ impl Backend {
 
     fn inspect(&self, args: Inspect, state: &SessionState) -> Result<CallToolResult> {
         if let Some(job_id) = &args.export_job_id {
+            ensure!(args.clip_id.is_none(), "INVALID_ARGUMENTS: give export_job_id or clip_id, not both");
             return self.inspect_export(job_id, &args);
+        }
+        if let Some(clip_id) = &args.clip_id {
+            return self.inspect_graphic(clip_id, &args, state);
         }
         let project = self.media_project(&state.project);
         let mut info = json!({"revision": state.stamp.revision, "session_epoch": state.stamp.session_epoch,
@@ -458,6 +467,74 @@ impl Backend {
         self.require_mattes(&project, state)?;
         let bytes = media::contact_sheet(&project, &times, args.width, args.safe_area, &self.host.cache_dir)?;
         info["times_us"] = json!(times);
+        Ok(CallToolResult::success(vec![
+            ContentBlock::text(info.to_string()),
+            ContentBlock::image(BASE64_STANDARD.encode(bytes), "image/png"),
+        ]))
+    }
+
+    /// A graphic over its footage, with what stills do not show: its findings, the contrast of each text against what
+    /// is behind it while it shows whole, and how each node moves at the frames shown.
+    fn inspect_graphic(&self, clip_id: &str, args: &Inspect, state: &SessionState) -> Result<CallToolResult> {
+        ensure!(
+            args.sample.is_none()
+                && args.range_us.is_none()
+                && args.cursor.is_none()
+                && args.max_frames.is_none()
+                && args.min_change.is_none(),
+            "INVALID_ARGUMENTS: with clip_id give only times_us, width and safe_area"
+        );
+        let project = self.media_project(&state.project);
+        let clip = project
+            .tracks
+            .iter()
+            .flat_map(|track| &track.clips)
+            .find(|clip| clip.id == clip_id)
+            .with_context(|| format!("UNKNOWN_CLIP: {clip_id}"))?;
+        ensure!(
+            matches!(clip.content, ClipContent::Graphic { .. }),
+            "INVALID_ARGUMENTS: clip_id names a graphic; look at other clips with times_us"
+        );
+        let times = match &args.times_us {
+            Some(times) => times.clone(),
+            None => graphics::check::sheet_times(&project, clip, GRAPHIC_FRAMES),
+        };
+        let seen = graphics::check::inspect(&project, clip, &times).with_context(|| {
+            let why = graphics::issues(&project).into_iter().find(|(id, _)| id == clip_id).map(|(_, why)| why);
+            format!("GRAPHIC_BROKEN: {}", why.unwrap_or_else(|| "the graphic draws nothing".into()))
+        })?;
+        self.require_mattes(&project, state)?;
+        let bytes = media::contact_sheet(&project, &times, args.width, args.safe_area, &self.host.cache_dir)?;
+        let mut hidden = project.clone();
+        if let Some(ClipContent::Graphic { scene, .. }) = hidden
+            .tracks
+            .iter_mut()
+            .flat_map(|track| &mut track.clips)
+            .find(|c| c.id == clip_id)
+            .map(|c| &mut c.content)
+        {
+            *scene = seen.without_texts;
+        }
+        let mut at: Vec<i64> = seen.texts.iter().map(|text| text.time_us).collect();
+        at.sort_unstable();
+        at.dedup();
+        let behind = media::frames(&hidden, &at, CONTRAST_WIDTH, &self.host.cache_dir)?;
+        let k = CONTRAST_WIDTH as f32 / project.canvas.width.max(1) as f32;
+        let contrast: Vec<Value> = seen
+            .texts
+            .iter()
+            .map(|text| {
+                let frame = at.binary_search(&text.time_us).ok().map(|i| &behind[i]);
+                let rect = text.rect.map(|v| v * k);
+                let measured = frame.and_then(|rgba| graphics::check::contrast(rgba, CONTRAST_WIDTH, rect, text.color));
+                let round = |v: f32| (v as f64 * 10.0).round() / 10.0;
+                json!({"node": text.node, "at": text.at, "time_us": text.time_us,
+                    "contrast": measured.map(|m| round(m.0)), "lowest": measured.map(|m| round(m.1))})
+            })
+            .collect();
+        let info = json!({"revision": state.stamp.revision, "session_epoch": state.stamp.session_epoch,
+            "labels": "seconds.microseconds", "times_us": times, "clip_id": clip_id,
+            "findings": seen.findings, "contrast": contrast, "motion": seen.motion});
         Ok(CallToolResult::success(vec![
             ContentBlock::text(info.to_string()),
             ContentBlock::image(BASE64_STANDARD.encode(bytes), "image/png"),

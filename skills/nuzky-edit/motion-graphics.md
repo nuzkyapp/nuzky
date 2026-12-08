@@ -6,9 +6,9 @@ A small animated graphic that belongs to this video: a name, a number that count
 
 1. Read get_transcript. A graphic belongs to a moment: the words it supports, their `start_us`.
 2. `inspect_frames` where it goes, on the video's canvas: where faces, hands and what a screen recording shows are, and how bright the background is.
-3. Inside a run, `apply_edits` `{"type":"addGraphic","startUs":…,"durationUs":…,"scene":{…},"cues":[{"name":"price","timeUs":<start_us of the word>}]}`. The result names the new clip in `select`. A scene Nuzky cannot draw is refused with `GRAPHIC_BROKEN` and the node's path; fix it and send it again.
-4. `inspect_frames` at its entrance, on each cue, while it holds and in its exit, with `safe_area: true` on a vertical video. Judge it as a person would publish it: spacing, alignment, what it covers, whether its text reads over the footage.
-5. Change it with `{"type":"updateGraphic","clipId":…,"scene":{…}}` until it is right. `get_state` lists in `graphic_issues` a graphic that draws nothing, a text cut short because it does not fit and a cue whose word was cut.
+3. Inside a run, `apply_edits` `{"type":"addGraphic","startUs":…,"durationUs":…,"scene":{…},"cues":[{"name":"price","timeUs":<start_us of the word>}]}`. The result names the new clip in `select` and lists its `findings` in `graphics` (below). A scene Nuzky cannot draw is refused with `GRAPHIC_BROKEN` and the node's path; fix it and send it again.
+4. `inspect_frames` with `clip_id` of the graphic, and `safe_area: true` on a vertical video: a contact sheet across the whole graphic over its footage, or at your `times_us`, with its findings, the contrast of each text and how each node moves (below). Judge it as a person would publish it: spacing, alignment, what it covers, whether its text reads over the footage. Stills hide easing, so read the motion numbers too.
+5. Fix every finding and change it with `{"type":"updateGraphic","clipId":…,"scene":{…}}` until it is right, then inspect it again. `get_state` lists in `graphic_issues` a graphic that draws nothing, a text cut short because it does not fit and a cue whose word was cut.
 
 The user may later change the graphic's inputs, trim it, split it, cut words under it or switch the video between 16:9 and 9:16. Trimming keeps its entrance and exit, a split carries its motion on, a cut under it keeps it one clip, and cues follow their words. Make it survive a name twice as long and a number with three more digits.
 
@@ -108,6 +108,27 @@ A property is a constant or keyframes: `"y": [{"at": 0, "value": 40}, {"at": 0.6
 - Enter on or just before the word (`"price-0.1"`), leave when the idea is over. Entrances 300 to 600 ms with ease-out or a gentle spring, exits 200 to 400 ms with ease-in, 80 to 120 ms between items, never linear for a move. Hold long enough to read: 0.4 s plus a second for every 17 characters, at least a second.
 - Two or three kinds of motion per graphic: a plate wipes in, its text rises after it, a tick draws on its word. A plate enters with its content, never empty before it.
 - Lists and charts come in item by item on the words that name them.
+
+### Findings and motion numbers
+
+`apply_edits` answers every graphic it adds or changes in `graphics: [{clip_id, findings}]`. A finding has `kind`, `node` (its id, else its path such as `root.children[1]`), `at` (scene seconds) and `message`. Nuzky checks the scene at its keyframes and every 250 ms, at most 64 moments:
+
+| kind | what is wrong |
+|---|---|
+| `outside_safe_area` | text past the safe area, even for a moment, as when a `pop` overshoots at the edge |
+| `text_small` | text drawn under its role's minimum, through `size` or `scale` |
+| `text_cut` | text that does not fit its lines and ends in an ellipsis |
+| `fast_move` | a move, fade, wipe, draw or word reveal under 150 ms |
+| `speed_jump` | a move that starts or stops faster than 120 u/s (60° a second turning, 50 % a second scaling) while it shows: a linear move, or an `in` ease that stops in view |
+| `reading_time` | text shown whole for less than 0.4 s plus a second for every 17 characters, at least a second |
+| `empty_plate` | a plate, or any container with a fill, shown whole for more than 0.1 s before anything inside it shows |
+| `overlap` | two texts over each other |
+| `covers_captions` | a text or plate over the captions |
+| `past_edge` | a text past the edge of its row, stack, plate or group |
+
+`inspect_frames` with `clip_id` adds, measured on the frames it shows:
+- `contrast` of each text against what is behind it while it shows whole, as a WCAG ratio: `contrast`, the median over the pixels behind it, and `lowest`, the ratio the tenth of them that contrast least stay under. Aim for 4.5 or more, 3 for title sizes and up; its shadow is not counted, so a shadowed text over busy footage may read better than its number.
+- `motion` of each node that moves: `enter` and `settle`, the scene seconds its first move starts and comes to rest; `overshoot`, how far past rest it goes in percent of the move (`outBack` about 10, `spring` about 7); `peak_speed` in u/s, `peak_scale` in percent a second and `peak_turn` in degrees a second; and at each frame of the sheet `trim` [start, end] of a path, `reveal`, the share of its words or its wipe shown, and `value` of a number.
 
 ### Examples
 

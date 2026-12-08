@@ -10,6 +10,7 @@
 //! frame is drawn.
 
 mod anim;
+pub mod check;
 mod draw;
 mod layout;
 pub mod scene;

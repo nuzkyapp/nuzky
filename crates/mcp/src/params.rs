@@ -294,6 +294,9 @@ pub struct Inspect {
     /// The job_id of a finished export_video you started: shows times_us of the exported
     /// file itself instead of the timeline. Only times_us and width go with it.
     pub export_job_id: Option<String>,
+    /// A graphic's clip: frames across the whole graphic over its footage unless times_us gives
+    /// them, with its findings, the contrast of each text and how each node moves at those times.
+    pub clip_id: Option<String>,
 }
 #[derive(Clone, Copy, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
