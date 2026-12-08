@@ -10,12 +10,12 @@ use anyhow::{Result, bail};
 
 use crate::color::{self, Lut3d};
 use crate::effects::{max_animation_scale, source_time, transform_at, transition_at, transition_window};
-use crate::gpu::{ClipColor, Draw, EffectPass, Fill, Gpu, GpuFault, Image, Layer, Mask, Matte, Texels, Vector};
+use crate::gpu::{ClipColor, Draw, EffectPass, Fill, Gpu, GpuFault, Image, Layer, Mask, Matte, Reveal, Texels, Vector};
 use crate::matte::Mattes;
 use crate::media::{RgbaFrame, Transfer, VideoDecoder, decode_size, file_key, orient};
 use crate::model::{
-    Adjust, Asset, AssetKind, Background, Clip, ClipContent, Crop, Lut, MAX_BORDER_WIDTH, MAX_CLIP_EFFECTS, Project,
-    Track, TrackKind, Transform, TransitionKind, key_words, parse_color, spoken_word,
+    Adjust, Asset, AssetKind, Background, Clip, ClipContent, Crop, Effect, EffectValue, Lut, MAX_BORDER_WIDTH,
+    MAX_CLIP_EFFECTS, Project, Track, TrackKind, Transform, TransitionKind, key_words, parse_color, spoken_word,
 };
 use crate::plugin_effects::{self, Lookup};
 use crate::text::{TextRenderer, TextStats};
@@ -42,6 +42,8 @@ const PREFETCH_US: i64 = 1_000_000;
 const IDLE_WORKER: Duration = Duration::from_secs(5);
 /// Blur of a layer's shadow, as a share of the canvas's shorter side.
 const SHADOW_BLUR: f32 = 0.025;
+/// Blur of a cross zoom or a whip at the cut, as a share of the picture's longer side.
+const TRANSITION_BLUR: f32 = 0.012;
 pub(crate) const WHOLE: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
 
 pub(crate) type Quad = [[f32; 2]; 4];
@@ -219,11 +221,7 @@ fn placement(
             let style = style.bounded(canvas);
             let count = (text.chars().count() as f32 * reveal).ceil() as usize;
             let end = text.char_indices().nth(count).map(|(i, _)| i).unwrap_or(text.len());
-            let zoom = match visible.transition {
-                Some(TransitionRole { kind: TransitionKind::ZoomIn, progress, incoming: false }) => 1.0 + progress,
-                Some(TransitionRole { kind: TransitionKind::ZoomOut, progress, incoming: true }) => 2.0 - progress,
-                _ => 1.0,
-            };
+            let zoom = visible.transition.map_or(1.0, |t| transition_zoom(t.kind, t.progress, t.incoming));
             // A power of two keeps the raster through a scale animation. A small preview gets a small raster too:
             // shrinking text more than twice skips pixels and leaves jagged edges.
             let scale = 2.0_f32.powf((k * transform.scale * zoom).clamp(1.0 / 64.0, MAX_TEXT_SCALE).log2().ceil());
@@ -250,7 +248,7 @@ pub fn layer_bounds(project: &Project, t_us: i64, text: &mut TextRenderer) -> Ve
         let mut opacity = place.transform.opacity;
         let mut clip_rect = None;
         if let Some(role) = visible.transition {
-            (corners, opacity, clip_rect) = transition_geometry(
+            (corners, opacity, clip_rect, _) = transition_geometry(
                 corners,
                 opacity,
                 role.kind,
@@ -346,9 +344,9 @@ fn decode_resolution(project: &Project, clip: &Clip, asset: &Asset, k: f32, max_
     scale *= max_animation_scale(clip);
     if project.tracks.iter().filter(|t| t.id == crate::edit::MAIN_TRACK).any(|t| {
         t.clips.windows(2).any(|pair| {
-            let zoomed = |kind| pair[1].transition_in.is_some_and(|t| t.kind == kind);
-            (pair[0].id == clip.id && zoomed(TransitionKind::ZoomIn))
-                || (pair[1].id == clip.id && zoomed(TransitionKind::ZoomOut))
+            let Some(t) = pair[1].transition_in else { return false };
+            (pair[0].id == clip.id && transition_zoom(t.kind, 1.0, false) > 1.0)
+                || (pair[1].id == clip.id && transition_zoom(t.kind, 0.0, true) > 1.0)
         })
     }) {
         scale *= 2.0;
@@ -452,7 +450,15 @@ impl Renderer {
 
     /// The clip's effects that draw on this computer; the others are skipped by name. `size` is the clip's in canvas
     /// pixels, `scale` its transform's, and `k` output pixels per canvas pixel.
-    fn effect_passes(&mut self, clip: &Clip, size: (f32, f32), scale: f32, k: f32, t_us: i64) -> Vec<EffectPass> {
+    fn effect_passes(
+        &mut self,
+        clip: &Clip,
+        transition: Option<Effect>,
+        size: (f32, f32),
+        scale: f32,
+        k: f32,
+        t_us: i64,
+    ) -> Vec<EffectPass> {
         // Their grid does not depend on the output, so the preview shows what the export does, only smaller. A clip
         // scaled up gets a finer one, in powers of two so a zoom does not make new textures every frame.
         let finer = 2f32.powf(scale.clamp(1.0, 4.0).log2().ceil());
@@ -462,7 +468,7 @@ impl Renderer {
         let grid = [texels(size.0 * finer * side), texels(size.1 * finer * side)];
         let shown = [(size.0 * scale * k).ceil() as u32, (size.1 * scale * k).ceil() as u32].map(|n| n.max(1));
         let mut passes = Vec::new();
-        for effect in clip.effects.iter().take(MAX_CLIP_EFFECTS) {
+        for effect in clip.effects.iter().take(MAX_CLIP_EFFECTS).chain(&transition) {
             let name = plugin_effects::display_name(effect);
             let found = plugin_effects::find(self.plugins.as_deref(), &effect.plugin, &effect.effect);
             let Some(Lookup::Ready(loaded)) = found else {
@@ -756,6 +762,7 @@ impl Renderer {
             adjust: layer.adjust,
             blur: 0.0,
             clip: layer.clip,
+            reveal: layer.reveal,
             transfer: layer.transfer,
             mask,
             shape_mask: None,
@@ -831,7 +838,7 @@ impl Renderer {
             return None;
         }
         let canvas = (project.canvas.width as f32, project.canvas.height as f32);
-        let effects = self.effect_passes(clip, canvas, 1.0, k, t_us);
+        let effects = self.effect_passes(clip, None, canvas, 1.0, k, t_us);
         let color = ClipColor { log: None, lut: self.lut(lut) };
         if *adjust == Adjust::default() && color.lut.is_none() && effects.is_empty() {
             return None;
@@ -908,7 +915,8 @@ impl Renderer {
                     matte = self.matte_for(project, asset, source_t, &frame, background, place.size)?;
                 }
                 let image = Image { texels: frame.texels, ..Image::new(frame.width, frame.height, frame.data) };
-                effects = self.effect_passes(clip, place.size, place.transform.scale, k, t_us);
+                let glitch = visible.transition.and_then(transition_glitch);
+                effects = self.effect_passes(clip, glitch, place.size, place.transform.scale, k, t_us);
                 color = ClipColor { log: color::log_conversion(*log), lut: self.lut(lut) };
                 // A log profile says how the picture encodes light, whatever its file's metadata claims.
                 let transfer = if log.is_none() { frame.transfer } else { Transfer::Sdr };
@@ -940,6 +948,7 @@ impl Renderer {
             adjust,
             blur: 0.0,
             clip: None,
+            reveal: None,
             transfer,
             mask: layer_mask(project, clip, &place.transform, k),
             shape_mask: place.transform.mask,
@@ -1085,6 +1094,16 @@ impl Renderer {
     }
 }
 
+/// How much a zoom transition enlarges the clip, at most twice; 1 for the other kinds.
+fn transition_zoom(kind: TransitionKind, p: f32, incoming: bool) -> f32 {
+    use TransitionKind::*;
+    match (kind, incoming) {
+        (ZoomIn | CrossZoom, false) => 1.0 + p,
+        (ZoomOut | CrossZoom, true) => 2.0 - p,
+        _ => 1.0,
+    }
+}
+
 fn transition_geometry(
     mut corners: Quad,
     opacity: f32,
@@ -1093,36 +1112,35 @@ fn transition_geometry(
     incoming: bool,
     w: u32,
     h: u32,
-) -> (Quad, f32, Option<[f32; 4]>) {
+) -> (Quad, f32, Option<[f32; 4]>, Option<Reveal>) {
     use TransitionKind::*;
+    // A whip moves as a slide does, slowly at both ends and fast through the cut.
+    let p = match kind {
+        WhipLeft | WhipRight if p < 0.5 => 4.0 * p.powi(3),
+        WhipLeft | WhipRight => 1.0 - 4.0 * (1.0 - p).powi(3),
+        _ => p,
+    };
     let weight = if incoming { p } else { 1.0 - p };
     let (w, h) = (w as f32, h as f32);
-    let (mut x, mut y, mut scale, mut turn, mut alpha) = (0.0, 0.0, 1.0, 0.0, 1.0);
+    let (mut x, mut y, mut turn, mut alpha) = (0.0, 0.0, 0.0, 1.0);
+    let mut scale = transition_zoom(kind, p, incoming);
     match kind {
-        Dissolve | Blur => alpha = weight,
+        Dissolve | Blur | ZoomIn | ZoomOut => alpha = weight,
         FadeBlack | FadeWhite => alpha = (weight * 2.0 - 1.0).max(0.0),
-        SlideLeft => x = if incoming { 1.0 - p } else { -p },
-        SlideRight => x = if incoming { p - 1.0 } else { p },
+        SlideLeft | WhipLeft => x = if incoming { 1.0 - p } else { -p },
+        SlideRight | WhipRight => x = if incoming { p - 1.0 } else { p },
         SlideUp => y = if incoming { 1.0 - p } else { -p },
         SlideDown => y = if incoming { p - 1.0 } else { p },
-        ZoomIn => {
-            alpha = weight;
-            if !incoming {
-                scale = 1.0 + p;
-            }
-        }
-        ZoomOut => {
-            alpha = weight;
-            if incoming {
-                scale = 2.0 - p;
-            }
-        }
+        // Both turn half a circle together, the incoming one finishing upright, and cross over in the middle.
         Spin => {
-            // Both turn half a circle together, the incoming one finishing upright, and cross over in the middle.
             alpha = ((weight - 0.5) * 4.0 + 0.5).clamp(0.0, 1.0);
             turn = std::f32::consts::PI * if incoming { p - 1.0 } else { p };
             scale = 1.0 - 0.3 * (std::f32::consts::PI * p).sin();
         }
+        CrossZoom => alpha = ((weight - 0.5) * 4.0 + 0.5).clamp(0.0, 1.0),
+        Glitch => alpha = if incoming == (p >= 0.5) { 1.0 } else { 0.0 },
+        // The outgoing clip shows around the incoming one until it covers the frame.
+        Circle | Split => alpha = if incoming || p < 1.0 { 1.0 } else { 0.0 },
         WipeLeft | WipeRight | WipeUp | WipeDown => {}
     }
     let cx = (corners[0][0] + corners[2][0]) / 2.0;
@@ -1139,22 +1157,54 @@ fn transition_geometry(
             if along_x { ([0.0, 0.0, edge, h], [edge, 0.0, w, h]) } else { ([0.0, 0.0, w, edge], [0.0, edge, w, h]) };
         Some(if incoming == incoming_first { lo } else { hi })
     };
+    let mut reveal = None;
     let clip = match kind {
-        WipeLeft | SlideLeft => split(w * (1.0 - p), true, false),
-        WipeRight | SlideRight => split(w * p, true, true),
+        WipeLeft | SlideLeft | WhipLeft => split(w * (1.0 - p), true, false),
+        WipeRight | SlideRight | WhipRight => split(w * p, true, true),
         WipeUp | SlideUp => split(h * (1.0 - p), false, false),
         WipeDown | SlideDown => split(h * p, false, true),
+        Circle | Split => {
+            let band = kind == Split;
+            let centre = [w / 2.0, h / 2.0];
+            // Half a pixel short of the centre at the start and past the farthest corner at the end, so the edge's
+            // smoothed pixel shows neither clip there.
+            let reach = if band { w / 2.0 } else { w.hypot(h) / 2.0 };
+            let radius = p * (reach + 1.0) - 0.5;
+            reveal = Some(Reveal { centre, radius, band, outside: !incoming });
+            // The rectangle keeps the half pixel the edge is smoothed over, so the two clips still add up there.
+            let edge = radius + 0.5;
+            let (top, bottom) = if band { (0.0, h) } else { (centre[1] - edge, centre[1] + edge) };
+            incoming.then_some([centre[0] - edge, top, centre[0] + edge, bottom])
+        }
         _ => None,
     };
-    (corners, opacity * alpha, clip)
+    (corners, opacity * alpha, clip, reveal)
 }
 
 fn apply_transition(layer: &mut Layer, kind: TransitionKind, p: f32, incoming: bool, w: u32, h: u32) {
-    (layer.corners, layer.opacity, layer.clip) =
+    (layer.corners, layer.opacity, layer.clip, layer.reveal) =
         transition_geometry(layer.corners, layer.opacity, kind, p, incoming, w, h);
-    if kind == TransitionKind::Blur {
-        layer.blur = if incoming { 1.0 - p } else { p } * 12.0;
+    match kind {
+        TransitionKind::Blur => layer.blur = if incoming { 1.0 - p } else { p } * 12.0,
+        // Strongest at the cut and a share of the picture, so a smaller preview blurs it as much as the export.
+        TransitionKind::CrossZoom | TransitionKind::WhipLeft | TransitionKind::WhipRight => {
+            let (tw, th) = layer.texture_size();
+            layer.blur = (std::f32::consts::PI * p).sin().powi(2) * TRANSITION_BLUR * tw.max(th) as f32;
+        }
+        _ => {}
     }
+}
+
+/// Nuzky's own Glitch effect, which a Glitch transition draws over both clips, strongest at the cut.
+fn transition_glitch(role: TransitionRole) -> Option<Effect> {
+    let amount = 1.0 - (2.0 * role.progress - 1.0).abs();
+    (role.kind == TransitionKind::Glitch && amount > 0.0).then(|| Effect {
+        plugin: plugin_effects::BUILT_IN.into(),
+        effect: "glitch".into(),
+        name: "Glitch".into(),
+        version: String::new(),
+        params: [("amount".to_owned(), EffectValue::Number(amount.into()))].into(),
+    })
 }
 
 pub(crate) fn solid(image: &Image, w: u32, h: u32) -> Layer {
@@ -1167,6 +1217,7 @@ pub(crate) fn solid(image: &Image, w: u32, h: u32) -> Layer {
         adjust: Adjust::default(),
         blur: 0.0,
         clip: None,
+        reveal: None,
         transfer: Transfer::Sdr,
         mask: None,
         shape_mask: None,
@@ -1318,13 +1369,13 @@ mod tests {
         let frame: Quad = [[0.0, 0.0], [100.0, 0.0], [100.0, 200.0], [0.0, 200.0]];
         let near =
             |a: &Quad, b: &Quad| a.iter().zip(b).all(|(p, q)| (p[0] - q[0]).abs() < 1e-3 && (p[1] - q[1]).abs() < 1e-3);
-        let shows = |(corners, opacity, clip): (Quad, f32, Option<[f32; 4]>)| {
+        let shows = |(corners, opacity, clip, _): (Quad, f32, Option<[f32; 4]>, Option<Reveal>)| {
             let rect = clip.unwrap_or([0.0, 0.0, w as f32, h as f32]);
             opacity > 0.0 && rect[2] > rect[0] && rect[3] > rect[1] && intersects_rect(&corners, rect)
         };
         let kinds = [
             Dissolve, FadeBlack, FadeWhite, SlideLeft, SlideUp, ZoomIn, WipeLeft, Blur, SlideRight, SlideDown,
-            WipeRight, WipeUp, WipeDown, ZoomOut, Spin,
+            WipeRight, WipeUp, WipeDown, ZoomOut, Spin, Circle, Split, CrossZoom, WhipLeft, WhipRight, Glitch,
         ];
         for kind in kinds {
             for (p, shown) in [(0.0, false), (1.0, true)] {
@@ -1348,6 +1399,18 @@ mod tests {
         assert_eq!(at(WipeDown, true).2, Some([0.0, 0.0, 100.0, 50.0]));
         assert_eq!(at(ZoomOut, true).0[0], [-37.5, -75.0], "the incoming clip starts larger");
         assert!(at(Spin, false).0[0][0] > 0.0, "the outgoing clip turns");
+        let r = 0.25 * (100f32.hypot(200.0) / 2.0 + 1.0) - 0.5;
+        let e = r + 0.5;
+        assert_eq!(at(Circle, true).2, Some([50.0 - e, 100.0 - e, 50.0 + e, 100.0 + e]), "a circle from the middle");
+        assert_eq!(at(Circle, false).3, Some(Reveal { centre: [50.0, 100.0], radius: r, band: false, outside: true }));
+        assert_eq!(at(Split, true).2, Some([37.25, 0.0, 62.75, 200.0]), "a band down the middle");
+        assert!(at(WhipRight, true).0[0][0] < -90.0, "a whip starts slower than a slide");
+        assert_eq!(at(CrossZoom, true).0, at(ZoomOut, true).0, "the incoming clip of a cross zoom starts larger");
+        let glitch = |p, incoming| transition_geometry(frame, 1.0, Glitch, p, incoming, w, h).1;
+        assert_eq!(
+            [glitch(0.49, false), glitch(0.49, true), glitch(0.5, false), glitch(0.5, true)],
+            [1.0, 0.0, 0.0, 1.0]
+        );
     }
 
     #[test]

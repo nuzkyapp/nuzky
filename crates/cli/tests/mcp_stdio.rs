@@ -5834,7 +5834,9 @@ fn agents_use_nuzkys_own_effects_more_transitions_and_keyframe_curves_over_stdio
     let tools = c.rpc("tools/list", json!({}));
     let schema =
         tools["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == "apply_edits").unwrap().to_string();
-    for name in ["\"easeIn\"", "\"easeOut\"", "\"spin\"", "\"wipeDown\"", "\"zoomOut\""] {
+    for name in
+        ["\"easeIn\"", "\"easeOut\"", "\"spin\"", "\"wipeDown\"", "\"zoomOut\"", "\"crossZoom\"", "\"whipRight\""]
+    {
         assert!(schema.contains(name), "apply_edits names {name}");
     }
     let image = c.dir.join("still.ppm");

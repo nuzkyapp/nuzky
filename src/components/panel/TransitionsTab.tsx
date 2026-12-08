@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Ban, Blend, ChevronsDown, ChevronsLeft, ChevronsRight, ChevronsUp, Droplet, Moon, RotateCw, Sun, Trash2, ZoomIn, ZoomOut, type LucideIcon } from "lucide-react";
+import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Ban, Blend, ChevronsDown, ChevronsLeft, ChevronsRight, ChevronsUp, Circle, Droplet, FastForward, Focus, Moon, Rewind, RotateCw, Sun, Trash2, UnfoldHorizontal, Zap, ZoomIn, ZoomOut, type LucideIcon } from "lucide-react";
 import { LIMITS } from "../../lib/limits";
 import { DEFAULT_TRANSITION_US, TRANSITIONS } from "../../lib/presets";
 import { deleteSelection, editClip, mainClips, transitionTarget, useEditor, type Cut } from "../../lib/store";
@@ -26,6 +26,12 @@ export const TRANSITION_ICONS: Record<TransitionKind, LucideIcon> = {
   wipeDown: ChevronsDown,
   spin: RotateCw,
   blur: Droplet,
+  circle: Circle,
+  split: UnfoldHorizontal,
+  crossZoom: Focus,
+  whipLeft: Rewind,
+  whipRight: FastForward,
+  glitch: Zap,
 };
 
 /** A transition tile plays its transition with this much of each clip around it, so the change reads as one. */

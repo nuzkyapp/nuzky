@@ -491,6 +491,7 @@ fn layer(image: Image, [x, y, w, h]: [f32; 4]) -> Layer {
         adjust: Adjust::default(),
         blur: 0.0,
         clip: None,
+        reveal: None,
         transfer: Transfer::Sdr,
         mask: None,
         shape_mask: None,

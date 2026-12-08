@@ -6,7 +6,7 @@ A straight cut is the default, and most cuts stay straight: a transition tells t
 
 - Time passes or the place changes, such as the next scene or day of a vlog: `dissolve`.
 - A real break, such as a new part: `fadeBlack`.
-- Between parts of a fast, playful video, when the user or the creator's style wants that energy: one slide or zoom kind for the whole video.
+- Between parts of a fast, playful video, when the user or the creator's style wants that energy: one slide, whip, cross zoom or glitch kind for the whole video.
 
 ### Where the cut stays straight
 
