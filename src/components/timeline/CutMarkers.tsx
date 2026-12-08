@@ -3,6 +3,7 @@ import { Plus } from "lucide-react";
 import { TRANSITIONS } from "../../lib/presets";
 import { addTransition, mainClips, mainCuts, openCut, useEditor } from "../../lib/store";
 import { US, formatDuration } from "../../lib/time";
+import { useKeyLabels } from "../../lib/keys";
 import type { Project } from "../../lib/types";
 import { TRANSITION_ICONS } from "../panel/TransitionsTab";
 
@@ -16,6 +17,7 @@ const DOT_ROOM_PX = 24;
  */
 export const CutMarkers = memo(function CutMarkers({ project, zoom, locked }: { project: Project; zoom: number; locked: boolean }) {
   const selected = useEditor((s) => s.cut);
+  const { withKey } = useKeyLabels();
   const cuts = mainCuts(project);
   const clips = mainClips(project);
   const anchor = useRef<HTMLSpanElement>(null);
@@ -68,7 +70,7 @@ export const CutMarkers = memo(function CutMarkers({ project, zoom, locked }: { 
               type="button"
               data-cut={cut.clipId}
               aria-label={t ? `${name} transition, ${formatDuration(t.durationUs)}` : "Add transition"}
-              title={t ? `${name} · ${formatDuration(t.durationUs)}` : locked ? "Add transition: the AI is editing" : "Add transition (Dissolve)"}
+              title={t ? `${name} · ${formatDuration(t.durationUs)}` : locked ? "Add transition: the AI is editing" : withKey("Add a Dissolve", "addTransition")}
               aria-pressed={on}
               aria-disabled={(locked && !t) || undefined}
               onPointerDown={(e) => e.stopPropagation()}

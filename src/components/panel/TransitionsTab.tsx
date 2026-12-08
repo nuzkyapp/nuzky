@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Ban, Blend, ChevronsDown, ChevronsLeft, ChevronsRight, ChevronsUp, Circle, Droplet, FastForward, Focus, Moon, Rewind, RotateCw, Sun, Trash2, UnfoldHorizontal, Zap, ZoomIn, ZoomOut, type LucideIcon } from "lucide-react";
 import { LIMITS } from "../../lib/limits";
@@ -68,7 +68,21 @@ function TransitionEditor({ cut }: { cut: Cut }) {
   const count = useEditor((s) => (s.snap ? mainCuts(s.snap.project).length : 0));
   const blocker = useEditor((s) => (s.snap ? applyToAllBlocker(s.snap.project, cut.clipId) : null));
   const list = useRef<HTMLDivElement>(null);
+  const footer = useRef<HTMLDivElement>(null);
   useEffect(() => list.current?.querySelector('[aria-pressed="true"]')?.scrollIntoView({ block: "nearest" }), [cut.clipId]);
+  // Toasts rise above the footer, so the one Apply shows never covers the button.
+  useLayoutEffect(() => {
+    const el = footer.current;
+    if (!el) return;
+    const lift = () => useEditor.setState({ toastLift: el.offsetHeight });
+    lift();
+    const resized = new ResizeObserver(lift);
+    resized.observe(el);
+    return () => {
+      resized.disconnect();
+      useEditor.setState({ toastLift: 0 });
+    };
+  }, []);
   const revision = useEditor((s) => s.snap?.revision);
   // The cut with the transition, drawn half way through it, where the engine centres it on the cut, and playing it.
   const picture = (kind: TransitionKind): TileSource => ({
@@ -108,7 +122,7 @@ function TransitionEditor({ cut }: { cut: Cut }) {
           ))}
         </PictureGrid>
       </div>
-      <div className="flex shrink-0 flex-col gap-2 border-t border-white/[.1] bg-panel p-3.5">
+      <div ref={footer} className="flex shrink-0 flex-col gap-2 border-t border-white/[.1] bg-panel p-3.5">
         <DurationSlider valueUs={durationUs} maxUs={maxUs} onChange={setDuration} title={cut.transition ? undefined : "Duration for the transition you pick next"} />
         <Button disabled={!!blocker} disabledReason={blocker ?? undefined} onClick={() => void applyTransitionToAll(cut.clipId)}>
           {count === 2 ? "Apply to both cuts" : count > 2 ? `Apply to all ${count} cuts` : "Apply to all cuts"}
