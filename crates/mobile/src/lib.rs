@@ -9,6 +9,7 @@ use std::sync::Mutex;
 use anyhow::{Context, Result, anyhow};
 use serde_json::{Value, json};
 
+mod ai;
 mod jobs;
 mod open;
 mod work;
@@ -72,8 +73,13 @@ fn call(method: &str, args: &Value) -> Result<Value> {
     if method == "setup" {
         return setup(PathBuf::from(text("dataDir")?), PathBuf::from(text("cacheDir")?));
     }
-    if method == "cancel" {
-        return jobs::cancel(&text("id")?);
+    match method {
+        "cancel" => return jobs::cancel(&text("id")?),
+        "chatgptStatus" => return ai::status(args["renew"].as_bool().unwrap_or(false)),
+        "chatgptSignIn" => return ai::sign_in(args["anotherAccount"].as_bool().unwrap_or(false)),
+        "chatgptSignOut" => return ai::sign_out(),
+        "aiModels" => return ai::models(),
+        _ => {}
     }
     let mut guard = APP.lock().unwrap();
     let app = guard.as_mut().context("Call setup first")?;
@@ -116,6 +122,19 @@ fn call(method: &str, args: &Value) -> Result<Value> {
                 "undo" => open.undo(false, args["epoch"].as_str()),
                 "redo" => open.undo(true, args["epoch"].as_str()),
                 "tool" => open.tool(&text("name")?, args["args"].clone()),
+                "aiSend" => ai::send(
+                    &open.host,
+                    &open.path,
+                    ai::Send {
+                        turn: text("turn")?,
+                        text: text("text")?,
+                        model: text("model")?,
+                        effort: args["effort"].as_str().map(str::to_owned),
+                        playhead_us: args["playheadUs"].as_i64(),
+                        selection: serde_json::from_value(args["selection"].clone()).unwrap_or_default(),
+                    },
+                ),
+                "aiStop" => ai::stop(&open.host, args["turn"].as_str()),
                 "view" => open.preview(nuzky_preview::Msg::Resize(int("width")? as u32, int("height")? as u32)),
                 "play" => open.preview(nuzky_preview::Msg::Play),
                 "pause" => open.preview(nuzky_preview::Msg::Pause),

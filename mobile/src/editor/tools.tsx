@@ -1,10 +1,12 @@
-import { Captions, Check, ChevronLeft, Scissors, Trash2, type LucideIcon } from 'lucide-react-native';
+import { Captions, Check, ChevronLeft, Scissors, Sparkles, Trash2, type LucideIcon } from 'lucide-react-native';
 import type { ComponentType, ReactNode } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
+import { AI_EDITING } from '../ai';
 import { edit, message, useEngine } from '../engine';
 import { color, font } from '../theme';
 import type { Clip, Project, Track } from '../types';
+import { AiTool } from './panels/Ai';
 import { CaptionsTool } from './panels/Captions';
 import { openPanel, select, type ClipKind } from './state';
 
@@ -24,7 +26,10 @@ export type ItemTool = {
   Panel?: ComponentType<{ project: Project; item: Item }>;
 };
 
-export const DOCK_TOOLS: DockTool[] = [{ id: 'captions', label: 'Captions', Icon: Captions, Panel: CaptionsTool }];
+export const DOCK_TOOLS: DockTool[] = [
+  { id: 'ai', label: 'AI', Icon: Sparkles, Panel: AiTool },
+  { id: 'captions', label: 'Captions', Icon: Captions, Panel: CaptionsTool },
+];
 
 const playhead = () => useEngine.getState().transport.tUs;
 
@@ -79,7 +84,9 @@ export function ToolPanel({
 /** The selected item's tools, in place of the dock, with a chevron back to the dock. */
 export function ItemToolbar({ item, project, active }: { item: Item; project: Project; active: string | null }) {
   const tools = ITEM_TOOLS.filter((tool) => tool.kinds.includes(item.kind));
+  const locked = useEngine((s) => !!s.snapshot?.openRunLabel);
   const press = (tool: ItemTool) => {
+    if (locked) return useEngine.setState({ error: AI_EDITING });
     if (tool.Panel) return openPanel(active === tool.id ? null : tool.id);
     tool.run?.(item, project).catch((e) => useEngine.setState({ error: message(e) }));
   };
@@ -95,9 +102,10 @@ export function ItemToolbar({ item, project, active }: { item: Item; project: Pr
             <Pressable
               key={tool.id}
               accessibilityRole="button"
-              accessibilityState={{ selected: active === tool.id }}
+              accessibilityState={{ selected: active === tool.id, disabled: locked }}
+              accessibilityHint={locked ? AI_EDITING : undefined}
               onPress={() => press(tool)}
-              style={styles.tool}>
+              style={[styles.tool, locked && styles.locked]}>
               <tool.Icon size={22} color={tint} />
               <Text style={[styles.toolLabel, { color: tool.danger ? color.danger : active === tool.id ? color.accent : color.muted }]}>
                 {tool.label}
@@ -129,4 +137,5 @@ const styles = StyleSheet.create({
   items: { paddingVertical: 4, paddingRight: 6 },
   tool: { width: 56, alignItems: 'center', gap: 5, paddingVertical: 7 },
   toolLabel: { fontFamily: font.medium, fontSize: 11 },
+  locked: { opacity: 0.35 },
 });

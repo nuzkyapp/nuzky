@@ -6,6 +6,8 @@ The shell is Expo with `expo-router` and `@expo/ui`, so the tab bar, bars, the d
 
 On iOS, plugins are compiled out (QuickJS does not build there), and the app starts no MCP server, command-line agents, yt-dlp, updates or Edit from your phone. FFmpeg for iOS is LGPL only, without x264 or x265; export encodes with VideoToolbox.
 
+AI is ChatGPT on the user's plan, as in the desktop's AI panel: `crates/mobile/src/ai.rs` signs in with `crates/chatgpt` and runs the turn in the engine with Nuzky's tools, minus plugins and YouTube. OpenAI's sign-in page opens inside the app (`SignIn` in `NuzkyEngineModule.swift`), so the engine's listener on 127.0.0.1 gets the redirect; the tokens stay in the iOS Keychain and never reach JavaScript.
+
 iOS moves an app's folder when the app is updated or installed again. Projects name their media by full path, so the engine points a project at the current folder when it lists or opens it (`relocate` in `crates/mobile/src/work.rs`).
 
 ## Layout
