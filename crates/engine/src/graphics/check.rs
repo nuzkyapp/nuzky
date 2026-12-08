@@ -214,8 +214,19 @@ fn boxes(n: &LNode, seen: &Seen) -> ([f32; 4], [f32; 4]) {
     (whole, shown)
 }
 
-fn shows(n: &LNode, seen: &Seen) -> bool {
-    seen.opacity >= 0.05 && area(boxes(n, seen).1) > 0.0
+fn shows(n: &LNode, seen: &Seen, t: f64) -> bool {
+    drawn(n, t) && seen.opacity >= 0.05 && area(boxes(n, seen).1) > 0.0
+}
+
+/// Whether a shape's `trim` leaves any of it to draw at `t`: a path that draws itself shows nothing before it starts.
+fn drawn(n: &LNode, t: f64) -> bool {
+    match &n.content {
+        Content::Shape(shape) if shape.fill.is_none() => {
+            let (start, end) = n.motion.trim(t);
+            (end - start) * shape.total >= 0.05
+        }
+        _ => true,
+    }
 }
 
 /// Every keyframe of the node's own motion, as tracks with what each one changes and how much counts as a change.
@@ -488,11 +499,11 @@ impl Graphic<'_> {
                         let (whole, shown) = boxes(n, &s);
                         top > 0.0 && s.opacity >= 0.9 * top && area(shown) >= 0.98 * area(whole)
                     });
-                    plate && !inside.iter().any(|c| w[c.index].is_some_and(|s| shows(c, &s)))
+                    plate && !inside.iter().any(|c| w[c.index].is_some_and(|s| shows(c, &s, t)))
                 };
                 let mut content = |t: f64| {
                     let w = self.walk(t);
-                    inside.iter().any(|c| w[c.index].is_some_and(|s| shows(c, &s)))
+                    inside.iter().any(|c| w[c.index].is_some_and(|s| shows(c, &s, t)))
                 };
                 let (_, full) = span_of(&moments, &mut whole);
                 let (_, first) = span_of(&moments, &mut content);
@@ -558,7 +569,9 @@ impl Graphic<'_> {
     }
 
     fn motion_findings(&self, n: &LNode, found: &mut impl FnMut(&'static str, &LNode, f64, String)) {
-        let visible = |t: f64| self.walk(t)[n.index].is_some_and(|s| s.opacity >= 0.5 && area(boxes(n, &s).1) > 0.0);
+        let visible = |t: f64| {
+            drawn(n, t) && self.walk(t)[n.index].is_some_and(|s| s.opacity >= 0.5 && area(boxes(n, &s).1) > 0.0)
+        };
         let mut quick: Vec<(f64, f64, Vec<&'static str>)> = Vec::new();
         for (name, tr, min) in tracks(n) {
             for w in tr.keys.windows(2) {
