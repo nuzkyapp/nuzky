@@ -190,6 +190,12 @@ fn pump(rx: Receiver<SessionEvent>, host: Weak<Host>, engine: Arc<Engine>, share
                 }
                 SessionEvent::Job { id, kind, status, progress, error } => {
                     let done = status != "running";
+                    if done {
+                        log::info!(
+                            "agent:{id} {kind} {status}{}",
+                            error.as_deref().map(|e| format!(": {e}")).unwrap_or_default()
+                        );
+                    }
                     emit(
                         "job",
                         &json!({
