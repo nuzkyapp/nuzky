@@ -1066,7 +1066,12 @@ impl Gpu {
             log::info!("Opening the GPU {adapter_name}{driver}");
         }
         let (device, queue) = pollster::block_on(
-            adapter.request_device(&wgpu::DeviceDescriptor { label: Some("nuzky"), ..Default::default() }),
+            // The default limits, lowered to what the GPU has where it has less, as the iOS Simulator's Metal does.
+            adapter.request_device(&wgpu::DeviceDescriptor {
+                label: Some("nuzky"),
+                required_limits: wgpu::Limits::default().or_worse_values_from(&adapter.limits()),
+                ..Default::default()
+            }),
         )
         .context("Cannot open GPU device")?;
         let errors = Arc::new(Mutex::new(Vec::new()));

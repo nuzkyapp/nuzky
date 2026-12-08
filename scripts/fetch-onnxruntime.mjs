@@ -3,7 +3,9 @@
 // linking it, into the build dependencies directory: Microsoft's NuGet package, which carries the
 // library for every system, is checked against its pinned SHA-256 and only this system's library and
 // the licence notices are kept. Prints the library's path. Debug builds find it there;
-// scripts/build-bundles.mjs puts it in the installers.
+// scripts/build-bundles.mjs puts it in the installers. With `ios` it keeps the package's static framework for iOS
+// instead, which scripts/ios/build-engine.sh links into the phone app's engine, and prints the framework's path.
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
@@ -23,6 +25,7 @@ const LIBRARIES = {
   'darwin-arm64': ['runtimes/osx-arm64/native/libonnxruntime.dylib', 'libonnxruntime.1.dylib'],
   'win32-x64': ['runtimes/win-x64/native/onnxruntime.dll', 'onnxruntime.dll'],
 };
+const IOS_FRAMEWORK = 'runtimes/ios/native/onnxruntime.xcframework.zip';
 const NOTICES = ['LICENSE', 'ThirdPartyNotices.txt'];
 
 /** The same directory the setup scripts keep build dependencies in. */
@@ -61,16 +64,8 @@ function unzip(zip, names) {
   return found;
 }
 
-/** Returns `{dir, url, sha256, library, notices}`; downloads only when the checked copy is missing. */
-export async function fetchOnnxRuntime() {
-  const library = LIBRARIES[`${process.platform}-${process.arch}`];
-  if (!library) throw new Error(`No ONNX Runtime build is pinned for ${process.platform}-${process.arch}.`);
-  const deps = depsDir();
-  const dir = path.join(deps, `onnxruntime-${VERSION}`);
-  const result = {
-    dir, url: URL, sha256: SHA256, library: path.join(dir, library[1]), notices: NOTICES.map((n) => path.join(dir, n)),
-  };
-  if (existsSync(path.join(dir, '.ready'))) return result;
+/** The package, checked against its SHA-256; downloads only when the checked copy is missing. */
+async function fetchPackage(deps) {
   mkdirSync(deps, { recursive: true });
   const archive = path.join(deps, PACKAGE);
   let zip = existsSync(archive) ? readFileSync(archive) : null;
@@ -83,12 +78,19 @@ export async function fetchOnnxRuntime() {
     writeFileSync(`${archive}.part`, zip);
     renameSync(`${archive}.part`, archive);
   }
-  const members = unzip(zip, [library[0], ...NOTICES]);
+  return zip;
+}
+
+/** Fills `dir` with what `write(out, members)` puts there from the package's `names`, unless it is there already. */
+async function extract(dir, names, write) {
+  if (existsSync(path.join(dir, '.ready'))) return;
+  const deps = path.dirname(dir);
+  const members = unzip(await fetchPackage(deps), [...names, ...NOTICES]);
   const stage = mkdtempSync(path.join(deps, 'onnxruntime-stage-'));
   try {
     const out = path.join(stage, 'out');
     mkdirSync(out);
-    writeFileSync(path.join(out, library[1]), members.get(library[0]), { mode: 0o755 });
+    write(out, members);
     for (const notice of NOTICES) writeFileSync(path.join(out, notice), members.get(notice));
     writeFileSync(path.join(out, '.ready'), `${PACKAGE} ${SHA256}\n`);
     rmSync(dir, { recursive: true, force: true });
@@ -96,9 +98,35 @@ export async function fetchOnnxRuntime() {
   } finally {
     rmSync(stage, { recursive: true, force: true });
   }
-  return result;
+}
+
+/** Returns `{dir, url, sha256, library, notices}`; downloads only when the checked copy is missing. */
+export async function fetchOnnxRuntime() {
+  const library = LIBRARIES[`${process.platform}-${process.arch}`];
+  if (!library) throw new Error(`No ONNX Runtime build is pinned for ${process.platform}-${process.arch}.`);
+  const dir = path.join(depsDir(), `onnxruntime-${VERSION}`);
+  await extract(dir, [library[0]], (out, members) =>
+    writeFileSync(path.join(out, library[1]), members.get(library[0]), { mode: 0o755 }));
+  return {
+    dir, url: URL, sha256: SHA256, library: path.join(dir, library[1]), notices: NOTICES.map((n) => path.join(dir, n)),
+  };
+}
+
+/**
+ * The static framework for iOS and the simulator, from the same package. Returns `{dir, framework, notices}`. Only
+ * on a Mac, which has the `unzip` that unpacks the framework.
+ */
+export async function fetchOnnxRuntimeIos() {
+  const dir = path.join(depsDir(), `onnxruntime-ios-${VERSION}`);
+  await extract(dir, [IOS_FRAMEWORK], (out, members) => {
+    const packed = path.join(out, 'framework.zip');
+    writeFileSync(packed, members.get(IOS_FRAMEWORK));
+    execFileSync('unzip', ['-q', packed, '-d', out]);
+    rmSync(packed);
+  });
+  return { dir, framework: path.join(dir, 'onnxruntime.xcframework'), notices: NOTICES.map((n) => path.join(dir, n)) };
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  console.log((await fetchOnnxRuntime()).library);
+  console.log(process.argv[2] === 'ios' ? (await fetchOnnxRuntimeIos()).framework : (await fetchOnnxRuntime()).library);
 }

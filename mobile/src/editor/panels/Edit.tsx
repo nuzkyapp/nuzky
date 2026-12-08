@@ -1,0 +1,260 @@
+import {
+  AudioWaveform,
+  Proportions,
+  Scissors,
+  SquareDashedMousePointer,
+  TextCursorInput,
+  Trash2,
+  ZoomIn,
+  type LucideIcon,
+} from 'lucide-react-native';
+import { useState } from 'react';
+import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+
+import { acceptSnapshot, call, edit, message, useEngine } from '../../engine';
+import { Glass } from '../../Glass';
+import { color, font, liquidGlass } from '../../theme';
+import type { Project, Snapshot } from '../../types';
+import { mainClips, openPanel, select, useEditor, useEditorWidth, useLock, type Item } from '../state';
+import { ToolPanel } from '../ToolPanel';
+
+export const PAUSE_US = 500_000;
+
+export type TranscriptView = {
+  key: string;
+  words: { startUs: number; endUs: number; text: string }[];
+  pauses: { startUs: number; endUs: number; gapUs: number }[];
+  untranscribed: string[];
+};
+
+type Cut = { snapshot: Snapshot; startUs: number; removedUs: number };
+
+export const seconds = (us: number) => `${(us / 1e6).toFixed(1)} s`;
+
+/** Cuts words or pauses as one undo step and puts the playhead where what followed them now starts. */
+export async function cutSpeech(method: 'cutWords' | 'removePauses', args: object) {
+  const epoch = useEngine.getState().snapshot?.sessionEpoch;
+  const done = await call<Cut>(method, { ...args, epoch });
+  acceptSnapshot(done.snapshot);
+  useEngine.setState((s) => ({ transport: { ...s.transport, tUs: done.startUs } }));
+  call('seek', { tUs: done.startUs }).catch(() => {});
+  return done;
+}
+
+export async function removePauses(view: TranscriptView) {
+  const done = await cutSpeech('removePauses', { key: view.key, pauseUs: PAUSE_US });
+  return `Removed ${view.pauses.length} ${view.pauses.length === 1 ? 'pause' : 'pauses'} · ${seconds(done.removedUs)}`;
+}
+
+const playhead = () => Math.round(useEngine.getState().transport.tUs);
+
+async function splitHere(project: Project) {
+  const at = playhead();
+  const frame = 1e6 / project.canvas.fps;
+  const clip = mainClips(project).find((c) => at > c.startUs + frame && at < c.startUs + c.durationUs - frame);
+  if (!clip) throw new Error('Move the playhead over a clip to split it.');
+  await edit([{ type: 'splitClip', clipId: clip.id, atUs: at }]);
+}
+
+async function pauses() {
+  const view = await call<TranscriptView>('transcript', { pauseUs: PAUSE_US });
+  if (view.untranscribed.length > 0 || view.words.length === 0) throw new Error('Make captions first, so Nuzky knows the words.');
+  if (view.pauses.length === 0) return 'No pauses longer than 0.5 s';
+  return removePauses(view);
+}
+
+async function autoZoom() {
+  const epoch = useEngine.getState().snapshot?.sessionEpoch;
+  const done = await call<{ snapshot: Snapshot; zooms: number }>('autoZoom', { epoch });
+  acceptSnapshot(done.snapshot);
+  if (done.zooms === 0) return 'No sentence stands out enough for a zoom';
+  return `Added ${done.zooms} ${done.zooms === 1 ? 'zoom' : 'zooms'}`;
+}
+
+export function EditTool({ project }: { project: Project }) {
+  const half = (useEditorWidth() - 24 - 32 - 10) / 2;
+  const lock = useLock();
+  const [busy, setBusy] = useState<string | null>(null);
+  const [said, setSaid] = useState<string | null>(null);
+  const run = (id: string, work: () => Promise<string | void>) => async () => {
+    if (lock) return useEngine.setState({ error: lock });
+    setBusy(id);
+    try {
+      setSaid((await work()) || null);
+    } catch (e) {
+      useEngine.setState({ error: message(e) });
+    } finally {
+      setBusy(null);
+    }
+  };
+  const actions: { id: string; label: string; Icon: LucideIcon; onPress: () => void }[] = [
+    { id: 'split', label: 'Split here', Icon: Scissors, onPress: run('split', () => splitHere(project)) },
+    { id: 'pauses', label: 'Remove pauses', Icon: AudioWaveform, onPress: run('pauses', pauses) },
+    { id: 'zoom', label: 'Auto zoom', Icon: ZoomIn, onPress: run('zoom', autoZoom) },
+    {
+      id: 'select',
+      label: 'Select clips',
+      Icon: SquareDashedMousePointer,
+      onPress: () => (lock ? useEngine.setState({ error: lock }) : useEditor.setState({ picked: [], panel: null, selection: null })),
+    },
+  ];
+
+  return (
+    <ToolPanel title="Edit" detail={said ?? 'Whole video'} dock>
+      <View style={styles.entries}>
+        <Pressable accessibilityRole="button" onPress={() => openPanel('transcript')} style={[styles.entry, { width: half }]}>
+          <View style={styles.entryIcon}>
+            <TextCursorInput size={18} color={color.accent} />
+          </View>
+          <View style={styles.entryText}>
+            <Text style={styles.entryTitle}>Transcript</Text>
+            <Text style={styles.entryDetail}>Cut by deleting words</Text>
+          </View>
+        </Pressable>
+        <Pressable accessibilityRole="button" onPress={() => openPanel('format')} style={[styles.entry, { width: half }]}>
+          <View style={styles.entryIcon}>
+            <Proportions size={18} color={color.accent} />
+          </View>
+          <View style={styles.entryText}>
+            <Text style={styles.entryTitle}>Format</Text>
+            <Text style={styles.entryDetail}>{formatName(project)}</Text>
+          </View>
+        </Pressable>
+      </View>
+      <View style={styles.actions}>
+        {actions.map(({ id, label, Icon, onPress }) => (
+          <Pressable
+            key={id}
+            accessibilityRole="button"
+            accessibilityState={{ disabled: !!lock || !!busy, busy: busy === id }}
+            disabled={!!busy}
+            onPress={onPress}
+            style={[styles.action, lock && styles.off]}>
+            <View style={styles.actionIcon}>
+              {busy === id ? <ActivityIndicator color={color.fg} /> : <Icon size={20} color={color.fg} />}
+            </View>
+            <Text numberOfLines={1} style={styles.actionLabel}>
+              {label}
+            </Text>
+          </Pressable>
+        ))}
+      </View>
+    </ToolPanel>
+  );
+}
+
+/** What is selected and how long it is, with a red action: Delete for clips, Cut for words. */
+export function SelectionBar({
+  title,
+  detail,
+  action,
+  Icon,
+  onAction,
+  onDone,
+}: {
+  title: string;
+  detail?: string;
+  action?: string;
+  Icon: LucideIcon;
+  onAction: () => void;
+  onDone?: () => void;
+}) {
+  const insets = useSafeAreaInsets();
+  const lock = useLock();
+  const content = (
+    <View style={[styles.pick, liquidGlass && styles.pickGlass]}>
+      <View style={styles.pickInfo}>
+        <Text style={styles.pickCount}>{title}</Text>
+        {!!detail && <Text style={styles.pickLength}>{detail}</Text>}
+      </View>
+      {action && (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityState={{ disabled: !!lock }}
+          onPress={() => (lock ? useEngine.setState({ error: lock }) : onAction())}
+          style={[styles.delete, lock && styles.off]}>
+          <Icon size={16} color={color.danger} />
+          <Text style={styles.deleteLabel}>{action}</Text>
+        </Pressable>
+      )}
+      {onDone && (
+        <Pressable accessibilityRole="button" onPress={onDone} style={styles.check}>
+          <Text style={styles.checkLabel}>Done</Text>
+        </Pressable>
+      )}
+    </View>
+  );
+  if (liquidGlass) {
+    return (
+      <Glass radius={30} fill style={[styles.floating, { bottom: Math.max(insets.bottom - 8, 12) }]}>
+        {content}
+      </Glass>
+    );
+  }
+  return <View style={[styles.solid, { paddingBottom: Math.max(insets.bottom, 10) }]}>{content}</View>;
+}
+
+/** Clips picked with Select clips, how long they are together, and Delete; Done stops picking. */
+export function PickBar({ project }: { project: Project }) {
+  const picked = useEditor((s) => s.picked) ?? [];
+  const clips = project.tracks.flatMap((t) => t.clips).filter((c) => picked.includes(c.id));
+  const remove = () =>
+    edit([{ type: 'deleteClips', clipIds: clips.map((c) => c.id) }])
+      .then(() => useEditor.setState({ picked: [] }))
+      .catch((e) => useEngine.setState({ error: message(e) }));
+  return (
+    <SelectionBar
+      title={clips.length === 0 ? 'Tap clips to select them' : `${clips.length} ${clips.length === 1 ? 'clip' : 'clips'} selected`}
+      detail={clips.length > 0 ? seconds(clips.reduce((sum, c) => sum + c.durationUs, 0)) : undefined}
+      action={clips.length > 0 ? 'Delete' : undefined}
+      Icon={Trash2}
+      onAction={remove}
+      onDone={() => select(null)}
+    />
+  );
+}
+
+const styles = StyleSheet.create({
+  entries: { flexDirection: 'row', gap: 10 },
+  entry: { backgroundColor: color.raised, borderRadius: 14, padding: 14, gap: 10 },
+  entryIcon: { width: 34, height: 34, borderRadius: 10, backgroundColor: '#2997ff26', alignItems: 'center', justifyContent: 'center' },
+  entryText: { gap: 2 },
+  entryTitle: { color: color.fg, fontFamily: font.semibold, fontSize: 15 },
+  entryDetail: { color: color.muted, fontFamily: font.regular, fontSize: 12 },
+  actions: { flexDirection: 'row', justifyContent: 'space-between', paddingBottom: 4 },
+  action: { width: 88, alignItems: 'center', gap: 6 },
+  actionIcon: { width: 48, height: 48, borderRadius: 24, backgroundColor: color.raised, alignItems: 'center', justifyContent: 'center' },
+  actionLabel: { color: color.muted, fontFamily: font.medium, fontSize: 11 },
+  off: { opacity: 0.4 },
+  floating: { position: 'absolute', left: 12, right: 12 },
+  solid: { backgroundColor: color.panel, borderTopColor: color.hairline, borderTopWidth: 1 },
+  pick: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 10, paddingHorizontal: 16 },
+  pickGlass: { paddingHorizontal: 18 },
+  pickInfo: { flex: 1, gap: 1 },
+  pickCount: { color: color.fg, fontFamily: font.semibold, fontSize: 13 },
+  pickLength: { color: color.muted, fontFamily: font.regular, fontSize: 12 },
+  delete: {
+    height: 40,
+    borderRadius: 20,
+    paddingHorizontal: 14,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: '#ff453a26',
+  },
+  deleteLabel: { color: color.danger, fontFamily: font.semibold, fontSize: 13 },
+  check: { height: 40, borderRadius: 20, paddingHorizontal: 14, justifyContent: 'center', backgroundColor: color.raised },
+  checkLabel: { color: color.fg, fontFamily: font.semibold, fontSize: 13 },
+});
+
+const formatName = ({ canvas }: Project) => {
+  const r = canvas.width / canvas.height;
+  const known = [
+    ['9:16', 9 / 16],
+    ['16:9', 16 / 9],
+    ['1:1', 1],
+    ['4:5', 4 / 5],
+  ] as const;
+  return known.find(([, v]) => Math.abs(r - v) < 0.02)?.[0] ?? `${canvas.width}×${canvas.height}`;
+};

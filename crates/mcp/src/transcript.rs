@@ -181,6 +181,21 @@ pub fn recognise(
     recognise_with(store, asset, cache, model, (model_path, vad), language, cancel, stage, &source)
 }
 
+/// [`recognise`] keeping Whisper's own word times, without the word timing model.
+#[allow(clippy::too_many_arguments)]
+pub fn recognise_estimated(
+    store: &TranscriptStore,
+    asset: &Asset,
+    cache: &Path,
+    model: &str,
+    (model_path, vad): &(PathBuf, PathBuf),
+    language: &str,
+    cancel: &AtomicBool,
+    stage: impl FnMut(Stage),
+) -> Result<Record> {
+    recognise_with(store, asset, cache, model, (model_path, vad), language, cancel, stage, &|_, _| Ok(None))
+}
+
 type AlignerSource<'a> = dyn Fn(&str, &mut dyn FnMut(Stage)) -> Result<Option<(nuzky_analysis::Aligner, &'static nuzky_analysis::AlignModel)>>
     + 'a;
 

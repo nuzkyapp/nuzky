@@ -36,7 +36,7 @@ whisper-rs = { version = "0.16.0", features = ["dynamic-backends"] }
 whisper-rs-sys = "0.15.0"
 
 # Speech recognition on the GPU through Metal. whisper.cpp embeds its shaders in the binary.
-[target.'cfg(target_os = "macos")'.dependencies]
+[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
 whisper-rs = { version = "0.16.0", features = ["metal"] }
 
 [[bin]]

@@ -1,5 +1,7 @@
 use std::path::Path;
 
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
 use anyhow::{Context, Result, ensure};
 use nuzky_engine::model::Asset;
 pub use nuzky_engine::speech::Word;
@@ -48,17 +50,18 @@ pub unsafe fn keep_vulkan_fp32() {
 /// whisper.cpp lists a Metal device even without one and then crashes allocating the model there, before the CPU
 /// retry.
 pub fn use_gpu() -> bool {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     {
         #[link(name = "Metal", kind = "framework")]
         unsafe extern "C" {
             fn MTLCreateSystemDefaultDevice() -> *mut std::ffi::c_void;
         }
         static METAL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        // The iOS Simulator's Metal lacks what whisper.cpp's kernels use, and the app dies compiling them there.
         // SAFETY: takes no arguments; the default device stays alive for the process, as in whisper.cpp.
-        *METAL.get_or_init(|| !unsafe { MTLCreateSystemDefaultDevice() }.is_null())
+        *METAL.get_or_init(|| !cfg!(target_abi = "sim") && !unsafe { MTLCreateSystemDefaultDevice() }.is_null())
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
     {
         use whisper_rs::whisper_rs_sys as sys;
         static GPU: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -175,13 +178,20 @@ pub fn transcribe_with_regions(
         let (speech, _) = compact_audio(audio, &enough.collect::<Vec<_>>());
         // Its own state: recognising on the detecting one marked the first region as no speech.
         let mut detect = context.create_state().context("Creating speech recognition state")?;
-        // Without the names, which are often English and would pull a Czech take towards English.
-        let mut params = recognition_params("auto", &[]);
-        params.set_detect_language(true);
-        let abort: &dyn Fn() -> bool = &cancelled;
-        // SAFETY: `abort` outlives `full`, which calls the callback only while it runs.
-        unsafe { stop_on(&mut params, &abort) };
-        detect.full(params, &speech).map_err(|error| stopped(error, &cancelled, "Detecting the spoken language"))?;
+        loop {
+            wait_while_held(&cancelled)?;
+            let holds = HOLDS.load(Ordering::Acquire);
+            // Without the names, which are often English and would pull a Czech take towards English.
+            let mut params = recognition_params("auto", &[]);
+            params.set_detect_language(true);
+            let abort: &dyn Fn() -> bool = &cancelled;
+            // SAFETY: `abort` outlives `full`, which calls the callback only while it runs.
+            unsafe { stop_on(&mut params, &abort) };
+            match detect.full(params, &speech) {
+                Err(_) if !cancelled() && HOLDS.load(Ordering::Acquire) != holds => continue,
+                result => break result.map_err(|error| stopped(error, &cancelled, "Detecting the spoken language"))?,
+            };
+        }
         transcript.language =
             whisper_rs::get_lang_str(detect.full_lang_id_from_state()).context("Missing detected language")?.into();
         check()?;
@@ -194,18 +204,27 @@ pub fn transcribe_with_regions(
     for &region in &regions {
         check()?;
         let (compact, mapping) = compact_audio(audio, &[region]);
-        let mut params = recognition_params(&transcript.language, &hint);
-        let abort: &dyn Fn() -> bool = &cancelled;
-        // SAFETY: `abort` outlives `full`, which calls the callback only while it runs.
-        unsafe { stop_on(&mut params, &abort) };
         // A long region without a pause would otherwise report nothing until it is done.
         let length = region.1 - region.0;
         let mut within =
             |percent: i32| progress((done + length * percent.clamp(0, 100) as usize / 100) as f32 / total as f32);
         let mut within: &mut dyn FnMut(i32) = &mut within;
-        // SAFETY: `within` outlives `full`, which calls the callback only while it runs.
-        unsafe { report_on(&mut params, &mut within) };
-        state.full(params, &compact).map_err(|error| stopped(error, &cancelled, "Recognising speech region"))?;
+        loop {
+            wait_while_held(&cancelled)?;
+            let holds = HOLDS.load(Ordering::Acquire);
+            let mut params = recognition_params(&transcript.language, &hint);
+            let abort: &dyn Fn() -> bool = &cancelled;
+            // SAFETY: `abort` and `within` outlive `full`, which calls the callbacks only while it runs.
+            unsafe {
+                stop_on(&mut params, &abort);
+                report_on(&mut params, &mut within);
+            }
+            match state.full(params, &compact) {
+                // The GPU was taken away meanwhile, so the region is recognised again once it is back.
+                Err(_) if !cancelled() && HOLDS.load(Ordering::Acquire) != holds => continue,
+                result => break result.map_err(|error| stopped(error, &cancelled, "Recognising speech region"))?,
+            };
+        }
         check()?;
         transcript.language =
             whisper_rs::get_lang_str(state.full_lang_id_from_state()).context("Missing detected language")?.into();
@@ -300,6 +319,26 @@ unsafe fn report_on(params: &mut FullParams<'_, '_>, progress: &mut &mut dyn FnM
 }
 
 /// A recognition stopped by the abort callback is a cancellation, not a model failure.
+static HELD: AtomicBool = AtomicBool::new(false);
+static HOLDS: AtomicU64 = AtomicU64::new(0);
+
+/// Tells recognition that the process may not use the GPU for now, as an iPhone app in the background: it waits
+/// between speech regions until it is told so again with `false`, and recognises again a region that failed meanwhile.
+pub fn hold_recognition(on: bool) {
+    if on {
+        HOLDS.fetch_add(1, Ordering::AcqRel);
+    }
+    HELD.store(on, Ordering::Release);
+}
+
+fn wait_while_held(cancelled: &impl Fn() -> bool) -> Result<()> {
+    while HELD.load(Ordering::Acquire) {
+        ensure!(!cancelled(), "CANCELLED: transcription cancelled");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    Ok(())
+}
+
 fn stopped(error: whisper_rs::WhisperError, cancelled: &impl Fn() -> bool, doing: &'static str) -> anyhow::Error {
     if cancelled() {
         anyhow::anyhow!("CANCELLED: transcription cancelled")

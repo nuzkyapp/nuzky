@@ -3923,12 +3923,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "nuzky-mobile"
+version = "0.1.16-alpha"
+dependencies = [
+ "anyhow",
+ "libc",
+ "log",
+ "nuzky-agent",
+ "nuzky-analysis",
+ "nuzky-chatgpt",
+ "nuzky-engine",
+ "nuzky-mcp",
+ "nuzky-preview",
+ "nuzky-session",
+ "nuzky-vision",
+ "png 0.18.1",
+ "serde_json",
+]
+
+[[package]]
 name = "nuzky-oauth"
 version = "0.1.16-alpha"
 dependencies = [
  "anyhow",
+ "apple-native-keyring-store",
  "base64 0.23.1",
  "keyring",
+ "keyring-core",
  "log",
  "ring",
  "serde",

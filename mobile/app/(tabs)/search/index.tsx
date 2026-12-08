@@ -1,0 +1,53 @@
+import { Stack, useRouter } from 'expo-router';
+import { useState } from 'react';
+import { FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
+
+import { message, openProject, useEngine } from '../../../src/engine';
+import { color, font, time } from '../../../src/theme';
+
+export default function Search() {
+  const router = useRouter();
+  const projects = useEngine((s) => s.projects) ?? [];
+  const [text, setText] = useState('');
+  const found = projects.filter((p) => p.name.toLowerCase().includes(text.trim().toLowerCase()));
+
+  const open = (path: string) =>
+    openProject(path)
+      .then(() => router.push('/editor'))
+      .catch((e) => useEngine.setState({ error: message(e) }));
+
+  return (
+    <>
+      <Stack.Screen
+        options={{
+          headerSearchBarOptions: { placeholder: 'Projects', onChangeText: (e) => setText(e.nativeEvent.text), hideWhenScrolling: false },
+        }}
+      />
+      <FlatList
+        contentInsetAdjustmentBehavior="automatic"
+        style={styles.list}
+        data={found}
+        keyExtractor={(p) => p.path}
+        ListEmptyComponent={<Text style={styles.empty}>{projects.length ? 'No project has that name.' : 'No projects yet.'}</Text>}
+        renderItem={({ item }) => (
+          <Pressable accessibilityRole="button" onPress={() => open(item.path)} style={styles.row}>
+            <Text numberOfLines={1} style={styles.name}>
+              {item.name}
+            </Text>
+            <Text style={styles.detail}>{time(item.durationUs)}</Text>
+          </Pressable>
+        )}
+        ItemSeparatorComponent={() => <View style={styles.divider} />}
+      />
+    </>
+  );
+}
+
+const styles = StyleSheet.create({
+  list: { flex: 1, backgroundColor: color.bg },
+  row: { height: 52, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 16 },
+  name: { flex: 1, color: color.fg, fontFamily: font.regular, fontSize: 16 },
+  detail: { color: color.muted, fontFamily: font.regular, fontSize: 14 },
+  divider: { height: StyleSheet.hairlineWidth, backgroundColor: '#ffffff17', marginLeft: 16 },
+  empty: { color: color.muted, fontFamily: font.regular, fontSize: 15, textAlign: 'center', marginTop: 40 },
+});

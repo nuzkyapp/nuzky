@@ -32,8 +32,8 @@ pub use retakes::{Attempt, Filler, RetakeGroup, Retakes, Review, retakes, token 
 pub use scenes::{SceneCut, SceneParams, picture_difference, scene_cuts, scene_cuts_cancellable, scene_cuts_in};
 pub use spectrum::{Hum, Spectrum, Tone, spectrum};
 pub use speech::{
-    AudioSource, Segment, Transcript, Word, keep_vulkan_fp32, transcribe_with_regions, transcribe_words,
-    transcribe_words_cancellable, use_gpu,
+    AudioSource, Segment, Transcript, Word, hold_recognition, keep_vulkan_fp32, transcribe_with_regions,
+    transcribe_words, transcribe_words_cancellable, use_gpu,
 };
 
 use serde::{Deserialize, Serialize};
