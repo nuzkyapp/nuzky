@@ -1,10 +1,10 @@
 import { useFocusEffect, useRouter } from 'expo-router';
-import { Captions, Film, HardDrive, Images, WifiOff } from 'lucide-react-native';
+import { Captions, Compass, Film, HardDrive, Images, Info, WifiOff } from 'lucide-react-native';
 import { useCallback, useState } from 'react';
 import { ActionSheetIOS, Alert, Platform, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { call } from '../../src/engine';
+import { call, message, openProject, useEngine } from '../../src/engine';
 import { choiceLabel, modelReady, refreshModels, useModels } from '../../src/models';
 import { setSettings, useOnline, useSettings } from '../../src/settings';
 import { color, font } from '../../src/theme';
@@ -20,6 +20,13 @@ export default function Settings() {
   const speech = useModels((s) => s.speech);
   const { online } = useOnline();
   const [cache, setCache] = useState<number | null>(null);
+  const version = useEngine((s) => s.version);
+
+  const tour = () =>
+    call<string>('sampleProject')
+      .then(openProject)
+      .then(() => router.push('/editor'))
+      .catch((e) => useEngine.setState({ error: message(e) }));
 
   useFocusEffect(
     useCallback(() => {
@@ -92,6 +99,10 @@ export default function Settings() {
             label="Save to album"
             toggle={{ value: settings.saveToAlbum, onChange: (saveToAlbum) => setSettings({ saveToAlbum }) }}
           />
+        </Group>
+        <Group>
+          <Row Icon={Compass} label="Take the tour" onPress={tour} />
+          <Row Icon={Info} label="Version" value={version} />
         </Group>
       </ScrollView>
     </SafeAreaView>

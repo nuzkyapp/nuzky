@@ -17,6 +17,7 @@ type Transport = { tUs: number; playing: boolean };
 
 type EngineState = {
   ready: boolean;
+  version: string;
   error: string | null;
   snapshot: Snapshot | null;
   transport: Transport;
@@ -28,6 +29,7 @@ type EngineState = {
 
 export const useEngine = create<EngineState>(() => ({
   ready: false,
+  version: '',
   error: null,
   snapshot: null,
   transport: { tUs: 0, playing: false },
@@ -58,8 +60,8 @@ export async function startEngine() {
       }
     }
   });
-  await call('setup', { dataDir: dataDir(), cacheDir: cacheDir() });
-  set({ ready: true });
+  const { version } = await call<{ version: string }>('setup', { dataDir: dataDir(), cacheDir: cacheDir() });
+  set({ ready: true, version });
 }
 
 function acceptSnapshot(snapshot: Snapshot) {

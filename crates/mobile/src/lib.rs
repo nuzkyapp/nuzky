@@ -171,7 +171,7 @@ fn setup(data: PathBuf, cache: PathBuf) -> Result<Value> {
     if app.is_none() {
         *app = Some(App { cache, open: None });
     }
-    Ok(json!({ "dataDir": data }))
+    Ok(json!({ "dataDir": data, "version": env!("CARGO_PKG_VERSION") }))
 }
 
 struct FileLog(Mutex<std::fs::File>);

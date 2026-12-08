@@ -117,11 +117,14 @@ fn write_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<()> {
 
 /// Makes a project of `media` in Nuzky's projects folder, in `format` (`9:16`, `16:9`, `1:1` or `original`).
 pub fn create(media: &[PathBuf], format: &str) -> Result<PathBuf> {
-    ensure!(!media.is_empty(), "Choose a video or a photo");
     let assets = media.iter().map(|path| nuzky_engine::media::probe(path, new_id())).collect::<Result<Vec<Asset>>>()?;
-    let name = media[0].file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Untitled".into());
+    let name = media
+        .first()
+        .and_then(|m| m.file_stem())
+        .map_or_else(|| "Untitled".into(), |s| s.to_string_lossy().into_owned());
     let mut project = store::project_from_media(&name, assets)?;
     let canvas = match format {
+        "9:16" | "original" if media.is_empty() => Some((1080, 1920)),
         "9:16" => Some((1080, 1920)),
         "16:9" => Some((1920, 1080)),
         "1:1" => Some((1080, 1080)),

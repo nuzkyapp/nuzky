@@ -46,7 +46,7 @@ export default function Setup() {
 
   return (
     <View style={styles.screen}>
-      <ScrollView contentContainerStyle={[styles.content, { paddingTop: insets.top + 24, paddingBottom: insets.bottom + 16 }]}>
+      <ScrollView contentContainerStyle={[styles.content, { paddingTop: insets.top + 24, paddingBottom: insets.bottom }]}>
         <View style={styles.header}>
           <Text style={styles.count}>{ready ? '1 of 1 done' : '0 of 1 done'}</Text>
           <Text style={styles.title}>Get Nuzky ready</Text>
@@ -63,7 +63,7 @@ export default function Setup() {
                 {describe(speechModel, exactTiming)} · {megabytes(choiceBytes(speech, speechModel, exactTiming))}
               </Text>
             </View>
-            {!running && !ready && (
+            {!running && (
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="Change the captions model"

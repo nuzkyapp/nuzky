@@ -74,6 +74,7 @@ export default function Editor() {
 
   if (!project || !snapshot) return <View style={styles.screen} />;
 
+  const wide = project.canvas.width > project.canvas.height;
   const durationUs = projectDuration(project);
   const thumbs: string[] = thumbsJob?.done && thumbsJob.result ? thumbsJob.result.map((p: string) => `file://${p}`) : [];
   const dockBottom = liquidGlass ? Math.max(insets.bottom - 8, 12) : 0;
@@ -129,7 +130,7 @@ export default function Editor() {
 
   return (
     <View style={styles.screen}>
-      <View style={[styles.previewArea, { height: (panel ? 300 : 470) + insets.top - 62 }]}>
+      <View style={[styles.previewArea, { height: (panel ? 300 : wide ? 340 : 470) + insets.top - 62 }]}>
         <Preview ambient style={StyleSheet.absoluteFill} />
         <View style={{ height: insets.top }} />
         <View style={styles.topBar}>
@@ -152,7 +153,7 @@ export default function Editor() {
             </Pressable>
           </Glass>
         </View>
-        <View style={styles.videoWrap} onLayout={(e) => setBox(e.nativeEvent.layout)}>
+        <View style={[styles.videoWrap, wide && !panel && styles.videoWide]} onLayout={(e) => setBox(e.nativeEvent.layout)}>
           <Preview style={StyleSheet.absoluteFill} />
         </View>
         <View style={styles.playbackRow}>
@@ -340,6 +341,7 @@ const styles = StyleSheet.create({
   exportButton: { height: 36, paddingHorizontal: 16, justifyContent: 'center' },
   exportLabel: { color: '#fff', fontFamily: font.semibold, fontSize: 13 },
   videoWrap: { flex: 1, marginVertical: 12 },
+  videoWide: { marginHorizontal: 40 },
   playbackRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 16, paddingBottom: 12 },
   pill: { height: 28, paddingHorizontal: 10, flexDirection: 'row', alignItems: 'center' },
   timecode: { color: color.fg, fontFamily: font.medium, fontSize: 12, fontVariant: ['tabular-nums'] },

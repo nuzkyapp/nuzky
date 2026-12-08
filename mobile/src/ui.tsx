@@ -1,6 +1,6 @@
 import { ChevronLeft, ChevronRight, type LucideIcon } from 'lucide-react-native';
 import { Children, Fragment, type ReactNode } from 'react';
-import { Pressable, StyleSheet, Switch, Text, View, type StyleProp, type ViewStyle } from 'react-native';
+import { Pressable, StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native';
 
 import { color, font } from './theme';
 
@@ -18,7 +18,17 @@ export function BackLink({ label, onPress }: { label: string; onPress: () => voi
 }
 
 /** A titled card of rows divided by hairlines, as in Settings. */
-export function Group({ title, children, style }: { title?: string; children: ReactNode; style?: StyleProp<ViewStyle> }) {
+export function Group({
+  title,
+  children,
+  style,
+  dividers = true,
+}: {
+  title?: string;
+  children: ReactNode;
+  style?: StyleProp<ViewStyle>;
+  dividers?: boolean;
+}) {
   const rows = Children.toArray(children).filter(Boolean);
   return (
     <View style={[styles.group, style]}>
@@ -26,7 +36,7 @@ export function Group({ title, children, style }: { title?: string; children: Re
       <View style={styles.rows}>
         {rows.map((row, i) => (
           <Fragment key={i}>
-            {i > 0 && <View style={styles.divider} />}
+            {i > 0 && dividers && <View style={styles.divider} />}
             {row}
           </Fragment>
         ))}
@@ -68,6 +78,7 @@ export function Row({ Icon, label, detail, value, onPress, disabled, toggle, rig
   );
 }
 
+/** The design's 44 × 26 switch; on is `ok`. Drawn here because the system switch is larger and sits off centre on iOS 26. */
 export function Toggle({
   value,
   onChange,
@@ -80,15 +91,16 @@ export function Toggle({
   label: string;
 }) {
   return (
-    <Switch
+    <Pressable
+      accessibilityRole="switch"
       accessibilityLabel={label}
-      value={value}
-      onValueChange={onChange}
+      accessibilityState={{ checked: value, disabled }}
       disabled={disabled}
-      trackColor={{ true: color.ok, false: color.raised }}
-      thumbColor="#fff"
-      ios_backgroundColor={color.raised}
-    />
+      hitSlop={8}
+      onPress={() => onChange(!value)}
+      style={[styles.switch, value && styles.switchOn]}>
+      <View style={[styles.knob, value && styles.knobOn]} />
+    </Pressable>
   );
 }
 
@@ -176,6 +188,10 @@ const styles = StyleSheet.create({
   rowDetail: { color: color.muted, fontFamily: font.regular, fontSize: 12 },
   rowValue: { color: color.muted, fontFamily: font.regular, fontSize: 13 },
   disabled: { opacity: 0.4 },
+  switch: { width: 44, height: 26, borderRadius: 13, padding: 2, backgroundColor: color.raised, justifyContent: 'center' },
+  switchOn: { backgroundColor: color.ok },
+  knob: { width: 22, height: 22, borderRadius: 11, backgroundColor: '#fff' },
+  knobOn: { alignSelf: 'flex-end' },
   segmented: { flexDirection: 'row', backgroundColor: color.well, borderRadius: 10, padding: 3, gap: 2 },
   segment: { height: 30, paddingHorizontal: 12, borderRadius: 8, justifyContent: 'center', alignItems: 'center' },
   segmentOn: { backgroundColor: color.raised },

@@ -1,15 +1,16 @@
 import { Image } from 'expo-image';
 import { Directory, File, Paths } from 'expo-file-system';
-import { Asset, AssetField, MediaType, Query, requestPermissionsAsync, type AssetMetadata } from 'expo-media-library/next';
+import { Album, Asset, AssetField, MediaType, Query, requestPermissionsAsync, type AssetMetadata } from 'expo-media-library/next';
 import { useRouter } from 'expo-router';
-import { ImageOff, RectangleHorizontal, RectangleVertical, Square, X } from 'lucide-react-native';
+import { ImageOff, Images, RectangleHorizontal, RectangleVertical, Square, X } from 'lucide-react-native';
 import { useEffect, useState } from 'react';
-import { ActivityIndicator, FlatList, Linking, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { ActionSheetIOS, ActivityIndicator, FlatList, Linking, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Notice } from '../src/components/Notice';
 import { createProject, localPath, message, useEngine } from '../src/engine';
-import { color, font, time } from '../src/theme';
+import { Glass } from '../src/Glass';
+import { color, font, liquidGlass, time } from '../src/theme';
 import { Button } from '../src/ui';
 
 const FILTERS = ['All', 'Videos', 'Photos'] as const;
@@ -43,6 +44,8 @@ export default function NewProject() {
   const [chosen, setChosen] = useState<string[]>([]);
   const [format, setFormat] = useState<string>('9:16');
   const [creating, setCreating] = useState(false);
+  const [album, setAlbum] = useState<Album | null>(null);
+  const [panelHeight, setPanelHeight] = useState(0);
   const tile = (width - 4) / 3;
 
   useEffect(() => {
@@ -53,6 +56,7 @@ export default function NewProject() {
 
   const load = async (offset: number) => {
     let query = new Query().orderBy({ key: AssetField.CREATION_TIME, ascending: false }).limit(PAGE).offset(offset);
+    if (album) query = query.album(album);
     if (filter === 'Videos') query = query.eq(AssetField.MEDIA_TYPE, MediaType.VIDEO);
     else if (filter === 'Photos') query = query.eq(AssetField.MEDIA_TYPE, MediaType.IMAGE);
     else query = query.within(AssetField.MEDIA_TYPE, [MediaType.VIDEO, MediaType.IMAGE]);
@@ -63,7 +67,19 @@ export default function NewProject() {
 
   useEffect(() => {
     if (access === 'granted') load(0).catch((e) => useEngine.setState({ error: message(e) }));
-  }, [access, filter]);
+  }, [access, filter, album]);
+
+  const chooseAlbum = async () => {
+    const albums = await Album.getAll();
+    const titles = await Promise.all(albums.map((a) => a.getTitle()));
+    ActionSheetIOS.showActionSheetWithOptions(
+      { options: ['All photos', ...titles, 'Cancel'], cancelButtonIndex: titles.length + 1, userInterfaceStyle: 'dark' },
+      (i) => {
+        if (i === 0) setAlbum(null);
+        else if (i <= titles.length) setAlbum(albums[i - 1]);
+      },
+    );
+  };
 
   const toggle = (id: string) => setChosen((all) => (all.includes(id) ? all.filter((x) => x !== id) : [...all, id]));
 
@@ -82,13 +98,15 @@ export default function NewProject() {
   };
 
   return (
-    <View style={[styles.screen, { paddingTop: 12 }]}>
+    <View style={[styles.screen, { paddingTop: insets.top + 8 }]}>
       <View style={styles.header}>
         <Pressable accessibilityRole="button" accessibilityLabel="Close" onPress={() => router.back()} style={styles.close}>
           <X size={18} color={color.fg} />
         </Pressable>
         <Text style={styles.title}>New project</Text>
-        <View style={styles.spacer} />
+        <Pressable accessibilityRole="button" accessibilityLabel="Choose an album" onPress={chooseAlbum} style={styles.album}>
+          <Images size={20} color={color.fg} />
+        </Pressable>
       </View>
       <View style={styles.chips}>
         {FILTERS.map((name) => (
@@ -107,7 +125,7 @@ export default function NewProject() {
         numColumns={3}
         keyExtractor={(item) => item.id}
         columnWrapperStyle={styles.gridRow}
-        contentContainerStyle={styles.grid}
+        contentContainerStyle={[styles.grid, { paddingBottom: (liquidGlass ? panelHeight : 0) + 8 }]}
         onEndReached={() => !done && load(items.length).catch(() => {})}
         renderItem={({ item }) => {
           const order = chosen.indexOf(item.id);
@@ -123,32 +141,44 @@ export default function NewProject() {
                 {order >= 0 && <Text style={styles.order}>{order + 1}</Text>}
               </View>
               {item.mediaType === MediaType.VIDEO && item.duration !== null && (
-                <Text style={styles.duration}>{time(item.duration * 1e3)}</Text>
+                <View style={styles.duration}>
+                  <Text style={styles.durationLabel}>{time(item.duration * 1e3)}</Text>
+                </View>
               )}
             </Pressable>
           );
         }}
       />
-      <View style={[styles.panel, { paddingBottom: insets.bottom + 12 }]}>
-        <Text style={styles.panelLabel}>Format</Text>
-        <View style={styles.formats}>
-          {FORMATS.map(({ value, label, Icon }) => (
-            <Pressable
-              key={value}
-              accessibilityRole="radio"
-              accessibilityState={{ selected: value === format }}
-              onPress={() => setFormat(value)}
-              style={[styles.format, value === format && styles.formatOn]}>
-              {Icon && <Icon size={16} color={value === format ? color.fg : color.muted} />}
-              <Text style={[styles.formatLabel, value === format && styles.formatLabelOn]}>{label}</Text>
-            </Pressable>
-          ))}
-        </View>
-        <Button
-          label={creating ? 'Creating…' : chosen.length ? `Create  ${chosen.length} ${chosen.length === 1 ? 'clip' : 'clips'}` : 'Create'}
-          disabled={chosen.length === 0 || creating}
-          onPress={create}
-        />
+      <View style={liquidGlass ? styles.floating : null} onLayout={(e) => setPanelHeight(e.nativeEvent.layout.height)}>
+        <Glass radius={28} fill solid={color.panel} style={liquidGlass ? undefined : styles.solidPanel}>
+          <View style={[styles.panel, { paddingBottom: liquidGlass ? 16 : insets.bottom }]}>
+            <Text style={styles.panelLabel}>Format</Text>
+            <View style={styles.formats}>
+              {FORMATS.map(({ value, label, Icon }) => (
+                <Pressable
+                  key={value}
+                  accessibilityRole="radio"
+                  accessibilityState={{ selected: value === format }}
+                  onPress={() => setFormat(value)}
+                  style={[styles.format, value === format && styles.formatOn]}>
+                  {Icon && <Icon size={16} color={value === format ? color.fg : color.muted} />}
+                  <Text style={[styles.formatLabel, value === format && styles.formatLabelOn]}>{label}</Text>
+                </Pressable>
+              ))}
+            </View>
+            <Button
+              label={
+                creating
+                  ? 'Creating…'
+                  : chosen.length
+                    ? `Create  ${chosen.length} ${chosen.length === 1 ? 'clip' : 'clips'}`
+                    : 'Create empty project'
+              }
+              disabled={creating}
+              onPress={create}
+            />
+          </View>
+        </Glass>
       </View>
       {creating && <ActivityIndicator style={StyleSheet.absoluteFill} color={color.fg} />}
       {access === 'denied' && (
@@ -167,7 +197,7 @@ export default function NewProject() {
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: color.bg },
   header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 16, paddingBottom: 12 },
-  spacer: { width: 36 },
+  album: { width: 36, height: 36, alignItems: 'center', justifyContent: 'center' },
   close: { width: 36, height: 36, borderRadius: 18, backgroundColor: color.panel, alignItems: 'center', justifyContent: 'center' },
   title: { color: color.fg, fontFamily: font.semibold, fontSize: 17 },
   chips: { flexDirection: 'row', gap: 8, paddingHorizontal: 16, paddingBottom: 10 },
@@ -194,18 +224,25 @@ const styles = StyleSheet.create({
   },
   selectOn: { backgroundColor: color.accentStrong, borderColor: '#fff' },
   order: { color: '#fff', fontFamily: font.bold, fontSize: 12 },
-  duration: { position: 'absolute', left: 6, bottom: 6, color: '#fff', fontFamily: font.semibold, fontSize: 12 },
-  panel: {
-    backgroundColor: color.panel,
-    paddingHorizontal: 16,
-    paddingTop: 16,
-    gap: 12,
-    borderTopLeftRadius: 20,
-    borderTopRightRadius: 20,
+  duration: {
+    position: 'absolute',
+    left: 6,
+    bottom: 6,
+    height: 18,
+    borderRadius: 9,
+    paddingHorizontal: 6,
+    justifyContent: 'center',
+    backgroundColor: '#1c1c20b8',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: '#ffffff1f',
   },
+  durationLabel: { color: color.fg, fontFamily: font.semibold, fontSize: 11 },
+  floating: { position: 'absolute', left: 8, right: 8, bottom: 24 },
+  solidPanel: { borderBottomLeftRadius: 0, borderBottomRightRadius: 0 },
+  panel: { paddingHorizontal: 16, paddingTop: 16, gap: 12 },
   panelLabel: { color: color.muted, fontFamily: font.regular, fontSize: 13 },
   formats: { flexDirection: 'row', backgroundColor: color.well, borderRadius: 10, padding: 3, gap: 2 },
-  format: { flex: 1, height: 36, borderRadius: 8, flexDirection: 'row', gap: 6, alignItems: 'center', justifyContent: 'center' },
+  format: { flex: 1, height: 34, borderRadius: 8, flexDirection: 'row', gap: 6, alignItems: 'center', justifyContent: 'center' },
   formatOn: { backgroundColor: color.raised },
   formatLabel: { color: color.muted, fontFamily: font.regular, fontSize: 13 },
   formatLabelOn: { color: color.fg, fontFamily: font.semibold },

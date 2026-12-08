@@ -40,7 +40,7 @@ export default function Root() {
       <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: color.bg } }}>
         <Stack.Screen name="(tabs)" />
         <Stack.Screen name="editor" options={{ gestureEnabled: false }} />
-        <Stack.Screen name="new" options={{ presentation: 'modal' }} />
+        <Stack.Screen name="new" options={{ presentation: 'fullScreenModal' }} />
         <Stack.Screen name="setup" options={{ gestureEnabled: false }} />
       </Stack>
     </>

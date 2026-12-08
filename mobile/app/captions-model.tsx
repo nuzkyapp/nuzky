@@ -29,7 +29,7 @@ export default function CaptionsModel() {
       <ScrollView contentContainerStyle={[styles.content, { paddingTop: insets.top + 8, paddingBottom: insets.bottom + 120 }]}>
         <BackLink label={from ?? 'Settings'} onPress={() => router.back()} />
         <ScreenTitle>Captions model</ScreenTitle>
-        <Group title="Model">
+        <Group title="Model" dividers={false}>
           {SPEECH_CHOICES.map((choice) => {
             const model = speech?.models.find((m) => m.id === choice.id);
             const on = choice.id === speechModel;
