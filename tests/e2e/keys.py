@@ -195,7 +195,6 @@ QUESTION = "return !!document.querySelector('dialog[data-keys-question]')?.open"
 CHOICES = "return [...document.querySelectorAll('dialog[data-keys-question] [data-keys-choice]')].map((b) => b.textContent)"
 CURRENT = "return document.querySelector('dialog[data-keys-question] [aria-current=true]')?.dataset.keysChoice ?? null"
 FOCUSED = "return document.activeElement?.dataset.keysChoice ?? null"
-SETUP_OPEN = "return !!document.querySelector('[aria-labelledby=setup-title]')"
 VIEW = 'return window.__nuzky.store.getState().view'
 TOASTS = 'return window.__nuzky.store.getState().toasts.map((t) => t.text + (t.action ? ` [${t.action.label}]` : ""))'
 # The open project through the projects' own way in, as a click on its card.
@@ -220,9 +219,8 @@ def keys_question(r):
     from e2e.tour import click_at
     resize(r, 1440, 900)
     hands = Hands(r)
-    r.check('a fresh profile opens Get set up by itself', wait(lambda: r.s.run(SETUP_OPEN), 15))
-    press('Escape')
-    r.check('Esc closes it, and the home screen asks nothing about keys', wait(lambda: not r.s.run(SETUP_OPEN), 5) and not r.s.run(QUESTION))
+    r.check('a fresh profile starts on the home screen, which asks nothing about keys',
+            wait(lambda: r.s.run("return document.querySelector('main')?.innerText.includes('Start your first video')"), 15) and not r.s.run(QUESTION))
 
     click(r, '9:16', 'main')
     r.check('a format opens the first project', wait(lambda: r.s.run(VIEW) == 'editor', 5))

@@ -79,7 +79,7 @@ def tab(r, clip_id, name):
     return wait(lambda: r.s.run(TAB, name), 5)
 
 
-@flow('looks', 'The Transitions tab offers the newer transitions and Spin draws differently from Dissolve; the '
+@flow('looks', 'The Transitions tab offers the newer transitions, and Circle and Spin draw differently from Dissolve; the '
       'Effects menu lists Nuzky\'s own effects without any plugin and Pixelate changes the preview; with two keyframes '
       'Curve to next keyframe sets Ease out, which moves the picture elsewhere than Linear and is disabled past the last '
       'keyframe; the saved project keeps all three and the export finishes')
@@ -92,7 +92,8 @@ def looks(r):
     # Transitions.
     r.s.run("window.__nuzky.store.setState({panelTab: 'transitions'})")
     r.s.run('window.__nuzky.store.getState().selectCut(arguments[0])', second['id'])
-    wanted = ['Slide right', 'Slide down', 'Wipe right', 'Wipe up', 'Wipe down', 'Zoom out', 'Spin']
+    wanted = ['Slide right', 'Slide down', 'Wipe right', 'Wipe up', 'Wipe down', 'Zoom out', 'Spin', 'Circle', 'Split',
+              'Cross zoom', 'Whip left', 'Whip right', 'Glitch']
     r.check('the Transitions tab offers the newer transitions', wait(lambda: all(t in (r.s.run(TILES) or []) for t in wanted), 5),
             r.s.run(TILES))
     both_sizes(r, 'transitions-tab', f'{LIBRARY} button[aria-pressed]:last-of-type')
@@ -103,9 +104,13 @@ def looks(r):
     r.seek(second['startUs'] + 50_000)
     time.sleep(1)
     dissolve = picture(r, 'dissolve-midway')
+    r.s.run(TILE, 'Circle')
+    wait(lambda: clips(r)[1]['transitionIn']['kind'] == 'circle', 5)
+    circle = redrawn(r, 'circle-midway', dissolve)
+    r.check('midway Circle draws another picture than Dissolve', difference(circle, dissolve) > 4, difference(circle, dissolve))
     r.s.run(TILE, 'Spin')
     wait(lambda: clips(r)[1]['transitionIn']['kind'] == 'spin', 5)
-    spin = redrawn(r, 'spin-midway', dissolve)
+    spin = redrawn(r, 'spin-midway', circle)
     r.check('midway Spin draws another picture than Dissolve', difference(spin, dissolve) > 4, difference(spin, dissolve))
 
     # Nuzky's own effect on the first clip, with no plugin installed.

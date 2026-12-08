@@ -1758,7 +1758,7 @@ fn a_creator_style_reaches_the_agent_and_without_one_nothing_changes() {
     let rules = plain.init["result"]["instructions"].as_str().unwrap().to_owned();
     assert!(rules.starts_with("# Edit with Nuzky\n") && rules.len() <= 4096 && !rules.contains("\n## "), "{rules}");
     assert!(rules.contains("`begin_run` once per request") && rules.contains("MODEL_DECLINED"), "{rules}");
-    assert!(rules.ends_with("read it with get_guide(topics), several in one call: cut, translate, capcut, footage, clips, reframe, cover, reels, chapters, hooks, zoom, titles, transitions, broll, shapes, layout, brand, music, beats, headless, voiceover, edits, plugins, style, ask, copy, sound, look, speed, fit-length, asides, speed-through-waits, cold-open, punch-in, choosing-transitions, clean-voice, music-under-speech, color-match, frame-screen, sponsor-segue."), "{rules}");
+    assert!(rules.ends_with("read it with get_guide(topics), several in one call: cut, translate, capcut, footage, clips, reframe, cover, reels, chapters, hooks, zoom, titles, transitions, broll, shapes, layout, brand, music, beats, headless, voiceover, edits, plugins, style, ask, copy, sound, look, speed, fit-length, asides, speed-through-waits, cold-open, punch-in, choosing-transitions, clean-voice, music-under-speech, color-match, frame-screen, sponsor-segue, motion-graphics."), "{rules}");
     assert_eq!(plain.rpc("resources/list", json!({}))["result"]["resources"].as_array().unwrap().len(), 3);
     assert_eq!(plain.rpc("resources/read", json!({"uri":"nuzky://guide"}))["result"]["contents"][0]["text"], guide);
     assert!(
@@ -1779,7 +1779,8 @@ fn a_creator_style_reaches_the_agent_and_without_one_nothing_changes() {
     assert!(instructions.starts_with("This creator has their own editing style"), "{instructions}");
     assert!(at(&instructions, "read it whole with get_style") < at(&instructions, "# Edit with Nuzky"));
     assert!(
-        at(&instructions, "frame-screen, sponsor-segue.") < at(&instructions, style) && at(&instructions, style) < 4096
+        at(&instructions, "sponsor-segue, motion-graphics.") < at(&instructions, style)
+            && at(&instructions, style) < 4096
     );
     assert!(instructions.ends_with(style) && !instructions.contains("\n## "), "{instructions}");
     let resources = styled.rpc("resources/list", json!({}));
@@ -5834,7 +5835,9 @@ fn agents_use_nuzkys_own_effects_more_transitions_and_keyframe_curves_over_stdio
     let tools = c.rpc("tools/list", json!({}));
     let schema =
         tools["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == "apply_edits").unwrap().to_string();
-    for name in ["\"easeIn\"", "\"easeOut\"", "\"spin\"", "\"wipeDown\"", "\"zoomOut\""] {
+    for name in
+        ["\"easeIn\"", "\"easeOut\"", "\"spin\"", "\"wipeDown\"", "\"zoomOut\"", "\"crossZoom\"", "\"whipRight\""]
+    {
         assert!(schema.contains(name), "apply_edits names {name}");
     }
     let image = c.dir.join("still.ppm");

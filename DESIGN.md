@@ -89,6 +89,7 @@ Clip tokens. They always come with an icon and a label, never colour alone; capt
 | `clip-captions` | Captions: a step quieter than the other clip colours, as a row of them runs the length of the video |
 | `clip-shape` | Shape, with the shapes icon and the shape's name straight on the colour, as text clips have |
 | `clip-adjustment` | Adjustment layer, with the sliders icon and its name straight on the colour, as text clips have |
+| `clip-graphic` | Motion graphic, with the layers icon and its scene's name straight on the colour, as text clips have |
 
 ## Type
 
@@ -133,7 +134,8 @@ Layout: the library, the inspector and the timeline start close to CapCut's prop
 - **Beat ticks**: a tick on every beat and a taller one where a bar starts, on whole pixels so they stay crisp; where beats crowd, only the bar starts show, and closer still none. A drop is a line the waveform's full height with a Drop flag chip.
 - **Keyframe line**: in Transform, once a clip has a keyframe, one line under the title says what an edit does ("Edits change keyframe 1", "Edits add a keyframe") and, once there are two, the curve between them is a quiet menu button at its right end. Where the playhead has no next keyframe it is disabled with its reason.
 - **Keyframe diamond**: outline when no keyframe sits at the playhead, filled accent when one does. Timeline diamonds sit on the selected clip at mid-height, or along the bottom on the main track so the cut markers never cover them, and clear of the trim handles.
-- **Transition marker**: centred on the cut and astride the clips' top edge, so it covers only the top of the trim edges and the sticky ruler never hides it. Set, it shows its kind and a darkened band shows the transition length; selected, accent. Empty, it hides until the pointer is near the cut or it has keyboard focus, then shows a "+".
+- **Transition marker**: centred on the cut and astride the clips' top edge, so it covers only the top of the trim edges and the sticky ruler never hides it. Set, it shows its kind and a darkened band shows the transition length; selected, accent. Empty, it is an 8 px dot with a light ring that the pointer passes through, left out where either clip is narrower than 24 px; near the pointer or with keyboard focus it shows a "+".
+- **Transitions tab footer**: Duration and Apply to all cuts sit in a footer under the scrolling tiles, as Generate captions does, so they stay in view with every kind listed.
 - **Playhead**: a white line with a white head in the ruler's tick band under its time labels, so it never covers the time it stands on. While playing it moves on every display frame, rather than in the steps of the video's frame rate.
 - **Over-the-video lane**: the main track's lane is a little lighter than `well` and every other lane is `well` itself, so the gaps between tracks never read as a track. While no video track sits above the main track, a lane right above it stays blank until a video or picture is dragged; then it holds a dashed drop box, which turns solid `accent` while a video or picture is over it.
 - **Drop on the preview**: while a video or picture is dragged, the frame shows a dashed Overlay box inside its edges and a dashed Picture in picture box where one would sit, that box's label under it, since on a small preview the box is narrower than the words. The one under the pointer turns solid `accent`. No blur, as the preview plays under it.

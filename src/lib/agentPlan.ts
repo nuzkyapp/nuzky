@@ -1,3 +1,4 @@
+import { graphicName } from "./graphics";
 import { shapeName } from "./shapes";
 import { MAIN_TRACK, isCaptionTrack } from "./store";
 import type { Clip, Project, Track } from "./types";
@@ -57,7 +58,7 @@ function subtract(from: number, to: number, taken: [number, number][]): [number,
 
 const nameOf = (project: Project, clip: Clip) => {
   const c = clip.content;
-  const name = c.type === "text" ? `“${c.text.trim()}”` : c.type === "adjustment" ? "Adjustment" : c.type === "shape" ? shapeName(c.kind) : (project.assets.find((a) => a.id === c.assetId)?.name ?? "a clip");
+  const name = c.type === "text" ? `“${c.text.trim()}”` : c.type === "adjustment" ? "Adjustment" : c.type === "shape" ? shapeName(c.kind) : c.type === "graphic" ? graphicName(c.scene) : (project.assets.find((a) => a.id === c.assetId)?.name ?? "a clip");
   return name.length > 30 ? `${name.slice(0, 28)}…` : name;
 };
 

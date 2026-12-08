@@ -4,7 +4,7 @@ import { api, errorText, plainError } from "./api";
 import { aiLocked, currentEpoch, enqueue, undoAction, useEditor, whenIdle } from "./store";
 import { CAPTION_STYLES } from "./presets";
 import { MAX_NAMES, MAX_NAME_CHARS, isSaved, loadNames, nameOf, rememberName, useNames } from "./names";
-import type { Animation, Asset, Project, TextStyle, TranscriptCut, TranscriptView, WordsCorrected } from "./types";
+import type { Animation, Asset, Project, SpeechSetup, TextStyle, TranscriptCut, TranscriptView, WordsCorrected } from "./types";
 
 /** Characters per caption when captions show 1–3 words, like reels. */
 export const SHORT_CAPTION_CHARS = 15;
@@ -47,11 +47,39 @@ function initialLanguage(): string {
 export function setSpeechLanguage(language: string) {
   localStorage.setItem(LANGUAGE_KEY, language);
   useSpeech.setState({ language });
+  void followDefaultModel();
 }
 
 const MODEL_KEY = "nuzky.speechModel";
-/** The Whisper models the app downloads, as `MODELS` in src-tauri/src/jobs.rs. */
-const SPEECH_MODEL_IDS = ["base", "small", "large-v3-turbo-q5_0"];
+/** The Whisper models the app downloads, as `MODELS` in src-tauri/src/jobs.rs, smallest first. */
+export const SPEECH_MODEL_IDS = ["base", "small", "large-v3-turbo-q5_0"];
+
+/**
+ * Word error rate in % on FLEURS of base, small and large-v3-turbo. base and small: Radford et al., "Robust Speech
+ * Recognition via Large-Scale Weak Supervision" (arXiv:2212.04356), Table 13. large-v3-turbo: the labels of the FLEURS
+ * chart in OpenAI's announcement, github.com/openai/whisper/discussions/2363, measured with beam size 5 on the full
+ * model; nobody publishes what the q5_0 file Nuzky downloads loses. The two sources evaluate a little differently.
+ */
+export const SPEECH_WER: Record<string, [number, number, number]> = {
+  en: [8.9, 6.1, 4.4],
+  cs: [66.0, 37.6, 11.2],
+  sk: [60.6, 33.3, 9.7],
+  de: [17.9, 10.2, 5.8],
+  pl: [30.8, 14.7, 5.4],
+  es: [9.9, 5.6, 3.1],
+  fr: [28.5, 15.0, 5.8],
+  it: [17.9, 9.8, 3.2],
+  uk: [37.7, 19.3, 6.9],
+};
+
+/**
+ * On the GPU the most accurate model is quick enough. On the processor a smaller one is several times quicker: Fast
+ * where it already gets fewer than 1 word in 10 wrong, else Balanced.
+ */
+export function recommendSpeechModel(language: string, gpu: boolean) {
+  if (gpu) return "large-v3-turbo-q5_0";
+  return (SPEECH_WER[language]?.[0] ?? 100) < 10 ? "base" : "small";
+}
 
 /** Whether a model was ever picked, in Get set up, Captions or Transcript. */
 export const speechModelPicked = () => SPEECH_MODEL_IDS.includes(localStorage.getItem(MODEL_KEY) ?? "");
@@ -60,6 +88,23 @@ export const speechModelPicked = () => SPEECH_MODEL_IDS.includes(localStorage.ge
 export function setSpeechModel(model: string) {
   localStorage.setItem(MODEL_KEY, model);
   useSpeech.setState({ model });
+}
+
+/** The model used until one is picked: the most accurate already downloaded, as agents use, else the recommended one. */
+export function defaultSpeechModel(setup: SpeechSetup, language: string) {
+  const downloaded = SPEECH_MODEL_IDS.filter((id) => setup.models.find((m) => m.id === id)?.missingMb === 0).at(-1);
+  return downloaded ?? recommendSpeechModel(language, setup.gpu);
+}
+
+/**
+ * Until a model is picked, Captions, Transcript and the AI's question to download one use the default model; while it
+ * is unknown, the most accurate.
+ */
+export async function followDefaultModel() {
+  if (speechModelPicked()) return;
+  const { language } = useSpeech.getState();
+  const setup = await api.speechSetup(language).catch(() => null);
+  if (setup && !speechModelPicked() && useSpeech.getState().language === language) useSpeech.setState({ model: defaultSpeechModel(setup, language) });
 }
 
 interface SpeechState {
@@ -177,9 +222,10 @@ export function captionLimits(words: number) {
 export async function startSpeech(captions: CaptionLook | null, refresh = false, clipIds: string[] | null = null) {
   // Captions change the project; a transcript only reads it.
   if (captions && aiLocked()) return;
-  const { model, language, captionWords } = useSpeech.getState();
   // Taken before waiting, so a project opened meanwhile refuses the request instead of running it.
   const epoch = currentEpoch();
+  await followDefaultModel();
+  const { model, language, captionWords } = useSpeech.getState();
   // The backend transcribes the project as it is when the job starts; wait for queued edits.
   await whenIdle();
   try {

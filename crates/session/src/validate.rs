@@ -71,8 +71,11 @@ pub fn validate(project: &Project) -> Result<()> {
             if track.id == "main" {
                 ensure!(clip.start_us == end, "INVALID_PROJECT: main track is magnetic and must have no gaps");
                 ensure!(
-                    !matches!(clip.content, ClipContent::Adjustment { .. } | ClipContent::Shape { .. }),
-                    "INVALID_PROJECT: an adjustment layer or a shape goes on a track above the main track"
+                    !matches!(
+                        clip.content,
+                        ClipContent::Adjustment { .. } | ClipContent::Shape { .. } | ClipContent::Graphic { .. }
+                    ),
+                    "INVALID_PROJECT: an adjustment layer, a shape or a graphic goes on a track above the main track"
                 );
             }
             validate_clip(project, clip, track.kind)?;
@@ -580,6 +583,23 @@ fn validate_clip(project: &Project, clip: &Clip, kind: TrackKind) -> Result<()> 
                 color(fill, "shape fill")?;
             }
             color(&style.stroke_color, "shape outline color")?;
+            transform(t)?;
+        }
+        ClipContent::Graphic { scene, cues, scene_us, offset_us, transform: t, .. } => {
+            ensure!(kind == TrackKind::Video, "INVALID_PROJECT: graphic {} must be on a video track", clip.id);
+            ensure!(
+                *offset_us >= 0 && offset_us.saturating_add(clip.duration_us) <= *scene_us,
+                "INVALID_PROJECT: graphic {} must show a part of its scene",
+                clip.id
+            );
+            ensure!(
+                scene.to_string().len() <= nuzky_engine::graphics::MAX_SCENE_BYTES
+                    && cues.len() <= nuzky_engine::graphics::MAX_CUES,
+                "INVALID_PROJECT: graphic {} has a scene over {} KB or more than {} cues",
+                clip.id,
+                nuzky_engine::graphics::MAX_SCENE_BYTES >> 10,
+                nuzky_engine::graphics::MAX_CUES
+            );
             transform(t)?;
         }
         ClipContent::Text { style, transform: t, words, .. } => {

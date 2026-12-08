@@ -27,7 +27,10 @@ pub fn unsettled(project: &Project) -> Vec<(i64, i64)> {
                 ClipContent::Media { asset_id, .. } => {
                     project.asset(asset_id).is_some_and(|asset| asset.kind != AssetKind::Audio)
                 }
-                ClipContent::Text { .. } | ClipContent::Adjustment { .. } | ClipContent::Shape { .. } => true,
+                ClipContent::Text { .. }
+                | ClipContent::Adjustment { .. }
+                | ClipContent::Shape { .. }
+                | ClipContent::Graphic { .. } => true,
             };
             if !visible {
                 continue;

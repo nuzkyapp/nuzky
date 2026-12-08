@@ -24,6 +24,7 @@ export const ACTIONS = [
   { id: "deleteLeft", group: "Edit", label: "Delete left of the playhead" },
   { id: "deleteRight", group: "Edit", label: "Delete right of the playhead" },
   { id: "freeze", group: "Edit", label: "Freeze frame" },
+  { id: "addTransition", group: "Edit", label: "Add a transition at the cut" },
   { id: "delete", group: "Edit", label: "Delete selection" },
   { id: "duplicate", group: "Edit", label: "Duplicate" },
   { id: "copy", group: "Edit", label: "Copy" },
@@ -66,6 +67,7 @@ const NUZKY: Keymap = {
   deleteLeft: ["Q"],
   deleteRight: ["W"],
   freeze: ["Shift+R"],
+  addTransition: ["T"],
   delete: ["Delete", "Backspace"],
   duplicate: ["Ctrl+D"],
   copy: ["Ctrl+C"],
@@ -119,19 +121,19 @@ export const PRESETS = {
   // CapCut's A, B and T switch its timeline tools; Nuzky's timeline always selects and trims, so they stay free.
   capcut: {
     name: "CapCut",
-    keys: { ...COMMON, fullScreen: ["Ctrl+Shift+F"], split: ["Ctrl+B"], deleteLeft: ["Q"], deleteRight: ["W"], freeze: [], duplicate: ["Ctrl+D"], pasteAttributes: [], zoomIn: ["Ctrl+=", "Ctrl++"], zoomOut: ["Ctrl+-"], export: ["Ctrl+E"], projects: ["Ctrl+K"] },
+    keys: { ...COMMON, fullScreen: ["Ctrl+Shift+F"], split: ["Ctrl+B"], deleteLeft: ["Q"], deleteRight: ["W"], freeze: [], addTransition: [], duplicate: ["Ctrl+D"], pasteAttributes: [], zoomIn: ["Ctrl+=", "Ctrl++"], zoomOut: ["Ctrl+-"], export: ["Ctrl+E"], projects: ["Ctrl+K"] },
   },
   finalCut: {
     name: "Final Cut Pro",
-    keys: { ...COMMON, cutPrev: ["↑", ";"], cutNext: ["↓", "'"], fullScreen: ["Ctrl+Shift+F"], split: ["Ctrl+B"], deleteLeft: ["Alt+["], deleteRight: ["Alt+]"], freeze: ["Alt+F"], duplicate: ["Ctrl+D"], pasteAttributes: ["Ctrl+Shift+V"], zoomIn: ["Ctrl+=", "Ctrl++"], zoomOut: ["Ctrl+-"], export: ["Ctrl+E"], projects: ["Ctrl+K"] },
+    keys: { ...COMMON, cutPrev: ["↑", ";"], cutNext: ["↓", "'"], fullScreen: ["Ctrl+Shift+F"], split: ["Ctrl+B"], deleteLeft: ["Alt+["], deleteRight: ["Alt+]"], freeze: ["Alt+F"], addTransition: ["Ctrl+T"], duplicate: ["Ctrl+D"], pasteAttributes: ["Ctrl+Shift+V"], zoomIn: ["Ctrl+=", "Ctrl++"], zoomOut: ["Ctrl+-"], export: ["Ctrl+E"], projects: ["Ctrl+K"] },
   },
   resolve: {
     name: "DaVinci Resolve",
-    keys: { ...COMMON, fullScreen: ["Ctrl+F"], split: ["Ctrl+\\", "Ctrl+B"], deleteLeft: ["Ctrl+Shift+["], deleteRight: ["Ctrl+Shift+]"], freeze: ["Shift+R"], duplicate: [], pasteAttributes: ["Alt+V"], zoomIn: ["Ctrl+=", "Ctrl++"], zoomOut: ["Ctrl+-"], export: ["Ctrl+E"], projects: ["Shift+1"] },
+    keys: { ...COMMON, fullScreen: ["Ctrl+F"], split: ["Ctrl+\\", "Ctrl+B"], deleteLeft: ["Ctrl+Shift+["], deleteRight: ["Ctrl+Shift+]"], freeze: ["Shift+R"], addTransition: ["Ctrl+T"], duplicate: [], pasteAttributes: ["Alt+V"], zoomIn: ["Ctrl+=", "Ctrl++"], zoomOut: ["Ctrl+-"], export: ["Ctrl+E"], projects: ["Shift+1"] },
   },
   premiere: {
     name: "Premiere Pro",
-    keys: { ...COMMON, fullScreen: ["Ctrl+`"], split: ["Ctrl+K"], deleteLeft: ["Q"], deleteRight: ["W"], freeze: [], duplicate: [], pasteAttributes: ["Ctrl+Alt+V"], zoomIn: ["=", "+"], zoomOut: ["-"], export: ["Ctrl+M"], projects: ["Ctrl+O"] },
+    keys: { ...COMMON, fullScreen: ["Ctrl+`"], split: ["Ctrl+K"], deleteLeft: ["Q"], deleteRight: ["W"], freeze: [], addTransition: ["Ctrl+D"], duplicate: [], pasteAttributes: ["Ctrl+Alt+V"], zoomIn: ["=", "+"], zoomOut: ["-"], export: ["Ctrl+M"], projects: ["Ctrl+O"] },
   },
 } satisfies Record<string, { name: string; keys: Keymap }>;
 
@@ -224,7 +226,9 @@ useKeys.subscribe((s) => localStorage.setItem(KEY, JSON.stringify(s)));
 // The preview window follows keys changed in the editor's Settings while it is open.
 window.addEventListener("storage", (e) => e.key === KEY && useKeys.setState(load(), true));
 
-export const keysOf = (id: ActionId, s: Saved = useKeys.getState()) => s.changed[id] ?? PRESETS[s.preset].keys[id];
+/** The action's keys: the user's own, else the preset's without those the user gave another action, so a key a newer version adds never takes one over. */
+export const keysOf = (id: ActionId, s: Saved = useKeys.getState()) =>
+  s.changed[id] ?? PRESETS[s.preset].keys[id].filter((k) => !ACTIONS.some((a) => a.id !== id && s.changed[a.id]?.includes(k)));
 
 /** The action the keys pressed run now. */
 export function actionOf(chords: string[]): ActionId | null {

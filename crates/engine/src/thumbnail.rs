@@ -29,10 +29,13 @@ pub fn file_version(path: &str) -> String {
 /// YouTube takes thumbnails up to 2 MB.
 pub const MAX_JPEG_BYTES: usize = 2 * 1024 * 1024;
 
-/// The project as a thumbnail's frame is taken from it: the picture as exported, without text tracks.
+/// The project as a thumbnail's frame is taken from it: the picture as exported, without text tracks and graphics.
 pub fn picture(project: &Project) -> Project {
     let mut picture = project.clone();
     picture.tracks.retain(|track| track.kind != TrackKind::Text);
+    for track in &mut picture.tracks {
+        track.clips.retain(|clip| !matches!(clip.content, crate::model::ClipContent::Graphic { .. }));
+    }
     picture
 }
 
@@ -305,6 +308,7 @@ fn layer(image: Image, corners: Quad, opacity: f32, rect: [f32; 4]) -> Layer {
         adjust: Adjust::default(),
         blur: 0.0,
         clip: None,
+        reveal: None,
         transfer: Transfer::Sdr,
         mask,
         shape_mask: None,

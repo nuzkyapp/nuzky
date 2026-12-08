@@ -164,6 +164,12 @@ export const TRANSITIONS: { kind: TransitionKind; label: string }[] = [
   { kind: "zoomOut", label: "Zoom out" },
   { kind: "spin", label: "Spin" },
   { kind: "blur", label: "Blur" },
+  { kind: "circle", label: "Circle" },
+  { kind: "split", label: "Split" },
+  { kind: "crossZoom", label: "Cross zoom" },
+  { kind: "whipLeft", label: "Whip left" },
+  { kind: "whipRight", label: "Whip right" },
+  { kind: "glitch", label: "Glitch" },
 ];
 
 export const DEFAULT_TRANSITION_US = 500_000;

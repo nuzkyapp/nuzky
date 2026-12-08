@@ -1,18 +1,25 @@
 import { memo, useEffect, useRef, useState } from "react";
 import { Plus } from "lucide-react";
-import { DEFAULT_TRANSITION_US, TRANSITIONS } from "../../lib/presets";
-import { mainCuts, useEditor } from "../../lib/store";
+import { TRANSITIONS } from "../../lib/presets";
+import { addTransition, mainClips, mainCuts, openCut, useEditor } from "../../lib/store";
 import { US, formatDuration } from "../../lib/time";
+import { useKeyLabels } from "../../lib/keys";
 import type { Project } from "../../lib/types";
 import { TRANSITION_ICONS } from "../panel/TransitionsTab";
 
 const NEAR_PX = 12;
+/** Narrower clips beside an empty cut leave its dot out, so a talking head cut into many pieces stays calm. */
+const DOT_ROOM_PX = 24;
 
-/** A square on every main-track cut with a transition; an empty cut shows "+" (adds a Dissolve) only near the pointer or focus. */
+/**
+ * A square on every main-track cut with a transition. An empty cut shows a dot, and "+" (adds a Dissolve) near the
+ * pointer or with focus. Either opens the cut in the Transitions tab.
+ */
 export const CutMarkers = memo(function CutMarkers({ project, zoom, locked }: { project: Project; zoom: number; locked: boolean }) {
   const selected = useEditor((s) => s.cut);
-  const { edit, selectCut } = useEditor.getState();
+  const { withKey } = useKeyLabels();
   const cuts = mainCuts(project);
+  const clips = mainClips(project);
   const anchor = useRef<HTMLSpanElement>(null);
   const [near, setNear] = useState<string | null>(null);
 
@@ -43,8 +50,10 @@ export const CutMarkers = memo(function CutMarkers({ project, zoom, locked }: { 
   return (
     <>
       <span ref={anchor} hidden />
-      {cuts.map((cut) => {
+      {cuts.map((cut, i) => {
         const x = (cut.atUs / US) * zoom;
+        const roomy = (Math.min(clips[i].durationUs, clips[i + 1].durationUs) / US) * zoom >= DOT_ROOM_PX;
+        const shown = near === cut.clipId;
         const t = cut.transition;
         const Icon = t ? TRANSITION_ICONS[t.kind] : Plus;
         const name = t ? TRANSITIONS.find((k) => k.kind === t.kind)?.label : null;
@@ -61,14 +70,13 @@ export const CutMarkers = memo(function CutMarkers({ project, zoom, locked }: { 
               type="button"
               data-cut={cut.clipId}
               aria-label={t ? `${name} transition, ${formatDuration(t.durationUs)}` : "Add transition"}
-              title={t ? `${name} · ${formatDuration(t.durationUs)}` : locked ? "Add transition: the AI is editing" : "Add transition (Dissolve)"}
+              title={t ? `${name} · ${formatDuration(t.durationUs)}` : locked ? "Add transition: the AI is editing" : withKey("Add a Dissolve", "addTransition")}
               aria-pressed={on}
               aria-disabled={(locked && !t) || undefined}
               onPointerDown={(e) => e.stopPropagation()}
-              onClick={async () => {
-                if (locked && !t) return;
-                if (!t && !(await edit({ type: "setTransition", clipId: cut.clipId, transition: { kind: "dissolve", durationUs: DEFAULT_TRANSITION_US } }))) return;
-                selectCut(cut.clipId);
+              onClick={() => {
+                if (t) openCut(cut.clipId);
+                else if (!locked) void addTransition(cut.clipId);
               }}
               // On the clips' top edge, covering only the top corner of the trim edges; 2 px lower than centred, so the
               // sticky ruler never hides its top on the first track.
@@ -78,11 +86,20 @@ export const CutMarkers = memo(function CutMarkers({ project, zoom, locked }: { 
                   ? on
                     ? "border-accent bg-accent text-black"
                     : "border-black/40 bg-fg text-black hover:bg-white"
-                  : `border-white/50 bg-[rgb(20_20_24/.9)] text-fg focus-visible:opacity-100 ${near === cut.clipId ? "" : "pointer-events-none opacity-0"}`
+                  : shown
+                    ? "border-white/50 bg-[rgb(20_20_24/.9)] text-fg"
+                    : `group pointer-events-none border-transparent text-fg focus-visible:border-white/50 focus-visible:bg-[rgb(20_20_24/.9)] ${roomy ? "" : "opacity-0 focus-visible:opacity-100"}`
               }`}
               style={{ left: x }}
             >
-              <Icon size={10} />
+              {t || shown ? (
+                <Icon size={10} />
+              ) : (
+                <>
+                  <span data-cut-dot className="h-2 w-2 rounded-full border-[1.5px] border-white/60 bg-black/55 group-focus-visible:hidden" />
+                  <Icon size={10} className="hidden group-focus-visible:block" />
+                </>
+              )}
             </button>
           </div>
         );

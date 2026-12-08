@@ -52,8 +52,7 @@ DRIVER_PORT = int(os.environ.get('NUZKY_REPRO_DRIVER_PORT', '4444'))
 
 def flow(name, description, before=None, home=False, first_launch=False, reuse_transcripts=False, needs=None):
     """`home`: the flow starts on the home screen; others start in the editor of the restored project.
-    `first_launch`: Get set up stays open when a fresh profile opens it by itself, and its first project asks which
-    editor's keys to use; other flows start without either.
+    `first_launch`: a fresh profile's first project asks which editor's keys to use; other flows start without it.
     `reuse_transcripts`: the flow only reads what was said, so it starts with what an earlier run recognised in the same
     media with the same model (`transcript_pool`); a flow that checks recognition itself must not set it.
     `needs`: what of this machine the flow needs, as a function that returns what is missing in plain words, or None;
@@ -402,11 +401,8 @@ def run_flow(name):
         r.s = Session()
         if not wait(lambda: r.s.run('return !!window.__nuzky?.store.getState().snap', retries=3), 60):
             raise RuntimeError('the app did not load a project')
-        # Decided once the projects are listed, which the home screen asks for as it opens.
         if not body.first_launch:
-            wait(lambda: r.s.run('return window.__nuzky.tour.getState().firstLaunch !== null', retries=3), 15)
-            r.s.run('const s = window.__nuzky.setup.getState(); if (s.open) s.closeSetup();')
-            # Nor is it asked which editor's keys to use; Nuzky's stay.
+            # Nuzky's keys stay; it is not asked which editor's to use.
             r.s.run('window.__nuzky.keysQuestion.setState({due: false})')
         if not body.home:
             r.s.run("window.__nuzky.store.setState({view: 'editor'})")
@@ -1028,8 +1024,14 @@ def system_locale(r, name):
     """Starts the app under the locale `name`, such as cs_CZ, as on a system set to that language. WebKitGTK takes the
     page's languages from the locale glibc loads and says English when it is not installed, so on Linux a missing one is
     made in the run's folder with localedef, which needs no root. LOCPATH then hides the installed locales, and LC_ALL
-    or LC_MESSAGES would win over LANG anyway, so no other locale variable stays."""
-    r.env.update(LANGUAGE=name.split('_')[0], LANG=f'{name}.UTF-8')
+    or LC_MESSAGES would win over LANG anyway, so no other locale variable stays. On macOS the app is told the language
+    in its arguments; WebView2 on Windows otherwise takes the display language of Windows."""
+    language = name.split('_')[0]
+    r.env.update(LANGUAGE=language, LANG=f'{name}.UTF-8')
+    if MACOS:
+        r.args = ['-AppleLanguages', f'({language})']
+    if WINDOWS:
+        r.env['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'] = f'--lang={language}'
     if not LINUX:
         return
     for variable in [v for v in r.env if v.startswith('LC_')]:

@@ -99,8 +99,9 @@ def agents(r, home):
     wait(lambda: dialog(r), 5)
     press('End')
     d = wait(lambda: (dialog(r) or {}).get('panel') == 'Connect your AI' and dialog(r), 5)
-    r.check('the rail lists only the steps that are built', rail(d) == [['Captions model'], ['Face and person models'], ['Music from YouTube'], ['Connect your AI']], rail(d))
-    r.check('the header counts four steps', d and d['count'] == '0 of 4 done', d)
+    # Balanced is downloaded and nothing is picked, so Captions model starts on Balanced, done.
+    r.check('the rail lists only the steps that are built', rail(d) == [['Captions model', 'Done'], ['Face and person models'], ['Music from YouTube'], ['Connect your AI']], rail(d))
+    r.check('the header counts four steps', d and d['count'] == '1 of 4 done', d)
 
     c = wait(lambda: (x := cards(r)) and all('Not installed' in v['text'] for v in x.values()) and x, 10)
     r.check('with no agents installed, all three say Not installed', c and r.s.run("return [...document.querySelectorAll('#setup-panel [role=group]')].map((g) => g.getAttribute('aria-label'))") == ['Claude Code', 'Codex', 'Gemini'], cards(r))
@@ -155,7 +156,7 @@ def agents(r, home):
     r.check('Try again: Claude Code is connected and its check passed', c and 'Claude Code sees Nuzky' in c['Claude Code']['text'], cards(r))
     r.check('it says to restart Claude Code if it is open', c and 'restart it so it sees Nuzky' in c['Claude Code']['text'], c)
     d = wait(lambda: (x := dialog(r)) and x['steps'][3]['lines'] == ['Connect your AI', 'Done'] and x, 5)
-    r.check('the step is done and the header counts it', d and d['count'] == '1 of 4 done', dialog(r))
+    r.check('the step is done and the header counts it', d and d['count'] == '2 of 4 done', dialog(r))
     r.check('the focus goes to Done', wait(lambda: r.s.run(FOCUS) == 'Done', 3), r.s.run(FOCUS))
     r.check('Check again stays for Codex and Gemini, still missing, before Done', d and d['buttons'] == ['Check again', 'Done'], d)
     time.sleep(0.3)

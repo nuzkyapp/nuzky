@@ -1,10 +1,12 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { ClipboardCopy, ClipboardPaste, Copy, ListChecks, Paintbrush, Replace, Scissors, ScissorsLineDashed, Snowflake, Trash2, Unlink } from "lucide-react";
+import { Blend, ChevronRight, ClipboardCopy, ClipboardPaste, Copy, LayoutGrid, ListChecks, Paintbrush, Replace, Scissors, ScissorsLineDashed, Snowflake, Trash2, Unlink } from "lucide-react";
 import { chose } from "../../lib/exit";
 import { pickAndReplace } from "../panel/assets";
-import { AI_EDITING, nothingCopied, attributeTargets, canSplitClip, copySelection, cutSelection, deleteSelection, detachAudio, detachBlocker, duplicateSelection, findClip, freezeAtPlayhead, freezeBlocker, isFreeze, pasteAttributes, pasteAttributesBlocker, pasteClips, selectTrack, splitAtPlayhead, useAiLocked, useEditor } from "../../lib/store";
+import { AI_EDITING, MAIN_TRACK, addTransition, kindsInUse, mainCuts, openCut, transitionName, nothingCopied, attributeTargets, canSplitClip, copySelection, cutSelection, deleteSelection, detachAudio, detachBlocker, duplicateSelection, findClip, freezeAtPlayhead, freezeBlocker, isFreeze, pasteAttributes, pasteAttributesBlocker, pasteClips, selectTrack, splitAtPlayhead, useAiLocked, useEditor } from "../../lib/store";
 import type { Clip } from "../../lib/types";
 import { useKeyLabels } from "../../lib/keys";
+import { Menu, type MenuEntry } from "../ui";
+import { TRANSITION_ICONS } from "../panel/TransitionsTab";
 
 export interface MenuAt {
   clipId: string;
@@ -47,6 +49,8 @@ export function ClipMenu({ at, onClose }: { at: MenuAt; onClose: () => void }) {
   const project = useEditor((s) => s.snap!.project);
   const selection = useEditor((s) => s.selection);
   const [pos, setPos] = useState({ x: at.x, y: at.y });
+  const [transitions, setTransitions] = useState<{ keyboard: boolean } | null>(null);
+  const transitionItem = useRef<HTMLButtonElement>(null);
   const found = findClip(project, at.clipId);
   const picked = selection.map((id) => findClip(project, id)?.clip).filter((c): c is Clip => !!c);
   const locked = useAiLocked();
@@ -78,10 +82,12 @@ export function ClipMenu({ at, onClose }: { at: MenuAt; onClose: () => void }) {
   }, [at]);
 
   useEffect(() => {
-    const close = (e: Event) => !ref.current?.contains(e.target as Node) && onClose();
+    // The transitions submenu is a menu of its own outside this one, which closes itself on Esc.
+    const submenu = (e: Event) => !!(e.target as Element | null)?.closest?.("[data-menu]");
+    const close = (e: Event) => !ref.current?.contains(e.target as Node) && !submenu(e) && onClose();
     // Esc closes the menu only, wherever focus is, and never also clears the selection.
     const esc = (e: globalThis.KeyboardEvent) => {
-      if (e.key !== "Escape") return;
+      if (e.key !== "Escape" || submenu(e)) return;
       e.stopPropagation();
       onClose();
     };
@@ -117,9 +123,34 @@ export function ClipMenu({ at, onClose }: { at: MenuAt; onClose: () => void }) {
     onClose();
     fn();
   };
+  const cut = mainCuts(project).find((c) => c.clipId === clip.id);
+  const transitionReason = locked
+    ? AI_EDITING
+    : n > 1
+      ? "Select one clip on the main track"
+      : found.track.id !== MAIN_TRACK
+        ? "Transitions go between clips on the main track"
+        : !cut
+          ? "The first clip has no cut before it"
+          : null;
+  const kinds = [...new Set(["dissolve" as const, ...kindsInUse(project)])];
+  const transitionMenu: MenuEntry[] = [
+    ...kinds.map((kind) => {
+      const Icon = TRANSITION_ICONS[kind];
+      return { label: transitionName(kind), icon: <Icon size={14} />, shortcut: kind === "dissolve" ? key("addTransition") : undefined, checked: cut?.transition?.kind === kind, run: () => void addTransition(clip.id, kind) };
+    }),
+    "separator",
+    { label: "All transitions…", icon: <LayoutGrid size={14} />, run: () => openCut(clip.id) },
+  ];
+  const openTransitions = (keyboard: boolean) => !transitionReason && setTransitions({ keyboard });
+  const anchor = transitions && transitionItem.current?.getBoundingClientRect();
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     e.stopPropagation();
+    if ((e.key === "ArrowRight" || e.key === "Enter" || e.key === " ") && document.activeElement === transitionItem.current) {
+      e.preventDefault();
+      return openTransitions(true);
+    }
     if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
     e.preventDefault();
     const items = [...(ref.current?.querySelectorAll<HTMLElement>("[role=menuitem]") ?? [])];
@@ -134,6 +165,12 @@ export function ClipMenu({ at, onClose }: { at: MenuAt; onClose: () => void }) {
       role="menu"
       aria-label={n === 1 ? "Clip actions" : `Actions for ${n} clips`}
       onKeyDown={onKeyDown}
+      onPointerOver={(e) => {
+        // Only another item of this menu closes the submenu: not its padding on the way there, nor the submenu, whose
+        // events reach here through React's tree.
+        const item = (e.target as Element).closest("[role=menuitem]");
+        if (transitions && item && item !== transitionItem.current && ref.current?.contains(item)) setTransitions(null);
+      }}
       onContextMenu={(e) => e.preventDefault()}
       className="overlay menu-in fixed z-[110] w-56 rounded-xl p-1"
       style={{ left: pos.x, top: pos.y, transformOrigin: `${at.x - pos.x}px ${at.y - pos.y}px` }}
@@ -163,6 +200,38 @@ export function ClipMenu({ at, onClose }: { at: MenuAt; onClose: () => void }) {
         reason={locked ? AI_EDITING : freezeReason && freezeReason[0].toUpperCase() + freezeReason.slice(1)}
         onSelect={run(() => freezeAtPlayhead(clip))}
       />
+      <button
+        ref={transitionItem}
+        type="button"
+        role="menuitem"
+        aria-haspopup="menu"
+        aria-expanded={!!transitions}
+        aria-disabled={!!transitionReason || undefined}
+        title={transitionReason ?? undefined}
+        onPointerEnter={() => openTransitions(false)}
+        onClick={() => openTransitions(false)}
+        className={`group flex h-7 w-full items-center gap-2 rounded-md px-2 text-left text-[13px] text-fg hover:bg-white/[.08] focus-visible:bg-white/[.08] aria-disabled:cursor-not-allowed aria-disabled:text-subtle aria-disabled:hover:bg-transparent aria-disabled:focus-visible:bg-white/[.08] ${transitions ? "bg-white/[.08]" : ""}`}
+      >
+        <span className="text-muted group-aria-disabled:text-subtle">
+          <Blend size={14} />
+        </span>
+        <span className="flex-1">Transition in</span>
+        <ChevronRight size={14} className="text-muted group-aria-disabled:text-subtle" />
+      </button>
+      {transitions && anchor && (
+        <Menu
+          items={transitionMenu}
+          label="Transition in"
+          keyboard={transitions.keyboard}
+          minWidth={200}
+          at={anchor.right + 220 > window.innerWidth ? { x: anchor.left - 4, y: anchor.top - 4, align: "end" } : { x: anchor.right + 4, y: anchor.top - 4 }}
+          onClose={(chose) => {
+            setTransitions(null);
+            if (chose) onClose();
+            else transitionItem.current?.focus({ preventScroll: true });
+          }}
+        />
+      )}
       <Item icon={<Copy size={14} />} label={many("Duplicate", "Duplicate")} shortcut={key("duplicate")} disabled={locked} reason={AI_EDITING} onSelect={run(duplicateSelection)} />
       <Item
         icon={<Unlink size={14} />}

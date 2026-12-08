@@ -8,7 +8,7 @@ import { setLimits } from "./lib/limits";
 import { onFacesJob } from "./lib/faces";
 import { onReframeJob } from "./lib/reframe";
 import { onFollowJob } from "./lib/follow";
-import { canRetrySpeech, retrySpeech, useSpeech } from "./lib/speech";
+import { canRetrySpeech, followDefaultModel, retrySpeech, useSpeech } from "./lib/speech";
 import { useNames } from "./lib/names";
 import { reportBug } from "./lib/diagnostics";
 import { CRASHED, sendReport, startTelemetry, useTelemetry } from "./lib/telemetry";
@@ -492,6 +492,7 @@ async function startEditor() {
   startUpdates(boot.version, boot.updateChecks, boot.updateNote);
   startTelemetry(boot.telemetry);
   void checkYtdlp();
+  void followDefaultModel();
   // A warning stays until dismissed, so the reason a different project opened is not missed.
   // Once per launch: StrictMode and Try again can start the editor more than once.
   if (boot.startupNotice && !startupNoticeShown) {

@@ -580,7 +580,7 @@ function settingsTab(a: Clip, b: Clip) {
   if (differs(AUDIO)) return "audio";
   if (differs(SPEED)) return "speed";
   if (differs(["adjust", "lut", "log"]) || !same(a.effects, b.effects)) return "adjust";
-  return cb.type === "text" || cb.type === "shape" ? "transform" : "video";
+  return cb.type === "text" || cb.type === "shape" || cb.type === "graphic" ? "transform" : "video";
 }
 
 /** After a click on a changed clip: the pointer opens the inspector's tab of the setting that changed. */
