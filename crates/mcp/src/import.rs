@@ -276,6 +276,9 @@ fn media(clip: &MediaClip, track: TrackKind, assets: &Assets, project: &Project,
             timeline::TransitionKind::FadeBlack => TransitionKind::FadeBlack,
             timeline::TransitionKind::Zoom => TransitionKind::ZoomIn,
             timeline::TransitionKind::Slide => TransitionKind::SlideLeft,
+            timeline::TransitionKind::Circle => TransitionKind::Circle,
+            timeline::TransitionKind::Whip => TransitionKind::WhipLeft,
+            timeline::TransitionKind::Glitch => TransitionKind::Glitch,
             timeline::TransitionKind::Other => {
                 left.add(format!("Transition: {}", if t.name.is_empty() { "without a name" } else { &t.name }));
                 return None;

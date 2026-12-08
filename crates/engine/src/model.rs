@@ -672,6 +672,16 @@ pub enum TransitionKind {
     WipeDown,
     ZoomOut,
     Spin,
+    /// The incoming clip opens in a circle from the middle.
+    Circle,
+    /// The incoming clip opens from a line down the middle out to both sides.
+    Split,
+    /// The outgoing clip zooms in and blurs, and the incoming one zooms back out of the blur.
+    CrossZoom,
+    WhipLeft,
+    WhipRight,
+    /// Bands of the picture jump and split into colours around a hard cut.
+    Glitch,
 }
 
 /// Plays across [cut - d/2, cut + d/2]. The outgoing clip continues past its out point

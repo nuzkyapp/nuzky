@@ -2829,7 +2829,7 @@ export type Transition = {
   durationUs: number,
 };
 
-export type TransitionKind = "dissolve" | "fadeBlack" | "fadeWhite" | "slideLeft" | "slideUp" | "zoomIn" | "wipeLeft" | "blur" | "slideRight" | "slideDown" | "wipeRight" | "wipeUp" | "wipeDown" | "zoomOut" | "spin";
+export type TransitionKind = "dissolve" | "fadeBlack" | "fadeWhite" | "slideLeft" | "slideUp" | "zoomIn" | "wipeLeft" | "blur" | "slideRight" | "slideDown" | "wipeRight" | "wipeUp" | "wipeDown" | "zoomOut" | "spin" | "circle" | "split" | "crossZoom" | "whipLeft" | "whipRight" | "glitch";
 
 export type Transport = {
   playing: boolean,

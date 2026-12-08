@@ -305,6 +305,7 @@ fn layer(image: Image, corners: Quad, opacity: f32, rect: [f32; 4]) -> Layer {
         adjust: Adjust::default(),
         blur: 0.0,
         clip: None,
+        reveal: None,
         transfer: Transfer::Sdr,
         mask,
         shape_mask: None,

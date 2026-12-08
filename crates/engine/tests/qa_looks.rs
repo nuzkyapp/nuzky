@@ -142,9 +142,17 @@ fn new_transitions_and_keyframe_curves_export_as_previewed() {
     let mut frame = |p: &Project, t| renderer.render(p, t, w, h, Wait::Exact, false).unwrap();
     let spin = frame(&p, spin_at);
     let mut kinds = Vec::new();
-    for kind in
-        [TransitionKind::Dissolve, TransitionKind::SlideRight, TransitionKind::WipeDown, TransitionKind::ZoomOut]
-    {
+    for kind in [
+        TransitionKind::Dissolve,
+        TransitionKind::SlideRight,
+        TransitionKind::WipeDown,
+        TransitionKind::ZoomOut,
+        TransitionKind::Circle,
+        TransitionKind::Split,
+        TransitionKind::CrossZoom,
+        TransitionKind::WhipRight,
+        TransitionKind::Glitch,
+    ] {
         let mut other = p.clone();
         other.tracks[0].clips[1].transition_in = Some(Transition { kind, duration_us: 400_000 });
         kinds.push(frame(&other, spin_at));
@@ -163,7 +171,17 @@ fn new_transitions_and_keyframe_curves_export_as_previewed() {
     bars.assets.push(a);
     let mut full = Renderer::new().unwrap();
     let mut small = Renderer::new().unwrap();
-    for kind in [TransitionKind::Spin, TransitionKind::ZoomOut, TransitionKind::SlideDown, TransitionKind::WipeUp] {
+    for kind in [
+        TransitionKind::Spin,
+        TransitionKind::ZoomOut,
+        TransitionKind::SlideDown,
+        TransitionKind::WipeUp,
+        TransitionKind::Circle,
+        TransitionKind::Split,
+        TransitionKind::CrossZoom,
+        TransitionKind::WhipLeft,
+        TransitionKind::Glitch,
+    ] {
         bars.tracks[0].clips[1].transition_in = Some(Transition { kind, duration_us: 400_000 });
         let whole = full.render(&bars, spin_at, 384, 256, Wait::Exact, false).unwrap();
         let shrunk = small.render(&bars, spin_at, 192, 128, Wait::Exact, false).unwrap();
@@ -181,5 +199,14 @@ fn new_transitions_and_keyframe_curves_export_as_previewed() {
         let error = mae(&exported, &shown);
         eprintln!("QA looks: transition and curve export MAE {error:.2}");
         assert!(error < 4.0, "the export differs from the preview: MAE {error}");
+    }
+    for kind in [TransitionKind::Glitch, TransitionKind::WhipLeft] {
+        let mut other = p.clone();
+        other.tracks[0].clips[1].transition_in = Some(Transition { kind, duration_us: 400_000 });
+        for (exported, shown) in exported_and_previewed(&other, &d, &[960_000, 1_040_000]) {
+            let error = mae(&exported, &shown);
+            eprintln!("QA looks: {kind:?} export MAE {error:.2}");
+            assert!(error < 4.0, "{kind:?} exports otherwise than the preview shows: MAE {error}");
+        }
     }
 }

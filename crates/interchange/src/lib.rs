@@ -125,6 +125,9 @@ pub enum TransitionKind {
     FadeBlack,
     Zoom,
     Slide,
+    Circle,
+    Whip,
+    Glitch,
     Other,
 }
 

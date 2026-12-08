@@ -513,6 +513,12 @@ fn transition_kind(name: &str) -> TransitionKind {
         TransitionKind::Zoom
     } else if has("slide") || has("push") {
         TransitionKind::Slide
+    } else if has("circle") {
+        TransitionKind::Circle
+    } else if has("whip") {
+        TransitionKind::Whip
+    } else if has("glitch") {
+        TransitionKind::Glitch
     } else {
         TransitionKind::Other
     }
@@ -1060,6 +1066,9 @@ mod tests {
             ("Pull in", TransitionKind::Zoom),
             ("Zoom Transition", TransitionKind::Zoom),
             ("Slide", TransitionKind::Slide),
+            ("Circle", TransitionKind::Circle),
+            ("Whip Pan", TransitionKind::Whip),
+            ("Glitch", TransitionKind::Glitch),
             ("Woosh", TransitionKind::Other),
             ("Black smoke", TransitionKind::Other),
         ] {
