@@ -298,15 +298,6 @@ fn call(method: &str, args: &Value) -> Result<Value> {
     }
 }
 
-/// Whether `host` is still the open project's.
-pub(crate) fn is_open(host: &std::sync::Arc<nuzky_session::host::Host>) -> bool {
-    APP.lock()
-        .unwrap()
-        .as_ref()
-        .and_then(|app| app.open.as_ref())
-        .is_some_and(|open| std::sync::Arc::ptr_eq(&open.host, host))
-}
-
 /// The project to show while a control is dragged, before its edit: the one given, or the session's again.
 fn peeked(open: &open::Open, args: &Value) -> Result<nuzky_engine::model::Project> {
     match args.get("project") {
