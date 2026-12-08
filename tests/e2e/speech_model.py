@@ -120,7 +120,7 @@ def speech_model(r):
             return
         d = dialog(r)
         r.check('the dialog names the download, shows 822 MB, Balanced with the voice detector and the Czech word timing model, '
-                'and takes focus itself', d['count'] == 1 and 'Download the speech model?' in d['text'] and '822 MB' in d['text']
+                'and takes focus itself', d['count'] == 1 and 'Download the speech model?' in d['text'] and '822 MB for Czech speech' in d['text']
                 and d['focused'] and 'id' in d['question'], d)
         time.sleep(0.4)  # past the 200 ms fade-in
         r.shot('dialog')

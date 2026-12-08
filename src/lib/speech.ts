@@ -219,10 +219,10 @@ export function captionLimits(words: number) {
 export async function startSpeech(captions: CaptionLook | null, refresh = false, clipIds: string[] | null = null) {
   // Captions change the project; a transcript only reads it.
   if (captions && aiLocked()) return;
-  await followRecommendedModel();
-  const { model, language, captionWords } = useSpeech.getState();
   // Taken before waiting, so a project opened meanwhile refuses the request instead of running it.
   const epoch = currentEpoch();
+  await followRecommendedModel();
+  const { model, language, captionWords } = useSpeech.getState();
   // The backend transcribes the project as it is when the job starts; wait for queued edits.
   await whenIdle();
   try {

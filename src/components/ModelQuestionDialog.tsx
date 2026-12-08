@@ -1,18 +1,18 @@
 import { useEffect, useRef, useState } from "react";
 import { api, errorText, plainError } from "../lib/api";
 import { usePreview } from "../lib/preview";
-import { useSpeech } from "../lib/speech";
+import { languageName, useSpeech } from "../lib/speech";
 import { useEditor } from "../lib/store";
 import type { ModelKind, ModelQuestion } from "../lib/types";
 import { Button, trapTab } from "./ui";
 
 const ofSize = (mb: number | null) => (mb === null ? "" : ` of ${mb} MB`);
 
-export const MODEL_QUESTION: Record<ModelKind, { title: string; text: (mb: number | null) => string }> = {
+export const MODEL_QUESTION: Record<ModelKind, { title: string; text: (mb: number | null, spoken?: string) => string }> = {
   speech: {
     title: "Download the speech model?",
-    text: (mb) =>
-      `The AI needs to know what is said in your video. Nuzky recognises speech on this computer with a speech model, a one-time download${ofSize(mb)}. Once it is downloaded, the AI goes on by itself; with Not now, it goes on without a transcript.`,
+    text: (mb, spoken) =>
+      `The AI needs to know what is said in your video. Nuzky recognises speech on this computer with a speech model, a one-time download${ofSize(mb)}${spoken ? ` for ${spoken} speech` : ""}. Once it is downloaded, the AI goes on by itself; with Not now, it goes on without a transcript.`,
   },
   vision: {
     title: "Download the face and person models?",
@@ -45,11 +45,11 @@ export function answerModelQuestion(kind: ModelKind, download: boolean, model?: 
 
 /**
  * The speech model question with the model its Download gets, the one Captions and Transcript use, and the size of all
- * the first transcript downloads: that model, the voice detector and the spoken language's word timing model, which
- * the transcript gets itself for the language it hears. Null until known.
+ * the first transcript downloads in the spoken language it names: that model, the voice detector and the language's word
+ * timing model, which the transcript gets itself for the language it hears. Null until known.
  */
 function useSpeechQuestion(question: ModelQuestion | null) {
-  const [known, setKnown] = useState<(ModelQuestion & { model: string }) | null>(null);
+  const [known, setKnown] = useState<(ModelQuestion & { model: string; spoken?: string }) | null>(null);
   useEffect(() => {
     if (!question) return;
     const { model, language } = useSpeech.getState();
@@ -57,7 +57,8 @@ function useSpeechQuestion(question: ModelQuestion | null) {
     api.speechSetup(language).then(
       (s) => {
         const sizeMb = (s.models.find((m) => m.id === model)?.missingMb ?? 0) + s.voiceDetectorMissingMb + s.wordTimingMissingMb;
-        if (live) setKnown({ ...question, model, sizeMb });
+        const spoken = language === "auto" ? undefined : languageName(language);
+        if (live) setKnown({ ...question, model, sizeMb, spoken });
       },
       () => live && setKnown({ ...question, model }),
     );
@@ -74,7 +75,7 @@ export function ModelQuestionDialog({ kind }: { kind: ModelKind }) {
   const full = usePreview((s) => s.full);
   const pending = useEditor((s) => (kind !== "speech" && s.aiChats > 0 && s.view === "editor" && !full ? null : s[question(kind)]));
   const speech = useSpeechQuestion(kind === "speech" ? pending : null);
-  const asked = kind === "speech" ? speech : pending;
+  const asked: (ModelQuestion & { spoken?: string }) | null = kind === "speech" ? speech : pending;
   // What it asked stays while it closes, so it fades out whole.
   const [shown, setShown] = useState(asked);
   if (asked && asked !== shown) setShown(asked);
@@ -115,7 +116,7 @@ export function ModelQuestionDialog({ kind }: { kind: ModelKind }) {
             {MODEL_QUESTION[kind].title}
           </h2>
           <p id={`${kind}-model-text`} className="mt-2 text-[13px] text-fg/85">
-            {MODEL_QUESTION[kind].text(shown.sizeMb)}
+            {MODEL_QUESTION[kind].text(shown.sizeMb, shown.spoken)}
           </p>
           <div className="mt-6 flex justify-end gap-2">
             <Button pill onClick={() => answer(false)}>
