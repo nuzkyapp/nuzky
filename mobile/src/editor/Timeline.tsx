@@ -14,6 +14,7 @@ import {
 
 import { edit, message, useEngine } from '../engine';
 import type { Clip, Project, Track } from '../types';
+import { TRANSITIONS } from './panels/Transition';
 import { color, font, time } from '../theme';
 import { MAIN_TRACK, clipKind, displayTracks, projectDuration, select, selectCut, useEditor, useLock, type ClipKind } from './state';
 
@@ -246,6 +247,7 @@ function Lane({
       {track.id === MAIN_TRACK &&
         track.clips.slice(1).map((clip) => {
           const on = cut === clip.id || !!clip.transitionIn;
+          const Icon = TRANSITIONS.find((t) => t.kind === clip.transitionIn?.kind)?.Icon ?? Blend;
           return (
             <Pressable
               key={`cut-${clip.id}`}
@@ -255,7 +257,7 @@ function Lane({
               hitSlop={8}
               onPress={() => selectCut(clip.id)}
               style={[styles.cut, { left: x(clip.startUs) - 13 }, on ? styles.cutOn : styles.cutOff]}>
-              <Blend size={14} color={on ? '#000' : color.fg} />
+              <Icon size={14} color={on ? '#000' : color.fg} />
             </Pressable>
           );
         })}
@@ -309,11 +311,7 @@ function ClipView({
       accessibilityLabel={`${kind === 'video' ? 'Video clip' : kind === 'audio' ? 'Sound' : kind === 'caption' ? 'Caption' : kind === 'text' ? 'Text' : 'Overlay'}${label ? `, ${label}` : ''}`}
       accessibilityState={{ selected }}
       onPress={onPress}
-      style={[
-        styles.clip,
-        { left, width: w, backgroundColor: FILL[kind], borderRadius: kind === 'video' ? 6 : 5 },
-        selected && (handles ? styles.selected : styles.picked),
-      ]}>
+      style={[styles.clip, { left, width: w, backgroundColor: FILL[kind], borderRadius: kind === 'video' ? 6 : 5 }]}>
       {kind === 'video' &&
         Array.from({ length: tiles }, (_, i) => {
           const thumb = thumbs[Math.min(thumbs.length - 1, Math.floor((i / tiles) * thumbs.length))];
@@ -329,6 +327,12 @@ function ClipView({
         <Text numberOfLines={1} style={styles.clipLabel}>
           {label}
         </Text>
+      )}
+      {selected && (
+        <View
+          pointerEvents="none"
+          style={[StyleSheet.absoluteFill, handles ? styles.selected : styles.picked, { borderRadius: kind === 'video' ? 6 : 5 }]}
+        />
       )}
     </Pressable>
   );

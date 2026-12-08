@@ -5,15 +5,15 @@ import { edit, message, useEngine } from '../../engine';
 import { color, font } from '../../theme';
 import type { Project } from '../../types';
 import { Toggle } from '../../ui';
-import { useLock } from '../state';
-import { ToolPanel, type Item } from '../tools';
+import { useLock, type Item } from '../state';
+import { ToolPanel } from '../ToolPanel';
 import { Slider } from './Slider';
 
 const [LOW, HIGH] = [Math.log10(0.25), 1];
 const TICKS = ['0.25×', '0.5×', '1×', '2×', '5×', '10×'];
 
 const toSpeed = (v: number) => {
-  const speed = Math.round(10 ** (LOW + v * (HIGH - LOW)) * 100) / 100;
+  const speed = Math.max(0.25, Math.round(10 ** (LOW + v * (HIGH - LOW)) * 20) / 20);
   return Math.abs(speed - 1) < 0.04 ? 1 : speed;
 };
 const toValue = (speed: number) => (Math.log10(speed) - LOW) / (HIGH - LOW);

@@ -4,8 +4,8 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { edit, message, useEngine } from '../../engine';
 import { color, font } from '../../theme';
 import type { Clip, Project } from '../../types';
-import { useLock } from '../state';
-import { ToolPanel, type Item } from '../tools';
+import { useLock, type Item } from '../state';
+import { ToolPanel } from '../ToolPanel';
 import { Slider } from './Slider';
 
 type Crop = { left: number; top: number; right: number; bottom: number };

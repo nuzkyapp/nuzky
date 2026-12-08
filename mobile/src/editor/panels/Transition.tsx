@@ -24,8 +24,8 @@ import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { edit, message, useEngine } from '../../engine';
 import { color, font } from '../../theme';
 import type { Clip, Project } from '../../types';
-import { assetName, mainClips, useEditor, useLock } from '../state';
-import { ToolPanel } from '../tools';
+import { assetName, mainClips, useEditor, useLock, type Item } from '../state';
+import { ToolPanel } from '../ToolPanel';
 import { Slider } from './Slider';
 
 type Kind = NonNullable<Clip['transitionIn']>['kind'];

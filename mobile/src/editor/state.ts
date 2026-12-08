@@ -10,6 +10,9 @@ export type ClipKind = 'video' | 'overlay' | 'audio' | 'text' | 'caption';
 
 export type Selection = { trackId: string; clipId: string };
 
+/** A selected clip with its track and kind. */
+export type Item = { track: Track; clip: Clip; kind: ClipKind };
+
 type EditorState = {
   /** The dock tool whose panel is open, or the item tool open over the item toolbar. */
   panel: string | null;

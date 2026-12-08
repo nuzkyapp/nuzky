@@ -2,8 +2,8 @@ import { useEffect, useState } from 'react';
 
 import { edit, message, useEngine } from '../../engine';
 import type { Project } from '../../types';
-import { useLock } from '../state';
-import { ToolPanel, type Item } from '../tools';
+import { useLock, type Item } from '../state';
+import { ToolPanel } from '../ToolPanel';
 import { Slider } from './Slider';
 
 const MAX = 2;

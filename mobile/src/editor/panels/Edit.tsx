@@ -7,8 +7,8 @@ import { acceptSnapshot, call, edit, message, useEngine } from '../../engine';
 import { Glass } from '../../Glass';
 import { color, font, liquidGlass } from '../../theme';
 import type { Project, Snapshot } from '../../types';
-import { mainClips, openPanel, select, useEditor, useLock } from '../state';
-import { ToolPanel } from '../tools';
+import { mainClips, openPanel, select, useEditor, useLock, type Item } from '../state';
+import { ToolPanel } from '../ToolPanel';
 
 export const PAUSE_US = 500_000;
 
@@ -113,7 +113,9 @@ export function EditTool({ project }: { project: Project }) {
             <View style={styles.actionIcon}>
               {busy === id ? <ActivityIndicator color={color.fg} /> : <Icon size={20} color={color.fg} />}
             </View>
-            <Text style={styles.actionLabel}>{label}</Text>
+            <Text numberOfLines={1} style={styles.actionLabel}>
+              {label}
+            </Text>
           </Pressable>
         ))}
       </View>
@@ -199,7 +201,7 @@ const styles = StyleSheet.create({
   entryTitle: { color: color.fg, fontFamily: font.semibold, fontSize: 15 },
   entryDetail: { color: color.muted, fontFamily: font.regular, fontSize: 12 },
   actions: { flexDirection: 'row', justifyContent: 'space-between', paddingBottom: 4 },
-  action: { width: 80, alignItems: 'center', gap: 6 },
+  action: { width: 88, alignItems: 'center', gap: 6 },
   actionIcon: { width: 48, height: 48, borderRadius: 24, backgroundColor: color.raised, alignItems: 'center', justifyContent: 'center' },
   actionLabel: { color: color.muted, fontFamily: font.medium, fontSize: 11 },
   off: { opacity: 0.4 },
