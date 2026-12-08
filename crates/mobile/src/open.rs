@@ -21,6 +21,7 @@ use crate::{App, emit, jobs};
 
 pub struct Open {
     pub host: Arc<Host>,
+    pub path: PathBuf,
     backend: Backend,
     engine: Arc<Engine>,
     shared: Arc<Shared>,
@@ -57,7 +58,7 @@ pub fn open(app: &mut App, path: &Path) -> Result<Value> {
     });
     prepare_sound(&shared, &project, &app.cache);
     pump(rx, Arc::downgrade(&host), engine.clone(), shared.clone(), app.cache.clone());
-    let open = Open { host, backend, engine, shared };
+    let open = Open { host, path: path.to_owned(), backend, engine, shared };
     let snapshot = open.snapshot()?;
     app.open = Some(open);
     Ok(snapshot)
@@ -66,6 +67,7 @@ pub fn open(app: &mut App, path: &Path) -> Result<Value> {
 /// Lets go of the open project: its jobs finish or stop on another thread, and its edits are saved.
 pub fn close(app: &mut App) {
     if let Some(open) = app.open.take() {
+        crate::ai::stop_all();
         open.shared.alive.store(false, Ordering::Release);
         open.backend.disconnect().ok();
         open.engine.send(Msg::Pause);

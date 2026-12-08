@@ -12,7 +12,7 @@ import { useEffect } from 'react';
 import { AppState, Text, View } from 'react-native';
 
 import { call, message, startEngine, useEngine } from '../src/engine';
-import { color, font } from '../src/theme';
+import { color, font, liquidGlass } from '../src/theme';
 
 export default function Root() {
   const [fonts] = useFonts({ Inter_400Regular, Inter_500Medium, Inter_600SemiBold, Inter_700Bold, Inter_800ExtraBold });
@@ -42,6 +42,15 @@ export default function Root() {
         <Stack.Screen name="editor" options={{ gestureEnabled: false }} />
         <Stack.Screen name="new" options={{ presentation: 'fullScreenModal' }} />
         <Stack.Screen name="setup" options={{ gestureEnabled: false }} />
+        <Stack.Screen
+          name="ai-picker"
+          options={{
+            presentation: 'formSheet',
+            sheetAllowedDetents: 'fitToContents',
+            sheetGrabberVisible: true,
+            contentStyle: { backgroundColor: liquidGlass ? 'transparent' : color.panel },
+          }}
+        />
       </Stack>
     </>
   );

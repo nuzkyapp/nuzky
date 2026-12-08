@@ -10,6 +10,9 @@ use anyhow::{Context, Result, anyhow};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+#[cfg(target_os = "ios")]
+use keyring_core as keyring;
+
 const KEYCHAIN_SERVICE: &str = "Nuzky";
 
 /// Where the tokens live.
@@ -33,7 +36,10 @@ impl Vault {
     /// Fails when there is no keychain to keep a sign-in in, such as Linux without a Secret Service.
     pub fn check(&self, name: &str) -> Result<()> {
         match self {
+            #[cfg(not(target_os = "ios"))]
             Vault::Keychain => keyring::Entry::store_status().as_ref().map(|_| ()).map_err(|e| unavailable(name, e)),
+            #[cfg(target_os = "ios")]
+            Vault::Keychain => keychain_entry(Entry { name, host_id: "check" }).map(|_| ()),
             Vault::File(_) => Ok(()),
         }
     }
@@ -75,8 +81,17 @@ impl Vault {
     }
 }
 
+#[cfg(not(target_os = "ios"))]
 fn keychain_entry(entry: Entry) -> Result<keyring::Entry> {
     keyring::Entry::new(KEYCHAIN_SERVICE, &format!("{} {}", entry.name, entry.host_id))
+        .map_err(|error| unavailable(entry.name, &error))
+}
+
+#[cfg(target_os = "ios")]
+fn keychain_entry(entry: Entry) -> Result<keyring::Entry> {
+    use keyring_core::api::CredentialStoreApi;
+    apple_native_keyring_store::protected::Store::new()
+        .and_then(|store| store.build(KEYCHAIN_SERVICE, &format!("{} {}", entry.name, entry.host_id), None))
         .map_err(|error| unavailable(entry.name, &error))
 }
 

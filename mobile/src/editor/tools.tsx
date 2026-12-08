@@ -1,10 +1,11 @@
-import { Blend, Captions, ChevronLeft, Copy, Crop, Gauge, Scissors, Trash2, Volume2, type LucideIcon } from 'lucide-react-native';
+import { Blend, Captions, ChevronLeft, Copy, Crop, Gauge, Scissors, Sparkles, Trash2, Volume2, type LucideIcon } from 'lucide-react-native';
 import type { ComponentType } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { edit, message, useEngine } from '../engine';
 import { color, font } from '../theme';
 import type { Clip, Project } from '../types';
+import { AiTool } from './panels/Ai';
 import { CaptionsTool } from './panels/Captions';
 import { CropPanel } from './panels/Crop';
 import { EditTool } from './panels/Edit';
@@ -42,6 +43,7 @@ export type ItemTool = {
 };
 
 export const DOCK_TOOLS: DockTool[] = [
+  { id: 'ai', label: 'AI', Icon: Sparkles, Panel: AiTool },
   { id: 'edit', label: 'Edit', Icon: Scissors, Panel: EditTool },
   { id: 'captions', label: 'Captions', Icon: Captions, Panel: CaptionsTool },
   { id: 'transcript', label: 'Transcript', Icon: Scissors, Panel: TranscriptTool, hidden: true, full: true },
@@ -108,7 +110,8 @@ export function ItemToolbar({ item, project, active }: { item: Item; project: Pr
             <Pressable
               key={tool.id}
               accessibilityRole="button"
-              accessibilityState={{ selected: active === tool.id }}
+              accessibilityState={{ selected: active === tool.id, disabled: !!lock && !tool.Panel }}
+              accessibilityHint={lock ?? undefined}
               onPress={() => press(tool)}
               style={[styles.tool, lock && !tool.Panel && styles.locked]}>
               <tool.Icon size={22} color={tint} />
@@ -124,10 +127,10 @@ export function ItemToolbar({ item, project, active }: { item: Item; project: Pr
 }
 
 const styles = StyleSheet.create({
-  locked: { opacity: 0.4 },
   toolbar: { flexDirection: 'row', alignItems: 'center' },
   back: { width: 40, alignItems: 'center', justifyContent: 'center', alignSelf: 'stretch' },
   items: { paddingVertical: 4, paddingRight: 6 },
   tool: { width: 56, alignItems: 'center', gap: 5, paddingVertical: 7 },
   toolLabel: { fontFamily: font.medium, fontSize: 11 },
+  locked: { opacity: 0.35 },
 });

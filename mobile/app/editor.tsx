@@ -3,12 +3,14 @@ import { Asset, requestPermissionsAsync } from 'expo-media-library/next';
 import { useRouter } from 'expo-router';
 import { ChevronLeft, HardDrive, Pause, Play, Redo2, Undo2, VideoOff } from 'lucide-react-native';
 import { useEffect, useState } from 'react';
-import { Linking, PixelRatio, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Linking, PixelRatio, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { AI_EDITING } from '../src/editor/state';
 import { Notice } from '../src/components/Notice';
 import { ExportDone, type Exported } from '../src/editor/ExportDone';
 import { ExportSheet, RESOLUTIONS, format } from '../src/editor/ExportSheet';
+import { RunPill, useAiPanelHeight } from '../src/editor/panels/Ai';
 import { useCaptionsAfterDownload } from '../src/editor/panels/Captions';
 import { PickBar } from '../src/editor/panels/Edit';
 import type { Project } from '../src/types';
@@ -45,6 +47,8 @@ export default function Editor() {
   const [exported, setExported] = useState<Exported | null>(null);
   const [stopped, setStopped] = useState<'failed' | 'space' | 'photos' | null>(null);
   const [box, setBox] = useState({ width: 0, height: 0 });
+  const window = useWindowDimensions();
+  const aiHeight = useAiPanelHeight();
   const project = snapshot?.project ?? null;
 
   useEffect(() => {
@@ -133,7 +137,16 @@ export default function Editor() {
 
   return (
     <View style={styles.screen}>
-      <View style={[styles.previewArea, { height: (full ? 350 : panel ? 300 : wide ? 340 : 470) + insets.top - 62 }]}>
+      <View
+        style={[
+          styles.previewArea,
+          {
+            height:
+              panel === 'ai'
+                ? window.height - aiHeight - (liquidGlass ? 16 : 0)
+                : (full ? 350 : panel ? 300 : wide ? 340 : 470) + insets.top - 62,
+          },
+        ]}>
         <Preview ambient style={StyleSheet.absoluteFill} />
         <View style={{ height: insets.top }} />
         <View style={styles.topBar}>
@@ -159,7 +172,8 @@ export default function Editor() {
         <View style={[styles.videoWrap, wide && !panel && styles.videoWide]} onLayout={(e) => setBox(e.nativeEvent.layout)}>
           <Preview style={StyleSheet.absoluteFill} />
         </View>
-        <View style={styles.playbackRow}>
+        {snapshot.openRunLabel && <RunPill label={snapshot.openRunLabel} />}
+        <View style={[styles.playbackRow, snapshot.openRunLabel ? styles.gone : null]}>
           <Glass radius={14} solid="#26262c73">
             <View style={styles.pill}>
               <Text style={styles.timecode}>
@@ -298,6 +312,7 @@ function Bottom({
   dockBottom: number;
   safeBottom: number;
 }) {
+  const locked = useEngine((s) => !!s.snapshot?.openRunLabel);
   if (item) {
     const tool = ITEM_TOOLS.find((t) => t.id === panel && t.Panel);
     return (
@@ -317,12 +332,21 @@ function Bottom({
       style={liquidGlass ? [styles.floatingPanel, { bottom: dockBottom }] : { paddingBottom: safeBottom, backgroundColor: color.panel }}>
       <Bar floating={liquidGlass}>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.dockItems}>
-          {DOCK_TOOLS.filter((t) => !t.hidden).map(({ id, label, Icon }) => (
-            <Pressable key={id} accessibilityRole="button" onPress={() => openPanel(id)} style={styles.tool}>
-              <Icon size={22} color={color.fg} />
-              <Text style={styles.toolLabel}>{label}</Text>
-            </Pressable>
-          ))}
+          {DOCK_TOOLS.filter((t) => !t.hidden).map(({ id, label, Icon }) => {
+            const off = locked && id !== 'ai';
+            return (
+              <Pressable
+                key={id}
+                accessibilityRole="button"
+                accessibilityState={{ disabled: off }}
+                accessibilityHint={off ? AI_EDITING : undefined}
+                onPress={() => (off ? useEngine.setState({ error: AI_EDITING }) : openPanel(id))}
+                style={[styles.tool, off && styles.locked]}>
+                <Icon size={22} color={color.fg} />
+                <Text style={styles.toolLabel}>{label}</Text>
+              </Pressable>
+            );
+          })}
         </ScrollView>
       </Bar>
     </View>
@@ -360,6 +384,8 @@ const styles = StyleSheet.create({
   dockItems: { paddingVertical: 4, paddingHorizontal: 6 },
   tool: { width: 56, alignItems: 'center', gap: 5, paddingVertical: 7 },
   toolLabel: { color: color.muted, fontFamily: font.medium, fontSize: 11 },
+  locked: { opacity: 0.35 },
+  gone: { display: 'none' },
   error: { position: 'absolute', left: 16, right: 16, padding: 12, borderRadius: 12, backgroundColor: '#3a1513' },
   errorLabel: { color: color.fg, fontFamily: font.regular, fontSize: 13 },
 });

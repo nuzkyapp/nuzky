@@ -1,4 +1,5 @@
 import AVFoundation
+import AuthenticationServices
 import ExpoModulesCore
 import UIKit
 
@@ -33,10 +34,49 @@ private let listener: NzListener = { kind, json, data, len in
   guard let kind, let json else { return }
   let name = String(cString: kind)
   let text = String(cString: json)
+  if name == "signIn" || name == "signInDone" {
+    DispatchQueue.main.async { SignIn.shared.handle(name, text) }
+    return
+  }
   if name == "frame", let data, len > 0 {
     PreviewView.show(text, Data(bytes: data, count: len))
   }
   NuzkyEngineModule.current?.sendEvent("onEngine", ["kind": name, "json": text])
+}
+
+/// Sign in with ChatGPT inside the app: the app stays in the foreground, so the engine's listener on 127.0.0.1 gets
+/// the redirect, and the address, which can hold the last ID token, never reaches JavaScript. Closing the page sends
+/// `signInClosed`, which cancels the sign-in.
+final class SignIn: NSObject, ASWebAuthenticationPresentationContextProviding {
+  static let shared = SignIn()
+  private var session: ASWebAuthenticationSession?
+
+  func handle(_ kind: String, _ json: String) {
+    let current = session
+    session = nil
+    current?.cancel()
+    guard kind == "signIn",
+      let info = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
+      let address = info["url"] as? String, let url = URL(string: address)
+    else { return }
+    var started: ASWebAuthenticationSession?
+    let session = ASWebAuthenticationSession(url: url, callbackURLScheme: "nuzky-sign-in") { _, _ in
+      DispatchQueue.main.async {
+        guard let started, self.session === started else { return }
+        self.session = nil
+        NuzkyEngineModule.current?.sendEvent("onEngine", ["kind": "signInClosed", "json": "null"])
+      }
+    }
+    started = session
+    session.presentationContextProvider = self
+    self.session = session
+    session.start()
+  }
+
+  func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
+    let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
+    return windows.first(where: \.isKeyWindow) ?? windows.first ?? ASPresentationAnchor()
+  }
 }
 
 public class PreviewView: ExpoView {

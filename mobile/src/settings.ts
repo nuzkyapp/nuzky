@@ -8,6 +8,8 @@ export type Settings = {
   exactTiming: boolean;
   exportResolution: number;
   saveToAlbum: boolean;
+  /** The ChatGPT model the AI panel edits with. */
+  aiModel: string | null;
 };
 
 const DEFAULTS: Settings = {
@@ -16,6 +18,7 @@ const DEFAULTS: Settings = {
   exactTiming: true,
   exportResolution: 1080,
   saveToAlbum: true,
+  aiModel: null,
 };
 
 const file = () => new File(Paths.document, 'nuzky', 'settings.json');

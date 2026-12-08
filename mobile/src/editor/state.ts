@@ -32,7 +32,7 @@ export const select = (selection: Selection | null) => useEditor.setState({ sele
 
 export const selectCut = (clipId: string) => useEditor.setState({ cut: clipId, selection: null, picked: null, panel: 'transition' });
 
-export const AI_EDITING = 'AI is editing. You can edit again when it finishes.';
+export const AI_EDITING = 'AI is editing. Stop it to edit yourself.';
 
 /** Why editing is off, or null: an AI run holds the project. */
 export const useLock = () => useEngine((s) => (s.snapshot?.openRunLabel ? AI_EDITING : null));

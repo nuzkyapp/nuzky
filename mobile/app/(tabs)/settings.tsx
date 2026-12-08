@@ -1,9 +1,10 @@
 import { useFocusEffect, useRouter } from 'expo-router';
-import { Captions, Compass, Film, HardDrive, Images, Info, WifiOff } from 'lucide-react-native';
+import { Captions, ChevronRight, Compass, Film, HardDrive, Images, Info, Sparkles, WifiOff } from 'lucide-react-native';
 import { useCallback, useState } from 'react';
-import { ActionSheetIOS, Alert, Platform, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActionSheetIOS, Alert, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { loadStatus, signIn, signOut, signedIn, useAi } from '../../src/ai';
 import { call, message, openProject, useEngine } from '../../src/engine';
 import { choiceLabel, modelReady, refreshModels, useModels } from '../../src/models';
 import { setSettings, useOnline, useSettings } from '../../src/settings';
@@ -27,9 +28,12 @@ export default function Settings() {
       .then(openProject)
       .then(() => router.push('/editor'))
       .catch((e) => useEngine.setState({ error: message(e) }));
+  const status = useAi((s) => s.status);
+  const [signingIn, setSigningIn] = useState(false);
 
   useFocusEffect(
     useCallback(() => {
+      loadStatus().catch(() => {});
       refreshModels().catch(() => {});
       call<number>('cacheSize')
         .then(setCache)
@@ -62,6 +66,47 @@ export default function Settings() {
       },
     ]);
 
+  const startSignIn = async (anotherAccount = false) => {
+    setSigningIn(true);
+    const why = await signIn(anotherAccount).catch((e) => message(e));
+    setSigningIn(false);
+    if (why) Alert.alert("Signing in didn't work", why);
+  };
+
+  const account = () => {
+    if (!signedIn(status)) return startSignIn();
+    const out = () => signOut().catch((e) => Alert.alert("Couldn't sign out", message(e)));
+    const options = online ? ['Use another account', 'Sign out', 'Cancel'] : ['Sign out', 'Cancel'];
+    const pick = (i: number) => (options[i] === 'Sign out' ? out() : options[i] === 'Use another account' ? startSignIn(true) : null);
+    if (Platform.OS === 'ios')
+      ActionSheetIOS.showActionSheetWithOptions(
+        {
+          options,
+          cancelButtonIndex: options.length - 1,
+          destructiveButtonIndex: options.indexOf('Sign out'),
+          title: status?.email ?? 'ChatGPT',
+        },
+        pick,
+      );
+    else
+      Alert.alert(
+        'ChatGPT',
+        status?.email ?? undefined,
+        options.map((text, i) => ({ text, onPress: () => pick(i) })),
+      );
+  };
+
+  const accountTitle = status?.state === 'signedIn' ? (status.email ?? 'ChatGPT') : 'Sign in with ChatGPT';
+  const accountDetail =
+    status?.state === 'signedIn'
+      ? status.plan
+        ? 'AI uses your ChatGPT plan'
+        : "ChatGPT hasn't allowed Nuzky to use your plan"
+      : status?.notice === 'ended'
+        ? 'Your sign-in ended. Sign in again.'
+        : 'AI edits on your ChatGPT plan';
+  const canSignIn = signedIn(status) || online;
+
   const installed = modelReady(speech, settings.speechModel, settings.exactTiming);
   const modelValue = installed
     ? `${choiceLabel(settings.speechModel)} · ${megabytes(
@@ -82,6 +127,34 @@ export default function Settings() {
             <Text style={styles.offlineText}>You're offline. AI and model downloads come back when you connect.</Text>
           </View>
         )}
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={accountTitle}
+          disabled={!canSignIn || signingIn}
+          onPress={account}
+          style={[styles.account, !canSignIn && styles.dim]}>
+          <View style={styles.avatar}>
+            {status?.state === 'signedIn' && status.email ? (
+              <Text style={styles.avatarLetter}>{status.email[0].toUpperCase()}</Text>
+            ) : (
+              <Sparkles size={18} color="#fff" />
+            )}
+          </View>
+          <View style={styles.accountText}>
+            <Text style={styles.accountTitle}>{accountTitle}</Text>
+            <Text style={styles.accountDetail}>{accountDetail}</Text>
+          </View>
+          <ChevronRight size={14} color="#6e6e75" />
+        </Pressable>
+        <Group title="AI">
+          <Row
+            Icon={Sparkles}
+            label="AI for editing"
+            value={!online ? 'Offline' : signedIn(status) ? 'ChatGPT' : 'Sign in'}
+            disabled={!online}
+            onPress={() => router.push('/ai-picker')}
+          />
+        </Group>
         <Group title="On this phone">
           <Row
             Icon={Captions}
@@ -113,5 +186,12 @@ const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: color.bg },
   content: { paddingHorizontal: 16, gap: 20 },
   offline: { flexDirection: 'row', gap: 12, alignItems: 'center', backgroundColor: color.panel, borderRadius: 14, padding: 14 },
+  account: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 14, borderRadius: 14, backgroundColor: color.panel },
+  avatar: { width: 40, height: 40, borderRadius: 20, backgroundColor: '#10a37f', alignItems: 'center', justifyContent: 'center' },
+  avatarLetter: { color: '#fff', fontFamily: font.bold, fontSize: 17 },
+  accountText: { flex: 1, gap: 2 },
+  accountTitle: { color: color.fg, fontFamily: font.semibold, fontSize: 14 },
+  accountDetail: { color: color.muted, fontFamily: font.regular, fontSize: 12 },
+  dim: { opacity: 0.35 },
   offlineText: { flex: 1, color: color.muted, fontFamily: font.regular, fontSize: 13, lineHeight: 18 },
 });
