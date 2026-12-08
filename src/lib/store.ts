@@ -811,7 +811,9 @@ function cutsToMatch(project: Project, clipId: string) {
   if (!t) return { transition: null, cuts: [] };
   const frame = Math.ceil(US / project.canvas.fps);
   const differ = cuts.filter((c, i) => {
-    const capped = Math.max(frame, Math.min(t.durationUs, LIMITS.maxTransitionUs, clips[i].durationUs, clips[i + 1].durationUs));
+    // As SetTransition caps it, then the engine's timing pass again to the shorter clip, even below a frame.
+    const shortest = Math.min(clips[i].durationUs, clips[i + 1].durationUs);
+    const capped = Math.min(Math.max(frame, Math.min(t.durationUs, LIMITS.maxTransitionUs, shortest)), shortest);
     return c.transition?.kind !== t.kind || c.transition.durationUs !== capped;
   });
   return { transition: t, cuts: differ };
