@@ -23,6 +23,8 @@ type EngineState = {
   transport: Transport;
   scrubbing: boolean;
   saved: boolean;
+  /** The last write of the project failed; the next edit tries again. */
+  saveFailed: boolean;
   jobs: Record<string, Job>;
   projects: ProjectSummary[] | null;
   /** The export iOS stopped in the background. */
@@ -39,6 +41,7 @@ export const useEngine = create<EngineState>(() => ({
   transport: { tUs: 0, playing: false },
   scrubbing: false,
   saved: true,
+  saveFailed: false,
   jobs: {},
   projects: null,
   expired: null,
@@ -55,13 +58,17 @@ export async function startEngine() {
     if (kind === 'frame' && !useEngine.getState().scrubbing) set((s) => ({ transport: { ...s.transport, tUs: value.tUs } }));
     else if (kind === 'transport') set((s) => ({ transport: { ...s.transport, playing: value.playing } }));
     else if (kind === 'project') acceptSnapshot(value);
-    else if (kind === 'saved') set({ saved: true });
+    else if (kind === 'saved')
+      set((s) =>
+        value.error
+          ? { saved: false, saveFailed: true, error: `Not saved. ${message(value.error)}` }
+          : { saveFailed: false, saved: (s.snapshot?.revision ?? 0) <= value.revision },
+      );
     else if (kind === 'error') set({ error: message(value.message) });
     else if (kind === 'previewError') {
       const said = value.message ? message(value.message) : null;
       set((s) => (said ? { error: said, previewError: said } : { previewError: null, error: s.error === s.previewError ? null : s.error }));
-    }
-    else if (kind === 'backgroundExpired') set({ expired: value.id });
+    } else if (kind === 'backgroundExpired') set({ expired: value.id });
     else if (kind === 'job') {
       set((s) => ({ jobs: { ...s.jobs, [value.id]: { ...s.jobs[value.id], ...value } } }));
       if (value.done) {
@@ -130,6 +137,11 @@ export async function edit(cmds: object[], key?: string) {
   const snapshot = await call<Snapshot>('edit', { cmds, epoch, key });
   acceptSnapshot(snapshot);
   return snapshot;
+}
+
+/** Answers an AI edit that did not finish before Nuzky closed: keep what it changed, or go back to before it. */
+export async function resolveRecovery(restore: boolean) {
+  acceptSnapshot(await call<Snapshot>('resolveRecovery', { restore, epoch: useEngine.getState().snapshot?.sessionEpoch }));
 }
 
 export async function undo() {

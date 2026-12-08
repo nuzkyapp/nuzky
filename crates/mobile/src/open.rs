@@ -14,7 +14,7 @@ use nuzky_engine::model::{ClipContent, Project};
 use nuzky_mcp::{Access, Backend, Client};
 use nuzky_preview::{Engine, Events, FLAG_PLAYING, FrameSink, Msg, Transport};
 use nuzky_session::host::Host;
-use nuzky_session::{Expect, SessionEvent, store};
+use nuzky_session::{Expect, RecoveryAction, SessionEvent, store};
 use nuzky_vision::models;
 use serde_json::{Value, json};
 
@@ -140,6 +140,14 @@ impl Open {
         } else {
             self.host.session.undo()?
         };
+        self.snapshot()
+    }
+
+    /// Answers what to do with an AI edit that did not finish: keep what it changed, or go back to before it.
+    pub fn resolve_recovery(&self, restore: bool, epoch: Option<&str>) -> Result<Value> {
+        self.check_epoch(epoch)?;
+        let action = if restore { RecoveryAction::Restore } else { RecoveryAction::Keep };
+        self.host.session.resolve_recovery(action)?;
         self.snapshot()
     }
 

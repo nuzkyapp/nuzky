@@ -3,7 +3,7 @@ import * as ImagePicker from 'expo-image-picker';
 import { useRouter } from 'expo-router';
 import { ChevronLeft, FileX, HardDrive, Maximize2, Pause, Play, Redo2, Undo2, VideoOff } from 'lucide-react-native';
 import { useEffect, useMemo, useState } from 'react';
-import { Linking, PixelRatio, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { Alert, Linking, PixelRatio, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { continueInBackground } from '../modules/nuzky-engine';
@@ -22,7 +22,20 @@ import { Timeline } from '../src/editor/Timeline';
 import { PhotosNotice, keep } from '../src/editor/panels/Media';
 import { OverlayBox, overlayRect } from '../src/editor/panels/Overlay';
 import { DOCK_TOOLS, ITEM_TOOLS, ItemToolbar } from '../src/editor/tools';
-import { Preview, call, closeProject, edit, latestJob, localPath, message, redo, startJob, undo, useEngine } from '../src/engine';
+import {
+  Preview,
+  call,
+  closeProject,
+  edit,
+  latestJob,
+  localPath,
+  message,
+  redo,
+  startJob,
+  undo,
+  useEngine,
+  resolveRecovery,
+} from '../src/engine';
 import { Glass } from '../src/Glass';
 import { refreshModels } from '../src/models';
 import { useSettings } from '../src/settings';
@@ -57,6 +70,7 @@ export default function Editor() {
   const snapshot = useEngine((s) => s.snapshot);
   const playing = useEngine((s) => s.transport.playing);
   const saved = useEngine((s) => s.saved);
+  const saveFailed = useEngine((s) => s.saveFailed);
   const error = useEngine((s) => s.error);
   const expired = useEngine((s) => s.expired);
   const settings = useSettings();
@@ -108,6 +122,14 @@ export default function Editor() {
   }, [project !== null, box.width, box.height, fullScreen]);
 
   useCaptionsAfterDownload();
+  useEffect(() => {
+    if (!snapshot?.recovery) return;
+    const answer = (restore: boolean) => () => resolveRecovery(restore).catch((e) => useEngine.setState({ error: message(e) }));
+    Alert.alert("An AI edit didn't finish", 'Keep the changes it made, or go back to the version before it started?', [
+      { text: 'Restore previous version', onPress: answer(true) },
+      { text: 'Keep changes', onPress: answer(false) },
+    ]);
+  }, [snapshot?.sessionEpoch, snapshot?.recovery]);
   useEffect(() => () => select(null), []);
 
   useEffect(() => {
@@ -395,7 +417,7 @@ export default function Editor() {
                   {project.name}
                 </Text>
                 <Text style={styles.projectMeta}>
-                  {time(durationUs)} · {format(project)} · {saved ? 'Saved' : 'Saving…'}
+                  {time(durationUs)} · {format(project)} · {saveFailed ? 'Not saved' : saved ? 'Saved' : 'Saving…'}
                 </Text>
               </View>
               <Glass radius={18} tint={liquidGlass ? '#0071e3cc' : undefined} solid={color.accentStrong}>

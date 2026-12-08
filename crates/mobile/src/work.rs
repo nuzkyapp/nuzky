@@ -55,11 +55,8 @@ pub fn relocate(project: &Path) -> Result<()> {
     };
     log::info!("moving {} from {before} to {here}", project.display());
     let _lock = nuzky_session::lock_project(project, true)?;
-    for file in [
-        project.to_path_buf(),
-        store::sidecar(project, nuzky_session::HISTORY_SUFFIX),
-        store::sidecar(project, ".checkpoint.json"),
-    ] {
+    // The kept versions stay as they are: each is stored under the hash of its text, so a changed one would be dropped.
+    for file in [project.to_path_buf(), store::sidecar(project, ".checkpoint.json")] {
         let Ok(text) = std::fs::read_to_string(&file) else { continue };
         let modified = std::fs::metadata(&file)?.modified()?;
         let temp = store::sidecar(&file, ".relocating");
