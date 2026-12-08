@@ -96,9 +96,9 @@ export function acceptSnapshot(snapshot: Snapshot) {
 
 /** Starts a job and resolves when it ends, with its last state. */
 export async function runJob(method: string, args: object = {}): Promise<Job> {
-  const id = await call<string>(method, args);
-  set((s) => ({ jobs: { ...s.jobs, [id]: { id, kind: jobKind(id) } } }));
-  return new Promise((resolve) => waiting.set(id, resolve));
+  const id = await startJob(method, args);
+  const job = useEngine.getState().jobs[id];
+  return job.done ? job : new Promise((resolve) => waiting.set(id, resolve));
 }
 
 /** A job's kind is the start of its id, as the engine names it: `export:…`, `still:…`. */
@@ -106,7 +106,7 @@ const jobKind = (id: string) => id.split(':')[0];
 
 export async function startJob(method: string, args: object = {}): Promise<string> {
   const id = await call<string>(method, args);
-  set((s) => ({ jobs: { ...s.jobs, [id]: { id, kind: jobKind(id) } } }));
+  set((s) => ({ jobs: { ...s.jobs, [id]: s.jobs[id] ?? { id, kind: jobKind(id) } } }));
   return id;
 }
 
@@ -131,7 +131,12 @@ export async function createProject(media: string[], format: string) {
 
 export async function closeProject() {
   await call('close');
-  set({ snapshot: null, transport: { tUs: 0, playing: false } });
+  set((s) => ({
+    snapshot: null,
+    transport: { tUs: 0, playing: false },
+    saveFailed: false,
+    error: s.error === NOT_SAVED ? null : s.error,
+  }));
 }
 
 /**

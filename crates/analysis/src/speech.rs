@@ -178,13 +178,20 @@ pub fn transcribe_with_regions(
         let (speech, _) = compact_audio(audio, &enough.collect::<Vec<_>>());
         // Its own state: recognising on the detecting one marked the first region as no speech.
         let mut detect = context.create_state().context("Creating speech recognition state")?;
-        // Without the names, which are often English and would pull a Czech take towards English.
-        let mut params = recognition_params("auto", &[]);
-        params.set_detect_language(true);
-        let abort: &dyn Fn() -> bool = &cancelled;
-        // SAFETY: `abort` outlives `full`, which calls the callback only while it runs.
-        unsafe { stop_on(&mut params, &abort) };
-        detect.full(params, &speech).map_err(|error| stopped(error, &cancelled, "Detecting the spoken language"))?;
+        loop {
+            wait_while_held(&cancelled)?;
+            let holds = HOLDS.load(Ordering::Acquire);
+            // Without the names, which are often English and would pull a Czech take towards English.
+            let mut params = recognition_params("auto", &[]);
+            params.set_detect_language(true);
+            let abort: &dyn Fn() -> bool = &cancelled;
+            // SAFETY: `abort` outlives `full`, which calls the callback only while it runs.
+            unsafe { stop_on(&mut params, &abort) };
+            match detect.full(params, &speech) {
+                Err(_) if !cancelled() && HOLDS.load(Ordering::Acquire) != holds => continue,
+                result => break result.map_err(|error| stopped(error, &cancelled, "Detecting the spoken language"))?,
+            };
+        }
         transcript.language =
             whisper_rs::get_lang_str(detect.full_lang_id_from_state()).context("Missing detected language")?.into();
         check()?;

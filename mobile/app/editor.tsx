@@ -124,11 +124,17 @@ export default function Editor() {
   useCaptionsAfterDownload();
   useEffect(() => {
     if (!snapshot?.recovery) return;
-    const answer = (restore: boolean) => () => resolveRecovery(restore).catch((e) => useEngine.setState({ error: message(e) }));
-    Alert.alert("An AI edit didn't finish", 'Keep the changes it made, or go back to the version before it started?', [
-      { text: 'Restore previous version', onPress: answer(true) },
-      { text: 'Keep changes', onPress: answer(false) },
-    ]);
+    const ask = (failed?: string) =>
+      Alert.alert(
+        "An AI edit didn't finish",
+        `${failed ? `${failed} ` : ''}Keep the changes it made, or go back to the version before it started?`,
+        [
+          { text: 'Restore previous version', onPress: answer(true) },
+          { text: 'Keep changes', onPress: answer(false) },
+        ],
+      );
+    const answer = (restore: boolean) => () => resolveRecovery(restore).catch((e) => ask(message(e)));
+    ask();
   }, [snapshot?.sessionEpoch, snapshot?.recovery]);
   useEffect(() => () => select(null), []);
 

@@ -17,14 +17,14 @@ import { isCaptionTrack } from '../state';
 import { ANIMATIONS, ANIMATION_US, canvasUnit, useLock, usePresets, useSamples, type CaptionPreset, type TextStyle } from '../styles';
 
 /** Captions wait for a model download that started for them, also after their panel closed. */
-const useAfterDownload = create<{ preset: string | null }>(() => ({ preset: null }));
+const useAfterDownload = create<{ preset: string | null; epoch?: string }>(() => ({ preset: null }));
 
 function makeCaptions(preset: string, cellular: boolean) {
   const { speechModel, exactTiming } = useSettings.getState();
   return startJob('captions', { model: speechModel, measureWords: exactTiming, preset }).catch(async (e) => {
     if (!String(e).includes('MODEL_MISSING')) throw e;
     await refreshModels();
-    useAfterDownload.setState({ preset });
+    useAfterDownload.setState({ preset, epoch: useEngine.getState().snapshot?.sessionEpoch });
     await downloadSpeech(cellular);
   });
 }
@@ -35,10 +35,11 @@ export function useCaptionsAfterDownload() {
   const download = useEngine((s) => (downloadId ? s.jobs[downloadId] : undefined));
   const { cellular } = useOnline();
   useEffect(() => {
-    const { preset } = useAfterDownload.getState();
+    const { preset, epoch } = useAfterDownload.getState();
     if (!download?.done || preset === null) return;
     useAfterDownload.setState({ preset: null });
-    if (!download.error) makeCaptions(preset, cellular).catch((e) => useEngine.setState({ error: message(e) }));
+    if (!download.error && epoch === useEngine.getState().snapshot?.sessionEpoch)
+      makeCaptions(preset, cellular).catch((e) => useEngine.setState({ error: message(e) }));
   }, [download?.done]);
 }
 
