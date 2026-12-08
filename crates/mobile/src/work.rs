@@ -254,11 +254,24 @@ pub fn clear_cache(cache: &Path) -> Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
 fn free_bytes(dir: &Path) -> Option<u64> {
     let path = std::ffi::CString::new(dir.as_os_str().to_string_lossy().as_bytes()).ok()?;
-    let mut stat: libc::statfs = unsafe { std::mem::zeroed() };
-    // SAFETY: `path` is NUL-terminated and `stat` is a valid buffer for the call.
-    (unsafe { libc::statfs(path.as_ptr(), &mut stat) } == 0).then(|| stat.f_bavail as u64 * stat.f_bsize as u64)
+    let mut stats = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    // SAFETY: `path` is NUL-terminated and `stats` points to writable storage of the required size.
+    if unsafe { libc::statvfs(path.as_ptr(), stats.as_mut_ptr()) } != 0 {
+        return None;
+    }
+    // SAFETY: statvfs initialized `stats` on success.
+    let stats = unsafe { stats.assume_init() };
+    #[allow(clippy::unnecessary_cast, reason = "statvfs field widths differ between Unix targets")]
+    Some(stats.f_bavail as u64 * stats.f_frsize as u64)
+}
+
+/// The phone engine runs only on phones; elsewhere it is only compiled with the workspace.
+#[cfg(not(unix))]
+fn free_bytes(_: &Path) -> Option<u64> {
+    None
 }
 
 /// About how big an export gets: the video at the encoder's bit rate, the sound at 192 kb/s, and room to spare.
