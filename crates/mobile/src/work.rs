@@ -259,23 +259,97 @@ fn export_bytes(project: &Project, resolution: Option<u32>, fps: Option<u32>) ->
     ((video + 24_000.0) * seconds * 1.2) as u64
 }
 
-pub fn export(
-    project: Project,
-    cache: PathBuf,
-    out: PathBuf,
-    resolution: Option<u32>,
-    fps: Option<u32>,
-) -> Result<Value> {
+/// Exports the open project; once it is out, the style learns from it as the desktop's export teaches it.
+pub fn export(host: &Host, cache: PathBuf, out: PathBuf, resolution: Option<u32>, fps: Option<u32>) -> Result<Value> {
+    let state = host.session.state()?;
+    let project = state.project;
     let need = export_bytes(&project, resolution, fps);
     if let Some(free) = out.parent().and_then(free_bytes)
         && free < need
     {
         bail!("NO_SPACE: {need} {free}");
     }
+    let moment = nuzky_mcp::style::moment(&host.session, project.clone(), state.open_run.is_some(), false);
+    let transcripts = host.transcripts.clone();
     jobs::spawn("export", move |cancel, report| {
         let options = ExportOptions { resolution, fps, ..ExportOptions::default() };
         render_export(&project, &cache, &out, &options, cancel, |p| report(p.fraction, p.phase.label()))?;
+        learn(moment, transcripts);
         Ok(json!({ "path": out, "bytes": std::fs::metadata(&out)?.len() }))
+    })
+}
+
+/// Keeps what an exported cut teaches on its own thread, so the export ends at once; a failure only loses a lesson.
+fn learn(moment: Result<Option<nuzky_mcp::style::Moment>>, transcripts: TranscriptStore) {
+    let learned = move || -> Result<()> {
+        let Some(moment) = moment? else { return Ok(()) };
+        if let Some(evidence) = moment.lesson(&transcripts)? {
+            nuzky_mcp::style::Store::default().keep_evidence(evidence)?;
+        }
+        Ok(())
+    };
+    let spawned = std::thread::Builder::new().name("style-learn".into()).spawn(move || {
+        if let Err(error) = learned() {
+            log::warn!("learning the style: {error:#}");
+        }
+    });
+    if let Err(error) = spawned {
+        log::warn!("learning the style: {error}");
+    }
+}
+
+/// Fails at once when a clip with sound has no words yet and `model` is not on the phone.
+fn check_speech_models(host: &Host, model: &str) -> Result<()> {
+    let view = host.session.state()?;
+    let heard = transcript::heard_assets(&view.project);
+    let unheard = view
+        .project
+        .assets
+        .iter()
+        .filter(|a| heard.contains(&a.id))
+        .any(|a| host.transcripts.get(a).ok().flatten().is_none());
+    if unheard && (!transcript::model_path(model).is_file() || !models_dir().join(VAD_MODEL).is_file()) {
+        bail!("MODEL_MISSING: Download the captions model first.");
+    }
+    Ok(())
+}
+
+/// Recognises the speech of every clip with sound that has no words yet; answers the language heard first.
+fn hear(
+    host: &Host,
+    model: &str,
+    language: &str,
+    measure_words: bool,
+    cancel: &AtomicBool,
+    report: Report,
+) -> Result<Option<String>> {
+    let models = (transcript::model_path(model), models_dir().join(VAD_MODEL));
+    let view = host.session.state()?;
+    let heard = transcript::heard_assets(&view.project);
+    let assets: Vec<&Asset> = view.project.assets.iter().filter(|a| heard.contains(&a.id)).collect();
+    ensure!(!assets.is_empty(), "No clip has sound.");
+    let mut detected = None;
+    for (index, asset) in assets.iter().enumerate() {
+        let share = 1.0 / assets.len() as f32;
+        let at = index as f32 * share;
+        if let Some(record) = host.transcripts.get(asset)? {
+            detected.get_or_insert(record.language);
+            continue;
+        }
+        let record = recognise(host, asset, model, &models, language, measure_words, cancel, &mut |part, phase| {
+            report(at + part * share, phase)
+        })?;
+        detected.get_or_insert(record.language);
+    }
+    Ok(detected)
+}
+
+/// Recognises the speech of every clip with sound that has no words yet, without changing the project.
+pub fn transcribe(host: Arc<Host>, model: String, language: String, measure_words: bool) -> Result<Value> {
+    check_speech_models(&host, &model)?;
+    jobs::spawn("transcribe", move |cancel, report| {
+        let language = hear(&host, &model, &language, measure_words, cancel, report)?;
+        Ok(json!({ "language": language }))
     })
 }
 
@@ -288,42 +362,15 @@ pub fn captions(
     measure_words: bool,
     preset: String,
 ) -> Result<Value> {
-    let models = (transcript::model_path(&model), models_dir().join(VAD_MODEL));
-    let view = host.session.state()?;
-    let heard = transcript::heard_assets(&view.project);
-    let unheard = view
-        .project
-        .assets
-        .iter()
-        .filter(|a| heard.contains(&a.id))
-        .any(|a| host.transcripts.get(a).ok().flatten().is_none());
-    if unheard && (!models.0.is_file() || !models.1.is_file()) {
-        bail!("MODEL_MISSING: Download the captions model first.");
-    }
+    check_speech_models(&host, &model)?;
     let look = caption_preset(&preset).context("Unknown caption style")?.clone();
     jobs::spawn("captions", move |cancel, report| {
+        let detected =
+            hear(&host, &model, &language, measure_words, cancel, &mut |part, phase| report(part * 0.95, phase))?;
         let view = host.session.state()?;
-        let heard = transcript::heard_assets(&view.project);
-        let assets: Vec<&Asset> = view.project.assets.iter().filter(|a| heard.contains(&a.id)).collect();
-        ensure!(!assets.is_empty(), "No clip has sound to caption.");
-        let mut detected = None;
-        for (index, asset) in assets.iter().enumerate() {
-            let share = 1.0 / assets.len() as f32;
-            let at = index as f32 * share;
-            if let Some(record) = host.transcripts.get(asset)? {
-                detected.get_or_insert(record.language);
-                continue;
-            }
-            let record =
-                recognise(&host, asset, &model, &models, &language, measure_words, cancel, &mut |part, phase| {
-                    report(at + part * share * 0.95, phase)
-                })?;
-            detected.get_or_insert(record.language);
-        }
         let derived = transcript::derive(&view.project, &host.transcripts)?;
         ensure!(!derived.words.is_empty(), "No speech was recognised.");
         report(0.97, "Grouping captions");
-        let view = host.session.state()?;
         let (cmd, count) =
             transcript::prepare_captions(&view, &derived, look, CaptionGrouping::default(), None, &host.cache_dir)?;
         transcript::apply_captions(&host.session, cmd, view.speech_layout_key)?;

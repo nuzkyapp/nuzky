@@ -12,7 +12,8 @@ iOS moves an app's folder when the app is updated or installed again. Projects n
 
 ## Layout
 
-- `app/`: the screens, one file per route. `(tabs)` holds Projects, Settings and search; `editor`, `new`, `setup` and `captions-model` are pushed over them.
+- `app/`: the screens, one file per route. `(tabs)` holds Projects, Reels, Style, Settings and search; `editor`, `new`, `setup`, `captions-model`, the reels screens and `style-chat` are pushed over them.
+- `src/reels.ts`, `src/style.ts`: Reels from a long video (transcribe, ChatGPT finds moments with `propose_reels`, the engine makes each reel a project beside the video) and Your style (`nuzky_mcp::style`, the EDIT.md agents read with `get_style`; an export teaches it as on the desktop).
 - `src/engine.ts`: the calls into the engine and the store its events fill.
 - `src/editor/`: the editor's parts. `state.ts` holds the open panel and the selected clip, `tools.tsx` the dock's tools and each selected item's tools, `panels/` their panels. A new tool is one entry there and one panel file.
 - `src/ui.tsx`, `src/components/`: shared parts (rows, toggles, segmented controls, buttons, the error notice).

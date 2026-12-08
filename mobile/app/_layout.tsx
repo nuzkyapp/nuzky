@@ -42,6 +42,7 @@ export default function Root() {
         <Stack.Screen name="editor" options={{ gestureEnabled: false }} />
         <Stack.Screen name="new" options={{ presentation: 'fullScreenModal' }} />
         <Stack.Screen name="setup" options={{ gestureEnabled: false }} />
+        <Stack.Screen name="reels-review" options={{ gestureEnabled: false }} />
         <Stack.Screen
           name="ai-picker"
           options={{
