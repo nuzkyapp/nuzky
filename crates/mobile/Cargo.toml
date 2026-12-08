@@ -15,6 +15,7 @@ nuzky-session.workspace = true
 nuzky-analysis.workspace = true
 nuzky-mcp.workspace = true
 nuzky-preview.workspace = true
+nuzky-vision.workspace = true
 nuzky-agent.workspace = true
 nuzky-chatgpt.workspace = true
 anyhow.workspace = true

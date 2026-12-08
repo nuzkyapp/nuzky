@@ -16,6 +16,11 @@ export type Job = {
   seconds?: number;
 };
 
+export type VisionSet = 'all' | 'reframe' | 'frames' | 'mask' | 'background';
+
+/** The face and person models: the size of each set and what of it still has to download, in bytes. */
+export type VisionModels = Record<VisionSet, { bytes: number; missing: number }>;
+
 export type SpeechModels = {
   models: { id: string; label: string; bytes: number; installed: boolean }[];
   voiceDetector: { bytes: number; installed: boolean };

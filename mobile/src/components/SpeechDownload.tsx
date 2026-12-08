@@ -29,19 +29,23 @@ export function useSpeechDownload() {
 export const describe = (model: string, exactTiming: boolean) => `${choiceLabel(model)}${exactTiming ? ', with exact word timing' : ''}`;
 
 /** The progress line under a model: bytes so far and Cancel. */
-export function DownloadProgress() {
-  const { done, total } = useSpeechDownload();
+export function ProgressLine({ done, total, onCancel }: { done: number; total: number; onCancel: () => void }) {
   return (
     <View style={styles.progress}>
       <Progress value={total ? done / total : 0} />
       <Text style={styles.bytes}>
         {Math.round(done / 1024 ** 2)} of {megabytes(total)}
       </Text>
-      <Pressable accessibilityRole="button" onPress={() => cancelDownload()} hitSlop={8}>
+      <Pressable accessibilityRole="button" onPress={onCancel} hitSlop={8}>
         <Text style={styles.link}>Cancel</Text>
       </Pressable>
     </View>
   );
+}
+
+export function DownloadProgress() {
+  const { done, total } = useSpeechDownload();
+  return <ProgressLine done={done} total={total} onCancel={cancelDownload} />;
 }
 
 /** Shows that a download stopped, and continues it where it stopped. */

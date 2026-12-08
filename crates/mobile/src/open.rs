@@ -1,11 +1,11 @@
 //! The open project: its session, the tools agents use on it, the preview, and the events the shell hears.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex, Weak};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyhow::{Result, ensure};
 use nuzky_engine::audio::{chains, has_audio};
@@ -15,6 +15,7 @@ use nuzky_mcp::{Access, Backend, Client};
 use nuzky_preview::{Engine, Events, FLAG_PLAYING, FrameSink, Msg, Transport};
 use nuzky_session::host::Host;
 use nuzky_session::{Expect, SessionEvent, store};
+use nuzky_vision::models;
 use serde_json::{Value, json};
 
 use crate::{App, emit, jobs};
@@ -33,6 +34,8 @@ struct Shared {
     alive: AtomicBool,
     saved: AtomicU64,
     preparing: Mutex<HashSet<PathBuf>>,
+    /// The files whose person is being found, each with its job, or with none once that failed.
+    mattes: Mutex<HashMap<String, Option<String>>>,
 }
 
 pub fn open(app: &mut App, path: &Path) -> Result<Value> {
@@ -55,8 +58,10 @@ pub fn open(app: &mut App, path: &Path) -> Result<Value> {
         alive: AtomicBool::new(true),
         saved: AtomicU64::new(host.session.state()?.stamp.revision),
         preparing: Mutex::default(),
+        mattes: Mutex::default(),
     });
     prepare_sound(&shared, &project, &app.cache);
+    prepare_mattes(&shared, &Arc::downgrade(&host), &engine, &project, &app.cache);
     pump(rx, Arc::downgrade(&host), engine.clone(), shared.clone(), app.cache.clone());
     let open = Open { host, path: path.to_owned(), backend, engine, shared };
     let snapshot = open.snapshot()?;
@@ -144,6 +149,7 @@ fn pump(rx: Receiver<SessionEvent>, host: Weak<Host>, engine: Arc<Engine>, share
                     if let Ok(state) = host.session.state() {
                         let project = Arc::new(state.project);
                         prepare_sound(&shared, &project, &cache);
+                        prepare_mattes(&shared, &Arc::downgrade(&host), &engine, &project, &cache);
                         engine.send(Msg::Project(project));
                     }
                     if let Ok(snapshot) = snapshot(&host, &shared) {
@@ -201,6 +207,63 @@ fn prepare_sound(shared: &Arc<Shared>, project: &Project, cache: &Path) {
                 result.map(|_| Value::Null)
             })
             .ok();
+        }
+    }
+}
+
+/// Finds the person in the frames that clips with a background show, as a job per file; the preview shows them as
+/// recorded until then and switches as parts get done. A job no clip needs any more stops, nothing starts while the
+/// person model is missing, and a file that failed is not tried again while the project is open.
+fn prepare_mattes(shared: &Arc<Shared>, host: &Weak<Host>, engine: &Arc<Engine>, project: &Project, cache: &Path) {
+    let missing = nuzky_engine::matte::missing(cache, project);
+    let mut mattes = shared.mattes.lock().unwrap();
+    for (path, job) in mattes.iter() {
+        if let Some(id) = job
+            && !missing.iter().any(|(asset, _)| asset.path == *path)
+        {
+            jobs::cancel(id).ok();
+        }
+    }
+    let dir = nuzky_analysis::models_dir();
+    if missing.is_empty() || models::require(models::BACKGROUND, &dir).is_err() {
+        return;
+    }
+    for (asset, chunks) in missing {
+        if !Path::new(&asset.path).is_file() || mattes.contains_key(&asset.path) {
+            continue;
+        }
+        let path = asset.path.clone();
+        let (shared, host, engine, cache, dir) =
+            (shared.clone(), host.clone(), engine.clone(), cache.to_path_buf(), dir.clone());
+        let spawned = jobs::spawn("matte", move |cancel, report| {
+            let mut drawn = Instant::now();
+            let result = nuzky_vision::matte::prepare_file(&asset, &chunks, &cache, &dir, cancel, &mut |part| {
+                report(part, "Finding the person");
+                if drawn.elapsed() > Duration::from_secs(1) {
+                    drawn = Instant::now();
+                    engine.send(Msg::Redraw);
+                }
+            });
+            engine.send(Msg::Redraw);
+            {
+                let mut mattes = shared.mattes.lock().unwrap();
+                if result.is_err() && !cancel.load(Ordering::Relaxed) {
+                    mattes.insert(asset.path.clone(), None);
+                } else {
+                    mattes.remove(&asset.path);
+                }
+            }
+            // The background may have come back or changed meanwhile.
+            if shared.alive.load(Ordering::Acquire)
+                && let Some(open) = host.upgrade()
+                && let Ok(state) = open.session.state()
+            {
+                prepare_mattes(&shared, &host, &engine, &state.project, &cache);
+            }
+            result.map(|()| Value::Null)
+        });
+        if let Ok(Value::String(id)) = spawned {
+            mattes.insert(path, Some(id));
         }
     }
 }

@@ -12,6 +12,12 @@ serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.11.0"
 png = "0.18.1"
+
 # Loaded at run time, never linked: see src/runtime.rs.
+[target.'cfg(not(target_os = "ios"))'.dependencies]
 ort = { version = "=2.0.0-rc.13", default-features = false, features = ["load-dynamic"] }
+
+# Microsoft's build for iOS is a static library, so there it is linked into the app: scripts/ios/build-engine.sh.
+[target.'cfg(target_os = "ios")'.dependencies]
+ort = { version = "=2.0.0-rc.13", default-features = false, features = ["std"] }
 

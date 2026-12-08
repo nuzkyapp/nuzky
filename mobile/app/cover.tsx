@@ -1,17 +1,20 @@
 import { Image } from 'expo-image';
 import { useRouter } from 'expo-router';
-import { ChevronLeft, PaintBucket, Plus, Type, type LucideIcon } from 'lucide-react-native';
-import { useEffect, useState } from 'react';
+import { ChevronLeft, PaintBucket, Plus, Sparkles, Type, UserRound, type LucideIcon } from 'lucide-react-native';
+import { useEffect, useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View, type GestureResponderEvent } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { KeyboardRoom, LockNote, PanelTabs } from '../src/editor/parts';
+import { KeyboardRoom, LockNote, PanelTabs, SliderRow } from '../src/editor/parts';
 import { projectDuration } from '../src/editor/state';
 import { useLock, usePresets, type CoverPreset } from '../src/editor/styles';
-import { call, edit, latestJob, message, useEngine } from '../src/engine';
+import { call, edit, latestJob, message, runJob, useEngine } from '../src/engine';
 import { Glass } from '../src/Glass';
+import { allowVision } from '../src/models';
+import { useOnline } from '../src/settings';
 import { color, font, liquidGlass, time } from '../src/theme';
-import type { Project } from '../src/types';
+import type { Job, Project } from '../src/types';
+import { Toggle } from '../src/ui';
 import type { Thumbnail, ThumbnailFormat, ThumbnailText, Transform } from '../../src/lib/types';
 
 const FORMATS: { id: ThumbnailFormat; label: string; width: number; height: number }[] = [
@@ -63,12 +66,35 @@ const PLACES = [
 
 type Tool = 'text' | 'background' | null;
 
+type Pick = { timeUs: number; score: number; still: string };
+
+/** The frames AI picks found last, in the project they were found in. */
+let picked: { epoch: string; picks: Pick[] } | null = null;
+
+/** What a cover's person is cut out of: its image, or the frame at its time. */
+const source = (cover: Thumbnail) => cover.image ?? String(cover.timeUs);
+
+/** The cover without anything that needs its person cut out. */
+const withoutPerson = (cover: Thumbnail): Thumbnail => ({
+  ...cover,
+  texts: cover.texts.map((t) => ({ ...t, behind: false })),
+  outline: null,
+  background: { ...cover.background, blur: 0, dim: 0 },
+});
+
+const running = (job: Job | null) => !!job && !job.done;
+const stop = (job: Job | null) => job && call('cancel', { id: job.id }).catch(() => {});
+
 export default function Cover() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const project = useEngine((s) => s.snapshot?.project ?? null);
   const playhead = useEngine((s) => s.transport.tUs);
   const thumbsJob = useEngine(latestJob('thumbs'));
+  const maskJob = useEngine(latestJob('cover-mask'));
+  const pickJob = useEngine(latestJob('cover-pick'));
+  const epoch = useEngine((s) => s.snapshot?.sessionEpoch);
+  const { cellular } = useOnline();
   const lock = useLock();
   const covers = usePresets()?.covers ?? [];
   const [format, setFormat] = useState<ThumbnailFormat>('cover_9x16');
@@ -78,16 +104,48 @@ export default function Cover() {
   const [picture, setPicture] = useState<{ uri: string; width: number; height: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [strip, setStrip] = useState(0);
+  const [stage, setStage] = useState({ width: 0, height: 0 });
+  const [masks, setMasks] = useState(0);
+  const [picks, setPicks] = useState<Pick[]>(picked && picked.epoch === epoch ? picked.picks : []);
+  const cutting = useRef(false);
+  const cut = useRef('');
 
   const draft = project ? (drafts[format] ?? startCover(project, format, playhead)) : null;
   const key = JSON.stringify(draft);
+
+  /** Cuts the person out of the cover's frame, getting the model first, then draws the cover again with them. */
+  const cutOut = async (cover: Thumbnail) => {
+    if (cutting.current) return;
+    cutting.current = true;
+    const plain = (why?: unknown) => {
+      setDrafts((d) => ({ ...d, [cover.format]: withoutPerson(d[cover.format] ?? cover) }));
+      if (why) setError(message(why));
+    };
+    try {
+      if (cut.current === source(cover)) return plain('The person could not be cut out of this frame.');
+      if (!(await allowVision('mask', cellular))) return plain();
+      const job = await runJob('coverMask', { timeUs: cover.timeUs, image: cover.image, epoch });
+      if (job.error) return plain(job.cancelled ? undefined : job.error);
+      cut.current = source(cover);
+      setMasks((n) => n + 1);
+    } catch (e) {
+      plain(e);
+    } finally {
+      cutting.current = false;
+    }
+  };
 
   useEffect(() => {
     if (!draft) return;
     let live = true;
     const timer = setTimeout(() => {
-      call<{ path: string; width: number; height: number }>('cover', { thumbnail: draft, width: draft.format === 'cover_9x16' ? 720 : 960 }).then(
-        (r) => live && (setPicture({ uri: `file://${r.path}`, width: r.width, height: r.height }), setError(null)),
+      call<{ path: string; width: number; height: number; maskMissing: boolean }>('cover', { thumbnail: draft, width: draft.format === 'cover_9x16' ? 720 : 960 }).then(
+        (r) => {
+          if (!live) return;
+          setPicture({ uri: `file://${r.path}`, width: r.width, height: r.height });
+          setError(null);
+          if (r.maskMissing) cutOut(draft);
+        },
         (e) => live && setError(message(e)),
       );
     }, 80);
@@ -95,7 +153,7 @@ export default function Cover() {
       live = false;
       clearTimeout(timer);
     };
-  }, [key]);
+  }, [key, masks]);
 
   if (!project || !draft) return <View style={styles.screen} />;
 
@@ -114,6 +172,24 @@ export default function Cover() {
     edit([{ type: 'setThumbnail', thumbnail: draft }])
       .then(() => router.back())
       .catch((e) => setError(message(e)));
+
+  /** Finds the frames that suit a cover best and takes the best one, unless another frame was chosen meanwhile. */
+  const pick = async () => {
+    const from = draft.timeUs;
+    try {
+      if (!(await allowVision('frames', cellular))) return;
+      const job = await runJob('coverPick', { format, epoch });
+      if (job.error) return job.cancelled || setError(message(job.error));
+      const found: Pick[] = job.result.candidates;
+      const good = found.filter((c) => c.score >= (found[0]?.score ?? 0) * 0.4);
+      if (epoch) picked = { epoch, picks: good };
+      setPicks(good);
+      if (good[0]) setDrafts((d) => ((d[format] ?? draft).timeUs === from ? { ...d, [format]: { ...(d[format] ?? draft), timeUs: good[0].timeUs } } : d));
+    } catch (e) {
+      setError(message(e));
+    }
+  };
+  const fit = picture ? Math.min((stage.width - 24) / picture.width, (stage.height - 24) / picture.height) : 0;
 
   const duration = Math.max(1, lastFrame(project));
   const thumbs: string[] = thumbsJob?.done && thumbsJob.result ? thumbsJob.result : [];
@@ -149,8 +225,36 @@ export default function Cover() {
           </Pressable>
         </Glass>
       </View>
-      <View style={styles.stage}>
-        {picture && <Image source={{ uri: picture.uri }} contentFit="contain" style={[styles.cover, { aspectRatio: picture.width / picture.height }]} />}
+      <View style={styles.stage} onLayout={(e) => setStage(e.nativeEvent.layout)}>
+        {picture && fit > 0 && (
+          <View style={{ width: picture.width * fit, height: picture.height * fit }}>
+            <Image source={{ uri: picture.uri }} contentFit="fill" style={StyleSheet.absoluteFill} />
+            <View style={styles.person}>
+              {running(maskJob) && (
+                <View style={styles.pill}>
+                  <Text style={styles.pillLabel}>{maskJob?.phase ?? 'Finding the person'}</Text>
+                  <Pressable accessibilityRole="button" accessibilityLabel="Stop finding the person" hitSlop={8} onPress={() => stop(maskJob)}>
+                    <Text style={styles.pillStop}>Stop</Text>
+                  </Pressable>
+                </View>
+              )}
+              {text && (
+                <Pressable
+                  accessibilityRole="switch"
+                  accessibilityLabel="Text behind person"
+                  accessibilityState={{ checked: text.behind }}
+                  onPress={() => changeText({ behind: !text.behind })}
+                  style={styles.pill}>
+                  <UserRound size={12} color={color.fg} />
+                  <Text style={styles.pillLabel}>Text behind person</Text>
+                  <View style={[styles.mini, text.behind && styles.miniOn]}>
+                    <View style={styles.miniKnob} />
+                  </View>
+                </Pressable>
+              )}
+            </View>
+          </View>
+        )}
         {error && <Text style={styles.error}>{error}</Text>}
       </View>
       <View style={[styles.panel, { paddingBottom: tool ? 12 : 8 }]}>
@@ -228,6 +332,16 @@ export default function Cover() {
                 </Pressable>
               ))}
             </View>
+            <SliderRow label="Blur" value={Math.round(draft.background.blur * 100)} min={0} max={100} onDone={(v) => change({ background: { ...draft.background, blur: v / 100 } })} />
+            <SliderRow label="Dim" value={Math.round(draft.background.dim * 100)} min={0} max={100} onDone={(v) => change({ background: { ...draft.background, dim: v / 100 } })} />
+            <View style={styles.frameHead}>
+              <Text style={styles.option}>Line around person</Text>
+              <Toggle
+                label="Line around person"
+                value={!!draft.outline}
+                onChange={(on) => change({ outline: on ? { color: '#ffffff', width: format === 'youtube_16x9' ? 10 : 14 } : null })}
+              />
+            </View>
           </View>
         ) : (
           <View style={styles.section}>
@@ -243,6 +357,41 @@ export default function Cover() {
               onResponderMove={pickAt}>
               {shown.map((uri, i) => (uri ? <Image key={i} source={{ uri: `file://${uri}` }} contentFit="cover" style={styles.stripTile} /> : <View key={i} style={styles.stripTile} />))}
               <View pointerEvents="none" style={[styles.pick, { width: pickWidth, left: share * (strip - pickWidth) }]} />
+            </View>
+            <View style={styles.picks}>
+              <Sparkles size={14} color={color.accent} />
+              <Text style={styles.picksLabel}>AI picks</Text>
+              {running(pickJob) ? (
+                <>
+                  <Text numberOfLines={1} style={[styles.picksLabel, { flex: 1 }]}>
+                    {pickJob?.phase} · {Math.round((pickJob?.progress ?? 0) * 100)} %
+                  </Text>
+                  <Pressable accessibilityRole="button" accessibilityLabel="Stop picking frames" hitSlop={8} onPress={() => stop(pickJob)}>
+                    <Text style={styles.pillStop}>Stop</Text>
+                  </Pressable>
+                </>
+              ) : picks.length ? (
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chips}>
+                  {picks.map((c) => (
+                    <Pressable
+                      key={c.timeUs}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Frame at ${time(c.timeUs, true)}`}
+                      accessibilityState={{ selected: c.timeUs === draft.timeUs }}
+                      onPress={() => change({ timeUs: c.timeUs })}>
+                      <Image
+                        source={{ uri: `file://${c.still}` }}
+                        contentFit="cover"
+                        style={[styles.pickThumb, { aspectRatio: project.canvas.width / project.canvas.height }, c.timeUs === draft.timeUs && styles.pickThumbOn]}
+                      />
+                    </Pressable>
+                  ))}
+                </ScrollView>
+              ) : (
+                <Pressable accessibilityRole="button" onPress={pick} style={styles.chip}>
+                  <Text style={styles.chipLabel}>Pick for me</Text>
+                </Pressable>
+              )}
             </View>
           </View>
         )}
@@ -271,7 +420,18 @@ const styles = StyleSheet.create({
   save: { height: 36, paddingHorizontal: 16, justifyContent: 'center' },
   saveLabel: { color: '#fff', fontFamily: font.semibold, fontSize: 13 },
   stage: { flex: 1, backgroundColor: '#000', padding: 12, alignItems: 'center', justifyContent: 'center' },
-  cover: { maxWidth: '100%', maxHeight: '100%', height: '100%' },
+  person: { position: 'absolute', left: 10, bottom: 12, gap: 6, alignItems: 'flex-start' },
+  pill: { height: 26, borderRadius: 13, paddingHorizontal: 10, gap: 6, flexDirection: 'row', alignItems: 'center', backgroundColor: '#1c1c20d0' },
+  pillLabel: { color: color.fg, fontFamily: font.medium, fontSize: 11 },
+  pillStop: { color: color.accent, fontFamily: font.semibold, fontSize: 11 },
+  mini: { width: 26, height: 16, borderRadius: 8, padding: 2, backgroundColor: color.raised },
+  miniOn: { backgroundColor: color.ok, alignItems: 'flex-end' },
+  miniKnob: { width: 12, height: 12, borderRadius: 6, backgroundColor: '#fff' },
+  picks: { height: 48, flexDirection: 'row', alignItems: 'center', gap: 8 },
+  picksLabel: { color: color.muted, fontFamily: font.medium, fontSize: 12 },
+  pickThumb: { height: 48, borderRadius: 6, borderWidth: 2, borderColor: 'transparent', backgroundColor: color.raised },
+  pickThumbOn: { borderColor: '#fff' },
+  option: { color: color.fg, fontFamily: font.regular, fontSize: 13 },
   error: { position: 'absolute', bottom: 12, left: 16, right: 16, color: color.muted, fontFamily: font.regular, fontSize: 12, textAlign: 'center' },
   panel: { backgroundColor: color.panel, borderTopWidth: 1, borderTopColor: color.hairline, paddingTop: 12, paddingHorizontal: 16, gap: 12 },
   section: { gap: 12 },

@@ -42,3 +42,4 @@ yarn-error.*
 
 # built by scripts/ios/build-engine.sh
 /modules/nuzky-engine/ios/NuzkyEngine.xcframework
+/modules/nuzky-engine/ios/licenses
