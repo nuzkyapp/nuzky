@@ -1,4 +1,4 @@
-import { Captions, Check, ChevronLeft, Scissors, Trash2, type LucideIcon } from 'lucide-react-native';
+import { Captions, Check, ChevronLeft, Scissors, SlidersHorizontal, Trash2, Type, type LucideIcon } from 'lucide-react-native';
 import type { ComponentType, ReactNode } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
@@ -6,12 +6,16 @@ import { edit, message, useEngine } from '../engine';
 import { color, font } from '../theme';
 import type { Clip, Project, Track } from '../types';
 import { CaptionsTool } from './panels/Captions';
-import { openPanel, select, type ClipKind } from './state';
+import { FormatTool } from './panels/Format';
+import { LookTool } from './panels/Look';
+import { TextTool } from './panels/Text';
+import { TextEditPanel } from './panels/TextEdit';
+import { TEXT_EDIT, openPanel, select, type ClipKind } from './state';
 
 export type Item = { track: Track; clip: Clip; kind: ClipKind };
 
-/** A tool in the dock: its panel opens in the dock's place. */
-export type DockTool = { id: string; label: string; Icon: LucideIcon; Panel: ComponentType<{ project: Project }> };
+/** A tool in the dock: its panel opens in the dock's place. A `hidden` one has no button and opens from another panel. */
+export type DockTool = { id: string; label: string; Icon: LucideIcon; Panel: ComponentType<{ project: Project }>; hidden?: boolean };
 
 /** A tool in a selected item's toolbar: it acts at once, or opens its panel above the toolbar. */
 export type ItemTool = {
@@ -24,17 +28,25 @@ export type ItemTool = {
   Panel?: ComponentType<{ project: Project; item: Item }>;
 };
 
-export const DOCK_TOOLS: DockTool[] = [{ id: 'captions', label: 'Captions', Icon: Captions, Panel: CaptionsTool }];
+export const DOCK_TOOLS: DockTool[] = [
+  { id: 'text', label: 'Text', Icon: Type, Panel: TextTool },
+  { id: 'captions', label: 'Captions', Icon: Captions, Panel: CaptionsTool },
+  { id: 'adjust', label: 'Adjust', Icon: SlidersHorizontal, Panel: LookTool },
+  { id: 'format', label: 'Format', Icon: SlidersHorizontal, Panel: FormatTool, hidden: true },
+];
 
 const playhead = () => useEngine.getState().transport.tUs;
 
 export const ITEM_TOOLS: ItemTool[] = [
+  { id: TEXT_EDIT, label: 'Edit', Icon: Type, kinds: ['text'], Panel: TextEditPanel },
   {
     id: 'split',
     label: 'Split',
     Icon: Scissors,
     kinds: ['video', 'overlay', 'audio', 'text', 'caption'],
-    run: ({ clip }) => edit([{ type: 'splitClip', clipId: clip.id, atUs: playhead() }]),
+    run: async ({ clip }) => {
+      await edit([{ type: 'splitClip', clipId: clip.id, atUs: playhead() }]);
+    },
   },
   {
     id: 'delete',

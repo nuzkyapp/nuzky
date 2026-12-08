@@ -1,10 +1,11 @@
+import { router } from 'expo-router';
 import { Image as ImageIcon, Music, Type } from 'lucide-react-native';
 import { useEffect, useRef } from 'react';
 import { Image, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions, type ScrollViewInstance } from 'react-native';
 
 import type { Clip, Project, Track } from '../types';
 import { color, font, time } from '../theme';
-import { MAIN_TRACK, clipKind, displayTracks, projectDuration, select, useEditor, type ClipKind } from './state';
+import { MAIN_TRACK, TEXT_EDIT, clipKind, displayTracks, openPanel, projectDuration, select, useEditor, type ClipKind } from './state';
 
 export const PX_PER_SECOND = 30;
 const TILE = 44;
@@ -123,10 +124,10 @@ function Lane({
   return (
     <View style={[styles.lane, { height: HEIGHT[kind] }]}>
       {track.id === MAIN_TRACK && (
-        <View style={[styles.cover, { left: x(0) - 52 - 24 }]}>
+        <Pressable accessibilityRole="button" accessibilityLabel="Cover" onPress={() => router.push('/cover')} style={[styles.cover, { left: x(0) - 52 - 24 }]}>
           <ImageIcon size={16} color={color.muted} />
           <Text style={styles.coverLabel}>Cover</Text>
-        </View>
+        </Pressable>
       )}
       {track.clips.map((clip) => (
         <ClipView
@@ -137,7 +138,10 @@ function Lane({
           left={x(clip.startUs)}
           thumbs={kind === 'video' ? thumbs : []}
           selected={clip.id === selectedClip}
-          onPress={() => select({ trackId: track.id, clipId: clip.id })}
+          onPress={() => {
+            select({ trackId: track.id, clipId: clip.id });
+            if (kind === 'text') openPanel(TEXT_EDIT);
+          }}
         />
       ))}
     </View>

@@ -307,7 +307,7 @@ function Bottom({
       style={liquidGlass ? [styles.floatingPanel, { bottom: dockBottom }] : { paddingBottom: safeBottom, backgroundColor: color.panel }}>
       <Bar floating={liquidGlass}>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.dockItems}>
-          {DOCK_TOOLS.map(({ id, label, Icon }) => (
+          {DOCK_TOOLS.filter((t) => !t.hidden).map(({ id, label, Icon }) => (
             <Pressable key={id} accessibilityRole="button" onPress={() => openPanel(id)} style={styles.tool}>
               <Icon size={22} color={color.fg} />
               <Text style={styles.toolLabel}>{label}</Text>
