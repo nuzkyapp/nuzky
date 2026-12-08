@@ -25,10 +25,9 @@ const PAGE = 90;
 async function copyIn(id: string) {
   const asset = new Asset(id);
   const source = new File(await asset.getUri());
-  const media = new Directory(Paths.document, 'nuzky', 'media');
-  if (!media.exists) media.create({ intermediates: true });
-  const name = `${id.replace(/[^A-Za-z0-9]/g, '')}-${source.name}`;
-  const target = new File(media, name);
+  const folder = new Directory(Paths.document, 'nuzky', 'media', id.replace(/[^A-Za-z0-9]/g, ''));
+  if (!folder.exists) folder.create({ intermediates: true });
+  const target = new File(folder, source.name);
   if (!target.exists) source.copy(target);
   return localPath(target.uri);
 }
@@ -89,7 +88,7 @@ export default function NewProject() {
           <X size={18} color={color.fg} />
         </Pressable>
         <Text style={styles.title}>New project</Text>
-        <View style={styles.close} />
+        <View style={styles.spacer} />
       </View>
       <View style={styles.chips}>
         {FILTERS.map((name) => (
@@ -119,7 +118,7 @@ export default function NewProject() {
               accessibilityLabel={item.filename ?? 'Item'}
               onPress={() => toggle(item.id)}
               style={[styles.tile, { width: tile }, order >= 0 && styles.tileOn]}>
-              <Image source={{ uri: `ph://${item.id}` }} style={StyleSheet.absoluteFill} contentFit="cover" recyclingKey={item.id} />
+              <Image source={{ uri: item.id }} style={StyleSheet.absoluteFill} contentFit="cover" recyclingKey={item.id} />
               <View style={[styles.select, order >= 0 && styles.selectOn]}>
                 {order >= 0 && <Text style={styles.order}>{order + 1}</Text>}
               </View>
@@ -168,6 +167,7 @@ export default function NewProject() {
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: color.bg },
   header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 16, paddingBottom: 12 },
+  spacer: { width: 36 },
   close: { width: 36, height: 36, borderRadius: 18, backgroundColor: color.panel, alignItems: 'center', justifyContent: 'center' },
   title: { color: color.fg, fontFamily: font.semibold, fontSize: 17 },
   chips: { flexDirection: 'row', gap: 8, paddingHorizontal: 16, paddingBottom: 10 },
