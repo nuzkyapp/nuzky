@@ -1,10 +1,13 @@
+import { router } from 'expo-router';
 import {
+  AudioLines,
   Blend,
   Captions,
   ChevronLeft,
   Copy,
   Crop,
   Gauge,
+  Layers,
   Scissors,
   SlidersHorizontal,
   Sparkles,
@@ -22,6 +25,8 @@ import type { Clip, Project } from '../types';
 import { AiTool } from './panels/Ai';
 import { CaptionsTool } from './panels/Captions';
 import { CropPanel } from './panels/Crop';
+import { OVERLAY_ACTIONS, OVERLAY_TOOLS } from './panels/Overlay';
+import { SOUND_ACTIONS, SOUND_TOOLS } from './panels/Sound';
 import { EditTool } from './panels/Edit';
 import { SpeedPanel } from './panels/Speed';
 import { TranscriptTool } from './panels/Transcript';
@@ -36,13 +41,14 @@ import { TEXT_EDIT, openPanel, select, useLock, type ClipKind, type Item } from 
 export type { Item } from './state';
 export { ToolPanel } from './ToolPanel';
 
-/** A tool in the dock: its panel opens in the dock's place. A `hidden` one opens from another panel or the timeline;
- * a `full` one takes the timeline's place too. */
+/** A tool in the dock: its panel opens in the dock's place, or it `open`s a sheet. A `hidden` one opens from another
+ * panel or the timeline; a `full` one takes the timeline's place too. */
 export type DockTool = {
   id: string;
   label: string;
   Icon: LucideIcon;
-  Panel: ComponentType<{ project: Project }>;
+  Panel?: ComponentType<{ project: Project }>;
+  open?: () => void;
   hidden?: boolean;
   full?: boolean;
 };
@@ -56,6 +62,8 @@ export type ItemTool = {
   danger?: boolean;
   /** Whether the tool fits this item, beyond its kind. */
   when?: (item: Item, project: Project) => boolean;
+  /** Whether a tool that switches something is on for this item; called as a hook. */
+  useOn?: (item: Item, project: Project) => boolean;
   run?: (item: Item, project: Project) => Promise<unknown>;
   Panel?: ComponentType<{ project: Project; item: Item }>;
 };
@@ -63,8 +71,10 @@ export type ItemTool = {
 export const DOCK_TOOLS: DockTool[] = [
   { id: 'ai', label: 'AI', Icon: Sparkles, Panel: AiTool },
   { id: 'edit', label: 'Edit', Icon: Scissors, Panel: EditTool },
+  { id: 'audio', label: 'Audio', Icon: AudioLines, open: () => router.push('/sounds') },
   { id: 'text', label: 'Text', Icon: Type, Panel: TextTool },
   { id: 'captions', label: 'Captions', Icon: Captions, Panel: CaptionsTool },
+  { id: 'overlay', label: 'Overlay', Icon: Layers, open: () => router.push('/add-media') },
   { id: 'adjust', label: 'Adjust', Icon: SlidersHorizontal, Panel: LookTool },
   { id: 'transcript', label: 'Transcript', Icon: Scissors, Panel: TranscriptTool, hidden: true, full: true },
   { id: 'transition', label: 'Transition', Icon: Blend, Panel: TransitionTool, hidden: true },
@@ -81,6 +91,9 @@ const playhead = () => useEngine.getState().transport.tUs;
 
 export const ITEM_TOOLS: ItemTool[] = [
   { id: TEXT_EDIT, label: 'Edit', Icon: Type, kinds: ['text'], Panel: TextEditPanel },
+  { id: 'soundVolume', label: 'Volume', Icon: Volume2, kinds: ['audio'], Panel: VolumePanel },
+  ...SOUND_TOOLS,
+  ...OVERLAY_TOOLS,
   {
     id: 'split',
     label: 'Split',
@@ -90,6 +103,7 @@ export const ITEM_TOOLS: ItemTool[] = [
       await edit([{ type: 'splitClip', clipId: clip.id, atUs: playhead() }]);
     },
   },
+  ...SOUND_ACTIONS,
   { id: 'speed', label: 'Speed', Icon: Gauge, kinds: ['video'], when: ({ clip }) => (media(clip)?.speed ?? 0) > 0, Panel: SpeedPanel },
   { id: 'volume', label: 'Volume', Icon: Volume2, kinds: ['video'], when: hasSound, Panel: VolumePanel },
   { id: 'crop', label: 'Crop', Icon: Crop, kinds: ['video'], Panel: CropPanel },
@@ -100,6 +114,7 @@ export const ITEM_TOOLS: ItemTool[] = [
     kinds: ['video'],
     run: ({ clip }) => edit([{ type: 'duplicateClip', clipId: clip.id }]),
   },
+  ...OVERLAY_ACTIONS,
   {
     id: 'delete',
     label: 'Delete',
@@ -128,25 +143,54 @@ export function ItemToolbar({ item, project, active }: { item: Item; project: Pr
         <ChevronLeft size={20} color={color.muted} />
       </Pressable>
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.items}>
-        {tools.map((tool) => {
-          const tint = tool.danger ? color.danger : active === tool.id ? color.accent : color.fg;
-          return (
-            <Pressable
-              key={tool.id}
-              accessibilityRole="button"
-              accessibilityState={{ selected: active === tool.id, disabled: !!lock && !tool.Panel }}
-              accessibilityHint={lock ?? undefined}
-              onPress={() => press(tool)}
-              style={[styles.tool, lock && !tool.Panel && styles.locked]}>
-              <tool.Icon size={22} color={tint} />
-              <Text style={[styles.toolLabel, { color: tool.danger ? color.danger : active === tool.id ? color.accent : color.muted }]}>
-                {tool.label}
-              </Text>
-            </Pressable>
-          );
-        })}
+        {tools.map((tool) => (
+          <ToolButton
+            key={tool.id}
+            tool={tool}
+            item={item}
+            project={project}
+            open={active === tool.id}
+            locked={!!lock && !tool.Panel}
+            lock={lock}
+            onPress={() => press(tool)}
+          />
+        ))}
       </ScrollView>
     </View>
+  );
+}
+
+function ToolButton({
+  tool,
+  item,
+  project,
+  open,
+  locked,
+  lock,
+  onPress,
+}: {
+  tool: ItemTool;
+  item: Item;
+  project: Project;
+  open: boolean;
+  locked: boolean;
+  lock: string | null;
+  onPress: () => void;
+}) {
+  const lit = open || (tool.useOn?.(item, project) ?? false);
+  const tint = tool.danger ? color.danger : lit ? color.accent : color.fg;
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityState={{ selected: lit, disabled: locked }}
+      accessibilityHint={lock ?? undefined}
+      onPress={onPress}
+      style={[styles.tool, locked && styles.locked]}>
+      <tool.Icon size={22} color={tint} />
+      <Text numberOfLines={1} style={[styles.toolLabel, { color: tool.danger ? color.danger : lit ? color.accent : color.muted }]}>
+        {tool.label}
+      </Text>
+    </Pressable>
   );
 }
 
@@ -154,7 +198,7 @@ const styles = StyleSheet.create({
   toolbar: { flexDirection: 'row', alignItems: 'center' },
   back: { width: 40, alignItems: 'center', justifyContent: 'center', alignSelf: 'stretch' },
   items: { paddingVertical: 4, paddingRight: 6 },
-  tool: { width: 56, alignItems: 'center', gap: 5, paddingVertical: 7 },
+  tool: { minWidth: 56, paddingHorizontal: 2, alignItems: 'center', gap: 5, paddingVertical: 7 },
   toolLabel: { fontFamily: font.medium, fontSize: 11 },
   locked: { opacity: 0.35 },
 });

@@ -8,9 +8,9 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::Instant;
 
 use anyhow::{Result, ensure};
-use nuzky_engine::audio::{ensure_pcm, has_audio, pcm_path};
+use nuzky_engine::audio::{chains, has_audio};
 use nuzky_engine::edit::{EditCmd, new_id};
-use nuzky_engine::model::Project;
+use nuzky_engine::model::{ClipContent, Project};
 use nuzky_mcp::{Access, Backend, Client};
 use nuzky_preview::{Engine, Events, FLAG_PLAYING, FrameSink, Msg, Transport};
 use nuzky_session::host::Host;
@@ -178,23 +178,30 @@ fn pump(rx: Receiver<SessionEvent>, host: Weak<Host>, engine: Arc<Engine>, share
     }
 }
 
-/// Decodes the sound of each file on the timeline once into the cache, which playback and export mix from.
+/// Decodes the sound of each file on the timeline once into the cache, which playback and export mix from, with
+/// Clean voice and Reduce echo where a clip asks for them; playback uses the plain sound until they are made.
 fn prepare_sound(shared: &Arc<Shared>, project: &Project, cache: &Path) {
-    for asset in project.assets.iter().filter(|a| has_audio(a) && Path::new(&a.path).is_file()) {
-        let target = pcm_path(cache, asset);
-        if target.exists() || !shared.preparing.lock().unwrap().insert(target.clone()) {
+    for clip in project.tracks.iter().flat_map(|t| &t.clips) {
+        let ClipContent::Media { asset_id, .. } = &clip.content else { continue };
+        let Some(asset) = project.asset(asset_id).filter(|a| has_audio(a) && Path::new(&a.path).is_file()) else {
             continue;
+        };
+        for chain in chains(clip).0 {
+            let target = chain.path(cache, asset);
+            if target.exists() || !shared.preparing.lock().unwrap().insert(target.clone()) {
+                continue;
+            }
+            let (asset, cache, shared) = (asset.clone(), cache.to_path_buf(), shared.clone());
+            jobs::spawn("audio", move |cancel, report| {
+                let result = chain.ensure(&cache, &asset, |part| {
+                    report(part, "Preparing sound");
+                    jobs::check(cancel)
+                });
+                shared.preparing.lock().unwrap().remove(&target);
+                result.map(|_| Value::Null)
+            })
+            .ok();
         }
-        let (asset, cache, shared) = (asset.clone(), cache.to_path_buf(), shared.clone());
-        jobs::spawn("audio", move |cancel, report| {
-            let result = ensure_pcm(&cache, &asset, |part| {
-                report(part, "Preparing sound");
-                jobs::check(cancel)
-            });
-            shared.preparing.lock().unwrap().remove(&target);
-            result.map(|_| Value::Null)
-        })
-        .ok();
     }
 }
 

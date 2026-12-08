@@ -89,12 +89,14 @@ export function SliderRow({
   disabled,
   onMove,
   onDone,
+  format = String,
 }: {
   label: string;
   value: number;
   min: number;
   max: number;
   disabled?: boolean;
+  format?: (value: number) => string;
   onMove?: (value: number) => void;
   onDone: (value: number, key: string) => void;
 }) {
@@ -137,7 +139,7 @@ export function SliderRow({
         </View>
         <View pointerEvents="none" style={[styles.knob, { left: `${share * 100}%` }]} />
       </View>
-      <Text style={styles.sliderValue}>{shown}</Text>
+      <Text style={styles.sliderValue}>{format(shown)}</Text>
     </View>
   );
 }

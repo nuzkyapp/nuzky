@@ -6,7 +6,7 @@ import {
   Inter_800ExtraBold,
   useFonts,
 } from '@expo-google-fonts/inter';
-import { Stack } from 'expo-router';
+import { Stack, type NativeStackNavigationOptions } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect } from 'react';
 import { AppState, Text, View } from 'react-native';
@@ -42,6 +42,8 @@ export default function Root() {
         <Stack.Screen name="editor" options={{ gestureEnabled: false }} />
         <Stack.Screen name="new" options={{ presentation: 'fullScreenModal' }} />
         <Stack.Screen name="setup" options={{ gestureEnabled: false }} />
+        <Stack.Screen name="add-media" options={sheet(0.72)} />
+        <Stack.Screen name="sounds" options={sheet(0.78)} />
         <Stack.Screen
           name="ai-picker"
           options={{
@@ -55,3 +57,12 @@ export default function Root() {
     </>
   );
 }
+
+/** A library over the editor: the system sheet, glass on iOS 26 and the solid panel before it. */
+const sheet = (height: number): NativeStackNavigationOptions => ({
+  presentation: 'formSheet',
+  sheetAllowedDetents: [height],
+  sheetGrabberVisible: true,
+  sheetCornerRadius: liquidGlass ? undefined : 20,
+  contentStyle: { backgroundColor: liquidGlass ? 'transparent' : color.panel },
+});

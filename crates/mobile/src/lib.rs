@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 mod ai;
 mod jobs;
 mod look;
+mod media;
 mod open;
 mod transcript;
 mod work;
@@ -24,6 +25,15 @@ static APP: Mutex<Option<App>> = Mutex::new(None);
 struct App {
     cache: PathBuf,
     open: Option<open::Open>,
+}
+
+/// Whether `host` is still the open project's, so work that finished late does not change a project closed meanwhile.
+pub(crate) fn is_open(host: &std::sync::Arc<nuzky_session::host::Host>) -> bool {
+    APP.lock()
+        .unwrap()
+        .as_ref()
+        .and_then(|app| app.open.as_ref())
+        .is_some_and(|open| std::sync::Arc::ptr_eq(&open.host, host))
 }
 
 pub(crate) fn emit(kind: &str, value: &Value, data: &[u8]) {
@@ -80,6 +90,11 @@ fn call(method: &str, args: &Value) -> Result<Value> {
         "chatgptStatus" => return ai::status(args["renew"].as_bool().unwrap_or(false)),
         "chatgptSignIn" => return ai::sign_in(args["anotherAccount"].as_bool().unwrap_or(false)),
         "chatgptSignOut" => return ai::sign_out(),
+        "probe" => return Ok(media::probe(serde_json::from_value(args["paths"].clone())?)),
+        "stopSound" => {
+            media::stop_preview();
+            return Ok(Value::Null);
+        }
         "aiModels" => return ai::models(),
         _ => {}
     }
@@ -123,6 +138,20 @@ fn call(method: &str, args: &Value) -> Result<Value> {
             args["px"].as_f64().context("px is missing")? as f32,
             &cache,
         ),
+        "sounds" => Ok(media::built_in()),
+        "searchSounds" => media::search(
+            text("query")?,
+            serde_json::from_value(args["kind"].clone())?,
+            args["page"].as_u64().unwrap_or(1) as u32,
+        ),
+        "playSound" => {
+            let source = match args["path"].as_str() {
+                Some(path) => media::Source::File(path.to_owned()),
+                None => media::Source::Library(text("id")?),
+            };
+            media::preview(source, cache)
+        }
+        "assetThumb" => media::thumb(serde_json::from_value(args["asset"].clone())?, &cache),
         "cacheSize" => Ok(json!(work::folder_size(&cache))),
         "clearCache" => {
             anyhow::ensure!(app.open.is_none(), "Close the project first.");
@@ -189,6 +218,15 @@ fn call(method: &str, args: &Value) -> Result<Value> {
                     int("width")? as u32,
                     &cache,
                 ),
+                "addSound" => media::add_sound(
+                    open.host.clone(),
+                    args["epoch"].as_str().map(str::to_owned),
+                    text("id")?,
+                    int("startUs")?,
+                    cache,
+                ),
+                "peaks" => media::peaks(&open.project()?, &text("assetId")?, &cache),
+                "beats" => media::beats(&open.project()?, &text("clipId")?, cache),
                 "view" => open.preview(nuzky_preview::Msg::Resize(int("width")? as u32, int("height")? as u32)),
                 "play" => open.preview(nuzky_preview::Msg::Play),
                 "pause" => open.preview(nuzky_preview::Msg::Pause),

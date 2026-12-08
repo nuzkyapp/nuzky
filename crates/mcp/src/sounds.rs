@@ -482,12 +482,13 @@ fn openverse(text: &str, kind: Kind, license: Option<License>, page: u32) -> Res
         ("page_size", PAGE_SIZE.to_string()),
         ("mature", "false".to_owned()),
         ("filter_dead", "true".to_owned()),
-        ("excluded_source", EXCLUDED_SOURCES.join(",")),
     ];
-    // Sound effects come from Freesound, where most have no category.
-    if kind == Kind::Effect {
-        pairs.push(("source", "freesound".to_owned()));
-    }
+    // Sound effects come from Freesound, where most have no category. Openverse refuses a source together with
+    // excluded sources.
+    pairs.push(match kind {
+        Kind::Effect => ("source", "freesound".to_owned()),
+        Kind::Music => ("excluded_source", EXCLUDED_SOURCES.join(",")),
+    });
     let url = format!("{}audio/?{}", openverse_base(), query(&pairs));
     let found: OpenversePage = get_json("Openverse", &url, None)?;
     let sounds: Vec<Sound> = found.results.into_iter().filter_map(|a| from_openverse(a, kind)).collect();

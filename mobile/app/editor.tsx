@@ -16,6 +16,8 @@ import { PickBar } from '../src/editor/panels/Edit';
 import type { Project } from '../src/types';
 import { openPanel, projectDuration, select, selected, useEditor } from '../src/editor/state';
 import { Timeline } from '../src/editor/Timeline';
+import { PhotosNotice } from '../src/editor/panels/Media';
+import { OverlayBox, overlayRect } from '../src/editor/panels/Overlay';
 import { DOCK_TOOLS, ITEM_TOOLS, ItemToolbar } from '../src/editor/tools';
 import { Preview, call, closeProject, latestJob, localPath, message, redo, startJob, undo, useEngine } from '../src/engine';
 import { Glass } from '../src/Glass';
@@ -83,6 +85,9 @@ export default function Editor() {
 
   const wide = project.canvas.width > project.canvas.height;
   const durationUs = projectDuration(project);
+  const item = selected(project, selection);
+  const shown = item && transport.tUs >= item.clip.startUs && transport.tUs < item.clip.startUs + item.clip.durationUs;
+  const overlay = item?.kind === 'overlay' && shown ? overlayRect(project, item.clip, box) : null;
   const thumbs: string[] = thumbsJob?.done && thumbsJob.result ? thumbsJob.result.map((p: string) => `file://${p}`) : [];
   const dockBottom = liquidGlass ? Math.max(insets.bottom - 8, 12) : 0;
 
@@ -171,6 +176,7 @@ export default function Editor() {
         </View>
         <View style={[styles.videoWrap, wide && !panel && styles.videoWide]} onLayout={(e) => setBox(e.nativeEvent.layout)}>
           <Preview style={StyleSheet.absoluteFill} />
+          {overlay && <OverlayBox rect={overlay} />}
         </View>
         {snapshot.openRunLabel && <RunPill label={snapshot.openRunLabel} />}
         <View style={[styles.playbackRow, snapshot.openRunLabel ? styles.gone : null]}>
@@ -227,7 +233,7 @@ export default function Editor() {
       {picking ? (
         <PickBar project={project} />
       ) : (
-        <Bottom project={project} panel={panel} item={selected(project, selection)} dockBottom={dockBottom} safeBottom={insets.bottom} />
+        <Bottom project={project} panel={panel} item={item} dockBottom={dockBottom} safeBottom={insets.bottom} />
       )}
       {error && (
         <Pressable
@@ -266,6 +272,7 @@ export default function Editor() {
           }}
         />
       )}
+      <PhotosNotice />
       {stopped === 'failed' && (
         <Notice
           Icon={VideoOff}
@@ -326,13 +333,13 @@ function Bottom({
     );
   }
   const tool = DOCK_TOOLS.find((t) => t.id === panel);
-  if (tool) return <tool.Panel project={project} />;
+  if (tool?.Panel) return <tool.Panel project={project} />;
   return (
     <View
       style={liquidGlass ? [styles.floatingPanel, { bottom: dockBottom }] : { paddingBottom: safeBottom, backgroundColor: color.panel }}>
       <Bar floating={liquidGlass}>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.dockItems}>
-          {DOCK_TOOLS.filter((t) => !t.hidden).map(({ id, label, Icon }) => {
+          {DOCK_TOOLS.filter((t) => !t.hidden).map(({ id, label, Icon, open }) => {
             const off = locked && id !== 'ai';
             return (
               <Pressable
@@ -340,7 +347,7 @@ function Bottom({
                 accessibilityRole="button"
                 accessibilityState={{ disabled: off }}
                 accessibilityHint={off ? AI_EDITING : undefined}
-                onPress={() => (off ? useEngine.setState({ error: AI_EDITING }) : openPanel(id))}
+                onPress={() => (off ? useEngine.setState({ error: AI_EDITING }) : open ? open() : openPanel(id))}
                 style={[styles.tool, off && styles.locked]}>
                 <Icon size={22} color={color.fg} />
                 <Text style={styles.toolLabel}>{label}</Text>
