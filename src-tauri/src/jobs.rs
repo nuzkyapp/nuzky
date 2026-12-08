@@ -904,10 +904,32 @@ pub fn start_speech_setup(app: AppHandle, model: String, language: String) -> Re
     let id = "speech-model:setup".to_owned();
     let cancel = register(&app, &id).ok_or("The speech model is already downloading")?;
     let (worker_app, job_id) = (app.clone(), id.clone());
+    let speech_size = integrity.size;
     let spawn = std::thread::Builder::new().name("speech-model-setup".into()).spawn(move || {
         let mut rep = Reporter::new(&worker_app, &job_id, "speech-model", "Speech model".into());
-        let result = download_speech_setup(&model, &language, &cancel, &mut rep);
-        rep.finish(result.map(|()| None), cancel.load(Ordering::Relaxed));
+        let align = nuzky_analysis::align_model(&language);
+        let speech_bytes = speech_size + VAD_INTEGRITY.size;
+        let total = (speech_bytes + align.map_or(0, |model| model.size)) as f32;
+        let result = download_speech(&model, &cancel, |value, phase| {
+            let (offset, size) =
+                if phase == "Downloading speech model" { (0, speech_size) } else { (speech_size, VAD_INTEGRITY.size) };
+            rep.progress((offset as f32 + value * size as f32) / total, Some(phase));
+        })
+        .and_then(|_| {
+            if let Some(model) = align {
+                let url = huggingface(model.url);
+                let integrity = Integrity { size: model.size, sha256: model.sha256 };
+                model_download::download(&url, &models_dir().join(model.file), integrity, &cancel, |value| {
+                    rep.progress(
+                        (speech_bytes as f32 + value * model.size as f32) / total,
+                        Some("Downloading word timing model"),
+                    );
+                })
+                .map_err(|error| download_failed(error, "word timing model"))?;
+            }
+            Ok(None)
+        });
+        rep.finish(result, cancel.load(Ordering::Relaxed));
         unregister(&worker_app, &job_id);
     });
     if let Err(error) = spawn {
@@ -915,37 +937,6 @@ pub fn start_speech_setup(app: AppHandle, model: String, language: String) -> Re
         return Err(format!("Starting the speech model download: {error}"));
     }
     Ok(id)
-}
-
-/// Downloads everything the first transcript of `language` with `model` needs, as one progress: the model, the voice
-/// detector and the language's word timing model.
-pub(crate) fn download_speech_setup(
-    model: &str,
-    language: &str,
-    cancel: &AtomicBool,
-    rep: &mut Reporter,
-) -> anyhow::Result<()> {
-    let speech_size = MODELS.iter().find(|(id, ..)| *id == model).context("Unknown speech model")?.2.size;
-    let align = nuzky_analysis::align_model(language);
-    let speech_bytes = speech_size + VAD_INTEGRITY.size;
-    let total = (speech_bytes + align.map_or(0, |model| model.size)) as f32;
-    download_speech(model, cancel, |value, phase| {
-        let (offset, size) =
-            if phase == "Downloading speech model" { (0, speech_size) } else { (speech_size, VAD_INTEGRITY.size) };
-        rep.progress((offset as f32 + value * size as f32) / total, Some(phase));
-    })?;
-    if let Some(model) = align {
-        let url = huggingface(model.url);
-        let integrity = Integrity { size: model.size, sha256: model.sha256 };
-        model_download::download(&url, &models_dir().join(model.file), integrity, cancel, |value| {
-            rep.progress(
-                (speech_bytes as f32 + value * model.size as f32) / total,
-                Some("Downloading word timing model"),
-            );
-        })
-        .map_err(|error| download_failed(error, "word timing model"))?;
-    }
-    Ok(())
 }
 
 #[cfg_attr(test, derive(ts_rs::TS))]

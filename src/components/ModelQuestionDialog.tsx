@@ -34,23 +34,22 @@ const question = (kind: ModelKind) => QUESTION[kind];
 /** The job of the download the user agreed to, as src-tauri/src/model_question.rs names it. */
 const DOWNLOAD = { vision: ["visionModelJob", "vision-models"], scene: ["sceneModelJob", "scene-model"] } as const;
 
-/** Answers what an agent's job waits for; for the speech model, Download gets `speech`. */
-export function answerModelQuestion(kind: ModelKind, download: boolean, speech?: SpeechChoice) {
+/** Answers what an agent's job waits for; for the speech model, Download gets `model`. */
+export function answerModelQuestion(kind: ModelKind, download: boolean, model?: string) {
   const asked = useEditor.getState()[question(kind)];
   if (!asked) return;
   const job = kind !== "speech" && download ? { [DOWNLOAD[kind][0]]: `${DOWNLOAD[kind][1]}:${asked.id}` } : {};
   useEditor.setState({ [question(kind)]: null, ...job });
-  api.answerModelQuestion(asked.id, download, speech).catch((e) => useEditor.getState().toast({ kind: "error", text: plainError(errorText(e)) }));
+  api.answerModelQuestion(asked.id, download, model).catch((e) => useEditor.getState().toast({ kind: "error", text: plainError(errorText(e)) }));
 }
 
-type SpeechChoice = { model: string; language: string };
-
 /**
- * The speech model question with what its Download gets: the model Captions and Transcript use, the voice detector and
- * the spoken language's word timing model, so the size is all the first transcript downloads. Null until known.
+ * The speech model question with the model its Download gets, the one Captions and Transcript use, and the size of all
+ * the first transcript downloads: that model, the voice detector and the spoken language's word timing model, which
+ * the transcript gets itself for the language it hears. Null until known.
  */
 function useSpeechQuestion(question: ModelQuestion | null) {
-  const [known, setKnown] = useState<(ModelQuestion & SpeechChoice) | null>(null);
+  const [known, setKnown] = useState<(ModelQuestion & { model: string }) | null>(null);
   useEffect(() => {
     if (!question) return;
     const { model, language } = useSpeech.getState();
@@ -58,9 +57,9 @@ function useSpeechQuestion(question: ModelQuestion | null) {
     api.speechSetup(language).then(
       (s) => {
         const sizeMb = (s.models.find((m) => m.id === model)?.missingMb ?? 0) + s.voiceDetectorMissingMb + s.wordTimingMissingMb;
-        if (live) setKnown({ ...question, model, language, sizeMb });
+        if (live) setKnown({ ...question, model, sizeMb });
       },
-      () => live && setKnown({ ...question, model, language }),
+      () => live && setKnown({ ...question, model }),
     );
     return () => {
       live = false;
@@ -90,7 +89,7 @@ export function ModelQuestionDialog({ kind }: { kind: ModelKind }) {
     // It opens unasked, so the dialog takes focus rather than a button: a Space typed meanwhile starts nothing.
     d.focus();
   }, [asked]);
-  const answer = (download: boolean) => void answerModelQuestion(kind, download, speech ? { model: speech.model, language: speech.language } : undefined);
+  const answer = (download: boolean) => void answerModelQuestion(kind, download, speech?.model);
   return (
     <dialog
       data-exit
