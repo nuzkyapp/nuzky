@@ -946,8 +946,11 @@ impl Renderer {
                 (text, (0, false), Adjust::default(), Transfer::Sdr)
             }
             ClipContent::Graphic { .. } => {
-                let scale = 2.0_f32.powf((k * place.transform.scale).clamp(1.0 / 64.0, MAX_TEXT_SCALE).log2().ceil());
-                let Some(image) = crate::graphics::picture(project, clip, t_us, scale) else { return Ok(None) };
+                let wanted = 2.0_f32.powf((k * place.transform.scale).clamp(1.0 / 64.0, MAX_TEXT_SCALE).log2().ceil());
+                let fits = self.gpu.max_texture_dimension() as f32 / place.size.0.max(place.size.1).max(1.0);
+                let Some(image) = crate::graphics::picture(project, clip, t_us, wanted.min(fits)) else {
+                    return Ok(None);
+                };
                 (image, (0, false), Adjust::default(), Transfer::Sdr)
             }
             ClipContent::Shape { kind, style, .. } => {
