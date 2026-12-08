@@ -13,6 +13,8 @@ export const cacheDir = () => localPath(Paths.cache.uri) + 'nuzky';
 /** The message an error shows a person: without the code the engine puts in front of it. */
 export const message = (error: unknown) => String(error instanceof Error ? error.message : error).replace(/^[A-Z_]{4,}: /, '');
 
+const NOT_SAVED = 'Nuzky could not save this project. Free up space on the phone, then edit again: every edit tries to save.';
+
 type Transport = { tUs: number; playing: boolean };
 
 type EngineState = {
@@ -61,8 +63,12 @@ export async function startEngine() {
     else if (kind === 'saved')
       set((s) =>
         value.error
-          ? { saved: false, saveFailed: true, error: `Not saved. ${message(value.error)}` }
-          : { saveFailed: false, saved: (s.snapshot?.revision ?? 0) <= value.revision },
+          ? { saved: false, saveFailed: true, error: NOT_SAVED }
+          : {
+              saveFailed: false,
+              saved: (s.snapshot?.revision ?? 0) <= value.revision,
+              error: s.error === NOT_SAVED ? null : s.error,
+            },
       );
     else if (kind === 'error') set({ error: message(value.message) });
     else if (kind === 'previewError') {
