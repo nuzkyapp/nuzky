@@ -82,12 +82,12 @@ export function ClipMenu({ at, onClose }: { at: MenuAt; onClose: () => void }) {
   }, [at]);
 
   useEffect(() => {
-    // The transitions submenu is a menu of its own outside this one.
-    const inside = (e: Event) => ref.current?.contains(e.target as Node) || !!(e.target as Element | null)?.closest?.("[data-menu]");
-    const close = (e: Event) => !inside(e) && onClose();
+    // The transitions submenu is a menu of its own outside this one, which closes itself on Esc.
+    const submenu = (e: Event) => !!(e.target as Element | null)?.closest?.("[data-menu]");
+    const close = (e: Event) => !ref.current?.contains(e.target as Node) && !submenu(e) && onClose();
     // Esc closes the menu only, wherever focus is, and never also clears the selection.
     const esc = (e: globalThis.KeyboardEvent) => {
-      if (e.key !== "Escape" || inside(e)) return;
+      if (e.key !== "Escape" || submenu(e)) return;
       e.stopPropagation();
       onClose();
     };
@@ -166,9 +166,10 @@ export function ClipMenu({ at, onClose }: { at: MenuAt; onClose: () => void }) {
       aria-label={n === 1 ? "Clip actions" : `Actions for ${n} clips`}
       onKeyDown={onKeyDown}
       onPointerOver={(e) => {
-        // Events of the submenu reach here through React's tree; only the other items close it.
-        const target = e.target as Element;
-        if (transitions && !transitionItem.current?.contains(target) && !target.closest("[data-menu]")) setTransitions(null);
+        // Only another item of this menu closes the submenu: not its padding on the way there, nor the submenu, whose
+        // events reach here through React's tree.
+        const item = (e.target as Element).closest("[role=menuitem]");
+        if (transitions && item && item !== transitionItem.current && ref.current?.contains(item)) setTransitions(null);
       }}
       onContextMenu={(e) => e.preventDefault()}
       className="overlay menu-in fixed z-[110] w-56 rounded-xl p-1"

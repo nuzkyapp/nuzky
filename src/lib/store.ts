@@ -4,6 +4,7 @@ import { api, errorText, plainError } from "./api";
 import { closeSource, sourceOpen, toggleSourcePlay } from "./source";
 import { clipOffset, keyframeTolerance, ownTransform, transformAt, upsertKeyframe } from "./keyframes";
 import { DEFAULT_TRANSITION_US, TRANSITIONS, canvasUnit, scaleStyle } from "./presets";
+import { LIMITS } from "./limits";
 import { US } from "./time";
 import type { Animation, Asset, Background, Clip, CopiedClip, Delivery, EditCmd, Filmstrip, JobEvent, Project, ProjectVersion, ShapeKind, Snapshot, ModelQuestion, TextStyle, TimeRange, Track, Transform, Transition, TransitionKind, ZoomsApplied } from "./types";
 import type { CaptionLook } from "./speech";
@@ -802,15 +803,16 @@ export function kindsInUse(project: Project): TransitionKind[] {
   return [...new Set(mainCuts(project).flatMap((c) => (c.transition ? [c.transition.kind] : [])))];
 }
 
-/** The cuts that "Apply to all cuts" would change: every other cut without this kind at this length, or as long as its clips allow. */
+/** The cuts that "Apply to all cuts" would change: every cut without this kind at this length, capped as the engine caps it. */
 function cutsToMatch(project: Project, clipId: string) {
   const clips = mainClips(project);
   const cuts = mainCuts(project);
   const t = cuts.find((c) => c.clipId === clipId)?.transition;
   if (!t) return { transition: null, cuts: [] };
+  const frame = Math.ceil(US / project.canvas.fps);
   const differ = cuts.filter((c, i) => {
-    const shortest = Math.min(clips[i].durationUs, clips[i + 1].durationUs);
-    return c.transition?.kind !== t.kind || (c.transition.durationUs !== t.durationUs && c.transition.durationUs !== shortest);
+    const capped = Math.max(frame, Math.min(t.durationUs, LIMITS.maxTransitionUs, clips[i].durationUs, clips[i + 1].durationUs));
+    return c.transition?.kind !== t.kind || c.transition.durationUs !== capped;
   });
   return { transition: t, cuts: differ };
 }
