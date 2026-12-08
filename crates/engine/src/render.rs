@@ -947,7 +947,7 @@ impl Renderer {
             }
             ClipContent::Graphic { .. } => {
                 let wanted = 2.0_f32.powf((k * place.transform.scale).clamp(1.0 / 64.0, MAX_TEXT_SCALE).log2().ceil());
-                let fits = self.gpu.max_texture_dimension() as f32 / place.size.0.max(place.size.1).max(1.0);
+                let fits = (self.gpu.max_texture_dimension() - 1) as f32 / place.size.0.max(place.size.1).max(1.0);
                 let Some(image) = crate::graphics::picture(project, clip, t_us, wanted.min(fits)) else {
                     return Ok(None);
                 };
