@@ -493,11 +493,15 @@ pub fn frame(project: Project, t_us: i64, (width, height): (u32, u32), cache: &P
 /// Pictures of `project` spread over its length, or one still a third in, for the timeline and the export screen.
 pub fn thumbs(
     kind: &'static str,
-    project: Project,
+    mut project: Project,
     cache: PathBuf,
     count: usize,
     (width, height): (u32, u32),
 ) -> Result<Value> {
+    // The filmstrip shows the main track's own pictures, without the captions, texts and overlays above it.
+    if kind == "thumbs" {
+        project.tracks.retain(|track| track.id == nuzky_engine::edit::MAIN_TRACK);
+    }
     jobs::spawn(kind, move |cancel, report| {
         let mut renderer = renderer(&cache)?;
         let dir = cache.join("thumbs");

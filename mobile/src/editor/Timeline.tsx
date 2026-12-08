@@ -25,6 +25,8 @@ import {
 
 export const PX_PER_SECOND = 30;
 const TILE = 44;
+/** A selected clip narrower than this keeps its picture and gets its trim handles outside it. */
+const NARROW = 44;
 const HEIGHT: Record<ClipKind, number> = { caption: 22, text: 24, overlay: 30, video: 56, audio: 26 };
 const COMPACT: Record<ClipKind, number> = { caption: 20, text: 20, overlay: 24, video: 44, audio: 20 };
 const FILL: Record<ClipKind, string> = {
@@ -158,11 +160,13 @@ function trimmed(clip: Clip, project: Project, trim: Trim) {
 function Handle({
   side,
   left,
+  outside,
   onMove,
   onEnd,
 }: {
   side: 'left' | 'right';
   left: number;
+  outside: boolean;
   onMove: (dxUs: number) => void;
   onEnd: (dxUs: number | null) => void;
 }) {
@@ -184,7 +188,7 @@ function Handle({
       accessibilityRole="adjustable"
       accessibilityLabel={side === 'left' ? 'Trim the start' : 'Trim the end'}
       hitSlop={{ left: 12, right: 12, top: 6, bottom: 6 }}
-      style={[styles.handle, { left }]}
+      style={[styles.handle, { left }, outside && (side === 'left' ? styles.handleLeft : styles.handleRight)]}
       {...responder.panHandlers}
     />
   );
@@ -305,11 +309,13 @@ function Lane({
         picked === null &&
         (['left', 'right'] as const).map((side) => {
           const at = place(chosen);
+          const outside = width(at.durationUs) < NARROW;
           return (
             <Handle
               key={side}
               side={side}
-              left={side === 'left' ? x(at.startUs) : x(at.startUs) + width(at.durationUs) - 10}
+              outside={outside}
+              left={side === 'left' ? x(at.startUs) - (outside ? 10 : 0) : x(at.startUs) + width(at.durationUs) - (outside ? 0 : 10)}
               onMove={(dxUs) => {
                 onTrimming(true);
                 setTrim({ clipId: chosen.id, side, dxUs });
@@ -386,7 +392,11 @@ function ClipView({
       {selected && (
         <View
           pointerEvents="none"
-          style={[StyleSheet.absoluteFill, handles ? styles.selected : styles.picked, { borderRadius: kind === 'video' ? 6 : 5 }]}
+          style={[
+            StyleSheet.absoluteFill,
+            handles && w >= NARROW ? styles.selected : styles.picked,
+            { borderRadius: kind === 'video' ? 6 : 5 },
+          ]}
         />
       )}
     </Pressable>
@@ -423,6 +433,8 @@ const styles = StyleSheet.create({
   selected: { borderColor: color.fg, borderTopWidth: 2, borderBottomWidth: 2, borderLeftWidth: 10, borderRightWidth: 10 },
   picked: { borderColor: color.fg, borderWidth: 2 },
   handle: { position: 'absolute', top: 0, bottom: 0, width: 10 },
+  handleLeft: { backgroundColor: color.fg, borderTopLeftRadius: 5, borderBottomLeftRadius: 5 },
+  handleRight: { backgroundColor: color.fg, borderTopRightRadius: 5, borderBottomRightRadius: 5 },
   cut: {
     position: 'absolute',
     top: 16,
