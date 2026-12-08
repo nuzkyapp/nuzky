@@ -107,7 +107,8 @@ fn cue_on_timeline(project: &Project, cue: &Cue, near_us: i64) -> Option<i64> {
     best
 }
 
-/// The scene time of each cue in seconds: where its word plays, or the time it had when it was added.
+/// The scene time of each cue in seconds: where its word plays nearest the time it had, so a repeated shot keeps the
+/// occurrence it was tied to, or that time while the word plays nowhere.
 pub fn cue_times(project: &Project, clip: &Clip) -> BTreeMap<String, f64> {
     let Some(parts) = Parts::of(clip) else { return BTreeMap::new() };
     let scene_start = clip.start_us - parts.offset_us;
@@ -115,7 +116,7 @@ pub fn cue_times(project: &Project, clip: &Clip) -> BTreeMap<String, f64> {
         .cues
         .iter()
         .map(|cue| {
-            let at = cue_on_timeline(project, cue, scene_start).map_or(cue.at_us, |t| t - scene_start);
+            let at = cue_on_timeline(project, cue, scene_start + cue.at_us).map_or(cue.at_us, |t| t - scene_start);
             (cue.name.clone(), at as f64 / 1e6)
         })
         .collect()
@@ -149,7 +150,7 @@ pub fn settle_cues(project: &Project, clip: &mut Clip) {
             (cue.asset_id, cue.source_us) = speech_at(project, t).unwrap_or_default();
             cue.at_us = t - scene_start;
         }
-        if let Some(t) = cue_on_timeline(project, cue, scene_start) {
+        if let Some(t) = cue_on_timeline(project, cue, scene_start + cue.at_us) {
             cue.at_us = t - scene_start;
         }
     }
@@ -355,10 +356,17 @@ pub fn retime_edges(scene_us: &mut i64, offset_us: &mut i64, old: (i64, i64), ne
     *scene_us = (*scene_us).max(*offset_us + new.1 - new.0).max(1);
 }
 
-/// Moves every time of the scene from `from` seconds on by `by` seconds, as a ripple cut (`by` below 0, clamping the
-/// times it removes to `from`) or insert does to the footage under the graphic. Times measured from the scene's end
-/// and cues follow by themselves.
-pub fn shift_times(scene: &mut Value, from: f64, by: f64) {
+/// Moves every time of a graphic's scene and cues from `from_us` on by `by_us`, as a ripple cut (`by_us` below 0,
+/// clamping the times it removes to `from_us`) or insert does to the footage under it. Times measured from the scene's
+/// end follow by themselves.
+pub fn shift_scene(scene: &mut Value, cues: &mut [Cue], from_us: i64, by_us: i64) {
+    shift_times(scene, from_us as f64 / 1e6, by_us as f64 / 1e6);
+    for cue in cues.iter_mut().filter(|cue| cue.at_us >= from_us) {
+        cue.at_us = (cue.at_us + by_us).max(from_us);
+    }
+}
+
+fn shift_times(scene: &mut Value, from: f64, by: f64) {
     let shift = |t: f64| if t < from { t } else { (t + by).max(from) };
     match scene {
         Value::Object(map) => {

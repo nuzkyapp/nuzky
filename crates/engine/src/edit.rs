@@ -1177,8 +1177,8 @@ impl Project {
                             k.t_us += delta;
                         }
                         clip.duration_us += delta;
-                        if let ClipContent::Graphic { scene, scene_us, offset_us, .. } = &mut clip.content {
-                            crate::graphics::shift_times(scene, (*offset_us + offset) as f64 / 1e6, delta as f64 / 1e6);
+                        if let ClipContent::Graphic { scene, cues, scene_us, offset_us, .. } = &mut clip.content {
+                            crate::graphics::shift_scene(scene, cues, *offset_us + offset, delta);
                             *scene_us += delta;
                         }
                     }
@@ -3393,13 +3393,13 @@ fn keep_side(clip: &mut Clip, before: bool, range: TimeRange) {
 fn cut_graphic(clip: &mut Clip, range: TimeRange) {
     let (from, to) = (range.start_us - clip.start_us, range.end_us - clip.start_us);
     let old = (clip.start_us, clip.end_us());
-    let ClipContent::Graphic { scene, scene_us, offset_us, .. } = &mut clip.content else { return };
+    let ClipContent::Graphic { scene, cues, scene_us, offset_us, .. } = &mut clip.content else { return };
     if to <= 0 || from >= clip.duration_us || (from <= 0 && to >= clip.duration_us) {
         return;
     }
     if from > 0 && to < clip.duration_us {
         let length = to - from;
-        crate::graphics::shift_times(scene, (*offset_us + from) as f64 / 1e6, -(length as f64) / 1e6);
+        crate::graphics::shift_scene(scene, cues, *offset_us + from, -length);
         *scene_us -= length;
         clip.duration_us -= length;
         clip.keyframes.retain(|k| k.t_us <= from || k.t_us >= to);

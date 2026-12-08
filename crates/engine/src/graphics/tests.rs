@@ -221,3 +221,27 @@ fn a_new_number_keeps_a_chart_in_proportion_and_an_edited_name_keeps_its_place()
         "and stays inside the title-safe area"
     );
 }
+
+#[test]
+fn a_cue_keeps_the_occurrence_it_was_tied_to_and_a_fixed_cue_moves_with_a_cut() {
+    let mut p = project();
+    let first = p.tracks[0].clips[0].id.clone();
+    p.apply(EditCmd::SplitClip { clip_id: first.clone(), at_us: 4_000_000 }).unwrap();
+    p.apply(EditCmd::DuplicateClip { clip_id: first }).unwrap();
+    let said = Cue { name: "said".into(), asset_id: String::new(), source_us: 0, at_us: 0, time_us: Some(5_290_000) };
+    let id = add(&mut p, lower_third(), 2_500_000, 5_000_000, Some(vec![said]));
+    assert_eq!(cue_times(&p, clip(&p, &id))["said"], 2.79, "the repeat at 5.29 s, not the first take at 1.29 s");
+
+    let mut p = Project::new("silent");
+    p.canvas = project().canvas;
+    p.apply(EditCmd::AddAssets { assets: vec![Asset { id: "silent".into(), has_audio: false, ..talk() }] }).unwrap();
+    p.apply(EditCmd::AddClip { asset_id: "silent".into(), start_us: None, track_id: None }).unwrap();
+    let fixed = Cue { name: "fixed".into(), asset_id: String::new(), source_us: 0, at_us: 0, time_us: Some(4_000_000) };
+    let id = add(&mut p, lower_third(), 1_000_000, 6_000_000, Some(vec![fixed]));
+    p.apply(EditCmd::RippleDeleteRanges {
+        ranges: vec![TimeRange { start_us: 1_500_000, end_us: 2_000_000 }],
+        keep_track_ids: None,
+    })
+    .unwrap();
+    assert_eq!(cue_times(&p, clip(&p, &id))["fixed"], 2.5, "a cue tied to no speech moves with the footage");
+}
