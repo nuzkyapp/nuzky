@@ -14,7 +14,7 @@ use nuzky_engine::gpu::Image;
 use nuzky_engine::model::{ClipContent, Project, Thumbnail, ThumbnailFormat, TrackKind};
 use nuzky_engine::thumbnail::{ImageKind, RenderedThumbnail, picture};
 use nuzky_engine::{Pending, Renderer, Wait};
-use nuzky_vision::models::{self, Model};
+use nuzky_vision::models;
 use serde::Serialize;
 use tauri::{AppHandle, Manager};
 
@@ -328,40 +328,19 @@ fn spawn(
     Ok(id)
 }
 
-/// Downloads the models that are missing, each checked against its pinned SHA-256. `repair` checks the
-/// installed ones too and downloads again any whose contents are damaged.
-pub fn download_models(
-    list: &[Model],
-    repair: bool,
-    phase: &str,
-    cancel: &AtomicBool,
-    rep: &mut Reporter,
-) -> anyhow::Result<()> {
-    let dir = models_dir();
-    let missing = if repair { list.to_vec() } else { models::missing(list, &dir) };
-    let total = missing.iter().map(|m| m.size).sum::<u64>().max(1) as f32;
-    let mut before = 0;
-    for model in &missing {
-        let integrity = nuzky_mcp::model_download::Integrity { size: model.size, sha256: model.sha256 };
-        nuzky_mcp::model_download::download(
-            &nuzky_mcp::model_download::huggingface(&nuzky_mcp::model_download::github(model.url)),
-            &model.path(&dir),
-            integrity,
-            cancel,
-            |part| rep.progress((before as f32 + part * model.size as f32) / total, Some(phase)),
-        )?;
-        before += model.size;
-    }
-    Ok(())
-}
-
 /// Finds the person behind whom the project's clip backgrounds go, downloading the person model first when they
 /// need it, so the cover's frame is drawn as the video exports it.
 fn prepare_mattes(project: &Project, cache: &Path, cancel: &AtomicBool, rep: &mut Reporter) -> anyhow::Result<()> {
     if nuzky_engine::matte::missing(cache, project).is_empty() {
         return Ok(());
     }
-    download_models(models::BACKGROUND, false, "Downloading the person model", cancel, rep)?;
+    nuzky_mcp::vision_models::download_models(
+        models::BACKGROUND,
+        false,
+        "Downloading the person model",
+        cancel,
+        |value, phase| rep.progress(value, Some(phase)),
+    )?;
     nuzky_vision::matte::prepare(project, cache, &models_dir(), cancel, &mut |p| {
         rep.progress(p, Some("Finding the person"))
     })
@@ -392,7 +371,13 @@ pub fn start_cover_pick(app: AppHandle, format: ThumbnailFormat, expected_epoch:
         "Picking a cover frame".into(),
         "A cover frame is already being picked",
         move |cancel, rep| {
-            download_models(models::ALL, false, "Downloading cover models", cancel, rep)?;
+            nuzky_mcp::vision_models::download_models(
+                models::ALL,
+                false,
+                "Downloading cover models",
+                cancel,
+                |value, phase| rep.progress(value, Some(phase)),
+            )?;
             prepare_mattes(&project, &cache, cancel, rep)?;
             let dir = models_dir();
             let vision = match format {
@@ -476,7 +461,13 @@ pub fn start_cover_mask(
             "Finding the person".into(),
             "The person is already being found",
             move |cancel, rep| {
-                download_models(models::MASK, false, "Downloading cover models", cancel, rep)?;
+                nuzky_mcp::vision_models::download_models(
+                    models::MASK,
+                    false,
+                    "Downloading cover models",
+                    cancel,
+                    |value, phase| rep.progress(value, Some(phase)),
+                )?;
                 let still = Renderer::new().context("Starting the cover renderer")?.still(&project, &id)?;
                 let size = (still.width, still.height);
                 let rgba = std::sync::Arc::unwrap_or_clone(still.data);
@@ -494,7 +485,13 @@ pub fn start_cover_mask(
     }
     let cache = app.state::<AppState>().cache_dir.clone();
     spawn(&app, "cover-mask", "Finding the person".into(), "The person is already being found", move |cancel, rep| {
-        download_models(models::MASK, false, "Downloading cover models", cancel, rep)?;
+        nuzky_mcp::vision_models::download_models(
+            models::MASK,
+            false,
+            "Downloading cover models",
+            cancel,
+            |value, phase| rep.progress(value, Some(phase)),
+        )?;
         prepare_mattes(&project, &cache, cancel, rep)?;
         let mask =
             nuzky_vision::segment_subject(&project, time_us, &models_dir(), &cache, cancel, &mut mask_progress(rep))?;
@@ -537,7 +534,13 @@ pub fn start_cover_export(
         renderer.use_mattes(cache.clone(), Pending::Fail);
         let frame = renderer.thumbnail_frame_until(&project, &thumbnail, cancel)?;
         let mask = if thumbnail.needs_mask() {
-            download_models(models::MASK, false, "Downloading cover models", cancel, rep)?;
+            nuzky_mcp::vision_models::download_models(
+                models::MASK,
+                false,
+                "Downloading cover models",
+                cancel,
+                |value, phase| rep.progress(value, Some(phase)),
+            )?;
             let size = (frame.width, frame.height);
             let (alpha, _) =
                 nuzky_vision::subject_alpha(&frame.data, size, &models_dir(), &cache, cancel, &mut mask_progress(rep))?;

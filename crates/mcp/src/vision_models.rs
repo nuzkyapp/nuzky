@@ -5,6 +5,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use anyhow::{Result, bail};
+use nuzky_analysis::models_dir;
 use nuzky_engine::model::Project;
 use nuzky_session::jobs::Progress;
 use nuzky_vision::models::{self, Model};
@@ -68,4 +69,31 @@ pub(crate) fn prepare_mattes(
     nuzky_vision::matte::prepare(project, cache, &nuzky_analysis::models_dir(), cancel, &mut |p| {
         progress.set("finding_the_person", Some(p))
     })
+}
+
+/// Downloads the models that are missing, each checked against its pinned SHA-256. `repair` checks the
+/// installed ones too and downloads again any whose contents are damaged.
+pub fn download_models(
+    list: &[Model],
+    repair: bool,
+    phase: &str,
+    cancel: &AtomicBool,
+    mut progress: impl FnMut(f32, &str),
+) -> anyhow::Result<()> {
+    let dir = models_dir();
+    let missing = if repair { list.to_vec() } else { models::missing(list, &dir) };
+    let total = missing.iter().map(|m| m.size).sum::<u64>().max(1) as f32;
+    let mut before = 0;
+    for model in &missing {
+        let integrity = crate::model_download::Integrity { size: model.size, sha256: model.sha256 };
+        crate::model_download::download(
+            &crate::model_download::huggingface(&crate::model_download::github(model.url)),
+            &model.path(&dir),
+            integrity,
+            cancel,
+            |part| progress((before as f32 + part * model.size as f32) / total, phase),
+        )?;
+        before += model.size;
+    }
+    Ok(())
 }

@@ -17,7 +17,9 @@ use nuzky_engine::export::{Delivery, ExportOptions, Quality, check_options, expo
 use nuzky_engine::model::{Animation, Asset, AssetKind, ClipContent, Project, TextStyle};
 use nuzky_engine::proxy;
 use nuzky_mcp::model_download::{self, Integrity, huggingface};
-use nuzky_mcp::transcript;
+use nuzky_mcp::transcript::{
+    self, MODELS, VAD_INTEGRITY, download_failed, download_speech, missing_model_bytes, model_path,
+};
 use nuzky_session::{host::Host, transcripts::TranscriptStore};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
@@ -654,33 +656,6 @@ pub struct SpeechModel {
     pub downloaded: bool,
 }
 
-// File sizes and SHA-256 LFS object IDs from the publishers' Hugging Face repositories, checked 2026-10-06:
-// https://huggingface.co/api/models/ggerganov/whisper.cpp/tree/main
-// https://huggingface.co/api/models/ggml-org/whisper-vad/tree/main
-const MODELS: &[(&str, &str, Integrity)] = &[
-    (
-        "base",
-        "Fast",
-        Integrity { size: 147_951_465, sha256: "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe" },
-    ),
-    (
-        "small",
-        "Balanced",
-        Integrity { size: 487_601_967, sha256: "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b" },
-    ),
-    (
-        "large-v3-turbo-q5_0",
-        "Most accurate",
-        Integrity { size: 574_041_195, sha256: "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2" },
-    ),
-];
-const VAD_INTEGRITY: Integrity =
-    Integrity { size: 885_098, sha256: "29940d98d42b91fbd05ce489f3ecf7c72f0a42f027e4875919a28fb4c04ea2cf" };
-
-fn model_path(id: &str) -> PathBuf {
-    models_dir().join(format!("ggml-{id}.bin"))
-}
-
 #[tauri::command]
 pub fn speech_models() -> Vec<SpeechModel> {
     speech_models_in(&models_dir())
@@ -832,17 +807,6 @@ pub async fn speech_setup(language: String) -> SpeechSetup {
     }
 }
 
-fn missing_model_bytes(path: &Path, size: u64) -> u64 {
-    if std::fs::metadata(path).is_ok_and(|file| file.is_file() && file.len() == size) {
-        return 0;
-    }
-    let mut part = path.as_os_str().to_os_string();
-    part.push(".part");
-    let fetched =
-        std::fs::metadata(part).ok().filter(|file| file.is_file() && file.len() <= size).map_or(0, |file| file.len());
-    size - fetched
-}
-
 fn missing_setup_bytes(id: &str, language: &str, model_size: u64) -> u64 {
     missing_model_bytes(&model_path(id), model_size)
         + missing_model_bytes(&models_dir().join(VAD_MODEL), VAD_INTEGRITY.size)
@@ -986,7 +950,10 @@ pub fn start_vision_models(app: AppHandle, repair: Option<bool>, set: Option<Str
         };
         let mut rep = Reporter::new(&worker_app, &job_id, "vision-models", label.into());
         let list = vision_set(set.as_deref());
-        let result = crate::cover::download_models(list, repair == Some(true), phase, &cancel, &mut rep)
+        let result =
+            nuzky_mcp::vision_models::download_models(list, repair == Some(true), phase, &cancel, |value, phase| {
+                rep.progress(value, Some(phase))
+            })
             .map_err(|error| download_failed(error, &label.to_lowercase()));
         let done = result.is_ok();
         rep.finish(result.map(|()| None), cancel.load(Ordering::Relaxed));
@@ -1100,12 +1067,12 @@ pub fn start_reframe(
     let spawned = std::thread::Builder::new().name("reframe".into()).spawn(move || {
         let mut rep = Reporter::new(&worker, &job, "reframe", "Following the face".into());
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            crate::cover::download_models(
+            nuzky_mcp::vision_models::download_models(
                 nuzky_vision::models::REFRAME,
                 false,
                 "Downloading the face model",
                 &cancel,
-                &mut rep,
+                |value, phase| rep.progress(value, Some(phase)),
             )?;
             let result = nuzky_vision::reframe::reframe(
                 &project,
@@ -1240,12 +1207,12 @@ pub fn start_face_check(app: AppHandle, expected_epoch: Option<String>) -> Resul
     let spawned = std::thread::Builder::new().name("faces".into()).spawn(move || {
         let mut rep = Reporter::new(&worker, &job, "faces", "Looking for faces".into());
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            crate::cover::download_models(
+            nuzky_mcp::vision_models::download_models(
                 nuzky_vision::models::REFRAME,
                 false,
                 "Downloading the face model",
                 &cancel,
-                &mut rep,
+                |value, phase| rep.progress(value, Some(phase)),
             )?;
             let covered = nuzky_vision::covered::covered_faces(&project, &models_dir(), &cancel, &mut |p| {
                 rep.progress(p, Some("Looking for faces"))
@@ -1377,35 +1344,19 @@ fn run_speech_job(
     let scope = caption_scope(&view.project, captions.clip_ids.as_deref())?;
     anyhow::ensure!(scope.ready(&derived), "A clip was added during recognition. Generate the captions again.");
     rep.progress(1.0, Some("Grouping captions"));
-    let energy = nuzky_analysis::prepared_word_energy(&view.project, &derived.words, &derived.sources, &cache)?;
-    let keys = nuzky_analysis::key_words(&derived.words, &energy);
     let look = CaptionPreset {
         name: String::new(),
         style: captions.style.clone(),
         anim_in: captions.anim_in,
         anim_out: captions.anim_out,
     };
-    let (cmd, count) = transcript::caption_edit_in(
-        &derived.words,
-        &keys,
-        &view.project,
-        look,
-        captions.grouping(),
-        scope.ranges.as_deref(),
-    )?;
+    let (cmd, count) =
+        transcript::prepare_captions(&view, &derived, look, captions.grouping(), scope.ranges.as_deref(), &cache)?;
     check_cancelled(cancel)?;
     // Edits made meanwhile that move the speech refuse the captions through the speech layout key.
     let current = state.session.lock().unwrap();
     anyhow::ensure!(host.ptr_eq(&Arc::downgrade(&current.host)), SWITCHED);
-    current
-        .host
-        .session
-        .edit(
-            vec![cmd],
-            None,
-            nuzky_session::Expect { revision: None, speech_layout_key: Some(view.speech_layout_key) },
-        )
-        .context("Applying captions")?;
+    transcript::apply_captions(&current.host.session, cmd, view.speech_layout_key)?;
     // Not the frontend's own edit: send it the new timeline, as for an agent's edits.
     if let Ok(snap) = current.snapshot(Vec::new()) {
         app.emit("project-changed", snap).ok();
@@ -1461,37 +1412,6 @@ fn recognise(
 }
 
 use nuzky_analysis::VAD_MODEL;
-
-/// Downloads speech model `id` and the voice activity detector when they are missing, each checked against its
-/// pinned SHA-256; skipping non-speech stops Whisper from inventing captions over music and silence.
-pub(crate) fn download_speech(
-    id: &str,
-    cancel: &AtomicBool,
-    mut progress: impl FnMut(f32, &'static str),
-) -> anyhow::Result<(PathBuf, PathBuf)> {
-    let integrity = MODELS.iter().find(|(model, ..)| *model == id).context("Unknown speech model")?.2;
-    let url = huggingface(&format!("https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-{id}.bin"));
-    let model = model_download::download(&url, &model_path(id), integrity, cancel, |value| {
-        progress(value, "Downloading speech model")
-    })
-    .map_err(|error| download_failed(error, "speech model"))?;
-    let url = huggingface(&format!("https://huggingface.co/ggml-org/whisper-vad/resolve/main/{VAD_MODEL}"));
-    let vad = model_download::download(&url, &models_dir().join(VAD_MODEL), VAD_INTEGRITY, cancel, |value| {
-        progress(value, "Downloading voice detector")
-    })
-    .map_err(|error| download_failed(error, "speech model"))?;
-    Ok((model, vad))
-}
-
-/// A download that failed without saying why in a code (`CANCELLED`, `MODEL_INVALID`…) reads as one the person can
-/// act on: the connection or the disk.
-pub(crate) fn download_failed(error: anyhow::Error, what: &str) -> anyhow::Error {
-    let text = error.to_string();
-    let code = text
-        .split_once(':')
-        .is_some_and(|(code, _)| code.len() > 3 && code.bytes().all(|b| b.is_ascii_uppercase() || b == b'_'));
-    if code { error } else { error.context(format!("DOWNLOAD_FAILED: {what}")) }
-}
 
 /// A raw recording and the finished video the creator cut from it.
 #[cfg_attr(test, derive(ts_rs::TS))]

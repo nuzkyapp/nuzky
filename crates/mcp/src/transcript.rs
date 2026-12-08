@@ -22,7 +22,78 @@ use nuzky_session::{
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use nuzky_analysis::VAD_MODEL;
+use crate::model_download::{self, Integrity, huggingface};
+use nuzky_analysis::{VAD_MODEL, models_dir};
+
+// File sizes and SHA-256 LFS object IDs from the publishers' Hugging Face repositories, checked 2026-10-06:
+// https://huggingface.co/api/models/ggerganov/whisper.cpp/tree/main
+// https://huggingface.co/api/models/ggml-org/whisper-vad/tree/main
+pub const MODELS: &[(&str, &str, Integrity)] = &[
+    (
+        "base",
+        "Fast",
+        Integrity { size: 147_951_465, sha256: "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe" },
+    ),
+    (
+        "small",
+        "Balanced",
+        Integrity { size: 487_601_967, sha256: "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b" },
+    ),
+    (
+        "large-v3-turbo-q5_0",
+        "Most accurate",
+        Integrity { size: 574_041_195, sha256: "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2" },
+    ),
+];
+pub const VAD_INTEGRITY: Integrity =
+    Integrity { size: 885_098, sha256: "29940d98d42b91fbd05ce489f3ecf7c72f0a42f027e4875919a28fb4c04ea2cf" };
+
+pub fn model_path(id: &str) -> PathBuf {
+    models_dir().join(format!("ggml-{id}.bin"))
+}
+
+pub fn missing_model_bytes(path: &Path, size: u64) -> u64 {
+    if std::fs::metadata(path).is_ok_and(|file| file.is_file() && file.len() == size) {
+        return 0;
+    }
+    let mut part = path.as_os_str().to_os_string();
+    part.push(".part");
+    let fetched =
+        std::fs::metadata(part).ok().filter(|file| file.is_file() && file.len() <= size).map_or(0, |file| file.len());
+    size - fetched
+}
+
+/// Downloads speech model `id` and the voice activity detector when they are missing, each checked against its
+/// pinned SHA-256; skipping non-speech stops Whisper from inventing captions over music and silence.
+pub fn download_speech(
+    id: &str,
+    cancel: &AtomicBool,
+    mut progress: impl FnMut(f32, &'static str),
+) -> anyhow::Result<(PathBuf, PathBuf)> {
+    let integrity = MODELS.iter().find(|(model, ..)| *model == id).context("Unknown speech model")?.2;
+    let url = huggingface(&format!("https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-{id}.bin"));
+    let model = model_download::download(&url, &model_path(id), integrity, cancel, |value| {
+        progress(value, "Downloading speech model")
+    })
+    .map_err(|error| download_failed(error, "speech model"))?;
+    let url = huggingface(&format!("https://huggingface.co/ggml-org/whisper-vad/resolve/main/{VAD_MODEL}"));
+    let vad = model_download::download(&url, &models_dir().join(VAD_MODEL), VAD_INTEGRITY, cancel, |value| {
+        progress(value, "Downloading voice detector")
+    })
+    .map_err(|error| download_failed(error, "speech model"))?;
+    Ok((model, vad))
+}
+
+/// A download that failed without saying why in a code (`CANCELLED`, `MODEL_INVALID`…) reads as one the person can
+/// act on: the connection or the disk.
+pub fn download_failed(error: anyhow::Error, what: &str) -> anyhow::Error {
+    let text = error.to_string();
+    let code = text
+        .split_once(':')
+        .is_some_and(|(code, _)| code.len() > 3 && code.bytes().all(|b| b.is_ascii_uppercase() || b == b'_'));
+    if code { error } else { error.context(format!("DOWNLOAD_FAILED: {what}")) }
+}
+
 pub const BEFORE_WORD_US: i64 = 80_000;
 pub const AFTER_WORD_US: i64 = 120_000;
 pub(crate) const SENTENCE_GAP_US: i64 = 600_000;
@@ -1368,6 +1439,26 @@ fn most_common<T: PartialEq + Copy>(values: impl Iterator<Item = T>) -> Option<T
     let values: Vec<T> = values.collect();
     // The last of equal maxima comes first backwards.
     values.iter().rev().max_by_key(|value| values.iter().filter(|other| other == value).count()).copied()
+}
+
+pub fn prepare_captions(
+    view: &nuzky_session::SessionState,
+    derived: &Derived,
+    look: CaptionPreset,
+    grouping: CaptionGrouping,
+    ranges: Option<&[TimeRange]>,
+    cache: &Path,
+) -> Result<(EditCmd, usize)> {
+    let energy = nuzky_analysis::prepared_word_energy(&view.project, &derived.words, &derived.sources, cache)?;
+    let keys = nuzky_analysis::key_words(&derived.words, &energy);
+    caption_edit_in(&derived.words, &keys, &view.project, look, grouping, ranges)
+}
+
+pub fn apply_captions(session: &nuzky_session::ProjectSession, cmd: EditCmd, speech_layout_key: String) -> Result<()> {
+    session
+        .edit(vec![cmd], None, nuzky_session::Expect { revision: None, speech_layout_key: Some(speech_layout_key) })
+        .context("Applying captions")?;
+    Ok(())
 }
 
 #[cfg(test)]

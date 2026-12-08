@@ -3,7 +3,6 @@ mod account;
 mod acl_tests;
 mod agent_panel;
 mod attachments;
-mod audio_out;
 mod awake;
 mod beats;
 mod broll;
@@ -122,36 +121,8 @@ struct PreviewLock {
     strip: Arc<Mutex<()>>,
 }
 
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[derive(Serialize, Clone)]
-#[serde(rename_all = "camelCase")]
-pub struct Snapshot {
-    // ts-rs warns that it ignores this; `SnapshotCanvas` in typescript.rs adds the safe area to the TypeScript type.
-    #[serde(serialize_with = "snapshot_project")]
-    project: Project,
-    revision: u64,
-    session_epoch: String,
-    /// Label of the AI run editing the project.
-    open_run_label: Option<String>,
-    /// The MCP client name of the agent editing the project, when it gave one.
-    open_run_agent: Option<String>,
-    recovery: bool,
-    can_undo: bool,
-    can_redo: bool,
-    path: String,
-    select: Vec<String>,
-    /// Set when agents cannot attach to this project live; editing works without them.
-    agent_bridge_error: Option<String>,
-    /// Opened to look at only, because a newer Nuzky saved it with what this one does not know.
-    read_only: bool,
-}
-
-fn snapshot_project<S: serde::Serializer>(project: &Project, serializer: S) -> Result<S::Ok, S::Error> {
-    let mut value = serde_json::to_value(project).map_err(serde::ser::Error::custom)?;
-    value["canvas"]["safeArea"] =
-        serde_json::to_value(project.canvas.safe_area()).map_err(serde::ser::Error::custom)?;
-    value.serialize(serializer)
-}
+pub use nuzky_session::Snapshot;
+use nuzky_session::snapshot_project;
 
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Serialize)]
@@ -295,22 +266,7 @@ impl OpenSession {
     }
 
     fn snapshot(&self, select: Vec<String>) -> CmdResult<Snapshot> {
-        let (state, can_undo, can_redo) = self.host.session.view().map_err(err)?;
-        Ok(Snapshot {
-            project: state.project,
-            revision: state.stamp.revision,
-            session_epoch: state.stamp.session_epoch,
-            open_run_agent: state.open_run.as_ref().and_then(|run| run.agent.clone()),
-            open_run_label: state.open_run.map(|run| run.label),
-            // A project open to look at keeps its checkpoint for a Nuzky that can save it.
-            recovery: state.recovery_checkpoint.is_some() && !state.read_only,
-            can_undo,
-            can_redo,
-            path: self.path.to_string_lossy().into_owned(),
-            select,
-            agent_bridge_error: self.bridge_error.clone(),
-            read_only: state.read_only,
-        })
+        self.host.session.snapshot(select, self.bridge_error.clone()).map_err(err)
     }
 
     fn start_pump(&self, app: AppHandle, rx: Receiver<SessionEvent>) {
@@ -1130,30 +1086,13 @@ fn open_new_project(
     silent: Vec<ImportFailure>,
 ) -> CmdResult<ImportResult> {
     let added: Vec<String> = assets.iter().map(|a| a.id.clone()).collect();
-    let project = project_from_media(name, assets).map_err(err)?;
+    let project = store::project_from_media(name, assets).map_err(err)?;
     store::create(&path, &project).map_err(err)?;
     // The panel's agent works on the open project only; never stopped while holding the session.
     app.state::<agent_panel::AgentPanel>().stop();
     let state = app.state::<AppState>();
     let snapshot = state.replace_project(&mut state.session.lock().unwrap(), path, false)?;
     Ok(ImportResult { snapshot, added, failed, silent })
-}
-
-/// A project with the media on its timeline in the given order, in the format of the first picture: the
-/// matching common format, or the picture's own shape.
-fn project_from_media(name: &str, assets: Vec<nuzky_engine::model::Asset>) -> anyhow::Result<Project> {
-    let mut project = Project::new(name);
-    if let Some(first) = assets.iter().find(|a| a.kind != nuzky_engine::model::AssetKind::Audio && a.width > 0) {
-        let (width, height) = canvas_for(first.width, first.height);
-        project.apply(EditCmd::SetCanvas { width, height, background: None, background_blur: None, fps: None })?;
-    }
-    let added: Vec<String> = assets.iter().map(|a| a.id.clone()).collect();
-    project.apply(EditCmd::AddAssets { assets })?;
-    for id in added {
-        project.apply(EditCmd::AddClip { asset_id: id, start_us: None, track_id: None })?;
-    }
-    nuzky_session::validate(&project)?;
-    Ok(project)
 }
 
 /// A new project of the CapCut draft in the folder `path`, opened at once; the draft stays as it was. The
@@ -1173,18 +1112,6 @@ async fn open_capcut_draft(app: AppHandle, path: String) -> CmdResult<Snapshot> 
     app.state::<agent_panel::AgentPanel>().stop();
     let state = app.state::<AppState>();
     state.replace_project(&mut state.session.lock().unwrap(), path, false)
-}
-
-/// The canvas for a picture of this size: a common format of the same shape, or 1080 on its short side.
-fn canvas_for(width: u32, height: u32) -> (u32, u32) {
-    const FORMATS: [(u32, u32); 4] = [(1080, 1920), (1920, 1080), (1080, 1080), (1080, 1350)];
-    let ratio = f64::from(width) / f64::from(height.max(1));
-    if let Some(&format) = FORMATS.iter().find(|(w, h)| (f64::from(*w) / f64::from(*h) / ratio - 1.0).abs() < 0.02) {
-        return format;
-    }
-    let scale = 1080.0 / f64::from(width.min(height).max(1));
-    let side = |v: u32| ((f64::from(v) * scale).round() as u32).clamp(16, 7680) & !1;
-    (side(width), side(height))
 }
 
 #[tauri::command]
@@ -1475,8 +1402,12 @@ pub fn run() {
             telemetry::forget_names(&project);
             let cache_dir = store::cache_dir();
             youtube_videos::forget(&cache_dir);
-            let engine =
-                Engine::start(app.handle().clone(), server.clone(), Arc::new(project.clone()), cache_dir.clone());
+            let engine = crate::engine::start(
+                app.handle().clone(),
+                server.clone(),
+                Arc::new(project.clone()),
+                cache_dir.clone(),
+            );
             let state = AppState {
                 app: app.handle().clone(),
                 session: Mutex::new(session),
@@ -1957,28 +1888,6 @@ static CHILD_SPAWN: Mutex<()> = Mutex::new(());
 
 #[cfg(test)]
 mod ipc_lifecycle_tests {
-    #[test]
-    fn snapshot_canvas_exposes_safe_area_without_changing_saved_project() {
-        #[derive(serde::Serialize)]
-        struct View<'a> {
-            #[serde(serialize_with = "super::snapshot_project")]
-            project: &'a nuzky_engine::Project,
-        }
-        let mut project = nuzky_engine::Project::new("test");
-        project.canvas.width = 1080;
-        project.canvas.height = 1920;
-        let snapshot = serde_json::to_value(View { project: &project }).unwrap();
-        assert_eq!(
-            snapshot["project"]["canvas"]["safeArea"],
-            serde_json::json!({"left":60.0,"top":250.0,"right":900.0,"bottom":1420.0})
-        );
-        assert!(serde_json::to_value(&project).unwrap()["canvas"].get("safeArea").is_none());
-        project.canvas.height = 1080;
-        assert!(serde_json::to_value(View { project: &project }).unwrap()["project"]["canvas"]["safeArea"].is_null());
-        let limits = serde_json::to_value(nuzky_engine::edit::LIMITS).unwrap();
-        assert_eq!(limits["maxTransitionUs"], 2_000_000);
-        assert_eq!(limits["maxSpeed"], 10.0);
-    }
 
     #[test]
     fn command_error_preserves_anyhow_causes() {
@@ -2060,17 +1969,6 @@ mod ipc_lifecycle_tests {
         assert_eq!(store::list_in(&dir).len(), 2, "no new project is created while projects are busy");
         drop((current, agent));
         let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn new_project_from_media_takes_the_format_of_the_first_picture() {
-        assert_eq!(canvas_for(1080, 1920), (1080, 1920));
-        assert_eq!(canvas_for(720, 1280), (1080, 1920));
-        assert_eq!(canvas_for(3840, 2160), (1920, 1080));
-        assert_eq!(canvas_for(1440, 1800), (1080, 1350));
-        // No common format of that shape: its own, 1080 on the short side.
-        assert_eq!(canvas_for(4032, 3024), (1440, 1080));
-        assert_eq!(canvas_for(1000, 21), (7680, 1080));
     }
 
     #[test]

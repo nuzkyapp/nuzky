@@ -251,7 +251,7 @@ mod tests {
     fn opened(name: &str) -> (PathBuf, Mutex<OpenSession>, Arc<Host>) {
         let (dir, transcripts, asset) = installed(name);
         let path = dir.join("projects/sample.nuzky");
-        crate::store::create(&path, &crate::project_from_media(PROJECT, vec![asset]).unwrap()).unwrap();
+        crate::store::create(&path, &crate::store::project_from_media(PROJECT, vec![asset]).unwrap()).unwrap();
         let session = ProjectSession::open(&path, Mode::Write, None).unwrap();
         let (app, host) = app(Host { session, jobs: Default::default(), transcripts, cache_dir: dir.join("cache") });
         (dir, app, host)
@@ -309,7 +309,7 @@ mod tests {
     fn a_new_tour_removes_the_earlier_tours_projects_but_the_open_one() {
         let (dir, _, asset) = installed("again");
         let tours = dir.join("tour");
-        let project = crate::project_from_media(PROJECT, vec![asset]).unwrap();
+        let project = crate::store::project_from_media(PROJECT, vec![asset]).unwrap();
         let earlier = tour_project(&tours);
         crate::store::create(&earlier, &project).unwrap();
         let history = store::sidecar(&earlier, nuzky_session::HISTORY_SUFFIX);

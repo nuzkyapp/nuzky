@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/engine", "crates/cli", "src-tauri", "crates/analysis", "crates/session", "crates/mcp", "crates/agent", "crates/vision", "crates/interchange", "crates/chatgpt", "crates/oauth", "crates/account"]
+members = ["crates/preview", "crates/engine", "crates/cli", "src-tauri", "crates/analysis", "crates/session", "crates/mcp", "crates/agent", "crates/vision", "crates/interchange", "crates/chatgpt", "crates/oauth", "crates/account"]
 
 [workspace.package]
 version = "0.1.16-alpha"
@@ -10,6 +10,7 @@ homepage = "https://nuzky.app"
 repository = "https://github.com/nuzkyapp/nuzky"
 
 [workspace.dependencies]
+nuzky-preview = { path = "crates/preview" }
 nuzky-session = { path = "crates/session" }
 nuzky-mcp = { path = "crates/mcp" }
 nuzky-agent = { path = "crates/agent" }

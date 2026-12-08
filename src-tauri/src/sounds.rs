@@ -13,8 +13,8 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_opener::OpenerExt;
 
-use crate::audio_out::AudioOut;
 use crate::{AppState, CmdResult, Snapshot, err, lock_session};
+use nuzky_preview::AudioOut;
 
 /// The preview playing, and the downloads running, by sound id: setting a flag stops it.
 #[derive(Default)]

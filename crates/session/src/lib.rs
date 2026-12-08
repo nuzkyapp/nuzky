@@ -2,7 +2,10 @@
 pub mod hash;
 pub mod host;
 pub mod jobs;
+mod snapshot;
+pub mod store;
 pub mod summary;
+pub use snapshot::{Snapshot, snapshot_project};
 pub mod transcripts;
 
 mod changes;
@@ -316,6 +319,15 @@ impl ProjectSession {
     /// Moves the project's modification time to now, which the home screen lists it by, without writing it.
     pub fn mark_opened(&self) -> Result<()> {
         self.inner.lock().unwrap().writer.as_ref().context("READ_ONLY: no writer")?.mark_opened()
+    }
+
+    /// Saves the project now, keeping an open AI run and the undo step being made as they are.
+    pub fn flush(&self) -> Result<()> {
+        let inner = self.inner.lock().unwrap();
+        if inner.mode == Mode::Write {
+            inner.flush()?;
+        }
+        Ok(())
     }
 
     /// A clean transport disconnect keeps edits as one undoable run and drains autosave.
