@@ -13,6 +13,7 @@ pub mod effects;
 pub mod export;
 pub mod format;
 pub mod gpu;
+pub mod graphics;
 mod hevc;
 pub mod join;
 pub mod layout;

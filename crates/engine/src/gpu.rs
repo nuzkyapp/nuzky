@@ -180,6 +180,9 @@ struct Layer {
     vector_half: vec4<f32>, // half the whole layer's width and height, an arrow's head length and half width, in output pixels
     vector_fill: vec4<f32>, // premultiplied
     vector_stroke: vec4<f32>, // premultiplied
+    // Output pixels: the centre and radius of the part a transition shows; 1 inside a circle, 2 outside it, 3 inside a
+    // band down the centre, 4 outside it, 0 everywhere
+    reveal: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> layer: Layer;
 @group(0) @binding(1) var tex: texture_2d<f32>;
@@ -573,6 +576,11 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
     if layer.cutout.x > 0.5 {
         color *= cutout(in.layer_uv);
     }
+    if layer.reveal.w > 0.5 {
+        let off = in.pos.xy - layer.reveal.xy;
+        let inside = clamp(layer.reveal.z - select(length(off), abs(off.x), layer.reveal.w > 2.5) + 0.5, 0.0, 1.0);
+        color *= select(inside, 1.0 - inside, layer.reveal.w == 2.0 || layer.reveal.w == 4.0);
+    }
     return color * layer.opacity.x;
 }
 "#;
@@ -601,6 +609,17 @@ struct LayerUniform {
     vector_half: [f32; 4],
     vector_fill: [f32; 4],
     vector_stroke: [f32; 4],
+    reveal: [f32; 4],
+}
+
+/// The part of the output a layer shows during a transition: within `radius` output pixels of `centre`, measured
+/// both ways (a circle) or only across (a band down the centre), or only beyond it when `outside`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Reveal {
+    pub centre: [f32; 2],
+    pub radius: f32,
+    pub band: bool,
+    pub outside: bool,
 }
 
 /// A shape a layer draws instead of its image, filling the layer's whole quad.
@@ -670,6 +689,7 @@ pub struct Layer {
     pub adjust: Adjust,
     pub blur: f32,
     pub clip: Option<[f32; 4]>,
+    pub reveal: Option<Reveal>,
     pub transfer: Transfer,
     pub mask: Option<Mask>,
     /// The clip's mask (`model::Mask`), over the whole layer before the crop.
@@ -680,6 +700,20 @@ pub struct Layer {
     pub color: ClipColor,
     /// A shape drawn in place of `image`, which is then not read.
     pub vector: Option<Vector>,
+}
+
+impl Layer {
+    /// An upright size in the image's own orientation, as its textures keep it.
+    fn upright(&self, [x, y]: [u32; 2]) -> (u32, u32) {
+        if self.uv_rotation % 180 == 90 { (y.max(1), x.max(1)) } else { (x.max(1), y.max(1)) }
+    }
+
+    /// The texels the layer draws from: its image's, or the result of its effects, no larger than it is shown.
+    pub fn texture_size(&self) -> (u32, u32) {
+        let Some(first) = self.effects.first() else { return (self.image.width, self.image.height) };
+        let (grid, shown) = (self.upright(first.grid), self.upright(first.shown));
+        (shown.0.min(grid.0), shown.1.min(grid.1))
+    }
 }
 
 /// What a layer's colour goes through before its adjustments: its log profile's conversion, then the user's LUT
@@ -1396,6 +1430,9 @@ impl Gpu {
             vector_half,
             vector_fill,
             vector_stroke,
+            reveal: layer.reveal.map_or([0.0; 4], |r| {
+                [r.centre[0], r.centre[1], r.radius, [[1.0, 2.0], [3.0, 4.0]][r.band as usize][r.outside as usize]]
+            }),
         };
         let buffer = self.uniform_buffer("layer", bytemuck::bytes_of(&uniform));
         self.bind_group(&buffer, textures.map(|t| t.create_view(&Default::default())))
@@ -1519,13 +1556,8 @@ impl Gpu {
         image: wgpu::Texture,
         slot: usize,
     ) -> Result<wgpu::Texture> {
-        let first = &layer.effects[0];
-        // The grid and output sizes are upright; the textures keep the image's own orientation.
-        let texels =
-            |[x, y]: [u32; 2]| if layer.uv_rotation % 180 == 90 { (y.max(1), x.max(1)) } else { (x.max(1), y.max(1)) };
-        let (w, h) = texels(first.grid);
-        let shown = texels(first.shown);
-        let shown = (shown.0.min(w), shown.1.min(h));
+        let (w, h) = layer.upright(layer.effects[0].grid);
+        let shown = layer.texture_size();
         let shrunk = (shown != (w, h)).then_some(shown);
         let make = |(width, height): (u32, u32)| {
             self.device.create_texture(&wgpu::TextureDescriptor {
@@ -1825,6 +1857,7 @@ impl Gpu {
                         vector_half: [0.0; 4],
                         vector_fill: [0.0; 4],
                         vector_stroke: [0.0; 4],
+                        reveal: [0.0; 4],
                     };
                     self.queue.write_buffer(&target.uniform, 0, bytemuck::bytes_of(&uniform));
                     bind_groups.push(target.bind_group.clone());
@@ -1956,6 +1989,7 @@ mod tests {
             adjust: Adjust::default(),
             blur: 0.0,
             clip: None,
+            reveal: None,
             transfer: Transfer::Sdr,
             mask: None,
             shape_mask: None,
@@ -1993,6 +2027,7 @@ mod tests {
             adjust: Adjust::default(),
             blur: 0.0,
             clip: None,
+            reveal: None,
             transfer: Transfer::Sdr,
             mask: None,
             shape_mask: None,
@@ -2036,6 +2071,7 @@ mod tests {
             adjust: Adjust::default(),
             blur: 0.0,
             clip: None,
+            reveal: None,
             transfer: Transfer::Hlg,
             mask: None,
             shape_mask: None,
@@ -2072,6 +2108,7 @@ mod tests {
                 adjust: Adjust::default(),
                 blur: 0.0,
                 clip: None,
+                reveal: None,
                 transfer: Transfer::Sdr,
                 mask: None,
                 shape_mask: None,
@@ -2117,6 +2154,7 @@ mod tests {
             adjust: Adjust::default(),
             blur: 0.0,
             clip: None,
+            reveal: None,
             transfer: Transfer::Sdr,
             mask: None,
             shape_mask: None,

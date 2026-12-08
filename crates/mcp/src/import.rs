@@ -78,7 +78,10 @@ pub fn project(read: Read, editor: &str, from: &Path, modified_ms: i64, fonts: &
             let keep_in_place = kind == TrackKind::Audio
                 && clips.iter().all(|c| match &c.content {
                     ClipContent::Media { asset_id, .. } => assets.kind(asset_id) == Some(AssetKind::Audio),
-                    ClipContent::Text { .. } | ClipContent::Adjustment { .. } | ClipContent::Shape { .. } => false,
+                    ClipContent::Text { .. }
+                    | ClipContent::Adjustment { .. }
+                    | ClipContent::Shape { .. }
+                    | ClipContent::Graphic { .. } => false,
                 });
             let name = if kind == TrackKind::Audio { "Audio" } else { "Overlay" };
             lanes(&mut tracks, clips, kind, name, track, keep_in_place, &mut left);
@@ -276,6 +279,12 @@ fn media(clip: &MediaClip, track: TrackKind, assets: &Assets, project: &Project,
             timeline::TransitionKind::FadeBlack => TransitionKind::FadeBlack,
             timeline::TransitionKind::Zoom => TransitionKind::ZoomIn,
             timeline::TransitionKind::Slide => TransitionKind::SlideLeft,
+            timeline::TransitionKind::Circle => TransitionKind::Circle,
+            timeline::TransitionKind::Split => TransitionKind::Split,
+            timeline::TransitionKind::CrossZoom => TransitionKind::CrossZoom,
+            timeline::TransitionKind::WhipLeft => TransitionKind::WhipLeft,
+            timeline::TransitionKind::WhipRight => TransitionKind::WhipRight,
+            timeline::TransitionKind::Glitch => TransitionKind::Glitch,
             timeline::TransitionKind::Other => {
                 left.add(format!("Transition: {}", if t.name.is_empty() { "without a name" } else { &t.name }));
                 return None;

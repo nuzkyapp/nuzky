@@ -7,8 +7,7 @@ import time
 
 from e2e.corrections import Hands
 from e2e.harness import FIXTURES, LINUX, flow, leave_editor, pointer, press, wait
-from e2e.home import resize
-from e2e.setup import relaunch
+from e2e.home import click, resize
 
 REQUEST = 'Cut the long pauses, then add captions.'
 SONG = 'nuzky:dancing'
@@ -42,9 +41,8 @@ return {demo: a.demo, status: a.status, draft: a.draft, chat: a.chat,
         readOnly: panel?.querySelector('textarea')?.readOnly ?? null};"""
 SETUP_OPEN = "return !!document.querySelector('[aria-labelledby=setup-title]')"
 FULL = "return document.querySelector('section[aria-label=Preview]').classList.contains('fixed')"
-FIRST_LAUNCH = 'return window.__nuzky.tour.getState().firstLaunch'
-FOOTER = """return [...document.querySelectorAll('#setup-panel footer button')].map((b) => ({text: b.textContent.trim(),
-    prominent: b.classList.contains('btn-prominent'), ghost: b.hasAttribute('data-sample'), focused: b === document.activeElement}));"""
+FIRST_START = """const main = document.querySelector('main'), open = [...main.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Open a video…');
+return main.innerText.includes('Start your first video') && !!open && open.classList.contains('btn-prominent');"""
 TAKE_THE_TOUR = "[...document.querySelectorAll('nav[aria-label=Collections] [data-row]')].find((b) => b.textContent.startsWith('Take the tour')).click()"
 
 
@@ -103,63 +101,25 @@ def offline(r):
                  NO_PROXY=local, no_proxy=local)
 
 
-def storage(r, script):
-    """Changes the profile's remembered settings, then gives WebKit, which writes them half a second later, time to."""
-    r.s.run(script)
-    time.sleep(1)
-
-
-@flow('tour', 'A fresh profile opens Get set up by itself once, and its end goes on to the sample, never for a profile that kept anything; '
+@flow('tour', 'A fresh profile starts on the home screen with nothing over it, and its Try the sample video starts the tour; '
       'the tour leads through a scripted AI edit with one Undo and Redo, playback from the first caption, cutting a word in the '
       'transcript, a built-in song, Lower under speech and Export, offline, without speech models or agents; clicks outside the '
       'spotlight do nothing, and the launcher and the full screen preview put it aside', before=offline, home=True, first_launch=True)
 def flow_tour(r):
     r.check('the window is 1440 × 900', resize(r, 1440, 900))
-    r.check('a fresh profile opens Get set up by itself', wait(lambda: r.s.run(SETUP_OPEN), 15))
-    r.check('it says so in the tour state', r.s.run(FIRST_LAUNCH) is True)
-    # After the dialog's fade-in.
-    time.sleep(0.3)
-    r.shot('0-setup-1440')
-    press('Escape')
-    r.check('Esc closes it', wait(lambda: not r.s.run(SETUP_OPEN), 5))
-    r.check('and leaves the home screen with its own Try the sample video', r.s.run(
-        "return [...document.querySelectorAll('button')].some((b) => b.textContent.trim() === 'Try the sample video')"))
-
-    # Still only the empty project Nuzky made, but Get set up was seen: it never opens by itself again.
-    relaunch(r)
-    r.check('after a relaunch Get set up does not open by itself again',
-            wait(lambda: r.s.run(FIRST_LAUNCH) is False, 15) and not r.s.run(SETUP_OPEN), r.s.run('return window.__nuzky.tour.getState()'))
-
-    # Someone who used Nuzky before, with no projects left and nothing of Get set up or the tour remembered, but other choices.
-    storage(r, "localStorage.removeItem('nuzky.setup'); localStorage.removeItem('nuzky.tour'); localStorage.setItem('nuzky.previewMuted', '0');")
-    relaunch(r)
-    kept = r.s.run("return Object.keys(localStorage).filter((k) => k.startsWith('nuzky.'))")
-    r.check('a profile that kept any choice of Nuzky\'s is no first launch, so Get set up does not open by itself',
-            wait(lambda: r.s.run(FIRST_LAUNCH) is False, 15) and not r.s.run(SETUP_OPEN), {'tour': r.s.run('return window.__nuzky.tour.getState()'), 'kept': kept})
-
-    # A fresh profile once more: Get set up, clicked through to its end, goes on to the sample.
-    storage(r, 'localStorage.clear()')
-    relaunch(r)
-    r.check('a profile with nothing remembered opens Get set up by itself again', wait(lambda: r.s.run(FIRST_LAUNCH) is True and r.s.run(SETUP_OPEN), 15))
-    r.check('the window is 1440 × 900 again', resize(r, 1440, 900))
+    r.check('a fresh profile starts on the first start, with Open a video… as the prominent way on', wait(lambda: r.s.run(FIRST_START), 15))
+    # Once listed, the projects decided nothing more: Get set up waits for the person to open it.
+    wait(lambda: r.s.run('return window.__nuzky.library.getState().projects !== null'), 15)
+    time.sleep(1)
+    r.check('nothing opens over it, Get set up included', not r.s.run(SETUP_OPEN) and not r.s.run('return !!document.querySelector("dialog[open]")'))
+    r.shot('0-first-start-1440')
     # Someone who docks the AI panel as a column at the right edge; its default place, the inspector's, is the one a
     # narrower window falls back to below.
     r.s.run("window.__nuzky.dock.setState({mode: 'right'})")
     hands = Hands(r)
-    # Through to the end from the keyboard, as a person reaches the footer.
-    for _ in range(4):
-        r.s.run("[...document.querySelectorAll('#setup-panel footer button')].find((b) => ['Skip', 'Next'].includes(b.textContent.trim()))?.focus()")
-        press('Return')
-        time.sleep(0.3)
-    footer = wait(lambda: (f := r.s.run(FOOTER)) and any(b['text'] == 'Try the sample video' and not b['ghost'] for b in f) and f, 5) or r.s.run(FOOTER)
-    sample = [b for b in footer if b['text'] == 'Try the sample video']
-    r.check('on the first launch the last step ends on Try the sample video, prominent and focused, in place of Done',
-            len(sample) == 1 and sample[0]['prominent'] and not sample[0]['ghost'] and sample[0]['focused'] and 'Done' not in [b['text'] for b in footer]
-            and not any(b['prominent'] for b in footer if b['text'] != 'Try the sample video'), footer)
-    r.shot('0-setup-end-1440')
-    press('Return')
-    r.check('it closes Get set up and opens the sample in the editor',
-            wait(lambda: not r.s.run(SETUP_OPEN) and project(r)['name'] == 'Sample video' and project(r)['view'] == 'editor', 20), project(r))
+    click(r, 'Try the sample video', 'main')
+    r.check('Try the sample video opens the sample in the editor',
+            wait(lambda: project(r)['name'] == 'Sample video' and project(r)['view'] == 'editor', 20), project(r))
     r.check('the tour starts on Ask the AI to edit', at_step(r, 'ask'), tour(r))
     a = wait(lambda: (x := agent(r))['header'] and x, 10) or agent(r)
     r.check('the request is in the AI field, which takes no typing', a['draft'] == REQUEST and a['readOnly'] is True, a)
@@ -318,7 +278,6 @@ def flow_tour(r):
     t = wait(lambda: (x := tour(r))['step'] is None and x, 5) or tour(r)
     r.check('Connect your AI ends the tour and opens Get set up on Connect your AI', t['step'] is None and not t['dim'] and t['card'] is None
             and wait(lambda: r.s.run(SETUP_OPEN), 5) and r.s.run('return window.__nuzky.setup.getState().current') == 'ai', t)
-    r.check('Get set up ends with Done again, the first launch is over', 'Done' in [b['text'] for b in r.s.run(FOOTER)], r.s.run(FOOTER))
     press('Escape')
     r.check('Esc closes Get set up', wait(lambda: not r.s.run(SETUP_OPEN), 5))
     a = wait(lambda: (x := agent(r))['agentMenu'] and x, 5) or agent(r)

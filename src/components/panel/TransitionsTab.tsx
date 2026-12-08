@@ -1,9 +1,9 @@
-import { useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Ban, Blend, ChevronsDown, ChevronsLeft, ChevronsRight, ChevronsUp, Droplet, Moon, RotateCw, Sun, Trash2, ZoomIn, ZoomOut, type LucideIcon } from "lucide-react";
+import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Ban, Blend, ChevronsDown, ChevronsLeft, ChevronsRight, ChevronsUp, Circle, Droplet, FastForward, Focus, Moon, Rewind, RotateCw, Sun, Trash2, UnfoldHorizontal, Zap, ZoomIn, ZoomOut, type LucideIcon } from "lucide-react";
 import { LIMITS } from "../../lib/limits";
 import { DEFAULT_TRANSITION_US, TRANSITIONS } from "../../lib/presets";
-import { deleteSelection, editClip, mainClips, transitionTarget, useEditor, type Cut } from "../../lib/store";
+import { applyToAllBlocker, applyTransitionToAll, deleteSelection, editClip, mainClips, mainCuts, transitionTarget, useEditor, type Cut } from "../../lib/store";
 import { US, formatTime } from "../../lib/time";
 import type { TransitionKind } from "../../lib/types";
 import { Button, PictureGrid, PresetTile, Slider } from "../ui";
@@ -26,6 +26,12 @@ export const TRANSITION_ICONS: Record<TransitionKind, LucideIcon> = {
   wipeDown: ChevronsDown,
   spin: RotateCw,
   blur: Droplet,
+  circle: Circle,
+  split: UnfoldHorizontal,
+  crossZoom: Focus,
+  whipLeft: Rewind,
+  whipRight: FastForward,
+  glitch: Zap,
 };
 
 /** A transition tile plays its transition with this much of each clip around it, so the change reads as one. */
@@ -51,7 +57,7 @@ function setTransitionDuration(clipId: string, seconds: number) {
   return editClip(clipId, (c) => (c.transitionIn ? { type: "setTransition", clipId, transition: { ...c.transitionIn, durationUs } } : null), `${clipId}:transition-duration`);
 }
 
-/** Kind grid and duration for one cut, in the Transitions tab. */
+/** Kind grid for one cut, in the Transitions tab, over a footer with its duration and Apply to all cuts. */
 function TransitionEditor({ cut }: { cut: Cut }) {
   const edit = useEditor((s) => s.edit);
   const selectCut = useEditor((s) => s.selectCut);
@@ -59,6 +65,24 @@ function TransitionEditor({ cut }: { cut: Cut }) {
   const maxUs = useMaxTransitionUs(cut.clipId);
   const durationUs = cut.transition?.durationUs ?? Math.min(defaultUs, maxUs);
   const epoch = useEditor((s) => s.snap?.sessionEpoch);
+  const count = useEditor((s) => (s.snap ? mainCuts(s.snap.project).length : 0));
+  const blocker = useEditor((s) => (s.snap ? applyToAllBlocker(s.snap.project, cut.clipId) : null));
+  const list = useRef<HTMLDivElement>(null);
+  const footer = useRef<HTMLDivElement>(null);
+  useEffect(() => list.current?.querySelector('[aria-pressed="true"]')?.scrollIntoView({ block: "nearest" }), [cut.clipId]);
+  // Toasts rise above the footer, so the one Apply shows never covers the button.
+  useLayoutEffect(() => {
+    const el = footer.current;
+    if (!el) return;
+    const lift = () => useEditor.setState({ toastLift: el.offsetHeight });
+    lift();
+    const resized = new ResizeObserver(lift);
+    resized.observe(el);
+    return () => {
+      resized.disconnect();
+      useEditor.setState({ toastLift: 0 });
+    };
+  }, []);
   const revision = useEditor((s) => s.snap?.revision);
   // The cut with the transition, drawn half way through it, where the engine centres it on the cut, and playing it.
   const picture = (kind: TransitionKind): TileSource => ({
@@ -82,19 +106,29 @@ function TransitionEditor({ cut }: { cut: Cut }) {
   };
 
   return (
-    <div className="flex flex-col gap-3">
-      <PictureGrid dense>
-        <PresetTile label="None" selected={!cut.transition} onClick={() => apply(null)} title="No transition (hard cut)" canvas>
-          <span className="absolute inset-0 flex items-center justify-center text-muted">
-            <Ban size={18} />
-          </span>
-        </PresetTile>
-        {TRANSITIONS.map((t) => (
-          <PresetTile key={t.kind} label={t.label} selected={cut.transition?.kind === t.kind} onClick={() => apply(t.kind)} picture={picture(t.kind)} />
-        ))}
-      </PictureGrid>
-      <DurationSlider valueUs={durationUs} maxUs={maxUs} onChange={setDuration} title={cut.transition ? undefined : "Duration for the transition you pick next"} />
-    </div>
+    <>
+      <div ref={list} className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3.5">
+        <p className="tabular text-[12px] text-muted">
+          Cut at <span className="text-fg">{formatTime(cut.atUs)}</span>
+        </p>
+        <PictureGrid dense>
+          <PresetTile label="None" selected={!cut.transition} onClick={() => apply(null)} title="No transition (hard cut)" canvas>
+            <span className="absolute inset-0 flex items-center justify-center text-muted">
+              <Ban size={18} />
+            </span>
+          </PresetTile>
+          {TRANSITIONS.map((t) => (
+            <PresetTile key={t.kind} label={t.label} selected={cut.transition?.kind === t.kind} onClick={() => apply(t.kind)} picture={picture(t.kind)} />
+          ))}
+        </PictureGrid>
+      </div>
+      <div ref={footer} className="flex shrink-0 flex-col gap-2 border-t border-white/[.1] bg-panel p-3.5">
+        <DurationSlider valueUs={durationUs} maxUs={maxUs} onChange={setDuration} title={cut.transition ? undefined : "Duration for the transition you pick next"} />
+        <Button disabled={!!blocker} disabledReason={blocker ?? undefined} onClick={() => void applyTransitionToAll(cut.clipId)}>
+          {count === 2 ? "Apply to both cuts" : count > 2 ? `Apply to all ${count} cuts` : "Apply to all cuts"}
+        </Button>
+      </div>
+    </>
   );
 }
 
@@ -132,10 +166,7 @@ export function TransitionsTab() {
       </div>
     );
   return (
-    <div className="flex flex-col gap-3 overflow-y-auto p-3.5">
-      <p className="tabular text-[12px] text-muted">
-        Cut at <span className="text-fg">{formatTime(target.atUs)}</span>
-      </p>
+    <div className="flex min-h-0 flex-1 flex-col">
       <TransitionEditor cut={target} />
     </div>
   );

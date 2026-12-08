@@ -62,7 +62,7 @@ import { useSource } from "./source";
 import { openSettings } from "./settings";
 import { useSounds } from "./sounds";
 import { useStickers } from "./stickers";
-import { AI_EDITING, READ_ONLY, freezeBlocker, nothingCopied, pasteAttributesBlocker, projectDuration, splitBlocker, useEditor, type PanelTab } from "./store";
+import { AI_EDITING, READ_ONLY, freezeBlocker, mainCuts, nothingCopied, pasteAttributesBlocker, projectDuration, splitBlocker, useEditor, type PanelTab } from "./store";
 import { useVoiceover } from "./voiceover";
 import { openYoutube } from "./youtube";
 
@@ -85,7 +85,7 @@ export type Command = {
 const FULL = "Leave the full screen preview first.";
 const sentence = (text: string) => `${text[0].toUpperCase()}${text.slice(1)}.`;
 /** Changes the project, so the AI's lock holds it back. */
-const EDITS = new Set<ActionId>(["split", "deleteLeft", "deleteRight", "freeze", "delete", "duplicate", "cut", "paste", "pasteAttributes", "undo", "redo", "import"]);
+const EDITS = new Set<ActionId>(["split", "deleteLeft", "deleteRight", "freeze", "addTransition", "delete", "duplicate", "cut", "paste", "pasteAttributes", "undo", "redo", "import"]);
 
 /** Why a key's action does nothing here and now, as what to do next; null when it would act. */
 function whyNot(action: ActionId): string | null {
@@ -109,6 +109,8 @@ function whyNot(action: ActionId): string | null {
       const blocker = freezeBlocker(project, s.selection, t);
       return blocker && sentence(blocker);
     }
+    case "addTransition":
+      return mainCuts(project).length ? null : "Put two clips on the main track first.";
     case "delete":
       return s.selection.length || s.cut ? null : "Select a clip first.";
     case "duplicate":
@@ -149,6 +151,7 @@ const KEYED: Partial<Record<ActionId, { group: string; icon: LucideIcon; terms: 
   deleteLeft: { group: "Timeline", icon: PanelLeftClose, terms: "trim start smazat vlevo oříznout začátek ustřihnout" },
   deleteRight: { group: "Timeline", icon: PanelRightClose, terms: "trim end smazat vpravo oříznout konec ustřihnout" },
   freeze: { group: "Timeline", icon: Snowflake, terms: "still hold zmrazit snímek zastavit obraz" },
+  addTransition: { group: "Timeline", icon: Blend, terms: "dissolve fade cut přechod prolínačka střih" },
   delete: { group: "Timeline", icon: Trash2, terms: "remove clip smazat odstranit vymazat klip" },
   duplicate: { group: "Timeline", icon: Copy, terms: "copy clip duplikovat zdvojit klip" },
   copy: { group: "Clip menu", icon: ClipboardCopy, terms: "kopírovat zkopírovat klipy", label: "Copy clips" },
@@ -250,7 +253,7 @@ export const COMMANDS: Command[] = [
   tab("shapes", "Add a shape", "text", Shapes, "shape rectangle box frame ellipse oval circle arrow line tvar obdélník rámeček elipsa ovál kruh šipka čára", "[data-shape]", () => useStickers.setState({ tab: "shapes" })),
   tab("music", "Add music", "audio", Music, "song audio hudba písnička skladba", "#library-panel-audio input", () => useSounds.setState({ tab: "music" })),
   tab("effects", "Add a sound effect", "audio", AudioLines, "sfx whoosh audio zvuk zvukový efekt", "#library-panel-audio input", () => useSounds.setState({ tab: "effects" })),
-  tab("transitions", "Add a transition", "transitions", Blend, "dissolve fade přechod prolínačka", undefined),
+  tab("transitions", "Transitions", "transitions", Blend, "wipe slide zoom kinds přechody druhy", undefined),
   tab("filters", "Filters and LUTs", "filters", Palette, "color colour log lut grade filtr barvy barevné korekce", undefined),
   tab("adjustment", "Add adjustment layer", "filters", SlidersHorizontal, "adjustment layer grade colour over all clips vrstva úprav barevná korekce přes všechny klipy", "[data-add-adjustment]"),
   {

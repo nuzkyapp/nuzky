@@ -137,6 +137,6 @@ def overlays(r):
             left = r.s.run(GONE)
         copy = left['copies'][0] if left['copies'] else {}
         r.check(f'closing it in place the {time_} time leaves a fading copy that still says what it asked, and no dialog counts as open',
-                left['live'] == 0 and len(left['copies']) == 1 and copy['fading'] and '574 MB' in copy['text'], left)
+                left['live'] == 0 and len(left['copies']) == 1 and copy['fading'] and 'Download the speech model?' in copy['text'], left)
         r.check('and goes', faded(r))
     r.check('no error toast', not r.errors(), r.errors())

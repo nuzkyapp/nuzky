@@ -41,7 +41,8 @@ pub fn framing_at(clip: &Clip, t_us: i64) -> Transform {
     let base = match clip.content {
         ClipContent::Media { transform, .. }
         | ClipContent::Text { transform, .. }
-        | ClipContent::Shape { transform, .. } => transform,
+        | ClipContent::Shape { transform, .. }
+        | ClipContent::Graphic { transform, .. } => transform,
         ClipContent::Adjustment { .. } => Transform::default(),
     };
     keyframed(clip, t_us - clip.start_us).unwrap_or(base)

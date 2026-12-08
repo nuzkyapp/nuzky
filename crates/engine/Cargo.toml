@@ -31,6 +31,10 @@ png = "0.18.1"
 naga = { version = "30.0.1", features = ["wgsl-in"] }
 # 16-bit floats (MIT OR Apache-2.0), which naga already builds, for the frames of an HDR export.
 half = "2.7.1"
+# Motion graphics drawn on the CPU (BSD-3-Clause), and their paths: SVG path data, lengths and flattening
+# (MIT OR Apache-2.0). resvg already builds both for stickers.
+tiny-skia = "0.12.0"
+kurbo = "0.13.1"
 
 [features]
 schema = ["dep:schemars"]

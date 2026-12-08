@@ -84,15 +84,6 @@ pub fn download_speech(
     Ok((model, vad))
 }
 
-/// The size of what `download_speech` would download for `id`, in MB.
-pub fn missing_speech_mb(id: &str) -> u32 {
-    let missing =
-        |path: PathBuf, size| if std::fs::metadata(path).is_ok_and(|file| file.len() == size) { 0 } else { size };
-    let model = MODELS.iter().find(|(model, ..)| *model == id).map_or(0, |(.., integrity)| integrity.size);
-    let bytes = missing(model_path(id), model) + missing(models_dir().join(VAD_MODEL), VAD_INTEGRITY.size);
-    (bytes as f64 / 1_048_576.0).round() as u32
-}
-
 /// A download that failed without saying why in a code (`CANCELLED`, `MODEL_INVALID`…) reads as one the person can
 /// act on: the connection or the disk.
 pub fn download_failed(error: anyhow::Error, what: &str) -> anyhow::Error {
@@ -1331,7 +1322,10 @@ pub fn heard_assets_in(project: &Project, ranges: &[TimeRange]) -> HashSet<Strin
         })
         .filter_map(|(_, clip)| match &clip.content {
             ClipContent::Media { asset_id, .. } => Some(asset_id.clone()),
-            ClipContent::Text { .. } | ClipContent::Adjustment { .. } | ClipContent::Shape { .. } => None,
+            ClipContent::Text { .. }
+            | ClipContent::Adjustment { .. }
+            | ClipContent::Shape { .. }
+            | ClipContent::Graphic { .. } => None,
         })
         .collect()
 }
@@ -1439,7 +1433,10 @@ pub(crate) fn placement(track: &Track) -> Option<TransformPatch> {
         .filter(|c| c.keyframes.is_empty())
         .filter_map(|c| match &c.content {
             ClipContent::Text { transform, .. } => Some(transform),
-            ClipContent::Media { .. } | ClipContent::Adjustment { .. } | ClipContent::Shape { .. } => None,
+            ClipContent::Media { .. }
+            | ClipContent::Adjustment { .. }
+            | ClipContent::Shape { .. }
+            | ClipContent::Graphic { .. } => None,
         })
         .collect();
     let [x, y, scale, rotation] = most_common(transforms.iter().map(|t| [t.x, t.y, t.scale, t.rotation]))?;
@@ -2148,7 +2145,10 @@ pub(crate) mod tests {
             .flat_map(|t| &t.clips)
             .map(|c| match &c.content {
                 ClipContent::Text { text, .. } => text.clone(),
-                ClipContent::Media { .. } | ClipContent::Adjustment { .. } | ClipContent::Shape { .. } => {
+                ClipContent::Media { .. }
+                | ClipContent::Adjustment { .. }
+                | ClipContent::Shape { .. }
+                | ClipContent::Graphic { .. } => {
                     unreachable!()
                 }
             })
@@ -2245,7 +2245,10 @@ pub(crate) mod tests {
         assert_eq!((after.start_us, after.duration_us), (before[1].start_us, before[1].duration_us));
         let look = |c: &nuzky_engine::model::Clip| match &c.content {
             ClipContent::Text { style, transform, .. } => (style.clone(), *transform),
-            ClipContent::Media { .. } | ClipContent::Adjustment { .. } | ClipContent::Shape { .. } => unreachable!(),
+            ClipContent::Media { .. }
+            | ClipContent::Adjustment { .. }
+            | ClipContent::Shape { .. }
+            | ClipContent::Graphic { .. } => unreachable!(),
         };
         assert_eq!(look(after), look(&before[1]));
         // A caption that no longer shows the word is left alone.

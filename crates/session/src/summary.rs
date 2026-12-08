@@ -64,7 +64,10 @@ fn caption_lines(out: &mut Vec<RunChange>, before: &[Clip], after: &[Clip], lang
     } else {
         let style = |c: &Clip| match &c.content {
             ClipContent::Text { style, .. } => Some(style.clone()),
-            ClipContent::Media { .. } | ClipContent::Adjustment { .. } | ClipContent::Shape { .. } => None,
+            ClipContent::Media { .. }
+            | ClipContent::Adjustment { .. }
+            | ClipContent::Shape { .. }
+            | ClipContent::Graphic { .. } => None,
         };
         let restyled: Vec<&Clip> =
             after.iter().filter(|c| before.iter().any(|b| b.id == c.id && style(b) != style(c))).collect();
@@ -80,7 +83,10 @@ fn source(clip: &Clip) -> Option<(&str, i64, i64)> {
         ClipContent::Media { asset_id, source_in_us, speed, .. } => {
             Some((asset_id, *source_in_us, source_in_us + (clip.duration_us as f64 * *speed as f64).round() as i64))
         }
-        ClipContent::Text { .. } | ClipContent::Adjustment { .. } | ClipContent::Shape { .. } => None,
+        ClipContent::Text { .. }
+        | ClipContent::Adjustment { .. }
+        | ClipContent::Shape { .. }
+        | ClipContent::Graphic { .. } => None,
     }
 }
 
@@ -188,7 +194,8 @@ fn scale(clip: &Clip) -> f32 {
     match &clip.content {
         ClipContent::Media { transform, .. }
         | ClipContent::Text { transform, .. }
-        | ClipContent::Shape { transform, .. } => transform.scale,
+        | ClipContent::Shape { transform, .. }
+        | ClipContent::Graphic { transform, .. } => transform.scale,
         ClipContent::Adjustment { .. } => 1.0,
     }
 }
@@ -197,7 +204,8 @@ fn position(clip: &Clip) -> (f32, f32) {
     match &clip.content {
         ClipContent::Media { transform, .. }
         | ClipContent::Text { transform, .. }
-        | ClipContent::Shape { transform, .. } => (transform.x, transform.y),
+        | ClipContent::Shape { transform, .. }
+        | ClipContent::Graphic { transform, .. } => (transform.x, transform.y),
         ClipContent::Adjustment { .. } => (0.0, 0.0),
     }
 }
@@ -206,7 +214,8 @@ fn crop(clip: &Clip) -> Option<Crop> {
     match &clip.content {
         ClipContent::Media { transform, .. }
         | ClipContent::Text { transform, .. }
-        | ClipContent::Shape { transform, .. } => transform.crop,
+        | ClipContent::Shape { transform, .. }
+        | ClipContent::Graphic { transform, .. } => transform.crop,
         ClipContent::Adjustment { .. } => None,
     }
 }
@@ -215,7 +224,8 @@ fn mask(clip: &Clip) -> Option<Mask> {
     match &clip.content {
         ClipContent::Media { transform, .. }
         | ClipContent::Text { transform, .. }
-        | ClipContent::Shape { transform, .. } => transform.mask,
+        | ClipContent::Shape { transform, .. }
+        | ClipContent::Graphic { transform, .. } => transform.mask,
         ClipContent::Adjustment { .. } => None,
     }
 }
@@ -310,6 +320,11 @@ pub fn summarize(before: &Project, after: &Project) -> Vec<RunChange> {
         let name = kind.name().to_lowercase();
         out.push(line(format!("Added {}", count(clips.len(), &name, &format!("{name}s"))), clips));
     }
+    for (clip, origin) in &pairs {
+        if let (ClipContent::Graphic { scene, .. }, None) = (&clip.content, origin) {
+            out.push(line(format!("Added the graphic {}", quote(nuzky_engine::graphics::name(scene))), &[clip]));
+        }
+    }
 
     // Captions of the speech, their translations and titles.
     let clips_of = |p: &'_ Project, keep: &dyn Fn(&Track) -> bool| -> Vec<Clip> {
@@ -334,7 +349,10 @@ pub fn summarize(before: &Project, after: &Project) -> Vec<RunChange> {
     let (titles_before, titles_after) = (text_clips(before), text_clips(after));
     let text_of = |c: &Clip| match &c.content {
         ClipContent::Text { text, .. } => text.clone(),
-        ClipContent::Media { .. } | ClipContent::Adjustment { .. } | ClipContent::Shape { .. } => String::new(),
+        ClipContent::Media { .. }
+        | ClipContent::Adjustment { .. }
+        | ClipContent::Shape { .. }
+        | ClipContent::Graphic { .. } => String::new(),
     };
     for t in &titles_after {
         match titles_before.iter().find(|b| b.id == t.id) {

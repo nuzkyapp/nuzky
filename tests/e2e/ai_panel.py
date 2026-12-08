@@ -31,10 +31,10 @@ GRIP_AT = """const g = document.querySelector('aside[aria-label=AI] button[aria-
 return g.left <= arguments[0] && arguments[0] <= g.right && g.top <= arguments[1] && arguments[1] <= g.bottom;"""
 
 
-def setup(r, takes=1):
+def setup(r, takes=1, talk='talk.mp4'):
     """`takes`: how many times the talk follows itself in the project."""
     project = r.work / 'data/nuzky/projects/panel.nuzky'
-    subprocess.run([str(CLI), 'new', str(project), *[str(FIXTURES / 'talk.mp4')] * takes], env=r.env, check=True, capture_output=True)
+    subprocess.run([str(CLI), 'new', str(project), *[str(FIXTURES / talk)] * takes], env=r.env, check=True, capture_output=True)
     # The fake stands in for Claude Code; Codex is deliberately missing, whatever this machine has.
     r.env.update(NUZKY_AGENT_CLAUDE=str(FAKE), NUZKY_AGENT_CODEX=str(r.work / 'no-codex'), NUZKY_FAKE_AGENT_LOG=str(r.work / 'fake'))
 
