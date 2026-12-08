@@ -4,18 +4,18 @@ import { SPEEDS, rememberSpeed, toggleFullPreview, toggleMuted, usePreview } fro
 import { api } from "./api";
 import { togglePreviewWindow } from "./previewWindow";
 import { seekSource, sourceDuration, toggleSourcePlay, useSource } from "./source";
-import { copySelection, cutSelection, deleteSelection, deleteSide, duplicateSelection, edgeBeside, endPreview, freezeAtPlayhead, openExport, pasteAttributes, pasteClips, projectDuration, splitAtPlayhead, useEditor } from "./store";
+import { addTransitionHere, copySelection, cutSelection, deleteSelection, deleteSide, duplicateSelection, edgeBeside, endPreview, freezeAtPlayhead, openExport, pasteAttributes, pasteClips, projectDuration, splitAtPlayhead, useEditor } from "./store";
 import { US, lastFrame, nearestFrame, stepFrame } from "./time";
 import { togglePanel } from "./dock";
 import { pickAndImport } from "../components/panel/assets";
 import { useVoiceover } from "./voiceover";
 
 /** What the cover editor holds back: nothing plays there, and the clips are not shown. */
-export const RESTS_IN_COVER = new Set<ActionId>(["playPause", "playBackward", "stop", "playForward", "split", "deleteLeft", "deleteRight", "freeze", "duplicate", "copy", "cut", "paste", "pasteAttributes", "delete"]);
+export const RESTS_IN_COVER = new Set<ActionId>(["playPause", "playBackward", "stop", "playForward", "split", "deleteLeft", "deleteRight", "freeze", "addTransition", "duplicate", "copy", "cut", "paste", "pasteAttributes", "delete"]);
 /** What choosing reels lets through to the editor. */
 export const WORKS_IN_REELS = new Set<ActionId>(["undo", "redo", "framePrev", "frameNext", "secondBack", "secondForward", "previewWindow"]);
 /** What would change the hidden timeline unseen in the full screen preview. */
-export const RESTS_IN_FULL = new Set<ActionId>(["delete", "split", "deleteLeft", "deleteRight", "freeze", "duplicate", "import", "undo", "redo", "cut", "paste", "pasteAttributes"]);
+export const RESTS_IN_FULL = new Set<ActionId>(["delete", "split", "deleteLeft", "deleteRight", "freeze", "addTransition", "duplicate", "import", "undo", "redo", "cut", "paste", "pasteAttributes"]);
 /** What a media item shown in the preview takes from the timeline. */
 export const MOVES_SOURCE = new Set<ActionId>(["framePrev", "frameNext", "secondBack", "secondForward", "goStart", "goEnd"]);
 
@@ -95,6 +95,8 @@ export function runAction(action: ActionId, repeat = false) {
       return splitAtPlayhead();
     case "freeze":
       return repeat ? undefined : void freezeAtPlayhead();
+    case "addTransition":
+      return repeat ? undefined : addTransitionHere();
     case "deleteLeft":
     case "deleteRight":
       return deleteSide(action === "deleteLeft" ? "left" : "right");

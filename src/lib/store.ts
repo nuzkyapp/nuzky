@@ -3,9 +3,9 @@ import { useShallow } from "zustand/react/shallow";
 import { api, errorText, plainError } from "./api";
 import { closeSource, sourceOpen, toggleSourcePlay } from "./source";
 import { clipOffset, keyframeTolerance, ownTransform, transformAt, upsertKeyframe } from "./keyframes";
-import { canvasUnit, scaleStyle } from "./presets";
+import { DEFAULT_TRANSITION_US, TRANSITIONS, canvasUnit, scaleStyle } from "./presets";
 import { US } from "./time";
-import type { Animation, Asset, Background, Clip, CopiedClip, Delivery, EditCmd, Filmstrip, JobEvent, Project, ProjectVersion, ShapeKind, Snapshot, ModelQuestion, TextStyle, TimeRange, Track, Transform, Transition, ZoomsApplied } from "./types";
+import type { Animation, Asset, Background, Clip, CopiedClip, Delivery, EditCmd, Filmstrip, JobEvent, Project, ProjectVersion, ShapeKind, Snapshot, ModelQuestion, TextStyle, TimeRange, Track, Transform, Transition, TransitionKind, ZoomsApplied } from "./types";
 import type { CaptionLook } from "./speech";
 import { keysOf } from "./keys";
 import { usePreview } from "./preview";
@@ -767,6 +767,74 @@ export function transitionTarget(project: Project, selection: string[], cut: str
   const own = picked ? cuts.find((c) => c.clipId === picked) : undefined;
   if (own) return own;
   return cuts.reduce((best, c) => (Math.abs(c.atUs - timeUs) < Math.abs(best.atUs - timeUs) ? c : best));
+}
+
+export const transitionName = (kind: TransitionKind) => TRANSITIONS.find((t) => t.kind === kind)?.label ?? kind;
+
+/** Selects the cut before `clipId` and opens the Transitions tab on it. */
+export function openCut(clipId: string) {
+  useEditor.getState().selectCut(clipId);
+  useEditor.setState({ panelTab: "transitions" });
+}
+
+/** Puts `kind` on the cut before `clipId`, at the length the cut has or the default one, then opens the cut. */
+export async function addTransition(clipId: string, kind: TransitionKind = "dissolve") {
+  const snap = await useEditor.getState().edit((project) => {
+    const cut = mainCuts(project).find((c) => c.clipId === clipId);
+    return cut ? { type: "setTransition", clipId, transition: { kind, durationUs: cut.transition?.durationUs ?? DEFAULT_TRANSITION_US } } : null;
+  });
+  if (snap) openCut(clipId);
+  return snap;
+}
+
+/** The key's action: a Dissolve on the cut the Transitions tab would name, or that cut opened when it has a transition. */
+export function addTransitionHere() {
+  const s = useEditor.getState();
+  if (!s.snap) return;
+  const target = transitionTarget(s.snap.project, s.selection, s.cut, s.timeUs);
+  if (!target) return s.toast({ kind: "info", text: "Put two clips on the main track to add a transition between them." });
+  if (target.transition) openCut(target.clipId);
+  else void addTransition(target.clipId);
+}
+
+/** The kinds on the project's cuts, each once, in the order of the cuts. */
+export function kindsInUse(project: Project): TransitionKind[] {
+  return [...new Set(mainCuts(project).flatMap((c) => (c.transition ? [c.transition.kind] : [])))];
+}
+
+/** The cuts that "Apply to all cuts" would change: every other cut without this kind at this length, or as long as its clips allow. */
+function cutsToMatch(project: Project, clipId: string) {
+  const clips = mainClips(project);
+  const cuts = mainCuts(project);
+  const t = cuts.find((c) => c.clipId === clipId)?.transition;
+  if (!t) return { transition: null, cuts: [] };
+  const differ = cuts.filter((c, i) => {
+    const shortest = Math.min(clips[i].durationUs, clips[i + 1].durationUs);
+    return c.transition?.kind !== t.kind || (c.transition.durationUs !== t.durationUs && c.transition.durationUs !== shortest);
+  });
+  return { transition: t, cuts: differ };
+}
+
+/** Why "Apply to all cuts" cannot change anything for the cut before `clipId`, or null. */
+export function applyToAllBlocker(project: Project, clipId: string): string | null {
+  if (mainCuts(project).length < 2) return "There is only one cut on the main track";
+  const { transition, cuts } = cutsToMatch(project, clipId);
+  if (!transition) return "Pick a transition for this cut first";
+  return cuts.length ? null : `Every cut already has ${transitionName(transition.kind)}`;
+}
+
+/** Gives every cut on the main track the kind and length of the cut before `clipId`, as one step, and says so. */
+export async function applyTransitionToAll(clipId: string) {
+  const { edit, toast } = useEditor.getState();
+  let said = "";
+  const snap = await edit((project) => {
+    const { transition, cuts } = cutsToMatch(project, clipId);
+    if (!transition || cuts.length === 0) return null;
+    const count = mainCuts(project).length;
+    said = `${transitionName(transition.kind)} on ${count === 2 ? "both" : `all ${count}`} cuts`;
+    return cuts.map((c) => ({ type: "setTransition", clipId: c.clipId, transition }) satisfies EditCmd);
+  });
+  if (snap) toast({ kind: "info", text: said, action: undoAction(snap) });
 }
 
 /** Transform the renderer uses at the playhead, keyframes included. */
