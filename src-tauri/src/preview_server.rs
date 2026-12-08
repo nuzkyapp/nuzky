@@ -24,7 +24,6 @@ fn allowed_origin(origin: &str) -> bool {
 /// Header layout (little endian): magic "CPF2", width u32, height u32, flags u32, time i64, the microseconds on this
 /// process's clock when the frame was sent and when it is due on screen, each i64, and the transport's generation u32.
 pub const HEADER_LEN: usize = 44;
-pub const FLAG_PLAYING: u32 = 1;
 
 static CLOCK: LazyLock<Instant> = LazyLock::new(Instant::now);
 

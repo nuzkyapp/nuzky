@@ -3773,6 +3773,7 @@ dependencies = [
  "nuzky-engine",
  "nuzky-interchange",
  "nuzky-mcp",
+ "nuzky-preview",
  "nuzky-session",
  "nuzky-vision",
  "objc2",
@@ -3936,6 +3937,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "nuzky-preview"
+version = "0.1.16-alpha"
+dependencies = [
+ "anyhow",
+ "cpal",
+ "log",
+ "nuzky-engine",
+ "rtrb",
+ "serde",
+ "ts-rs",
+]
+
+[[package]]
 name = "nuzky-session"
 version = "0.1.16-alpha"
 dependencies = [
@@ -3946,6 +3960,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.0",
+ "ts-rs",
 ]
 
 [[package]]

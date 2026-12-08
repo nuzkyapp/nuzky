@@ -7,7 +7,7 @@ use nuzky_engine::edit::EditCmd;
 use nuzky_engine::model::AssetKind;
 use tauri::{AppHandle, Manager, State};
 
-use crate::engine::{Engine, Msg};
+use crate::engine::Msg;
 use crate::preview_server::PreviewServer;
 use crate::youtube_videos::VideoPreview;
 use crate::{AppState, CmdResult, err};
@@ -53,7 +53,7 @@ pub async fn source_preview_open(app: AppHandle, asset_id: String) -> CmdResult<
         // The previous media item's last frame would show under this one's name until its first frame.
         server.clear();
         preview.url = server.url.clone();
-        let engine = Engine::start_other(
+        let engine = crate::engine::start_other(
             app.clone(),
             ("source-transport", "source-preview-error"),
             server,

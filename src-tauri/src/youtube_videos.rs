@@ -114,7 +114,7 @@ pub async fn youtube_video_fetch(app: AppHandle, id: String) -> CmdResult<VideoP
         duration_us: picture.duration_us,
         fps: picture.fps,
     };
-    let engine = Engine::start_other(
+    let engine = crate::engine::start_other(
         app.clone(),
         ("youtube-transport", "youtube-preview-error"),
         server,

@@ -1382,3 +1382,18 @@ fn a_project_a_newer_nuzky_saved_opens_only_to_read_and_stays_as_it_was() {
     assert_eq!(fs::read(&f.0).unwrap(), bytes);
     assert!(backups(&f.0).is_empty());
 }
+
+#[test]
+fn flush_saves_edits_without_ending_the_open_run() {
+    let f = Fixture::new();
+    let s = f.open();
+    s.edit(rename("Pending"), None, Expect::default()).unwrap();
+    let run = s.begin_run("test".into()).unwrap();
+    s.flush().unwrap();
+    assert_eq!(f.disk().name, "Pending");
+    assert_eq!(s.state().unwrap().open_run.unwrap().run_id, run.run_id);
+    apply(&s, &run.run_id, "Still open");
+    s.flush().unwrap();
+    assert_eq!(f.disk().name, "Still open");
+    assert_eq!(s.state().unwrap().open_run.unwrap().run_id, run.run_id);
+}

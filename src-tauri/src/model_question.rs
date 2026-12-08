@@ -16,7 +16,8 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::AppState;
-use crate::jobs::{Reporter, download_failed, download_speech, ensure_mattes, missing_speech_mb, register, unregister};
+use crate::jobs::{Reporter, ensure_mattes, register, unregister};
+use nuzky_mcp::transcript::{download_failed, download_speech, missing_speech_mb};
 
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Serialize, Clone, Copy, PartialEq)]
@@ -237,12 +238,12 @@ pub fn answer_model_question(app: AppHandle, id: String, download: bool) -> Resu
             ModelKind::Vision => {
                 let label = "Face and person models";
                 let mut rep = Reporter::new(&worker_app, &worker_job, "vision-models", label.into());
-                let result = crate::cover::download_models(
+                let result = nuzky_mcp::vision_models::download_models(
                     &vision,
                     false,
                     "Downloading face and person models",
                     &cancel,
-                    &mut rep,
+                    |value, phase| rep.progress(value, Some(phase)),
                 )
                 .map_err(|error| download_failed(error, "face and person models"));
                 let failed = result.as_ref().err().map(|error| format!("{error:#}"));
@@ -258,9 +259,14 @@ pub fn answer_model_question(app: AppHandle, id: String, download: bool) -> Resu
             }
             ModelKind::Scene => {
                 let mut rep = Reporter::new(&worker_app, &worker_job, "scene-model", "Scene model".into());
-                let result =
-                    crate::cover::download_models(&vision, false, "Downloading the scene model", &cancel, &mut rep)
-                        .map_err(|error| download_failed(error, "the scene model"));
+                let result = nuzky_mcp::vision_models::download_models(
+                    &vision,
+                    false,
+                    "Downloading the scene model",
+                    &cancel,
+                    |value, phase| rep.progress(value, Some(phase)),
+                )
+                .map_err(|error| download_failed(error, "the scene model"));
                 let failed = result.as_ref().err().map(|error| format!("{error:#}"));
                 rep.finish(result.map(|()| None), cancel.load(Ordering::Relaxed));
                 failed

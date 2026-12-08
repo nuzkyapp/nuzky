@@ -17,6 +17,7 @@ path = "src/main.rs"
 tauri-build = { version = "2.7.1", features = [] }
 
 [dependencies]
+nuzky-preview.workspace = true
 nuzky-engine.workspace = true
 nuzky-session.workspace = true
 nuzky-mcp.workspace = true
@@ -58,6 +59,8 @@ roxmltree = "0.21.1"
 quick-xml = "0.42.0"
 
 [dev-dependencies]
+nuzky-preview = { workspace = true, features = ["ts"] }
+nuzky-session = { workspace = true, features = ["ts"] }
 # The mock runtime of the ACL tests (src/acl_tests.rs). Not `unstable`: `cargo build --all-targets` would give the
 # app it too, and it changes how wry makes the window's webview.
 tauri = { version = "2.12.1", features = ["test"] }
