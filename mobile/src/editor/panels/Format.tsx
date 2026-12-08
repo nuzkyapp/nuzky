@@ -1,10 +1,14 @@
-import { ChevronRight } from 'lucide-react-native';
+import { ChevronRight, ScanFace } from 'lucide-react-native';
 import { useRef } from 'react';
 import { ActionSheetIOS, Pressable, StyleSheet, Text, View } from 'react-native';
+import { create } from 'zustand';
 
-import { edit, message, useEngine } from '../../engine';
+import { call, edit, latestJob, message, runJob, undo, useEngine } from '../../engine';
+import { allowVision } from '../../models';
+import { useOnline } from '../../settings';
 import { color, font } from '../../theme';
 import type { Project } from '../../types';
+import { Toggle } from '../../ui';
 import { LockNote, PanelFrame, PanelHead } from '../parts';
 import { MAIN_TRACK } from '../state';
 import { useLock } from '../styles';
@@ -42,9 +46,48 @@ export const formatLabel = (canvas: Size) => FORMATS.find((f) => f.ratio && same
 
 const fail = (e: unknown) => useEngine.setState({ error: message(e) });
 
+/** The undo step the last reframe made, and the canvas before it; `from` is null when the clips already followed. */
+const useReframe = create<{ made: { epoch: string; revision: number; from: Size | null } | null }>(() => ({ made: null }));
+
+/** Changes the canvas to `size` with every clip placed to keep the speaker's face in it, as one undo step. */
+async function follow(size: Size, cellular: boolean) {
+  const snapshot = useEngine.getState().snapshot;
+  if (!snapshot) return;
+  const { sessionEpoch: epoch, project } = snapshot;
+  try {
+    if (!(await allowVision('reframe', cellular))) return;
+    const job = await runJob('reframe', { ...size, epoch });
+    if (job.error) return job.cancelled || fail(job.error);
+    const { width, height } = project.canvas;
+    const revision: number | null = job.result.revision;
+    useReframe.setState({
+      made: { epoch, revision: revision ?? useEngine.getState().snapshot?.revision ?? 0, from: revision === null ? null : { width, height } },
+    });
+  } catch (e) {
+    fail(e);
+  }
+}
+
+/** Takes the reframe back, which is the newest step; the format it chose stays. */
+async function unfollow() {
+  const { made } = useReframe.getState();
+  const snapshot = useEngine.getState().snapshot;
+  useReframe.setState({ made: null });
+  if (!made?.from || !snapshot) return;
+  const { width, height } = snapshot.project.canvas;
+  await undo();
+  if (made.from.width !== width || made.from.height !== height) await edit([{ type: 'setCanvas', width, height }]);
+}
+
 /** The canvas format, and what fills the space a picture of another shape leaves. */
 export function FormatTool({ project }: { project: Project }) {
   const lock = useLock();
+  const { cellular } = useOnline();
+  const made = useReframe((s) => s.made);
+  const snapshot = useEngine((s) => s.snapshot);
+  const job = useEngine(latestJob('reframe'));
+  const following = !!job && !job.done;
+  const reframe = following || (!!made && made.epoch === snapshot?.sessionEpoch && made.revision === snapshot.revision);
   const { canvas } = project;
   const was = useRef(formatLabel(canvas)).current;
   const short = Math.min(canvas.width, canvas.height);
@@ -55,7 +98,8 @@ export function FormatTool({ project }: { project: Project }) {
   const choose = (ratio: Size | null) => {
     const size = ratio ? sized(ratio, short) : source && sized(source, Math.min(short, Math.min(source.width, source.height)));
     if (!size || (size.width === canvas.width && size.height === canvas.height)) return;
-    edit([{ type: 'setCanvas', ...size }]).catch(fail);
+    if (reframe) follow(size, cellular);
+    else edit([{ type: 'setCanvas', ...size }]).catch(fail);
   };
 
   const emptySpace = () =>
@@ -73,7 +117,7 @@ export function FormatTool({ project }: { project: Project }) {
       <PanelHead title="Format" detail={was === formatLabel(canvas) ? undefined : `Was ${was}`} />
       <LockNote reason={lock} />
       <View pointerEvents={lock ? 'none' : 'auto'} style={[styles.body, lock && styles.off]}>
-        <View style={styles.row}>
+        <View pointerEvents={following ? 'none' : 'auto'} style={[styles.row, following && styles.off]}>
           {FORMATS.map((f) => {
             const on = f === chosen;
             const shape = f.ratio ?? source ?? { width: 3, height: 2 };
@@ -101,7 +145,23 @@ export function FormatTool({ project }: { project: Project }) {
             );
           })}
         </View>
-        <Pressable accessibilityRole="button" accessibilityLabel="Empty space" onPress={emptySpace} style={styles.option}>
+        <View style={styles.reframe}>
+          <ScanFace size={20} color={color.accent} />
+          <View style={styles.reframeText}>
+            <Text style={styles.reframeTitle}>Reframe</Text>
+            <Text style={styles.reframeDetail}>
+              {following ? `${job.phase ?? 'Following the face'} · ${Math.round((job.progress ?? 0) * 100)} %` : "Follows the speaker's face in every clip"}
+            </Text>
+          </View>
+          {following ? (
+            <Pressable accessibilityRole="button" accessibilityLabel="Stop reframing" hitSlop={8} onPress={() => call('cancel', { id: job.id }).catch(fail)}>
+              <Text style={styles.stop}>Stop</Text>
+            </Pressable>
+          ) : (
+            <Toggle label="Reframe" value={reframe} onChange={(on) => (on ? follow(canvas, cellular) : unfollow().catch(fail))} />
+          )}
+        </View>
+        <Pressable accessibilityRole="button" accessibilityLabel="Empty space" disabled={following} onPress={emptySpace} style={styles.option}>
           <Text style={styles.optionLabel}>Empty space</Text>
           <View style={styles.value}>
             <Text style={styles.valueLabel}>{blur ? 'Blur' : 'Black'}</Text>
@@ -132,6 +192,11 @@ const styles = StyleSheet.create({
   glyph: { borderWidth: 1.5, borderRadius: 3 },
   dashed: { borderStyle: 'dashed' },
   label: { color: color.muted, fontFamily: font.medium, fontSize: 11 },
+  reframe: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 12, borderRadius: 12, backgroundColor: color.well },
+  reframeText: { flex: 1, gap: 2 },
+  reframeTitle: { color: color.fg, fontFamily: font.semibold, fontSize: 13 },
+  reframeDetail: { color: color.muted, fontFamily: font.regular, fontSize: 12 },
+  stop: { color: color.accent, fontFamily: font.semibold, fontSize: 13 },
   option: { height: 36, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   optionLabel: { color: color.fg, fontFamily: font.regular, fontSize: 13 },
   value: { flexDirection: 'row', alignItems: 'center', gap: 4 },

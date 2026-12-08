@@ -16,6 +16,7 @@ mod media;
 mod open;
 mod reels;
 mod transcript;
+mod vision;
 mod work;
 
 pub type Listener = extern "C" fn(kind: *const c_char, json: *const c_char, data: *const u8, len: usize);
@@ -139,6 +140,8 @@ fn call(method: &str, args: &Value) -> Result<Value> {
             let ids: Vec<String> = serde_json::from_value(args["models"].clone())?;
             work::download_models(ids, args["wordTiming"].as_bool().unwrap_or(true))
         }
+        "visionModels" => Ok(vision::models()),
+        "downloadVisionModels" => vision::download(args["set"].as_str().unwrap_or("all")),
         "presets" => look::presets(),
         "fonts" => Ok(look::fonts()),
         "stickers" => Ok(look::sticker_catalog()),
@@ -238,6 +241,19 @@ fn call(method: &str, args: &Value) -> Result<Value> {
                 ),
                 "peaks" => media::peaks(&open.project()?, &text("assetId")?, &cache),
                 "beats" => media::beats(&open.project()?, &text("clipId")?, cache),
+                "reframe" => {
+                    open.check_epoch(args["epoch"].as_str())?;
+                    vision::reframe(open.host.clone(), int("width")? as u32, int("height")? as u32)
+                }
+                "coverMask" => {
+                    open.check_epoch(args["epoch"].as_str())?;
+                    let image = args["image"].as_str().map(str::to_owned);
+                    vision::cover_mask(open.project()?, int("timeUs")?, image, cache)
+                }
+                "coverPick" => {
+                    open.check_epoch(args["epoch"].as_str())?;
+                    vision::cover_pick(open.project()?, serde_json::from_value(args["format"].clone())?, cache)
+                }
                 "view" => open.preview(nuzky_preview::Msg::Resize(int("width")? as u32, int("height")? as u32)),
                 "play" => open.preview(nuzky_preview::Msg::Play),
                 "pause" => open.preview(nuzky_preview::Msg::Pause),
@@ -253,6 +269,7 @@ fn call(method: &str, args: &Value) -> Result<Value> {
                     open.project()?,
                     serde_json::from_value(args["format"].clone())?,
                     PathBuf::from(text("path")?),
+                    cache,
                 ),
                 "exportExtras" => work::export_extras(&open.host),
                 "exportRecap" => work::export_recap(open.host.clone(), cache, PathBuf::from(text("path")?)),

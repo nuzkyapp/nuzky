@@ -38,7 +38,8 @@ const filmstripKey = (project: Project) =>
     mainClips(project).map((c) => [
       c.startUs,
       c.durationUs,
-      c.content.type === 'media' ? [c.content.assetId, c.content.sourceInUs, c.content.speed, c.content.reverse] : null,
+      c.content.type === 'media' ? [c.content.assetId, c.content.sourceInUs, c.content.speed, c.content.reverse, c.content.transform] : null,
+      c.keyframes,
     ]),
   ]);
 

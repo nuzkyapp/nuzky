@@ -1,7 +1,10 @@
 //! ONNX Runtime is a shared library loaded the first time a model runs, not linked. Microsoft's
 //! official build picks its CPU kernels at run time, so it works on any x86-64 processor, and when
-//! it cannot load only covers are unavailable: the app itself never depends on it to start.
-use std::path::{Path, PathBuf};
+//! it cannot load only covers are unavailable: the app itself never depends on it to start. The phone app is the
+//! exception: Microsoft's build for iOS is a static library, which `scripts/ios/build-engine.sh` links into it.
+#[cfg(not(target_os = "ios"))]
+use std::path::Path;
+use std::path::PathBuf;
 use std::sync::OnceLock;
 
 use anyhow::{Result, anyhow};
@@ -11,7 +14,7 @@ pub const RUNTIME_VERSION: &str = "1.28.0";
 
 #[cfg(target_os = "linux")]
 const LIBRARY: &str = "libonnxruntime.so.1";
-#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[cfg(target_os = "macos")]
 const LIBRARY: &str = "libonnxruntime.1.dylib";
 #[cfg(windows)]
 const LIBRARY: &str = "onnxruntime.dll";
@@ -29,6 +32,13 @@ pub fn require() -> Result<()> {
     }
 }
 
+#[cfg(target_os = "ios")]
+fn load() -> Result<PathBuf, String> {
+    ort::init().with_telemetry(false).commit();
+    Ok(PathBuf::new())
+}
+
+#[cfg(not(target_os = "ios"))]
 fn load() -> Result<PathBuf, String> {
     let exe = std::env::current_exe().and_then(dunce::canonicalize).map_err(|e| format!("finding Nuzky: {e}"))?;
     let override_path = std::env::var_os("NUZKY_ONNXRUNTIME").map(PathBuf::from);
@@ -46,6 +56,7 @@ fn load() -> Result<PathBuf, String> {
 
 /// Where the library may be, in order: an explicit override (then only there), the installed
 /// app's own copy beside the executable, and for debug builds the copy the fetch script keeps.
+#[cfg(not(target_os = "ios"))]
 fn candidates(exe: &Path, override_path: Option<PathBuf>, dev: Option<PathBuf>) -> Vec<PathBuf> {
     if let Some(path) = override_path {
         return vec![path];
@@ -63,6 +74,7 @@ fn candidates(exe: &Path, override_path: Option<PathBuf>, dev: Option<PathBuf>) 
 }
 
 /// The fetch script's copy, in the build dependencies directory of the machine that compiled this.
+#[cfg(not(target_os = "ios"))]
 fn dev_library() -> Option<PathBuf> {
     let deps = match option_env!("NUZKY_DEPS") {
         Some(deps) => PathBuf::from(deps),

@@ -1,18 +1,21 @@
 import { Alert } from 'react-native';
 import { create } from 'zustand';
 
-import { call, message, startJob, useEngine } from './engine';
+import { call, message, runJob, startJob, useEngine } from './engine';
 import { setSettings, useSettings } from './settings';
-import type { SpeechModels } from './types';
+import type { SpeechModels, VisionModels, VisionSet } from './types';
 import { megabytes } from './ui';
 
 type ModelsState = {
   speech: SpeechModels | null;
   /** The running or last download job. */
   download: string | null;
+  vision: VisionModels | null;
+  /** The running or last download job of the face models. */
+  visionDownload: string | null;
 };
 
-export const useModels = create<ModelsState>(() => ({ speech: null, download: null }));
+export const useModels = create<ModelsState>(() => ({ speech: null, download: null, vision: null, visionDownload: null }));
 
 export const SPEECH_CHOICES = [
   { id: 'base', label: 'Base', detail: 'Fastest, misses more words' },
@@ -72,6 +75,45 @@ export async function downloadSpeech(cellular: boolean) {
   } catch (e) {
     useEngine.setState({ error: message(e) });
   }
+}
+
+export async function refreshVision() {
+  const vision = await call<VisionModels>('visionModels');
+  useModels.setState({ vision });
+  return vision;
+}
+
+/**
+ * Whether a job that reads the models of `set` may start: it downloads what is missing first, so over mobile data
+ * this asks once before.
+ */
+export async function allowVision(set: VisionSet, cellular: boolean) {
+  const missing = (await refreshVision())[set].missing;
+  return missing === 0 || !cellular || confirmCellular(missing);
+}
+
+/** Downloads the face models, continuing a stopped download. */
+export async function downloadVision(cellular: boolean) {
+  try {
+    if (!(await allowVision('all', cellular))) return;
+    useModels.setState({ visionDownload: await startJob('downloadVisionModels') });
+  } catch (e) {
+    useEngine.setState({ error: message(e) });
+  }
+}
+
+/** Gets the model that finds the person in a clip, asking first over mobile data; resolves whether it is on the phone. */
+export async function getPersonModel(cellular: boolean) {
+  if (!(await allowVision('background', cellular))) return false;
+  if (useModels.getState().vision?.background.missing === 0) return true;
+  const job = await runJob('downloadVisionModels', { set: 'background' });
+  if (job.error && !job.cancelled) throw new Error(job.error);
+  return !job.error;
+}
+
+export async function cancelVisionDownload() {
+  const id = useModels.getState().visionDownload;
+  if (id) await call('cancel', { id });
 }
 
 export function chooseSpeech(change: { speechModel?: string; exactTiming?: boolean }) {

@@ -8,7 +8,7 @@ use std::sync::Mutex;
 use anyhow::{Context, Result};
 use nuzky_engine::edit::{caption_presets, text_presets};
 use nuzky_engine::gpu::Image;
-use nuzky_engine::model::{Project, TextStyle, Thumbnail};
+use nuzky_engine::model::{Project, TextStyle, Thumbnail, ThumbnailText};
 use nuzky_engine::render::Renderer;
 use nuzky_engine::text::TextRenderer;
 use nuzky_engine::thumbnail::picture;
@@ -75,33 +75,47 @@ pub fn sticker_edits(project: &Project, key: &str, start_us: i64) -> Result<Vec<
 }
 
 /// The frame a cover drew last, with the picture and time it was drawn from, so changing the cover's text does not
-/// decode the video again.
-type LastFrame = (Project, i64, Image);
+/// decode the video again, and the mask of its person once that is in the cache.
+type LastFrame = (Project, i64, Image, Option<Vec<u8>>);
 
 /// The cover `thumbnail` of `project` `width` pixels wide as the export draws it, as a PNG in the cache. It need not be
-/// in the project yet: the cover editor shows its draft before it saves it.
+/// in the project yet: the cover editor shows its draft before it saves it. When it cuts the person out and their
+/// mask is not made yet (`vision::cover_mask` makes it), it is drawn without, as on the desktop: text behind the
+/// person in front of them and no outline, and `maskMissing` says so.
 pub fn cover(mut project: Project, thumbnail: Thumbnail, width: u32, cache: &Path) -> Result<Value> {
-    anyhow::ensure!(!thumbnail.needs_mask(), "This cover needs the person cut out, which the phone cannot do yet");
     project.thumbnails.retain(|t| t.format != thumbnail.format);
     project.thumbnails.push(thumbnail.clone());
     nuzky_session::validate(&project)?;
     static COVERS: Mutex<Option<(Renderer, Option<LastFrame>)>> = Mutex::new(None);
     let mut covers = COVERS.lock().unwrap();
     if covers.is_none() {
-        *covers = Some((Renderer::new()?, None));
+        *covers = Some((crate::work::renderer(cache)?, None));
     }
     let (renderer, last) = covers.as_mut().context("renderer")?;
     let shown = picture(&project);
-    let frame = match last {
-        Some((picture, time_us, image)) if *picture == shown && *time_us == thumbnail.time_us => image.clone(),
-        _ => {
-            let image = renderer.thumbnail_frame(&project, &thumbnail)?;
-            *last = Some((shown, thumbnail.time_us, image.clone()));
-            image
-        }
-    };
+    if !matches!(last, Some((picture, time_us, ..)) if *picture == shown && *time_us == thumbnail.time_us) {
+        *last = None;
+        *last = Some((shown, thumbnail.time_us, renderer.thumbnail_frame(&project, &thumbnail)?, None));
+    }
+    let (_, _, frame, mask) = last.as_mut().context("frame")?;
+    let needs_mask = thumbnail.needs_mask();
+    if needs_mask && mask.is_none() {
+        *mask = nuzky_vision::cached_alpha(&frame.data, (frame.width, frame.height), cache);
+    }
     let width = width.clamp(16, thumbnail.format.size().0);
-    let rendered = renderer.render_thumbnail(&project, &thumbnail, &frame, None, width)?;
+    let mask_missing = needs_mask && mask.is_none();
+    let rendered = if mask_missing {
+        let draft = Thumbnail {
+            texts: thumbnail.texts.iter().map(|t| ThumbnailText { behind: false, ..t.clone() }).collect(),
+            outline: None,
+            ..thumbnail.clone()
+        };
+        let whole = vec![255; (frame.width * frame.height) as usize];
+        renderer.render_thumbnail(&project, &draft, frame, Some(&whole), width)?
+    } else {
+        // The mask only where the export uses it too, so the two never differ.
+        renderer.render_thumbnail(&project, &thumbnail, frame, mask.as_deref().filter(|_| needs_mask), width)?
+    };
     let dir = cache.join("covers");
     std::fs::create_dir_all(&dir)?;
     for old in std::fs::read_dir(&dir)?.flatten() {
@@ -109,5 +123,5 @@ pub fn cover(mut project: Project, thumbnail: Thumbnail, width: u32, cache: &Pat
     }
     let path = dir.join(format!("{}.png", nuzky_engine::edit::new_id()));
     write_png(&path, rendered.width, rendered.height, &rendered.rgba)?;
-    Ok(json!({ "path": path, "width": rendered.width, "height": rendered.height }))
+    Ok(json!({ "path": path, "width": rendered.width, "height": rendered.height, "maskMissing": mask_missing }))
 }

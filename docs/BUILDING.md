@@ -267,6 +267,8 @@ Covers (`crates/vision`) run their models with ONNX Runtime, which Nuzky opens a
 
 Microsoft publishes the same versions of its official build as release archives of [microsoft/onnxruntime](https://github.com/microsoft/onnxruntime/releases), which Nuzky downloaded until that repository started answering 404 on 17 November 2026. To return to them, revert the commit that moved `scripts/fetch-onnxruntime.mjs` to NuGet, which brings back a pin per system with its archive's SHA-256 and the extraction with `tar`, then set `VERSION` there and `RUNTIME_VERSION` in `crates/vision/src/runtime.rs` to the release you pin.
 
+The phone app (`mobile/`) is the exception. Microsoft's build for iOS, in the same NuGet package, is a static library and iOS apps do not open libraries of their own at run time, so `ort` links it there (`crates/vision/Cargo.toml`): `node scripts/fetch-onnxruntime.mjs ios` unpacks the framework and `scripts/ios/build-engine.sh` puts it into the engine's library with its `LICENSE` and `ThirdPartyNotices.txt` in the app's `licenses/onnxruntime/`.
+
 `NUZKY_ONNXRUNTIME=<file>` replaces the lookup, for packagers and release builds run outside an install. When the library cannot load, the app works as before and the cover tools answer `VISION_UNAVAILABLE` with the reason, before any model is downloaded. Telemetry, which Microsoft's Windows build turns on by default, is switched off as it loads. The library adds about 4 MB to the NSIS installer, 7–9 MB to the AppImage and deb and 11 MB to the dmg (compressed sizes of the library); the executables do not grow.
 
 Only CI or real hardware shows the macOS relocation and signing with the extra library, the NSIS layout and Windows on a CPU without AVX.

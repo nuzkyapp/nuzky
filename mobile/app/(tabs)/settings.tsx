@@ -1,12 +1,13 @@
 import { useFocusEffect, useRouter } from 'expo-router';
-import { Captions, ChevronRight, Compass, Film, HardDrive, Images, Info, Sparkles, WifiOff } from 'lucide-react-native';
+import { Captions, ChevronRight, Compass, Film, HardDrive, Images, Info, ScanFace, Sparkles, WifiOff } from 'lucide-react-native';
 import { useCallback, useState } from 'react';
 import { ActionSheetIOS, Alert, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { loadStatus, signIn, signOut, signedIn, useAi } from '../../src/ai';
+import { VisionStopped, useVisionDownload } from '../../src/components/VisionDownload';
 import { call, message, openProject, useEngine } from '../../src/engine';
-import { choiceLabel, modelReady, refreshModels, useModels } from '../../src/models';
+import { cancelVisionDownload, choiceLabel, downloadVision, modelReady, refreshModels, refreshVision, useModels } from '../../src/models';
 import { setSettings, useOnline, useSettings } from '../../src/settings';
 import { color, font } from '../../src/theme';
 import { Group, Row, ScreenTitle, megabytes } from '../../src/ui';
@@ -19,7 +20,8 @@ export default function Settings() {
   const router = useRouter();
   const settings = useSettings();
   const speech = useModels((s) => s.speech);
-  const { online } = useOnline();
+  const { online, cellular } = useOnline();
+  const faces = useVisionDownload();
   const [cache, setCache] = useState<number | null>(null);
   const version = useEngine((s) => s.version);
 
@@ -35,6 +37,7 @@ export default function Settings() {
     useCallback(() => {
       loadStatus().catch(() => {});
       refreshModels().catch(() => {});
+      refreshVision().catch(() => {});
       call<number>('cacheSize')
         .then(setCache)
         .catch(() => {});
@@ -115,6 +118,12 @@ export default function Settings() {
       )}`
     : 'Download';
 
+  const stopFaces = () =>
+    Alert.alert('Stop downloading the face models?', 'The download continues where it stopped when you start it again.', [
+      { text: 'Keep downloading', style: 'cancel' },
+      { text: 'Stop', style: 'destructive', onPress: () => cancelVisionDownload() },
+    ]);
+
   return (
     <SafeAreaView edges={['top']} style={styles.screen}>
       <ScrollView
@@ -163,6 +172,13 @@ export default function Settings() {
             disabled={!installed && !online}
             onPress={() => router.push({ pathname: '/captions-model', params: { from: 'Settings' } })}
           />
+          <Row
+            Icon={ScanFace}
+            label="Face models"
+            value={faces.ready ? megabytes(faces.total) : faces.running ? `${Math.round((100 * faces.done) / faces.total)} %` : 'Download'}
+            disabled={!faces.ready && !faces.running && !online}
+            onPress={faces.ready ? undefined : faces.running ? stopFaces : () => downloadVision(cellular)}
+          />
           <Row Icon={HardDrive} label="Cache" value={cache === null ? '' : megabytes(cache)} onPress={clearCache} />
         </Group>
         <Group title="Export">
@@ -178,6 +194,7 @@ export default function Settings() {
           <Row Icon={Info} label="Version" value={version} />
         </Group>
       </ScrollView>
+      <VisionStopped />
     </SafeAreaView>
   );
 }

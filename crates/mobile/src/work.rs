@@ -10,7 +10,7 @@ use nuzky_engine::edit::{EditCmd, caption_preset, new_id};
 use nuzky_engine::export::{ExportOptions, export as render_export};
 use nuzky_engine::model::{Asset, Project, ThumbnailFormat};
 use nuzky_engine::recap::{Recap, RecapOptions};
-use nuzky_engine::render::{Renderer, Wait};
+use nuzky_engine::render::{Pending, Renderer, Wait};
 use nuzky_engine::thumbnail::{self, ImageKind};
 use nuzky_mcp::model_download::{self, Integrity, huggingface};
 use nuzky_mcp::{sample, transcript};
@@ -20,6 +20,15 @@ use nuzky_session::transcripts::TranscriptStore;
 use serde_json::{Value, json};
 
 use crate::jobs::{self, Report};
+use crate::vision;
+
+/// A renderer for pictures the editor shows. A clip whose person is not found yet shows as recorded, as in the
+/// preview.
+pub fn renderer(cache: &Path) -> Result<Renderer> {
+    let mut renderer = Renderer::new()?;
+    renderer.use_mattes(cache.to_path_buf(), Pending::Original);
+    Ok(renderer)
+}
 
 /// The language whose word timing model the phone offers; recognition itself detects the language.
 const TIMING_LANGUAGE: &str = "cs";
@@ -84,9 +93,10 @@ pub fn projects(cache: &Path) -> Result<Value> {
         })
         .collect();
     if !missing.is_empty() {
+        let cache = cache.to_path_buf();
         jobs::spawn("posters", move |cancel, _| {
             std::fs::create_dir_all(missing[0].1.parent().context("poster folder")?)?;
-            let mut renderer = Renderer::new()?;
+            let mut renderer = renderer(&cache)?;
             for (project, path) in missing {
                 jobs::check(cancel)?;
                 let (w, h) = fit(&project, 480);
@@ -275,6 +285,7 @@ pub fn export(host: &Host, cache: PathBuf, out: PathBuf, resolution: Option<u32>
     let transcripts = host.transcripts.clone();
     jobs::spawn("export", move |cancel, report| {
         let options = ExportOptions { resolution, fps, ..ExportOptions::default() };
+        vision::mattes(&project, &cache, cancel, report)?;
         render_export(&project, &cache, &out, &options, cancel, |p| report(p.fraction, p.phase.label()))?;
         learn(moment, transcripts);
         Ok(json!({ "path": out, "bytes": std::fs::metadata(&out)?.len() }))
@@ -356,15 +367,19 @@ pub fn transcribe(host: Arc<Host>, model: String, language: String, measure_word
 }
 
 /// The project's cover in `format` as a JPEG at its full size, drawn as the desktop exports it.
-pub fn export_cover(project: Project, format: ThumbnailFormat, out: PathBuf) -> Result<Value> {
+pub fn export_cover(project: Project, format: ThumbnailFormat, out: PathBuf, cache: PathBuf) -> Result<Value> {
     let thumbnail = project.thumbnail(format).cloned().context("Make the cover first.")?;
-    ensure!(!thumbnail.needs_mask(), "This cover needs the person cut out, which the phone cannot do yet");
     jobs::spawn("cover-export", move |cancel, report| {
+        if thumbnail.image.is_none() {
+            vision::mattes(&project, &cache, cancel, report)?;
+        }
         report(0.0, "Rendering");
         let mut renderer = Renderer::new()?;
+        renderer.use_mattes(cache.clone(), Pending::Fail);
         let frame = renderer.thumbnail_frame_until(&project, &thumbnail, cancel)?;
+        let mask = if thumbnail.needs_mask() { Some(vision::mask(&frame, &cache, cancel, report)?) } else { None };
         jobs::check(cancel)?;
-        let rendered = renderer.render_thumbnail(&project, &thumbnail, &frame, None, format.size().0)?;
+        let rendered = renderer.render_thumbnail(&project, &thumbnail, &frame, mask.as_deref(), format.size().0)?;
         let bytes = thumbnail::encode(&rendered, ImageKind::Jpeg)?;
         thumbnail::save(&out, &bytes, false, cancel)?;
         Ok(json!({ "path": out, "bytes": bytes.len(), "width": rendered.width, "height": rendered.height }))
@@ -377,12 +392,12 @@ fn recap(host: &Host) -> Result<Recap> {
     Ok(nuzky_mcp::recap::recap(before, project, &host.transcripts)?.0)
 }
 
-/// What the export's done screen offers besides the video: the cover the phone can draw, the one in the project's
+/// What the export's done screen offers besides the video: the project's cover, the one in the project's
 /// shape first, and whether a recap of the cut can be made, which needs a cut and no person outlines.
 pub fn export_extras(host: &Host) -> Result<Value> {
     let project = host.session.state()?.project;
     let tall = project.canvas.height >= project.canvas.width;
-    let mut covers: Vec<_> = project.thumbnails.iter().filter(|t| !t.needs_mask()).map(|t| t.format).collect();
+    let mut covers: Vec<_> = project.thumbnails.iter().map(|t| t.format).collect();
     covers.sort_by_key(|f| (*f == ThumbnailFormat::Cover9x16) != tall);
     let recap = recap(host)
         .ok()
@@ -466,7 +481,7 @@ pub fn frame(project: Project, t_us: i64, (width, height): (u32, u32), cache: &P
     static RENDERER: std::sync::Mutex<Option<Renderer>> = std::sync::Mutex::new(None);
     let mut renderer = RENDERER.lock().unwrap();
     if renderer.is_none() {
-        *renderer = Some(Renderer::new()?);
+        *renderer = Some(self::renderer(cache)?);
     }
     let rgba =
         renderer.as_mut().context("renderer")?.render(&project, t_us, width & !1, height & !1, Wait::Exact, false)?;
@@ -484,7 +499,7 @@ pub fn thumbs(
     (width, height): (u32, u32),
 ) -> Result<Value> {
     jobs::spawn(kind, move |cancel, report| {
-        let mut renderer = Renderer::new()?;
+        let mut renderer = renderer(&cache)?;
         let dir = cache.join("thumbs");
         std::fs::create_dir_all(&dir)?;
         for old in std::fs::read_dir(&dir)?.flatten() {
