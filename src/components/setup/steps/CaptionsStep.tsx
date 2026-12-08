@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { AlertTriangle, Check, Loader2 } from "lucide-react";
 import { api, errorText, plainError } from "../../../lib/api";
 import { useSetup } from "../../../lib/setup";
-import { SPEECH_LANGUAGES, setSpeechLanguage, setSpeechModel, speechModelPicked, useSpeech } from "../../../lib/speech";
+import { SPEECH_LANGUAGES, SPEECH_MODEL_IDS, SPEECH_WER, defaultSpeechModel, recommendSpeechModel, setSpeechLanguage, setSpeechModel, speechModelPicked, useSpeech } from "../../../lib/speech";
 import { useEditor } from "../../../lib/store";
 import type { SpeechModel, SpeechSetup } from "../../../lib/types";
 import { JobError, Select } from "../../panel/SpeechControls";
@@ -20,44 +20,16 @@ const LIST = new Intl.ListFormat("en", { type: "conjunction" });
 const languageName = (id: string) => SPEECH_LANGUAGES.find(([code]) => code === id)?.[1] ?? id;
 
 /**
- * Word error rate in % on FLEURS of base, small and large-v3-turbo. base and small: Radford et al., "Robust Speech
- * Recognition via Large-Scale Weak Supervision" (arXiv:2212.04356), Table 13. large-v3-turbo: the labels of the FLEURS
- * chart in OpenAI's announcement, github.com/openai/whisper/discussions/2363, measured with beam size 5 on the full
- * model; nobody publishes what the q5_0 file Nuzky downloads loses. The two sources evaluate a little differently.
- */
-const WER: Record<string, [number, number, number]> = {
-  en: [8.9, 6.1, 4.4],
-  cs: [66.0, 37.6, 11.2],
-  sk: [60.6, 33.3, 9.7],
-  de: [17.9, 10.2, 5.8],
-  pl: [30.8, 14.7, 5.4],
-  es: [9.9, 5.6, 3.1],
-  fr: [28.5, 15.0, 5.8],
-  it: [17.9, 9.8, 3.2],
-  uk: [37.7, 19.3, 6.9],
-};
-const MODEL_ORDER = ["base", "small", "large-v3-turbo-q5_0"];
-
-/**
  * How many times quicker base and small recognise speech than large-v3-turbo-q5_0, on the GPU and on the processor.
  * Measured 2026-10-17 on an Apple M4 Pro with Nuzky's recognition (`nuzky-analyze words`, release build, 4 threads)
  * on 3 minutes of Czech and of English speech: Metal 8.2–8.6× and 3.6–3.7×, processor 11.4–11.6× and 4.0–4.2×.
  */
 const QUICKER = { gpu: [8, 4], cpu: [11, 4] };
 
-/**
- * On the GPU the most accurate model is quick enough. On the processor a smaller one is several times quicker: Fast
- * where it already gets fewer than 1 word in 10 wrong, else Balanced.
- */
-function recommend(language: string, gpu: boolean) {
-  if (gpu) return "large-v3-turbo-q5_0";
-  return (WER[language]?.[0] ?? 100) < 10 ? "base" : "small";
-}
-
 /** How many words a model gets wrong in `language` and how much quicker than Most accurate it is, as far as known. */
 function note(model: string, language: string, gpu: boolean) {
-  const i = MODEL_ORDER.indexOf(model);
-  const wer = WER[language]?.[i];
+  const i = SPEECH_MODEL_IDS.indexOf(model);
+  const wer = SPEECH_WER[language]?.[i];
   const times = QUICKER[gpu ? "gpu" : "cpu"][i];
   return [wer !== undefined && `${Math.round(wer)}% of words wrong`, times && `${times}× quicker`].filter(Boolean).join(" · ");
 }
@@ -109,11 +81,11 @@ function Step({ manage }: { manage: boolean }) {
     };
   }, [language, downloads]);
 
-  const recommended = setup && recommend(language, setup.gpu);
-  // Until a model is picked anywhere, the step starts on the one it recommends.
+  const recommended = setup && recommendSpeechModel(language, setup.gpu);
+  // Until a model is picked anywhere, the step starts on the one Captions and Transcript use.
   useEffect(() => {
-    if (recommended && !speechModelPicked()) setSpeechModel(recommended);
-  }, [recommended]);
+    if (setup && !speechModelPicked()) setSpeechModel(defaultSpeechModel(setup, language));
+  }, [setup, language]);
 
   const downloaded = !!models?.find((m) => m.id === model)?.downloaded;
   useEffect(() => {
@@ -151,8 +123,8 @@ function Step({ manage }: { manage: boolean }) {
   // On the processor the recommendation depends on the language; a model picked over it stays, and so does a downloaded
   // one at least as big, since a bigger model gets fewer words wrong in every language in WER.
   const changeLanguage = (next: string) => {
-    const to = recommend(next, setup.gpu);
-    if (model === recommended && !(downloaded && MODEL_ORDER.indexOf(model) >= MODEL_ORDER.indexOf(to))) setSpeechModel(to);
+    const to = recommendSpeechModel(next, setup.gpu);
+    if (model === recommended && !(downloaded && SPEECH_MODEL_IDS.indexOf(model) >= SPEECH_MODEL_IDS.indexOf(to))) setSpeechModel(to);
     setSpeechLanguage(next);
   };
   const remove = async (m: SpeechModel) => {

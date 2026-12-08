@@ -3,8 +3,7 @@ import { useAgent, type ChatItem } from "./agent";
 import { api } from "./api";
 import { SAMPLE_REQUEST, lastDemoOutcome } from "./demo";
 import { dockMax, useDock } from "./dock";
-import { usedBefore } from "./launch";
-import { newSampleProject, onlyPristine, pickVideosForNewProject, useLibrary } from "./library";
+import { newSampleProject, pickVideosForNewProject } from "./library";
 import { toggleFullPreview, usePreview } from "./preview";
 import { useSetup } from "./setup";
 import { useSounds } from "./sounds";
@@ -95,13 +94,9 @@ interface TourState {
   undone: boolean;
   /** The transcript's first word, which Fix anything by hand selects for Delete. */
   word: string | null;
-  /** Whether this launch opened Get set up by itself; null until the projects are listed. */
-  firstLaunch: boolean | null;
-  /** Get set up is still open as the first launch opened it, so its last step goes on to the sample. */
-  firstSetup: boolean;
 }
 
-export const useTour = create<TourState>(() => ({ step: null, epoch: null, stopped: false, undone: false, word: null, firstLaunch: null, firstSetup: false }));
+export const useTour = create<TourState>(() => ({ step: null, epoch: null, stopped: false, undone: false, word: null }));
 
 /** The tour closed the AI panel to show the inspector, and opens it again after. */
 let closedPanel = false;
@@ -282,18 +277,4 @@ useEditor.subscribe((s, prev) => {
     const clip = songClip(s.snap.project);
     if (clip?.content.type === "media" && (clip.content.duckDb ?? 0) > 0) show("export");
   }
-});
-
-/**
- * The first launch opens Get set up by itself, once: Nuzky remembered nothing here when it started, and the projects,
- * once listed, are only the empty one Nuzky made. Someone who updates, even with no projects left, never sees it.
- */
-useLibrary.subscribe((s) => {
-  if (useTour.getState().firstLaunch !== null || s.projects === null) return;
-  const open = !usedBefore && onlyPristine(s.projects, useEditor.getState().snap);
-  useTour.setState({ firstLaunch: open, firstSetup: open });
-  if (open) useSetup.getState().openSetup();
-});
-useSetup.subscribe((s, prev) => {
-  if (prev.open && !s.open) useTour.setState({ firstSetup: false });
 });

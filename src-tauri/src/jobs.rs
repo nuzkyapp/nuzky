@@ -1483,15 +1483,6 @@ pub(crate) fn download_speech(
     Ok((model, vad))
 }
 
-/// The size of what `download_speech` would download for `id`, in MB.
-pub(crate) fn missing_speech_mb(id: &str) -> u32 {
-    let missing =
-        |path: PathBuf, size| if std::fs::metadata(path).is_ok_and(|file| file.len() == size) { 0 } else { size };
-    let model = MODELS.iter().find(|(model, ..)| *model == id).map_or(0, |(.., integrity)| integrity.size);
-    let bytes = missing(model_path(id), model) + missing(models_dir().join(VAD_MODEL), VAD_INTEGRITY.size);
-    (bytes as f64 / 1_048_576.0).round() as u32
-}
-
 /// A download that failed without saying why in a code (`CANCELLED`, `MODEL_INVALID`…) reads as one the person can
 /// act on: the connection or the disk.
 pub(crate) fn download_failed(error: anyhow::Error, what: &str) -> anyhow::Error {

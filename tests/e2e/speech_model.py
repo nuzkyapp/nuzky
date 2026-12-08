@@ -1,13 +1,18 @@
-"""The AI panel asks once per turn for missing speech models, stops promptly, resumes and finishes the edit."""
+"""The AI panel asks once per turn for missing speech models, stops promptly, resumes and finishes the edit. On a Czech
+computer that recognises speech on its processor it offers what Get set up recommends there, Balanced with the Czech
+word timing model, and says the size of all of it."""
 import json, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from e2e.ai_panel import agent, click, panel, send, setup
-from e2e.harness import MODELS, flow, link_models, press, wait, webdriver
+from e2e.harness import MODELS, flow, missing_locale, press, share_recognition_lock, system_locale, wait, webdriver
 
-MODEL = 'ggml-large-v3-turbo-q5_0.bin'
+MODEL = 'ggml-small.bin'
 VAD = 'ggml-silero-v5.1.2.bin'
-SIZE = 574041195
+TIMING = 'wav2vec2-xls-r-300m-cs-250-q8_0.gguf'
+# The address the app asks Hugging Face for, as ALIGN_MODELS in crates/analysis/src/align.rs.
+TIMING_PATH = f'/cstr/wav2vec2-xls-r-300m-cs-250-GGUF/resolve/a264af811793d1f32a6ff3ce7de7ad9b2dcfdd40/{TIMING}'
+SIZE = 487601967
 DIALOG = 'dialog[aria-labelledby="speech-model-title"]'
 DECLINED = 'Bez přepisu můžu vystřihnout dlouhá ticha.'
 PROMPT = 'Cut retakes and long pauses'
@@ -20,7 +25,7 @@ class Models:
         self.rate, self.requests, self.fail, self.fail_delay = 0, [], set(), 0
         server = self
         paths = paths or {f'/ggerganov/whisper.cpp/resolve/main/{MODEL}': MODELS / MODEL,
-                          f'/ggml-org/whisper-vad/resolve/main/{VAD}': MODELS / VAD}
+                          f'/ggml-org/whisper-vad/resolve/main/{VAD}': MODELS / VAD, TIMING_PATH: MODELS / TIMING}
 
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self):
@@ -61,10 +66,15 @@ class Models:
 
 
 def before(r):
-    setup(r)
-    link_models(r, names=())
+    # Czech speech, as the computer's language says, so the first transcript needs no other word timing model.
+    setup(r, talk='czech-talk.mp4')
+    # Not even the word timing models: the question gets the Czech one with the speech model.
+    (r.work / 'data/nuzky/models').mkdir(parents=True)
+    share_recognition_lock(r.work / 'data/nuzky/models')
     r.models = Models()
     r.env['NUZKY_MODEL_URL'] = f'http://127.0.0.1:{r.models.http.server_port}'
+    r.env['NUZKY_TEST_SPEECH_CPU'] = '1'
+    system_locale(r, 'cs_CZ')
 
 
 def dialog(r):
@@ -96,7 +106,8 @@ def attempts(r):
     return [json.loads(line) for line in file.read_text().splitlines()] if file.exists() else []
 
 
-@flow('speech_model', 'An agent asks before downloading speech models, remembers a refusal, resumes after Stop and edits', before=before)
+@flow('speech_model', 'An agent asks before downloading the speech model Get set up recommends, with its word timing model and '
+      'the size of both, remembers a refusal, resumes after Stop and edits', before=before, needs=lambda: missing_locale('cs_CZ'))
 def speech_model(r):
     models = r.work / 'data/nuzky/models'
     try:
@@ -108,9 +119,9 @@ def speech_model(r):
         if not r.check('the agent asks to download the missing model', wait(lambda: dialog(r)['open'], 15), dialog(r)):
             return
         d = dialog(r)
-        r.check('the dialog names the download, shows 548 MB and takes focus itself',
-                d['count'] == 1 and 'Download the speech model?' in d['text'] and '548 MB' in d['text'] and d['focused']
-                and d['question']['sizeMb'] == 548 and 'id' in d['question'], d)
+        r.check('the dialog names the download, shows 822 MB, Balanced with the voice detector and the Czech word timing model, '
+                'and takes focus itself', d['count'] == 1 and 'Download the speech model?' in d['text'] and '822 MB for Czech speech' in d['text']
+                and d['focused'] and 'id' in d['question'], d)
         time.sleep(0.4)  # past the 200 ms fade-in
         r.shot('dialog')
         press('space')
@@ -134,7 +145,7 @@ def speech_model(r):
                 and all(not a['ok'] and 'MODEL_DECLINED' in a['error'] for a in log)
                 and all(a['seconds'] < 1 for a in log[1:]), log)
         r.check('the answer offers silence cuts and no model was downloaded', DECLINED in panel(r)['text']
-                and not (models / MODEL).exists() and not (models / VAD).exists()
+                and not (models / MODEL).exists() and not (models / VAD).exists() and not (models / TIMING).exists()
                 and not list(models.glob('*.part')) and not r.models.requests, panel(r)['text'])
         r.shot('declined')
 
@@ -176,8 +187,11 @@ def speech_model(r):
         r.check('the download finishes and the agent completes without more input',
                 wait(lambda: agent(r)['status'] == 'idle' and r.s.run("return window.__nuzky.agent.getState().items.filter((i) => i.kind === 'agent').at(-1)?.text.startsWith('Hotovo')"), 600))
         r.check('the speech-model job finished', speech_job(r)['status'] == 'done', speech_job(r))
-        r.check('both complete models exist and no partial file remains', (models / MODEL).exists()
-                and (models / MODEL).stat().st_size == SIZE and (models / VAD).exists() and not list(models.glob('*.part')))
+        r.check('Balanced, the voice detector and the Czech word timing model are complete, and no partial file remains',
+                (models / MODEL).exists() and (models / MODEL).stat().st_size == SIZE and (models / VAD).exists()
+                and (models / TIMING).stat().st_size == (MODELS / TIMING).stat().st_size and not list(models.glob('*.part')))
+        r.check('nothing else was downloaded', {q['path'].rsplit('/', 1)[-1] for q in r.models.requests} == {MODEL, VAD, TIMING},
+                r.models.requests)
         r.check('the speech model resumed with a Range request', any(q['path'].endswith('/' + MODEL)
                 and q['range'] and int(q['range'].removeprefix('bytes=').removesuffix('-')) > 0 for q in r.models.requests), r.models.requests)
         after_track = r.track()
