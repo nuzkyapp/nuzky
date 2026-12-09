@@ -7,6 +7,7 @@ import { FieldRow } from "./TextSection";
 
 const ENGINE_LARGEST_NUMBER = 1e15 - 1;
 const TALLEST_FIELD = 104;
+const GROUPED_THOUSANDS = /^\s*-?\d{1,3}([,\s]\d{3})+\s*$/;
 
 const labelOf = (name: string) => {
   const words = name.replace(/[_-]+/g, " ").replace(/([a-z\d])([A-Z])(?=[a-z])/g, (_, end: string, start: string) => `${end} ${start.toLowerCase()}`);
@@ -39,6 +40,7 @@ function TextInput({ input, save }: { input: Extract<GraphicInput, { kind: "text
         value={shown}
         onChange={(e) => setDraft(e.target.value)}
         onKeyDown={(e) => {
+          if (e.nativeEvent.isComposing) return;
           if (e.key === "Enter" && !e.shiftKey) {
             e.preventDefault();
             e.currentTarget.blur();
@@ -66,7 +68,7 @@ function NumberRow({ input, save }: { input: Extract<GraphicInput, { kind: "numb
   const lock = useLockReason();
   const label = labelOf(input.name);
   const format = (v: number) => v.toFixed(input.decimals);
-  const parse = (typed: string) => parseNumber(input.decimals === 0 ? typed.replace(/[,\s]/g, "") : typed);
+  const parse = (typed: string) => parseNumber(input.decimals === 0 && GROUPED_THOUSANDS.test(typed) ? typed.replace(/[,\s]/g, "") : typed);
   return (
     <div className="flex min-h-7 items-center gap-2" title={lock ?? undefined}>
       <span className="min-w-0 flex-1 truncate text-[12px] leading-4 text-muted">{label}</span>

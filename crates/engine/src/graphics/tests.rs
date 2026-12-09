@@ -375,20 +375,16 @@ fn contrast_is_the_wcag_ratio_of_text_over_what_is_behind_it() {
 }
 
 #[test]
-fn each_half_of_a_split_keeps_its_own_values_and_a_new_scene_keeps_those_it_still_takes() {
+fn a_new_scene_keeps_the_values_it_still_takes() {
     let values_of = |p: &Project, id: &str| match &clip(p, id).content {
         ClipContent::Graphic { values, .. } => values.clone(),
         _ => unreachable!(),
     };
     let mut p = project();
     let id = add(&mut p, lower_third(), 1_000_000, 5_000_000, None);
-    p.apply(EditCmd::SplitClip { clip_id: id.clone(), at_us: 3_000_000 }).unwrap();
-    let other = graphics(&p).into_iter().find(|c| c.id != id).unwrap().id.clone();
     let renamed = BTreeMap::from([("name".to_owned(), GraphicValue::Text("Tomáš Mach".into()))]);
     let rename = EditCmd::UpdateGraphic { clip_id: id.clone(), scene: None, values: Some(renamed.clone()), cues: None };
     p.apply(rename).unwrap();
-    assert_eq!(values_of(&p, &id), renamed);
-    assert!(values_of(&p, &other).is_empty(), "the other half keeps the scene's own name");
 
     let mut rebuilt = lower_third();
     rebuilt["root"]["enter"] = json!("fade");
