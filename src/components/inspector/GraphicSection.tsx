@@ -2,13 +2,16 @@ import { useLayoutEffect, useRef, useState } from "react";
 import type { GraphicInput } from "../../lib/graphics";
 import { editClip } from "../../lib/store";
 import type { GraphicValue } from "../../lib/types";
-import { NumberInput, Section, useLockReason } from "../ui";
+import { NumberInput, Section, parseNumber, useLockReason } from "../ui";
 import { FieldRow } from "./TextSection";
 
 const ENGINE_LARGEST_NUMBER = 1e15 - 1;
 const TALLEST_FIELD = 104;
 
-const labelOf = (name: string) => name.charAt(0).toUpperCase() + name.slice(1);
+const labelOf = (name: string) => {
+  const words = name.replace(/[_-]+/g, " ").replace(/([a-z\d])([A-Z])(?=[a-z])/g, (_, end: string, start: string) => `${end} ${start.toLowerCase()}`);
+  return words.charAt(0).toUpperCase() + words.slice(1);
+};
 
 type Save = (name: string, value: GraphicValue) => Promise<unknown>;
 
@@ -53,7 +56,7 @@ function TextInput({ input, save }: { input: Extract<GraphicInput, { kind: "text
           const showSavedValue = () => setDraft((d) => (d === typed && document.activeElement !== field.current ? null : d));
           void save(input.name, typed).then(showSavedValue);
         }}
-        className="scroll-shown w-full resize-none rounded-lg border border-white/[.08] bg-white/[.055] px-2.5 py-[6px] text-[13px] leading-[18px] text-fg outline-offset-0 focus:border-accent disabled:opacity-40"
+        className={`scroll-shown w-full resize-none rounded-lg border px-2.5 py-[6px] text-[13px] leading-[18px] outline-offset-0 focus:border-accent ${lock ? "border-transparent bg-transparent text-fg/80" : "border-white/[.08] bg-white/[.055] text-fg"}`}
       />
     </FieldRow>
   );
@@ -63,10 +66,11 @@ function NumberRow({ input, save }: { input: Extract<GraphicInput, { kind: "numb
   const lock = useLockReason();
   const label = labelOf(input.name);
   const format = (v: number) => v.toFixed(input.decimals);
+  const parse = (typed: string) => parseNumber(input.decimals === 0 ? typed.replace(/[,\s]/g, "") : typed);
   return (
     <div className="flex min-h-7 items-center gap-2" title={lock ?? undefined}>
       <span className="min-w-0 flex-1 truncate text-[12px] leading-4 text-muted">{label}</span>
-      <NumberInput label={label} value={input.value} min={-ENGINE_LARGEST_NUMBER} max={ENGINE_LARGEST_NUMBER} step={10 ** -input.decimals} format={format} onChange={(v) => void save(input.name, v)} className="h-7 w-28" />
+      <NumberInput label={label} value={input.value} min={-ENGINE_LARGEST_NUMBER} max={ENGINE_LARGEST_NUMBER} step={10 ** -input.decimals} format={format} parse={parse} onChange={(v) => void save(input.name, v)} className="w-24" />
     </div>
   );
 }

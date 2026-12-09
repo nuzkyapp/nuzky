@@ -157,6 +157,8 @@ def graphics_flow(r):
         run = bridge.call('begin_run', {'label': 'Look at the graphic'})['run_id']
         locked = wait(lambda: (f := fields(r)) and all(x['disabled'] for x in f) and f, 5)
         r.check('while an agent works the fields are locked and say why', locked and all(x['why'] == AI_EDITING for x in locked), locked or fields(r))
+        faded = r.s.run(f"return getComputedStyle({name_field}).opacity")
+        r.check('and the agent\'s words stay readable in them', faded == '1', faded)
         r.shot('graphic-inputs-locked')
         bridge.call('end_run', {'run_id': run, 'action': 'keep'})
     finally:
@@ -204,9 +206,9 @@ def graphics_flow(r):
     count_field = f"document.querySelector('{INSPECTOR} input[aria-label=Count]')"
     wait(lambda: r.s.run(f'return !!{count_field}'), 5)
     keyboard_to(r, 'Count')
-    type_into(r, count_field, '98765')
+    type_into(r, count_field, '98,765')
     press('Return')
-    r.check('the new number is the counter\'s value', wait(lambda: values(r, counter) == {'count': 98765}, 5), values(r, counter))
+    r.check('98,765 typed with its comma is the counter\'s new value', wait(lambda: values(r, counter) == {'count': 98765}, 5), values(r, counter))
     r.shot('graphic-counter-inputs')
     r.s.run('window.__nuzky.store.getState().select(arguments[0])', [])
     time.sleep(1)
