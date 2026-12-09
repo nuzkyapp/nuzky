@@ -279,6 +279,24 @@ def export_audio(r):
     r.key('Escape')
     wait(lambda: not r.s.run(DIALOG), 5)
 
+    # Asked whether to replace a file, picking another format starts over: the question goes and Export… is back.
+    taken = r.work / 'taken.mp3'
+    taken.write_bytes(b'kept')
+    r.key('e', ctrlKey=True)
+    wait(lambda: r.s.run(DIALOG), 5)
+    time.sleep(0.5)
+    r.s.run("document.querySelector('[role=dialog] [data-seg=audio]').click()")
+    wait(lambda: 'Export audio' in r.s.run(DIALOG), 5)
+    r.s.run('window.__nuzky.answerNextSave(arguments[0])', str(r.work / 'taken'))
+    r.s.run(f'{EXPORT}.click()')
+    asked = wait(lambda: 'taken.mp3 already exists. Replace it?' in r.s.run(DIALOG), 10)
+    r.s.run("document.querySelector('[role=dialog] [aria-label=Format] [data-seg=wav]').click()")
+    fresh = wait(lambda: 'already exists' not in (d := r.s.run(DIALOG)) and 'WAV · 24-bit' in d and r.s.run(f'return !!{EXPORT}'), 5)
+    r.check('Picking another format while asked whether to replace drops the question and offers Export… again',
+            asked and fresh and taken.read_bytes() == b'kept', r.s.run(DIALOG))
+    r.key('Escape')
+    wait(lambda: not r.s.run(DIALOG), 5)
+
     # Asked whether to replace a video, Replace writes that video even after Audio was picked meanwhile.
     clash = r.work / 'clash.mp4'
     clash.write_bytes(b'a video kept here')
@@ -342,7 +360,7 @@ def export_audio(r):
     wait(lambda: r.s.run(DIALOG), 5)
     time.sleep(0.5)
     r.s.run("document.querySelector('[role=dialog] [data-seg=audio]').click()")
-    long = r.work / 'hour.mp3'
+    long = r.work / 'hour.wav'
     r.s.run('window.__nuzky.answerNextSave(arguments[0])', str(long))
     r.s.run(f'{EXPORT}.click()')
     running = wait(lambda: 'Keep editing' in r.s.run(DIALOG), 30)

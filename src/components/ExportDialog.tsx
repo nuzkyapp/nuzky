@@ -466,6 +466,13 @@ export function ExportDialog() {
     setCaptionsExist(null);
     setSavedCaptions(null);
   };
+  /** Another file of the sound alone is another export: the question or failure of the one before goes with it. */
+  const chooseSound = (patch: Partial<typeof audio>) => {
+    reset();
+    last.current = null;
+    if (jobId && !running) useEditor.setState({ exportJobId: null });
+    chooseAudio(patch);
+  };
 
   /**
    * `epoch`: the project the export was asked for, taken before any wait. `replace`: overwriting the file was confirmed;
@@ -620,9 +627,9 @@ export function ExportDialog() {
             <fieldset disabled={settingsLocked} className="min-w-0 disabled:opacity-50">
               <div className="grid grid-cols-[104px_minmax(0,1fr)] items-center gap-x-3.5 gap-y-3">
                 <span className="text-right text-[13px] text-muted">Format</span>
-                <Segmented label="Format" value={audio.format} onChange={(format) => chooseAudio({ format })} options={AUDIO_FORMATS.map(({ id, label }) => ({ id, label }))} />
+                <Segmented label="Format" value={audio.format} onChange={(format) => chooseSound({ format })} options={AUDIO_FORMATS.map(({ id, label }) => ({ id, label }))} />
                 <span className="text-right text-[13px] text-muted">Loudness</span>
-                <Segmented label="Loudness" value={audio.loudness} onChange={(loudness) => chooseAudio({ loudness })} options={LOUDNESS} />
+                <Segmented label="Loudness" value={audio.loudness} onChange={(loudness) => chooseSound({ loudness })} options={LOUDNESS} />
                 {exportBlocked && !settingsLocked && (
                   <p className="col-start-2 flex items-start gap-1.5 text-[12px] text-fg" role="alert">
                     <AlertTriangle size={14} className="mt-px shrink-0 text-warn" />
