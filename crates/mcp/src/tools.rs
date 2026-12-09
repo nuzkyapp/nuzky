@@ -13,7 +13,7 @@ use nuzky_analysis::{SceneParams, SilenceParams};
 use nuzky_engine::{
     Pending, Project, Renderer, check,
     edit::{EditCmd, TimeRange, new_id},
-    export::{ExportOptions, ExportPhase, Quality, check_options, export},
+    export::{AudioFormat, ExportOptions, ExportPhase, Quality, check_options, export},
     graphics,
     layout::Layout,
     media::{probe, unplayable_sound},
@@ -571,6 +571,7 @@ impl Backend {
             "EXPORT_NOT_DONE: the export is {}; wait with job action wait until done",
             job["status"].as_str().unwrap_or("unknown")
         );
+        ensure!(job["result"]["audio_only"] != true, "NO_PICTURE: this export is the sound alone; it has no picture");
         let path = job["result"]["path"].as_str().context("The export job names no file")?;
         let bytes = media::file_sheet(Path::new(path), times, args.width, &|| self.closed.load(Ordering::Acquire))?;
         let info = json!({"export_job_id": job_id, "path": path, "times_us": times, "labels": "seconds.microseconds"});
@@ -2190,10 +2191,34 @@ impl Backend {
 
     fn export(&self, args: Export, state: &SessionState) -> Result<Value> {
         ensure!(!state.read_only, "READ_ONLY: --allow-write is required to write an export");
-        ensure!(
-            args.preset.is_some() || (args.resolution.is_some() && args.fps.is_some()),
-            "INVALID_ARGUMENTS: give resolution and fps, or a preset"
-        );
+        let sound = AudioFormat::of(Path::new(&args.path));
+        if args.audio_only {
+            ensure!(
+                args.preset.is_none()
+                    && args.resolution.is_none()
+                    && args.fps.is_none()
+                    && args.quality.is_none()
+                    && !args.hdr
+                    && !args.chapters,
+                "INVALID_ARGUMENTS: audio_only takes no preset, resolution, fps, quality, hdr or chapters"
+            );
+            let sound =
+                sound.context("INVALID_ARGUMENTS: audio_only writes .wav, .flac, .m4a or .mp3; end path with one")?;
+            sound.check()?;
+        } else {
+            ensure!(
+                args.preset.is_some() || (args.resolution.is_some() && args.fps.is_some()),
+                "INVALID_ARGUMENTS: give resolution and fps, or a preset"
+            );
+            ensure!(
+                sound.is_none(),
+                "INVALID_ARGUMENTS: a .wav, .flac, .m4a or .mp3 file holds the sound alone; add audio_only: true"
+            );
+            ensure!(
+                args.loudness.is_none(),
+                "INVALID_ARGUMENTS: loudness goes with audio_only; a video takes a preset"
+            );
+        }
         ensure!(
             args.resolution.is_none_or(|r| (2..=7680).contains(&r)) && args.fps.is_none_or(|f| (1..=240).contains(&f)),
             "Invalid export resolution or fps"
@@ -2244,6 +2269,8 @@ impl Backend {
             delivery: args.preset,
             hdr: args.hdr,
             chapters,
+            audio_only: args.audio_only,
+            audio_loudness: args.loudness.unwrap_or_default(),
             ..ExportOptions::default()
         };
         check_options(&project, &options).map_err(|e| match e.to_string() {
@@ -2272,7 +2299,9 @@ impl Backend {
                 progress.set("waiting_for_export", None);
                 let exporting = queue.lock().unwrap();
                 check_cancel(&cancel)?;
-                vision_models::prepare_mattes(&project, &cache, &refused, &cancel, &progress)?;
+                if !options.audio_only {
+                    vision_models::prepare_mattes(&project, &cache, &refused, &cancel, &progress)?;
+                }
                 let measured = export(&project, &cache, &out, &options, &cancel, |p| {
                     let phase = match p.phase {
                         ExportPhase::Loudness => "measuring_loudness",
@@ -2296,7 +2325,7 @@ impl Backend {
                 });
                 let check = check_export(&project, &measured, &cancel, &progress);
                 let mut done =
-                    json!({"path": out, "duration_us": project.duration_us(), "preset": options.delivery, "hdr": options.hdr, "check": check});
+                    json!({"path": out, "duration_us": project.duration_us(), "preset": options.delivery, "hdr": options.hdr, "audio_only": options.audio_only, "loudness": options.audio_only.then_some(options.audio_loudness), "check": check});
                 if let Some((path, _)) = &options.chapters {
                     done["chapters_path"] = json!(path);
                 }

@@ -186,3 +186,194 @@ def file_dialog(r):
 if MACOS:
     flow('file_dialog', 'On macOS a save dialog macOS leaves off the screen closes within seconds and a toast says to '
          'reopen Nuzky, while one it shows stays open')(file_dialog)
+
+
+EXPORT = "[...document.querySelectorAll('[role=dialog] button')].find((b) => b.textContent === 'Export…')"
+WAV_STREAM = 'stream=codec_name,sample_rate,channels,duration_ts:format=format_name'
+
+
+def sound_of(path):
+    """Interleaved 48 kHz stereo samples of a file's sound, as floats."""
+    import array
+    raw = subprocess.run(['ffmpeg', '-v', 'error', '-i', str(path), '-vn', '-ac', '2', '-ar', '48000', '-f', 'f32le', '-'],
+                         capture_output=True, check=True).stdout
+    return array.array('f', raw)
+
+
+@flow('export_audio', 'Audio in the export dialog saves the timeline\'s sound alone as a 24-bit 48 kHz WAV as long as the '
+      'timeline, the same sound the video export has, with the cut, volumes, Match loudness and ducked music, or as an '
+      'MP3 levelled for a podcast; with nothing heard it says why it cannot, and reopened while it runs it shows the '
+      'audio export')
+def export_audio(r):
+    r.import_media(FIXTURES / 'talk.mp4', FIXTURES / 'music.mp3')
+    r.add_clip('talk.mp4')
+    talk = r.track()[0]
+    edit = 'window.__nuzky.store.getState().edit(arguments[0])'
+    for cmd in [{'type': 'updateClip', 'clipId': talk['id'], 'volume': 0.7, 'normalize': True},
+                {'type': 'rippleDeleteRanges', 'ranges': [{'startUs': 2_000_000, 'endUs': 3_500_000}]}]:
+        r.check(f"{cmd['type']} applies", r.s.call(edit, cmd)['ok'])
+    length = sum(c['durationUs'] for c in r.track())
+    music = r.s.run("return window.__nuzky.store.getState().snap.project.assets.find((a) => a.name === 'music.mp3').id")
+    r.s.call(edit, {'type': 'addClip', 'assetId': music, 'startUs': 0, 'trackId': None})
+    song = wait(lambda: next((c for t in r.state()['tracks'] for c in t['clips'] if c['assetId'] == music), None), 10)
+    for cmd in [{'type': 'trimClip', 'clipId': song['id'], 'startUs': 0, 'durationUs': length, 'sourceInUs': None},
+                {'type': 'updateClip', 'clipId': song['id'], 'volume': 0.5, 'duckDb': 12}]:
+        r.check(f"music {cmd['type']} applies", r.s.call(edit, cmd)['ok'])
+    duration = r.s.run('return window.__nuzky.store.getState().snap.project.tracks'
+                       '.flatMap((t) => t.clips).reduce((end, c) => Math.max(end, c.startUs + c.durationUs), 0)')
+    r.check('the timeline is the cut talk with the music under it', duration == length, [duration, length])
+
+    r.key('e', ctrlKey=True)
+    r.check('Ctrl+E opens the export dialog', wait(lambda: r.s.run(DIALOG), 5))
+    time.sleep(0.5)  # the dialog fades in over 200 ms
+    r.s.run("document.querySelector('[role=dialog] [data-seg=audio]').click()")
+    dialog = wait(lambda: 'Export audio' in (d := r.s.run(DIALOG)) and d, 5)
+    r.check('Audio says it writes a 24-bit 48 kHz WAV of the timeline\'s length, without the video\'s settings',
+            dialog and 'WAV · 24-bit · 48 kHz stereo' in dialog and 'Resolution' not in dialog and 'Preset' not in dialog
+            and r.s.run(f"return {EXPORT}.getAttribute('aria-disabled')") != 'true', dialog)
+    time.sleep(0.3)
+    r.shot('export-audio-dialog')
+
+    target = r.work / 'talk sound.wav'
+    r.s.run('window.__nuzky.answerNextSave(arguments[0])', str(target))
+    r.s.run(f'{EXPORT}.click()')
+    job = wait(lambda: next((j for j in r.state()['jobs'] if j['kind'] == 'export' and j['status'] != 'running'), None), 180)
+    r.check('the audio export finishes', job and job['status'] == 'done' and target.exists(), job)
+    time.sleep(0.4)
+    r.shot('export-audio-done')
+    probe = json.loads(subprocess.run(['ffprobe', '-v', 'error', '-show_entries', WAV_STREAM, '-of', 'json', str(target)],
+                                      capture_output=True, text=True, check=True).stdout)
+    samples = duration * 48_000 // 1_000_000
+    r.check('the file is a WAV of 24-bit PCM, 48 kHz stereo, exactly as many samples as the timeline lasts',
+            probe['format']['format_name'] == 'wav' and probe['streams'] == [
+                {'codec_name': 'pcm_s24le', 'sample_rate': '48000', 'channels': 2, 'duration_ts': samples}],
+            [probe, samples])
+    r.key('Escape')
+    wait(lambda: not r.s.run(DIALOG), 5)
+
+    # An MP3 for a podcast: the format and the loudness are picked in the dialog and remembered.
+    r.key('e', ctrlKey=True)
+    wait(lambda: r.s.run(DIALOG), 5)
+    time.sleep(0.5)
+    r.s.run("document.querySelector('[role=dialog] [data-seg=audio]').click()")
+    wait(lambda: 'Export audio' in r.s.run(DIALOG), 5)
+    r.s.run("document.querySelector('[role=dialog] [aria-label=Format] [data-seg=mp3]').click()")
+    r.s.run("document.querySelector('[role=dialog] [aria-label=Loudness] [data-seg=podcast]').click()")
+    picked = wait(lambda: 'MP3 · 192 kbps · 48 kHz stereo' in (d := r.s.run(DIALOG)) and d, 5)
+    time.sleep(0.3)
+    r.shot('export-audio-mp3-podcast')
+    podcast = r.work / 'talk podcast.mp3'
+    r.s.run('window.__nuzky.answerNextSave(arguments[0])', str(podcast))
+    r.s.run(f'{EXPORT}.click()')
+    job = wait(lambda: (j := r.s.run('const s = window.__nuzky.store.getState(); return s.exportJobId && s.jobs[s.exportJobId] || null'))
+               and j['status'] != 'running' and j, 180)
+    codecs = job and job['status'] == 'done' and ffprobe(podcast)[1]
+    log = subprocess.run(['ffmpeg', '-nostdin', '-hide_banner', '-i', str(podcast), '-af', 'ebur128=peak=true', '-f', 'null', '-'],
+                         capture_output=True, text=True).stderr
+    summary = log[log.rfind('Summary:'):].split()
+    lufs, peak = float(summary[summary.index('I:') + 1]), float(summary[summary.index('Peak:') + 1])
+    remembered = json.loads(r.s.run("return localStorage.getItem('nuzky.export.audio')") or '{}')
+    r.check('MP3 with Podcast writes an MP3 at -16 LUFS with true peak at most -1 dBTP, and the choice is remembered',
+            picked and codecs == {'mp3'} and abs(lufs + 16) <= 0.5 and peak <= -1
+            and remembered == {'format': 'mp3', 'loudness': 'podcast'}, [job, codecs, lufs, peak, remembered])
+    r.key('Escape')
+    wait(lambda: not r.s.run(DIALOG), 5)
+
+    # Asked whether to replace a file, picking another format starts over: the question goes and Export… is back.
+    taken = r.work / 'taken.mp3'
+    taken.write_bytes(b'kept')
+    r.key('e', ctrlKey=True)
+    wait(lambda: r.s.run(DIALOG), 5)
+    time.sleep(0.5)
+    r.s.run("document.querySelector('[role=dialog] [data-seg=audio]').click()")
+    wait(lambda: 'Export audio' in r.s.run(DIALOG), 5)
+    r.s.run('window.__nuzky.answerNextSave(arguments[0])', str(r.work / 'taken'))
+    r.s.run(f'{EXPORT}.click()')
+    asked = wait(lambda: 'taken.mp3 already exists. Replace it?' in r.s.run(DIALOG), 10)
+    r.s.run("document.querySelector('[role=dialog] [aria-label=Format] [data-seg=wav]').click()")
+    fresh = wait(lambda: 'already exists' not in (d := r.s.run(DIALOG)) and 'WAV · 24-bit' in d and r.s.run(f'return !!{EXPORT}'), 5)
+    r.check('Picking another format while asked whether to replace drops the question and offers Export… again',
+            asked and fresh and taken.read_bytes() == b'kept', r.s.run(DIALOG))
+    r.key('Escape')
+    wait(lambda: not r.s.run(DIALOG), 5)
+
+    # Asked whether to replace a video, Replace writes that video even after Audio was picked meanwhile.
+    clash = r.work / 'clash.mp4'
+    clash.write_bytes(b'a video kept here')
+    r.s.run("localStorage.setItem('nuzky.export', JSON.stringify({resolution: 720, quality: 'small'}))")
+    r.key('e', ctrlKey=True)
+    wait(lambda: r.s.run(DIALOG), 5)
+    time.sleep(0.5)
+    r.s.run('window.__nuzky.answerNextSave(arguments[0])', str(r.work / 'clash'))
+    r.s.run(f'{EXPORT}.click()')
+    asked = wait(lambda: 'clash.mp4 already exists. Replace it?' in r.s.run(DIALOG), 10)
+    r.s.run("document.querySelector('[role=dialog] [data-seg=audio]').click()")
+    r.s.run("[...document.querySelectorAll('[role=dialog] button')].find((b) => b.textContent === 'Replace').click()")
+    job = wait(lambda: (j := r.s.run('const s = window.__nuzky.store.getState(); return s.exportJobId && s.jobs[s.exportJobId] || null'))
+               and j['status'] != 'running' and j, 300)
+    replaced = job and job['status'] == 'done' and ffprobe(clash)[1]
+    r.check('Replace after switching to Audio writes the video it asked about, and the dialog shows the video export',
+            asked and replaced == {'h264', 'aac'} and 'Export video' in r.s.run(DIALOG), [asked, job, replaced, r.s.run(DIALOG)[:80]])
+    r.key('Escape')
+    wait(lambda: not r.s.run(DIALOG), 5)
+
+    # The video export of the same timeline carries the same sound, in AAC.
+    video = r.work / 'talk.mp4'
+    started = r.s.call('window.__nuzky.api.startExport(arguments[0], arguments[1], arguments[2], arguments[3])', str(video),
+                       {'resolution': 720, 'fps': 30, 'quality': 'small'}, r.state()['epoch'], True)
+    job = started['ok'] and wait(lambda: (j := r.s.run("return window.__nuzky.store.getState().jobs[arguments[0]] ?? null",
+                                                        started['value'])) and j['status'] != 'running' and j, 180)
+    r.check('the video export finishes', job and job['status'] == 'done', [started, job])
+    wav, aac = sound_of(target), sound_of(video)
+    n = min(len(wav), len(aac))
+    dot = sum(a * b for a, b in zip(wav[:n], aac[:n]))
+    norm = (sum(a * a for a in wav[:n]) * sum(b * b for b in aac[:n])) ** 0.5
+    loud = max(abs(v) for v in wav)
+    r.check('the WAV is the sound of the video export, sample for sample', norm > 0 and dot / norm > 0.99 and loud > 0.05,
+            [dot / norm if norm else None, loud, len(wav), len(aac)])
+
+    # Nothing heard: every track muted.
+    tracks = [t['id'] for t in r.state()['tracks'] if t['kind'] != 'text']
+    for track in tracks:
+        r.s.call(edit, {'type': 'updateTrack', 'trackId': track, 'muted': True})
+    r.key('e', ctrlKey=True)
+    wait(lambda: r.s.run(DIALOG), 5)
+    time.sleep(0.5)
+    r.s.run("document.querySelector('[role=dialog] [data-seg=audio]').click()")
+    reason = 'Nothing on the timeline makes a sound. Unmute a track or add a clip with sound.'
+    r.check('with every track muted Audio says why and Export… is disabled with that reason',
+            wait(lambda: reason in r.s.run(DIALOG), 5)
+            and r.s.run(f"const b = {EXPORT}; return b.getAttribute('aria-disabled') === 'true' && b.title") == reason,
+            r.s.run(DIALOG))
+    time.sleep(0.3)
+    r.shot('export-audio-nothing-heard')
+    r.key('Escape')
+    wait(lambda: not r.s.run(DIALOG), 5)
+    for track in tracks:
+        r.s.call(edit, {'type': 'updateTrack', 'trackId': track, 'muted': False})
+
+    # Preparing the sound of an hour-long file takes long enough to close the dialog while it runs and come back to it.
+    r.import_media(FIXTURES / 'hour.m4a')
+    hour = r.s.run("return window.__nuzky.store.getState().snap.project.assets.find((a) => a.name === 'hour.m4a').id")
+    r.s.call(edit, {'type': 'addClip', 'assetId': hour, 'startUs': 0, 'trackId': None})
+    r.key('e', ctrlKey=True)
+    wait(lambda: r.s.run(DIALOG), 5)
+    time.sleep(0.5)
+    r.s.run("document.querySelector('[role=dialog] [data-seg=audio]').click()")
+    long = r.work / 'hour.wav'
+    r.s.run('window.__nuzky.answerNextSave(arguments[0])', str(long))
+    r.s.run(f'{EXPORT}.click()')
+    running = wait(lambda: 'Keep editing' in r.s.run(DIALOG), 30)
+    job_id = r.s.run('return window.__nuzky.store.getState().exportJobId')
+    r.s.run("[...document.querySelectorAll('[role=dialog] button')].find((b) => b.textContent === 'Keep editing').click()")
+    closed = wait(lambda: not r.s.run(DIALOG), 5)
+    r.key('e', ctrlKey=True)
+    back = wait(lambda: 'Export audio' in (d := r.s.run(DIALOG)) and 'Cancel export' in d and d, 5)
+    r.check('reopened while it runs, the dialog shows the audio export with its progress', running and closed and back, r.s.run(DIALOG))
+    time.sleep(0.3)
+    r.shot('export-audio-running')
+    r.s.run("[...document.querySelectorAll('[role=dialog] button')].find((b) => b.textContent === 'Cancel export').click()")
+    job = wait(lambda: (j := r.s.run('return window.__nuzky.store.getState().jobs[arguments[0]] ?? null', job_id))
+               and j['status'] != 'running' and j, 30)
+    r.check('Cancel stops it and leaves no file', job and job['status'] == 'cancelled' and not long.exists()
+            and not list(r.work.glob('.nuzky-part-*')), job)

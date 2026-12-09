@@ -828,13 +828,14 @@ fn powers(frame: &ff::util::frame::Audio) -> Vec<f64> {
     powers
 }
 
-/// Frame times worth a look in the file: around every cut of a visible video track and at each finding's ends.
+/// Frame times worth a look in the file: around every cut of a visible video track and at each finding's ends; none in
+/// a file of sound alone.
 fn look_times(project: &Project, measured: &Measured, found: &[Finding]) -> Vec<Vec<i64>> {
     let (fps, frames) = (measured.fps, measured.frames);
     let mut indices = BTreeSet::new();
     let mut around = |t: i64| {
         let at = frame_count(t, fps);
-        if at > 0 {
+        if at > 0 && at <= frames {
             indices.insert(at - 1);
         }
         if at < frames {

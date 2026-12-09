@@ -13,7 +13,7 @@ use nuzky_analysis::CaptionGrouping;
 use nuzky_analysis::models_dir;
 use nuzky_engine::audio::{Chain, chains, ensure_pcm, has_audio};
 use nuzky_engine::edit::{CaptionPreset, TimeRange, new_id};
-use nuzky_engine::export::{Delivery, ExportOptions, Quality, check_options, export};
+use nuzky_engine::export::{AudioLoudness, Delivery, ExportOptions, Quality, check_options, export};
 use nuzky_engine::model::{Animation, Asset, AssetKind, ClipContent, Project, TextStyle};
 use nuzky_engine::proxy;
 use nuzky_mcp::model_download::{self, Integrity, huggingface};
@@ -478,6 +478,13 @@ pub struct ExportRequest {
     /// HDR: 10-bit HEVC in HLG, keeping the light of HDR footage (`ExportOptions::hdr`).
     #[serde(default)]
     pub hdr: bool,
+    /// Only the sound, in the format the path's extension names (`ExportOptions::audio_only`); the picture settings
+    /// are not used.
+    #[serde(default)]
+    pub audio_only: bool,
+    /// How loud the sound alone goes out.
+    #[serde(default)]
+    pub audio_loudness: AudioLoudness,
 }
 
 impl ExportRequest {
@@ -489,6 +496,8 @@ impl ExportRequest {
             fps: Some(self.fps),
             delivery: self.preset,
             hdr: self.hdr,
+            audio_only: self.audio_only,
+            audio_loudness: self.audio_loudness,
             ..ExportOptions::default()
         }
     }
@@ -543,6 +552,7 @@ pub fn start_export(
         ..request.options(replace_existing)
     };
     check_options(&project, &options).map_err(|e| e.to_string())?;
+    nuzky_engine::export::sound_format(&out, &options).map_err(|e| e.to_string())?;
     let id = format!("export:{}", new_id());
     let cancel = register(app, &id).ok_or("An export is already running")?;
     let (app, cache, job_id) = (app.clone(), state.cache_dir.clone(), id.clone());
@@ -553,9 +563,11 @@ pub fn start_export(
             let mut rep = Reporter::new(&app, &job_id, "export", format!("Exporting {name}"));
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 // Clips with a background need the person found in every frame they show first.
-                nuzky_vision::matte::prepare(&project, &cache, &models_dir(), &cancel, &mut |p| {
-                    rep.progress(p, Some("Finding the person"));
-                })?;
+                if !options.audio_only {
+                    nuzky_vision::matte::prepare(&project, &cache, &models_dir(), &cancel, &mut |p| {
+                        rep.progress(p, Some("Finding the person"));
+                    })?;
+                }
                 export(&project, &cache, &out, &options, &cancel, |p| {
                     rep.progress(p.fraction, Some(p.phase.label()));
                 })
@@ -570,7 +582,7 @@ pub fn start_export(
                 notes.push(nuzky_engine::plugin_effects::exported_without(without, &issues));
             }
             let luts = nuzky_engine::color::missing_luts(&project, nuzky_engine::color::luts_dir().as_deref());
-            if result.is_ok() && !luts.is_empty() {
+            if result.is_ok() && !options.audio_only && !luts.is_empty() {
                 notes.push(nuzky_engine::color::exported_without_luts(&luts));
             }
             if !notes.is_empty() {

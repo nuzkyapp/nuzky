@@ -155,6 +155,11 @@ export type Asset = {
 export type AssetKind = "video" | "audio" | "image";
 
 /**
+ * How loud the sound alone goes out.
+ */
+export type AudioLoudness = "project" | "podcast" | "social";
+
+/**
  * What shows behind the person in a video or image clip. Anything but `None` cuts the person out of
  * every frame with an outline found once per file and fills the rest of the clip's picture.
  */
@@ -1093,6 +1098,15 @@ export type ExportRequest = {
    * HDR: 10-bit HEVC in HLG, keeping the light of HDR footage (`ExportOptions::hdr`).
    */
   hdr: boolean,
+  /**
+   * Only the sound, in the format the path's extension names (`ExportOptions::audio_only`); the picture settings
+   * are not used.
+   */
+  audioOnly: boolean,
+  /**
+   * How loud the sound alone goes out.
+   */
+  audioLoudness: AudioLoudness,
 };
 
 /**

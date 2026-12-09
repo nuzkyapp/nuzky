@@ -1,5 +1,5 @@
 //! MP4 export: the preview renderer at canvas resolution, H.264 + AAC, or for HDR 10-bit HEVC in HLG + AAC. A delivery
-//! preset fixes the format a platform expects and levels the sound to its loudness.
+//! preset fixes the format a platform expects and levels the sound to its loudness. The sound alone goes out as WAV.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -111,6 +111,108 @@ impl Delivery {
 /// The most frames per second a delivery preset writes; YouTube takes no more.
 pub const MAX_DELIVERY_FPS: u32 = 60;
 
+/// The file the sound alone goes into, named by its extension. Each is 48 kHz stereo.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AudioFormat {
+    /// 24-bit PCM, which every audio editor opens.
+    Wav,
+    /// 24-bit FLAC: the same samples, lossless, in a smaller file.
+    Flac,
+    /// AAC in MP4 at `LOSSY_BIT_RATE`.
+    M4a,
+    /// MP3 at `LOSSY_BIT_RATE`, which needs FFmpeg's libmp3lame encoder.
+    Mp3,
+}
+
+/// Bits per second of the M4A and MP3 sound alone, as of the sound of a video export.
+const LOSSY_BIT_RATE: usize = 192_000;
+
+impl AudioFormat {
+    /// The format a path's extension names: `.wav`, `.flac`, `.m4a` or `.mp3`.
+    pub fn of(path: &Path) -> Option<Self> {
+        let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+        Some(match ext.as_str() {
+            "wav" => Self::Wav,
+            "flac" => Self::Flac,
+            "m4a" => Self::M4a,
+            "mp3" => Self::Mp3,
+            _ => return None,
+        })
+    }
+
+    fn ext(self) -> &'static str {
+        match self {
+            Self::Wav => "wav",
+            Self::Flac => "flac",
+            Self::M4a => "m4a",
+            Self::Mp3 => "mp3",
+        }
+    }
+
+    fn muxer(self) -> &'static str {
+        match self {
+            Self::M4a => "ipod",
+            other => other.ext(),
+        }
+    }
+
+    /// Refuses a format this copy of FFmpeg cannot write, such as MP3 without libmp3lame.
+    pub fn check(self) -> Result<()> {
+        self.encoder().map(drop)
+    }
+
+    fn encoder(self) -> Result<ff::Codec> {
+        init();
+        let found = match self {
+            Self::Wav => ff::encoder::find(ff::codec::Id::PCM_S24LE),
+            Self::Flac => ff::encoder::find_by_name("flac"),
+            Self::M4a => ff::encoder::find_by_name("aac"),
+            Self::Mp3 => ff::encoder::find_by_name("libmp3lame"),
+        };
+        found.ok_or_else(|| match self {
+            Self::Mp3 => {
+                anyhow!("MP3_UNAVAILABLE: this copy of FFmpeg has no libmp3lame encoder. Export as M4A instead.")
+            }
+            _ => anyhow!("This copy of FFmpeg has no {} encoder", self.ext().to_uppercase()),
+        })
+    }
+
+    /// 24-bit samples in 32-bit integers for WAV and FLAC, floats a channel apiece for the lossy encoders.
+    fn sample(self) -> ff::format::Sample {
+        use ff::format::sample::Type;
+        match self {
+            Self::Wav | Self::Flac => ff::format::Sample::I32(Type::Packed),
+            Self::M4a | Self::Mp3 => ff::format::Sample::F32(Type::Planar),
+        }
+    }
+}
+
+/// How loud the sound alone goes out.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum AudioLoudness {
+    /// The levels of the project, as the preview plays them.
+    #[default]
+    Project,
+    /// Levelled to -16 LUFS, which podcast apps expect.
+    Podcast,
+    /// Levelled to -14 LUFS, where YouTube, Instagram and TikTok play, as the delivery presets level a video.
+    Social,
+}
+
+impl AudioLoudness {
+    /// Integrated loudness of the file in LUFS, its true peak under -1 dBTP; `None` keeps the project's levels.
+    pub fn lufs(self) -> Option<f64> {
+        match self {
+            Self::Project => None,
+            Self::Podcast => Some(-16.0),
+            Self::Social => Some(Delivery::Reels.loudness()),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct ExportOptions {
     pub crf: u8,
@@ -137,6 +239,11 @@ pub struct ExportOptions {
     /// HDR: 10-bit HEVC in HLG BT.2020, as iPhones record HDR, keeping the light and colour of HDR footage. The video
     /// needs HDR footage (`hdr_footage`) and FFmpeg the libx265 encoder.
     pub hdr: bool,
+    /// Only the sound, as the timeline plays it and as long as it, in the `AudioFormat` the path's extension names.
+    /// Takes no delivery preset or HDR; the size, frame rate and quality are not used.
+    pub audio_only: bool,
+    /// How loud the sound alone goes out; only with `audio_only`.
+    pub audio_loudness: AudioLoudness,
 }
 
 impl Default for ExportOptions {
@@ -156,6 +263,8 @@ impl Default for ExportOptions {
             fps: None,
             delivery: None,
             hdr: false,
+            audio_only: false,
+            audio_loudness: AudioLoudness::Project,
         }
     }
 }
@@ -163,7 +272,7 @@ impl Default for ExportOptions {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ExportPhase {
-    /// The audio-only passes of a delivery preset that measure and level the sound.
+    /// The passes that measure and level the sound, for a delivery preset or a loudness of the sound alone.
     Loudness,
     Rendering,
 }
@@ -204,6 +313,7 @@ pub fn export(
         bail!("The timeline is empty");
     }
     check_options(project, options)?;
+    let sound = sound_format(out, options)?;
     check_source_path(project, out)?;
     // CC BY sounds and footage go out with their credits, beside the video and under the same consent.
     let credits = crate::credits::credits(project);
@@ -217,11 +327,17 @@ pub fn export(
         bail!("OUTPUT_EXISTS: {} already exists; choose a new export path", path.display());
     }
     prepare_sound(project, cache_dir, cancel)?;
-    // A clip with a background needs its person outlines made first (`nuzky_vision::matte::prepare`).
-    crate::matte::check(cache_dir, project)?;
-    let measured = write_beside(out, options.replace_existing, cancel, |tmp| {
-        encode(project, cache_dir, tmp, options, cancel, &mut progress, duration)
-    })?;
+    let measured = if let Some(format) = sound {
+        write_beside_as(out, format.ext(), options.replace_existing, cancel, |tmp| {
+            write_sound(project, cache_dir, tmp, format, options.audio_loudness, cancel, &mut progress, duration)
+        })?
+    } else {
+        // A clip with a background needs its person outlines made first (`nuzky_vision::matte::prepare`).
+        crate::matte::check(cache_dir, project)?;
+        write_beside(out, options.replace_existing, cancel, |tmp| {
+            encode(project, cache_dir, tmp, options, cancel, &mut progress, duration)
+        })?
+    };
     if let Some(text) = credits {
         write_text(&text, &credits_out, options.replace_credits).with_context(|| {
             format!("The video is saved, but its credits could not be written to {}", credits_out.display())
@@ -235,6 +351,16 @@ pub fn export(
         })?;
     }
     Ok(measured)
+}
+
+/// The format of the sound alone the path asks for, checked before any work starts; `None` for a video.
+pub fn sound_format(out: &Path, options: &ExportOptions) -> Result<Option<AudioFormat>> {
+    if !options.audio_only {
+        return Ok(None);
+    }
+    let format = AudioFormat::of(out).context("The sound alone is saved as .wav, .flac, .m4a or .mp3")?;
+    format.check()?;
+    Ok(Some(format))
 }
 
 /// Prepares the sound of every file heard in `project` as its clips play it: decoded into the cache, cleaned
@@ -269,8 +395,19 @@ pub(crate) fn write_beside<T>(
     cancel: &AtomicBool,
     write: impl FnOnce(&Path) -> Result<T>,
 ) -> Result<T> {
+    write_beside_as(out, "mp4", replace_existing, cancel, write)
+}
+
+/// `write_beside` for a file of another kind, which the temporary file's extension `ext` names.
+fn write_beside_as<T>(
+    out: &Path,
+    ext: &str,
+    replace_existing: bool,
+    cancel: &AtomicBool,
+    write: impl FnOnce(&Path) -> Result<T>,
+) -> Result<T> {
     let tmp = loop {
-        let path = out.with_file_name(format!(".nuzky-part-{}.mp4", uuid::Uuid::new_v4()));
+        let path = out.with_file_name(format!(".nuzky-part-{}.{ext}", uuid::Uuid::new_v4()));
         match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
             Ok(_) => break path,
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -327,6 +464,15 @@ pub(crate) fn check_cancel(cancel: &AtomicBool) -> Result<()> {
 
 /// Refuses a delivery preset the project cannot meet, or HDR without HDR footage or its encoder, before any work starts.
 pub fn check_options(project: &Project, options: &ExportOptions) -> Result<()> {
+    if options.audio_only {
+        if options.hdr || options.delivery.is_some() {
+            bail!("The sound alone exports without a preset or HDR");
+        }
+        return Ok(());
+    }
+    if options.audio_loudness != AudioLoudness::Project {
+        bail!("Only the sound alone takes a loudness of its own; a video takes a delivery preset");
+    }
     if options.hdr {
         check_hdr(project)?;
     }
@@ -579,6 +725,129 @@ fn encode(
     Ok(Measured { drawn_without: renderer.effects_drawn_without().to_vec(), ..watch.finish() })
 }
 
+/// The timeline's sound alone, mixed as it plays, as long as the timeline in `format`. With a target loudness it is
+/// levelled as a delivery preset levels a video: measured first, then through the true-peak limiter. In WAV and FLAC
+/// louder than full scale is clipped, as the speakers clip it in the preview.
+#[allow(clippy::too_many_arguments)]
+fn write_sound(
+    project: &Project,
+    cache_dir: &Path,
+    out: &Path,
+    format: AudioFormat,
+    loudness: AudioLoudness,
+    cancel: &AtomicBool,
+    progress: &mut impl FnMut(ExportProgress),
+    duration: i64,
+) -> Result<Measured> {
+    let total = crate::audio::us_to_samples(duration);
+    let codec = format.encoder()?;
+    let (render_start, mut sound) = match loudness.lufs() {
+        Some(target) => {
+            let report = |fraction: f32| {
+                progress(ExportProgress {
+                    phase: ExportPhase::Loudness,
+                    frame: 0,
+                    total_frames: 0,
+                    fraction: fraction * SOUND_LOUDNESS_SHARE,
+                })
+            };
+            let gain = plan_gain(project, cache_dir, total, target, cancel, report)?;
+            (SOUND_LOUDNESS_SHARE, Sound::Leveled(Box::new(Leveled::new(cache_dir, project, gain))))
+        }
+        None => (0.0, Sound::Mix(Box::new(Mixer::new(cache_dir.to_path_buf())))),
+    };
+    let mut octx =
+        ff::format::output_as(out, format.muxer()).with_context(|| format!("Cannot create {}", out.display()))?;
+    let global_header = octx.format().flags().contains(ff::format::Flags::GLOBAL_HEADER);
+    let mut enc = ff::codec::context::Context::new_with_codec(codec).encoder().audio()?;
+    enc.set_rate(SAMPLE_RATE as i32);
+    enc.set_channel_layout(ff::ChannelLayout::STEREO);
+    enc.set_format(format.sample());
+    enc.set_time_base((1, SAMPLE_RATE as i32));
+    match format {
+        AudioFormat::M4a | AudioFormat::Mp3 => enc.set_bit_rate(LOSSY_BIT_RATE),
+        // FFmpeg's FLAC encoder takes 24 bits of its 32-bit samples only when told.
+        AudioFormat::Flac => unsafe { (*enc.as_mut_ptr()).bits_per_raw_sample = 24 },
+        AudioFormat::Wav => {}
+    }
+    if global_header {
+        enc.set_flags(ff::codec::Flags::GLOBAL_HEADER);
+    }
+    let mut enc =
+        enc.open_with(ff::Dictionary::new()).with_context(|| format!("Opening the {} encoder failed", codec.name()))?;
+    let index = {
+        let mut st = octx.add_stream(codec)?;
+        st.set_parameters(&enc);
+        st.set_time_base((1, SAMPLE_RATE as i32));
+        st.index()
+    };
+    let mut header = ff::Dictionary::new();
+    match format {
+        // RF64 once the file outgrows the 4 GB a WAV can say, after about four hours.
+        AudioFormat::Wav => header.set("rf64", "auto"),
+        AudioFormat::M4a => header.set("movflags", "+faststart"),
+        AudioFormat::Flac | AudioFormat::Mp3 => {}
+    }
+    octx.write_header_with(header)?;
+    let drain = |enc: &mut ff::encoder::Audio, octx: &mut ff::format::context::Output| -> Result<()> {
+        let to = octx.stream(index).unwrap().time_base();
+        let mut packet = ff::Packet::empty();
+        while enc.receive_packet(&mut packet).is_ok() {
+            packet.set_stream(index);
+            packet.rescale_ts((1, SAMPLE_RATE as i32), to);
+            packet.write_interleaved(octx)?;
+        }
+        Ok(())
+    };
+    // The encoder's own frame size; PCM takes any.
+    let step = match enc.frame_size() {
+        0 => 4096,
+        size => size as usize,
+    };
+    let mut watch = Watch::new(project.canvas.fps, duration);
+    let mut mix = vec![0f32; step * CHANNELS];
+    let to_24_bits = |s: f32| ((s.clamp(-1.0, 1.0) * 8_388_607.0).round() as i32) << 8;
+    let (mut pos, mut reported) = (0, 0);
+    while pos < total {
+        check_cancel(cancel)?;
+        let frames = step.min((total - pos) as usize);
+        let mix = &mut mix[..frames * CHANNELS];
+        sound.fill(project, pos, mix);
+        watch.sound(pos, mix);
+        let mut frame = frame::Audio::new(format.sample(), frames, ff::ChannelLayout::STEREO);
+        frame.set_rate(SAMPLE_RATE);
+        let samples = mix.as_chunks::<CHANNELS>().0;
+        if format.sample().is_planar() {
+            for ch in 0..CHANNELS {
+                for (out, sample) in frame.plane_mut::<f32>(ch).iter_mut().zip(samples) {
+                    *out = sample[ch];
+                }
+            }
+        } else {
+            for (out, [l, r]) in frame.plane_mut::<(i32, i32)>(0).iter_mut().zip(samples) {
+                *out = (to_24_bits(*l), to_24_bits(*r));
+            }
+        }
+        frame.set_pts(Some(pos));
+        enc.send_frame(&frame)?;
+        drain(&mut enc, &mut octx)?;
+        pos += frames as i64;
+        if pos - reported >= MEASURE_CHUNK as i64 || pos >= total {
+            reported = pos;
+            progress(ExportProgress {
+                phase: ExportPhase::Rendering,
+                frame: 0,
+                total_frames: 0,
+                fraction: render_start + (1.0 - render_start) * pos as f32 / total as f32,
+            });
+        }
+    }
+    enc.send_eof()?;
+    drain(&mut enc, &mut octx)?;
+    octx.write_trailer()?;
+    Ok(watch.finish())
+}
+
 /// Makes items `0..count` in order and hands each to `write` on another thread, so making the next one overlaps
 /// writing the one before. The hand-off holds no item, so at most two exist at once. Both sides stop at `cancel`,
 /// the writer before an item it has not started; the first error of either side ends both and is returned.
@@ -823,6 +1092,9 @@ const LEVELLING_PASSES: usize = 6;
 /// Part of the progress bar the loudness passes take before rendering starts: they took 1 % of
 /// a 47 s Reels export in a release build and 4 % in a debug one.
 const LOUDNESS_SHARE: f32 = 0.05;
+/// Part of the progress bar the loudness passes take in an export of the sound alone, which writes as fast as it
+/// mixes, as each pass does.
+const SOUND_LOUDNESS_SHARE: f32 = 0.5;
 /// Audio between cancellation checks in the loudness passes, in frames (one second).
 const MEASURE_CHUNK: usize = SAMPLE_RATE as usize;
 
