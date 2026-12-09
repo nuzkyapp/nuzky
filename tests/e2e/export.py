@@ -250,6 +250,26 @@ def export_audio(r):
     r.key('Escape')
     wait(lambda: not r.s.run(DIALOG), 5)
 
+    # Asked whether to replace a video, Replace writes that video even after Audio was picked meanwhile.
+    clash = r.work / 'clash.mp4'
+    clash.write_bytes(b'a video kept here')
+    r.s.run("localStorage.setItem('nuzky.export', JSON.stringify({resolution: 720, quality: 'small'}))")
+    r.key('e', ctrlKey=True)
+    wait(lambda: r.s.run(DIALOG), 5)
+    time.sleep(0.5)
+    r.s.run('window.__nuzky.answerNextSave(arguments[0])', str(r.work / 'clash'))
+    r.s.run(f'{EXPORT}.click()')
+    asked = wait(lambda: 'clash.mp4 already exists. Replace it?' in r.s.run(DIALOG), 10)
+    r.s.run("document.querySelector('[role=dialog] [data-seg=audio]').click()")
+    r.s.run("[...document.querySelectorAll('[role=dialog] button')].find((b) => b.textContent === 'Replace').click()")
+    job = wait(lambda: (j := r.s.run('const s = window.__nuzky.store.getState(); return s.exportJobId && s.jobs[s.exportJobId] || null'))
+               and j['status'] != 'running' and j, 300)
+    replaced = job and job['status'] == 'done' and ffprobe(clash)[1]
+    r.check('Replace after switching to Audio writes the video it asked about, and the dialog shows the video export',
+            asked and replaced == {'h264', 'aac'} and 'Export video' in r.s.run(DIALOG), [asked, job, replaced, r.s.run(DIALOG)[:80]])
+    r.key('Escape')
+    wait(lambda: not r.s.run(DIALOG), 5)
+
     # The video export of the same timeline carries the same sound, in AAC.
     video = r.work / 'talk.mp4'
     started = r.s.call('window.__nuzky.api.startExport(arguments[0], arguments[1], arguments[2], arguments[3])', str(video),

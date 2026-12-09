@@ -431,22 +431,24 @@ export function ExportDialog() {
   /**
    * `epoch`: the project the export was asked for, taken before any wait. `replace`: overwriting the file was confirmed;
    * `credits`, `replaceCaptions` and `replaceChapters`: overwriting the credits, .srt or chapters files beside it was,
-   * which is asked on its own.
+   * which is asked on its own. `kind`: what goes into `path`; Replace and Retry write what was asked about, whichever
+   * side is picked meanwhile, and the dialog turns to it.
    */
-  const run = async (path: string, replace: boolean, credits = false, replaceCaptions = false, replaceChapters = false, epoch = currentEpoch()) => {
+  const run = async (path: string, replace: boolean, credits = false, replaceCaptions = false, replaceChapters = false, epoch = currentEpoch(), kind = what) => {
     reset();
-    if (what === "cover") return;
-    const srt = what === "video" && options.srt && captionNames.length > 0;
-    const chapters = what === "video" && options.chapters && !noChapters;
-    const started = { what, srt: false, path, replace, credits, captions: [] as string[], chapters, replaceCaptions, replaceChapters, job: null as string | null };
+    if (kind === "cover") return;
+    setWhat(kind);
+    const srt = kind === "video" && options.srt && captionNames.length > 0;
+    const chapters = kind === "video" && options.chapters && !noChapters;
+    const started = { what: kind, srt: false, path, replace, credits, captions: [] as string[], chapters, replaceCaptions, replaceChapters, job: null as string | null };
     last.current = started;
     try {
-      if (what === "recap") {
+      if (kind === "recap") {
         startedAt.current = Date.now();
         useEditor.setState({ exportJobId: await api.startRecap(path, recapRun, endCard, epoch, replace) });
       } else {
         if (srt) started.captions = (await api.captionFiles(path)).map(fileName);
-        const request = what === "audio" ? { ...options, preset: null, srt: false, chapters: false, hdr: false, audioOnly: true } : { ...options, srt, chapters, hdr };
+        const request = kind === "audio" ? { ...options, preset: null, srt: false, chapters: false, hdr: false, audioOnly: true } : { ...options, srt, chapters, hdr };
         if (await exportVideo(path, request, epoch, replace, credits, replaceCaptions, replaceChapters)) startedAt.current = Date.now();
       }
       started.job = useEditor.getState().exportJobId;
@@ -901,9 +903,10 @@ export function ExportDialog() {
                   variant="danger"
                   onClick={() => {
                     const l = last.current!;
-                    if (creditsExist) void run(l.path, l.replace, true, l.replaceCaptions, l.replaceChapters);
-                    else if (captionsExist) void (l.srt ? saveCaptions(l.path, true) : run(l.path, l.replace, l.credits, true, l.replaceChapters || namesChapters(captionsExist.names, l.path)));
-                    else void run(replacing!, true, l.credits, l.replaceCaptions, l.replaceChapters);
+                    if (creditsExist) void run(l.path, l.replace, true, l.replaceCaptions, l.replaceChapters, undefined, l.what);
+                    else if (captionsExist)
+                      void (l.srt ? saveCaptions(l.path, true) : run(l.path, l.replace, l.credits, true, l.replaceChapters || namesChapters(captionsExist.names, l.path), undefined, l.what));
+                    else void run(replacing!, true, l.credits, l.replaceCaptions, l.replaceChapters, undefined, l.what);
                   }}
                 >
                   Replace
@@ -931,7 +934,10 @@ export function ExportDialog() {
                     data-autofocus
                     disabled={!!exportBlocked}
                     disabledReason={exportBlocked ?? undefined}
-                    onClick={() => run(last.current!.path, last.current!.replace, last.current!.credits, last.current!.replaceCaptions, last.current!.replaceChapters)}
+                    onClick={() => {
+                      const l = last.current!;
+                      void run(l.path, l.replace, l.credits, l.replaceCaptions, l.replaceChapters, undefined, l.what);
+                    }}
                   >
                     Retry
                   </Button>
