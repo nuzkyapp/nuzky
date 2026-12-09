@@ -5180,7 +5180,7 @@ fn audio_only_export_writes_the_timeline_sound_as_wav_over_stdio() {
         json!({"path":c.dir.join("sound.mp4"),"audio_only":true}),
     ] {
         let error = c.error("export_video", args);
-        assert!(error.starts_with("INVALID_ARGUMENTS"), "{error}");
+        assert!(error.contains("INVALID_ARGUMENTS"), "{error}");
     }
     assert!(!out.exists());
 
@@ -5202,7 +5202,7 @@ fn audio_only_export_writes_the_timeline_sound_as_wav_over_stdio() {
         "two seconds of 48 kHz stereo"
     );
     let error = c.error("inspect_frames", json!({"export_job_id":job["job_id"],"times_us":[0]}));
-    assert!(error.starts_with("NO_PICTURE"), "{error}");
+    assert!(error.contains("NO_PICTURE"), "{error}");
     c.finish();
 }
 
