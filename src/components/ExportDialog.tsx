@@ -90,10 +90,13 @@ const fileName = (path: string) => path.split(/[\\/]/).pop() || path;
 /** The project's name as a file name. */
 const safeName = (name: string) => name.replace(/[\\/:*?"<>|]+/g, "-").trim() || "Nuzky export";
 
-/** Whether a clip with sound plays on an unmuted track above zero volume, as the engine's `heard_clips` asks. */
+/** Whether a clip with sound plays inside the timeline on an unmuted track above zero volume, as the engine's `heard_clips` asks. */
 function heard(project: Project) {
+  const end = projectDuration(project);
   const withSound = new Set(project.assets.filter((a) => a.hasAudio && a.kind !== "image").map((a) => a.id));
-  return project.tracks.some((t) => !t.muted && t.kind !== "text" && t.clips.some((c) => c.content.type === "media" && c.content.volume > 0 && withSound.has(c.content.assetId)));
+  const plays = (c: Project["tracks"][number]["clips"][number]) =>
+    c.content.type === "media" && c.content.volume > 0 && withSound.has(c.content.assetId) && c.startUs < end && c.startUs + c.durationUs > 0;
+  return project.tracks.some((t) => !t.muted && t.kind !== "text" && t.clips.some(plays));
 }
 
 export function formatBytes(b: number) {

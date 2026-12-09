@@ -576,7 +576,7 @@ pub fn start_export(
                 notes.push(nuzky_engine::plugin_effects::exported_without(without, &issues));
             }
             let luts = nuzky_engine::color::missing_luts(&project, nuzky_engine::color::luts_dir().as_deref());
-            if result.is_ok() && !luts.is_empty() {
+            if result.is_ok() && !options.audio_only && !luts.is_empty() {
                 notes.push(nuzky_engine::color::exported_without_luts(&luts));
             }
             if !notes.is_empty() {
