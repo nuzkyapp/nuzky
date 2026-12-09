@@ -328,6 +328,114 @@ fn export_writes_the_credits_of_cc_by_sounds_beside_the_video() {
     std::fs::remove_dir_all(d).unwrap();
 }
 
+/// The sound alone is the timeline as it plays: a WAV of 24-bit PCM at 48 kHz stereo exactly as long as the timeline,
+/// with the cut, each clip's volume and Match loudness, the music under it and nothing of a muted track.
+#[test]
+fn audio_only_export_is_the_timeline_sound_with_its_edits() {
+    if !available() {
+        return;
+    }
+    let d = dir(&format!("audio-only-{}", nuzky_engine::edit::new_id()));
+    // A voice whose first second is 440 Hz and second 660 Hz, so the cut shows in what plays after it.
+    let voice = d.join("voice.wav");
+    ff(
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=f=440:r=48000:d=1",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=f=660:r=48000:d=1",
+            "-filter_complex",
+            "[0][1]concat=n=2:v=0:a=1",
+            "-c:a",
+            "pcm_s16le",
+        ],
+        &voice,
+    );
+    let (music, muted) = (d.join("music.wav"), d.join("muted.wav"));
+    ff(&["-f", "lavfi", "-i", "sine=f=880:r=48000:d=2", "-c:a", "pcm_s16le"], &music);
+    ff(&["-f", "lavfi", "-i", "sine=f=220:r=48000:d=2", "-c:a", "pcm_s16le"], &muted);
+    let mut p = Project::new("audio only");
+    p.canvas.width = 64;
+    p.canvas.height = 64;
+    for (id, path) in [("voice", &voice), ("music", &music), ("muted", &muted)] {
+        p.assets.push(probe(path, id.into()).unwrap());
+    }
+    let audio_track = |id: &str, clips: Vec<Clip>| {
+        let mut track = p.tracks[0].clone();
+        (track.id, track.kind, track.clips) = (id.into(), TrackKind::Audio, clips);
+        track
+    };
+    let mut first = clip("first", "voice", 0, 600_000);
+    let mut second = clip("second", "voice", 600_000, 400_000);
+    let mut under = clip("under", "music", 0, 1_000_000);
+    if let ClipContent::Media { volume, .. } = &mut first.content {
+        *volume = 0.5;
+    }
+    // 0.6 s to 1.2 s of the voice is cut out; the rest plays at -16 LUFS.
+    if let ClipContent::Media { source_in_us, normalize, .. } = &mut second.content {
+        (*source_in_us, *normalize) = (1_200_000, true);
+    }
+    if let ClipContent::Media { volume, .. } = &mut under.content {
+        *volume = 0.25;
+    }
+    let mut silent = audio_track("muted", vec![clip("unheard", "muted", 0, 1_000_000)]);
+    silent.muted = true;
+    let tracks = [audio_track("voice", vec![first, second]), audio_track("music", vec![under]), silent];
+    p.tracks = tracks.into();
+    assert_eq!(p.duration_us(), 1_000_000);
+
+    let (out, cache) = (d.join("sound.wav"), d.join("cache"));
+    let audio = ExportOptions { audio_only: true, ..options() };
+    export(&p, &cache, &out, &audio, &AtomicBool::new(false), |_| {}).unwrap();
+    let j = info(&out);
+    let stream = &j["streams"][0];
+    assert_eq!(j["format"]["format_name"], "wav", "{j}");
+    assert_eq!(
+        (stream["codec_name"].as_str(), stream["sample_rate"].as_str()),
+        (Some("pcm_s24le"), Some("48000")),
+        "{j}"
+    );
+    assert_eq!(stream["channels"], 2, "{j}");
+    let sound = run(Command::new("ffmpeg").args(["-v", "error", "-i"]).arg(&out).args(["-f", "f32le", "-"])).stdout;
+    let sound: Vec<f32> = sound.as_chunks::<4>().0.iter().map(|&b| f32::from_le_bytes(b)).collect();
+    assert_eq!(sound.len(), 48_000 * 2, "exactly the timeline's second of stereo samples");
+
+    // Sample for sample what the preview plays, to 24 bits.
+    let mut playback = vec![0.0; sound.len()];
+    nuzky_engine::audio::Mixer::new(cache.clone()).mix(&p, 0, &mut playback);
+    let worst = sound.iter().zip(&playback).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+    assert!(worst < 1e-6, "the file differs from playback by {worst}");
+
+    // Amplitude of a tone in the left channel over a quarter of a second from `at`, which holds whole periods of it.
+    let tone = |hz: f64, at: f64| {
+        let start = (at * 48_000.0) as usize;
+        let (mut re, mut im) = (0.0, 0.0);
+        for n in 0..12_000 {
+            let a = std::f64::consts::TAU * hz * n as f64 / 48_000.0;
+            re += f64::from(sound[(start + n) * 2]) * a.cos();
+            im += f64::from(sound[(start + n) * 2]) * a.sin();
+        }
+        2.0 * (re * re + im * im).sqrt() / 12_000.0
+    };
+    // FFmpeg's sine is 1/8 of full scale.
+    let near = |got: f64, want: f64| (got - want).abs() < want * 0.05 + 1e-4;
+    let before_cut = [tone(440.0, 0.1), tone(880.0, 0.1), tone(660.0, 0.1), tone(220.0, 0.1)];
+    assert!(near(before_cut[0], 0.0625) && near(before_cut[1], 0.03125), "volumes 0.5 and 0.25: {before_cut:?}");
+    assert!(before_cut[2] < 1e-3 && before_cut[3] < 1e-3, "no 660 Hz before the cut, no muted track: {before_cut:?}");
+    let after_cut = [tone(660.0, 0.7), tone(880.0, 0.7), tone(440.0, 0.7), tone(220.0, 0.7)];
+    assert!(after_cut[0] > 0.125 * 1.2, "Match loudness raises the voice towards -16 LUFS: {after_cut:?}");
+    assert!(near(after_cut[1], 0.03125), "the music plays on under the cut: {after_cut:?}");
+    assert!(after_cut[2] < 1e-3 && after_cut[3] < 1e-3, "the cut 440 Hz and the muted track stay out: {after_cut:?}");
+    assert!(
+        std::fs::read_dir(&d).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().starts_with(".nuzky-part"))
+    );
+    std::fs::remove_dir_all(d).unwrap();
+}
+
 fn reels() -> ExportOptions {
     ExportOptions { delivery: Some(Delivery::Reels), replace_existing: true, ..ExportOptions::default() }
 }

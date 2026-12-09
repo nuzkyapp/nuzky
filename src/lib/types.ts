@@ -1093,6 +1093,10 @@ export type ExportRequest = {
    * HDR: 10-bit HEVC in HLG, keeping the light of HDR footage (`ExportOptions::hdr`).
    */
   hdr: boolean,
+  /**
+   * Only the sound, as a WAV (`ExportOptions::audio_only`); the picture settings are not used.
+   */
+  audioOnly: boolean,
 };
 
 /**

@@ -654,6 +654,10 @@ pub struct Export {
     /// Also write the chapters list beside the video as <name>.chapters.txt, timed on this file.
     #[serde(default)]
     pub chapters: bool,
+    /// true writes only the sound, as the timeline plays it, to a path ending in .wav: 24-bit PCM, 48 kHz stereo,
+    /// exactly as long as the timeline. Takes no preset, resolution, fps, quality, hdr or chapters.
+    #[serde(default)]
+    pub audio_only: bool,
 }
 
 #[derive(Deserialize, JsonSchema)]

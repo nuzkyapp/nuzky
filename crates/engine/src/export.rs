@@ -1,5 +1,5 @@
 //! MP4 export: the preview renderer at canvas resolution, H.264 + AAC, or for HDR 10-bit HEVC in HLG + AAC. A delivery
-//! preset fixes the format a platform expects and levels the sound to its loudness.
+//! preset fixes the format a platform expects and levels the sound to its loudness. The sound alone goes out as WAV.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -137,6 +137,9 @@ pub struct ExportOptions {
     /// HDR: 10-bit HEVC in HLG BT.2020, as iPhones record HDR, keeping the light and colour of HDR footage. The video
     /// needs HDR footage (`hdr_footage`) and FFmpeg the libx265 encoder.
     pub hdr: bool,
+    /// Only the sound, as the timeline plays it, in a WAV of 24-bit PCM at 48 kHz stereo as long as the timeline. Takes
+    /// no delivery preset or HDR; the size, frame rate and quality are not used.
+    pub audio_only: bool,
 }
 
 impl Default for ExportOptions {
@@ -156,6 +159,7 @@ impl Default for ExportOptions {
             fps: None,
             delivery: None,
             hdr: false,
+            audio_only: false,
         }
     }
 }
@@ -217,11 +221,17 @@ pub fn export(
         bail!("OUTPUT_EXISTS: {} already exists; choose a new export path", path.display());
     }
     prepare_sound(project, cache_dir, cancel)?;
-    // A clip with a background needs its person outlines made first (`nuzky_vision::matte::prepare`).
-    crate::matte::check(cache_dir, project)?;
-    let measured = write_beside(out, options.replace_existing, cancel, |tmp| {
-        encode(project, cache_dir, tmp, options, cancel, &mut progress, duration)
-    })?;
+    let measured = if options.audio_only {
+        write_beside_as(out, "wav", options.replace_existing, cancel, |tmp| {
+            write_sound(project, cache_dir, tmp, cancel, &mut progress, duration)
+        })?
+    } else {
+        // A clip with a background needs its person outlines made first (`nuzky_vision::matte::prepare`).
+        crate::matte::check(cache_dir, project)?;
+        write_beside(out, options.replace_existing, cancel, |tmp| {
+            encode(project, cache_dir, tmp, options, cancel, &mut progress, duration)
+        })?
+    };
     if let Some(text) = credits {
         write_text(&text, &credits_out, options.replace_credits).with_context(|| {
             format!("The video is saved, but its credits could not be written to {}", credits_out.display())
@@ -269,8 +279,19 @@ pub(crate) fn write_beside<T>(
     cancel: &AtomicBool,
     write: impl FnOnce(&Path) -> Result<T>,
 ) -> Result<T> {
+    write_beside_as(out, "mp4", replace_existing, cancel, write)
+}
+
+/// `write_beside` for a file of another kind, which the temporary file's extension `ext` names.
+fn write_beside_as<T>(
+    out: &Path,
+    ext: &str,
+    replace_existing: bool,
+    cancel: &AtomicBool,
+    write: impl FnOnce(&Path) -> Result<T>,
+) -> Result<T> {
     let tmp = loop {
-        let path = out.with_file_name(format!(".nuzky-part-{}.mp4", uuid::Uuid::new_v4()));
+        let path = out.with_file_name(format!(".nuzky-part-{}.{ext}", uuid::Uuid::new_v4()));
         match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
             Ok(_) => break path,
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -327,6 +348,12 @@ pub(crate) fn check_cancel(cancel: &AtomicBool) -> Result<()> {
 
 /// Refuses a delivery preset the project cannot meet, or HDR without HDR footage or its encoder, before any work starts.
 pub fn check_options(project: &Project, options: &ExportOptions) -> Result<()> {
+    if options.audio_only {
+        if options.hdr || options.delivery.is_some() {
+            bail!("The sound alone exports without a preset or HDR");
+        }
+        return Ok(());
+    }
     if options.hdr {
         check_hdr(project)?;
     }
@@ -577,6 +604,79 @@ fn encode(
     overlap(total_frames, cancel, render, write)?;
     mp4.finish()?;
     Ok(Measured { drawn_without: renderer.effects_drawn_without().to_vec(), ..watch.finish() })
+}
+
+/// The timeline's sound alone, mixed as it plays, into a WAV of 24-bit PCM at 48 kHz stereo with exactly as many
+/// samples as the timeline lasts. Louder than full scale is clipped, as the speakers clip it in the preview.
+fn write_sound(
+    project: &Project,
+    cache_dir: &Path,
+    out: &Path,
+    cancel: &AtomicBool,
+    progress: &mut impl FnMut(ExportProgress),
+    duration: i64,
+) -> Result<Measured> {
+    let total = crate::audio::us_to_samples(duration);
+    let mut octx = ff::format::output_as(out, "wav").with_context(|| format!("Cannot create {}", out.display()))?;
+    let codec = ff::encoder::find(ff::codec::Id::PCM_S24LE).ok_or_else(|| anyhow!("No 24-bit PCM encoder"))?;
+    let packed = ff::format::Sample::I32(ff::format::sample::Type::Packed);
+    let mut enc = ff::codec::context::Context::new_with_codec(codec).encoder().audio()?;
+    enc.set_rate(SAMPLE_RATE as i32);
+    enc.set_channel_layout(ff::ChannelLayout::STEREO);
+    enc.set_format(packed);
+    enc.set_time_base((1, SAMPLE_RATE as i32));
+    let mut enc = enc.open_with(ff::Dictionary::new()).context("Opening the PCM encoder failed")?;
+    let index = {
+        let mut st = octx.add_stream(codec)?;
+        st.set_parameters(&enc);
+        st.set_time_base((1, SAMPLE_RATE as i32));
+        st.index()
+    };
+    // RF64 once the file outgrows the 4 GB a WAV can say, after about four hours.
+    let mut header = ff::Dictionary::new();
+    header.set("rf64", "auto");
+    octx.write_header_with(header)?;
+    let drain = |enc: &mut ff::encoder::Audio, octx: &mut ff::format::context::Output| -> Result<()> {
+        let to = octx.stream(index).unwrap().time_base();
+        let mut packet = ff::Packet::empty();
+        while enc.receive_packet(&mut packet).is_ok() {
+            packet.set_stream(index);
+            packet.rescale_ts((1, SAMPLE_RATE as i32), to);
+            packet.write_interleaved(octx)?;
+        }
+        Ok(())
+    };
+    let mut mixer = Mixer::new(cache_dir.to_path_buf());
+    let mut watch = Watch::new(project.canvas.fps, duration);
+    let mut mix = vec![0f32; MEASURE_CHUNK * CHANNELS];
+    let to_24_bits = |s: f32| ((s.clamp(-1.0, 1.0) * 8_388_607.0).round() as i32) << 8;
+    let mut pos = 0;
+    while pos < total {
+        check_cancel(cancel)?;
+        let frames = MEASURE_CHUNK.min((total - pos) as usize);
+        let mix = &mut mix[..frames * CHANNELS];
+        mixer.mix(project, pos, mix);
+        watch.sound(pos, mix);
+        let mut frame = frame::Audio::new(packed, frames, ff::ChannelLayout::STEREO);
+        frame.set_rate(SAMPLE_RATE);
+        for (out, [l, r]) in frame.plane_mut::<(i32, i32)>(0).iter_mut().zip(mix.as_chunks::<CHANNELS>().0) {
+            *out = (to_24_bits(*l), to_24_bits(*r));
+        }
+        frame.set_pts(Some(pos));
+        enc.send_frame(&frame)?;
+        drain(&mut enc, &mut octx)?;
+        pos += frames as i64;
+        progress(ExportProgress {
+            phase: ExportPhase::Rendering,
+            frame: 0,
+            total_frames: 0,
+            fraction: pos as f32 / total as f32,
+        });
+    }
+    enc.send_eof()?;
+    drain(&mut enc, &mut octx)?;
+    octx.write_trailer()?;
+    Ok(watch.finish())
 }
 
 /// Makes items `0..count` in order and hands each to `write` on another thread, so making the next one overlaps

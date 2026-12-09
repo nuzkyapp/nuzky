@@ -478,6 +478,9 @@ pub struct ExportRequest {
     /// HDR: 10-bit HEVC in HLG, keeping the light of HDR footage (`ExportOptions::hdr`).
     #[serde(default)]
     pub hdr: bool,
+    /// Only the sound, as a WAV (`ExportOptions::audio_only`); the picture settings are not used.
+    #[serde(default)]
+    pub audio_only: bool,
 }
 
 impl ExportRequest {
@@ -489,6 +492,7 @@ impl ExportRequest {
             fps: Some(self.fps),
             delivery: self.preset,
             hdr: self.hdr,
+            audio_only: self.audio_only,
             ..ExportOptions::default()
         }
     }
@@ -553,9 +557,11 @@ pub fn start_export(
             let mut rep = Reporter::new(&app, &job_id, "export", format!("Exporting {name}"));
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 // Clips with a background need the person found in every frame they show first.
-                nuzky_vision::matte::prepare(&project, &cache, &models_dir(), &cancel, &mut |p| {
-                    rep.progress(p, Some("Finding the person"));
-                })?;
+                if !options.audio_only {
+                    nuzky_vision::matte::prepare(&project, &cache, &models_dir(), &cancel, &mut |p| {
+                        rep.progress(p, Some("Finding the person"));
+                    })?;
+                }
                 export(&project, &cache, &out, &options, &cancel, |p| {
                     rep.progress(p.fraction, Some(p.phase.label()));
                 })

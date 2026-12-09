@@ -5163,6 +5163,49 @@ fn an_export_is_checked_for_black_frozen_and_silent_stretches_over_stdio() {
     c.finish();
 }
 
+/// export_video audio_only writes the timeline's sound alone, a WAV as long as the timeline whose check looks only for
+/// silence; a .wav path needs it, it takes no picture settings, and inspect_frames has no picture of it to show.
+#[test]
+fn audio_only_export_writes_the_timeline_sound_as_wav_over_stdio() {
+    let mut c = Client::new(true);
+    let a = tone_video(&c, "a.mov", 2, 0, 440, 2);
+    let run = c.call("begin_run", json!({"label":"place"}))["run_id"].clone();
+    let ids = c.call("import_media", json!({"run_id":run,"paths":[a]}))["asset_ids"].clone();
+    c.call("apply_edits", json!({"run_id":run,"request_id":"place","edits":[{"type":"addClip","assetId":ids[0]}]}));
+    c.call("end_run", json!({"run_id":run,"action":"keep"}));
+    let out = c.dir.join("sound.wav");
+    for args in [
+        json!({"path":out,"resolution":360,"fps":30}),
+        json!({"path":out,"audio_only":true,"preset":"reels"}),
+        json!({"path":c.dir.join("sound.mp4"),"audio_only":true}),
+    ] {
+        let error = c.error("export_video", args);
+        assert!(error.starts_with("INVALID_ARGUMENTS"), "{error}");
+    }
+    assert!(!out.exists());
+
+    let job = c.call("export_video", json!({"path":out,"audio_only":true}));
+    let done = wait_job(&mut c, &job, Duration::from_secs(120), |_| false);
+    assert_eq!(done["status"], "done", "{done}");
+    let result = &done["result"];
+    assert_eq!((&result["audio_only"], &result["duration_us"]), (&json!(true), &json!(2_000_000)), "{done}");
+    assert_eq!((&result["check"]["findings"], &result["check"]["frame_time_us"]), (&json!([]), &json!([])), "{done}");
+    let probe = Command::new("ffprobe")
+        .args(["-v", "error", "-show_entries", "stream=codec_name,sample_rate,channels,duration_ts", "-of", "json"])
+        .arg(&out)
+        .output()
+        .unwrap();
+    let probe: Value = serde_json::from_slice(&probe.stdout).unwrap();
+    assert_eq!(
+        probe["streams"],
+        json!([{"codec_name":"pcm_s24le","sample_rate":"48000","channels":2,"duration_ts":96_000}]),
+        "two seconds of 48 kHz stereo"
+    );
+    let error = c.error("inspect_frames", json!({"export_job_id":job["job_id"],"times_us":[0]}));
+    assert!(error.starts_with("NO_PICTURE"), "{error}");
+    c.finish();
+}
+
 /// Stopping an export while it renders stops it within seconds; stopping it while the finished file is checked
 /// leaves the export done, with a check that says it did not complete.
 #[test]

@@ -12,7 +12,7 @@ import { CoverExport } from "./cover/CoverExport";
 import { LogsButton } from "./Feedback";
 import { FormatShape } from "./home/Home";
 import { US, formatTime } from "../lib/time";
-import type { Canvas, Delivery, ExportRequest, RecapInfo } from "../lib/types";
+import type { Canvas, Delivery, ExportRequest, Project, RecapInfo } from "../lib/types";
 import { Button, Checkbox, IconButton, Menu, type MenuEntry, Notice, ProgressBar, Segmented, trapTab } from "./ui";
 
 export const RESOLUTIONS = [
@@ -33,6 +33,9 @@ const HDR_BITS = 0.5;
 const STORAGE_KEY = "nuzky.export";
 const NO_CAPTIONS = "No captions yet. Make them in the Captions tab first.";
 const NO_CHAPTERS = "No chapters yet. Suggest them in the Transcript tab first.";
+const NO_SOUND = "Nothing on the timeline makes a sound. Unmute a track or add a clip with sound.";
+/** The sound alone: 24-bit PCM at 48 kHz stereo, as `write_sound` in the engine's export.rs writes it. */
+const WAV_BYTES_PER_SECOND = 48_000 * 2 * 3;
 
 /** Whether the files a question named ("reel.srt and reel.chapters.txt") end with the chapters file of `video`. */
 const namesChapters = (names: string, video: string) => {
@@ -87,6 +90,12 @@ const fileName = (path: string) => path.split(/[\\/]/).pop() || path;
 /** The project's name as a file name. */
 const safeName = (name: string) => name.replace(/[\\/:*?"<>|]+/g, "-").trim() || "Nuzky export";
 
+/** Whether a clip with sound plays on an unmuted track above zero volume, as the engine's `heard_clips` asks. */
+function heard(project: Project) {
+  const withSound = new Set(project.assets.filter((a) => a.hasAudio && a.kind !== "image").map((a) => a.id));
+  return project.tracks.some((t) => !t.muted && t.kind !== "text" && t.clips.some((c) => c.content.type === "media" && c.content.volume > 0 && withSound.has(c.content.assetId)));
+}
+
 export function formatBytes(b: number) {
   if (b >= 1e9) return `${(b / 1e9).toFixed(1)} GB`;
   return `${Math.max(1, Math.round(b / 1e6))} MB`;
@@ -121,6 +130,7 @@ export function loadOptions(canvas: Canvas, asked: Delivery | null): ExportReque
     srt: false,
     chapters: false,
     hdr: false,
+    audioOnly: false,
   };
   try {
     const saved = savedOptions();
@@ -196,8 +206,8 @@ export function ExportDialog() {
   const jobId = useEditor((s) => s.exportJobId);
   const job = useEditor((s) => (s.exportJobId ? s.jobs[s.exportJobId] : undefined));
   const [options, setOptions] = useState<ExportRequest | null>(null);
-  /** The video, the cover or a recap: in the cover editor the dialog opens on the cover. */
-  const [what, setWhat] = useState<"video" | "cover" | "recap">("video");
+  /** The video, its sound alone, the cover or a recap: in the cover editor the dialog opens on the cover. */
+  const [what, setWhat] = useState<"video" | "audio" | "cover" | "recap">("video");
   const askedRecap = useEditor((s) => s.exportRecap);
   /** The AI run the recap shows, or null for everything cut since the import. */
   const [recapRun, setRecapRun] = useState<string | null>(null);
@@ -221,8 +231,11 @@ export function ExportDialog() {
   const chapterList = useChapterList();
   /** The .srt files Export .srt only saved. */
   const [savedCaptions, setSavedCaptions] = useState<string[] | null>(null);
-  /** `srt`: Export .srt only, which saves the captions alone. `captions`: the .srt files going beside the video, `chapters` the chapters file. */
-  const last = useRef<{ srt: boolean; path: string; replace: boolean; credits: boolean; captions: string[]; chapters: boolean; replaceCaptions: boolean; replaceChapters: boolean } | null>(null);
+  /**
+   * `what` the export `job` writes, once it started. `srt`: Export .srt only, which saves the captions alone. `captions`: the .srt files
+   * going beside the video, `chapters` the chapters file.
+   */
+  const last = useRef<{ what: "video" | "audio" | "recap"; job?: string | null; srt: boolean; path: string; replace: boolean; credits: boolean; captions: string[]; chapters: boolean; replaceCaptions: boolean; replaceChapters: boolean } | null>(null);
   const startedAt = useRef(0);
   const dialog = useRef<HTMLDivElement>(null);
   const [presetMenu, setPresetMenu] = useState<{ x: number; y: number; width: number; keyboard: boolean } | null>(null);
@@ -239,7 +252,9 @@ export function ExportDialog() {
       setOptions({ ...loadOptions(snap.project.canvas, exportPreset), srt: saved?.srt === true, chapters: saved?.chapters === true, hdr: saved?.hdr === true });
     }
     if (open && exportPreset) useEditor.setState({ exportPreset: null });
-    if (open) setWhat(useCover.getState().open ? "cover" : "video");
+    // Reopened on an export it started, the dialog shows what that export writes, so Retry writes the same.
+    const { exportJobId } = useEditor.getState();
+    if (open) setWhat(useCover.getState().open ? "cover" : exportJobId && last.current?.job === exportJobId ? last.current.what : "video");
   }, [open]);
 
   // A run card's Export recap opens the dialog on the recap of its run.
@@ -420,17 +435,21 @@ export function ExportDialog() {
    */
   const run = async (path: string, replace: boolean, credits = false, replaceCaptions = false, replaceChapters = false, epoch = currentEpoch()) => {
     reset();
+    if (what === "cover") return;
     const srt = what === "video" && options.srt && captionNames.length > 0;
     const chapters = what === "video" && options.chapters && !noChapters;
-    last.current = { srt: false, path, replace, credits, captions: [], chapters, replaceCaptions, replaceChapters };
+    const started = { what, srt: false, path, replace, credits, captions: [] as string[], chapters, replaceCaptions, replaceChapters, job: null as string | null };
+    last.current = started;
     try {
       if (what === "recap") {
         startedAt.current = Date.now();
         useEditor.setState({ exportJobId: await api.startRecap(path, recapRun, endCard, epoch, replace) });
       } else {
-        if (srt) last.current.captions = (await api.captionFiles(path)).map(fileName);
-        if (await exportVideo(path, { ...options, srt, chapters, hdr }, epoch, replace, credits, replaceCaptions, replaceChapters)) startedAt.current = Date.now();
+        if (srt) started.captions = (await api.captionFiles(path)).map(fileName);
+        const request = what === "audio" ? { ...options, preset: null, srt: false, chapters: false, hdr: false, audioOnly: true } : { ...options, srt, chapters, hdr };
+        if (await exportVideo(path, request, epoch, replace, credits, replaceCaptions, replaceChapters)) startedAt.current = Date.now();
       }
+      started.job = useEditor.getState().exportJobId;
     } catch (e) {
       failedWith(e, path);
     }
@@ -440,7 +459,7 @@ export function ExportDialog() {
   const saveCaptions = async (path: string, replace: boolean, epoch = currentEpoch()) => {
     reset();
     useEditor.setState({ exportJobId: null });
-    last.current = { srt: true, path, replace, credits: false, captions: [], chapters: false, replaceCaptions: replace, replaceChapters: false };
+    last.current = { what: "video", srt: true, path, replace, credits: false, captions: [], chapters: false, replaceCaptions: replace, replaceChapters: false };
     try {
       setSavedCaptions(await api.exportCaptions(path, replace, epoch));
     } catch (e) {
@@ -450,11 +469,12 @@ export function ExportDialog() {
 
   const pickAndRun = async () => {
     const epoch = currentEpoch();
-    const name = what === "recap" ? `${safeName(project.name)} recap.mp4` : `${safeName(project.name)}.mp4`;
-    const picked = await askExportPath(name, [{ name: "MP4 video", extensions: ["mp4"] }]);
+    const ext = what === "audio" ? "wav" : "mp4";
+    const name = what === "recap" ? `${safeName(project.name)} recap.mp4` : `${safeName(project.name)}.${ext}`;
+    const picked = await askExportPath(name, [what === "audio" ? { name: "WAV audio", extensions: ["wav"] } : { name: "MP4 video", extensions: ["mp4"] }]);
     if (!picked) return;
-    const path = picked.endsWith(".mp4") ? picked : `${picked}.mp4`;
-    // The save dialog asked before replacing the name it returned, not one with ".mp4" added.
+    const path = picked.endsWith(`.${ext}`) ? picked : `${picked}.${ext}`;
+    // The save dialog asked before replacing the name it returned, not one with the extension added.
     await run(path, path === picked, false, false, false, epoch);
   };
 
@@ -489,7 +509,7 @@ export function ExportDialog() {
         : info.cuts === 0
           ? "Nothing was cut out, so a recap has nothing to show."
           : null;
-  const exportBlocked = what === "recap" ? recapBlocked : blocked;
+  const exportBlocked = what === "recap" ? recapBlocked : what === "audio" ? (heard(project) ? null : NO_SOUND) : blocked;
   const runLabel = (r: { label: string; atMs: number }) =>
     `${r.label} · ${new Date(r.atMs).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
   const shownRun = runs.find((r) => r.runId === recapRun);
@@ -515,14 +535,16 @@ export function ExportDialog() {
         <div className="mb-5 flex items-start justify-between gap-3">
           <div className="flex min-w-0 flex-col gap-1">
             <h2 id="export-title" className="text-[17px] font-semibold leading-[22px] tracking-[-0.025em]">
-              {what === "video" ? "Export video" : what === "recap" ? "Export recap" : "Export cover"}
+              {what === "video" ? "Export video" : what === "audio" ? "Export audio" : what === "recap" ? "Export recap" : "Export cover"}
             </h2>
             <p className="tabular text-[12px] text-muted">
               {what === "video"
                 ? `MP4 · ${hdr ? "HEVC HDR" : "H.264"} + AAC · ${formatLabel(project.canvas.width, project.canvas.height)} · ${size.w}×${size.h} · ${formatTime(duration)}`
-                : what === "recap"
-                  ? "MP4 · H.264 + AAC · 9:16"
-                  : coverFacts}
+                : what === "audio"
+                  ? `WAV · 24-bit · 48 kHz stereo · ${formatTime(duration)}`
+                  : what === "recap"
+                    ? "MP4 · H.264 + AAC · 9:16"
+                    : coverFacts}
             </p>
           </div>
           <IconButton label={running || before ? "Hide (export keeps running)" : "Close"} round className="-mr-2 -mt-1" onClick={close}>
@@ -538,6 +560,7 @@ export function ExportDialog() {
             onChange={setWhat}
             options={[
               { id: "video", label: "Video" },
+              { id: "audio", label: "Audio", title: "The sound alone, as a WAV file" },
               { id: "cover", label: "Cover" },
               { id: "recap", label: "Recap", title: "A short vertical video of how the video was cut" },
             ]}
@@ -549,7 +572,15 @@ export function ExportDialog() {
         ) : (
         <>
         <div className="flex flex-col gap-4">
-          {what === "recap" ? (
+          {what === "audio" ? (
+            exportBlocked &&
+            !settingsLocked && (
+              <p className="flex items-start gap-1.5 text-[12px] text-fg" role="alert">
+                <AlertTriangle size={14} className="mt-px shrink-0 text-warn" />
+                {exportBlocked}
+              </p>
+            )
+          ) : what === "recap" ? (
             <fieldset disabled={settingsLocked} className="min-w-0 disabled:opacity-50">
               <div className="grid grid-cols-[104px_minmax(0,1fr)] items-center gap-x-3.5 gap-y-3">
                 <span className="text-right text-[13px] text-muted">Shows</span>
@@ -725,7 +756,7 @@ export function ExportDialog() {
           </fieldset>
           )}
 
-          {report && what === "video" && <PassNotes report={report} />}
+          {report && (what === "video" || what === "audio") && <PassNotes report={report} />}
           {before && (
             <div className="flex flex-col gap-2" role="status">
               <div className="flex justify-between gap-3 text-[12px]">
@@ -743,7 +774,7 @@ export function ExportDialog() {
               <p className="text-[12px] text-muted">The export starts when it's done.</p>
             </div>
           )}
-          {report?.cancelled && !before && !job && what === "video" && <p className="text-[12px] text-muted">Export cancelled. No file was written.</p>}
+          {report?.cancelled && !before && !job && (what === "video" || what === "audio") && <p className="text-[12px] text-muted">Export cancelled. No file was written.</p>}
           {job && running && (
             <div className="flex flex-col gap-2" role="status">
               <div className="flex justify-between text-[12px]">
@@ -808,6 +839,10 @@ export function ExportDialog() {
                   <span className="font-semibold text-fg">{(info.durationUs / US).toFixed(1)} s</span> · 1080×1920
                 </>
               )}
+            </span>
+          ) : what === "audio" ? (
+            <span className={`tabular min-w-0 text-[13px] font-semibold text-fg ${before ? "invisible" : settingsLocked ? "opacity-50" : ""}`}>
+              {formatBytes((WAV_BYTES_PER_SECOND * duration) / US)}
             </span>
           ) : (
             <span className={`tabular min-w-0 text-[13px] text-muted ${before ? "invisible" : settingsLocked ? "opacity-50" : ""}`} title="Estimate; scenes with a lot of motion come out larger">
