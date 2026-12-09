@@ -12,7 +12,7 @@ import { CoverExport } from "./cover/CoverExport";
 import { LogsButton } from "./Feedback";
 import { FormatShape } from "./home/Home";
 import { US, formatTime } from "../lib/time";
-import type { Canvas, Delivery, ExportRequest, Project, RecapInfo } from "../lib/types";
+import type { AudioLoudness, Canvas, Delivery, ExportRequest, Project, RecapInfo } from "../lib/types";
 import { Button, Checkbox, IconButton, Menu, type MenuEntry, Notice, ProgressBar, Segmented, trapTab } from "./ui";
 
 export const RESOLUTIONS = [
@@ -34,8 +34,36 @@ const STORAGE_KEY = "nuzky.export";
 const NO_CAPTIONS = "No captions yet. Make them in the Captions tab first.";
 const NO_CHAPTERS = "No chapters yet. Suggest them in the Transcript tab first.";
 const NO_SOUND = "Nothing on the timeline makes a sound. Unmute a track or add a clip with sound.";
-/** The sound alone: 24-bit PCM at 48 kHz stereo, as `write_sound` in the engine's export.rs writes it. */
-const WAV_BYTES_PER_SECOND = 48_000 * 2 * 3;
+/**
+ * The files the sound alone goes into, as `AudioFormat` in the engine's export.rs writes them, named by the extension.
+ * `bytesPerSecond` is exact for WAV; FLAC keeps about 60 % of it for speech and music, M4A and MP3 are 192 kbps.
+ */
+const AUDIO_FORMATS = [
+  { id: "wav", label: "WAV", facts: "WAV · 24-bit · 48 kHz stereo", file: "WAV audio", bytesPerSecond: 48_000 * 2 * 3, exact: true },
+  { id: "flac", label: "FLAC", facts: "FLAC · 24-bit · 48 kHz stereo", file: "FLAC audio", bytesPerSecond: 48_000 * 2 * 3 * 0.6, exact: false },
+  { id: "m4a", label: "M4A", facts: "M4A · AAC 192 kbps · 48 kHz stereo", file: "M4A audio", bytesPerSecond: 192_000 / 8, exact: false },
+  { id: "mp3", label: "MP3", facts: "MP3 · 192 kbps · 48 kHz stereo", file: "MP3 audio", bytesPerSecond: 192_000 / 8, exact: false },
+] as const;
+type AudioFormat = (typeof AUDIO_FORMATS)[number]["id"];
+const LOUDNESS: { id: AudioLoudness; label: string; title?: string }[] = [
+  { id: "project", label: "As in project" },
+  { id: "podcast", label: "Podcast −16", title: "Levelled to −16 LUFS, as podcast apps expect" },
+  { id: "social", label: "Social −14", title: "Levelled to −14 LUFS, where YouTube, Instagram and TikTok play" },
+];
+const AUDIO_KEY = "nuzky.export.audio";
+
+/** The format and loudness the last export of the sound alone used. */
+function savedAudio(): { format: AudioFormat; loudness: AudioLoudness } {
+  try {
+    const saved = JSON.parse(localStorage.getItem(AUDIO_KEY) ?? "null") as { format?: string; loudness?: string } | null;
+    return {
+      format: AUDIO_FORMATS.find((f) => f.id === saved?.format)?.id ?? "wav",
+      loudness: LOUDNESS.find((l) => l.id === saved?.loudness)?.id ?? "project",
+    };
+  } catch {
+    return { format: "wav", loudness: "project" };
+  }
+}
 
 /** Whether the files a question named ("reel.srt and reel.chapters.txt") end with the chapters file of `video`. */
 const namesChapters = (names: string, video: string) => {
@@ -134,6 +162,7 @@ export function loadOptions(canvas: Canvas, asked: Delivery | null): ExportReque
     chapters: false,
     hdr: false,
     audioOnly: false,
+    audioLoudness: "project",
   };
   try {
     const saved = savedOptions();
@@ -211,6 +240,13 @@ export function ExportDialog() {
   const [options, setOptions] = useState<ExportRequest | null>(null);
   /** The video, its sound alone, the cover or a recap: in the cover editor the dialog opens on the cover. */
   const [what, setWhat] = useState<"video" | "audio" | "cover" | "recap">("video");
+  const [audio, setAudio] = useState(savedAudio);
+  const audioFormat = AUDIO_FORMATS.find((f) => f.id === audio.format)!;
+  const chooseAudio = (patch: Partial<typeof audio>) => {
+    const next = { ...audio, ...patch };
+    setAudio(next);
+    localStorage.setItem(AUDIO_KEY, JSON.stringify(next));
+  };
   const askedRecap = useEditor((s) => s.exportRecap);
   /** The AI run the recap shows, or null for everything cut since the import. */
   const [recapRun, setRecapRun] = useState<string | null>(null);
@@ -451,7 +487,10 @@ export function ExportDialog() {
         useEditor.setState({ exportJobId: await api.startRecap(path, recapRun, endCard, epoch, replace) });
       } else {
         if (srt) started.captions = (await api.captionFiles(path)).map(fileName);
-        const request = kind === "audio" ? { ...options, preset: null, srt: false, chapters: false, hdr: false, audioOnly: true } : { ...options, srt, chapters, hdr };
+        const request =
+          kind === "audio"
+            ? { ...options, preset: null, srt: false, chapters: false, hdr: false, audioOnly: true, audioLoudness: audio.loudness }
+            : { ...options, srt, chapters, hdr };
         if (await exportVideo(path, request, epoch, replace, credits, replaceCaptions, replaceChapters)) startedAt.current = Date.now();
       }
       started.job = useEditor.getState().exportJobId;
@@ -474,9 +513,9 @@ export function ExportDialog() {
 
   const pickAndRun = async () => {
     const epoch = currentEpoch();
-    const ext = what === "audio" ? "wav" : "mp4";
+    const ext = what === "audio" ? audio.format : "mp4";
     const name = what === "recap" ? `${safeName(project.name)} recap.mp4` : `${safeName(project.name)}.${ext}`;
-    const picked = await askExportPath(name, [what === "audio" ? { name: "WAV audio", extensions: ["wav"] } : { name: "MP4 video", extensions: ["mp4"] }]);
+    const picked = await askExportPath(name, [what === "audio" ? { name: audioFormat.file, extensions: [audio.format] } : { name: "MP4 video", extensions: ["mp4"] }]);
     if (!picked) return;
     const path = picked.endsWith(`.${ext}`) ? picked : `${picked}.${ext}`;
     // The save dialog asked before replacing the name it returned, not one with the extension added.
@@ -546,7 +585,7 @@ export function ExportDialog() {
               {what === "video"
                 ? `MP4 · ${hdr ? "HEVC HDR" : "H.264"} + AAC · ${formatLabel(project.canvas.width, project.canvas.height)} · ${size.w}×${size.h} · ${formatTime(duration)}`
                 : what === "audio"
-                  ? `WAV · 24-bit · 48 kHz stereo · ${formatTime(duration)}`
+                  ? `${audioFormat.facts} · ${formatTime(duration)}`
                   : what === "recap"
                     ? "MP4 · H.264 + AAC · 9:16"
                     : coverFacts}
@@ -578,13 +617,20 @@ export function ExportDialog() {
         <>
         <div className="flex flex-col gap-4">
           {what === "audio" ? (
-            exportBlocked &&
-            !settingsLocked && (
-              <p className="flex items-start gap-1.5 text-[12px] text-fg" role="alert">
-                <AlertTriangle size={14} className="mt-px shrink-0 text-warn" />
-                {exportBlocked}
-              </p>
-            )
+            <fieldset disabled={settingsLocked} className="min-w-0 disabled:opacity-50">
+              <div className="grid grid-cols-[104px_minmax(0,1fr)] items-center gap-x-3.5 gap-y-3">
+                <span className="text-right text-[13px] text-muted">Format</span>
+                <Segmented label="Format" value={audio.format} onChange={(format) => chooseAudio({ format })} options={AUDIO_FORMATS.map(({ id, label }) => ({ id, label }))} />
+                <span className="text-right text-[13px] text-muted">Loudness</span>
+                <Segmented label="Loudness" value={audio.loudness} onChange={(loudness) => chooseAudio({ loudness })} options={LOUDNESS} />
+                {exportBlocked && !settingsLocked && (
+                  <p className="col-start-2 flex items-start gap-1.5 text-[12px] text-fg" role="alert">
+                    <AlertTriangle size={14} className="mt-px shrink-0 text-warn" />
+                    {exportBlocked}
+                  </p>
+                )}
+              </div>
+            </fieldset>
           ) : what === "recap" ? (
             <fieldset disabled={settingsLocked} className="min-w-0 disabled:opacity-50">
               <div className="grid grid-cols-[104px_minmax(0,1fr)] items-center gap-x-3.5 gap-y-3">
@@ -846,8 +892,9 @@ export function ExportDialog() {
               )}
             </span>
           ) : what === "audio" ? (
-            <span className={`tabular min-w-0 text-[13px] font-semibold text-fg ${before ? "invisible" : settingsLocked ? "opacity-50" : ""}`}>
-              {formatBytes((WAV_BYTES_PER_SECOND * duration) / US)}
+            <span className={`tabular min-w-0 text-[13px] text-muted ${before ? "invisible" : settingsLocked ? "opacity-50" : ""}`}>
+              {!audioFormat.exact && "about "}
+              <span className="font-semibold text-fg">{formatBytes((audioFormat.bytesPerSecond * duration) / US)}</span>
             </span>
           ) : (
             <span className={`tabular min-w-0 text-[13px] text-muted ${before ? "invisible" : settingsLocked ? "opacity-50" : ""}`} title="Estimate; scenes with a lot of motion come out larger">

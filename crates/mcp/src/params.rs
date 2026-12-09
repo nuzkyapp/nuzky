@@ -1,6 +1,6 @@
 use nuzky_engine::{
     edit::{CaptionPreset, EditCmd, MotionKind, TimeRange, TransformPatch},
-    export::{Delivery, Quality},
+    export::{AudioLoudness, Delivery, Quality},
     model::{TextStyle, ThumbnailFormat, Transform, unit_of},
 };
 use schemars::JsonSchema;
@@ -654,10 +654,14 @@ pub struct Export {
     /// Also write the chapters list beside the video as <name>.chapters.txt, timed on this file.
     #[serde(default)]
     pub chapters: bool,
-    /// true writes only the sound, as the timeline plays it, to a path ending in .wav: 24-bit PCM, 48 kHz stereo,
-    /// exactly as long as the timeline. Takes no preset, resolution, fps, quality, hdr or chapters.
+    /// true writes only the sound, as the timeline plays it and as long as it, 48 kHz stereo, in the format the path
+    /// ends in: .wav (24-bit PCM) or .flac (24-bit lossless) to edit elsewhere, .m4a (AAC) or .mp3 at 192 kbps to share.
+    /// Takes no preset, resolution, fps, quality, hdr or chapters.
     #[serde(default)]
     pub audio_only: bool,
+    /// With audio_only: "project" (default) keeps the project's levels, "podcast" levels to -16 LUFS and "social" to
+    /// -14 LUFS, both with true peak <= -1 dBTP.
+    pub loudness: Option<AudioLoudness>,
 }
 
 #[derive(Deserialize, JsonSchema)]

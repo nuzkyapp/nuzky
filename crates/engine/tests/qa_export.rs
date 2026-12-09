@@ -1,6 +1,6 @@
 mod qa_support;
 use nuzky_engine::{
-    export::{Delivery, ExportOptions, ExportPhase, export},
+    export::{AudioFormat, AudioLoudness, Delivery, ExportOptions, ExportPhase, export},
     loudness::Meter,
     media::probe,
     model::*,
@@ -433,6 +433,84 @@ fn audio_only_export_is_the_timeline_sound_with_its_edits() {
     assert!(
         std::fs::read_dir(&d).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().starts_with(".nuzky-part"))
     );
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+/// The other files of the sound alone hold the same sound: FLAC the very samples of the WAV, M4A and MP3 that sound
+/// through their encoders, each as long as the timeline. Podcast and Social level it to -16 and -14 LUFS, and a path
+/// of another kind is refused before anything is written.
+#[test]
+fn audio_formats_hold_the_same_sound_and_loudness_levels_it() {
+    if !available() {
+        return;
+    }
+    let d = dir(&format!("audio-formats-{}", nuzky_engine::edit::new_id()));
+    let voice = d.join("voice.wav");
+    ff(&["-f", "lavfi", "-i", "sine=f=440:r=48000:d=3", "-c:a", "pcm_s16le"], &voice);
+    let mut p = Project::new("formats");
+    p.canvas.width = 64;
+    p.canvas.height = 64;
+    p.assets.push(probe(&voice, "voice".into()).unwrap());
+    let mut track = p.tracks[0].clone();
+    (track.id, track.kind, track.clips) =
+        ("voice".into(), TrackKind::Audio, vec![clip("voice", "voice", 0, 3_000_000)]);
+    p.tracks = vec![track];
+    let cache = d.join("cache");
+    let export_as = |name: &str, audio_loudness: AudioLoudness| {
+        let out = d.join(name);
+        let sound = ExportOptions { audio_only: true, audio_loudness, ..options() };
+        export(&p, &cache, &out, &sound, &AtomicBool::new(false), |_| {}).unwrap();
+        out
+    };
+    let samples = |path: &Path, format: &str| {
+        run(Command::new("ffmpeg").args(["-v", "error", "-i"]).arg(path).args(["-f", format, "-"])).stdout
+    };
+    let stream = |path: &Path| info(path)["streams"][0].clone();
+    let frames = |sound: &[f32]| sound.len() as i64 / 2;
+    let likeness = |a: &[f32], b: &[f32]| {
+        let n = a.len().min(b.len());
+        let dot: f64 = a[..n].iter().zip(&b[..n]).map(|(x, y)| f64::from(*x) * f64::from(*y)).sum();
+        let power = |s: &[f32]| s[..n].iter().map(|x| f64::from(*x).powi(2)).sum::<f64>();
+        dot / (power(a) * power(b)).sqrt()
+    };
+
+    let wav = export_as("sound.wav", AudioLoudness::Project);
+    let reference = decode(&wav);
+    assert_eq!(frames(&reference), 144_000);
+    let flac = export_as("sound.flac", AudioLoudness::Project);
+    let flac_stream = stream(&flac);
+    assert_eq!(
+        (flac_stream["codec_name"].as_str(), flac_stream["bits_per_raw_sample"].as_str()),
+        (Some("flac"), Some("24"))
+    );
+    assert!(samples(&flac, "s32le") == samples(&wav, "s32le"), "FLAC holds the very samples of the WAV");
+
+    let m4a = export_as("sound.m4a", AudioLoudness::Project);
+    let aac = decode(&m4a);
+    assert_eq!(stream(&m4a)["codec_name"], "aac");
+    assert!((frames(&aac) - 144_000).abs() <= 1024, "{} samples in the M4A", frames(&aac));
+    assert!(likeness(&reference, &aac) > 0.99, "the M4A sounds as the WAV: {}", likeness(&reference, &aac));
+
+    let social = export_as("social.wav", AudioLoudness::Social);
+    let (lufs, peak) = ebur128(&social);
+    assert!((lufs + 14.0).abs() <= 0.3 && peak <= -1.0, "Social: {lufs} LUFS, {peak} dBTP");
+    if AudioFormat::Mp3.check().is_ok() {
+        let mp3 = export_as("podcast.mp3", AudioLoudness::Podcast);
+        assert_eq!(stream(&mp3)["codec_name"], "mp3");
+        let sound = decode(&mp3);
+        assert!((frames(&sound) - 144_000).abs() <= 2304, "{} samples in the MP3", frames(&sound));
+        let (lufs, peak) = ebur128(&mp3);
+        assert!((lufs + 16.0).abs() <= 0.5 && peak <= -1.0, "Podcast: {lufs} LUFS, {peak} dBTP");
+    } else {
+        eprintln!("SKIP MP3: this FFmpeg has no libmp3lame");
+    }
+
+    let other = d.join("sound.ogg");
+    let sound = ExportOptions { audio_only: true, ..options() };
+    let error = export(&p, &cache, &other, &sound, &AtomicBool::new(false), |_| {}).unwrap_err();
+    assert!(format!("{error:#}").contains(".wav, .flac, .m4a or .mp3") && !other.exists(), "{error:#}");
+    let video = ExportOptions { audio_loudness: AudioLoudness::Podcast, ..options() };
+    assert!(export(&p, &cache, &d.join("video.mp4"), &video, &AtomicBool::new(false), |_| {}).is_err());
     std::fs::remove_dir_all(d).unwrap();
 }
 

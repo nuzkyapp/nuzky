@@ -5178,6 +5178,8 @@ fn audio_only_export_writes_the_timeline_sound_as_wav_over_stdio() {
         json!({"path":out,"resolution":360,"fps":30}),
         json!({"path":out,"audio_only":true,"preset":"reels"}),
         json!({"path":c.dir.join("sound.mp4"),"audio_only":true}),
+        json!({"path":c.dir.join("sound.ogg"),"audio_only":true}),
+        json!({"path":c.dir.join("video.mp4"),"resolution":360,"fps":30,"loudness":"podcast"}),
     ] {
         let error = c.error("export_video", args);
         assert!(error.contains("INVALID_ARGUMENTS"), "{error}");
@@ -5203,6 +5205,19 @@ fn audio_only_export_writes_the_timeline_sound_as_wav_over_stdio() {
     );
     let error = c.error("inspect_frames", json!({"export_job_id":job["job_id"],"times_us":[0]}));
     assert!(error.contains("NO_PICTURE"), "{error}");
+
+    // The format follows the path, and a podcast's loudness levels it.
+    let shared = c.dir.join("sound.m4a");
+    let job = c.call("export_video", json!({"path":shared,"audio_only":true,"loudness":"podcast"}));
+    let done = wait_job(&mut c, &job, Duration::from_secs(120), |_| false);
+    assert_eq!((&done["status"], &done["result"]["loudness"]), (&json!("done"), &json!("podcast")), "{done}");
+    let probe = Command::new("ffprobe")
+        .args(["-v", "error", "-show_entries", "stream=codec_name,sample_rate,channels", "-of", "json"])
+        .arg(&shared)
+        .output()
+        .unwrap();
+    let probe: Value = serde_json::from_slice(&probe.stdout).unwrap();
+    assert_eq!(probe["streams"], json!([{"codec_name":"aac","sample_rate":"48000","channels":2}]));
     c.finish();
 }
 

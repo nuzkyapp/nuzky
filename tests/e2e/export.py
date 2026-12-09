@@ -201,8 +201,9 @@ def sound_of(path):
 
 
 @flow('export_audio', 'Audio in the export dialog saves the timeline\'s sound alone as a 24-bit 48 kHz WAV as long as the '
-      'timeline, the same sound the video export has, with the cut, volumes, Match loudness and ducked music; with '
-      'nothing heard it says why it cannot, and reopened while it runs it shows the audio export')
+      'timeline, the same sound the video export has, with the cut, volumes, Match loudness and ducked music, or as an '
+      'MP3 levelled for a podcast; with nothing heard it says why it cannot, and reopened while it runs it shows the '
+      'audio export')
 def export_audio(r):
     r.import_media(FIXTURES / 'talk.mp4', FIXTURES / 'music.mp3')
     r.add_clip('talk.mp4')
@@ -247,6 +248,34 @@ def export_audio(r):
             probe['format']['format_name'] == 'wav' and probe['streams'] == [
                 {'codec_name': 'pcm_s24le', 'sample_rate': '48000', 'channels': 2, 'duration_ts': samples}],
             [probe, samples])
+    r.key('Escape')
+    wait(lambda: not r.s.run(DIALOG), 5)
+
+    # An MP3 for a podcast: the format and the loudness are picked in the dialog and remembered.
+    r.key('e', ctrlKey=True)
+    wait(lambda: r.s.run(DIALOG), 5)
+    time.sleep(0.5)
+    r.s.run("document.querySelector('[role=dialog] [data-seg=audio]').click()")
+    wait(lambda: 'Export audio' in r.s.run(DIALOG), 5)
+    r.s.run("document.querySelector('[role=dialog] [aria-label=Format] [data-seg=mp3]').click()")
+    r.s.run("document.querySelector('[role=dialog] [aria-label=Loudness] [data-seg=podcast]').click()")
+    picked = wait(lambda: 'MP3 · 192 kbps · 48 kHz stereo' in (d := r.s.run(DIALOG)) and d, 5)
+    time.sleep(0.3)
+    r.shot('export-audio-mp3-podcast')
+    podcast = r.work / 'talk podcast.mp3'
+    r.s.run('window.__nuzky.answerNextSave(arguments[0])', str(podcast))
+    r.s.run(f'{EXPORT}.click()')
+    job = wait(lambda: (j := r.s.run('const s = window.__nuzky.store.getState(); return s.exportJobId && s.jobs[s.exportJobId] || null'))
+               and j['status'] != 'running' and j, 180)
+    codecs = job and job['status'] == 'done' and ffprobe(podcast)[1]
+    log = subprocess.run(['ffmpeg', '-nostdin', '-hide_banner', '-i', str(podcast), '-af', 'ebur128=peak=true', '-f', 'null', '-'],
+                         capture_output=True, text=True).stderr
+    summary = log[log.rfind('Summary:'):].split()
+    lufs, peak = float(summary[summary.index('I:') + 1]), float(summary[summary.index('Peak:') + 1])
+    remembered = json.loads(r.s.run("return localStorage.getItem('nuzky.export.audio')") or '{}')
+    r.check('MP3 with Podcast writes an MP3 at -16 LUFS with true peak at most -1 dBTP, and the choice is remembered',
+            picked and codecs == {'mp3'} and abs(lufs + 16) <= 0.5 and peak <= -1
+            and remembered == {'format': 'mp3', 'loudness': 'podcast'}, [job, codecs, lufs, peak, remembered])
     r.key('Escape')
     wait(lambda: not r.s.run(DIALOG), 5)
 
@@ -313,7 +342,7 @@ def export_audio(r):
     wait(lambda: r.s.run(DIALOG), 5)
     time.sleep(0.5)
     r.s.run("document.querySelector('[role=dialog] [data-seg=audio]').click()")
-    long = r.work / 'hour.wav'
+    long = r.work / 'hour.mp3'
     r.s.run('window.__nuzky.answerNextSave(arguments[0])', str(long))
     r.s.run(f'{EXPORT}.click()')
     running = wait(lambda: 'Keep editing' in r.s.run(DIALOG), 30)
