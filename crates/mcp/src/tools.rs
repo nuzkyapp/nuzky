@@ -29,7 +29,9 @@ use rmcp::model::{CallToolResult, ContentBlock};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-use crate::{activity, chapters, inputs, media, params::*, reels, transcript, translate, vision_models, waveform};
+use crate::{
+    activity, chapters, cuts, inputs, media, params::*, reels, transcript, translate, vision_models, waveform,
+};
 
 const PREVIEW_CHARS: usize = 400;
 /// apply_edits leaves out clips longer than this: restyling 117 captions once answered 64 thousand characters,
@@ -39,6 +41,7 @@ const MAX_CLIPS_CHARS: usize = 8_000;
 /// read, so the unfiltered state and a page of the transcript stay under it.
 const MAX_STATE_CHARS: usize = 45_000;
 const MAX_TRANSCRIPT_CHARS: usize = 45_000;
+const MAX_CUTS_CHARS: usize = 45_000;
 /// inspect_frames of a graphic shows this many frames across it unless times_us gives them.
 const GRAPHIC_FRAMES: usize = 12;
 /// Width of the frames the contrast of a graphic's texts is measured on.
@@ -379,6 +382,7 @@ impl Backend {
             "follow_object" => self.follow_object(parse(arguments)?, state),
             "transcribe" => self.transcribe(parse(arguments)?, state),
             "get_transcript" => self.get_transcript(parse(arguments)?, state),
+            "get_cuts" => self.get_cuts(parse(arguments)?, state),
             "find_broll" => self.find_broll(parse(arguments)?, state),
             "edit_transcript" => self.edit_transcript(parse(arguments)?, state),
             "correct_words" => self.correct_words(parse(arguments)?, state),
@@ -1757,6 +1761,69 @@ impl Backend {
         Ok(result)
     }
 
+    fn get_cuts(&self, args: GetCuts, state: &SessionState) -> Result<Value> {
+        ensure!(
+            args.path.is_none() || args.cursor.is_none(),
+            "INVALID_ARGUMENTS: path writes every cut; leave out cursor"
+        );
+        let derived = transcript::derive(&self.media_project(&state.project), &self.host.transcripts)?;
+        let cuts = cuts::list(&state.project, &derived.words, args.clip_ids.as_deref())?;
+        let mut result = json!({
+            "transcript_key": transcript::word_key(&state.project, &derived.words),
+            "count": cuts.len(),
+            "untranscribed": derived.untranscribed,
+        });
+        if let Some(path) = &args.path {
+            ensure!(!state.read_only, "READ_ONLY: --allow-write is required to write a file");
+            let out = self.resolve(path);
+            ensure!(
+                out.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("json")),
+                "INVALID_ARGUMENTS: the path must end in .json"
+            );
+            let parent = dunce::canonicalize(out.parent().context("INVALID_ARGUMENTS: path has no folder")?)
+                .context("INVALID_ARGUMENTS: the folder of path must exist")?;
+            let out = parent.join(out.file_name().context("INVALID_ARGUMENTS: path needs a file name")?);
+            ensure!(
+                !out.as_os_str().to_string_lossy().starts_with(&format!("{}.", self.project_path.display())),
+                "INVALID_ARGUMENTS: the project's own files keep that name; choose another path"
+            );
+            let mut file = result.clone();
+            file["project"] = json!(state.project.name);
+            file["cuts"] = json!(cuts);
+            let bytes = serde_json::to_vec_pretty(&file)?;
+            write_new(&out, &bytes)?;
+            result["path"] = json!(out);
+            result["bytes"] = json!(bytes.len());
+            return Ok(result);
+        }
+        let fingerprint = cuts::fingerprint(&cuts);
+        let from = match &args.cursor {
+            Some(cursor) => {
+                let (from, key) = cursor
+                    .split_once('.')
+                    .and_then(|(from, key)| from.parse::<usize>().ok().filter(|&from| from < cuts.len()).zip(Some(key)))
+                    .context("INVALID_ARGUMENTS: cursor is not a next_cursor from get_cuts")?;
+                ensure!(
+                    key == fingerprint,
+                    "CUTS_CHANGED: the timeline or its words changed since this cursor; start again without cursor"
+                );
+                from
+            }
+            None => 0,
+        };
+        let (mut to, mut size) = (from, 0);
+        while let Some(cut) = cuts.get(to) {
+            size += cut.to_string().len() + 1;
+            if to > from && size > MAX_CUTS_CHARS {
+                break;
+            }
+            to += 1;
+        }
+        result["cuts"] = json!(cuts[from..to]);
+        result["next_cursor"] = json!((to < cuts.len()).then(|| format!("{to}.{fingerprint}")));
+        Ok(result)
+    }
+
     fn edit_transcript(&self, args: EditTranscript, state: &SessionState) -> Result<Value> {
         // A dry run plans the cut before a run is open and changes nothing.
         if args.dry_run {
@@ -2584,6 +2651,23 @@ fn guide_text(arguments: Value) -> Result<CallToolResult> {
 pub(crate) fn guide(arguments: Value) -> CallToolResult {
     guide_text(arguments)
         .unwrap_or_else(|e| CallToolResult::error(vec![ContentBlock::text(error_message(format!("{e:#}")))]))
+}
+
+/// Writes `bytes` to a file that must not exist yet, so nothing of the user's is replaced, and leaves no half file
+/// behind when writing fails.
+fn write_new(out: &Path, bytes: &[u8]) -> Result<()> {
+    use std::io::Write;
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(out).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::AlreadyExists {
+            anyhow!("OUTPUT_EXISTS: {} already exists; choose a new path", out.display())
+        } else {
+            anyhow!(error).context(format!("Writing {}", out.display()))
+        }
+    })?;
+    file.write_all(bytes).and_then(|()| file.sync_all()).map_err(|error| {
+        let _ = std::fs::remove_file(out);
+        anyhow!(error).context(format!("Writing {}", out.display()))
+    })
 }
 
 /// get_state's answer, which is also the project a plugin reads.

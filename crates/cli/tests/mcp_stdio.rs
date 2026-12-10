@@ -993,7 +993,7 @@ fn initialize_list_state_edit_end_undo_over_stdio() {
     let mut c = Client::new(true);
     let list = c.rpc("tools/list", json!({}));
     let tools = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 54);
+    assert_eq!(tools.len(), 55);
     let styles = tools.iter().find(|t| t["name"] == "text_styles").unwrap();
     assert_eq!(styles["annotations"]["readOnlyHint"], true);
     let beats = tools.iter().find(|t| t["name"] == "cut_to_beats").unwrap();
@@ -1446,6 +1446,90 @@ fn find_broll_suggests_the_screen_recording_named_in_a_sentence_over_stdio() {
     c.finish();
 }
 
+/// An agent asked for every cut of a long talk with its words as JSON gets all 40 without splitting the work by hand
+/// (issue #511): page by page, each short enough for the client to read whole, or all at once in a file it only
+/// points the user to.
+#[test]
+fn get_cuts_gives_forty_cuts_with_every_word_in_pages_and_in_one_file_over_stdio() {
+    use nuzky_session::transcripts::{Record, TranscriptStore, VERSION};
+
+    let mut c = Client::start(true, None, Some(None));
+    let talk = c.dir.join("talk.mp4");
+    let encoded = Command::new("ffmpeg")
+        .args(["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color=s=16x16:r=30:d=400"])
+        .args(["-f", "lavfi", "-i", "sine=duration=400", "-c:v", "libx264", "-c:a", "aac"])
+        .arg(&talk)
+        .status()
+        .unwrap();
+    assert!(encoded.success());
+    let talk = nuzky_engine::media::probe(&talk, "talk".into()).unwrap();
+    let said = |k: usize| format!("spoken{k:04}{}", if k % 10 == 9 { "." } else { "" });
+    let words = (0..4000)
+        .map(|k| nuzky_engine::speech::Word {
+            start_us: k as i64 * 100_000 + 10_000,
+            end_us: k as i64 * 100_000 + 90_000,
+            text: said(k),
+            probability: 0.9,
+        })
+        .collect();
+    let store = TranscriptStore::at(c.dir.join("data/nuzky/transcripts")).unwrap();
+    let record = Record {
+        version: VERSION,
+        fingerprint: store.fingerprint(&talk).unwrap(),
+        duration_us: talk.duration_us,
+        model: "fixture".into(),
+        language: "en".into(),
+        words,
+        segments: vec![],
+        alignment: None,
+    };
+    store.put(&talk, &record).unwrap();
+    let run = c.call("begin_run", json!({"label": "cuts"}));
+    let place = json!([{"type": "addAssets", "assets": [talk]}, {"type": "addClip", "assetId": "talk"}]);
+    c.call("apply_edits", json!({"run_id": run["run_id"], "request_id": "place", "edits": place}));
+    let first = c.call("get_state", json!({}))["tracks"][0]["clips"][0]["id"].clone();
+    let splits: Vec<_> =
+        (1..40).rev().map(|k| json!({"type": "splitClip", "clipId": first, "atUs": k * 10_000_000})).collect();
+    c.call("apply_edits", json!({"run_id": run["run_id"], "request_id": "split", "edits": splits}));
+    c.call("end_run", json!({"run_id": run["run_id"], "action": "keep"}));
+
+    let (mut cuts, mut cursor, mut pages) = (Vec::new(), Value::Null, Vec::new());
+    loop {
+        let answer = c.rpc("tools/call", json!({"name": "get_cuts", "arguments": {"cursor": cursor}}));
+        let text = answer["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.len() < 50_000, "Claude Code reads a result whole only under 50,000 characters");
+        let page = &answer["result"]["structuredContent"];
+        assert_eq!(page["count"], 40, "{page}");
+        cuts.extend(page["cuts"].as_array().unwrap().iter().cloned());
+        cursor = page["next_cursor"].clone();
+        pages.push(cursor.clone());
+        if cursor.is_null() {
+            break;
+        }
+    }
+    assert!(pages.len() > 1, "40 cuts with 4000 words do not fit one page");
+    assert_eq!(cuts.len(), 40);
+    for (i, cut) in cuts.iter().enumerate() {
+        assert_eq!((&cut["index"], &cut["start_us"]), (&json!(i), &json!(i * 10_000_000)), "{cut}");
+        assert_eq!(cut["words"], json!([i * 100, i * 100 + 99]), "every word, in exactly one cut");
+        assert_eq!(cut["text"], (i * 100..i * 100 + 100).map(said).collect::<Vec<_>>().join(" "));
+    }
+
+    let written = c.call("get_cuts", json!({"path": "cuts.json"}));
+    assert_eq!((&written["count"], written.get("cuts")), (&json!(40), None), "{written}");
+    let file: Value = serde_json::from_slice(&std::fs::read(c.dir.join("cuts.json")).unwrap()).unwrap();
+    assert_eq!(file["cuts"], json!(cuts));
+    assert!(c.error("get_cuts", json!({"path": "cuts.json"})).contains("OUTPUT_EXISTS"));
+    assert!(c.error("get_cuts", json!({"path": "project.nuzky.checkpoint.json"})).contains("INVALID_ARGUMENTS"));
+
+    let run = c.call("begin_run", json!({"label": "one more cut"}));
+    let split = json!([{"type": "splitClip", "clipId": first, "atUs": 5_000_000}]);
+    c.call("apply_edits", json!({"run_id": run["run_id"], "request_id": "split", "edits": split}));
+    assert!(c.error("get_cuts", json!({"cursor": pages[0]})).contains("CUTS_CHANGED"));
+    c.call("end_run", json!({"run_id": run["run_id"], "action": "keep"}));
+    c.finish();
+}
+
 /// An agent that captions a video also names it from what is said, but only while it is still "Untitled project":
 /// a name the user gave stays, the name saves with the captions and undoing the run brings "Untitled project" back.
 #[test]
@@ -1758,7 +1842,7 @@ fn a_creator_style_reaches_the_agent_and_without_one_nothing_changes() {
     let rules = plain.init["result"]["instructions"].as_str().unwrap().to_owned();
     assert!(rules.starts_with("# Edit with Nuzky\n") && rules.len() <= 4096 && !rules.contains("\n## "), "{rules}");
     assert!(rules.contains("`begin_run` once per request") && rules.contains("MODEL_DECLINED"), "{rules}");
-    assert!(rules.ends_with("read it with get_guide(topics), several in one call: cut, translate, capcut, footage, clips, reframe, cover, reels, chapters, hooks, zoom, titles, transitions, broll, shapes, layout, brand, music, beats, headless, voiceover, edits, plugins, style, ask, copy, sound, look, speed, fit-length, asides, speed-through-waits, cold-open, punch-in, choosing-transitions, clean-voice, music-under-speech, color-match, frame-screen, sponsor-segue, motion-graphics."), "{rules}");
+    assert!(rules.ends_with("read it with get_guide(topics), several in one call: cut, translate, capcut, footage, clips, cut-list, reframe, cover, reels, chapters, hooks, zoom, titles, transitions, broll, shapes, layout, brand, music, beats, headless, voiceover, edits, plugins, style, ask, copy, sound, look, speed, fit-length, asides, speed-through-waits, cold-open, punch-in, choosing-transitions, clean-voice, music-under-speech, color-match, frame-screen, sponsor-segue, motion-graphics."), "{rules}");
     assert_eq!(plain.rpc("resources/list", json!({}))["result"]["resources"].as_array().unwrap().len(), 3);
     assert_eq!(plain.rpc("resources/read", json!({"uri":"nuzky://guide"}))["result"]["contents"][0]["text"], guide);
     assert!(

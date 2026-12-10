@@ -134,6 +134,7 @@ type Place = PanelTab | "preview" | "export" | "cover" | "timeline";
 const READS: Record<string, { step: string; place: Place }> = {
   get_state: { step: "Reading the timeline", place: "timeline" },
   get_transcript: { step: "Reading the transcript", place: "transcript" },
+  get_cuts: { step: "Reading the cuts", place: "timeline" },
   transcribe: { step: "Transcribing", place: "transcript" },
   analyze: { step: "Listening to the sound", place: "timeline" },
   activity: { step: "Scanning picture and sound", place: "timeline" },
