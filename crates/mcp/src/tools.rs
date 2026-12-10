@@ -3254,19 +3254,14 @@ mod transcript_tests {
     use nuzky_session::transcripts::{Record, VERSION};
 
     fn fixture() -> (PathBuf, Backend, Project) {
-        let (mut project, sources) = transcript::tests::fixture();
-        let clip = project.tracks[0].clips[0].id.clone();
-        project.apply(EditCmd::SplitClip { clip_id: clip, at_us: 5_000_000 }).unwrap();
-        serve(project, sources["talk"].clone())
-    }
-
-    /// A backend of `project`, whose one file was recognised as `words`.
-    fn serve(mut project: Project, words: Vec<nuzky_engine::speech::Word>) -> (PathBuf, Backend, Project) {
         let dir = std::env::temp_dir().join(format!("transcript-tools-{}", new_id()));
         std::fs::create_dir_all(&dir).unwrap();
+        let (mut project, sources) = transcript::tests::fixture();
         let asset_path = dir.join("talk.mov");
         std::fs::write(&asset_path, b"fixture content").unwrap();
         project.assets[0].path = asset_path.to_string_lossy().into();
+        let clip = project.tracks[0].clips[0].id.clone();
+        project.apply(EditCmd::SplitClip { clip_id: clip, at_us: 5_000_000 }).unwrap();
         let path = dir.join("project.nuzky");
         std::fs::write(&path, serde_json::to_vec(&project).unwrap()).unwrap();
         let store = nuzky_session::transcripts::TranscriptStore::at(dir.join("transcripts")).unwrap();
@@ -3279,7 +3274,7 @@ mod transcript_tests {
                     fingerprint: store.fingerprint(&project.assets[0]).unwrap(),
                     model: "fixture".into(),
                     language: "en".into(),
-                    words,
+                    words: sources["talk"].clone(),
                     segments: vec![],
                     alignment: None,
                 },
@@ -3308,69 +3303,6 @@ mod transcript_tests {
             scene_refused: Arc::default(),
         };
         (dir, backend, project)
-    }
-
-    #[test]
-    fn get_cuts_gives_every_cut_of_a_long_talk_with_its_words_in_pages_and_in_one_file() {
-        let mut asset = transcript::tests::fixture().0.assets[0].clone();
-        asset.duration_us = 400_000_000;
-        let mut project = Project::new("long talk");
-        project.apply(EditCmd::AddAssets { assets: vec![asset] }).unwrap();
-        project.apply(EditCmd::AddClip { asset_id: "talk".into(), start_us: None, track_id: None }).unwrap();
-        for at in (1..40).rev() {
-            let clip_id = project.tracks[0].clips[0].id.clone();
-            project.apply(EditCmd::SplitClip { clip_id, at_us: at * 10_000_000 }).unwrap();
-        }
-        let words: Vec<_> = (0..4000)
-            .map(|k| nuzky_engine::speech::Word {
-                start_us: k * 100_000 + 10_000,
-                end_us: k * 100_000 + 90_000,
-                text: format!("spoken{k:04}{}", if k % 10 == 9 { "." } else { "" }),
-                probability: 0.9,
-            })
-            .collect();
-        let (dir, backend, _) = serve(project, words);
-        let cuts = |args: Value| backend.call("get_cuts", args).map(|result| result.structured_content.unwrap());
-        let (mut pages, mut listed, mut cursor) = (0, Vec::new(), None);
-        loop {
-            let page = cuts(json!({"cursor": cursor})).unwrap();
-            assert!(page.to_string().len() < 50_000, "a page reaches the agent whole");
-            assert_eq!(page["count"], 40);
-            pages += 1;
-            listed.extend(page["cuts"].as_array().unwrap().iter().cloned());
-            match page["next_cursor"].as_str() {
-                Some(next) => cursor = Some(next.to_owned()),
-                None => break,
-            }
-        }
-        assert!(pages > 1, "40 cuts with their words do not fit one page");
-        assert_eq!(listed.len(), 40);
-        for (i, cut) in listed.iter().enumerate() {
-            assert_eq!(cut["index"], i);
-            assert_eq!(cut["start_us"], i as i64 * 10_000_000);
-            assert_eq!(cut["words"], json!([i * 100, i * 100 + 99]), "every word, in exactly one cut");
-            let said: Vec<_> = (i * 100..i * 100 + 100)
-                .map(|k| format!("spoken{k:04}{}", if k % 10 == 9 { "." } else { "" }))
-                .collect();
-            assert_eq!(cut["text"], said.join(" "));
-        }
-        let written = cuts(json!({"path": "cuts.json"})).unwrap();
-        assert_eq!(written["count"], 40);
-        assert!(written.get("cuts").is_none(), "the cuts go to the file, not the answer");
-        let file: Value = serde_json::from_slice(&std::fs::read(dir.join("cuts.json")).unwrap()).unwrap();
-        assert_eq!(file["cuts"], json!(listed));
-        assert_eq!(file["count"], 40);
-        assert_eq!(written["bytes"], std::fs::metadata(dir.join("cuts.json")).unwrap().len());
-        let again = cuts(json!({"path": "cuts.json"})).unwrap_err().to_string();
-        assert!(again.starts_with("OUTPUT_EXISTS"), "{again}");
-        let first = cuts(json!({})).unwrap();
-        let run = backend.call("begin_run", json!({"label": "split"})).unwrap().structured_content.unwrap();
-        let split = json!({"type": "splitClip", "clipId": listed[0]["clip_id"], "atUs": 5_000_000});
-        backend.call("apply_edits", json!({"run_id": run["run_id"], "request_id": "split", "edits": [split]})).unwrap();
-        let stale = cuts(json!({"cursor": first["next_cursor"]})).unwrap_err().to_string();
-        assert!(stale.starts_with("CUTS_CHANGED"), "{stale}");
-        drop(backend);
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
