@@ -26,6 +26,7 @@ pub(crate) const TOPICS: &[Topic] = &[
     topic("reels", "Reels from a long video", "several reels from one recording"),
     topic("chapters", "YouTube chapters", "chapters or a YouTube description"),
     topic("hooks", "Hook variants", "a file per recorded hook"),
+    topic("moment", "One moment as a file of its own", "a part of the video as its own file"),
     topic("zoom", "Make it dynamic, when asked or the style zooms", "zooms, punch-ins, slow camera moves"),
     topic("titles", "Titles and text styles", "a title or a named text or caption look"),
     topic("transitions", "Transitions, effects and keyframe curves", "transitions, effects, easing"),
