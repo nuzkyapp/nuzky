@@ -541,3 +541,23 @@ fn the_items_of_a_list_share_the_size_the_longest_of_them_fits() {
     assert!(short == long && long < 36.0, "{short} {long}");
     assert_eq!(head, 56.0, "a text of another role keeps its own size");
 }
+
+#[test]
+fn a_strip_running_through_a_clipped_window_is_not_past_its_edge_but_one_standing_still_is() {
+    let ticker = |moving: bool| {
+        let names = ["Figma", "Notion", "Linear", "Slack", "Stripe"];
+        let mut strip = json!({"type": "row", "w": 840, "gap": 56, "place": "left", "children":
+            names.map(|name| json!({"type": "text", "role": "body", "text": name, "maxLines": 1}))});
+        if moving {
+            strip["x"] = json!([{"at": 0, "value": 250}, {"at": "end", "value": -580, "ease": "linear"}]);
+        }
+        json!({"artboard": {"anchor": "top", "w": 672}, "root": {"type": "plate", "w": "fill", "gap": 16, "children": [
+            {"type": "text", "role": "label", "text": "Works with"},
+            {"type": "group", "w": "fill", "h": 48, "clip": true, "children": [strip]}]}})
+    };
+    let mut p = project();
+    let id = add(&mut p, ticker(true), 0, 5_400_000, None);
+    assert!(!kinds(&p, &id).contains(&"past_edge"), "{:?}", kinds(&p, &id));
+    let id = add(&mut p, ticker(false), 6_000_000, 5_400_000, None);
+    assert!(kinds(&p, &id).contains(&"past_edge"), "{:?}", kinds(&p, &id));
+}

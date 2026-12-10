@@ -141,12 +141,20 @@ fn edged(n: &LNode) -> bool {
     matches!(&n.content, Content::Container { bg, clip } if bg.is_some() || *clip)
 }
 
+/// Whether something inside the node moves, as a strip through a clipped window does.
+fn slides(n: &LNode) -> bool {
+    n.children.iter().any(|c| !c.motion.x.is_empty() || !c.motion.y.is_empty() || slides(c))
+}
+
 /// Each text or number laid out past the edge of its container, or of a container around that which shows its edge:
-/// the farthest it runs past any of them, where it is laid out, `around` holding its containers and their boxes.
+/// the farthest it runs past any of them, where it is laid out, `around` holding its containers and their boxes. A
+/// clipped container that something moves through, such as a ticker's window, hides what runs past it on purpose, so
+/// neither it nor the containers around it count for what is inside it; `from` is the first of `around` that does.
 fn past_edges<'a>(
     n: &'a LNode,
     at: (f32, f32),
     around: &mut Vec<(&'a LNode, [f32; 4])>,
+    from: usize,
     found: &mut impl FnMut(&LNode, String),
 ) {
     let (x, y) = (at.0 + n.x, at.1 + n.y);
@@ -156,7 +164,7 @@ fn past_edges<'a>(
         let farthest = around
             .iter()
             .enumerate()
-            .filter(|(k, (a, _))| *k == parent || edged(a))
+            .filter(|(k, (a, _))| *k >= from && (*k == parent || edged(a)))
             .flat_map(|(k, (a, ab))| {
                 [(ab[0] - b[0], "left"), (b[2] - ab[2], "right"), (ab[1] - b[1], "top"), (b[3] - ab[3], "bottom")]
                     .map(|(by, edge)| (by, edge, k, *a))
@@ -169,8 +177,10 @@ fn past_edges<'a>(
         }
     }
     around.push((n, b));
+    let window = matches!(n.content, Content::Container { clip: true, .. }) && slides(n);
+    let from = if window { around.len() } else { from };
     for c in &n.children {
-        past_edges(c, (x, y), around, found);
+        past_edges(c, (x, y), around, from, found);
     }
     around.pop();
 }
@@ -461,7 +471,7 @@ impl Graphic<'_> {
         } else {
             moments.iter().map(|t| captions_at(self.project, &caption_ids, self.time_us(*t), laid.u_px)).collect()
         };
-        past_edges(&laid.root, (0.0, 0.0), &mut Vec::new(), &mut |n, message| found("past_edge", n, 0.0, message));
+        past_edges(&laid.root, (0.0, 0.0), &mut Vec::new(), 0, &mut |n, message| found("past_edge", n, 0.0, message));
         for n in all.iter().copied() {
             let top = most(n);
             if is_text(n) {
