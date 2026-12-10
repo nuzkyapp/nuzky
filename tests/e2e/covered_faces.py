@@ -131,7 +131,7 @@ def covered_faces(r):
     r.shot('faces-moved')
     again = check_faces(r)
     r.check('the same check finds nothing over her face now', again and json.loads(again['output'])['covered'] == [], again)
-    r.check('and says so', wait(lambda: any(t['text'] == 'No caption, text or sticker covers a face.' for t in r.state()['toasts']), 5))
+    r.check('and says so', wait(lambda: any(t['text'] == 'No caption, text, sticker or graphic covers a face.' for t in r.state()['toasts']), 5))
     r.s.run('document.activeElement.blur()')
     r.key('z', ctrlKey=True)
     r.check('one undo puts all five back', wait(lambda: [l['y'] for l in layers(r)] == [l['y'] for l in start], 5), layers(r))
