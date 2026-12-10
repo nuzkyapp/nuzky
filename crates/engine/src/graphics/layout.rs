@@ -937,7 +937,8 @@ fn build(
                 let fixed = [outer_w.map(|ow| ow - pad[1] - pad[3]), outer_h.map(|oh| oh - pad[0] - pad[2])];
                 grow = Some(Box::new(Grow { axis, gap, justify, between, fixed, radius }));
             }
-            content = Content::Container { clip: spec.clip.unwrap_or(grows && bg.is_some()), bg };
+            let filled = bg.as_ref().is_some_and(|b| b.fill.is_some_and(|f| f[3] > 0.0));
+            content = Content::Container { clip: spec.clip.unwrap_or(grows && filled), bg };
         }
     }
     let pv = match &spec.pivot {

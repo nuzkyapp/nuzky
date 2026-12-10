@@ -53,9 +53,17 @@ impl Shift {
     pub const NONE: Shift = Shift { dx: 0.0, dy: 0.0, sx: 1.0, sy: 1.0 };
 }
 
-/// How much of the node has come in at `t`.
+/// How much of the node has come in at `t`. A container is in as far as the most of its children is, so one whose
+/// items come in or leave one by one takes its room with the first and gives it back after the last.
 pub fn presence(n: &LNode, t: f64) -> f32 {
-    n.slot.presence.iter().map(|tr| tr.at(t)).product::<f64>().max(0.0) as f32
+    let own = n.slot.presence.iter().map(|tr| tr.at(t)).product::<f64>().max(0.0) as f32;
+    let inner = match n.content {
+        Content::Container { .. } if !n.children.is_empty() => {
+            n.children.iter().map(|c| presence(c, t)).fold(0.0, f32::max)
+        }
+        _ => 1.0,
+    };
+    own * inner
 }
 
 /// The node's size at `t`: as laid out, or for a growing container, of what has come in.

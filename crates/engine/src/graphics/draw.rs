@@ -38,7 +38,13 @@ pub fn local(n: &LNode, t: f64, shift: Shift) -> Option<(Transform, f32)> {
     if sx.abs() < 1e-4 || sy.abs() < 1e-4 {
         return None;
     }
-    let (px, py) = n.pivot;
+    let (px, py) = match n.grow {
+        Some(_) if n.w > 0.0 && n.h > 0.0 => {
+            let (w, h) = grow::size_at(n, t);
+            (n.pivot.0 / n.w * w, n.pivot.1 / n.h * h)
+        }
+        _ => n.pivot,
+    };
     let (x, y) = (n.x + shift.dx, n.y + shift.dy);
     let tf = Transform::from_translate(x + m.x(t) + px, y + m.y(t) + py)
         .pre_concat(Transform::from_rotate(m.rot(t)))
