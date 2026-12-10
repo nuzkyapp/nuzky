@@ -1,12 +1,12 @@
-import { useMemo } from "react";
-import { AlertCircle, AlertTriangle, Check, GalleryVerticalEnd, RefreshCw, ScrollText, Scissors } from "lucide-react";
-import { correctWord, cutWords, removePauses, removeRetakes, speechBlocker, startSpeech, tokenCounts, tokenize, useSpeech, useTranscriptView, type Token } from "../../lib/speech";
+import { useMemo, useState } from "react";
+import { AlertCircle, AlertTriangle, Check, ChevronDown, Clock, Copy, Download, FileText, GalleryVerticalEnd, RefreshCw, ScrollText, Scissors } from "lucide-react";
+import { copyTranscript, correctWord, cutWords, removePauses, removeRetakes, saveTranscript, speechBlocker, startSpeech, tokenCounts, tokenize, useSpeech, useTranscriptView, type Token } from "../../lib/speech";
 import { captionWordsIn } from "../../lib/keywords";
 import { offersReels, openReels } from "../../lib/reels";
 import { useEditor } from "../../lib/store";
 import { US, formatDuration } from "../../lib/time";
 import type { Clip, Project, TranscriptView } from "../../lib/types";
-import { Button, Checkbox, IconButton, NumberInput } from "../ui";
+import { Button, Checkbox, IconButton, Menu, NumberInput } from "../ui";
 import { JobError, SpeechFields, SpeechJobCard, useSpeechJobs } from "./SpeechControls";
 import { TranscriptText } from "./TranscriptText";
 import { SuggestZoomsButton, ZoomBar, useZoomSuggestions } from "./TranscriptZooms";
@@ -70,6 +70,46 @@ function ReelsButton({ project, className = "" }: { project: Project; className?
     <Button className={`h-7 px-2 text-[12px] ${className}`} title="Reels from a long video: your AI finds moments that work on their own, you pick and make them" onClick={openReels}>
       <GalleryVerticalEnd size={14} /> Reels…
     </Button>
+  );
+}
+
+/** The transcript as text, as the panel shows it: copied, or saved in a .txt file with or without the paragraphs' times. */
+function SaveTranscriptButton() {
+  const [menu, setMenu] = useState<{ at: { x: number; y: number; align: "end" }; keyboard: boolean; back: HTMLElement } | null>(null);
+  return (
+    <>
+      <Button
+        className="h-6 gap-1 px-2 text-[12px]"
+        data-save-transcript
+        aria-haspopup="menu"
+        aria-expanded={!!menu}
+        title="Copy the transcript or save it as text"
+        onClick={(e) => {
+          const box = e.currentTarget.getBoundingClientRect();
+          setMenu(menu ? null : { at: { x: box.right, y: box.bottom + 4, align: "end" }, keyboard: e.detail === 0, back: e.currentTarget });
+        }}
+      >
+        <Download size={13} /> Save <ChevronDown size={12} className="text-muted" />
+      </Button>
+      {menu && (
+        <Menu
+          label="Save the transcript"
+          at={menu.at}
+          keyboard={menu.keyboard}
+          minWidth={200}
+          items={[
+            { label: "Copy text", icon: <Copy size={14} />, run: () => void copyTranscript() },
+            { label: "Save as text…", icon: <FileText size={14} />, run: () => void saveTranscript(false) },
+            { label: "Save with times…", icon: <Clock size={14} />, run: () => void saveTranscript(true) },
+          ]}
+          onClose={(chose) => {
+            const back = menu.back;
+            setMenu(null);
+            if (!chose) back.focus();
+          }}
+        />
+      )}
+    </>
   );
 }
 
@@ -152,6 +192,7 @@ export function TranscriptTab() {
         <div className="-my-1 flex items-center gap-2">
           <span className="tabular flex-1 whitespace-nowrap text-[12px] text-muted">{view.words.length} word{view.words.length === 1 ? "" : "s"}</span>
           <ChaptersButton />
+          <SaveTranscriptButton />
           <IconButton label={blocker ?? (busy ? "Wait for speech recognition to finish" : "Transcribe again")} className="h-6 w-6" disabled={!!blocker || busy} onClick={() => startSpeech(null, true)} data-transcribe>
             <RefreshCw size={13} />
           </IconButton>

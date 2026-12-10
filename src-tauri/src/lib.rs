@@ -1608,6 +1608,8 @@ pub fn run() {
             cover::start_cover_mask,
             cover::start_cover_export,
             transcripts::transcript_view,
+            transcripts::transcript_text,
+            transcripts::save_transcript,
             transcripts::chapter_list,
             transcripts::speech_language,
             transcripts::cut_words,
