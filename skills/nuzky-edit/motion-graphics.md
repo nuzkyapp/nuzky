@@ -123,7 +123,7 @@ A property is a constant or keyframes: `"y": [{"at": 0, "value": 40}, {"at": 0.6
 | `speed_jump` | a move that starts or stops faster than 120 u/s (60° a second turning, 50 % a second scaling) while it shows: a linear move, or an `in` ease that stops in view |
 | `reading_time` | text shown whole for less than 0.4 s plus a second for every 17 characters, at least a second |
 | `empty_plate` | a plate, or any container with a fill, shown whole for more than 0.1 s before anything inside it shows |
-| `largely_empty` | a plate, or any container with a fill, shown whole for more than a second while what has come in fills less than two thirds of the room its content takes; `"grow": true` sizes it to what has come in |
+| `largely_empty` | a plate, or any container with a fill, shown whole for more than a second while what has come in fills less than two thirds of the room its content takes; `"grow": true` sizes it to what has come in. A strip moving through a clipped window fills the window while it shows |
 | `overlap` | two texts over each other |
 | `covers_captions` | a text or plate over the captions |
 | `past_edge` | a text past the edge of its row, stack, plate or group |

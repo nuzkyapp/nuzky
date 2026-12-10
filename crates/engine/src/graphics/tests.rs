@@ -476,3 +476,18 @@ fn a_plate_that_waits_half_empty_for_its_last_line_says_so_unless_it_grows() {
         );
     }
 }
+
+#[test]
+fn a_ticker_plate_is_not_largely_empty_while_its_strip_runs_through_the_window() {
+    let names = ["Figma", "Notion", "Linear", "Slack", "Stripe"];
+    let strip = json!({"type": "row", "w": 840, "gap": 56, "place": "left",
+        "x": [{"at": 0, "value": 250}, {"at": "end", "value": -580, "ease": "linear"}],
+        "children": names.map(|name| json!({"type": "text", "role": "body", "text": name, "maxLines": 1}))});
+    let ticker = json!({"artboard": {"anchor": "top", "w": 672}, "root": {"type": "plate", "w": "fill", "gap": 16,
+        "enter": {"preset": "rise", "dur": 0.5}, "children": [
+            {"type": "text", "role": "label", "text": "Works with"},
+            {"type": "group", "w": "fill", "h": 48, "clip": true, "children": [strip]}]}});
+    let mut p = project();
+    let id = add(&mut p, ticker, 0, 5_400_000, None);
+    assert!(!kinds(&p, &id).contains(&"largely_empty"), "{:?}", kinds(&p, &id));
+}

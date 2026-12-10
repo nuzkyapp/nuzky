@@ -156,6 +156,11 @@ fn draws(n: &LNode) -> bool {
     }
 }
 
+/// Whether something inside the node moves, as a strip through a clipped window does.
+fn slides(n: &LNode) -> bool {
+    n.children.iter().any(|c| !c.motion.x.is_empty() || !c.motion.y.is_empty() || slides(c))
+}
+
 /// The text's size in u and its role's smallest.
 fn text_size(n: &LNode) -> Option<(f32, f32)> {
     match &n.content {
@@ -554,6 +559,13 @@ impl Graphic<'_> {
                         found("empty_plate", n, full, format!("shows empty for {empty:.1} s before its content"));
                     }
                 }
+                let windows: Vec<(&LNode, Vec<usize>)> = nodes(n)
+                    .into_iter()
+                    .skip(1)
+                    .filter(|c| matches!(c.content, Content::Container { clip: true, .. }) && slides(c))
+                    .map(|c| (c, nodes(c).into_iter().skip(1).map(|d| d.index).collect()))
+                    .collect();
+                let window_of = |c: &LNode| windows.iter().find(|(_, held)| held.contains(&c.index)).map(|(w, _)| *w);
                 if let Some(held) = held(n) {
                     let mut sparse = |t: f64| {
                         let w = self.walk(t);
@@ -566,7 +578,11 @@ impl Graphic<'_> {
                         let room = map_rect(intersect(held, inner), s.world);
                         let filled = inside
                             .iter()
-                            .filter_map(|c| w[c.index].filter(|cs| shows(c, cs, t)).map(|cs| boxes(c, &cs).1))
+                            .filter_map(|c| {
+                                let cs = w[c.index].filter(|cs| shows(c, cs, t))?;
+                                let window = window_of(c).and_then(|win| Some((win, w[win.index]?)));
+                                Some(window.map_or(boxes(c, &cs).1, |(win, ws)| boxes(win, &ws).1))
+                            })
                             .reduce(hull);
                         filled.is_some_and(|f| area(intersect(f, room)) < MIN_FILLED * area(room))
                     };
