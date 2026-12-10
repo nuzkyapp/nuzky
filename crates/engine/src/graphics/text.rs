@@ -1,6 +1,8 @@
 //! Text of motion graphics: laid out with the bundled fonts only, so it wraps the same on every computer, and drawn
 //! from the same glyph coverage as captions, emoji included.
 
+use std::collections::HashMap;
+
 use cosmic_text::{
     Align, Attrs, Buffer, Family, FeatureTag, FontFeatures, FontSystem, LayoutGlyph, LineIter, Metrics, Shaping,
     SwashCache, SwashContent, Weight, Wrap,
@@ -11,13 +13,21 @@ pub struct Fonts {
     pub fs: FontSystem,
     pub swash: SwashCache,
     pub families: Vec<String>,
+    weights: HashMap<String, Vec<(u16, u16)>>,
 }
 
 impl Fonts {
     pub fn bundled() -> Fonts {
         let fs = crate::text::bundled_font_system();
         let families = crate::text::BUNDLED_FONT_FAMILIES.iter().map(|f| (*f).to_owned()).collect();
-        Fonts { fs, swash: SwashCache::new(), families }
+        Fonts { fs, swash: SwashCache::new(), families, weights: HashMap::new() }
+    }
+
+    /// The weight `family` draws `wanted` in: the nearest one it has, as captions do.
+    fn weight(&mut self, family: &str, wanted: u16) -> Weight {
+        let db = self.fs.db();
+        let ranges = self.weights.entry(family.to_owned()).or_insert_with(|| crate::text::weight_ranges(db, family));
+        crate::text::nearest_weight(ranges, wanted)
     }
 }
 
@@ -39,6 +49,8 @@ pub struct TextStyle {
     pub align: f32,
     pub tnum: bool,
     pub balance: bool,
+    /// Ends in an ellipsis when it does not fit at `min_size`; without it, it keeps every character and runs wider.
+    pub ellipsis: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -78,7 +90,7 @@ fn shape(fonts: &mut Fonts, runs: &[Run], st: &TextStyle, size: f32, wrap: Optio
     let spans: Vec<(&str, Attrs)> = runs
         .iter()
         .enumerate()
-        .map(|(i, r)| (r.text.as_str(), base.clone().weight(Weight(r.weight)).metadata(i)))
+        .map(|(i, r)| (r.text.as_str(), base.clone().weight(fonts.weight(&st.family, r.weight)).metadata(i)))
         .collect();
     buf.set_rich_text(spans, &base, Shaping::Advanced, Some(Align::Left));
     buf.shape_until_scroll(&mut fonts.fs, false);
@@ -159,6 +171,10 @@ pub fn lay_out(fonts: &mut Fonts, runs: &[Run], st: &TextStyle, avail: f32, forc
         let (w, n) = measure(&b, st, size);
         if n <= st.max_lines && w <= avail + 0.5 {
             buf = b;
+            break;
+        }
+        if size <= st.min_size + 1e-3 && !st.ellipsis {
+            buf = shape(fonts, &runs, st, size, None);
             break;
         }
         if size <= st.min_size + 1e-3 {

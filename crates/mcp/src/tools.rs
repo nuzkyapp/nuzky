@@ -1299,7 +1299,7 @@ impl Backend {
         )
     }
 
-    /// Finds texts and stickers over a face, as a job. Without the face model it answers why, as the check is optional.
+    /// Finds texts, stickers and graphics over a face, as a job. Without the face model it answers why, as the check is optional.
     fn covered_faces(&self, args: Analyze, state: &SessionState) -> Result<Value> {
         ensure!(args.asset_id.is_none(), "INVALID_ARGUMENTS: covered_faces reads the whole timeline; omit asset_id");
         let project = self.media_project(&state.project);

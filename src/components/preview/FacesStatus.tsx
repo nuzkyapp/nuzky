@@ -8,11 +8,11 @@ import { AI_EDITING, undoAction, useAiLocked, useEditor } from "../../lib/store"
 import { formatTime } from "../../lib/time";
 import { Button } from "../ui";
 
-const KIND = { caption: "Caption", text: "Text", sticker: "Sticker" };
+const KIND = { caption: "Caption", text: "Text", sticker: "Sticker", graphic: "Graphic" };
 
 /**
  * The face check in the cover's status chip, bottom middle of the preview area: its progress with Stop, then each
- * caption, text or sticker over a face with Next, Move all and Done, then what Move all did with Undo. Above Reframe's or Follow's
+ * caption, text, sticker or graphic over a face with Next, Move all and Done, then what Move all did with Undo. Above Reframe's or Follow's
  * chip while that one shows. Stop, Next and Done change nothing, so an agent's run leaves them usable.
  */
 export function FacesStatus() {

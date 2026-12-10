@@ -147,6 +147,37 @@ pub(crate) fn bundled_font_system() -> FontSystem {
     font_system("en-US".into(), cosmic_text::fontdb::Database::new()).0
 }
 
+/// The weights family `name` has in `db` as ranges: one weight for a static face, the `wght` axis of a variable one.
+/// Upright faces count when there are any.
+pub(crate) fn weight_ranges(db: &cosmic_text::fontdb::Database, name: &str) -> Vec<(u16, u16)> {
+    let faces: Vec<_> = db.faces().filter(|face| face.families.iter().any(|(n, _)| n == name)).collect();
+    let upright = faces.iter().any(|face| face.style == cosmic_text::fontdb::Style::Normal);
+    faces
+        .iter()
+        .filter(|face| !upright || face.style == cosmic_text::fontdb::Style::Normal)
+        .map(|face| {
+            let axis = db.with_face_data(face.id, |data, index| {
+                use cosmic_text::skrifa::MetadataProvider;
+                let font = cosmic_text::skrifa::FontRef::from_index(data, index).ok()?;
+                let axis = font.axes().get_by_tag(cosmic_text::skrifa::Tag::new(b"wght"))?;
+                Some((axis.min_value().ceil() as u16, axis.max_value().floor() as u16))
+            });
+            axis.flatten().filter(|(min, max)| min <= max).unwrap_or((face.weight.0, face.weight.0))
+        })
+        .collect()
+}
+
+/// The weight in `ranges` nearest `wanted`, the heavier of two as near. cosmic-text draws a weight a family lacks
+/// from other fonts that have it, so Anton's bold would come from some other font, and the bundled emoji font, which
+/// has every weight, would give the spaces and digits its own far wider ones.
+pub(crate) fn nearest_weight(ranges: &[(u16, u16)], wanted: u16) -> Weight {
+    let nearest = ranges
+        .iter()
+        .map(|&(min, max)| wanted.clamp(min, max))
+        .min_by_key(|&weight| (weight.abs_diff(wanted), std::cmp::Reverse(weight)));
+    Weight(nearest.unwrap_or(wanted))
+}
+
 pub struct TextRenderer {
     fonts: FontSystem,
     families: HashSet<String>,
@@ -205,44 +236,20 @@ impl TextRenderer {
         }
     }
 
-    /// The weights `family` has as ranges: one weight for a static face, the `wght` axis of a variable one.
-    /// Upright faces count when there are any.
     fn weight_ranges(&mut self, family: Family) -> &[(u16, u16)] {
         let name = match family {
             Family::Name(name) => name,
             _ => DEFAULT_FAMILY,
         };
         if !self.weights.contains_key(name) {
-            let db = self.fonts.db();
-            let faces: Vec<_> = db.faces().filter(|face| face.families.iter().any(|(n, _)| n == name)).collect();
-            let upright = faces.iter().any(|face| face.style == cosmic_text::fontdb::Style::Normal);
-            let ranges = faces
-                .iter()
-                .filter(|face| !upright || face.style == cosmic_text::fontdb::Style::Normal)
-                .map(|face| {
-                    let axis = db.with_face_data(face.id, |data, index| {
-                        use cosmic_text::skrifa::MetadataProvider;
-                        let font = cosmic_text::skrifa::FontRef::from_index(data, index).ok()?;
-                        let axis = font.axes().get_by_tag(cosmic_text::skrifa::Tag::new(b"wght"))?;
-                        Some((axis.min_value().ceil() as u16, axis.max_value().floor() as u16))
-                    });
-                    axis.flatten().filter(|(min, max)| min <= max).unwrap_or((face.weight.0, face.weight.0))
-                })
-                .collect();
+            let ranges = weight_ranges(self.fonts.db(), name);
             self.weights.insert(name.to_owned(), ranges);
         }
         &self.weights[name]
     }
 
-    /// The weight nearest `wanted` that `family` has. cosmic-text draws a weight a family lacks in another
-    /// family, so Anton's bold would come from some other font.
     fn draw_weight(&mut self, family: Family, wanted: u16) -> Weight {
-        let nearest = self
-            .weight_ranges(family)
-            .iter()
-            .map(|&(min, max)| wanted.clamp(min, max))
-            .min_by_key(|&weight| (weight.abs_diff(wanted), std::cmp::Reverse(weight)));
-        Weight(nearest.unwrap_or(wanted))
+        nearest_weight(self.weight_ranges(family), wanted)
     }
 
     /// The weights from 100 to 900 a text in `family` can pick, each drawn as the family's nearest one.

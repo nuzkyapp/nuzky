@@ -99,6 +99,11 @@ fn margin(n: &LNode) -> f32 {
     }
 }
 
+/// `artboard`, the transform from the artboard to the picture or the canvas, made to draw the root at its fit.
+pub(super) fn fitted(artboard: Transform, laid: &Laid) -> Transform {
+    if laid.fit < 1.0 { artboard.pre_scale(laid.fit, laid.fit) } else { artboard }
+}
+
 pub(super) fn own_box(n: &LNode) -> [f32; 4] {
     if let Content::Shape(s) = &n.content {
         let b = kurbo::Shape::bounding_box(&s.path);
@@ -225,7 +230,7 @@ impl Painter<'_> {
         let h = ((a[3] - a[1] + 2.0 * MARGIN) * self.px).ceil().max(1.0) as u32;
         let mut target = Pixmap::new(w, h)?;
         if (0.0..self.laid.duration).contains(&t) {
-            let tf = Transform::from_scale(self.px, self.px).pre_translate(MARGIN, MARGIN);
+            let tf = fitted(Transform::from_scale(self.px, self.px).pre_translate(MARGIN, MARGIN), self.laid);
             self.draw_node(&self.laid.root, t, tf, 1.0, &mut target);
         }
         Some(target)
