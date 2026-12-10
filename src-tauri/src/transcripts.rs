@@ -229,7 +229,7 @@ fn timecode(us: i64) -> String {
 }
 
 /// The timeline's speech as the Transcript panel shows it, corrected words and cuts included: its paragraphs, apart
-/// by an empty line, each led by its timecode with `timed`.
+/// by an empty line, each led by the time of its first word with `timed`.
 pub(crate) fn text(project: &Project, transcripts: &TranscriptStore, timed: bool) -> Result<String> {
     let words = transcript::derive(project, transcripts)?.words;
     ensure!(!words.is_empty(), "There is no transcript yet. Transcribe the timeline first.");

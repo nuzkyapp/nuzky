@@ -302,7 +302,9 @@ export async function copyTranscript() {
   const epoch = currentEpoch();
   await whenIdle();
   try {
-    await copyText(await api.transcriptText(false, epoch), "Copying doesn't work here. Save the transcript as text instead.");
+    const text = await api.transcriptText(false, epoch);
+    if (currentEpoch() !== epoch) return;
+    await copyText(text, "Copying doesn't work here. Save the transcript as text instead.");
     useEditor.getState().toast({ kind: "success", text: "Copied the transcript" });
   } catch (e) {
     useEditor.getState().toast({ kind: "error", text: plainError(errorText(e)) });
