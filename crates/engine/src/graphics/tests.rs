@@ -270,8 +270,14 @@ fn kinds(p: &Project, id: &str) -> Vec<&'static str> {
 fn the_guide_examples_and_a_lower_third_have_no_findings_and_mistakes_each_have_theirs() {
     let mut p = project();
     let examples = guide_examples();
-    assert_eq!(examples.len(), 2);
-    for (scene, cues) in [(examples[0].clone(), None), (examples[1].clone(), Some(vec![twelve(7_120_000)]))] {
+    assert_eq!(examples.len(), 4);
+    let six = Cue { name: "six".into(), asset_id: String::new(), source_us: 0, at_us: 0, time_us: Some(7_000_000) };
+    for (scene, cues) in [
+        (examples[0].clone(), None),
+        (examples[1].clone(), Some(vec![twelve(7_120_000)])),
+        (examples[2].clone(), Some(vec![six])),
+        (examples[3].clone(), None),
+    ] {
         let id = add(&mut p, scene, 6_500_000, 5_000_000, cues);
         assert_eq!(check::findings(&p, clip(&p, &id)), vec![]);
     }
