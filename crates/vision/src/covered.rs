@@ -231,7 +231,7 @@ fn layers<'a>(project: &'a Project, text: &mut TextRenderer) -> Vec<Layer<'a>> {
                 }
                 (ClipContent::Graphic { scene, .. }, TrackKind::Video) => {
                     let drawn = solid(project, clip, clip.start_us + clip.duration_us / 2);
-                    if !drawn.is_empty() && around(&drawn)[2] * around(&drawn)[3] >= STICKER_MAX_AREA * canvas {
+                    if drawn.iter().any(|p| p.rect[2] * p.rect[3] >= STICKER_MAX_AREA * canvas) {
                         continue;
                     }
                     Layer { clip, kind: GRAPHIC, label: graphics::name(scene).chars().take(60).collect() }
