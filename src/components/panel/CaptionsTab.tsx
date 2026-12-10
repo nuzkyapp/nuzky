@@ -96,7 +96,7 @@ export function CaptionsTab() {
   const faceBlocker = useEditor((s) =>
     s.snap?.project.tracks.some((t) => !t.hidden && t.clips.length > 0 && (t.kind === "text" || (t.kind === "video" && t.id !== MAIN_TRACK)))
       ? null
-      : "Add captions, a text or a sticker first",
+      : "Add captions, a text, a sticker or a graphic first",
   );
   const checking = useFaces((s) => !!s.job);
   const reframing = useReframe((s) => !!s.job);

@@ -344,6 +344,32 @@ fn findings_see_the_safe_area_of_a_vertical_video_and_a_pop_overshooting_its_edg
 }
 
 #[test]
+fn a_graphic_hides_its_texts_and_filled_plates_and_says_which_still_move() {
+    let mut p = project();
+    let card = json!({"artboard": {"anchor": "center"}, "root": {"type": "plate", "enter": {"preset": "rise", "dur": 0.6},
+        "children": [
+            {"type": "text", "role": "title", "text": "Spotlight"},
+            {"type": "ellipse", "w": 80, "h": 80, "stroke": "accent", "fill": "transparent", "strokeWidth": 6}]}});
+    let id = add(&mut p, card, 1_000_000, 4_000_000, None);
+    assert_eq!(check::solid_parts(&p, clip(&p, &id), 1_000_000), vec![], "nothing before it fades in");
+    let rising = check::solid_parts(&p, clip(&p, &id), 1_150_000);
+    assert!(rising.len() == 2 && rising.iter().all(|s| s.moving), "{rising:?}");
+    let rest = check::solid_parts(&p, clip(&p, &id), 3_000_000);
+    assert_eq!(rest.len(), 2, "the plate and the title, not the ring's outline: {rest:?}");
+    assert!(rest.iter().all(|s| !s.moving), "{rest:?}");
+    let (plate, title) = (rest[0].rect, rest[1].rect);
+    assert!(plate[0] < title[0] && title[0] + title[2] < plate[0] + plate[2] && plate[3] > title[3], "{rest:?}");
+
+    let c = p.tracks.iter_mut().flat_map(|t| &mut t.clips).find(|c| c.id == id).unwrap();
+    let ClipContent::Graphic { transform, .. } = &mut c.content else { panic!() };
+    transform.x = 0.1;
+    let moved = check::solid_parts(&p, clip(&p, &id), 3_000_000);
+    for (before, after) in rest.iter().zip(&moved) {
+        assert!((after.rect[0] - before.rect[0] - 192.0).abs() < 0.5 && after.rect[1] == before.rect[1], "{moved:?}");
+    }
+}
+
+#[test]
 fn a_wipe_settles_when_it_ends_and_numbers_show_their_progress_at_each_frame() {
     let mut p = project();
     let examples = guide_examples();
@@ -490,4 +516,38 @@ fn a_ticker_plate_is_not_largely_empty_while_its_strip_runs_through_the_window()
     let mut p = project();
     let id = add(&mut p, ticker, 0, 5_400_000, None);
     assert!(!kinds(&p, &id).contains(&"largely_empty"), "{:?}", kinds(&p, &id));
+}
+
+#[test]
+fn every_bundled_font_draws_its_own_spaces_and_digits_at_every_weight() {
+    let mut fonts = text::Fonts::bundled();
+    for family in fonts.families.clone() {
+        let st = text::TextStyle {
+            family: family.clone(),
+            size: 100.0,
+            min_size: 100.0,
+            max_lines: 1,
+            tracking: 0.0,
+            line_height: 1.2,
+            align: 0.0,
+            tnum: false,
+            balance: false,
+        };
+        let mut gap = |weight: u16| {
+            let run = text::Run { text: "two words 123".into(), color: [1.0; 4], weight };
+            let tl = text::lay_out(&mut fonts, &[run], &st, 1e6, None);
+            for g in &tl.glyphs {
+                let face = fonts.fs.db().face(g.glyph.font_id).unwrap();
+                assert!(face.families.iter().any(|(name, _)| *name == family), "{family} at {weight}: {face:?}");
+            }
+            tl.words[1][0] - tl.words[0][2]
+        };
+        for weight in (100..=900).step_by(100) {
+            let space = gap(weight);
+            assert!(space < 50.0, "{family} at {weight}: a space {space} px wide at 100 px");
+        }
+        if family == "Poppins" {
+            assert_eq!(gap(800), gap(700), "Poppins has no 800 and draws its 700, spaces included");
+        }
+    }
 }

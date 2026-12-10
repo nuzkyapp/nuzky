@@ -927,6 +927,53 @@ pub fn sheet_times(project: &Project, clip: &Clip, count: usize) -> Vec<i64> {
     times
 }
 
+/// A part of a graphic that hides the picture under it: its box on the canvas in pixels (x, y, width, height), and
+/// whether it is still moving `REST_S` later.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Solid {
+    pub rect: [f32; 4],
+    pub moving: bool,
+}
+
+const REST_S: f64 = 0.1;
+/// Opacity at which a part hides what is under it.
+const SOLID: f32 = 0.5;
+
+/// How opaque the node itself paints: a text or number whole, a plate or shape by its fill; an outline hides nothing.
+fn fill_alpha(n: &LNode) -> f32 {
+    match &n.content {
+        Content::Text { .. } | Content::Number(_) => 1.0,
+        Content::Container { bg: Some(shape), .. } | Content::Shape(shape) => shape.fill.map_or(0.0, |f| f[3]),
+        _ => 0.0,
+    }
+}
+
+/// What the graphic `clip` hides of the picture at timeline time `t_us`: its texts, numbers, and plates and shapes
+/// filled at least half opaque, where they show at half opacity or more. Empty when it draws nothing.
+pub fn solid_parts(project: &Project, clip: &Clip, t_us: i64) -> Vec<Solid> {
+    with_graphic(project, clip, |g| {
+        let t = (t_us - g.scene_start_us) as f64 / 1e6;
+        let (now, later) = (g.walk(t), g.walk(t + REST_S));
+        let u = g.laid.u_px;
+        nodes(&g.laid.root)
+            .into_iter()
+            .filter_map(|n| {
+                let s = now[n.index].filter(|s| drawn(n, t) && s.opacity * fill_alpha(n) >= SOLID)?;
+                let shown = boxes(n, &s).1;
+                if area(shown) <= 0.0 {
+                    return None;
+                }
+                let moved = |l: Seen| boxes(n, &l).1.iter().zip(shown).any(|(a, b)| (a - b).abs() * u > 1.0);
+                Some(Solid {
+                    rect: [shown[0] * u, shown[1] * u, (shown[2] - shown[0]) * u, (shown[3] - shown[1]) * u],
+                    moving: later[n.index].is_none_or(moved),
+                })
+            })
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
 /// Findings, motion numbers at `times_us` and the texts of the graphic `clip`, or `None` when it draws nothing.
 pub fn inspect(project: &Project, clip: &Clip, times_us: &[i64]) -> Option<Inspection> {
     let parts = Parts::of(clip)?;
