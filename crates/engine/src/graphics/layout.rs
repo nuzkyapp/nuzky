@@ -52,6 +52,12 @@ const MAX_PATH_BYTES: usize = 8192;
 const MAX_KEYS: usize = 64;
 const MAX_STROKE: f32 = 100.0;
 const MAX_SIDE: f32 = 4000.0;
+/// Rows stop sharing their width again once a scene has laid out this many nodes.
+const MAX_BUILDS: usize = 4 * MAX_NODES;
+/// Times a scene is laid out again so the texts of a list share one size.
+const MAX_LIST_PASSES: usize = 3;
+/// How far in u a root may run past the safe area before it is drawn smaller, as a text may run past its width.
+const SAFE_SLACK: f32 = 1.0;
 
 pub fn parse_color(s: &str, theme: &Theme) -> Result<[f32; 4], String> {
     let resolved = match s {
@@ -227,6 +233,32 @@ struct Ctx<'a> {
     nodes: usize,
     chars: usize,
     path_bytes: usize,
+    /// The largest size a text may take, by path, so the texts of one list share the size the smallest of them fits.
+    caps: HashMap<String, f32>,
+    /// Nodes laid out so far, those laid out again to share a row included.
+    builds: usize,
+}
+
+/// What laying out a node counts, so a row can lay its items out again from where it started.
+#[derive(Clone, Copy, Default)]
+struct Mark {
+    nodes: usize,
+    ids: usize,
+    chars: usize,
+    path_bytes: usize,
+}
+
+impl Ctx<'_> {
+    fn mark(&self) -> Mark {
+        Mark { nodes: self.nodes, ids: self.ids.len(), chars: self.chars, path_bytes: self.path_bytes }
+    }
+
+    fn back_to(&mut self, m: Mark) {
+        self.nodes = m.nodes;
+        self.ids.truncate(m.ids);
+        self.chars = m.chars;
+        self.path_bytes = m.path_bytes;
+    }
 }
 
 #[derive(Clone)]
@@ -376,6 +408,72 @@ fn check_dash(dash: Option<[f32; 2]>) -> Result<Option<[f32; 2]>, String> {
     }
 }
 
+/// Widths for items that need `need` and take at least `floor`, within `room`: an item gets what it needs or an
+/// equal share of what the others leave, whichever is less, and never less than its floor.
+fn share(need: &[f32], floor: &[f32], room: f32) -> Vec<f32> {
+    let mut out: Vec<Option<f32>> = vec![None; need.len()];
+    let mut left = room;
+    loop {
+        let open: Vec<usize> = (0..need.len()).filter(|&k| out[k].is_none()).collect();
+        if open.is_empty() {
+            break;
+        }
+        let each = left / open.len() as f32;
+        let wide: Vec<usize> = open.iter().copied().filter(|&k| floor[k] > each).collect();
+        let narrow: Vec<usize> = open.iter().copied().filter(|&k| need[k] <= each).collect();
+        let (settle, by) = match (wide.is_empty(), narrow.is_empty()) {
+            (false, _) => (wide, floor),
+            (true, false) => (narrow, need),
+            (true, true) => {
+                for k in open {
+                    out[k] = Some(each);
+                }
+                break;
+            }
+        };
+        for k in settle {
+            out[k] = Some(by[k]);
+            left -= by[k];
+        }
+    }
+    out.into_iter().map(|w| w.unwrap_or(0.0).max(1.0)).collect()
+}
+
+/// Lays out the items of a row that did not fit it again, each in its share of `room` instead of what the items
+/// before it left, so one long item does not leave the next ones nothing.
+fn share_row(
+    ctx: &mut Ctx,
+    items: &[(&Value, String, Inherit)],
+    room: f32,
+    depth: usize,
+    start: Mark,
+) -> Result<Vec<LNode>, String> {
+    let lay = |ctx: &mut Ctx, avail: &[f32]| -> Result<Vec<LNode>, String> {
+        ctx.back_to(start);
+        items
+            .iter()
+            .zip(avail)
+            .map(|((v, path, inherit), &a)| build(ctx, v, path.clone(), depth, a, None, None, inherit.clone()))
+            .collect()
+    };
+    let need: Vec<f32> = lay(ctx, &vec![room; items.len()])?.iter().map(|n| n.w).collect();
+    let mut floor = vec![0.0; items.len()];
+    let mut nodes = Vec::new();
+    for _ in 0..2 {
+        let widths = share(&need, &floor, room);
+        let avail: Vec<f32> = widths.iter().zip(&need).map(|(w, n)| if w >= n { room } else { *w }).collect();
+        nodes = lay(ctx, &avail)?;
+        let wider: Vec<usize> = (0..nodes.len()).filter(|&k| nodes[k].w > widths[k] + 0.5).collect();
+        if wider.is_empty() || nodes.iter().map(|n| n.w).sum::<f32>() <= room + 0.5 {
+            break;
+        }
+        for k in wider {
+            floor[k] = nodes[k].w;
+        }
+    }
+    Ok(nodes)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build(
     ctx: &mut Ctx,
@@ -397,6 +495,7 @@ fn build(
     if depth > MAX_DEPTH {
         return Err(err(format!("nodes nest at most {MAX_DEPTH} deep")));
     }
+    ctx.builds += 1;
     if !KINDS.contains(&spec.kind.as_str()) {
         return Err(err(format!("unknown type \"{}\" (types: {})", spec.kind, KINDS.join(", "))));
     }
@@ -527,16 +626,18 @@ fn build(
                 )));
             }
             let align = align_frac(spec.text_align.as_deref(), 0.0).map_err(err)?;
+            let fit_from = ctx.caps.get(&path).map_or(size, |cap| cap.min(size));
             let style = TextStyle {
                 family,
-                size,
-                min_size: min,
+                size: fit_from,
+                min_size: min.min(fit_from),
                 max_lines: spec.max_lines.unwrap_or(r.lines).clamp(1, 12),
                 tracking: spec.tracking.unwrap_or(r.tracking).clamp(-0.5, 2.0),
                 line_height: spec.line_height.unwrap_or(r.line_height).clamp(0.5, 4.0),
                 align,
                 tnum: kind == "number",
                 balance: true,
+                ellipsis: kind == "text",
             };
             let shadow_on = spec.shadow.unwrap_or(theme.shadow && !ctx.on_plate);
             let shadow =
@@ -779,14 +880,25 @@ fn build(
                         .filter(|&&i| !flags[i].0 && flags[i].1)
                         .map(|&i| child_specs[i].get("w").and_then(|w| w.as_f64()).unwrap_or(0.0) as f32)
                         .sum();
-                    let mut used = reserved;
-                    for &i in flow.iter().filter(|&&i| !flags[i].0 && !flags[i].1) {
-                        let a = (inner_avail - used - gaps).max(1.0);
+                    let items: Vec<usize> = flow.iter().copied().filter(|&i| !flags[i].0 && !flags[i].1).collect();
+                    let room = (inner_avail - reserved - gaps).max(1.0);
+                    let start = ctx.mark();
+                    let mut used = 0.0;
+                    for &i in &items {
+                        let a = (room - used).max(1.0);
                         let n = build(ctx, child_specs[i], cpath(i), depth + 1, a, None, None, inherit_for(i))?;
                         used += n.w;
                         built[i] = Some(n);
                     }
-                    used -= reserved;
+                    if items.len() > 1 && used > room + 0.5 && ctx.builds < MAX_BUILDS {
+                        let row: Vec<(&Value, String, Inherit)> =
+                            items.iter().map(|&i| (child_specs[i], cpath(i), inherit_for(i))).collect();
+                        let shared = share_row(ctx, &row, room, depth + 1, start)?;
+                        used = shared.iter().map(|n| n.w).sum();
+                        for (&i, n) in items.iter().zip(shared) {
+                            built[i] = Some(n);
+                        }
+                    }
                     let content_h0 = built.iter().flatten().map(|n| n.h).fold(0.0f32, f32::max);
                     let inner_h_fixed = outer_h.map(|oh| oh - pad[0] - pad[2]);
                     for &i in flow.iter().filter(|&&i| !flags[i].0 && flags[i].1) {
@@ -1021,9 +1133,85 @@ pub struct Laid {
     pub root: LNode,
     pub artboard: [f32; 4],
     pub u_px: f32,
+    /// How much smaller than laid out the root is drawn, so content too large for the safe area with every text at its
+    /// smallest still fits it; 1 when it fits.
+    pub fit: f32,
     pub duration: f64,
     /// Laid out from the scene's `portrait` root.
     pub portrait: bool,
+}
+
+/// Paths of the texts of the root `v` a reader takes for one list, each list sharing one size: texts of one kind,
+/// role and size that are children of one stack, row or plate, or sit at the same place inside its children, as the
+/// text of each row of a dot and a text.
+fn lists(v: &Value, path: &str, out: &mut Vec<Vec<String>>) {
+    let children = v.get("children").and_then(Value::as_array);
+    if matches!(v.get("type").and_then(Value::as_str), Some("stack" | "row" | "plate"))
+        && let Some(children) = children
+    {
+        let mut by_place: BTreeMap<(String, &str, String, u32), Vec<String>> = BTreeMap::new();
+        for (i, c) in children.iter().enumerate() {
+            let item = format!("{path}.children[{i}]");
+            texts_in(c, String::new(), &mut |place, kind, role, size| {
+                by_place.entry((place.clone(), kind, role, size.to_bits())).or_default().push(format!("{item}{place}"));
+            });
+        }
+        out.extend(by_place.into_values().filter(|list| list.len() > 1));
+    }
+    for (i, c) in children.into_iter().flatten().enumerate() {
+        lists(c, &format!("{path}.children[{i}]"), out);
+    }
+}
+
+/// Calls `found` with the place of each text and number in `v`, under `place`, its kind, role and size.
+fn texts_in(v: &Value, place: String, found: &mut impl FnMut(String, &'static str, String, f32)) {
+    let kind = match v.get("type").and_then(Value::as_str) {
+        Some("text") => "text",
+        Some("number") => "number",
+        _ => {
+            for (j, c) in v.get("children").and_then(Value::as_array).into_iter().flatten().enumerate() {
+                texts_in(c, format!("{place}.children[{j}]"), found);
+            }
+            return;
+        }
+    };
+    let name = v.get("role").and_then(Value::as_str).unwrap_or(if kind == "number" { "display" } else { "body" });
+    let size = v.get("size").and_then(Value::as_f64).map(|s| s as f32).or(role(name).map(|r| r.size));
+    if let Some(size) = size {
+        found(place, kind, name.to_owned(), size);
+    }
+}
+
+/// The lists, joined where a text is in more than one.
+fn joined_lists(root: &Value) -> Vec<Vec<String>> {
+    let mut found = Vec::new();
+    lists(root, "root", &mut found);
+    let mut joined: Vec<Vec<String>> = Vec::new();
+    for list in found {
+        let (shared, apart): (Vec<_>, Vec<_>) = joined.into_iter().partition(|j| j.iter().any(|p| list.contains(p)));
+        let mut all: Vec<String> = shared.into_iter().flatten().chain(list).collect();
+        all.sort();
+        all.dedup();
+        joined = apart;
+        joined.push(all);
+    }
+    joined
+}
+
+/// The size each text and number was fitted to, by path.
+fn fitted(n: &LNode, out: &mut HashMap<String, f32>) {
+    match &n.content {
+        Content::Text { tl, .. } => {
+            out.insert(n.path.clone(), tl.size);
+        }
+        Content::Number(num) => {
+            out.insert(n.path.clone(), num.style.size);
+        }
+        _ => {}
+    }
+    for c in &n.children {
+        fitted(c, out);
+    }
 }
 
 fn any_enter(v: &Value) -> bool {
@@ -1084,27 +1272,51 @@ pub fn lay_out_scene(
         nodes: 0,
         chars: 0,
         path_bytes: 0,
+        caps: HashMap::new(),
+        builds: 0,
     };
     let root_fill = root_v.get("w").and_then(|w| w.as_str()) == Some("fill");
     let forced = if root_fill { Some(aw_spec.unwrap_or(sw)) } else { None };
-    let mut root = build(
-        &mut ctx,
-        &root_v,
-        "root".into(),
-        1,
-        aw_spec.unwrap_or(sw),
-        forced,
-        None,
-        Inherit { enter: None, exit: None },
-    )?;
-    let aw = aw_spec.unwrap_or(root.w).max(root.w.min(sw));
-    let ah = artboard.h.map(|h| h.clamp(1.0, sh)).unwrap_or(root.h).max(root.h.min(sh));
+    let lists = joined_lists(&root_v);
+    let mut pass = 0;
+    let mut root = loop {
+        ctx.back_to(Mark::default());
+        ctx.builds = 0;
+        let root = build(
+            &mut ctx,
+            &root_v,
+            "root".into(),
+            1,
+            aw_spec.unwrap_or(sw),
+            forced,
+            None,
+            Inherit { enter: None, exit: None },
+        )?;
+        pass += 1;
+        let mut sizes = HashMap::new();
+        fitted(&root, &mut sizes);
+        let mut shrunk = false;
+        for list in &lists {
+            let least = list.iter().filter_map(|p| sizes.get(p)).copied().fold(f32::MAX, f32::min);
+            for p in list.iter().filter(|p| sizes.get(*p).is_some_and(|s| *s > least + 0.01)) {
+                ctx.caps.insert(p.clone(), least);
+                shrunk = true;
+            }
+        }
+        if !shrunk || pass == MAX_LIST_PASSES {
+            break root;
+        }
+    };
+    let fit = if root.w > sw + SAFE_SLACK || root.h > sh + SAFE_SLACK { (sw / root.w).min(sh / root.h) } else { 1.0 };
+    let (rw, rh) = (root.w * fit, root.h * fit);
+    let aw = aw_spec.unwrap_or(rw).max(rw.min(sw));
+    let ah = artboard.h.map(|h| h.clamp(1.0, sh)).unwrap_or(rh).max(rh.min(sh));
     let (fx, fy) = place_frac(&artboard.anchor).map_err(|e| format!("artboard.anchor: {e}"))?;
     let off = artboard.offset.unwrap_or([0.0, 0.0]).map(|o| o.clamp(-MAX_SIDE, MAX_SIDE));
     let ax = safe[0] + fx * (sw - aw) + off[0];
     let ay = safe[1] + fy * (sh - ah) + off[1];
-    root.x = fx * (aw - root.w);
-    root.y = fy * (ah - root.h);
+    root.x = fx * (aw - rw) / fit;
+    root.y = fy * (ah - rh) / fit;
     let mut boxes = Boxes::new();
     collect_boxes(&root, 0.0, 0.0, &mut boxes);
     let mut holder = LNode {
@@ -1124,5 +1336,5 @@ pub fn lay_out_scene(
     resolve_pending(&mut holder, 0.0, 0.0, &boxes, moves)?;
     let root = holder.children.pop().expect("the root went in");
     let portrait = portrait.is_some_and(|p| p.root.is_some());
-    Ok(Laid { root, artboard: [ax, ay, ax + aw, ay + ah], u_px: canvas.u_px(), duration, portrait })
+    Ok(Laid { root, artboard: [ax, ay, ax + aw, ay + ah], u_px: canvas.u_px(), fit, duration, portrait })
 }

@@ -9,7 +9,7 @@ use serde_json::Value;
 use tiny_skia::Transform;
 
 use super::anim::Track;
-use super::draw::{intersect, local, map_rect, own_box, wipe_rect};
+use super::draw::{fitted, intersect, local, map_rect, own_box, wipe_rect};
 use super::layout::{Content, LNode, Laid, ShapeData};
 use super::{Parts, cue_times, laid_in, state};
 use crate::model::{Clip, Project};
@@ -136,6 +136,45 @@ fn draws(n: &LNode) -> bool {
     }
 }
 
+/// Whether a container shows its edge: a fill or stroke, or a clip that hides what runs past it.
+fn edged(n: &LNode) -> bool {
+    matches!(&n.content, Content::Container { bg, clip } if bg.is_some() || *clip)
+}
+
+/// Each text or number laid out past the edge of its container, or of a container around that which shows its edge:
+/// the farthest it runs past any of them, where it is laid out, `around` holding its containers and their boxes.
+fn past_edges<'a>(
+    n: &'a LNode,
+    at: (f32, f32),
+    around: &mut Vec<(&'a LNode, [f32; 4])>,
+    found: &mut impl FnMut(&LNode, String),
+) {
+    let (x, y) = (at.0 + n.x, at.1 + n.y);
+    let b = [x, y, x + n.w, y + n.h];
+    if is_text(n) {
+        let parent = around.len().saturating_sub(1);
+        let farthest = around
+            .iter()
+            .enumerate()
+            .filter(|(k, (a, _))| *k == parent || edged(a))
+            .flat_map(|(k, (a, ab))| {
+                [(ab[0] - b[0], "left"), (b[2] - ab[2], "right"), (ab[1] - b[1], "top"), (b[3] - ab[3], "bottom")]
+                    .map(|(by, edge)| (by, edge, k, *a))
+            })
+            .filter(|(by, ..)| *by > SLACK)
+            .max_by(|p, q| p.0.total_cmp(&q.0));
+        if let Some((by, edge, k, a)) = farthest {
+            let of = if k == parent { format!("its {}", a.kind) } else { format!("the {} \"{}\"", a.kind, label(a)) };
+            found(n, format!("runs {by:.0} u past the {edge} edge of {of}"));
+        }
+    }
+    around.push((n, b));
+    for c in &n.children {
+        past_edges(c, (x, y), around, found);
+    }
+    around.pop();
+}
+
 /// The text's size in u and its role's smallest.
 fn text_size(n: &LNode) -> Option<(f32, f32)> {
     match &n.content {
@@ -176,7 +215,7 @@ impl Graphic<'_> {
     fn walk(&self, t: f64) -> Vec<Option<Seen>> {
         let mut out = vec![None; self.max_index + 1];
         let (tf, op) = self.placed(t);
-        let base = tf.pre_translate(self.laid.artboard[0], self.laid.artboard[1]);
+        let base = fitted(tf.pre_translate(self.laid.artboard[0], self.laid.artboard[1]), self.laid);
         walk(&self.laid.root, t, base, op, None, &mut out);
         out
     }
@@ -422,6 +461,7 @@ impl Graphic<'_> {
         } else {
             moments.iter().map(|t| captions_at(self.project, &caption_ids, self.time_us(*t), laid.u_px)).collect()
         };
+        past_edges(&laid.root, (0.0, 0.0), &mut Vec::new(), &mut |n, message| found("past_edge", n, 0.0, message));
         for n in all.iter().copied() {
             let top = most(n);
             if is_text(n) {
@@ -520,15 +560,6 @@ impl Graphic<'_> {
                     if empty > MAX_EMPTY_S {
                         found("empty_plate", n, full, format!("shows empty for {empty:.1} s before its content"));
                     }
-                }
-            }
-            for w in n.children.iter().filter(|c| is_text(c)) {
-                let over = [-w.x, w.x + w.w - n.w, -w.y, w.y + w.h - n.h];
-                let names = ["left", "right", "top", "bottom"];
-                if let Some((by, edge)) =
-                    over.into_iter().zip(names).filter(|(by, _)| *by > SLACK).max_by(|a, b| a.0.total_cmp(&b.0))
-                {
-                    found("past_edge", w, 0.0, format!("runs {by:.0} u past the {edge} edge of its {}", n.kind));
                 }
             }
             self.motion_findings(n, &mut found);
