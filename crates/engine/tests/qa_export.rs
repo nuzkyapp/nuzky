@@ -166,9 +166,17 @@ fn export_of_a_part_holds_only_that_part_of_the_timeline() {
     let music = ["-f", "lavfi", "-i", "sine=f=300:r=48000:d=1.5", "-f", "lavfi", "-i", "sine=f=1000:r=48000:d=1.5"];
     ff(&[&music[..], &["-filter_complex", "[0][1]concat=n=2:v=0:a=1", "-c:a", "pcm_s16le"]].concat(), &song);
     p.assets.push(probe(&song, "music".into()).unwrap());
-    let mut track = p.tracks[0].clone();
-    (track.id, track.kind, track.clips) = ("music".into(), TrackKind::Audio, vec![clip("song", "music", 0, 3_000_000)]);
-    p.tracks.push(track);
+    // A 3 kHz beep that starts where the part ends, heard nowhere inside it.
+    let beep = d.join("beep.wav");
+    ff(&["-f", "lavfi", "-i", "sine=f=3000:r=48000:d=0.6", "-c:a", "pcm_s16le"], &beep);
+    p.assets.push(probe(&beep, "beep".into()).unwrap());
+    for (id, clips) in
+        [("music", vec![clip("song", "music", 0, 3_000_000)]), ("beep", vec![clip("beep", "beep", 2_400_000, 600_000)])]
+    {
+        let mut track = p.tracks[0].clone();
+        (track.id, track.kind, track.clips) = (id.into(), TrackKind::Audio, clips);
+        p.tracks.push(track);
+    }
     let range = nuzky_engine::edit::TimeRange { start_us: 1_210_000, end_us: 2_400_000 };
     let (cache, out) = (d.join("cache"), d.join("part.mp4"));
     let part = ExportOptions { range: Some(range), ..options() };
@@ -213,8 +221,15 @@ fn export_of_a_part_holds_only_that_part_of_the_timeline() {
     let heard = |at: f64| [440.0, 660.0, 880.0, 300.0, 1000.0].map(|hz| tone(hz, at) > 0.03);
     assert_eq!(heard(0.0), [false, true, false, true, false], "green's 660 Hz and the music's 300 Hz first");
     assert_eq!(heard(0.8), [false, false, true, false, true], "blue's 880 Hz and the music's 1000 Hz from 2.0 s");
-    // The last AAC frame runs past the part; what the timeline plays after 2.4 s stays out of it.
-    assert!(sound[55_680 + 128..].iter().all(|x| x.abs() < 0.01), "sound after the end of the part");
+    // The last AAC frame runs past the part; the beep the timeline plays from 2.4 s stays out of it. The file's last
+    // 512 samples lie past the part whether or not the decoder trims the encoder's delay.
+    let (mut re, mut im) = (0.0, 0.0);
+    for (n, x) in sound[sound.len() - 512..].iter().enumerate() {
+        let a = std::f64::consts::TAU * 3000.0 * n as f64 / 48_000.0;
+        (re, im) = (re + f64::from(*x) * a.cos(), im + f64::from(*x) * a.sin());
+    }
+    let beep = 2.0 * (re * re + im * im).sqrt() / 512.0;
+    assert!(beep < 0.01, "the beep after the part is heard at {beep}");
 
     // The check finds stretches in the file's own time and looks at the frames on each side of the cut at 2.0 s.
     assert_eq!((measured.start_us, measured.duration_us, measured.frames), (1_240_000, 1_160_000, 29));
