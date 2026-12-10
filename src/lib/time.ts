@@ -42,12 +42,13 @@ export function formatDuration(us: number): string {
   return s < 60 ? `${s.toFixed(1)} s` : formatLength(us);
 }
 
-/** 6:21.4, or 1:02:03.5 past an hour. */
-export function clock(us: number) {
-  const tenths = Math.round(Math.max(0, us) / 100_000);
-  const h = Math.floor(tenths / 36_000);
-  const m = Math.floor((tenths % 36_000) / 600);
-  const s = ((tenths % 600) / 10).toFixed(1).padStart(4, "0");
+/** 6:21.4, or 1:02:03.5 past an hour; with `places` 2, hundredths: 6:21.43. */
+export function clock(us: number, places: 1 | 2 = 1) {
+  const per = 10 ** places;
+  const ticks = Math.round((Math.max(0, us) * per) / US);
+  const h = Math.floor(ticks / (3600 * per));
+  const m = Math.floor((ticks % (3600 * per)) / (60 * per));
+  const s = ((ticks % (60 * per)) / per).toFixed(places).padStart(3 + places, "0");
   return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${s}` : `${m}:${s}`;
 }
 

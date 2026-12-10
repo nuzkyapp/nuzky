@@ -81,7 +81,7 @@ def export_part(r):
     shown = wait(lambda: value(r, 'Start of the part'), 5)
     dialog = r.s.run(DIALOG)
     r.check('the dialog opens on Whole video; Part starts at the playhead and lasts 10 s, which the line under the title says',
-            whole == 'Whole video' and shown == '0:04.0' and value(r, 'End of the part') == '0:14.0'
+            whole == 'Whole video' and shown == '0:04.00' and value(r, 'End of the part') == '0:14.00'
             and '10.0 s' in dialog and '00:10.00' in dialog, [whole, shown, value(r, 'End of the part'), dialog[:200]])
     srt, chapters = r.s.run(CHECKBOX, '.srt'), r.s.run(CHECKBOX, '.chapters.txt')
     r.check('with Part the .srt and chapters files are disabled with the reason',
@@ -93,12 +93,14 @@ def export_part(r):
     type_time(r, 'Start of the part', '0:07', blur=False)
     r.key('Escape')
     r.check('Esc in a time being typed puts the time back and keeps the dialog',
-            wait(lambda: value(r, 'Start of the part') == '0:04.0', 3) and r.s.run(DIALOG), value(r, 'Start of the part'))
+            wait(lambda: value(r, 'Start of the part') == '0:04.00', 3) and r.s.run(DIALOG), value(r, 'Start of the part'))
+    type_time(r, 'End of the part', '0:13.98')
+    r.check('a typed hundredth is kept', wait(lambda: value(r, 'End of the part') == '0:13.98', 3), value(r, 'End of the part'))
     type_time(r, 'Start of the part', '11.5')
     type_time(r, 'End of the part', '0:15')
     typed = wait(lambda: '3.5 s' in (d := r.s.run(DIALOG)) and d, 5)
     r.check('typed times set the part, its length and the line under the title',
-            typed and value(r, 'Start of the part') == '0:11.5' and value(r, 'End of the part') == '0:15.0' and '00:03.50' in typed,
+            typed and value(r, 'Start of the part') == '0:11.50' and value(r, 'End of the part') == '0:15.00' and '00:03.50' in typed,
             [value(r, 'Start of the part'), value(r, 'End of the part'), (typed or '')[:200]])
     time.sleep(0.3)
     r.shot('export-part-typed')
@@ -162,6 +164,6 @@ def export_part(r):
     open_dialog(r)
     r.s.run(PART)
     picked = wait(lambda: (value(r, 'Start of the part'), value(r, 'End of the part')), 5)
-    r.check('with the title selected Part is the title\'s time, 12 s to 16 s', picked == ('0:12.0', '0:16.0'), picked)
+    r.check('with the title selected Part is the title\'s time, 12 s to 16 s', picked == ('0:12.00', '0:16.00'), picked)
     r.shot('export-part-selection')
     close_dialog(r)

@@ -122,6 +122,8 @@ export function estimateBytes(w: number, h: number, fps: number, quality: Export
 const fileName = (path: string) => path.split(/[\\/]/).pop() || path;
 /** The project's name as a file name. */
 const safeName = (name: string) => name.replace(/[\\/:*?"<>|]+/g, "-").trim() || "Nuzky export";
+/** 0:12.40: the part's ends in hundredths, so a typed hundredth is not dropped. */
+const partTime = (us: number) => clock(us, 2);
 /** 1m05s, a time in a file name. */
 const stamp = (us: number) => `${Math.floor(us / US / 60)}m${String(Math.floor(us / US) % 60).padStart(2, "0")}s`;
 
@@ -624,11 +626,11 @@ export function ExportDialog() {
         <div className="col-start-2 -mt-1 flex items-center gap-2.5 text-[12px] text-muted" onBlur={(e) => !e.relatedTarget && dialog.current?.focus()}>
           <label className="flex items-center gap-1.5">
             Start
-            <NumberInput label="Start of the part" value={span.startUs} min={0} max={span.endUs - MIN_PART_US} step={100_000} format={clock} parse={parseClock} onChange={(startUs) => setPart({ ...span, startUs })} className="w-[76px]" />
+            <NumberInput label="Start of the part" value={span.startUs} min={0} max={span.endUs - MIN_PART_US} step={100_000} format={partTime} parse={parseClock} onChange={(startUs) => setPart({ ...span, startUs })} className="w-[84px]" />
           </label>
           <label className="flex items-center gap-1.5">
             End
-            <NumberInput label="End of the part" value={span.endUs} min={span.startUs + MIN_PART_US} max={duration} step={100_000} format={clock} parse={parseClock} onChange={(endUs) => setPart({ ...span, endUs })} className="w-[76px]" />
+            <NumberInput label="End of the part" value={span.endUs} min={span.startUs + MIN_PART_US} max={duration} step={100_000} format={partTime} parse={parseClock} onChange={(endUs) => setPart({ ...span, endUs })} className="w-[84px]" />
           </label>
           <span className="tabular text-fg">{lengthText(length)}</span>
         </div>
