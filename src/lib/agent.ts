@@ -237,6 +237,7 @@ const TITLES: Record<string, string> = {
   get_guide: "Reading the guide",
   get_state: "Read the project",
   get_transcript: "Read the transcript",
+  get_cuts: "Read the cuts",
   transcribe: "Transcribing",
   apply_edits: "Editing",
   edit_transcript: "Cutting by the transcript",

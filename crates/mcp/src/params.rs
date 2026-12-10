@@ -390,6 +390,17 @@ pub struct GetTranscript {
 }
 #[derive(Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct GetCuts {
+    /// Only these clips of the main track; every one when left out.
+    pub clip_ids: Option<Vec<String>>,
+    /// next_cursor of the page before, with the same clip_ids.
+    pub cursor: Option<String>,
+    /// A NEW .json file to write every cut to at once instead of answering a page of them; relative paths resolve
+    /// beside the project. Requires --allow-write.
+    pub path: Option<String>,
+}
+#[derive(Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct FindBroll {
     /// INCLUSIVE word range [from,to] of get_transcript to find B-roll for; the whole transcript sentence by sentence
     /// when left out.

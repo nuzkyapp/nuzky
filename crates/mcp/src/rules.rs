@@ -72,6 +72,8 @@ pub(crate) const TOOLS: &[Rules] = &[
     rules("follow_object", Never, true, false, true),
     rules("transcribe", Never, false, false, true),
     rules("get_transcript", Always, false, true, false),
+    // Only reads the timeline and the stored words; with a path it writes them to a new file.
+    rules("get_cuts", When(|args| args["path"].is_null()), false, true, false),
     // Only reads the stored words and the names of the project's silent videos.
     rules("find_broll", Always, false, true, false),
     rules("edit_transcript", When(|args| args["dry_run"] == true), true, false, false),
@@ -216,6 +218,7 @@ mod tests {
                 "get_guide",
                 "get_state",
                 "get_transcript",
+                "get_cuts",
                 "get_chapters",
                 "find_broll",
                 "inspect_frames",
@@ -271,6 +274,8 @@ mod tests {
         );
         let edit = find("edit_transcript").unwrap();
         assert!(edit.reads(&json!({"dry_run":true})) && !edit.reads(&json!({})));
+        let cuts = find("get_cuts").unwrap();
+        assert!(cuts.reads(&json!({"cursor":"1.a"})) && !cuts.reads(&json!({"path":"cuts.json"})));
         let plugin = find("run_plugin").unwrap();
         // Pressing another of its buttons changes what it does, never what it may touch.
         assert!(

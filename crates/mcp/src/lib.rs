@@ -5,6 +5,7 @@ pub mod bridge;
 pub mod broll;
 pub mod caption_styles;
 pub mod chapters;
+mod cuts;
 mod fonts;
 pub mod glossary;
 mod guide;
@@ -255,6 +256,10 @@ fn catalog() -> Result<Vec<Tool>> {
         tool::<params::GetTranscript>(
             "get_transcript",
             "Read derived timeline speech: transcript_key, revision, words {i,start_us,end_us,text,p}, sentences {from,to,start_us,end_us,text}, pauses {after_word,gap_us}, untranscribed asset ids. i/from/to are global zero-based INCLUSIVE word indices valid for this transcript_key; p is recognition probability. Sentences split at phrase punctuation or gaps >=600000 us; pauses include gaps >=300000 us. Optional range_us=[start,end) filters results without renumbering. The result is a page of whole sentences, about 45000 characters at most: while next_cursor is not null, pass it as cursor, with the same range_us and detail, for the next page, and read every page before choosing cuts. Read long videos cheaply with detail: \"sentences\" and limit (1-500 sentences a page), and request full word-level detail only for the part you cut. Use word indices with edit_transcript; never map source times by hand. names lists how the user spells names they say, such as tools or brands, saved in the app (Settings › Models › Names); recognition made after a name was saved reads it as a hint, which makes the spelling likelier, never certain. A word that sounds like one of them but reads otherwise was probably misheard: check its sentence and fix it with correct_words; leave an ordinary word that only looks alike. names_error says why the user's saved names could not be read.",
+        )?,
+        tool::<params::GetCuts>(
+            "get_cuts",
+            "List the cuts for answering about many of them at once: every clip of the main track in timeline order with what is heard and shown over it. Each cut has index (its place on the main track), clip_id, start_us, end_us, for a media clip asset_id, asset_name, source_in_us and source_out_us (the part of its file it plays), words (INCLUSIVE [from,to] of get_transcript's word numbers, same transcript_key; null when nothing is said), text (those words) and overlays [{clip_id, track_id, type, start_us, end_us, and asset_id, asset_name, source_in_us, source_out_us for media or text for text}]: the clips of the shown picture and text tracks over it. Captions are left out as they repeat the words; sound is in get_state. A word belongs to the cut it starts in. Optional clip_ids lists only those cuts. The answer is a page of about 45000 characters at most: while next_cursor is not null, pass it as cursor, with the same clip_ids, for the next page; CUTS_CHANGED means the timeline or its words changed since, so start again without cursor. count is the number of cuts on all pages; untranscribed lists heard files without words, so transcribe them for their text. When the user wants the cuts as JSON or as a list longer than your reply can be, pass path, a NEW .json file (relative paths resolve beside the project; OUTPUT_EXISTS when it is there; requires --allow-write): Nuzky writes every cut to it at once with transcript_key, count and untranscribed, and answers path, bytes and count without the cuts, so tell the user where the file is instead of repeating it. Only reads without path.",
         )?,
         tool::<params::FindBroll>(
             "find_broll",

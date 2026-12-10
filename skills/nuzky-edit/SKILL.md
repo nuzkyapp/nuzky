@@ -65,6 +65,10 @@ The timeline shows only what you cut; these tools read a clip's own file, also w
 
 describe_clip and track_object need the scene model. When it is missing, the open Nuzky app asks the user while the job waits (phase `waiting_for_user`, then `downloading_scene_model`); keep waiting. MODEL_DECLINED means the user said not now or stopped it: do not call them again for that message, use frame_sheet. Without the app MODEL_MISSING says what to tell the user.
 
+## A list of the cuts
+
+When the user asks about many cuts at once, such as what is said in each and what is over it, or wants the cuts as JSON, read `get_cuts` instead of piecing them together from get_state and get_transcript. It gives every main-track clip in order with its file and part of it, its words (get_transcript's numbers and transcript_key) and the clips over it, captions left out. Read every page: pass `next_cursor` back as `cursor` until it is null. A list longer than your reply can be goes to a file: `get_cuts(path: "cuts.json")` writes every cut at once and answers only path, bytes and count, so tell the user where the file is and what it holds, without splitting the work into batches or repeating the file. `clip_ids` lists or writes only the cuts you name.
+
 ## Wide footage for a reel
 
 When the footage is wide and the video goes to Reels, TikTok or Shorts, call `reframe(run_id, format: "9:16", clip_ids?)` inside a run and wait with `job` action `wait`, before `build_captions`, so the captions wrap inside the vertical safe area. It keeps the current short side (2160×3840 for 9:16 on 4K), changes the canvas ratio and places every main-track video and image clip (or only `clip_ids`) to follow the speaker's face, centring a clip without one; it keeps a punch-in zoom, replaces the moved clips' keyframes and undoes with the run. `"4:5"` and `"1:1"` do the same for the feed. Check the result with `inspect_frames(sample: "changes", safe_area: true)`.

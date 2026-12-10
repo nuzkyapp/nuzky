@@ -20,6 +20,7 @@ pub(crate) const TOPICS: &[Topic] = &[
     topic("capcut", "Finish a draft from CapCut", "get_state has imported, or a CapCut look to copy"),
     topic("footage", "See the footage", "finding where something happens"),
     topic("clips", "Know each clip", "what a file holds: when recorded, frames, objects, hum"),
+    topic("cuts", "A list of the cuts", "each cut's words and what is over it, cuts as JSON or in a file"),
     topic("reframe", "Wide footage for a reel", "wide footage on a vertical canvas, crop, mask, covered faces"),
     topic("cover", "Pick a cover frame", "a cover or YouTube thumbnail"),
     topic("reels", "Reels from a long video", "several reels from one recording"),
