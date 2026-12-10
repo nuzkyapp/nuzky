@@ -1,7 +1,7 @@
-//! Containers with `grow: true`. Such a container's size follows the children that have entered: each child counts
-//! for as much of itself as has come in, with its entrance's timing and ease, and stops counting after it leaves on
-//! its own exit. The children after it along the stack or row move to make room, and the container keeps the edge its
-//! own container or the artboard lines it up to. Layout stays as it was; this moves and stretches its results.
+//! Containers with `grow: true`. Such a container's size follows the children that have entered: room for each child
+//! opens from just before its entrance to the entrance's middle, and closes after it leaves on its own exit. The
+//! children after it along the stack or row move to make room, and the container keeps the edge its own container or
+//! the artboard lines it up to. Layout stays as it was; this moves and stretches its results.
 
 use std::borrow::Cow;
 

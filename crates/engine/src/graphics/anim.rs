@@ -389,16 +389,20 @@ pub fn apply_enter(m: &mut Motion, p: &PresetFull, at: f64, target: Target) -> R
     Ok(pivot)
 }
 
-/// How far a node with entrance `p` at `at` has come in, from 0 to 1 with the entrance's length and ease, for the
-/// container that grows with it. `None` for a node that shows before it: one that counts up or has no entrance.
+/// A growing container starts making room for a node this long before its entrance.
+const ROOM_LEAD_S: f64 = 0.15;
+
+/// How much room a growing container has made for a node with entrance `p` at `at`, from 0 to 1. The room opens
+/// from just before the entrance to its middle, so a node that rises, slides or pops in lands inside its container
+/// instead of being cut by the container's edge. `None` for a node that shows before it: one that counts up or has
+/// no entrance.
 pub fn entered(p: &PresetFull, at: f64, target: &Target) -> Option<Track> {
     let name = p.preset.as_str();
     if matches!(name, "count" | "none") {
         return None;
     }
-    let (default_dur, default_ease) = enter_defaults(name, target);
-    let ease = if name == "words" { default_ease } else { p.ease.as_deref().unwrap_or(default_ease) };
-    Some(Track::tween(at, 0.0, at + p.dur.unwrap_or(default_dur), 1.0, ease))
+    let dur = p.dur.unwrap_or(enter_defaults(name, target).0);
+    Some(Track::tween(at - ROOM_LEAD_S, 0.0, at + dur / 2.0, 1.0, "outQuint"))
 }
 
 /// How much room a node with exit `p` keeps, from 1 to 0 once it has gone, over the exit's length with `inOut` or
