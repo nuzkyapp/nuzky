@@ -392,3 +392,37 @@ fn captions_where_reels_put_them_cover_a_close_selfie_and_the_suggested_place_do
     let error = covered_faces(&project, &empty, &AtomicBool::new(false), &mut |_| {}).unwrap_err();
     assert!(format!("{error:#}").starts_with("MODEL_MISSING"), "{error:#}");
 }
+
+#[test]
+#[ignore = "Requires scripts/fixtures.sh media and models; run with scripts/isolated.sh"]
+fn a_card_over_a_close_selfie_is_found_by_its_name_and_moved_clear_and_a_tag_in_the_corner_is_not() {
+    use nuzky_vision::covered::covered_faces;
+    let mut project = timeline(&[("close-head.mp4", 0, 6_000_000)]);
+    let card = serde_json::json!({"name": "Selfie card", "artboard": {"anchor": "center"}, "root": {"type": "plate",
+        "enter": "rise", "children": [{"type": "text", "role": "title", "text": "Close selfie"},
+            {"type": "text", "role": "body", "text": "A card over her face"}]}});
+    let tag = serde_json::json!({"name": "Corner tag", "artboard": {"anchor": "topLeft"}, "root": {"type": "plate",
+        "enter": "fade", "children": [{"type": "text", "role": "label", "text": "NASA"}]}});
+    for scene in [card, tag] {
+        let duration_us = Some(6_000_000);
+        project
+            .apply(EditCmd::AddGraphic { start_us: 0, duration_us, scene, values: None, cues: None, transform: None })
+            .unwrap();
+    }
+    let check = |project: &Project| covered_faces(project, &models(), &AtomicBool::new(false), &mut |_| {}).unwrap();
+    let covered = check(&project);
+    let summary = format!("{covered:#?}");
+    let found: Vec<_> = covered.iter().map(|c| (c.kind, c.label.as_str())).collect();
+    assert_eq!(found, [("graphic", "Selfie card")], "{summary}");
+    let safe = project.canvas.safe_area().unwrap();
+    let place = covered[0].suggestion.as_ref().unwrap_or_else(|| panic!("a place for the card: {summary}"));
+    assert!(
+        place.layer[1] as f32 >= safe.top && (place.layer[1] + place.layer[3]) as f32 <= safe.bottom,
+        "inside the safe area: {summary}"
+    );
+    for edit in &place.edits {
+        project.apply(edit.clone()).unwrap();
+    }
+    let after = check(&project);
+    assert!(after.is_empty(), "the moved card is clear of her face: {after:#?}");
+}
