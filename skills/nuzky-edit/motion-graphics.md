@@ -51,7 +51,7 @@ Every node has `type` and optionally `id` (for inputs, `on` targets and sizes). 
   | `body` | 36 | 500 | 28 | 3 | supporting lines, list items |
   | `label` | 24 | 650 | 20 | 1 | a small kicker or unit, uppercase and tracked |
 
-- Optional: `color` (default `text`), `size` (u, near the role's), `weight`, `font`, `case` (`upper`, `none`), `tracking` (em), `lineHeight`, `textAlign` (`left`, `center`, `right`), `maxLines`, `shadow`. Text wraps up to its lines, then shrinks to its role's minimum, then ends in an ellipsis; `maxLines: 1` keeps a name on one line. Lines are balanced.
+- Optional: `color` (default `text`), `size` (u, near the role's), `weight` (100 to 900; a font without it draws its nearest one), `font`, `case` (`upper`, `none`), `tracking` (em), `lineHeight`, `textAlign` (`left`, `center`, `right`), `maxLines`, `shadow`. Text wraps up to its lines, then shrinks to its role's minimum, then ends in an ellipsis; `maxLines: 1` keeps a name on one line. Lines are balanced.
 - A text's box runs from the cap height of its first line to the baseline of its last, so gaps between texts are optical.
 
 **Number** `{"type": "number", "value": 12400, "prefix": "$", "suffix": "%", "decimals": 1, "separator": " "}`: tabular figures, its width reserved for its widest value, so digits do not jump while counting. Role `display` by default. Animate it with the `count` preset or `value` keyframes; an input sets its final value.
