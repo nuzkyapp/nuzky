@@ -2301,6 +2301,10 @@ impl Backend {
             "Export cannot overwrite the project or its sidecars"
         );
         let mut project = self.media_project(&state.project);
+        ensure!(
+            args.range_us.is_none() || (args.leave_out_us.is_empty() && !args.chapters),
+            "INVALID_ARGUMENTS: range_us takes no leave_out_us or chapters"
+        );
         if !args.leave_out_us.is_empty() {
             let duration = project.duration_us();
             ensure!(
@@ -2338,12 +2342,14 @@ impl Backend {
             chapters,
             audio_only: args.audio_only,
             audio_loudness: args.loudness.unwrap_or_default(),
+            range: args.range_us.map(|[start_us, end_us]| TimeRange { start_us, end_us }),
             ..ExportOptions::default()
         };
         check_options(&project, &options).map_err(|e| match e.to_string() {
             e if e.starts_with("HDR_UNAVAILABLE") => anyhow!(e),
             e => anyhow!("INVALID_ARGUMENTS: {e}"),
         })?;
+        let span = nuzky_engine::export::span(&project, &options)?;
         media::check_media(&project)?;
         let cache = self.host.cache_dir.clone();
         let queue = self.export_queue.clone();
@@ -2352,7 +2358,7 @@ impl Backend {
         // hide another client's open run, so the session is asked too.
         let run_open = state.open_run.is_some() || self.host.session.state()?.open_run.is_some();
         // A file that leaves part of the timeline out is not the creator's cut.
-        let moment = match args.leave_out_us.is_empty() {
+        let moment = match args.leave_out_us.is_empty() && args.range_us.is_none() {
             true => crate::style::moment(&self.host.session, state.project.clone(), run_open, false),
             false => Ok(None),
         };
@@ -2392,7 +2398,7 @@ impl Backend {
                 });
                 let check = check_export(&project, &measured, &cancel, &progress);
                 let mut done =
-                    json!({"path": out, "duration_us": project.duration_us(), "preset": options.delivery, "hdr": options.hdr, "audio_only": options.audio_only, "loudness": options.audio_only.then_some(options.audio_loudness), "check": check});
+                    json!({"path": out, "duration_us": span.end - span.start, "preset": options.delivery, "hdr": options.hdr, "audio_only": options.audio_only, "loudness": options.audio_only.then_some(options.audio_loudness), "check": check});
                 if let Some((path, _)) = &options.chapters {
                     done["chapters_path"] = json!(path);
                 }

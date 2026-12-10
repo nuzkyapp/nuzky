@@ -11,9 +11,9 @@ import { currentEpoch, projectDuration, stopAiRun, useEditor } from "../lib/stor
 import { CoverExport } from "./cover/CoverExport";
 import { LogsButton } from "./Feedback";
 import { FormatShape } from "./home/Home";
-import { US, formatTime } from "../lib/time";
-import type { AudioLoudness, Canvas, Delivery, ExportRequest, Project, RecapInfo } from "../lib/types";
-import { Button, Checkbox, IconButton, Menu, type MenuEntry, Notice, ProgressBar, Segmented, trapTab } from "./ui";
+import { US, clock, formatTime, lengthText, parseClock } from "../lib/time";
+import type { AudioLoudness, Canvas, Delivery, ExportRequest, Project, RecapInfo, TimeRange } from "../lib/types";
+import { Button, Checkbox, IconButton, Menu, type MenuEntry, Notice, NumberInput, ProgressBar, Segmented, trapTab } from "./ui";
 
 export const RESOLUTIONS = [
   { id: 720, label: "720p" },
@@ -33,6 +33,11 @@ const HDR_BITS = 0.5;
 const STORAGE_KEY = "nuzky.export";
 const NO_CAPTIONS = "No captions yet. Make them in the Captions tab first.";
 const NO_CHAPTERS = "No chapters yet. Suggest them in the Transcript tab first.";
+const WHOLE_ONLY = "Saved only with the whole video.";
+/** A part starts this long, from the playhead, when no clip is selected. */
+const PART_US = 10 * US;
+/** The shortest part, a few frames at any frame rate the dialog offers. */
+const MIN_PART_US = 100_000;
 const NO_SOUND = "Nothing on the timeline makes a sound. Unmute a track or add a clip with sound.";
 /**
  * The files the sound alone goes into, as `AudioFormat` in the engine's export.rs writes them, named by the extension.
@@ -117,6 +122,28 @@ export function estimateBytes(w: number, h: number, fps: number, quality: Export
 const fileName = (path: string) => path.split(/[\\/]/).pop() || path;
 /** The project's name as a file name. */
 const safeName = (name: string) => name.replace(/[\\/:*?"<>|]+/g, "-").trim() || "Nuzky export";
+/** 0:12.40: the part's ends in hundredths, so a typed hundredth is not dropped. */
+const partTime = (us: number) => clock(us, 2);
+/** 1m05s, a time in a file name. */
+const stamp = (us: number) => `${Math.floor(us / US / 60)}m${String(Math.floor(us / US) % 60).padStart(2, "0")}s`;
+
+/** `part` inside a video `duration` long, at least `MIN_PART_US` where the video is. */
+function fitPart(part: TimeRange, duration: number): TimeRange {
+  const endUs = Math.min(part.endUs, duration);
+  const startUs = Math.max(0, Math.min(part.startUs, endUs - MIN_PART_US));
+  return { startUs, endUs: Math.min(duration, Math.max(endUs, startUs + MIN_PART_US)) };
+}
+
+/** What the part starts as: the time the selected clips take on the timeline, else 10 s from the playhead. */
+function defaultPart(project: Project, selection: string[], timeUs: number): TimeRange {
+  const duration = projectDuration(project);
+  const picked = project.tracks.flatMap((t) => t.clips).filter((c) => selection.includes(c.id));
+  if (picked.length) {
+    return fitPart({ startUs: Math.min(...picked.map((c) => c.startUs)), endUs: Math.max(...picked.map((c) => c.startUs + c.durationUs)) }, duration);
+  }
+  const startUs = Math.max(0, Math.min(timeUs, duration - PART_US));
+  return fitPart({ startUs, endUs: startUs + PART_US }, duration);
+}
 
 /** Whether a clip with sound plays inside the timeline on an unmuted track above zero volume, as the engine's `heard_clips` asks. */
 function heard(project: Project) {
@@ -241,6 +268,9 @@ export function ExportDialog() {
   /** The video, its sound alone, the cover or a recap: in the cover editor the dialog opens on the cover. */
   const [what, setWhat] = useState<"video" | "audio" | "cover" | "recap">("video");
   const [audio, setAudio] = useState(savedAudio);
+  /** The whole timeline, or only `part` of it, goes into the video or the sound alone. */
+  const [range, setRange] = useState<"whole" | "part">("whole");
+  const [part, setPart] = useState<TimeRange>({ startUs: 0, endUs: 0 });
   const audioFormat = AUDIO_FORMATS.find((f) => f.id === audio.format)!;
   const chooseAudio = (patch: Partial<typeof audio>) => {
     const next = { ...audio, ...patch };
@@ -274,7 +304,7 @@ export function ExportDialog() {
    * `what` the export `job` writes, once it started. `srt`: Export .srt only, which saves the captions alone. `captions`: the .srt files
    * going beside the video, `chapters` the chapters file.
    */
-  const last = useRef<{ what: "video" | "audio" | "recap"; job?: string | null; srt: boolean; path: string; replace: boolean; credits: boolean; captions: string[]; chapters: boolean; replaceCaptions: boolean; replaceChapters: boolean } | null>(null);
+  const last = useRef<{ what: "video" | "audio" | "recap"; job?: string | null; srt: boolean; path: string; replace: boolean; credits: boolean; captions: string[]; chapters: boolean; replaceCaptions: boolean; replaceChapters: boolean; part: TimeRange | null } | null>(null);
   const startedAt = useRef(0);
   const dialog = useRef<HTMLDivElement>(null);
   const [presetMenu, setPresetMenu] = useState<{ x: number; y: number; width: number; keyboard: boolean } | null>(null);
@@ -292,8 +322,14 @@ export function ExportDialog() {
     }
     if (open && exportPreset) useEditor.setState({ exportPreset: null });
     // Reopened on an export it started, the dialog shows what that export writes, so Retry writes the same.
-    const { exportJobId } = useEditor.getState();
-    if (open) setWhat(useCover.getState().open ? "cover" : exportJobId && last.current?.job === exportJobId ? last.current.what : "video");
+    const { exportJobId, selection, timeUs } = useEditor.getState();
+    const reopened = exportJobId && last.current?.job === exportJobId ? last.current : null;
+    if (open) setWhat(useCover.getState().open ? "cover" : (reopened?.what ?? "video"));
+    // Each export starts from the whole video; a part starts on the selected clips or at the playhead.
+    if (open && snap) {
+      setRange(reopened?.part ? "part" : "whole");
+      setPart(reopened?.part ?? defaultPart(snap.project, selection, timeUs));
+    }
   }, [open]);
 
   // A run card's Export recap opens the dialog on the recap of its run.
@@ -395,8 +431,8 @@ export function ExportDialog() {
     if (!open) return;
     // Esc closes the dialog; while an export runs, Cancel export and Keep editing say what happens to it.
     const onKey = (e: KeyboardEvent) => {
-      // The preset and run menus close on their own Esc, and the dialog stays.
-      if (e.key !== "Escape" || presetMenu || runMenu) return;
+      // The preset and run menus close on their own Esc, and the dialog stays; a time being typed goes back to what it was.
+      if (e.key !== "Escape" || presetMenu || runMenu || (e.target instanceof HTMLInputElement && e.target.type === "text")) return;
       e.stopPropagation();
       if ((!running && !before) || what === "cover") close();
     };
@@ -417,6 +453,9 @@ export function ExportDialog() {
 
   if (!open || !project || !options) return null;
   const duration = projectDuration(project);
+  /** The part that goes into the file, kept inside the video when it got shorter meanwhile; null for all of it. */
+  const span = range === "part" ? fitPart(part, duration) : null;
+  const length = span ? span.endUs - span.startUs : duration;
   const size = outputSize(project.canvas, options.resolution);
   const setOption = (patch: Partial<ExportRequest>) => {
     const next = { ...options, ...patch };
@@ -484,9 +523,9 @@ export function ExportDialog() {
     reset();
     if (kind === "cover") return;
     setWhat(kind);
-    const srt = kind === "video" && options.srt && captionNames.length > 0;
-    const chapters = kind === "video" && options.chapters && !noChapters;
-    const started = { what: kind, srt: false, path, replace, credits, captions: [] as string[], chapters, replaceCaptions, replaceChapters, job: null as string | null };
+    const srt = kind === "video" && !span && options.srt && captionNames.length > 0;
+    const chapters = kind === "video" && !span && options.chapters && !noChapters;
+    const started = { what: kind, srt: false, path, replace, credits, captions: [] as string[], chapters, replaceCaptions, replaceChapters, part: kind === "recap" ? null : span, job: null as string | null };
     last.current = started;
     try {
       if (kind === "recap") {
@@ -496,8 +535,8 @@ export function ExportDialog() {
         if (srt) started.captions = (await api.captionFiles(path)).map(fileName);
         const request =
           kind === "audio"
-            ? { ...options, preset: null, srt: false, chapters: false, hdr: false, audioOnly: true, audioLoudness: audio.loudness }
-            : { ...options, srt, chapters, hdr };
+            ? { ...options, preset: null, srt: false, chapters: false, hdr: false, audioOnly: true, audioLoudness: audio.loudness, range: span }
+            : { ...options, srt, chapters, hdr, range: span };
         if (await exportVideo(path, request, epoch, replace, credits, replaceCaptions, replaceChapters)) startedAt.current = Date.now();
       }
       started.job = useEditor.getState().exportJobId;
@@ -510,7 +549,7 @@ export function ExportDialog() {
   const saveCaptions = async (path: string, replace: boolean, epoch = currentEpoch()) => {
     reset();
     useEditor.setState({ exportJobId: null });
-    last.current = { what: "video", srt: true, path, replace, credits: false, captions: [], chapters: false, replaceCaptions: replace, replaceChapters: false };
+    last.current = { what: "video", srt: true, path, replace, credits: false, captions: [], chapters: false, replaceCaptions: replace, replaceChapters: false, part: null };
     try {
       setSavedCaptions(await api.exportCaptions(path, replace, epoch));
     } catch (e) {
@@ -521,7 +560,8 @@ export function ExportDialog() {
   const pickAndRun = async () => {
     const epoch = currentEpoch();
     const ext = what === "audio" ? audio.format : "mp4";
-    const name = what === "recap" ? `${safeName(project.name)} recap.mp4` : `${safeName(project.name)}.${ext}`;
+    const named = span ? `${safeName(project.name)} ${stamp(span.startUs)}-${stamp(span.endUs)}` : safeName(project.name);
+    const name = what === "recap" ? `${safeName(project.name)} recap.mp4` : `${named}.${ext}`;
     const picked = await askExportPath(name, [what === "audio" ? { name: audioFormat.file, extensions: [audio.format] } : { name: "MP4 video", extensions: ["mp4"] }]);
     if (!picked) return;
     const path = picked.endsWith(`.${ext}`) ? picked : `${picked}.${ext}`;
@@ -569,6 +609,35 @@ export function ExportDialog() {
     ...group(runs.map((r) => ({ label: runLabel(r), checked: recapRun === r.runId, run: () => setRecapRun(r.runId) }))),
   ];
 
+  const rangeRows = (
+    <>
+      <span className="text-right text-[13px] text-muted">Range</span>
+      <Segmented
+        label="Range"
+        value={range}
+        onChange={setRange}
+        options={[
+          { id: "whole", label: "Whole video" },
+          { id: "part", label: "Part", title: "Only the part between Start and End" },
+        ]}
+      />
+      {span && (
+        // Enter or Esc in a time field leaves it; the keys go back to the dialog.
+        <div className="col-start-2 -mt-1 flex items-center gap-2.5 text-[12px] text-muted" onBlur={(e) => !e.relatedTarget && dialog.current?.focus()}>
+          <label className="flex items-center gap-1.5">
+            Start
+            <NumberInput label="Start of the part" value={span.startUs} min={0} max={span.endUs - MIN_PART_US} step={100_000} format={partTime} parse={parseClock} onChange={(startUs) => setPart({ ...span, startUs })} className="w-[84px]" />
+          </label>
+          <label className="flex items-center gap-1.5">
+            End
+            <NumberInput label="End of the part" value={span.endUs} min={span.startUs + MIN_PART_US} max={duration} step={100_000} format={partTime} parse={parseClock} onChange={(endUs) => setPart({ ...span, endUs })} className="w-[84px]" />
+          </label>
+          <span className="tabular text-fg">{lengthText(length)}</span>
+        </div>
+      )}
+    </>
+  );
+
   return (
     <div
       data-scrim
@@ -580,8 +649,9 @@ export function ExportDialog() {
         role="dialog"
         aria-modal="true"
         aria-labelledby="export-title"
+        tabIndex={-1}
         onKeyDown={trapTab}
-        className="overlay overlay-solid w-[500px] rounded-[20px] p-6 dialog-in"
+        className="overlay overlay-solid w-[500px] rounded-[20px] p-6 outline-none dialog-in"
       >
         <div className="mb-5 flex items-start justify-between gap-3">
           <div className="flex min-w-0 flex-col gap-1">
@@ -590,9 +660,9 @@ export function ExportDialog() {
             </h2>
             <p className="tabular text-[12px] text-muted">
               {what === "video"
-                ? `MP4 · ${hdr ? "HEVC HDR" : "H.264"} + AAC · ${formatLabel(project.canvas.width, project.canvas.height)} · ${size.w}×${size.h} · ${formatTime(duration)}`
+                ? `MP4 · ${hdr ? "HEVC HDR" : "H.264"} + AAC · ${formatLabel(project.canvas.width, project.canvas.height)} · ${size.w}×${size.h} · ${formatTime(length)}`
                 : what === "audio"
-                  ? `${audioFormat.facts} · ${formatTime(duration)}`
+                  ? `${audioFormat.facts} · ${formatTime(length)}`
                   : what === "recap"
                     ? "MP4 · H.264 + AAC · 9:16"
                     : coverFacts}
@@ -626,6 +696,7 @@ export function ExportDialog() {
           {what === "audio" ? (
             <fieldset disabled={settingsLocked} className="min-w-0 disabled:opacity-50">
               <div className="grid grid-cols-[104px_minmax(0,1fr)] items-center gap-x-3.5 gap-y-3">
+                {rangeRows}
                 <span className="text-right text-[13px] text-muted">Format</span>
                 <Segmented label="Format" value={audio.format} onChange={(format) => chooseSound({ format })} options={AUDIO_FORMATS.map(({ id, label }) => ({ id, label }))} />
                 <span className="text-right text-[13px] text-muted">Loudness</span>
@@ -713,6 +784,7 @@ export function ExportDialog() {
           ) : (
           <fieldset disabled={settingsLocked} className="min-w-0 disabled:opacity-50">
             <div className="grid grid-cols-[104px_minmax(0,1fr)] items-center gap-x-3.5 gap-y-3">
+              {rangeRows}
               <span className="text-right text-[13px] text-muted">Preset</span>
               <button
                 ref={presetButton}
@@ -795,19 +867,19 @@ export function ExportDialog() {
               <span className="text-right text-[13px] text-muted">Captions</span>
               <Checkbox
                 label="Also save as .srt"
-                checked={options.srt && hasCaptions}
-                disabled={!hasCaptions || !!asking}
-                title={hasCaptions ? undefined : NO_CAPTIONS}
+                checked={options.srt && hasCaptions && !span}
+                disabled={!hasCaptions || !!span || !!asking}
+                title={span ? WHOLE_ONLY : hasCaptions ? undefined : NO_CAPTIONS}
                 onChange={(srt) => setOption({ srt })}
               />
               {/* One file is named like the video; only one per language needs saying. */}
-              {options.srt && captionNames.length > 1 && <p className="col-start-2 -mt-1 text-[12px] text-muted">{captionNames.join(" · ")}</p>}
+              {options.srt && !span && captionNames.length > 1 && <p className="col-start-2 -mt-1 text-[12px] text-muted">{captionNames.join(" · ")}</p>}
               <span className="text-right text-[13px] text-muted">Chapters</span>
               <Checkbox
                 label="Also save as .chapters.txt"
-                checked={options.chapters && !noChapters}
-                disabled={!!noChapters || !!asking}
-                title={noChapters ?? undefined}
+                checked={options.chapters && !noChapters && !span}
+                disabled={!!noChapters || !!span || !!asking}
+                title={span ? WHOLE_ONLY : (noChapters ?? undefined)}
                 onChange={(chapters) => setOption({ chapters })}
               />
             </div>
@@ -901,11 +973,11 @@ export function ExportDialog() {
           ) : what === "audio" ? (
             <span className={`tabular min-w-0 text-[13px] text-muted ${before ? "invisible" : settingsLocked ? "opacity-50" : ""}`}>
               {!audioFormat.exact && "about "}
-              <span className="font-semibold text-fg">{formatBytes((audioFormat.bytesPerSecond * duration) / US)}</span>
+              <span className="font-semibold text-fg">{formatBytes((audioFormat.bytesPerSecond * length) / US)}</span>
             </span>
           ) : (
             <span className={`tabular min-w-0 text-[13px] text-muted ${before ? "invisible" : settingsLocked ? "opacity-50" : ""}`} title="Estimate; scenes with a lot of motion come out larger">
-              about <span className="font-semibold text-fg">{formatBytes(estimateBytes(size.w, size.h, options.fps, options.quality, duration, hdr))}</span>
+              about <span className="font-semibold text-fg">{formatBytes(estimateBytes(size.w, size.h, options.fps, options.quality, length, hdr))}</span>
             </span>
           )}
           <div className="flex shrink-0 gap-2.5">

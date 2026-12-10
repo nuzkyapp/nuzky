@@ -485,6 +485,10 @@ pub struct ExportRequest {
     /// How loud the sound alone goes out.
     #[serde(default)]
     pub audio_loudness: AudioLoudness,
+    /// Only this part of the timeline (`ExportOptions::range`); absent is all of it. Takes no `.srt` or chapters.
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
+    pub range: Option<TimeRange>,
 }
 
 impl ExportRequest {
@@ -498,6 +502,7 @@ impl ExportRequest {
             hdr: self.hdr,
             audio_only: self.audio_only,
             audio_loudness: self.audio_loudness,
+            range: self.range,
             ..ExportOptions::default()
         }
     }
@@ -526,8 +531,12 @@ pub fn start_export(
     let host = crate::lock_session(&state.session, expected_epoch)?.host.clone();
     let session = host.session.state().map_err(crate::err)?;
     let project = session.project;
-    // What this cut teaches is checked against the project as exported, with the AI runs before it.
-    let moment = nuzky_mcp::style::moment(&host.session, project.clone(), session.open_run.is_some(), false);
+    // What this cut teaches is checked against the project as exported, with the AI runs before it. A part of the
+    // timeline is not the creator's cut.
+    let moment = match request.range {
+        None => nuzky_mcp::style::moment(&host.session, project.clone(), session.open_run.is_some(), false),
+        Some(_) => Ok(None),
+    };
     let transcripts = host.transcripts.clone();
     drop(host);
     if project.duration_us() <= 0 {

@@ -3,7 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { AlertCircle, Link2, Pause, Play, WifiOff, X } from "lucide-react";
 import { api, errorText, plainError } from "../lib/api";
 import { AI_EDITING, useAiLocked, useEditor } from "../lib/store";
-import { formatLength, US } from "../lib/time";
+import { US, clock, formatLength, lengthText, parseClock } from "../lib/time";
 import type { Filmstrip, Part, Transport, VideoPreview, YoutubeVideo } from "../lib/types";
 import { addYoutubeVideo, useYoutube } from "../lib/youtube";
 import { useFrameStream } from "../lib/frameStream";
@@ -21,22 +21,6 @@ type Step =
 
 const STRIP_HEIGHT = 52;
 
-/** 6:21.4, or 1:02:03.5 past an hour. */
-function clock(us: number) {
-  const tenths = Math.round(Math.max(0, us) / 100_000);
-  const h = Math.floor(tenths / 36_000);
-  const m = Math.floor((tenths % 36_000) / 600);
-  const s = ((tenths % 600) / 10).toFixed(1).padStart(4, "0");
-  return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${s}` : `${m}:${s}`;
-}
-
-/** Reads 6:21.4, 381.4 or 1:02:03 as microseconds; anything else is NaN. */
-function parseClock(text: string) {
-  const parts = text.trim().split(":");
-  if (parts.length > 3 || parts.some((p) => !/^\d*\.?\d+$/.test(p))) return NaN;
-  return parts.reduce((total, p) => total * 60 + Number(p), 0) * US;
-}
-
 /** Where a link's t= points, as YouTube's Share writes it (83, 83s, 1m23s); 0 without one. */
 function linkTime(url: string) {
   const t = /[?&#]t=(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s?)?(?:[&#]|$)/.exec(url);
@@ -50,9 +34,6 @@ function problem(error: string) {
   const text = plainError(error);
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
-
-/** 0.03 s under a second, 4.0 s under a minute, 1:30 from there. */
-const lengthText = (us: number) => (us < 60 * US ? `${(us / US).toFixed(us < US ? 2 : 1)} s` : formatLength(us));
 
 const isTyping = (el: EventTarget | null) => el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement;
 

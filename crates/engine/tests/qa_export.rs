@@ -123,6 +123,151 @@ fn export_odd_canvas_duration_and_av_cut_match_timeline() {
     assert!(!out.with_extension("nuzky-part.mp4").exists());
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+/// Red, green and blue seconds at 440, 660 and 880 Hz over music that turns from 300 to 1000 Hz at 1.5 s. A part from
+/// 1.21 s to 2.4 s holds only what the timeline shows and plays there: it starts on the next frame, 1.24 s, so it is
+/// 1.16 s of green, then blue from 2.0 s, the music as it plays at those times, and the sound alone is its very samples.
+/// The check reads it in the file's own time.
+#[test]
+fn export_of_a_part_holds_only_that_part_of_the_timeline() {
+    if !available() {
+        return;
+    }
+    let d = dir(&format!("export-part-{}", nuzky_engine::edit::new_id()));
+    let mut p = Project::new("Part QA");
+    (p.canvas.width, p.canvas.height, p.canvas.fps) = (64, 64, 25);
+    for (i, (id, colour, tone)) in
+        [("red", "red", 440), ("green", "lime", 660), ("blue", "blue", 880)].into_iter().enumerate()
+    {
+        let path = d.join(format!("{id}.mp4"));
+        let (picture, sound) = (format!("color={colour}:s=64x64:r=25:d=1"), format!("sine=f={tone}:r=48000:d=1"));
+        ff(
+            &[
+                "-f",
+                "lavfi",
+                "-i",
+                &picture,
+                "-f",
+                "lavfi",
+                "-i",
+                &sound,
+                "-c:v",
+                "libx264",
+                "-threads",
+                "2",
+                "-c:a",
+                "pcm_s16le",
+            ],
+            &path,
+        );
+        p.assets.push(probe(&path, id.into()).unwrap());
+        p.tracks[0].clips.push(clip(id, id, i as i64 * 1_000_000, 1_000_000));
+    }
+    let song = d.join("music.wav");
+    let music = ["-f", "lavfi", "-i", "sine=f=300:r=48000:d=1.5", "-f", "lavfi", "-i", "sine=f=1000:r=48000:d=1.5"];
+    ff(&[&music[..], &["-filter_complex", "[0][1]concat=n=2:v=0:a=1", "-c:a", "pcm_s16le"]].concat(), &song);
+    p.assets.push(probe(&song, "music".into()).unwrap());
+    // A 3 kHz beep that starts where the part ends, heard nowhere inside it.
+    let beep = d.join("beep.wav");
+    ff(&["-f", "lavfi", "-i", "sine=f=3000:r=48000:d=0.6", "-c:a", "pcm_s16le"], &beep);
+    p.assets.push(probe(&beep, "beep".into()).unwrap());
+    for (id, clips) in
+        [("music", vec![clip("song", "music", 0, 3_000_000)]), ("beep", vec![clip("beep", "beep", 2_400_000, 600_000)])]
+    {
+        let mut track = p.tracks[0].clone();
+        (track.id, track.kind, track.clips) = (id.into(), TrackKind::Audio, clips);
+        p.tracks.push(track);
+    }
+    let range = nuzky_engine::edit::TimeRange { start_us: 1_210_000, end_us: 2_400_000 };
+    let (cache, out) = (d.join("cache"), d.join("part.mp4"));
+    let part = ExportOptions { range: Some(range), ..options() };
+    let measured = export(&p, &cache, &out, &part, &AtomicBool::new(false), |_| {}).unwrap();
+
+    let j = info(&out);
+    let streams = j["streams"].as_array().unwrap();
+    let video = streams.iter().find(|s| s["codec_type"] == "video").unwrap();
+    assert_eq!(video["nb_frames"], "29", "{video}");
+    let length = |s: &serde_json::Value| s["duration"].as_str().unwrap().parse::<f64>().unwrap();
+    assert!((length(video) - 1.16).abs() < 0.001, "{video}");
+    let audio = streams.iter().find(|s| s["codec_type"] == "audio").unwrap();
+    assert!((length(audio) - 1.16).abs() < 1024.0 / 48_000.0 + 0.001, "{audio}");
+    let pixels = raw(&out, &[]);
+    let frame = 64 * 64 * 4;
+    let colours: Vec<&str> = pixels
+        .chunks(frame)
+        .map(|f| match [f[2080] > 150, f[2081] > 150, f[2082] > 150] {
+            [true, false, false] => "red",
+            [false, true, false] => "green",
+            [false, false, true] => "blue",
+            _ => "other",
+        })
+        .collect();
+    let mut want = vec!["green"; 19];
+    want.extend(["blue"; 10]);
+    assert_eq!(colours, want, "frames 1.24 s to 2.0 s are green, 2.0 s to 2.4 s blue");
+
+    let sound =
+        run(Command::new("ffmpeg").args(["-v", "error", "-i"]).arg(&out).args(["-f", "f32le", "-ac", "1", "-"])).stdout;
+    let sound: Vec<f32> = sound.as_chunks::<4>().0.iter().map(|&b| f32::from_le_bytes(b)).collect();
+    // A tone's amplitude over a quarter of a second of the file from `at`, which holds whole periods of each.
+    let tone = |hz: f64, at: f64| {
+        let start = (at * 48_000.0) as usize;
+        let (mut re, mut im) = (0.0, 0.0);
+        for (n, x) in sound[start..start + 12_000].iter().enumerate() {
+            let a = std::f64::consts::TAU * hz * n as f64 / 48_000.0;
+            (re, im) = (re + f64::from(*x) * a.cos(), im + f64::from(*x) * a.sin());
+        }
+        2.0 * (re * re + im * im).sqrt() / 12_000.0
+    };
+    let heard = |at: f64| [440.0, 660.0, 880.0, 300.0, 1000.0].map(|hz| tone(hz, at) > 0.03);
+    assert_eq!(heard(0.0), [false, true, false, true, false], "green's 660 Hz and the music's 300 Hz first");
+    assert_eq!(heard(0.8), [false, false, true, false, true], "blue's 880 Hz and the music's 1000 Hz from 2.0 s");
+    // The last AAC frame runs past the part; the beep the timeline plays from 2.4 s stays out of it. The file's last
+    // 512 samples lie past the part whether or not the decoder trims the encoder's delay.
+    let (mut re, mut im) = (0.0, 0.0);
+    for (n, x) in sound[sound.len() - 512..].iter().enumerate() {
+        let a = std::f64::consts::TAU * 3000.0 * n as f64 / 48_000.0;
+        (re, im) = (re + f64::from(*x) * a.cos(), im + f64::from(*x) * a.sin());
+    }
+    let beep = 2.0 * (re * re + im * im).sqrt() / 512.0;
+    assert!(beep < 0.01, "the beep after the part is heard at {beep}");
+
+    // The check finds stretches in the file's own time and looks at the frames on each side of the cut at 2.0 s.
+    assert_eq!((measured.start_us, measured.duration_us, measured.frames), (1_240_000, 1_160_000, 29));
+    let review = nuzky_engine::check::review(&p, &measured, &|| false, &mut |_| {}).unwrap();
+    let looks: Vec<i64> = review.frame_time_us.concat();
+    assert!(looks.contains(&720_000) && looks.contains(&760_000), "{looks:?}");
+    assert!(looks.iter().all(|&t| (0..1_160_000).contains(&t)), "{looks:?}");
+    assert!(review.findings.iter().all(|f| 0 <= f.start_us && f.end_us <= 1_160_000), "{:?}", review.findings);
+
+    // The sound alone of the same part starts at 1.21 s itself: the samples the timeline plays from there.
+    let wav = d.join("part.wav");
+    let alone = ExportOptions { audio_only: true, ..part.clone() };
+    export(&p, &cache, &wav, &alone, &AtomicBool::new(false), |_| {}).unwrap();
+    let samples = |path: &Path| {
+        let bytes = run(Command::new("ffmpeg").args(["-v", "error", "-i"]).arg(path).args(["-f", "f32le", "-"])).stdout;
+        bytes.as_chunks::<4>().0.iter().map(|&b| f32::from_le_bytes(b)).collect::<Vec<f32>>()
+    };
+    let got = samples(&wav);
+    assert_eq!(got.len(), (115_200 - 58_080) * 2, "1.21 s to 2.4 s of stereo samples");
+    let mut playback = vec![0.0; got.len()];
+    nuzky_engine::audio::Mixer::new(cache.clone()).mix(&p, 58_080, &mut playback);
+    let worst = got.iter().zip(&playback).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+    assert!(worst < 1e-6, "the part differs from playback by {worst}");
+    // Levelled, the gain is measured on the part and the limiter starts on its first sample.
+    let social = d.join("social.wav");
+    let levelled = ExportOptions { audio_loudness: AudioLoudness::Social, ..alone.clone() };
+    export(&p, &cache, &social, &levelled, &AtomicBool::new(false), |_| {}).unwrap();
+    assert_eq!(samples(&social).len(), got.len());
+
+    for refused in [(0, 0), (2_000_000, 1_000_000), (-1, 1_000_000), (0, 3_000_001), (2_390_000, 2_400_000)] {
+        let range = nuzky_engine::edit::TimeRange { start_us: refused.0, end_us: refused.1 };
+        let options = ExportOptions { range: Some(range), ..options() };
+        let error = export(&p, &cache, &d.join("refused.mp4"), &options, &AtomicBool::new(false), |_| {});
+        assert!(error.is_err(), "{refused:?}");
+    }
+    assert!(!d.join("refused.mp4").exists());
+    std::fs::remove_dir_all(d).unwrap();
+}
 #[test]
 fn export_cancellation_is_prompt_and_preserves_destination() {
     if !available() {

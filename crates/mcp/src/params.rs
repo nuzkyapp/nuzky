@@ -662,6 +662,10 @@ pub struct Export {
     /// as the other hooks when exporting one variant per hook. The project does not change.
     #[serde(default)]
     pub leave_out_us: Vec<[i64; 2]>,
+    /// Only this timeline range [start_us, end_us) goes into the file, as the project shows and plays it there, such
+    /// as a moment to use elsewhere. A video starts on the first frame at or after start_us. Not with leave_out_us or
+    /// chapters.
+    pub range_us: Option<[i64; 2]>,
     /// Also write the chapters list beside the video as <name>.chapters.txt, timed on this file.
     #[serde(default)]
     pub chapters: bool,

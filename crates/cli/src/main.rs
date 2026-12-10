@@ -23,8 +23,9 @@ const USAGE: &str = "Usage:
   nuzky frame <project.json> <seconds> <out.png> [width]
   nuzky bench <project.json> [width] [seconds] [--proxy]
       plays and scrubs the preview; --proxy first makes the preview proxies of heavy video and plays from them
-  nuzky render <project.json> <out.mp4> [resolution] [fps] [--preset <name>] [--hdr]
+  nuzky render <project.json> <out.mp4> [resolution] [fps] [--preset <name>] [--hdr] [--range <from> <to>]
       --hdr: 10-bit HEVC in HLG, keeping the light of HDR footage; the project needs HDR footage
+      --range: only the timeline from <from> to <to> seconds, as it shows and plays there
       reels: Instagram Reels and TikTok, 1080x1920 at 30 fps, sound levelled to -14 LUFS (9:16 only)
       shorts: YouTube Shorts, 1080x1920 at project or given fps (max 60), sound levelled to -14 LUFS (9:16 only)
       youtube_1080p: YouTube, 1920x1080 at project or given fps (max 60), sound levelled to -14 LUFS (16:9 only)
@@ -43,15 +44,23 @@ const USAGE: &str = "Usage:
       the project's cover or YouTube thumbnail at full size; downloads the mask model first when it needs one
 ";
 
-/// `[resolution] [fps]`, an optional `--preset <name>` and `--hdr` anywhere among them.
+/// `[resolution] [fps]`, an optional `--preset <name>`, `--hdr` and `--range <from> <to>` anywhere among them.
 fn render_options(rest: &[&str]) -> Result<ExportOptions> {
     let mut delivery = None;
     let mut hdr = false;
+    let mut range = None;
     let mut positional = Vec::new();
     let mut args = rest.iter();
     while let Some(&arg) = args.next() {
         if arg == "--hdr" {
             hdr = true;
+        } else if arg == "--range" {
+            let mut at = || -> Result<i64> {
+                let seconds: f64 = args.next().context("--range needs <from> and <to> in seconds")?.parse()?;
+                ensure!(seconds.is_finite(), "--range takes seconds");
+                Ok((seconds * 1_000_000.0).round() as i64)
+            };
+            range = Some(nuzky_engine::edit::TimeRange { start_us: at()?, end_us: at()? });
         } else if arg == "--preset" {
             const NAMES: &str = "reels, shorts, youtube_1080p, youtube_4k, instagram_feed, square";
             let name = args.next().with_context(|| format!("--preset needs a name: {NAMES}"))?;
@@ -69,6 +78,7 @@ fn render_options(rest: &[&str]) -> Result<ExportOptions> {
         fps: positional.get(1).map(|s| s.parse()).transpose().context("Frame rate must be a number")?,
         delivery,
         hdr,
+        range,
         // The output path was typed on purpose, as with any command-line tool.
         replace_existing: true,
         replace_credits: true,
