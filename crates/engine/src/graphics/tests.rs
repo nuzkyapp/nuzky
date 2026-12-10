@@ -405,7 +405,7 @@ fn laid(scene: &Value) -> layout::Laid {
 }
 
 #[test]
-fn a_growing_stack_makes_room_for_a_late_item_with_its_ease_and_its_underline_moves_with_it() {
+fn a_growing_stack_makes_room_for_a_late_item_ahead_of_its_entrance_and_its_underline_moves_with_it() {
     let list = json!({"artboard": {"anchor": "bottomLeft"}, "root": {"type": "plate", "grow": true, "children": [
         {"type": "text", "role": "title", "text": "Checklist"},
         {"type": "text", "role": "body", "text": "Arrives late", "enter": {"preset": "rise", "at": 2.0}},
