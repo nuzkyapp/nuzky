@@ -1107,6 +1107,10 @@ export type ExportRequest = {
    * How loud the sound alone goes out.
    */
   audioLoudness: AudioLoudness,
+  /**
+   * Only this part of the timeline (`ExportOptions::range`); absent is all of it. Takes no `.srt` or chapters.
+   */
+  range?: TimeRange | null,
 };
 
 /**

@@ -5698,6 +5698,111 @@ fn an_export_per_hook_leaves_the_other_hooks_out_over_stdio() {
     c.finish();
 }
 
+/// Red, green and blue clips with a white caption box over the blue one: an export of 1.5 s to 3 s holds half a second
+/// of green and the captioned blue second, is 1.5 s long, its check looks at the frames around the cut in the file's
+/// own time, the project does not change, and a range outside the video or with leave_out_us or chapters is refused.
+#[test]
+fn an_export_of_a_part_holds_only_that_part_over_stdio() {
+    let mut c = Client::new(true);
+    let take = |c: &Client, name: &str, colour: &str, seconds: u32, hz: u32| {
+        ffmpeg_media(
+            c,
+            name,
+            &[
+                &format!("color=c={colour}:s=360x640:r=30:d={seconds}"),
+                &format!("sine=frequency={hz}:sample_rate=48000:duration={seconds}"),
+            ],
+            &["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "pcm_s16le"],
+        )
+    };
+    let clips = [
+        take(&c, "red.mov", "red", 1, 440),
+        take(&c, "green.mov", "lime", 1, 660),
+        take(&c, "blue.mov", "blue", 2, 550),
+    ];
+    let run = c.call("begin_run", json!({"label":"part"}))["run_id"].clone();
+    let ids = c.call("import_media", json!({"run_id":run,"paths":clips}))["asset_ids"].clone();
+    let edits = json!([{"type":"addClip","assetId":ids[0]},{"type":"addClip","assetId":ids[1]},
+        {"type":"addClip","assetId":ids[2]}]);
+    c.call("apply_edits", json!({"run_id":run,"request_id":"place","edits":edits}));
+    let style = json!({"fontSize":400.0,"color":"#ffffff","background":"#ffffff"});
+    let added = c.call(
+        "apply_edits",
+        json!({"run_id":run,"request_id":"caption","edits":[{"type":"addText","startUs":2_000_000,"text":"WWW","style":style}]}),
+    );
+    let edits = json!([{"type":"trimClip","clipId":added["created"][0],"startUs":2_000_000,"durationUs":2_000_000}]);
+    c.call("apply_edits", json!({"run_id":run,"request_id":"caption-trim","edits":edits}));
+    c.call("end_run", json!({"run_id":run,"action":"keep"}));
+    let before = c.call("get_state", json!({}));
+    assert_eq!(before["duration_us"], 4_000_000, "{before}");
+
+    let out = c.dir.join("part.mp4");
+    let job = c.call("export_video", json!({"path":out,"resolution":360,"fps":30,"range_us":[1_500_000, 3_000_000]}));
+    let done = wait_job(&mut c, &job, Duration::from_secs(120), |_| false);
+    assert_eq!(done["status"], "done", "{done}");
+    assert_eq!(done["result"]["duration_us"], 1_500_000, "{done}");
+    let decoded = Command::new("ffmpeg")
+        .args(["-hide_banner", "-loglevel", "error", "-i"])
+        .arg(&out)
+        .args(["-vf", "scale=4:4", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
+        .output()
+        .unwrap();
+    assert!(decoded.status.success());
+    // The colour of the top-left corner and whether the middle shows the white box.
+    let frames: Vec<(&str, bool)> = decoded
+        .stdout
+        .chunks(48)
+        .map(|f| {
+            let colour = match [f[0] > 150, f[1] > 150, f[2] > 150] {
+                [true, false, false] => "red",
+                [false, true, false] => "green",
+                [false, false, true] => "blue",
+                _ => "other",
+            };
+            (colour, f[5 * 3..5 * 3 + 3].iter().all(|&v| v > 100))
+        })
+        .collect();
+    let mut want = vec![("green", false); 15];
+    want.extend(vec![("blue", true); 30]);
+    assert_eq!(frames, want);
+    let check = &done["result"]["check"];
+    let looks: Vec<i64> = check["frame_time_us"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|page| page.as_array().unwrap())
+        .map(|t| t.as_i64().unwrap())
+        .collect();
+    assert!(
+        looks.contains(&466_667) && looks.contains(&500_000),
+        "the frames around the cut at 0.5 s of the file: {check}"
+    );
+    assert!(looks.iter().all(|t| (0..1_500_000).contains(t)), "{check}");
+    for finding in check["findings"].as_array().unwrap() {
+        assert!(
+            finding["start_us"].as_i64().unwrap() >= 0 && finding["end_us"].as_i64().unwrap() <= 1_500_000,
+            "{check}"
+        );
+    }
+    c.call("inspect_frames", json!({"export_job_id":job["job_id"],"times_us":[0, 1_466_667]}));
+
+    let after = c.call("get_state", json!({}));
+    assert_eq!((&after["revision"], &after["tracks"]), (&before["revision"], &before["tracks"]));
+    for args in [
+        json!({"range_us":[3_000_000, 5_000_000]}),
+        json!({"range_us":[1_000_000, 1_000_000]}),
+        json!({"range_us":[0, 1_000_000],"leave_out_us":[[2_000_000, 3_000_000]]}),
+        json!({"range_us":[0, 1_000_000],"chapters":true}),
+    ] {
+        let mut args = args;
+        args["path"] = json!(c.dir.join("refused.mp4"));
+        (args["resolution"], args["fps"]) = (json!(360), json!(30));
+        let error = c.error("export_video", args.clone());
+        assert!(error.contains("INVALID_ARGUMENTS"), "{args}: {error}");
+    }
+    c.finish();
+}
+
 /// A user's red and blue takes, a song with a beat on a music track and a title: an agent recuts the takes to the
 /// beat. The plan reads the same for a read-only client, every cut lands on the frame export draws, the takes take
 /// turns without sound, the title and song keep their time, a retry changes nothing and one undo takes it back.

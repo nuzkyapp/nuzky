@@ -123,12 +123,14 @@ fn dark_share(grid: &[u8]) -> f32 {
 }
 
 /// What the check measured in an export: frame ranges that are black or show one picture, and ranges of 48 kHz
-/// timeline samples that are silent.
+/// samples that are silent, counted from the start of the file.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Measured {
     pub fps: u32,
     pub frames: u64,
     pub duration_us: i64,
+    /// Where on the timeline the file starts, 0 unless it holds only a part of it.
+    pub start_us: i64,
     pub black: Vec<Range<u64>>,
     pub frozen: Vec<Range<u64>>,
     pub silent: Vec<Range<i64>>,
@@ -152,10 +154,11 @@ pub(crate) struct Watch {
 }
 
 impl Watch {
-    pub(crate) fn new(fps: u32, duration_us: i64) -> Self {
+    /// A file of `duration_us` of the timeline from `start_us`, on a frame for a video.
+    pub(crate) fn new(fps: u32, start_us: i64, duration_us: i64) -> Self {
         let silence = 10f64.powf(SILENCE_DB / 20.0);
         Self {
-            measured: Measured { fps, duration_us, ..Measured::default() },
+            measured: Measured { fps, duration_us, start_us, ..Measured::default() },
             total_samples: us_to_samples(duration_us),
             black_from: None,
             anchor: None,
@@ -298,12 +301,15 @@ pub fn review(
     cancelled: &dyn Fn() -> bool,
     progress: &mut dyn FnMut(f32),
 ) -> Result<Review> {
-    let (fps, duration) = (measured.fps, measured.duration_us);
-    let frame_us = |i: u64| frame_time_us(i, fps).min(duration);
+    // Looked up on the timeline, where the project says what it shows.
+    let (fps, start) = (measured.fps, measured.start_us);
+    let (first_frame, first_sample, end) =
+        (frame_count(start, fps), us_to_samples(start), start + measured.duration_us);
+    let frame_us = |i: u64| frame_time_us(first_frame + i, fps).min(end);
     let frames = |ranges: Vec<Range<u64>>| -> Vec<(Range<i64>, Vec<i64>)> {
         ranges
             .into_iter()
-            .map(|r| (frame_us(r.start)..frame_us(r.end), r.map(|i| frame_time_us(i, fps)).collect()))
+            .map(|r| (frame_us(r.start)..frame_us(r.end), r.map(|i| frame_time_us(first_frame + i, fps)).collect()))
             .collect()
     };
     let block_us = samples_to_us(BLOCK as i64);
@@ -311,7 +317,7 @@ pub fn review(
         .silent
         .iter()
         .map(|r| {
-            let range = samples_to_us(r.start)..samples_to_us(r.end).min(duration);
+            let range = samples_to_us(first_sample + r.start)..samples_to_us(first_sample + r.end).min(end);
             let times = (0..).map(|k| range.start + k * block_us).take_while(|t| *t < range.end).collect();
             (range, times)
         })
@@ -381,6 +387,10 @@ pub fn review(
     let more_findings = found.len().saturating_sub(MAX_FINDINGS);
     found.truncate(MAX_FINDINGS);
     let frame_time_us = look_times(project, measured, &found);
+    for finding in &mut found {
+        finding.start_us = (finding.start_us - start).max(0);
+        finding.end_us -= start;
+    }
     progress(1.0);
     Ok(Review { findings: found, more_findings, explained, frame_time_us })
 }
@@ -831,21 +841,24 @@ fn powers(frame: &ff::util::frame::Audio) -> Vec<f64> {
 /// Frame times worth a look in the file: around every cut of a visible video track and at each finding's ends; none in
 /// a file of sound alone.
 fn look_times(project: &Project, measured: &Measured, found: &[Finding]) -> Vec<Vec<i64>> {
-    let (fps, frames) = (measured.fps, measured.frames);
+    // Timeline frames `first..last` are in the file; `found` is in timeline time.
+    let (fps, start) = (measured.fps, measured.start_us);
+    let first = frame_count(start, fps);
+    let last = first + measured.frames;
     let mut indices = BTreeSet::new();
     let mut around = |t: i64| {
         let at = frame_count(t, fps);
-        if at > 0 && at <= frames {
+        if at > first && at <= last {
             indices.insert(at - 1);
         }
-        if at < frames {
+        if at >= first && at < last {
             indices.insert(at);
         }
     };
     for track in project.tracks.iter().filter(|t| t.kind == TrackKind::Video && !t.hidden) {
         for clip in track.clips.iter().filter(|c| matches!(c.content, ClipContent::Media { .. })) {
             for edge in [clip.start_us, clip.end_us()] {
-                if edge > 0 && edge < measured.duration_us {
+                if edge > start && edge < start + measured.duration_us {
                     around(edge);
                 }
             }
@@ -854,12 +867,12 @@ fn look_times(project: &Project, measured: &Measured, found: &[Finding]) -> Vec<
     for finding in found {
         for t in [finding.start_us, finding.end_us - 1] {
             let at = frame_count(t + 1, fps);
-            if at > 0 && at <= frames {
+            if at > first && at <= last {
                 indices.insert(at - 1);
             }
         }
     }
-    let times: Vec<i64> = indices.into_iter().map(|i| frame_time_us(i, fps)).collect();
+    let times: Vec<i64> = indices.into_iter().map(|i| frame_time_us(i - first, fps)).collect();
     times.chunks(LOOK_PAGE).map(<[i64]>::to_vec).collect()
 }
 
@@ -882,7 +895,7 @@ mod tests {
                 frame[(y * w as usize + x) * 4..][..3].fill(255);
             }
         }
-        let mut watch = Watch::new(30, 1_000_000);
+        let mut watch = Watch::new(30, 0, 1_000_000);
         watch.frame(0, &frame, w, h, false);
         watch.frame(1, &solid(w, h, [40; 3]), w, h, false);
         assert_eq!(watch.finish().black, [0..1]);
@@ -892,7 +905,7 @@ mod tests {
     fn a_frozen_picture_needs_half_a_second_and_three_frames() {
         let (w, h) = (64, 36);
         let measure = |fps: u32, frames: &[u8]| {
-            let mut watch = Watch::new(fps, frame_time_us(frames.len() as u64, fps));
+            let mut watch = Watch::new(fps, 0, frame_time_us(frames.len() as u64, fps));
             for (i, value) in frames.iter().enumerate() {
                 watch.frame(i as u64, &solid(w, h, [*value, 100, 100]), w, h, false);
             }
@@ -913,7 +926,7 @@ mod tests {
     #[test]
     fn silence_is_measured_in_blocks_up_to_the_end_of_the_timeline() {
         let duration = 1_000_000;
-        let mut watch = Watch::new(30, duration);
+        let mut watch = Watch::new(30, 0, duration);
         let loud = vec![0.1f32; 4800 * CHANNELS];
         let quiet = vec![0.0001f32; 24_000 * CHANNELS];
         watch.sound(0, &loud);
@@ -942,10 +955,8 @@ mod tests {
             fps: 30,
             frames: 216_000,
             duration_us,
-            black: vec![],
-            frozen: vec![],
             silent: vec![0..duration_us * 48_000 / 1_000_000],
-            drawn_without: vec![],
+            ..Measured::default()
         };
         let started = std::time::Instant::now();
         let stopped = review(&project, &measured, &|| true, &mut |_| {});

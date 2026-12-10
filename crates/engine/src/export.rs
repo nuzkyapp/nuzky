@@ -11,6 +11,7 @@ use ffmpeg_next as ff;
 
 use crate::audio::{Chain, Mixer, chains, has_audio};
 use crate::check::{Measured, Watch};
+use crate::edit::TimeRange;
 use crate::loudness::{Limiter, Meter, db_to_gain};
 use crate::media::{Scaler, init};
 use crate::model::{AssetKind, CHANNELS, Clip, ClipContent, Project, SAMPLE_RATE, TrackKind};
@@ -244,6 +245,9 @@ pub struct ExportOptions {
     pub audio_only: bool,
     /// How loud the sound alone goes out; only with `audio_only`.
     pub audio_loudness: AudioLoudness,
+    /// Only this part of the timeline, as it plays there (`span`); `None` is all of it. Takes no captions or chapters
+    /// files, which are for the whole video.
+    pub range: Option<TimeRange>,
 }
 
 impl Default for ExportOptions {
@@ -265,6 +269,7 @@ impl Default for ExportOptions {
             hdr: false,
             audio_only: false,
             audio_loudness: AudioLoudness::Project,
+            range: None,
         }
     }
 }
@@ -297,8 +302,8 @@ pub struct ExportProgress {
     pub fraction: f32,
 }
 
-/// Renders the whole timeline to `out` and returns what `check::review` needs to look for black frames, a frozen
-/// picture and silence in it. Returns early with an error if `cancel` is set.
+/// Renders the timeline, or the part of it `options.range` asks for, to `out` and returns what `check::review` needs
+/// to look for black frames, a frozen picture and silence in it. Returns early with an error if `cancel` is set.
 pub fn export(
     project: &Project,
     cache_dir: &Path,
@@ -313,6 +318,7 @@ pub fn export(
         bail!("The timeline is empty");
     }
     check_options(project, options)?;
+    let span = span(project, options)?;
     let sound = sound_format(out, options)?;
     check_source_path(project, out)?;
     // CC BY sounds and footage go out with their credits, beside the video and under the same consent.
@@ -329,13 +335,13 @@ pub fn export(
     prepare_sound(project, cache_dir, cancel)?;
     let measured = if let Some(format) = sound {
         write_beside_as(out, format.ext(), options.replace_existing, cancel, |tmp| {
-            write_sound(project, cache_dir, tmp, format, options.audio_loudness, cancel, &mut progress, duration)
+            write_sound(project, cache_dir, tmp, format, options.audio_loudness, cancel, &mut progress, span)
         })?
     } else {
         // A clip with a background needs its person outlines made first (`nuzky_vision::matte::prepare`).
         crate::matte::check(cache_dir, project)?;
         write_beside(out, options.replace_existing, cancel, |tmp| {
-            encode(project, cache_dir, tmp, options, cancel, &mut progress, duration)
+            encode(project, cache_dir, tmp, options, cancel, &mut progress, span)
         })?
     };
     if let Some(text) = credits {
@@ -464,6 +470,7 @@ pub(crate) fn check_cancel(cancel: &AtomicBool) -> Result<()> {
 
 /// Refuses a delivery preset the project cannot meet, or HDR without HDR footage or its encoder, before any work starts.
 pub fn check_options(project: &Project, options: &ExportOptions) -> Result<()> {
+    span(project, options)?;
     if options.audio_only {
         if options.hdr || options.delivery.is_some() {
             bail!("The sound alone exports without a preset or HDR");
@@ -548,6 +555,28 @@ fn check_hdr(project: &Project) -> Result<()> {
 
 fn export_fps(project: &Project, options: &ExportOptions) -> u32 {
     options.fps.or(options.delivery.and_then(Delivery::fps)).unwrap_or(project.canvas.fps)
+}
+
+/// The part of the timeline the file holds, in timeline microseconds: all of it, or `options.range`. A video's part
+/// starts on its first frame in the range, so each of its frames is the one the whole video shows at that time.
+pub fn span(project: &Project, options: &ExportOptions) -> Result<std::ops::Range<i64>> {
+    let duration = project.duration_us();
+    let Some(TimeRange { start_us, end_us }) = options.range else { return Ok(0..duration) };
+    if !(0 <= start_us && start_us < end_us && end_us <= duration) {
+        bail!("The part to export must start before it ends, inside the video from 0 to {duration} µs");
+    }
+    if !options.captions.is_empty() || options.chapters.is_some() {
+        bail!("Captions and chapters files go with the whole video, not with a part of it");
+    }
+    let fps = export_fps(project, options);
+    if options.audio_only || fps == 0 {
+        return Ok(start_us..end_us);
+    }
+    let first = frame_time_us(frame_count(start_us, fps), fps);
+    if first >= end_us {
+        bail!("The part to export is shorter than a frame");
+    }
+    Ok(first..end_us)
 }
 
 fn ratio(w: u32, h: u32) -> String {
@@ -651,7 +680,7 @@ fn encode(
     options: &ExportOptions,
     cancel: &AtomicBool,
     progress: &mut impl FnMut(ExportProgress),
-    duration: i64,
+    span: std::ops::Range<i64>,
 ) -> Result<Measured> {
     let delivery = options.delivery;
     let fps = export_fps(project, options);
@@ -661,8 +690,10 @@ fn encode(
     let mut renderer = Renderer::with_range(options.hdr)?;
     renderer.use_mattes(cache_dir.to_path_buf(), Pending::Fail);
     let (w, h) = output_size(project, options, renderer.max_texture_dimension())?;
-    let total_frames = frame_count(duration, fps);
-    let total_samples = crate::audio::us_to_samples(duration);
+    let first_frame = frame_count(span.start, fps);
+    let total_frames = frame_count(span.end, fps) - first_frame;
+    let first_sample = crate::audio::us_to_samples(span.start);
+    let total_samples = crate::audio::us_to_samples(span.end) - first_sample;
 
     let vcodec = match delivery {
         _ if options.hdr => hdr_encoder()?,
@@ -685,8 +716,9 @@ fn encode(
                     fraction: fraction * LOUDNESS_SHARE,
                 })
             };
-            let gain = plan_gain(project, cache_dir, total_samples, delivery.loudness(), cancel, report)?;
-            Sound::Leveled(Box::new(Leveled::new(cache_dir, project, gain)))
+            let samples = first_sample..first_sample + total_samples;
+            let gain = plan_gain(project, cache_dir, samples, delivery.loudness(), cancel, report)?;
+            Sound::Leveled(Box::new(Leveled::new(cache_dir, project, gain, first_sample)))
         }
         None => Sound::Mix(Box::new(Mixer::new(cache_dir.to_path_buf()))),
     };
@@ -700,9 +732,10 @@ fn encode(
         let x264 = [("preset", options.preset.as_str()), profile];
         Mp4Writer::create(out, vcodec, (w, h, fps), options.crf, &x264, false)?
     };
-    let mut watch = Watch::new(fps, duration);
+    let mut watch = Watch::new(fps, span.start, span.end - span.start);
     let render = |i| {
-        let pixels = renderer.render_until(project, frame_time_us(i, fps), w, h, Wait::Exact, true, cancel)?;
+        let t = frame_time_us(first_frame + i, fps);
+        let pixels = renderer.render_until(project, t, w, h, Wait::Exact, true, cancel)?;
         progress(ExportProgress {
             phase: ExportPhase::Rendering,
             frame: i + 1,
@@ -714,9 +747,9 @@ fn encode(
     let write = |i, pixels: Vec<u8>| {
         watch.frame(i, &pixels, w, h, options.hdr);
         mp4.frame(i, &pixels)?;
-        let audio_until = crate::audio::us_to_samples(frame_time_us(i + 1, fps)).min(total_samples);
-        mp4.sound_until(audio_until, |pos, mix| {
-            sound.fill(project, pos, mix);
+        let next = crate::audio::us_to_samples(frame_time_us(first_frame + i + 1, fps)) - first_sample;
+        mp4.sound_until(next.min(total_samples), |pos, mix| {
+            sound.fill(project, first_sample + pos, mix);
             watch.sound(pos, mix);
         })
     };
@@ -725,7 +758,7 @@ fn encode(
     Ok(Measured { drawn_without: renderer.effects_drawn_without().to_vec(), ..watch.finish() })
 }
 
-/// The timeline's sound alone, mixed as it plays, as long as the timeline in `format`. With a target loudness it is
+/// The sound alone of `span` of the timeline, mixed as it plays, in `format`. With a target loudness it is
 /// levelled as a delivery preset levels a video: measured first, then through the true-peak limiter. In WAV and FLAC
 /// louder than full scale is clipped, as the speakers clip it in the preview.
 #[allow(clippy::too_many_arguments)]
@@ -737,9 +770,10 @@ fn write_sound(
     loudness: AudioLoudness,
     cancel: &AtomicBool,
     progress: &mut impl FnMut(ExportProgress),
-    duration: i64,
+    span: std::ops::Range<i64>,
 ) -> Result<Measured> {
-    let total = crate::audio::us_to_samples(duration);
+    let first = crate::audio::us_to_samples(span.start);
+    let total = crate::audio::us_to_samples(span.end) - first;
     let codec = format.encoder()?;
     let (render_start, mut sound) = match loudness.lufs() {
         Some(target) => {
@@ -751,8 +785,8 @@ fn write_sound(
                     fraction: fraction * SOUND_LOUDNESS_SHARE,
                 })
             };
-            let gain = plan_gain(project, cache_dir, total, target, cancel, report)?;
-            (SOUND_LOUDNESS_SHARE, Sound::Leveled(Box::new(Leveled::new(cache_dir, project, gain))))
+            let gain = plan_gain(project, cache_dir, first..first + total, target, cancel, report)?;
+            (SOUND_LOUDNESS_SHARE, Sound::Leveled(Box::new(Leveled::new(cache_dir, project, gain, first))))
         }
         None => (0.0, Sound::Mix(Box::new(Mixer::new(cache_dir.to_path_buf())))),
     };
@@ -804,7 +838,7 @@ fn write_sound(
         0 => 4096,
         size => size as usize,
     };
-    let mut watch = Watch::new(project.canvas.fps, duration);
+    let mut watch = Watch::new(project.canvas.fps, span.start, span.end - span.start);
     let mut mix = vec![0f32; step * CHANNELS];
     let to_24_bits = |s: f32| ((s.clamp(-1.0, 1.0) * 8_388_607.0).round() as i32) << 8;
     let (mut pos, mut reported) = (0, 0);
@@ -812,7 +846,7 @@ fn write_sound(
         check_cancel(cancel)?;
         let frames = step.min((total - pos) as usize);
         let mix = &mut mix[..frames * CHANNELS];
-        sound.fill(project, pos, mix);
+        sound.fill(project, first + pos, mix);
         watch.sound(pos, mix);
         let mut frame = frame::Audio::new(format.sample(), frames, ff::ChannelLayout::STEREO);
         frame.set_rate(SAMPLE_RATE);
@@ -1130,16 +1164,17 @@ struct Leveled {
 }
 
 impl Leveled {
-    fn new(cache_dir: &Path, project: &Project, gain_db: f64) -> Self {
+    /// Starting at timeline frame `from`.
+    fn new(cache_dir: &Path, project: &Project, gain_db: f64, from: i64) -> Self {
         let mut leveled = Self {
             mixer: Mixer::new(cache_dir.to_path_buf()),
             gain: db_to_gain(gain_db),
             limiter: Limiter::new(db_to_gain(LIMITER_CEILING_DB)),
-            read: 0,
+            read: from,
             input: vec![0.0; Limiter::latency() * CHANNELS],
         };
-        leveled.mixer.mix(project, 0, &mut leveled.input);
-        leveled.read = Limiter::latency() as i64;
+        leveled.mixer.mix(project, from, &mut leveled.input);
+        leveled.read = from + Limiter::latency() as i64;
         for frame in leveled.input.as_chunks::<CHANNELS>().0 {
             let early = leveled.limiter.push(std::array::from_fn(|c| frame[c] * leveled.gain));
             debug_assert!(early.is_none());
@@ -1160,42 +1195,43 @@ impl Leveled {
     }
 }
 
-/// Loudness of the first `total` timeline frames, read in one-second chunks from `fill`.
+/// Loudness of the timeline frames `samples`, read in one-second chunks from `fill`.
 fn measure(
-    total: i64,
+    samples: std::ops::Range<i64>,
     cancel: &AtomicBool,
     mut fill: impl FnMut(i64, &mut [f32]),
     mut report: impl FnMut(f32),
 ) -> Result<crate::loudness::Loudness> {
     let mut meter = Meter::new();
     let mut chunk = vec![0f32; MEASURE_CHUNK * CHANNELS];
-    let mut pos = 0;
-    while pos < total {
+    let total = samples.end - samples.start;
+    let mut pos = samples.start;
+    while pos < samples.end {
         check_cancel(cancel)?;
-        let frames = MEASURE_CHUNK.min((total - pos) as usize);
+        let frames = MEASURE_CHUNK.min((samples.end - pos) as usize);
         let chunk = &mut chunk[..frames * CHANNELS];
         fill(pos, chunk);
         meter.push(chunk);
         pos += frames as i64;
-        report(pos as f32 / total as f32);
+        report((pos - samples.start) as f32 / total as f32);
     }
     Ok(meter.finish())
 }
 
-/// Gain in dB that brings the timeline to `target` LUFS once the limiter has held its peaks,
+/// Gain in dB that brings the timeline frames `samples` to `target` LUFS once the limiter has held its peaks,
 /// from audio-only passes: the mix as it plays, then the levelled mix until it lands on the
 /// target. Silence stays silence: with nothing above the -70 LUFS gate there is no gain.
 fn plan_gain(
     project: &Project,
     cache_dir: &Path,
-    total: i64,
+    samples: std::ops::Range<i64>,
     target: f64,
     cancel: &AtomicBool,
     mut report: impl FnMut(f32),
 ) -> Result<f64> {
     let passes = (1 + LEVELLING_PASSES) as f32;
     let mut mixer = Mixer::new(cache_dir.to_path_buf());
-    let source = measure(total, cancel, |pos, out| mixer.mix(project, pos, out), |f| report(f / passes))?;
+    let source = measure(samples.clone(), cancel, |pos, out| mixer.mix(project, pos, out), |f| report(f / passes))?;
     let Some(lufs) = source.integrated else {
         log::info!("Loudness: nothing above -70 LUFS, exported as it is");
         return Ok(0.0);
@@ -1213,9 +1249,10 @@ fn plan_gain(
     type Pass = Option<(f64, f64)>;
     let (mut below, mut above, mut previous): (Pass, Pass, Pass) = (None, None, None);
     for pass in 1..=LEVELLING_PASSES {
-        let mut leveled = Leveled::new(cache_dir, project, gain);
+        let mut leveled = Leveled::new(cache_dir, project, gain, samples.start);
         let at = pass as f32;
-        let result = measure(total, cancel, |_, out| leveled.fill(project, out), |f| report((at + f) / passes))?;
+        let result =
+            measure(samples.clone(), cancel, |_, out| leveled.fill(project, out), |f| report((at + f) / passes))?;
         let Some(got) = result.integrated else { break };
         let error = target - got;
         log::info!("Loudness pass {pass}: gain {gain:+.2} dB gives {got:.2} LUFS, {:.2} dBTP", result.true_peak_db());

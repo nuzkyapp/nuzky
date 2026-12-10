@@ -42,6 +42,25 @@ export function formatDuration(us: number): string {
   return s < 60 ? `${s.toFixed(1)} s` : formatLength(us);
 }
 
+/** 6:21.4, or 1:02:03.5 past an hour. */
+export function clock(us: number) {
+  const tenths = Math.round(Math.max(0, us) / 100_000);
+  const h = Math.floor(tenths / 36_000);
+  const m = Math.floor((tenths % 36_000) / 600);
+  const s = ((tenths % 600) / 10).toFixed(1).padStart(4, "0");
+  return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${s}` : `${m}:${s}`;
+}
+
+/** Reads 6:21.4, 381.4 or 1:02:03 as microseconds; anything else is NaN. */
+export function parseClock(text: string) {
+  const parts = text.trim().split(":");
+  if (parts.length > 3 || parts.some((p) => !/^\d*\.?\d+$/.test(p))) return NaN;
+  return parts.reduce((total, p) => total * 60 + Number(p), 0) * US;
+}
+
+/** 0.03 s under a second, 4.0 s under a minute, 1:30 from there. */
+export const lengthText = (us: number) => (us < 60 * US ? `${(us / US).toFixed(us < US ? 2 : 1)} s` : formatLength(us));
+
 /** The time of day, with the date when it was not today. */
 export function when(ms: number) {
   const at = new Date(ms);
