@@ -36,7 +36,7 @@ export function answerNextSave(path?: string) {
 }
 
 /**
- * Asks where to save an export, named `name`. Every export, the video, its captions, the cover and the recap, starts
+ * Asks where to save an export, named `name`. Every export, the video, its captions, the cover, the recap and the transcript, starts
  * in the folder this project last exported to, else the one any project did, else Videos, so they land together;
  * the folder chosen is remembered. Null when cancelled.
  */

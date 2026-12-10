@@ -1,6 +1,9 @@
 import { useEffect, useState } from "react";
+import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { create } from "zustand";
 import { api, errorText, plainError } from "./api";
+import { copyText } from "./clipboard";
+import { askExportPath } from "./exportFolder";
 import { aiLocked, currentEpoch, enqueue, undoAction, useEditor, whenIdle } from "./store";
 import { CAPTION_STYLES } from "./presets";
 import { MAX_NAMES, MAX_NAME_CHARS, isSaved, loadNames, nameOf, rememberName, useNames } from "./names";
@@ -292,6 +295,40 @@ export async function correctWord(key: string, i: number, text: string, shown: s
     secondary: offer ? { label: "Save as a name", run: () => void rememberName(name) } : undefined,
   });
   return true;
+}
+
+/** Copies the transcript as the panel shows it, corrected words and cuts included. */
+export async function copyTranscript() {
+  const epoch = currentEpoch();
+  await whenIdle();
+  try {
+    const text = await api.transcriptText(false, epoch);
+    if (currentEpoch() !== epoch) return;
+    await copyText(text, "Copying doesn't work here. Save the transcript as text instead.");
+    useEditor.getState().toast({ kind: "success", text: "Copied the transcript" });
+  } catch (e) {
+    useEditor.getState().toast({ kind: "error", text: plainError(errorText(e)) });
+  }
+}
+
+const fileName = (path: string) => path.split(/[\\/]/).pop() || path;
+
+/** Asks where, then saves the transcript as the panel shows it in a .txt file, each paragraph led by its time with `timed`. */
+export async function saveTranscript(timed: boolean) {
+  const epoch = currentEpoch();
+  const project = useEditor.getState().snap?.project.name.replace(/[\\/:*?"<>|]+/g, "-").trim() || "Nuzky";
+  const picked = await askExportPath(`${project} transcript.txt`, [{ name: "Text", extensions: ["txt"] }]);
+  if (!picked) return;
+  const path = /\.txt$/i.test(picked) ? picked : `${picked}.txt`;
+  await whenIdle();
+  try {
+    // The save dialog asked before replacing the name it returned, not one with the extension added.
+    await api.saveTranscript(path, timed, path === picked, epoch);
+    useEditor.getState().toast({ kind: "success", text: `Saved the transcript as ${fileName(path)}`, action: { label: "Show in folder", run: () => void revealItemInDir(path) } });
+  } catch (e) {
+    const text = errorText(e);
+    useEditor.getState().toast({ kind: "error", text: text.includes("OUTPUT_EXISTS") ? `${fileName(path)} already exists. Save again with another name.` : plainError(text) });
+  }
 }
 
 export type Token =

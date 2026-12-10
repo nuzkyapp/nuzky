@@ -1,6 +1,8 @@
 //! The Transcript panel. Words belong to media files and are placed through the clips that play
 //! them, so every edit keeps them right; cuts are planned exactly as for agents.
 
+use std::path::PathBuf;
+
 use anyhow::{Context, Result, ensure};
 use nuzky_engine::{
     Project,
@@ -209,6 +211,81 @@ pub async fn transcript_view(app: AppHandle, pause_us: i64) -> CmdResult<Transcr
     tauri::async_runtime::spawn_blocking(move || {
         let host = app.state::<AppState>().session.lock().unwrap().host.clone();
         view(&host, pause_us).map_err(explain)
+    })
+    .await
+    .map_err(crate::err)?
+}
+
+/// A gap this long between two words starts a new paragraph, as in the Transcript panel (`paragraphs` in speech.ts).
+const PARAGRAPH_GAP_US: i64 = 1_000_000;
+/// A paragraph this many words long ends at its next sentence end, as in the Transcript panel.
+const PARAGRAPH_WORDS: usize = 35;
+
+/// "00:12", or "1:02:03" over an hour, as the Transcript panel leads a paragraph.
+fn timecode(us: i64) -> String {
+    let s = us.max(0) / 1_000_000;
+    let (h, m, s) = (s / 3600, s % 3600 / 60, s % 60);
+    if h > 0 { format!("{h}:{m:02}:{s:02}") } else { format!("{m:02}:{s:02}") }
+}
+
+/// The timeline's speech as the Transcript panel shows it, corrected words and cuts included: its paragraphs, apart
+/// by an empty line, each led by the time of its first word with `timed`.
+pub(crate) fn text(project: &Project, transcripts: &TranscriptStore, timed: bool) -> Result<String> {
+    let words = transcript::derive(project, transcripts)?.words;
+    ensure!(!words.is_empty(), "There is no transcript yet. Transcribe the timeline first.");
+    let ends_sentence = |text: &str| text.trim_end_matches(['"', '”', '»', ')']).ends_with(['.', '!', '?', '…']);
+    let mut starts = vec![0];
+    for i in 1..words.len() {
+        let (last, from) = (&words[i - 1], *starts.last().unwrap());
+        if words[i].start_us - last.end_us >= PARAGRAPH_GAP_US
+            || i - from >= PARAGRAPH_WORDS && ends_sentence(&last.text)
+        {
+            starts.push(i);
+        }
+    }
+    let ends = starts.iter().skip(1).copied().chain([words.len()]);
+    let paragraphs: Vec<String> = starts
+        .iter()
+        .zip(ends)
+        .map(|(&from, to)| {
+            let said = words[from..to].iter().map(|w| w.text.trim()).collect::<Vec<_>>().join(" ");
+            if timed { format!("{} {said}", timecode(words[from].start_us)) } else { said }
+        })
+        .collect();
+    Ok(paragraphs.join("\n\n") + "\n")
+}
+
+/// Saves the transcript as text at `path`; an existing file is replaced only with `replace_existing`.
+fn save(host: &Host, path: PathBuf, timed: bool, replace_existing: bool) -> Result<()> {
+    let project = host.session.state()?.project;
+    let text = text(&project, &host.transcripts, timed)?;
+    nuzky_engine::subtitles::write(&[(path, text)], replace_existing)
+}
+
+/// The transcript as text, for the clipboard.
+#[tauri::command]
+pub async fn transcript_text(app: AppHandle, timed: bool, expected_epoch: Option<String>) -> CmdResult<String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let host = crate::lock_session(&app.state::<AppState>().session, expected_epoch.as_deref())?.host.clone();
+        let project = host.session.state().map_err(explain)?.project;
+        text(&project, &host.transcripts, timed).map_err(explain)
+    })
+    .await
+    .map_err(crate::err)?
+}
+
+/// Saves the transcript as a text file at `path`.
+#[tauri::command]
+pub async fn save_transcript(
+    app: AppHandle,
+    path: String,
+    timed: bool,
+    replace_existing: bool,
+    expected_epoch: Option<String>,
+) -> CmdResult<()> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let host = crate::lock_session(&app.state::<AppState>().session, expected_epoch.as_deref())?.host.clone();
+        save(&host, PathBuf::from(path), timed, replace_existing).map_err(explain)
     })
     .await
     .map_err(crate::err)?
@@ -620,6 +697,44 @@ pub(crate) mod tests {
         assert!(fast.pauses.iter().all(|p| p.end_us <= 1_550_000 || p.start_us >= 1_700_000));
         cut(&host, &fast.key, Target::Retakes { pause_us: 300_000 }).unwrap();
         assert!(view(&host, 300_000).unwrap().hesitations.is_empty());
+        drop(host);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_saved_transcript_reads_as_the_panel_shows_it_with_corrections_and_cuts() {
+        let (dir, host) = fixture();
+        host.session
+            .edit(
+                vec![EditCmd::AddClip { asset_id: "talk".into(), start_us: None, track_id: None }],
+                None,
+                Expect::default(),
+            )
+            .unwrap();
+        let first = view(&host, 300_000).unwrap();
+        correct(&host, &first.key, &[(3, "tři.".into(), Some("w3".into()))]).unwrap();
+        let corrected = view(&host, 300_000).unwrap();
+        cut(&host, &corrected.key, Target::Words { delete: vec![[5, 5]], hesitations: vec![] }).unwrap();
+        let shown = view(&host, 300_000).unwrap();
+        let texts: Vec<&str> = shown.words.iter().map(|w| w.text.as_str()).collect();
+        assert_eq!(texts[..7], ["w0", "w1", "w2", "tři.", "w4", "w6", "w7"]);
+        assert_eq!(texts[7..], ["w0", "w1", "w2", "tři.", "w4", "w5", "w6", "w7"]);
+
+        let path = dir.join("transcript.txt");
+        save(&host, path.clone(), false, false).unwrap();
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(saved, "w0 w1 w2 tři. w4 w6 w7\n\nw0 w1 w2 tři. w4 w5 w6 w7\n");
+        assert_eq!(saved.split_whitespace().collect::<Vec<_>>(), texts);
+
+        assert!(format!("{:#}", save(&host, path.clone(), true, false).unwrap_err()).contains("OUTPUT_EXISTS"));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), saved);
+        save(&host, path.clone(), true, true).unwrap();
+        let second = timecode(shown.words[7].start_us);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            format!("00:00 w0 w1 w2 tři. w4 w6 w7\n\n{second} w0 w1 w2 tři. w4 w5 w6 w7\n")
+        );
+        assert_eq!((timecode(59_999_999), timecode(3_723_000_000)), ("00:59".into(), "1:02:03".into()));
         drop(host);
         std::fs::remove_dir_all(dir).unwrap();
     }

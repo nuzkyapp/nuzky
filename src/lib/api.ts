@@ -278,6 +278,11 @@ export const api = {
   /** Recognises the heard media without a transcript, or all of it with `refresh`. */
   startTranscript: (model: string, language: string, refresh: boolean, epoch: Epoch) => invoke<string>("start_transcript", { model, language, refresh, expectedEpoch: epoch }),
   transcriptView: (pauseUs: number) => invoke<TranscriptView>("transcript_view", { pauseUs: Math.round(pauseUs) }),
+  /** The transcript as the panel shows it, in paragraphs, each led by the time of its first word with `timed`. */
+  transcriptText: (timed: boolean, epoch: Epoch) => invoke<string>("transcript_text", { timed, expectedEpoch: epoch }),
+  /** Saves `transcriptText` at `path`; without `replaceExisting` an existing file fails with OUTPUT_EXISTS. */
+  saveTranscript: (path: string, timed: boolean, replaceExisting: boolean, epoch: Epoch) =>
+    invoke<void>("save_transcript", { path, timed, replaceExisting, expectedEpoch: epoch }),
   /** The project's chapters where the video plays them now, and the list for YouTube. */
   chapterList: () => invoke<ChapterList>("chapter_list"),
   /** The language most of the timeline's speech was recognised in, such as "cs"; null before any is recognised. */
