@@ -49,6 +49,8 @@ pub struct TextStyle {
     pub align: f32,
     pub tnum: bool,
     pub balance: bool,
+    /// Ends in an ellipsis when it does not fit at `min_size`; without it, it keeps every character and runs wider.
+    pub ellipsis: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -169,6 +171,10 @@ pub fn lay_out(fonts: &mut Fonts, runs: &[Run], st: &TextStyle, avail: f32, forc
         let (w, n) = measure(&b, st, size);
         if n <= st.max_lines && w <= avail + 0.5 {
             buf = b;
+            break;
+        }
+        if size <= st.min_size + 1e-3 && !st.ellipsis {
+            buf = shape(fonts, &runs, st, size, None);
             break;
         }
         if size <= st.min_size + 1e-3 {

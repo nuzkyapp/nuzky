@@ -518,6 +518,171 @@ fn a_ticker_plate_is_not_largely_empty_while_its_strip_runs_through_the_window()
     assert!(!kinds(&p, &id).contains(&"largely_empty"), "{:?}", kinds(&p, &id));
 }
 
+fn vertical() -> Project {
+    let mut p = project();
+    (p.canvas.width, p.canvas.height) = (1080, 1920);
+    p
+}
+
+fn laid_on(p: &Project, scene: &Value) -> layout::Laid {
+    let values = BTreeMap::new();
+    let parts = Parts { scene, values: &values, cues: &[], scene_us: 5_000_000, offset_us: 0 };
+    let (spec, moves) = spec(parts).unwrap();
+    layout::lay_out_scene(&mut state().fonts, &spec, &moves, &p.canvas, &BTreeMap::new(), 5.0).unwrap()
+}
+
+fn find<'a>(n: &'a layout::LNode, id: &str) -> Option<&'a layout::LNode> {
+    if n.id.as_deref() == Some(id) {
+        return Some(n);
+    }
+    n.children.iter().find_map(|c| find(c, id))
+}
+
+fn node<'a>(n: &'a layout::LNode, id: &str) -> &'a layout::LNode {
+    find(n, id).unwrap_or_else(|| panic!("no node {id}"))
+}
+
+/// Every node's box on the canvas in u, as laid out.
+fn canvas_boxes(laid: &layout::Laid) -> Vec<(String, [f32; 4])> {
+    fn walk(n: &layout::LNode, at: (f32, f32), laid: &layout::Laid, out: &mut Vec<(String, [f32; 4])>) {
+        let (x, y) = (at.0 + n.x, at.1 + n.y);
+        let [ax, ay, ..] = laid.artboard;
+        let b = [x, y, x + n.w, y + n.h].map(|v| v * laid.fit);
+        out.push((n.path.clone(), [ax + b[0], ay + b[1], ax + b[2], ay + b[3]]));
+        for c in &n.children {
+            walk(c, (x, y), laid, out);
+        }
+    }
+    let mut out = Vec::new();
+    walk(&laid.root, (0.0, 0.0), laid, &mut out);
+    out
+}
+
+fn text_size(n: &layout::LNode) -> f32 {
+    match &n.content {
+        layout::Content::Text { tl, .. } => tl.size,
+        layout::Content::Number(num) => num.style.size,
+        _ => panic!("{} is no text", n.path),
+    }
+}
+
+fn bar_chart() -> Value {
+    let column = |price: &str, value: f64, name: &str, text: &str| {
+        json!({"type": "stack", "align": "center", "gap": 16, "children": [
+            {"type": "number", "id": price, "role": "title", "prefix": "$", "value": value},
+            {"type": "box", "fill": "accent", "radius": 8, "w": 112, "h": {"value": price, "of": ["p1", "p2", "p3"], "max": 220}},
+            {"type": "text", "id": name, "role": "body", "maxLines": 1, "text": text}]})
+    };
+    json!({"artboard": {"anchor": "bottomRight"}, "root": {"type": "plate", "gap": 24, "children": [
+        {"type": "text", "id": "title", "role": "label", "color": "muted", "text": "Price per month, billed yearly in USD"},
+        {"type": "row", "gap": 40, "align": "end", "children": [
+            column("p1", 9.0, "n1", "Starter for freelancers"),
+            column("p2", 19.0, "n2", "Pro for small teams"),
+            column("p3", 49000.0, "n3", "Team for companies")]}]}})
+}
+
+#[test]
+fn a_row_too_wide_for_the_safe_area_shares_its_width_and_cuts_its_names_instead_of_leaving_the_canvas() {
+    let mut p = vertical();
+    let laid = laid_on(&p, &bar_chart());
+    let safe = layout::Canvas::of(&p.canvas).safe();
+    for (path, b) in canvas_boxes(&laid) {
+        assert!(
+            b[0] >= safe[0] - 1.0 && b[2] <= safe[2] + 1.0 && b[1] >= safe[1] - 1.0 && b[3] <= safe[3] + 1.0,
+            "{path} at {b:?} is outside the safe area {safe:?}"
+        );
+    }
+    let layout::Content::Number(num) = &node(&laid.root, "p3").content else { panic!("p3 is a number") };
+    let run = [text::Run { text: num.fmt.format(num.base), color: num.color, weight: num.weight }];
+    let drawn = text::lay_out(&mut state().fonts, &run, &num.style, 1e6, None);
+    assert!(!drawn.cut && drawn.w <= num.reserved + 0.5, "$49,000 draws {} u in a box of {} u", drawn.w, num.reserved);
+    let prices = ["p1", "p2", "p3"].map(|id| text_size(node(&laid.root, id)));
+    assert!(prices.iter().all(|s| *s == prices[2]), "the prices of one chart share a size: {prices:?}");
+
+    let id = add(&mut p, bar_chart(), 0, 5_000_000, None);
+    let found = check::findings(&p, clip(&p, &id));
+    let named: Vec<(&str, &str)> = found.iter().map(|f| (f.kind, f.node.as_str())).collect();
+    assert_eq!(named, [("text_cut", "n1"), ("text_cut", "n2"), ("text_cut", "n3")], "{found:?}");
+}
+
+#[test]
+fn content_wider_than_the_safe_area_is_drawn_smaller_and_says_which_texts_end_up_too_small() {
+    let mut p = vertical();
+    let wide = json!({"artboard": {"anchor": "center"}, "root": {"type": "stack", "children": [
+        {"type": "text", "id": "note", "role": "body", "text": "Too wide"},
+        {"type": "box", "w": 900, "h": 40}]}});
+    let laid = laid_on(&p, &wide);
+    let safe = layout::Canvas::of(&p.canvas).safe();
+    assert!(laid.fit < 1.0, "{}", laid.fit);
+    for (path, b) in canvas_boxes(&laid) {
+        assert!(b[0] >= safe[0] - 1.0 && b[2] <= safe[2] + 1.0, "{path} at {b:?} is outside the safe area {safe:?}");
+    }
+    let id = add(&mut p, wide, 0, 5_000_000, None);
+    assert_eq!(kinds(&p, &id), ["text_small"]);
+}
+
+#[test]
+fn a_text_past_the_edge_of_a_plate_around_its_row_is_found() {
+    let mut p = project();
+    let over = json!({"artboard": {"anchor": "center"}, "root": {"type": "plate", "w": 300, "padding": 16, "children": [
+        {"type": "row", "children": [{"type": "box", "w": 280, "h": 40}, {"type": "number", "id": "count", "value": 12345}]}]}});
+    let id = add(&mut p, over, 0, 5_000_000, None);
+    let found = check::findings(&p, clip(&p, &id));
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!((found[0].kind, found[0].node.as_str()), ("past_edge", "count"));
+    assert!(found[0].message.contains("right edge of the plate \"root\""), "{}", found[0].message);
+}
+
+#[test]
+fn the_items_of_a_list_share_the_size_the_longest_of_them_fits() {
+    let p = vertical();
+    let stop = |id: &str, text: &str| {
+        json!({"type": "row", "align": "center", "gap": 20, "children": [
+            {"type": "ellipse", "w": 16, "h": 16, "fill": "accent"},
+            {"type": "text", "id": id, "role": "body", "maxLines": 1, "text": text}]})
+    };
+    let route = json!({"artboard": {"anchor": "topLeft"}, "root": {"type": "plate", "gap": 24, "children": [
+        {"type": "text", "id": "title", "role": "label", "color": "muted", "text": "Pärnu coastal meadow and beach trail"},
+        {"type": "stack", "gap": 8, "children": [
+            stop("start", "The old wooden boardwalk by the reed pond"),
+            {"type": "box", "w": 2, "h": 24, "fill": "#FFFFFF66"},
+            stop("via", "Across the coastal meadow and the dunes"),
+            {"type": "box", "w": 2, "h": 24, "fill": "#FFFFFF66"},
+            stop("finish", "Beach promenade")]}]}});
+    let laid = laid_on(&p, &route);
+    let sizes = ["start", "via", "finish"].map(|id| text_size(node(&laid.root, id)));
+    assert!(sizes.iter().all(|s| *s == sizes[0]) && sizes[0] < 36.0, "{sizes:?}");
+
+    let lines = json!({"artboard": {"anchor": "center", "w": 400}, "root": {"type": "stack", "children": [
+        {"type": "text", "id": "head", "role": "title", "text": "Heading"},
+        {"type": "text", "id": "short", "role": "body", "maxLines": 1, "text": "Short"},
+        {"type": "text", "id": "long", "role": "body", "maxLines": 1, "text": "A much longer line that has to shrink to fit"}]}});
+    let laid = laid_on(&project(), &lines);
+    let [head, short, long] = ["head", "short", "long"].map(|id| text_size(node(&laid.root, id)));
+    assert!(short == long && long < 36.0, "{short} {long}");
+    assert_eq!(head, 56.0, "a text of another role keeps its own size");
+}
+
+#[test]
+fn a_strip_running_through_a_clipped_window_is_not_past_its_edge_but_one_standing_still_is() {
+    let ticker = |moving: bool| {
+        let names = ["Figma", "Notion", "Linear", "Slack", "Stripe"];
+        let mut strip = json!({"type": "row", "w": 840, "gap": 56, "place": "left", "children":
+            names.map(|name| json!({"type": "text", "role": "body", "text": name, "maxLines": 1}))});
+        if moving {
+            strip["x"] = json!([{"at": 0, "value": 250}, {"at": "end", "value": -580, "ease": "linear"}]);
+        }
+        json!({"artboard": {"anchor": "top", "w": 672}, "root": {"type": "plate", "w": "fill", "gap": 16, "children": [
+            {"type": "text", "role": "label", "text": "Works with"},
+            {"type": "group", "w": "fill", "h": 48, "clip": true, "children": [strip]}]}})
+    };
+    let mut p = project();
+    let id = add(&mut p, ticker(true), 0, 5_400_000, None);
+    assert!(!kinds(&p, &id).contains(&"past_edge"), "{:?}", kinds(&p, &id));
+    let id = add(&mut p, ticker(false), 6_000_000, 5_400_000, None);
+    assert!(kinds(&p, &id).contains(&"past_edge"), "{:?}", kinds(&p, &id));
+}
+
 #[test]
 fn every_bundled_font_draws_its_own_spaces_and_digits_at_every_weight() {
     let mut fonts = text::Fonts::bundled();
@@ -532,6 +697,7 @@ fn every_bundled_font_draws_its_own_spaces_and_digits_at_every_weight() {
             align: 0.0,
             tnum: false,
             balance: false,
+            ellipsis: true,
         };
         let mut gap = |weight: u16| {
             let run = text::Run { text: "two words 123".into(), color: [1.0; 4], weight };
