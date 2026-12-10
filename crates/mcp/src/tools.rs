@@ -1783,6 +1783,10 @@ impl Backend {
             let parent = dunce::canonicalize(out.parent().context("INVALID_ARGUMENTS: path has no folder")?)
                 .context("INVALID_ARGUMENTS: the folder of path must exist")?;
             let out = parent.join(out.file_name().context("INVALID_ARGUMENTS: path needs a file name")?);
+            ensure!(
+                !out.as_os_str().to_string_lossy().starts_with(&format!("{}.", self.project_path.display())),
+                "INVALID_ARGUMENTS: the project's own files keep that name; choose another path"
+            );
             let mut file = result.clone();
             file["project"] = json!(state.project.name);
             file["cuts"] = json!(cuts);

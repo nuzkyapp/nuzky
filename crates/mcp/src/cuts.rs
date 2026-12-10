@@ -43,7 +43,7 @@ pub(crate) fn list(project: &Project, words: &[TimelineWord], clip_ids: Option<&
                 "clip_id": clip.id,
                 "start_us": start,
                 "end_us": end,
-                "words": (!heard.is_empty()).then_some([from, to - 1]),
+                "words": (!heard.is_empty()).then(|| [from, to - 1]),
                 "text": heard.iter().map(|word| word.text.trim()).collect::<Vec<_>>().join(" "),
             });
             describe(project, clip, &mut cut);
@@ -104,10 +104,12 @@ mod tests {
     #[test]
     fn every_word_belongs_to_the_cut_it_starts_in_and_overlays_leave_out_captions_hidden_tracks_and_sound() {
         let (mut project, sources) = crate::transcript::tests::fixture();
-        let talk = project.tracks[0].clips[0].id.clone();
-        project.apply(EditCmd::SplitClip { clip_id: talk.clone(), at_us: 4_000_000 }).unwrap();
+        for at_us in [4_000_000, 300_000] {
+            let clip_id = project.tracks[0].clips[0].id.clone();
+            project.apply(EditCmd::SplitClip { clip_id, at_us }).unwrap();
+        }
         let words = map_words(&project, &sources);
-        let second = project.tracks[0].clips[1].id.clone();
+        let main: Vec<String> = project.tracks[0].clips.iter().map(|clip| clip.id.clone()).collect();
         for (track, name, kind, hidden) in [
             ("titles", "Text", TrackKind::Text, false),
             ("captions", nuzky_engine::model::CAPTIONS_TRACK, TrackKind::Text, false),
@@ -131,15 +133,17 @@ mod tests {
             });
         }
         let cuts = list(&project, &words, None).unwrap();
-        assert_eq!(cuts.len(), 2);
-        assert_eq!(cuts[0]["clip_id"], json!(talk));
-        assert_eq!(cuts[0]["words"], json!([0, 3]));
-        assert_eq!(cuts[0]["text"], "word0 word1 word2. word3");
-        assert_eq!(cuts[1]["words"], json!([4, 7]));
-        assert_eq!(cuts[1]["source_in_us"], 4_000_000);
-        assert_eq!(cuts[1]["source_out_us"], 10_000_000);
-        for cut in &cuts {
-            assert_eq!(cut["asset_name"], "talk");
+        assert_eq!(cuts.iter().map(|cut| cut["clip_id"].as_str().unwrap()).collect::<Vec<_>>(), main);
+        assert_eq!(cuts[0]["words"], Value::Null, "the opening cut is before the first word");
+        assert_eq!(cuts[0]["text"], "");
+        assert_eq!(cuts[0]["overlays"], json!([]));
+        assert_eq!(cuts[1]["words"], json!([0, 3]));
+        assert_eq!(cuts[1]["text"], "word0 word1 word2. word3");
+        assert_eq!(cuts[2]["words"], json!([4, 7]));
+        assert_eq!(cuts[2]["source_in_us"], 4_000_000);
+        assert_eq!(cuts[2]["source_out_us"], 10_000_000);
+        assert!(cuts.iter().all(|cut| cut["asset_name"] == "talk"));
+        for cut in &cuts[1..] {
             let overlays = cut["overlays"].as_array().unwrap();
             assert_eq!(overlays.len(), 1, "{cut}");
             assert_eq!(
@@ -148,8 +152,8 @@ mod tests {
                 "start_us": 3_000_000, "end_us": 5_000_000, "text": "titles"})
             );
         }
-        let picked = list(&project, &words, Some(std::slice::from_ref(&second))).unwrap();
-        assert_eq!(picked, cuts[1..]);
+        let picked = list(&project, &words, Some(&main[2..])).unwrap();
+        assert_eq!(picked, cuts[2..]);
         let error = list(&project, &words, Some(&["titles-clip".into()])).unwrap_err().to_string();
         assert!(error.starts_with("INVALID_ARGUMENTS"), "{error}");
         assert_ne!(fingerprint(&cuts), fingerprint(&picked));
