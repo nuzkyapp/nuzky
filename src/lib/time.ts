@@ -51,11 +51,11 @@ export function clock(us: number) {
   return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${s}` : `${m}:${s}`;
 }
 
-/** Reads 6:21.4, 381.4 or 1:02:03 as microseconds; anything else is NaN. */
+/** Reads 6:21.4, 381.4 or 1:02:03 as whole microseconds; anything else is NaN. */
 export function parseClock(text: string) {
   const parts = text.trim().split(":");
   if (parts.length > 3 || parts.some((p) => !/^\d*\.?\d+$/.test(p))) return NaN;
-  return parts.reduce((total, p) => total * 60 + Number(p), 0) * US;
+  return Math.round(parts.reduce((total, p) => total * 60 + Number(p), 0) * US);
 }
 
 /** 0.03 s under a second, 4.0 s under a minute, 1:30 from there. */

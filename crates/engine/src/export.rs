@@ -750,6 +750,8 @@ fn encode(
         let next = crate::audio::us_to_samples(frame_time_us(first_frame + i + 1, fps)) - first_sample;
         mp4.sound_until(next.min(total_samples), |pos, mix| {
             sound.fill(project, first_sample + pos, mix);
+            let in_part = (total_samples - pos).clamp(0, (mix.len() / CHANNELS) as i64) as usize;
+            mix[in_part * CHANNELS..].fill(0.0);
             watch.sound(pos, mix);
         })
     };

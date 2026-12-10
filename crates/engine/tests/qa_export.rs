@@ -213,6 +213,8 @@ fn export_of_a_part_holds_only_that_part_of_the_timeline() {
     let heard = |at: f64| [440.0, 660.0, 880.0, 300.0, 1000.0].map(|hz| tone(hz, at) > 0.03);
     assert_eq!(heard(0.0), [false, true, false, true, false], "green's 660 Hz and the music's 300 Hz first");
     assert_eq!(heard(0.8), [false, false, true, false, true], "blue's 880 Hz and the music's 1000 Hz from 2.0 s");
+    // The last AAC frame runs past the part; what the timeline plays after 2.4 s stays out of it.
+    assert!(sound[55_680 + 128..].iter().all(|x| x.abs() < 0.01), "sound after the end of the part");
 
     // The check finds stretches in the file's own time and looks at the frames on each side of the cut at 2.0 s.
     assert_eq!((measured.start_us, measured.duration_us, measured.frames), (1_240_000, 1_160_000, 29));
