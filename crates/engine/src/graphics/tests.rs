@@ -588,7 +588,6 @@ fn a_strip_running_through_a_clipped_window_is_not_past_its_edge_but_one_standin
     assert!(kinds(&p, &id).contains(&"past_edge"), "{:?}", kinds(&p, &id));
 }
 
-
 #[test]
 fn every_bundled_font_draws_its_own_spaces_and_digits_at_every_weight() {
     let mut fonts = text::Fonts::bundled();
