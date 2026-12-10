@@ -344,6 +344,32 @@ fn findings_see_the_safe_area_of_a_vertical_video_and_a_pop_overshooting_its_edg
 }
 
 #[test]
+fn a_graphic_hides_its_texts_and_filled_plates_and_says_which_still_move() {
+    let mut p = project();
+    let card = json!({"artboard": {"anchor": "center"}, "root": {"type": "plate", "enter": {"preset": "rise", "dur": 0.6},
+        "children": [
+            {"type": "text", "role": "title", "text": "Spotlight"},
+            {"type": "ellipse", "w": 80, "h": 80, "stroke": "accent", "fill": "transparent", "strokeWidth": 6}]}});
+    let id = add(&mut p, card, 1_000_000, 4_000_000, None);
+    assert_eq!(check::solid_parts(&p, clip(&p, &id), 1_000_000), vec![], "nothing before it fades in");
+    let rising = check::solid_parts(&p, clip(&p, &id), 1_150_000);
+    assert!(rising.len() == 2 && rising.iter().all(|s| s.moving), "{rising:?}");
+    let rest = check::solid_parts(&p, clip(&p, &id), 3_000_000);
+    assert_eq!(rest.len(), 2, "the plate and the title, not the ring's outline: {rest:?}");
+    assert!(rest.iter().all(|s| !s.moving), "{rest:?}");
+    let (plate, title) = (rest[0].rect, rest[1].rect);
+    assert!(plate[0] < title[0] && title[0] + title[2] < plate[0] + plate[2] && plate[3] > title[3], "{rest:?}");
+
+    let c = p.tracks.iter_mut().flat_map(|t| &mut t.clips).find(|c| c.id == id).unwrap();
+    let ClipContent::Graphic { transform, .. } = &mut c.content else { panic!() };
+    transform.x = 0.1;
+    let moved = check::solid_parts(&p, clip(&p, &id), 3_000_000);
+    for (before, after) in rest.iter().zip(&moved) {
+        assert!((after.rect[0] - before.rect[0] - 192.0).abs() < 0.5 && after.rect[1] == before.rect[1], "{moved:?}");
+    }
+}
+
+#[test]
 fn a_wipe_settles_when_it_ends_and_numbers_show_their_progress_at_each_frame() {
     let mut p = project();
     let examples = guide_examples();

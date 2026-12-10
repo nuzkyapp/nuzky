@@ -3,10 +3,10 @@ import { api, errorText, plainError } from "./api";
 import { aiLocked, currentEpoch, useEditor, whenIdle } from "./store";
 import type { EditCmd, JobEvent, Snapshot } from "./types";
 
-/** A caption, title or sticker over a face, as `nuzky_vision::covered::Covered` reports it. */
+/** A caption, title, sticker or graphic over a face, as `nuzky_vision::covered::Covered` reports it. */
 export interface Covered {
   clip_id: string;
-  kind: "caption" | "text" | "sticker";
+  kind: "caption" | "text" | "sticker" | "graphic";
   label: string;
   start_us: number;
   end_us: number;
@@ -51,7 +51,7 @@ export function onFacesJob(job: JobEvent) {
     const out = JSON.parse(job.output) as { covered: Covered[]; revision: number; sessionEpoch: string };
     // Another project was opened meanwhile: the result names clips of a project no longer open.
     if (snap?.sessionEpoch !== out.sessionEpoch) return;
-    if (out.covered.length === 0) toast({ kind: "success", text: "No caption, text or sticker covers a face." });
+    if (out.covered.length === 0) toast({ kind: "success", text: "No caption, text, sticker or graphic covers a face." });
     else {
       useFaces.setState({ found: { ...out, at: 0 } });
       show(0);
@@ -89,7 +89,7 @@ export async function moveAll() {
   const movable = found.covered.filter((c) => c.suggestion);
   const snap = await useEditor.getState().edit(movable.flatMap((c) => c.suggestion!.edits));
   if (!snap) return;
-  const counted = (["caption", "text", "sticker"] as const).flatMap((kind) => {
+  const counted = (["caption", "text", "sticker", "graphic"] as const).flatMap((kind) => {
     const n = movable.filter((c) => c.kind === kind).length;
     return n ? [`${n} ${kind}${n === 1 ? "" : "s"}`] : [];
   });
