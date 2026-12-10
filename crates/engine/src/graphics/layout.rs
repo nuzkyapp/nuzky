@@ -1028,8 +1028,12 @@ fn build(
 
 type Boxes = HashMap<String, ([f32; 4], Vec<Option<[f32; 4]>>)>;
 
-/// Grows `out` to hold every box inside `n` as laid out, in the coordinates `n` sits in at `ox`, `oy`.
+/// Grows `out` to hold every box inside `n` as laid out, in the coordinates `n` sits in at `ox`, `oy`. What a clipping
+/// container holds shows only inside it, so its own box counts and nothing past it.
 fn extent(n: &LNode, ox: f32, oy: f32, out: &mut [f32; 4]) {
+    if matches!(n.content, Content::Container { clip: true, .. }) {
+        return;
+    }
     for c in &n.children {
         let (x, y) = (ox + c.x, oy + c.y);
         if !matches!(c.content, Content::Pending(_)) {
