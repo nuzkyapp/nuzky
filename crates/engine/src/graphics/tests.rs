@@ -587,3 +587,39 @@ fn a_strip_running_through_a_clipped_window_is_not_past_its_edge_but_one_standin
     let id = add(&mut p, ticker(false), 6_000_000, 5_400_000, None);
     assert!(kinds(&p, &id).contains(&"past_edge"), "{:?}", kinds(&p, &id));
 }
+
+
+#[test]
+fn every_bundled_font_draws_its_own_spaces_and_digits_at_every_weight() {
+    let mut fonts = text::Fonts::bundled();
+    for family in fonts.families.clone() {
+        let st = text::TextStyle {
+            family: family.clone(),
+            size: 100.0,
+            min_size: 100.0,
+            max_lines: 1,
+            tracking: 0.0,
+            line_height: 1.2,
+            align: 0.0,
+            tnum: false,
+            balance: false,
+            ellipsis: true,
+        };
+        let mut gap = |weight: u16| {
+            let run = text::Run { text: "two words 123".into(), color: [1.0; 4], weight };
+            let tl = text::lay_out(&mut fonts, &[run], &st, 1e6, None);
+            for g in &tl.glyphs {
+                let face = fonts.fs.db().face(g.glyph.font_id).unwrap();
+                assert!(face.families.iter().any(|(name, _)| *name == family), "{family} at {weight}: {face:?}");
+            }
+            tl.words[1][0] - tl.words[0][2]
+        };
+        for weight in (100..=900).step_by(100) {
+            let space = gap(weight);
+            assert!(space < 50.0, "{family} at {weight}: a space {space} px wide at 100 px");
+        }
+        if family == "Poppins" {
+            assert_eq!(gap(800), gap(700), "Poppins has no 800 and draws its 700, spaces included");
+        }
+    }
+}
