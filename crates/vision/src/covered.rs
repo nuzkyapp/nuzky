@@ -145,7 +145,8 @@ pub fn covered_faces(
         let &(shown, face) = hit.iter().find(|(s, _)| s.parts.iter().all(|p| !p.moving)).unwrap_or(&hit[0]);
         let clip = layer.clip;
         let half = every / 2;
-        let suggestion = place(&samples, area, layer.kind != STICKER, project).map(|d| {
+        let rests = samples.iter().any(|s| s.parts.iter().any(|p| !p.moving));
+        let suggestion = rests.then(|| place(&samples, area, layer.kind != STICKER, project)).flatten().map(|d| {
             shifts.push((&clip.id, d));
             Suggestion {
                 layer: int(shifted(around(&shown.parts), d)),
