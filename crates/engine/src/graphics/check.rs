@@ -143,7 +143,8 @@ fn edged(n: &LNode) -> bool {
 
 /// Whether something inside the node moves, as a strip through a clipped window does.
 fn slides(n: &LNode) -> bool {
-    n.children.iter().any(|c| !c.motion.x.is_empty() || !c.motion.y.is_empty() || slides(c))
+    let changes = |tracks: &[Track]| tracks.iter().any(|t| t.keys.windows(2).any(|k| (k[1].1 - k[0].1).abs() > 1e-6));
+    n.children.iter().any(|c| changes(&c.motion.x) || changes(&c.motion.y) || slides(c))
 }
 
 /// Each text or number laid out past the edge of its container, or of a container around that which shows its edge:

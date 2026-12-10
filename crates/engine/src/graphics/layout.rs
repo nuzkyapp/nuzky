@@ -1028,6 +1028,17 @@ fn build(
 
 type Boxes = HashMap<String, ([f32; 4], Vec<Option<[f32; 4]>>)>;
 
+/// Grows `out` to hold every box inside `n` as laid out, in the coordinates `n` sits in at `ox`, `oy`.
+fn extent(n: &LNode, ox: f32, oy: f32, out: &mut [f32; 4]) {
+    for c in &n.children {
+        let (x, y) = (ox + c.x, oy + c.y);
+        if !matches!(c.content, Content::Pending(_)) {
+            *out = [out[0].min(x), out[1].min(y), out[2].max(x + c.w), out[3].max(y + c.h)];
+        }
+        extent(c, x, y, out);
+    }
+}
+
 fn collect_boxes(n: &LNode, ox: f32, oy: f32, out: &mut Boxes) {
     let (ax, ay) = (ox + n.x, oy + n.y);
     if let Some(id) = &n.id {
@@ -1307,16 +1318,19 @@ pub fn lay_out_scene(
             break root;
         }
     };
-    let fit = if root.w > sw + SAFE_SLACK || root.h > sh + SAFE_SLACK { (sw / root.w).min(sh / root.h) } else { 1.0 };
-    let (rw, rh) = (root.w * fit, root.h * fit);
+    let mut held = [0.0, 0.0, root.w, root.h];
+    extent(&root, 0.0, 0.0, &mut held);
+    let (hw, hh) = (held[2] - held[0], held[3] - held[1]);
+    let fit = if hw > sw + SAFE_SLACK || hh > sh + SAFE_SLACK { (sw / hw).min(sh / hh) } else { 1.0 };
+    let (rw, rh) = (hw * fit, hh * fit);
     let aw = aw_spec.unwrap_or(rw).max(rw.min(sw));
     let ah = artboard.h.map(|h| h.clamp(1.0, sh)).unwrap_or(rh).max(rh.min(sh));
     let (fx, fy) = place_frac(&artboard.anchor).map_err(|e| format!("artboard.anchor: {e}"))?;
     let off = artboard.offset.unwrap_or([0.0, 0.0]).map(|o| o.clamp(-MAX_SIDE, MAX_SIDE));
     let ax = safe[0] + fx * (sw - aw) + off[0];
     let ay = safe[1] + fy * (sh - ah) + off[1];
-    root.x = fx * (aw - rw) / fit;
-    root.y = fy * (ah - rh) / fit;
+    root.x = fx * (aw - rw) / fit - held[0];
+    root.y = fy * (ah - rh) / fit - held[1];
     let mut boxes = Boxes::new();
     collect_boxes(&root, 0.0, 0.0, &mut boxes);
     let mut holder = LNode {

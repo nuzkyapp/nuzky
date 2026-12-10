@@ -164,7 +164,7 @@ pub fn lay_out(fonts: &mut Fonts, runs: &[Run], st: &TextStyle, avail: f32, forc
             break;
         }
         if size <= st.min_size + 1e-3 && !st.ellipsis {
-            buf = b;
+            buf = shape(fonts, &runs, st, size, None);
             break;
         }
         if size <= st.min_size + 1e-3 {
