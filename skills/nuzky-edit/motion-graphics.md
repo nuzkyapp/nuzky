@@ -102,9 +102,9 @@ A property is a constant or keyframes: `"y": [{"at": 0, "value": 40}, {"at": 0.6
 
 - One idea per graphic, supporting what is said then. Short words and a real hierarchy: one big thing, one small thing, at most three roles.
 - One accent colour, for the one thing that matters: the number, the key word, the tick.
-- Choose the look from the creator's style and the footage, not from habit: a plate, text with an outline or shadow straight on calm footage, a block of colour, type set large over an empty part of the frame. A plate is for text over busy or bright footage; ten graphics on the same dark plate read as a template. Over sky, a wall, a desk or an empty corner, start without a plate (the third example) and add one only when `contrast` stays under 3 for title sizes.
+- Choose the look from the creator's style and the footage, not from habit: a plate, text with an outline or shadow straight on calm footage, a block of colour, type set large over an empty part of the frame. A plate is for text over busy or bright footage; ten graphics on the same dark plate read as a template. Over sky, a wall, a desk or an empty corner, start without a plate (the third example); then read each text's `contrast` against its size (4.5, or 3 for title sizes and up) and add a darker colour, a shadow or a plate where it falls short.
 - Plan for longer inputs: give `maxLines: 1` only to a name that must stay on one line. List items, stops, buttons and quotes keep two or more lines, so a longer value wraps instead of shrinking into an ellipsis. Text straight on the footage beside a face gets an artboard `w` that ends before the face, so a longer value wraps instead of running over it.
-- Plan for the other orientation: a graphic beside a face on 16:9 lands on the face on 9:16, and a wide row is too wide for it. Give such a graphic a `portrait` artboard, and root when it needs another layout, for vertical videos.
+- Plan for the other orientation: a graphic beside a face on 16:9 lands on the face on 9:16, and a wide row is too wide for it. Give such a graphic a `portrait` artboard, and root when it needs another layout, for vertical videos, with the same ids for its inputs in both, so the user's values reach both layouts.
 - Align everything to one edge or the centre; keep inner spacing on the 8 u grid; let a plate's padding come from its text.
 - Never over a face, eyes or mouth, or what a screen recording shows. A lower third goes bottom left, or bottom right when the person is on the left.
 - Enter on or just before the word (`"price-0.1"`), leave when the idea is over. Entrances 300 to 600 ms with ease-out or a gentle spring, exits 200 to 400 ms with ease-in, 80 to 120 ms between items, never linear for a move. Hold long enough to read: 0.4 s plus a second for every 17 characters, at least a second.
@@ -166,7 +166,9 @@ Type set large over calm footage, such as sky or a wall, with no plate: the them
    {"type": "text", "id": "label", "role": "label", "text": "along the coast"}]}}
 ```
 
-A ticker that runs past: the strip has a `w` as long as its names and moves at an even speed through a clipped window. It starts past the window's right edge and ends past its left edge, so its start and stop are never seen. Make `w` longer when the names get longer: a `text_cut` finding says the strip is too short.
+with `"cues": [{"name": "six", "timeUs": <start_us of "six">}]` in addGraphic.
+
+A ticker that runs past: the strip has a `w` as long as its names and moves at an even speed through a clipped window. It starts past the window's right edge and ends past its left edge, so its start and stop are never seen. When the names get longer, make `w` longer and its last `x` at least as far left as `-w`, and give the clip the time to read them: a `text_cut` finding says the strip is too short.
 
 ```json
 {"name": "Works with", "inputs": {"tool1": "t1", "tool2": "t2", "tool3": "t3"}, "artboard": {"anchor": "bottom", "w": 672},
