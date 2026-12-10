@@ -396,3 +396,83 @@ fn a_new_scene_keeps_the_values_it_still_takes() {
     p.apply(EditCmd::UpdateGraphic { clip_id: id.clone(), scene: Some(counter), values: None, cues: None }).unwrap();
     assert!(values_of(&p, &id).is_empty(), "a text cannot set the number that took its input's place");
 }
+
+fn laid(scene: &Value) -> layout::Laid {
+    let values = BTreeMap::new();
+    let parts = Parts { scene, values: &values, cues: &[], scene_us: 4_000_000, offset_us: 0 };
+    let (spec, moves) = spec(parts).unwrap();
+    layout::lay_out_scene(&mut state().fonts, &spec, &moves, &project().canvas, &BTreeMap::new(), 4.0).unwrap()
+}
+
+#[test]
+fn a_growing_stack_makes_room_for_a_late_item_with_its_ease_and_its_underline_moves_with_it() {
+    let list = json!({"artboard": {"anchor": "bottomLeft"}, "root": {"type": "plate", "grow": true, "children": [
+        {"type": "text", "role": "title", "text": "Checklist"},
+        {"type": "text", "role": "body", "text": "Arrives late", "enter": {"preset": "rise", "at": 2.0}},
+        {"type": "text", "id": "last", "role": "body", "text": "Shown from the start"},
+        {"type": "path", "on": "last", "d": "M0 120 L100 120", "stroke": "accent"},
+    ]}});
+    let laid = laid(&list);
+    let root = &laid.root;
+    let (late, last) = (&root.children[1], &root.children[2]);
+    let room = last.y - late.y;
+    let size = |t: f64| grow::size_at(root, t);
+    assert!((size(1.0).1 - (root.h - room)).abs() < 0.01, "{:?} {} {room}", size(1.0), root.h);
+    assert!((size(3.0).0 - root.w).abs() < 0.01 && (size(3.0).1 - root.h).abs() < 0.01, "whole once it is in");
+    let moved = |t: f64| grow::shifts(root, t)[2].dy;
+    assert!((moved(1.0) + room).abs() < 0.01 && moved(3.0).abs() < 0.01);
+    let path: Vec<f32> = [1.0, 2.1, 2.3, 3.0].map(|t| grow::shifts(root, t)[3].dy).into();
+    assert_eq!(path, [1.0, 2.1, 2.3, 3.0].map(moved), "the underline stays on its line");
+    let heights: Vec<f32> = (0..=80).map(|i| size(2.0 + i as f64 * 0.01).1).collect();
+    assert!(heights.windows(2).all(|w| w[1] >= w[0] && w[1] - w[0] < 8.0), "grows without a jump: {heights:?}");
+    for t in [1.0, 2.2, 3.0] {
+        let bottom = root.y + grow::root_shift(root, t).dy + size(t).1;
+        assert!((bottom - (root.y + root.h)).abs() < 0.01, "keeps the anchored bottom edge at {t}");
+    }
+}
+
+fn term_card(grow: bool) -> Value {
+    json!({"artboard": {"anchor": "right"}, "root": {"type": "plate", "grow": grow, "enter": "wipe", "children": [
+        {"type": "text", "role": "label", "color": "muted", "text": "In psychology", "enter": {"preset": "rise", "at": 0.15}},
+        {"type": "text", "id": "term", "role": "title", "text": "The spotlight effect", "enter": {"preset": "rise", "at": 0.25}},
+        {"type": "text", "role": "body", "color": "muted", "text": "Feeling like everyone is watching you",
+            "enter": {"preset": "rise", "at": 2.5}},
+    ]}})
+}
+
+#[test]
+fn a_plate_that_waits_half_empty_for_its_last_line_says_so_unless_it_grows() {
+    let mut p = project();
+    let id = add(&mut p, term_card(false), 0, 6_000_000, None);
+    let found = check::findings(&p, clip(&p, &id));
+    assert_eq!(found.iter().map(|f| f.kind).collect::<Vec<_>>(), ["largely_empty"], "{found:?}");
+    assert!(found[0].message.contains("\"grow\": true"), "{}", found[0].message);
+    let id = add(&mut p, term_card(true), 7_000_000, 6_000_000, None);
+    assert_eq!(kinds(&p, &id), Vec::<&str>::new());
+    let padded = json!({"artboard": {"anchor": "bottomRight"}, "root": {"type": "plate",
+        "enter": {"preset": "wipe", "dur": 0.6, "from": "right"}, "exit": {"preset": "wipe", "from": "right"},
+        "children": [{"type": "row", "gap": 20, "children": [
+            {"type": "box", "w": 6, "h": "fill", "radius": 3, "fill": "accent",
+                "enter": {"preset": "grow", "at": 0.2, "dur": 0.5, "from": "top"}},
+            {"type": "stack", "gap": 12, "clip": true, "enter": {"preset": "rise", "at": 0.25, "stagger": 0.08},
+                "children": [
+                    {"type": "text", "role": "title", "text": "Dianne Glavaš", "maxLines": 1},
+                    {"type": "text", "role": "label", "color": "muted", "text": "Solo Table Theory"}]}]}]}});
+    let id = add(&mut p, padded, 14_000_000, 5_000_000, None);
+    assert_eq!(kinds(&p, &id), Vec::<&str>::new(), "a padded lower third is not empty");
+
+    for (bad, why) in [
+        (json!({"type": "text", "text": "Hi", "grow": true}), "grow works on a stack, row, plate or group"),
+        (json!({"type": "stack", "grow": "yes", "children": []}), "expected a boolean"),
+    ] {
+        let mut scene = term_card(true);
+        scene["root"]["children"][0] = bad;
+        let cmd =
+            EditCmd::AddGraphic { start_us: 0, duration_us: None, scene, values: None, cues: None, transform: None };
+        let error = p.apply(cmd).unwrap_err().to_string();
+        assert!(
+            error.contains("GRAPHIC_BROKEN") && error.contains("root.children[0]") && error.contains(why),
+            "{error}"
+        );
+    }
+}

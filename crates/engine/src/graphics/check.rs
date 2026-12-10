@@ -11,7 +11,7 @@ use tiny_skia::Transform;
 use super::anim::Track;
 use super::draw::{intersect, local, map_rect, own_box, wipe_rect};
 use super::layout::{Content, LNode, Laid, ShapeData};
-use super::{Parts, cue_times, laid_in, state};
+use super::{Parts, cue_times, grow, laid_in, state};
 use crate::model::{Clip, Project};
 use crate::text::TextRenderer;
 
@@ -30,6 +30,10 @@ const READ_CHARS_PER_S: f64 = 17.0;
 const MIN_READ_S: f64 = 1.0;
 /// A plate may show whole without its content this long, which bisection cannot tell from none.
 const MAX_EMPTY_S: f64 = 0.1;
+/// A plate is largely empty while what has come in fills less than this share of the room its content takes, and may
+/// show so for `MAX_SPARSE_S` while its items come in one after another.
+const MIN_FILLED: f32 = 2.0 / 3.0;
+const MAX_SPARSE_S: f64 = 1.0;
 /// How far past an edge counts, in u.
 const SLACK: f32 = 1.0;
 /// Motion numbers look at a node this often, at most `MAX_SAMPLES` times over the scene or one move.
@@ -87,17 +91,33 @@ pub struct Inspection {
 }
 
 /// A node at one moment: its transform from its box to canvas u, its opacity (its first word's in a text revealed by
-/// word), the part of the canvas it may show in, and whether its words have all come in.
+/// word), the part of the canvas it may show in, whether its words have all come in, and its size then.
 #[derive(Clone, Copy)]
 struct Seen {
     world: Transform,
     opacity: f32,
     region: Option<[f32; 4]>,
     words_done: bool,
+    size: (f32, f32),
 }
 
 fn isect(a: Option<[f32; 4]>, b: [f32; 4]) -> Option<[f32; 4]> {
     Some(a.map_or(b, |a| intersect(a, b)))
+}
+
+fn hull(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]
+}
+
+/// The box of everything the node holds that draws, laid out, in the node's u.
+fn held(n: &LNode) -> Option<[f32; 4]> {
+    n.children
+        .iter()
+        .filter_map(|c| {
+            let b = [draws(c).then(|| own_box(c)), held(c)].into_iter().flatten().reduce(hull)?;
+            Some([b[0] + c.x, b[1] + c.y, b[2] + c.x, b[3] + c.y])
+        })
+        .reduce(hull)
 }
 
 fn area(r: [f32; 4]) -> f32 {
@@ -177,37 +197,50 @@ impl Graphic<'_> {
         let mut out = vec![None; self.max_index + 1];
         let (tf, op) = self.placed(t);
         let base = tf.pre_translate(self.laid.artboard[0], self.laid.artboard[1]);
-        walk(&self.laid.root, t, base, op, None, &mut out);
+        walk(&self.laid.root, t, base, op, None, grow::root_shift(&self.laid.root, t), &mut out);
         out
     }
 }
 
-fn walk(n: &LNode, t: f64, parent: Transform, op: f32, region: Option<[f32; 4]>, out: &mut [Option<Seen>]) {
-    let Some((ltf, lop)) = local(n, t) else { return };
+fn walk(
+    n: &LNode,
+    t: f64,
+    parent: Transform,
+    op: f32,
+    region: Option<[f32; 4]>,
+    shift: grow::Shift,
+    out: &mut [Option<Seen>],
+) {
+    let Some((ltf, lop)) = local(n, t, shift) else { return };
     let world = parent.pre_concat(ltf);
     let opacity = op * lop;
+    let size = grow::size_at(n, t);
     let mut region = region;
     if let Content::Container { clip: true, .. } = &n.content {
-        region = isect(region, map_rect([0.0, 0.0, n.w, n.h], world));
+        region = isect(region, map_rect([0.0, 0.0, size.0, size.1], world));
     }
     if let Some((p, d)) = n.motion.wipe(t) {
-        region = isect(region, map_rect(wipe_rect(n, p, d), world));
+        region = isect(region, map_rect(wipe_rect(size, p, d), world));
     }
     let (words_done, first_word) = match (&n.motion.words, &n.content) {
         (Some(w), Content::Text { tl, .. }) => (t >= w.end(tl.words.len()), w.word(0, t).1),
         _ => (true, 1.0),
     };
     if let Some(slot) = out.get_mut(n.index) {
-        *slot = Some(Seen { world, opacity: opacity * first_word, region, words_done });
+        *slot = Some(Seen { world, opacity: opacity * first_word, region, words_done, size });
     }
-    for c in &n.children {
-        walk(c, t, world, opacity, region, out);
+    let shifts = grow::shifts(n, t);
+    for (i, c) in n.children.iter().enumerate() {
+        walk(c, t, world, opacity, region, grow::nth(&shifts, i), out);
     }
 }
 
 /// The node's box on the canvas in u while `seen`, its stroke included, and the part of it that shows.
 fn boxes(n: &LNode, seen: &Seen) -> ([f32; 4], [f32; 4]) {
-    let b = own_box(n);
+    let b = match n.grow {
+        Some(_) => [0.0, 0.0, seen.size.0, seen.size.1],
+        None => own_box(n),
+    };
     let pad = match &n.content {
         Content::Shape(shape) => shape.stroke.map_or(0.0, |(_, width)| width / 2.0),
         _ => 0.0,
@@ -519,6 +552,37 @@ impl Graphic<'_> {
                     let empty = first.unwrap_or(laid.duration) - full;
                     if empty > MAX_EMPTY_S {
                         found("empty_plate", n, full, format!("shows empty for {empty:.1} s before its content"));
+                    }
+                }
+                if let Some(held) = held(n) {
+                    let mut sparse = |t: f64| {
+                        let w = self.walk(t);
+                        let Some(s) = w[n.index] else { return false };
+                        let (whole, shown) = boxes(n, &s);
+                        if top <= 0.0 || s.opacity < 0.9 * top || area(shown) < 0.98 * area(whole) {
+                            return false;
+                        }
+                        let inner = [n.pad[3], n.pad[0], s.size.0 - n.pad[1], s.size.1 - n.pad[2]];
+                        let room = map_rect(intersect(held, inner), s.world);
+                        let filled = inside
+                            .iter()
+                            .filter_map(|c| w[c.index].filter(|cs| shows(c, cs, t)).map(|cs| boxes(c, &cs).1))
+                            .reduce(hull);
+                        filled.is_some_and(|f| area(intersect(f, room)) < MIN_FILLED * area(room))
+                    };
+                    let (sparse_for, first) = span_of(&moments, &mut sparse);
+                    if sparse_for > MAX_SPARSE_S {
+                        let message = match n.grow {
+                            None => format!(
+                                "shows largely empty for {sparse_for:.1} s while its content comes in; \"grow\": true \
+                                 sizes it to what has come in"
+                            ),
+                            Some(_) => format!(
+                                "shows largely empty for {sparse_for:.1} s although it grows: give what comes in later an \
+                                 enter preset, and the containers inside it whose items come in one by one \"grow\": true"
+                            ),
+                        };
+                        found("largely_empty", n, first.unwrap_or(0.0), message);
                     }
                 }
             }

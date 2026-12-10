@@ -172,6 +172,7 @@ pub struct NodeSpec {
     pub justify: Option<String>,
     pub padding: Option<Pad>,
     pub clip: Option<bool>,
+    pub grow: Option<bool>,
     pub place: Option<String>,
     pub x: Option<AnimSpec>,
     pub y: Option<AnimSpec>,

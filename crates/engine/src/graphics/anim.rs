@@ -309,64 +309,70 @@ fn slide_track(m: &mut Motion, d: Dir) -> (&mut Vec<Track>, f64) {
     }
 }
 
+/// An entrance preset's length and ease when the scene does not set them.
+fn enter_defaults(name: &str, target: &Target) -> (f64, &'static str) {
+    match name {
+        "fade" => (0.4, "out"),
+        "rise" | "drop" | "slide" | "wipe" => (0.6, "outQuint"),
+        "pop" => (0.55, "spring"),
+        "grow" => (0.7, "outQuint"),
+        "draw" if matches!(target, Target::Path) => (0.7, "inOut"),
+        "draw" => (0.7, "outQuint"),
+        "words" => (0.5, "outQuint"),
+        "count" => (1.4, "outExpo"),
+        _ => (0.0, "linear"),
+    }
+}
+
 /// Adds an entrance preset at scene time `at` to `m`. Returns the pivot the preset needs, if any.
 pub fn apply_enter(m: &mut Motion, p: &PresetFull, at: f64, target: Target) -> Result<Option<[f32; 2]>, String> {
     let name = p.preset.as_str();
     if !ENTER_PRESETS.contains(&name) {
         return Err(format!("unknown enter preset \"{name}\" (presets: {})", ENTER_PRESETS.join(", ")));
     }
-    let e = |d: &str| p.ease.clone().unwrap_or_else(|| d.to_string());
+    let (default_dur, default_ease) = enter_defaults(name, &target);
+    let dur = p.dur.unwrap_or(default_dur);
+    let ease = p.ease.as_deref().unwrap_or(default_ease);
     let fade_in = |m: &mut Motion, dur: f64| m.opacity.push(Track::tween(at, 0.0, at + dur, 1.0, "out"));
     let mut pivot = None;
     match name {
-        "fade" => {
-            let dur = p.dur.unwrap_or(0.4);
-            m.opacity.push(Track::tween(at, 0.0, at + dur, 1.0, &e("out")));
-        }
+        "fade" => m.opacity.push(Track::tween(at, 0.0, at + dur, 1.0, ease)),
         "rise" | "drop" => {
-            let dur = p.dur.unwrap_or(0.6);
             let dist = p.distance.unwrap_or(24.0) as f64 * if name == "rise" { 1.0 } else { -1.0 };
-            m.y.push(Track::tween(at, dist, at + dur, 0.0, &e("outQuint")));
+            m.y.push(Track::tween(at, dist, at + dur, 0.0, ease));
             fade_in(m, dur * 0.5);
         }
         "slide" => {
-            let dur = p.dur.unwrap_or(0.6);
             let d = dir(p.from.as_deref(), Dir::Left)?;
             let dist = p.distance.unwrap_or(40.0) as f64;
             let (tr, sign) = slide_track(m, d);
-            tr.push(Track::tween(at, sign * dist, at + dur, 0.0, &e("outQuint")));
+            tr.push(Track::tween(at, sign * dist, at + dur, 0.0, ease));
             fade_in(m, dur * 0.5);
         }
         "pop" => {
-            let dur = p.dur.unwrap_or(0.55);
-            m.scale.push(Track::tween(at, 0.6, at + dur, 1.0, &e("spring")));
+            m.scale.push(Track::tween(at, 0.6, at + dur, 1.0, ease));
             fade_in(m, 0.15);
         }
         "grow" => {
-            let dur = p.dur.unwrap_or(0.7);
             let d = dir(p.from.as_deref(), Dir::Bottom)?;
             let axis = if matches!(d, Dir::Bottom | Dir::Top) { &mut m.sy } else { &mut m.sx };
-            axis.push(Track::tween(at, 0.0, at + dur, 1.0, &e("outQuint")));
+            axis.push(Track::tween(at, 0.0, at + dur, 1.0, ease));
             pivot = Some(axis_pivot(d));
         }
         "wipe" => {
-            let dur = p.dur.unwrap_or(0.6);
             let d = dir(p.from.as_deref(), Dir::Left)?;
-            m.wipe.push((Track::tween(at, 0.0, at + dur, 1.0, &e("outQuint")), d));
+            m.wipe.push((Track::tween(at, 0.0, at + dur, 1.0, ease), d));
         }
-        "draw" => {
-            let dur = p.dur.unwrap_or(0.7);
-            match target {
-                Target::Path => m.trim.push(Track::tween(at, 0.0, at + dur, 1.0, &e("inOut"))),
-                _ => m.wipe.push((Track::tween(at, 0.0, at + dur, 1.0, &e("outQuint")), Dir::Left)),
-            }
-        }
+        "draw" => match target {
+            Target::Path => m.trim.push(Track::tween(at, 0.0, at + dur, 1.0, ease)),
+            _ => m.wipe.push((Track::tween(at, 0.0, at + dur, 1.0, ease), Dir::Left)),
+        },
         "words" => match target {
             Target::Text => {
                 m.words = Some(WordsReveal {
                     start: at,
                     stagger: p.stagger.unwrap_or(0.09),
-                    dur: p.dur.unwrap_or(0.5),
+                    dur,
                     rise: p.distance.unwrap_or(14.0),
                 })
             }
@@ -374,12 +380,7 @@ pub fn apply_enter(m: &mut Motion, p: &PresetFull, at: f64, target: Target) -> R
         },
         "count" => match target {
             Target::Number => {
-                m.count = Some(Count {
-                    at,
-                    dur: p.dur.unwrap_or(1.4),
-                    from: p.from_value.unwrap_or(0.0),
-                    ease: e("outExpo"),
-                });
+                m.count = Some(Count { at, dur, from: p.from_value.unwrap_or(0.0), ease: ease.to_owned() });
             }
             _ => return Err("preset \"count\" works on number nodes only".into()),
         },
@@ -388,18 +389,45 @@ pub fn apply_enter(m: &mut Motion, p: &PresetFull, at: f64, target: Target) -> R
     Ok(pivot)
 }
 
+/// How far a node with entrance `p` at `at` has come in, from 0 to 1 with the entrance's length and ease, for the
+/// container that grows with it. `None` for a node that shows before it: one that counts up or has no entrance.
+pub fn entered(p: &PresetFull, at: f64, target: &Target) -> Option<Track> {
+    let name = p.preset.as_str();
+    if matches!(name, "count" | "none") {
+        return None;
+    }
+    let (default_dur, default_ease) = enter_defaults(name, target);
+    let ease = if name == "words" { default_ease } else { p.ease.as_deref().unwrap_or(default_ease) };
+    Some(Track::tween(at, 0.0, at + p.dur.unwrap_or(default_dur), 1.0, ease))
+}
+
+/// How much room a node with exit `p` keeps, from 1 to 0 once it has gone, over the exit's length with `inOut` or
+/// the exit's own ease, so the nodes after it close the gap at rest instead of over it as it fades.
+pub fn left(p: &PresetFull, at: Option<f64>, end: f64) -> Option<Track> {
+    let dur = exit_dur(p);
+    if p.preset == "none" || dur <= 0.0 {
+        return None;
+    }
+    let gone = at.unwrap_or(end - dur) + dur;
+    Some(Track::tween(gone, 1.0, gone + dur, 0.0, p.ease.as_deref().unwrap_or("inOut")))
+}
+
+fn exit_dur(p: &PresetFull) -> f64 {
+    p.dur.unwrap_or(match p.preset.as_str() {
+        "fade" => 0.3,
+        "wipe" => 0.45,
+        "shrink" => 0.4,
+        _ => 0.35,
+    })
+}
+
 /// Adds an exit preset. `at` is when it starts, or `None` to end it at the scene's end.
 pub fn apply_exit(m: &mut Motion, p: &PresetFull, at: Option<f64>, end: f64) -> Result<Option<[f32; 2]>, String> {
     let name = p.preset.as_str();
     if !EXIT_PRESETS.contains(&name) {
         return Err(format!("unknown exit preset \"{name}\" (presets: {})", EXIT_PRESETS.join(", ")));
     }
-    let dur = p.dur.unwrap_or(match name {
-        "fade" => 0.3,
-        "wipe" => 0.45,
-        "shrink" => 0.4,
-        _ => 0.35,
-    });
+    let dur = exit_dur(p);
     let t0 = at.unwrap_or(end - dur);
     let t1 = t0 + dur;
     let e = |d: &str| p.ease.clone().unwrap_or_else(|| d.to_string());
