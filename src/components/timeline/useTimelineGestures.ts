@@ -56,12 +56,20 @@ export function mainInsertIndex(others: Clip[], startUs: number) {
   return i < 0 ? others.length : i;
 }
 
-/** Where main-track clips moved to `startUs` go in: before `others[at]`, the clips that stay, from `slotUs` on. */
-export function mainSlot(main: Clip[], moving: ReadonlySet<string>, startUs: number) {
+/**
+ * Where main-track clips moved to `startUs` go in: before `others[at]`, the clips that stay, from `slotUs` on, and
+ * not before `fromUs`.
+ */
+export function mainSlot(main: Clip[], moving: ReadonlySet<string>, startUs: number, fromUs = 0) {
   const others = main.filter((c) => !moving.has(c.id));
-  const at = mainInsertIndex(others, startUs);
-  return { others, at, slotUs: others.slice(0, at).reduce((t, c) => t + c.durationUs, 0) };
+  let at = mainInsertIndex(others, startUs);
+  let slotUs = others.slice(0, at).reduce((t, c) => t + c.durationUs, 0);
+  for (; slotUs < fromUs && at < others.length; at++) slotUs += others[at].durationUs;
+  return { others, at, slotUs };
 }
+
+/** How early the selected main-track clips may go in so the selected clips that follow them stop at the start no sooner. */
+export const blockFloor = (d: Drag & { block: Clip[] }) => (d.group?.length ? d.block[0].startUs - Math.min(...d.group.map((c) => c.startUs)) : 0);
 
 export const blockLength = (block: Clip[]) => block.reduce((t, c) => t + c.durationUs, 0);
 
@@ -75,7 +83,9 @@ export const blockStart = (d: Drag & { block: Clip[] }) => Math.max(0, blockLead
  * The edits that put the main-track clips `ids` together, in their order, right before the main-track clip
  * `before` (at the end without one), and move the clips `along` off the main track by the time the first of them
  * moves. The engine puts each moved clip before the first other clip whose middle is later and packs the track
- * after every move, so each clip goes in at the start `before` has by then. Null when nothing would change.
+ * after every move, so each clip goes in at the start `before` has by then. Every move also shortens transitions to
+ * the clips before them for the moment, so the transitions are set again once the clips are in place. Null when
+ * nothing would change.
  */
 export function moveBlock(project: Project, ids: string[], before: string | null, along: string[]): EditCmd[] | null {
   let order = mainClips(project);
@@ -95,6 +105,7 @@ export function moveBlock(project: Project, ids: string[], before: string | null
     let t = 0;
     order = next.map((c) => ({ ...c, startUs: (t += c.durationUs) - c.durationUs }));
   }
+  for (const c of order.slice(1)) if (c.transitionIn) cmds.push({ type: "setTransition", clipId: c.id, transition: c.transitionIn });
   const others = along.filter((id) => (findClip(project, id)?.track.id ?? MAIN_TRACK) !== MAIN_TRACK);
   if (others.length > 0 && shiftUs !== 0) cmds.push({ type: "moveClips", clipIds: others, offsetUs: shiftUs });
   return cmds;
@@ -283,7 +294,8 @@ export function useTimelineGestures({
     if (d.block) {
       if (!project) return;
       const ids = d.block.map((c) => c.id);
-      const { others, at } = mainSlot(mainClips(project), new Set(ids), blockStart({ ...d, block: d.block }));
+      const moving = { ...d, block: d.block };
+      const { others, at } = mainSlot(mainClips(project), new Set(ids), blockStart(moving), blockFloor(moving));
       const before = others[at]?.id ?? null;
       const along = d.group?.map((c) => c.id) ?? [];
       const kept = useEditor.getState().selection;

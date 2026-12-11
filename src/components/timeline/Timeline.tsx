@@ -42,7 +42,7 @@ import { BAND_H, ChapterBand, useChapterBandShown } from "./ChapterBand";
 import { chaptersBlocked, openChapters, useChapters } from "../../lib/chapters";
 import { HistoryButton, type Peek } from "./HistoryButton";
 import { TrackHeader } from "./TrackHeader";
-import { SNAP_PX, blockLength, blockStart, dragFade, dragResult, isFade, mainInsertIndex, mainSlot, snap, useTimelineGestures, type Drag } from "./useTimelineGestures";
+import { SNAP_PX, blockFloor, blockLength, blockStart, dragFade, dragResult, isFade, mainInsertIndex, mainSlot, snap, useTimelineGestures, type Drag } from "./useTimelineGestures";
 import { useKeyLabels } from "../../lib/keys";
 import { closeVoiceover, openVoiceover, useMicLevel, useVoiceover } from "../../lib/voiceover";
 
@@ -112,7 +112,8 @@ function mainLayout(project: Project, d: Drag | null, minUs: number): { timing: 
     const dest = d.target === undefined ? d.trackId : d.target;
     if (d.trackId !== MAIN_TRACK && dest !== MAIN_TRACK) return null;
     const moving = d.block ?? [d.clip];
-    const { others, at, slotUs } = mainSlot(main, new Set(moving.map((c) => c.id)), d.block ? blockStart({ ...d, block: d.block }) : r.startUs);
+    const block = d.block ? { ...d, block: d.block } : null;
+    const { others, at, slotUs } = mainSlot(main, new Set(moving.map((c) => c.id)), block ? blockStart(block) : r.startUs, block ? blockFloor(block) : 0);
     const length = blockLength(moving);
     let t = 0;
     others.forEach((c, i) => {
@@ -600,7 +601,7 @@ export function Timeline({ height }: { height: number }) {
   const groupShiftUs = !ghostTiming || !drag?.group
     ? 0
     : block && layout?.slotUs != null
-      ? Math.max(layout.slotUs - block.block[0].startUs, -Math.min(...drag.group.map((c) => c.startUs)))
+      ? layout.slotUs - block.block[0].startUs
       : ghostTiming.startUs - drag.clip.startUs;
   const gapBelow = drag?.moved && drag.target && typeof drag.target === "object" ? drag.target.below : null;
   const ghostTrackId = drag?.moved && !gapBelow ? (drag.target === undefined ? drag.trackId : (drag.target as string | null)) : null;

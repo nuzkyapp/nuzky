@@ -303,7 +303,24 @@ def timeline_move_main(r):
     r.key('z', ctrlKey=True)
     wait(lambda: order() == [first, second, third, fourth], 5)
 
-    # A clip that is not selected still moves alone.
+    # A selected caption 8 s in can move only 8 s earlier, so the two clips dropped at the start go in after the first
+    # clip, 5 s earlier, and the caption keeps its offset to them.
+    r.s.call(CAPTION, 8_000_000)
+    early = wait(lambda: next((c['id'] for t in r.state()['tracks'] if t['kind'] == 'text' for c in t['clips'] if c['id'] != caption), None))
+    click(third, {})
+    click(fourth, {'shiftKey': True})
+    click(early, {'shiftKey': True})
+    wait(lambda: sorted(r.s.run(SELECTION)) == sorted([third, fourth, early]), 5)
+    x, y = middle(third)
+    to = x - starts[third] / 1_000_000 * 28 - 10
+    r.s.run(PRESS, x, y, {}, [(x - 10, y), (to, y)])
+    r.s.run(RELEASE, to, y, {})
+    early_at = lambda: next(c['startUs'] for t in r.state()['tracks'] for c in t['clips'] if c['id'] == early)
+    r.check('with a selected caption near the start, the clips go in as early as the caption can follow them',
+            wait(lambda: order() == [first, third, fourth, second] and early_at() == 3_000_000, 5), (order(), early_at()))
+    r.key('z', ctrlKey=True)
+    wait(lambda: order() == [first, second, third, fourth], 5)
+
     click(fourth, {})
     click(second, {'shiftKey': True})
     wait(lambda: sorted(r.s.run(SELECTION)) == sorted([second, fourth]), 5)
@@ -314,4 +331,25 @@ def timeline_move_main(r):
     r.check('a clip outside the selection moves alone and becomes the selection',
             wait(lambda: order() == [third, first, second, fourth] and r.s.run(SELECTION) == [third], 5),
             (order(), r.s.run(SELECTION)))
+
+    # A transition between the moved clips keeps its length, also when a short clip sits before the second one while
+    # they go in one by one.
+    end = next(c for c in r.track() if c['id'] == first)
+    r.s.call("window.__nuzky.store.getState().edit({type: 'splitClip', clipId: arguments[0], atUs: arguments[1]})",
+             first, end['startUs'] + end['durationUs'] - 300_000)
+    wait(lambda: len(r.track()) == 5, 5)
+    r.s.call("window.__nuzky.store.getState().edit({type: 'setTransition', clipId: arguments[0],"
+             " transition: {kind: 'dissolve', durationUs: 1000000}})", fourth)
+    transition = lambda: r.s.run("return window.__nuzky.store.getState().snap.project.tracks"
+                                 ".find((t) => t.id === 'main').clips.find((c) => c.id === arguments[0]).transitionIn", fourth)
+    wait(lambda: transition() is not None, 5)
+    click(second, {})
+    click(fourth, {'shiftKey': True})
+    wait(lambda: sorted(r.s.run(SELECTION)) == sorted([second, fourth]), 5)
+    x, y = middle(second)
+    to = x - next(c['startUs'] for c in r.track() if c['id'] == second) / 1_000_000 * 28 - 10
+    r.s.run(PRESS, x, y, {}, [(x - 10, y), (to, y)])
+    r.s.run(RELEASE, to, y, {})
+    r.check('the two clips go in together at the start', wait(lambda: order()[:2] == [second, fourth], 5), order())
+    r.check('and the transition between them stays 1 s long', (transition() or {}).get('durationUs') == 1_000_000, transition())
     r.check('nothing in the app failed', not r.errors(), r.errors())
