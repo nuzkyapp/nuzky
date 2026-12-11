@@ -303,8 +303,8 @@ def timeline_move_main(r):
     r.key('z', ctrlKey=True)
     wait(lambda: order() == [first, second, third, fourth], 5)
 
-    # A selected caption 8 s in can move only 8 s earlier, so the two clips dropped at the start go in after the first
-    # clip, 5 s earlier, and the caption keeps its offset to them.
+    # A selected caption 8 s in can move only 8 s earlier, so the two clips dropped at the start go in right after the
+    # first clip, and the caption moves by the same time.
     r.s.call(CAPTION, 8_000_000)
     early = wait(lambda: next((c['id'] for t in r.state()['tracks'] if t['kind'] == 'text' for c in t['clips'] if c['id'] != caption), None))
     click(third, {})
@@ -317,7 +317,8 @@ def timeline_move_main(r):
     r.s.run(RELEASE, to, y, {})
     early_at = lambda: next(c['startUs'] for t in r.state()['tracks'] for c in t['clips'] if c['id'] == early)
     r.check('with a selected caption near the start, the clips go in as early as the caption can follow them',
-            wait(lambda: order() == [first, third, fourth, second] and early_at() == 3_000_000, 5), (order(), early_at()))
+            wait(lambda: order() == [first, third, fourth, second]
+                 and early_at() == 8_000_000 + starts[second] - starts[third], 5), (order(), early_at()))
     r.key('z', ctrlKey=True)
     wait(lambda: order() == [first, second, third, fourth], 5)
 
