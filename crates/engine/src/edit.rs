@@ -1140,7 +1140,7 @@ impl Project {
             let crosses =
                 |c: &Clip| c.start_us < at && at < c.end_us() && !matches!(c.content, ClipContent::Graphic { .. });
             if let Some(ci) = self.tracks[ti].clips.iter().position(crosses) {
-                self.split_clip(ti, ci, at);
+                self.split_one(ti, ci, at);
             }
         }
         let length = range.end_us - range.start_us;
@@ -2080,6 +2080,9 @@ impl Project {
                     clip.start_us
                 } else if clip.end_us() - at_us < min {
                     clip.end_us()
+                } else if ti == 0 && self.unlinked {
+                    self.split_one(ti, ci, at_us);
+                    at_us
                 } else {
                     self.split_clip(ti, ci, at_us);
                     at_us
@@ -2543,7 +2546,10 @@ impl Project {
                 );
                 self.script = if text.trim().is_empty() { String::new() } else { text };
             }
-            EditCmd::LinkTracks { linked } => self.unlinked = !linked,
+            EditCmd::LinkTracks { linked } => {
+                self.unlinked = !linked;
+                self.version = self.format();
+            }
             _ => unreachable!("command dispatched to the wrong edit group"),
         }
         Ok(())
@@ -4037,6 +4043,13 @@ mod tests {
             let first = add(&mut p, EditCmd::AddClip { asset_id: "a".into(), start_us: None, track_id: None });
             add(&mut p, EditCmd::AddClip { asset_id: "b".into(), start_us: None, track_id: None });
             p.apply(EditCmd::DetachAudio { clip_id: first.clone() }).unwrap();
+            p.apply(EditCmd::SetLayout {
+                width: 1080,
+                height: 1920,
+                clip_ids: Some(vec![first.clone()]),
+                layout: Layout::Stack,
+            })
+            .unwrap();
             add(&mut p, EditCmd::AddClip { asset_id: "m".into(), start_us: Some(0), track_id: None });
             let style: TextStyle =
                 serde_json::from_value(serde_json::json!({"fontSize": 60.0, "color": "#ffffff"})).unwrap();
@@ -4048,12 +4061,14 @@ mod tests {
             let others = p.tracks.iter().filter(|t| t.id != MAIN_TRACK);
             others.flat_map(|t| t.clips.iter().map(|c| (t.id.clone(), c.start_us, c.duration_us))).collect()
         };
+        let tracks = |p: &Project| p.tracks.iter().filter(|t| t.id != MAIN_TRACK).cloned().collect::<Vec<_>>();
         let speed = |id: &str| -> EditCmd {
             serde_json::from_value(serde_json::json!({"type": "updateClip", "clipId": id, "speed": 2})).unwrap()
         };
         for linked in [false, true] {
             let (before, first) = setup(linked);
-            assert_eq!(serde_json::to_value(&before).unwrap().get("unlinked").is_some(), !linked);
+            let file = serde_json::to_value(&before).unwrap();
+            assert_eq!((file["version"].as_u64(), file.get("unlinked").is_some()), (Some(2 - linked as u64), !linked));
             let edits = [
                 (
                     EditCmd::TrimClip {
@@ -4080,22 +4095,28 @@ mod tests {
                 p.apply(edit.clone()).unwrap();
                 let second = p.tracks[0].clips.iter().find(|c| c.id != first).unwrap();
                 assert_eq!(second.start_us, 5_000_000 - (cut.end - cut.start), "{edit:?}");
-                let mut rippled = before.clone();
-                let ranges = vec![TimeRange { start_us: cut.start, end_us: cut.end }];
-                rippled.apply(EditCmd::RippleDeleteRanges { ranges, keep_track_ids: None }).unwrap();
-                let expected = if linked { others(&rippled) } else { others(&before) };
-                assert_eq!(others(&p), expected, "linked {linked}: {edit:?}");
+                if linked {
+                    let mut rippled = before.clone();
+                    let ranges = vec![TimeRange { start_us: cut.start, end_us: cut.end }];
+                    rippled.apply(EditCmd::RippleDeleteRanges { ranges, keep_track_ids: None }).unwrap();
+                    assert_eq!(others(&p), others(&rippled), "{edit:?}");
+                } else {
+                    assert_eq!(tracks(&p), tracks(&before), "{edit:?}");
+                }
             }
             if !linked {
+                let kept = before.tracks.iter().filter(|t| t.id != MAIN_TRACK).map(|t| t.id.clone()).collect();
+                let q = TimeRange { start_us: 1_000_000, end_us: 2_000_000 };
                 for edit in [
                     speed(&first),
                     EditCmd::AddClip { asset_id: "b".into(), start_us: Some(0), track_id: None },
                     EditCmd::FreezeFrame { clip_id: first.clone(), at_us: 2_000_000, duration_us: None },
+                    EditCmd::RippleDeleteRanges { ranges: vec![q], keep_track_ids: Some(kept) },
                 ] {
                     let mut p = before.clone();
                     p.apply(edit.clone()).unwrap();
                     assert_ne!(p.tracks[0].clips, before.tracks[0].clips, "{edit:?}");
-                    assert_eq!(others(&p), others(&before), "{edit:?}");
+                    assert_eq!(tracks(&p), tracks(&before), "{edit:?}");
                 }
             }
         }

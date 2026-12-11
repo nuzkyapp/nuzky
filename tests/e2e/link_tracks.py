@@ -1,7 +1,7 @@
 """Link tracks in the timeline toolbar. Linked, as every project starts, trimming or deleting a main-track clip cuts its
 time from the sound detached under it and moves the title and picture over the clip after it; unlinked, they all stay
 where they are, with Q too. Undo and Redo bring back both the cut and the switch."""
-import time
+import json, time
 
 from PIL import Image
 
@@ -106,3 +106,6 @@ def link_tracks(r):
     r.check('Undo links the tracks again', wait(lambda: not r.s.run(UNLINKED), 5) and r.s.run(PRESSED) == 'true', r.s.run(PRESSED))
     r.key('z', ctrlKey=True, shiftKey=True)
     r.check('Redo unlinks them', wait(lambda: r.s.run(UNLINKED), 5), r.s.run(UNLINKED))
+    saved = lambda: json.loads(r.saved_project().read_text())
+    r.check('the project file says format 2 while unlinked', wait(lambda: saved().get('version') == 2 and saved().get('unlinked'), 10),
+            {k: saved().get(k) for k in ('version', 'unlinked')})

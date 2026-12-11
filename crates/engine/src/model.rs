@@ -5,7 +5,9 @@
 
 use serde::{Deserialize, Serialize};
 
-pub const PROJECT_VERSION: u32 = 1;
+/// The newest project format this Nuzky reads and writes. A project's file says the oldest format that holds it
+/// (`Project::format`), so Nuzky 0.1.15, which reads format 1 only, still opens every project that needs nothing newer.
+pub const PROJECT_VERSION: u32 = 2;
 pub const SAMPLE_RATE: u32 = 48_000;
 pub const CHANNELS: usize = 2;
 
@@ -1658,7 +1660,7 @@ pub const UNTITLED_PROJECT: &str = "Untitled project";
 impl Project {
     pub fn new(name: impl Into<String>) -> Self {
         Self {
-            version: PROJECT_VERSION,
+            version: 1,
             name: name.into(),
             canvas: Canvas {
                 width: 1080,
@@ -1687,6 +1689,11 @@ impl Project {
             script: String::new(),
             unlinked: false,
         }
+    }
+
+    /// The oldest format that holds the project: 2 once its tracks are unlinked, else 1.
+    pub fn format(&self) -> u32 {
+        if self.unlinked { 2 } else { 1 }
     }
 
     pub fn thumbnail(&self, format: ThumbnailFormat) -> Option<&Thumbnail> {
