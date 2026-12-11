@@ -256,6 +256,7 @@ pub(crate) fn label(cmds: &[EditCmd]) -> &'static str {
         EditCmd::RemoveAsset { .. } => "Remove media",
         EditCmd::AddClip { .. } => "Add clip",
         EditCmd::ReplaceClip { .. } => "Replace clip",
+        EditCmd::RelinkAssets { .. } => "Relink media",
         EditCmd::AddText { .. } => "Add text",
         EditCmd::AddPictureInPicture { .. } => "Picture in picture",
         EditCmd::AddOverlay { .. } => "Overlay",

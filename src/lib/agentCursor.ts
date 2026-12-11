@@ -151,6 +151,7 @@ const READS: Record<string, { step: string; place: Place }> = {
   add_sound: { step: "Getting a sound", place: "audio" },
   find_broll: { step: "Looking for B-roll", place: "media" },
   import_media: { step: "Importing media", place: "media" },
+  relink_media: { step: "Relinking missing media", place: "media" },
   import_web_image: { step: "Getting a picture from the web", place: "media" },
   add_youtube_video: { step: "Getting a video from YouTube", place: "media" },
   inspect_thumbnail: { step: "Checking the thumbnail", place: "cover" },

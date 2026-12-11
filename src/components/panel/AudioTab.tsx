@@ -1,4 +1,4 @@
-import { AudioLines, Music, Plus, Trash2 } from "lucide-react";
+import { AudioLines, Music, Plus, Trash2, TriangleAlert } from "lucide-react";
 import { useLayoutEffect } from "react";
 import { type AudioTab as Tab, useSounds } from "../../lib/sounds";
 import { useEditor } from "../../lib/store";
@@ -6,7 +6,7 @@ import { formatDuration } from "../../lib/time";
 import type { Asset } from "../../lib/types";
 import { Waveform } from "../timeline/Waveform";
 import { ProgressBar, TabBar, TabPanel, lockedProps, useLockReason } from "../ui";
-import { ImportPlaceholder, ImportTile, addAtPlayhead, assetDragHandler, pickAndImport, removeAsset } from "./assets";
+import { ImportPlaceholder, ImportTile, addAtPlayhead, assetDragHandler, pickAndImport, pickAndRelink, removeAsset } from "./assets";
 import { CreditsBar, SoundLibrary } from "./SoundLibrary";
 
 const TABS: { id: Tab; label: string }[] = [
@@ -20,6 +20,7 @@ const ACTION = "flex h-7 w-7 items-center justify-center rounded-full transition
 
 function AudioItem({ asset }: { asset: Asset }) {
   const job = useEditor((s) => s.jobs[`audio:${asset.id}`]);
+  const missing = useEditor((s) => !!s.snap?.missing.includes(asset.id));
   const lock = useLockReason();
   return (
     <div
@@ -28,13 +29,17 @@ function AudioItem({ asset }: { asset: Asset }) {
       className="group relative flex cursor-grab items-center gap-2.5 rounded-xl p-1.5 hover:bg-raised active:cursor-grabbing"
       title={`${asset.name}${asset.credit ? `\nBy ${asset.credit.author}, ${asset.credit.license === "by" ? "CC BY" : "CC0"} ${asset.credit.licenseVersion}` : ""}\nDrag onto the timeline, or press + to add at the playhead`}
     >
-      <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md bg-clip-audio text-fg">
-        <AudioLines size={18} />
+      <div className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-md ${missing ? "bg-bg text-warn" : "bg-clip-audio text-fg"}`}>
+        {missing ? <TriangleAlert size={18} /> : <AudioLines size={18} />}
       </div>
       <div className="flex min-w-0 flex-1 flex-col gap-0.5">
         <span className="truncate text-[13px] text-fg">{asset.name}</span>
         <div className="relative h-3.5">
-          {job?.status === "running" ? (
+          {missing ? (
+            <span className="block text-[12px] leading-[14px] text-warn" title={`Missing from ${asset.path}`}>
+              Missing
+            </span>
+          ) : job?.status === "running" ? (
             <ProgressBar value={job.progress} label={job.label} className="mt-1" />
           ) : (
             <Waveform assetId={asset.id} sourceInUs={0} durationUs={asset.durationUs} speed={1} width={180} color="#5fd497" className="h-full" />
@@ -46,7 +51,20 @@ function AudioItem({ asset }: { asset: Asset }) {
           CC BY
         </span>
       )}
-      <span className="tabular shrink-0 text-[12px] text-muted">{formatDuration(asset.durationUs)}</span>
+      {missing ? (
+        <button
+          type="button"
+          aria-label={`Relink ${asset.name}`}
+          title={lock ?? "Show Nuzky where the file is now"}
+          onClick={() => void pickAndRelink(asset)}
+          {...lockedProps(lock)}
+          className="btn-prominent flex h-7 shrink-0 items-center rounded-full px-2.5 text-[12px] font-semibold aria-disabled:cursor-not-allowed aria-disabled:opacity-40"
+        >
+          Relink…
+        </button>
+      ) : (
+        <span className="tabular shrink-0 text-[12px] text-muted">{formatDuration(asset.durationUs)}</span>
+      )}
       {/* Shown on hover or focus. */}
       <div className="flex shrink-0 items-center gap-1 opacity-0 group-focus-within:opacity-100 group-hover:opacity-100">
         <button

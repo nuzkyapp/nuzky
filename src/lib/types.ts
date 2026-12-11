@@ -957,6 +957,9 @@ export type EditCmd = {
   clipId: string,
   assetId: string,
 } | {
+  "type": "relinkAssets",
+  assets: Array<Asset>,
+} | {
   "type": "updateTrack",
   trackId: string,
   muted?: boolean | null,
@@ -1954,6 +1957,10 @@ export type Snapshot = {
    * Opened to look at only, because a newer Nuzky saved it with what this one does not know.
    */
   readOnly: boolean,
+  /**
+   * The media whose file is gone, by id, for the user to relink.
+   */
+  missing: Array<string>,
 };
 
 /**

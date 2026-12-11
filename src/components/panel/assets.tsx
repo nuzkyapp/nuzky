@@ -163,6 +163,62 @@ export async function pickAndReplace(clipId: string, audioOnly: boolean) {
   if (typeof picked === "string") await importPaths([picked], { replaceId: clipId });
 }
 
+const KIND_EXTENSIONS = { video: VIDEO_EXTENSIONS, audio: AUDIO_EXTENSIONS, image: IMAGE_EXTENSIONS };
+
+/** Reads again which media files are gone, as a folder renamed while the project was open leaves them. */
+export async function refreshMissing() {
+  const before = useEditor.getState().snap;
+  if (!before) return;
+  const missing = await api.missingMedia(before.sessionEpoch).catch(() => null);
+  const now = useEditor.getState().snap;
+  if (missing && now && now.sessionEpoch === before.sessionEpoch && now.revision === before.revision && missing.join() !== now.missing.join()) {
+    useEditor.setState({ snap: { ...now, missing } });
+  }
+}
+
+/** Asks where the missing file of `asset` is now, then relinks it. */
+export async function pickAndRelink(asset: Asset) {
+  if (aiLocked()) return;
+  const epoch = currentEpoch();
+  const picked = await open({
+    multiple: false,
+    title: `Where is ${asset.name} now?`,
+    filters: [{ name: asset.name, extensions: [...new Set([...KIND_EXTENSIONS[asset.kind], extension(asset.path)])] }],
+  });
+  if (typeof picked === "string") await relinkPath(asset.id, picked, epoch);
+}
+
+let relinking = Promise.resolve();
+
+/**
+ * Points missing media at `path`, with the other missing media found where it moved, and says how many are still missing.
+ * One relink at a time, so the next looks for what is still missing after the one before.
+ */
+export function relinkPath(assetId: string, path: string, epoch = currentEpoch()) {
+  relinking = relinking.then(() => relink(assetId, path, epoch));
+  return relinking;
+}
+
+async function relink(assetId: string, path: string, epoch: string | undefined) {
+  const { setSnap, toast } = useEditor.getState();
+  if (aiLocked()) return;
+  try {
+    const { snapshot, relinked } = await api.relinkMedia(assetId, path, epoch);
+    setSnap(snapshot);
+    if (currentEpoch() !== epoch) return;
+    const name = snapshot.project.assets.find((a) => a.id === assetId)?.name ?? fileName(path);
+    const more = relinked.length - 1;
+    const left = snapshot.missing.length;
+    const found = more > 0 ? ` and found ${more} more missing ${more === 1 ? "file" : "files"} there` : "";
+    const still = left > 0 ? ` ${left} ${left === 1 ? "file is" : "files are"} still missing.` : "";
+    toast({ kind: "info", text: `Relinked ${name}${found}.${still}`, action: undoAction(snapshot) });
+  } catch (e) {
+    const text = errorText(e);
+    if (!text.startsWith("EPOCH_CHANGED")) toast({ kind: "error", text });
+    void refreshMissing();
+  }
+}
+
 export async function addAtPlayhead(assetId: string) {
   const { edit, seek } = useEditor.getState();
   const snap = await edit({ type: "addClip", assetId, startUs: useEditor.getState().timeUs, trackId: null });

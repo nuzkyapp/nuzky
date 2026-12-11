@@ -245,6 +245,7 @@ let draining = false;
 
 /** The open project's session, for commands that change it. */
 export const currentEpoch = () => useEditor.getState().snap?.sessionEpoch;
+const assetPath = (assetId: string) => useEditor.getState().snap?.project.assets.find((a) => a.id === assetId)?.path;
 
 export function enqueue(run: (epoch: string | undefined) => Promise<Snapshot | null>, key: string | null = null): Promise<Snapshot | null> {
   return new Promise((resolve) => {
@@ -589,10 +590,11 @@ export const useEditor = create<EditorState>((set, get) => ({
   // Loads are per project: a reply that arrives after another project opened is dropped.
   loadThumb: (assetId) => {
     const epoch = get().snap?.sessionEpoch;
-    const key = `thumb:${epoch}:${assetId}`;
+    const path = assetPath(assetId);
+    const key = `thumb:${epoch}:${assetId}:${path}`;
     if (assetId in get().thumbs || pending.has(key)) return;
     pending.add(key);
-    const keep = (url: string | null) => get().snap?.sessionEpoch === epoch && set({ thumbs: { ...get().thumbs, [assetId]: url } });
+    const keep = (url: string | null) => get().snap?.sessionEpoch === epoch && assetPath(assetId) === path && set({ thumbs: { ...get().thumbs, [assetId]: url } });
     api
       .thumbnail(assetId)
       .then((url) => keep(url && blobUrl(url)), () => keep(null))
@@ -601,10 +603,12 @@ export const useEditor = create<EditorState>((set, get) => ({
 
   loadFilmstrip: (assetId) => {
     const epoch = get().snap?.sessionEpoch;
-    const key = `strip:${epoch}:${assetId}`;
+    const path = assetPath(assetId);
+    const key = `strip:${epoch}:${assetId}:${path}`;
     if (assetId in get().filmstrips || pending.has(key)) return;
     pending.add(key);
-    const keep = (strip: Filmstrip | null) => get().snap?.sessionEpoch === epoch && set({ filmstrips: { ...get().filmstrips, [assetId]: strip } });
+    const keep = (strip: Filmstrip | null) =>
+      get().snap?.sessionEpoch === epoch && assetPath(assetId) === path && set({ filmstrips: { ...get().filmstrips, [assetId]: strip } });
     api
       .filmstrip(assetId)
       .then((strip) => keep(strip && { ...strip, url: blobUrl(strip.url) }), () => keep(null))

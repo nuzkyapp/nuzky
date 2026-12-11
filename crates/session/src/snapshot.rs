@@ -26,6 +26,8 @@ pub struct Snapshot {
     pub agent_bridge_error: Option<String>,
     /// Opened to look at only, because a newer Nuzky saved it with what this one does not know.
     read_only: bool,
+    /// The media whose file is gone, by id, for the user to relink.
+    missing: Vec<String>,
 }
 
 pub fn snapshot_project<S: serde::Serializer>(project: &Project, serializer: S) -> Result<S::Ok, S::Error> {
@@ -39,7 +41,6 @@ impl ProjectSession {
     pub fn snapshot(&self, select: Vec<String>, agent_bridge_error: Option<String>) -> Result<Snapshot> {
         let (state, can_undo, can_redo) = self.view()?;
         Ok(Snapshot {
-            project: state.project,
             revision: state.stamp.revision,
             session_epoch: state.stamp.session_epoch,
             open_run_agent: state.open_run.as_ref().and_then(|run| run.agent.clone()),
@@ -52,6 +53,8 @@ impl ProjectSession {
             select,
             agent_bridge_error,
             read_only: state.read_only,
+            missing: crate::missing(&state.project),
+            project: state.project,
         })
     }
 }

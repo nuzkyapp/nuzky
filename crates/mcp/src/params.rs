@@ -195,6 +195,15 @@ pub struct Import {
 }
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct Relink {
+    pub run_id: String,
+    /// The missing media, as get_state lists it.
+    pub asset_id: String,
+    /// Where its file is now.
+    pub path: String,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct SearchSounds {
     /// What to look for, in English: "whoosh", "upbeat", "cinematic piano". Empty lists the built-in sounds of the kind, for music also the songs already added from YouTube links.
     pub query: String,

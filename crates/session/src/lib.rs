@@ -11,6 +11,7 @@ pub mod transcripts;
 mod changes;
 mod history;
 mod recovery;
+mod relink;
 mod run;
 mod storage;
 mod types;
@@ -18,6 +19,7 @@ mod validate;
 mod writer;
 
 pub use history::{HISTORY_SUFFIX, HistoryList, MAX_VERSIONS, Restored, Target, VersionInfo, other_versions};
+pub use relink::{missing, relink};
 pub use storage::{
     json_temp_path, lock_project, on_set_aside, publish_new, read_settings, save as write_json_atomic, save_project,
     show_set_aside, take_set_aside, vacant,
