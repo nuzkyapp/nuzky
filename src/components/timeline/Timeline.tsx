@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
-import { Copy, ListVideo, Magnet, Maximize2, Mic, PanelLeftClose, PanelRightClose, RotateCwSquare, Scissors, Snowflake, Trash2, Unlink, ZoomIn, ZoomOut } from "lucide-react";
+import { Copy, Link2, Link2Off, ListVideo, Magnet, Maximize2, Mic, PanelLeftClose, PanelRightClose, RotateCwSquare, Scissors, Snowflake, Trash2, Unlink, ZoomIn, ZoomOut } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import {
   MAIN_TRACK,
@@ -19,6 +19,7 @@ import {
   rotateSelection,
   splitAtPlayhead,
   splitBlocker,
+  toggleTrackLink,
   freezeAtPlayhead,
   freezeBlocker,
   AI_EDITING,
@@ -727,6 +728,7 @@ export function Timeline({ height }: { height: number }) {
   const deleteLabel = cut ? withKey("Delete transition", "delete") : selection.length ? withKey("Delete selection", "delete") : "Delete: select a clip first";
   // While the AI edits, the editing buttons say so instead of what they would need.
   const lockedLabel = (action: string) => `${action}: the AI is editing`;
+  const linked = !project.unlinked;
 
   return (
     <section className="pane flex shrink-0 flex-col overflow-hidden bg-well" style={{ height }} aria-label="Timeline">
@@ -783,6 +785,16 @@ export function Timeline({ height }: { height: number }) {
             <span aria-hidden className="mx-1 h-4 w-px bg-white/[.12]" />
             <IconButton round label={snapping ? "Snapping on" : "Snapping off"} active={snapping} onClick={() => setSnapping(!snapping)}>
               <Magnet size={16} />
+            </IconButton>
+            <IconButton
+              round
+              label={locked ? lockedLabel(linked ? "Unlink tracks" : "Link tracks") : linked ? "Tracks linked: main-track trims and deletes move the other tracks too" : "Tracks unlinked: main-track trims and deletes leave the other tracks in place"}
+              active={linked}
+              disabled={locked}
+              onClick={() => void toggleTrackLink()}
+              data-track-link
+            >
+              {linked ? <Link2 size={16} /> : <Link2Off size={16} />}
             </IconButton>
           </div>
         )}

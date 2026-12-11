@@ -963,6 +963,9 @@ export type EditCmd = {
   hidden?: boolean | null,
   keepInPlace?: boolean | null,
 } | {
+  "type": "linkTracks",
+  linked: boolean,
+} | {
   "type": "restyleTrack",
   trackId: string,
   style?: TextStylePatch | null,
@@ -1546,6 +1549,11 @@ export type Project = {
    * What the creator reads while recording a voiceover, as they pasted or wrote it.
    */
   script?: string,
+  /**
+   * Edits of main-track clips leave every other track where it is, instead of cutting and moving them with the
+   * picture (`LinkTracks`). Left out while false, so a project that never unlinked saves as before.
+   */
+  unlinked?: boolean,
 };
 
 /**

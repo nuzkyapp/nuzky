@@ -2704,6 +2704,7 @@ pub(crate) fn state_value(state: &SessionState, args: State) -> Result<Value> {
     if !project.script.is_empty() {
         object.insert("script".into(), json!(project.script));
     }
+    object.insert("unlinked".into(), json!(project.unlinked));
     object.insert("duration_us".into(), json!(state.project.duration_us()));
     object.insert("caption_stats".into(), caption_stats(&state.project));
     object.insert("missing_fonts".into(), json!(crate::fonts::missing(crate::fonts::families(&state.project))));

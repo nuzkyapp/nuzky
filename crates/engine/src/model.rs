@@ -41,6 +41,10 @@ pub struct Project {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     #[cfg_attr(feature = "ts", ts(optional = nullable))]
     pub script: String,
+    /// Edits of main-track clips leave every other track where it is, instead of cutting and moving them with the
+    /// picture (`LinkTracks`). Left out while false, so a project that never unlinked saves as before.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unlinked: bool,
 }
 
 /// The longest voiceover script, in characters: about an hour of speech.
@@ -1681,6 +1685,7 @@ impl Project {
             chapters: Vec::new(),
             imported: None,
             script: String::new(),
+            unlinked: false,
         }
     }
 

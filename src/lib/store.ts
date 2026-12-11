@@ -1109,10 +1109,26 @@ export async function pasteAttributes() {
   toast({ kind: "info", text: `Attributes pasted to ${clipCount(pasted)}${rest}`, action: undoAction(done) });
 }
 
+/** Links the other tracks to edits of main-track clips, or unlinks them, as one undo step; a toast says what that does. */
+export async function toggleTrackLink() {
+  const { edit, toast } = useEditor.getState();
+  let linked = false;
+  const done = await edit((project) => {
+    linked = !!project.unlinked;
+    return { type: "linkTracks", linked };
+  });
+  if (!done) return;
+  const text = linked
+    ? "Tracks linked: trimming and deleting on the main track moves captions, overlays and sound with the picture again"
+    : "Tracks unlinked: trimming and deleting on the main track leaves captions, overlays and sound where they are, so they can end up over other picture";
+  toast({ kind: "info", text, action: undoAction(done) });
+}
+
 /**
  * CapCut's Q and W: delete the part of the clip left or right of the playhead. On the main track
  * the time is cut from every track that does not stay in place, so captions and overlays stay in
- * sync; clips on other tracks are trimmed. Selected clips under the playhead win over the main track.
+ * sync, or from the main track alone while the tracks are unlinked; clips on other tracks are trimmed.
+ * Selected clips under the playhead win over the main track.
  */
 export async function deleteSide(side: "left" | "right") {
   const { snap, selection, timeUs, edit, seek, toast } = useEditor.getState();
@@ -1145,7 +1161,8 @@ export async function deleteSide(side: "left" | "right") {
       }
     }
     // Trims first, at today's positions; the ripple then moves everything after the cut.
-    return ranges.length > 0 ? [...trims, { type: "rippleDeleteRanges", ranges }] : trims;
+    const keepTrackIds = project.unlinked ? project.tracks.filter((tr) => tr.id !== MAIN_TRACK).map((tr) => tr.id) : null;
+    return ranges.length > 0 ? [...trims, { type: "rippleDeleteRanges", ranges, keepTrackIds }] : trims;
   });
   // What was right of the playhead now starts where the deleted part began.
   if (done && cutAt !== null) seek(cutAt);
