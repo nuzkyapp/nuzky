@@ -74,7 +74,10 @@ pub(crate) const SKILLS: &[Skill] = &[
     skill!("color-match", "clips from different cameras that should look alike"),
     skill!("frame-screen", "a screen recording too small to read"),
     skill!("sponsor-segue", "a sponsor segment recorded apart"),
-    skill!("motion-graphics", "a lower third, a counting number, a list, a chart or another animated graphic"),
+    skill!(
+        "motion-graphics",
+        "a lower third, a counting number, a list, a chart, a quote, a word underlined as it is said, an end card or another animated graphic"
+    ),
 ];
 
 fn ids() -> Vec<&'static str> {
