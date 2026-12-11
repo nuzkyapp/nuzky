@@ -84,8 +84,8 @@ export const blockStart = (d: Drag & { block: Clip[] }) => Math.max(0, blockLead
  * `before` (at the end without one), and move the clips `along` off the main track by the time the first of them
  * moves. The engine puts each moved clip before the first other clip whose middle is later and packs the track
  * after every move, so each clip goes in at the start `before` has by then. Every move also shortens transitions to
- * the clips before them for the moment, so the transitions are set again once the clips are in place. Null when
- * nothing would change.
+ * the clips before them for the moment, so the transitions are set again once the clips are in place; the first clip
+ * cannot take one, so clips at the start that are already in place do not move. Null when nothing would change.
  */
 export function moveBlock(project: Project, ids: string[], before: string | null, along: string[]): EditCmd[] | null {
   let order = mainClips(project);
@@ -94,10 +94,11 @@ export function moveBlock(project: Project, ids: string[], before: string | null
   const at = before === null ? rest.length : rest.findIndex((c) => c.id === before);
   if (block.length === 0 || at < 0) return null;
   const placed = [...rest.slice(0, at), ...block, ...rest.slice(at)];
-  if (placed.every((c, i) => c.id === order[i].id)) return null;
+  const kept = placed.findIndex((c, i) => c.id !== order[i].id);
+  if (kept < 0) return null;
   const shiftUs = rest.slice(0, at).reduce((t, c) => t + c.durationUs, 0) - block[0].startUs;
   const cmds: EditCmd[] = [];
-  for (const clip of block) {
+  for (const clip of block.filter((c) => !placed.slice(0, kept).includes(c))) {
     const startUs = before === null ? Math.max(...order.map((c) => c.startUs + c.durationUs)) : order.find((c) => c.id === before)!.startUs;
     cmds.push({ type: "moveClip", clipId: clip.id, trackId: MAIN_TRACK, startUs });
     const next = order.filter((c) => c.id !== clip.id);
