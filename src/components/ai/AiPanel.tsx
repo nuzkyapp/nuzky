@@ -761,7 +761,7 @@ function UserMessage({ text, context, attachments }: { text: string; context: st
       {text && (
         <div className="flex max-w-full items-end gap-1">
           <CopyButton text={text} label="Copy message" />
-          <div className="min-w-0 whitespace-pre-wrap break-words rounded-[14px] rounded-br-[4px] bg-raised px-3 py-2 leading-[19px] text-fg">{text}</div>
+          <div className="min-w-0 select-text whitespace-pre-wrap break-words rounded-[14px] rounded-br-[4px] bg-raised px-3 py-2 leading-[19px] text-fg">{text}</div>
         </div>
       )}
       {context && <div className="tabular text-[11px] text-muted">{context}</div>}
@@ -776,7 +776,7 @@ function Item({ item, index, collapsed, past, last }: { item: ChatItem; index: n
     case "agent":
       return (
         <div className="group flex flex-col items-start gap-0.5">
-          <div className="max-w-full break-words leading-[20px] text-fg/90">
+          <div className="max-w-full select-text break-words leading-[20px] text-fg/90">
             <Markdown text={item.text} />
           </div>
           <CopyButton text={item.text} label="Copy reply" className="-ml-1" />
@@ -907,6 +907,17 @@ function Conversation() {
   const working = useAgent((s) => s.status !== "idle");
   const scroller = useRef<HTMLDivElement>(null);
   const pinned = useRef(true);
+  // The timeline, the preview and buttons take the pointer without clearing the page's text selection, which would keep Cmd+C on the chat text.
+  useEffect(() => {
+    const dropChatSelection = (e: PointerEvent) => {
+      const el = scroller.current;
+      let item = window.getSelection()?.anchorNode ?? null;
+      while (el && item && item.parentNode !== el) item = item.parentNode;
+      if (el && item && !item.contains(e.target as Node)) window.getSelection()?.removeAllRanges();
+    };
+    window.addEventListener("pointerdown", dropChatSelection, true);
+    return () => window.removeEventListener("pointerdown", dropChatSelection, true);
+  }, []);
   // Follows new content while the user is at the bottom; scrolling up to read stops that.
   useLayoutEffect(() => {
     const el = scroller.current;
