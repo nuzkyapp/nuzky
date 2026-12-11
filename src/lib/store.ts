@@ -846,6 +846,18 @@ export function transformAtPlayhead(clip: Clip, timeUs: number): Transform {
   return transformAt(clip, ownTransform(clip), clipOffset(clip, timeUs));
 }
 
+/** How many times larger than its font size the renderer draws a text at the playhead. */
+export function textScale(clip: Clip, timeUs: number): number {
+  return transformAtPlayhead(clip, timeUs).scale;
+}
+
+/** `textScale` of each clip, following the playhead only while one of them has keyframes. */
+export function useTextScales(clips: Clip[]): number[] {
+  const keyed = clips.some((c) => c.keyframes.length > 0);
+  const timeUs = useEditor((s) => (keyed ? s.timeUs : 0));
+  return clips.map((c) => textScale(c, timeUs));
+}
+
 /** Queues an edit built from the clip's latest confirmed state; skipped when the clip is gone. */
 export function editClip(clipId: string, build: (clip: Clip, track: Track, project: Project) => EditCmd | EditCmd[] | null, coalesce?: string) {
   return useEditor.getState().edit((project) => {
@@ -1257,10 +1269,11 @@ export function useJobs(kind: string, keys: string[]) {
 }
 
 /** A change to a style, or one worked out from the style as it is when the edit goes out. */
-export type StylePatch = Partial<TextStyle> | ((style: TextStyle) => Partial<TextStyle>);
+export type StylePatch = Partial<TextStyle> | ((style: TextStyle, scale: number) => Partial<TextStyle>);
 
-export function patched(style: TextStyle, patch: StylePatch): TextStyle {
-  return { ...style, ...(typeof patch === "function" ? patch(style) : patch) };
+/** A function patch also gets the text's `textScale`. */
+export function patched(style: TextStyle, patch: StylePatch, scale = 1): TextStyle {
+  return { ...style, ...(typeof patch === "function" ? patch(style, scale) : patch) };
 }
 
 /**
@@ -1391,7 +1404,8 @@ export function restyleCaptions(patch: StylePatch, coalesce?: string, trackId?: 
     const track = captionTrack(project, trackId);
     if (!track) return null;
     if (typeof patch !== "function") return { type: "restyleTrack", trackId: track.id, style: patch };
-    return track.clips.flatMap((c): EditCmd[] => (c.content.type === "text" ? [{ type: "updateClip", clipId: c.id, style: patched(c.content.style, patch) }] : []));
+    const timeUs = useEditor.getState().timeUs;
+    return track.clips.flatMap((c): EditCmd[] => (c.content.type === "text" ? [{ type: "updateClip", clipId: c.id, style: patched(c.content.style, patch, textScale(c, timeUs)) }] : []));
   }, coalesce);
 }
 

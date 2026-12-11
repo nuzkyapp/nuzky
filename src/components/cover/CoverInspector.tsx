@@ -374,7 +374,7 @@ function TextInspector({ format, index }: { format: ThumbnailFormat; index: numb
           )}
         </Section>
         <Section>
-          <MainStyle style={text.style} setStyle={setStyle} maxSize={format === "cover_9x16" ? 400 : 300} />
+          <MainStyle style={text.style} setStyle={setStyle} scale={text.transform.scale} maxSize={format === "cover_9x16" ? 400 : 300} />
         </Section>
         <MoreStyleFold style={text.style} setStyle={setStyle} />
         <Disclosure title="Position" summary="Scale, rotation, opacity" open={position} onToggle={() => setPosition(!position)}>
