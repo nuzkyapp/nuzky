@@ -12,6 +12,7 @@
 mod anim;
 pub mod check;
 mod draw;
+mod grow;
 mod layout;
 pub mod scene;
 mod text;

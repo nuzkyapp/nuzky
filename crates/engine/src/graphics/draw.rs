@@ -12,6 +12,7 @@ use tiny_skia::{
 };
 
 use crate::graphics::anim::Dir;
+use crate::graphics::grow::{self, Shift};
 use crate::graphics::layout::{Content, LNode, Laid, ShapeData};
 use crate::graphics::text::{Fonts, Run, Shadow, TextLayout, TextRaster, lay_out, raster};
 
@@ -29,17 +30,32 @@ pub struct TextCache {
 const MAX_TEXT_CACHE_BYTES: usize = 64 << 20;
 const MAX_NUMBER_LAYOUTS: usize = 4096;
 
-pub fn local(n: &LNode, t: f64) -> Option<(Transform, f32)> {
+/// The node's transform into its container at `t`, moved and stretched by `shift` as a growing container makes
+/// room, and its opacity.
+pub fn local(n: &LNode, t: f64, shift: Shift) -> Option<(Transform, f32)> {
     let m = &n.motion;
     let (sx, sy) = (m.sx(t), m.sy(t));
     if sx.abs() < 1e-4 || sy.abs() < 1e-4 {
         return None;
     }
-    let (px, py) = n.pivot;
-    let tf = Transform::from_translate(n.x + m.x(t) + px, n.y + m.y(t) + py)
+    let (px, py) = match n.grow {
+        Some(_) if n.w > 0.0 && n.h > 0.0 => {
+            let (w, h) = grow::size_at(n, t);
+            (n.pivot.0 / n.w * w, n.pivot.1 / n.h * h)
+        }
+        _ => n.pivot,
+    };
+    let (x, y) = (n.x + shift.dx, n.y + shift.dy);
+    let tf = Transform::from_translate(x + m.x(t) + px, y + m.y(t) + py)
         .pre_concat(Transform::from_rotate(m.rot(t)))
         .pre_concat(Transform::from_scale(sx, sy))
         .pre_translate(-px, -py);
+    let stretched = shift.sx != 1.0 || shift.sy != 1.0;
+    let tf = if stretched {
+        Transform::from_translate(x, y).pre_scale(shift.sx, shift.sy).pre_translate(-x, -y).pre_concat(tf)
+    } else {
+        tf
+    };
     Some((tf, m.opacity(t)))
 }
 
@@ -72,8 +88,8 @@ pub(super) fn intersect(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
     [a[0].max(b[0]), a[1].max(b[1]), a[2].min(b[2]), a[3].min(b[3])]
 }
 
-pub(super) fn wipe_rect(n: &LNode, p: f32, d: Dir) -> [f32; 4] {
-    let (w, h) = (n.w, n.h);
+/// The part of a node of size `(w, h)` a wipe shows `p` of the way.
+pub(super) fn wipe_rect((w, h): (f32, f32), p: f32, d: Dir) -> [f32; 4] {
     let along = 4.0;
     let across_y = 0.4 * h + 12.0;
     let across_x = 0.4 * w.min(h) + 12.0;
@@ -110,6 +126,17 @@ pub(super) fn own_box(n: &LNode) -> [f32; 4] {
         return [b.x0 as f32, b.y0 as f32, b.x1 as f32, b.y1 as f32];
     }
     [0.0, 0.0, n.w, n.h]
+}
+
+/// The node's own box at `t`, the size a growing container has then.
+fn box_at(n: &LNode, t: f64) -> [f32; 4] {
+    match n.grow {
+        Some(_) => {
+            let (w, h) = grow::size_at(n, t);
+            [0.0, 0.0, w, h]
+        }
+        None => own_box(n),
+    }
 }
 
 fn leaf_count(n: &LNode) -> usize {
@@ -231,20 +258,22 @@ impl Painter<'_> {
         let mut target = Pixmap::new(w, h)?;
         if (0.0..self.laid.duration).contains(&t) {
             let tf = fitted(Transform::from_scale(self.px, self.px).pre_translate(MARGIN, MARGIN), self.laid);
-            self.draw_node(&self.laid.root, t, tf, 1.0, &mut target);
+            let shift = grow::root_shift(&self.laid.root, t);
+            self.draw_node(&self.laid.root, t, tf, 1.0, shift, &mut target);
         }
         Some(target)
     }
 
     fn bounds(&self, n: &LNode, t: f64, world: Transform) -> Option<[f32; 4]> {
         let m = margin(n);
-        let b = own_box(n);
+        let b = box_at(n, t);
         let mut acc = match &n.content {
             Content::Container { bg: None, .. } => None,
             _ => Some(map_rect([b[0] - m, b[1] - m, b[2] + m, b[3] + m], world)),
         };
-        for c in &n.children {
-            if let Some((ltf, _)) = local(c, t)
+        let shifts = grow::shifts(n, t);
+        for (i, c) in n.children.iter().enumerate() {
+            if let Some((ltf, _)) = local(c, t, grow::nth(&shifts, i))
                 && let Some(cb) = self.bounds(c, t, world.pre_concat(ltf))
             {
                 acc = union(acc, cb);
@@ -253,16 +282,17 @@ impl Painter<'_> {
         acc
     }
 
-    fn draw_node(&mut self, n: &LNode, t: f64, parent: Transform, op_parent: f32, target: &mut Pixmap) {
-        let Some((ltf, lop)) = local(n, t) else { return };
+    fn draw_node(&mut self, n: &LNode, t: f64, parent: Transform, op_parent: f32, shift: Shift, target: &mut Pixmap) {
+        let Some((ltf, lop)) = local(n, t, shift) else { return };
         let op = op_parent * lop;
         if op < 0.002 {
             return;
         }
         let world = parent.pre_concat(ltf);
         let wipe = n.motion.wipe(t);
+        let size = grow::size_at(n, t);
         let (clip, clip_path) = match &n.content {
-            Content::Container { clip: true, bg } => (true, bg.as_ref().map(|b| b.path.clone())),
+            Content::Container { clip: true, .. } => (true, grow::background(n, t).map(|b| b.path.clone())),
             _ => (false, None),
         };
         let need_layer = wipe.is_some() || clip || (op < 0.999 && leaf_count(n) > 1);
@@ -272,10 +302,10 @@ impl Painter<'_> {
         }
         let mut region: Option<[f32; 4]> = None;
         if clip {
-            region = Some(map_rect([0.0, 0.0, n.w, n.h], world));
+            region = Some(map_rect([0.0, 0.0, size.0, size.1], world));
         }
         if let Some((p, d)) = wipe {
-            let r = map_rect(wipe_rect(n, p, d), world);
+            let r = map_rect(wipe_rect(size, p, d), world);
             region = Some(region.map_or(r, |a| intersect(a, r)));
         }
         let b = match (region, self.bounds(n, t, world)) {
@@ -298,7 +328,7 @@ impl Painter<'_> {
             let p = clip_path
                 .as_ref()
                 .and_then(to_path)
-                .or_else(|| Rect::from_ltrb(0.0, 0.0, n.w.max(0.01), n.h.max(0.01)).map(PathBuilder::from_rect));
+                .or_else(|| Rect::from_ltrb(0.0, 0.0, size.0.max(0.01), size.1.max(0.01)).map(PathBuilder::from_rect));
             if let Some(p) = p {
                 mask.fill_path(&p, FillRule::Winding, true, lw);
             }
@@ -307,7 +337,7 @@ impl Painter<'_> {
         if let Some((p, d)) = wipe
             && let Some(mut mask) = Mask::new(bw as u32, bh as u32)
         {
-            let r = wipe_rect(n, p, d);
+            let r = wipe_rect(size, p, d);
             if let Some(rect) = Rect::from_ltrb(r[0], r[1], r[2].max(r[0] + 0.001), r[3]) {
                 mask.fill_path(&PathBuilder::from_rect(rect), FillRule::Winding, true, lw);
             }
@@ -319,12 +349,13 @@ impl Painter<'_> {
 
     fn draw_content(&mut self, n: &LNode, t: f64, world: Transform, op: f32, target: &mut Pixmap) {
         match &n.content {
-            Content::Container { bg, .. } => {
-                if let Some(bg) = bg {
-                    draw_shape(bg, (0.0, 1.0), world, op, target);
+            Content::Container { .. } => {
+                if let Some(bg) = grow::background(n, t) {
+                    draw_shape(&bg, (0.0, 1.0), world, op, target);
                 }
-                for c in &n.children {
-                    self.draw_node(c, t, world, op, target);
+                let shifts = grow::shifts(n, t);
+                for (i, c) in n.children.iter().enumerate() {
+                    self.draw_node(c, t, world, op, grow::nth(&shifts, i), target);
                 }
             }
             Content::Text { tl, shadow, .. } => self.draw_text(n, tl, *shadow, t, world, op, target, String::new()),
@@ -410,7 +441,7 @@ pub fn signature(laid: &Laid, t: f64) -> u64 {
     let inside = (0.0..laid.duration).contains(&t);
     inside.hash(&mut h);
     if inside {
-        state(&laid.root, t, &mut h);
+        state(&laid.root, t, grow::root_shift(&laid.root, t), &mut h);
     }
     h.finish()
 }
@@ -419,8 +450,8 @@ fn quantize(v: f32) -> i32 {
     (v * 1024.0).round() as i32
 }
 
-fn state(n: &LNode, t: f64, h: &mut impl Hasher) {
-    let Some((tf, op)) = local(n, t) else {
+fn state(n: &LNode, t: f64, shift: Shift, h: &mut impl Hasher) {
+    let Some((tf, op)) = local(n, t, shift) else {
         0u8.hash(h);
         return;
     };
@@ -442,7 +473,12 @@ fn state(n: &LNode, t: f64, h: &mut impl Hasher) {
             (quantize(dy), quantize(op)).hash(h);
         }
     }
-    for c in &n.children {
-        state(c, t, h);
+    if n.grow.is_some() {
+        let size = grow::size_at(n, t);
+        (quantize(size.0), quantize(size.1)).hash(h);
+    }
+    let shifts = grow::shifts(n, t);
+    for (i, c) in n.children.iter().enumerate() {
+        state(c, t, grow::nth(&shifts, i), h);
     }
 }
