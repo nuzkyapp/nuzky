@@ -250,6 +250,7 @@ fn a_cue_keeps_the_occurrence_it_was_tied_to_and_a_fixed_cue_moves_with_a_cut() 
 /// The scenes of the guide's examples, in order.
 fn guide_examples() -> Vec<Value> {
     include_str!("../../../../skills/nuzky-edit/motion-graphics.md")
+        .replace("\r\n", "\n")
         .split("```json\n")
         .skip(1)
         .filter_map(|block| serde_json::from_str::<Value>(block.split("\n```").next()?).ok())
