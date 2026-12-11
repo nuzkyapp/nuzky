@@ -1,7 +1,15 @@
-The sixteenth alpha of Nuzky, a free, open-source video editor for your computer. It's early, so expect rough edges. Nuzky never changes or deletes your original videos.
+The seventeenth alpha of Nuzky, a free, open-source video editor for your computer. It's early, so expect rough edges. Nuzky never changes or deletes your original videos.
 
 ## What's new
 
+- **Motion graphics from the AI agent.** Ask the agent for a lower third, a term card, a list, a chart or a running ticker, and it builds an animated graphic: texts slide or pop in, numbers count up, lines draw themselves and a list ticks on as you say each item. The preview and the export draw it the same. Change its words and numbers yourself in the inspector's new Graphic tab. Find text over faces also finds a graphic over a face and offers a place clear of it.
+- **Unlink the tracks.** Link tracks, after Snapping in the timeline's toolbar, is on in every project, so cutting the main track also cuts the sound under it and moves the captions, titles and overlays above it, as before. Turn it off and trimming or deleting on the main track leaves everything else where it is. Deleting words in the Transcript still cuts the speech and its captions together.
+- **Six new transitions.** Circle, Split, Cross zoom, Whip left, Whip right and Glitch. A cut on the main track without a transition now shows a small dot where one can go. Clicking its "+" or `T` adds a Dissolve and opens the Transitions tab on it, the clip menu has Transition in, and Apply to all cuts gives every cut the same transition.
+- **Export only a part.** Range in the export dialog picks Whole video or Part, with a start and an end. The file holds exactly what the preview plays in that part, the music at that moment included.
+- **Export the sound alone.** Audio under What to export saves the timeline's sound as WAV, FLAC, M4A or MP3, with the cuts, volumes and music as the preview plays them. Podcast and Social level it to −16 or −14 LUFS.
+- **Save the transcript.** Save in the Transcript tab copies the transcript, or saves it as a text file with or without the time of each paragraph. It reads as the panel does, with your corrections and without the words you cut.
+- **Start on your own video.** The first launch opens the home screen with Open a video… instead of a 904 MB download. When the agent needs the speech model, it asks for the one recommended for your computer and says the full size of the download for your language.
+- **Every cut as JSON for agents.** The agent can list every cut with its words and the overlays above it, page by page or into one JSON file, so a long video no longer runs into the AI client's reply limit.
 - **Shapes.** Library › Text has a new Shapes tab: a rectangle, a rounded rectangle, an ellipse, an arrow and a line. Each has its own colour and outline and stays sharp at any size, in a 4K export too, and its outline keeps its width however you scale it. A project with a shape doesn't open in an older Nuzky.
 - **A cleaner cut-out behind you.** A clip's Background cuts the person out with clean edges and hair, at the video's own resolution. It needs a new 15 MB model, which the Background section offers to download, and a clip that already has a background finds the person again once. Finding the person takes longer than before, about a minute for each minute of 1080p video.
 - **Caption styles as they will look.** The style tiles in the Captions tab show your own words over your own video, drawn as the export draws them. The tiles in a caption's inspector, a title's style tiles and the animation and transition tiles show the real frame too.
@@ -45,4 +53,4 @@ Open an issue at https://github.com/nuzkyapp/nuzky/issues, or use Send feedback 
 
 ## Source
 
-Nuzky is GPL-3.0-or-later, and its source is the Source code archive below. The installers include FFmpeg, ONNX Runtime and other libraries. Their source, and what each installer was built from, is in [Third-party source for Nuzky v0.1.16-alpha](https://github.com/nuzkyapp/nuzky/releases/tag/third-party-source-0.1.16-alpha).
+Nuzky is GPL-3.0-or-later, and its source is the Source code archive below. The installers include FFmpeg, ONNX Runtime and other libraries. Their source, and what each installer was built from, is in [Third-party source for Nuzky v0.1.17-alpha](https://github.com/nuzkyapp/nuzky/releases/tag/third-party-source-0.1.17-alpha).

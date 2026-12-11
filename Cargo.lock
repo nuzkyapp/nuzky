@@ -3700,7 +3700,7 @@ dependencies = [
 
 [[package]]
 name = "nuzky-account"
-version = "0.1.16-alpha"
+version = "0.1.17-alpha"
 dependencies = [
  "anyhow",
  "jiff",
@@ -3715,7 +3715,7 @@ dependencies = [
 
 [[package]]
 name = "nuzky-agent"
-version = "0.1.16-alpha"
+version = "0.1.17-alpha"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -3731,7 +3731,7 @@ dependencies = [
 
 [[package]]
 name = "nuzky-analysis"
-version = "0.1.16-alpha"
+version = "0.1.17-alpha"
 dependencies = [
  "anyhow",
  "candle-core",
@@ -3751,7 +3751,7 @@ dependencies = [
 
 [[package]]
 name = "nuzky-app"
-version = "0.1.16-alpha"
+version = "0.1.17-alpha"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -3810,7 +3810,7 @@ dependencies = [
 
 [[package]]
 name = "nuzky-chatgpt"
-version = "0.1.16-alpha"
+version = "0.1.17-alpha"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -3827,7 +3827,7 @@ dependencies = [
 
 [[package]]
 name = "nuzky-cli"
-version = "0.1.16-alpha"
+version = "0.1.17-alpha"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -3846,7 +3846,7 @@ dependencies = [
 
 [[package]]
 name = "nuzky-engine"
-version = "0.1.16-alpha"
+version = "0.1.17-alpha"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -3876,7 +3876,7 @@ dependencies = [
 
 [[package]]
 name = "nuzky-interchange"
-version = "0.1.16-alpha"
+version = "0.1.17-alpha"
 dependencies = [
  "anyhow",
  "dirs 6.0.0",
@@ -3887,7 +3887,7 @@ dependencies = [
 
 [[package]]
 name = "nuzky-mcp"
-version = "0.1.16-alpha"
+version = "0.1.17-alpha"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -3924,7 +3924,7 @@ dependencies = [
 
 [[package]]
 name = "nuzky-mobile"
-version = "0.1.16-alpha"
+version = "0.1.17-alpha"
 dependencies = [
  "anyhow",
  "libc",
@@ -3943,7 +3943,7 @@ dependencies = [
 
 [[package]]
 name = "nuzky-oauth"
-version = "0.1.16-alpha"
+version = "0.1.17-alpha"
 dependencies = [
  "anyhow",
  "apple-native-keyring-store",
@@ -3961,7 +3961,7 @@ dependencies = [
 
 [[package]]
 name = "nuzky-preview"
-version = "0.1.16-alpha"
+version = "0.1.17-alpha"
 dependencies = [
  "anyhow",
  "cpal",
@@ -3974,7 +3974,7 @@ dependencies = [
 
 [[package]]
 name = "nuzky-session"
-version = "0.1.16-alpha"
+version = "0.1.17-alpha"
 dependencies = [
  "anyhow",
  "dunce",
@@ -3988,7 +3988,7 @@ dependencies = [
 
 [[package]]
 name = "nuzky-vision"
-version = "0.1.16-alpha"
+version = "0.1.17-alpha"
 dependencies = [
  "anyhow",
  "dunce",
