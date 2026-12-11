@@ -442,6 +442,7 @@ export function NumberInput({
 }) {
   const [draft, setDraft] = useState<string | null>(null);
   const cancel = useRef(false);
+  const typed = useRef(false);
   const lock = useLockReason();
   disabled = disabled || !!lock;
   const clamp = (v: number) => Math.max(min, Math.min(max, v));
@@ -472,12 +473,17 @@ export function NumberInput({
         setDraft(mixed ? "" : format(value));
         e.currentTarget.select();
       }}
-      onChange={(e) => setDraft(e.target.value)}
+      onChange={(e) => {
+        typed.current = true;
+        setDraft(e.target.value);
+      }}
       onBlur={() => {
         const v = draft === null || draft.trim() === "" ? NaN : parse(draft);
-        // Only a typed change is written: leaving a value outside the range untouched must not clamp it.
-        if (!cancel.current && Number.isFinite(v) && (mixed || format(v) !== format(value))) onChange(clamp(v));
+        // Only a typed change is written: leaving a value outside the range untouched must not clamp it, and a value
+        // that changed while focused, such as a text's Size following the playhead, is not put back.
+        if (!cancel.current && typed.current && Number.isFinite(v) && (mixed || format(v) !== format(value))) onChange(clamp(v));
         cancel.current = false;
+        typed.current = false;
         setDraft(null);
       }}
       onKeyDown={onKeyDown}

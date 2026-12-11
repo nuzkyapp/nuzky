@@ -3,7 +3,7 @@ import { Copy, Layers, Repeat2, RotateCcw, Trash2 } from "lucide-react";
 import { cropAndMask, ownTransform } from "../../lib/keyframes";
 import { LIMITS } from "../../lib/limits";
 import { ADJUST_ROWS, DEFAULT_TRANSFORM, NO_ADJUST, SPEED_PRESETS, SPLIT_LAYOUTS, sameAdjust } from "../../lib/presets";
-import { deleteSelection, duplicateSelection, editClips, findClip, isCaptionTrack, patched, readoutTime, transformAtPlayhead, useCanvasUnit, useEditor, type StylePatch } from "../../lib/store";
+import { deleteSelection, duplicateSelection, editClips, findClip, isCaptionTrack, patched, readoutTime, textScale, transformAtPlayhead, useCanvasUnit, useEditor, useTextScales, type StylePatch } from "../../lib/store";
 import type { Adjust, Clip, EditCmd, Project, Track, Transform } from "../../lib/types";
 import { Button, IconButton, PresetTile, Section, Segmented, Slider } from "../ui";
 import { InspectorHeader, QUIET } from "./Header";
@@ -251,10 +251,14 @@ function VolumeRow({ found, coalesce }: { found: Found[]; coalesce: string }) {
 function StyleRows({ found, coalesce }: { found: Found[]; coalesce: string }) {
   const unit = useCanvasUnit();
   const ids = found.map((f) => f.clip.id);
-  const styles = found.flatMap((f) => (f.clip.content.type === "text" ? [f.clip.content.style] : []));
-  const setStyle = (patch: StylePatch, key: string) =>
-    editClips(ids, (c) => (c.content.type === "text" ? { type: "updateClip", clipId: c.id, style: patched(c.content.style, patch) } : null), `${coalesce}:style:${key}`);
-  return <StyleSection style={styles[0]} styles={styles} setStyle={setStyle} unit={unit} />;
+  const texts = found.map((f) => f.clip).filter((c) => c.content.type === "text");
+  const styles = texts.flatMap((c) => (c.content.type === "text" ? [c.content.style] : []));
+  const scales = useTextScales(texts);
+  const setStyle = (patch: StylePatch, key: string) => {
+    const timeUs = useEditor.getState().timeUs;
+    editClips(ids, (c) => (c.content.type === "text" ? { type: "updateClip", clipId: c.id, style: patched(c.content.style, patch, textScale(c, timeUs)) } : null), `${coalesce}:style:${key}`);
+  };
+  return <StyleSection style={styles[0]} styles={styles} setStyle={setStyle} unit={unit} scale={scales[0]} scales={scales} />;
 }
 
 /** Several clips: the controls they all share, each change applied to all of them as one undo step. */

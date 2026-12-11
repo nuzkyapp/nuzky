@@ -5,7 +5,7 @@ import { AlignCenter, AlignLeft, AlignRight, Ban, RotateCcw } from "lucide-react
 import { LIMITS } from "../../lib/limits";
 import { BOX_RADIUS, KEYWORD_COLOR, KEYWORD_PICKS, TEXT_GROUPS, TEXT_PRESETS, isLook, sameStyle, scaleStyle, weightOf } from "../../lib/presets";
 import { languageName } from "../../lib/speech";
-import { applyCaptionLook, captionLookCmds, editClip, endPreview, showPastEntry, isCaptionTrack, patched, placeCaptions, presetOver, restyleCaptions, useCanvasUnit, useEditor, type StylePatch } from "../../lib/store";
+import { applyCaptionLook, captionLookCmds, editClip, endPreview, showPastEntry, isCaptionTrack, patched, placeCaptions, presetOver, restyleCaptions, useCanvasUnit, useEditor, useTextScales, type StylePatch } from "../../lib/store";
 import type { Animation, CaptionPreset, Clip, EditCmd, LetterCase, Project, TextAlign, TextPreset, TextShadow, TextStyle, Track, Transform } from "../../lib/types";
 import { FontPicker } from "../FontPicker";
 import { Select } from "../panel/SpeechControls";
@@ -103,7 +103,9 @@ export function TextSection({ clip, text, style, caption }: { clip: Clip; text: 
     ? (patch, key) => restyleCaptions(patch, `captions:style:${key}`, track?.id)
     : (patch, key) =>
         editClip(clip.id, (c) => (c.content.type === "text" ? { type: "updateClip", clipId: c.id, style: patched(c.content.style, patch) } : null), `${clip.id}:style:${key}`);
-  const styles = everyCaption ? textStyles(everyCaption) : undefined;
+  const texts = everyCaption?.filter((c) => c.content.type === "text");
+  const styles = texts ? textStyles(texts) : undefined;
+  const [scale, ...scales] = useTextScales([clip, ...(texts ?? [])]);
   const unit = useCanvasUnit();
   const unlit = unlitReason(clip, text);
   const timed = clip.content.type === "text" && !!clip.content.words?.length;
@@ -116,7 +118,7 @@ export function TextSection({ clip, text, style, caption }: { clip: Clip; text: 
       </Section>
       {/* Font, size, colour and case first, so they are in view without scrolling past every style. */}
       <Section title="Style">
-        <MainStyle style={style} styles={styles} setStyle={setStyle} unit={unit} />
+        <MainStyle style={style} styles={styles} setStyle={setStyle} unit={unit} scale={scale} scales={texts && scales} />
         {caption ? (
           <CaptionLooks clip={clip} style={style} everyCaption={everyCaption} trackId={track?.id} translation={!spoken} unit={unit} />
         ) : (
@@ -298,7 +300,8 @@ export type SetStyle = (patch: StylePatch, key: string) => void;
 
 /** `styles`: every text the controls change, `style` being the one they show; a dash shows where they differ. */
 /** `unit` is the canvas's `canvasUnit`: sizes are canvas pixels, and the size and outline sliders reach as far on the picture at any resolution. */
-type StyleProps = { style: TextStyle; styles?: TextStyle[]; setStyle: SetStyle; unit?: number };
+/** `scale` is the shown text's `textScale` and `scales` those of `styles`, so Size shows and sets the size each text is drawn at. */
+type StyleProps = { style: TextStyle; styles?: TextStyle[]; setStyle: SetStyle; unit?: number; scale?: number; scales?: number[] };
 
 function across(style: TextStyle, styles: TextStyle[] = [style]) {
   const json = (v: unknown) => JSON.stringify(v ?? null);
@@ -310,11 +313,11 @@ function across(style: TextStyle, styles: TextStyle[] = [style]) {
 }
 
 /** What a text needs most, then the rest folded under More style. */
-export function StyleSection({ style, styles, setStyle, unit, maxSize = 300 }: StyleProps & { maxSize?: number }) {
+export function StyleSection({ style, styles, setStyle, unit, scale, scales, maxSize = 300 }: StyleProps & { maxSize?: number }) {
   return (
     <>
       <Section title="Style">
-        <MainStyle style={style} styles={styles} setStyle={setStyle} unit={unit} maxSize={maxSize} />
+        <MainStyle style={style} styles={styles} setStyle={setStyle} unit={unit} scale={scale} scales={scales} maxSize={maxSize} />
       </Section>
       <MoreStyleFold style={style} styles={styles} setStyle={setStyle} unit={unit} />
     </>
@@ -338,8 +341,15 @@ const CASES: { id: LetterCase; label: React.ReactNode; title: string }[] = [
 ];
 
 /** Font, size, colour and case: what a text needs most. */
-export function MainStyle({ style, styles, setStyle, unit = 1, maxSize = 300 }: StyleProps & { maxSize?: number }) {
+export function MainStyle({ style, styles, setStyle, unit = 1, scale = 1, scales, maxSize = 300 }: StyleProps & { maxSize?: number }) {
   const { differ } = across(style, styles);
+  const drawn = (s: TextStyle, k: number) => Math.round(s.fontSize * k * 100);
+  const sizeMixed = scales ? (styles ?? [style]).some((s, i) => drawn(s, scales[i]) !== drawn(style, scale)) : differ((s) => s.fontSize);
+  // Sizes every edited text can draw at while its font size stays in the range it always had.
+  const ks = [scale, ...(scales ?? [])];
+  const sizeMax = maxSize * unit * Math.min(...ks);
+  const sizeMin = Math.min(12 * unit * Math.max(...ks), sizeMax);
+  const setSize = (v: number) => setStyle(ks.every((k) => k === scale) ? { fontSize: v / scale } : (_, k) => ({ fontSize: v / k }), "size");
   return (
     <>
       <FieldRow label="Font">
@@ -348,7 +358,7 @@ export function MainStyle({ style, styles, setStyle, unit = 1, maxSize = 300 }: 
           <WeightSelect style={style} mixed={differ(weightOf)} fonts={differ((s) => s.fontFamily)} onChange={(fontWeight) => setStyle({ fontWeight, bold: fontWeight >= 600 }, "weight")} />
         </div>
       </FieldRow>
-      <Slider label="Size" mixed={differ((s) => s.fontSize)} value={style.fontSize} min={12 * unit} max={maxSize * unit} step={1} format={(v) => String(Math.round(v))} onChange={(v) => setStyle({ fontSize: v }, "size")} />
+      <Slider label="Size" mixed={sizeMixed} value={style.fontSize * scale} min={sizeMin} max={sizeMax} step={1} format={(v) => String(Math.round(v))} onChange={setSize} />
       <ColorInput label="Color" mixed={differ((s) => s.color)} value={style.color} onChange={(v) => setStyle({ color: v }, "color")} />
       <FieldRow label="Case">
         <div className="min-w-0 flex-1">
