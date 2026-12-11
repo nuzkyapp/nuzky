@@ -458,6 +458,11 @@ impl AppState {
                 return Ok(None);
             };
             let mut locks = self.preview_locks.lock().unwrap();
+            if locks.get(asset_id).is_some_and(|entry| entry.source != asset.path) {
+                locks.remove(asset_id);
+                self.thumbs.lock().unwrap().remove(asset_id);
+                self.filmstrips.lock().unwrap().remove(asset_id);
+            }
             let entry = locks.entry(asset_id.into()).or_insert_with(|| PreviewLock {
                 source: asset.path.clone(),
                 thumb: Arc::default(),
@@ -808,6 +813,49 @@ async fn import_media(app: AppHandle, paths: Vec<String>, expected_epoch: Option
         snap
     };
     Ok(ImportResult { snapshot, added, failed, silent })
+}
+
+/// The media whose file is gone now, by id, as a folder renamed while the project was open leaves them.
+#[tauri::command]
+fn missing_media(state: State<'_, AppState>, expected_epoch: Option<String>) -> CmdResult<Vec<String>> {
+    let project = lock_session(&state.session, expected_epoch.as_deref())?.host.session.state().map_err(err)?.project;
+    Ok(nuzky_session::missing(&project))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RelinkResult {
+    snapshot: Snapshot,
+    /// The media pointed at the file the user picked, then the other missing media found with it.
+    relinked: Vec<String>,
+}
+
+/// Points missing media at the file the user picked, and the project's other missing media at the files of the same
+/// names found where it moved too, as one step.
+#[tauri::command]
+async fn relink_media(
+    app: AppHandle,
+    asset_id: String,
+    path: String,
+    expected_epoch: Option<String>,
+) -> CmdResult<RelinkResult> {
+    log::info!(target: "action", "relink media");
+    let state = app.state::<AppState>();
+    let project = lock_session(&state.session, expected_epoch.as_deref())?.host.session.state().map_err(err)?.project;
+    let assets =
+        tauri::async_runtime::spawn_blocking(move || nuzky_session::relink(&project, &asset_id, Path::new(&path)))
+            .await
+            .map_err(err)?
+            .map_err(err)?;
+    let relinked = assets.iter().map(|a| a.id.clone()).collect();
+    let snapshot = state.apply_batch(
+        vec![EditCmd::RelinkAssets { assets }],
+        None,
+        Expect::default(),
+        expected_epoch.as_deref(),
+    )?;
+    jobs::prepare_media(&state, &snapshot.project);
+    Ok(RelinkResult { snapshot, relinked })
 }
 
 #[tauri::command]
@@ -1542,6 +1590,8 @@ pub fn run() {
             list_versions,
             restore_version,
             import_media,
+            relink_media,
+            missing_media,
             thumbnail,
             waveform,
             match_gain,

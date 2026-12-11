@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { AppWindow, AudioLines, Check, Eye, Film, Layers2, Link2, Monitor, MonitorDot, PictureInPicture2, Plus, Trash2 } from "lucide-react";
+import { AppWindow, AudioLines, Check, Eye, Film, FolderSearch, Layers2, Link2, Monitor, MonitorDot, PictureInPicture2, Plus, Trash2, TriangleAlert } from "lucide-react";
 import { closeSource, openSource, useSource } from "../../lib/source";
 import { usedAssets, useEditor } from "../../lib/store";
 import { formatDuration } from "../../lib/time";
@@ -9,7 +9,7 @@ import { startRecording, useScreen } from "../../lib/screen";
 import type { ScreenWindow } from "../../lib/types";
 import type { Asset } from "../../lib/types";
 import { FadeImg, Menu, ProgressBar, lockedProps, useLockReason } from "../ui";
-import { ImportPlaceholder, ImportTile, KindIcon, addAtPlayhead, addOverlay, addPictureInPicture, assetDragHandler, pickAndImport, removeAsset } from "./assets";
+import { ImportPlaceholder, ImportTile, KindIcon, addAtPlayhead, addOverlay, addPictureInPicture, assetDragHandler, pickAndImport, pickAndRelink, removeAsset } from "./assets";
 import { ariaKeys, useKeyLabels } from "../../lib/keys";
 
 /** Round action on a media tile; no blur, so a grid of them stays cheap to paint. */
@@ -29,6 +29,7 @@ function MediaItem({ asset }: { asset: Asset }) {
   const epoch = useEditor((s) => s.snap?.sessionEpoch);
   useEffect(() => useEditor.getState().loadThumb(asset.id), [asset.id, asset.path, epoch]);
   const used = useEditor((s) => !!s.snap && usedAssets(s.snap.project).has(asset.id));
+  const missing = useEditor((s) => !!s.snap?.missing.includes(asset.id));
   const preparing = job?.status === "running";
   const shown = useSource((s) => s.asset?.id === asset.id);
   const lock = useLockReason();
@@ -58,11 +59,20 @@ function MediaItem({ asset }: { asset: Asset }) {
           setMenu({ x: r.left + 8, y: r.bottom - 8, keyboard: true, opener: document.activeElement as HTMLElement | null });
         }}
         className="group flex min-w-0 cursor-grab flex-col gap-1.5 active:cursor-grabbing"
-        title={`${asset.name}${credit(asset)}${used ? "\nIn the timeline" : ""}\nClick to play it in the preview. ${visual ? "Drag onto the timeline, + adds it at the playhead, Overlay puts it over the video" : "Drag onto the timeline, or press + to add at the playhead"}`}
+        title={
+          missing
+            ? `${asset.name}\nMissing from ${asset.path}\nRelink shows Nuzky where the file is now`
+            : `${asset.name}${credit(asset)}${used ? "\nIn the timeline" : ""}\nClick to play it in the preview. ${visual ? "Drag onto the timeline, + adds it at the playhead, Overlay puts it over the video" : "Drag onto the timeline, or press + to add at the playhead"}`
+        }
       >
         {/* The hairline is an outline, so it draws over the thumbnail rather than under it. */}
         <div className={`relative aspect-square overflow-hidden rounded-[10px] bg-bg ${shown ? "outline-2 -outline-offset-2 outline-accent" : "outline-1 -outline-offset-1 outline-white/[.08] group-hover:outline-white/[.22]"}`}>
-          {asset.kind === "audio" ? (
+          {missing ? (
+            <div className="flex h-full flex-col items-center justify-center gap-1 pb-6 text-warn">
+              <TriangleAlert size={22} />
+              <span className="text-[11px] font-semibold">Missing</span>
+            </div>
+          ) : asset.kind === "audio" ? (
             <div className="flex h-full items-center justify-center bg-clip-audio/50 text-muted">
               <AudioLines size={26} />
             </div>
@@ -80,9 +90,11 @@ function MediaItem({ asset }: { asset: Asset }) {
               <ProgressBar value={job.progress} label={job.label} />
             </div>
           )}
-          <span className="tabular absolute right-1 bottom-1 rounded-[4px] bg-black/60 px-1 text-[11px] leading-[15px] font-semibold text-white group-focus-within:opacity-0 group-hover:opacity-0">
-            {asset.kind === "image" ? "Image" : formatDuration(asset.part ? asset.part.endUs - asset.part.startUs : asset.durationUs)}
-          </span>
+          {!missing && (
+            <span className="tabular absolute right-1 bottom-1 rounded-[4px] bg-black/60 px-1 text-[11px] leading-[15px] font-semibold text-white group-focus-within:opacity-0 group-hover:opacity-0">
+              {asset.kind === "image" ? "Image" : formatDuration(asset.part ? asset.part.endUs - asset.part.startUs : asset.durationUs)}
+            </span>
+          )}
           {used && !preparing && (
             <span aria-hidden className="absolute top-1.5 left-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-black/60 text-white shadow-[inset_0_0_0_1px_rgb(255_255_255/.2)]">
               <Check size={10} strokeWidth={3} />
@@ -98,6 +110,21 @@ function MediaItem({ asset }: { asset: Asset }) {
           >
             <Trash2 size={14} />
           </button>
+          {missing ? (
+            <div className="absolute inset-x-0 bottom-0 p-1.5">
+              <button
+                type="button"
+                aria-label={`Relink ${asset.name}`}
+                title={lock ?? "Show Nuzky where the file is now"}
+                onClick={() => void pickAndRelink(asset)}
+                {...lockedProps(lock)}
+                className="btn-prominent flex h-[26px] w-full items-center justify-center gap-1.5 rounded-full px-1.5 text-[11px] font-semibold aria-disabled:cursor-not-allowed aria-disabled:opacity-40"
+              >
+                <FolderSearch size={13} className="shrink-0" />
+                <span className="truncate">Relink…</span>
+              </button>
+            </div>
+          ) : (
           <div className="absolute inset-x-0 bottom-0 flex items-end gap-1.5 bg-linear-to-b from-transparent to-black/45 p-1.5 pt-6 opacity-0 group-focus-within:opacity-100 group-hover:opacity-100">
             <button
               type="button"
@@ -122,6 +149,7 @@ function MediaItem({ asset }: { asset: Asset }) {
               </button>
             )}
           </div>
+          )}
         </div>
         <span className="line-clamp-2 text-[12px] leading-[15px] break-words text-fg/85">{asset.name}</span>
       </div>
@@ -135,6 +163,7 @@ function MediaItem({ asset }: { asset: Asset }) {
             setMenu(null);
           }}
           items={[
+            ...(missing ? [{ label: "Relink…", icon: <FolderSearch size={15} />, run: () => void pickAndRelink(asset), disabled: lock }, "separator" as const] : []),
             { label: "Add at playhead", icon: <Plus size={15} />, run: () => addAtPlayhead(asset.id), disabled: lock },
             ...(visual
               ? [

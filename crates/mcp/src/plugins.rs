@@ -1236,7 +1236,7 @@ fn check(project: &Project, edits: &[EditCmd], files: &[Asset]) -> Result<Projec
     }
     for (i, edit) in edits.iter().enumerate() {
         let forbidden = match edit {
-            EditCmd::AddAssets { .. } => true,
+            EditCmd::AddAssets { .. } | EditCmd::RelinkAssets { .. } => true,
             EditCmd::SetReelCandidates { candidates } => candidates.iter().any(|c| new_path(&c.project_path)),
             EditCmd::UpdateReelCandidate { candidate } => new_path(&candidate.project_path),
             _ => false,

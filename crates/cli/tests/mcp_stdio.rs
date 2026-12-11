@@ -993,7 +993,7 @@ fn initialize_list_state_edit_end_undo_over_stdio() {
     let mut c = Client::new(true);
     let list = c.rpc("tools/list", json!({}));
     let tools = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 55);
+    assert_eq!(tools.len(), 56);
     let styles = tools.iter().find(|t| t["name"] == "text_styles").unwrap();
     assert_eq!(styles["annotations"]["readOnlyHint"], true);
     let beats = tools.iter().find(|t| t["name"] == "cut_to_beats").unwrap();
@@ -1235,6 +1235,35 @@ fn picture_in_picture_over_a_phrase_with_crop_and_shape_over_stdio() {
     let disk: Value = serde_json::from_slice(&std::fs::read(c.dir.join("project.nuzky")).unwrap()).unwrap();
     let content = &disk["tracks"][1]["clips"][0]["content"];
     assert_eq!((&content["shape"], &content["transform"]["crop"]["left"]), (&round, &json!(0.25)), "{content}");
+}
+
+/// Pictures whose folder was renamed come back from one: the agent points the first at its new place, the second is
+/// found beside it in the same step, and apply_edits leaves relinking to relink_media.
+#[test]
+fn relink_media_finds_the_rest_of_a_renamed_folder_over_stdio() {
+    let mut c = Client::new(true);
+    let shots = c.dir.join("Shots");
+    std::fs::create_dir_all(&shots).unwrap();
+    for name in ["a.ppm", "b.ppm"] {
+        std::fs::write(shots.join(name), [b"P6\n2 2\n255\n".as_slice(), &[200; 12]].concat()).unwrap();
+    }
+    let run = c.call("begin_run", json!({"label":"relink"}));
+    let paths = json!([shots.join("a.ppm"), shots.join("b.ppm")]);
+    let ids = c.call("import_media", json!({"run_id":run["run_id"],"paths":paths}))["asset_ids"].clone();
+    let moved = c.dir.join("Shots 2");
+    std::fs::rename(&shots, &moved).unwrap();
+    let relink = json!({"run_id":run["run_id"],"asset_id":ids[0],"path":moved.join("a.ppm")});
+    assert_eq!(c.call("relink_media", relink)["asset_ids"], ids);
+    let assets = c.call("get_state", json!({}))["assets"].clone();
+    let paths: Vec<_> = assets.as_array().unwrap().iter().map(|a| a["path"].as_str().unwrap().to_owned()).collect();
+    assert!(paths.iter().all(|p| p.contains("Shots 2")), "{paths:?}");
+    let asset = json!({"id":ids[0],"name":"a.ppm","path":moved.join("a.ppm"),"kind":"image","durationUs":0,
+        "width":2,"height":2,"fps":0.0,"hasAudio":false});
+    let edits = json!({"run_id":run["run_id"],"request_id":"r","edits":[{"type":"relinkAssets","assets":[asset]}]});
+    let refused = c.error("apply_edits", edits);
+    assert!(refused.contains("relink missing media with relink_media"), "{refused}");
+    c.call("end_run", json!({"run_id":run["run_id"],"action":"keep"}));
+    c.finish();
 }
 
 /// An agent shows a picture only inside a rectangle that slides from its left half to its right half, and

@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { Blend, ChevronRight, ClipboardCopy, ClipboardPaste, Copy, LayoutGrid, ListChecks, Paintbrush, Replace, Scissors, ScissorsLineDashed, Snowflake, Trash2, Unlink } from "lucide-react";
+import { Blend, ChevronRight, ClipboardCopy, ClipboardPaste, Copy, FolderSearch, LayoutGrid, ListChecks, Paintbrush, Replace, Scissors, ScissorsLineDashed, Snowflake, Trash2, Unlink } from "lucide-react";
 import { chose } from "../../lib/exit";
-import { pickAndReplace } from "../panel/assets";
+import { pickAndRelink, pickAndReplace } from "../panel/assets";
 import { AI_EDITING, MAIN_TRACK, addTransition, kindsInUse, mainCuts, openCut, transitionName, nothingCopied, attributeTargets, canSplitClip, copySelection, cutSelection, deleteSelection, detachAudio, detachBlocker, duplicateSelection, findClip, freezeAtPlayhead, freezeBlocker, isFreeze, pasteAttributes, pasteAttributesBlocker, pasteClips, selectTrack, splitAtPlayhead, useAiLocked, useEditor } from "../../lib/store";
 import type { Clip } from "../../lib/types";
 import { useKeyLabels } from "../../lib/keys";
@@ -48,6 +48,7 @@ export function ClipMenu({ at, onClose }: { at: MenuAt; onClose: () => void }) {
   const ref = useRef<HTMLDivElement>(null);
   const project = useEditor((s) => s.snap!.project);
   const selection = useEditor((s) => s.selection);
+  const missing = useEditor((s) => s.snap!.missing);
   const [pos, setPos] = useState({ x: at.x, y: at.y });
   const [transitions, setTransitions] = useState<{ keyboard: boolean } | null>(null);
   const transitionItem = useRef<HTMLButtonElement>(null);
@@ -117,6 +118,7 @@ export function ClipMenu({ at, onClose }: { at: MenuAt; onClose: () => void }) {
         : isFreeze(clip)
           ? "A freeze frame holds a frame of its video; freeze a frame of the other media instead"
           : null;
+  const gone = clip.content.type === "media" && missing.includes(clip.content.assetId) ? project.assets.find((a) => clip.content.type === "media" && a.id === clip.content.assetId) : undefined;
   const copies = clipboard?.length ?? 0;
   const looks = attributeTargets(project, selection, clipboard).reduce((sum, g) => sum + g.clipIds.length, 0);
   const run = (fn: () => unknown) => () => {
@@ -240,6 +242,7 @@ export function ClipMenu({ at, onClose }: { at: MenuAt; onClose: () => void }) {
         reason={locked ? AI_EDITING : detachReason}
         onSelect={run(() => detachAudio(detachable.map((c) => c.id)))}
       />
+      {gone && <Item icon={<FolderSearch size={14} />} label="Relink media…" disabled={locked} reason={AI_EDITING} onSelect={run(() => pickAndRelink(gone))} />}
       <Item
         icon={<Replace size={14} />}
         label="Replace media…"

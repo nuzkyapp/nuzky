@@ -41,6 +41,10 @@ export const api = {
   mattesMissing: () => invoke<string[]>("mattes_missing"),
   importMedia: (paths: string[], epoch: Epoch) =>
     invoke<{ snapshot: Snapshot; added: string[]; failed: { path: string; error: string }[]; silent: { path: string; error: string }[] }>("import_media", { paths, expectedEpoch: epoch }),
+  /** The media whose file is gone now, by id. */
+  missingMedia: (epoch: Epoch) => invoke<string[]>("missing_media", { expectedEpoch: epoch }),
+  /** Points missing media at `path`, and the project's other missing media at files of the same names found where it moved too, as one step; `relinked` lists them all. */
+  relinkMedia: (assetId: string, path: string, epoch: Epoch) => invoke<{ snapshot: Snapshot; relinked: string[] }>("relink_media", { assetId, path, expectedEpoch: epoch }),
   thumbnail: (assetId: string) => invoke<string | null>("thumbnail", { assetId }),
   /** The asset's thumbnail picture in each look, as PNG data URLs; `null` for a look whose LUT is not in the library. */
   colorPreviews: (assetId: string, looks: ColorLook[]) => invoke<(string | null)[] | null>("color_previews", { assetId, looks }),
@@ -476,7 +480,7 @@ const PLAIN: Record<string, string | ((detail: string) => string)> = {
   MODEL_INVALID: "The model did not download completely. Try again to download it anew.",
   NO_SPACE: (detail) => `There isn't enough free space for the download. Free up ${detail} more on this computer, then try again.`,
   NO_ROOM: (detail) => sentence(detail),
-  MEDIA_MISSING: (detail) => `${detail.split(/[\\/]/).pop()} is missing. Put the file back where it was, then try again.`,
+  MEDIA_MISSING: (detail) => `${detail.split(/[\\/]/).pop()} is missing. Relink it in Media, then try again.`,
   VISION_UNAVAILABLE:
     "Faces and people can't be found on this computer. Covers still let you choose the frame and add text, and a clip's background stays None.",
   MODEL_MISSING: (detail) =>

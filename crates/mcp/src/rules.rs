@@ -39,6 +39,8 @@ pub(crate) const TOOLS: &[Rules] = &[
     // Restoring the same version again changes nothing more.
     rules("undo_to", Never, true, true, false),
     rules("import_media", Never, false, false, false),
+    // Pointing media at the same file again changes nothing.
+    rules("relink_media", Never, false, true, false),
     // Searching reads catalogues only; adding downloads the one sound, then edits like import_media.
     rules("search_sounds", Always, false, true, false),
     rules("add_sound", Never, false, false, false),
@@ -232,6 +234,7 @@ mod tests {
                 "suggest_options",
                 "list_history",
                 "undo_to",
+                "relink_media",
                 "get_style",
                 "text_styles",
                 "search_sounds",

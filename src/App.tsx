@@ -20,7 +20,7 @@ import { AGENT_VISION_MODELS } from "./components/ModelQuestionDialog";
 import { showsVisionDownload } from "./components/setup/steps/VisionStep";
 import { useYoutube } from "./lib/youtube";
 import { importLutPaths, useLuts } from "./lib/color";
-import { MEDIA_EXTENSIONS, importPaths, mediaKind, resolveDrop } from "./components/panel/assets";
+import { MEDIA_EXTENSIONS, importPaths, mediaKind, refreshMissing, resolveDrop } from "./components/panel/assets";
 import { Toasts } from "./components/Toasts";
 import { Tour } from "./components/Tour";
 import { listenAgentEvents, panelRunEnded, useAgent } from "./lib/agent";
@@ -473,7 +473,14 @@ useEditor.subscribe((s, prev) => {
 useEditor.subscribe((s, prev) => {
   if (s.view === prev.view) return;
   void api.setEditorShown(s.view === "editor");
-  if (s.view === "editor") void api.maximizeWindow();
+  if (s.view === "editor") {
+    void api.maximizeWindow();
+    void refreshMissing();
+  }
+});
+
+window.addEventListener("focus", () => {
+  if (useEditor.getState().view === "editor") void refreshMissing();
 });
 
 // Test hook for WebDriver runs; native file dialogs cannot be automated.

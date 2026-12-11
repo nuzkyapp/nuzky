@@ -473,6 +473,14 @@ pub enum EditCmd {
         clip_id: String,
         asset_id: String,
     },
+    /// Points media whose file was moved or renamed at the file in its new place: each asset names the media by its
+    /// id and is the new file as `import_media` reads it. The media keeps its id, credit and chosen part, so every
+    /// clip, cut and setting that uses it stays. A file of another kind, without the sound the old one had, or
+    /// shorter than the clips or the chosen part need is refused. Agents relink with `relink_media`, which reads the file.
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    RelinkAssets {
+        assets: Vec<Asset>,
+    },
     #[cfg_attr(feature = "ts", ts(optional_fields = nullable))]
     UpdateTrack {
         track_id: String,
@@ -1419,6 +1427,11 @@ impl Project {
             | EditCmd::AddAdjustment { .. }
             | EditCmd::DetachAudio { .. }
             | EditCmd::ReplaceClip { .. } => self.apply_media(cmd, &mut out, &mut moved)?,
+            EditCmd::RelinkAssets { assets } => {
+                for asset in assets {
+                    self.relink(asset)?;
+                }
+            }
             EditCmd::MoveClip { .. }
             | EditCmd::MoveClips { .. }
             | EditCmd::TrimClip { .. }
@@ -1517,6 +1530,63 @@ impl Project {
         let track = self.free_track(TrackKind::Video, start, start + duration, false);
         out.select.push(clip.id.clone());
         self.tracks[track].clips.push(clip);
+    }
+
+    /// The media `file` names by its id, read from its new place. A name that was only the old file's name follows the
+    /// file; one given at import, such as a YouTube video's title, stays.
+    fn relink(&mut self, file: Asset) -> Result<()> {
+        let old = self.asset(&file.id).ok_or_else(|| anyhow!("Unknown media"))?;
+        let kind = |k: AssetKind| match k {
+            AssetKind::Video => "a video",
+            AssetKind::Audio => "a sound file",
+            AssetKind::Image => "a picture",
+        };
+        ensure!(file.kind == old.kind, "{} is {} and {} was {}", file.name, kind(file.kind), old.name, kind(old.kind));
+        ensure!(
+            crate::audio::has_audio(&file) || !crate::audio::has_audio(old),
+            "{} has no sound and {} had",
+            file.name,
+            old.name
+        );
+        if file.kind != AssetKind::Image {
+            let frame = self.frame_duration_us().ceil();
+            let needed = self
+                .tracks
+                .iter()
+                .flat_map(|t| &t.clips)
+                .filter_map(|c| match &c.content {
+                    ClipContent::Media { asset_id, source_in_us, speed, .. } if *asset_id == file.id => {
+                        Some(if c.is_freeze() {
+                            *source_in_us as f64 + 1.0
+                        } else {
+                            *source_in_us as f64 + (c.duration_us as f64 - frame) * *speed as f64
+                        })
+                    }
+                    _ => None,
+                })
+                .chain(old.part.map(|p| p.end_us as f64))
+                .fold(0.0, f64::max);
+            ensure!(
+                file.duration_us as f64 >= needed,
+                "{} is {:.1} s and the clips of {} need {:.1} s of it",
+                file.name,
+                file.duration_us as f64 / 1e6,
+                old.name,
+                needed / 1e6
+            );
+        }
+        let named_by_file =
+            std::path::Path::new(&old.path).file_name().is_some_and(|n| n.to_string_lossy() == old.name);
+        let asset = Asset {
+            name: if named_by_file { file.name } else { old.name.clone() },
+            credit: old.credit.clone(),
+            part: old.part,
+            ..file
+        };
+        if let Some(slot) = self.assets.iter_mut().find(|a| a.id == asset.id) {
+            *slot = asset;
+        }
+        Ok(())
     }
 
     fn apply_media(&mut self, cmd: EditCmd, out: &mut EditOutcome, moved: &mut Option<(String, i64)>) -> Result<()> {
@@ -3649,6 +3719,56 @@ mod tests {
             credit: None,
             part: None,
         }
+    }
+
+    /// Relinked media keeps its id, so its clips stay as they were; its name follows the file unless it was given at
+    /// import. A file of another kind, without the sound, or too short for the clips or the part changes nothing.
+    #[test]
+    fn relinked_media_keeps_its_clips_and_refuses_a_file_that_does_not_fit() {
+        let mut p = Project::new("t");
+        let song = Asset {
+            name: "My song".into(),
+            part: Some(crate::model::Part { start_us: 2_000_000, end_us: 8_000_000 }),
+            credit: None,
+            ..asset("song", AssetKind::Audio, 10)
+        };
+        p.apply(EditCmd::AddAssets { assets: vec![asset("v.mp4", AssetKind::Video, 10), song.clone()] }).unwrap();
+        p.apply(EditCmd::AddClip { asset_id: "v.mp4".into(), start_us: None, track_id: None }).unwrap();
+        let before = p.clone();
+        let moved = |id: &str, name: &str, kind, secs| Asset {
+            name: name.into(),
+            path: format!("/new/{name}"),
+            ..asset(id, kind, secs)
+        };
+        let refused = |p: &mut Project, file: Asset| {
+            p.apply(EditCmd::RelinkAssets { assets: vec![file] }).unwrap_err().to_string()
+        };
+        assert_eq!(
+            refused(&mut p, moved("v.mp4", "v.wav", AssetKind::Audio, 10)),
+            "v.wav is a sound file and v.mp4 was a video"
+        );
+        let silent = Asset { has_audio: false, ..moved("v.mp4", "v.mov", AssetKind::Video, 10) };
+        assert_eq!(refused(&mut p, silent), "v.mov has no sound and v.mp4 had");
+        assert_eq!(
+            refused(&mut p, moved("v.mp4", "v.mov", AssetKind::Video, 5)),
+            "v.mov is 5.0 s and the clips of v.mp4 need 10.0 s of it"
+        );
+        assert_eq!(
+            refused(&mut p, moved("song", "song.m4a", AssetKind::Audio, 7)),
+            "song.m4a is 7.0 s and the clips of My song need 8.0 s of it"
+        );
+        assert_eq!(p, before);
+
+        let files = vec![moved("v.mp4", "v.mov", AssetKind::Video, 12), moved("song", "song.m4a", AssetKind::Audio, 9)];
+        p.apply(EditCmd::RelinkAssets { assets: files }).unwrap();
+        assert_eq!(p.tracks, before.tracks);
+        let video = p.asset("v.mp4").unwrap();
+        assert_eq!((video.name.as_str(), video.path.as_str(), video.duration_us), ("v.mov", "/new/v.mov", 12_000_000));
+        let relinked = p.asset("song").unwrap();
+        assert_eq!(
+            (relinked.name.as_str(), relinked.path.as_str(), relinked.part),
+            ("My song", "/new/song.m4a", song.part)
+        );
     }
 
     /// A project saved before parts existed, and any file imported but a YouTube video's part, has no part:

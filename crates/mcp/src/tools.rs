@@ -365,6 +365,7 @@ impl Backend {
                 )
             }
             "import_media" => self.import(parse(arguments)?, state),
+            "relink_media" => self.relink(parse(arguments)?, state),
             "search_sounds" => search_sounds(parse(arguments)?),
             "add_sound" => self.add_sound(parse(arguments)?, state),
             "add_youtube_video" => self.add_youtube_video(parse(arguments)?, state),
@@ -946,6 +947,25 @@ impl Backend {
             "session_epoch": result.stamp.session_epoch,
             "asset_ids": ids,
             "without_sound": without_sound,
+        }))
+    }
+
+    fn relink(&self, args: Relink, state: &SessionState) -> Result<Value> {
+        owns_run(state, &args.run_id)?;
+        let path = self.resolve(&args.path);
+        ensure!(path.is_file(), "MEDIA_MISSING: {}", path.display());
+        let assets = nuzky_session::relink(&state.project, &args.asset_id, &dunce::canonicalize(&path)?)?;
+        let ids: Vec<_> = assets.iter().map(|a| a.id.clone()).collect();
+        let result = self.host.session.apply_edits(
+            &args.run_id,
+            &new_id(),
+            vec![EditCmd::RelinkAssets { assets }],
+            Expect { revision: Some(state.stamp.revision), speech_layout_key: None },
+        )?;
+        Ok(json!({
+            "revision": result.stamp.revision,
+            "session_epoch": result.stamp.session_epoch,
+            "asset_ids": ids,
         }))
     }
 
@@ -2833,14 +2853,19 @@ fn kept(path: PathBuf) -> Result<PathBuf> {
     dunce::canonicalize(&copy).context("Resolving media path")
 }
 
-/// Agents add media as existing local files, as import_media does; projects may keep missing ones.
+/// Agents add media as existing local files, as import_media does; projects may keep missing ones. Relinked media
+/// is the file as relink_media reads it.
 fn check_new_assets(edits: &[EditCmd]) -> Result<()> {
     for edit in edits {
-        if let EditCmd::AddAssets { assets } = edit {
-            for asset in assets {
-                nuzky_session::local_media_path(&asset.path)?;
-                ensure!(Path::new(&asset.path).is_file(), "MEDIA_MISSING: {}", asset.path);
+        match edit {
+            EditCmd::AddAssets { assets } => {
+                for asset in assets {
+                    nuzky_session::local_media_path(&asset.path)?;
+                    ensure!(Path::new(&asset.path).is_file(), "MEDIA_MISSING: {}", asset.path);
+                }
             }
+            EditCmd::RelinkAssets { .. } => anyhow::bail!("INVALID_ARGUMENTS: relink missing media with relink_media"),
+            _ => {}
         }
     }
     Ok(())

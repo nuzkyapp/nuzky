@@ -1,5 +1,5 @@
 import { memo, useEffect } from "react";
-import { AudioLines, Film, Gauge, Image as ImageIcon, Layers, Rewind, Shapes, SlidersHorizontal, Snowflake, Type } from "lucide-react";
+import { AudioLines, Film, Gauge, Image as ImageIcon, Layers, Rewind, Shapes, SlidersHorizontal, Snowflake, TriangleAlert, Type } from "lucide-react";
 import { retime, type Timing } from "../../lib/retime";
 import { graphicName } from "../../lib/graphics";
 import { shapeName } from "../../lib/shapes";
@@ -147,6 +147,7 @@ export const ClipView = memo(function ClipView({
   const visual = !!asset && !sound;
   const thumb = useEditor((s) => (visual ? s.thumbs[asset.id] : undefined));
   const strip = useEditor((s) => (visual && asset.kind === "video" ? s.filmstrips[asset.id] : undefined));
+  const missing = useEditor((s) => !!asset && !!s.snap?.missing.includes(asset.id));
   useEffect(() => {
     if (!visual) return;
     useEditor.getState().loadThumb(asset.id);
@@ -202,7 +203,7 @@ export const ClipView = memo(function ClipView({
         backgroundSize: "auto 100%",
         backgroundRepeat: "repeat-x",
       }}
-      aria-label={`${label}, ${formatDuration(durationUs)}`}
+      aria-label={`${label}, ${formatDuration(durationUs)}${missing ? ", file missing" : ""}`}
     >
       {strip && c.type === "media" && <FilmstripTiles strip={strip} timing={{ ...c, sourceInUs }} durationUs={durationUs} zoom={zoom} width={width} height={innerH} visible={local} />}
       {sound && asset && c.type === "media" && (
@@ -291,6 +292,12 @@ export const ClipView = memo(function ClipView({
           className={`pointer-events-none absolute right-1 top-1 flex h-[17px] items-center rounded-[5px] px-1.5 text-[10px] font-semibold ${mark === "gone" || replacing === "short" ? "bg-black/75 text-danger" : "bg-accent-strong text-white"}`}
         >
           {mark ? PEEK_WORDS[mark] : replacing === "short" ? "Too short" : "Replace"}
+        </span>
+      )}
+      {missing && !mark && !replacing && width > 56 && (
+        <span className="pointer-events-none absolute right-1 top-1 flex h-[17px] items-center gap-1 rounded-[5px] bg-black/75 px-1 text-[10px] font-semibold text-warn">
+          <TriangleAlert size={10} />
+          {width > 160 && "Missing"}
         </span>
       )}
       {clip.animIn && (
