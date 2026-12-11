@@ -234,3 +234,123 @@ def timeline_move(r):
     r.check('Alt+Shift+→ on one caption stops it where Four starts',
             wait(lambda: captions()['Three'] == (track, 3_700_000), 5), captions())
     r.check('nothing in the app failed', not r.errors(), r.errors())
+
+
+@flow('timeline_move_main', 'Dragging one of several selected main-track clips moves them all: they go in together, back to '
+      'back in their order, where the grabbed one is dropped, the selected caption keeps its place over them, everything '
+      'stays selected and one undo puts it back')
+def timeline_move_main(r):
+    r.import_media(FIXTURES / 'wide.mp4', FIXTURES / 'talk.mp4')
+    for name in ('wide.mp4', 'talk.mp4', 'wide.mp4'):
+        r.add_clip(name)
+    talk = r.track()[1]
+    r.s.call("window.__nuzky.store.getState().edit({type: 'splitClip', clipId: arguments[0], atUs: arguments[1]})",
+             talk['id'], talk['startUs'] + talk['durationUs'] // 2)
+    wait(lambda: len(r.track()) == 4, 5)
+    first, second, third, fourth = (c['id'] for c in r.track())
+    starts = {c['id']: c['startUs'] for c in r.track()}
+    r.s.call(CAPTION, starts[third] + 200_000)
+    caption = wait(lambda: next((c['id'] for t in r.state()['tracks'] if t['kind'] == 'text' for c in t['clips']), None))
+    caption_at = lambda: next(c['startUs'] for t in r.state()['tracks'] for c in t['clips'] if c['id'] == caption)
+    order = lambda: [c['id'] for c in r.track()]
+    r.s.run('window.__nuzky.store.getState().setZoom(28)')
+    r.seek(0)
+    clock.sleep(0.5)
+    middle = lambda clip: (lambda b: ((b[0] + b[2]) / 2, (b[1] + b[3]) / 2))(r.s.run(RECT, clip))
+    click = lambda clip, keys: (r.s.run(PRESS, *middle(clip), keys, []), r.s.run(RELEASE, *middle(clip), keys))
+
+    click(third, {})
+    click(fourth, {'shiftKey': True})
+    click(caption, {'shiftKey': True})
+    picked = sorted([third, fourth, caption])
+    r.check('Shift-clicks select the last two main-track clips and the caption over the first of them',
+            wait(lambda: sorted(r.s.run(SELECTION)) == picked, 5), r.s.run(SELECTION))
+    r.shot('selected')
+
+    # Grabbing the third clip and dropping it at the start takes the fourth along right behind it.
+    x, y = middle(third)
+    to = x - starts[third] / 1_000_000 * 28 - 10
+    r.s.run(PRESS, x, y, {}, [(x - 10, y), (to, y)])
+    clock.sleep(0.3)
+    r.shot('dragging')
+    r.s.run(RELEASE, to, y, {})
+    r.check('the two selected clips go in together at the start, in their order',
+            wait(lambda: order() == [third, fourth, first, second], 5), order())
+    r.check('the selected caption moves by the same time and stays over the clip it was on',
+            wait(lambda: caption_at() == 200_000, 5), (caption_at(), r.track()))
+    r.check('everything stays selected', sorted(r.s.run(SELECTION)) == picked, r.s.run(SELECTION))
+    r.shot('dropped')
+    r.s.run(HOVER_UNDO, True)
+    r.check('Undo names the move', wait(lambda: 'Move clips' in (r.s.run(PEEK) or ''), 5), r.s.run(PEEK))
+    r.s.run(HOVER_UNDO, False)
+
+    r.key('z', ctrlKey=True)
+    r.check('one undo puts the clips and the caption back',
+            wait(lambda: order() == [first, second, third, fourth] and caption_at() == starts[third] + 200_000, 5),
+            (order(), caption_at()))
+
+    # Clips apart from each other gather: the first and the third, the third grabbed and dropped past the end.
+    click(first, {})
+    click(third, {'shiftKey': True})
+    wait(lambda: sorted(r.s.run(SELECTION)) == sorted([first, third]), 5)
+    x, y = middle(third)
+    end = middle(fourth)[0] + 400
+    r.s.run(PRESS, x, y, {}, [(x + 10, y), (end, y)])
+    r.s.run(RELEASE, end, y, {})
+    r.check('clips apart from each other go in together at the end, in their order',
+            wait(lambda: order() == [second, fourth, first, third], 5), order())
+    r.check('and the caption, not selected, stays', caption_at() == starts[third] + 200_000, caption_at())
+    r.key('z', ctrlKey=True)
+    wait(lambda: order() == [first, second, third, fourth], 5)
+
+    # A selected caption 8 s in can move only 8 s earlier, so the two clips dropped at the start go in right after the
+    # first clip, and the caption moves by the same time.
+    r.s.call(CAPTION, 8_000_000)
+    early = wait(lambda: next((c['id'] for t in r.state()['tracks'] if t['kind'] == 'text' for c in t['clips'] if c['id'] != caption), None))
+    click(third, {})
+    click(fourth, {'shiftKey': True})
+    click(early, {'shiftKey': True})
+    wait(lambda: sorted(r.s.run(SELECTION)) == sorted([third, fourth, early]), 5)
+    x, y = middle(third)
+    to = x - starts[third] / 1_000_000 * 28 - 10
+    r.s.run(PRESS, x, y, {}, [(x - 10, y), (to, y)])
+    r.s.run(RELEASE, to, y, {})
+    early_at = lambda: next(c['startUs'] for t in r.state()['tracks'] for c in t['clips'] if c['id'] == early)
+    r.check('with a selected caption near the start, the clips go in as early as the caption can follow them',
+            wait(lambda: order() == [first, third, fourth, second]
+                 and early_at() == 8_000_000 + starts[second] - starts[third], 5), (order(), early_at()))
+    r.key('z', ctrlKey=True)
+    wait(lambda: order() == [first, second, third, fourth], 5)
+
+    click(fourth, {})
+    click(second, {'shiftKey': True})
+    wait(lambda: sorted(r.s.run(SELECTION)) == sorted([second, fourth]), 5)
+    x, y = middle(third)
+    to = middle(first)[0] - 40
+    r.s.run(PRESS, x, y, {}, [(x - 10, y), (to, y)])
+    r.s.run(RELEASE, to, y, {})
+    r.check('a clip outside the selection moves alone and becomes the selection',
+            wait(lambda: order() == [third, first, second, fourth] and r.s.run(SELECTION) == [third], 5),
+            (order(), r.s.run(SELECTION)))
+
+    # A transition between the moved clips keeps its length, also when a short clip sits before the second one while
+    # they go in one by one.
+    end = next(c for c in r.track() if c['id'] == first)
+    r.s.call("window.__nuzky.store.getState().edit({type: 'splitClip', clipId: arguments[0], atUs: arguments[1]})",
+             first, end['startUs'] + end['durationUs'] - 300_000)
+    wait(lambda: len(r.track()) == 5, 5)
+    r.s.call("window.__nuzky.store.getState().edit({type: 'setTransition', clipId: arguments[0],"
+             " transition: {kind: 'dissolve', durationUs: 1000000}})", fourth)
+    transition = lambda: r.s.run("return window.__nuzky.store.getState().snap.project.tracks"
+                                 ".find((t) => t.id === 'main').clips.find((c) => c.id === arguments[0]).transitionIn", fourth)
+    wait(lambda: transition() is not None, 5)
+    click(second, {})
+    click(fourth, {'shiftKey': True})
+    wait(lambda: sorted(r.s.run(SELECTION)) == sorted([second, fourth]), 5)
+    x, y = middle(second)
+    to = x - next(c['startUs'] for c in r.track() if c['id'] == second) / 1_000_000 * 28 - 10
+    r.s.run(PRESS, x, y, {}, [(x - 10, y), (to, y)])
+    r.s.run(RELEASE, to, y, {})
+    r.check('the two clips go in together at the start', wait(lambda: order()[:2] == [second, fourth], 5), order())
+    r.check('and the transition between them stays 1 s long', (transition() or {}).get('durationUs') == 1_000_000, transition())
+    r.check('nothing in the app failed', not r.errors(), r.errors())

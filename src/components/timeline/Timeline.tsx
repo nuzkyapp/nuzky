@@ -42,7 +42,7 @@ import { BAND_H, ChapterBand, useChapterBandShown } from "./ChapterBand";
 import { chaptersBlocked, openChapters, useChapters } from "../../lib/chapters";
 import { HistoryButton, type Peek } from "./HistoryButton";
 import { TrackHeader } from "./TrackHeader";
-import { SNAP_PX, dragFade, dragResult, isFade, snap, useTimelineGestures, type Drag } from "./useTimelineGestures";
+import { SNAP_PX, blockFloor, blockLength, blockStart, dragFade, dragResult, isFade, mainInsertIndex, mainSlot, snap, useTimelineGestures, type Drag } from "./useTimelineGestures";
 import { useKeyLabels } from "../../lib/keys";
 import { closeVoiceover, openVoiceover, useMicLevel, useVoiceover } from "../../lib/voiceover";
 
@@ -97,17 +97,11 @@ function rowHeight(track: Track) {
 
 type Timing = { startUs: number; durationUs: number };
 
-/** Where the engine puts a clip moved or added to the magnetic main track: before the first other clip whose middle is later. */
-function mainInsertIndex(others: Clip[], startUs: number) {
-  const i = others.findIndex((c) => c.startUs + c.durationUs / 2 > startUs);
-  return i < 0 ? others.length : i;
-}
-
 /**
- * The main track as the drag in progress would leave it, so neighbours move live: a moved clip
- * opens a slot where it would go in (`slotUs`, null when it leaves the track) and the gap it left
- * closes; a trim of the end moves everything after it with the edge. A trim of the start leaves the
- * track still, so the edge stays under the pointer as in CapCut; the gap closes when it lands.
+ * The main track as the drag in progress would leave it, so neighbours move live: a moved clip, or the selected
+ * main-track clips moved together, open a slot where they would go in (`slotUs`, null when it leaves the track)
+ * and the gaps they left close; a trim of the end moves everything after it with the edge. A trim of the start
+ * leaves the track still, so the edge stays under the pointer as in CapCut; the gap closes when it lands.
  */
 function mainLayout(project: Project, d: Drag | null, minUs: number): { timing: Map<string, Timing>; slotUs: number | null } | null {
   if (!d?.moved) return null;
@@ -117,20 +111,17 @@ function mainLayout(project: Project, d: Drag | null, minUs: number): { timing: 
   if (d.mode === "move") {
     const dest = d.target === undefined ? d.trackId : d.target;
     if (d.trackId !== MAIN_TRACK && dest !== MAIN_TRACK) return null;
-    const others = main.filter((c) => c.id !== d.clip.id);
-    const at = dest === MAIN_TRACK ? mainInsertIndex(others, r.startUs) : -1;
+    const moving = d.block ?? [d.clip];
+    const block = d.block ? { ...d, block: d.block } : null;
+    const { others, at, slotUs } = mainSlot(main, new Set(moving.map((c) => c.id)), block ? blockStart(block) : r.startUs, block ? blockFloor(block) : 0);
+    const length = blockLength(moving);
     let t = 0;
-    let slotUs: number | null = null;
     others.forEach((c, i) => {
-      if (i === at) {
-        slotUs = t;
-        t += d.clip.durationUs;
-      }
+      if (i === at && dest === MAIN_TRACK) t += length;
       timing.set(c.id, { startUs: t, durationUs: c.durationUs });
       t += c.durationUs;
     });
-    if (at === others.length) slotUs = t;
-    return { timing, slotUs };
+    return { timing, slotUs: dest === MAIN_TRACK ? slotUs : null };
   }
   if (d.trackId !== MAIN_TRACK || d.mode === "trimL") return null;
   const shift = r.durationUs - d.clip.durationUs;
@@ -539,6 +530,7 @@ export function Timeline({ height }: { height: number }) {
   // A fade drag changes only the clip's fades; the ghost, the slot and the snap guide belong to moves and trims.
   const drag = gesture && !isFade(gesture.mode) ? gesture : null;
   const groupIds = useMemo(() => new Set(drag?.group?.map((c) => c.id)), [drag?.group]);
+  const blockIds = useMemo(() => new Set(drag?.block?.map((c) => c.id)), [drag?.block]);
   const fading = gesture?.moved && isFade(gesture.mode) ? gesture : null;
 
   // When the focused clip is deleted, focus and select the clip that followed it on its track, else
@@ -598,7 +590,19 @@ export function Timeline({ height }: { height: number }) {
   const fadeContent = fading?.clip.content.type === "media" ? fading.clip.content : null;
   const fades = fading && fadeContent ? { inUs: fading.mode === "fadeIn" ? fadeUs : fadeContent.fadeInUs, outUs: fading.mode === "fadeOut" ? fadeUs : fadeContent.fadeOutUs } : undefined;
   // A main-track clip trimmed at its end shows where it ends up; elsewhere the ghost follows the pointer.
-  const ghostTiming = drag?.moved ? ((drag.mode !== "move" && layout?.timing.get(drag.clip.id)) || dragResult(drag, minUs)) : null;
+  // Selected main-track clips moved together show as one ghost of them back to back.
+  const block = drag?.moved && drag.block ? { ...drag, block: drag.block } : null;
+  const ghostTiming = !drag?.moved
+    ? null
+    : block
+      ? { startUs: blockStart(block), durationUs: blockLength(block.block) }
+      : (drag.mode !== "move" && layout?.timing.get(drag.clip.id)) || dragResult(drag, minUs);
+  // The selected clips off the main track follow the time the first selected main-track clip moves when they go in.
+  const groupShiftUs = !ghostTiming || !drag?.group
+    ? 0
+    : block && layout?.slotUs != null
+      ? layout.slotUs - block.block[0].startUs
+      : ghostTiming.startUs - drag.clip.startUs;
   const gapBelow = drag?.moved && drag.target && typeof drag.target === "object" ? drag.target.below : null;
   const ghostTrackId = drag?.moved && !gapBelow ? (drag.target === undefined ? drag.trackId : (drag.target as string | null)) : null;
   const replacing = assetDrag ? replaceTarget(assetDrag.x, assetDrag.y, dragMedia) : null;
@@ -949,7 +953,7 @@ export function Timeline({ height }: { height: number }) {
                       </div>
                     )}
                     {track.clips.map((clip) => {
-                      if (drag?.moved && (drag.clip.id === clip.id || groupIds.has(clip.id))) {
+                      if (drag?.moved && (drag.clip.id === clip.id || groupIds.has(clip.id) || blockIds.has(clip.id))) {
                         // Where the main track's layout places the clip, its old spot goes; otherwise it stays outlined.
                         if (isMain && layout) return null;
                         return (
@@ -987,19 +991,35 @@ export function Timeline({ height }: { height: number }) {
                       <>
                         <div
                           className="pointer-events-none absolute top-1 bottom-1 rounded-[7px] border border-dashed border-muted/50"
-                          style={{ left: (layout.slotUs / US) * zoom + 1, width: (drag.clip.durationUs / US) * zoom - 2 }}
+                          style={{ left: (layout.slotUs / US) * zoom + 1, width: (blockLength(drag.block ?? [drag.clip]) / US) * zoom - 2 }}
                         />
                         <div className="pointer-events-none absolute -top-0.5 -bottom-0.5 z-20 w-0.5 -translate-x-1/2 rounded-full bg-accent" style={{ left: (layout.slotUs / US) * zoom }} />
                       </>
                     )}
                     {isMain && !drag?.moved && !peekShown && <CutMarkers project={drawn} zoom={zoom} locked={locked} />}
-                    {drag?.moved && ghostTiming && ghostTrackId === track.id && (
+                    {drag?.moved && ghostTiming && ghostTrackId === track.id && !block && (
                       <ClipView clip={drag.clip} track={track} project={project} zoom={zoom} height={h} visible={visible} selected ghost timing={ghostTiming} />
                     )}
+                    {isMain &&
+                      ghostTiming &&
+                      block?.block.map((clip, i) => (
+                        <ClipView
+                          key={clip.id}
+                          clip={clip}
+                          track={track}
+                          project={project}
+                          zoom={zoom}
+                          height={h}
+                          visible={visible}
+                          selected
+                          ghost
+                          timing={{ startUs: ghostTiming.startUs + blockLength(block.block.slice(0, i)), durationUs: clip.durationUs }}
+                        />
+                      ))}
                     {/* The group's ghosts keep their own times and shift together, so they do not re-render as the pointer moves.
                         The layer has no width of its own, so shifting it does not widen the lanes. */}
                     {drag?.moved && ghostTiming && drag.group && (
-                      <div className="pointer-events-none absolute inset-y-0 left-0 z-30" style={{ transform: `translateX(${((ghostTiming.startUs - drag.clip.startUs) / US) * zoom}px)` }}>
+                      <div className="pointer-events-none absolute inset-y-0 left-0 z-30" style={{ transform: `translateX(${(groupShiftUs / US) * zoom}px)` }}>
                         {track.clips
                           .filter((clip) => groupIds.has(clip.id))
                           .map((clip) => (
