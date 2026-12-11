@@ -1,7 +1,7 @@
 """Gemini in the AI panel: Google's Antigravity CLI (agy), installed by the user, runs each message in print mode as Nuzky's
 custom agent, with Nuzky's tools and Google's web search as its only tools. It edits live with Undo, keeps its conversation,
 stops within seconds, takes no pictures, and when it isn't signed in to Google, says so instead of waiting for a sign-in."""
-import json, subprocess, time
+import json, subprocess, sys, time
 from pathlib import Path
 
 from e2e.ai_panel import MESSAGES, MODEL, MODELS, MENU as MODEL_MENU, SEARCHES, STEP_ROWS, UNFOLD, agent, alive, click, flag, idle, open_models, panel, runs, send
@@ -49,7 +49,9 @@ def gemini(r):
     if WINDOWS:
         agy = windows_stand_in(agy, 'fake_agy')
     else:
-        agy.symlink_to(HERE / 'fake_agy')
+        # Nuzky starts agy without a PATH, where python3 is the system's, which on macOS is too old for the stand-in.
+        agy.write_text(f'#!/bin/sh\nFAKE_AGENT_AS=fake_agy exec "{sys.executable}" "{HERE / "fake_agent"}" "$@"\n')
+        agy.chmod(0o755)
     click(r, 'Check again')
     row = wait(lambda: next((i for i in menu(r) if i['text'].startswith('Gemini') and i['disabled'] != 'true'), None), 10)
     r.check('the agent menu now offers Gemini with the version agy reports', row and row['text'] == 'Gemini1.5.21', row)
