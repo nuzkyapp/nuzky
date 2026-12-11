@@ -149,8 +149,9 @@ export function plan(before: Project, after: Project): Plan | null {
     const sameLength = Math.abs(a.durationUs - b.durationUs) < SAME;
     const shift = b.startUs - a.startUs;
     const carried = ta.id === MAIN_TRACK || tb.keepInPlace ? 0 : ripple(a.startUs);
+    const moved = Math.abs(shift - carried) > MOVED && Math.abs(shift) > MOVED;
     // A move shows as a move whatever else changed with it; the rest lands as the clip is dropped.
-    if (sameLength && (ta.id !== tb.id || reordered.has(id) || (ta.id !== MAIN_TRACK && Math.abs(shift - carried) > MOVED))) {
+    if (sameLength && (ta.id !== tb.id || reordered.has(id) || (ta.id !== MAIN_TRACK && moved))) {
       moves.push({ kind: "move", clipId: id, trackId: ta.id, fromUs: a.startUs, toUs: b.startUs, durationUs: a.durationUs });
       continue;
     }
@@ -172,7 +173,7 @@ export function plan(before: Project, after: Project): Plan | null {
     }
     // Made longer, or a text or a clip without frames to follow made shorter.
     if (!sameLength && ta.id === tb.id && !cutFrom.has(id)) {
-      const edge = Math.abs(b.startUs - a.startUs - (ta.id === MAIN_TRACK ? 0 : ripple(a.startUs))) < SAME ? "end" : "start";
+      const edge = Math.abs(shift) < SAME || Math.abs(shift - (ta.id === MAIN_TRACK ? 0 : ripple(a.startUs))) < SAME ? "end" : "start";
       trims.push({ kind: "trim", clipId: id, trackId: ta.id, edge, fromUs: edge === "end" ? a.startUs + a.durationUs : a.startUs });
       continue;
     }

@@ -5,8 +5,8 @@
 //!
 //! Nuzky 0.1.15 and older read format 1 only, refuse any other, and drop what they do not know when they save. So a
 //! file says format 1 for as long as format 1 holds all of it: a format that adds a field makes the files of projects
-//! that use it say that format, and a format that changes how something is kept makes every file say it, with a step
-//! in `MIGRATIONS` from the format before.
+//! that use it say that format (`Project::format`, `ADDS_ONLY`), and a format that changes how something is kept makes
+//! every file say it, with a step in `MIGRATIONS` from the format before.
 use std::collections::{HashMap, VecDeque};
 
 use anyhow::{Context, Result, bail};
@@ -25,8 +25,17 @@ pub struct Migration {
     pub run: fn(&mut Map<String, Value>) -> Result<()>,
 }
 
-/// Every step, oldest first. Format 1, the first, is still the newest.
+/// Every step, oldest first. Formats in `ADDS_ONLY` need none.
 pub const MIGRATIONS: &[Migration] = &[];
+
+/// Formats that only add what files of the format before leave out, so those files read as they are: 2 adds unlinked
+/// tracks (`Project::unlinked`).
+const ADDS_ONLY: &[u32] = &[2];
+
+/// The formats from `version` on that a step brings a file up from.
+fn steps(version: u32) -> impl Iterator<Item = u32> {
+    (version..PROJECT_VERSION).filter(|from| !ADDS_ONLY.contains(&(from + 1)))
+}
 
 /// A project file as this Nuzky reads it.
 #[derive(Debug)]
@@ -44,7 +53,7 @@ pub struct Opened {
 impl Opened {
     /// The file is in an older format, which the project has been brought up from.
     pub fn migrated(&self) -> bool {
-        self.version < PROJECT_VERSION
+        steps(self.version).next().is_some()
     }
 
     /// A newer Nuzky saved it with what this one does not know, which saving it here would lose.
@@ -86,7 +95,7 @@ pub fn read_value_with(mut value: Value, migrations: &[Migration]) -> Result<Ope
         .and_then(Value::as_u64)
         .and_then(|v| u32::try_from(v).ok())
         .context("Parsing project: no format version")?;
-    for from in version..PROJECT_VERSION {
+    for from in steps(version) {
         let step = migrations.iter().find(|m| m.from == from).context("INVALID_PROJECT: unsupported version")?;
         (step.run)(file).with_context(|| format!("Bringing the project up from format {from}"))?;
         file.insert("version".into(), (from + 1).into());
@@ -104,7 +113,7 @@ pub fn read_value_with(mut value: Value, migrations: &[Migration]) -> Result<Ope
         }
         Err(error) => return Err(error).context("Parsing project"),
     };
-    project.version = PROJECT_VERSION;
+    project.version = project.format();
     let unknown = unknown(&value, &project)?;
     Ok(Opened { project, version, saved_by, unknown })
 }
@@ -260,6 +269,17 @@ mod tests {
     }
 
     #[test]
+    fn unlinked_tracks_save_in_format_2_which_opens_as_this_nuzky_own_and_linked_ones_in_format_1_again() {
+        let mut project = read(OLD.as_bytes()).unwrap().project;
+        project.apply(crate::edit::EditCmd::LinkTracks { linked: false }).unwrap();
+        let opened = read(&serde_json::to_vec(&Saved::new(&project)).unwrap()).unwrap();
+        assert_eq!((opened.version, opened.project.unlinked), (2, true));
+        assert!(!opened.migrated() && !opened.newer());
+        project.apply(crate::edit::EditCmd::LinkTracks { linked: true }).unwrap();
+        assert_eq!(serde_json::to_value(Saved::new(&project)).unwrap(), today());
+    }
+
+    #[test]
     fn what_a_newer_nuzky_added_is_found_wherever_it_is() {
         let mut file = today();
         file["savedBy"] = "0.3.0".into();
@@ -291,11 +311,11 @@ mod tests {
 
         // A newer format is read as far as this Nuzky knows it, and in its own format.
         let mut file = today();
-        file["version"] = 2.into();
+        file["version"] = (PROJECT_VERSION + 1).into();
         file.as_object_mut().unwrap().remove("savedBy");
         let opened = read(&serde_json::to_vec(&file).unwrap()).unwrap();
         assert!(opened.newer() && opened.unknown.is_empty());
-        assert_eq!((opened.version, opened.project.version), (2, PROJECT_VERSION));
+        assert_eq!((opened.version, opened.project.version), (PROJECT_VERSION + 1, 1));
         assert!(opened.refusal().unwrap().contains("a newer Nuzky"));
 
         // One it cannot read at all says why.

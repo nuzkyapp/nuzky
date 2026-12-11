@@ -9,8 +9,8 @@ use nuzky_engine::{
         MAX_BORDER_WIDTH, MAX_CANVAS_SIDE, MAX_CHAPTER_TITLE_CHARS, MAX_CHAPTERS, MAX_CLIP_EFFECTS,
         MAX_CORRECTION_CHARS, MAX_FONT_HEIGHT_RATIO, MAX_LEFT_OUT, MAX_LEFT_OUT_CHARS, MAX_MASK_OFFSET, MAX_MASK_SIZE,
         MAX_REEL_HOOK_CHARS, MAX_REEL_TITLE_CHARS, MAX_REEL_WHY_CHARS, MAX_SCRIPT_CHARS, MAX_SHADOW, MAX_SHAPE_SIDE,
-        MAX_SHAPE_STROKE, MAX_TEXT_WIDTH_RATIO, PROJECT_VERSION, ReelCandidate, ReelStatus, TextStyle, Thumbnail,
-        TrackKind, Transform, language_name, max_stroke_width, unit_of,
+        MAX_SHAPE_STROKE, MAX_TEXT_WIDTH_RATIO, ReelCandidate, ReelStatus, TextStyle, Thumbnail, TrackKind, Transform,
+        language_name, max_stroke_width, unit_of,
     },
 };
 
@@ -21,7 +21,7 @@ const MAX_LUT_NAME: usize = 255;
 
 /// Structural validity; missing media is reported by media tools, not by editing.
 pub fn validate(project: &Project) -> Result<()> {
-    ensure!(project.version == PROJECT_VERSION, "INVALID_PROJECT: unsupported version");
+    ensure!(project.version == project.format(), "INVALID_PROJECT: unsupported version");
     ensure!(
         (16..=MAX_CANVAS_SIDE).contains(&project.canvas.width)
             && (16..=MAX_CANVAS_SIDE).contains(&project.canvas.height),

@@ -287,6 +287,8 @@ pub(crate) fn label(cmds: &[EditCmd]) -> &'static str {
         EditCmd::RippleDeleteRanges { .. } => "Cut",
         EditCmd::RenameProject { .. } => "Rename project",
         EditCmd::SetScript { .. } => "Voiceover script",
+        EditCmd::LinkTracks { linked: true } => "Link tracks",
+        EditCmd::LinkTracks { linked: false } => "Unlink tracks",
         EditCmd::CorrectWords { .. } => "Correct words",
         EditCmd::MarkKeyWord { .. } => "Key word",
         EditCmd::ZoomRanges { .. } => "Zoom",

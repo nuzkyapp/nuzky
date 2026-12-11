@@ -480,6 +480,13 @@ pub enum EditCmd {
         hidden: Option<bool>,
         keep_in_place: Option<bool>,
     },
+    /// Linked, as every project starts, the other tracks follow edits of main-track clips: trimming, deleting,
+    /// inserting, freezing a frame and changing the speed open or cut the same time on them, except on audio tracks
+    /// kept in place. Unlinked, those edits change only the main track, so captions and overlays can end up over
+    /// other picture. `RippleDeleteRanges` cuts its ranges from the tracks it names either way.
+    LinkTracks {
+        linked: bool,
+    },
     /// Changes every clip of a text track in place, such as all captions: the given style and transform fields
     /// replace each clip's own, and its id, text, words, timing, animations and every field left out stay. Clips
     /// with keyframes keep their transform, as their keyframes decide where they are, and are listed in the
@@ -1133,7 +1140,7 @@ impl Project {
             let crosses =
                 |c: &Clip| c.start_us < at && at < c.end_us() && !matches!(c.content, ClipContent::Graphic { .. });
             if let Some(ci) = self.tracks[ti].clips.iter().position(crosses) {
-                self.split_clip(ti, ci, at);
+                self.split_one(ti, ci, at);
             }
         }
         let length = range.end_us - range.start_us;
@@ -1142,6 +1149,11 @@ impl Project {
         for c in clips.iter_mut().filter(|c| c.start_us >= range.end_us) {
             c.start_us -= length;
         }
+    }
+
+    fn follows_main(&self, ti: usize) -> bool {
+        let track = &self.tracks[ti];
+        !self.unlinked && track.id != MAIN_TRACK && !stays_in_place(track)
     }
 
     /// Moves the time from `at` on by `delta` on every track that follows the main track: a negative
@@ -1154,8 +1166,7 @@ impl Project {
             thumbnail.time_us = (thumbnail.time_us + delta).max(at);
         }
         for ti in 0..self.tracks.len() {
-            let track = &self.tracks[ti];
-            if track.id == MAIN_TRACK || stays_in_place(track) {
+            if !self.follows_main(ti) {
                 continue;
             }
             if delta < 0 {
@@ -1241,7 +1252,7 @@ impl Project {
             thumbnail.time_us = at(thumbnail.time_us);
         }
         for tj in 0..self.tracks.len() {
-            if self.tracks[tj].id == MAIN_TRACK || stays_in_place(&self.tracks[tj]) {
+            if !self.follows_main(tj) {
                 continue;
             }
             // Cut at the clip's edges, sound detached before either was split has a piece that plays with it alone.
@@ -1423,7 +1434,8 @@ impl Project {
             EditCmd::UpdateTrack { .. }
             | EditCmd::SetCanvas { .. }
             | EditCmd::RenameProject { .. }
-            | EditCmd::SetScript { .. } => self.apply_tracks(cmd)?,
+            | EditCmd::SetScript { .. }
+            | EditCmd::LinkTracks { .. } => self.apply_tracks(cmd)?,
             EditCmd::AddCaptions { .. } | EditCmd::ReplaceCaptions { .. } | EditCmd::RippleDeleteRanges { .. } => {
                 self.apply_captions(cmd, &mut out)?
             }
@@ -2068,6 +2080,9 @@ impl Project {
                     clip.start_us
                 } else if clip.end_us() - at_us < min {
                     clip.end_us()
+                } else if ti == 0 && self.unlinked {
+                    self.split_one(ti, ci, at_us);
+                    at_us
                 } else {
                     self.split_clip(ti, ci, at_us);
                     at_us
@@ -2530,6 +2545,10 @@ impl Project {
                     "The script has {chars} characters; keep it to {MAX_SCRIPT_CHARS} at most, about an hour of speech"
                 );
                 self.script = if text.trim().is_empty() { String::new() } else { text };
+            }
+            EditCmd::LinkTracks { linked } => {
+                self.unlinked = !linked;
+                self.version = self.format();
             }
             _ => unreachable!("command dispatched to the wrong edit group"),
         }
@@ -4014,6 +4033,93 @@ mod tests {
         })
         .unwrap();
         assert_eq!(end(&p, &music), 19_000_000);
+    }
+
+    #[test]
+    fn unlinked_tracks_stay_put_when_main_track_clips_are_trimmed_deleted_or_inserted() {
+        let setup = |linked: bool| {
+            let mut p = project();
+            let add = |p: &mut Project, cmd| p.apply(cmd).unwrap().select[0].clone();
+            let first = add(&mut p, EditCmd::AddClip { asset_id: "a".into(), start_us: None, track_id: None });
+            add(&mut p, EditCmd::AddClip { asset_id: "b".into(), start_us: None, track_id: None });
+            p.apply(EditCmd::DetachAudio { clip_id: first.clone() }).unwrap();
+            p.apply(EditCmd::SetLayout {
+                width: 1080,
+                height: 1920,
+                clip_ids: Some(vec![first.clone()]),
+                layout: Layout::Stack,
+            })
+            .unwrap();
+            add(&mut p, EditCmd::AddClip { asset_id: "m".into(), start_us: Some(0), track_id: None });
+            let style: TextStyle =
+                serde_json::from_value(serde_json::json!({"fontSize": 60.0, "color": "#ffffff"})).unwrap();
+            add(&mut p, EditCmd::AddText { start_us: 5_500_000, text: "Hi".into(), style });
+            p.apply(EditCmd::LinkTracks { linked }).unwrap();
+            (p, first)
+        };
+        let others = |p: &Project| -> Vec<(String, i64, i64)> {
+            let others = p.tracks.iter().filter(|t| t.id != MAIN_TRACK);
+            others.flat_map(|t| t.clips.iter().map(|c| (t.id.clone(), c.start_us, c.duration_us))).collect()
+        };
+        let tracks = |p: &Project| p.tracks.iter().filter(|t| t.id != MAIN_TRACK).cloned().collect::<Vec<_>>();
+        let speed = |id: &str| -> EditCmd {
+            serde_json::from_value(serde_json::json!({"type": "updateClip", "clipId": id, "speed": 2})).unwrap()
+        };
+        for linked in [false, true] {
+            let (before, first) = setup(linked);
+            let file = serde_json::to_value(&before).unwrap();
+            assert_eq!((file["version"].as_u64(), file.get("unlinked").is_some()), (Some(2 - linked as u64), !linked));
+            let edits = [
+                (
+                    EditCmd::TrimClip {
+                        clip_id: first.clone(),
+                        start_us: 0,
+                        duration_us: 4_000_000,
+                        source_in_us: None,
+                    },
+                    4_000_000..5_000_000,
+                ),
+                (
+                    EditCmd::TrimClip {
+                        clip_id: first.clone(),
+                        start_us: 1_000_000,
+                        duration_us: 4_000_000,
+                        source_in_us: Some(1_000_000),
+                    },
+                    0..1_000_000,
+                ),
+                (EditCmd::DeleteClips { clip_ids: vec![first.clone()] }, 0..5_000_000),
+            ];
+            for (edit, cut) in edits {
+                let mut p = before.clone();
+                p.apply(edit.clone()).unwrap();
+                let second = p.tracks[0].clips.iter().find(|c| c.id != first).unwrap();
+                assert_eq!(second.start_us, 5_000_000 - (cut.end - cut.start), "{edit:?}");
+                if linked {
+                    let mut rippled = before.clone();
+                    let ranges = vec![TimeRange { start_us: cut.start, end_us: cut.end }];
+                    rippled.apply(EditCmd::RippleDeleteRanges { ranges, keep_track_ids: None }).unwrap();
+                    assert_eq!(others(&p), others(&rippled), "{edit:?}");
+                } else {
+                    assert_eq!(tracks(&p), tracks(&before), "{edit:?}");
+                }
+            }
+            if !linked {
+                let kept = before.tracks.iter().filter(|t| t.id != MAIN_TRACK).map(|t| t.id.clone()).collect();
+                let q = TimeRange { start_us: 1_000_000, end_us: 2_000_000 };
+                for edit in [
+                    speed(&first),
+                    EditCmd::AddClip { asset_id: "b".into(), start_us: Some(0), track_id: None },
+                    EditCmd::FreezeFrame { clip_id: first.clone(), at_us: 2_000_000, duration_us: None },
+                    EditCmd::RippleDeleteRanges { ranges: vec![q], keep_track_ids: Some(kept) },
+                ] {
+                    let mut p = before.clone();
+                    p.apply(edit.clone()).unwrap();
+                    assert_ne!(p.tracks[0].clips, before.tracks[0].clips, "{edit:?}");
+                    assert_eq!(tracks(&p), tracks(&before), "{edit:?}");
+                }
+            }
+        }
     }
 
     /// Only music keeps its place: a kept main track would leave the cut picture out of sync.
