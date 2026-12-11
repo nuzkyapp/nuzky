@@ -73,6 +73,7 @@ A size may be a share of numbers, so a chart keeps true proportions when the use
 - `plate`: a stack on a rounded background (`fill` the theme's `plate`, `radius` the theme's); its padding and gap come from its first text unless set. Text on a plate gets no shadow.
 - Any container takes `fill`, `stroke`, `strokeWidth`, `radius`, `w`, `h` and `clip: true`, which hides what moves outside it, so text can rise from behind an edge.
 - `"w": "fill"` or `"h": "fill"` stretches a child to its container.
+- `"grow": true` makes a container's size, and so its fill, follow the children that have come in. Room for a child opens from just before its `enter` to the middle of that entrance, so it lands inside, and closes after it leaves on its own `exit`; a container's room opens with the first of its items and closes after the last; the children after it move to make room, and the container keeps the edge its container or the artboard's anchor lines it up to. A container inside it counts at the size it has at that moment only when it grows too, so put `grow` on each container whose items come in one by one. A growing container with a fill hides what moves outside it unless `clip: false`; a box, ellipse or path that fills it stretches with it, and a text or container that fills it keeps it at full size on that side while it shows. A side set with `w` or `h` stays as set.
 
 ### Motion
 
@@ -124,6 +125,7 @@ A property is a constant or keyframes: `"y": [{"at": 0, "value": 40}, {"at": 0.6
 | `speed_jump` | a move that starts or stops faster than 120 u/s (60° a second turning, 50 % a second scaling) while it shows: a linear move, or an `in` ease that stops in view |
 | `reading_time` | text shown whole for less than 0.4 s plus a second for every 17 characters, at least a second |
 | `empty_plate` | a plate, or any container with a fill, shown whole for more than 0.1 s before anything inside it shows |
+| `largely_empty` | a plate, or any container with a fill, shown whole for more than a second while what has come in fills less than two thirds of the room its content takes; `"grow": true` sizes it to what has come in. A strip moving through a clipped window fills the window while it shows |
 | `overlap` | two texts over each other |
 | `covers_captions` | a text or plate over the captions |
 | `past_edge` | a text or number past the edge of its row, stack, plate or group, or of a container with a fill, stroke or `clip` around it; not what moves through a clipped window, as a ticker's strip does |

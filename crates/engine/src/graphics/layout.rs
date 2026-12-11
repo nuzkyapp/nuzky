@@ -6,7 +6,8 @@ use std::collections::{BTreeMap, HashMap};
 use kurbo::{Affine, BezPath, PathEl};
 use serde_json::Value;
 
-use crate::graphics::anim::{Clock, Motion, Target, Track, apply_enter, apply_exit};
+use crate::graphics::anim::{Clock, Motion, Target, Track, apply_enter, apply_exit, entered, left};
+use crate::graphics::grow::{Axis, Grow, Slot};
 use crate::graphics::scene::{
     AnimSpec, ArtboardSpec, Dim, Pad, Pivot, PresetFull, PresetSpec, SceneSpec, SpanMoves, SpanSpec, Theme, parse_node,
 };
@@ -221,6 +222,13 @@ pub struct LNode {
     pub children: Vec<LNode>,
     pub motion: Motion,
     pub pivot: (f32, f32),
+    /// A container's padding: top, right, bottom, left.
+    pub pad: [f32; 4],
+    /// With `grow`, how its size follows the children that have come in.
+    pub grow: Option<Box<Grow>>,
+    /// Whether it or a container inside it grows, so its children may move from their places.
+    pub moving: bool,
+    pub slot: Slot,
 }
 
 struct Ctx<'a> {
@@ -334,7 +342,7 @@ pub fn place_frac(s: &str) -> Result<(f32, f32), String> {
     })
 }
 
-fn rounded_rect(w: f32, h: f32, r: f32) -> BezPath {
+pub(super) fn rounded_rect(w: f32, h: f32, r: f32) -> BezPath {
     let (w, h) = (w as f64, h as f64);
     let r = (r as f64).min(w / 2.0).min(h / 2.0).max(0.0);
     let k = 0.5523 * r;
@@ -499,6 +507,9 @@ fn build(
     if !KINDS.contains(&spec.kind.as_str()) {
         return Err(err(format!("unknown type \"{}\" (types: {})", spec.kind, KINDS.join(", "))));
     }
+    if spec.grow.is_some() && !is_container(&spec.kind) {
+        return Err(err("grow works on a stack, row, plate or group".into()));
+    }
     if let Some(id) = &spec.id {
         if ctx.ids.contains(id) {
             return Err(err(format!("id \"{id}\" is used twice")));
@@ -523,6 +534,11 @@ fn build(
         None => inherit.enter.clone(),
     };
     let plain_fade = PresetFull { preset: "fade".into(), dur: Some(0.3), ..Default::default() };
+    let whole = |p: &PresetFull| p.stagger.is_none() || !is_container(&kind);
+    let mut presence: Vec<Track> = Vec::new();
+    if let Some((p, at)) = enter.as_ref().filter(|(p, _)| whole(p)) {
+        presence.extend(entered(p, *at, &target_of(&kind)));
+    }
     if let Some((p, at)) = enter {
         match p.stagger {
             Some(stagger) if is_container(&kind) => {
@@ -541,6 +557,9 @@ fn build(
         }
         None => inherit.exit.clone(),
     };
+    if let Some((p, at)) = exit.as_ref().filter(|(p, _)| whole(p)) {
+        presence.extend(left(p, *at, ctx.clock.duration));
+    }
     if let Some((p, at)) = exit {
         match p.stagger {
             Some(stagger) if is_container(&kind) => {
@@ -598,6 +617,8 @@ fn build(
     let dash = check_dash(spec.dash).map_err(err)?;
 
     let mut children = Vec::new();
+    let mut pad = [0.0; 4];
+    let mut grow = None;
     let (w, h, content);
     match kind.as_str() {
         "text" | "number" => {
@@ -776,7 +797,7 @@ fn build(
         _ => {
             let auto = first_text_size(v).map_or(24.0, |s| s * 0.73);
             let pad_spec = spec.padding.clone().or(if kind == "plate" { Some(Pad::Word("auto".into())) } else { None });
-            let pad = pads(&pad_spec, auto).map_err(err)?;
+            pad = pads(&pad_spec, auto).map_err(err)?;
             if pad.iter().any(|p| !(0.0..=MAX_SIDE).contains(p)) {
                 return Err(err(format!("padding is from 0 to {MAX_SIDE} u")));
             }
@@ -994,12 +1015,42 @@ fn build(
                 }
             }
             ctx.on_plate = was_on_plate;
+            for (i, node) in built.iter_mut().enumerate() {
+                let (wf, hf, on, place) = &flags[i];
+                let Some(node) = node.as_mut().filter(|_| !on) else { continue };
+                let edge = |fill: bool, frac: f32| if fill { 0.0 } else { frac };
+                (node.slot.place, node.slot.fill) = match kind.as_str() {
+                    "stack" | "plate" => ((edge(*wf, cross), 0.0), (*wf, false)),
+                    "row" => ((0.0, edge(*hf, cross)), (*wf, *hf)),
+                    _ => {
+                        let (fx, fy) = place_frac(place.as_deref().unwrap_or("topLeft")).map_err(err)?;
+                        ((edge(*wf, fx), edge(*hf, fy)), (*wf, *hf))
+                    }
+                };
+            }
             children = built.into_iter().flatten().collect();
             let stroke = stroke_of(&spec.stroke, spec.stroke_width, 2.0, theme).map_err(err)?;
             let radius = spec.radius.unwrap_or(if kind == "plate" { theme.radius } else { 0.0 });
             let bg = (bg_fill.is_some() || stroke.is_some())
                 .then(|| ShapeData::new(rounded_rect(w, h, radius), bg_fill, stroke, dash, true));
-            content = Content::Container { bg, clip: spec.clip.unwrap_or(false) };
+            let grows = spec.grow == Some(true);
+            if grows {
+                let (justify, between) = match spec.justify.as_deref() {
+                    Some("center") => (0.5, false),
+                    Some("end") => (1.0, false),
+                    Some("between") => (0.0, true),
+                    _ => (0.0, false),
+                };
+                let axis = match kind.as_str() {
+                    "stack" | "plate" => Axis::Down,
+                    "row" => Axis::Across,
+                    _ => Axis::Over,
+                };
+                let fixed = [outer_w.map(|ow| ow - pad[1] - pad[3]), outer_h.map(|oh| oh - pad[0] - pad[2])];
+                grow = Some(Box::new(Grow { axis, gap, justify, between, fixed, radius }));
+            }
+            let filled = bg.as_ref().is_some_and(|b| b.fill.is_some_and(|f| f[3] > 0.0));
+            content = Content::Container { clip: spec.clip.unwrap_or(grows && filled), bg };
         }
     }
     let pv = match &spec.pivot {
@@ -1020,9 +1071,13 @@ fn build(
         w,
         h,
         content,
+        moving: grow.is_some() || children.iter().any(|c| c.moving),
         children,
         motion,
         pivot: (pv[0] * w, pv[1] * h),
+        pad,
+        grow,
+        slot: Slot { presence, ..Slot::default() },
     })
 }
 
@@ -1059,10 +1114,33 @@ fn collect_boxes(n: &LNode, ox: f32, oy: f32, out: &mut Boxes) {
     }
 }
 
+/// The children from `n` down to the node `id`.
+fn path_to(n: &LNode, id: &str) -> Option<Vec<usize>> {
+    n.children.iter().enumerate().find_map(|(i, c)| {
+        if c.id.as_deref() == Some(id) {
+            return Some(vec![i]);
+        }
+        let mut rest = path_to(c, id)?;
+        rest.insert(0, i);
+        Some(rest)
+    })
+}
+
 /// Places the paths drawn `on` another node. One on a span an input's new words no longer have draws nothing.
 fn resolve_pending(n: &mut LNode, ox: f32, oy: f32, boxes: &Boxes, moves: &SpanMoves) -> Result<(), String> {
     let (ax, ay) = (ox + n.x, oy + n.y);
-    for c in &mut n.children {
+    let follows: Vec<Option<Vec<usize>>> = n
+        .children
+        .iter()
+        .map(|c| match &c.content {
+            Content::Pending(p) => Some(path_to(n, p.on.split('#').next().unwrap_or_default()).unwrap_or_default()),
+            _ => None,
+        })
+        .collect();
+    for (c, follow) in n.children.iter_mut().zip(follows) {
+        if follow.is_some() {
+            c.slot.follow = follow;
+        }
         if let Content::Pending(p) = &c.content {
             let (id, span) = match p.on.split_once('#') {
                 Some((a, b)) => (a, Some(b.parse::<usize>().map_err(|_| format!("bad span in on \"{}\"", p.on))?)),
@@ -1335,6 +1413,7 @@ pub fn lay_out_scene(
     let ay = safe[1] + fy * (sh - ah) + off[1];
     root.x = fx * (aw - rw) / fit - held[0];
     root.y = fy * (ah - rh) / fit - held[1];
+    root.slot.place = (fx, fy);
     let mut boxes = Boxes::new();
     collect_boxes(&root, 0.0, 0.0, &mut boxes);
     let mut holder = LNode {
@@ -1347,9 +1426,13 @@ pub fn lay_out_scene(
         w: 0.0,
         h: 0.0,
         content: Content::Container { bg: None, clip: false },
+        moving: root.moving,
         children: vec![root],
         motion: Motion::default(),
         pivot: (0.0, 0.0),
+        pad: [0.0; 4],
+        grow: None,
+        slot: Slot::default(),
     };
     resolve_pending(&mut holder, 0.0, 0.0, &boxes, moves)?;
     let root = holder.children.pop().expect("the root went in");
