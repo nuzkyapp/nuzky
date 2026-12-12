@@ -2,7 +2,7 @@
 // agents are all built from this copy. Every claim comes from docs/INTERACTION.md, so check it there first.
 
 import type { EditorFocus } from "@/components/EditorMock";
-import { type Faq, capcutDraftParts } from "./content";
+import { type Faq, capcutDraftParts, captionStyleCount } from "./content";
 
 export type Guide = {
   path: string;
@@ -46,11 +46,11 @@ export const guides: Guide[] = [
       },
       {
         title: "Generate the captions",
-        text: "Choose 1, 2 or 3 words per caption, or whole phrases. Captions appear on their own track, timed to every word.",
+        text: "Choose 1, 2 or 3 words per caption, or whole phrases. Nuzky measures word timing in Czech and English and estimates it in other languages.",
       },
       {
         title: "Fix and style them",
-        text: "Double-click a misheard word and type it. Pick one of 19 styles or your own, colour key words and light up the spoken word.",
+        text: `Double-click a misheard word in the transcript and type it. Pick one of ${captionStyleCount} styles or your own, colour key words and light up the spoken word.`,
       },
       {
         title: "Export for Reels, TikTok or Shorts",
@@ -59,9 +59,9 @@ export const guides: Guide[] = [
     ],
     details: [
       "Free, with no limit on videos or minutes",
-      "Speech is recognised on your computer, so nothing is uploaded",
-      "The model downloads once, then captions work offline",
-      "On vertical videos, captions stay clear of the buttons and text TikTok and Instagram put over the video",
+      "Nuzky recognises speech on your computer without uploading your recording",
+      "Once you download the models for your language, captions work offline",
+      "On a 9:16 video, the default caption layout leaves room for the TikTok and Instagram controls",
       "Cut words out later and the captions follow the cut",
       "A word you corrected stays corrected when you generate the captions again",
     ],
@@ -76,7 +76,7 @@ export const guides: Guide[] = [
       },
       {
         q: "Is my video uploaded to make the captions?",
-        a: "No. AI on your computer listens to the video and writes the captions. Only the model is downloaded, once.",
+        a: "No. Nuzky downloads a speech model and a voice detector. For Czech and English it also downloads a word timing model. Your recording stays on your computer.",
       },
       {
         q: "What if it gets a word wrong?",
@@ -84,7 +84,7 @@ export const guides: Guide[] = [
       },
       {
         q: "Will the captions hide behind TikTok's buttons?",
-        a: "No. On a vertical video, captions keep to the area Instagram Reels and TikTok leave free, and longer captions wrap instead of running under the buttons.",
+        a: "On a 9:16 video, captions wrap inside the safe area by default. Check their position if you move them or use a custom width.",
       },
     ],
   },
@@ -106,7 +106,7 @@ export const guides: Guide[] = [
       },
       {
         title: "Remove retakes and pauses",
-        text: "One button keeps the last complete take of every sentence you started again, and cuts filler words, hesitations and pauses longer than half a second.",
+        text: "One button keeps the last complete take, cuts filler words and hesitations, and shortens long pauses to the length you set.",
       },
       {
         title: "Delete what else should go",
@@ -114,7 +114,7 @@ export const guides: Guide[] = [
       },
       {
         title: "Check it and export",
-        text: "Watch the result. A note says what went and how much time it saved, with Undo. Then export for Reels, TikTok, Shorts or YouTube.",
+        text: "Check what was cut and undo it if needed. Save the edited transcript as text with or without timestamps, then export for Reels, TikTok, Shorts or YouTube.",
       },
     ],
     details: [
@@ -179,7 +179,7 @@ export const guides: Guide[] = [
       "Pick the model and how hard it thinks, and come back to past chats",
       "Learns how you edit from your finished videos or CapCut drafts, and writes it into an EDIT.md that every AI follows",
       "Your videos stay on your computer. The AI sees what's said in them and the frames it checks",
-      "Everything works without AI too: editing, captions and export",
+      "You can edit, caption and export without an AI agent",
     ],
     faq: [
       {

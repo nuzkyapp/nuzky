@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { Captions, Film, ImagePlus, Plus, Scissors, Upload } from "lucide-react";
 import { EditorMock, MOCK_H, MOCK_W, type EditorFocus } from "./EditorMock";
 import { Fit, type FitView } from "./Fit";
+import { captionStyleCount } from "@/lib/content";
 import { usePlaying } from "@/lib/playing";
 
 // Positions are in the editor's own 1200 × 750 space (EditorMock's MOCK_W × MOCK_H). A hotspot sits on a gap beside what it describes, never on a
@@ -31,7 +32,7 @@ const tabs: Tab[] = [
     icon: Captions,
     summary: "AI on your computer writes the captions and puts each line on the timeline as a clip.",
     spots: [
-      { x: 285, y: 358, tip: [16, 520], title: "19 styles, or your own", text: "Pick a style, save your own look, and colour the key words.", view: { x: 128, y: 300, w: 300 } },
+      { x: 285, y: 358, tip: [16, 520], title: `${captionStyleCount} styles, or your own`, text: "Pick a style, save your own look, and colour the key words.", view: { x: 128, y: 300, w: 300 } },
       { x: 822, y: 602, tip: [870, 470], title: "A clip per line", text: "Fix a word or move a line right on the timeline.", view: { x: 525, y: 610, w: 380 } },
       { x: 750, y: 329, tip: [780, 305], title: "The spoken word lights up", text: "Each word lights up as you say it, in the preview and in the export.", view: { x: 593, y: 320, w: 300 } },
     ],
@@ -62,7 +63,7 @@ const tabs: Tab[] = [
     id: "export",
     label: "Export",
     icon: Upload,
-    summary: "Export for Reels, TikTok or YouTube in one click. The file looks exactly like the preview.",
+    summary: "Export all or part of the timeline as MP4 video or just the sound as WAV, FLAC, M4A or MP3.",
     spots: [
       { x: 833, y: 392, tip: [860, 410], title: "Made for Reels and TikTok", text: "1080 × 1920 at 30 fps, with the sound as loud as the rest of the feed.", view: { x: 600, y: 380, w: 420 } },
       { x: 367, y: 417, tip: [16, 470], title: "Same renderer", text: "The same renderer draws the preview and the export.", view: { x: 600, y: 380, w: 420 } },

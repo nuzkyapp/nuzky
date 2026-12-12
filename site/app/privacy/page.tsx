@@ -16,8 +16,8 @@ const sections: { heading: string; body: React.ReactNode[] }[] = [
     heading: "Nuzky on your computer",
     body: [
       "Nuzky edits your videos on your computer, and your videos and projects stay there. We never receive them, and Nuzky sends nothing about how you use it unless you allow it under Help improve Nuzky below.",
-      "The AI panel is the exception you choose. The agent you pick there, such as ChatGPT, Codex, Claude Code, OpenCode or Antigravity CLI, sends your messages to its provider together with what Nuzky's tools give it: the transcript, details of your project and the frames of your video it asks to look at.",
-      "Other features that need the internet talk straight to the service they use: GitHub for updates and plugins, Hugging Face when you download a speech or vision model, Openverse or Freesound when you search for sounds, YouTube when you paste a link, and the address of a picture an AI agent asks Nuzky to download. Edit from your phone sends exports only to the phone you connect on your own network, and a plugin you allow full access can read your files and use the internet like any program you run. These services follow their own privacy policies. We don't see that traffic.",
+      "When you use an AI agent such as ChatGPT, Codex, Claude Code, OpenCode or Antigravity CLI, its provider can receive your messages, attached pictures and file paths. The agent can also ask for the transcript, project details and frames of your video.",
+      "Other features that need the internet talk straight to the service they use: GitHub for updates and plugins, GitHub or Hugging Face for model downloads, Openverse or Freesound when you search for sounds, YouTube when you paste a link, and the address of a picture an AI agent asks Nuzky to download. Edit from your phone shares the preview, timeline, AI chat and requested exports with devices you connect on your own network. A plugin you allow full access can read your files and use the internet like any program you run. These services follow their own privacy policies. We don't see that traffic.",
     ],
   },
   {
@@ -25,16 +25,16 @@ const sections: { heading: string; body: React.ReactNode[] }[] = [
     body: [
       "Nuzky asks once whether it may send us two things, and both stay off unless you tick them. You can change either at any time in Settings › Privacy.",
       "Problems and usage: crashes and errors with the last steps before them, how long jobs such as exports take and how they end, the format of the files a failed job used (container, codecs, size, frame rate, rotation and the phone that recorded them), which agent and model you use in the AI panel and which of its tools fail, how often each feature is used, and your Nuzky version, system, graphics card and memory. Nuzky removes text you typed, folders and the names of your project and files before it sends anything. It never sends your videos, sound, frames, captions or transcripts.",
-      "AI conversations, only if you tick it separately: what you write in the AI panel, what the agent answers and the tools it calls. It never sends what those tools return, so no transcript or frame of your video. Your messages can contain anything you type, so leave this off if they are private.",
+      "AI conversations, only if you tick it separately: what you write in the AI panel, what the agent answers and the tools it calls with their inputs. Nuzky leaves out tool results. The conversation can still include quotes from your video. Leave this off if your messages or the replies are private.",
       "If Nuzky closes unexpectedly, you can send us its bug report with one click, even with both off. It holds the same kind of information as Problems and usage and the end of Nuzky's log, with the same things removed.",
-      "Nuzky sends this to account.nuzky.app with a random number of your installation, never your account or email. The server doesn't store or log your IP address, keeps the data for 90 days, leaves it out of backups and deletes it when you choose Delete what was sent in Settings › Privacy. We use it only to fix Nuzky and decide what to improve, based on your consent, which you can withdraw at any time.",
+      "Nuzky sends this to account.nuzky.app with a random number of your installation, never your account or email. The server briefly holds your IP address in memory to limit requests. It leaves the address out of telemetry records and logs. It keeps reports for 90 days, excludes them from backups and deletes them when you choose Delete what was sent in Settings › Privacy. We use it only to fix Nuzky and decide what to improve, based on your consent, which you can withdraw at any time.",
     ],
   },
   {
     heading: "The optional Nuzky account",
     body: [
       "You don't need an account to use Nuzky. If you create one, the account server at account.nuzky.app keeps your email address, your name, your profile picture address when you sign in with Google, and a one-way hash of your password, never the password itself. When you sign in with Google, it receives your name, email address and profile picture from Google and keeps Google's sign-in tokens encrypted. For each signed-in browser or computer it keeps the IP address and the browser's user agent until you sign out there or delete the account.",
-      "While Nuzky is signed in, the account also keeps your style (your EDIT.md and which of its rules Nuzky may change) and your own caption styles, so they are the same on every computer you sign in on. For each synced version it keeps the name of the computer it came from and what changed, for 90 days, so you can see and restore earlier versions. It never receives your videos, projects, transcripts or what Nuzky learned from your videos.",
+      "While Nuzky is signed in, the account also keeps your style (your EDIT.md and which of its rules Nuzky may change) and your own caption styles, so they are the same on every computer you sign in on. You can restore earlier versions for up to 90 days. The account keeps up to 500 versions of each, always including the current one, with the computer name and what changed. Your EDIT.md can include recording names and quotes from transcripts. The videos, projects, transcript files and local learning history stay on your computer.",
       "When you choose a password, the server sends the first five characters of its SHA-1 hash to Have I Been Pwned to check whether it appeared in a data leak. The password itself never leaves the server.",
       "The server sends you sign-in and password codes by email through Resend. Its logs record the IP address, time and page of each request, without codes, tokens or cookies. To stop password guessing it also counts recent requests per IP address and page, even before you sign in. We use these only to find faults and stop abuse.",
       "The server and its backups run on Oracle Cloud in Frankfurt, Germany. We use your data only to sign you in and to keep your account working. We don't sell it, share it for advertising or use it to train AI.",
@@ -92,7 +92,7 @@ export default function Page() {
             ))}
           </section>
         ))}
-        <p className="mt-12 text-[14px] text-subtle">Last updated 15 November 2026.</p>
+        <p className="mt-12 text-[14px] text-subtle">Last updated 12 December 2026.</p>
       </main>
       <Footer />
     </>
