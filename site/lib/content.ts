@@ -1,6 +1,12 @@
 // Copy that the pages, the structured data for search engines and the Markdown for AI agents all share,
 // so a fact changes in one place. It is written for creators who edit their videos, not for developers.
 
+import captionStyles from "../../assets/presets/captions.json";
+
+export const captionStyleCount = captionStyles.length;
+
+export const updateSteps = "Choose Update to install and restart. If Nuzky can't update itself, it offers a download from GitHub.";
+
 export type Faq = { q: string; a: string; link?: { label: string; href: string } };
 
 export const maker = { name: "Tomáš Mach", photo: "/media/tomas.jpg", role: "Makes videos, builds Nuzky" };
@@ -37,19 +43,19 @@ export const faq: Faq[] = [
   },
   {
     q: "Are the auto captions free?",
-    a: "Yes, with no limit. AI on your computer writes them from what you say. Pick the model that's best for your language, give it the names and words you use, and fix anything it still gets wrong. Then pick one of 19 styles or your own, and make the spoken word light up.",
+    a: `Yes, with no limit. AI on your computer writes them from what you say. Pick the model that's best for your language, give it the names and words you use, and fix anything it still gets wrong. Then pick one of ${captionStyleCount} styles or your own, and make the spoken word light up.`,
   },
   {
     q: "Can AI edit the video for me?",
-    a: "Yes, if you want it to. Type what you want, like “cut the ums and pauses and add captions”, and watch it edit in the app. Stop it any time, and one undo takes it all back. Sign in with ChatGPT inside Nuzky to use the plan you already pay for, with no terminal, or connect Claude Code or Codex. Editing, captions and export work without any AI.",
+    a: "Yes, if you want it to. Type what you want, like “cut the ums and pauses and add captions”, and watch it edit in the app. Stop it any time, and one undo takes it all back. Sign in with ChatGPT inside Nuzky to use the plan you already pay for, with no terminal, or connect Claude Code or Codex. You can edit, caption and export without an AI agent.",
   },
   {
     q: "How do updates work?",
-    a: "Nuzky tells you when a new version is out. One click downloads it inside the app, and it installs when you restart Nuzky, never by itself.",
+    a: `${updateSteps} If you keep editing during an in-app download, Nuzky waits for you to click Restart to update. On Linux, a .deb update may ask for your password.`,
   },
   {
     q: "Are my videos private?",
-    a: "Yes. Your videos stay on your computer, and nothing gets uploaded to edit, caption or export them. If you ask an AI to edit for you, it sees what's said in the video and the frames it checks.",
+    a: "Editing, captions and export run on your computer. If you ask an AI agent to edit, its provider can receive your messages, project details, the transcript and frames the agent checks.",
   },
   {
     q: "Will videos from my phone work?",
@@ -57,7 +63,7 @@ export const faq: Faq[] = [
   },
   {
     q: "Is it ready for TikTok, Reels, Shorts and YouTube?",
-    a: "Yes. Pick the Reels & TikTok export and you get a vertical 1080 × 1920 video with the volume levelled for social apps. For YouTube, export widescreen at any size up to 4K.",
+    a: "Yes. Set Ratio to 9:16 and pick Reels & TikTok for 1080 × 1920 video with the volume levelled for social apps. For widescreen YouTube videos, set Ratio to 16:9 and export up to 4K.",
   },
   {
     q: "Who makes Nuzky?",
@@ -72,11 +78,11 @@ export const features = [
   "Opens phone and camera footage, including HEVC, H.264, variable frame rate, rotated and front camera video",
   "Magnetic main track with overlay video, audio and text tracks",
   "Trim, split, move, copy and paste with snapping, undo and redo, and Versions to bring back an earlier state",
-  "Edit by text: delete words in the transcript and the video cuts with them",
+  "Delete words in the transcript to cut the video, or save the transcript as text with or without timestamps",
   "Remove retakes and pauses, including filler words inside sentences and hesitations the transcript doesn't show",
   "Keyframes, speed, entry and exit animations, transitions and filter presets",
   "Text with outline, background box, colour, position, rotation and opacity, plus built-in stickers and emoji that work offline",
-  "Auto captions on your computer with no limit, a choice of models for your language, a list of the names and words you use, 19 caption styles plus your own, key word colours and a highlight on the spoken word",
+  `Auto captions on your computer with no limit, a choice of models for your language, a list of the names and words you use, ${captionStyleCount} caption styles plus your own, key word colours and a highlight on the spoken word`,
   "Clean voice, Reduce echo, Even out volume and Match loudness",
   "Background: blur, a colour or an image behind the person in a video",
   "Reels from a long video: AI finds the moments, you trim them by words, and each becomes its own 9:16 project",
@@ -84,10 +90,10 @@ export const features = [
   "A sound library of CC0 and CC BY music and effects from Openverse and Freesound, with credits to copy, and built-in effects that work offline",
   "Music and video from a YouTube or YouTube Music link you have the rights to, video up to 1080p",
   "Real-time preview with sound",
-  "MP4 export from 720p to 4K with no watermark, drawn by the same renderer as the preview",
+  "Export the whole timeline or a range as MP4 video (720p to 4K, no watermark) or audio alone (WAV, FLAC, M4A or MP3)",
   "Reels and TikTok preset: 1080 × 1920 at 30 fps, sound levelled to −14 LUFS",
   "Saves after every edit and recovers after a crash",
   "AI editing in the app: sign in with ChatGPT, or use Claude Code, Codex or any MCP client, with one undo per run",
   "Learns how a creator edits from their finished cuts or CapCut drafts into an EDIT.md that agents follow",
-  "New versions download inside the app in one click, and install when you restart",
+  updateSteps,
 ];

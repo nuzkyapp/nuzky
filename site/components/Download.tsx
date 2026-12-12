@@ -1,5 +1,6 @@
 import Image from "next/image";
 import { CircleMinus, RefreshCw } from "lucide-react";
+import { updateSteps } from "@/lib/content";
 import { DownloadRows } from "./GetNuzky";
 import { Waves } from "./Waves";
 import { type Release, bugReport, buildFromSource, license, releases } from "@/lib/site";
@@ -36,7 +37,7 @@ export function Download({ release }: { release: Release }) {
         <div className="flex flex-col items-center gap-2 text-center text-[14px] leading-[1.5] text-muted">
           <p>
             <RefreshCw aria-hidden className="mr-2 inline size-4 -translate-y-px" />
-            Once it&apos;s installed, new versions download inside Nuzky in one click, and install when you restart.
+            {updateSteps}
           </p>
           <p>
             <CircleMinus aria-hidden className="mr-2 inline size-4 -translate-y-px" />
