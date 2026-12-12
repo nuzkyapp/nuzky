@@ -2,7 +2,7 @@
 // are all built from this copy. What they say about Nuzky holds for the published release, never only for main;
 // what they say about the other editor comes from the sources listed with it, so recheck it when `checked` gets old.
 
-import { type Faq, capcutDraftParts } from "./content";
+import { type Faq, capcutDraftParts, captionStyleCount } from "./content";
 
 export type Comparison = {
   path: string;
@@ -46,7 +46,7 @@ export const comparisons: Comparison[] = [
     intro:
       "Nuzky is an open source video editor for TikTok, Reels, Shorts and YouTube, and it opens your CapCut drafts. Captions, 4K export and every effect cost nothing, so export never asks you to upgrade.",
     summary:
-      "Nuzky is a free, open source video editor for TikTok, Reels, Shorts and YouTube. It opens your CapCut drafts, auto captions are free with no limit, exports go up to 4K with no watermark, and there is no subscription or account. It does not have CapCut's template library or a phone app.",
+      "Nuzky is a free, open source video editor for TikTok, Reels, Shorts and YouTube. It opens your CapCut drafts, auto captions are free with no limit, exports go up to 4K with no watermark, and you need no subscription or account. It does not have CapCut's template library or a phone app.",
     covers: "Price, platforms, privacy and AI editing compared, with when each one fits better",
     // Checked against capcut.com/pricing, CapCut's help centre and its online editor page.
     rows: [
@@ -65,7 +65,7 @@ export const comparisons: Comparison[] = [
       },
       {
         label: "Templates and effects",
-        nuzky: "Filters, transitions, animations, stickers and 19 caption styles. No template library.",
+        nuzky: `Filters, transitions, animations, stickers and ${captionStyleCount} caption styles. No template library.`,
         rival: "A large library of templates, effects and stickers",
       },
       { label: "Where it runs", nuzky: "Mac with Apple silicon, Linux and Windows", rival: "Phones, Mac, Windows and the web" },
@@ -118,7 +118,7 @@ export const comparisons: Comparison[] = [
     title: "Nuzky vs Edits: a free Edits alternative for Mac, Windows and Linux",
     metaTitle: "Free Edits alternative for Windows, Mac and Linux | Nuzky",
     description:
-      "Looking for Instagram's Edits on Windows or Linux? Nuzky is a free, open source video editor for Reels, TikTok and Shorts on Mac, Windows and Linux, with captions written on your computer and no account.",
+      "Looking for Instagram's Edits on Windows or Linux? Nuzky is a free, open source video editor for Reels, TikTok and Shorts on Mac, Windows and Linux, with captions written on your computer and no account required.",
     heading: ["The open source", "Edits alternative."],
     intro:
       "Edits runs on phones and Macs with Apple silicon, with no Windows version yet. Nuzky is a free, open source video editor for Reels, TikTok, Shorts and YouTube on Windows, Linux and Mac. It needs no account and opens your CapCut drafts.",
@@ -129,7 +129,7 @@ export const comparisons: Comparison[] = [
     // cookie wall, so the sources are the reports that quote them.
     rows: [
       { label: "Price", nuzky: "Free and open source. No subscription.", rival: "Free" },
-      { label: "Account", nuzky: "None. Download it and edit.", rival: "Sign in with an Instagram account" },
+      { label: "Account", nuzky: "Optional. Sign in to sync your editing style and caption styles.", rival: "Sign in with an Instagram account" },
       {
         label: "Where it runs",
         nuzky: "Mac with Apple silicon and macOS 15 or newer, Windows 10 or 11, and Linux",
@@ -158,7 +158,7 @@ export const comparisons: Comparison[] = [
       items: [
         { title: "Your CapCut drafts", text: "On a Mac or a Windows PC, Nuzky lists them on its home screen and opens them. The draft in CapCut stays as it was." },
         { title: "Your way of editing", text: "Give Nuzky raw recordings and the videos you cut from them. It writes down how you edit, and the AI editor follows it." },
-        { title: "No account", text: "Download it and start editing. AI editing runs on the ChatGPT or Claude plan you already have." },
+        { title: "No account required", text: "Download it and start editing. AI editing runs on the ChatGPT or Claude plan you already have." },
       ],
     },
     faqHeading: "Questions from Edits users",

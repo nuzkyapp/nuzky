@@ -29,20 +29,21 @@ Cut a talking video by deleting words from its transcript, caption it with speec
 
 ## What you can do
 
-- **Cut by text.** Transcribe the timeline, then delete words or remove every pause straight from the text. Cuts land between words, and captions and overlays stay in sync.
-- **Captions on your computer.** Whisper runs locally. Voice detection keeps music and silence uncaptioned, and captions can highlight the word being spoken.
-- **Phone footage just works.** Rotated, mirrored and variable-frame-rate HEVC or H.264 clips cut on the exact frame. The canvas starts vertical (9:16), with 16:9, 1:1 and 4:5 a click away.
+- **Cut by text.** Delete words from the transcript or remove retakes, filler words and long pauses in one step. Captions follow the cuts. Copy the transcript or save it as a .txt file with or without paragraph timestamps.
+- **Captions on your computer.** Whisper runs locally. Nuzky skips sound library tracks when it transcribes. Captions can highlight the word being spoken.
+- **Phone footage just works.** Rotated, mirrored and variable-frame-rate HEVC or H.264 clips cut on the exact frame. Start with the first video's shape or choose 9:16, 16:9, 1:1 or 4:5.
 - **Edit the way you know from CapCut.** A magnetic main track with overlay video, audio and text tracks. Move, trim, split and delete with snapping, undo and redo; Nuzky saves after every edit. Text takes an outline, a background box, size, colour, position, rotation and opacity.
-- **Export what you saw.** MP4 (H.264 and AAC) from the preview's renderer. Presets for Reels & TikTok, YouTube Shorts, YouTube 1080p and 4K, the Instagram feed and square posts write the platform's size with the sound levelled to −14 LUFS and true peak at most −1 dBTP.
-- **Let an AI agent edit.** Any MCP-capable agent edits the open project while you watch, and each run undoes as one step. Connect agent sets up Claude Code, Codex and Gemini (Antigravity CLI) in one click, and the AI panel chats with your own Claude Code, Codex, OpenCode or Gemini (Antigravity CLI).
+- **Export video or audio.** Choose the whole timeline or set a start and end under Range. MP4 uses H.264 for SDR or 10-bit HEVC for HDR export, with AAC audio. HDR export requires HDR footage and an HEVC encoder. The preview shows SDR. Presets for Reels & TikTok, YouTube Shorts, YouTube 1080p and 4K, the Instagram feed and square posts target −14 LUFS with true peak at most −1 dBTP. Choose Audio to save just the sound as WAV, FLAC, M4A or MP3.
+- **Let an AI agent edit.** Sign in with ChatGPT in the AI panel or use Claude Code, Codex, OpenCode or Gemini (Antigravity CLI). Connect Claude Code, Codex or Gemini in Settings. Other MCP clients can edit the open project too when Agent access is on. Each run undoes as one step.
 - **Learn a creator's style.** From raw recordings and their finished cuts, or from timelines cut in another editor: CapCut drafts as they are, or exported as OpenTimelineIO (.otio), on Your style in the app or with `nuzky style learn`. Nuzky writes an `EDIT.md` that agents follow, takes the creator's own rules in plain words, and lets them talk the style through with the AI.
 
-Nuzky itself sends nothing you edit anywhere. It goes online only to download models with a pinned checksum and, at most once a day, to read the latest version number from GitHub; you can turn that check off on the home screen. An AI agent you connect runs under your own account and sends what it reads to its provider.
+Editing, transcription and export run on your computer. Nuzky goes online for model downloads, updates and features such as sound search and YouTube imports. Signing in to an optional Nuzky account syncs your caption styles and your entire EDIT.md, which can include recording names and quotes from transcripts. An AI agent can send your messages, project details, transcripts and frames to its provider. Sharing diagnostics and AI conversations with Nuzky is opt-in. See the [privacy policy](https://nuzky.app/privacy).
 
 ## What the alpha doesn't do yet
 
-- Intel Macs, Linux on ARM and Windows on ARM aren't supported.
-- Export makes MP4 only. There is no template library and no phone app.
+- Nuzky requires macOS 15 or newer on Apple silicon. It doesn't support Intel Macs or ARM versions of Linux and Windows.
+- MP4 is the only video export format.
+- There is no template library or standalone phone app. You can control the desktop editor from a browser on the same network with Edit from your phone.
 
 ## Install
 
@@ -56,11 +57,11 @@ Download the installer for your system from [Releases](https://github.com/nuzkya
 
 On a Mac with Homebrew, `brew install nuzkyapp/tap/nuzky` installs the same app.
 
-The first captions or transcript download the speech model once. Nuzky tells you when a newer version is out and downloads it when you click Update, then installs it and restarts. If you keep working while it downloads, it waits until you click Restart to update.
+The first transcription downloads any missing speech models for your language. You can turn off the daily update check in Update settings on the home screen. Choose Update to download and install a new version. Nuzky saves your project and restarts. If you keep working during the download, it waits until you click Restart to update. Updating a Linux .deb may require your password. If Nuzky cannot update itself, it offers a download from GitHub.
 
 ## Report a bug
 
-In Nuzky, open Send feedback (the megaphone next to Projects, or at the bottom of the home screen's sidebar) and choose Report a bug…. It opens the bug report form on GitHub with your version and system filled in and copies the diagnostics for you to paste into it: the version, system, graphics and the end of Nuzky's log, without folder names, typed text or secrets. Nothing is sent until you submit the form. Copy diagnostics and Open logs folder in the same menu give you the same information again. After a crash, the next start offers Report a bug… as well.
+In Nuzky, open Send feedback next to Projects or at the bottom of the home screen's sidebar and choose **Report a bug**. Describe what happened and expand **What the report includes** to review it. **Continue on GitHub** saves a diagnostics file and opens a GitHub form with your description, system, version and a report summary. Choose **Show in folder** to attach the full report before submitting the issue.
 
 Say what you did and what happened, and please don't attach a private video. No GitHub account? Write to [@mach_builds](https://x.com/mach_builds) on X. Report security problems privately, as [SECURITY.md](SECURITY.md) describes.
 
@@ -98,29 +99,30 @@ cargo run -p nuzky-cli -- style learn --from "$HOME/Movies/CapCut/User Data/Proj
 cargo run -p nuzky-cli -- style compare raw.mov reel.mp4 project.nuzky
 ```
 
-Projects are JSON files, so the same project renders identically in the app and on a server.
+Projects are JSON files. The app and CLI use the same renderer. To render on another machine, make sure it can access the project's media, fonts and effects.
 
-`style learn` writes the creator's `EDIT.md` into Nuzky's data folder (`--out` elsewhere, `--replace` to overwrite an existing one) from pairs of a raw recording and the finished cut made from it, or with `--from` from OpenTimelineIO timelines cut in another editor, whose recordings must be on this computer. `style compare` prints how much of the creator's cut a project keeps, word by word (recall and precision). Both recognise speech locally and nothing leaves the computer.
+`style learn` writes the creator's `EDIT.md` into Nuzky's data folder (`--out` elsewhere, `--replace` to overwrite an existing one) from pairs of a raw recording and the finished cut made from it, or with `--from` from OpenTimelineIO timelines cut in another editor, whose recordings must be on this computer. `style compare` prints how much of the creator's cut a project keeps, word by word (recall and precision). Both recognise speech locally. If you sign in to a Nuzky account, the app syncs your EDIT.md.
 
 ## How it works
 
 ```
 crates/engine   project model, edits + undo, FFmpeg decoding, wgpu compositor,
-                text rendering, audio mixing, MP4 export
+                text rendering, audio mixing, MP4 and audio export
 crates/analysis local speech recognition, caption grouping, silence and scene analysis,
                 learning a creator's style from their finished cuts
 crates/vision   local face and subject models: frames worth a cover, where the person is
 crates/session  editing authority, undo runs, autosave, crash recovery and transcripts
 crates/mcp      agent tools, stdio bridge and live-app IPC
-crates/agent    runs the user's own Claude Code, Codex or OpenCode for the in-app AI panel
+crates/agent    ChatGPT, Claude Code, Codex, OpenCode and Gemini for the AI panel
+crates/preview  preview thread and audio output
 crates/cli      `nuzky` headless CLI and MCP entry point
-src-tauri       desktop shell: preview thread, audio output, background jobs, session events
+src-tauri       desktop shell, background jobs and session events
 src             React + TypeScript UI
 ```
 
-Dependencies point one way. `engine` uses no other Nuzky crate, `analysis`, `vision` and `session` build on it, `mcp` builds on those four, and the CLI and the desktop app sit on top. `agent` stands alone; only the desktop app uses it.
+The engine uses no other Nuzky crate. The desktop app and CLI share the engine, session and MCP tools.
 
-- The engine renders every frame offscreen with wgpu. The preview streams those frames to the webview over a loopback WebSocket that only accepts the app's own origin and a per-launch secret. Export reuses the same renderer at full resolution.
+- The engine renders every frame offscreen with wgpu. The preview streams those frames to the webview over a loopback WebSocket that only accepts the app's own origin and a per-launch secret. Export reuses the same renderer at the chosen resolution.
 - Each video clip decodes on its own thread with exact seeking on real timestamps, so cuts and variable frame rates stay frame accurate.
 - Audio of each file is decoded once into a 48 kHz cache. Playback, export and captions all mix from it. Waveform peaks are written beside it while it decodes, and the timeline loads them in blocks around what is on screen.
 - The Rust side owns the project. The UI sends edit commands and receives the new project back, and AI agents and the CLI go through the same editing authority.

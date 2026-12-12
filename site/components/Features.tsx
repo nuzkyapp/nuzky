@@ -4,6 +4,7 @@ import { Fit } from "./Fit";
 import { GitHubLogo } from "./Logos";
 import { SectionHeading } from "./SectionHeading";
 import { Waves } from "./Waves";
+import { captionStyleCount, updateSteps } from "@/lib/content";
 import { fitSizes } from "@/lib/fit";
 import { license, repo } from "@/lib/site";
 
@@ -128,7 +129,6 @@ function Language() {
       <span lang="cs" className="rounded-md bg-black/70 px-2.5 py-1 text-[15px] font-extrabold ring-1 ring-white/10">
         a pak jsme vylezli až <span className="text-caption-yellow">nahoru</span>
       </span>
-      {/* Three of the 19 caption styles, in their own colours (assets/presets/captions.json). */}
       <div aria-hidden className="flex gap-1.5">
         <span className="flex h-8 items-center rounded-[8px] bg-raised px-2.5 text-[11px] font-black ring-1 ring-inset ring-white/[0.06]">
           Hormozi <span className="ml-1 text-[#3ce35a]">green</span>
@@ -137,7 +137,7 @@ function Language() {
           <span className="rounded-[3px] bg-[#ffd400] px-1 text-black">Yellow box</span>
         </span>
         <span className="flex h-8 items-center rounded-[8px] bg-raised px-2.5 text-[11px] font-black text-[#ff8cf0] ring-1 ring-inset ring-white/[0.06]">Neon</span>
-        <span className="flex h-8 items-center rounded-[8px] px-2 text-[11px] font-medium text-muted ring-1 ring-inset ring-white/[0.06]">+16</span>
+        <span className="flex h-8 items-center rounded-[8px] px-2 text-[11px] font-medium text-muted ring-1 ring-inset ring-white/[0.06]">+{captionStyleCount - 3}</span>
       </div>
     </>
   );
@@ -211,7 +211,7 @@ function Free() {
       </div>
       <div className="flex flex-col gap-4">
         <p className="text-[30px] font-semibold leading-[1.15] tracking-[-0.03em] sm:text-[38px]">
-          <span className="text-fg/70">No account,</span>
+          <span className="text-fg/70">No sign-up,</span>
           <br />
           <span className="text-fg/70">no watermark,</span>
           <br />
@@ -254,8 +254,8 @@ const more = [
   ["A recap of every cut", "Export a short video of everything that was cut."],
   ["Copy and paste", "Copy clips, or just their settings, and paste them anywhere in the project."],
   ["Project status", "A checklist in the inspector shows what's left: speech, captions, zooms, music and the cover."],
-  ["Updates in one click", "Nuzky tells you when a new version is out. One click downloads it inside the app, and it installs when you restart."],
-  ["Exports for every feed", "1080 × 1920 for Reels, TikTok and Shorts, or widescreen up to 4K. Never a watermark."],
+  ["Updates", updateSteps],
+  ["Exports for every feed", "Export all or part of the timeline at 1080 × 1920 for Reels, TikTok and Shorts, or widescreen up to 4K. No watermark."],
 ];
 
 export function Features() {
@@ -269,19 +269,19 @@ export function Features() {
         <Tile tall title="Opens the right way up" text="Selfies and sideways phone videos open the way you shot them, in the preview and in the export.">
           <Upright />
         </Tile>
-        <Tile title="What you see is what you export" text="The file you post looks exactly like the preview.">
+        <Tile title="Preview and export" text="Both use the same renderer. The preview shows SDR even when you export in HDR.">
           <SameRender />
         </Tile>
         <Tile
           title="Captions in your language"
-          text="The model that knows your language writes them on your computer, with no limit. Pick one of 19 styles or save your own, and colour the key words."
+          text={`The model that knows your language writes them on your computer, with no limit. Pick one of ${captionStyleCount} styles or save your own, and colour the key words.`}
         >
           <Language />
         </Tile>
         <Tile title="Clear voice, steady volume" text="Clean voice and Reduce echo fix the room. Even out volume and Match loudness keep you as loud as the rest of the feed.">
           <Voice />
         </Tile>
-        <Tile tall title="Saves every edit" text="A crash or a closed window never costs you a cut, and Versions bring back any earlier state.">
+        <Tile tall title="Saves every edit" text="Nuzky saves after each edit. Open Versions to restore a recent cut, even after a restart.">
           <Versions />
         </Tile>
         <Tile wide tall title="Free, for good" text="The code is public, so it stays free. Your videos stay on your computer while you edit, caption and export." backdrop={<Waves height={0.3} intensity={0.5} />}>

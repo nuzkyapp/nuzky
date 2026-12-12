@@ -2,7 +2,7 @@
 // the HTML so the two never disagree.
 
 import { type Comparison, comparisons } from "./comparisons";
-import { type Faq, capcutDraftParts, faq, features, maker, makerNote } from "./content";
+import { type Faq, capcutDraftParts, faq, features, maker, makerNote, updateSteps } from "./content";
 import { type Guide, guides } from "./guides";
 import { type Release, buildFromSource, license, releases, repo, systems, url } from "./site";
 
@@ -35,7 +35,7 @@ export function homeMarkdown(r: Release) {
 
 ${status(r)}
 
-No account, no watermark, no subscription and no paid plan coming. Editing, captions and export run on your computer; an AI agent you connect sees the transcript and the frames it checks.
+No account required, no watermark, no subscription and no paid plan coming. Editing, captions and export run on your computer; an AI agent you connect sees the transcript and the frames it checks.
 
 ## Your CapCut drafts open here
 
@@ -49,11 +49,11 @@ ${makerNote.join("\n\n")}
 
 Recording is the fun part. Nuzky does the boring one.
 
-1. Your videos and photos. Nuzky opens video from any phone or camera, including HEVC and variable frame rate.
+1. Your videos and photos. Nuzky opens phone and camera video, including HEVC and variable frame rate.
 2. Cuts the ums and retakes. Your ChatGPT or Claude keeps the best take and cuts the ums and long pauses while you watch. One undo takes it all back.
 3. Captions in your language. AI on your computer writes them, with the names you say. Fix any word it misheard.
 4. Music you're allowed to use. Search CC0 and CC BY music and sound effects; music plays quieter while you talk.
-5. Ready for Reels, TikTok and Shorts. Vertical 1080 × 1920 with the sound levelled for social apps, or widescreen up to 4K for YouTube. The file matches the preview.
+5. Ready for Reels, TikTok and Shorts. Vertical 1080 × 1920 with the sound levelled for social apps, or widescreen up to 4K for YouTube. The preview shows SDR. With HDR footage you can also export in HDR.
 
 ## Or hand the cut to ChatGPT or Claude
 
@@ -71,7 +71,7 @@ ${list(features)}
 
 ${downloads(r)}
 
-Once it's installed, new versions download inside Nuzky in one click, and install when you restart.
+${updateSteps}
 
 ## Questions
 
@@ -163,7 +163,7 @@ export function llmsTxt(r: Release) {
 
 ${status(r)}
 
-No account, no watermark, no subscription. Editing, captions and export run on the computer; an AI agent the user connects sees the transcript and the frames it inspects. It is an alternative to CapCut for creators who edit on a computer, and it opens their CapCut drafts. Agents edit video in Nuzky through its MCP server; the agent guide under Source is the one that server serves.
+No account required, no watermark, no subscription. Editing, captions and export run on the computer; an AI agent the user connects sees the transcript and the frames it inspects. It is an alternative to CapCut for creators who edit on a computer, and it opens their CapCut drafts. Agents edit video in Nuzky through its MCP server; the agent guide under Source is the one that server serves.
 
 ## Pages
 
