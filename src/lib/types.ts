@@ -447,6 +447,10 @@ export type Clip = {
    * project only names them: the shader is the plugin's, so a clip whose plugin is missing draws without it.
    */
   effects?: Array<Effect>,
+  /**
+   * A copy that Duplicate as layer put over its clip, which a layout never takes for the clip's Stack copy.
+   */
+  layer?: boolean,
 };
 
 export type ClipContent = {
@@ -938,6 +942,9 @@ export type EditCmd = {
 } | {
   "type": "duplicateClip",
   clipId: string,
+} | {
+  "type": "duplicateAsLayer",
+  clipIds: Array<string>,
 } | {
   "type": "pasteClips",
   clips: Array<CopiedClip>,

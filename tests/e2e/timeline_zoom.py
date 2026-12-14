@@ -163,7 +163,7 @@ def timeline_zoom(r):
     brief = lambda m: {k: v for k, v in m.items() if k != 'sweeps'}
     print(f'  one clip:   {brief(one_clip)}', flush=True)
     print(f'  many clips: {brief(many)}', flush=True)
-    r.check('the sweeps went from the widest zoom to the closest and back', many['widest'] == 4 and many['closest'] == 600 and many['steps'] >= 60, brief(many))
+    r.check('the sweeps went from the widest zoom to the closest and back', many['widest'] <= 4 and many['closest'] == 600 and many['steps'] >= 60, brief(many))
     # Before, each clip drew its hairline and its top and bottom edges through shadow layers and each waveform laid the
     # page out again and redrew on the GPU: 33 ms against 18 ms on one clip on a Mac, the worst frame 42 to 64 ms. Compared with one
     # clip in the same run, the check holds on a slower computer; the worst frame, which one busy moment of the

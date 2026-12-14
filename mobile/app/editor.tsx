@@ -43,6 +43,9 @@ import { color, font, liquidGlass, time } from '../src/theme';
 
 const exportsDir = () => new Directory(Paths.cache, 'exports');
 
+const DOCK_ROOM = 90;
+const TIMELINE_UNDER_TALL_VIDEO = 152;
+
 /** What the main track's pictures depend on, so its filmstrip is drawn again only when they change. */
 const filmstripKey = (project: Project) =>
   JSON.stringify([
@@ -308,7 +311,7 @@ export default function Editor() {
       project={project}
       thumbs={thumbs}
       compact={sideways}
-      bottomInset={liquidGlass && !sideways ? 90 + insets.bottom : 0}
+      bottomInset={liquidGlass && !sideways ? DOCK_ROOM + insets.bottom : 0}
       onScrubbing={(on) => {
         useEngine.setState({ scrubbing: on });
         if (on && playing) call('pause');
@@ -411,7 +414,9 @@ export default function Editor() {
                 height:
                   panel === 'ai'
                     ? window.height - aiHeight - (liquidGlass ? 16 : 0)
-                    : (full ? 350 : panel ? 300 : wide ? 340 : 470) + insets.top - 62,
+                    : panel || wide
+                      ? (full ? 350 : panel ? 300 : 340) + insets.top - 62
+                      : window.height - insets.bottom - DOCK_ROOM - TIMELINE_UNDER_TALL_VIDEO,
               },
             ]}>
             <Preview ambient style={StyleSheet.absoluteFill} />
@@ -439,7 +444,7 @@ export default function Editor() {
               onLayout={(e) => setBox(e.nativeEvent.layout)}>
               <Preview style={StyleSheet.absoluteFill} />
               {overlay && <OverlayBox rect={overlay} />}
-              {wide && !panel && video && (
+              {!panel && video && (
                 <View style={[styles.fullScreenButton, { top: video.top + 8, right: video.right + 8 }]}>
                   <Glass radius={14} solid="#1c1c20b8">
                     <Pressable

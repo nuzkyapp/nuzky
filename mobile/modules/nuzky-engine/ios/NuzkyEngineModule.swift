@@ -82,7 +82,7 @@ final class BackgroundExport {
       task = nil
       pending = nil
     }
-    let identifier = "\(Bundle.main.bundleIdentifier ?? "app.nuzky.mobile").export.\(UUID().uuidString)"
+    let identifier = "\(Bundle.main.bundleIdentifier ?? "com.tomasmach.nuzky").export.\(UUID().uuidString)"
     let registered = BGTaskScheduler.shared.register(forTaskWithIdentifier: identifier, using: nil) { task in
       guard let task = task as? BGContinuedProcessingTask else { return task.setTaskCompleted(success: false) }
       self.run(task, job: job)

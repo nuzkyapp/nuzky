@@ -51,7 +51,7 @@ export function createAuth(config: Config, database: DatabaseSync, mail: Mailer)
       onExistingUserSignUp: ({ user }) => mail(existingAccountMessage(user.email, config.baseURL)),
     },
     emailVerification: { sendOnSignUp: true, sendOnSignIn: true, autoSignInAfterVerification: true },
-    session: { freshAge: FRESH_SIGN_IN_SECONDS },
+    session: { expiresIn: config.sessionSeconds, freshAge: FRESH_SIGN_IN_SECONDS },
     user: { deleteUser: { enabled: true } },
     account: {
       encryptOAuthTokens: true,

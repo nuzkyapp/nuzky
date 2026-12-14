@@ -17,12 +17,12 @@ useEditor.subscribe((s, prev) => {
   if (prev.snap && s.snap?.sessionEpoch !== prev.snap.sessionEpoch) useReframe.setState({ job: null });
 });
 
-/** The video and image clips among `ids`. */
+/** The video and image clips among `ids` that a layout places: layer copies keep the framing they were given. */
 export function picturedClips(project: Project, ids: string[]): string[] {
   return project.tracks
     .filter((t) => t.kind === "video")
     .flatMap((t) => t.clips)
-    .filter((c) => c.content.type === "media" && ids.includes(c.id))
+    .filter((c) => c.content.type === "media" && !c.layer && ids.includes(c.id))
     .map((c) => c.id);
 }
 

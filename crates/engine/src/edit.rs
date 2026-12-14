@@ -444,6 +444,12 @@ pub enum EditCmd {
     DuplicateClip {
         clip_id: String,
     },
+    /// Copies clips of video tracks onto a new track right above each one's own, at the same time, as a layer over
+    /// the original to zoom, mask or change on its own. The copies of one track share their new track and are
+    /// silent, at volume 0, so nothing is heard twice. The copies are selected.
+    DuplicateAsLayer {
+        clip_ids: Vec<String>,
+    },
     /// Pastes copied clips with new ids, keeping their offsets to each other. The clips of each track go back on
     /// it when they all fit there, else on a new track right above it, as when dragging. Clips from the main track
     /// go in back to back at its cut nearest `at_us`, where the other tracks except audio kept in place open the same
@@ -1453,7 +1459,8 @@ impl Project {
             | EditCmd::SplitClip { .. }
             | EditCmd::FreezeFrame { .. }
             | EditCmd::DeleteClips { .. }
-            | EditCmd::DuplicateClip { .. } => self.apply_placement(cmd, &mut out, &mut moved)?,
+            | EditCmd::DuplicateClip { .. }
+            | EditCmd::DuplicateAsLayer { .. } => self.apply_placement(cmd, &mut out, &mut moved)?,
             EditCmd::UpdateClip { .. }
             | EditCmd::SetAnimation { .. }
             | EditCmd::SetTransition { .. }
@@ -1528,6 +1535,7 @@ impl Project {
         }
         self.tidy();
         self.clamp_timing_windows();
+        self.version = self.format();
         Ok(out)
     }
 
@@ -2222,6 +2230,32 @@ impl Project {
                 }
                 self.tracks[target].clips.push(copy);
             }
+            EditCmd::DuplicateAsLayer { clip_ids } => {
+                let mut groups: Vec<(String, Vec<Clip>)> = Vec::new();
+                for id in &clip_ids {
+                    let (ti, ci) = self.find_clip(id).ok_or_else(|| anyhow!("Unknown clip"))?;
+                    ensure!(
+                        self.tracks[ti].kind == TrackKind::Video,
+                        "Only clips on video tracks duplicate as a layer"
+                    );
+                    let original = self.tracks[ti].clips[ci].clone();
+                    let mut copy = Clip { id: new_id(), transition_in: None, layer: true, ..original };
+                    if let ClipContent::Media { volume, .. } = &mut copy.content {
+                        *volume = 0.0;
+                    }
+                    let track = &self.tracks[ti].id;
+                    match groups.iter_mut().find(|g| &g.0 == track) {
+                        Some(group) => group.1.push(copy),
+                        None => groups.push((track.clone(), vec![copy])),
+                    }
+                }
+                for (track_id, copies) in groups {
+                    let ti = self.track_index(&track_id).ok_or_else(|| anyhow!("Unknown track"))?;
+                    let layer = self.insert_track(ti + 1, TrackKind::Video, false);
+                    out.select.extend(copies.iter().map(|c| c.id.clone()));
+                    self.tracks[layer].clips.extend(copies);
+                }
+            }
             _ => unreachable!("command dispatched to the wrong edit group"),
         }
         Ok(())
@@ -2634,10 +2668,7 @@ impl Project {
                 );
                 self.script = if text.trim().is_empty() { String::new() } else { text };
             }
-            EditCmd::LinkTracks { linked } => {
-                self.unlinked = !linked;
-                self.version = self.format();
-            }
+            EditCmd::LinkTracks { linked } => self.unlinked = !linked,
             _ => unreachable!("command dispatched to the wrong edit group"),
         }
         Ok(())
@@ -4080,6 +4111,91 @@ mod tests {
         let sound_start = p.find_clip(&sound).map(|(ti, ci)| p.tracks[ti].clips[ci].start_us).unwrap();
         assert_eq!((p.tracks[0].clips[0].duration_us, sound_start), (3_000_000, 0));
         assert_eq!((starts(&p), end_start(&p)), ([14_000_000, 0], 19_000_000));
+    }
+
+    #[test]
+    fn duplicate_as_layer_copies_clips_onto_a_new_track_right_above_their_own() {
+        let mut p = project();
+        let add = |p: &mut Project, cmd| p.apply(cmd).unwrap().select[0].clone();
+        let first = add(&mut p, EditCmd::AddClip { asset_id: "a".into(), start_us: None, track_id: None });
+        let second = add(&mut p, EditCmd::AddClip { asset_id: "b".into(), start_us: None, track_id: None });
+        let pip_cmd = EditCmd::AddPictureInPicture { asset_id: "b".into(), start_us: 1_000_000, duration_us: None };
+        let pip = add(&mut p, pip_cmd);
+        let style: TextStyle =
+            serde_json::from_value(serde_json::json!({"fontSize": 60.0, "color": "#ffffff"})).unwrap();
+        let title = add(&mut p, EditCmd::AddText { start_us: 0, text: "Hi".into(), style });
+        let before = p.clone();
+        assert!(p.apply(EditCmd::DuplicateAsLayer { clip_ids: vec![first.clone(), title] }).is_err());
+        assert_eq!(p, before);
+
+        let out = p.apply(EditCmd::DuplicateAsLayer { clip_ids: vec![pip, first.clone(), second] }).unwrap();
+        let silent = |clip: &Clip| {
+            let mut clip = Clip { layer: true, ..clip.clone() };
+            if let ClipContent::Media { volume, .. } = &mut clip.content {
+                *volume = 0.0;
+            }
+            clip
+        };
+        let copies = |track: &Track, originals: &[Clip]| {
+            track.clips.len() == originals.len()
+                && track.clips.iter().zip(originals).all(|(copy, original)| {
+                    let copy = Clip { id: original.id.clone(), ..copy.clone() };
+                    copy != *original && copy == silent(original)
+                })
+        };
+        assert_eq!(p.tracks.len(), 5);
+        assert_eq!(
+            [&p.tracks[0], &p.tracks[2], &p.tracks[4]],
+            [&before.tracks[0], &before.tracks[1], &before.tracks[2]]
+        );
+        assert!(copies(&p.tracks[1], &before.tracks[0].clips) && copies(&p.tracks[3], &before.tracks[1].clips));
+        assert!([1, 3].iter().all(|&i| p.tracks[i].kind == TrackKind::Video));
+        let selected: Vec<&String> = [3, 1].iter().flat_map(|&i| p.tracks[i].clips.iter().map(|c| &c.id)).collect();
+        assert_eq!(out.select.iter().collect::<Vec<_>>(), selected);
+        // A layout replaces the clip's Stack copy, never a layer the user made of it, and leaves the layers as they are:
+        // it never places them, and refuses when only layers are chosen.
+        assert!(crate::layout::stack_copies(&p, std::slice::from_ref(&first)).is_empty());
+        p.apply(EditCmd::SetLayout {
+            width: 1080,
+            height: 1920,
+            clip_ids: Some(vec![first.clone()]),
+            layout: Layout::Stack,
+        })
+        .unwrap();
+        let stack = crate::layout::stack_copies(&p, std::slice::from_ref(&first));
+        let layer = add(&mut p, EditCmd::DuplicateAsLayer { clip_ids: vec![first.clone()] });
+        assert_eq!(crate::layout::stack_copies(&p, std::slice::from_ref(&first)), stack);
+        assert!(crate::layout::targets(&p, None).unwrap().iter().all(|(c, _)| !c.layer));
+        let laid = p.clone();
+        let only_layer =
+            EditCmd::SetLayout { width: 1080, height: 1920, clip_ids: Some(vec![layer]), layout: Layout::Stack };
+        assert!(p.apply(only_layer).unwrap_err().to_string().contains("A layout leaves layer copies as they are"));
+        assert_eq!(p, laid);
+        let shape_cmd = EditCmd::AddShape {
+            start_us: 0,
+            duration_us: None,
+            kind: ShapeKind::Rectangle,
+            style: None,
+            transform: None,
+        };
+        let shape = add(&mut p, shape_cmd);
+        let shape_layer = add(&mut p, EditCmd::DuplicateAsLayer { clip_ids: vec![shape] });
+        let fade = EditCmd::SetLayout {
+            width: 1080,
+            height: 1920,
+            clip_ids: Some(vec![shape_layer, first.clone()]),
+            layout: Layout::Fade,
+        };
+        p.apply(fade).unwrap();
+
+        // Layer copies need format 3, which Nuzky 0.1.15 does not open, so it never saves them without the mark.
+        let saved = serde_json::to_vec(&crate::format::Saved::new(&p)).unwrap();
+        let opened = crate::format::read(&saved).unwrap();
+        assert_eq!((opened.version, opened.project.version, opened.newer()), (3, 3, false));
+        let layers: Vec<String> =
+            p.tracks.iter().flat_map(|t| &t.clips).filter(|c| c.layer).map(|c| c.id.clone()).collect();
+        p.apply(EditCmd::DeleteClips { clip_ids: layers }).unwrap();
+        assert_eq!(p.version, 1);
     }
 
     /// A batch names each clip it left alone once, however many of its edits left it alone: 200 motions over clips
