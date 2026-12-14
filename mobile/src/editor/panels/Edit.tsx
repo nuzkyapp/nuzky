@@ -246,7 +246,7 @@ export function SelectionBar({
   );
   if (liquidGlass) {
     return (
-      <Glass radius={30} fill style={[styles.floating, { bottom: Math.max(insets.bottom - 8, 12) }]}>
+      <Glass radius={30} tint={`${color.panel}f2`} fill style={[styles.floating, { bottom: Math.max(insets.bottom - 8, 12) }]}>
         {content}
       </Glass>
     );

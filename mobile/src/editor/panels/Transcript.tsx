@@ -248,7 +248,7 @@ export function TranscriptTool({ project }: { project: Project }) {
                   onAccessibilityAction={() => correct(i)}
                   onPress={() => tap(i)}
                   onLongPress={() => correct(i)}
-                  style={[styles.word, isPicked(i) && styles.wordPicked, current && styles.wordNow]}>
+                  style={[styles.word, current && styles.wordNow, isPicked(i) && (current ? styles.wordPickedNow : styles.wordPicked)]}>
                   <Text style={[styles.wordText, { color: current ? '#000' : word.startUs < tUs ? color.fg : color.muted }]}>
                     {word.text}
                   </Text>
@@ -326,9 +326,10 @@ const styles = StyleSheet.create({
   loading: { marginTop: 24 },
   empty: { color: color.muted, fontFamily: font.regular, fontSize: 13 },
   words: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: 5, rowGap: 6, paddingBottom: 120 },
-  word: { borderRadius: 3, paddingHorizontal: 2 },
-  wordPicked: { backgroundColor: '#2997ff33' },
-  wordNow: { backgroundColor: color.accent, borderRadius: 4, paddingHorizontal: 3 },
+  word: { borderRadius: 4, borderWidth: 1.5, borderColor: 'transparent', paddingHorizontal: 2 },
+  wordPicked: { backgroundColor: '#2997ff33', borderColor: color.accent },
+  wordPickedNow: { borderColor: color.fg },
+  wordNow: { backgroundColor: color.accent },
   wordText: { fontFamily: font.regular, fontSize: 17, lineHeight: 24 },
   pauseLine: { width: '100%', flexDirection: 'row' },
   pause: {
