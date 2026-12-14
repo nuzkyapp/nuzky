@@ -47,3 +47,5 @@ yarn-error.*
 # built by scripts/android/build-engine.sh
 /modules/nuzky-engine/android/src/main/jniLibs
 /modules/nuzky-engine/android/licenses
+/modules/nuzky-engine/android/build
+/modules/nuzky-engine/android/.cxx

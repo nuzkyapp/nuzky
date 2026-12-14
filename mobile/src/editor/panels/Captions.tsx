@@ -2,9 +2,10 @@ import { Image } from 'expo-image';
 import { useRouter } from 'expo-router';
 import { ChevronRight, Type } from 'lucide-react-native';
 import { useEffect, useEffectEvent, useState, type ReactNode } from 'react';
-import { ActionSheetIOS, Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { create } from 'zustand';
 
+import { prompt, showActionSheet } from '../../ActionSheet';
 import { DownloadProgress, useSpeechDownload } from '../../components/SpeechDownload';
 import { call, edit, latestJob, message, startJob, useEngine } from '../../engine';
 import { choiceLabel, downloadSpeech, refreshModels, useModels } from '../../models';
@@ -167,7 +168,7 @@ export const CAPTION_TOOLS: ItemTool[] = [
     run: ({ clip }) =>
       new Promise<void>((resolve, reject) => {
         const text = clip.content.type === 'text' ? clip.content.text : '';
-        Alert.prompt(
+        prompt(
           'Edit caption',
           undefined,
           [
@@ -182,7 +183,6 @@ export const CAPTION_TOOLS: ItemTool[] = [
               },
             },
           ],
-          'plain-text',
           text,
         );
       }),
@@ -269,7 +269,7 @@ export function CaptionsTool({ project }: { project: Project }) {
   const scale = transform?.scale ?? 1;
   const size = SIZES.reduce((a, b) => (Math.abs(b.scale - scale) < Math.abs(a.scale - scale) ? b : a));
   const chooseSize = () =>
-    ActionSheetIOS.showActionSheetWithOptions(
+    showActionSheet(
       { title: 'Size', options: [...SIZES.map((s) => s.label), 'Cancel'], cancelButtonIndex: SIZES.length, userInterfaceStyle: 'dark' },
       (i) => SIZES[i] && place({ scale: SIZES[i].scale }),
     );

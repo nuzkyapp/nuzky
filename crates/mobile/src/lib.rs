@@ -51,6 +51,30 @@ pub extern "C" fn nz_listen(listener: Listener) {
     *LISTENER.lock().unwrap() = Some(listener);
 }
 
+/// Android calls this when the app loads the engine. FFmpeg's MediaCodec encoder reaches the codec through Java, so
+/// it needs the app's virtual machine.
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+pub extern "C" fn JNI_OnLoad(vm: *mut std::ffi::c_void, _: *mut std::ffi::c_void) -> i32 {
+    unsafe extern "C" {
+        fn av_jni_set_java_vm(vm: *mut std::ffi::c_void, log: *mut std::ffi::c_void) -> i32;
+    }
+    unsafe { av_jni_set_java_vm(vm, std::ptr::null_mut()) };
+    0x0001_0006
+}
+
+/// The shell names the app's virtual machine and a global reference to its context once, before playback; the sound
+/// output reaches Android's audio through them.
+///
+/// # Safety
+/// `vm` is the app's virtual machine and `context` a global reference that lives as long as the process.
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nz_android_context(vm: *mut std::ffi::c_void, context: *mut std::ffi::c_void) {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| unsafe { ndk_context::initialize_android_context(vm, context) });
+}
+
 /// # Safety
 /// `method` and `args` are NUL-terminated UTF-8; the answer is freed with `nz_free`.
 #[unsafe(no_mangle)]

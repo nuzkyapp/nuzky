@@ -3929,6 +3929,7 @@ dependencies = [
  "anyhow",
  "libc",
  "log",
+ "ndk-context",
  "nuzky-agent",
  "nuzky-analysis",
  "nuzky-chatgpt",

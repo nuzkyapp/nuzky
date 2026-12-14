@@ -24,3 +24,6 @@ serde_json.workspace = true
 log.workspace = true
 png = "0.18.1"
 libc = "0.2.190"
+
+[target.'cfg(target_os = "android")'.dependencies]
+ndk-context = "0.1.1"

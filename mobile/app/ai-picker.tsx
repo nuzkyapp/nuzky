@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { ActionSheetIOS, Alert, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { showActionSheet } from '../src/ActionSheet';
 import { CLAUDE_DEFAULT, isClaude, loadModels, loadStatus, modelName, planReady, signIn, signOut, useAi } from '../src/ai';
 import { message } from '../src/engine';
 import { setSettings, useOnline, useSettings } from '../src/settings';
@@ -66,13 +67,7 @@ export default function AiPicker() {
     if (!choices.length) return;
     const labels = choices.map((m) => m.displayName);
     const pick = (i: number) => i < choices.length && setSettings({ aiModel: choices[i].slug });
-    if (Platform.OS === 'ios')
-      ActionSheetIOS.showActionSheetWithOptions({ options: [...labels, 'Cancel'], cancelButtonIndex: labels.length, title: 'Model' }, pick);
-    else
-      Alert.alert('Model', undefined, [
-        ...labels.map((text, i) => ({ text, onPress: () => pick(i) })),
-        { text: 'Cancel', style: 'cancel' },
-      ]);
+    showActionSheet({ options: [...labels, 'Cancel'], cancelButtonIndex: labels.length, title: 'Model' }, pick);
   };
 
   const chatGptDetail =

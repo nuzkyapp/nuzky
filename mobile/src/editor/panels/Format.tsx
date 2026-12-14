@@ -1,8 +1,9 @@
 import { ChevronRight, ScanFace } from 'lucide-react-native';
 import { useRef } from 'react';
-import { ActionSheetIOS, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { create } from 'zustand';
 
+import { showActionSheet } from '../../ActionSheet';
 import { call, edit, latestJob, message, runJob, undo, useEngine } from '../../engine';
 import { allowVision } from '../../models';
 import { useOnline } from '../../settings';
@@ -108,7 +109,7 @@ export function FormatTool({ project }: { project: Project }) {
   };
 
   const emptySpace = () =>
-    ActionSheetIOS.showActionSheetWithOptions(
+    showActionSheet(
       { title: 'Empty space', options: ['Blur', 'Black', 'Cancel'], cancelButtonIndex: 2, userInterfaceStyle: 'dark' },
       (index) => {
         if (index === 2 || (index === 0) === blur) return;

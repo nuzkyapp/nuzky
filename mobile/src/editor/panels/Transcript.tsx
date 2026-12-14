@@ -1,7 +1,8 @@
 import { Check, ChevronDown, Pause, PenLine, Scissors, Sparkles, type LucideIcon } from 'lucide-react-native';
 import { useEffect, useState } from 'react';
-import { ActionSheetIOS, ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
+import { prompt, showActionSheet } from '../../ActionSheet';
 import { acceptSnapshot, call, message, useEngine } from '../../engine';
 import { color, font, time } from '../../theme';
 import type { Clip, Project, Snapshot } from '../../types';
@@ -121,7 +122,7 @@ export function TranscriptTool({ project }: { project: Project }) {
     if (!view || busy) return;
     if (lock) return useEngine.setState({ error: lock });
     const shown = view.words[i].text;
-    Alert.prompt(
+    prompt(
       'Correct the word',
       'It changes in the captions that show it too.',
       [
@@ -135,13 +136,12 @@ export function TranscriptTool({ project }: { project: Project }) {
           },
         },
       ],
-      'plain-text',
       shown,
     );
   };
 
   const choosePause = () =>
-    ActionSheetIOS.showActionSheetWithOptions(
+    showActionSheet(
       {
         title: 'Show pauses longer than',
         options: [...PAUSES.map(seconds), 'Cancel'],

@@ -11,6 +11,7 @@ import { StatusBar } from 'expo-status-bar';
 import { useEffect } from 'react';
 import { AppState, Text, View } from 'react-native';
 
+import { ActionSheetHost } from '../src/ActionSheet';
 import { call, message, startEngine, useEngine } from '../src/engine';
 import { color, font, liquidGlass } from '../src/theme';
 
@@ -48,6 +49,7 @@ export default function Root() {
         <Stack.Screen name="ai-picker" options={fitted} />
         <Stack.Screen name="claude-key" options={fitted} />
       </Stack>
+      <ActionSheetHost />
     </>
   );
 }

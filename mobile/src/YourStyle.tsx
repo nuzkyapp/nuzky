@@ -14,9 +14,10 @@ import {
   type LucideIcon,
 } from 'lucide-react-native';
 import { useCallback } from 'react';
-import { ActionSheetIOS, Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
+import { prompt, showActionSheet } from './ActionSheet';
 import { message } from './engine';
 import { changeStyle, loadStyle, useStyle } from './style';
 import { color, font } from './theme';
@@ -66,11 +67,11 @@ export function YourStyle({ bottom, onTalk }: { bottom: number; onTalk?: () => v
         onPress: (text?: string) => text?.trim() && act({ type: 'setOwn', index, text: text.trim(), was }),
       },
     ];
-    Alert.prompt(index === null ? 'Add a rule' : 'Your rule', 'Tell the AI what to do or not to do.', buttons, 'plain-text', was ?? '');
+    prompt(index === null ? 'Add a rule' : 'Your rule', 'Tell the AI what to do or not to do.', buttons, was ?? '');
   };
 
   const removeRule = (title: string, summary: string) =>
-    ActionSheetIOS.showActionSheetWithOptions(
+    showActionSheet(
       {
         title: summary,
         options: ['Remove from my style', 'Cancel'],

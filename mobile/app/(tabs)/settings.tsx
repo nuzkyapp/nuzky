@@ -1,9 +1,10 @@
 import { useFocusEffect, useRouter } from 'expo-router';
 import { Captions, Compass, Film, HardDrive, Images, Info, ScanFace, Sparkles, WifiOff } from 'lucide-react-native';
 import { useCallback, useState } from 'react';
-import { ActionSheetIOS, Alert, Platform, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Alert, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { showActionSheet } from '../../src/ActionSheet';
 import { aiReady, loadStatus, providerName, useAi } from '../../src/ai';
 import { VisionStopped, useVisionDownload } from '../../src/components/VisionDownload';
 import { call, message, openProject, useEngine } from '../../src/engine';
@@ -46,13 +47,7 @@ export default function Settings() {
   const chooseQuality = () => {
     const labels = QUALITIES.map(quality);
     const pick = (i: number) => i < QUALITIES.length && setSettings({ exportResolution: QUALITIES[i] });
-    if (Platform.OS === 'ios')
-      ActionSheetIOS.showActionSheetWithOptions({ options: [...labels, 'Cancel'], cancelButtonIndex: labels.length }, pick);
-    else
-      Alert.alert('Default quality', undefined, [
-        ...labels.map((text, i) => ({ text, onPress: () => pick(i) })),
-        { text: 'Cancel', style: 'cancel' },
-      ]);
+    showActionSheet({ options: [...labels, 'Cancel'], cancelButtonIndex: labels.length }, pick);
   };
 
   const clearCache = () =>

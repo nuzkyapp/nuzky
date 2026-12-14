@@ -4,9 +4,10 @@ import { Album, Asset, AssetField, MediaType, Query, requestPermissionsAsync, ty
 import { useRouter } from 'expo-router';
 import { ImageOff, Images, RectangleHorizontal, RectangleVertical, Square, X } from 'lucide-react-native';
 import { useCallback, useEffect, useState } from 'react';
-import { ActionSheetIOS, ActivityIndicator, FlatList, Linking, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { ActivityIndicator, FlatList, Linking, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { showActionSheet } from '../src/ActionSheet';
 import { Notice } from '../src/components/Notice';
 import { createProject, localPath, message, useEngine } from '../src/engine';
 import { Glass } from '../src/Glass';
@@ -75,7 +76,7 @@ export default function NewProject() {
   const chooseAlbum = async () => {
     const albums = await Album.getAll();
     const titles = await Promise.all(albums.map((a) => a.getTitle()));
-    ActionSheetIOS.showActionSheetWithOptions(
+    showActionSheet(
       { options: ['All photos', ...titles, 'Cancel'], cancelButtonIndex: titles.length + 1, userInterfaceStyle: 'dark' },
       (i) => {
         if (i === 0) setAlbum(null);

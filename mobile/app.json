@@ -64,6 +64,12 @@
         {
           "ios": {
             "deploymentTarget": "17.0"
+          },
+          "android": {
+            "minSdkVersion": 26,
+            "buildArchs": [
+              "arm64-v8a"
+            ]
           }
         }
       ],
@@ -71,7 +77,11 @@
         "expo-media-library",
         {
           "savePhotosPermission": "Nuzky saves the videos you export to Photos.",
-          "photosPermission": "Nuzky opens the videos you choose to edit them."
+          "photosPermission": "Nuzky opens the videos you choose to edit them.",
+          "granularPermissions": [
+            "photo",
+            "video"
+          ]
         }
       ],
       [
@@ -87,7 +97,17 @@
     "scheme": "nuzky",
     "android": {
       "package": "com.tomasmach.nuzky",
-      "versionCode": 1
+      "versionCode": 1,
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#0C0C0C"
+      },
+      "blockedPermissions": [
+        "android.permission.RECORD_AUDIO",
+        "android.permission.CAMERA",
+        "android.permission.SYSTEM_ALERT_WINDOW",
+        "android.permission.ACCESS_MEDIA_LOCATION"
+      ]
     },
     "experiments": {
       "typedRoutes": false
