@@ -184,7 +184,7 @@ export async function exportReels(reels: Reel[], onProgress: (index: number, pro
     if (job.error)
       return job.cancelled ? null : job.error.startsWith('NO_SPACE') ? 'The phone is out of space for this reel.' : message(job.error);
     if (toAlbum) {
-      await Asset.create(`file://${out}`);
+      await Asset.create(encodeURI(`file://${out}`));
       new File(`file://${out}`).delete();
     } else await Share.share({ url: `file://${out}` });
   }

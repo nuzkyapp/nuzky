@@ -41,7 +41,7 @@ export async function saveToPhotos(path: string): Promise<string | undefined> {
   if (!useSettings.getState().saveToAlbum) return undefined;
   const permission = await requestPermissionsAsync(true);
   if (!permission.granted) throw new Error('PHOTOS');
-  return (await Asset.create(`file://${path}`)).id;
+  return (await Asset.create(encodeURI(`file://${path}`))).id;
 }
 
 const size = (bytes: number) =>
