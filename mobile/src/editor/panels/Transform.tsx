@@ -241,6 +241,9 @@ const guidesOf = (q: Pt[], a: 0 | 1, size: number) => {
   return [0, size / 2, size].filter((line) => features.some((f) => Math.abs(f - line) < 0.5));
 };
 
+/** The latest place a gesture asked for, saved for the clip and time the gesture began on. */
+type Pending = { clipId: string; tUs: number; key: string; transform: Transform };
+
 type Gesture = {
   clipId: string;
   tUs: number;
@@ -288,17 +291,17 @@ export function LayerGestures({ project, item, box }: { project: Project; item: 
   const now = useRef({ shown, corners, clip, lock, k, ox, oy, cw, ch });
   now.current = { shown, corners, clip, lock, k, ox, oy, cw, ch };
   const gesture = useRef<Gesture | null>(null);
-  const queue = useRef<{ busy: boolean; next: Transform | null; drained: (() => void)[] }>({ busy: false, next: null, drained: [] });
+  const queue = useRef<{ busy: boolean; next: Pending | null; drained: (() => void)[] }>({ busy: false, next: null, drained: [] });
 
   const send = () => {
     const q = queue.current;
-    const g = gesture.current;
     if (q.busy) return;
-    if (!q.next || !g) return q.drained.splice(0).forEach((f) => f());
-    const { x, y, scale, rotation } = q.next;
+    if (!q.next) return q.drained.splice(0).forEach((f) => f());
+    const { clipId, tUs, key, transform } = q.next;
+    const { x, y, scale, rotation } = transform;
     q.next = null;
     q.busy = true;
-    setTransform(g.clipId, g.tUs, { x, y, scale, rotation }, g.key)
+    setTransform(clipId, tUs, { x, y, scale, rotation }, key)
       .catch(fail)
       .finally(() => {
         q.busy = false;
@@ -377,7 +380,7 @@ export function LayerGestures({ project, item, box }: { project: Project; item: 
     };
     g.live = shifted;
     setLive({ corners: shifted, guides });
-    queue.current.next = g.now;
+    queue.current.next = { clipId: g.clipId, tUs: g.tUs, key: g.key, transform: g.now };
     send();
   };
 

@@ -88,6 +88,8 @@ pub fn claude_set_key(key: &str) -> Result<Value> {
         "That isn't an Anthropic API key. It starts with sk-ant-."
     );
     check_claude_key(ANTHROPIC_API, key).map_err(anyhow::Error::msg)?;
+    // A conversation begun with another key stays with it: what it holds is not sent again under this one.
+    stop_all();
     Vault::Keychain.save(CLAUDE_KEY, &key)?;
     claude_status()
 }

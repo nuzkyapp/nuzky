@@ -193,28 +193,12 @@ function CutOutPanel({ item }: { project: Project; item: Item }) {
   );
 }
 
-type Layout = 'fill' | 'pictureInPicture' | 'sideBySide' | 'topAndBottom';
+type Layout = 'fill' | 'pictureInPicture';
 
 /** The cells of each layout as the engine's split screens lay them out: left, top, right and bottom in 0..1. */
 const LAYOUTS: { id: Layout; label: string; cells: number[][] }[] = [
   { id: 'fill', label: 'Full', cells: [[0, 0, 1, 1]] },
   { id: 'pictureInPicture', label: 'Corner', cells: [[0.55, 0.06, 0.94, 0.34]] },
-  {
-    id: 'sideBySide',
-    label: 'Side by side',
-    cells: [
-      [0, 0, 0.5, 1],
-      [0.5, 0, 1, 1],
-    ],
-  },
-  {
-    id: 'topAndBottom',
-    label: 'Stacked',
-    cells: [
-      [0, 0, 1, 0.5],
-      [0, 0.5, 1, 1],
-    ],
-  },
 ];
 
 /** The video and image clips on the nearest video track below the overlay that play while it does. */
@@ -233,11 +217,8 @@ function clipsUnder(project: Project, { track, clip }: Item) {
   return [];
 }
 
-/**
- * The overlay over the whole frame, in the corner over the video, or beside or above the clips under it. The corner
- * keeps the video under it as it was, so a camera move on the talking head stays; side by side and stacked fit each
- * clip under the overlay into the other half, as the desktop's split screen does.
- */
+/** The overlay over the whole frame, or in the corner over the video, which keeps the video under it as it was, so a
+ * camera move on the talking head stays. */
 function layoutEdits(project: Project, item: Item, layout: Layout): object[] {
   const content = media(item.clip)!;
   const asset = project.assets.find((a) => a.id === content.assetId);
@@ -254,9 +235,7 @@ function layoutEdits(project: Project, item: Item, layout: Layout): object[] {
     const keys = item.clip.keyframes.length > 0 ? [{ type: 'setKeyframes', clipId: item.clip.id, keyframes: [] }] : [];
     return [{ type: 'updateClip', clipId: item.clip.id, transform }, ...keys];
   }
-  const under = clipsUnder(project, item);
-  if (layout !== 'pictureInPicture') return under.map((u) => ({ type: 'splitScreen', clipIds: [item.clip.id, u.id], layout }));
-  const [first] = under;
+  const [first] = clipsUnder(project, item);
   const kept = media(first)!;
   return [
     { type: 'splitScreen', clipIds: [item.clip.id, first.id], layout },
@@ -285,8 +264,7 @@ function placedBy(project: Project, item: Item, layout: Layout): Placed | null {
     const [right, top] = ch >= cw * 1.7 ? [cw - (cw * 180) / 1080, (ch * 250) / 1920] : [cw - margin, margin];
     return { x: (right - (w * scale) / 2) / cw - 0.5, y: (top + (h * scale) / 2) / ch - 0.5, scale };
   }
-  const [l, t, r, b] = LAYOUTS.find((x) => x.id === layout)!.cells[0];
-  return { x: (l + r) / 2 - 0.5, y: (t + b) / 2 - 0.5, scale: Math.max(((r - l) * cw) / w, ((b - t) * ch) / h) };
+  return null;
 }
 
 /** The layout the overlay is in now, or null when it was placed by hand. */

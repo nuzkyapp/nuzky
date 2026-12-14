@@ -2,7 +2,7 @@ import { Image } from 'expo-image';
 import { useRouter } from 'expo-router';
 import { ChevronRight, Type } from 'lucide-react-native';
 import { useEffect, useEffectEvent, useState, type ReactNode } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 import { create } from 'zustand';
 
 import { prompt, showActionSheet } from '../../ActionSheet';
@@ -274,17 +274,22 @@ export function CaptionsTool({ project }: { project: Project }) {
       (i) => SIZES[i] && place({ scale: SIZES[i].scale }),
     );
   const highlight = presets?.find((p) => p.name === current)?.style.highlight ?? '#ffe14d';
-  const regroup = (maxWords: number) =>
-    style &&
-    first &&
-    makeCaptions(
-      {
-        preset: current ?? pending,
-        look: { name: 'Custom', style, animIn: first.animIn ?? null, animOut: first.animOut ?? null },
-        maxWords,
-      },
-      cellular,
-    ).catch(fail);
+  const regroup = (maxWords: number) => {
+    if (!style || !first || maxWords === (most <= 3 ? most : 0)) return;
+    const again = () =>
+      makeCaptions(
+        {
+          preset: current ?? pending,
+          look: { name: 'Custom', style, animIn: first.animIn ?? null, animOut: first.animOut ?? null },
+          maxWords,
+        },
+        cellular,
+      ).catch(fail);
+    Alert.alert('Make the captions again?', 'Captions you changed by hand go back to what was said.', [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Make again', onPress: again },
+    ]);
+  };
   const modelValue = `${choiceLabel(settings.speechModel)}${settings.exactTiming ? ' · word timing' : ''}`;
   const detail = track ? [languageName(captionsJob?.result?.language), `${words} words`].filter(Boolean).join(' · ') : undefined;
 

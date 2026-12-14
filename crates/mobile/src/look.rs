@@ -48,8 +48,18 @@ pub fn add_font(path: &Path, name: Option<&str>) -> Result<Value> {
     anyhow::ensure!(!families.is_empty(), "That file isn't a font Nuzky can draw. Choose an OTF or TTF file.");
     let dir = nuzky_session::store::data_dir().join("fonts");
     std::fs::create_dir_all(&dir)?;
-    let name = name.map(Path::new).and_then(Path::file_name).or(path.file_name()).context("The font has no name")?;
-    std::fs::write(dir.join(name), data)?;
+    let name =
+        Path::new(name.map(Path::new).and_then(Path::file_name).or(path.file_name()).context("The font has no name")?);
+    let (stem, ext) = (
+        name.file_stem().unwrap_or_default().to_string_lossy(),
+        name.extension().unwrap_or_default().to_string_lossy(),
+    );
+    // Another font kept under the same name, as fonts named Regular.ttf are, stays: this one takes a free name.
+    let target = (1..)
+        .map(|n| if n == 1 { dir.join(name) } else { dir.join(format!("{stem}-{n}.{ext}")) })
+        .find(|p| std::fs::read(p).map_or(true, |kept| kept == data))
+        .context("No free name for the font")?;
+    std::fs::write(target, data)?;
     *TEXT.lock().unwrap() = None;
     Ok(json!(families))
 }
