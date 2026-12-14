@@ -306,6 +306,9 @@ pub fn picture(project: &Project, clip: &Clip, t_us: i64, scale: f32) -> Option<
     let (key, laid) = laid_in(&mut state, project, parts, &cues);
     let laid = laid.as_ref().as_ref().ok()?;
     let picture_key = (key ^ shown, draw::signature(laid, t), scale.to_bits());
+    if let Some(image) = state.pictures.get(&picture_key) {
+        return Some(image.clone());
+    }
     let State { fonts, texts, .. } = &mut *state;
     let px = laid.u_px * scale;
     let mut painter = draw::Painter { laid, key, fonts, cache: texts, px, images: &images };

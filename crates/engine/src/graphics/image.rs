@@ -10,10 +10,13 @@ use crate::model::{Asset, AssetKind, Project};
 
 /// The most pixels a picture is decoded with; a larger file is scaled down to it.
 const MAX_PIXELS: u64 = 12 << 20;
-/// The decoded pictures kept at once, their halved copies included; the pictures of the scene being drawn stay
-/// whatever they take.
+/// The decoded pictures kept at once, their halved copies included; the pictures of the scene being drawn and the
+/// ones drawn just before it stay whatever they take.
 const MAX_CACHE_BYTES: usize = 256 << 20;
 const MAX_CACHED: usize = 256;
+/// Pictures read within this many reads are on screen together, as those of two graphics over each other.
+const RECENT: u64 = 16;
+const MAX_FAILED: usize = 1024;
 /// The pictures one scene shows at most, so the scene being drawn never holds more than a bounded amount.
 pub const MAX_PICTURES: usize = 8;
 /// Halved copies stop at this long side.
@@ -32,11 +35,12 @@ impl Picture {
 
 #[derive(Default)]
 struct Cache {
-    /// By file version, with when it was last drawn; `None` for a file that cannot be decoded, so a missing file is
-    /// not read every frame.
-    pictures: HashMap<String, (Option<Arc<Picture>>, u64)>,
+    /// By file version, with when it was last drawn.
+    pictures: HashMap<String, (Arc<Picture>, u64)>,
     bytes: usize,
     clock: u64,
+    /// The file versions that cannot be decoded, so such a file is not read every frame and its graphic can say so.
+    failed: HashSet<String>,
 }
 
 static CACHE: LazyLock<Mutex<Cache>> = LazyLock::new(|| Mutex::new(Cache::default()));
@@ -84,7 +88,7 @@ pub fn load_all(project: &Project, versions: &BTreeMap<String, String>) -> HashM
 
 /// Whether the file of `asset` could not be decoded when a graphic last drew it.
 pub fn unreadable(asset: &Asset) -> bool {
-    cache().pictures.get(&crate::media::file_key(&asset.path)).is_some_and(|(picture, _)| picture.is_none())
+    cache().failed.contains(&crate::media::file_key(&asset.path))
 }
 
 fn load(asset: &Asset, version: &str, scene: &HashSet<&str>) -> Option<Arc<Picture>> {
@@ -94,34 +98,41 @@ fn load(asset: &Asset, version: &str, scene: &HashSet<&str>) -> Option<Arc<Pictu
         let now = cache.clock;
         if let Some((found, used)) = cache.pictures.get_mut(version) {
             *used = now;
-            return found.clone();
+            return Some(found.clone());
+        }
+        if cache.failed.contains(version) {
+            return None;
         }
     }
-    let decoded = match decode(asset) {
-        Ok(picture) => Some(Arc::new(picture)),
+    let decoded = decode(asset).map(Arc::new);
+    let mut cache = cache();
+    let picture = match decoded {
+        Ok(picture) => picture,
         Err(error) => {
             log::warn!("Cannot draw the picture {} in a graphic: {error:#}", asset.path);
-            None
+            if cache.failed.len() >= MAX_FAILED {
+                cache.failed.clear();
+            }
+            cache.failed.insert(version.to_owned());
+            return None;
         }
     };
-    let mut cache = cache();
-    let bytes = decoded.as_ref().map_or(0, |p| p.bytes());
-    // The pictures drawn longest ago go first, never one of the scene being drawn: it would be decoded again for
-    // the scene's next frame.
-    while cache.bytes + bytes > MAX_CACHE_BYTES || cache.pictures.len() >= MAX_CACHED {
-        let oldest =
-            cache.pictures.iter().filter(|(key, _)| !scene.contains(key.as_str())).min_by_key(|(_, kept)| kept.1);
-        let Some(key) = oldest.map(|(key, _)| key.clone()) else { break };
+    let now = cache.clock + 1;
+    cache.clock = now;
+    // The pictures drawn longest ago go first, never one of the scene being drawn or of a graphic drawn with it:
+    // it would be decoded again for the next frame.
+    while cache.bytes + picture.bytes() > MAX_CACHE_BYTES || cache.pictures.len() >= MAX_CACHED {
+        let old = cache.pictures.iter().filter(|(key, kept)| !scene.contains(key.as_str()) && kept.1 + RECENT < now);
+        let Some(key) = old.min_by_key(|(_, kept)| kept.1).map(|(key, _)| key.clone()) else { break };
         if let Some((gone, _)) = cache.pictures.remove(&key) {
-            cache.bytes -= gone.map_or(0, |p| p.bytes());
+            cache.bytes -= gone.bytes();
         }
     }
-    cache.clock += 1;
-    let now = cache.clock;
-    if cache.pictures.insert(version.to_owned(), (decoded.clone(), now)).is_none() {
-        cache.bytes += bytes;
+    match cache.pictures.insert(version.to_owned(), (picture.clone(), now)) {
+        Some((before, _)) => cache.bytes = cache.bytes - before.bytes() + picture.bytes(),
+        None => cache.bytes += picture.bytes(),
     }
-    decoded
+    Some(picture)
 }
 
 fn decode(asset: &Asset) -> anyhow::Result<Picture> {
