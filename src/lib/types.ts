@@ -2091,7 +2091,7 @@ export type SpeedPoint = {
 /**
  * How a split screen divides the picture.
  */
-export type SplitLayout = "sideBySide" | "topAndBottom" | "threeColumns" | "threeRows" | "oneOverTwo" | "grid";
+export type SplitLayout = "sideBySide" | "topAndBottom" | "threeColumns" | "threeRows" | "oneOverTwo" | "grid" | "pictureInPicture";
 
 export type StickerCatalog = {
   groups: Array<StickerGroup>,

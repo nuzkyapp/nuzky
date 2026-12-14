@@ -1,22 +1,9 @@
 import { useEffect, useRef } from "react";
 import { useShallow } from "zustand/react/shallow";
+import { pipBox } from "../../lib/presets";
 import { aiLocked, useAiLocked, useEditor } from "../../lib/store";
 import type { Canvas } from "../../lib/types";
 import { addDropResolver, type DropTarget } from "../panel/assets";
-
-/** The longer side of a picture in picture and its gap to the edges, as shares of the canvas's shorter side, as the engine places it. */
-const PIP_SIZE = 0.45;
-const PIP_MARGIN = 0.04;
-
-/** Where a picture in picture of a w × h picture lands on the canvas, in canvas pixels. */
-function pipBox(canvas: Canvas, w: number, h: number) {
-  const short = Math.min(canvas.width, canvas.height);
-  const long = PIP_SIZE * short;
-  const [bw, bh] = w >= h ? [long, (long * h) / w] : [(long * w) / h, long];
-  const right = canvas.safeArea?.right ?? canvas.width - PIP_MARGIN * short;
-  const top = canvas.safeArea?.top ?? PIP_MARGIN * short;
-  return { left: right - bw, top, width: bw, height: bh };
-}
 
 /**
  * Which part of the frame shown in `el` a point is over, by geometry, so it still answers once the drag has ended.

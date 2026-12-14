@@ -1,6 +1,6 @@
 import captionStyles from "../../assets/presets/captions.json";
 import textStyles from "../../assets/presets/texts.json";
-import type { Adjust, Animation, AnimationKind, CaptionPreset, Crop, KeywordPick, Shape, SplitLayout, TextPreset, TextShadow, TextStyle, Transform, TransitionKind } from "./types";
+import type { Adjust, Animation, AnimationKind, Canvas, CaptionPreset, Crop, KeywordPick, Shape, SplitLayout, TextPreset, TextShadow, TextStyle, Transform, TransitionKind } from "./types";
 
 /** Canvas formats at 1080p; `canvasSize` gives them at another resolution. */
 export const FORMATS = [
@@ -37,10 +37,29 @@ export function scaleStyle(style: TextStyle, k: number): TextStyle {
 export const DEFAULT_TRANSFORM: Transform = { x: 0, y: 0, scale: 1, rotation: 0, opacity: 1 };
 export const NO_CROP: Crop = { left: 0, top: 0, right: 0, bottom: 0 };
 export const NO_SHAPE: Shape = { radius: 0, borderWidth: 0, borderColor: "#ffffff", shadow: 0 };
-/** A split screen's layouts as the engine's `SplitLayout::cells` lays them out: each cell's left, top, right and bottom edge in 0..1 of the frame. */
-export const SPLIT_LAYOUTS: { layout: SplitLayout; label: string; cells: [number, number, number, number][] }[] = [
+/** The longer side of a picture in picture and its gap to the edges, as shares of the canvas's shorter side, as the engine places it. */
+const PIP_SIZE = 0.45;
+const PIP_MARGIN = 0.04;
+
+/** Where a picture in picture of a w × h picture lands on the canvas, in canvas pixels. */
+export function pipBox(canvas: Canvas, w: number, h: number) {
+  const short = Math.min(canvas.width, canvas.height);
+  const long = PIP_SIZE * short;
+  const [bw, bh] = w >= h ? [long, (long * h) / w] : [(long * w) / h, long];
+  const right = canvas.safeArea?.right ?? canvas.width - PIP_MARGIN * short;
+  const top = canvas.safeArea?.top ?? PIP_MARGIN * short;
+  return { left: right - bw, top, width: bw, height: bh };
+}
+
+/**
+ * A split screen's layouts as the engine's `SplitLayout::cells` lays them out: each cell's left, top, right and bottom edge in 0..1 of the frame.
+ * Picture in picture's part 1 goes in the corner window `pipBox` places, inside its whole-frame cell. `title` names a layout
+ * whose label is short for its tile.
+ */
+export const SPLIT_LAYOUTS: { layout: SplitLayout; label: string; title?: string; cells: [number, number, number, number][] }[] = [
   { layout: "sideBySide", label: "Side by side", cells: [[0, 0, 0.5, 1], [0.5, 0, 1, 1]] },
   { layout: "topAndBottom", label: "Stacked", cells: [[0, 0, 1, 0.5], [0, 0.5, 1, 1]] },
+  { layout: "pictureInPicture", label: "Corner", title: "Picture in picture", cells: [[0, 0, 1, 1], [0, 0, 1, 1]] },
   { layout: "threeColumns", label: "Columns", cells: [[0, 0, 1 / 3, 1], [1 / 3, 0, 2 / 3, 1], [2 / 3, 0, 1, 1]] },
   { layout: "threeRows", label: "Rows", cells: [[0, 0, 1, 1 / 3], [0, 1 / 3, 1, 2 / 3], [0, 2 / 3, 1, 1]] },
   { layout: "oneOverTwo", label: "One over two", cells: [[0, 0, 1, 0.5], [0, 0.5, 0.5, 1], [0.5, 0.5, 1, 1]] },

@@ -164,6 +164,10 @@ fn is_text(n: &LNode) -> bool {
     matches!(n.content, Content::Text { .. } | Content::Number(_))
 }
 
+fn is_image(n: &LNode) -> bool {
+    matches!(n.content, Content::Image(_))
+}
+
 fn is_plate(n: &LNode) -> bool {
     matches!(&n.content, Content::Container { bg: Some(bg), .. } if bg.fill.is_some_and(|f| f[3] > 0.0))
 }
@@ -558,27 +562,39 @@ impl Graphic<'_> {
             moments.iter().map(|t| captions_at(self.project, &caption_ids, self.time_us(*t), laid.u_px)).collect()
         };
         past_edges(&laid.root, (0.0, 0.0), &mut Vec::new(), 0, &mut |n, message| found("past_edge", n, 0.0, message));
+        let past_safe = |n: &LNode| {
+            let mut past: Option<(f64, f32, &str)> = None;
+            for (i, t) in moments.iter().enumerate() {
+                let Some(s) = seen[i][n.index] else { continue };
+                let (_, shown) = boxes(n, &s);
+                if s.opacity >= 0.5 && area(shown) > 0.0 {
+                    for (by, edge) in [
+                        (safe[0] - shown[0], "left"),
+                        (shown[2] - safe[2], "right"),
+                        (safe[1] - shown[1], "top"),
+                        (shown[3] - safe[3], "bottom"),
+                    ] {
+                        if by > SLACK && past.is_none_or(|p| by > p.1) {
+                            past = Some((past.map_or(*t, |p| p.0), by, edge));
+                        }
+                    }
+                }
+            }
+            past
+        };
         for n in all.iter().copied() {
             let top = most(n);
+            if is_image(n)
+                && let Some((at, by, edge)) = past_safe(n)
+            {
+                found("outside_safe_area", n, at, format!("reaches {by:.0} u past the {edge} edge of the safe area"));
+            }
             if is_text(n) {
-                let mut past: Option<(f64, f32, &str)> = None;
+                let past = past_safe(n);
                 let mut small: Option<(f64, f32)> = None;
                 let mut blurred: Option<(f64, f32)> = None;
                 for (i, t) in moments.iter().enumerate() {
                     let Some(s) = seen[i][n.index] else { continue };
-                    let (_, shown) = boxes(n, &s);
-                    if s.opacity >= 0.5 && area(shown) > 0.0 {
-                        for (by, edge) in [
-                            (safe[0] - shown[0], "left"),
-                            (shown[2] - safe[2], "right"),
-                            (safe[1] - shown[1], "top"),
-                            (shown[3] - safe[3], "bottom"),
-                        ] {
-                            if by > SLACK && past.is_none_or(|p| by > p.1) {
-                                past = Some((past.map_or(*t, |p| p.0), by, edge));
-                            }
-                        }
-                    }
                     if let Some((size, min)) = text_size(n)
                         && small.is_none()
                         && s.opacity >= 0.9 * top
@@ -731,7 +747,7 @@ impl Graphic<'_> {
             let shown: Vec<(&LNode, [f32; 4])> = all
                 .iter()
                 .copied()
-                .filter(|n| is_text(n) || is_plate(n))
+                .filter(|n| is_text(n) || is_plate(n) || is_image(n))
                 .filter_map(|n| seen[i][n.index].filter(|s| s.opacity >= 0.5).map(|s| (n, boxes(n, &s).1)))
                 .filter(|(_, b)| area(*b) > 0.0)
                 .collect();
@@ -1058,7 +1074,7 @@ const SOLID: f32 = 0.5;
 /// How opaque the node itself paints: a text or number whole, a plate or shape by its fill; an outline hides nothing.
 fn fill_alpha(n: &LNode) -> f32 {
     match &n.content {
-        Content::Text { .. } | Content::Number(_) => 1.0,
+        Content::Text { .. } | Content::Number(_) | Content::Image(_) => 1.0,
         Content::Container { bg: Some(shape), .. } | Content::Shape(shape) => shape.fill.map_or(0.0, |f| f[3]),
         _ => 0.0,
     }

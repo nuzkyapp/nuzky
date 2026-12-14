@@ -7,14 +7,15 @@ use std::sync::Arc;
 
 use kurbo::{BezPath, PathEl};
 use tiny_skia::{
-    BlendMode, Color, FillRule, FilterQuality, LineCap, LineJoin, Mask, Paint, Path, PathBuilder, Pixmap, PixmapPaint,
-    Point, Rect, Stroke, StrokeDash, Transform,
+    BlendMode, Color, FillRule, FilterQuality, LineCap, LineJoin, Mask, Paint, Path, PathBuilder, Pattern, Pixmap,
+    PixmapPaint, Point, Rect, Shader, SpreadMode, Stroke, StrokeDash, Transform,
 };
 
 use crate::graphics::anim::Dir;
 use crate::graphics::depth;
 use crate::graphics::grow::{self, Shift};
-use crate::graphics::layout::{Content, LNode, Laid, ShapeData};
+use crate::graphics::image::Picture;
+use crate::graphics::layout::{Blend, Content, ImageContent, LNode, Laid, ShapeData, rounded_rect};
 use crate::graphics::text::{Fonts, Run, Shadow, TextLayout, TextRaster, lay_out, raster};
 
 /// Room around the artboard that moves, shadows and overshoot may reach, in u.
@@ -139,6 +140,23 @@ fn margin(n: &LNode) -> f32 {
         Content::Shape(s) => s.stroke.map_or(0.0, |(_, w)| w / 2.0) + 2.0,
         Content::Container { bg, .. } => bg.as_ref().and_then(|b| b.stroke).map_or(0.0, |(_, w)| w / 2.0) + 2.0,
         Content::Pending(_) => 0.0,
+        Content::Image(img) => img.stroke.map_or(0.0, |(_, w)| w / 2.0) + 2.0,
+    }
+}
+
+fn blend_mode(blend: Blend) -> BlendMode {
+    match blend {
+        Blend::Normal => BlendMode::SourceOver,
+        Blend::Multiply => BlendMode::Multiply,
+        Blend::Screen => BlendMode::Screen,
+    }
+}
+
+/// How the node's own picture goes onto what is under it.
+fn node_blend(n: &LNode) -> BlendMode {
+    match &n.content {
+        Content::Shape(sd) => blend_mode(sd.blend),
+        _ => BlendMode::SourceOver,
     }
 }
 
@@ -234,6 +252,7 @@ fn paint(c: [f32; 4], op: f32) -> Paint<'static> {
 }
 
 fn draw_shape(sd: &ShapeData, trim: (f32, f32), world: Transform, op: f32, target: &mut Pixmap) {
+    let paint = |c: [f32; 4], op: f32| Paint { blend_mode: blend_mode(sd.blend), ..paint(c, op) };
     if let Some(fill) = sd.fill
         && let Some(p) = to_path(&sd.path)
     {
@@ -252,6 +271,28 @@ fn draw_shape(sd: &ShapeData, trim: (f32, f32), world: Transform, op: f32, targe
             };
             target.stroke_path(&p, &paint(c, op), &stroke, world, None);
         }
+    }
+}
+
+/// The picture's part the node shows, in its box of `w` by `h` u with its corners, from the halved copy nearest the
+/// size it is drawn at, so a picture zoomed in reads at the file's full resolution.
+fn draw_image(img: &ImageContent, pic: &Picture, (w, h): (f32, f32), world: Transform, op: f32, target: &mut Pixmap) {
+    let full = &pic.levels[0];
+    let (fw, fh) = (full.width() as f32, full.height() as f32);
+    let (sw, sh) = ((img.src[2] - img.src[0]) * fw, (img.src[3] - img.src[1]) * fh);
+    let px_per_u = (world.sx * world.sy - world.kx * world.ky).abs().sqrt();
+    let per_source = px_per_u * w / sw.max(1e-3);
+    let level =
+        if per_source >= 1.0 { 0 } else { ((1.0 / per_source).log2().floor() as usize).min(pic.levels.len() - 1) };
+    let lv = &pic.levels[level];
+    let (kx, ky) = (lv.width() as f32 / fw, lv.height() as f32 / fh);
+    let pattern_tf =
+        Transform::from_scale(w / sw / kx, h / sh / ky).pre_translate(-img.src[0] * fw * kx, -img.src[1] * fh * ky);
+    let quality = if per_source > 1.0 { FilterQuality::Bicubic } else { FilterQuality::Bilinear };
+    let shader: Shader = Pattern::new(lv.as_ref(), SpreadMode::Pad, quality, op.clamp(0.0, 1.0), pattern_tf);
+    let paint = Paint { shader, anti_alias: true, ..Default::default() };
+    if let Some(p) = to_path(&rounded_rect(w, h, img.radius)) {
+        target.fill_path(&p, &paint, FillRule::Winding, world, None);
     }
 }
 
@@ -274,6 +315,8 @@ pub struct Painter<'a> {
     pub cache: &'a mut TextCache,
     /// Picture pixels per u.
     pub px: f32,
+    /// The pictures of the image nodes that can be drawn, by asset id.
+    pub images: &'a HashMap<String, Arc<Picture>>,
 }
 
 impl Painter<'_> {
@@ -484,7 +527,7 @@ impl Painter<'_> {
             }
             layer.apply_mask(&mask);
         }
-        let paint = PixmapPaint { opacity: op, blend_mode: BlendMode::SourceOver, quality: FilterQuality::Nearest };
+        let paint = PixmapPaint { opacity: op, blend_mode: node_blend(n), quality: FilterQuality::Nearest };
         target.draw_pixmap(bx, by, layer.as_ref(), &paint, Transform::identity(), None);
     }
 
@@ -520,6 +563,17 @@ impl Painter<'_> {
             }
             Content::Shape(sd) => draw_shape(sd, n.motion.trim(t), world, op, target),
             Content::Pending(_) => {}
+            Content::Image(img) => {
+                if let Some(pic) = self.images.get(&img.asset_id) {
+                    draw_image(img, pic, (n.w, n.h), world, op, target);
+                }
+                if let Some((c, w)) = img.stroke
+                    && let Some(p) = to_path(&rounded_rect(n.w, n.h, img.radius))
+                {
+                    let stroke = Stroke { width: w, line_join: LineJoin::Round, ..Default::default() };
+                    target.stroke_path(&p, &paint(c, op), &stroke, world, None);
+                }
+            }
         }
     }
 

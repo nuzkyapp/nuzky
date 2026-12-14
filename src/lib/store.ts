@@ -686,10 +686,25 @@ function perProject<T>(derive: (project: Project) => T): (project: Project) => T
 }
 
 export const allClips: (project: Project) => Clip[] = perProject((project) => project.tracks.flatMap((t) => t.clips));
-/** Assets the timeline shows, as a clip or as the picture behind a person. */
-export const usedAssets: (project: Project) => Set<string> = perProject(
-  (project) => new Set(allClips(project).flatMap((c) => (c.content.type === "media" ? [c.content.assetId, ...(c.content.background?.type === "image" ? [c.content.background.assetId] : [])] : []))),
-);
+/** The pictures a graphic's scene shows in its image nodes, in both of its layouts. */
+export function sceneImages(scene: unknown): string[] {
+  const found: string[] = [];
+  const walk = (node: unknown) => {
+    if (!node || typeof node !== "object") return;
+    const n = node as { type?: unknown; assetId?: unknown; children?: unknown };
+    if (n.type === "image" && typeof n.assetId === "string") found.push(n.assetId);
+    if (Array.isArray(n.children)) n.children.forEach(walk);
+  };
+  const s = scene as { root?: unknown; portrait?: { root?: unknown } } | null;
+  walk(s?.root);
+  walk(s?.portrait?.root);
+  return found;
+}
+/** The assets a clip shows: its media and the picture behind a person, or the pictures in a graphic. */
+const clipAssets = (c: Clip): string[] =>
+  c.content.type === "media" ? [c.content.assetId, ...(c.content.background?.type === "image" ? [c.content.background.assetId] : [])] : c.content.type === "graphic" ? sceneImages(c.content.scene) : [];
+/** Assets the timeline shows, as a clip, as the picture behind a person or in a graphic. */
+export const usedAssets: (project: Project) => Set<string> = perProject((project) => new Set(allClips(project).flatMap(clipAssets)));
 /** Ids of the project's pictures. */
 export const pictureAssets: (project: Project) => Set<string> = perProject((project) => new Set(project.assets.filter((a) => a.kind === "image").map((a) => a.id)));
 

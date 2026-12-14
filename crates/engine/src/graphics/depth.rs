@@ -386,6 +386,7 @@ pub fn outline(n: &LNode, t: f64) -> Option<Path> {
     let filled = |s: &super::layout::ShapeData| s.fill.is_some_and(|f| f[3] > 0.0);
     match &n.content {
         Content::Shape(s) if filled(s) => super::draw::to_path(&s.path),
+        Content::Image(image) => super::draw::to_path(&super::layout::rounded_rect(n.w, n.h, image.radius)),
         Content::Container { .. } => {
             super::grow::background(n, t).filter(|bg| filled(bg)).and_then(|bg| super::draw::to_path(&bg.path))
         }
