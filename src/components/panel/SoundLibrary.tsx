@@ -2,7 +2,7 @@ import { AlertCircle, AudioLines, Check, Copy, Link2, Loader2, Pause, Play, Plus
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api, errorText, plainError } from "../../lib/api";
 import { addSound, answerRights, copyCredits, installYtdlp, loadBuiltIn, loadDownloaded, openLink, searchSounds, stopPreview, togglePreview, useSounds } from "../../lib/sounds";
-import { useEditor } from "../../lib/store";
+import { sceneImages, useEditor } from "../../lib/store";
 import { FreesoundKey, OPENVERSE, SEARCH_SENDS } from "./FreesoundKey";
 import { formatDuration } from "../../lib/time";
 import { SONG, useTour } from "../../lib/tour";
@@ -544,7 +544,7 @@ export function CreditsBar() {
   const needed = useEditor((s) => {
     const project = s.snap?.project;
     if (!project) return null;
-    const used = new Set(project.tracks.flatMap((t) => t.clips.flatMap((c) => (c.content.type === "media" ? [c.content.assetId] : []))));
+    const used = new Set(project.tracks.flatMap((t) => t.clips.flatMap((c) => (c.content.type === "media" ? [c.content.assetId] : c.content.type === "graphic" ? sceneImages(c.content.scene) : []))));
     const credited = project.assets.filter((a) => a.credit?.license === "by" && used.has(a.id));
     if (!credited.length) return null;
     const parts = (["video", "image", "audio"] as const)

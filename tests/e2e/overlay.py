@@ -30,6 +30,17 @@ def middle(image):
     return ImageStat.Stat(image.crop((w // 2 - 10, h // 2 - 10, w // 2 + 10, h // 2 + 10))).mean
 
 
+def preview_settled(r):
+    """Waits until the preview stops drawing frames, as it does for a while after the window changed size."""
+    painted = lambda: r.s.run("return document.querySelector('section[aria-label=Preview] canvas').dataset.n")
+    shown = painted()
+    for _ in range(20):
+        time.sleep(0.5)
+        if (now := painted()) == shown:
+            return
+        shown = now
+
+
 @flow('overlay', 'Overlay on a picture\'s tile puts it over the whole video at the playhead on a track above the main one, '
       'one undo takes it back, and the tile\'s menu from the keyboard offers it and picture in picture')
 def overlay(r):
@@ -60,6 +71,7 @@ def overlay(r):
         r.check(f'the whole word Overlay fits on the tile in a {width} × {height} window', whole)
     webdriver('POST', r.s.path + '/window/rect', {'width': 1440, 'height': 900})
     wait(lambda: r.s.run('return window.innerWidth') == 1440, 5)
+    preview_settled(r)
     rect = preview_rect(r)
 
     r.s.run(f'{OVERLAY}.click()')

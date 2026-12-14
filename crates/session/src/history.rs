@@ -13,7 +13,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result, bail, ensure};
 use nuzky_engine::{
     Project,
-    edit::EditCmd,
+    edit::{EditCmd, SplitLayout},
     format::{self, Migration},
     model::ReelStatus,
 };
@@ -264,6 +264,7 @@ pub(crate) fn label(cmds: &[EditCmd]) -> &'static str {
         EditCmd::AddShape { kind, .. } => kind.name(),
         EditCmd::AddGraphic { .. } => "Graphic",
         EditCmd::UpdateGraphic { .. } => "Change graphic",
+        EditCmd::SplitScreen { layout: SplitLayout::PictureInPicture, .. } => "Picture in picture",
         EditCmd::SplitScreen { .. } => "Split screen",
         EditCmd::SetLayout { .. } => "Layout",
         EditCmd::MoveClip { .. } => "Move clip",
@@ -278,6 +279,7 @@ pub(crate) fn label(cmds: &[EditCmd]) -> &'static str {
         EditCmd::SetKeyframes { .. } => "Keyframes",
         EditCmd::SetEffects { .. } => "Effects",
         EditCmd::DuplicateClip { .. } => "Duplicate",
+        EditCmd::DuplicateAsLayer { .. } => "Duplicate as layer",
         EditCmd::PasteClips { .. } => "Paste",
         EditCmd::ReplaceMainClips { .. } => "Cut to beat",
         EditCmd::PasteAttributes { .. } => "Paste attributes",
