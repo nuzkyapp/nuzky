@@ -107,7 +107,7 @@ A property is a constant or keyframes: `"y": [{"at": 0, "value": 40}, {"at": 0.6
 | `words` | text: words rise and fade in one after another (`stagger` 0.09 s) | 500 ms a word |
 | `count` | number: counts from `fromValue` (0) to its value | 1.4 s outExpo |
 | `flip` | tipped away by `fromValue` (75°) from its `from` edge (bottom by default), it swings up into the picture while fading in | 700 ms outQuint |
-| `focus` | sharpens from a blur of `fromValue` (12 u) while it fades in and settles from 104 % | 600 ms outQuint |
+| `focus` | sharpens from a blur of `fromValue` (16 u) while it fades in and settles from 104 % | 600 ms outQuint |
 
 `exit` presets end at the scene's end unless given `at`: `fade` (300 ms), `sink`, `lift`, `slide`, `pop`, `shrink`, `wipe`, `flip` (400 ms, tips away toward its `from` edge), `focus` (blurs out), `none`. The root fades out unless it has an exit, and fades in when nothing enters.
 

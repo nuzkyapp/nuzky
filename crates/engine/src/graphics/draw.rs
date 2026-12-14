@@ -317,16 +317,18 @@ impl Painter<'_> {
         let b = [b[0] - 3.0 * blur, b[1] - 3.0 * blur, b[2] + 3.0 * blur, b[3] + 3.0 * blur];
         let warp = depth::warp_of(n, t, flat);
         let size = (target.width() as f32, target.height() as f32);
-        let Some(mut layer) = depth::Layer::new(b, warp.as_ref(), blur, size) else { return };
-        let into = layer.draw_into(flat);
+        let Some(place) = depth::Place::new(b, warp.as_ref(), blur, size) else { return };
+        let into = place.draw_into(flat);
         let mut h = std::hash::DefaultHasher::new();
         [into.sx, into.kx, into.ky, into.sy, into.tx, into.ty].map(quantize).hash(&mut h);
-        (layer.pix.width(), layer.pix.height()).hash(&mut h);
+        place.size.hash(&mut h);
         shown(n, t, &mut h);
         let key = (self.key, n.index, h.finish());
+        // The picture is the same wherever the node has moved to; where it goes is this frame's.
         let layer = match self.cache.layers.get(&key) {
             Some(layer) => layer.clone(),
             None => {
+                let Some(mut layer) = depth::Layer::new(&place) else { return };
                 self.draw_flat(n, t, into, 1.0, &mut layer.pix);
                 let layer = Arc::new(layer);
                 if self.cache.layer_bytes + layer.bytes() > MAX_LAYER_CACHE_BYTES {
@@ -338,7 +340,7 @@ impl Painter<'_> {
                 layer
             }
         };
-        layer.finish(target, warp.as_ref(), blur, op);
+        layer.finish(&place, target, warp.as_ref(), blur, op);
     }
 
     /// Draws the node's shadow under what it fills.
@@ -389,7 +391,7 @@ impl Painter<'_> {
             self.draw_content(n, t, world, op, target);
             return;
         }
-        if clip {
+        if clip || wipe.is_some() {
             self.draw_shadow(n, t, world, op * wipe.map_or(1.0, |(p, _)| p), target);
         }
         let mut region: Option<[f32; 4]> = None;
@@ -415,7 +417,7 @@ impl Painter<'_> {
         let Some(mut layer) = Pixmap::new(bw as u32, bh as u32) else { return };
         let off = Transform::from_translate(-bx as f32, -by as f32);
         let lw = off.pre_concat(world);
-        if !clip {
+        if !clip && wipe.is_none() {
             self.draw_shadow(n, t, lw, 1.0, &mut layer);
         }
         self.draw_content(n, t, lw, 1.0, &mut layer);

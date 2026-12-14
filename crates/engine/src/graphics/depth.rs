@@ -48,11 +48,27 @@ impl Drop {
     }
 }
 
-/// How far past its box a node and what it holds may draw because of shadows and blur, in u.
+/// How far past its box a node and what it holds may draw because of shadows, blur and tilt, in u.
 pub fn reach(n: &LNode) -> f32 {
     let blur = n.motion.blur.iter().flat_map(|t| t.values()).fold(0.0f64, f64::max) as f32 * 3.0;
     let own = n.shadow.map_or(0.0, |s| s.reach()).max(blur);
-    n.children.iter().map(reach).fold(own, f32::max)
+    let flat = n.children.iter().map(reach).fold(own, f32::max);
+    flat + tilted(n, flat)
+}
+
+/// How far past the node's box, grown by `flat`, its tilt brings the nearer edge at any of its keyframes, in u.
+fn tilted(n: &LNode, flat: f32) -> f32 {
+    let m = &n.motion;
+    let times = m.tilt_x.iter().chain(&m.tilt_y).flat_map(|track| track.keys.iter().map(|k| k.0));
+    let b = [-flat, -flat, n.w + flat, n.h + flat];
+    let at_pivot = Transform::from_translate(n.pivot.0, n.pivot.1);
+    times.fold(0.0f32, |most, t| {
+        let tilt = (m.tilt_x(t), m.tilt_y(t));
+        match warp(at_pivot, tilt).and_then(|w| w.map_rect(b)) {
+            Some(o) => most.max(b[0] - o[0]).max(b[1] - o[1]).max(o[2] - b[2]).max(o[3] - b[3]),
+            None => most,
+        }
+    })
 }
 
 /// A projective map of the plane, row by row: x' = (a x + b y + c) / (g x + h y + i), y' = (d x + e y + f) / (…).
@@ -178,18 +194,18 @@ fn magnification(w: &Warp, b: [f32; 4]) -> f32 {
     most.min(MAX_SUPERSAMPLE)
 }
 
-/// A picture to draw a tilted or blurred node into: the part `b` of the coordinates it is drawn in, `scale` pixels to
-/// each of theirs, and the transform that draws into it.
-pub struct Layer {
-    pub pix: Pixmap,
+/// Where the picture of a tilted or blurred node goes: the part `b` of the coordinates it is drawn in, from `origin`,
+/// `scale` pixels to each of theirs. It moves with the node; the picture is the same wherever it is.
+#[derive(Clone, Copy)]
+pub struct Place {
     pub origin: (f32, f32),
     pub scale: f32,
-    smaller: OnceLock<Vec<Pixmap>>,
+    pub size: (u32, u32),
 }
 
-impl Layer {
-    /// A picture for `b` of what `target` shows of the node, or `None` when nothing of it shows.
-    pub fn new(b: [f32; 4], warp: Option<&Warp>, blur: f32, target: (f32, f32)) -> Option<Layer> {
+impl Place {
+    /// The place for `b` of what `target` shows of the node, or `None` when nothing of it shows.
+    pub fn new(b: [f32; 4], warp: Option<&Warp>, blur: f32, target: (f32, f32)) -> Option<Place> {
         let room = match warp {
             Some(_) => [-target.0, -target.1, 2.0 * target.0, 2.0 * target.1],
             None => [-3.0 * blur, -3.0 * blur, target.0 + 3.0 * blur, target.1 + 3.0 * blur],
@@ -203,8 +219,24 @@ impl Layer {
         let most = warp.map_or(1.0, |wp| magnification(wp, b));
         let larger = if most < 1.1 { 1.0 } else { (most * 4.0).ceil() / 4.0 };
         let scale = larger.min(MAX_LAYER_SIDE / w.max(h)).max(0.05);
-        let pix = Pixmap::new((w * scale).ceil() as u32, (h * scale).ceil() as u32)?;
-        Some(Layer { pix, origin: (x0, y0), scale, smaller: OnceLock::new() })
+        Some(Place { origin: (x0, y0), scale, size: ((w * scale).ceil() as u32, (h * scale).ceil() as u32) })
+    }
+
+    /// The transform that draws what `world` draws into the picture.
+    pub fn draw_into(&self, world: Transform) -> Transform {
+        Transform::from_scale(self.scale, self.scale).pre_translate(-self.origin.0, -self.origin.1).pre_concat(world)
+    }
+}
+
+/// The picture a tilted or blurred node is drawn into, with its smaller copies once a tilt needs them.
+pub struct Layer {
+    pub pix: Pixmap,
+    smaller: OnceLock<Vec<Pixmap>>,
+}
+
+impl Layer {
+    pub fn new(place: &Place) -> Option<Layer> {
+        Some(Layer { pix: Pixmap::new(place.size.0, place.size.1)?, smaller: OnceLock::new() })
     }
 
     /// The bytes the picture and its smaller copies take.
@@ -212,18 +244,13 @@ impl Layer {
         self.pix.data().len() / 3 * 4
     }
 
-    /// The transform that draws what `world` draws into the picture.
-    pub fn draw_into(&self, world: Transform) -> Transform {
-        Transform::from_scale(self.scale, self.scale).pre_translate(-self.origin.0, -self.origin.1).pre_concat(world)
-    }
-
     /// Draws the picture onto `target`, blurred by `blur` pixels of the target and through `warp`, at `op`.
-    pub fn finish(&self, target: &mut Pixmap, warp: Option<&Warp>, blur: f32, op: f32) {
-        let sigma = blur * self.scale;
+    pub fn finish(&self, place: &Place, target: &mut Pixmap, warp: Option<&Warp>, blur: f32, op: f32) {
+        let sigma = blur * place.scale;
         let soft = (sigma >= MIN_BLUR_PX).then(|| blurred(&self.pix, sigma));
         let (pix, step) = soft.as_ref().map_or((&self.pix, 1.0), |(p, step)| (p, *step));
         let back =
-            Transform::from_translate(self.origin.0, self.origin.1).pre_scale(step / self.scale, step / self.scale);
+            Transform::from_translate(place.origin.0, place.origin.1).pre_scale(step / place.scale, step / place.scale);
         match warp {
             Some(w) => {
                 let fresh;
