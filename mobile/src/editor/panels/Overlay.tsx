@@ -1,13 +1,12 @@
 import { ArrowDownToLine, Blend, Crop, LayoutTemplate, Move, ScanFace } from 'lucide-react-native';
-import { useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { edit, latestJob, message, useEngine } from '../../engine';
 import { getPersonModel } from '../../models';
 import { useOnline } from '../../settings';
 import { color, font } from '../../theme';
 import type { Clip, Project } from '../../types';
-import { PanelTabs, SliderRow } from '../parts';
+import { ChipRow, PanelTabs, SliderRow } from '../parts';
 import { MAIN_TRACK, select, useLock } from '../state';
 import type { Item, ItemTool } from '../tools';
 import { ToolPanel } from '../ToolPanel';
@@ -41,7 +40,7 @@ function LookPanel({ item }: { project: Project; item: Item }) {
       },
     ]).catch(fail);
   return (
-    <ToolPanel title="Look" done={false}>
+    <ToolPanel title="Opacity">
       <SliderRow
         label="Opacity"
         value={Math.round(transform.opacity * 100)}
@@ -87,38 +86,23 @@ const ANIMATIONS: { kind: AnimationKind | null; label: string }[] = [
 
 function AnimationPanel({ item }: { project: Project; item: Item }) {
   const lock = useLock();
-  const [slot, setSlot] = useState<'in' | 'out'>('in');
-  const current = slot === 'in' ? item.clip.animIn : item.clip.animOut;
-  const durationUs = Math.min(current?.durationUs ?? 500_000, Math.max(100_000, Math.floor(item.clip.durationUs / 2)));
-  const pick = (kind: AnimationKind | null) =>
+  const pick = (slot: 'in' | 'out', kind: AnimationKind | null) => {
+    const current = slot === 'in' ? item.clip.animIn : item.clip.animOut;
+    const durationUs = Math.min(current?.durationUs ?? 500_000, Math.max(100_000, Math.floor(item.clip.durationUs / 2)));
     edit([{ type: 'setAnimation', clipId: item.clip.id, slot, animation: kind ? { kind, durationUs } : null }]).catch(fail);
+  };
   return (
-    <ToolPanel title="Animation" done={false}>
-      <PanelTabs
-        label="When"
-        value={slot}
-        onChange={setSlot}
-        tabs={[
-          { id: 'in', label: 'In' },
-          { id: 'out', label: 'Out' },
-        ]}
-      />
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chips}>
-        {ANIMATIONS.map(({ kind, label }) => {
-          const on = (current?.kind ?? null) === kind;
-          return (
-            <Pressable
-              key={label}
-              accessibilityRole="radio"
-              accessibilityState={{ selected: on, disabled: !!lock }}
-              disabled={!!lock}
-              onPress={() => pick(kind)}
-              style={[styles.chip, on && styles.chipOn, lock && styles.disabled]}>
-              <Text style={[styles.chipLabel, on && styles.chipLabelOn]}>{label}</Text>
-            </Pressable>
-          );
-        })}
-      </ScrollView>
+    <ToolPanel title="Animation">
+      {(['in', 'out'] as const).map((slot) => (
+        <ChipRow
+          key={slot}
+          label={slot === 'in' ? 'In' : 'Out'}
+          items={ANIMATIONS.map((a) => ({ id: a.kind, label: a.label }))}
+          current={(slot === 'in' ? item.clip.animIn?.kind : item.clip.animOut?.kind) ?? null}
+          disabled={!!lock}
+          onPick={(kind) => pick(slot, kind)}
+        />
+      ))}
     </ToolPanel>
   );
 }
@@ -157,7 +141,6 @@ function CutOutPanel({ item }: { project: Project; item: Item }) {
     <ToolPanel
       title="Cut out"
       detail={detail}
-      done={false}
       right={
         job === finding && job ? (
           <Pressable
@@ -262,25 +245,59 @@ function layoutEdits(project: Project, item: Item, layout: Layout): object[] {
   ];
 }
 
+type Placed = { x: number; y: number; scale: number };
+
+/** Where each layout puts the overlay, as the engine's `split_screen` and `picture_in_picture` place it. */
+function placedBy(project: Project, item: Item, layout: Layout): Placed | null {
+  const content = media(item.clip);
+  const asset = content && project.assets.find((a) => a.id === content.assetId);
+  if (!asset?.width || !asset.height) return null;
+  const { width: cw, height: ch } = project.canvas;
+  const fit = Math.min(cw / asset.width, ch / asset.height);
+  const [w, h] = [asset.width * fit, asset.height * fit];
+  if (layout === 'fill') {
+    const [sx, sy] = [cw / asset.width, ch / asset.height];
+    return { x: 0, y: 0, scale: Math.round((Math.max(sx, sy) / Math.min(sx, sy)) * 1000) / 1000 };
+  }
+  if (layout === 'pictureInPicture') {
+    const scale = (0.45 * Math.min(cw, ch)) / Math.max(w, h);
+    const margin = 0.04 * Math.min(cw, ch);
+    const [right, top] = ch >= cw * 1.7 ? [cw - (cw * 180) / 1080, (ch * 250) / 1920] : [cw - margin, margin];
+    return { x: (right - (w * scale) / 2) / cw - 0.5, y: (top + (h * scale) / 2) / ch - 0.5, scale };
+  }
+  const [l, t, r, b] = LAYOUTS.find((x) => x.id === layout)!.cells[0];
+  return { x: (l + r) / 2 - 0.5, y: (t + b) / 2 - 0.5, scale: Math.max(((r - l) * cw) / w, ((b - t) * ch) / h) };
+}
+
+/** The layout the overlay is in now, or null when it was placed by hand. */
+function layoutOf(project: Project, item: Item): Layout | null {
+  const t = media(item.clip)?.transform;
+  if (!t || Math.abs(t.rotation) > 0.01 || item.clip.keyframes.length > 0) return null;
+  const near = (p: Placed | null) => !!p && Math.abs(p.x - t.x) < 0.005 && Math.abs(p.y - t.y) < 0.005 && Math.abs(p.scale - t.scale) < 0.005;
+  return LAYOUTS.find(({ id }) => near(placedBy(project, item, id)))?.id ?? null;
+}
+
 function LayoutPanel({ project, item }: { project: Project; item: Item }) {
   const lock = useLock();
   const alone = clipsUnder(project, item).length === 0;
   const { width: cw, height: ch } = project.canvas;
   const k = 34 / Math.max(cw, ch);
+  const current = layoutOf(project, item);
   return (
-    <ToolPanel title="Layout" done={false}>
+    <ToolPanel title="Layout" detail={current ? undefined : 'Custom'}>
       <View style={styles.layouts}>
         {LAYOUTS.map(({ id, label, cells }) => {
           const why = lock ?? (alone && id !== 'fill' ? 'No video plays under this overlay' : null);
+          const on = id === current;
           return (
             <Pressable
               key={id}
-              accessibilityRole="button"
+              accessibilityRole="radio"
               accessibilityLabel={label}
               accessibilityHint={why ?? undefined}
-              accessibilityState={{ disabled: !!why }}
+              accessibilityState={{ selected: on, disabled: !!why }}
               onPress={() => (why ? useEngine.setState({ error: why }) : edit(layoutEdits(project, item, id)).catch(fail))}
-              style={[styles.layout, why && styles.disabled]}>
+              style={[styles.layout, on && styles.layoutOn, why && styles.disabled]}>
               <View style={[styles.frame, { width: cw * k, height: ch * k }]}>
                 {cells.map(([l, t, r, b], i) => (
                   <View
@@ -307,7 +324,7 @@ async function toMain({ clip }: Item) {
 
 export const OVERLAY_TOOLS: ItemTool[] = [
   { id: 'layout', label: 'Layout', Icon: LayoutTemplate, kinds: ['overlay'], when: ({ clip }) => !!media(clip), Panel: LayoutPanel },
-  { id: 'look', label: 'Look', Icon: Blend, kinds: ['overlay'], when: ({ clip }) => !!media(clip), Panel: LookPanel },
+  { id: 'look', label: 'Opacity', Icon: Blend, kinds: ['overlay'], when: ({ clip }) => !!media(clip), Panel: LookPanel },
   { id: 'overlayCrop', label: 'Crop', Icon: Crop, kinds: ['overlay'], when: ({ clip }) => !!media(clip), Panel: CropPanel },
   { id: 'animation', label: 'Animation', Icon: Move, kinds: ['overlay'], when: ({ clip }) => !!media(clip), Panel: AnimationPanel },
   {
@@ -327,7 +344,7 @@ export const OVERLAY_ACTIONS: ItemTool[] = [
 
 const styles = StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'center', gap: 12 },
-  label: { width: 72, color: color.fg, fontFamily: font.regular, fontSize: 13 },
+  label: { width: 80, color: color.fg, fontFamily: font.regular, fontSize: 13 },
   shape: {
     flex: 1,
     height: 40,
@@ -346,13 +363,18 @@ const styles = StyleSheet.create({
   swatch: { width: 36, height: 36, borderRadius: 18, borderWidth: 2, borderColor: 'transparent', padding: 3 },
   swatchOn: { borderColor: color.accent },
   swatchFill: { flex: 1, borderRadius: 14, borderWidth: StyleSheet.hairlineWidth, borderColor: '#ffffff40' },
-  chips: { gap: 8 },
-  chip: { height: 30, borderRadius: 15, paddingHorizontal: 12, justifyContent: 'center', borderWidth: 1, borderColor: '#ffffff24' },
-  chipOn: { backgroundColor: color.fg, borderColor: color.fg },
-  chipLabel: { color: color.fg, fontFamily: font.medium, fontSize: 12 },
-  chipLabelOn: { color: '#000' },
   layouts: { flexDirection: 'row', gap: 8 },
-  layout: { flex: 1, alignItems: 'center', gap: 6, paddingVertical: 8, borderRadius: 12, backgroundColor: color.raised },
+  layout: {
+    flex: 1,
+    alignItems: 'center',
+    gap: 6,
+    paddingVertical: 8,
+    borderRadius: 12,
+    borderWidth: 1.5,
+    borderColor: 'transparent',
+    backgroundColor: color.raised,
+  },
+  layoutOn: { backgroundColor: '#2997ff26', borderColor: color.accent },
   frame: { backgroundColor: color.well, borderRadius: 3, overflow: 'hidden' },
   cell: { position: 'absolute', backgroundColor: '#ffffff26', borderWidth: 1, borderColor: color.raised },
   cellOn: { backgroundColor: color.accent },
