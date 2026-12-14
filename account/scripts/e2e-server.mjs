@@ -17,6 +17,7 @@ const { values } = parseArgs({
     data: { type: "string" },
     port: { type: "string" },
     "access-token-seconds": { type: "string" },
+    "session-seconds": { type: "string" },
     "refresh-reuse-seconds": { type: "string" },
     "unverified-ttl-seconds": { type: "string" },
     "telemetry-retention-seconds": { type: "string" },
@@ -72,6 +73,7 @@ const env = {
   NEXT_TELEMETRY_DISABLED: "1",
 };
 if (values["access-token-seconds"]) env.ACCESS_TOKEN_SECONDS = values["access-token-seconds"];
+if (values["session-seconds"]) env.SESSION_SECONDS = values["session-seconds"];
 if (values["refresh-reuse-seconds"]) env.REFRESH_REUSE_SECONDS = values["refresh-reuse-seconds"];
 if (values["unverified-ttl-seconds"]) env.UNVERIFIED_TTL_SECONDS = values["unverified-ttl-seconds"];
 if (values["telemetry-retention-seconds"]) env.TELEMETRY_RETENTION_SECONDS = values["telemetry-retention-seconds"];
