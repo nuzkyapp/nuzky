@@ -21,6 +21,14 @@ const sections: { heading: string; body: React.ReactNode[] }[] = [
     ],
   },
   {
+    heading: "Nuzky on your phone",
+    body: [
+      "The phone app edits, transcribes and exports on the phone. Your videos and projects stay on it, and the app sends us nothing about how you use it. It reads only the photos and videos you choose, and saves exports to Photos when you ask.",
+      "AI editing runs on the service you choose: Claude with your own Anthropic API key, or ChatGPT on your plan. The phone sends what you write, the transcript and the frames the AI checks straight to Anthropic or OpenAI, which follow their own privacy policies. Your API key and ChatGPT sign-in stay in the phone's keychain.",
+      "Model downloads, sound searches and fonts work as on the computer: they talk straight to GitHub, Hugging Face, Openverse or Freesound, and a font you add is copied into the app.",
+    ],
+  },
+  {
     heading: "Help improve Nuzky",
     body: [
       "Nuzky asks once whether it may send us two things, and both stay off unless you tick them. You can change either at any time in Settings › Privacy.",
@@ -92,7 +100,7 @@ export default function Page() {
             ))}
           </section>
         ))}
-        <p className="mt-12 text-[14px] text-subtle">Last updated 12 December 2026.</p>
+        <p className="mt-12 text-[14px] text-subtle">Last updated 14 December 2026.</p>
       </main>
       <Footer />
     </>

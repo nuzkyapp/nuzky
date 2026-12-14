@@ -16,8 +16,9 @@ ureq = "3.4.2"
 url = "2.5.8"
 uuid = { version = "1.28.0", features = ["v4"] }
 
-# keyring's own API refuses iOS, so there the tokens go to the iOS Keychain through its protected store.
-[target.'cfg(not(target_os = "ios"))'.dependencies]
+# keyring's own API refuses iOS, so there the tokens go to the iOS Keychain through its protected store. Android
+# keeps them in files: src/vault.rs.
+[target.'cfg(not(any(target_os = "ios", target_os = "android")))'.dependencies]
 keyring = "4.2.0"
 
 [target.'cfg(target_os = "ios")'.dependencies]

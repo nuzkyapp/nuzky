@@ -14,10 +14,11 @@ sha2 = "0.11.0"
 png = "0.18.1"
 
 # Loaded at run time, never linked: see src/runtime.rs.
-[target.'cfg(not(target_os = "ios"))'.dependencies]
+[target.'cfg(not(any(target_os = "ios", target_os = "android")))'.dependencies]
 ort = { version = "=2.0.0-rc.13", default-features = false, features = ["load-dynamic"] }
 
 # Microsoft's build for iOS is a static library, so there it is linked into the app: scripts/ios/build-engine.sh.
-[target.'cfg(target_os = "ios")'.dependencies]
+# On Android the engine links the shared library from Microsoft's AAR: scripts/android/build-engine.sh.
+[target.'cfg(any(target_os = "ios", target_os = "android"))'.dependencies]
 ort = { version = "=2.0.0-rc.13", default-features = false, features = ["std"] }
 

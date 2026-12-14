@@ -72,7 +72,7 @@ export function ExportSheet(p: Props) {
       <View style={styles.previewRow}>
         {p.thumb ? <Image source={{ uri: p.thumb }} style={[styles.thumb, thumbSize]} /> : <View style={[styles.thumb, thumbSize]} />}
         <View style={styles.info}>
-          <Text numberOfLines={1} style={styles.title}>
+          <Text numberOfLines={2} style={styles.title}>
             {p.project.name}
           </Text>
           <Text style={styles.meta}>
@@ -176,7 +176,7 @@ const styles = StyleSheet.create({
   grabber: { alignSelf: 'center', width: 36, height: 5, borderRadius: 3, backgroundColor: '#ffffff33' },
   previewRow: { flexDirection: 'row', alignItems: 'center', gap: 14 },
   thumb: { borderRadius: 10, backgroundColor: color.raised },
-  info: { flex: 1, gap: 4 },
+  info: { flex: 1, minWidth: 0, gap: 4 },
   title: { color: color.fg, fontFamily: font.bold, fontSize: 20 },
   meta: { color: color.muted, fontFamily: font.regular, fontSize: 13 },
   close: { width: 32, height: 32, borderRadius: 16, backgroundColor: color.raised, alignItems: 'center', justifyContent: 'center' },

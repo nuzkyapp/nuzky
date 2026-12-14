@@ -985,7 +985,7 @@ impl Mp4Writer {
         for (name, value) in options.iter().filter(|(name, _)| !name.is_empty()) {
             vopts.set(name, value);
         }
-        if vcodec.name().ends_with("_videotoolbox") {
+        if vcodec.name().ends_with("_videotoolbox") || vcodec.name().ends_with("_mediacodec") {
             venc.set_bit_rate((f64::from(w) * f64::from(h) * f64::from(fps) * VIDEOTOOLBOX_BITS_PER_PIXEL) as usize);
         } else {
             vopts.set("crf", &crf.to_string());

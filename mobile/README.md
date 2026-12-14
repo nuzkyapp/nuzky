@@ -33,6 +33,8 @@ cd ios && xcodebuild -workspace Nuzky.xcworkspace -scheme Nuzky -configuration R
 
 Run `pod install` again after `build-engine.sh` changes which slices the framework has. `ONLY=ios-arm64-simulator bash scripts/ios/build-engine.sh` builds only the simulator slice. A change in Rust needs the framework built again and the app linked again.
 
+The engine for Android (arm64-v8a, Android 8.0 and later) builds on a Mac with the Android SDK, NDK 27.1.12297006 and its CMake 3.22.1, and Rust's `aarch64-linux-android` target: `bash scripts/android/build-engine.sh` builds FFmpeg with MediaCodec on first run, then writes `libnuzky.so`, `libc++_shared.so` and ONNX Runtime's library, from Microsoft's AAR in the same pinned package, to `modules/nuzky-engine/android/src/main/jniLibs/arm64-v8a/`. There, sign-ins and the Anthropic key are files only the app can read, in `secrets` in its data folder. The app itself does not run on Android yet.
+
 For JavaScript changes, build the `Debug` configuration once and run `npx expo start --port <port> --clear`; restart it with `--clear` when the simulator does not show a change.
 
 `scripts/ios/compare-export.py <source> <export> [seconds] [desktop export]` compares an export with FFmpeg's reading of the source: length, orientation, sound offset and which source frame each exported frame shows.
