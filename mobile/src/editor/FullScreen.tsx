@@ -28,7 +28,7 @@ export function FullScreen({ durationUs, onClose }: { durationUs: number; onClos
         <Preview style={StyleSheet.absoluteFill} />
       </View>
       <View style={[styles.top, { top: insets.top + 8, right: insets.right + 16 }]}>
-        <Glass radius={18} solid="#1c1c20b8">
+        <Glass radius={22} solid="#1c1c20b8">
           <Pressable accessibilityRole="button" accessibilityLabel="Exit full screen" onPress={onClose} style={styles.round}>
             <Minimize2 size={18} color={color.fg} />
           </Pressable>
@@ -70,7 +70,7 @@ export function FullScreen({ durationUs, onClose }: { durationUs: number; onClos
 const styles = StyleSheet.create({
   screen: { ...StyleSheet.absoluteFill, backgroundColor: '#000' },
   top: { position: 'absolute' },
-  round: { width: 36, height: 36, alignItems: 'center', justifyContent: 'center' },
+  round: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   controls: { position: 'absolute', flexDirection: 'row', alignItems: 'center', gap: 12 },
   play: { width: 44, height: 44, borderRadius: 22, backgroundColor: color.fg, alignItems: 'center', justifyContent: 'center' },
   time: { color: color.fg, fontFamily: font.medium, fontSize: 12, fontVariant: ['tabular-nums'] },

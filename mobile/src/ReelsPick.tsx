@@ -5,13 +5,13 @@ import { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, Alert, Image, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
-import { loadModels, loadStatus, planReady, signIn, useAi } from './ai';
+import { aiReady, loadModels, loadStatus, useAi } from './ai';
 import { call, latestJob, message, useEngine } from './engine';
 import { aspect } from '../app/(tabs)/index';
 import { cancelFinding, chooseSource, findMoments, openSource, transcribe, useReels } from './reels';
 import { useOnline, useSettings } from './settings';
 import { color, font, time } from './theme';
-import { Button, Progress, Segmented, Toggle, megabytes } from './ui';
+import { Button, Progress, ScreenTitle, Segmented, Toggle, megabytes } from './ui';
 
 /** Reels from a video: the long video, its analysis and the reel settings, from the Reels tab or from Home. */
 export function ReelsPick({ bottom, onBack }: { bottom: number; onBack?: () => void }) {
@@ -25,8 +25,8 @@ export function ReelsPick({ bottom, onBack }: { bottom: number; onBack?: () => v
   const model = useSettings((s) => s.aiModel);
   const [thumb, setThumb] = useState<string | null>(null);
   const [choosing, setChoosing] = useState(false);
-  const [signingIn, setSigningIn] = useState(false);
-  const ready = planReady(status);
+  const claude = useAi((s) => s.claude);
+  const ready = aiReady({ status, claude });
   const hasModels = models !== null;
 
   useFocusEffect(
@@ -90,13 +90,6 @@ export function ReelsPick({ bottom, onBack }: { bottom: number; onBack?: () => v
     if (found && useEngine.getState().snapshot?.project.reelCandidates?.length) router.push('/reels-moments');
   };
 
-  const startSignIn = async () => {
-    setSigningIn(true);
-    const why = await signIn(status?.state === 'signedIn').catch((e) => String(e));
-    setSigningIn(false);
-    if (why) Alert.alert("Signing in didn't work", why);
-  };
-
   const busy = phase !== 'idle';
   const percent = transcribing?.progress ?? 0;
   return (
@@ -107,7 +100,7 @@ export function ReelsPick({ bottom, onBack }: { bottom: number; onBack?: () => v
             <ChevronLeft size={20} color={color.fg} />
           </Pressable>
         )}
-        <Text style={styles.title}>Reels from a video</Text>
+        {onBack ? <Text style={styles.title}>Reels from a video</Text> : <ScreenTitle>Reels</ScreenTitle>}
       </View>
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
         <View style={styles.block}>
@@ -197,12 +190,7 @@ export function ReelsPick({ bottom, onBack }: { bottom: number; onBack?: () => v
               <View key={key} style={[styles.toggleRow, i < 2 && styles.line]}>
                 <Icon size={18} color={color.muted} />
                 <Text style={styles.toggleLabel}>{label}</Text>
-                <Toggle
-                  label={label}
-                  value={finish[key]}
-                  onColor={color.accentStrong}
-                  onChange={(on) => useReels.setState({ finish: { ...finish, [key]: on } })}
-                />
+                <Toggle label={label} value={finish[key]} onChange={(on) => useReels.setState({ finish: { ...finish, [key]: on } })} />
               </View>
             ))}
           </View>
@@ -227,19 +215,15 @@ export function ReelsPick({ bottom, onBack }: { bottom: number; onBack?: () => v
         )}
         {status && !ready ? (
           <>
-            <Text style={styles.signInText}>
-              {status.state === 'signedIn'
-                ? "ChatGPT hasn't allowed Nuzky to use your plan yet. Sign in again and allow it."
-                : 'Finding moments runs on your ChatGPT plan. Sign in to use it.'}
-            </Text>
-            <Button kind="white" Icon={Sparkles} label="Continue with ChatGPT" disabled={signingIn || !online} onPress={startSignIn} />
+            <Text style={styles.signInText}>AI finds the moments, with Claude or ChatGPT.</Text>
+            <Button kind="white" Icon={Sparkles} label="Set up AI" disabled={!online} onPress={() => router.push('/ai-picker')} />
           </>
         ) : (
           <Button
-            label="Find moments"
-            disabled={!source || busy || !online || !model}
-            onPress={find}
-            style={!source || busy ? styles.half : null}
+            label={source ? 'Find moments' : 'Choose a video'}
+            disabled={busy || choosing || (!!source && (!online || !model))}
+            onPress={source ? find : choose}
+            style={busy ? styles.half : null}
           />
         )}
       </View>

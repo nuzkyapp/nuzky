@@ -13,13 +13,13 @@ import {
   type LucideIcon,
 } from 'lucide-react-native';
 import { useEffect, useEffectEvent, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { call, edit, message, useEngine } from '../../engine';
 import { color, font } from '../../theme';
 import type { Clip, Project } from '../../types';
 import type { Adjust } from '../../../../src/lib/types';
-import { LockNote, PanelFrame, PanelHead, PanelTabs, SliderRow } from '../parts';
+import { LockNote, PanelFrame, PanelHead, PanelTabs, SideRow, SliderRow } from '../parts';
 import { MAIN_TRACK, mainClips, useEditor } from '../state';
 import { peek, useLock } from '../styles';
 
@@ -131,6 +131,8 @@ export function LookTool({ project }: { project: Project }) {
   }
   const adjust = content.adjust;
   const apply = (next: Adjust, key?: string) => edit([{ type: 'updateClip', clipId: clip.id, adjust: next }], key).catch(fail);
+  const others = mainClips(project).filter((c) => c.content.type === 'media' && !same(c.content.adjust, adjust));
+  const applyToAll = () => edit(others.map((c) => ({ type: 'updateClip', clipId: c.id, adjust }))).catch(fail);
   const show = (next: Adjust) => peek(withAdjust(project, clip.id, next));
   const filter = filterOf(adjust);
   const chosen = FILTERS.find((f) => f.id === filter?.id);
@@ -142,7 +144,22 @@ export function LookTool({ project }: { project: Project }) {
 
   return (
     <PanelFrame>
-      <PanelHead title="Look" detail={asset?.path.split('/').pop()} />
+      <PanelHead
+        title="Look"
+        detail={asset?.path.split('/').pop()}
+        right={
+          others.length > 0 && (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityHint={`Gives the ${others.length} other main-track clips this clip's look`}
+              disabled={!!lock}
+              onPress={applyToAll}
+              style={[styles.all, lock && styles.off]}>
+              <Text style={styles.allLabel}>Apply to all</Text>
+            </Pressable>
+          )
+        }
+      />
       <PanelTabs
         tabs={[
           { id: 'filters', label: 'Filters' },
@@ -160,8 +177,9 @@ export function LookTool({ project }: { project: Project }) {
               project={project}
               clip={clip}
               tUs={useEngine.getState().transport.tUs}
-              chosen={filter?.id ?? null}
-              onPick={(f) => apply(f.adjust)}
+              chosen={filter?.id ?? CUSTOM}
+              custom={filter ? null : adjust}
+              onPick={(f) => f.id !== CUSTOM && apply(f.adjust)}
             />
             {chosen && chosen.id !== 'none' && (
               <SliderRow
@@ -195,42 +213,54 @@ export function LookTool({ project }: { project: Project }) {
 
 function Chips({ current, onPick }: { current: keyof Adjust | null; onPick: (key: keyof Adjust) => void }) {
   return (
-    <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chips}>
-      {ADJUSTS.map(({ key, label, Icon }) => {
-        const on = key === current;
-        return (
-          <Pressable
-            key={key}
-            accessibilityRole="button"
-            accessibilityState={{ selected: on }}
-            onPress={() => onPick(key)}
-            style={[styles.chip, on && styles.chipOn]}>
-            <Icon size={14} color={on ? color.accent : color.muted} />
-            <Text style={[styles.chipLabel, on && { color: color.accent }]}>{label}</Text>
-          </Pressable>
-        );
-      })}
-    </ScrollView>
+    <SideRow>
+      {(reveal) =>
+        ADJUSTS.map(({ key, label, Icon }) => {
+          const on = key === current;
+          return (
+            <Pressable
+              key={key}
+              accessibilityRole="button"
+              accessibilityState={{ selected: on }}
+              hitSlop={{ top: 4, bottom: 4 }}
+              onPress={() => onPick(key)}
+              onLayout={on ? reveal : undefined}
+              style={[styles.chip, on && styles.chipOn]}>
+              <Icon size={14} color={on ? color.accent : color.muted} />
+              <Text style={[styles.chipLabel, on && { color: color.accent }]}>{label}</Text>
+            </Pressable>
+          );
+        })
+      }
+    </SideRow>
   );
 }
 
 const TILE = { width: 58, height: 76 };
+const CUSTOM = 'custom';
 
-/** Each filter on the clip's own frame, drawn by the engine from a changed copy of the project. */
+/**
+ * Each filter on the clip's own frame, drawn by the engine from a changed copy of the project, after the clip's own
+ * grade first when it is no filter.
+ */
 function FilterRow({
   project,
   clip,
   tUs,
   chosen,
+  custom,
   onPick,
 }: {
   project: Project;
   clip: Clip;
   tUs: number;
-  chosen: string | null;
+  chosen: string;
+  custom: Adjust | null;
   onPick: (f: (typeof FILTERS)[number]) => void;
 }) {
-  const [tiles, setTiles] = useState<Record<string, string>>({});
+  const tiles = custom ? [{ id: CUSTOM, label: 'Custom', adjust: custom }, ...FILTERS] : FILTERS;
+  const customKey = custom ? JSON.stringify(custom) : '';
+  const [drawn, setDrawn] = useState<Record<string, string>>({});
   const at = tUs >= clip.startUs && tUs < clip.startUs + clip.durationUs ? tUs : clip.startUs + clip.durationUs / 3;
   const scrubbing = useEngine((s) => s.transport.playing || s.scrubbing);
   const moment = Math.round(at / 500_000);
@@ -238,10 +268,10 @@ function FilterRow({
     const pictures: Project = { ...project, tracks: project.tracks.filter((t) => t.kind === 'video') };
     const k = Math.max((TILE.width * 3) / project.canvas.width, (TILE.height * 3) / project.canvas.height);
     const size = { width: Math.round(project.canvas.width * k) & ~1, height: Math.round(project.canvas.height * k) & ~1 };
-    for (const f of FILTERS) {
+    for (const f of tiles) {
       const path = await call<string>('frame', { ...size, tUs: Math.round(at), project: withAdjust(pictures, clip.id, f.adjust) });
       if (!live()) return;
-      setTiles((t) => ({ ...t, [f.id]: `file://${path}` }));
+      setDrawn((t) => ({ ...t, [f.id]: `file://${path}` }));
     }
   });
   useEffect(() => {
@@ -251,27 +281,30 @@ function FilterRow({
     return () => {
       live = false;
     };
-  }, [clip.id, moment, scrubbing]);
+  }, [clip.id, moment, scrubbing, customKey]);
   return (
-    <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filters}>
-      {FILTERS.map((f) => {
-        const on = f.id === chosen;
-        return (
-          <Pressable
-            key={f.id}
-            accessibilityRole="button"
-            accessibilityLabel={f.label}
-            accessibilityState={{ selected: on }}
-            onPress={() => onPick(f)}
-            style={styles.filter}>
-            <View style={[styles.thumb, on && styles.thumbOn]}>
-              {tiles[f.id] && <Image source={{ uri: tiles[f.id] }} contentFit="cover" style={StyleSheet.absoluteFill} />}
-            </View>
-            <Text style={[styles.filterLabel, on && { color: color.fg }]}>{f.label}</Text>
-          </Pressable>
-        );
-      })}
-    </ScrollView>
+    <SideRow>
+      {(reveal) =>
+        tiles.map((f) => {
+          const on = f.id === chosen;
+          return (
+            <Pressable
+              key={f.id}
+              accessibilityRole="button"
+              accessibilityLabel={f.label}
+              accessibilityState={{ selected: on }}
+              onPress={() => onPick(f)}
+              onLayout={on ? reveal : undefined}
+              style={styles.filter}>
+              <View style={[styles.thumb, on && styles.thumbOn]}>
+                {drawn[f.id] && <Image source={{ uri: drawn[f.id] }} contentFit="cover" style={StyleSheet.absoluteFill} />}
+              </View>
+              <Text style={[styles.filterLabel, on && { color: color.fg }]}>{f.label}</Text>
+            </Pressable>
+          );
+        })
+      }
+    </SideRow>
   );
 }
 
@@ -279,21 +312,21 @@ const styles = StyleSheet.create({
   body: { gap: 14 },
   off: { opacity: 0.4 },
   note: { color: color.muted, fontFamily: font.regular, fontSize: 13 },
-  filters: { gap: 8 },
   filter: { alignItems: 'center', gap: 6 },
   thumb: { ...TILE, borderRadius: 8, overflow: 'hidden', backgroundColor: color.raised, borderWidth: 2, borderColor: 'transparent' },
   thumbOn: { borderColor: color.accent },
   filterLabel: { color: color.muted, fontFamily: font.medium, fontSize: 11 },
-  chips: { gap: 8 },
   chip: {
-    height: 34,
+    height: 36,
     paddingHorizontal: 12,
     gap: 6,
-    borderRadius: 17,
+    borderRadius: 18,
     backgroundColor: color.raised,
     flexDirection: 'row',
     alignItems: 'center',
   },
   chipOn: { backgroundColor: '#2997ff26' },
   chipLabel: { color: color.fg, fontFamily: font.medium, fontSize: 12 },
+  all: { height: 30, paddingHorizontal: 12, borderRadius: 15, backgroundColor: color.raised, justifyContent: 'center' },
+  allLabel: { color: color.accent, fontFamily: font.medium, fontSize: 12 },
 });

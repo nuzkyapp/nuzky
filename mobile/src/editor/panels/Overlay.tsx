@@ -1,20 +1,18 @@
-import { ArrowDownToLine, Blend, Crop, Move, ScanFace } from 'lucide-react-native';
-import { useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ArrowDownToLine, Blend, Crop, LayoutTemplate, Move, ScanFace } from 'lucide-react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { edit, latestJob, message, useEngine } from '../../engine';
 import { getPersonModel } from '../../models';
 import { useOnline } from '../../settings';
 import { color, font } from '../../theme';
 import type { Clip, Project } from '../../types';
-import { PanelTabs, SliderRow } from '../parts';
+import { ChipRow, PanelTabs, SliderRow } from '../parts';
 import { MAIN_TRACK, select, useLock } from '../state';
 import type { Item, ItemTool } from '../tools';
 import { ToolPanel } from '../ToolPanel';
 import { CropPanel } from './Crop';
 
 type Media = Extract<Clip['content'], { type: 'media' }>;
-type Transform = Media['transform'];
 type AnimationKind = NonNullable<Clip['animIn']>['kind'];
 
 const media = (clip: Clip) => (clip.content.type === 'media' ? clip.content : null);
@@ -42,7 +40,7 @@ function LookPanel({ item }: { project: Project; item: Item }) {
       },
     ]).catch(fail);
   return (
-    <ToolPanel title="Look" done={false}>
+    <ToolPanel title="Opacity">
       <SliderRow
         label="Opacity"
         value={Math.round(transform.opacity * 100)}
@@ -88,38 +86,23 @@ const ANIMATIONS: { kind: AnimationKind | null; label: string }[] = [
 
 function AnimationPanel({ item }: { project: Project; item: Item }) {
   const lock = useLock();
-  const [slot, setSlot] = useState<'in' | 'out'>('in');
-  const current = slot === 'in' ? item.clip.animIn : item.clip.animOut;
-  const durationUs = Math.min(current?.durationUs ?? 500_000, Math.max(100_000, Math.floor(item.clip.durationUs / 2)));
-  const pick = (kind: AnimationKind | null) =>
+  const pick = (slot: 'in' | 'out', kind: AnimationKind | null) => {
+    const current = slot === 'in' ? item.clip.animIn : item.clip.animOut;
+    const durationUs = Math.min(current?.durationUs ?? 500_000, Math.max(100_000, Math.floor(item.clip.durationUs / 2)));
     edit([{ type: 'setAnimation', clipId: item.clip.id, slot, animation: kind ? { kind, durationUs } : null }]).catch(fail);
+  };
   return (
-    <ToolPanel title="Animation" done={false}>
-      <PanelTabs
-        label="When"
-        value={slot}
-        onChange={setSlot}
-        tabs={[
-          { id: 'in', label: 'In' },
-          { id: 'out', label: 'Out' },
-        ]}
-      />
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chips}>
-        {ANIMATIONS.map(({ kind, label }) => {
-          const on = (current?.kind ?? null) === kind;
-          return (
-            <Pressable
-              key={label}
-              accessibilityRole="radio"
-              accessibilityState={{ selected: on, disabled: !!lock }}
-              disabled={!!lock}
-              onPress={() => pick(kind)}
-              style={[styles.chip, on && styles.chipOn, lock && styles.disabled]}>
-              <Text style={[styles.chipLabel, on && styles.chipLabelOn]}>{label}</Text>
-            </Pressable>
-          );
-        })}
-      </ScrollView>
+    <ToolPanel title="Animation">
+      {(['in', 'out'] as const).map((slot) => (
+        <ChipRow
+          key={slot}
+          label={slot === 'in' ? 'In' : 'Out'}
+          items={ANIMATIONS.map((a) => ({ id: a.kind, label: a.label }))}
+          current={(slot === 'in' ? item.clip.animIn?.kind : item.clip.animOut?.kind) ?? null}
+          disabled={!!lock}
+          onPick={(kind) => pick(slot, kind)}
+        />
+      ))}
     </ToolPanel>
   );
 }
@@ -158,7 +141,6 @@ function CutOutPanel({ item }: { project: Project; item: Item }) {
     <ToolPanel
       title="Cut out"
       detail={detail}
-      done={false}
       right={
         job === finding && job ? (
           <Pressable
@@ -211,13 +193,141 @@ function CutOutPanel({ item }: { project: Project; item: Item }) {
   );
 }
 
+type Layout = 'fill' | 'pictureInPicture';
+
+/** The cells of each layout as the engine's split screens lay them out: left, top, right and bottom in 0..1. */
+const LAYOUTS: { id: Layout; label: string; cells: number[][] }[] = [
+  { id: 'fill', label: 'Full', cells: [[0, 0, 1, 1]] },
+  { id: 'pictureInPicture', label: 'Corner', cells: [[0.55, 0.06, 0.94, 0.34]] },
+];
+
+/** The video and image clips on the nearest video track below the overlay that play while it does. */
+function clipsUnder(project: Project, { track, clip }: Item) {
+  const end = clip.startUs + clip.durationUs;
+  const pictures = (c: Clip) => {
+    const content = media(c);
+    const asset = content && project.assets.find((a) => a.id === content.assetId);
+    return !!asset && asset.kind !== 'audio' && c.startUs < end && c.startUs + c.durationUs > clip.startUs;
+  };
+  const below = project.tracks.slice(0, project.tracks.indexOf(track)).reverse();
+  for (const t of below) {
+    const found = t.kind === 'video' ? t.clips.filter(pictures) : [];
+    if (found.length) return found;
+  }
+  return [];
+}
+
+/** The overlay over the whole frame, or in the corner over the video, which keeps the video under it as it was, so a
+ * camera move on the talking head stays. */
+function layoutEdits(project: Project, item: Item, layout: Layout): object[] {
+  const content = media(item.clip)!;
+  const asset = project.assets.find((a) => a.id === content.assetId);
+  if (layout === 'fill') {
+    const { width: cw, height: ch } = project.canvas;
+    const [sx, sy] = asset?.width && asset.height ? [cw / asset.width, ch / asset.height] : [1, 1];
+    const transform = {
+      x: 0,
+      y: 0,
+      scale: Math.round((Math.max(sx, sy) / Math.min(sx, sy)) * 1000) / 1000,
+      rotation: 0,
+      opacity: content.transform.opacity,
+    };
+    const keys = item.clip.keyframes.length > 0 ? [{ type: 'setKeyframes', clipId: item.clip.id, keyframes: [] }] : [];
+    return [{ type: 'updateClip', clipId: item.clip.id, transform }, ...keys];
+  }
+  const [first] = clipsUnder(project, item);
+  const kept = media(first)!;
+  return [
+    { type: 'splitScreen', clipIds: [item.clip.id, first.id], layout },
+    { type: 'updateClip', clipId: first.id, transform: kept.transform, ...(kept.shape ? { shape: kept.shape } : {}) },
+    ...(first.keyframes.length > 0 ? [{ type: 'setKeyframes', clipId: first.id, keyframes: first.keyframes }] : []),
+  ];
+}
+
+type Placed = { x: number; y: number; scale: number };
+
+/** Where each layout puts the overlay, as the engine's `split_screen` and `picture_in_picture` place it. */
+function placedBy(project: Project, item: Item, layout: Layout): Placed | null {
+  const content = media(item.clip);
+  const asset = content && project.assets.find((a) => a.id === content.assetId);
+  if (!asset?.width || !asset.height) return null;
+  const { width: cw, height: ch } = project.canvas;
+  const fit = Math.min(cw / asset.width, ch / asset.height);
+  const [w, h] = [asset.width * fit, asset.height * fit];
+  if (layout === 'fill') {
+    const [sx, sy] = [cw / asset.width, ch / asset.height];
+    return { x: 0, y: 0, scale: Math.round((Math.max(sx, sy) / Math.min(sx, sy)) * 1000) / 1000 };
+  }
+  if (layout === 'pictureInPicture') {
+    const scale = (0.45 * Math.min(cw, ch)) / Math.max(w, h);
+    const margin = 0.04 * Math.min(cw, ch);
+    const [right, top] = ch >= cw * 1.7 ? [cw - (cw * 180) / 1080, (ch * 250) / 1920] : [cw - margin, margin];
+    return { x: (right - (w * scale) / 2) / cw - 0.5, y: (top + (h * scale) / 2) / ch - 0.5, scale };
+  }
+  return null;
+}
+
+/** The layout the overlay is in now, or null when it was placed by hand. */
+function layoutOf(project: Project, item: Item): Layout | null {
+  const t = media(item.clip)?.transform;
+  if (!t || Math.abs(t.rotation) > 0.01 || item.clip.keyframes.length > 0) return null;
+  const near = (p: Placed | null) =>
+    !!p && Math.abs(p.x - t.x) < 0.005 && Math.abs(p.y - t.y) < 0.005 && Math.abs(p.scale - t.scale) < 0.005;
+  return LAYOUTS.find(({ id }) => near(placedBy(project, item, id)))?.id ?? null;
+}
+
+function LayoutPanel({ project, item }: { project: Project; item: Item }) {
+  const lock = useLock();
+  const alone = clipsUnder(project, item).length === 0;
+  const { width: cw, height: ch } = project.canvas;
+  const k = 34 / Math.max(cw, ch);
+  const current = layoutOf(project, item);
+  return (
+    <ToolPanel title="Layout" detail={current ? undefined : 'Custom'}>
+      <View style={styles.layouts}>
+        {LAYOUTS.map(({ id, label, cells }) => {
+          const why = lock ?? (alone && id !== 'fill' ? 'No video plays under this overlay' : null);
+          const on = id === current;
+          return (
+            <Pressable
+              key={id}
+              accessibilityRole="radio"
+              accessibilityLabel={label}
+              accessibilityHint={why ?? undefined}
+              accessibilityState={{ selected: on, disabled: !!why }}
+              onPress={() => (why ? useEngine.setState({ error: why }) : edit(layoutEdits(project, item, id)).catch(fail))}
+              style={[styles.layout, on && styles.layoutOn, why && styles.disabled]}>
+              <View style={[styles.frame, { width: cw * k, height: ch * k }]}>
+                {cells.map(([l, t, r, b], i) => (
+                  <View
+                    key={i}
+                    style={[
+                      styles.cell,
+                      { left: l * cw * k, top: t * ch * k, width: (r - l) * cw * k, height: (b - t) * ch * k },
+                      i === 0 && styles.cellOn,
+                    ]}
+                  />
+                ))}
+              </View>
+              <Text numberOfLines={1} style={styles.layoutLabel}>
+                {label}
+              </Text>
+            </Pressable>
+          );
+        })}
+      </View>
+    </ToolPanel>
+  );
+}
+
 async function toMain({ clip }: Item) {
   await edit([{ type: 'moveClip', clipId: clip.id, trackId: MAIN_TRACK, startUs: clip.startUs }]);
   select({ trackId: MAIN_TRACK, clipId: clip.id });
 }
 
 export const OVERLAY_TOOLS: ItemTool[] = [
-  { id: 'look', label: 'Look', Icon: Blend, kinds: ['overlay'], when: ({ clip }) => !!media(clip), Panel: LookPanel },
+  { id: 'layout', label: 'Layout', Icon: LayoutTemplate, kinds: ['overlay'], when: ({ clip }) => !!media(clip), Panel: LayoutPanel },
+  { id: 'look', label: 'Opacity', Icon: Blend, kinds: ['overlay'], when: ({ clip }) => !!media(clip), Panel: LookPanel },
   { id: 'overlayCrop', label: 'Crop', Icon: Crop, kinds: ['overlay'], when: ({ clip }) => !!media(clip), Panel: CropPanel },
   { id: 'animation', label: 'Animation', Icon: Move, kinds: ['overlay'], when: ({ clip }) => !!media(clip), Panel: AnimationPanel },
   {
@@ -235,50 +345,9 @@ export const OVERLAY_ACTIONS: ItemTool[] = [
   { id: 'toMain', label: 'To main', Icon: ArrowDownToLine, kinds: ['overlay'], when: ({ clip }) => !!media(clip), run: toMain },
 ];
 
-/** Where an overlay sits in the preview, in the preview's own points, for its selection box. */
-export function overlayRect(project: Project, clip: Clip, box: { width: number; height: number }) {
-  const content = media(clip);
-  const asset = content && project.assets.find((a) => a.id === content.assetId);
-  if (!content || !asset || !asset.width || !asset.height) return null;
-  const { width: cw, height: ch } = project.canvas;
-  const k = Math.min(box.width / cw, box.height / ch);
-  const t: Transform = content.transform;
-  const fit = Math.min(cw / asset.width, ch / asset.height) * t.scale;
-  const crop = t.crop ?? { left: 0, top: 0, right: 0, bottom: 0 };
-  const w = asset.width * fit * (1 - crop.left - crop.right);
-  const h = asset.height * fit * (1 - crop.top - crop.bottom);
-  const cx = cw / 2 + t.x * cw + ((crop.left - crop.right) / 2) * asset.width * fit;
-  const cy = ch / 2 + t.y * ch + ((crop.top - crop.bottom) / 2) * asset.height * fit;
-  const left = (box.width - cw * k) / 2 + (cx - w / 2) * k;
-  const top = (box.height - ch * k) / 2 + (cy - h / 2) * k;
-  return { left, top, width: w * k, height: h * k, rotation: t.rotation };
-}
-
-/** The selected overlay's frame in the preview: a white outline with a handle at each corner. */
-export function OverlayBox({ rect }: { rect: NonNullable<ReturnType<typeof overlayRect>> }) {
-  const corners = [
-    { left: -5, top: -5 },
-    { right: -5, top: -5 },
-    { left: -5, bottom: -5 },
-    { right: -5, bottom: -5 },
-  ];
-  return (
-    <View
-      pointerEvents="none"
-      style={[
-        styles.box,
-        { left: rect.left, top: rect.top, width: rect.width, height: rect.height, transform: [{ rotate: `${rect.rotation}deg` }] },
-      ]}>
-      {corners.map((corner, i) => (
-        <View key={i} style={[styles.handle, corner]} />
-      ))}
-    </View>
-  );
-}
-
 const styles = StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'center', gap: 12 },
-  label: { width: 72, color: color.fg, fontFamily: font.regular, fontSize: 13 },
+  label: { width: 80, color: color.fg, fontFamily: font.regular, fontSize: 13 },
   shape: {
     flex: 1,
     height: 40,
@@ -297,19 +366,20 @@ const styles = StyleSheet.create({
   swatch: { width: 36, height: 36, borderRadius: 18, borderWidth: 2, borderColor: 'transparent', padding: 3 },
   swatchOn: { borderColor: color.accent },
   swatchFill: { flex: 1, borderRadius: 14, borderWidth: StyleSheet.hairlineWidth, borderColor: '#ffffff40' },
-  chips: { gap: 8 },
-  chip: { height: 30, borderRadius: 15, paddingHorizontal: 12, justifyContent: 'center', borderWidth: 1, borderColor: '#ffffff24' },
-  chipOn: { backgroundColor: color.fg, borderColor: color.fg },
-  chipLabel: { color: color.fg, fontFamily: font.medium, fontSize: 12 },
-  chipLabelOn: { color: '#000' },
-  box: { position: 'absolute', borderWidth: 1.5, borderColor: color.fg },
-  handle: {
-    position: 'absolute',
-    width: 10,
-    height: 10,
-    borderRadius: 5,
-    backgroundColor: '#fff',
-    borderWidth: 1,
-    borderColor: '#00000055',
+  layouts: { flexDirection: 'row', gap: 8 },
+  layout: {
+    flex: 1,
+    alignItems: 'center',
+    gap: 6,
+    paddingVertical: 8,
+    borderRadius: 12,
+    borderWidth: 1.5,
+    borderColor: 'transparent',
+    backgroundColor: color.raised,
   },
+  layoutOn: { backgroundColor: '#2997ff26', borderColor: color.accent },
+  frame: { backgroundColor: color.well, borderRadius: 3, overflow: 'hidden' },
+  cell: { position: 'absolute', backgroundColor: '#ffffff26', borderWidth: 1, borderColor: color.raised },
+  cellOn: { backgroundColor: color.accent },
+  layoutLabel: { color: color.fg, fontFamily: font.medium, fontSize: 11 },
 });

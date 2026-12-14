@@ -46,7 +46,7 @@ export function CropPanel({ item }: { project: Project; item: Item }) {
   return (
     <ToolPanel
       title="Crop"
-      done={false}
+
       right={
         <Pressable
           accessibilityRole="button"
@@ -81,7 +81,7 @@ export function CropPanel({ item }: { project: Project; item: Item }) {
 
 const styles = StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'center', gap: 12 },
-  label: { width: 72, color: color.fg, fontFamily: font.regular, fontSize: 13 },
+  label: { width: 80, color: color.fg, fontFamily: font.regular, fontSize: 13 },
   slider: { flex: 1 },
   value: { width: 48, textAlign: 'right', color: color.muted, fontFamily: font.regular, fontSize: 12 },
   reset: { height: 28, paddingHorizontal: 12, borderRadius: 14, backgroundColor: color.raised, justifyContent: 'center' },

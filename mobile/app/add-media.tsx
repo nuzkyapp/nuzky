@@ -1,6 +1,6 @@
 import { Image } from 'expo-image';
-import { useRouter } from 'expo-router';
-import { Folder, Images, Layers, Plus, Replace, X, type LucideIcon } from 'lucide-react-native';
+import { useLocalSearchParams, useRouter } from 'expo-router';
+import { Check, Folder, Images, Layers, Plus, Replace, X, type LucideIcon } from 'lucide-react-native';
 import { useEffect, useEffectEvent, useState } from 'react';
 import { ActivityIndicator, FlatList, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -18,10 +18,11 @@ import {
   type Asset,
 } from '../src/editor/panels/Media';
 import { clipKind, select, useEditor, useLock } from '../src/editor/state';
-import { color, font, time } from '../src/theme';
+import { color, font, gallery, time } from '../src/theme';
 
 export default function AddMedia() {
   const router = useRouter();
+  const asOverlay = useLocalSearchParams<{ as?: string }>().as === 'overlay';
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
   const project = useEngine((s) => s.snapshot?.project);
@@ -37,8 +38,8 @@ export default function AddMedia() {
   const media = items.filter((a, i) => items.findIndex((b) => b.id === a.id) === i);
   const chosenAssets = chosen.map((id) => media.find((a) => a.id === id)).filter((a): a is Asset => !!a);
   const target = selection && project.tracks.find((t) => t.id === selection.trackId);
-  const replaceable =
-    target && ['video', 'overlay'].includes(clipKind(target)) && chosenAssets.length === 1 && chosenAssets[0].kind !== 'audio';
+  const canReplace = !!target && ['video', 'overlay'].includes(clipKind(target));
+  const replaceable = canReplace && chosenAssets.length === 1 && chosenAssets[0].kind !== 'audio';
 
   const run = async (work: () => Promise<unknown>) => {
     setBusy(true);
@@ -79,7 +80,7 @@ export default function AddMedia() {
         </Pressable>
       </View>
       <View style={styles.sources}>
-        <Source Icon={Images} label="Photos" disabled={busy} onPress={() => fromSource(pickPhotos)} />
+        <Source Icon={Images} label={gallery} disabled={busy} onPress={() => fromSource(pickPhotos)} />
         <Source Icon={Folder} label="Files" disabled={busy} onPress={() => fromSource(pickFiles)} />
       </View>
       <View style={styles.mediaHeader}>
@@ -99,34 +100,39 @@ export default function AddMedia() {
             asset={asset}
             size={tile}
             chosen={chosen.includes(asset.id)}
-            disabled={busy || !!lock}
             onPress={() => setChosen((all) => (all.includes(asset.id) ? all.filter((id) => id !== asset.id) : [...all, asset.id]))}
-            onAdd={() => place(() => addAtPlayhead(project, [asset], playhead()), false)}
           />
         )}
       />
       {lock && <Text style={styles.lock}>{lock}</Text>}
-      <View style={styles.actions}>
-        <Action
-          Icon={Plus}
-          label="Add"
-          prominent
-          disabled={busy || !!lock || chosenAssets.length === 0}
-          onPress={() => place(() => addAtPlayhead(project, chosenAssets, playhead()), false)}
-        />
-        <Action
-          Icon={Layers}
-          label="Overlay"
-          disabled={busy || !!lock || !chosenAssets.some((a) => a.kind !== 'audio')}
-          onPress={() => place(() => addOverlays(project, chosenAssets, playhead()), true)}
-        />
-        <Action
-          Icon={Replace}
-          label="Replace"
-          disabled={busy || !!lock || !replaceable}
-          onPress={() => place(() => replaceClip(project, selection!, chosenAssets[0]), false)}
-        />
-      </View>
+      {chosenAssets.length === 0 ? (
+        <Text style={styles.hint}>Pick photos or videos</Text>
+      ) : (
+        <View style={styles.actions}>
+          <Action
+            Icon={Plus}
+            label="Add"
+            prominent={!asOverlay}
+            disabled={busy || !!lock}
+            onPress={() => place(() => addAtPlayhead(project, chosenAssets, playhead()), false)}
+          />
+          <Action
+            Icon={Layers}
+            label="Overlay"
+            prominent={asOverlay}
+            disabled={busy || !!lock || !chosenAssets.some((a) => a.kind !== 'audio')}
+            onPress={() => place(() => addOverlays(project, chosenAssets, playhead()), true)}
+          />
+          {canReplace && (
+            <Action
+              Icon={Replace}
+              label="Replace"
+              disabled={busy || !!lock || !replaceable}
+              onPress={() => place(() => replaceClip(project, selection!, chosenAssets[0]), false)}
+            />
+          )}
+        </View>
+      )}
       {busy && <ActivityIndicator style={StyleSheet.absoluteFill} color={color.fg} />}
     </View>
   );
@@ -141,27 +147,12 @@ function Source({ Icon, label, disabled, onPress }: { Icon: LucideIcon; label: s
   );
 }
 
-function Tile({
-  asset,
-  size,
-  chosen,
-  disabled,
-  onPress,
-  onAdd,
-}: {
-  asset: Asset;
-  size: number;
-  chosen: boolean;
-  disabled: boolean;
-  onPress: () => void;
-  onAdd: () => void;
-}) {
+function Tile({ asset, size, chosen, onPress }: { asset: Asset; size: number; chosen: boolean; onPress: () => void }) {
   const thumb = useThumbs((s) => s[asset.path]);
   const load = useEffectEvent(() => {
     if (asset.kind !== 'audio') loadThumb(asset).catch(() => {});
   });
   useEffect(() => load(), [asset.path]);
-  const length = asset.kind === 'image' ? 'Photo' : time(asset.durationUs);
   return (
     <Pressable
       accessibilityRole="checkbox"
@@ -175,20 +166,12 @@ function Tile({
           {asset.name}
         </Text>
       )}
-      <View style={styles.tileTop}>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={`Add ${asset.name}`}
-          disabled={disabled}
-          onPress={onAdd}
-          hitSlop={6}
-          style={[styles.tileAdd, disabled && styles.disabled]}>
-          <Plus size={15} color="#000" />
-        </Pressable>
-      </View>
-      <View style={styles.pill}>
-        <Text style={styles.pillLabel}>{length}</Text>
-      </View>
+      <View style={[styles.check, chosen && styles.checkOn]}>{chosen && <Check size={14} color="#fff" strokeWidth={3} />}</View>
+      {asset.kind !== 'image' && (
+        <View style={styles.pill}>
+          <Text style={styles.pillLabel}>{time(asset.durationUs)}</Text>
+        </View>
+      )}
     </Pressable>
   );
 }
@@ -221,7 +204,7 @@ function Action({
 }
 
 const styles = StyleSheet.create({
-  sheet: { flex: 1, paddingTop: 22, paddingHorizontal: 16, gap: 14 },
+  sheet: { flex: 1, paddingTop: 22, paddingHorizontal: 16, gap: 14, backgroundColor: color.panel },
   header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   title: { color: color.fg, fontFamily: font.semibold, fontSize: 17 },
   close: { width: 30, height: 30, borderRadius: 15, backgroundColor: color.raised, alignItems: 'center', justifyContent: 'center' },
@@ -243,11 +226,37 @@ const styles = StyleSheet.create({
   },
   tileOn: { borderWidth: 2, borderColor: color.accent, padding: 4 },
   tileName: { ...StyleSheet.absoluteFill, padding: 8, paddingTop: 40, color: color.fg, fontFamily: font.medium, fontSize: 12 },
-  tileTop: { flexDirection: 'row', justifyContent: 'flex-end' },
-  tileAdd: { width: 26, height: 26, borderRadius: 13, backgroundColor: color.fg, alignItems: 'center', justifyContent: 'center' },
-  pill: { alignSelf: 'flex-start', backgroundColor: '#000000aa', borderRadius: 6, paddingHorizontal: 6, paddingVertical: 2 },
+  check: {
+    alignSelf: 'flex-end',
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    borderWidth: 1.5,
+    borderColor: '#ffffffd9',
+    backgroundColor: '#00000040',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  checkOn: { backgroundColor: color.accentStrong, borderColor: '#fff' },
+  pill: {
+    marginTop: 'auto',
+    alignSelf: 'flex-start',
+    backgroundColor: '#000000aa',
+    borderRadius: 6,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+  },
   pillLabel: { color: color.fg, fontFamily: font.medium, fontSize: 11 },
   lock: { color: color.muted, fontFamily: font.regular, fontSize: 13 },
+  hint: {
+    height: 44,
+    textAlign: 'center',
+    textAlignVertical: 'center',
+    lineHeight: 44,
+    color: color.muted,
+    fontFamily: font.regular,
+    fontSize: 13,
+  },
   actions: { flexDirection: 'row', gap: 8 },
   action: {
     flex: 1,

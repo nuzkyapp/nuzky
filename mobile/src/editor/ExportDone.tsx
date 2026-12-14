@@ -3,13 +3,26 @@ import { Directory, File, Paths } from 'expo-file-system';
 import { Asset, requestPermissionsAsync } from 'expo-media-library/next';
 import * as SMS from 'expo-sms';
 import { useVideoPlayer, VideoView } from 'expo-video';
-import { Camera, CircleCheck, House, MessageCircle, Music2, Pencil, Share as ShareIcon, SquarePlay, X } from 'lucide-react-native';
+import { Camera, CircleCheck, House, MessageCircle, Music2, Pencil, Share as ShareIcon, SquarePlay } from 'lucide-react-native';
 import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Image, Linking, Pressable, Share, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import {
+  ActivityIndicator,
+  AppState,
+  Image,
+  Linking,
+  Platform,
+  Pressable,
+  Share,
+  StyleSheet,
+  Text,
+  View,
+  useWindowDimensions,
+} from 'react-native';
 
+import { share } from '../../modules/nuzky-engine';
 import { localPath, message, runJob } from '../engine';
 import { useSettings } from '../settings';
-import { color, font, time } from '../theme';
+import { color, font, gallery, time } from '../theme';
 import type { ThumbnailFormat } from '../../../src/lib/types';
 
 /** Where a finished file goes from the Post it row. */
@@ -39,25 +52,40 @@ const exportsDir = () => new Directory(Paths.cache, 'exports');
 /** Saves a finished file to Photos when the settings say so, and answers its Photos item. */
 export async function saveToPhotos(path: string): Promise<string | undefined> {
   if (!useSettings.getState().saveToAlbum) return undefined;
+  return addToPhotos(path);
+}
+
+async function addToPhotos(path: string): Promise<string> {
   const permission = await requestPermissionsAsync(true);
   if (!permission.granted) throw new Error('PHOTOS');
-  return (await Asset.create(`file://${path}`)).id;
+  return (await Asset.create(encodeURI(`file://${path}`))).id;
 }
+
+const photosError = (e: unknown) => (message(e) === 'PHOTOS' ? `Allow access to ${gallery} in Settings to save it there.` : message(e));
 
 const size = (bytes: number) =>
   bytes >= 1_048_576 ? `${Math.round(bytes / 1_048_576)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`;
 
+/** The apps each target hands the file to on Android, in order, before the share sheet. */
+const ANDROID_APPS: Partial<Record<Target, string[]>> = {
+  tiktok: ['com.zhiliaoapp.musically', 'com.ss.android.ugc.trill'],
+  instagram: ['com.instagram.android'],
+  shorts: ['com.google.android.youtube'],
+};
+
 /** Opens the app the file goes to where iOS has a supported way: Instagram's library link for a file in Photos and
- * Messages' composer. TikTok and YouTube have none without their SDKs, so they and More get the share sheet. */
+ * Messages' composer. TikTok and YouTube have none without their SDKs, so they and More get the share sheet. Android
+ * hands the file to the target's app when it is installed. */
 async function post(target: Target, made: Made) {
-  const url = `file://${made.path}`;
-  if (target === 'instagram' && made.photo && (await Linking.canOpenURL('instagram://app'))) {
-    return Linking.openURL(`instagram://library?LocalIdentifier=${encodeURIComponent(made.photo)}`);
-  }
+  const video = made.path.endsWith('.mp4');
+  const url = Platform.OS === 'android' ? new File(`file://${made.path}`).contentUri : `file://${made.path}`;
   if (target === 'messages' && (await SMS.isAvailableAsync())) {
-    const video = made.path.endsWith('.mp4');
     const filename = made.path.split('/').pop() ?? (video ? 'video.mp4' : 'cover.jpg');
     return SMS.sendSMSAsync([], '', { attachments: { uri: url, mimeType: video ? 'video/mp4' : 'image/jpeg', filename } });
+  }
+  if (Platform.OS === 'android') return share(url, video ? 'video/mp4' : 'image/jpeg', ANDROID_APPS[target]);
+  if (target === 'instagram' && made.photo && (await Linking.canOpenURL('instagram://app'))) {
+    return Linking.openURL(`instagram://library?LocalIdentifier=${encodeURIComponent(made.photo)}`);
   }
   return Share.share({ url });
 }
@@ -67,12 +95,24 @@ export function ExportDone({ result, cover, recap, top, bottom, onKeepEditing, o
   const sideways = window.width > window.height;
   const [tab, setTab] = useState<Tab>('video');
   const [made, setMade] = useState<Partial<Record<Tab, Making>>>({ video: { state: 'done', ...result } });
+  const [adding, setAdding] = useState<{ tab: Tab; error?: string } | null>(null);
   const files = useRef<string[]>([]);
   const current = made[tab];
   const tabs: Tab[] = ['video', ...(cover ? (['cover'] as const) : []), ...(recap ? (['recap'] as const) : [])];
 
   useEffect(() => {
-    if (result.post) post(result.post, result).catch(() => {});
+    if (!result.post) return;
+    const target = result.post;
+    if (AppState.currentState === 'active') {
+      post(target, result).catch(() => {});
+      return;
+    }
+    const back = AppState.addEventListener('change', (state) => {
+      if (state !== 'active') return;
+      back.remove();
+      post(target, result).catch(() => {});
+    });
+    return () => back.remove();
   }, [result]);
 
   const make = async (next: Tab) => {
@@ -92,16 +132,26 @@ export function ExportDone({ result, cover, recap, top, bottom, onKeepEditing, o
           : await runJob('exportRecap', { path: `${base} recap.mp4` });
       if (job.error) throw new Error(job.error);
       files.current.push(job.result.path);
-      const photo = await saveToPhotos(job.result.path);
       const meta =
         next === 'cover'
           ? `${job.result.width} × ${job.result.height} · ${size(job.result.bytes)}`
-          : `1080p · 30 fps · ${time(job.result.durationUs)} · ${size(job.result.bytes)}`;
+          : `Your recording shrinking to the final cut · ${time(job.result.durationUs)} · ${size(job.result.bytes)}`;
       const aspect = next === 'cover' ? job.result.width / job.result.height : 9 / 16;
-      setMade((m) => ({ ...m, [next]: { state: 'done', path: job.result.path, photo, meta, aspect } }));
+      setMade((m) => ({ ...m, [next]: { state: 'done', path: job.result.path, meta, aspect } }));
     } catch (e) {
-      const error = message(e) === 'PHOTOS' ? 'Allow access to Photos in Settings to save it there.' : message(e);
-      setMade((m) => ({ ...m, [next]: { state: 'failed', error } }));
+      setMade((m) => ({ ...m, [next]: { state: 'failed', error: photosError(e) } }));
+    }
+  };
+
+  const addPhoto = async (path: string) => {
+    if (adding && !adding.error) return;
+    setAdding({ tab });
+    try {
+      const photo = await addToPhotos(path);
+      setMade((m) => ({ ...m, [tab]: { ...m[tab], photo } }));
+      setAdding(null);
+    } catch (e) {
+      setAdding({ tab, error: photosError(e) });
     }
   };
 
@@ -128,13 +178,28 @@ export function ExportDone({ result, cover, recap, top, bottom, onKeepEditing, o
       {current?.state === 'failed' && <Text style={styles.failed}>{current.error}</Text>}
     </View>
   );
+  const failedAdding = adding?.tab === tab ? adding.error : undefined;
   const saved = current?.state === 'done' && (
     <View style={styles.saved}>
-      <View style={styles.savedLine}>
-        <CircleCheck size={18} color={color.ok} />
-        <Text style={styles.savedTitle}>{current.photo ? 'Saved to Photos' : 'Saved'}</Text>
-      </View>
-      <Text style={styles.savedMeta}>{current.meta}</Text>
+      {current.photo ? (
+        <View style={styles.savedLine}>
+          <CircleCheck size={18} color={color.ok} />
+          <Text style={styles.savedTitle}>Saved to {gallery}</Text>
+        </View>
+      ) : (
+        <Pressable
+          accessibilityRole="button"
+          disabled={adding?.tab === tab && !failedAdding}
+          onPress={() => addPhoto(current.path)}
+          style={styles.add}>
+          {adding?.tab === tab && !failedAdding ? (
+            <ActivityIndicator color={color.fg} />
+          ) : (
+            <Text style={styles.addLabel}>Save to {gallery}</Text>
+          )}
+        </Pressable>
+      )}
+      <Text style={[styles.savedMeta, !!failedAdding && styles.addError]}>{failedAdding ?? current.meta}</Text>
     </View>
   );
   const panel = (
@@ -144,7 +209,7 @@ export function ExportDone({ result, cover, recap, top, bottom, onKeepEditing, o
         {tile('tiktok', <Music2 size={24} color="#fff" />, '#000', 'TikTok')}
         {tile('instagram', <Camera size={24} color="#fff" />, '#c13584', 'Instagram')}
         {tile('shorts', <SquarePlay size={24} color="#fff" />, '#ff0033', 'Shorts')}
-        {tile('messages', <MessageCircle size={24} color="#fff" />, color.ok, 'Messages')}
+        {tile('messages', <MessageCircle size={24} color="#fff" fill="#fff" />, color.ok, 'Messages')}
         {tile('more', <ShareIcon size={24} color="#fff" />, color.raised, 'More')}
       </View>
       <View style={styles.buttons}>
@@ -164,13 +229,6 @@ export function ExportDone({ result, cover, recap, top, bottom, onKeepEditing, o
     <View style={[StyleSheet.absoluteFill, styles.screen, { paddingTop: top }, sideways && styles.row]}>
       <View style={styles.main}>
         <View style={styles.topBar}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Close"
-            onPress={() => onKeepEditing(files.current)}
-            style={styles.close}>
-            <X size={18} color={color.fg} />
-          </Pressable>
           {tabs.length > 1 ? (
             <View style={styles.tabs}>
               {tabs.map((t) => (
@@ -187,7 +245,6 @@ export function ExportDone({ result, cover, recap, top, bottom, onKeepEditing, o
           ) : (
             <View style={styles.flex} />
           )}
-          <View style={styles.balance} />
         </View>
         {stage}
         {saved || <View style={styles.savedSpace} />}
@@ -233,14 +290,12 @@ const styles = StyleSheet.create({
   row: { flexDirection: 'row' },
   main: { flex: 1 },
   flex: { flex: 1 },
-  topBar: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 16, paddingBottom: 8 },
-  close: { width: 36, height: 36, borderRadius: 18, backgroundColor: color.raised, alignItems: 'center', justifyContent: 'center' },
-  tabs: { flex: 1, height: 32, flexDirection: 'row', gap: 2, padding: 2, borderRadius: 9, backgroundColor: color.well },
+  topBar: { minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 16, paddingBottom: 8 },
+  tabs: { flex: 1, height: 36, flexDirection: 'row', gap: 2, padding: 2, borderRadius: 9, backgroundColor: color.well },
   tab: { flex: 1, borderRadius: 7, alignItems: 'center', justifyContent: 'center' },
   tabOn: { backgroundColor: color.raised },
   tabLabel: { color: color.muted, fontFamily: font.medium, fontSize: 12 },
   tabLabelOn: { color: color.fg, fontFamily: font.semibold },
-  balance: { width: 36, height: 36 },
   stage: { flex: 1, padding: 8, alignItems: 'center', justifyContent: 'center' },
   video: {
     maxWidth: '100%',
@@ -259,7 +314,18 @@ const styles = StyleSheet.create({
   savedSpace: { height: 61 },
   savedLine: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   savedTitle: { color: color.fg, fontFamily: font.semibold, fontSize: 17 },
-  savedMeta: { color: color.muted, fontFamily: font.regular, fontSize: 12 },
+  savedMeta: { color: color.muted, fontFamily: font.regular, fontSize: 12, textAlign: 'center', paddingHorizontal: 16 },
+  add: {
+    height: 36,
+    minWidth: 150,
+    paddingHorizontal: 18,
+    borderRadius: 18,
+    backgroundColor: color.raised,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  addLabel: { color: color.fg, fontFamily: font.semibold, fontSize: 15 },
+  addError: { color: color.danger },
   panel: {
     backgroundColor: color.panel,
     borderTopLeftRadius: 20,

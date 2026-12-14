@@ -4,7 +4,9 @@
 // library for every system, is checked against its pinned SHA-256 and only this system's library and
 // the licence notices are kept. Prints the library's path. Debug builds find it there;
 // scripts/build-bundles.mjs puts it in the installers. With `ios` it keeps the package's static framework for iOS
-// instead, which scripts/ios/build-engine.sh links into the phone app's engine, and prints the framework's path.
+// instead, which scripts/ios/build-engine.sh links into the phone app's engine, and prints the framework's path. With
+// `android` it keeps the arm64-v8a library from the package's Android AAR, which scripts/android/build-engine.sh links
+// the engine to and ships beside it, and prints the library's path.
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
@@ -26,6 +28,8 @@ const LIBRARIES = {
   'win32-x64': ['runtimes/win-x64/native/onnxruntime.dll', 'onnxruntime.dll'],
 };
 const IOS_FRAMEWORK = 'runtimes/ios/native/onnxruntime.xcframework.zip';
+const ANDROID_AAR = 'runtimes/android/native/onnxruntime.aar';
+const ANDROID_LIBRARY = 'jni/arm64-v8a/libonnxruntime.so';
 const NOTICES = ['LICENSE', 'ThirdPartyNotices.txt'];
 
 /** The same directory the setup scripts keep build dependencies in. */
@@ -127,6 +131,19 @@ export async function fetchOnnxRuntimeIos() {
   return { dir, framework: path.join(dir, 'onnxruntime.xcframework'), notices: NOTICES.map((n) => path.join(dir, n)) };
 }
 
+/** The Android library for arm64-v8a, from the AAR in the same package. Returns `{dir, library, notices}`. */
+export async function fetchOnnxRuntimeAndroid() {
+  const dir = path.join(depsDir(), `onnxruntime-android-${VERSION}`);
+  await extract(dir, [ANDROID_AAR], (out, members) =>
+    writeFileSync(path.join(out, 'libonnxruntime.so'), unzip(members.get(ANDROID_AAR), [ANDROID_LIBRARY]).get(ANDROID_LIBRARY)));
+  return { dir, library: path.join(dir, 'libonnxruntime.so'), notices: NOTICES.map((n) => path.join(dir, n)) };
+}
+
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  console.log(process.argv[2] === 'ios' ? (await fetchOnnxRuntimeIos()).framework : (await fetchOnnxRuntime()).library);
+  const target = process.argv[2];
+  console.log(
+    target === 'ios' ? (await fetchOnnxRuntimeIos()).framework
+      : target === 'android' ? (await fetchOnnxRuntimeAndroid()).library
+      : (await fetchOnnxRuntime()).library,
+  );
 }

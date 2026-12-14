@@ -84,13 +84,11 @@ export function Toggle({
   onChange,
   disabled,
   label,
-  onColor = color.ok,
 }: {
   value: boolean;
   onChange: (v: boolean) => void;
   disabled?: boolean;
   label: string;
-  onColor?: string;
 }) {
   return (
     <Pressable
@@ -100,7 +98,7 @@ export function Toggle({
       disabled={disabled}
       hitSlop={8}
       onPress={() => onChange(!value)}
-      style={[styles.switch, value && { backgroundColor: onColor }]}>
+      style={[styles.switch, value && styles.switchOn]}>
       <View style={[styles.knob, value && styles.knobOn]} />
     </Pressable>
   );
@@ -193,10 +191,11 @@ const styles = StyleSheet.create({
   rowValue: { color: color.muted, fontFamily: font.regular, fontSize: 13 },
   disabled: { opacity: 0.4 },
   switch: { width: 44, height: 26, borderRadius: 13, padding: 2, backgroundColor: color.raised, justifyContent: 'center' },
+  switchOn: { backgroundColor: color.ok },
   knob: { width: 22, height: 22, borderRadius: 11, backgroundColor: '#fff' },
   knobOn: { alignSelf: 'flex-end' },
   segmented: { flexDirection: 'row', backgroundColor: color.well, borderRadius: 10, padding: 3, gap: 2 },
-  segment: { height: 30, paddingHorizontal: 12, borderRadius: 8, justifyContent: 'center', alignItems: 'center' },
+  segment: { height: 38, paddingHorizontal: 12, borderRadius: 8, justifyContent: 'center', alignItems: 'center' },
   segmentOn: { backgroundColor: color.raised },
   segmentLabel: { color: color.muted, fontFamily: font.regular, fontSize: 13 },
   segmentLabelOn: { color: color.fg, fontFamily: font.semibold },

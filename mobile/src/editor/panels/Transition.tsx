@@ -19,12 +19,13 @@ import {
   type LucideIcon,
 } from 'lucide-react-native';
 import { useEffect, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { edit, message, useEngine } from '../../engine';
-import { color, font } from '../../theme';
+import { color, font, time } from '../../theme';
 import type { Clip, Project } from '../../types';
-import { assetName, mainClips, useEditor, useLock, type Item } from '../state';
+import { SideRow } from '../parts';
+import { mainClips, useEditor, useLock, type Item } from '../state';
 import { ToolPanel } from '../ToolPanel';
 import { Slider } from './Slider';
 
@@ -83,30 +84,40 @@ export function TransitionTool({ project }: { project: Project }) {
     );
   const span = maxUs - MIN_US;
   const tiles: { kind: Kind | null; label: string; Icon: LucideIcon }[] = [{ kind: null, label: 'None', Icon: Ban }, ...TRANSITIONS];
+  const columns = tiles.filter((_, k) => k % 2 === 0).map((_, k) => tiles.slice(k * 2, k * 2 + 2));
 
   return (
-    <ToolPanel title="Transition" detail={`Between ${assetName(project, clips[i - 1])} and ${assetName(project, clips[i])}`} dock>
-      <ScrollView style={styles.grid} contentContainerStyle={styles.gridContent} showsVerticalScrollIndicator={false}>
-        {tiles.map(({ kind, label, Icon }) => {
-          const on = (transition?.kind ?? null) === kind;
-          return (
-            <Pressable
-              key={label}
-              accessibilityRole="radio"
-              accessibilityLabel={label}
-              accessibilityState={{ selected: on, disabled: !!lock }}
-              onPress={() => !on && choose(kind)}
-              style={[styles.option, lock && styles.off]}>
-              <View style={[styles.tile, on && styles.tileOn]}>
-                <Icon size={20} color={on ? color.accent : color.fg} />
-              </View>
-              <Text numberOfLines={1} style={[styles.label, on && styles.labelOn]}>
-                {label}
-              </Text>
-            </Pressable>
-          );
-        })}
-      </ScrollView>
+    <ToolPanel title="Transition" detail={`Cut at ${time(clips[i].startUs, true)}`} dock>
+      <SideRow>
+        {(reveal) =>
+          columns.map((column) => (
+            <View
+              key={column[0].label}
+              onLayout={column.some((t) => t.kind === (transition?.kind ?? null)) ? reveal : undefined}
+              style={styles.column}>
+              {column.map(({ kind, label, Icon }) => {
+                const on = (transition?.kind ?? null) === kind;
+                return (
+                  <Pressable
+                    key={label}
+                    accessibilityRole="radio"
+                    accessibilityLabel={label}
+                    accessibilityState={{ selected: on, disabled: !!lock }}
+                    onPress={() => !on && choose(kind)}
+                    style={[styles.option, lock && styles.off]}>
+                    <View style={[styles.tile, on && styles.tileOn]}>
+                      <Icon size={20} color={on ? color.accent : color.fg} />
+                    </View>
+                    <Text numberOfLines={1} style={[styles.label, on && styles.labelOn]}>
+                      {label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          ))
+        }
+      </SideRow>
       <View style={styles.row}>
         <Text style={styles.rowLabel}>Duration</Text>
         <View style={styles.slider}>
@@ -134,9 +145,8 @@ export function TransitionTool({ project }: { project: Project }) {
 }
 
 const styles = StyleSheet.create({
-  grid: { maxHeight: 196, marginHorizontal: -2 },
-  gridContent: { flexDirection: 'row', flexWrap: 'wrap', rowGap: 12 },
-  option: { width: '25%', paddingHorizontal: 4, alignItems: 'center', gap: 6 },
+  column: { gap: 12 },
+  option: { width: 88, alignItems: 'center', gap: 6 },
   tile: {
     alignSelf: 'stretch',
     height: 56,
@@ -152,7 +162,7 @@ const styles = StyleSheet.create({
   labelOn: { color: color.fg },
   off: { opacity: 0.4 },
   row: { flexDirection: 'row', alignItems: 'center', gap: 12 },
-  rowLabel: { width: 72, color: color.fg, fontFamily: font.regular, fontSize: 13 },
+  rowLabel: { width: 80, color: color.fg, fontFamily: font.regular, fontSize: 13 },
   slider: { flex: 1 },
   value: { width: 48, textAlign: 'right', color: color.muted, fontFamily: font.regular, fontSize: 12 },
   all: {

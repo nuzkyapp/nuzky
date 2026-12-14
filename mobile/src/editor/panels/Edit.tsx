@@ -1,7 +1,10 @@
 import {
   AudioWaveform,
+  PanelLeftClose,
+  PanelRightClose,
   Proportions,
   Scissors,
+  Snowflake,
   SquareDashedMousePointer,
   TextCursorInput,
   Trash2,
@@ -14,9 +17,9 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { acceptSnapshot, call, edit, message, useEngine } from '../../engine';
 import { Glass } from '../../Glass';
-import { color, font, liquidGlass } from '../../theme';
-import type { Project, Snapshot } from '../../types';
-import { mainClips, openPanel, select, useEditor, useEditorWidth, useLock, type Item } from '../state';
+import { color, font, liquidGlass, time } from '../../theme';
+import type { Clip, Project, Snapshot } from '../../types';
+import { MAIN_TRACK, mainClips, openPanel, select, useEditor, useEditorWidth, useLock } from '../state';
 import { ToolPanel } from '../ToolPanel';
 
 export const PAUSE_US = 500_000;
@@ -32,13 +35,17 @@ type Cut = { snapshot: Snapshot; startUs: number; removedUs: number };
 
 export const seconds = (us: number) => `${(us / 1e6).toFixed(1)} s`;
 
+const seek = (tUs: number) => {
+  useEngine.setState((s) => ({ transport: { ...s.transport, tUs } }));
+  call('seek', { tUs }).catch(() => {});
+};
+
 /** Cuts words or pauses as one undo step and puts the playhead where what followed them now starts. */
 export async function cutSpeech(method: 'cutWords' | 'removePauses', args: object) {
   const epoch = useEngine.getState().snapshot?.sessionEpoch;
   const done = await call<Cut>(method, { ...args, epoch });
   acceptSnapshot(done.snapshot);
-  useEngine.setState((s) => ({ transport: { ...s.transport, tUs: done.startUs } }));
-  call('seek', { tUs: done.startUs }).catch(() => {});
+  seek(done.startUs);
   return done;
 }
 
@@ -57,6 +64,64 @@ async function splitHere(project: Project) {
   await edit([{ type: 'splitClip', clipId: clip.id, atUs: at }]);
 }
 
+/**
+ * Deletes the part of `clip`, else of the main-track clip under the playhead, left or right of the playhead, as the
+ * desktop's Q and W: on the main track the time goes from every linked track, another clip is trimmed.
+ */
+export async function deleteSide(project: Project, side: 'left' | 'right', clip?: Clip) {
+  const at = playhead();
+  const frame = 1e6 / project.canvas.fps;
+  const inside = (c: Clip) => at > c.startUs + frame && at < c.startUs + c.durationUs - frame;
+  const target = clip ?? mainClips(project).find(inside);
+  if (!target || !inside(target)) {
+    const touched = [...(clip ? [clip] : []), ...mainClips(project)].some((c) => at >= c.startUs && at <= c.startUs + c.durationUs);
+    throw new Error(
+      `${touched ? "Move the playhead at least a frame away from the clip's edge" : 'Move the playhead over a clip'} to delete one side of it.`,
+    );
+  }
+  const end = target.startUs + target.durationUs;
+  if (mainClips(project).some((c) => c.id === target.id)) {
+    const keepTrackIds = project.unlinked ? project.tracks.filter((t) => t.id !== MAIN_TRACK).map((t) => t.id) : null;
+    const range = side === 'left' ? { startUs: target.startUs, endUs: at } : { startUs: at, endUs: end };
+    await edit([{ type: 'rippleDeleteRanges', ranges: [range], keepTrackIds }]);
+    if (side === 'left') seek(target.startUs);
+    return;
+  }
+  const c = target.content;
+  const sourceInUs = c.type === 'media' ? c.sourceInUs + Math.round((at - target.startUs) * c.speed) : null;
+  await edit([
+    side === 'right'
+      ? { type: 'trimClip', clipId: target.id, startUs: target.startUs, durationUs: at - target.startUs, sourceInUs: null }
+      : { type: 'trimClip', clipId: target.id, startUs: at, durationUs: end - at, sourceInUs },
+  ]);
+}
+
+/** Whether Freeze frame can hold a frame of the clip: a video playing, not an image or a freeze frame already. */
+export function freezable(project: Project, clip: Clip) {
+  const c = clip.content;
+  return c.type === 'media' && c.speed !== 0 && project.assets.find((a) => a.id === c.assetId)?.kind === 'video';
+}
+
+/** Holds the frame under the playhead of `clip`, else of the main-track clip there, for 3 s between its halves. */
+export async function freezeFrame(project: Project, clip?: Clip) {
+  const at = playhead();
+  const under = (c: Clip) => at >= c.startUs && at < c.startUs + c.durationUs;
+  const target = clip ?? mainClips(project).find(under);
+  if (!target || target.content.type !== 'media') throw new Error('Move the playhead over a video clip to freeze its frame.');
+  if (target.content.speed === 0) throw new Error('This clip is already a freeze frame.');
+  if (!freezable(project, target)) throw new Error('An image is already still. Move the playhead over a video clip.');
+  if (!under(target)) throw new Error('Move the playhead over this clip to freeze its frame.');
+  await edit([{ type: 'freezeFrame', clipId: target.id, atUs: at, durationUs: null }]);
+}
+
+/** Copies the clip right after itself, or as a layer on a new track right above its own, and selects the copy. */
+export async function duplicate(clip: Clip, asLayer = false) {
+  const done = await edit([asLayer ? { type: 'duplicateAsLayer', clipIds: [clip.id] } : { type: 'duplicateClip', clipId: clip.id }]);
+  const copy = done.select[0];
+  const track = done.project.tracks.find((t) => t.clips.some((c) => c.id === copy));
+  if (track) select({ trackId: track.id, clipId: copy });
+}
+
 async function pauses() {
   const view = await call<TranscriptView>('transcript', { pauseUs: PAUSE_US });
   if (view.untranscribed.length > 0 || view.words.length === 0) throw new Error('Make captions first, so Nuzky knows the words.');
@@ -64,16 +129,9 @@ async function pauses() {
   return removePauses(view);
 }
 
-async function autoZoom() {
-  const epoch = useEngine.getState().snapshot?.sessionEpoch;
-  const done = await call<{ snapshot: Snapshot; zooms: number }>('autoZoom', { epoch });
-  acceptSnapshot(done.snapshot);
-  if (done.zooms === 0) return 'No sentence stands out enough for a zoom';
-  return `Added ${done.zooms} ${done.zooms === 1 ? 'zoom' : 'zooms'}`;
-}
-
 export function EditTool({ project }: { project: Project }) {
   const half = (useEditorWidth() - 24 - 32 - 10) / 2;
+  const quarter = (useEditorWidth() - 24 - 32) / 4;
   const lock = useLock();
   const [busy, setBusy] = useState<string | null>(null);
   const [said, setSaid] = useState<string | null>(null);
@@ -90,8 +148,11 @@ export function EditTool({ project }: { project: Project }) {
   };
   const actions: { id: string; label: string; Icon: LucideIcon; onPress: () => void }[] = [
     { id: 'split', label: 'Split here', Icon: Scissors, onPress: run('split', () => splitHere(project)) },
+    { id: 'left', label: 'Delete left', Icon: PanelLeftClose, onPress: run('left', () => deleteSide(project, 'left')) },
+    { id: 'right', label: 'Delete right', Icon: PanelRightClose, onPress: run('right', () => deleteSide(project, 'right')) },
+    { id: 'freeze', label: 'Freeze frame', Icon: Snowflake, onPress: run('freeze', () => freezeFrame(project)) },
     { id: 'pauses', label: 'Remove pauses', Icon: AudioWaveform, onPress: run('pauses', pauses) },
-    { id: 'zoom', label: 'Auto zoom', Icon: ZoomIn, onPress: run('zoom', autoZoom) },
+    { id: 'zoom', label: 'Zoom', Icon: ZoomIn, onPress: () => openPanel('zoom') },
     {
       id: 'select',
       label: 'Select clips',
@@ -130,7 +191,7 @@ export function EditTool({ project }: { project: Project }) {
             accessibilityState={{ disabled: !!lock || !!busy, busy: busy === id }}
             disabled={!!busy}
             onPress={onPress}
-            style={[styles.action, lock && styles.off]}>
+            style={[styles.action, { width: quarter }, lock && styles.off]}>
             <View style={styles.actionIcon}>
               {busy === id ? <ActivityIndicator color={color.fg} /> : <Icon size={20} color={color.fg} />}
             </View>
@@ -187,7 +248,7 @@ export function SelectionBar({
   );
   if (liquidGlass) {
     return (
-      <Glass radius={30} fill style={[styles.floating, { bottom: Math.max(insets.bottom - 8, 12) }]}>
+      <Glass radius={30} tint={`${color.panel}f2`} fill style={[styles.floating, { bottom: Math.max(insets.bottom - 8, 12) }]}>
         {content}
       </Glass>
     );
@@ -206,7 +267,14 @@ export function PickBar({ project }: { project: Project }) {
   return (
     <SelectionBar
       title={clips.length === 0 ? 'Tap clips to select them' : `${clips.length} ${clips.length === 1 ? 'clip' : 'clips'} selected`}
-      detail={clips.length > 0 ? seconds(clips.reduce((sum, c) => sum + c.durationUs, 0)) : undefined}
+      detail={
+        clips.length > 0
+          ? time(
+              clips.reduce((sum, c) => sum + c.durationUs, 0),
+              true,
+            )
+          : undefined
+      }
       action={clips.length > 0 ? 'Delete' : undefined}
       Icon={Trash2}
       onAction={remove}
@@ -222,8 +290,8 @@ const styles = StyleSheet.create({
   entryText: { gap: 2 },
   entryTitle: { color: color.fg, fontFamily: font.semibold, fontSize: 15 },
   entryDetail: { color: color.muted, fontFamily: font.regular, fontSize: 12 },
-  actions: { flexDirection: 'row', justifyContent: 'space-between', paddingBottom: 4 },
-  action: { width: 88, alignItems: 'center', gap: 6 },
+  actions: { flexDirection: 'row', flexWrap: 'wrap', rowGap: 14, paddingBottom: 4 },
+  action: { alignItems: 'center', gap: 6 },
   actionIcon: { width: 48, height: 48, borderRadius: 24, backgroundColor: color.raised, alignItems: 'center', justifyContent: 'center' },
   actionLabel: { color: color.muted, fontFamily: font.medium, fontSize: 11 },
   off: { opacity: 0.4 },

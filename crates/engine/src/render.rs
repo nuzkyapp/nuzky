@@ -381,6 +381,11 @@ fn decode_resolution(project: &Project, clip: &Clip, asset: &Asset, k: f32, max_
 }
 
 impl Renderer {
+    /// Reads the fonts again, after the user added one.
+    pub fn reload_fonts(&mut self) {
+        self.text = TextRenderer::new();
+    }
+
     pub fn new() -> Result<Self> {
         Self::with_range(false)
     }

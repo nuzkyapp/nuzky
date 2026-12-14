@@ -5,12 +5,14 @@ import { edit, message, useEngine } from '../../engine';
 import { color, font } from '../../theme';
 import type { Project } from '../../types';
 import { Toggle } from '../../ui';
+import { SliderRow } from '../parts';
 import { useLock, type Item } from '../state';
 import { ToolPanel } from '../ToolPanel';
 import { Slider } from './Slider';
 
 const MAX = 2;
 const DUCK_DB = 12;
+const MAX_DUCK_DB = 40;
 
 const decibels = (volume: number) => {
   if (volume <= 0) return 'Muted';
@@ -29,7 +31,7 @@ export function VolumePanel({ item }: { project: Project; item: Item }) {
   const fail = (e: unknown) => useEngine.setState({ error: message(e) });
   const sound = item.kind === 'audio';
   return (
-    <ToolPanel title="Volume" detail={sound ? decibels(volume) : `${Math.round(volume * 100)}%`} done={false}>
+    <ToolPanel title="Volume" detail={sound ? decibels(volume) : `${Math.round(volume * 100)}%`}>
       <Slider
         label="Volume"
         value={volume / MAX}
@@ -47,6 +49,17 @@ export function VolumePanel({ item }: { project: Project; item: Item }) {
             onChange={(on) => edit([{ type: 'updateClip', clipId: item.clip.id, duckDb: on ? DUCK_DB : 0 }]).catch(fail)}
           />
         </View>
+      )}
+      {sound && (content?.duckDb ?? 0) > 0 && (
+        <SliderRow
+          label="Lower by"
+          value={Math.round(content?.duckDb ?? DUCK_DB)}
+          min={1}
+          max={MAX_DUCK_DB}
+          disabled={!!lock}
+          format={(v) => `${v} dB`}
+          onDone={(v, key) => edit([{ type: 'updateClip', clipId: item.clip.id, duckDb: v }], key).catch(fail)}
+        />
       )}
     </ToolPanel>
   );

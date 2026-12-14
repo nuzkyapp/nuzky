@@ -1,4 +1,5 @@
-//! Where a sign-in keeps its tokens: the system keychain, one entry per sign-in and data folder.
+//! Where a sign-in keeps its tokens: the system keychain, one entry per sign-in and data folder; on Android, a file
+//! only the app can read in its data folder.
 //! Beside Nuzky's data, files written in one step and readable only by their owner, and the lock
 //! held while a sign-in is read or changed.
 
@@ -6,19 +7,20 @@ use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 #[cfg(target_os = "ios")]
 use keyring_core as keyring;
 
+#[cfg(not(target_os = "android"))]
 const KEYCHAIN_SERVICE: &str = "Nuzky";
 
 /// Where the tokens live.
 pub enum Vault {
-    /// The system keychain: Keychain on macOS, Credential Manager on Windows, the Secret Service
-    /// (GNOME Keyring, KWallet) on Linux.
+    /// The system keychain: Keychain on macOS and iOS, Credential Manager on Windows, the Secret Service
+    /// (GNOME Keyring, KWallet) on Linux. On Android, owner-only files in `secrets` in the app's data folder.
     Keychain,
     /// A file with owner-only access, standing in for the keychain in tests.
     File(PathBuf),
@@ -36,10 +38,12 @@ impl Vault {
     /// Fails when there is no keychain to keep a sign-in in, such as Linux without a Secret Service.
     pub fn check(&self, name: &str) -> Result<()> {
         match self {
-            #[cfg(not(target_os = "ios"))]
+            #[cfg(not(any(target_os = "ios", target_os = "android")))]
             Vault::Keychain => keyring::Entry::store_status().as_ref().map(|_| ()).map_err(|e| unavailable(name, e)),
             #[cfg(target_os = "ios")]
             Vault::Keychain => keychain_entry(Entry { name, host_id: "check" }).map(|_| ()),
+            #[cfg(target_os = "android")]
+            Vault::Keychain => secret_file(Entry { name, host_id: "check" }).map(|_| ()),
             Vault::File(_) => Ok(()),
         }
     }
@@ -81,7 +85,7 @@ impl Vault {
     }
 }
 
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 fn keychain_entry(entry: Entry) -> Result<keyring::Entry> {
     keyring::Entry::new(KEYCHAIN_SERVICE, &format!("{} {}", entry.name, entry.host_id))
         .map_err(|error| unavailable(entry.name, &error))
@@ -95,7 +99,7 @@ fn keychain_entry(entry: Entry) -> Result<keyring::Entry> {
         .map_err(|error| unavailable(entry.name, &error))
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "android")))]
 fn read_keychain(entry: Entry) -> Result<Option<String>> {
     match keychain_entry(entry)?.get_password() {
         Ok(text) => Ok(Some(text)),
@@ -104,12 +108,12 @@ fn read_keychain(entry: Entry) -> Result<Option<String>> {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "android")))]
 fn write_keychain(entry: Entry, text: &str) -> Result<()> {
     keychain_entry(entry)?.set_password(text).map_err(|error| unavailable(entry.name, &error))
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "android")))]
 fn delete_keychain(entry: Entry) -> Result<()> {
     match keychain_entry(entry)?.delete_credential() {
         Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
@@ -179,8 +183,41 @@ fn delete_parts(entry: Entry, from: usize) -> Result<()> {
     Ok(())
 }
 
+/// The engine on Android reaches no keychain, so each sign-in is a file in the data folder the shell names, which
+/// only the app can read.
+#[cfg(target_os = "android")]
+fn secret_file(entry: Entry) -> Result<PathBuf> {
+    let dir = Path::new(&std::env::var_os("NUZKY_DATA_DIR").context("The app has not named its data folder")?)
+        .join("secrets");
+    fs::create_dir_all(&dir).with_context(|| format!("Creating {}", dir.display()))?;
+    Ok(dir.join(format!("{} {}.json", entry.name, entry.host_id)))
+}
+
+#[cfg(target_os = "android")]
+fn read_keychain(entry: Entry) -> Result<Option<String>> {
+    match fs::read_to_string(secret_file(entry)?) {
+        Ok(text) => Ok(Some(text)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+#[cfg(target_os = "android")]
+fn write_keychain(entry: Entry, text: &str) -> Result<()> {
+    write_private(&secret_file(entry)?, text.as_bytes())
+}
+
+#[cfg(target_os = "android")]
+fn delete_keychain(entry: Entry) -> Result<()> {
+    match fs::remove_file(secret_file(entry)?) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.into()),
+        _ => Ok(()),
+    }
+}
+
+#[cfg(not(target_os = "android"))]
 fn unavailable(name: &str, error: &keyring::Error) -> anyhow::Error {
-    anyhow!(
+    anyhow::anyhow!(
         "KEYCHAIN_UNAVAILABLE: Nuzky keeps your {name} sign-in in the system keychain, which it could not use ({error})"
     )
 }

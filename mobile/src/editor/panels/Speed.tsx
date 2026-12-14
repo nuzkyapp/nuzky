@@ -35,8 +35,7 @@ export function SpeedPanel({ project, item }: { project: Project; item: Item }) 
   return (
     <ToolPanel
       title="Speed"
-      detail={speed === 1 ? `1×  ·  ${seconds(sourceUs)}` : `${times(speed)}  ·  ${seconds(sourceUs)} → ${seconds(sourceUs / speed)}`}
-      done={false}>
+      detail={speed === 1 ? `1×  ·  ${seconds(sourceUs)}` : `${times(speed)}  ·  ${seconds(sourceUs)} → ${seconds(sourceUs / speed)}`}>
       <View style={styles.slider}>
         <Slider
           label="Speed"

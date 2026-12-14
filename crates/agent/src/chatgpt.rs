@@ -21,15 +21,15 @@ mod tests;
 /// describes, a rough cut of a few minutes of video with captions and an export, takes 30 to 60 (a
 /// waveform look at each cut, job waits of 25 s); a model that needs more is most likely going in
 /// circles, which would only use up the user's plan.
-const MAX_ROUNDS: usize = 100;
+pub(crate) const MAX_ROUNDS: usize = 100;
 /// How often a waiting turn looks whether it was stopped.
-const POLL: Duration = Duration::from_millis(50);
+pub(crate) const POLL: Duration = Duration::from_millis(50);
 /// A stream that sends nothing for this long has stalled.
-const IDLE: Duration = Duration::from_secs(300);
+pub(crate) const IDLE: Duration = Duration::from_secs(300);
 /// Pauses before asking again when ChatGPT is briefly unavailable (503), as OpenAI asks.
 const BACKOFF: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(3)];
 /// Error answers are short; this keeps a broken one from filling memory.
-const MAX_ERROR_BYTES: u64 = 64 * 1024;
+pub(crate) const MAX_ERROR_BYTES: u64 = 64 * 1024;
 const NAMESPACE: &str = "nuzky";
 /// What an MCP client has that this turn does not.
 const HERE: &str = "Nuzky's tools are the functions in the nuzky namespace. MCP resources and prompts are not available here: the guide's rules and the creator's style are below, get_guide gives the guide's topics, and the parameters of apply_edits describe every edit.";
@@ -39,7 +39,7 @@ const TOO_LONG: &str = "ChatGPT can read only so much of one chat, and this one 
 /// How much of a problem in an unknown shape the panel and the log show.
 const MAX_SENT_CHARS: usize = 500;
 /// What a call the turn stopped before it finished answers, as ChatGPT needs an answer to every call.
-const STOPPED: &str =
+pub(crate) const STOPPED: &str =
     "RUN_STOPPED: the user stopped you before this call finished. Read get_state before changing anything.";
 
 /// Nuzky's tools as the turn runs them, in the app.
@@ -389,7 +389,7 @@ fn next(wire: &Receiver<Wire>, stop: &AtomicBool) -> Result<Wire, AgentEvent> {
     }
 }
 
-fn pause(time: Duration, stop: &AtomicBool) -> Result<(), AgentEvent> {
+pub(crate) fn pause(time: Duration, stop: &AtomicBool) -> Result<(), AgentEvent> {
     let until = Instant::now() + time;
     while Instant::now() < until {
         if stop.load(Ordering::Acquire) {
@@ -418,28 +418,32 @@ fn run_call(req: &ChatGptRequest, call: &Value, stop: &AtomicBool, emit: &mut dy
         Ok(_) if call["namespace"].as_str().is_some_and(|namespace| namespace != NAMESPACE) => {
             tool_error("UNKNOWN_TOOL: only the tools in the nuzky namespace exist")
         }
-        Ok(arguments) => {
-            let (tx, rx) = mpsc::channel();
-            let (run, tool) = (req.run.clone(), name.clone());
-            std::thread::spawn(move || drop(tx.send(run.call(&tool, arguments))));
-            loop {
-                if stop.load(Ordering::Acquire) {
-                    return None;
-                }
-                match rx.recv_timeout(POLL) {
-                    Ok(result) => break result,
-                    Err(RecvTimeoutError::Timeout) => {}
-                    Err(RecvTimeoutError::Disconnected) => break tool_error("TOOL_FAILED: the tool did not answer"),
-                }
-            }
-        }
+        Ok(arguments) => call_tool(&req.run, &name, arguments, stop)?,
     };
     let status = if result["isError"] == true { ToolStatus::Failed } else { ToolStatus::Done };
     emit(AgentEvent::Tool { id, name, status, input: None });
     Some(output(&result))
 }
 
-fn tool_error(message: &str) -> Value {
+/// Runs one of Nuzky's tools on its own thread, so Stop ends the turn at once even while it runs; None when the turn
+/// was stopped meanwhile. The session refuses the call's late edits with RUN_STOPPED.
+pub(crate) fn call_tool(run: &Arc<dyn Tools>, name: &str, arguments: Value, stop: &AtomicBool) -> Option<Value> {
+    let (tx, rx) = mpsc::channel();
+    let (run, tool) = (run.clone(), name.to_owned());
+    std::thread::spawn(move || drop(tx.send(run.call(&tool, arguments))));
+    loop {
+        if stop.load(Ordering::Acquire) {
+            return None;
+        }
+        match rx.recv_timeout(POLL) {
+            Ok(result) => return Some(result),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return Some(tool_error("TOOL_FAILED: the tool did not answer")),
+        }
+    }
+}
+
+pub(crate) fn tool_error(message: &str) -> Value {
     json!({"content": [{"type": "text", "text": message}], "isError": true})
 }
 

@@ -1,12 +1,14 @@
 import { Directory, File, Paths } from 'expo-file-system';
 import { Asset, requestPermissionsAsync } from 'expo-media-library/next';
-import { Share } from 'react-native';
+import { Platform, Share } from 'react-native';
 import { create } from 'zustand';
 
 import { send, stop, useAi } from './ai';
 import { projectDuration } from './editor/state';
 import { call, createProject, edit, localPath, message, openProject, startJob, useEngine } from './engine';
+import { share } from '../modules/nuzky-engine';
 import { useSettings } from './settings';
+import { gallery } from './theme';
 import type { MadeReel, ReelCandidate, ReelFinish } from '../../src/lib/types';
 
 /** What Find moments asks ChatGPT, as the desktop's Find reels asks its agent (`src/lib/reels.ts`). */
@@ -55,7 +57,7 @@ export async function chooseSource(file: string, name: string) {
   const folder = new Directory(Paths.document, 'nuzky', 'media', `reels-${Date.now()}`);
   folder.create({ intermediates: true });
   const target = new File(folder, name);
-  new File(file).copy(target);
+  await new File(file).copy(target);
   const snapshot = await createProject([localPath(target.uri)], 'original');
   const { width, height } = snapshot.project.canvas;
   set({
@@ -171,7 +173,7 @@ export async function makeReels(): Promise<string | null> {
 /** Exports the reels one after another into Photos, or shares each when saving to Photos is off. */
 export async function exportReels(reels: Reel[], onProgress: (index: number, progress: number) => void): Promise<string | null> {
   const toAlbum = useSettings.getState().saveToAlbum;
-  if (toAlbum && !(await requestPermissionsAsync(true)).granted) return 'Allow Nuzky to add to Photos in Settings, then try again.';
+  if (toAlbum && !(await requestPermissionsAsync(true)).granted) return `Allow Nuzky to add to ${gallery} in Settings, then try again.`;
   const dir = new Directory(Paths.cache, 'exports');
   if (!dir.exists) dir.create({ intermediates: true });
   for (const [index, reel] of reels.entries()) {
@@ -184,9 +186,10 @@ export async function exportReels(reels: Reel[], onProgress: (index: number, pro
     if (job.error)
       return job.cancelled ? null : job.error.startsWith('NO_SPACE') ? 'The phone is out of space for this reel.' : message(job.error);
     if (toAlbum) {
-      await Asset.create(`file://${out}`);
+      await Asset.create(encodeURI(`file://${out}`));
       new File(`file://${out}`).delete();
-    } else await Share.share({ url: `file://${out}` });
+    } else if (Platform.OS === 'android') await share(new File(`file://${out}`).contentUri, 'video/mp4');
+    else await Share.share({ url: `file://${out}` });
   }
   return null;
 }

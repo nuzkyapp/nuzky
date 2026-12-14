@@ -978,14 +978,16 @@ impl Mp4Writer {
             (*ctx).color_primaries = primaries;
             (*ctx).color_trc = trc;
         }
-        if global_header {
+        // For a global header FFmpeg's MediaCodec encoder encodes a frame, ends the stream and flushes, after which
+        // Android's own H.264 encoder takes no more frames; MP4 takes the parameter sets from the first packet instead.
+        if global_header && !vcodec.name().ends_with("_mediacodec") {
             venc.set_flags(ff::codec::Flags::GLOBAL_HEADER);
         }
         let mut vopts = ff::Dictionary::new();
         for (name, value) in options.iter().filter(|(name, _)| !name.is_empty()) {
             vopts.set(name, value);
         }
-        if vcodec.name().ends_with("_videotoolbox") {
+        if vcodec.name().ends_with("_videotoolbox") || vcodec.name().ends_with("_mediacodec") {
             venc.set_bit_rate((f64::from(w) * f64::from(h) * f64::from(fps) * VIDEOTOOLBOX_BITS_PER_PIXEL) as usize);
         } else {
             vopts.set("crf", &crf.to_string());

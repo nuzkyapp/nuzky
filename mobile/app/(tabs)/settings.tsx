@@ -1,10 +1,11 @@
 import { useFocusEffect, useRouter } from 'expo-router';
-import { Captions, ChevronRight, Compass, Film, HardDrive, Images, Info, ScanFace, Sparkles, WifiOff } from 'lucide-react-native';
+import { Captions, Compass, Film, HardDrive, Images, Info, ScanFace, Sparkles, WifiOff } from 'lucide-react-native';
 import { useCallback, useState } from 'react';
-import { ActionSheetIOS, Alert, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Alert, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { loadStatus, signIn, signOut, signedIn, useAi } from '../../src/ai';
+import { showActionSheet } from '../../src/ActionSheet';
+import { aiReady, loadStatus, providerName, useAi } from '../../src/ai';
 import { VisionStopped, useVisionDownload } from '../../src/components/VisionDownload';
 import { call, message, openProject, useEngine } from '../../src/engine';
 import { cancelVisionDownload, choiceLabel, downloadVision, modelReady, refreshModels, refreshVision, useModels } from '../../src/models';
@@ -30,8 +31,7 @@ export default function Settings() {
       .then(openProject)
       .then(() => router.push('/editor'))
       .catch((e) => useEngine.setState({ error: message(e) }));
-  const status = useAi((s) => s.status);
-  const [signingIn, setSigningIn] = useState(false);
+  const ready = useAi(aiReady);
 
   useFocusEffect(
     useCallback(() => {
@@ -47,13 +47,7 @@ export default function Settings() {
   const chooseQuality = () => {
     const labels = QUALITIES.map(quality);
     const pick = (i: number) => i < QUALITIES.length && setSettings({ exportResolution: QUALITIES[i] });
-    if (Platform.OS === 'ios')
-      ActionSheetIOS.showActionSheetWithOptions({ options: [...labels, 'Cancel'], cancelButtonIndex: labels.length }, pick);
-    else
-      Alert.alert('Default quality', undefined, [
-        ...labels.map((text, i) => ({ text, onPress: () => pick(i) })),
-        { text: 'Cancel', style: 'cancel' },
-      ]);
+    showActionSheet({ options: [...labels, 'Cancel'], cancelButtonIndex: labels.length }, pick);
   };
 
   const clearCache = () =>
@@ -69,54 +63,21 @@ export default function Settings() {
       },
     ]);
 
-  const startSignIn = async (anotherAccount = false) => {
-    setSigningIn(true);
-    const why = await signIn(anotherAccount).catch((e) => message(e));
-    setSigningIn(false);
-    if (why) Alert.alert("Signing in didn't work", why);
-  };
-
-  const account = () => {
-    if (!signedIn(status)) return startSignIn();
-    const out = () => signOut().catch((e) => Alert.alert("Couldn't sign out", message(e)));
-    const options = online ? ['Use another account', 'Sign out', 'Cancel'] : ['Sign out', 'Cancel'];
-    const pick = (i: number) => (options[i] === 'Sign out' ? out() : options[i] === 'Use another account' ? startSignIn(true) : null);
-    if (Platform.OS === 'ios')
-      ActionSheetIOS.showActionSheetWithOptions(
-        {
-          options,
-          cancelButtonIndex: options.length - 1,
-          destructiveButtonIndex: options.indexOf('Sign out'),
-          title: status?.email ?? 'ChatGPT',
-        },
-        pick,
-      );
-    else
-      Alert.alert(
-        'ChatGPT',
-        status?.email ?? undefined,
-        options.map((text, i) => ({ text, onPress: () => pick(i) })),
-      );
-  };
-
-  const accountTitle = status?.state === 'signedIn' ? (status.email ?? 'ChatGPT') : 'Sign in with ChatGPT';
-  const accountDetail =
-    status?.state === 'signedIn'
-      ? status.plan
-        ? 'AI uses your ChatGPT plan'
-        : "ChatGPT hasn't allowed Nuzky to use your plan"
-      : status?.notice === 'ended'
-        ? 'Your sign-in ended. Sign in again.'
-        : 'AI edits on your ChatGPT plan';
-  const canSignIn = signedIn(status) || online;
-
   const installed = modelReady(speech, settings.speechModel, settings.exactTiming);
   const modelValue = installed
     ? `${choiceLabel(settings.speechModel)} · ${megabytes(
         (speech?.models.find((m) => m.id === settings.speechModel)?.bytes ?? 0) +
           (settings.exactTiming ? (speech?.wordTiming.bytes ?? 0) : 0),
       )}`
-    : 'Download';
+    : 'Not downloaded';
+
+  const askFaces = () =>
+    cellular
+      ? downloadVision(true)
+      : Alert.alert('Download the face models?', `${megabytes(faces.total)}. Reframing uses them to keep faces in frame.`, [
+          { text: 'Cancel', style: 'cancel' },
+          { text: 'Download', isPreferred: true, onPress: () => downloadVision(cellular) },
+        ]);
 
   const stopFaces = () =>
     Alert.alert('Stop downloading the face models?', 'The download continues where it stopped when you start it again.', [
@@ -136,30 +97,11 @@ export default function Settings() {
             <Text style={styles.offlineText}>You're offline. AI and model downloads come back when you connect.</Text>
           </View>
         )}
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={accountTitle}
-          disabled={!canSignIn || signingIn}
-          onPress={account}
-          style={[styles.account, !canSignIn && styles.dim]}>
-          <View style={styles.avatar}>
-            {status?.state === 'signedIn' && status.email ? (
-              <Text style={styles.avatarLetter}>{status.email[0].toUpperCase()}</Text>
-            ) : (
-              <Sparkles size={18} color="#fff" />
-            )}
-          </View>
-          <View style={styles.accountText}>
-            <Text style={styles.accountTitle}>{accountTitle}</Text>
-            <Text style={styles.accountDetail}>{accountDetail}</Text>
-          </View>
-          <ChevronRight size={14} color="#6e6e75" />
-        </Pressable>
         <Group title="AI">
           <Row
             Icon={Sparkles}
             label="AI for editing"
-            value={!online ? 'Offline' : signedIn(status) ? 'ChatGPT' : 'Sign in'}
+            value={!online ? 'Offline' : ready ? providerName(settings.aiModel) : 'Set up'}
             disabled={!online}
             onPress={() => router.push('/ai-picker')}
           />
@@ -175,9 +117,11 @@ export default function Settings() {
           <Row
             Icon={ScanFace}
             label="Face models"
-            value={faces.ready ? megabytes(faces.total) : faces.running ? `${Math.round((100 * faces.done) / faces.total)} %` : 'Download'}
+            value={
+              faces.ready ? megabytes(faces.total) : faces.running ? `${Math.round((100 * faces.done) / faces.total)} %` : 'Not downloaded'
+            }
             disabled={!faces.ready && !faces.running && !online}
-            onPress={faces.ready ? undefined : faces.running ? stopFaces : () => downloadVision(cellular)}
+            onPress={faces.ready ? undefined : faces.running ? stopFaces : askFaces}
           />
           <Row Icon={HardDrive} label="Cache" value={cache === null ? '' : megabytes(cache)} onPress={clearCache} />
         </Group>
@@ -191,7 +135,7 @@ export default function Settings() {
         </Group>
         <Group>
           <Row Icon={Compass} label="Take the tour" onPress={tour} />
-          <Row Icon={Info} label="Version" value={version} />
+          <Row Icon={Info} label="Version" value={version.split('-')[0]} />
         </Group>
       </ScrollView>
       <VisionStopped />
@@ -203,12 +147,5 @@ const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: color.bg },
   content: { paddingHorizontal: 16, gap: 20 },
   offline: { flexDirection: 'row', gap: 12, alignItems: 'center', backgroundColor: color.panel, borderRadius: 14, padding: 14 },
-  account: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 14, borderRadius: 14, backgroundColor: color.panel },
-  avatar: { width: 40, height: 40, borderRadius: 20, backgroundColor: '#10a37f', alignItems: 'center', justifyContent: 'center' },
-  avatarLetter: { color: '#fff', fontFamily: font.bold, fontSize: 17 },
-  accountText: { flex: 1, gap: 2 },
-  accountTitle: { color: color.fg, fontFamily: font.semibold, fontSize: 14 },
-  accountDetail: { color: color.muted, fontFamily: font.regular, fontSize: 12 },
-  dim: { opacity: 0.35 },
   offlineText: { flex: 1, color: color.muted, fontFamily: font.regular, fontSize: 13, lineHeight: 18 },
 });

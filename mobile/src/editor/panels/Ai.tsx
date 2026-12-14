@@ -1,28 +1,18 @@
 import { useRouter } from 'expo-router';
 import { ArrowUp, ChevronDown, CircleCheck, CircleSlash, CircleX, Sparkles, Square, WifiOff } from 'lucide-react-native';
 import { useEffect, useRef, useState, type ComponentRef, type ReactNode } from 'react';
-import {
-  ActivityIndicator,
-  Alert,
-  Keyboard,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  TextInput,
-  View,
-  useWindowDimensions,
-} from 'react-native';
+import { ActivityIndicator, Keyboard, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { create } from 'zustand';
 
 import {
   choose,
   followProject,
+  aiReady,
   loadModels,
   loadStatus,
-  planReady,
+  providerName,
   send,
-  signIn,
   stop,
   useAi,
   type AiAbout,
@@ -51,11 +41,20 @@ const JOBS: Record<string, string> = {
   track: 'Following an object',
 };
 
-/** The AI sheet's height; the editor keeps the video above it. */
+/** How tall the editor's AI sheet is while it has no conversation, as it measured itself. */
+const useEmptyHeight = create<{ height: number }>(() => ({ height: 0 }));
+
+const quiet = (s: { items: ChatItem[]; turn: unknown }) => s.items.length === 0 && !s.turn;
+
+/** The AI sheet's height; the editor keeps the video above it. Without a conversation the sheet is only as tall as
+ * what it shows. */
 export function useAiPanelHeight() {
   const { height } = useWindowDimensions();
   const insets = useSafeAreaInsets();
-  return Math.round(height * 0.44) + (liquidGlass ? 0 : insets.bottom);
+  const empty = useAi(quiet);
+  const fitted = useEmptyHeight((s) => s.height);
+  const full = Math.round(height * 0.44) + (liquidGlass ? 0 : insets.bottom);
+  return empty && fitted > 0 ? Math.min(full, fitted) : full;
 }
 
 function useKeyboard() {
@@ -86,6 +85,7 @@ export function AiPanel({ about = 'project', onClose, header }: { about?: AiAbou
   const { online } = useOnline();
   const epoch = useEngine((s) => s.snapshot?.sessionEpoch ?? null);
   const status = useAi((s) => s.status);
+  const claude = useAi((s) => s.claude);
   const items = useAi((s) => s.items);
   const turn = useAi((s) => s.turn);
   const models = useAi((s) => s.models);
@@ -97,9 +97,8 @@ export function AiPanel({ about = 'project', onClose, header }: { about?: AiAbou
       .at(-1),
   );
   const [draft, setDraft] = useState('');
-  const [signingIn, setSigningIn] = useState(false);
   const thread = useRef<ComponentRef<typeof ScrollView>>(null);
-  const ready = planReady(status);
+  const ready = aiReady({ status, claude });
   const hasModels = models !== null;
 
   useEffect(() => followProject(epoch), [epoch]);
@@ -111,23 +110,20 @@ export function AiPanel({ about = 'project', onClose, header }: { about?: AiAbou
   }, [ready, online, hasModels]);
 
   const height = keyboard ? Math.min(fullHeight, window.height - keyboard - insets.top - 24) : fullHeight;
-
-  const startSignIn = async () => {
-    setSigningIn(true);
-    const why = await signIn(status?.state === 'signedIn').catch((e) => String(e));
-    setSigningIn(false);
-    if (why) Alert.alert("Signing in didn't work", why);
-  };
+  const fit = !header && about === 'project' && quiet({ items, turn });
 
   const submit = () => {
     const text = draft.trim();
     if (!text || turn || !model || !online) return;
     setDraft('');
+    Keyboard.dismiss();
     send(text, about);
   };
 
   const body = (
-    <View style={header ? styles.flex : { height, width: liquidGlass ? window.width - 16 : window.width }}>
+    <View
+      style={header ? styles.flex : { height: fit ? undefined : height, width: liquidGlass ? window.width - 16 : window.width }}
+      onLayout={fit ? (e) => useEmptyHeight.setState({ height: Math.round(e.nativeEvent.layout.height) }) : undefined}>
       {header ?? (
         <View style={styles.head}>
           <Sparkles size={16} color={color.accent} />
@@ -138,7 +134,7 @@ export function AiPanel({ about = 'project', onClose, header }: { about?: AiAbou
             accessibilityLabel="Choose who edits"
             onPress={() => router.push('/ai-picker')}
             style={[styles.picker, !online && styles.dim]}>
-            <Text style={styles.pickerLabel}>ChatGPT</Text>
+            <Text style={styles.pickerLabel}>{ready ? providerName(model) : 'Set up'}</Text>
             <ChevronDown size={12} color={color.muted} />
           </Pressable>
           <Pressable
@@ -156,25 +152,25 @@ export function AiPanel({ about = 'project', onClose, header }: { about?: AiAbou
           <Text style={styles.offlineText}>AI chat needs the internet. Connect to send a message. Editing still works.</Text>
         </View>
       )}
-      <View style={[styles.flex, !online && styles.dim]} pointerEvents={online ? 'auto' : 'none'}>
+      <View style={[!fit && styles.flex, !online && styles.dim]} pointerEvents={online ? 'auto' : 'none'}>
         <ScrollView
           ref={thread}
-          style={styles.flex}
+          style={fit ? styles.fitted : styles.flex}
           contentContainerStyle={[styles.thread, !!header && styles.columnThread]}
           keyboardShouldPersistTaps="handled"
           onContentSizeChange={() => thread.current?.scrollToEnd({ animated: true })}>
           {!ready && status && (
             <View style={styles.signIn}>
               <Text style={styles.agentText}>
-                {status.state === 'signedIn'
-                  ? "ChatGPT hasn't allowed Nuzky to use your plan yet. Sign in again and allow it."
-                  : status.notice === 'ended'
-                    ? 'Your ChatGPT sign-in ended. Sign in again to edit with AI.'
+                {status.state === 'signedIn' && !status.plan
+                  ? "ChatGPT hasn't allowed Nuzky to use your plan yet. Sign in again and allow it, or edit with Claude."
+                  : status.state === 'signedOut' && status.notice === 'ended'
+                    ? 'Your ChatGPT sign-in ended. Sign in again, or edit with Claude.'
                     : about === 'style'
-                      ? 'Talk your style through with AI on your ChatGPT plan. It changes how it edits every video.'
-                      : 'Tell AI what to change in your own words. It edits this video on your ChatGPT plan.'}
+                      ? 'Talk your style through with AI. It changes how it edits every video.'
+                      : 'Tell AI what to change in your own words. It edits this video with Claude or ChatGPT.'}
               </Text>
-              <Button kind="white" Icon={Sparkles} label="Continue with ChatGPT" disabled={signingIn} onPress={startSignIn} />
+              <Button kind="white" Icon={Sparkles} label="Set up AI" onPress={() => router.push('/ai-picker')} />
             </View>
           )}
           {ready && modelsError && !models && (
@@ -189,10 +185,15 @@ export function AiPanel({ about = 'project', onClose, header }: { about?: AiAbou
           {turn && job && <JobRow job={job} />}
           {turn && !job && items.at(-1)?.kind === 'user' && <ActivityIndicator color={color.accent} style={styles.waiting} />}
         </ScrollView>
-        {ready && !turn && about === 'project' && (
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chipsRow} contentContainerStyle={styles.chips}>
+        {ready && !turn && !items.length && about === 'project' && (
+          <ScrollView
+            horizontal={!header}
+            scrollEnabled={!header}
+            showsHorizontalScrollIndicator={false}
+            style={styles.chipsRow}
+            contentContainerStyle={[styles.chips, !!header && styles.chipsWrap]}>
             {STARTERS.map((text) => (
-              <Pressable key={text} accessibilityRole="button" onPress={() => setDraft(text)} style={styles.chip}>
+              <Pressable key={text} accessibilityRole="button" hitSlop={4} onPress={() => setDraft(text)} style={styles.chip}>
                 <Text style={styles.chipLabel}>{text}</Text>
               </Pressable>
             ))}
@@ -231,9 +232,9 @@ export function AiPanel({ about = 'project', onClose, header }: { about?: AiAbou
   );
 
   if (header) return body;
-  if (!liquidGlass) return <View style={[styles.solid, { bottom: keyboard, height }]}>{body}</View>;
+  if (!liquidGlass) return <View style={[styles.solid, { bottom: keyboard, height: fit ? undefined : height }]}>{body}</View>;
   return (
-    <View style={[styles.floating, { bottom: keyboard, height: height + 16 }]}>
+    <View style={[styles.floating, { bottom: keyboard, height: fit ? undefined : height + 16 }]}>
       <Glass radius={40} fill style={styles.full}>
         {body}
       </Glass>
@@ -272,7 +273,7 @@ function Item({ item, about, onRetry }: { item: ChatItem; about: AiAbout; onRetr
         </View>
       </View>
     );
-  if (item.kind === 'agent') return <Text style={styles.agentText}>{item.text.trim()}</Text>;
+  if (item.kind === 'agent') return <Answer text={item.text.trim()} />;
   if (item.kind === 'steps')
     return (
       <View style={styles.steps}>
@@ -317,6 +318,43 @@ function Item({ item, about, onRetry }: { item: ChatItem; about: AiAbout; onRetr
   );
 }
 
+/** The AI's answer with the Markdown models write: bold, headings and bulleted or numbered lists. */
+function Answer({ text }: { text: string }) {
+  return (
+    <View style={styles.answer}>
+      {text.split(/\n+/).map((line, i) => {
+        const item = line.match(/^\s*(?:[-*•]|(\d+)[.)])\s+(.*)$/);
+        const heading = line.match(/^#{1,6}\s+(.*)$/);
+        if (item)
+          return (
+            <View key={i} style={styles.listItem}>
+              <Text style={styles.agentText}>{item[1] ? `${item[1]}.` : '•'}</Text>
+              <Text style={[styles.agentText, styles.flex]}>{inline(item[2])}</Text>
+            </View>
+          );
+        return (
+          <Text key={i} style={[styles.agentText, heading && styles.strong]}>
+            {inline(heading ? heading[1] : line)}
+          </Text>
+        );
+      })}
+    </View>
+  );
+}
+
+const inline = (line: string) =>
+  line.split(/(\*\*[^*]+\*\*|`[^`]+`)/).map((part, i) =>
+    part.startsWith('**') && part.endsWith('**') && part.length > 4 ? (
+      <Text key={i} style={styles.strong}>
+        {part.slice(2, -2)}
+      </Text>
+    ) : part.startsWith('`') && part.endsWith('`') && part.length > 2 ? (
+      part.slice(1, -1)
+    ) : (
+      part
+    ),
+  );
+
 function StepRow({ step }: { step: Step }) {
   return (
     <View style={styles.step}>
@@ -358,6 +396,7 @@ const styles = StyleSheet.create({
   full: { width: '100%' },
   solid: { position: 'absolute', left: 0, right: 0, backgroundColor: color.panel, borderTopLeftRadius: 20, borderTopRightRadius: 20 },
   flex: { flex: 1 },
+  fitted: { flexGrow: 0 },
   dim: { opacity: 0.35 },
   head: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingTop: 14, paddingHorizontal: 16, paddingBottom: 10 },
   title: { color: color.fg, fontFamily: font.semibold, fontSize: 15 },
@@ -401,6 +440,9 @@ const styles = StyleSheet.create({
   },
   userText: { color: '#fff', fontFamily: font.regular, fontSize: 14, lineHeight: 19 },
   agentText: { color: color.fg, fontFamily: font.regular, fontSize: 14, lineHeight: 20 },
+  answer: { gap: 6 },
+  listItem: { flexDirection: 'row', gap: 8, paddingLeft: 2 },
+  strong: { fontFamily: font.semibold },
   muted: { color: color.muted, fontFamily: font.regular, fontSize: 13 },
   errorText: { color: color.danger, fontFamily: font.regular, fontSize: 13, lineHeight: 18 },
   link: { color: color.accent, fontFamily: font.semibold, fontSize: 13 },
@@ -415,7 +457,8 @@ const styles = StyleSheet.create({
   options: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   chipsRow: { flexGrow: 0 },
   chips: { gap: 8, paddingHorizontal: 16, paddingBottom: 10 },
-  chip: { height: 30, borderRadius: 15, borderWidth: 1, borderColor: '#ffffff24', paddingHorizontal: 12, justifyContent: 'center' },
+  chipsWrap: { flexDirection: 'row', flexWrap: 'wrap' },
+  chip: { height: 36, borderRadius: 18, borderWidth: 1, borderColor: '#ffffff24', paddingHorizontal: 12, justifyContent: 'center' },
   chipChosen: { borderColor: color.accent },
   chipLabel: { color: color.fg, fontFamily: font.medium, fontSize: 12 },
   composerWrap: { borderTopWidth: 1, borderTopColor: '#ffffff12', paddingTop: 6, paddingHorizontal: 10 },

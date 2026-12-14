@@ -4,7 +4,8 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
-use std::sync::Arc;
+use std::path::PathBuf;
+use std::sync::{Arc, OnceLock};
 
 use cosmic_text::{
     Align, Attrs, AttrsList, Buffer, CacheKey, Color, Fallback, Family, FeatureTag, FontFeatures, FontSystem, LineIter,
@@ -117,6 +118,21 @@ impl Fallback for EmojiFirst {
 /// looks the same on every machine.
 pub const DEFAULT_FAMILY: &str = "Inter";
 
+/// Fonts the user added where the system offers no way to install one, on the phone.
+static ADDED_FONTS: OnceLock<PathBuf> = OnceLock::new();
+
+/// The families a font file holds; none when it is no font the renderer can draw.
+pub fn families_in(data: Vec<u8>) -> Vec<String> {
+    let mut db = cosmic_text::fontdb::Database::new();
+    db.load_font_data(data);
+    db.faces().flat_map(|face| face.families.iter().map(|(name, _)| name.clone())).collect()
+}
+
+/// Where the fonts the user adds are kept; every renderer made afterwards draws them as installed ones.
+pub fn set_added_fonts(dir: PathBuf) {
+    let _ = ADDED_FONTS.set(dir);
+}
+
 /// The fonts in `db` with the bundled ones in place of any installed copy of them, and the names of their families.
 fn font_system(locale: String, mut db: cosmic_text::fontdb::Database) -> (FontSystem, HashSet<String>) {
     // An installed copy of a bundled family, often another version, would draw instead of ours.
@@ -198,7 +214,10 @@ impl Default for TextRenderer {
 
 impl TextRenderer {
     pub fn new() -> Self {
-        let (locale, db) = FontSystem::new().into_locale_and_db();
+        let (locale, mut db) = FontSystem::new().into_locale_and_db();
+        if let Some(dir) = ADDED_FONTS.get() {
+            db.load_fonts_dir(dir);
+        }
         Self::with_fonts(locale, db)
     }
 

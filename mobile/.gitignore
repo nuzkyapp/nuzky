@@ -43,3 +43,11 @@ yarn-error.*
 # built by scripts/ios/build-engine.sh
 /modules/nuzky-engine/ios/NuzkyEngine.xcframework
 /modules/nuzky-engine/ios/licenses
+
+# built by scripts/android/build-engine.sh
+/modules/nuzky-engine/android/src/main/jniLibs
+/modules/nuzky-engine/android/licenses
+
+# Gradle and CMake output of the Android module
+/modules/nuzky-engine/android/build
+/modules/nuzky-engine/android/.cxx

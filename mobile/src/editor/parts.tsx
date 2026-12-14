@@ -1,12 +1,23 @@
 import { Check } from 'lucide-react-native';
 import { useEffect, useRef, useState, type ComponentRef, type ReactNode } from 'react';
-import { Keyboard, Pressable, StyleSheet, Text, View, useWindowDimensions, type StyleProp, type ViewStyle } from 'react-native';
+import {
+  Keyboard,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+  useWindowDimensions,
+  type LayoutChangeEvent,
+  type StyleProp,
+  type ViewStyle,
+} from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Glass } from '../Glass';
 import { color, font, liquidGlass } from '../theme';
 import { Slider } from './panels/Slider';
-import { openPanel, useEditorWidth } from './state';
+import { coverBottom, openPanel, useEditorWidth } from './state';
 
 /** A tool's panel: floating glass on iOS 26, a solid sheet elsewhere. It takes the dock's place, or with `above` sits
  * over the selected item's toolbar. */
@@ -15,13 +26,26 @@ export function PanelFrame({ children, gap = 12, above }: { children: ReactNode;
   const width = useEditorWidth();
   const content = <View style={[styles.content, { gap }, liquidGlass && { width: width - 24 }]}>{children}</View>;
   if (liquidGlass) {
+    if (above)
+      return (
+        <Glass radius={28} tint={PANEL_TINT} fill style={styles.above}>
+          {content}
+        </Glass>
+      );
+    const bottom = Math.max(insets.bottom - 8, 12);
     return (
-      <Glass radius={28} fill style={above ? styles.above : [styles.floating, { bottom: Math.max(insets.bottom - 8, 12) }]}>
-        {content}
-      </Glass>
+      <View style={[styles.floating, { bottom }]} onLayout={coverBottom(bottom)}>
+        <Glass radius={28} tint={PANEL_TINT} fill style={styles.above}>
+          {content}
+        </Glass>
+      </View>
     );
   }
-  return <View style={[styles.solid, !above && { paddingBottom: insets.bottom }]}>{content}</View>;
+  return (
+    <View style={[styles.solid, !above && { paddingBottom: insets.bottom }]} onLayout={above ? undefined : coverBottom(0)}>
+      {content}
+    </View>
+  );
 }
 
 /** The panel's title, its detail in muted, what the panel adds on the right, and the white round check that closes it. */
@@ -46,7 +70,12 @@ export function PanelHead({
       </Text>
       {right}
       {done && (
-        <Pressable accessibilityRole="button" accessibilityLabel="Done" onPress={onClose ?? (() => openPanel(null))} style={styles.check}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Done"
+          hitSlop={7}
+          onPress={onClose ?? (() => openPanel(null))}
+          style={styles.check}>
           <Check size={16} color="#000" strokeWidth={3} />
         </Pressable>
       )}
@@ -54,7 +83,7 @@ export function PanelHead({
   );
 }
 
-/** Segments that share the width: the `well` track 32 tall, the chosen one `raised`. */
+/** Segments that share the width: the `well` track 36 tall, the chosen one `raised`. */
 export function PanelTabs<T extends string>({
   tabs,
   value,
@@ -77,6 +106,7 @@ export function PanelTabs<T extends string>({
             key={tab.id}
             accessibilityRole="tab"
             accessibilityState={{ selected: on }}
+            hitSlop={{ top: 4, bottom: 4 }}
             onPress={() => onChange(tab.id)}
             style={[styles.tab, on && styles.tabOn]}>
             <Text style={[styles.tabLabel, on && styles.tabLabelOn]}>{tab.label}</Text>
@@ -84,6 +114,118 @@ export function PanelTabs<T extends string>({
         );
       })}
     </View>
+  );
+}
+
+/** A choice in a row of chips, 36 tall and `raised`, tinted `accent` when chosen. */
+export function Chip({
+  label,
+  on,
+  disabled,
+  onPress,
+  onLayout,
+  style,
+}: {
+  label: string;
+  on: boolean;
+  disabled?: boolean;
+  onPress: () => void;
+  onLayout?: (e: LayoutChangeEvent) => void;
+  style?: StyleProp<ViewStyle>;
+}) {
+  return (
+    <Pressable
+      accessibilityRole="radio"
+      accessibilityState={{ selected: on, disabled }}
+      disabled={disabled}
+      hitSlop={{ top: 4, bottom: 4 }}
+      onPress={onPress}
+      onLayout={onLayout}
+      style={[styles.chip, on && styles.chipOn, disabled && styles.off, style]}>
+      <Text numberOfLines={1} style={[styles.chipLabel, on && styles.chipLabelOn]}>
+        {label}
+      </Text>
+    </Pressable>
+  );
+}
+
+/**
+ * A sideways row that runs out under the panel's edge, with a label in the column the sliders use when `label` is
+ * given. It starts scrolled to the child that calls `reveal` from its `onLayout`.
+ */
+export function SideRow({
+  label,
+  inset = EDGE,
+  children,
+}: {
+  label?: string;
+  inset?: number;
+  children: (reveal: (e: LayoutChangeEvent) => void) => ReactNode;
+}) {
+  const scroll = useRef<ComponentRef<typeof ScrollView>>(null);
+  const seen = useRef({ width: 0, end: 0, done: false });
+  const show = () => {
+    const { width, end, done } = seen.current;
+    if (done || !width || !end) return;
+    seen.current.done = true;
+    if (end > width - inset) scroll.current?.scrollTo({ x: end - width + inset * 2, animated: false });
+  };
+  const reveal = (e: LayoutChangeEvent) => {
+    seen.current.end = e.nativeEvent.layout.x + e.nativeEvent.layout.width;
+    show();
+  };
+  const row = (
+    <ScrollView
+      ref={scroll}
+      horizontal
+      showsHorizontalScrollIndicator={false}
+      onLayout={(e) => {
+        seen.current.width = e.nativeEvent.layout.width;
+        show();
+      }}
+      style={label ? { flexGrow: 1, marginRight: -inset } : { flexGrow: 0, marginHorizontal: -inset }}
+      contentContainerStyle={[styles.sideItems, label ? { paddingRight: inset } : { paddingHorizontal: inset }]}>
+      {children(reveal)}
+    </ScrollView>
+  );
+  if (!label) return row;
+  return (
+    <View style={styles.sideRow}>
+      <Text style={styles.sideLabel}>{label}</Text>
+      {row}
+    </View>
+  );
+}
+
+/** Chips to choose one of `items` from, in a labelled row that shows the chosen one. */
+export function ChipRow<T>({
+  label,
+  items,
+  current,
+  disabled,
+  onPick,
+}: {
+  label: string;
+  items: readonly { id: T; label: string }[];
+  current: T | null;
+  disabled?: boolean;
+  onPick: (id: T) => void;
+}) {
+  return (
+    <SideRow label={label}>
+      {(reveal) =>
+        items.map((item) => (
+          <Chip
+            key={item.label}
+            label={item.label}
+            on={item.id === current}
+            disabled={disabled}
+            onPress={() => onPick(item.id)}
+            onLayout={item.id === current ? reveal : undefined}
+          />
+        ))
+      }
+    </SideRow>
   );
 }
 
@@ -171,25 +313,37 @@ export function KeyboardRoom() {
   return <View ref={ref} style={{ height: room }} />;
 }
 
+const EDGE = 16;
+
+/** Dark enough that the timeline lanes under a panel do not show through it. */
+const PANEL_TINT = `${color.panel}cc`;
+
 const styles = StyleSheet.create({
   floating: { position: 'absolute', left: 12, right: 12 },
   above: { width: '100%' },
   solid: { backgroundColor: color.panel, borderTopColor: color.hairline, borderTopWidth: 1 },
-  content: { paddingTop: 12, paddingHorizontal: 16, paddingBottom: 14 },
+  content: { paddingTop: 12, paddingHorizontal: EDGE, paddingBottom: 14 },
   head: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 30 },
   title: { color: color.fg, fontFamily: font.semibold, fontSize: 15 },
   detail: { flex: 1, color: color.muted, fontFamily: font.regular, fontSize: 12 },
   detailEnd: { textAlign: 'right' },
   check: { width: 30, height: 30, borderRadius: 15, backgroundColor: color.fg, alignItems: 'center', justifyContent: 'center' },
-  tabs: { height: 32, flexDirection: 'row', backgroundColor: color.well, borderRadius: 9, padding: 2, gap: 2 },
+  tabs: { height: 36, flexDirection: 'row', backgroundColor: color.well, borderRadius: 9, padding: 2, gap: 2 },
   tab: { flex: 1, borderRadius: 7, alignItems: 'center', justifyContent: 'center' },
   tabOn: { backgroundColor: color.raised },
   tabLabel: { color: color.muted, fontFamily: font.medium, fontSize: 12 },
   tabLabelOn: { color: color.fg, fontFamily: font.semibold },
+  chip: { height: 36, paddingHorizontal: 14, borderRadius: 18, backgroundColor: color.raised, justifyContent: 'center' },
+  chipOn: { backgroundColor: '#2997ff26' },
+  chipLabel: { color: color.fg, fontFamily: font.medium, fontSize: 12 },
+  chipLabelOn: { color: color.accent },
+  sideRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  sideLabel: { width: 80, color: color.muted, fontFamily: font.medium, fontSize: 12 },
+  sideItems: { gap: 8, paddingVertical: 4, alignItems: 'center' },
   lock: { color: color.muted, fontFamily: font.regular, fontSize: 12 },
   off: { opacity: 0.4 },
   sliderRow: { flexDirection: 'row', alignItems: 'center', gap: 12, height: 28 },
-  sliderLabel: { width: 72, color: color.fg, fontFamily: font.regular, fontSize: 13 },
+  sliderLabel: { width: 80, color: color.fg, fontFamily: font.regular, fontSize: 13 },
   slider: { flex: 1 },
   sliderValue: { width: 40, textAlign: 'right', color: color.muted, fontFamily: font.regular, fontSize: 12, fontVariant: ['tabular-nums'] },
 });

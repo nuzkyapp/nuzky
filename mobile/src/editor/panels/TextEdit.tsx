@@ -1,7 +1,7 @@
 import { Image } from 'expo-image';
-import { Check } from 'lucide-react-native';
+import { Check, Plus } from 'lucide-react-native';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Keyboard, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, Keyboard, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { edit, message, useEngine } from '../../engine';
 import { Glass } from '../../Glass';
@@ -9,7 +9,18 @@ import { color, font, liquidGlass } from '../../theme';
 import type { Project } from '../../types';
 import { KeyboardRoom, LockNote, SliderRow } from '../parts';
 import { openPanel, useEditorWidth } from '../state';
-import { ANIMATIONS, ANIMATION_US, canvasUnit, presetOver, useFonts, useLock, usePresets, useSamples, type TextStyle } from '../styles';
+import {
+  ANIMATIONS,
+  ANIMATION_US,
+  addFont,
+  canvasUnit,
+  presetOver,
+  useFonts,
+  useLock,
+  usePresets,
+  useSamples,
+  type TextStyle,
+} from '../styles';
 import type { Item } from '../tools';
 
 type Tab = 'font' | 'style' | 'color' | 'animation' | 'position';
@@ -22,7 +33,7 @@ const TABS: { id: Tab; label: string }[] = [
   { id: 'position', label: 'Position' },
 ];
 
-const COLORS = ['#ffffff', '#000000', '#ffe14d', '#ff9f0a', '#ff453a', '#ff4fd8', '#2997ff', '#30d158'];
+export const COLORS = ['#ffffff', '#000000', '#ffe14d', '#ff9f0a', '#ff453a', '#ff4fd8', '#2997ff', '#30d158'];
 
 const PLACES = [
   { label: 'Top', y: -0.3 },
@@ -31,6 +42,9 @@ const PLACES = [
 ];
 
 const fail = (e: unknown) => useEngine.setState({ error: message(e) });
+
+/** The height of the tallest tab, Position, so the panel and the preview above it keep their size between tabs. */
+const TAB_BODY = 90;
 
 let sessions = 0;
 
@@ -82,7 +96,6 @@ export function TextEditPanel({ project, item }: { project: Project; item: Item 
           value={words}
           onChangeText={type}
           editable={!lock}
-          autoFocus={!lock}
           multiline
           keyboardAppearance="dark"
           selectionColor={color.accent}
@@ -99,14 +112,17 @@ export function TextEditPanel({ project, item }: { project: Project; item: Item 
             key={t.id}
             accessibilityRole="tab"
             accessibilityState={{ selected: tab === t.id }}
-            onPress={() => setTab(t.id)}
+            onPress={() => {
+              Keyboard.dismiss();
+              setTab(t.id);
+            }}
             style={styles.tab}>
             <Text style={[styles.tabLabel, tab === t.id && styles.tabLabelOn]}>{t.label}</Text>
             <View style={[styles.underline, tab === t.id && styles.underlineOn]} />
           </Pressable>
         ))}
       </ScrollView>
-      <View pointerEvents={lock ? 'none' : 'auto'} style={lock ? styles.off : undefined}>
+      <View pointerEvents={lock ? 'none' : 'auto'} style={[styles.body, lock && styles.off]}>
         {tab === 'font' && <Fonts style={style} onPick={(fontFamily) => restyle({ fontFamily })} />}
         {tab === 'style' && <Styles project={project} style={style} onPick={(next) => change({ style: next })} />}
         {tab === 'color' && (
@@ -180,7 +196,7 @@ export function TextEditPanel({ project, item }: { project: Project; item: Item 
 
 const shortName = (family: string) => family.split(' ')[0];
 
-function Fonts({ style, onPick }: { style: TextStyle; onPick: (family: string) => void }) {
+export function Fonts({ style, onPick }: { style: TextStyle; onPick: (family: string) => void }) {
   const all = useFonts();
   const opened = useRef(style.fontFamily ?? 'Inter').current;
   const fonts = useMemo(() => all && [...all.filter((f) => f === opened), ...all.filter((f) => f !== opened)], [all, opened]);
@@ -189,30 +205,50 @@ function Fonts({ style, onPick }: { style: TextStyle; onPick: (family: string) =
     60,
   );
   const current = style.fontFamily ?? 'Inter';
+  const missing = all && !all.includes(current) ? current : null;
+  const add = async () => {
+    const why = await addFont();
+    if (why) Alert.alert("Couldn't add the font", why);
+  };
   return (
-    <ScrollView horizontal keyboardShouldPersistTaps="handled" showsHorizontalScrollIndicator={false} contentContainerStyle={styles.list}>
-      {fonts?.map((family, i) => {
-        const on = family === current;
-        return (
-          <Pressable
-            key={family}
-            accessibilityRole="button"
-            accessibilityLabel={`Font ${family}`}
-            accessibilityState={{ selected: on }}
-            onPress={() => onPick(family)}
-            style={[styles.font, on && styles.fontOn]}>
-            {samples[i] ? (
-              <Image source={{ uri: samples[i] }} cachePolicy="none" contentFit="contain" style={styles.fontSample} />
-            ) : (
-              <View style={styles.fontSample} />
-            )}
-            <Text numberOfLines={1} style={styles.fontName}>
-              {shortName(family)}
-            </Text>
-          </Pressable>
-        );
-      })}
-    </ScrollView>
+    <View style={styles.fonts}>
+      {missing && (
+        <Text style={styles.missing}>
+          {missing} isn't on this phone, so it shows in Inter. Add the font file to draw it as on your computer.
+        </Text>
+      )}
+      <ScrollView horizontal keyboardShouldPersistTaps="handled" showsHorizontalScrollIndicator={false} contentContainerStyle={styles.list}>
+        {fonts?.map((family, i) => {
+          const on = family === current;
+          return (
+            <Pressable
+              key={family}
+              accessibilityRole="button"
+              accessibilityLabel={`Font ${family}`}
+              accessibilityState={{ selected: on }}
+              onPress={() => onPick(family)}
+              style={[styles.font, on && styles.fontOn]}>
+              {samples[i] ? (
+                <Image source={{ uri: samples[i] }} cachePolicy="none" contentFit="contain" style={styles.fontSample} />
+              ) : (
+                <View style={styles.fontSample} />
+              )}
+              <Text numberOfLines={1} style={styles.fontName}>
+                {shortName(family)}
+              </Text>
+            </Pressable>
+          );
+        })}
+        <Pressable accessibilityRole="button" accessibilityLabel="Add a font" onPress={add} style={[styles.font, missing && styles.fontOn]}>
+          <View style={[styles.fontSample, styles.center]}>
+            <Plus size={18} color={color.fg} />
+          </View>
+          <Text numberOfLines={1} style={styles.fontName}>
+            Add font
+          </Text>
+        </Pressable>
+      </ScrollView>
+    </View>
   );
 }
 
@@ -309,6 +345,7 @@ const styles = StyleSheet.create({
   underline: { alignSelf: 'stretch', height: 2, backgroundColor: 'transparent' },
   underlineOn: { backgroundColor: color.fg },
   off: { opacity: 0.4 },
+  body: { minHeight: TAB_BODY },
   list: { gap: 8 },
   font: {
     height: 56,
@@ -324,6 +361,9 @@ const styles = StyleSheet.create({
   },
   fontOn: { borderColor: color.accent },
   fontSample: { width: 44, height: 24 },
+  fonts: { gap: 8 },
+  missing: { color: color.warn, fontFamily: font.regular, fontSize: 12, lineHeight: 16 },
+  center: { alignItems: 'center', justifyContent: 'center' },
   fontName: { color: color.muted, fontFamily: font.regular, fontSize: 10, maxWidth: 80 },
   row: { flexDirection: 'row', gap: 8, flexWrap: 'wrap' },
   swatch: { width: 36, height: 36, borderRadius: 18, borderWidth: 2, borderColor: 'transparent', padding: 3 },

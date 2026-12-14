@@ -3,7 +3,7 @@
 //! frames, playback, job progress and project changes, and `nz_free` frees an answer.
 
 use std::ffi::{CStr, CString, c_char};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use anyhow::{Context, Result, anyhow};
@@ -49,6 +49,30 @@ pub(crate) fn emit(kind: &str, value: &Value, data: &[u8]) {
 #[unsafe(no_mangle)]
 pub extern "C" fn nz_listen(listener: Listener) {
     *LISTENER.lock().unwrap() = Some(listener);
+}
+
+/// Android calls this when the app loads the engine. FFmpeg's MediaCodec encoder reaches the codec through Java, so
+/// it needs the app's virtual machine.
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+pub extern "C" fn JNI_OnLoad(vm: *mut std::ffi::c_void, _: *mut std::ffi::c_void) -> i32 {
+    unsafe extern "C" {
+        fn av_jni_set_java_vm(vm: *mut std::ffi::c_void, log: *mut std::ffi::c_void) -> i32;
+    }
+    unsafe { av_jni_set_java_vm(vm, std::ptr::null_mut()) };
+    0x0001_0006
+}
+
+/// The shell names the app's virtual machine and a global reference to its context once, before playback; the sound
+/// output reaches Android's audio through them.
+///
+/// # Safety
+/// `vm` is the app's virtual machine and `context` a global reference that lives as long as the process.
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nz_android_context(vm: *mut std::ffi::c_void, context: *mut std::ffi::c_void) {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| unsafe { ndk_context::initialize_android_context(vm, context) });
 }
 
 /// # Safety
@@ -98,6 +122,9 @@ fn call(method: &str, args: &Value) -> Result<Value> {
         "chatgptStatus" => return ai::status(args["renew"].as_bool().unwrap_or(false)),
         "chatgptSignIn" => return ai::sign_in(args["anotherAccount"].as_bool().unwrap_or(false)),
         "chatgptSignOut" => return ai::sign_out(),
+        "claudeStatus" => return ai::claude_status(),
+        "claudeSetKey" => return ai::claude_set_key(&text("key")?),
+        "claudeForget" => return ai::claude_forget(),
         "probe" => return Ok(media::probe(serde_json::from_value(args["paths"].clone())?)),
         "stopSound" => {
             media::stop_preview();
@@ -156,6 +183,13 @@ fn call(method: &str, args: &Value) -> Result<Value> {
         "downloadVisionModels" => vision::download(args["set"].as_str().unwrap_or("all")),
         "presets" => look::presets(),
         "fonts" => Ok(look::fonts()),
+        "addFont" => {
+            let families = look::add_font(Path::new(&text("path")?), args["name"].as_str())?;
+            if let Some(open) = &app.open {
+                open.preview(nuzky_preview::Msg::Fonts)?;
+            }
+            Ok(families)
+        }
         "stickers" => Ok(look::sticker_catalog()),
         "textSamples" => look::samples(
             serde_json::from_value(args["items"].clone())?,
@@ -199,7 +233,8 @@ fn call(method: &str, args: &Value) -> Result<Value> {
                 "undo" => open.undo(false, args["epoch"].as_str()),
                 "redo" => open.undo(true, args["epoch"].as_str()),
                 "transcript" => transcript::view(&open.host, int("pauseUs")?).map_err(transcript::explain),
-                "cutWords" | "removePauses" | "autoZoom" => {
+                "suggestZooms" => transcript::suggest_zooms(&open.host).map_err(transcript::explain),
+                "cutWords" | "removePauses" | "removeRetakes" | "correctWords" | "applyZooms" => {
                     open.check_epoch(args["epoch"].as_str())?;
                     let done = match method {
                         "cutWords" => transcript::cut(
@@ -208,15 +243,28 @@ fn call(method: &str, args: &Value) -> Result<Value> {
                             Some(serde_json::from_value(args["delete"].clone())?),
                             None,
                             None,
+                            false,
                         ),
-                        "removePauses" => transcript::cut(
+                        "removePauses" | "removeRetakes" => transcript::cut(
                             &open.host,
                             &text("key")?,
                             None,
                             Some(int("pauseUs")?),
                             serde_json::from_value(args["only"].clone())?,
+                            method == "removeRetakes",
                         ),
-                        _ => transcript::auto_zoom(&open.host),
+                        "correctWords" => transcript::correct(
+                            &open.host,
+                            &text("key")?,
+                            int("i")? as usize,
+                            text("text")?,
+                            text("expected")?,
+                        ),
+                        _ => transcript::apply_zooms(
+                            &open.host,
+                            &text("key")?,
+                            &serde_json::from_value::<Vec<nuzky_mcp::zooms::WordZoom>>(args["zooms"].clone())?,
+                        ),
                     };
                     let mut done = done.map_err(transcript::explain)?;
                     done["snapshot"] = open.snapshot()?;
@@ -295,6 +343,8 @@ fn call(method: &str, args: &Value) -> Result<Value> {
                     args["language"].as_str().unwrap_or("auto").to_owned(),
                     args["measureWords"].as_bool().unwrap_or(true),
                     text("preset")?,
+                    serde_json::from_value(args["look"].clone())?,
+                    args["maxWords"].as_u64().unwrap_or(2) as usize,
                 ),
                 "transcribe" => {
                     open.check_epoch(args["epoch"].as_str())?;
@@ -355,6 +405,7 @@ fn setup(data: PathBuf, cache: PathBuf) -> Result<Value> {
     std::fs::create_dir_all(&cache)?;
     // SAFETY: the shell calls setup once, before anything in the engine reads the environment.
     unsafe { std::env::set_var("NUZKY_DATA_DIR", &data) };
+    nuzky_engine::text::set_added_fonts(data.join("fonts"));
     let log = std::fs::OpenOptions::new().create(true).append(true).open(cache.join("nuzky.log"))?;
     log::set_boxed_logger(Box::new(FileLog(Mutex::new(log)))).ok();
     log::set_max_level(log::LevelFilter::Info);

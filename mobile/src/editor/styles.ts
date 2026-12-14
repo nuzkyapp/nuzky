@@ -1,7 +1,8 @@
+import { getDocumentAsync } from 'expo-document-picker';
 import { useEffect, useState } from 'react';
 import { create } from 'zustand';
 
-import { call, useEngine } from '../engine';
+import { call, localPath, message, useEngine } from '../engine';
 import type { Project } from '../types';
 import type { Animation, CaptionPreset, TextPreset, TextStyle } from '../../../src/lib/types';
 
@@ -42,6 +43,20 @@ export function useFonts() {
       );
   }, [fonts]);
   return fonts;
+}
+
+/** Lets the user choose a font file and keeps it for the engine; resolves with why it did not work, or null. */
+export async function addFont(): Promise<string | null> {
+  const picked = await getDocumentAsync({ type: '*/*', copyToCacheDirectory: true });
+  const file = picked.assets?.[0];
+  if (picked.canceled || !file) return null;
+  try {
+    await call<string[]>('addFont', { path: localPath(file.uri), name: file.name });
+  } catch (e) {
+    return message(e);
+  }
+  usePresetStore.setState({ fonts: null });
+  return null;
 }
 
 /** Pictures of `[text, style]` pairs drawn by the engine, letters about `px` tall, as `file://` URIs. */

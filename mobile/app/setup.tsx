@@ -1,10 +1,10 @@
 import { useRouter } from 'expo-router';
 import { Check, Play, Sparkles } from 'lucide-react-native';
 import { useEffect, useState } from 'react';
-import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { loadStatus, planReady, signIn, useAi } from '../src/ai';
+import { aiReady as canEdit, isClaude, loadStatus, useAi } from '../src/ai';
 import { DownloadProgress, DownloadStopped, describe, useSpeechDownload } from '../src/components/SpeechDownload';
 import { VisionProgress, VisionStopped, useVisionDownload } from '../src/components/VisionDownload';
 import { call, message, openProject, useEngine } from '../src/engine';
@@ -22,23 +22,17 @@ export default function Setup() {
   const faces = useVisionDownload();
   const { online, cellular } = useOnline();
   const [opening, setOpening] = useState(false);
-  const [signingIn, setSigningIn] = useState(false);
   const ready = modelReady(speech, speechModel, exactTiming);
   const status = useAi((s) => s.status);
-  const aiReady = planReady(status);
+  const claude = useAi((s) => s.claude);
+  const aiModel = useSettings((s) => s.aiModel);
+  const aiReady = canEdit({ status, claude });
 
   useEffect(() => {
     refreshModels().catch(() => {});
     refreshVision().catch(() => {});
     loadStatus().catch(() => {});
   }, []);
-
-  const startSignIn = async () => {
-    setSigningIn(true);
-    const why = await signIn(status?.state === 'signedIn').catch((e) => message(e));
-    setSigningIn(false);
-    if (why) Alert.alert("Signing in didn't work", why);
-  };
 
   const finish = () => {
     setSettings({ setUp: true });
@@ -65,7 +59,9 @@ export default function Setup() {
         <View style={styles.header}>
           <Text style={styles.count}>{Number(ready) + Number(faces.ready) + Number(aiReady)} of 3 done</Text>
           <Text style={styles.title}>Get Nuzky ready</Text>
-          <Text style={styles.intro}>Everything runs on your phone. Your videos never leave it.</Text>
+          <Text style={styles.intro}>
+            Your videos stay on this phone. AI editing sends what you ask, the transcript and a few frames to the AI you choose.
+          </Text>
         </View>
         <View style={styles.step}>
           <View style={styles.stepTop}>
@@ -91,7 +87,7 @@ export default function Setup() {
           {running && <DownloadProgress />}
           {!running && !ready && (
             <Button
-              kind="white"
+              kind="raised"
               label={online ? 'Download' : 'Download when you are online'}
               disabled={!online}
               onPress={() => downloadSpeech(cellular)}
@@ -114,7 +110,7 @@ export default function Setup() {
           {faces.running && <VisionProgress />}
           {!faces.running && !faces.ready && (
             <Button
-              kind="white"
+              kind="raised"
               label={online ? 'Download' : 'Download when you are online'}
               disabled={!online}
               onPress={() => downloadVision(cellular)}
@@ -130,17 +126,23 @@ export default function Setup() {
             <View style={styles.stepText}>
               <Text style={styles.stepTitle}>AI for editing</Text>
               <Text style={styles.stepDetail}>
-                {aiReady && status?.state === 'signedIn' && status.email ? status.email : 'Tell it what to cut in your own words'}
+                {!aiReady
+                  ? 'Tell it what to cut in your own words'
+                  : isClaude(aiModel) && claude?.key
+                    ? `Claude · API key ${claude.hint ?? ''}`
+                    : status?.state === 'signedIn' && status.email
+                      ? `ChatGPT · ${status.email}`
+                      : 'ChatGPT'}
               </Text>
             </View>
           </View>
           {!aiReady && (
             <Button
-              kind="white"
+              kind="raised"
               Icon={Sparkles}
-              label={online ? 'Continue with ChatGPT' : 'Sign in when you are online'}
-              disabled={!online || signingIn}
-              onPress={startSignIn}
+              label={online ? 'Set up AI' : 'Set up AI when you are online'}
+              disabled={!online}
+              onPress={() => router.push('/ai-picker')}
               style={styles.stepButton}
             />
           )}

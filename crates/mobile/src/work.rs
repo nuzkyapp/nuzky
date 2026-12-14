@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result, bail, ensure};
 use nuzky_analysis::{CaptionGrouping, VAD_MODEL, align_model, models_dir};
-use nuzky_engine::edit::{EditCmd, caption_preset, new_id};
+use nuzky_engine::edit::{CaptionPreset, EditCmd, caption_preset, new_id};
 use nuzky_engine::export::{ExportOptions, export as render_export};
 use nuzky_engine::model::{Asset, Project, ThumbnailFormat};
 use nuzky_engine::recap::{Recap, RecapOptions};
@@ -86,6 +86,7 @@ pub fn projects(cache: &Path) -> Result<Value> {
             value["width"] = json!(project.canvas.width);
             value["height"] = json!(project.canvas.height);
             value["poster"] = if poster.exists() { json!(poster) } else { Value::Null };
+            value["missing"] = json!(project.assets.iter().any(|asset| !Path::new(&asset.path).exists()));
             Some(value)
         })
         .collect();
@@ -430,17 +431,23 @@ pub fn export_recap(host: Arc<Host>, cache: PathBuf, out: PathBuf) -> Result<Val
     })
 }
 
-/// Recognises the speech of every clip with sound that has no words yet, then makes captions in `preset` over them,
-/// as one undo step.
+/// Recognises the speech of every clip with sound that has no words yet, then makes captions over them in `look`, or
+/// else in `preset`, as one undo step: up to `max_words` words and 15 characters each like the computer's Generate,
+/// whole phrases with 0.
 pub fn captions(
     host: Arc<Host>,
     model: String,
     language: String,
     measure_words: bool,
     preset: String,
+    look: Option<CaptionPreset>,
+    max_words: usize,
 ) -> Result<Value> {
     check_speech_models(&host, &model)?;
-    let look = caption_preset(&preset).context("Unknown caption style")?.clone();
+    let look = match look {
+        Some(look) => look,
+        None => caption_preset(&preset).context("Unknown caption style")?.clone(),
+    };
     jobs::spawn("captions", move |cancel, report| {
         let detected =
             hear(&host, &model, &language, measure_words, cancel, &mut |part, phase| report(part * 0.95, phase))?;
@@ -449,10 +456,17 @@ pub fn captions(
         ensure!(!derived.words.is_empty(), "No speech was recognised.");
         report(0.97, "Grouping captions");
         let (cmd, count) =
-            transcript::prepare_captions(&view, &derived, look, CaptionGrouping::default(), None, &host.cache_dir)?;
+            transcript::prepare_captions(&view, &derived, look, caption_grouping(max_words), None, &host.cache_dir)?;
         transcript::apply_captions(&host.session, cmd, view.speech_layout_key)?;
         Ok(json!({ "captions": count, "words": derived.words.len(), "language": detected }))
     })
+}
+
+fn caption_grouping(max_words: usize) -> CaptionGrouping {
+    match max_words {
+        0 => CaptionGrouping { max_words: 12, max_chars: 42, ..CaptionGrouping::default() },
+        max_words => CaptionGrouping { max_words, max_chars: 15, ..CaptionGrouping::default() },
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

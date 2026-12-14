@@ -18,8 +18,12 @@ nuzky-preview.workspace = true
 nuzky-vision.workspace = true
 nuzky-agent.workspace = true
 nuzky-chatgpt.workspace = true
+nuzky-oauth.workspace = true
 anyhow.workspace = true
 serde_json.workspace = true
 log.workspace = true
 png = "0.18.1"
 libc = "0.2.190"
+
+[target.'cfg(target_os = "android")'.dependencies]
+ndk-context = "0.1.1"

@@ -39,6 +39,31 @@ pub fn fonts() -> Value {
     json!(TEXT.lock().unwrap().get_or_insert_with(TextRenderer::new).font_families())
 }
 
+/// Keeps a font file the user chose beside Nuzky's data, where every renderer made from now on finds it, and gives
+/// the families it holds. The system has no fonts to install on the phone, so a project from the computer in a
+/// font the phone lacks would otherwise draw in Inter.
+pub fn add_font(path: &Path, name: Option<&str>) -> Result<Value> {
+    let data = std::fs::read(path).context("Reading the font")?;
+    let families = nuzky_engine::text::families_in(data.clone());
+    anyhow::ensure!(!families.is_empty(), "That file isn't a font Nuzky can draw. Choose an OTF or TTF file.");
+    let dir = nuzky_session::store::data_dir().join("fonts");
+    std::fs::create_dir_all(&dir)?;
+    let name =
+        Path::new(name.map(Path::new).and_then(Path::file_name).or(path.file_name()).context("The font has no name")?);
+    let (stem, ext) = (
+        name.file_stem().unwrap_or_default().to_string_lossy(),
+        name.extension().unwrap_or_default().to_string_lossy(),
+    );
+    // Another font kept under the same name, as fonts named Regular.ttf are, stays: this one takes a free name.
+    let target = (1..)
+        .map(|n| if n == 1 { dir.join(name) } else { dir.join(format!("{stem}-{n}.{ext}")) })
+        .find(|p| std::fs::read(p).map_or(true, |kept| kept == data))
+        .context("No free name for the font")?;
+    std::fs::write(target, data)?;
+    *TEXT.lock().unwrap() = None;
+    Ok(json!(families))
+}
+
 /// Each `[text, style]` drawn by the engine with its letters about `px` pixels tall, as a PNG in the cache; the
 /// word at `spoken` of a style with a highlight in its colour.
 pub fn samples(items: Vec<(String, TextStyle)>, spoken: Option<usize>, px: f32, cache: &Path) -> Result<Value> {

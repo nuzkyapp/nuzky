@@ -29,6 +29,9 @@ export const font = {
 
 export const liquidGlass = Platform.OS === 'ios' && parseInt(String(Platform.Version), 10) >= 26;
 
+/** What the phone calls the place exports are saved to. */
+export const gallery = Platform.OS === 'android' ? 'Gallery' : 'Photos';
+
 export const type = StyleSheet.create({
   sheetTitle: { fontFamily: font.semibold, fontSize: 17, color: color.fg },
   panelTitle: { fontFamily: font.semibold, fontSize: 15, color: color.fg },

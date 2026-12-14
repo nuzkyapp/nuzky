@@ -2,7 +2,7 @@
   "expo": {
     "name": "Nuzky",
     "slug": "nuzky",
-    "version": "0.0.1",
+    "version": "0.1.17",
     "orientation": "default",
     "userInterfaceStyle": "dark",
     "backgroundColor": "#060607",
@@ -14,11 +14,46 @@
         "NSPhotoLibraryUsageDescription": "Nuzky opens the videos you choose to edit them.",
         "NSPhotoLibraryAddUsageDescription": "Nuzky saves the videos you export to Photos.",
         "ITSAppUsesNonExemptEncryption": false,
-        "BGTaskSchedulerPermittedIdentifiers": ["com.tomasmach.nuzky.export.*"],
-        "LSApplicationQueriesSchemes": ["instagram"]
+        "BGTaskSchedulerPermittedIdentifiers": [
+          "com.tomasmach.nuzky.export.*"
+        ],
+        "LSApplicationQueriesSchemes": [
+          "instagram"
+        ]
       },
       "entitlements": {
         "com.apple.developer.background-tasks.continued-processing.gpu": true
+      },
+      "buildNumber": "1",
+      "privacyManifests": {
+        "NSPrivacyAccessedAPITypes": [
+          {
+            "NSPrivacyAccessedAPIType": "NSPrivacyAccessedAPICategoryUserDefaults",
+            "NSPrivacyAccessedAPITypeReasons": [
+              "CA92.1"
+            ]
+          },
+          {
+            "NSPrivacyAccessedAPIType": "NSPrivacyAccessedAPICategoryFileTimestamp",
+            "NSPrivacyAccessedAPITypeReasons": [
+              "C617.1"
+            ]
+          },
+          {
+            "NSPrivacyAccessedAPIType": "NSPrivacyAccessedAPICategorySystemBootTime",
+            "NSPrivacyAccessedAPITypeReasons": [
+              "35F9.1"
+            ]
+          },
+          {
+            "NSPrivacyAccessedAPIType": "NSPrivacyAccessedAPICategoryDiskSpace",
+            "NSPrivacyAccessedAPITypeReasons": [
+              "E174.1"
+            ]
+          }
+        ],
+        "NSPrivacyCollectedDataTypes": [],
+        "NSPrivacyTracking": false
       }
     },
     "plugins": [
@@ -29,6 +64,12 @@
         {
           "ios": {
             "deploymentTarget": "17.0"
+          },
+          "android": {
+            "minSdkVersion": 26,
+            "buildArchs": [
+              "arm64-v8a"
+            ]
           }
         }
       ],
@@ -36,7 +77,11 @@
         "expo-media-library",
         {
           "savePhotosPermission": "Nuzky saves the videos you export to Photos.",
-          "photosPermission": "Nuzky opens the videos you choose to edit them."
+          "photosPermission": "Nuzky opens the videos you choose to edit them.",
+          "granularPermissions": [
+            "photo",
+            "video"
+          ]
         }
       ],
       [
@@ -51,7 +96,18 @@
     ],
     "scheme": "nuzky",
     "android": {
-      "package": "com.tomasmach.nuzky"
+      "package": "com.tomasmach.nuzky",
+      "versionCode": 1,
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#0C0C0C"
+      },
+      "blockedPermissions": [
+        "android.permission.RECORD_AUDIO",
+        "android.permission.CAMERA",
+        "android.permission.SYSTEM_ALERT_WINDOW",
+        "android.permission.ACCESS_MEDIA_LOCATION"
+      ]
     },
     "experiments": {
       "typedRoutes": false
