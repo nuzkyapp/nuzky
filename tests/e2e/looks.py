@@ -133,6 +133,20 @@ def looks(r):
     r.check('no toast says an effect is missing', not [t for t in r.s.run(
         "return window.__nuzky.store.getState().toasts.map((t) => t.text)") if 'Pixelate' in t])
 
+    # A moment and Fade out: the menu lists the effects that die away, and Shake's Fade out is a switch, off at first.
+    r.s.run(f'{ADD}.click()')
+    r.check('the menu lists Flash, Punch in and Light leak', wait(lambda: all(r.s.run(f'return !!{MENU_ITEM}', n) for n in ['Flash', 'Punch in', 'Light leak']), 5))
+    time.sleep(0.3)
+    r.shot('effects-menu-moments')
+    r.s.run(f'{MENU_ITEM}.click()', 'Shake')
+    shaken = wait(lambda: (e := clips(r)[0].get('effects')) and len(e) == 2 and e, 5)
+    r.check('Shake joins with Fade out off', shaken and shaken[1]['params'] == {'amount': 0.5, 'speed': 1, 'fade': False}, shaken)
+    FADE = f"document.querySelector(`{INSPECTOR} [data-effect='nuzky/shake'] button[role=switch][aria-label='Fade out']`)"
+    r.check('Shake shows a Fade out switch', wait(lambda: r.s.run(f"return {FADE}?.getAttribute('aria-checked') === 'false'"), 5))
+    r.s.run(f'{FADE}.click()')
+    r.check('the switch turns Fade out on', wait(lambda: clips(r)[0]['effects'][1]['params'].get('fade') is True, 5), clips(r)[0]['effects'])
+    both_sizes(r, 'fade-out-section', f"{INSPECTOR} [data-effect='nuzky/shake']")
+
     # A keyframe's curve on the second clip: scale 0.5 at its start, 1.2 and to the right 0.8 s later.
     start, end = 0, 800_000
     small = {'x': -0.2, 'y': 0, 'scale': 0.5, 'rotation': 0, 'opacity': 1}

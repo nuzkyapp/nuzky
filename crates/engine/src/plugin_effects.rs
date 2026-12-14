@@ -201,6 +201,7 @@ struct Pixel {
     color: vec4<f32>,
     size: vec2<f32>,
     time: f32,
+    duration: f32,
     seed: u32,
     params: array<f32, 16>,
 };
@@ -210,6 +211,7 @@ struct nuzky_uniforms {
     to_upright: vec4<f32>,
     offsets: vec4<f32>,
     info: vec4<f32>,
+    clip: vec4<f32>,
     seed: vec4<u32>,
     params: array<vec4<f32>, 4>,
 };
@@ -291,6 +293,7 @@ fn nuzky_fs(in: nuzky_vertex) -> @location(0) vec4<f32> {
     p.color = nuzky_source(p.uv);
     p.size = nuzky_effect.info.xy;
     p.time = nuzky_effect.info.z;
+    p.duration = nuzky_effect.clip.x;
     p.seed = nuzky_effect.seed.x;
     for (var k = 0; k < 16; k += 1) {
         p.params[k] = nuzky_effect.params[k / 4][k % 4];
@@ -701,7 +704,7 @@ static BROKEN: LazyLock<Mutex<HashMap<u64, String>>> = LazyLock::new(Mutex::defa
 pub const BUILT_IN: &str = "nuzky";
 /// The built-in effects' definitions, shared with the app (`src/lib/plugins.ts`).
 pub const BUILT_IN_MANIFEST: &str = include_str!("../../../assets/effects/effects.json");
-const BUILT_IN_SOURCES: [(&str, &str); 7] = [
+const BUILT_IN_SOURCES: [(&str, &str); 10] = [
     ("blur", include_str!("../../../assets/effects/blur.wgsl")),
     ("zoom-blur", include_str!("../../../assets/effects/zoom-blur.wgsl")),
     ("shake", include_str!("../../../assets/effects/shake.wgsl")),
@@ -709,6 +712,9 @@ const BUILT_IN_SOURCES: [(&str, &str); 7] = [
     ("rgb-split", include_str!("../../../assets/effects/rgb-split.wgsl")),
     ("pixelate", include_str!("../../../assets/effects/pixelate.wgsl")),
     ("grain", include_str!("../../../assets/effects/grain.wgsl")),
+    ("flash", include_str!("../../../assets/effects/flash.wgsl")),
+    ("punch", include_str!("../../../assets/effects/punch.wgsl")),
+    ("light-leak", include_str!("../../../assets/effects/light-leak.wgsl")),
 ];
 
 static BUILT_INS: LazyLock<Vec<Arc<Loaded>>> = LazyLock::new(|| {
@@ -1019,6 +1025,14 @@ fn effect(p: Pixel) -> vec4<f32> {
     if p.time > 1.0 { c = vec4<f32>(c.rgb * n, c.a); }
     switch nuzky_hash(vec3<u32>(p.seed)) % 3u { case 0u: { return c; } default: { return p.color; } }
 }",
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn an_effect_may_read_the_length_of_its_clip() {
+        check(
+            "fn effect(p: Pixel) -> vec4<f32> {\n    let left = 1.0 - clamp(p.time / max(p.duration, 0.001), 0.0, 1.0);\n    return vec4<f32>(p.color.rgb * left, p.color.a);\n}\n",
         )
         .unwrap();
     }

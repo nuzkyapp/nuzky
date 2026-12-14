@@ -502,6 +502,7 @@ impl Renderer {
                 grid,
                 shown,
                 time: (t_us - clip.start_us).max(0) as f32 / 1e6,
+                duration: clip.duration_us.max(0) as f32 / 1e6,
                 seed: plugin_effects::seed(&clip.id),
                 params: loaded.def.pack(&effect.params),
             });

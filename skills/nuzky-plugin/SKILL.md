@@ -309,6 +309,7 @@ The function is `fn effect(p: Pixel) -> vec4<f32>` and returns straight-alpha RG
 - `color`: the clip's colour there, straight alpha, already converted from HDR.
 - `size`: the clip's size in canvas pixels, the same in the preview and the export. The effect draws on that grid in both (finer for a clip scaled up), and a smaller preview shrinks the result, so work in `p.uv * p.size` for anything measured in pixels and the preview shows the export's lines and grain from further away.
 - `time`: seconds since the clip started, on the timeline, so playback, scrubbing and export agree.
+- `duration`: the clip's length on the timeline in seconds (an adjustment layer's own length), so an effect can die away by the clip's end, such as `let left = 1.0 - clamp(p.time / max(p.duration, 0.001), 0.0, 1.0);` and then `strength * left * left`. Older Nuzky has no `duration`: there the effect shows as having an error, and the clip draws without it.
 - `seed`: a number of the clip's own, the same wherever it is drawn.
 - `params`: 16 floats, the params in manifest order: a number or toggle (0 or 1) takes one slot, a colour three (red, green, blue, 0..1). Nuzky keeps each value within the manifest's bounds.
 
