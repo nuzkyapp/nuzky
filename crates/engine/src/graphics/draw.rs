@@ -64,10 +64,19 @@ pub fn local(n: &LNode, t: f64, shift: Shift) -> Option<(Transform, f32)> {
 
 /// The node's pivot at `t` in its own u, where a growing container has it at the size it has then.
 pub fn pivot_at(n: &LNode, t: f64) -> (f32, f32) {
-    let pivot = match n.exit_pivot {
-        Some((from, pivot)) if t >= from => pivot,
-        _ => n.pivot,
-    };
+    grown_pivot(n, t, n.pivot)
+}
+
+/// The point the node tilts about at `t`: a flip out turns about its own edge, while the node still scales and turns
+/// about its pivot, so nothing moves when the edge changes.
+pub fn tilt_pivot_at(n: &LNode, t: f64) -> (f32, f32) {
+    match n.exit_pivot {
+        Some((from, pivot)) if t >= from => grown_pivot(n, t, pivot),
+        _ => pivot_at(n, t),
+    }
+}
+
+fn grown_pivot(n: &LNode, t: f64, pivot: (f32, f32)) -> (f32, f32) {
     match n.grow {
         Some(_) if n.w > 0.0 && n.h > 0.0 => {
             let (w, h) = grow::size_at(n, t);
@@ -390,7 +399,12 @@ impl Painter<'_> {
         // A wipe cuts what the node shows, not its shadow, which comes in with it. Both go into one picture, so the
         // node's opacity reaches them once, as it does when the wipe is over.
         let Some(b) = self.bounds(n, t, world) else { return };
-        let b = intersect(b, [0.0, 0.0, target.width() as f32, target.height() as f32]);
+        // The shadow is laid by the node's overall scale, which a node squeezed one way does not have in `bounds`.
+        let r = n.shadow.map_or(0.0, |s| s.reach()) * depth::scale_of(world);
+        let b = intersect(
+            [b[0] - r, b[1] - r, b[2] + r, b[3] + r],
+            [0.0, 0.0, target.width() as f32, target.height() as f32],
+        );
         let (bx, by) = (b[0].floor() as i32, b[1].floor() as i32);
         let (bw, bh) = (b[2].ceil() as i32 - bx, b[3].ceil() as i32 - by);
         if bw <= 0 || bh <= 0 {

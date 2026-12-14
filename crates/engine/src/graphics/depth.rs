@@ -56,30 +56,49 @@ pub fn reach(n: &LNode) -> f32 {
     flat + tilted(n, flat)
 }
 
-/// The moments between two tilt keyframes the room for a tilt is measured at.
-const TILT_STEPS: usize = 12;
+/// The step between the angles the room for a tilt is measured at, in degrees.
+const TILT_STEP: f32 = 3.0;
 
-/// How far past the node's box, grown by `flat`, its tilt brings the nearer edge at any time, in u.
+/// How far past the node's box, grown by `flat`, its tilt can bring the nearer edge, in u. It is measured over every
+/// angle the tilt passes through, not at moments of the scene: the nearer edge reaches furthest partway through a
+/// turn, and an ease that overshoots goes a little past the keyframes.
 fn tilted(n: &LNode, flat: f32) -> f32 {
-    let m = &n.motion;
-    let mut keys: Vec<f64> =
-        m.tilt_x.iter().chain(&m.tilt_y).flat_map(|track| track.keys.iter().map(|k| k.0)).collect();
-    keys.sort_by(f64::total_cmp);
-    keys.dedup();
-    // Between two keyframes too: the nearer edge reaches furthest partway through a turn, not at its ends.
-    let between =
-        keys.windows(2).flat_map(|w| (1..TILT_STEPS).map(move |i| w[0] + (w[1] - w[0]) * i as f64 / TILT_STEPS as f64));
-    let times: Vec<f64> = keys.iter().copied().chain(between).collect();
+    // The angles the tracks pass through between two scene times, a little past their keyframes.
+    let range = |tracks: &[super::anim::Track], from: f64, to: f64| {
+        let (lo, hi) = tracks.iter().fold((0.0f64, 0.0f64), |(lo, hi), track| {
+            let inside = track.keys.iter().filter(|k| k.0 >= from && k.0 <= to).map(|k| k.1);
+            let values: Vec<f64> = inside.chain([track.at(from), track.at(to)]).collect();
+            (lo + values.iter().copied().fold(0.0, f64::min), hi + values.iter().copied().fold(0.0, f64::max))
+        });
+        ((lo * 1.15).max(-89.0) as f32, (hi * 1.15).min(89.0) as f32)
+    };
+    let steps = |(lo, hi): (f32, f32)| {
+        let count = ((hi - lo) / TILT_STEP).ceil().max(1.0) as usize;
+        (0..=count).map(move |i| lo + (hi - lo) * i as f32 / count as f32)
+    };
+    // A flip out turns about its own edge from its start on; before it the node tilts about its pivot.
+    let always = (f64::NEG_INFINITY, f64::INFINITY);
+    let spans = match n.exit_pivot {
+        Some((from, pivot)) => vec![(n.pivot, always.0, from), (pivot, from, always.1)],
+        None => vec![(n.pivot, always.0, always.1)],
+    };
     let b = [-flat, -flat, n.w + flat, n.h + flat];
-    times.into_iter().fold(0.0f32, |most, t| {
-        let (px, py) = super::draw::pivot_at(n, t);
-        let at_pivot = Transform::from_translate(px, py);
-        let tilt = (m.tilt_x(t), m.tilt_y(t));
-        match warp(at_pivot, tilt).and_then(|w| w.map_rect(b)) {
-            Some(o) => most.max(b[0] - o[0]).max(b[1] - o[1]).max(o[2] - b[2]).max(o[3] - b[3]),
-            None => most,
+    let mut most = 0.0f32;
+    for (pivot, from, to) in spans {
+        let (x, y) = (range(&n.motion.tilt_x, from, to), range(&n.motion.tilt_y, from, to));
+        if x == (0.0, 0.0) && y == (0.0, 0.0) {
+            continue;
         }
-    })
+        let at_pivot = Transform::from_translate(pivot.0, pivot.1);
+        for tilt_x in steps(x) {
+            for tilt_y in steps(y) {
+                if let Some(o) = warp(at_pivot, (tilt_x, tilt_y)).and_then(|w| w.map_rect(b)) {
+                    most = most.max(b[0] - o[0]).max(b[1] - o[1]).max(o[2] - b[2]).max(o[3] - b[3]);
+                }
+            }
+        }
+    }
+    most
 }
 
 /// A projective map of the plane, row by row: x' = (a x + b y + c) / (g x + h y + i), y' = (d x + e y + f) / (…).
@@ -164,7 +183,7 @@ pub fn warp(at_pivot: Transform, tilt: (f32, f32)) -> Option<Warp> {
 /// The node's tilt at `t` as a map of the coordinates `flat`, its transform without the tilt, draws it in.
 pub fn warp_of(n: &LNode, t: f64, flat: Transform) -> Option<Warp> {
     let tilt = tilt(n, t)?;
-    let (px, py) = super::draw::pivot_at(n, t);
+    let (px, py) = super::draw::tilt_pivot_at(n, t);
     warp(flat.pre_translate(px, py), tilt)
 }
 
