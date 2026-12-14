@@ -35,9 +35,9 @@ The iPhone 6.9" size (1320 × 2868) is what the iPhone 17 Pro Max simulator capt
 
 - No account is needed. Everything except AI works offline after the speech and face models download from Settings.
 - AI needs the reviewer's own Anthropic API key (Settings › AI for editing › Claude) or a ChatGPT sign-in. The app explains before the first use what it sends to the provider. Provide a key with a small spending limit in the review notes; never commit it.
-- Background export uses `BGContinuedProcessingTask` with the GPU entitlement `com.apple.developer.background-tasks.continued-processing.gpu`. Check that the distribution provisioning profile carries it before the first upload.
+- Background export uses `BGContinuedProcessingTask` with the GPU entitlement `com.apple.developer.background-tasks.continued-processing.gpu`. The App ID has Background GPU Access, so the distribution profile EAS makes carries it.
 
 ## Before submitting
 
-- iOS: `npx expo prebuild -p ios`, archive the Release configuration in Xcode with the distribution team, upload with Xcode Organizer. Version `expo.version`, build `ios.buildNumber` in `mobile/app.json`; raise the build number on every upload.
+- iOS: `bash scripts/ios/testflight.sh` builds the Release configuration with EAS on the Mac and uploads it to TestFlight (see `mobile/README.md`). The version is `expo.version` in `mobile/app.json`; EAS raises the build number on every build.
 - Android: `scripts/android/build-engine.sh`, then a release AAB (`./gradlew bundleRelease` in `mobile/android`) signed with the upload key, `android.versionCode` raised on every upload. Play requires 16 KB page alignment, which the engine's libraries have.
