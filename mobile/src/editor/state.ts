@@ -70,7 +70,7 @@ export function clipKind(track: Track): ClipKind {
 /** Tracks from top to bottom as the timeline shows them: captions, pictures over the video, the main track, sound, text. */
 export function displayTracks(project: Project): Track[] {
   const of = (kind: ClipKind) => project.tracks.filter((t) => clipKind(t) === kind).reverse();
-  return [...of('caption'), ...of('overlay'), ...of('video'), ...project.tracks.filter((t) => t.kind === 'audio'), ...of('text')];
+  return [...of('text'), ...of('caption'), ...of('overlay'), ...of('video'), ...project.tracks.filter((t) => t.kind === 'audio')];
 }
 
 export function selected(project: Project | null, selection: Selection | null): { track: Track; clip: Clip; kind: ClipKind } | null {
