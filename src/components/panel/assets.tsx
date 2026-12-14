@@ -3,7 +3,7 @@ import { AudioLines, Film, Image as ImageIcon, Plus, X } from "lucide-react";
 import { api, errorText } from "../../lib/api";
 import { followPointer } from "../../lib/drag";
 import { runAutomatically } from "../../lib/plugins";
-import { MAIN_TRACK, aiLocked, allClips, currentEpoch, findClip, undoAction, useEditor } from "../../lib/store";
+import { MAIN_TRACK, aiLocked, allClips, currentEpoch, findClip, soundStartUs, undoAction, useEditor } from "../../lib/store";
 import type { Asset, EditCmd } from "../../lib/types";
 import { lockedProps, useLockReason } from "../ui";
 
@@ -220,8 +220,9 @@ async function relink(assetId: string, path: string, epoch: string | undefined) 
 }
 
 export async function addAtPlayhead(assetId: string) {
-  const { edit, seek } = useEditor.getState();
-  const snap = await edit({ type: "addClip", assetId, startUs: useEditor.getState().timeUs, trackId: null });
+  const { edit, seek, snap: before, timeUs } = useEditor.getState();
+  const sound = before?.project.assets.find((a) => a.id === assetId)?.kind === "audio";
+  const snap = await edit({ type: "addClip", assetId, startUs: sound ? soundStartUs() : timeUs, trackId: null });
   // Like CapCut, the playhead jumps past a clip added to the main track, so repeated adds append in order.
   const added = snap && findClip(snap.project, snap.select[0]);
   if (added && added.track.id === MAIN_TRACK) seek(added.clip.startUs + added.clip.durationUs);

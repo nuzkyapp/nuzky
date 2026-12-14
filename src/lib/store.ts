@@ -5,7 +5,7 @@ import { closeSource, sourceOpen, toggleSourcePlay } from "./source";
 import { clipOffset, keyframeTolerance, ownTransform, transformAt, upsertKeyframe } from "./keyframes";
 import { DEFAULT_TRANSITION_US, TRANSITIONS, canvasUnit, scaleStyle } from "./presets";
 import { LIMITS } from "./limits";
-import { US } from "./time";
+import { US, lastFrame } from "./time";
 import type { Animation, Asset, Background, Clip, CopiedClip, Delivery, EditCmd, Filmstrip, JobEvent, Project, ProjectVersion, ShapeKind, Snapshot, ModelQuestion, TextStyle, TimeRange, Track, Transform, Transition, TransitionKind, ZoomsApplied } from "./types";
 import type { CaptionLook } from "./speech";
 import { keysOf } from "./keys";
@@ -569,7 +569,7 @@ export const useEditor = create<EditorState>((set, get) => ({
     }
   },
 
-  setZoom: (zoom) => set({ zoom: Math.max(4, Math.min(600, zoom)) }),
+  setZoom: (zoom) => set({ zoom: Math.max(MIN_ZOOM, Math.min(600, zoom)) }),
 
   toast: (t) => {
     const id = ++toastId;
@@ -704,6 +704,17 @@ export const projectDuration: (project: Project) => number = perProject((project
 });
 
 /**
+ * Where sound added at the playhead starts: at the playhead, or at the start of the video while the playhead stands
+ * at its end, as after adding clips with +, where none of the sound would be exported.
+ */
+export function soundStartUs(): number {
+  const { snap, timeUs } = useEditor.getState();
+  if (!snap) return timeUs;
+  const pictureEnd = snap.project.tracks.filter((t) => t.kind !== "audio").reduce((m, t) => t.clips.reduce((n, c) => Math.max(n, c.startUs + c.durationUs), m), 0);
+  return pictureEnd > 0 && timeUs >= lastFrame(pictureEnd, snap.project.canvas.fps) ? 0 : timeUs;
+}
+
+/**
  * Every start and end of a clip on any track, captions included, and the start of the video, in order. Music
  * running past the video's end has no edge there, as the playhead cannot go past it.
  */
@@ -738,6 +749,9 @@ export function displayTracks(project: Project): Track[] {
 }
 
 export const MAIN_TRACK = "main";
+
+/** The widest zoom, in pixels per second: a two-hour video still fits the timeline. */
+export const MIN_ZOOM = 0.2;
 
 export function isCaptionTrack(track: Track) {
   return track.kind === "text" && track.name === "Captions";
