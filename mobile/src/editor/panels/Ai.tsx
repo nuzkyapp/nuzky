@@ -13,6 +13,7 @@ import {
   useWindowDimensions,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { create } from 'zustand';
 
 import {
   choose,
@@ -50,11 +51,20 @@ const JOBS: Record<string, string> = {
   track: 'Following an object',
 };
 
-/** The AI sheet's height; the editor keeps the video above it. */
+/** How tall the editor's AI sheet is while it has no conversation, as it measured itself. */
+const useEmptyHeight = create<{ height: number }>(() => ({ height: 0 }));
+
+const quiet = (s: { items: ChatItem[]; turn: unknown }) => s.items.length === 0 && !s.turn;
+
+/** The AI sheet's height; the editor keeps the video above it. Without a conversation the sheet is only as tall as
+ * what it shows. */
 export function useAiPanelHeight() {
   const { height } = useWindowDimensions();
   const insets = useSafeAreaInsets();
-  return Math.round(height * 0.44) + (liquidGlass ? 0 : insets.bottom);
+  const empty = useAi(quiet);
+  const fitted = useEmptyHeight((s) => s.height);
+  const full = Math.round(height * 0.44) + (liquidGlass ? 0 : insets.bottom);
+  return empty && fitted > 0 ? Math.min(full, fitted) : full;
 }
 
 function useKeyboard() {
@@ -110,6 +120,7 @@ export function AiPanel({ about = 'project', onClose, header }: { about?: AiAbou
   }, [ready, online, hasModels]);
 
   const height = keyboard ? Math.min(fullHeight, window.height - keyboard - insets.top - 24) : fullHeight;
+  const fit = !header && about === 'project' && quiet({ items, turn });
 
   const submit = () => {
     const text = draft.trim();
@@ -120,7 +131,9 @@ export function AiPanel({ about = 'project', onClose, header }: { about?: AiAbou
   };
 
   const body = (
-    <View style={header ? styles.flex : { height, width: liquidGlass ? window.width - 16 : window.width }}>
+    <View
+      style={header ? styles.flex : { height: fit ? undefined : height, width: liquidGlass ? window.width - 16 : window.width }}
+      onLayout={fit ? (e) => useEmptyHeight.setState({ height: Math.round(e.nativeEvent.layout.height) }) : undefined}>
       {header ?? (
         <View style={styles.head}>
           <Sparkles size={16} color={color.accent} />
@@ -149,10 +162,10 @@ export function AiPanel({ about = 'project', onClose, header }: { about?: AiAbou
           <Text style={styles.offlineText}>AI chat needs the internet. Connect to send a message. Editing still works.</Text>
         </View>
       )}
-      <View style={[styles.flex, !online && styles.dim]} pointerEvents={online ? 'auto' : 'none'}>
+      <View style={[!fit && styles.flex, !online && styles.dim]} pointerEvents={online ? 'auto' : 'none'}>
         <ScrollView
           ref={thread}
-          style={styles.flex}
+          style={fit ? styles.fitted : styles.flex}
           contentContainerStyle={[styles.thread, !!header && styles.columnThread]}
           keyboardShouldPersistTaps="handled"
           onContentSizeChange={() => thread.current?.scrollToEnd({ animated: true })}>
@@ -224,9 +237,9 @@ export function AiPanel({ about = 'project', onClose, header }: { about?: AiAbou
   );
 
   if (header) return body;
-  if (!liquidGlass) return <View style={[styles.solid, { bottom: keyboard, height }]}>{body}</View>;
+  if (!liquidGlass) return <View style={[styles.solid, { bottom: keyboard, height: fit ? undefined : height }]}>{body}</View>;
   return (
-    <View style={[styles.floating, { bottom: keyboard, height: height + 16 }]}>
+    <View style={[styles.floating, { bottom: keyboard, height: fit ? undefined : height + 16 }]}>
       <Glass radius={40} fill style={styles.full}>
         {body}
       </Glass>
@@ -388,6 +401,7 @@ const styles = StyleSheet.create({
   full: { width: '100%' },
   solid: { position: 'absolute', left: 0, right: 0, backgroundColor: color.panel, borderTopLeftRadius: 20, borderTopRightRadius: 20 },
   flex: { flex: 1 },
+  fitted: { flexGrow: 0 },
   dim: { opacity: 0.35 },
   head: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingTop: 14, paddingHorizontal: 16, paddingBottom: 10 },
   title: { color: color.fg, fontFamily: font.semibold, fontSize: 15 },
