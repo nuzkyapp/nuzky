@@ -1,4 +1,4 @@
-# Nuzky for iPhone
+# Nuzky for iPhone and Android
 
 Nuzky's own engine on the phone: the preview, editing, captions and export run on the phone, with no computer or server. The design is `docs/mobile/SPEC.md` and its screens on the `docs/mobile-design` branch; this app builds it screen by screen. It is not released anywhere yet.
 
@@ -33,7 +33,9 @@ cd ios && xcodebuild -workspace Nuzky.xcworkspace -scheme Nuzky -configuration R
 
 Run `pod install` again after `build-engine.sh` changes which slices the framework has. `ONLY=ios-arm64-simulator bash scripts/ios/build-engine.sh` builds only the simulator slice. A change in Rust needs the framework built again and the app linked again.
 
-The engine for Android (arm64-v8a, Android 8.0 and later) builds on a Mac with the Android SDK, NDK 27.1.12297006 and its CMake 3.22.1, and Rust's `aarch64-linux-android` target: `bash scripts/android/build-engine.sh` builds FFmpeg with MediaCodec on first run, then writes `libnuzky.so`, `libc++_shared.so` and ONNX Runtime's library, from Microsoft's AAR in the same pinned package, to `modules/nuzky-engine/android/src/main/jniLibs/arm64-v8a/`. There, sign-ins and the Anthropic key are files only the app can read, in `secrets` in its data folder. The app itself does not run on Android yet.
+The engine for Android (arm64-v8a, Android 8.0 and later) builds on a Mac with the Android SDK, NDK 27.1.12297006 and its CMake 3.22.1, and Rust's `aarch64-linux-android` target: `bash scripts/android/build-engine.sh` builds FFmpeg with MediaCodec on first run, then writes `libnuzky.so`, `libc++_shared.so` and ONNX Runtime's library, from Microsoft's AAR in the same pinned package, to `modules/nuzky-engine/android/src/main/jniLibs/arm64-v8a/`. There, sign-ins and the Anthropic key are files only the app can read, in `secrets` in its data folder, which Android's backups leave out.
+
+On Android the module is Kotlin (`modules/nuzky-engine/android`) with a small C bridge to the same three functions; the preview shows the engine's frames as on iOS, export encodes with MediaCodec, and ChatGPT's sign-in opens in the phone's browser, which the engine's listener on 127.0.0.1 hears while Nuzky waits behind it; coming back to Nuzky without signing in cancels it. An export does not go on in the background there. Build the engine, then `npx expo prebuild -p android` and `cd android && ./gradlew :app:assembleDebug`.
 
 For JavaScript changes, build the `Debug` configuration once and run `npx expo start --port <port> --clear`; restart it with `--clear` when the simulator does not show a change.
 
