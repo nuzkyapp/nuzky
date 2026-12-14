@@ -9,9 +9,9 @@ use tiny_skia::{IntSize, Pixmap};
 use crate::model::{Asset, AssetKind, Project};
 
 /// The most pixels the pictures of one scene are decoded with together; more are scaled down by one factor, the same
-/// in the preview and the export. With the halved copies that is at most 85 MiB a scene, so a scene always fits the
-/// cache.
-const SCENE_PIXELS: f64 = (16u64 << 20) as f64;
+/// in the preview and the export. With the halved copies, whose sides round up, that is under 82 MiB a scene, so three
+/// scenes drawn together fit the cache.
+const SCENE_PIXELS: f64 = (15u64 << 20) as f64;
 /// The decoded pictures kept at once, their halved copies included: the ones drawn longest ago go first.
 const MAX_CACHE_BYTES: usize = 256 << 20;
 /// The pictures one scene shows at most.
