@@ -59,7 +59,9 @@ export default function Setup() {
         <View style={styles.header}>
           <Text style={styles.count}>{Number(ready) + Number(faces.ready) + Number(aiReady)} of 3 done</Text>
           <Text style={styles.title}>Get Nuzky ready</Text>
-          <Text style={styles.intro}>Everything runs on your phone. Your videos never leave it.</Text>
+          <Text style={styles.intro}>
+            Your videos stay on this phone. AI editing sends what you ask, the transcript and a few frames to the AI you choose.
+          </Text>
         </View>
         <View style={styles.step}>
           <View style={styles.stepTop}>
@@ -85,7 +87,7 @@ export default function Setup() {
           {running && <DownloadProgress />}
           {!running && !ready && (
             <Button
-              kind="white"
+              kind="raised"
               label={online ? 'Download' : 'Download when you are online'}
               disabled={!online}
               onPress={() => downloadSpeech(cellular)}
@@ -108,7 +110,7 @@ export default function Setup() {
           {faces.running && <VisionProgress />}
           {!faces.running && !faces.ready && (
             <Button
-              kind="white"
+              kind="raised"
               label={online ? 'Download' : 'Download when you are online'}
               disabled={!online}
               onPress={() => downloadVision(cellular)}
@@ -136,7 +138,7 @@ export default function Setup() {
           </View>
           {!aiReady && (
             <Button
-              kind="white"
+              kind="raised"
               Icon={Sparkles}
               label={online ? 'Set up AI' : 'Set up AI when you are online'}
               disabled={!online}
