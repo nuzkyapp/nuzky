@@ -74,52 +74,58 @@ export function Timeline({ project, thumbs, bottomInset, compact, onSeek, onScru
   return (
     <View style={[styles.timeline, compact && styles.compact]}>
       <ScrollView
-        ref={scroll}
-        horizontal
         scrollEnabled={!trimming}
-        showsHorizontalScrollIndicator={false}
-        scrollEventThrottle={16}
-        contentContainerStyle={{ width: x(durationUs) + half, paddingBottom: bottomInset }}
-        onScrollBeginDrag={() => {
-          dragging.current = true;
-          onScrubbing(true);
-        }}
-        onScroll={(e) => dragging.current && scrub(e.nativeEvent.contentOffset.x)}
-        onScrollEndDrag={(e) => {
-          if (e.nativeEvent.velocity?.x === 0) {
+        alwaysBounceVertical={false}
+        showsVerticalScrollIndicator={false}
+        contentContainerStyle={[styles.lanes, { paddingBottom: bottomInset }]}>
+        <ScrollView
+          ref={scroll}
+          horizontal
+          scrollEnabled={!trimming}
+          showsHorizontalScrollIndicator={false}
+          scrollEventThrottle={16}
+          contentContainerStyle={{ width: x(durationUs) + half }}
+          onScrollBeginDrag={() => {
+            dragging.current = true;
+            onScrubbing(true);
+          }}
+          onScroll={(e) => dragging.current && scrub(e.nativeEvent.contentOffset.x)}
+          onScrollEndDrag={(e) => {
+            if (e.nativeEvent.velocity?.x === 0) {
+              dragging.current = false;
+              onScrubbing(false);
+            }
+          }}
+          onMomentumScrollEnd={() => {
             dragging.current = false;
             onScrubbing(false);
-          }
-        }}
-        onMomentumScrollEnd={() => {
-          dragging.current = false;
-          onScrubbing(false);
-        }}>
-        <Pressable accessible={false} onPress={() => select(null)} style={styles.content}>
-          {!compact && (
-            <View style={styles.ruler}>
-              {seconds.map((s) => (
-                <Text key={s} style={[styles.tick, { left: x(s * 1e6) + 4 }]}>
-                  {time(s * 1e6)}
-                </Text>
-              ))}
-            </View>
-          )}
-          {tracks.map((track) => (
-            <Lane
-              key={track.id}
-              track={track}
-              project={project}
-              x={x}
-              thumbs={compact ? [] : thumbs}
-              compact={compact}
-              selectedClip={selection?.trackId === track.id ? selection.clipId : null}
-              onTrimming={setTrimming}
-            />
-          ))}
-          {!compact && <Ghost left={x(0)} label="Add sound" onPress={() => router.push('/sounds')} />}
-          {!compact && <Ghost left={x(0)} label="Add text" onPress={() => openPanel('text')} />}
-        </Pressable>
+          }}>
+          <Pressable accessible={false} onPress={() => select(null)} style={styles.content}>
+            {!compact && (
+              <View style={styles.ruler}>
+                {seconds.map((s) => (
+                  <Text key={s} style={[styles.tick, { left: x(s * 1e6) + 4 }]}>
+                    {time(s * 1e6)}
+                  </Text>
+                ))}
+              </View>
+            )}
+            {tracks.map((track) => (
+              <Lane
+                key={track.id}
+                track={track}
+                project={project}
+                x={x}
+                thumbs={compact ? [] : thumbs}
+                compact={compact}
+                selectedClip={selection?.trackId === track.id ? selection.clipId : null}
+                onTrimming={setTrimming}
+              />
+            ))}
+            {!compact && <Ghost left={x(0)} label="Add sound" onPress={() => router.push('/sounds')} />}
+            {!compact && <Ghost left={x(0)} label="Add text" onPress={() => openPanel('text')} />}
+          </Pressable>
+        </ScrollView>
       </ScrollView>
       <View pointerEvents="none" style={[styles.playhead, { left: half - 1, bottom: bottomInset }]} />
     </View>
@@ -168,14 +174,22 @@ function Handle({
 }) {
   const props = useRef({ onMove, onEnd });
   props.current = { onMove, onEnd };
+  const sidewaysLock = useRef<boolean | null>(null);
+  const sideways = (g: { dx: number; dy: number }) => sidewaysLock.current ?? Math.abs(g.dx) >= Math.abs(g.dy);
   const dx = (g: { dx: number }) => (g.dx / PX_PER_SECOND) * 1e6;
   const responder = useRef(
     PanResponder.create({
       onStartShouldSetPanResponder: () => true,
       onPanResponderTerminationRequest: () => false,
-      onPanResponderGrant: () => props.current.onMove(0),
-      onPanResponderMove: (_, g) => props.current.onMove(dx(g)),
-      onPanResponderRelease: (_, g) => props.current.onEnd(Math.abs(g.dx) < 2 ? null : dx(g)),
+      onPanResponderGrant: () => {
+        sidewaysLock.current = null;
+        props.current.onMove(0);
+      },
+      onPanResponderMove: (_, g) => {
+        if (sidewaysLock.current === null && Math.hypot(g.dx, g.dy) >= 8) sidewaysLock.current = sideways(g);
+        props.current.onMove(sideways(g) ? dx(g) : 0);
+      },
+      onPanResponderRelease: (_, g) => props.current.onEnd(sideways(g) && Math.abs(g.dx) >= 2 ? dx(g) : null),
       onPanResponderTerminate: () => props.current.onEnd(null),
     }),
   ).current;
@@ -422,6 +436,7 @@ const styles = StyleSheet.create({
   timeline: { flex: 1, backgroundColor: color.well, paddingTop: 10 },
   compact: { flex: 0, height: 128 },
   compactLane: { marginBottom: 5 },
+  lanes: { flexGrow: 1 },
   content: { flex: 1 },
   ruler: { height: 16, marginBottom: 6 },
   tick: { position: 'absolute', color: '#6e6e75', fontFamily: font.regular, fontSize: 11 },
