@@ -1,12 +1,12 @@
 import { useRouter } from 'expo-router';
-import { Pause, Play, Plus, Search, WifiOff, X } from 'lucide-react-native';
+import { Folder, Pause, Play, Plus, Search, WifiOff, X } from 'lucide-react-native';
 import { useEffect, useMemo, useState } from 'react';
 import { FlatList, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { acceptSnapshot, call, edit, message, runJob, startJob, useEngine } from '../src/engine';
 import { stopSound } from '../src/editor/panels/Sound';
-import { selections } from '../src/editor/panels/Media';
+import { addAtPlayhead, pickFiles, selections } from '../src/editor/panels/Media';
 import { select, useLock } from '../src/editor/state';
 import { useOnline } from '../src/settings';
 import { color, font, time } from '../src/theme';
@@ -129,6 +129,22 @@ export default function Sounds() {
     }
   };
 
+  const importFile = async () => {
+    setAdding('files');
+    try {
+      const picked = await pickFiles();
+      const sounds = picked.filter((a) => a.kind === 'audio');
+      if (picked.length > sounds.length) useEngine.setState({ error: 'Choose a sound file, such as MP3, M4A or WAV.' });
+      if (sounds.length === 0) return setAdding(null);
+      const added = await addAtPlayhead(project, sounds, playhead());
+      router.back();
+      if (added[0]) select(added[0]);
+    } catch (e) {
+      useEngine.setState({ error: message(e) });
+      setAdding(null);
+    }
+  };
+
   const add = async (row: Row) => {
     setAdding(row.id);
     try {
@@ -191,7 +207,7 @@ export default function Sounds() {
         </View>
       )}
       {lock && <Text style={styles.lock}>{lock}</Text>}
-      {tab !== 'project' && (
+      {tab !== 'project' && categories.length > 2 && (
         <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chipList} contentContainerStyle={styles.chips}>
           {categories.map((item) => (
             <Pressable
@@ -210,6 +226,20 @@ export default function Sounds() {
         keyExtractor={(r) => r.id}
         keyboardShouldPersistTaps="handled"
         contentContainerStyle={{ paddingBottom: 24 }}
+        ListHeaderComponent={
+          tab === 'effect' ? undefined : (
+            <Pressable
+              accessibilityRole="button"
+              disabled={!!lock || adding !== null}
+              onPress={importFile}
+              style={[styles.row, (!!lock || adding !== null) && styles.dimmed]}>
+              <View style={styles.play}>
+                <Folder size={15} color={color.fg} />
+              </View>
+              <Text style={styles.rowTitle}>Import from Files</Text>
+            </Pressable>
+          )
+        }
         ListEmptyComponent={
           <Text style={styles.empty}>
             {searching ? 'Searching…' : tab === 'project' ? 'No sounds in this project yet.' : 'No sounds found.'}
@@ -282,9 +312,9 @@ function SoundRow({
           )
         )}
       </View>
-      {row.license && (
+      {row.license === 'by' && (
         <View style={styles.licence}>
-          <Text style={styles.licenceLabel}>{row.license === 'cc0' ? 'CC0' : 'CC BY'}</Text>
+          <Text style={styles.licenceLabel}>CC BY</Text>
         </View>
       )}
       {row.durationUs > 0 && <Text style={styles.length}>{time(Math.ceil(row.durationUs / 1e6) * 1e6)}</Text>}
@@ -301,7 +331,7 @@ function SoundRow({
 }
 
 const styles = StyleSheet.create({
-  sheet: { flex: 1, paddingTop: 22, paddingHorizontal: 16, gap: 14 },
+  sheet: { flex: 1, paddingTop: 22, paddingHorizontal: 16, gap: 14, backgroundColor: color.panel },
   header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   title: { color: color.fg, fontFamily: font.semibold, fontSize: 17 },
   close: { width: 30, height: 30, borderRadius: 15, backgroundColor: color.raised, alignItems: 'center', justifyContent: 'center' },
