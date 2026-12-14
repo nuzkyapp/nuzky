@@ -11,6 +11,7 @@
 
 mod anim;
 pub mod check;
+mod depth;
 mod draw;
 mod grow;
 mod image;
@@ -276,8 +277,8 @@ pub fn frame(project: &Project, clip: &Clip) -> Option<Frame> {
     let u = laid.u_px;
     Some(Frame {
         centre: [(a[0] + a[2]) / 2.0 * u, (a[1] + a[3]) / 2.0 * u],
-        size: ((a[2] - a[0] + 2.0 * draw::MARGIN) * u, (a[3] - a[1] + 2.0 * draw::MARGIN) * u),
-        margin: draw::MARGIN * u,
+        size: ((a[2] - a[0] + 2.0 * laid.margin) * u, (a[3] - a[1] + 2.0 * laid.margin) * u),
+        margin: laid.margin * u,
     })
 }
 

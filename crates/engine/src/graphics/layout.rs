@@ -7,9 +7,11 @@ use kurbo::{Affine, BezPath, PathEl};
 use serde_json::Value;
 
 use crate::graphics::anim::{Clock, Motion, Target, Track, apply_enter, apply_exit, entered, left};
+use crate::graphics::depth::{self, Drop};
 use crate::graphics::grow::{Axis, Grow, Slot};
 use crate::graphics::scene::{
-    AnimSpec, ArtboardSpec, Dim, Pad, Pivot, PresetFull, PresetSpec, SceneSpec, SpanMoves, SpanSpec, Theme, parse_node,
+    AnimSpec, ArtboardSpec, Dim, Pad, Pivot, PresetFull, PresetSpec, SceneSpec, ShadowSpec, SpanMoves, SpanSpec, Theme,
+    parse_node,
 };
 use crate::graphics::text::{Fonts, Run, Shadow, TextLayout, TextStyle, lay_out};
 
@@ -59,6 +61,8 @@ const MAX_BUILDS: usize = 4 * MAX_NODES;
 const MAX_LIST_PASSES: usize = 3;
 /// How far in u a root may run past the safe area before it is drawn smaller, as a text may run past its width.
 const SAFE_SLACK: f32 = 1.0;
+/// The most room around the artboard shadows and blur get, in u.
+const MAX_MARGIN: f32 = 320.0;
 
 pub fn parse_color(s: &str, theme: &Theme) -> Result<[f32; 4], String> {
     let resolved = match s {
@@ -255,6 +259,8 @@ pub struct LNode {
     pub children: Vec<LNode>,
     pub motion: Motion,
     pub pivot: (f32, f32),
+    /// The pivot from a scene time on, when the node flips out about another edge than its own pivot's.
+    pub exit_pivot: Option<(f64, (f32, f32))>,
     /// A container's padding: top, right, bottom, left.
     pub pad: [f32; 4],
     /// With `grow`, how its size follows the children that have come in.
@@ -262,6 +268,35 @@ pub struct LNode {
     /// Whether it or a container inside it grows, so its children may move from their places.
     pub moving: bool,
     pub slot: Slot,
+    /// The drop shadow under what it fills.
+    pub shadow: Option<Drop>,
+}
+
+/// The drop shadow `spec` gives a node that fills its outline with `fill`.
+fn drop_of(spec: &Option<ShadowSpec>, fill: Option<[f32; 4]>, theme: &Theme) -> Result<Option<Drop>, String> {
+    let filled = fill.is_some_and(|f| f[3] > 0.0);
+    let d = match spec {
+        None | Some(ShadowSpec::On(false)) => return Ok(None),
+        Some(ShadowSpec::On(true)) => depth::DROP,
+        Some(ShadowSpec::Drop(_)) if !filled => {
+            return Err("shadow {…} works on a box, ellipse, plate or container with a fill".into());
+        }
+        Some(ShadowSpec::Drop(d)) => Drop {
+            x: d.x.unwrap_or(depth::DROP.x),
+            y: d.y.unwrap_or(depth::DROP.y),
+            blur: d.blur.unwrap_or(depth::DROP.blur),
+            color: d.color.as_deref().map(|c| parse_color(c, theme)).transpose()?.unwrap_or(depth::DROP.color),
+        },
+    };
+    let offset = |v: f32| (-depth::MAX_SHADOW_OFFSET..=depth::MAX_SHADOW_OFFSET).contains(&v);
+    if !(0.0..=depth::MAX_SHADOW_BLUR).contains(&d.blur) || !offset(d.x) || !offset(d.y) {
+        return Err(format!(
+            "a shadow's blur is from 0 to {} u, its x and y from -{1} to {1} u",
+            depth::MAX_SHADOW_BLUR,
+            depth::MAX_SHADOW_OFFSET
+        ));
+    }
+    Ok(filled.then_some(d))
 }
 
 struct Ctx<'a> {
@@ -561,6 +596,7 @@ fn build(
     let kind_name = KINDS.iter().copied().find(|k| *k == kind).unwrap_or("group");
     let mut motion = Motion::default();
     let mut pivot_preset: Option<[f32; 2]> = None;
+    let mut flip_out: Option<(f64, [f32; 2])> = None;
 
     let own_enter = spec.enter.as_ref().map(PresetSpec::full);
     let own_exit = spec.exit.as_ref().map(PresetSpec::full);
@@ -612,6 +648,10 @@ fn build(
             }
             _ => {
                 let pv = apply_exit(&mut motion, &p, at, ctx.clock.duration).map_err(err)?;
+                // A flip out turns about its own edge, also after an entrance from another one.
+                if let Some(pv) = pv.filter(|_| p.preset == "flip") {
+                    flip_out = Some((at.unwrap_or(ctx.clock.duration - super::anim::exit_dur(&p)), pv));
+                }
                 pivot_preset = pivot_preset.or(pv);
             }
         }
@@ -624,6 +664,9 @@ fn build(
         (&spec.scale_x, "scaleX"),
         (&spec.scale_y, "scaleY"),
         (&spec.opacity, "opacity"),
+        (&spec.tilt_x, "tiltX"),
+        (&spec.tilt_y, "tiltY"),
+        (&spec.blur, "blur"),
         (&spec.trim, "trim"),
         (&spec.trim_start, "trimStart"),
         (&spec.value, "value"),
@@ -644,6 +687,16 @@ fn build(
     add(&mut motion.sx, track(&spec.scale_x, "scaleX")?);
     add(&mut motion.sy, track(&spec.scale_y, "scaleY")?);
     add(&mut motion.opacity, track(&spec.opacity, "opacity")?);
+    add(&mut motion.tilt_x, track(&spec.tilt_x, "tiltX")?);
+    add(&mut motion.tilt_y, track(&spec.tilt_y, "tiltY")?);
+    add(&mut motion.blur, track(&spec.blur, "blur")?);
+    let finite = |ts: &[Track], most: f64| ts.iter().flat_map(Track::values).all(|v| v.is_finite() && v.abs() <= most);
+    if !finite(&motion.tilt_x, 3600.0) || !finite(&motion.tilt_y, 3600.0) || !finite(&motion.blur, depth::MAX_BLUR) {
+        return Err(err(format!(
+            "tiltX and tiltY are from -3600 to 3600 degrees, blur from 0 to {} u",
+            depth::MAX_BLUR
+        )));
+    }
     add(&mut motion.trim, track(&spec.trim, "trim")?);
     motion.trim_start = track(&spec.trim_start, "trimStart")?;
 
@@ -660,6 +713,7 @@ fn build(
     let mut children = Vec::new();
     let mut pad = [0.0; 4];
     let mut grow = None;
+    let mut shadow = None;
     let (w, h, content);
     match kind.as_str() {
         "text" | "number" => {
@@ -701,7 +755,11 @@ fn build(
                 balance: true,
                 ellipsis: kind == "text",
             };
-            let shadow_on = spec.shadow.unwrap_or(theme.shadow && !ctx.on_plate);
+            let shadow_on = match &spec.shadow {
+                None => theme.shadow && !ctx.on_plate,
+                Some(ShadowSpec::On(on)) => *on,
+                Some(ShadowSpec::Drop(_)) => return Err(err(format!("a {kind}'s shadow is true or false"))),
+            };
             let shadow =
                 shadow_on.then_some(Shadow { dy: size * 0.04, blur: size * 0.16, color: [0.0, 0.0, 0.0, 0.5] });
             if kind == "text" {
@@ -796,6 +854,7 @@ fn build(
             } else {
                 fill
             };
+            shadow = drop_of(&spec.shadow, fill, theme).map_err(err)?;
             let p = if kind == "box" { rounded_rect(w, h, spec.radius.unwrap_or(0.0)) } else { ellipse(w, h) };
             let shape = ShapeData::new(p, fill, stroke, dash, spec.cap.as_deref() != Some("butt"));
             content = Content::Shape(ShapeData { blend, ..shape });
@@ -840,6 +899,7 @@ fn build(
             let (mid, half) = ((src[a] + src[b]) / 2.0, (src[b] - src[a]) * shown / 2.0);
             (src[a], src[b]) = (mid - half, mid + half);
             let stroke = stroke_of(&spec.stroke, spec.stroke_width, 2.0, theme).map_err(err)?;
+            shadow = drop_of(&spec.shadow, Some([0.0, 0.0, 0.0, 1.0]), theme).map_err(err)?;
             let radius = spec.radius.unwrap_or(0.0).clamp(0.0, MAX_SIDE);
             content = Content::Image(Box::new(ImageContent { asset_id: id, src, radius, stroke }));
         }
@@ -856,6 +916,7 @@ fn build(
                 (None, Some(_)) => None,
             };
             let round_cap = spec.cap.as_deref() != Some("butt");
+            shadow = drop_of(&spec.shadow, None, theme).map_err(err)?;
             let mut p = parse_d(&d).map_err(err)?;
             if let Some(on) = &spec.on {
                 w = 0.0;
@@ -1151,6 +1212,7 @@ fn build(
                 grow = Some(Box::new(Grow { axis, gap, justify, between, fixed, radius }));
             }
             let filled = bg.as_ref().is_some_and(|b| b.fill.is_some_and(|f| f[3] > 0.0));
+            shadow = drop_of(&spec.shadow, bg_fill, theme).map_err(err)?;
             content = Content::Container { clip: spec.clip.unwrap_or(grows && filled), bg };
         }
     }
@@ -1176,9 +1238,11 @@ fn build(
         children,
         motion,
         pivot: (pv[0] * w, pv[1] * h),
+        exit_pivot: flip_out.filter(|_| spec.pivot.is_none()).map(|(at, pv)| (at, (pv[0] * w, pv[1] * h))),
         pad,
         grow,
         slot: Slot { presence, ..Slot::default() },
+        shadow,
     })
 }
 
@@ -1336,6 +1400,8 @@ pub struct Laid {
     pub duration: f64,
     /// Laid out from the scene's `portrait` root.
     pub portrait: bool,
+    /// Room around the artboard that moves, shadows, blur and overshoot may reach, in u.
+    pub margin: f32,
 }
 
 /// Paths of the texts of the root `v` a reader takes for one list, each list sharing one size: texts of one kind,
@@ -1536,12 +1602,15 @@ pub fn lay_out_scene(
         children: vec![root],
         motion: Motion::default(),
         pivot: (0.0, 0.0),
+        exit_pivot: None,
         pad: [0.0; 4],
         grow: None,
         slot: Slot::default(),
+        shadow: None,
     };
     resolve_pending(&mut holder, 0.0, 0.0, &boxes, moves)?;
     let root = holder.children.pop().expect("the root went in");
     let portrait = portrait.is_some_and(|p| p.root.is_some());
-    Ok(Laid { root, artboard: [ax, ay, ax + aw, ay + ah], u_px: canvas.u_px(), fit, duration, portrait })
+    let margin = super::draw::MARGIN.max((depth::reach(&root) * fit).min(MAX_MARGIN).ceil());
+    Ok(Laid { root, artboard: [ax, ay, ax + aw, ay + ah], u_px: canvas.u_px(), fit, duration, portrait, margin })
 }

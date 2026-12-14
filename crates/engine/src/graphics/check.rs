@@ -9,6 +9,7 @@ use serde_json::Value;
 use tiny_skia::Transform;
 
 use super::anim::Track;
+use super::depth::{self, Warp};
 use super::draw::{fitted, intersect, local, map_rect, own_box, wipe_rect};
 use super::layout::{Content, LNode, Laid, ShapeData};
 use super::{Parts, cue_times, grow, laid_in, state};
@@ -24,6 +25,8 @@ pub const MIN_MOVE_S: f64 = 0.15;
 pub const MAX_JUMP_U_S: f64 = 120.0;
 const MAX_JUMP_DEG_S: f64 = 60.0;
 const MAX_JUMP_SCALE_S: f64 = 0.5;
+/// A text blurred this much in u while it stands still does not read.
+const MAX_STILL_BLUR: f32 = 1.0;
 /// Reading time: this much plus a second for every `READ_CHARS_PER_S` characters, at least `MIN_READ_S`.
 const READ_BASE_S: f64 = 0.4;
 const READ_CHARS_PER_S: f64 = 17.0;
@@ -64,6 +67,8 @@ pub struct NodeMotion {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub peak_turn: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub peak_tilt: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub trim: Option<Vec<[f64; 2]>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reveal: Option<Vec<f64>>,
@@ -90,15 +95,30 @@ pub struct Inspection {
     pub without_texts: Value,
 }
 
-/// A node at one moment: its transform from its box to canvas u, its opacity (its first word's in a text revealed by
-/// word), the part of the canvas it may show in, whether its words have all come in, and its size then.
+/// A node at one moment: its transform from its box to canvas u, the tilts of it and its containers after that, its
+/// opacity (its first word's in a text revealed by word), the part of the canvas it may show in, whether its words have
+/// all come in, its size then and how blurred it is in canvas u.
 #[derive(Clone, Copy)]
 struct Seen {
     world: Transform,
+    warp: Option<Warp>,
     opacity: f32,
     region: Option<[f32; 4]>,
     words_done: bool,
     size: (f32, f32),
+    blur: f32,
+}
+
+impl Seen {
+    /// The box around where the rectangle `r` of the node's u shows on the canvas, in u.
+    fn rect(&self, r: [f32; 4]) -> [f32; 4] {
+        let flat = map_rect(r, self.world);
+        self.warp.and_then(|w| w.map_rect(flat)).unwrap_or(flat)
+    }
+}
+
+fn warp_rect(warp: Option<Warp>, r: [f32; 4]) -> [f32; 4] {
+    warp.and_then(|w| w.map_rect(r)).unwrap_or(r)
 }
 
 fn isect(a: Option<[f32; 4]>, b: [f32; 4]) -> Option<[f32; 4]> {
@@ -185,6 +205,7 @@ fn past_edges<'a>(
     let (x, y) = (at.0 + n.x, at.1 + n.y);
     let b = [x, y, x + n.w, y + n.h];
     if is_text(n) {
+        let b = rest_box(n, (x, y)).unwrap_or(b);
         let parent = around.len().saturating_sub(1);
         let farthest = around
             .iter()
@@ -208,6 +229,17 @@ fn past_edges<'a>(
         past_edges(c, (x, y), around, from, found);
     }
     around.pop();
+}
+
+/// The node's box laid out at `at`, taken through the tilt it comes to rest at, when it has one.
+fn rest_box(n: &LNode, at: (f32, f32)) -> Option<[f32; 4]> {
+    let last = |ts: &[Track]| ts.iter().map(Track::last).sum::<f64>() as f32;
+    let tilt = (last(&n.motion.tilt_x), last(&n.motion.tilt_y));
+    if tilt.0.abs() <= 0.01 && tilt.1.abs() <= 0.01 {
+        return None;
+    }
+    let pivot = Transform::from_translate(at.0 + n.pivot.0, at.1 + n.pivot.1);
+    depth::warp(pivot, tilt)?.map_rect([at.0, at.1, at.0 + n.w, at.1 + n.h])
 }
 
 /// The text's size in u and its role's smallest.
@@ -251,15 +283,19 @@ impl Graphic<'_> {
         let mut out = vec![None; self.max_index + 1];
         let (tf, op) = self.placed(t);
         let base = fitted(tf.pre_translate(self.laid.artboard[0], self.laid.artboard[1]), self.laid);
-        walk(&self.laid.root, t, base, op, None, grow::root_shift(&self.laid.root, t), &mut out);
+        let at = (base, None, 0.0);
+        walk(&self.laid.root, t, at, op, None, grow::root_shift(&self.laid.root, t), &mut out);
         out
     }
 }
 
+/// The transform from a node's container to canvas u, the tilts after it and how blurred the container is.
+type Parent = (Transform, Option<Warp>, f32);
+
 fn walk(
     n: &LNode,
     t: f64,
-    parent: Transform,
+    (parent, warp, blur): Parent,
     op: f32,
     region: Option<[f32; 4]>,
     shift: grow::Shift,
@@ -267,25 +303,30 @@ fn walk(
 ) {
     let Some((ltf, lop)) = local(n, t, shift) else { return };
     let world = parent.pre_concat(ltf);
+    let warp = match (warp, depth::warp_of(n, t, world)) {
+        (Some(outer), Some(own)) => Some(outer.then(&own)),
+        (outer, own) => outer.or(own),
+    };
+    let blur = blur.hypot(n.motion.blur(t) * depth::scale_of(world));
     let opacity = op * lop;
     let size = grow::size_at(n, t);
     let mut region = region;
     if let Content::Container { clip: true, .. } = &n.content {
-        region = isect(region, map_rect([0.0, 0.0, size.0, size.1], world));
+        region = isect(region, warp_rect(warp, map_rect([0.0, 0.0, size.0, size.1], world)));
     }
     if let Some((p, d)) = n.motion.wipe(t) {
-        region = isect(region, map_rect(wipe_rect(size, p, d), world));
+        region = isect(region, warp_rect(warp, map_rect(wipe_rect(size, p, d), world)));
     }
     let (words_done, first_word) = match (&n.motion.words, &n.content) {
         (Some(w), Content::Text { tl, .. }) => (t >= w.end(tl.words.len()), w.word(0, t).1),
         _ => (true, 1.0),
     };
     if let Some(slot) = out.get_mut(n.index) {
-        *slot = Some(Seen { world, opacity: opacity * first_word, region, words_done, size });
+        *slot = Some(Seen { world, warp, opacity: opacity * first_word, region, words_done, size, blur });
     }
     let shifts = grow::shifts(n, t);
     for (i, c) in n.children.iter().enumerate() {
-        walk(c, t, world, opacity, region, grow::nth(&shifts, i), out);
+        walk(c, t, (world, warp, blur), opacity, region, grow::nth(&shifts, i), out);
     }
 }
 
@@ -299,9 +340,17 @@ fn boxes(n: &LNode, seen: &Seen) -> ([f32; 4], [f32; 4]) {
         Content::Shape(shape) => shape.stroke.map_or(0.0, |(_, width)| width / 2.0),
         _ => 0.0,
     };
-    let whole = map_rect([b[0] - pad, b[1] - pad, b[2] + pad, b[3] + pad], seen.world);
+    let whole = seen.rect([b[0] - pad, b[1] - pad, b[2] + pad, b[3] + pad]);
     let shown = seen.region.map_or(whole, |r| intersect(whole, r));
     (whole, shown)
+}
+
+/// `shown`, the part of the node that shows, with where its shadow darkens the picture.
+fn shadowed(n: &LNode, seen: &Seen, shown: [f32; 4]) -> [f32; 4] {
+    let Some(d) = n.shadow else { return shown };
+    let k = depth::scale_of(seen.world);
+    let (grow, dx, dy) = (d.blur * 0.5 * k, d.x * k, d.y * k);
+    hull(shown, [shown[0] + dx - grow, shown[1] + dy - grow, shown[2] + dx + grow, shown[3] + dy + grow])
 }
 
 fn shows(n: &LNode, seen: &Seen, t: f64) -> bool {
@@ -335,6 +384,9 @@ fn tracks(n: &LNode) -> Vec<(&'static str, &Track, f64)> {
         ("scaleX", &m.sx, 0.1),
         ("scaleY", &m.sy, 0.1),
         ("opacity", &m.opacity, 0.5),
+        ("tiltX", &m.tilt_x, 5.0),
+        ("tiltY", &m.tilt_y, 5.0),
+        ("blur", &m.blur, 4.0),
         ("trim", &m.trim, 0.5),
     ] {
         out.extend(list.iter().map(|tr| (name, tr, min)));
@@ -369,7 +421,7 @@ fn moments(laid: &Laid) -> Vec<f64> {
             keys.extend([a, b]);
         }
         for (name, tr, _) in tracks(n) {
-            if !matches!(name, "x" | "y" | "rotation" | "scale" | "scaleX" | "scaleY") {
+            if !matches!(name, "x" | "y" | "rotation" | "scale" | "scaleX" | "scaleY" | "tiltX" | "tiltY") {
                 continue;
             }
             for w in tr.keys.windows(2).filter(|w| matches!(w[1].2.as_str(), "outBack" | "spring")) {
@@ -540,6 +592,7 @@ impl Graphic<'_> {
             if is_text(n) {
                 let past = past_safe(n);
                 let mut small: Option<(f64, f32)> = None;
+                let mut blurred: Option<(f64, f32)> = None;
                 for (i, t) in moments.iter().enumerate() {
                     let Some(s) = seen[i][n.index] else { continue };
                     if let Some((size, min)) = text_size(n)
@@ -551,6 +604,12 @@ impl Graphic<'_> {
                         let steady = (later - scale_of(s.world)).abs() < 0.01 * scale_of(s.world);
                         if steady && drawn < min - 0.5 {
                             small = Some((*t, drawn));
+                        }
+                    }
+                    if blurred.is_none() && s.blur >= MAX_STILL_BLUR && s.opacity >= 0.5 && s.opacity >= 0.9 * top {
+                        let later = self.walk(t + 0.05)[n.index].map_or(0.0, |s| s.blur);
+                        if (later - s.blur).abs() < 0.01 * s.blur {
+                            blurred = Some((*t, s.blur));
                         }
                     }
                 }
@@ -570,6 +629,16 @@ impl Graphic<'_> {
                         format!("drawn at {drawn:.0} u, under its role's minimum of {min:.0} u"),
                     );
                 }
+                if let Some((at, by)) = blurred {
+                    found(
+                        "text_blurred",
+                        n,
+                        at,
+                        format!(
+                            "stays blurred by {by:.0} u while it shows; blur a text only while it comes in or leaves"
+                        ),
+                    );
+                }
                 if let Content::Text { tl, .. } = &n.content
                     && tl.cut
                 {
@@ -581,7 +650,12 @@ impl Graphic<'_> {
                     let mut whole = |t: f64| {
                         self.walk(t)[n.index].is_some_and(|s| {
                             let (whole, shown) = boxes(n, &s);
-                            top > 0.0 && s.opacity >= 0.9 * top && s.words_done && area(shown) >= 0.98 * area(whole)
+                            let sharp = s.blur < MAX_STILL_BLUR;
+                            top > 0.0
+                                && s.opacity >= 0.9 * top
+                                && s.words_done
+                                && sharp
+                                && area(shown) >= 0.98 * area(whole)
                         })
                     };
                     let (shown_for, first) = span_of(&moments, &mut whole);
@@ -637,7 +711,7 @@ impl Graphic<'_> {
                             return false;
                         }
                         let inner = [n.pad[3], n.pad[0], s.size.0 - n.pad[1], s.size.1 - n.pad[2]];
-                        let room = map_rect(intersect(held, inner), s.world);
+                        let room = s.rect(intersect(held, inner));
                         let filled = inside
                             .iter()
                             .filter_map(|c| {
@@ -689,7 +763,8 @@ impl Graphic<'_> {
                 }
             }
             for (n, b) in &shown {
-                if captions[i].iter().any(|c| area(intersect(*b, *c)) > 4.0) {
+                let b = seen[i][n.index].map_or(*b, |s| shadowed(n, &s, *b));
+                if captions[i].iter().any(|c| area(intersect(b, *c)) > 4.0) {
                     covered.entry(n.index).or_insert(*t);
                 }
             }
@@ -730,7 +805,7 @@ impl Graphic<'_> {
             }
             let (limit, unit, shown) = match name {
                 "x" | "y" => (MAX_JUMP_U_S, "u/s", 1.0),
-                "rotation" => (MAX_JUMP_DEG_S, "°/s", 1.0),
+                "rotation" | "tiltX" | "tiltY" => (MAX_JUMP_DEG_S, "°/s", 1.0),
                 "scale" | "scaleX" | "scaleY" => (MAX_JUMP_SCALE_S, "%/s", 100.0),
                 _ => continue,
             };
@@ -815,7 +890,7 @@ impl Graphic<'_> {
                     overshoot = overshoot.max(sign * (p.2.max(p.3) - rest.2.max(rest.3)) / grow);
                 }
             }
-            let (mut speed, mut scaling, mut turning) = (0.0f64, 0.0f64, 0.0f64);
+            let (mut speed, mut scaling, mut turning, mut tilting) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
             let steps = (duration * SAMPLES_PER_S).ceil().clamp(1.0, MAX_SAMPLES) as usize;
             let step = duration / steps as f64;
             for i in 0..steps {
@@ -824,6 +899,8 @@ impl Graphic<'_> {
                 speed = speed.max(((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt() / step);
                 scaling = scaling.max((b.2 - a.2).abs().max((b.3 - a.3).abs()) / step);
                 turning = turning.max((m.rot(t + step) - m.rot(t)).abs() as f64 / step);
+                let tilt = (m.tilt_x(t + step) - m.tilt_x(t)).abs().max((m.tilt_y(t + step) - m.tilt_y(t)).abs());
+                tilting = tilting.max(tilt as f64 / step);
             }
             let trim = (!m.trim.is_empty() || m.trim_start.is_some())
                 .then(|| times.iter().map(|t| m.trim(*t)).map(|(s, e)| [share(s as f64), share(e as f64)]).collect());
@@ -861,6 +938,7 @@ impl Graphic<'_> {
                 peak_speed: speed.round(),
                 peak_scale: (scaling > 0.01).then_some((scaling * 100.0).round()),
                 peak_turn: (turning > 0.1).then_some(turning.round()),
+                peak_tilt: (tilting > 0.1).then_some(tilting.round()),
                 trim,
                 reveal,
                 value,
@@ -882,7 +960,8 @@ impl Graphic<'_> {
             let whole = |s: &Option<Seen>| {
                 s.is_some_and(|s| {
                     let (whole, shown) = boxes(n, &s);
-                    top > 0.0 && s.opacity >= 0.9 * top && s.words_done && area(shown) >= 0.98 * area(whole)
+                    let sharp = s.blur < MAX_STILL_BLUR;
+                    top > 0.0 && s.opacity >= 0.9 * top && s.words_done && sharp && area(shown) >= 0.98 * area(whole)
                 })
             };
             let mut best: Option<(f64, f64)> = None;
