@@ -96,6 +96,17 @@ pub fn credits(project: &Project) -> Option<String> {
     }
     clips.sort_by_key(|(clip, _)| clip.start_us);
     for (clip, heard) in clips {
+        if let ClipContent::Graphic { scene, .. } = &clip.content {
+            for asset in crate::graphics::scene::images(scene).iter().filter_map(|id| project.asset(id)) {
+                if asset.credit.as_ref().is_some_and(|credit| credit.source != "nuzky")
+                    && !changes.contains_key(asset.id.as_str())
+                {
+                    order.push(asset);
+                    changes.insert(&asset.id, Changes::default());
+                }
+            }
+            continue;
+        }
         let ClipContent::Media {
             asset_id,
             source_in_us,
