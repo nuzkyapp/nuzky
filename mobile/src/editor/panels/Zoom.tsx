@@ -6,6 +6,7 @@ import { acceptSnapshot, call, edit, message, useEngine } from '../../engine';
 import { color, font, time } from '../../theme';
 import type { Project, Snapshot } from '../../types';
 import { mainClips, useLock } from '../state';
+import { Chip } from '../parts';
 import { ToolPanel } from '../ToolPanel';
 import { PAUSE_US, type TranscriptView } from './Edit';
 
@@ -139,14 +140,7 @@ export function ZoomTool({ project }: { project: Project }) {
       <View style={styles.punch}>
         <View accessibilityRole="radiogroup" accessibilityLabel="How far" style={styles.scales}>
           {SCALES.map((s) => (
-            <Pressable
-              key={s}
-              accessibilityRole="radio"
-              accessibilityState={{ selected: s === scale }}
-              onPress={() => setScale(s)}
-              style={[styles.chip, s === scale && styles.chipOn]}>
-              <Text style={[styles.chipLabel, s === scale && styles.chipLabelOn]}>{label(s)}</Text>
-            </Pressable>
+            <Chip key={s} label={label(s)} on={s === scale} onPress={() => setScale(s)} style={styles.scale} />
           ))}
         </View>
         <Pressable
@@ -174,10 +168,7 @@ export function ZoomTool({ project }: { project: Project }) {
 const styles = StyleSheet.create({
   punch: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   scales: { flex: 1, flexDirection: 'row', gap: 6 },
-  chip: { flex: 1, height: 40, borderRadius: 20, borderWidth: 1, borderColor: '#ffffff24', alignItems: 'center', justifyContent: 'center' },
-  chipOn: { backgroundColor: color.fg, borderColor: color.fg },
-  chipLabel: { color: color.fg, fontFamily: font.semibold, fontSize: 13, fontVariant: ['tabular-nums'] },
-  chipLabelOn: { color: '#000' },
+  scale: { flex: 1, alignItems: 'center' },
   punchButton: { flex: 0, paddingHorizontal: 16 },
   suggest: {
     height: 44,
