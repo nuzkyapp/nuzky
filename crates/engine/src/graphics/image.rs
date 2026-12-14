@@ -1,7 +1,7 @@
 //! The pictures image nodes show, decoded once per file version with the engine's still reading, upright and at the
 //! file's own resolution up to a bound, with halved copies for drawing them small without shimmer.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use tiny_skia::{IntSize, Pixmap};
@@ -9,17 +9,19 @@ use tiny_skia::{IntSize, Pixmap};
 use crate::model::{Asset, AssetKind, Project};
 
 /// The most pixels a picture is decoded with; a larger file is scaled down to it.
-const MAX_PIXELS: u64 = 24 << 20;
-/// The decoded pictures kept at once, their halved copies included.
+const MAX_PIXELS: u64 = 12 << 20;
+/// The decoded pictures kept at once, their halved copies included; the pictures of the scene being drawn stay
+/// whatever they take.
 const MAX_CACHE_BYTES: usize = 256 << 20;
+const MAX_CACHED: usize = 256;
+/// The pictures one scene shows at most, so the scene being drawn never holds more than a bounded amount.
+pub const MAX_PICTURES: usize = 8;
 /// Halved copies stop at this long side.
 const MIN_LEVEL_SIDE: u32 = 32;
 
 /// A decoded picture in premultiplied alpha, then each half the size of the one before.
 pub struct Picture {
     pub levels: Vec<Pixmap>,
-    /// The file version it was decoded from.
-    pub version: String,
 }
 
 impl Picture {
@@ -30,9 +32,11 @@ impl Picture {
 
 #[derive(Default)]
 struct Cache {
-    /// By file version; `None` for a file that cannot be decoded, so a missing file is not read every frame.
-    pictures: HashMap<String, Option<Arc<Picture>>>,
+    /// By file version, with when it was last drawn; `None` for a file that cannot be decoded, so a missing file is
+    /// not read every frame.
+    pictures: HashMap<String, (Option<Arc<Picture>>, u64)>,
     bytes: usize,
+    clock: u64,
 }
 
 static CACHE: LazyLock<Mutex<Cache>> = LazyLock::new(|| Mutex::new(Cache::default()));
@@ -61,23 +65,39 @@ pub fn sizes(project: &Project, scene: &serde_json::Value) -> super::layout::Ima
         .collect()
 }
 
-/// The pictures `scene` shows that can be drawn now, by asset id; a missing or broken file is left out.
-pub fn load_all(project: &Project, scene: &serde_json::Value) -> HashMap<String, Arc<Picture>> {
+/// The file version of each picture `scene` shows, by asset id: what its drawn frames depend on.
+pub fn versions(project: &Project, scene: &serde_json::Value) -> BTreeMap<String, String> {
     super::scene::images(scene)
         .into_iter()
         .filter_map(|id| {
             let asset = project.asset(&id).filter(|a| a.kind == AssetKind::Image)?;
-            Some((id, load(asset)?))
+            Some((id, crate::media::file_key(&asset.path)))
         })
         .collect()
 }
 
-fn load(asset: &Asset) -> Option<Arc<Picture>> {
-    let key = crate::media::file_key(&asset.path);
-    if let Some(found) = cache().pictures.get(&key) {
-        return found.clone();
+/// The pictures of `versions` that can be drawn now, by asset id; a missing or broken file is left out.
+pub fn load_all(project: &Project, versions: &BTreeMap<String, String>) -> HashMap<String, Arc<Picture>> {
+    let scene: HashSet<&str> = versions.values().map(String::as_str).collect();
+    versions.iter().filter_map(|(id, version)| Some((id.clone(), load(project.asset(id)?, version, &scene)?))).collect()
+}
+
+/// Whether the file of `asset` could not be decoded when a graphic last drew it.
+pub fn unreadable(asset: &Asset) -> bool {
+    cache().pictures.get(&crate::media::file_key(&asset.path)).is_some_and(|(picture, _)| picture.is_none())
+}
+
+fn load(asset: &Asset, version: &str, scene: &HashSet<&str>) -> Option<Arc<Picture>> {
+    {
+        let mut cache = cache();
+        cache.clock += 1;
+        let now = cache.clock;
+        if let Some((found, used)) = cache.pictures.get_mut(version) {
+            *used = now;
+            return found.clone();
+        }
     }
-    let decoded = match decode(asset, key.clone()) {
+    let decoded = match decode(asset) {
         Ok(picture) => Some(Arc::new(picture)),
         Err(error) => {
             log::warn!("Cannot draw the picture {} in a graphic: {error:#}", asset.path);
@@ -86,17 +106,25 @@ fn load(asset: &Asset) -> Option<Arc<Picture>> {
     };
     let mut cache = cache();
     let bytes = decoded.as_ref().map_or(0, |p| p.bytes());
-    if cache.bytes + bytes > MAX_CACHE_BYTES || cache.pictures.len() >= 256 {
-        cache.pictures.clear();
-        cache.bytes = 0;
+    // The pictures drawn longest ago go first, never one of the scene being drawn: it would be decoded again for
+    // the scene's next frame.
+    while cache.bytes + bytes > MAX_CACHE_BYTES || cache.pictures.len() >= MAX_CACHED {
+        let oldest =
+            cache.pictures.iter().filter(|(key, _)| !scene.contains(key.as_str())).min_by_key(|(_, kept)| kept.1);
+        let Some(key) = oldest.map(|(key, _)| key.clone()) else { break };
+        if let Some((gone, _)) = cache.pictures.remove(&key) {
+            cache.bytes -= gone.map_or(0, |p| p.bytes());
+        }
     }
-    if cache.pictures.insert(key, decoded.clone()).is_none() {
+    cache.clock += 1;
+    let now = cache.clock;
+    if cache.pictures.insert(version.to_owned(), (decoded.clone(), now)).is_none() {
         cache.bytes += bytes;
     }
     decoded
 }
 
-fn decode(asset: &Asset, version: String) -> anyhow::Result<Picture> {
+fn decode(asset: &Asset) -> anyhow::Result<Picture> {
     let (w, h) = (asset.width.max(1) as u64, asset.height.max(1) as u64);
     let long = w.max(h) as f64;
     let k = (MAX_PIXELS as f64 / (w * h) as f64).sqrt().min(1.0);
@@ -116,7 +144,7 @@ fn decode(asset: &Asset, version: String) -> anyhow::Result<Picture> {
         let half = halve(last);
         levels.push(half);
     }
-    Ok(Picture { levels, version })
+    Ok(Picture { levels })
 }
 
 /// `p` at half its size, each pixel the average of the four under it, as premultiplied colour averages without dark

@@ -223,12 +223,18 @@ pub fn issues(project: &Project) -> Vec<(String, String)> {
             }),
         }
         for id in scene::images(parts.scene) {
-            if let Some(asset) = project.asset(&id).filter(|a| !std::path::Path::new(&a.path).is_file()) {
-                out.push((
-                    clip.id.clone(),
-                    format!("the file of picture \"{}\" is missing, so the graphic draws without it", asset.name),
-                ));
-            }
+            let Some(asset) = project.asset(&id) else { continue };
+            let why = if !std::path::Path::new(&asset.path).is_file() {
+                "is missing"
+            } else if image::unreadable(asset) {
+                "cannot be read as a picture"
+            } else {
+                continue;
+            };
+            out.push((
+                clip.id.clone(),
+                format!("the file of picture \"{}\" {why}, so the graphic draws without it", asset.name),
+            ));
         }
         for cue in parts.cues.iter().filter(|cue| !cue_heard(project, clip, cue)) {
             out.push((
@@ -281,18 +287,25 @@ pub fn picture(project: &Project, clip: &Clip, t_us: i64, scale: f32) -> Option<
     let parts = Parts::of(clip)?;
     let cues = cue_times(project, clip);
     let t = scene_time(clip, parts.offset_us, t_us);
-    let images = image::load_all(project, parts.scene);
+    let versions = image::versions(project, parts.scene);
     let mut shown = std::hash::DefaultHasher::new();
-    for (id, picture) in images.iter().collect::<BTreeMap<_, _>>() {
-        (id, &picture.version).hash(&mut shown);
+    versions.hash(&mut shown);
+    let shown = shown.finish();
+    let drawn = {
+        let mut state = state();
+        let (key, laid) = laid_in(&mut state, project, parts, &cues);
+        let laid = laid.as_ref().as_ref().ok()?;
+        state.pictures.get(&(key ^ shown, draw::signature(laid, t), scale.to_bits())).cloned()
+    };
+    if drawn.is_some() {
+        return drawn;
     }
+    // Decoded only for a frame not drawn yet, and outside the lock, so a large photo holds up no other graphic.
+    let images = image::load_all(project, &versions);
     let mut state = state();
     let (key, laid) = laid_in(&mut state, project, parts, &cues);
     let laid = laid.as_ref().as_ref().ok()?;
-    let picture_key = (key ^ shown.finish(), draw::signature(laid, t), scale.to_bits());
-    if let Some(image) = state.pictures.get(&picture_key) {
-        return Some(image.clone());
-    }
+    let picture_key = (key ^ shown, draw::signature(laid, t), scale.to_bits());
     let State { fonts, texts, .. } = &mut *state;
     let px = laid.u_px * scale;
     let mut painter = draw::Painter { laid, key, fonts, cache: texts, px, images: &images };
@@ -347,7 +360,15 @@ pub fn check(project: &Project, parts: Parts, duration_us: i64) -> Result<(), St
     let images = image::sizes(project, parts.scene);
     let mut state = state();
     let duration = parts.scene_us as f64 / 1e6;
-    layout::lay_out_scene(&mut state.fonts, &spec, &moves, &project.canvas, &cues, duration, &images).map(|_| ())
+    layout::lay_out_scene(&mut state.fonts, &spec, &moves, &project.canvas, &cues, duration, &images)?;
+    if images.len() > image::MAX_PICTURES {
+        return Err(format!("a scene shows at most {} pictures", image::MAX_PICTURES));
+    }
+    // The layout for the other orientation is not laid out here; its pictures have to be the project's all the same.
+    match images.values().find_map(|size| size.as_ref().err()) {
+        Some(why) => Err(format!("in the layout for the other orientation, {why}")),
+        None => Ok(()),
+    }
 }
 
 /// The name a scene gives itself, for the timeline and history.
