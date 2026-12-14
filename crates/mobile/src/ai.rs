@@ -88,20 +88,26 @@ pub fn claude_set_key(key: &str) -> Result<Value> {
         "That isn't an Anthropic API key. It starts with sk-ant-."
     );
     check_claude_key(ANTHROPIC_API, key).map_err(anyhow::Error::msg)?;
-    // A Claude conversation begun with another key stays with it: what it holds is not sent again under this one.
-    let mut panel = PANEL.lock().unwrap();
-    if panel.as_ref().is_some_and(|p| p.model.as_deref().is_some_and(is_claude)) {
-        end_conversation(panel.take());
-    }
-    drop(panel);
+    let ended = end_claude();
     Vault::Keychain.save(CLAUDE_KEY, &key)?;
-    claude_status()
+    Ok(json!({ "status": claude_status()?, "ended": ended }))
 }
 
 pub fn claude_forget() -> Result<Value> {
-    stop_all();
+    let ended = end_claude();
     Vault::Keychain.delete(CLAUDE_KEY)?;
-    claude_status()
+    Ok(json!({ "status": claude_status()?, "ended": ended }))
+}
+
+/// Ends the conversation when it is Claude's, as one begun under a key is never sent on under another or none;
+/// says whether it did. A ChatGPT conversation goes on.
+fn end_claude() -> bool {
+    let mut panel = PANEL.lock().unwrap();
+    let claude = panel.as_ref().is_some_and(|p| p.model.as_deref().is_some_and(is_claude));
+    if claude {
+        end_conversation(panel.take());
+    }
+    claude
 }
 
 /// Claude's models when a key is kept, then ChatGPT's when signed in.

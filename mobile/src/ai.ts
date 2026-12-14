@@ -13,6 +13,9 @@ export type ChatGptStatus =
 /** Whether an Anthropic API key is kept in the keychain, with its last characters; never the key. */
 export type ClaudeStatus = { key: boolean; hint: string | null };
 
+/** A saved or removed key, and whether that ended a Claude conversation. */
+type KeyChange = { status: ClaudeStatus; ended: boolean };
+
 export type AiModel = { slug: string; displayName: string; efforts: string[]; defaultEffort: string | null };
 
 export type Step = { id: string; title: string; detail: string | null; status: 'running' | 'done' | 'failed' | 'stopped' };
@@ -74,8 +77,8 @@ export async function loadStatus(renew = false) {
 /** Keeps the key once Anthropic accepts it and edits with Claude from then on; resolves with why it did not work, or null. */
 export async function setClaudeKey(key: string): Promise<string | null> {
   try {
-    const claude = await call<ClaudeStatus>('claudeSetKey', { key });
-    set(isClaude(useSettings.getState().aiModel) ? { claude, models: null, items: [], turn: null } : { claude, models: null });
+    const { status: claude, ended } = await call<KeyChange>('claudeSetKey', { key });
+    set(ended ? { claude, models: null, items: [], turn: null } : { claude, models: null });
   } catch (e) {
     return message(e);
   }
@@ -85,8 +88,8 @@ export async function setClaudeKey(key: string): Promise<string | null> {
 }
 
 export async function forgetClaudeKey() {
-  if (useAi.getState().turn) await stop();
-  set({ claude: await call<ClaudeStatus>('claudeForget'), models: null });
+  const { status: claude, ended } = await call<KeyChange>('claudeForget');
+  set(ended ? { claude, models: null, items: [], turn: null } : { claude, models: null });
   await loadModels();
 }
 
