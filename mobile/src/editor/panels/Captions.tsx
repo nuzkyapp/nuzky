@@ -2,7 +2,7 @@ import { Image } from 'expo-image';
 import { useRouter } from 'expo-router';
 import { ChevronRight, Type } from 'lucide-react-native';
 import { useEffect, useEffectEvent, useState, type ReactNode } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { create } from 'zustand';
 
 import { prompt, showActionSheet } from '../../ActionSheet';
@@ -13,7 +13,7 @@ import { useOnline, useSettings } from '../../settings';
 import { color, font } from '../../theme';
 import type { Clip, Project, Track } from '../../types';
 import { Button, Progress, Toggle, megabytes } from '../../ui';
-import { LockNote, PanelFrame, PanelHead, PanelTabs, SliderRow } from '../parts';
+import { Chip, ChipRow, LockNote, PanelFrame, PanelHead, PanelTabs, SideRow, SliderRow } from '../parts';
 import { isCaptionTrack } from '../state';
 import { ANIMATIONS, ANIMATION_US, canvasUnit, useLock, usePresets, useSamples, type CaptionPreset, type TextStyle } from '../styles';
 import type { ItemTool } from '../tools';
@@ -322,13 +322,16 @@ export function CaptionsTool({ project }: { project: Project }) {
               )}
               {style?.highlight && (
                 <View style={[styles.option, styles.optionLine]}>
-                  <Swatches label="Highlight color" value={style.highlight} onPick={(c) => c && restyle({ highlight: c })} />
+                  <Swatches label="Highlight" inset={12} value={style.highlight} onPick={(c) => c && restyle({ highlight: c })} />
                 </View>
               )}
-              {track && <Option label="Size" value={size.label} onPress={chooseSize} />}
-              <Option label="Model" value={modelValue} onPress={chooseModel} last />
+              {track ? (
+                <Option label="Size" value={size.label} onPress={chooseSize} last />
+              ) : (
+                <Option label="Recognition" value={modelValue} onPress={chooseModel} last />
+              )}
             </View>
-            {!track && <Chips label="Per caption" items={PER_CAPTION} current={perCaption} onPick={setPerCaption} />}
+            {!track && <ChipRow label="Words" items={PER_CAPTION} current={perCaption} onPick={setPerCaption} />}
           </>
         )}
         {track && style && tab === 'text' && (
@@ -355,9 +358,9 @@ export function CaptionsTool({ project }: { project: Project }) {
         )}
         {track && style && tab === 'words' && (
           <>
-            <Chips label="Per caption" items={PER_CAPTION} current={most <= 3 ? most : 0} onPick={regroup} />
-            <Chips label="Letters" items={CASES} current={style.letterCase ?? 'none'} onPick={(letterCase) => restyle({ letterCase })} />
-            <Chips
+            <ChipRow label="Words" items={PER_CAPTION} current={most <= 3 ? most : 0} onPick={regroup} />
+            <ChipRow label="Letters" items={CASES} current={style.letterCase ?? 'none'} onPick={(letterCase) => restyle({ letterCase })} />
+            <ChipRow
               label="Key words"
               items={KEY_WORDS}
               current={style.keywords ? (style.keywords.pick ?? 'emphasis') : null}
@@ -366,7 +369,7 @@ export function CaptionsTool({ project }: { project: Project }) {
           </>
         )}
         {track && transform && tab === 'position' && (
-          <Chips
+          <ChipRow
             label="Place"
             items={PLACES.map((p) => ({ id: p.y as number | null, label: p.label }))}
             current={PLACES.find((p) => Math.abs(p.y - transform.y) < 0.01 && Math.abs(transform.x) < 0.01)?.y ?? null}
@@ -377,7 +380,7 @@ export function CaptionsTool({ project }: { project: Project }) {
           first &&
           tab === 'animation' &&
           (['in', 'out'] as const).map((slot) => (
-            <Chips
+            <ChipRow
               key={slot}
               label={slot === 'in' ? 'In' : 'Out'}
               items={[{ id: null, label: 'None' }, ...ANIMATIONS.map((a) => ({ id: a.kind as string | null, label: a.label }))]}
@@ -424,8 +427,9 @@ function StyleTiles({
     0,
   );
   return (
-    <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.tiles}>
-      {tiles.map(({ preset, label }, i) => {
+    <SideRow>
+      {(reveal) =>
+        tiles.map(({ preset, label }, i) => {
         const on = preset.name === current;
         return (
           <Pressable
@@ -434,6 +438,7 @@ function StyleTiles({
             accessibilityLabel={label}
             accessibilityState={{ selected: on }}
             onPress={() => onPick(preset)}
+            onLayout={on ? reveal : undefined}
             style={styles.tile}>
             <View style={[styles.swatch, on && styles.swatchOn]}>
               {samples[i] && <Image source={{ uri: samples[i] }} cachePolicy="none" contentFit="contain" style={styles.sample} />}
@@ -443,8 +448,9 @@ function StyleTiles({
             </Text>
           </Pressable>
         );
-      })}
-    </ScrollView>
+        })
+      }
+    </SideRow>
   );
 }
 
@@ -485,75 +491,39 @@ function Option({
 /** A row of colours to pick from, with None first when `none`. */
 function Swatches({
   label,
+  inset,
   value,
   none,
   onPick,
 }: {
   label: string;
+  inset?: number;
   value: string | null;
   none?: boolean;
   onPick: (c: string | null) => void;
 }) {
   const current = value?.toLowerCase() ?? null;
   return (
-    <View style={styles.chipRow}>
-      <Text style={styles.chipsLabel}>{label}</Text>
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chips}>
-        {none && (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityState={{ selected: current === null }}
-            onPress={() => onPick(null)}
-            style={[styles.chip, current === null && styles.chipOn]}>
-            <Text style={[styles.chipLabel, current === null && { color: color.accent }]}>None</Text>
-          </Pressable>
-        )}
-        {COLORS.map((c) => (
-          <Pressable
-            key={c}
-            accessibilityRole="button"
-            accessibilityLabel={`${label} ${c}`}
-            accessibilityState={{ selected: current === c }}
-            onPress={() => onPick(c)}
-            style={[styles.swatchRing, current === c && styles.swatchRingOn]}>
-            <View style={[styles.swatchFill, { backgroundColor: c }]} />
-          </Pressable>
-        ))}
-      </ScrollView>
-    </View>
-  );
-}
-
-function Chips<T>({
-  label,
-  items,
-  current,
-  onPick,
-}: {
-  label: string;
-  items: readonly { id: T; label: string }[];
-  current: T | null;
-  onPick: (id: T) => void;
-}) {
-  return (
-    <View style={styles.chipRow}>
-      <Text style={styles.chipsLabel}>{label}</Text>
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chips}>
-        {items.map((item) => {
-          const on = item.id === current;
-          return (
+    <SideRow label={label} inset={inset}>
+      {(reveal) => (
+        <>
+          {none && <Chip label="None" on={current === null} onPress={() => onPick(null)} />}
+          {COLORS.map((c) => (
             <Pressable
-              key={item.label}
-              accessibilityRole="button"
-              accessibilityState={{ selected: on }}
-              onPress={() => onPick(item.id)}
-              style={[styles.chip, on && styles.chipOn]}>
-              <Text style={[styles.chipLabel, on && { color: color.accent }]}>{item.label}</Text>
+              key={c}
+              accessibilityRole="radio"
+              accessibilityLabel={`${label} ${c}`}
+              accessibilityState={{ selected: current === c }}
+              hitSlop={4}
+              onPress={() => onPick(c)}
+              onLayout={current === c ? reveal : undefined}
+              style={[styles.swatchRing, current === c && styles.swatchRingOn]}>
+              <View style={[styles.swatchFill, { backgroundColor: c }]} />
             </Pressable>
-          );
-        })}
-      </ScrollView>
-    </View>
+          ))}
+        </>
+      )}
+    </SideRow>
   );
 }
 
@@ -565,7 +535,6 @@ const styles = StyleSheet.create({
   cardRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
   cardTitle: { flex: 1, color: color.fg, fontFamily: font.medium, fontSize: 13 },
   link: { color: color.accent, fontFamily: font.medium, fontSize: 13 },
-  tiles: { gap: 8 },
   tile: { width: 76, alignItems: 'center', gap: 6 },
   swatch: {
     alignSelf: 'stretch',
@@ -590,13 +559,7 @@ const styles = StyleSheet.create({
   running: { flexDirection: 'row', alignItems: 'center', gap: 10, height: 44 },
   phase: { color: color.muted, fontFamily: font.regular, fontSize: 13 },
   error: { color: color.danger, fontFamily: font.regular, fontSize: 12 },
-  chipRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  chipsLabel: { width: 64, color: color.muted, fontFamily: font.medium, fontSize: 12 },
-  chips: { gap: 8 },
-  chip: { height: 32, paddingHorizontal: 14, borderRadius: 16, backgroundColor: color.raised, justifyContent: 'center' },
-  chipOn: { backgroundColor: '#2997ff26' },
-  chipLabel: { color: color.fg, fontFamily: font.medium, fontSize: 12 },
-  swatchRing: { width: 32, height: 32, borderRadius: 16, borderWidth: 2, borderColor: 'transparent', padding: 3 },
+  swatchRing: { width: 36, height: 36, borderRadius: 18, borderWidth: 2, borderColor: 'transparent', padding: 3 },
   swatchRingOn: { borderColor: color.accent },
-  swatchFill: { flex: 1, borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, borderColor: '#ffffff40' },
+  swatchFill: { flex: 1, borderRadius: 14, borderWidth: StyleSheet.hairlineWidth, borderColor: '#ffffff40' },
 });
