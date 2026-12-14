@@ -51,6 +51,9 @@ export function Timeline({ project, thumbs, bottomInset, compact, onSeek, onScru
   const width = useEditorWidth();
   const half = width / 2;
   const scroll = useRef<ScrollViewInstance>(null);
+  const lanes = useRef<ScrollViewInstance>(null);
+  const visible = useRef(0);
+  const centeredFor = useRef('');
   const dragging = useRef(false);
   const selection = useEditor((s) => s.selection);
   const [trimming, setTrimming] = useState(false);
@@ -69,11 +72,26 @@ export function Timeline({ project, thumbs, bottomInset, compact, onSeek, onScru
     });
   }, []);
 
+  const layout = tracks.map((t) => t.id).join();
+  /** With more tracks than fit, the timeline opens with the main track in the middle of what shows above the dock. */
+  const mainAt = useRef<{ y: number; height: number } | null>(null);
+  const centerMain = () => {
+    const main = mainAt.current;
+    if (compact || !main || !visible.current || centeredFor.current === layout) return;
+    centeredFor.current = layout;
+    const room = visible.current - bottomInset;
+    lanes.current?.scrollTo({ y: Math.max(0, main.y + main.height / 2 - room / 2), animated: false });
+  };
+
   const scrub = (offset: number) => onSeek(Math.round((Math.max(0, offset) / PX_PER_SECOND) * 1e6));
 
   return (
-    <View style={[styles.timeline, compact && styles.compact]}>
+    <View style={[styles.timeline, compact && styles.compact]} onLayout={(e) => {
+        visible.current = e.nativeEvent.layout.height;
+        centerMain();
+      }}>
       <ScrollView
+        ref={lanes}
         scrollEnabled={!trimming}
         alwaysBounceVertical={false}
         showsVerticalScrollIndicator={false}
@@ -111,16 +129,26 @@ export function Timeline({ project, thumbs, bottomInset, compact, onSeek, onScru
               </View>
             )}
             {tracks.map((track) => (
-              <Lane
+              <View
                 key={track.id}
-                track={track}
-                project={project}
-                x={x}
-                thumbs={compact ? [] : thumbs}
-                compact={compact}
-                selectedClip={selection?.trackId === track.id ? selection.clipId : null}
-                onTrimming={setTrimming}
-              />
+                onLayout={
+                  track.id === MAIN_TRACK
+                    ? (e) => {
+                        mainAt.current = e.nativeEvent.layout;
+                        centerMain();
+                      }
+                    : undefined
+                }>
+                <Lane
+                  track={track}
+                  project={project}
+                  x={x}
+                  thumbs={compact ? [] : thumbs}
+                  compact={compact}
+                  selectedClip={selection?.trackId === track.id ? selection.clipId : null}
+                  onTrimming={setTrimming}
+                />
+              </View>
             ))}
             {!compact && <Ghost left={x(0)} label="Add sound" onPress={() => router.push('/sounds')} />}
             {!compact && <Ghost left={x(0)} label="Add text" onPress={() => openPanel('text')} />}

@@ -253,6 +253,8 @@ fn respond(
     let mut blocks: Vec<Value> = Vec::new();
     let mut inputs: Vec<String> = Vec::new();
     let mut reason = String::new();
+    // The searches the panel shows; the code the web search runs to filter its results on Anthropic's side is not one.
+    let mut searches: Vec<String> = Vec::new();
     loop {
         let event = match next(&events, stop)? {
             Wire::Event(event) => event,
@@ -264,10 +266,13 @@ fn respond(
             "content_block_start" => {
                 let block = event["content_block"].clone();
                 if block["type"] == "server_tool_use" {
+                    log::info!("Claude used its server tool {}", block["name"]);
+                }
+                if block["type"] == "server_tool_use" && shown(&block) {
                     emit(search(&block, ToolStatus::Running));
-                } else if block["type"] == "web_search_tool_result" {
-                    let failed = block["content"].is_object();
-                    let id = block["tool_use_id"].as_str().unwrap_or_default();
+                    searches.push(block["id"].as_str().unwrap_or_default().to_owned());
+                } else if let Some(id) = block["tool_use_id"].as_str().filter(|id| searches.iter().any(|s| s == id)) {
+                    let failed = block["content"]["type"].as_str().is_some_and(|kind| kind.ends_with("_error"));
                     emit(AgentEvent::Tool {
                         id: id.to_owned(),
                         name: "web_search".into(),
@@ -305,11 +310,13 @@ fn respond(
                 if matches!(block["type"].as_str(), Some("tool_use" | "server_tool_use")) && !inputs[index].is_empty() {
                     block["input"] = serde_json::from_str(&inputs[index]).unwrap_or(Value::Null);
                 }
-                if block["type"] == "server_tool_use" {
+                if block["type"] == "server_tool_use" && shown(block) {
                     emit(search(block, ToolStatus::Running));
                 }
             }
+            "message_start" => log::info!("Claude {} usage at start: {}", event["message"]["model"], event["message"]["usage"]),
             "message_delta" => {
+                log::info!("Claude usage at end: {}", event["usage"]);
                 if let Some(stop_reason) = event["delta"]["stop_reason"].as_str() {
                     reason = stop_reason.to_owned();
                 }
@@ -324,6 +331,10 @@ fn respond(
 fn append(block: &mut Value, field: &str, text: &str) {
     let now = block[field].as_str().unwrap_or_default();
     block[field] = Value::from(format!("{now}{text}"));
+}
+
+fn shown(block: &Value) -> bool {
+    matches!(block["name"].as_str(), Some("web_search" | "web_fetch"))
 }
 
 fn search(block: &Value, status: ToolStatus) -> AgentEvent {

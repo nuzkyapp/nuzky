@@ -174,7 +174,7 @@ export default function NewProject() {
                 creating
                   ? 'Creating…'
                   : chosen.length
-                    ? `Create  ${chosen.length} ${chosen.length === 1 ? 'clip' : 'clips'}`
+                    ? `Create with ${chosen.length} ${chosen.length === 1 ? 'clip' : 'clips'}`
                     : 'Create empty project'
               }
               disabled={creating}

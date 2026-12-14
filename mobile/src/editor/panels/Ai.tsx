@@ -115,6 +115,7 @@ export function AiPanel({ about = 'project', onClose, header }: { about?: AiAbou
     const text = draft.trim();
     if (!text || turn || !model || !online) return;
     setDraft('');
+    Keyboard.dismiss();
     send(text, about);
   };
 
@@ -181,7 +182,7 @@ export function AiPanel({ about = 'project', onClose, header }: { about?: AiAbou
           {turn && job && <JobRow job={job} />}
           {turn && !job && items.at(-1)?.kind === 'user' && <ActivityIndicator color={color.accent} style={styles.waiting} />}
         </ScrollView>
-        {ready && !turn && about === 'project' && (
+        {ready && !turn && !items.length && about === 'project' && (
           <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chipsRow} contentContainerStyle={styles.chips}>
             {STARTERS.map((text) => (
               <Pressable key={text} accessibilityRole="button" onPress={() => setDraft(text)} style={styles.chip}>
@@ -264,7 +265,7 @@ function Item({ item, about, onRetry }: { item: ChatItem; about: AiAbout; onRetr
         </View>
       </View>
     );
-  if (item.kind === 'agent') return <Text style={styles.agentText}>{item.text.trim()}</Text>;
+  if (item.kind === 'agent') return <Answer text={item.text.trim()} />;
   if (item.kind === 'steps')
     return (
       <View style={styles.steps}>
@@ -308,6 +309,43 @@ function Item({ item, about, onRetry }: { item: ChatItem; about: AiAbout; onRetr
     </View>
   );
 }
+
+/** The AI's answer with the Markdown models write: bold, headings and bulleted or numbered lists. */
+function Answer({ text }: { text: string }) {
+  return (
+    <View style={styles.answer}>
+      {text.split(/\n+/).map((line, i) => {
+        const item = line.match(/^\s*(?:[-*•]|(\d+)[.)])\s+(.*)$/);
+        const heading = line.match(/^#{1,6}\s+(.*)$/);
+        if (item)
+          return (
+            <View key={i} style={styles.listItem}>
+              <Text style={styles.agentText}>{item[1] ? `${item[1]}.` : '•'}</Text>
+              <Text style={[styles.agentText, styles.flex]}>{inline(item[2])}</Text>
+            </View>
+          );
+        return (
+          <Text key={i} style={[styles.agentText, heading && styles.strong]}>
+            {inline(heading ? heading[1] : line)}
+          </Text>
+        );
+      })}
+    </View>
+  );
+}
+
+const inline = (line: string) =>
+  line.split(/(\*\*[^*]+\*\*|`[^`]+`)/).map((part, i) =>
+    part.startsWith('**') && part.endsWith('**') && part.length > 4 ? (
+      <Text key={i} style={styles.strong}>
+        {part.slice(2, -2)}
+      </Text>
+    ) : part.startsWith('`') && part.endsWith('`') && part.length > 2 ? (
+      part.slice(1, -1)
+    ) : (
+      part
+    ),
+  );
 
 function StepRow({ step }: { step: Step }) {
   return (
@@ -393,6 +431,9 @@ const styles = StyleSheet.create({
   },
   userText: { color: '#fff', fontFamily: font.regular, fontSize: 14, lineHeight: 19 },
   agentText: { color: color.fg, fontFamily: font.regular, fontSize: 14, lineHeight: 20 },
+  answer: { gap: 6 },
+  listItem: { flexDirection: 'row', gap: 8, paddingLeft: 2 },
+  strong: { fontFamily: font.semibold },
   muted: { color: color.muted, fontFamily: font.regular, fontSize: 13 },
   errorText: { color: color.danger, fontFamily: font.regular, fontSize: 13, lineHeight: 18 },
   link: { color: color.accent, fontFamily: font.semibold, fontSize: 13 },
