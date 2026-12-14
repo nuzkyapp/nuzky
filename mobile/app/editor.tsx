@@ -20,7 +20,7 @@ import type { Asset as MediaAsset, ThumbnailFormat } from '../../src/lib/types';
 import { mainClips, openPanel, projectDuration, select, selected, useEditor } from '../src/editor/state';
 import { Timeline } from '../src/editor/Timeline';
 import { PhotosNotice, keep } from '../src/editor/panels/Media';
-import { OverlayBox, overlayRect } from '../src/editor/panels/Overlay';
+import { LayerGestures } from '../src/editor/panels/Transform';
 import { DOCK_TOOLS, ITEM_TOOLS, ItemToolbar } from '../src/editor/tools';
 import {
   Preview,
@@ -156,42 +156,11 @@ export default function Editor() {
   useEffect(() => exportEnded(), [exportJob?.done]);
 
   const item = selected(project, selection);
-  const shown = useEngine(
-    (s) => !!item && s.transport.tUs >= item.clip.startUs && s.transport.tUs < item.clip.startUs + item.clip.durationUs,
-  );
-
-  const textId = item?.kind === 'text' && shown ? item.clip.id : null;
-  const [textBox, setTextBox] = useState<ReturnType<typeof overlayRect>>(null);
-  useEffect(() => {
-    setTextBox(null);
-    if (!textId || !hasProject || !box.width) return;
-    let stale = false;
-    call<[number, number][] | null>('bounds', { clipId: textId, tUs: useEngine.getState().transport.tUs })
-      .then((corners) => {
-        if (stale || !corners) return;
-        const k = Math.min(box.width / canvasWidth, box.height / canvasHeight);
-        const xs = corners.map((c) => c[0]);
-        const ys = corners.map((c) => c[1]);
-        setTextBox({
-          left: (box.width - canvasWidth * k) / 2 + Math.min(...xs) * k,
-          top: (box.height - canvasHeight * k) / 2 + Math.min(...ys) * k,
-          width: (Math.max(...xs) - Math.min(...xs)) * k,
-          height: (Math.max(...ys) - Math.min(...ys)) * k,
-          rotation: 0,
-        });
-      })
-      .catch(() => {});
-    return () => {
-      stale = true;
-    };
-  }, [textId, snapshot?.revision, box.width, box.height, hasProject, canvasWidth, canvasHeight]);
 
   if (!project || !snapshot) return <View style={styles.screen} />;
 
   const wide = project.canvas.width > project.canvas.height;
   const durationUs = projectDuration(project);
-  const overlay =
-    item?.kind === 'overlay' && shown ? overlayRect(project, item.clip, box) : item?.kind === 'text' && shown ? textBox : null;
   const thumbs: string[] = thumbsJob?.done && thumbsJob.result ? thumbsJob.result.map((p: string) => `file://${p}`) : [];
   const dockBottom = liquidGlass ? Math.max(insets.bottom - 8, 12) : 0;
   const video = fitted(box, project.canvas.width / project.canvas.height);
@@ -366,7 +335,7 @@ export default function Editor() {
               <View style={[styles.sidePreview, { paddingTop: Math.max(insets.top, 10) }]}>
                 <View style={styles.sideVideo} onLayout={(e) => setBox(e.nativeEvent.layout)}>
                   <Preview style={StyleSheet.absoluteFill} />
-                  {overlay && <OverlayBox rect={overlay} />}
+                  <LayerGestures project={project} item={item} box={box} />
                 </View>
                 {snapshot.openRunLabel ? (
                   <RunPill label={snapshot.openRunLabel} />
@@ -444,7 +413,7 @@ export default function Editor() {
               style={[styles.videoWrap, wide && (!panel || panel === 'ai') && styles.videoWide]}
               onLayout={(e) => setBox(e.nativeEvent.layout)}>
               <Preview style={StyleSheet.absoluteFill} />
-              {overlay && <OverlayBox rect={overlay} />}
+              <LayerGestures project={project} item={item} box={box} />
               {!panel && video && (
                 <View style={[styles.fullScreenButton, { top: video.top + 8, right: video.right + 8 }]}>
                   <Glass radius={14} solid="#1c1c20b8">

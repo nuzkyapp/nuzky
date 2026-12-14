@@ -18,6 +18,7 @@ import {
   Trash2,
   Type,
   Volume2,
+  ZoomIn,
   type LucideIcon,
 } from 'lucide-react-native';
 import type { ComponentType } from 'react';
@@ -40,6 +41,8 @@ import { FormatTool } from './panels/Format';
 import { LookTool } from './panels/Look';
 import { TextTool } from './panels/Text';
 import { TextEditPanel } from './panels/TextEdit';
+import { TRANSFORM_TOOLS } from './panels/Transform';
+import { ZoomTool } from './panels/Zoom';
 import { TEXT_EDIT, openPanel, select, useLock, type ClipKind, type Item } from './state';
 
 export type { Item } from './state';
@@ -83,6 +86,7 @@ export const DOCK_TOOLS: DockTool[] = [
   { id: 'transcript', label: 'Transcript', Icon: Scissors, Panel: TranscriptTool, hidden: true, full: true },
   { id: 'transition', label: 'Transition', Icon: Blend, Panel: TransitionTool, hidden: true },
   { id: 'format', label: 'Format', Icon: SlidersHorizontal, Panel: FormatTool, hidden: true },
+  { id: 'zoom', label: 'Zoom', Icon: ZoomIn, Panel: ZoomTool, hidden: true },
 ];
 
 const media = (clip: Clip) => (clip.content.type === 'media' ? clip.content : null);
@@ -98,6 +102,7 @@ export const ITEM_TOOLS: ItemTool[] = [
   { id: 'soundVolume', label: 'Volume', Icon: Volume2, kinds: ['audio'], Panel: VolumePanel },
   ...SOUND_TOOLS,
   ...OVERLAY_TOOLS,
+  ...TRANSFORM_TOOLS,
   {
     id: 'split',
     label: 'Split',

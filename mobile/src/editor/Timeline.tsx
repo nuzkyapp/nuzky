@@ -620,6 +620,10 @@ function ClipView({
           ]}
         />
       )}
+      {handles &&
+        clip.keyframes.map((k) => (
+          <View key={k.tUs} pointerEvents="none" style={[styles.keyframe, { left: Math.max(12, Math.min(w - 20, (k.tUs / clip.durationUs) * w - 4)) }]} />
+        ))}
     </View>
   );
 }
@@ -871,6 +875,7 @@ const styles = StyleSheet.create({
   snapLine: { position: 'absolute', top: 0, bottom: 0, width: 1, backgroundColor: color.accent },
   slot: { position: 'absolute', width: 4, borderRadius: 2, backgroundColor: color.accent },
   newTrack: { position: 'absolute', height: 3, borderRadius: 1.5, backgroundColor: color.accent },
+  keyframe: { position: 'absolute', bottom: 5, width: 8, height: 8, backgroundColor: color.accent, borderWidth: 1, borderColor: '#000', transform: [{ rotate: '45deg' }] },
   handle: { position: 'absolute', top: 0, bottom: 0, width: 10 },
   handleLeft: { backgroundColor: color.fg, borderTopLeftRadius: 5, borderBottomLeftRadius: 5 },
   handleRight: { backgroundColor: color.fg, borderTopRightRadius: 5, borderBottomRightRadius: 5 },

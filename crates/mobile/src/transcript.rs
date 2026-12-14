@@ -64,22 +64,33 @@ pub fn cut(
     }))
 }
 
-/// Zooms in on every sentence said with emphasis, as one undo step. Answers how many zooms went in.
-pub fn auto_zoom(host: &Host) -> Result<Value> {
+/// The sentences said with emphasis, proposed for a punch-in, and the key that applying them sends back.
+pub fn suggest_zooms(host: &Host) -> Result<Value> {
+    let project = host.session.state()?.project;
+    let derived = transcript::derive(&project, &host.transcripts)?;
+    let zooms = zooms::suggest(&project, &derived, &host.cache_dir)?;
+    Ok(json!({
+        "key": transcript::word_key(&project, &derived.words),
+        "zooms": zooms
+            .iter()
+            .map(|z| json!({ "from": z.from, "to": z.to, "startUs": z.start_us, "endUs": z.end_us, "text": z.text, "scale": z.scale }))
+            .collect::<Vec<_>>(),
+    }))
+}
+
+/// Zooms in on the chosen sentences as one undo step. Answers how many clips with keyframes kept their own motion,
+/// and whether anything changed.
+pub fn apply_zooms(host: &Host, key: &str, picked: &[WordZoom]) -> Result<Value> {
     let state = host.session.state()?;
     let derived = transcript::derive(&state.project, &host.transcripts)?;
-    let found = zooms::suggest(&state.project, &derived, &host.cache_dir)?;
-    if found.is_empty() {
-        return Ok(json!({ "zooms": 0 }));
-    }
-    let picked: Vec<WordZoom> = found.iter().map(|z| WordZoom { from: z.from, to: z.to, scale: z.scale }).collect();
-    let ranges = zooms::ranges(&state.project, &derived.words, &picked)?;
-    host.session.edit(
+    transcript::check_key(&state.project, &derived, key)?;
+    let ranges = zooms::ranges(&state.project, &derived.words, picked)?;
+    let edited = host.session.edit(
         vec![EditCmd::ZoomRanges { ranges }],
         None,
         Expect { revision: None, speech_layout_key: Some(state.speech_layout_key) },
     )?;
-    Ok(json!({ "zooms": picked.len() }))
+    Ok(json!({ "changed": edited.stamp.revision != state.stamp.revision, "skipped": edited.outcome.skipped.len() }))
 }
 
 /// The panel says what happened; agents read the codes.

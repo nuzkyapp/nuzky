@@ -127,14 +127,6 @@ async function pauses() {
   return removePauses(view);
 }
 
-async function autoZoom() {
-  const epoch = useEngine.getState().snapshot?.sessionEpoch;
-  const done = await call<{ snapshot: Snapshot; zooms: number }>('autoZoom', { epoch });
-  acceptSnapshot(done.snapshot);
-  if (done.zooms === 0) return 'No sentence stands out enough for a zoom';
-  return `Added ${done.zooms} ${done.zooms === 1 ? 'zoom' : 'zooms'}`;
-}
-
 export function EditTool({ project }: { project: Project }) {
   const half = (useEditorWidth() - 24 - 32 - 10) / 2;
   const quarter = (useEditorWidth() - 24 - 32) / 4;
@@ -158,7 +150,7 @@ export function EditTool({ project }: { project: Project }) {
     { id: 'right', label: 'Delete right', Icon: PanelRightClose, onPress: run('right', () => deleteSide(project, 'right')) },
     { id: 'freeze', label: 'Freeze frame', Icon: Snowflake, onPress: run('freeze', () => freezeFrame(project)) },
     { id: 'pauses', label: 'Remove pauses', Icon: AudioWaveform, onPress: run('pauses', pauses) },
-    { id: 'zoom', label: 'Auto zoom', Icon: ZoomIn, onPress: run('zoom', autoZoom) },
+    { id: 'zoom', label: 'Zoom', Icon: ZoomIn, onPress: () => openPanel('zoom') },
     {
       id: 'select',
       label: 'Select clips',

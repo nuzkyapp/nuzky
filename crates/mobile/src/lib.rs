@@ -209,7 +209,8 @@ fn call(method: &str, args: &Value) -> Result<Value> {
                 "undo" => open.undo(false, args["epoch"].as_str()),
                 "redo" => open.undo(true, args["epoch"].as_str()),
                 "transcript" => transcript::view(&open.host, int("pauseUs")?).map_err(transcript::explain),
-                "cutWords" | "removePauses" | "autoZoom" => {
+                "suggestZooms" => transcript::suggest_zooms(&open.host).map_err(transcript::explain),
+                "cutWords" | "removePauses" | "applyZooms" => {
                     open.check_epoch(args["epoch"].as_str())?;
                     let done = match method {
                         "cutWords" => transcript::cut(
@@ -226,7 +227,11 @@ fn call(method: &str, args: &Value) -> Result<Value> {
                             Some(int("pauseUs")?),
                             serde_json::from_value(args["only"].clone())?,
                         ),
-                        _ => transcript::auto_zoom(&open.host),
+                        _ => transcript::apply_zooms(
+                            &open.host,
+                            &text("key")?,
+                            &serde_json::from_value::<Vec<nuzky_mcp::zooms::WordZoom>>(args["zooms"].clone())?,
+                        ),
                     };
                     let mut done = done.map_err(transcript::explain)?;
                     done["snapshot"] = open.snapshot()?;
