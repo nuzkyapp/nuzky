@@ -111,6 +111,12 @@
     },
     "experiments": {
       "typedRoutes": false
-    }
+    },
+    "extra": {
+      "eas": {
+        "projectId": "05ea280b-e297-4ecf-b0b9-043d8b083208"
+      }
+    },
+    "owner": "tomasmach"
   }
 }
