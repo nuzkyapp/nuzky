@@ -480,6 +480,7 @@ fn validate_clip(project: &Project, clip: &Clip, kind: TrackKind) -> Result<()> 
             duck_db,
             mono,
             background,
+            eye_contact,
             log,
             lut,
         } => {
@@ -556,6 +557,11 @@ fn validate_clip(project: &Project, clip: &Clip, kind: TrackKind) -> Result<()> 
                 color(&shape.border_color, "border color")?;
             }
             background_of(project, clip, kind, asset, background)?;
+            ensure!(
+                !eye_contact || (kind == TrackKind::Video && asset.kind == AssetKind::Video),
+                "INVALID_PROJECT: only video clips have eye contact, not {}",
+                clip.id
+            );
             let picture = kind == TrackKind::Video && asset.kind != AssetKind::Audio;
             ensure!(
                 picture || (log.is_none() && lut.is_none()),

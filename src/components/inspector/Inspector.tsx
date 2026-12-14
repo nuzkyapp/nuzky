@@ -17,6 +17,7 @@ import { TransitionSettings } from "../panel/TransitionsTab";
 import { AiLock, TabBar, TabPanel } from "../ui";
 import { AnimationSection } from "./AnimationSection";
 import { BackgroundSection } from "./BackgroundSection";
+import { EyeContactSection } from "./EyeContactSection";
 import { BeatsSection } from "./BeatsSection";
 import { EffectsSection } from "./EffectsSection";
 import { InspectorHeader } from "./Header";
@@ -98,6 +99,7 @@ function ClipInspector({ clip, kind, asset, music, chosen, onChoose }: { clip: C
               <ShapeSection clip={clip} content={c} asset={asset} />
               {asset && <MaskSection clip={clip} asset={asset} />}
               <BackgroundSection clips={[clip]} fold />
+              {asset?.kind === "video" && <EyeContactSection clips={[clip]} fold />}
               <MotionSection clip={clip} />
             </>
           )}

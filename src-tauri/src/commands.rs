@@ -81,6 +81,7 @@ pub const COMMANDS: &[&str] = &[
     "log_ui_error",
     "match_gain",
     "mattes_missing",
+    "eyes_missing",
     "maximize_window",
     "missing_media",
     "new_project",

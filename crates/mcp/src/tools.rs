@@ -2585,10 +2585,15 @@ impl Backend {
     /// show, when some are not found yet; a running one is named again instead of starting the work twice.
     fn require_mattes(&self, project: &Project, state: &SessionState) -> Result<()> {
         let cache = self.host.cache_dir.clone();
-        if nuzky_engine::matte::missing(&cache, project).is_empty() {
+        if nuzky_engine::matte::prepared(&cache, project) {
             return Ok(());
         }
-        vision_models::check(nuzky_vision::models::BACKGROUND, &self.vision_refused)?;
+        if !nuzky_engine::matte::missing(&cache, project).is_empty() {
+            vision_models::check(nuzky_vision::models::BACKGROUND, &self.vision_refused)?;
+        }
+        if !nuzky_engine::eyes::missing(&cache, project).is_empty() {
+            vision_models::check(nuzky_vision::models::EYES, &self.vision_refused)?;
+        }
         let job = match self.host.jobs.running_id("matte") {
             Some(job) => job,
             None => {
@@ -2608,7 +2613,7 @@ impl Backend {
             }
         };
         anyhow::bail!(
-            "MATTE_NOT_READY: finding the person behind whom the clips' backgrounds go, as job {job}; wait with job action wait until done, then try again"
+            "MATTE_NOT_READY: finding the person behind whom the clips' backgrounds go and measuring the eyes of clips with eye contact, as job {job}; wait with job action wait until done, then try again"
         )
     }
 

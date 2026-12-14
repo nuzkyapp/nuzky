@@ -417,6 +417,10 @@ pub enum EditCmd {
         /// project there; `{"type": "none"}` shows the picture as recorded. The person's outline is made
         /// once per file in the background.
         background: Option<Box<Background>>,
+        /// Video clips, experimental: eye contact for a speaker reading a column of text centred just below the lens;
+        /// the eyes slide sideways towards where they look most of the take, and glances further away, blinks and
+        /// head turns stay as recorded. The eyes are measured once per file in the background.
+        eye_contact: Option<bool>,
         /// Video and image clips: the log profile the camera recorded in, such as `appleLog` for an iPhone's Apple
         /// Log, turned into normal colour before the LUT and the adjustments; `none` shows the picture as recorded.
         log: Option<LogProfile>,
@@ -920,6 +924,7 @@ pub fn media(asset: &Asset, transform: Transform, shape: Option<Shape>) -> ClipC
         duck_db: 0.0,
         mono: Mono::Off,
         background: Default::default(),
+        eye_contact: false,
         log: Default::default(),
         lut: Default::default(),
         reverse: false,
@@ -1884,7 +1889,10 @@ impl Project {
                     bail!("This clip has no sound to detach");
                 }
                 let mut sound = Clip::new(new_id(), clip.start_us, clip.duration_us, clip.content.clone());
-                if let ClipContent::Media { transform, adjust, shape, background, log, lut, .. } = &mut sound.content {
+                if let ClipContent::Media { transform, adjust, shape, background, eye_contact, log, lut, .. } =
+                    &mut sound.content
+                {
+                    *eye_contact = false;
                     *transform = Transform::default();
                     *adjust = Adjust::default();
                     *shape = None;
@@ -2353,6 +2361,7 @@ impl Project {
                 duck_db,
                 mono,
                 background,
+                eye_contact,
                 log,
                 lut,
                 shape_style,
@@ -2405,6 +2414,15 @@ impl Project {
                 if let Some(Lut::File { id, strength, .. }) = &lut {
                     ensure!(crate::color::is_lut_id(id), "That LUT isn't one of Nuzky's: its id is 16 hex digits");
                     ensure!(strength.is_finite(), "A LUT's strength is a number from 0 to 1");
+                }
+                if eye_contact == Some(true) {
+                    let video = match &self.tracks[ti].clips[ci].content {
+                        ClipContent::Media { asset_id, .. } => {
+                            self.asset(asset_id).is_some_and(|a| a.kind == AssetKind::Video)
+                        }
+                        _ => false,
+                    };
+                    ensure!(video, "Only video clips have eye contact");
                 }
                 if let Some(background) = background.as_ref().filter(|b| !b.is_none()) {
                     ensure!(picture, "Only video and image clips have a background");
@@ -2475,6 +2493,7 @@ impl Project {
                         duck_db: duck,
                         mono: mo,
                         background: bg,
+                        eye_contact: ec,
                         log: lg,
                         lut: lt,
                         ..
@@ -2523,6 +2542,9 @@ impl Project {
                         }
                         if let Some(x) = background {
                             *bg = *x;
+                        }
+                        if let Some(x) = eye_contact {
+                            *ec = x;
                         }
                         if let Some(x) = keep_pitch {
                             *kp = x;
@@ -5679,6 +5701,7 @@ mod tests {
             duck_db: None,
             mono: None,
             background: None,
+            eye_contact: None,
             log: None,
             lut: None,
             shape_style: None,
@@ -5821,6 +5844,7 @@ mod tests {
             duck_db: None,
             mono: None,
             background: None,
+            eye_contact: None,
             log: None,
             lut: None,
             shape_style: None,
@@ -5978,6 +6002,7 @@ mod tests {
             duck_db: None,
             mono: None,
             background: None,
+            eye_contact: None,
             log: None,
             lut: None,
             shape_style: None,
@@ -6017,6 +6042,7 @@ mod tests {
             duck_db: None,
             mono: None,
             background: None,
+            eye_contact: None,
             log: None,
             lut: None,
             shape_style: None,
@@ -6195,6 +6221,7 @@ mod tests {
                     duck_db: None,
                     mono: None,
                     background: None,
+                    eye_contact: None,
                     log: None,
                     lut: None,
                     shape_style: None,

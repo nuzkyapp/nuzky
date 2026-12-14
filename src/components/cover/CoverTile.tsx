@@ -15,6 +15,8 @@ const H = 56;
  */
 export function CoverTile() {
   const open = useCover((s) => s.open);
+  // A finished person outline or eye measurement changes the frame under the cover.
+  const masks = useCover((s) => s.masks);
   const empty = useEditor((s) => !s.snap || projectDuration(s.snap.project) <= 0);
   const format = useEditor((s): ThumbnailFormat | null =>
     thumbnailOf(s.snap?.project, "cover_9x16") ? "cover_9x16" : thumbnailOf(s.snap?.project, "youtube_16x9") ? "youtube_16x9" : null,
@@ -55,7 +57,7 @@ export function CoverTile() {
       alive = false;
       window.clearTimeout(timer);
     };
-  }, [format, revision, open, epoch, effects]);
+  }, [format, revision, open, epoch, effects, masks]);
 
   const label = empty ? "Cover: add a clip to the timeline first" : open ? "Close the cover editor" : format ? "Edit the cover" : "Make a cover";
   return (

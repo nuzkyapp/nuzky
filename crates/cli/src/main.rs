@@ -209,14 +209,21 @@ fn install_models(models: &[nuzky_vision::models::Model]) -> Result<()> {
     Ok(())
 }
 
-/// Finds the person in the frames that clips with a background show, downloading the person model first.
+/// Finds the person in the frames that clips with a background show and measures the eyes clips with eye contact
+/// show, downloading the person and face models first.
 fn prepare_mattes(project: &Project) -> Result<()> {
     let missing = nuzky_engine::matte::missing(&cache_dir(), project);
-    if missing.is_empty() {
+    let eyes = nuzky_engine::eyes::missing(&cache_dir(), project);
+    if missing.is_empty() && eyes.is_empty() {
         return Ok(());
     }
-    install_models(nuzky_vision::models::BACKGROUND)?;
-    let seconds: usize = missing.iter().map(|(_, chunks)| chunks.len() * 2).sum();
+    if !missing.is_empty() {
+        install_models(nuzky_vision::models::BACKGROUND)?;
+    }
+    if !eyes.is_empty() {
+        install_models(nuzky_vision::models::EYES)?;
+    }
+    let seconds: usize = missing.iter().chain(&eyes).map(|(_, chunks)| chunks.len() * 2).sum();
     let (start, cancel, mut shown) = (Instant::now(), AtomicBool::new(false), 0);
     nuzky_vision::matte::prepare(project, &cache_dir(), &nuzky_analysis::models_dir(), &cancel, &mut |done| {
         let pct = (done * 100.0) as u32;

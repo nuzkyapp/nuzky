@@ -424,7 +424,7 @@ function stopsFor(job: JobEvent, project: Project): boolean {
   const [kind, key] = [job.id.slice(0, at), job.id.slice(at + 1)];
   if (["captions", "transcript", "reframe", "follow", "faces", "reels", "cover-pick", "cover-mask"].includes(kind)) return true;
   if (["audio", "voice", "dereverb", "level", "beats"].includes(kind)) return !project.assets.some((a) => a.id === key);
-  if (kind === "proxy" || kind === "matte") return !project.assets.some((a) => a.path === key);
+  if (kind === "proxy" || kind === "matte" || kind === "eyes") return !project.assets.some((a) => a.path === key);
   return false;
 }
 
@@ -1293,6 +1293,15 @@ export function setVoice(ids: string[], change: VoiceChange, coalesce?: string) 
 /** Sets what shows behind the person on video and image clips, as one undo step. */
 export function setBackground(ids: string[], background: Background, coalesce?: string) {
   return editClips(ids, (c) => (c.content.type === "media" ? { type: "updateClip", clipId: c.id, background } : null), coalesce);
+}
+
+/** Turns eye contact on or off for these video clips (`crates/engine/src/eyes.rs`). */
+export function setEyeContact(ids: string[], eyeContact: boolean) {
+  return editClips(ids, (c, _track, project) => {
+    if (c.content.type !== "media") return null;
+    const assetId = c.content.assetId;
+    return project.assets.some((a) => a.id === assetId && a.kind === "video") ? { type: "updateClip", clipId: c.id, eyeContact } : null;
+  });
 }
 
 /**
