@@ -58,6 +58,8 @@ Every node has `type` and optionally `id` (for inputs, `on` targets and sizes). 
 
 **Box** `{"type": "box", "w": 200, "h": 8, "fill": "accent", "radius": 4}`, optional `stroke`, `strokeWidth`, `dash` [on, off] in u. **Ellipse** the same with `w` and `h`.
 
+**Shadow**: a box, ellipse, plate or any container with a `fill` takes `"shadow": true`, a soft shadow below it (`blur` 36, `y` 14, black at 42 %), or `"shadow": {"color": "#00000080", "blur": 24, "x": 0, "y": 12}` (u; `blur` 0 to 200, `x` and `y` -200 to 200). It follows the outline, rounded corners and ellipses included, and the node's moves, scale, tilt and opacity. A text's `shadow` stays `true` or `false`.
+
 A size may be a share of numbers, so a chart keeps true proportions when the user changes a value: `"w": {"value": "p2", "of": ["p1", "p2", "p3"], "max": 600}` is 600 u for the largest of the three number nodes and less for the others.
 
 **Path** `{"type": "path", "d": "M0 50 L100 50", "stroke": "accent", "strokeWidth": 6}` (SVG path data; optional `fill`, `cap` `round` or `butt`, `dash`):
@@ -79,6 +81,16 @@ A size may be a share of numbers, so a chart keeps true proportions when the use
 
 Every node animates `x`, `y` (offsets in u from its place in the layout), `scale`, `scaleX`, `scaleY`, `rotation` (degrees) and `opacity` around its `pivot` (`center`, `left`, `bottomLeft` … or [fx, fy] of its box). Sizes come from the layout and do not animate: grow a bar with `scaleX` and a pivot.
 
+Depth, on any node and what it holds:
+
+| property | what |
+|---|---|
+| `tiltX` | degrees about its horizontal axis through its pivot: positive tips its top edge away, as a card hinged at its bottom |
+| `tiltY` | degrees about its vertical axis through its pivot: positive tips its right edge away |
+| `blur` | u of blur over it and everything inside it, 0 to 200 |
+
+A tilt is drawn in perspective, the viewer 1400 u away, so the far edge gets smaller.
+
 A property is a constant or keyframes: `"y": [{"at": 0, "value": 40}, {"at": 0.6, "value": 0, "ease": "outQuint"}]`; the `ease` on a keyframe shapes the move into it. Eases: `out`, `in`, `inOut` (default), `outQuint`, `outExpo`, `outBack` (10% overshoot), `spring` (about 7%), `linear`, `hold`.
 
 **Presets** are tuned by a designer; prefer them to keyframes. `"enter": "rise"` or `"enter": {"preset": "rise", "at": "price", "dur": 0.6, "distance": 24, "from": "left", "ease": "outQuint"}`:
@@ -94,8 +106,10 @@ A property is a constant or keyframes: `"y": [{"at": 0, "value": 40}, {"at": 0.6
 | `draw` | a path's stroke draws itself; other nodes wipe | 700 ms inOut |
 | `words` | text: words rise and fade in one after another (`stagger` 0.09 s) | 500 ms a word |
 | `count` | number: counts from `fromValue` (0) to its value | 1.4 s outExpo |
+| `flip` | tipped away by `fromValue` (75°) from its `from` edge (bottom by default), it swings up into the picture while fading in | 700 ms outQuint |
+| `focus` | sharpens from a blur of `fromValue` (12 u) while it fades in and settles from 104 % | 600 ms outQuint |
 
-`exit` presets end at the scene's end unless given `at`: `fade` (300 ms), `sink`, `lift`, `slide`, `pop`, `shrink`, `wipe`, `none`. The root fades out unless it has an exit, and fades in when nothing enters.
+`exit` presets end at the scene's end unless given `at`: `fade` (300 ms), `sink`, `lift`, `slide`, `pop`, `shrink`, `wipe`, `flip` (400 ms, tips away toward its `from` edge), `focus` (blurs out), `none`. The root fades out unless it has an exit, and fades in when nothing enters.
 
 **Stagger**: an `enter` or `exit` with `"stagger": 0.1` on a container plays on each child in turn; a plate behind them fades on its own. A child's own `enter` wins.
 
@@ -110,6 +124,7 @@ A property is a constant or keyframes: `"y": [{"at": 0, "value": 40}, {"at": 0.6
 - Never over a face, eyes or mouth, or what a screen recording shows. A lower third goes bottom left, or bottom right when the person is on the left.
 - Enter on or just before the word (`"price-0.1"`), leave when the idea is over. Entrances 300 to 600 ms with ease-out or a gentle spring, exits 200 to 400 ms with ease-in, 80 to 120 ms between items, never linear for a move. Hold long enough to read: 0.4 s plus a second for every 17 characters, at least a second.
 - Two or three kinds of motion per graphic: a plate wipes in, its text rises after it, a tick draws on its word. A plate enters with its content, never empty before it.
+- Depth sparingly. A card may `flip` or `focus` in; at rest it is flat or tilted 8° at most, so its text reads. Blur only in motion, never on a text that is there to be read. Over calm footage, a light card with `"shadow": true` lifts off the picture better than a dark plate laid on it.
 - Lists and charts come in item by item on the words that name them.
 
 ### Findings and motion numbers
@@ -129,10 +144,13 @@ A property is a constant or keyframes: `"y": [{"at": 0, "value": 40}, {"at": 0.6
 | `overlap` | two texts over each other |
 | `covers_captions` | a text or plate over the captions |
 | `past_edge` | a text or number past the edge of its row, stack, plate or group, or of a container with a fill, stroke or `clip` around it; not what moves through a clipped window, as a ticker's strip does |
+| `text_blurred` | a text blurred by 1 u or more while it stands still and shows |
+
+A tilted node counts where its perspective draws it, and a shadow counts where it darkens the captions.
 
 `inspect_frames` with `clip_id` adds:
 - `contrast` of each text against what is behind it, at `time_us` in the middle of the longest time it shows whole, as a WCAG ratio: `contrast`, the median over the pixels behind it, and `lowest`, the ratio the tenth of them that contrast least stay under. Aim for 4.5 or more, 3 for title sizes and up; its shadow is not counted, so a shadowed text over busy footage may read better than its number.
-- `motion` of each node that moves: `enter` and `settle`, the scene seconds its first move starts and comes to rest; `overshoot`, how far past rest it goes in percent of the move (`outBack` about 10, `spring` about 7); `peak_speed` in u/s, `peak_scale` in percent a second and `peak_turn` in degrees a second; and at each frame of the sheet `trim` [start, end] of a path, `reveal`, the share of its words or its wipe shown, and `value` of a number.
+- `motion` of each node that moves: `enter` and `settle`, the scene seconds its first move starts and comes to rest; `overshoot`, how far past rest it goes in percent of the move (`outBack` about 10, `spring` about 7); `peak_speed` in u/s, `peak_scale` in percent a second, `peak_turn` in degrees a second and `peak_tilt`, the fastest of `tiltX` and `tiltY`, in degrees a second; and at each frame of the sheet `trim` [start, end] of a path, `reveal`, the share of its words or its wipe shown, and `value` of a number.
 
 ### Examples
 
@@ -182,3 +200,15 @@ A ticker that runs past: the strip has a `w` as long as its names and moves at a
        {"type": "text", "id": "t2", "role": "body", "text": "Notion", "maxLines": 1},
        {"type": "text", "id": "t3", "role": "body", "text": "Linear", "maxLines": 1}]}]}]}}
 ```
+
+A card that swings up into the picture on its word, lifted off the footage by its shadow, with its label sharpening in after it:
+
+```json
+{"name": "Tip", "inputs": {"tip": "tip", "kicker": "kicker"}, "artboard": {"anchor": "bottomLeft", "w": 800},
+ "root": {"type": "stack", "fill": "#F4F1EA", "radius": 20, "padding": [32, 40], "gap": 12, "shadow": true,
+   "enter": {"preset": "flip", "at": "tip-0.2"}, "exit": "fade", "children": [
+     {"type": "text", "id": "kicker", "role": "label", "text": "Pro tip", "color": "#B4232A", "enter": {"preset": "focus", "at": "tip+0.3"}},
+     {"type": "text", "id": "tip", "role": "title", "text": "Shoot towards the window", "color": "ink"}]}}
+```
+
+with `"cues": [{"name": "tip", "timeUs": <start_us of "tip">}]` in addGraphic.
