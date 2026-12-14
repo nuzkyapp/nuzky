@@ -54,7 +54,8 @@ pub(crate) fn ensure(needed: &[Model], refused: &Refused, cancel: &AtomicBool, p
     })
 }
 
-/// Finds the person in the frames the project's clip backgrounds show, getting the person model first.
+/// Finds the person in the frames the project's clip backgrounds show and measures the eyes its clips with eye
+/// contact show, getting the person and face models first.
 pub(crate) fn prepare_mattes(
     project: &Project,
     cache: &Path,
@@ -62,10 +63,15 @@ pub(crate) fn prepare_mattes(
     cancel: &AtomicBool,
     progress: &Progress,
 ) -> Result<()> {
-    if nuzky_engine::matte::missing(cache, project).is_empty() {
+    if nuzky_engine::matte::prepared(cache, project) {
         return Ok(());
     }
-    ensure(models::BACKGROUND, refused, cancel, progress)?;
+    if !nuzky_engine::matte::missing(cache, project).is_empty() {
+        ensure(models::BACKGROUND, refused, cancel, progress)?;
+    }
+    if !nuzky_engine::eyes::missing(cache, project).is_empty() {
+        ensure(models::EYES, refused, cancel, progress)?;
+    }
     nuzky_vision::matte::prepare(project, cache, &nuzky_analysis::models_dir(), cancel, &mut |p| {
         progress.set("finding_the_person", Some(p))
     })

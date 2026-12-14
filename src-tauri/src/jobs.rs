@@ -34,7 +34,7 @@ pub struct JobEvent {
     #[cfg_attr(
         test,
         ts(
-            type = r#""audio" | "proxy" | "matte" | "export" | "captions" | "transcript" | "style" | "vision-models" | "scene-model" | "cover" | "reframe" | "follow" | "faces" | "reels" | "speech-model" | "agent" | "beats""#
+            type = r#""audio" | "proxy" | "matte" | "eyes" | "export" | "captions" | "transcript" | "style" | "vision-models" | "scene-model" | "cover" | "reframe" | "follow" | "faces" | "reels" | "speech-model" | "agent" | "beats""#
         )
     )]
     pub kind: &'static str,
@@ -141,6 +141,7 @@ fn busy(jobs: &HashMap<String, Arc<AtomicBool>>, id: &str) -> bool {
             // Each one decodes a whole video; the next file waits, so the preview keeps some of the machine.
             "proxy" => running == "proxy",
             "matte" => running == "matte",
+            "eyes" => running == "eyes",
             _ => false,
         }
     };
@@ -227,6 +228,7 @@ pub fn prepare_media(state: &AppState, project: &Project) {
 /// any more stops (the background turned off, the clip deleted, another project opened); what is done stays. Nothing
 /// starts while the person model is missing, and a file that failed is not tried again until the app restarts.
 pub(crate) fn ensure_mattes(state: &AppState, project: &Project) {
+    ensure_eyes(state, project);
     let app = state.app.clone();
     let missing = nuzky_engine::matte::missing(&state.cache_dir, project);
     let wanted: HashSet<&str> = missing.iter().map(|(asset, _)| asset.path.as_str()).collect();
@@ -272,6 +274,62 @@ pub(crate) fn ensure_mattes(state: &AppState, project: &Project) {
             let quitting = state.session.lock().unwrap().stopped.load(Ordering::Acquire);
             if !quitting && let Ok(open) = state.project() {
                 ensure_mattes(&state, &open);
+            }
+        });
+        if spawned.is_err() {
+            unregister(&app, &id);
+        }
+    }
+}
+
+/// Measures the eyes in the frames that clips with eye contact show (`nuzky_engine::eyes`), as `ensure_mattes` finds
+/// the person: a job per file, the preview showing the clips as recorded until each part is done, work no clip needs
+/// any more stopped, nothing started while the face models are missing, and a failed file not tried again until the
+/// app restarts.
+fn ensure_eyes(state: &AppState, project: &Project) {
+    let app = state.app.clone();
+    let missing = nuzky_engine::eyes::missing(&state.cache_dir, project);
+    let wanted: HashSet<&str> = missing.iter().map(|(asset, _)| asset.path.as_str()).collect();
+    for (id, cancel) in state.jobs.lock().unwrap().iter() {
+        if id.strip_prefix("eyes:").is_some_and(|source| !wanted.contains(source)) {
+            cancel.store(true, Ordering::Relaxed);
+        }
+    }
+    if missing.is_empty() || nuzky_vision::models::require(nuzky_vision::models::EYES, &models_dir()).is_err() {
+        return;
+    }
+    for (asset, chunks) in missing {
+        if !Path::new(&asset.path).is_file() || state.eyes_failed.lock().unwrap().contains(&asset.path) {
+            continue;
+        }
+        let id = format!("eyes:{}", asset.path);
+        let Some(flag) = register(&app, &id) else { continue };
+        let (worker, job, cache) = (app.clone(), id.clone(), state.cache_dir.clone());
+        let spawned = std::thread::Builder::new().name("eye-measure".into()).spawn(move || {
+            let (app, id) = (worker, job);
+            let mut rep = Reporter::new(&app, &id, "eyes", format!("Measuring the eyes in {}", asset.name));
+            let mut drawn = Instant::now();
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                nuzky_vision::eyes::prepare_file(&asset, &chunks, &cache, &models_dir(), &flag, &mut |p| {
+                    rep.progress(p, None);
+                    if drawn.elapsed() > Duration::from_secs(1) {
+                        drawn = Instant::now();
+                        app.state::<AppState>().engine.send(crate::engine::Msg::Redraw);
+                    }
+                })
+            }))
+            .unwrap_or_else(|p| Err(crashed(&p)));
+            let cancelled = flag.load(Ordering::Relaxed);
+            if result.is_err() && !cancelled {
+                app.state::<AppState>().eyes_failed.lock().unwrap().insert(asset.path.clone());
+            }
+            rep.finish(result.map(|()| None), cancelled);
+            unregister(&app, &id);
+            let state = app.state::<AppState>();
+            state.engine.send(crate::engine::Msg::Redraw);
+            let quitting = state.session.lock().unwrap().stopped.load(Ordering::Acquire);
+            if !quitting && let Ok(open) = state.project() {
+                ensure_eyes(&state, &open);
             }
         });
         if spawned.is_err() {
@@ -935,10 +993,12 @@ pub struct VisionModels {
     pub unavailable: Option<String>,
 }
 
-/// The models of a set: "background" for a clip's background, otherwise every model, which covers need.
+/// The models of a set: "background" for a clip's background, "eyes" for its eye contact, otherwise every model,
+/// which covers need.
 fn vision_set(set: Option<&str>) -> &'static [nuzky_vision::models::Model] {
     match set {
         Some("background") => nuzky_vision::models::BACKGROUND,
+        Some("eyes") => nuzky_vision::models::EYES,
         _ => nuzky_vision::models::ALL,
     }
 }
@@ -967,6 +1027,7 @@ pub fn start_vision_models(app: AppHandle, repair: Option<bool>, set: Option<Str
     let spawn = std::thread::Builder::new().name("vision-models".into()).spawn(move || {
         let (label, phase) = match set.as_deref() {
             Some("background") => ("Person model", "Downloading the person model"),
+            Some("eyes") => ("Face models", "Downloading the face models"),
             _ => ("Cover models", "Downloading cover models"),
         };
         let mut rep = Reporter::new(&worker_app, &job_id, "vision-models", label.into());

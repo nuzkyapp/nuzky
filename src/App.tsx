@@ -214,12 +214,20 @@ function onJob(job: JobEvent) {
     toast({ kind: "error", text: `${job.label} failed: ${plainError(job.message ?? "")}. The preview plays the original file, which can stutter.` });
   if (job.kind === "matte" && job.status === "failed")
     toast({ kind: "error", text: `${job.label} failed: ${plainError(job.message ?? "")}. The clip shows as recorded; choose None for its background to export it.` });
+  if (job.kind === "eyes" && job.status === "failed")
+    toast({ kind: "error", text: `${job.label} failed: ${plainError(job.message ?? "")}. The clip shows as recorded; turn Eye contact off to export it.` });
   // The cover editor reports its own model downloads.
   if (job.kind === "vision-models" && job.label === "Person model" && job.status === "failed")
     toast({
       kind: "error",
       text: `${job.label} failed: ${plainError(job.message ?? "")}`,
       action: { label: "Try again", run: () => api.startVisionModels(false, "background").catch((e) => toast({ kind: "error", text: plainError(errorText(e)) })) },
+    });
+  if (job.kind === "vision-models" && job.label === "Face models" && job.status === "failed")
+    toast({
+      kind: "error",
+      text: `${job.label} failed: ${plainError(job.message ?? "")}`,
+      action: { label: "Try again", run: () => api.startVisionModels(false, "eyes").catch((e) => toast({ kind: "error", text: plainError(errorText(e)) })) },
     });
   // Get set up and the cover editor show their own download's failure while they are on screen.
   if (job.kind === "vision-models" && job.label === "Cover models" && job.status === "failed" && !showsVisionDownload(job.id) && !useCover.getState().open)
@@ -233,8 +241,8 @@ function onJob(job: JobEvent) {
     });
   // The AI went on without it; it asks again with the next message.
   if (job.kind === "scene-model" && job.status === "failed") toast({ kind: "error", text: `Scene model failed: ${plainError(job.message ?? "")}` });
-  // A cover shows the background once the person behind whom it goes is found.
-  if (job.kind === "matte" && job.status === "done") useCover.setState((s) => ({ masks: s.masks + 1 }));
+  // A cover shows the background once the person behind whom it goes is found, and the eyes once they are measured.
+  if ((job.kind === "matte" || job.kind === "eyes") && job.status === "done") useCover.setState((s) => ({ masks: s.masks + 1 }));
   // The dialog shows the result itself; with it closed, a toast reports it.
   if (job.kind === "export" && job.id === exportJobId && !exportOpen) {
     if (job.status === "done") {

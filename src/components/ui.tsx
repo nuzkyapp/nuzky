@@ -641,7 +641,23 @@ export interface Fold {
  * The title above the controls; without one, for controls the inspector's header already names. With `fold`, the
  * title folds the section, and its actions show only while it is open.
  */
-export function Section({ title, children, actions, ref, fold }: { title?: string; children: ReactNode; actions?: ReactNode; /** One quiet control under its title, such as Format's menu; it looks as any other section now. */ bare?: boolean; ref?: Ref<HTMLElement>; fold?: Fold }) {
+export function Section({
+  title,
+  tag,
+  children,
+  actions,
+  ref,
+  fold,
+}: {
+  title?: string;
+  /** A muted word after the title that holds for the whole section, such as Experimental. */
+  tag?: string;
+  children: ReactNode;
+  actions?: ReactNode;
+  /** One quiet control under its title, such as Format's menu; it looks as any other section now. */ bare?: boolean;
+  ref?: Ref<HTMLElement>;
+  fold?: Fold;
+}) {
   const closed = fold && !fold.open;
   return (
     <section
@@ -661,10 +677,14 @@ export function Section({ title, children, actions, ref, fold }: { title?: strin
             >
               {fold.open ? <ChevronDown size={14} className="shrink-0 text-muted" /> : <ChevronRight size={14} className="shrink-0 text-muted" />}
               <h3 className="shrink-0 text-[13px] font-semibold text-fg">{title}</h3>
+              {tag && <span className="shrink-0 text-[11px] text-muted">{tag}</span>}
               {!fold.open && <span className={`tabular truncate text-[12px] ${fold.set ? "text-fg" : "text-muted"}`}>{fold.summary}</span>}
             </button>
           ) : (
-            <h3 className="text-[13px] font-semibold text-fg">{title}</h3>
+            <div className="flex items-baseline gap-1.5">
+              <h3 className="text-[13px] font-semibold text-fg">{title}</h3>
+              {tag && <span className="text-[11px] text-muted">{tag}</span>}
+            </div>
           )}
           {actions && !closed && <div className="-mr-1 flex items-center gap-0.5">{actions}</div>}
         </div>

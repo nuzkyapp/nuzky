@@ -107,6 +107,7 @@ pub fn clip(id: &str, asset: &str, start: i64, duration: i64) -> Clip {
             duck_db: 0.0,
             mono: Default::default(),
             background: Default::default(),
+            eye_contact: false,
             log: Default::default(),
             lut: Default::default(),
             reverse: false,

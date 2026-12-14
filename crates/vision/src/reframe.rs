@@ -148,10 +148,11 @@ pub(crate) fn solo(project: &Project, clip: &Clip, asset: &Asset, side: u32) -> 
     solo.assets = vec![asset.clone()];
     let mut clip =
         Clip { start_us: 0, anim_in: None, anim_out: None, keyframes: Vec::new(), transition_in: None, ..clip.clone() };
-    if let ClipContent::Media { transform, shape, background, .. } = &mut clip.content {
+    if let ClipContent::Media { transform, shape, background, eye_contact, .. } = &mut clip.content {
         *transform = Transform::default();
         *shape = None;
         *background = Background::None;
+        *eye_contact = false;
     }
     solo.tracks[0].clips = vec![clip];
     (solo, size)
@@ -327,6 +328,7 @@ pub(crate) fn update(clip_id: &str, transform: Transform) -> EditCmd {
         duck_db: None,
         mono: None,
         background: None,
+        eye_contact: None,
         log: None,
         lut: None,
         shape_style: None,

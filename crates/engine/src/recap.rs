@@ -413,14 +413,15 @@ fn encode(
     mp4.finish()
 }
 
-/// The recording as the recap plays it fast: the main track as it was, without the person cut out, the
-/// overlays or the text, which the recap draws itself.
+/// The recording as the recap plays it fast: the main track as it was, without the person cut out, the eyes
+/// turned, the overlays or the text, which the recap draws itself.
 fn recording(before: &Project) -> Project {
     let mut recording = before.clone();
     recording.tracks.retain(|track| track.id == MAIN_TRACK);
     for clip in recording.tracks.iter_mut().flat_map(|track| &mut track.clips) {
-        if let ClipContent::Media { background, .. } = &mut clip.content {
+        if let ClipContent::Media { background, eye_contact, .. } = &mut clip.content {
             *background = Background::None;
+            *eye_contact = false;
         }
     }
     recording
@@ -1052,6 +1053,7 @@ impl Sound {
                 duck_db: 0.0,
                 mono: Default::default(),
                 background: Background::None,
+                eye_contact: false,
                 log: Default::default(),
                 lut: Default::default(),
                 reverse: false,

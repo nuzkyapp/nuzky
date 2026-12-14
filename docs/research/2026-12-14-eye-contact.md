@@ -30,7 +30,7 @@ Research by Claude Opus 5.5, with three council rounds by GPT-6.2 Sol and a seco
 - Phone upside down so the lens is at its bottom edge; the laptop's reading line right under it, 2-3 cm below the lens at about 90 cm from the eyes (about 1.5-2° down). Angles count against the distance to the text.
 - A narrow column: at most 8 cm wide, 4-5 words a line, a large font.
 - Dark mode text (light on black) at low brightness, the laptop screen tilted a little, light off-axis from the glasses, so the screen does not reflect over the irises.
-- 2 s looking at the lens at the start of every take.
+- The column centred under the lens: the correction turns the eyes towards where they look most of the take.
 - If the correction fails, a beam-splitter teleprompter for the phone needs no software at all.
 
 ### v1 scope
@@ -54,6 +54,14 @@ Research by Claude Opus 5.5, with three council rounds by GPT-6.2 Sol and a seco
    - Render: in `layer_for` (`crates/engine/src/render.rs`), before the frame becomes the layer's `Image` and so before plugin effects, which replace the source texture and draw SDR (`crates/engine/src/gpu.rs`). The renderer computes the delta and strength from the clip's reference and the cached measurements and warps two small eye patches of the decoded frame, 8-bit or `Rgba16Float`, keeping the transfer tag, cached per frame and reference like the blurred background behind a person. Preview, export, CLI `frame`, MCP frames, timeline tiles and covers then draw the same pixels and HLG survives. Lookup uses the time and size of the frame the decoder actually returned. An entry that exists but has no usable eyes renders as recorded; a missing entry shows as pending in the preview and fails an export, like `MATTE_MISSING`. Tile and cover caches include eye readiness, and a paused preview redraws when it arrives. Measure the full-frame copy at 4K (about 32 MiB 8-bit, 64 MiB half-float); if it costs playback time, upload only the two patches.
    - Asset thumbnails and source filmstrips (`src-tauri/src/thumbs.rs`) stay as recorded.
    - UI: an "Eye contact" toggle and a "Look at the lens here" override in the inspector, with a keyboard path and a lock reason. No strength slider.
+
+## As built (experimental)
+
+The first version follows the plan with three changes, each from a run on the test take:
+
+- **No calibration window.** **Run:** the take's first two seconds show no face (the phone is being set down), so a reference from 0.3-1.8 s found nothing and the correction never ran. The reference is the median gaze and head turn over the frames of the take that the project's clips with eye contact show, so clips cut from one take turn the eyes the same way: for a column centred under the lens that is the lens, and natural glances away do not move a median. There is no "look at the lens here" control.
+- **No head-pose compensation term, a fade instead.** **Run:** on 120 s of the take, looking at the lens with ordinary head movement, the eye-in-head angle measured against the eye corners moved 0.15-0.31° per degree of head yaw and the fit explained almost none of its spread (residual 3.9-4.5° against 4.1-4.9°). The correction fades out between 8° and 15° of yaw away from the clip's median instead.
+- **Measurement without a tracked crop.** Each frame is measured on its own (YuNet on a 640 px copy, Face Mesh on a crop averaged 2-4 points a side), so a chunk measures the same whichever chunks ran with it; a 5-frame median follows. **Run** through `nuzky frame` and `nuzky render` on 8 s of the take: frames corrected with no lashes pulled in at 6× zoom; on the export the iris jitter frame to frame stayed at 0.27-0.36 px against 0.30-0.35 px uncorrected, and the eye region's frame-to-frame change was 0.999× the uncorrected one. Measuring took about 2 s per second of video on an Apple M4 Pro.
 
 ## Not verified
 

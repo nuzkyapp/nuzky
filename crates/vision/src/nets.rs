@@ -232,6 +232,18 @@ impl FaceMesh {
 
     /// None when the model does not see a face in the crop after all.
     pub fn landmarks(&mut self, frame: &Frame, face: &Detection, cancel: &AtomicBool) -> Result<Option<Landmarks>> {
+        self.landmarks_sampled(frame, face, 1, cancel)
+    }
+
+    /// As `landmarks`, averaging `taps` × `taps` points of the frame for each pixel of the crop, so a face much
+    /// larger than the crop does not alias into it.
+    pub fn landmarks_sampled(
+        &mut self,
+        frame: &Frame,
+        face: &Detection,
+        taps: usize,
+        cancel: &AtomicBool,
+    ) -> Result<Option<Landmarks>> {
         let [right_eye, left_eye] = [face.points[0], face.points[1]];
         let roll = (left_eye[1] - right_eye[1]).atan2(left_eye[0] - right_eye[0]);
         let (cx, cy) = (face.rect[0] + face.rect[2] / 2.0, face.rect[1] + face.rect[3] / 2.0);
@@ -244,10 +256,18 @@ impl FaceMesh {
         };
         let mut input = Vec::with_capacity(MESH_SIDE * MESH_SIDE * 3);
         let mut rgba = Vec::with_capacity(MESH_SIDE * MESH_SIDE * 4);
+        let taps = taps.max(1);
         for v in 0..MESH_SIDE {
             for u in 0..MESH_SIDE {
-                let [x, y] = to_frame(u as f32 + 0.5, v as f32 + 0.5);
-                let p = frame.sample(x, y);
+                let mut p = [0.0; 3];
+                for j in 0..taps {
+                    for i in 0..taps {
+                        let (du, dv) = ((i as f32 + 0.5) / taps as f32, (j as f32 + 0.5) / taps as f32);
+                        let [x, y] = to_frame(u as f32 + du, v as f32 + dv);
+                        let q = frame.sample(x, y);
+                        p = std::array::from_fn(|c| p[c] + q[c] / (taps * taps) as f32);
+                    }
+                }
                 input.extend(p);
                 rgba.extend(p.map(|c| (c * 255.0).round() as u8));
                 rgba.push(255);
