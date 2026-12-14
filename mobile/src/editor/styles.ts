@@ -51,7 +51,7 @@ export async function addFont(): Promise<string | null> {
   const file = picked.assets?.[0];
   if (picked.canceled || !file) return null;
   try {
-    await call<string[]>('addFont', { path: localPath(file.uri) });
+    await call<string[]>('addFont', { path: localPath(file.uri), name: file.name });
   } catch (e) {
     return message(e);
   }

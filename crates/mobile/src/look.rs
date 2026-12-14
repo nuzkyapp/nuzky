@@ -42,13 +42,13 @@ pub fn fonts() -> Value {
 /// Keeps a font file the user chose beside Nuzky's data, where every renderer made from now on finds it, and gives
 /// the families it holds. The system has no fonts to install on the phone, so a project from the computer in a
 /// font the phone lacks would otherwise draw in Inter.
-pub fn add_font(path: &Path) -> Result<Value> {
+pub fn add_font(path: &Path, name: Option<&str>) -> Result<Value> {
     let data = std::fs::read(path).context("Reading the font")?;
     let families = nuzky_engine::text::families_in(data.clone());
     anyhow::ensure!(!families.is_empty(), "That file isn't a font Nuzky can draw. Choose an OTF or TTF file.");
     let dir = nuzky_session::store::data_dir().join("fonts");
     std::fs::create_dir_all(&dir)?;
-    let name = path.file_name().context("The font has no name")?;
+    let name = name.map(Path::new).and_then(Path::file_name).or(path.file_name()).context("The font has no name")?;
     std::fs::write(dir.join(name), data)?;
     *TEXT.lock().unwrap() = None;
     Ok(json!(families))

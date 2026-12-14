@@ -103,6 +103,7 @@ export default function Editor() {
   const canvasWidth = project?.canvas.width ?? 0;
   const canvasHeight = project?.canvas.height ?? 0;
   const missing = useMemo(() => (project ? missingAsset(project) : null), [project]);
+  const [skipped, setSkipped] = useState<string | null>(null);
 
   const filmstrip = useMemo(() => (project ? filmstripKey(project) : ''), [project]);
 
@@ -518,13 +519,14 @@ export default function Editor() {
         />
       )}
       <PhotosNotice />
-      {missing && !exporting && !exported && !fullScreen && (
+      {missing && missing.path !== skipped && !exporting && !exported && !fullScreen && (
         <Notice
           Icon={FileX}
           title={missing.kind === 'image' ? 'A photo is missing' : 'A video is missing'}
           text={`${fileName(missing.path)} was moved or deleted. Pick the same ${missing.kind === 'image' ? 'photo' : 'video'} again to put the clip back.`}
           action={finding ? 'Finding…' : missing.kind === 'image' ? 'Find photo' : 'Find video'}
           onAction={() => !finding && findVideo(missing)}
+          onClose={() => setSkipped(missing.path)}
         />
       )}
       {stopped === 'failed' && (

@@ -160,7 +160,7 @@ fn call(method: &str, args: &Value) -> Result<Value> {
         "presets" => look::presets(),
         "fonts" => Ok(look::fonts()),
         "addFont" => {
-            let families = look::add_font(Path::new(&text("path")?))?;
+            let families = look::add_font(Path::new(&text("path")?), args["name"].as_str())?;
             if let Some(open) = &app.open {
                 open.preview(nuzky_preview::Msg::Fonts)?;
             }
