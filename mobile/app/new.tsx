@@ -2,7 +2,7 @@ import { Image } from 'expo-image';
 import { Directory, File, Paths } from 'expo-file-system';
 import { Album, Asset, AssetField, MediaType, Query, requestPermissionsAsync, type AssetMetadata } from 'expo-media-library/next';
 import { useRouter } from 'expo-router';
-import { ImageOff, Images, RectangleHorizontal, RectangleVertical, Square, X } from 'lucide-react-native';
+import { ImageOff, Proportions, RectangleHorizontal, RectangleVertical, Square, X } from 'lucide-react-native';
 import { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, FlatList, Linking, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -19,7 +19,7 @@ const FORMATS = [
   { value: '9:16', label: '9:16', Icon: RectangleVertical },
   { value: '16:9', label: '16:9', Icon: RectangleHorizontal },
   { value: '1:1', label: '1:1', Icon: Square },
-  { value: 'original', label: 'Original', Icon: null },
+  { value: 'original', label: 'Original', Icon: Proportions },
 ] as const;
 const PAGE = 90;
 
@@ -107,9 +107,11 @@ export default function NewProject() {
         <Pressable accessibilityRole="button" accessibilityLabel="Close" onPress={() => router.back()} style={styles.close}>
           <X size={18} color={color.fg} />
         </Pressable>
-        <Text style={styles.title}>New project</Text>
+        <Text pointerEvents="none" style={styles.title}>
+          New project
+        </Text>
         <Pressable accessibilityRole="button" accessibilityLabel="Choose an album" onPress={chooseAlbum} style={styles.album}>
-          <Images size={20} color={color.fg} />
+          <Text style={styles.albumLabel}>Albums</Text>
         </Pressable>
       </View>
       <View style={styles.chips}>
@@ -165,7 +167,7 @@ export default function NewProject() {
                   accessibilityState={{ selected: value === format }}
                   onPress={() => setFormat(value)}
                   style={[styles.format, value === format && styles.formatOn]}>
-                  {Icon && <Icon size={16} color={value === format ? color.fg : color.muted} />}
+                  <Icon size={16} color={value === format ? color.fg : color.muted} />
                   <Text style={[styles.formatLabel, value === format && styles.formatLabelOn]}>{label}</Text>
                 </Pressable>
               ))}
@@ -201,9 +203,20 @@ export default function NewProject() {
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: color.bg },
   header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 16, paddingBottom: 12 },
-  album: { width: 36, height: 36, alignItems: 'center', justifyContent: 'center' },
+  album: { minWidth: 36, height: 44, alignItems: 'flex-end', justifyContent: 'center' },
+  albumLabel: { color: color.accent, fontFamily: font.regular, fontSize: 17 },
   close: { width: 36, height: 36, borderRadius: 18, backgroundColor: color.panel, alignItems: 'center', justifyContent: 'center' },
-  title: { color: color.fg, fontFamily: font.semibold, fontSize: 17 },
+  title: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    lineHeight: 44,
+    textAlign: 'center',
+    color: color.fg,
+    fontFamily: font.semibold,
+    fontSize: 17,
+  },
   chips: { flexDirection: 'row', gap: 8, paddingHorizontal: 16, paddingBottom: 10 },
   chip: { height: 30, borderRadius: 15, paddingHorizontal: 14, justifyContent: 'center', backgroundColor: color.panel },
   chipOn: { backgroundColor: color.fg },
