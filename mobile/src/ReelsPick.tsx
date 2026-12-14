@@ -11,7 +11,7 @@ import { aspect } from '../app/(tabs)/index';
 import { cancelFinding, chooseSource, findMoments, openSource, transcribe, useReels } from './reels';
 import { useOnline, useSettings } from './settings';
 import { color, font, time } from './theme';
-import { Button, Progress, Segmented, Toggle, megabytes } from './ui';
+import { Button, Progress, ScreenTitle, Segmented, Toggle, megabytes } from './ui';
 
 /** Reels from a video: the long video, its analysis and the reel settings, from the Reels tab or from Home. */
 export function ReelsPick({ bottom, onBack }: { bottom: number; onBack?: () => void }) {
@@ -100,7 +100,7 @@ export function ReelsPick({ bottom, onBack }: { bottom: number; onBack?: () => v
             <ChevronLeft size={20} color={color.fg} />
           </Pressable>
         )}
-        <Text style={styles.title}>Reels from a video</Text>
+        {onBack ? <Text style={styles.title}>Reels from a video</Text> : <ScreenTitle>Reels</ScreenTitle>}
       </View>
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
         <View style={styles.block}>
@@ -193,7 +193,6 @@ export function ReelsPick({ bottom, onBack }: { bottom: number; onBack?: () => v
                 <Toggle
                   label={label}
                   value={finish[key]}
-                  onColor={color.accentStrong}
                   onChange={(on) => useReels.setState({ finish: { ...finish, [key]: on } })}
                 />
               </View>
@@ -227,10 +226,10 @@ export function ReelsPick({ bottom, onBack }: { bottom: number; onBack?: () => v
           </>
         ) : (
           <Button
-            label="Find moments"
-            disabled={!source || busy || !online || !model}
-            onPress={find}
-            style={!source || busy ? styles.half : null}
+            label={source ? 'Find moments' : 'Choose a video'}
+            disabled={busy || choosing || (!!source && (!online || !model))}
+            onPress={source ? find : choose}
+            style={busy ? styles.half : null}
           />
         )}
       </View>
