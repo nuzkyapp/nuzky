@@ -6,7 +6,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Glass } from '../Glass';
 import type { Job, Project } from '../types';
 import type { Target } from './ExportDone';
-import { color, font, liquidGlass, time } from '../theme';
+import { color, font, gallery, liquidGlass, time } from '../theme';
 
 export const RESOLUTIONS = [
   { label: '720p', side: 720 },
@@ -113,7 +113,7 @@ export function ExportSheet(p: Props) {
         <View style={styles.progressRow}>
           <View style={styles.progress}>
             <View style={[styles.progressFill, { width: `${percent}%` }]} />
-            <Text style={styles.progressLabel}>{p.saving ? 'Saving to Photos' : left ? `Exporting · ${left}` : 'Exporting'}</Text>
+            <Text style={styles.progressLabel}>{p.saving ? `Saving to ${gallery}` : left ? `Exporting · ${left}` : 'Exporting'}</Text>
             <Text style={[styles.progressLabel, { fontFamily: font.bold }]}>{percent}%</Text>
           </View>
           <Pressable disabled={p.saving || !running.id} onPress={p.onCancel} style={styles.cancel}>
@@ -122,7 +122,7 @@ export function ExportSheet(p: Props) {
         </View>
       ) : (
         <Pressable onPress={() => p.onExport()} style={styles.save}>
-          <Text style={styles.progressLabel}>Save to Photos</Text>
+          <Text style={styles.progressLabel}>Save to {gallery}</Text>
         </Pressable>
       )}
       {p.job?.error && !p.job.cancelled && <Text style={styles.error}>{p.job.error}</Text>}

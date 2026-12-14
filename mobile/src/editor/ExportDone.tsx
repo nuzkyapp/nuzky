@@ -9,7 +9,7 @@ import { ActivityIndicator, Image, Linking, Pressable, Share, StyleSheet, Text, 
 
 import { localPath, message, runJob } from '../engine';
 import { useSettings } from '../settings';
-import { color, font, time } from '../theme';
+import { color, font, gallery, time } from '../theme';
 import type { ThumbnailFormat } from '../../../src/lib/types';
 
 /** Where a finished file goes from the Post it row. */
@@ -48,7 +48,7 @@ async function addToPhotos(path: string): Promise<string> {
   return (await Asset.create(encodeURI(`file://${path}`))).id;
 }
 
-const photosError = (e: unknown) => (message(e) === 'PHOTOS' ? 'Allow access to Photos in Settings to save it there.' : message(e));
+const photosError = (e: unknown) => (message(e) === 'PHOTOS' ? `Allow access to ${gallery} in Settings to save it there.` : message(e));
 
 const size = (bytes: number) =>
   bytes >= 1_048_576 ? `${Math.round(bytes / 1_048_576)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`;
@@ -151,7 +151,7 @@ export function ExportDone({ result, cover, recap, top, bottom, onKeepEditing, o
       {current.photo ? (
         <View style={styles.savedLine}>
           <CircleCheck size={18} color={color.ok} />
-          <Text style={styles.savedTitle}>Saved to Photos</Text>
+          <Text style={styles.savedTitle}>Saved to {gallery}</Text>
         </View>
       ) : (
         <Pressable
@@ -162,7 +162,7 @@ export function ExportDone({ result, cover, recap, top, bottom, onKeepEditing, o
           {adding?.tab === tab && !failedAdding ? (
             <ActivityIndicator color={color.fg} />
           ) : (
-            <Text style={styles.addLabel}>Save to Photos</Text>
+            <Text style={styles.addLabel}>Save to {gallery}</Text>
           )}
         </Pressable>
       )}

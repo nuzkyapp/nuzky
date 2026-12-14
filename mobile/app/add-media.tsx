@@ -18,7 +18,7 @@ import {
   type Asset,
 } from '../src/editor/panels/Media';
 import { clipKind, select, useEditor, useLock } from '../src/editor/state';
-import { color, font, time } from '../src/theme';
+import { color, font, gallery, time } from '../src/theme';
 
 export default function AddMedia() {
   const router = useRouter();
@@ -80,7 +80,7 @@ export default function AddMedia() {
         </Pressable>
       </View>
       <View style={styles.sources}>
-        <Source Icon={Images} label="Photos" disabled={busy} onPress={() => fromSource(pickPhotos)} />
+        <Source Icon={Images} label={gallery} disabled={busy} onPress={() => fromSource(pickPhotos)} />
         <Source Icon={Folder} label="Files" disabled={busy} onPress={() => fromSource(pickFiles)} />
       </View>
       <View style={styles.mediaHeader}>

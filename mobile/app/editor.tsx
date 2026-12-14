@@ -39,7 +39,7 @@ import {
 import { Glass } from '../src/Glass';
 import { refreshModels } from '../src/models';
 import { useSettings } from '../src/settings';
-import { color, font, liquidGlass, time } from '../src/theme';
+import { color, font, gallery, liquidGlass, time } from '../src/theme';
 
 const exportsDir = () => new Directory(Paths.cache, 'exports');
 
@@ -563,7 +563,7 @@ export default function Editor() {
         <Notice
           Icon={VideoOff}
           title="Nuzky can't see your photos"
-          text="Allow access to Photos in Settings to save the export there."
+          text={`Allow access to ${gallery} in Settings to save the export there.`}
           action="Open Settings"
           onAction={() => Linking.openSettings()}
         />

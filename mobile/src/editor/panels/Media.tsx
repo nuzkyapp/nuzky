@@ -8,6 +8,7 @@ import { create } from 'zustand';
 
 import { Notice } from '../../components/Notice';
 import { call, edit, localPath, useEngine } from '../../engine';
+import { gallery } from '../../theme';
 import type { Project } from '../../types';
 import { MAIN_TRACK, type Selection } from '../state';
 
@@ -28,7 +29,7 @@ export function PhotosNotice() {
       <Notice
         Icon={ImageOff}
         title="Nuzky can't see your photos"
-        text="Allow access to Photos in Settings to add videos from your library."
+        text={`Allow access to ${gallery} in Settings to add videos from your library.`}
         action="Open Settings"
         onAction={() => {
           close();

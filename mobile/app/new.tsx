@@ -11,7 +11,7 @@ import { showActionSheet } from '../src/ActionSheet';
 import { Notice } from '../src/components/Notice';
 import { createProject, localPath, message, useEngine } from '../src/engine';
 import { Glass } from '../src/Glass';
-import { color, font, liquidGlass, time } from '../src/theme';
+import { color, font, gallery, liquidGlass, time } from '../src/theme';
 import { Button } from '../src/ui';
 
 const FILTERS = ['All', 'Videos', 'Photos'] as const;
@@ -191,7 +191,7 @@ export default function NewProject() {
         <Notice
           Icon={ImageOff}
           title="Nuzky can't see your photos"
-          text="Allow access to Photos in Settings to add videos from your library."
+          text={`Allow access to ${gallery} in Settings to add videos from your library.`}
           action="Open Settings"
           onAction={() => Linking.openSettings()}
         />

@@ -7,6 +7,7 @@ import { send, stop, useAi } from './ai';
 import { projectDuration } from './editor/state';
 import { call, createProject, edit, localPath, message, openProject, startJob, useEngine } from './engine';
 import { useSettings } from './settings';
+import { gallery } from './theme';
 import type { MadeReel, ReelCandidate, ReelFinish } from '../../src/lib/types';
 
 /** What Find moments asks ChatGPT, as the desktop's Find reels asks its agent (`src/lib/reels.ts`). */
@@ -171,7 +172,7 @@ export async function makeReels(): Promise<string | null> {
 /** Exports the reels one after another into Photos, or shares each when saving to Photos is off. */
 export async function exportReels(reels: Reel[], onProgress: (index: number, progress: number) => void): Promise<string | null> {
   const toAlbum = useSettings.getState().saveToAlbum;
-  if (toAlbum && !(await requestPermissionsAsync(true)).granted) return 'Allow Nuzky to add to Photos in Settings, then try again.';
+  if (toAlbum && !(await requestPermissionsAsync(true)).granted) return `Allow Nuzky to add to ${gallery} in Settings, then try again.`;
   const dir = new Directory(Paths.cache, 'exports');
   if (!dir.exists) dir.create({ intermediates: true });
   for (const [index, reel] of reels.entries()) {
