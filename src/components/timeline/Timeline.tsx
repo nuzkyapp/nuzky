@@ -870,12 +870,12 @@ export function Timeline({ height }: { height: number }) {
         </IconButton>
         <RangeInput
           label="Timeline zoom"
-          min={Math.log(MIN_ZOOM)}
-          max={Math.log(600)}
+          min={0}
+          max={Math.log(600 / MIN_ZOOM)}
           step={0.01}
-          value={Math.log(zoom)}
+          value={Math.log(zoom / MIN_ZOOM)}
           valueText={`${Math.round(zoom)} pixels per second`}
-          onChange={(v) => setZoom(Math.exp(v))}
+          onChange={(v) => setZoom(MIN_ZOOM * Math.exp(v))}
           className="w-24"
         />
         <IconButton round label={withKey("Zoom in", "zoomIn")} onClick={() => setZoom(zoom * 1.3)}>
