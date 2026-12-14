@@ -430,24 +430,24 @@ function StyleTiles({
     <SideRow>
       {(reveal) =>
         tiles.map(({ preset, label }, i) => {
-        const on = preset.name === current;
-        return (
-          <Pressable
-            key={preset.name}
-            accessibilityRole="radio"
-            accessibilityLabel={label}
-            accessibilityState={{ selected: on }}
-            onPress={() => onPick(preset)}
-            onLayout={on ? reveal : undefined}
-            style={styles.tile}>
-            <View style={[styles.swatch, on && styles.swatchOn]}>
-              {samples[i] && <Image source={{ uri: samples[i] }} cachePolicy="none" contentFit="contain" style={styles.sample} />}
-            </View>
-            <Text numberOfLines={1} style={[styles.tileLabel, on && { color: color.fg }]}>
-              {label}
-            </Text>
-          </Pressable>
-        );
+          const on = preset.name === current;
+          return (
+            <Pressable
+              key={preset.name}
+              accessibilityRole="radio"
+              accessibilityLabel={label}
+              accessibilityState={{ selected: on }}
+              onPress={() => onPick(preset)}
+              onLayout={on ? reveal : undefined}
+              style={styles.tile}>
+              <View style={[styles.swatch, on && styles.swatchOn]}>
+                {samples[i] && <Image source={{ uri: samples[i] }} cachePolicy="none" contentFit="contain" style={styles.sample} />}
+              </View>
+              <Text numberOfLines={1} style={[styles.tileLabel, on && { color: color.fg }]}>
+                {label}
+              </Text>
+            </Pressable>
+          );
         })
       }
     </SideRow>

@@ -282,7 +282,15 @@ const styles = StyleSheet.create({
   savedLine: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   savedTitle: { color: color.fg, fontFamily: font.semibold, fontSize: 17 },
   savedMeta: { color: color.muted, fontFamily: font.regular, fontSize: 12, textAlign: 'center', paddingHorizontal: 16 },
-  add: { height: 36, minWidth: 150, paddingHorizontal: 18, borderRadius: 18, backgroundColor: color.raised, alignItems: 'center', justifyContent: 'center' },
+  add: {
+    height: 36,
+    minWidth: 150,
+    paddingHorizontal: 18,
+    borderRadius: 18,
+    backgroundColor: color.raised,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   addLabel: { color: color.fg, fontFamily: font.semibold, fontSize: 15 },
   addError: { color: color.danger },
   panel: {

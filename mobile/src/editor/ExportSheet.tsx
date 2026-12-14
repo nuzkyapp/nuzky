@@ -82,7 +82,13 @@ export function ExportSheet(p: Props) {
             {time(p.durationUs)} · {format(p.project)}
           </Text>
         </View>
-        <Pressable accessibilityRole="button" accessibilityLabel="Close" hitSlop={6} disabled={!!running} onPress={p.onClose} style={[styles.close, running && { opacity: 0.4 }]}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Close"
+          hitSlop={6}
+          disabled={!!running}
+          onPress={p.onClose}
+          style={[styles.close, running && { opacity: 0.4 }]}>
           <X size={16} color={color.fg} />
         </Pressable>
       </View>
