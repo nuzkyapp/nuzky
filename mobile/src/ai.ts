@@ -10,6 +10,9 @@ export type ChatGptStatus =
   | { state: 'signedOut'; email: string | null; notice: 'ended' | 'notRevoked' | null }
   | { state: 'signedIn'; email: string | null; plan: boolean };
 
+/** Whether an Anthropic API key is kept in the keychain, with its last characters; never the key. */
+export type ClaudeStatus = { key: boolean; hint: string | null };
+
 export type AiModel = { slug: string; displayName: string; efforts: string[]; defaultEffort: string | null };
 
 export type Step = { id: string; title: string; detail: string | null; status: 'running' | 'done' | 'failed' | 'stopped' };
@@ -24,16 +27,17 @@ export type ChatItem =
 
 type AiState = {
   status: ChatGptStatus | null;
+  claude: ClaudeStatus | null;
   models: AiModel[] | null;
   modelsError: string | null;
   items: ChatItem[];
-  /** The message ChatGPT works on, by the id the panel gave it. */
+  /** The message the AI works on, by the id the panel gave it. */
   turn: string | null;
   /** The project the conversation is about. */
   epoch: string | null;
 };
 
-export const useAi = create<AiState>(() => ({ status: null, models: null, modelsError: null, items: [], turn: null, epoch: null }));
+export const useAi = create<AiState>(() => ({ status: null, claude: null, models: null, modelsError: null, items: [], turn: null, epoch: null }));
 
 const set = useAi.setState;
 
@@ -42,8 +46,39 @@ export { AI_EDITING } from './editor/state';
 export const signedIn = (status: ChatGptStatus | null) => status?.state === 'signedIn';
 export const planReady = (status: ChatGptStatus | null) => status?.state === 'signedIn' && status.plan;
 
+export const isClaude = (model: string | null) => !!model?.startsWith('claude-');
+export const CLAUDE_DEFAULT = 'claude-opus-5-5';
+
+/** Whether AI can edit: a Claude key is kept or ChatGPT lets Nuzky use the plan. */
+export const aiReady = (s: Pick<AiState, 'status' | 'claude'>) => !!s.claude?.key || planReady(s.status);
+
+/** Who edits with the chosen model, for the AI panel's header. */
+export const providerName = (model: string | null) => (isClaude(model) ? 'Claude' : 'ChatGPT');
+
 export async function loadStatus(renew = false) {
-  set({ status: await call<ChatGptStatus>('chatgptStatus', { renew }) });
+  const [status, claude] = await Promise.all([
+    call<ChatGptStatus>('chatgptStatus', { renew }),
+    call<ClaudeStatus>('claudeStatus').catch(() => null),
+  ]);
+  set({ status, claude });
+}
+
+/** Keeps the key once Anthropic accepts it and edits with Claude from then on; resolves with why it did not work, or null. */
+export async function setClaudeKey(key: string): Promise<string | null> {
+  try {
+    set({ claude: await call<ClaudeStatus>('claudeSetKey', { key }), models: null });
+  } catch (e) {
+    return message(e);
+  }
+  setSettings({ aiModel: CLAUDE_DEFAULT });
+  await loadModels();
+  return null;
+}
+
+export async function forgetClaudeKey() {
+  if (useAi.getState().turn) await stop();
+  set({ claude: await call<ClaudeStatus>('claudeForget'), models: null });
+  await loadModels();
 }
 
 /** Signs in on OpenAI's page inside the app; resolves with why it did not work, or null. */
@@ -51,6 +86,7 @@ export async function signIn(anotherAccount = false): Promise<string | null> {
   const job = await runJob('chatgptSignIn', { anotherAccount });
   if (job.error) return job.cancelled || job.error.startsWith('CANCELLED') ? null : message(job.error);
   set({ status: job.result, models: null });
+  if (isClaude(useSettings.getState().aiModel)) setSettings({ aiModel: null });
   loadModels().catch(() => {});
   return null;
 }
@@ -64,7 +100,9 @@ export async function loadModels() {
   try {
     const models = await call<AiModel[]>('aiModels');
     set({ models, modelsError: null });
-    if (!models.some((m) => m.slug === useSettings.getState().aiModel)) setSettings({ aiModel: models[0]?.slug ?? null });
+    const chosen = useSettings.getState().aiModel;
+    if (!models.some((m) => m.slug === chosen))
+      setSettings({ aiModel: (models.find((m) => isClaude(m.slug) === isClaude(chosen)) ?? models[0])?.slug ?? null });
   } catch (e) {
     set({ modelsError: message(e) });
   }
@@ -99,7 +137,7 @@ export async function send(text: string, about: AiAbout = 'project') {
   }
 }
 
-/** ChatGPT works through a project's tools, so talking about the style opens the newest project behind the page. */
+/** The AI works through a project's tools, so talking about the style opens the newest project behind the page. */
 async function openForStyle() {
   try {
     await loadProjects();
@@ -124,7 +162,7 @@ export async function stop() {
   await call('aiStop', { turn });
 }
 
-/** Ends the message with an error; one ChatGPT never answered goes back to the field as Try again. */
+/** Ends the message with an error; one the AI never answered goes back to the field as Try again. */
 function fail(text: string, unanswered: boolean) {
   const items = useAi.getState().items.map(stopSteps('failed'));
   const last = items.at(-1);

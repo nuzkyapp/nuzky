@@ -5,7 +5,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, Alert, Image, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
-import { loadModels, loadStatus, planReady, signIn, useAi } from './ai';
+import { aiReady, loadModels, loadStatus, useAi } from './ai';
 import { call, latestJob, message, useEngine } from './engine';
 import { aspect } from '../app/(tabs)/index';
 import { cancelFinding, chooseSource, findMoments, openSource, transcribe, useReels } from './reels';
@@ -25,8 +25,8 @@ export function ReelsPick({ bottom, onBack }: { bottom: number; onBack?: () => v
   const model = useSettings((s) => s.aiModel);
   const [thumb, setThumb] = useState<string | null>(null);
   const [choosing, setChoosing] = useState(false);
-  const [signingIn, setSigningIn] = useState(false);
-  const ready = planReady(status);
+  const claude = useAi((s) => s.claude);
+  const ready = aiReady({ status, claude });
   const hasModels = models !== null;
 
   useFocusEffect(
@@ -88,13 +88,6 @@ export function ReelsPick({ bottom, onBack }: { bottom: number; onBack?: () => v
   const find = async () => {
     const found = await run(findMoments, 'No moments found');
     if (found && useEngine.getState().snapshot?.project.reelCandidates?.length) router.push('/reels-moments');
-  };
-
-  const startSignIn = async () => {
-    setSigningIn(true);
-    const why = await signIn(status?.state === 'signedIn').catch((e) => String(e));
-    setSigningIn(false);
-    if (why) Alert.alert("Signing in didn't work", why);
   };
 
   const busy = phase !== 'idle';
@@ -228,11 +221,9 @@ export function ReelsPick({ bottom, onBack }: { bottom: number; onBack?: () => v
         {status && !ready ? (
           <>
             <Text style={styles.signInText}>
-              {status.state === 'signedIn'
-                ? "ChatGPT hasn't allowed Nuzky to use your plan yet. Sign in again and allow it."
-                : 'Finding moments runs on your ChatGPT plan. Sign in to use it.'}
+              AI finds the moments, with Claude or ChatGPT.
             </Text>
-            <Button kind="white" Icon={Sparkles} label="Continue with ChatGPT" disabled={signingIn || !online} onPress={startSignIn} />
+            <Button kind="white" Icon={Sparkles} label="Set up AI" disabled={!online} onPress={() => router.push('/ai-picker')} />
           </>
         ) : (
           <Button

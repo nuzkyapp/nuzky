@@ -3934,6 +3934,7 @@ dependencies = [
  "nuzky-chatgpt",
  "nuzky-engine",
  "nuzky-mcp",
+ "nuzky-oauth",
  "nuzky-preview",
  "nuzky-session",
  "nuzky-vision",

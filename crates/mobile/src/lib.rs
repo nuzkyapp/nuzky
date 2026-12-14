@@ -98,6 +98,9 @@ fn call(method: &str, args: &Value) -> Result<Value> {
         "chatgptStatus" => return ai::status(args["renew"].as_bool().unwrap_or(false)),
         "chatgptSignIn" => return ai::sign_in(args["anotherAccount"].as_bool().unwrap_or(false)),
         "chatgptSignOut" => return ai::sign_out(),
+        "claudeStatus" => return ai::claude_status(),
+        "claudeSetKey" => return ai::claude_set_key(&text("key")?),
+        "claudeForget" => return ai::claude_forget(),
         "probe" => return Ok(media::probe(serde_json::from_value(args["paths"].clone())?)),
         "stopSound" => {
             media::stop_preview();

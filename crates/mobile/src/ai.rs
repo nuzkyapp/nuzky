@@ -1,15 +1,17 @@
-//! The AI panel on the phone: ChatGPT on the user's plan, signed in with `crates/chatgpt`, editing the open project
-//! with Nuzky's tools in the engine, as the desktop's AI panel runs it (`src-tauri/src/agent_panel.rs`). Its turns
-//! stream to the shell as `agent` events; the shell gets the account's status, never a token.
+//! The AI panel on the phone: Claude on the user's Anthropic API key, or ChatGPT on the user's plan, signed in with
+//! `crates/chatgpt`, editing the open project with Nuzky's tools in the engine, as the desktop's AI panel runs it
+//! (`src-tauri/src/agent_panel.rs`). Its turns stream to the shell as `agent` events; the shell gets the status, never a
+//! token or the key once it is kept in the keychain.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
 
 use anyhow::{Context, Result};
-use nuzky_agent::{AgentEvent, ChatGptRequest, Message, Tools, Turn};
+use nuzky_agent::{ANTHROPIC_API, AgentEvent, ChatGptRequest, ClaudeRequest, Message, Tools, Turn, check_claude_key};
 use nuzky_chatgpt::ChatGpt;
 use nuzky_engine::edit::new_id;
 use nuzky_mcp::{Access, Backend, Client};
+use nuzky_oauth::{Entry, Vault};
 use nuzky_session::host::Host;
 use serde_json::{Value, json};
 
@@ -60,8 +62,56 @@ pub fn sign_out() -> Result<Value> {
     Ok(serde_json::to_value(chatgpt().sign_out()?)?)
 }
 
+/// The user's Anthropic API key in the keychain.
+const CLAUDE_KEY: Entry = Entry { name: "Claude", host_id: "api key" };
+
+/// Claude's models the panel offers, each with the efforts it takes; medium suits editing with many tool calls.
+const CLAUDE_MODELS: [(&str, &str); 2] = [("claude-opus-5-5", "Claude Opus 5.5"), ("claude-sonnet-5-5", "Claude Sonnet 5.5")];
+
+fn claude_key() -> Result<Option<String>> {
+    Vault::Keychain.load(CLAUDE_KEY)
+}
+
+/// Whether a key is kept, with its last characters so the user can tell which one.
+pub fn claude_status() -> Result<Value> {
+    let key = claude_key()?;
+    let hint = key.as_deref().map(|key| format!("…{}", &key[key.len().saturating_sub(4)..]));
+    Ok(json!({ "key": key.is_some(), "hint": hint }))
+}
+
+/// Keeps a key once Anthropic accepts it.
+pub fn claude_set_key(key: &str) -> Result<Value> {
+    let key = key.trim();
+    anyhow::ensure!(key.starts_with("sk-ant-") && key.is_ascii(), "That isn't an Anthropic API key. It starts with sk-ant-.");
+    check_claude_key(ANTHROPIC_API, key).map_err(anyhow::Error::msg)?;
+    Vault::Keychain.save(CLAUDE_KEY, &key)?;
+    claude_status()
+}
+
+pub fn claude_forget() -> Result<Value> {
+    stop_all();
+    Vault::Keychain.delete(CLAUDE_KEY)?;
+    claude_status()
+}
+
+/// Claude's models when a key is kept, then ChatGPT's when signed in.
 pub fn models() -> Result<Value> {
-    Ok(serde_json::to_value(chatgpt().models()?)?)
+    let mut list: Vec<Value> = Vec::new();
+    if claude_key()?.is_some() {
+        list.extend(CLAUDE_MODELS.iter().map(|(slug, name)| {
+            json!({ "slug": slug, "displayName": name, "efforts": ["low", "medium", "high", "xhigh"], "defaultEffort": "medium" })
+        }));
+    }
+    match chatgpt().models() {
+        Ok(models) => list.extend(serde_json::to_value(models)?.as_array().cloned().unwrap_or_default()),
+        Err(error) if list.is_empty() => return Err(error),
+        Err(_) => {}
+    }
+    Ok(Value::from(list))
+}
+
+fn is_claude(model: &str) -> bool {
+    model.starts_with("claude-")
 }
 
 /// Nuzky's tools for ChatGPT: a client of the project's session like a client of the MCP bridge.
@@ -118,8 +168,16 @@ pub fn send(host: &Arc<Host>, path: &Path, send: Send) -> Result<Value> {
         return Ok(Value::Null);
     }
     if panel.model.as_deref() != Some(send.model.as_str()) {
-        // ChatGPT's reasoning goes back only to the model that wrote it.
-        panel.history.lock().unwrap().retain(|item| item["type"] != "reasoning");
+        let mut history = panel.history.lock().unwrap();
+        if panel.model.as_deref().is_some_and(|model| is_claude(model) != is_claude(&send.model)) {
+            // Claude and ChatGPT keep a conversation in different shapes.
+            history.clear();
+        } else {
+            // ChatGPT's reasoning goes back only to the model that wrote it; the Messages API drops what a model
+            // cannot read by itself.
+            history.retain(|item| item["type"] != "reasoning");
+        }
+        drop(history);
         panel.model = Some(send.model.clone());
     }
     let mut tools = nuzky_mcp::tool_list()?;
@@ -127,31 +185,49 @@ pub fn send(host: &Arc<Host>, path: &Path, send: Send) -> Result<Value> {
         list.retain(|tool| !LEFT_OUT.contains(&tool["name"].as_str().unwrap_or_default()));
     }
     let client = Client { id: panel.owner.clone(), access: Access::Write };
-    let request = ChatGptRequest {
-        api: chatgpt().api().to_owned(),
-        model: send.model,
-        effort: send.effort,
-        guide: nuzky_mcp::instructions(),
-        tools,
-        prompt: Message { text: prompt(&send.text, send.playhead_us, &send.selection, send.style), images: Vec::new() },
-        history: panel.history.clone(),
-        token: Arc::new(|renew| chatgpt().access_token(renew)),
-        run: Arc::new(InApp(Backend::shared(host.clone(), path, client)?)),
-    };
     let turn = send.turn.clone();
-    let started = Turn::chatgpt(request, move |event| {
+    let emit = move |event: AgentEvent| {
         if matches!(event, AgentEvent::Session { .. }) {
             return;
         }
         let mut value = serde_json::to_value(&event).unwrap_or_default();
         value["turn"] = json!(turn);
         emit("agent", &value, &[]);
-    })?;
-    panel.active = Some((send.turn, started));
+    };
+    let prompt = Message { text: prompt(&send.text, send.playhead_us, &send.selection, send.style), images: Vec::new() };
+    let run: Arc<dyn Tools> = Arc::new(InApp(Backend::shared(host.clone(), path, client)?));
+    if is_claude(&send.model) {
+        let key = claude_key()?.context("NOT_SIGNED_IN: Add your Anthropic API key in Settings, AI for editing.")?;
+        let request = ClaudeRequest {
+            api: ANTHROPIC_API.to_owned(),
+            key,
+            model: send.model,
+            effort: send.effort,
+            guide: nuzky_mcp::instructions(),
+            tools,
+            prompt,
+            history: panel.history.clone(),
+            run,
+        };
+        panel.active = Some((send.turn, Turn::claude_api(request, emit)?));
+        return Ok(Value::Null);
+    }
+    let request = ChatGptRequest {
+        api: chatgpt().api().to_owned(),
+        model: send.model,
+        effort: send.effort,
+        guide: nuzky_mcp::instructions(),
+        tools,
+        prompt,
+        history: panel.history.clone(),
+        token: Arc::new(|renew| chatgpt().access_token(renew)),
+        run,
+    };
+    panel.active = Some((send.turn, Turn::chatgpt(request, emit)?));
     Ok(Value::Null)
 }
 
-/// The message as ChatGPT gets it: the user's words, then where the playhead was and what was selected.
+/// The message as the AI gets it: the user's words, then where the playhead was and what was selected.
 fn prompt(text: &str, playhead_us: Option<i64>, selection: &[String], style: bool) -> String {
     let mut lines = Vec::new();
     if style {

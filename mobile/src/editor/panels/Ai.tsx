@@ -3,7 +3,6 @@ import { ArrowUp, ChevronDown, CircleCheck, CircleSlash, CircleX, Sparkles, Squa
 import { useEffect, useRef, useState, type ComponentRef, type ReactNode } from 'react';
 import {
   ActivityIndicator,
-  Alert,
   Keyboard,
   Pressable,
   ScrollView,
@@ -18,11 +17,11 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   choose,
   followProject,
+  aiReady,
   loadModels,
   loadStatus,
-  planReady,
+  providerName,
   send,
-  signIn,
   stop,
   useAi,
   type AiAbout,
@@ -86,6 +85,7 @@ export function AiPanel({ about = 'project', onClose, header }: { about?: AiAbou
   const { online } = useOnline();
   const epoch = useEngine((s) => s.snapshot?.sessionEpoch ?? null);
   const status = useAi((s) => s.status);
+  const claude = useAi((s) => s.claude);
   const items = useAi((s) => s.items);
   const turn = useAi((s) => s.turn);
   const models = useAi((s) => s.models);
@@ -97,9 +97,8 @@ export function AiPanel({ about = 'project', onClose, header }: { about?: AiAbou
       .at(-1),
   );
   const [draft, setDraft] = useState('');
-  const [signingIn, setSigningIn] = useState(false);
   const thread = useRef<ComponentRef<typeof ScrollView>>(null);
-  const ready = planReady(status);
+  const ready = aiReady({ status, claude });
   const hasModels = models !== null;
 
   useEffect(() => followProject(epoch), [epoch]);
@@ -111,13 +110,6 @@ export function AiPanel({ about = 'project', onClose, header }: { about?: AiAbou
   }, [ready, online, hasModels]);
 
   const height = keyboard ? Math.min(fullHeight, window.height - keyboard - insets.top - 24) : fullHeight;
-
-  const startSignIn = async () => {
-    setSigningIn(true);
-    const why = await signIn(status?.state === 'signedIn').catch((e) => String(e));
-    setSigningIn(false);
-    if (why) Alert.alert("Signing in didn't work", why);
-  };
 
   const submit = () => {
     const text = draft.trim();
@@ -138,7 +130,7 @@ export function AiPanel({ about = 'project', onClose, header }: { about?: AiAbou
             accessibilityLabel="Choose who edits"
             onPress={() => router.push('/ai-picker')}
             style={[styles.picker, !online && styles.dim]}>
-            <Text style={styles.pickerLabel}>ChatGPT</Text>
+            <Text style={styles.pickerLabel}>{ready ? providerName(model) : 'Set up'}</Text>
             <ChevronDown size={12} color={color.muted} />
           </Pressable>
           <Pressable
@@ -166,15 +158,15 @@ export function AiPanel({ about = 'project', onClose, header }: { about?: AiAbou
           {!ready && status && (
             <View style={styles.signIn}>
               <Text style={styles.agentText}>
-                {status.state === 'signedIn'
-                  ? "ChatGPT hasn't allowed Nuzky to use your plan yet. Sign in again and allow it."
-                  : status.notice === 'ended'
-                    ? 'Your ChatGPT sign-in ended. Sign in again to edit with AI.'
+                {status.state === 'signedIn' && !status.plan
+                  ? "ChatGPT hasn't allowed Nuzky to use your plan yet. Sign in again and allow it, or edit with Claude."
+                  : status.state === 'signedOut' && status.notice === 'ended'
+                    ? 'Your ChatGPT sign-in ended. Sign in again, or edit with Claude.'
                     : about === 'style'
-                      ? 'Talk your style through with AI on your ChatGPT plan. It changes how it edits every video.'
-                      : 'Tell AI what to change in your own words. It edits this video on your ChatGPT plan.'}
+                      ? 'Talk your style through with AI. It changes how it edits every video.'
+                      : 'Tell AI what to change in your own words. It edits this video with Claude or ChatGPT.'}
               </Text>
-              <Button kind="white" Icon={Sparkles} label="Continue with ChatGPT" disabled={signingIn} onPress={startSignIn} />
+              <Button kind="white" Icon={Sparkles} label="Set up AI" onPress={() => router.push('/ai-picker')} />
             </View>
           )}
           {ready && modelsError && !models && (

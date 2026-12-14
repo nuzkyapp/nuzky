@@ -45,19 +45,20 @@ export default function Root() {
         <Stack.Screen name="add-media" options={sheet(0.72)} />
         <Stack.Screen name="sounds" options={sheet(0.78)} />
         <Stack.Screen name="reels-review" options={{ gestureEnabled: false }} />
-        <Stack.Screen
-          name="ai-picker"
-          options={{
-            presentation: 'formSheet',
-            sheetAllowedDetents: 'fitToContents',
-            sheetGrabberVisible: true,
-            contentStyle: { backgroundColor: liquidGlass ? 'transparent' : color.panel },
-          }}
-        />
+        <Stack.Screen name="ai-picker" options={fitted} />
+        <Stack.Screen name="claude-key" options={fitted} />
       </Stack>
     </>
   );
 }
+
+/** A short sheet as tall as what it holds. */
+const fitted: NativeStackNavigationOptions = {
+  presentation: 'formSheet',
+  sheetAllowedDetents: 'fitToContents',
+  sheetGrabberVisible: true,
+  contentStyle: { backgroundColor: liquidGlass ? 'transparent' : color.panel },
+};
 
 /** A library over the editor: the system sheet, glass on iOS 26 and the solid panel before it. */
 const sheet = (height: number): NativeStackNavigationOptions => ({
