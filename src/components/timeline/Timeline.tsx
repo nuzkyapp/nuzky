@@ -749,9 +749,6 @@ export function Timeline({ height }: { height: number }) {
             <IconButton round label={locked ? lockedLabel("Split") : splitBlocked ? `Split: ${splitBlocked}` : withKey("Split at playhead", "split")} disabled={locked || !!splitBlocked} onClick={splitAtPlayhead}>
               <Scissors size={16} />
             </IconButton>
-            <IconButton round label={locked ? lockedLabel("Freeze frame") : freezeBlocked ? `Freeze frame: ${freezeBlocked}` : withKey("Freeze frame", "freeze")} disabled={locked || !!freezeBlocked} onClick={() => void freezeAtPlayhead()}>
-              <Snowflake size={16} />
-            </IconButton>
             <IconButton
               round
               label={locked ? lockedLabel("Delete left") : splitBlocked ? `Delete left: ${splitBlocked}` : withKey("Delete left of playhead", "deleteLeft")}
@@ -772,6 +769,9 @@ export function Timeline({ height }: { height: number }) {
               <Trash2 size={16} />
             </IconButton>
             <span aria-hidden className="mx-1 h-4 w-px bg-white/[.12]" />
+            <IconButton round label={locked ? lockedLabel("Freeze frame") : freezeBlocked ? `Freeze frame: ${freezeBlocked}` : withKey("Freeze frame", "freeze")} disabled={locked || !!freezeBlocked} onClick={() => void freezeAtPlayhead()}>
+              <Snowflake size={16} />
+            </IconButton>
             <IconButton
               round
               label={locked ? lockedLabel("Duplicate") : selection.length ? withKey("Duplicate", "duplicate") : "Duplicate: select a clip first"}
