@@ -751,7 +751,7 @@ export function displayTracks(project: Project): Track[] {
 export const MAIN_TRACK = "main";
 
 /** The widest zoom, in pixels per second: a two-hour video still fits the timeline. */
-export const MIN_ZOOM = 0.2;
+export const MIN_ZOOM = 0.1;
 
 export function isCaptionTrack(track: Track) {
   return track.kind === "text" && track.name === "Captions";

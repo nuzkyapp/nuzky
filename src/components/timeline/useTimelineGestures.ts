@@ -24,6 +24,8 @@ export interface Drag {
   mode: Mode;
   startX: number;
   startY: number;
+  /** The lanes' scroll when the press began, so the timeline scrolling under a drag moves it with the pointer. */
+  startScroll: number;
   moved: boolean;
   toggle: boolean;
   dxUs: number;
@@ -125,8 +127,10 @@ export function dragResult(d: Drag, minUs: number): { startUs: number; durationU
   if (d.mode === "trimL") {
     // The left edge stops where the source starts, at this clip's speed.
     const lower = d.minLeftUs ?? (d.sourceInUs !== null ? Math.ceil(-d.sourceInUs / d.speed) : -clip.startUs);
-    const delta = Math.min(Math.max(d.dxUs, lower, d.floorUs - clip.startUs), clip.durationUs - minUs);
-    const sourceInUs = d.sourceInUs !== null ? Math.max(0, d.sourceInUs + Math.round(delta * d.speed)) : undefined;
+    const floor = d.floorUs - clip.startUs;
+    const delta = Math.min(Math.max(d.dxUs, lower, floor), clip.durationUs - minUs);
+    const shift = d.floorUs > 0 && delta === floor ? Math.ceil(delta * d.speed) : Math.round(delta * d.speed);
+    const sourceInUs = d.sourceInUs !== null ? Math.max(0, d.sourceInUs + shift) : undefined;
     return { startUs: clip.startUs + delta, durationUs: clip.durationUs - delta, sourceInUs };
   }
   const dur = Math.max(minUs, Math.min(clip.durationUs + d.dxUs, d.maxDurUs ?? Infinity, d.ceilUs - clip.startUs));
@@ -174,11 +178,12 @@ function trackAboveGap(project: Project, rects: (readonly [string, DOMRect])[], 
 }
 
 /** Scrolls the lanes on while the pointer is within 24 px of their edges, faster nearer the edge; true when they moved. */
-function edgeScroll(el: HTMLElement, x: number, y: number, lanesAt: { left: number; top: number }, vertical: boolean) {
+function edgeScroll(el: HTMLElement, x: number, y: number, lanesAt: { left: number; top: number }, vertical: boolean, maxLeft = Infinity) {
   const r = el.getBoundingClientRect();
   const speed = (d: number) => (d < 24 ? Math.ceil((24 - Math.max(0, d)) / 2) : 0);
   const [left, top] = [el.scrollLeft, el.scrollTop];
-  el.scrollLeft += speed(r.left + el.clientWidth - x) - speed(x - r.left - lanesAt.left);
+  const dx = speed(r.left + el.clientWidth - x) - speed(x - r.left - lanesAt.left);
+  el.scrollLeft = dx > 0 ? Math.max(left, Math.min(left + dx, maxLeft)) : left + dx;
   if (vertical) el.scrollTop += speed(r.top + el.clientHeight - y) - speed(y - r.top - lanesAt.top);
   return el.scrollLeft !== left || el.scrollTop !== top;
 }
@@ -226,10 +231,9 @@ export function useTimelineGestures({
   const step = useCallback(
     (d: Drag, e: globalThis.PointerEvent, kind: Track["kind"]): Drag | null => {
       const { project, zoom, snapping } = live.current;
-      const x = e.clientX + (scroller.current?.scrollLeft ?? 0);
-      const moved = d.moved || Math.hypot(x - d.startX, e.clientY - d.startY) > 3;
+      const moved = d.moved || Math.hypot(e.clientX - d.startX, e.clientY - d.startY) > 3;
       if (!moved || !project) return null;
-      let dxUs = ((x - d.startX) / zoom) * US;
+      let dxUs = ((e.clientX - d.startX + (scroller.current?.scrollLeft ?? 0) - d.startScroll) / zoom) * US;
       if (isFade(d.mode)) return { ...d, moved: true, dxUs: Math.round(dxUs) };
       let snapUs: number | null = null;
       const thr = (SNAP_PX / zoom) * US;
@@ -380,7 +384,8 @@ export function useTimelineGestures({
       // While the AI edits, pressing a clip only selects it.
       const locked = !!useEditor.getState().aiRun;
       const el = scroller.current;
-      let d: Drag = { clip, trackId: track.id, mode, startX: e.clientX + (el?.scrollLeft ?? 0), startY: e.clientY, moved: false, toggle: e.shiftKey || (MAC ? e.metaKey : e.ctrlKey), dxUs: 0, target: undefined, snapUs: null, candidates, maxDurUs, minLeftUs, floorUs, ceilUs, sourceInUs, speed: media?.speed ?? 1, fadeUs: (mode === "fadeIn" ? media?.fadeInUs : media?.fadeOutUs) ?? 0, maxFadeUs: maxFadeUs(clip.durationUs), group, block };
+      const maxLeft = el ? el.scrollWidth - el.clientWidth : 0;
+      let d: Drag = { clip, trackId: track.id, mode, startX: e.clientX, startY: e.clientY, startScroll: el?.scrollLeft ?? 0, moved: false, toggle: e.shiftKey || (MAC ? e.metaKey : e.ctrlKey), dxUs: 0, target: undefined, snapUs: null, candidates, maxDurUs, minLeftUs, floorUs, ceilUs, sourceInUs, speed: media?.speed ?? 1, fadeUs: (mode === "fadeIn" ? media?.fadeInUs : media?.fadeOutUs) ?? 0, maxFadeUs: maxFadeUs(clip.durationUs), group, block };
       setDrag(d);
 
       // Pointer moves are handled once per display frame: a fast mouse sends several per frame, and each
@@ -411,7 +416,7 @@ export function useTimelineGestures({
           setDrag((d = next));
           showEdge();
         }
-        if (scroll && el && d.moved && !isFade(d.mode) && edgeScroll(el, latest.clientX, latest.clientY, lanesAt, d.mode === "move")) follow();
+        if (scroll && el && d.moved && !isFade(d.mode) && edgeScroll(el, latest.clientX, latest.clientY, lanesAt, d.mode === "move", maxLeft)) follow();
       };
       const follow = () => (frame ||= requestAnimationFrame(() => apply(true)));
       const end = (commit: boolean) => {

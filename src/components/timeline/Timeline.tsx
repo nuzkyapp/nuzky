@@ -568,7 +568,8 @@ export function Timeline({ height }: { height: number }) {
     const el = scroller.current;
     if (!el || !before || !project || before === project || agentHeld || useEditor.getState().aiRun) return;
     const trackOf = (p: Project, id: string) => findClip(p, id)?.track.id;
-    const id = snap0?.select.find((id) => trackOf(project, id) && trackOf(project, id) !== trackOf(before, id));
+    const placedIds = snap0?.select.length ? snap0.select : useEditor.getState().selection;
+    const id = placedIds.find((id) => trackOf(project, id) && trackOf(project, id) !== trackOf(before, id));
     const clip = id && el.querySelector<HTMLElement>(`[data-clip-id="${id}"]`);
     if (!clip) return;
     const view = el.getBoundingClientRect();

@@ -2,7 +2,7 @@
 timeline; music added with + while the playhead stands at the video's end starts at its start, on a track of its own
 that scrolls into view; a sound dragged below the last track shows its ghost there and the timeline scrolls down to
 make room; a clip dragged to the edge of the timeline scrolls it on; a trimmed edge stops at the clip beside it
-instead of failing; a short clip moves from its middle; and Fit shows a long video whole."""
+instead of failing; a short clip moves from its middle; and Fit shows a two-hour video whole."""
 import subprocess, time as clock
 
 from PIL import Image
@@ -45,12 +45,12 @@ def in_view(r, clip_id):
 
 @flow('timeline-papercuts', 'The main track stays put when the first clip lands; music added at the video\'s end starts at '
       'its start on its own track, in view; a sound dragged below the last track shows its ghost there; dragging to the edge '
-      'scrolls the timeline; a trim stops at its neighbour; a short clip moves from its middle; Fit shows a long video')
+      'scrolls the timeline; a trim stops at its neighbour; a short clip moves from its middle; Fit shows a two-hour video')
 def timeline_papercuts(r):
     whoosh_wav = r.work / 'whoosh.wav'
     long_mp4 = r.work / 'long.mp4'
     subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'sine=frequency=880:duration=1.5', str(whoosh_wav)], check=True)
-    subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=320x180:r=5:d=600', '-c:v', 'libx264',
+    subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=320x180:r=1:d=7200', '-c:v', 'libx264',
                     '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', str(long_mp4)], check=True)
     Image.new('RGB', (1280, 720), (230, 30, 30)).save(r.work / 'red.png')
     r.import_media(FIXTURES / 'talk.mp4', FIXTURES / 'wide.mp4', FIXTURES / 'music.mp3', whoosh_wav, r.work / 'red.png', long_mp4)
@@ -78,7 +78,7 @@ def timeline_papercuts(r):
     r.s.run(ADD, 'whoosh.wav')
     wait(lambda: len(audio()) == 1, 10)
     whoosh = audio()[0]['clips'][0]
-    r.seek(10**9)
+    r.seek(10**11)
     end = r.s.run('return window.__nuzky.store.getState().timeUs')
     r.s.run(ADD, 'music.mp3')
     wait(lambda: sum(len(t['clips']) for t in audio()) == 2, 10)
@@ -122,10 +122,14 @@ def timeline_papercuts(r):
     view = r.s.run(BOX, '[data-timeline]')
     x0, y0 = left + 60, (top + bottom) / 2
     edge_x = view[2] - 6
+    end_left = r.s.run("const el = document.querySelector('[data-timeline]'); return el.scrollWidth - el.clientWidth;")
     r.s.run(PRESS, x0, y0, [(x0 + 10, y0), (edge_x, y0)])
     clock.sleep(1.5)
     scrolled = r.s.run(SCROLL)[0]
     r.shot('6-drag-to-the-edge')
+    clock.sleep(6)
+    held = r.s.run(SCROLL)[0]
+    r.check('held at the edge, it scrolls no further than where the timeline ended', held <= end_left + 1, {'scrolled px': held, 'end': end_left})
     r.s.run(RELEASE, edge_x, y0)
     wait(lambda: next(c for t in audio() for c in t['clips'] if c['id'] == music['id'])['startUs'] > 0, 10)
     start = next(c for t in audio() for c in t['clips'] if c['id'] == music['id'])['startUs']
@@ -173,7 +177,7 @@ def timeline_papercuts(r):
 
     r.s.run("window.__nuzky.store.setState({panelTab: 'media'})")
     clock.sleep(0.3)
-    r.seek(10**9)
+    r.seek(10**11)
     r.s.run(ADD, 'long.mp4')
     wait(lambda: len(r.track()) == 3, 10)
     r.s.run("document.querySelector('[aria-label=\"Fit timeline to view\"]').click()")
@@ -183,9 +187,9 @@ def timeline_papercuts(r):
     view = r.s.run(BOX, '[data-timeline]')
     zoom = r.s.run('return window.__nuzky.store.getState().zoom')
     r.shot('9-fit-long-video')
-    r.check('Fit shows a video over ten minutes long whole', clip_right <= view[2], {'zoom': zoom, 'clip end': clip_right, 'view end': view[2]})
+    r.check('Fit shows a two-hour video whole', clip_right <= view[2], {'zoom': zoom, 'clip end': clip_right, 'view end': view[2]})
 
-    r.seek(10**9)
+    r.seek(10**11)
     r.s.run("window.__nuzky.store.setState({panelTab: 'audio'})")
     wait(lambda: r.s.run("return !!document.querySelector('#audio-tab-effects')"), 5)
     r.s.run("document.querySelector('#audio-tab-effects').click()")
