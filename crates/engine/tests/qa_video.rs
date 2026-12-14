@@ -855,6 +855,102 @@ fn exif_orientation_of_still_images_matches_ffmpeg_autorotate() {
     }
 }
 
+/// The graphic added to `p` at 0 for 3 s, drawn at 1 s at canvas size.
+fn graphic_at_one_second(p: &mut Project, scene: serde_json::Value) -> Vec<u8> {
+    let cmd = nuzky_engine::edit::EditCmd::AddGraphic {
+        start_us: 0,
+        duration_us: Some(3_000_000),
+        scene,
+        values: None,
+        cues: None,
+        transform: None,
+    };
+    let id = p.apply(cmd).unwrap().select[0].clone();
+    let clip = p.tracks.iter().flat_map(|t| &t.clips).find(|c| c.id == id).unwrap();
+    let picture = nuzky_engine::graphics::picture(p, clip, 1_000_000, 1.0).unwrap();
+    assert_eq!(picture.width as usize * picture.height as usize * 4, picture.data.len());
+    picture.data.to_vec()
+}
+
+/// Graphics are drawn with a margin of 48 u around their artboard; on a 1920 x 1080 canvas a u is a pixel.
+const GRAPHIC_MARGIN: usize = 48;
+
+#[test]
+fn a_graphic_shows_a_turned_photo_upright_as_ffmpeg_does() {
+    if !available() {
+        return;
+    }
+    let d = dir("graphic-exif");
+    let source = d.join("source.jpg");
+    ff(&["-f", "lavfi", "-i", "testsrc2=size=96x64", "-frames:v", "1", "-q:v", "2"], &source);
+    let path = d.join("orientation-6.jpg");
+    std::fs::write(&path, with_exif_orientation(&std::fs::read(&source).unwrap(), 6)).unwrap();
+    let mut p = project(&path, 200_000);
+    (p.canvas.width, p.canvas.height) = (1920, 1080);
+    let id = p.assets[0].id.clone();
+    let scene =
+        serde_json::json!({"artboard": {"anchor": "topLeft"}, "root": {"type": "image", "assetId": id, "h": 96}});
+    let picture = graphic_at_one_second(&mut p, scene);
+    let width = GRAPHIC_MARGIN * 2 + 64;
+    let mut got = Vec::new();
+    for y in GRAPHIC_MARGIN..GRAPHIC_MARGIN + 96 {
+        let row = (y * width + GRAPHIC_MARGIN) * 4;
+        got.extend(&picture[row..row + 64 * 4]);
+    }
+    let expected = raw(&path, &["-frames:v", "1"]);
+    let error = mae(&got, &expected);
+    assert!(error < 3.0, "pixel MAE={error} against FFmpeg's upright picture");
+}
+
+#[test]
+fn a_highlighter_multiplies_over_its_picture_keeps_transparency_and_zooms_with_it() {
+    if !available() {
+        return;
+    }
+    let d = dir("graphic-highlight");
+    let shot = d.join("shot.png");
+    let draw = "color=c=black:s=200x100,format=rgba,geq=r='if(lt(X\\,80)\\,255\\,0)':g='if(lt(X\\,80)\\,255\\,0)':\
+                b='if(lt(X\\,80)\\,255\\,0)':a='if(lt(X\\,80)+between(X\\,90\\,109)\\,255\\,0)'";
+    ff(&["-f", "lavfi", "-i", draw, "-frames:v", "1"], &shot);
+    let mut p = project(&shot, 200_000);
+    (p.canvas.width, p.canvas.height) = (1920, 1080);
+    let id = p.assets[0].id.clone();
+    let card = |scale: f32| {
+        serde_json::json!({"artboard": {"anchor": "topLeft"}, "root": {"type": "group", "scale": scale, "children": [
+            {"type": "image", "id": "shot", "assetId": id, "w": 200},
+            {"type": "path", "on": "shot", "d": "M0 50 L100 50", "stroke": "#FFE14D", "strokeWidth": 10, "cap": "butt",
+                "blend": "multiply"}]}})
+    };
+    let width = GRAPHIC_MARGIN * 2 + 200;
+    let at = |picture: &[u8], x: usize, y: usize| -> [u8; 4] {
+        let i = ((GRAPHIC_MARGIN + y) * width + GRAPHIC_MARGIN + x) * 4;
+        picture[i..i + 4].try_into().unwrap()
+    };
+    let near = |got: [u8; 4], want: [u8; 4]| got.iter().zip(want).all(|(g, w)| (*g as i16 - w as i16).abs() <= 3);
+
+    let flat = graphic_at_one_second(&mut p, card(1.0));
+    assert!(near(at(&flat, 40, 50), [255, 225, 77, 255]), "white under the marker: {:?}", at(&flat, 40, 50));
+    assert!(near(at(&flat, 100, 50), [0, 0, 0, 255]), "black text stays black: {:?}", at(&flat, 100, 50));
+    assert!(near(at(&flat, 40, 20), [255, 255, 255, 255]), "white away from it: {:?}", at(&flat, 40, 20));
+    assert_eq!(at(&flat, 150, 20)[3], 0, "the PNG's transparency is kept");
+
+    let zoomed = graphic_at_one_second(&mut p, card(2.0));
+    assert!(near(at(&zoomed, 12, 42), [255, 225, 77, 255]), "the marker zooms with it: {:?}", at(&zoomed, 12, 42));
+    assert!(near(at(&zoomed, 12, 30), [255, 255, 255, 255]), "{:?}", at(&zoomed, 12, 30));
+
+    let moved = d.join("moved.png");
+    std::fs::rename(&shot, &moved).unwrap();
+    let gone = graphic_at_one_second(&mut p, card(1.0));
+    assert_eq!(at(&gone, 40, 20)[3], 0, "a missing picture is left out");
+    assert!(near(at(&gone, 40, 50), [255, 225, 77, 255]), "and the rest still draws");
+    let issues = nuzky_engine::graphics::issues(&p);
+    assert!(issues.iter().any(|(_, why)| why.contains("is missing")), "{issues:?}");
+    let relinked = probe(&moved, id.clone()).unwrap();
+    p.apply(nuzky_engine::edit::EditCmd::RelinkAssets { assets: vec![relinked] }).unwrap();
+    let back = graphic_at_one_second(&mut p, card(1.0));
+    assert!(near(at(&back, 40, 20), [255, 255, 255, 255]), "relinked, it shows again: {:?}", at(&back, 40, 20));
+}
+
 #[test]
 fn panorama_zoomed_past_the_gpu_texture_limit_renders_downscaled() {
     if !available() {

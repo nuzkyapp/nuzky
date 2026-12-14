@@ -1618,6 +1618,9 @@ impl Project {
                 self.assets.retain(|a| a.id != asset_id);
                 for t in &mut self.tracks {
                     t.clips.retain(|c| !matches!(&c.content, ClipContent::Media { asset_id: a, .. } if *a == asset_id));
+                    t.clips.retain(
+                        |c| !matches!(&c.content, ClipContent::Graphic { scene, .. } if crate::graphics::scene::images(scene).contains(&asset_id)),
+                    );
                     // An image behind a person goes with the image; the person stays.
                     for c in &mut t.clips {
                         if let ClipContent::Media { background, .. } = &mut c.content
@@ -3045,9 +3048,14 @@ impl Project {
                     );
                     copied.track_kind != TrackKind::Text
                 }
-                ClipContent::Adjustment { .. } | ClipContent::Shape { .. } | ClipContent::Graphic { .. } => {
+                ClipContent::Graphic { scene, .. } => {
+                    ensure!(
+                        crate::graphics::scene::images(scene).iter().all(|id| self.asset(id).is_some()),
+                        "The copied media is no longer in the project"
+                    );
                     copied.track_kind == TrackKind::Video
                 }
+                ClipContent::Adjustment { .. } | ClipContent::Shape { .. } => copied.track_kind == TrackKind::Video,
             };
             ensure!(kind_fits, "A copied clip names a track of another kind");
         }
