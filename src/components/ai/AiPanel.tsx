@@ -906,6 +906,7 @@ function Conversation() {
   const pastCount = useAgent((s) => s.pastCount);
   const demoItems = useAgent((s) => s.demoItems);
   const working = useAgent((s) => s.status !== "idle");
+  const startedAt = useAgent((s) => s.startedAt);
   const scroller = useRef<HTMLDivElement>(null);
   const pinned = useRef(true);
   // The timeline, the preview and buttons take the pointer without clearing the page's text selection, which would keep Cmd+C on the chat text.
@@ -946,7 +947,8 @@ function Conversation() {
     turn = [];
     copyAt = -1;
   };
-  items.forEach((item, i) => {
+  const answering = working ? Math.max(0, items.findLastIndex((it) => it.kind === "user" && (it.at ?? 0) <= (startedAt ?? Infinity))) : items.length;
+  items.slice(0, answering).forEach((item, i) => {
     if (item.kind === "user") endTurn();
     else if (item.kind === "agent") {
       turn.push(item.text);
@@ -956,7 +958,7 @@ function Conversation() {
       copyAt = i;
     } else if ((item.kind === "run" || item.kind === "stopped") && copyAt >= 0) copyAt = i;
   });
-  if (!working) endTurn();
+  endTurn();
   const last = items.at(-1);
   const stepRunning = last?.kind === "steps" && last.steps.some((s) => s.status === "running");
   const asking = project && (!!visionQuestion || !!sceneQuestion);
@@ -996,9 +998,9 @@ function Conversation() {
             {turnReplies.has(i) && <CopyButton text={turnReplies.get(i)!} label="Copy reply" shown className="-ml-1 -mt-1.5" />}
           </Fragment>
         ))}
-        {working && !asking && <WorkingRow spinner={!stepRunning} />}
         {project && <ModelsQuestion kind="vision" />}
         {project && <ModelsQuestion kind="scene" />}
+        {working && !asking && <WorkingRow spinner={!stepRunning} />}
       </div>
       {scrolledUp && (
         <button

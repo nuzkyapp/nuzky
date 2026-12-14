@@ -1368,7 +1368,12 @@ def ai_panel(r):
             wait(lambda: r.s.run("return !!document.querySelector('aside[aria-label=AI] button[aria-label=\"Send now\"]')"), 3)
             and 'Tell Claude Code more while it works' in r.s.run("return document.querySelector('aside[aria-label=AI] textarea').placeholder"))
     r.shot('steer-typed')
+    copies = "return document.querySelectorAll('aside[aria-label=AI] button[aria-label=\"Copy reply\"]').length"
+    before_copies = r.s.run(copies)
     r.key('Enter')
+    mid = wait(lambda: (x := r.s.run("return {status: window.__nuzky.agent.getState().status, steered: window.__nuzky.agent.getState().items.some((i) => i.kind === 'user' && i.text === 'Also split it at 4 s'), copies: document.querySelectorAll('aside[aria-label=AI] button[aria-label=\"Copy reply\"]').length}"))['steered'] and x, 5)
+    r.check('a message sent while it works gives the answer so far no Copy until the agent has finished',
+            mid and mid['status'] == 'working' and mid['copies'] == before_copies, {'before': before_copies, 'mid': mid})
     r.check('the agent takes the message in the same process and answers it',
             wait(lambda: 'Beru v potaz: Also split it at 4 s' in panel(r)['text'], 15) and len(runs(r)) == count and runs(r)[-1]['pid'] == pid,
             {'runs': len(runs(r)), 'text': panel(r)['text']})
@@ -1380,6 +1385,8 @@ def ai_panel(r):
     text = panel(r)['text']
     r.check('both splits are one run with one card', text.count('Steerable edit') == 1 and 'Split talk.mp4\n0:02' in text and '0:04' in text
             and len(r.track()) == len(before) + 2, text)
+    r.check('once it has finished, the answer before that message and the reply to it each end with a Copy', r.s.run(copies) == before_copies + 2,
+            {'before': before_copies, 'after': r.s.run(copies)})
     r.shot('steered')
     r.s.run("[...document.querySelectorAll('aside[aria-label=AI] button')].filter((b) => b.textContent.trim() === 'Undo').at(-1).click()")
     r.check("the card's Undo takes back both splits at once", wait(lambda: len(r.track()) == len(before), 10), r.track())
