@@ -99,7 +99,8 @@ def flag(argv, name):
 MESSAGES = "return window.__nuzky.agent.getState().items.filter((i) => i.kind === 'agent').map((i) => i.text)"
 WORKING_ROW = """const p = document.querySelector('aside[aria-label=AI]'); const field = p.querySelector('[data-tour=ai-field]');
 const row = [...p.querySelectorAll('[role=status]')].find((s) => s.textContent === 'Working');
-return {row: !!row, outsideField: !!row && !field.contains(row), time: row?.nextElementSibling?.textContent ?? null, field: field.innerText};"""
+return {row: !!row, outsideField: !!row && !field.contains(row), time: row?.nextElementSibling?.textContent ?? null, field: field.innerText,
+        copies: p.querySelectorAll('button[aria-label="Copy reply"]').length};"""
 JUMP = "return !!document.querySelector('aside[aria-label=AI] button[aria-label=\"Go to the latest message\"]')"
 BELOW = "const el = document.querySelector('aside[aria-label=AI] .overflow-y-auto'); return Math.round(el.scrollHeight - el.scrollTop - el.clientHeight);"
 # The blocks of the answer that starts "Here is what went wrong:", each list as the number or bullet shown before each item.
@@ -1203,8 +1204,8 @@ def ai_panel(r):
     r.check('the editor locks while the agent edits', wait(lambda: r.state()['aiRun'], 15))
     r.check('its steps show live with plain titles', wait(lambda: 'Read the project' in panel(r)['text'], 10), panel(r)['text'])
     live = r.s.run(WORKING_ROW)
-    r.check('the conversation ends with a live row saying it works and for how long, and the field no longer says it',
-            live['row'] and live['outsideField'] and re.fullmatch(r'\d+:\d\d', live['time'] or '') and 'Working' not in live['field'], live)
+    r.check('the conversation ends with a live row saying it works and for how long, the field no longer says it, and the turn has no Copy yet',
+            live['row'] and live['outsideField'] and re.fullmatch(r'\d+:\d\d', live['time'] or '') and 'Working' not in live['field'] and live['copies'] == 0, live)
     r.shot('working')
     wait(lambda: agent(r)['status'] == 'idle' and 'run' in agent(r)['kinds'], 30)
     r.check('the live row goes when the turn ends', not r.s.run(WORKING_ROW)['row'], r.s.run(WORKING_ROW))
@@ -1251,6 +1252,7 @@ def ai_panel(r):
         r.shot('message-copied')
         reply = '\n\n'.join(r.s.run(MESSAGES))
         reply_buttons = r.s.run("return document.querySelectorAll('aside[aria-label=AI] button[aria-label=\"Copy reply\"]').length")
+        under_card = r.s.run("return document.querySelector('aside[aria-label=AI] [data-run-card]')?.nextElementSibling?.getAttribute('aria-label')")
         reply_found = r.s.run("""const b = [...document.querySelectorAll('aside[aria-label=AI] button[aria-label="Copy reply"]')].at(-1);
             b?.focus(); return !!b;""")
         press('Return')
@@ -1263,9 +1265,9 @@ def ai_panel(r):
             set_clipboard(theirs)
     r.check('Copy beside my message puts exactly what I sent on the clipboard and says it is copied',
             found and copied and shown, {'button': found, 'clipboard': got, 'copied shown': shown})
-    r.check("one Copy under the agent's last message of the turn puts all its messages of that turn on the clipboard and says it is copied",
-            reply_found and reply_buttons == 1 and reply.startswith('Vystřihnu pauzu') and reply.endswith('dva titulky.') and reply_copied and reply_shown,
-            {'buttons': reply_buttons, 'reply': reply, 'clipboard': reply_got, 'copied shown': reply_shown})
+    r.check("one Copy at the end of the finished turn, under its run card, puts all its messages of that turn on the clipboard and says it is copied",
+            reply_found and reply_buttons == 1 and under_card == 'Copy reply' and reply.startswith('Vystřihnu pauzu') and reply.endswith('dva titulky.') and reply_copied and reply_shown,
+            {'buttons': reply_buttons, 'under card': under_card, 'reply': reply, 'clipboard': reply_got, 'copied shown': reply_shown})
     click(r, 'Added 2 captions')
     r.check('a line of the card selects the clips it is about', wait(lambda: len(r.s.run('return window.__nuzky.store.getState().selection')) == 2, 5))
     click(r, 'Undo')

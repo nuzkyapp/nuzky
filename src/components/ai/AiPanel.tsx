@@ -366,7 +366,7 @@ function Steps({ steps, collapsed }: { steps: Step[]; collapsed: boolean }) {
       {rows.map((s) => (
         <li key={s.id} className={`${STEP_ROW} text-[12px]`}>
           {STEP_ICON[s.status]}
-          <span className={s.status === "running" ? "text-fg" : "text-fg/80"}>{s.title}</span>
+          <span className={s.status === "running" ? "text-fg" : "text-muted"}>{s.title}</span>
           <span className="tabular truncate text-right text-muted" title={s.detail ?? undefined}>
             {s.status === "stopped" ? "Stopped" : s.status === "interrupted" ? "Interrupted" : s.times > 1 ? `${s.times} times` : s.detail}
           </span>
@@ -735,8 +735,7 @@ function Attached({ attachments }: { attachments: Attachment[] }) {
   );
 }
 
-/** Hidden unless an ancestor with the `group` class is hovered. */
-function CopyButton({ text, label, className = "" }: { text: string; label: string; className?: string }) {
+function CopyButton({ text, label, shown = false, className = "" }: { text: string; label: string; shown?: boolean; className?: string }) {
   const [copied, setCopied] = useState(false);
   useEffect(() => {
     if (!copied) return;
@@ -752,7 +751,7 @@ function CopyButton({ text, label, className = "" }: { text: string; label: stri
     <IconButton
       label={copied ? "Copied" : label}
       onClick={() => void copy()}
-      className={`h-6 w-6 shrink-0 focus-visible:opacity-100 group-hover:opacity-100 ${copied ? "opacity-100" : "opacity-0"} ${className}`}
+      className={`h-6 w-6 shrink-0 focus-visible:opacity-100 group-hover:opacity-100 ${copied || shown ? "opacity-100" : "opacity-0"} ${className}`}
     >
       {copied ? <Check size={13} className="text-ok" /> : <Copy size={13} />}
     </IconButton>
@@ -774,28 +773,20 @@ function UserMessage({ text, context, attachments }: { text: string; context: st
   );
 }
 
-function Item({ item, index, collapsed, past, last, turnReply }: { item: ChatItem; index: number; collapsed: boolean; past: boolean; last: boolean; turnReply?: string }) {
+function Item({ item, index, collapsed, past, last }: { item: ChatItem; index: number; collapsed: boolean; past: boolean; last: boolean }) {
   switch (item.kind) {
     case "user":
       return <UserMessage text={item.text} context={item.context} attachments={item.attachments} />;
     case "agent":
       return (
-        <div className="group flex flex-col items-start gap-0.5">
-          <div className="max-w-full select-text break-words leading-[20px] text-fg/90">
-            <Markdown text={item.text} />
-          </div>
-          {turnReply !== undefined && <CopyButton text={turnReply} label="Copy reply" className="-ml-1" />}
+        <div className="max-w-full select-text break-words leading-[20px] text-fg/90">
+          <Markdown text={item.text} />
         </div>
       );
     case "steps":
       return <Steps steps={item.steps} collapsed={collapsed} />;
     case "options":
-      return (
-        <div className="group flex flex-col gap-0.5">
-          <Options item={item} past={past} />
-          {turnReply !== undefined && <CopyButton text={turnReply} label="Copy reply" className="-ml-1 self-start" />}
-        </div>
-      );
+      return <Options item={item} past={past} />;
     case "run":
       return <RunCard item={item} index={index} past={past} />;
     case "stopped":
@@ -960,9 +951,15 @@ function Conversation() {
     else if (item.kind === "agent") {
       turn.push(item.text);
       copyAt = i;
-    } else if (item.kind === "options" && copyAt === i - 1) copyAt = i;
+    } else if (item.kind === "options") {
+      turn.push([item.question, ...item.options.map((o) => `- ${o.label}${o.detail ? `: ${o.detail}` : ""}`)].filter(Boolean).join("\n"));
+      copyAt = i;
+    } else if ((item.kind === "run" || item.kind === "stopped") && copyAt >= 0) copyAt = i;
   });
-  endTurn();
+  if (!working) endTurn();
+  const last = items.at(-1);
+  const stepRunning = last?.kind === "steps" && last.steps.some((s) => s.status === "running");
+  const asking = project && (!!visionQuestion || !!sceneQuestion);
   // A reopened chat says when it was, and when today's part of it starts.
   const sentAt = (from: number) => {
     const user = items.slice(from).find((i) => i.kind === "user");
@@ -995,10 +992,11 @@ function Conversation() {
               </Separator>
             )}
             {demoItems && i === 0 && <Separator>Tour demo · no AI ran</Separator>}
-            <Item item={item} index={i} last={i === items.length - 1} past={pastCount !== null && i < pastCount} turnReply={turnReplies.get(i)} collapsed={item.kind === "steps" && (i < lastUser || (!working && items.slice(i + 1).some((x) => x.kind === "agent")))} />
+            <Item item={item} index={i} last={i === items.length - 1} past={pastCount !== null && i < pastCount} collapsed={item.kind === "steps" && (i < lastUser || (!working && items.slice(i + 1).some((x) => x.kind === "agent")))} />
+            {turnReplies.has(i) && <CopyButton text={turnReplies.get(i)!} label="Copy reply" shown className="-ml-1 -mt-1.5" />}
           </Fragment>
         ))}
-        {working && <WorkingRow />}
+        {working && !asking && <WorkingRow spinner={!stepRunning} />}
         {project && <ModelsQuestion kind="vision" />}
         {project && <ModelsQuestion kind="scene" />}
       </div>
@@ -1017,11 +1015,11 @@ function Conversation() {
   );
 }
 
-function WorkingRow() {
+function WorkingRow({ spinner }: { spinner: boolean }) {
   const stopping = useAgent((s) => s.status === "stopping");
   return (
     <div className={`${STEP_ROW} text-[12px]`}>
-      <Loader2 size={14} className="animate-spin text-accent" />
+      {spinner ? <Loader2 size={14} className="animate-spin text-accent" /> : <span />}
       <span role="status" className="text-fg">
         {stopping ? "Stopping…" : "Working"}
       </span>
