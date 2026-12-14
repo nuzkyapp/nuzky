@@ -43,7 +43,7 @@ import { BAND_H, ChapterBand, useChapterBandShown } from "./ChapterBand";
 import { chaptersBlocked, openChapters, useChapters } from "../../lib/chapters";
 import { HistoryButton, type Peek } from "./HistoryButton";
 import { TrackHeader } from "./TrackHeader";
-import { SNAP_PX, blockFloor, blockLength, blockStart, dragFade, dragResult, isFade, mainInsertIndex, mainSlot, snap, useTimelineGestures, type Drag } from "./useTimelineGestures";
+import { SNAP_PX, blockFloor, blockLength, blockSpan, blockStart, dragFade, dragResult, isFade, lifts, mainInsertIndex, mainSlot, snap, useTimelineGestures, type Drag } from "./useTimelineGestures";
 import { useKeyLabels } from "../../lib/keys";
 import { closeVoiceover, openVoiceover, useMicLevel, useVoiceover } from "../../lib/voiceover";
 
@@ -608,19 +608,41 @@ export function Timeline({ height }: { height: number }) {
   const fadeContent = fading?.clip.content.type === "media" ? fading.clip.content : null;
   const fades = fading && fadeContent ? { inUs: fading.mode === "fadeIn" ? fadeUs : fadeContent.fadeInUs, outUs: fading.mode === "fadeOut" ? fadeUs : fadeContent.fadeOutUs } : undefined;
   // A main-track clip trimmed at its end shows where it ends up; elsewhere the ghost follows the pointer.
-  // Selected main-track clips moved together show as one ghost of them back to back.
-  const block = drag?.moved && drag.block ? { ...drag, block: drag.block } : null;
+  // Selected main-track clips moved together show as one ghost of them back to back, and taken onto another track
+  // with the time between them kept.
+  const block = drag?.moved && drag.block && !lifts(drag) ? { ...drag, block: drag.block } : null;
+  const lifted = drag?.moved && lifts(drag) ? drag.block : null;
   const ghostTiming = !drag?.moved
     ? null
     : block
       ? { startUs: blockStart(block), durationUs: blockLength(block.block) }
-      : (drag.mode !== "move" && layout?.timing.get(drag.clip.id)) || dragResult(drag, minUs);
+      : lifted
+        ? { startUs: Math.max(0, lifted[0].startUs + drag.dxUs), durationUs: blockSpan(lifted) }
+        : (drag.mode !== "move" && layout?.timing.get(drag.clip.id)) || dragResult(drag, minUs);
   // The selected clips off the main track follow the time the first selected main-track clip moves when they go in.
   const groupShiftUs = !ghostTiming || !drag?.group
     ? 0
     : block && layout?.slotUs != null
       ? layout.slotUs - block.block[0].startUs
-      : ghostTiming.startUs - drag.clip.startUs;
+      : ghostTiming.startUs - (lifted ?? [drag.clip])[0].startUs;
+  /** The ghosts of what the drag carries onto another track: the clip, or the selected main-track clips at their times. */
+  const carried = (track: Track, height: number) =>
+    drag &&
+    ghostTiming &&
+    (lifted ?? [drag.clip]).map((clip) => (
+      <ClipView
+        key={clip.id}
+        clip={clip}
+        track={track}
+        project={project}
+        zoom={zoom}
+        height={height}
+        visible={visible}
+        selected
+        ghost
+        timing={lifted ? { startUs: clip.startUs + groupShiftUs, durationUs: clip.durationUs } : ghostTiming}
+      />
+    ));
   const gapBelow = drag?.moved && drag.target && typeof drag.target === "object" ? drag.target.below : null;
   const ghostTrackId = drag?.moved && !gapBelow ? (drag.target === undefined ? drag.trackId : (drag.target as string | null)) : null;
   const replacing = assetDrag ? replaceTarget(assetDrag.x, assetDrag.y, dragMedia) : null;
@@ -1013,9 +1035,7 @@ export function Timeline({ height }: { height: number }) {
                       </>
                     )}
                     {isMain && !drag?.moved && !peekShown && <CutMarkers project={drawn} zoom={zoom} locked={locked} />}
-                    {drag?.moved && ghostTiming && ghostTrackId === track.id && !block && (
-                      <ClipView clip={drag.clip} track={track} project={project} zoom={zoom} height={h} visible={visible} selected ghost timing={ghostTiming} />
-                    )}
+                    {drag?.moved && ghostTrackId === track.id && !block && carried(track, h)}
                     {isMain &&
                       ghostTiming &&
                       block?.block.map((clip, i) => (
@@ -1061,7 +1081,7 @@ export function Timeline({ height }: { height: number }) {
                 <div className="sticky left-0 z-[47] shrink-0 border-r border-white/[.07] bg-panel" style={{ width: HEADER_W }} />
                 <div className="relative flex-1">
                   <div className="h-0.5 rounded-full bg-accent" />
-                  {ghostTiming && <ClipView clip={drag.clip} track={dragTrack!} project={project} zoom={zoom} height={ghostHeight} visible={visible} selected ghost timing={ghostTiming} />}
+                  {carried(dragTrack!, ghostHeight)}
                 </div>
               </div>
             )}
@@ -1077,17 +1097,7 @@ export function Timeline({ height }: { height: number }) {
 
           {drag?.moved && drag.target === null && dragKind !== "audio" && ghostTiming && (
             <div className="pointer-events-none absolute z-30" style={{ left: HEADER_W, top: lanesTop, height: ghostHeight, width: laneWidth }}>
-              <ClipView
-                clip={drag.clip}
-                track={dragTrack!}
-                project={project}
-                zoom={zoom}
-                height={ghostHeight}
-                visible={visible}
-                selected
-                ghost
-                timing={ghostTiming}
-              />
+              {carried(dragTrack!, ghostHeight)}
             </div>
           )}
 

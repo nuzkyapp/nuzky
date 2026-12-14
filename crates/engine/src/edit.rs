@@ -334,10 +334,17 @@ pub enum EditCmd {
     },
     /// Moves clips by the same time, each on its own track, with the earliest stopping at zero. When one of a
     /// track's clips would overlap a clip there, they all go on a new track right above it, as when pasting.
-    /// Not for main-track clips, which sit back to back: move one of them with moveClip.
+    /// Main-track clips sit back to back, so they move only onto another track. `track_id` takes all the clips onto
+    /// that track, or onto a new track right above it when one would overlap a clip there; with `new_track` onto a
+    /// new track right above or below it. The main track closes up behind main-track clips that leave it.
+    #[cfg_attr(feature = "ts", ts(optional_fields = nullable))]
     MoveClips {
         clip_ids: Vec<String>,
         offset_us: i64,
+        #[serde(default)]
+        track_id: Option<String>,
+        #[serde(default)]
+        new_track: Option<TrackSide>,
     },
     /// On the main track the other tracks, except audio kept in place, gain or lose the same time at the moved edge.
     TrimClip {
@@ -996,6 +1003,76 @@ impl Project {
             .iter()
             .filter(|c| Some(c.id.as_str()) != ignore)
             .all(|c| end <= c.start_us || start >= c.end_us())
+    }
+
+    /// Audio tracks are listed top down; video and text tracks stack, the main track lowest.
+    fn new_track_beside(&self, at: usize, side: TrackSide, kind: TrackKind) -> Result<usize> {
+        let audio = kind == TrackKind::Audio;
+        ensure!(
+            (self.tracks[at].kind == TrackKind::Audio) == audio,
+            "A new track for this clip goes beside {} track",
+            if audio { "an audio" } else { "a video or text" }
+        );
+        Ok(match (side, audio) {
+            (TrackSide::Above, false) | (TrackSide::Below, true) => at + 1,
+            _ => {
+                ensure!(at != 0, "Nothing goes below the main track");
+                at
+            }
+        })
+    }
+
+    fn move_clips_onto(
+        &mut self,
+        ids: &[String],
+        offset_us: i64,
+        track_id: &str,
+        side: Option<TrackSide>,
+        out: &mut EditOutcome,
+    ) -> Result<()> {
+        let at = self.track_index(track_id).ok_or_else(|| anyhow!("Unknown track"))?;
+        ensure!(
+            side.is_some() || track_id != MAIN_TRACK,
+            "The main track is magnetic; move clips onto it one at a time with moveClip"
+        );
+        let mut clips = Vec::new();
+        let mut from = Vec::new();
+        for id in ids {
+            let (ti, ci) = self.find_clip(id).ok_or_else(|| anyhow!("Unknown clip"))?;
+            from.push((self.tracks[ti].kind, self.tracks[ti].keep_in_place));
+            clips.push(self.tracks[ti].clips.remove(ci));
+        }
+        let Some(&(kind, keep)) = from.first() else { return Ok(()) };
+        ensure!(from.iter().all(|(k, _)| *k == kind), "Only clips of one kind go onto one track");
+        clips.sort_by_key(|c| c.start_us);
+        ensure!(
+            clips.windows(2).all(|w| w[0].end_us() <= w[1].start_us),
+            "These clips overlap in time, so they cannot go onto one track"
+        );
+        let offset = offset_us.max(-clips[0].start_us);
+        for c in &mut clips {
+            c.start_us += offset;
+        }
+        let target = match side {
+            Some(side) => {
+                let i = self.new_track_beside(at, side, kind)?;
+                self.insert_track(i, kind, keep)
+            }
+            None => {
+                ensure!(
+                    self.tracks[at].kind == kind,
+                    "These clips go onto a track of their kind, or a new track beside it with newTrack"
+                );
+                if clips.iter().all(|c| self.is_free(at, c.start_us, c.end_us(), None)) {
+                    at
+                } else {
+                    self.insert_track(at + 1, kind, keep)
+                }
+            }
+        };
+        out.select.extend(clips.iter().map(|c| c.id.clone()));
+        self.tracks[target].clips.extend(clips);
+        Ok(())
     }
 
     fn insert_track(&mut self, at: usize, kind: TrackKind, keep_in_place: bool) -> usize {
@@ -1911,20 +1988,7 @@ impl Project {
                             Some(id) => self.track_index(id).ok_or_else(|| anyhow!("Unknown track"))?,
                             None => ti,
                         };
-                        let audio = kind == TrackKind::Audio;
-                        ensure!(
-                            (self.tracks[at].kind == TrackKind::Audio) == audio,
-                            "A new track for this clip goes beside {} track",
-                            if audio { "an audio" } else { "a video or text" }
-                        );
-                        // Audio tracks are listed top down; video and text tracks stack, the main track lowest.
-                        Some(match (side, audio) {
-                            (TrackSide::Above, false) | (TrackSide::Below, true) => at + 1,
-                            _ => {
-                                ensure!(at != 0, "Nothing goes below the main track");
-                                at
-                            }
-                        })
+                        Some(self.new_track_beside(at, side, kind)?)
                     }
                 };
                 let mut clip = self.tracks[ti].clips.remove(ci);
@@ -1959,13 +2023,17 @@ impl Project {
                 out.select.push(clip.id.clone());
                 self.tracks[target].clips.push(clip);
             }
-            EditCmd::MoveClips { clip_ids, offset_us } => {
+            EditCmd::MoveClips { clip_ids, offset_us, track_id: Some(track_id), new_track } => {
+                self.move_clips_onto(&clip_ids, offset_us, &track_id, new_track, out)?
+            }
+            EditCmd::MoveClips { clip_ids, offset_us, track_id: None, new_track } => {
+                ensure!(new_track.is_none(), "Name the track the new one goes beside with trackId");
                 let mut groups: Vec<(String, Vec<Clip>)> = Vec::new();
                 for id in &clip_ids {
                     let (ti, ci) = self.find_clip(id).ok_or_else(|| anyhow!("Unknown clip"))?;
                     ensure!(
                         self.tracks[ti].id != MAIN_TRACK,
-                        "Main-track clips sit back to back; move one with moveClip"
+                        "Main-track clips sit back to back; move them onto another track with trackId, or one along the main track with moveClip"
                     );
                     let clip = self.tracks[ti].clips.remove(ci);
                     let track = &self.tracks[ti].id;
@@ -4919,7 +4987,8 @@ mod tests {
         let tracks = [p.tracks[1].id.clone(), p.tracks[2].id.clone()];
         let moving = vec![ids[0].clone(), ids[1].clone(), ids[3].clone()];
         for (offset_us, starts) in [(1_000_000, [5, 11, 11]), (-20_000_000, [0, 6, 6])] {
-            p.apply(EditCmd::MoveClips { clip_ids: moving.clone(), offset_us }).unwrap();
+            p.apply(EditCmd::MoveClips { clip_ids: moving.clone(), offset_us, track_id: None, new_track: None })
+                .unwrap();
             assert_eq!(p.tracks.len(), 3);
             for (id, track, start_s) in [(&ids[0], 0, starts[0]), (&ids[1], 0, starts[1]), (&ids[3], 1, starts[2])] {
                 let (ti, ci) = p.find_clip(id).unwrap();
@@ -4934,7 +5003,8 @@ mod tests {
             keep_in_place: None,
         };
         p.apply(hide).unwrap();
-        p.apply(EditCmd::MoveClips { clip_ids: moving, offset_us: 16_000_000 }).unwrap();
+        p.apply(EditCmd::MoveClips { clip_ids: moving, offset_us: 16_000_000, track_id: None, new_track: None })
+            .unwrap();
         assert_eq!(p.tracks.len(), 4);
         assert_eq!((p.tracks[2].hidden, p.tracks[2].muted), (true, true), "the new track stays hidden like its own");
         assert_eq!(p.tracks[1].id, tracks[0]);
@@ -4948,9 +5018,103 @@ mod tests {
         assert_eq!((&p.tracks[3].clips[0].id, p.tracks[3].clips[0].start_us), (&ids[3], 22_000_000));
         let before = p.clone();
         let mut editor = Editor::new(p);
-        let refused = EditCmd::MoveClips { clip_ids: vec![ids[0].clone(), main], offset_us: 1_000_000 };
+        let refused = EditCmd::MoveClips {
+            clip_ids: vec![ids[0].clone(), main],
+            offset_us: 1_000_000,
+            track_id: None,
+            new_track: None,
+        };
         assert!(editor.apply(refused, None).is_err());
         assert_eq!(editor.project, before);
+    }
+
+    #[test]
+    fn main_track_clips_go_together_onto_one_layer_and_the_main_track_closes_up() {
+        let mut p = project();
+        let add = |p: &mut Project, cmd| p.apply(cmd).unwrap().select[0].clone();
+        let main: Vec<String> = ["a", "b", "a", "b"]
+            .iter()
+            .map(|asset| add(&mut p, EditCmd::AddClip { asset_id: (*asset).into(), start_us: None, track_id: None }))
+            .collect();
+        let music = add(&mut p, EditCmd::AddClip { asset_id: "m".into(), start_us: Some(0), track_id: None });
+        let style: TextStyle =
+            serde_json::from_value(serde_json::json!({"fontSize": 60.0, "color": "#ffffff"})).unwrap();
+        let title = add(&mut p, EditCmd::AddText { start_us: 9_000_000, text: "Hi".into(), style });
+        let at = |p: &Project, id: &str| {
+            let (ti, ci) = p.find_clip(id).unwrap();
+            (p.tracks[ti].id.clone(), p.tracks[ti].clips[ci].start_us)
+        };
+        let onto = |track_id: &str, new_track| EditCmd::MoveClips {
+            clip_ids: vec![main[2].clone(), main[0].clone()],
+            offset_us: 1_000_000,
+            track_id: Some(track_id.into()),
+            new_track,
+        };
+        let mut editor = Editor::new(p);
+        let out = editor.apply(onto(MAIN_TRACK, Some(TrackSide::Above)), None).unwrap();
+        assert_eq!(out.select, [main[0].clone(), main[2].clone()]);
+        let p = &editor.project;
+        let layer = p.tracks[1].id.clone();
+        assert_eq!(p.tracks[1].kind, TrackKind::Video);
+        assert_eq!([at(p, &main[0]), at(p, &main[2])], [(layer.clone(), 1_000_000), (layer.clone(), 9_000_000)]);
+        assert_eq!([at(p, &main[1]).1, at(p, &main[3]).1], [0, 3_000_000], "the main track closes up");
+        assert_eq!([at(p, &title).1, at(p, &music).1], [9_000_000, 0], "the other tracks stay");
+
+        // Onto the layer again 1 s later: a free spot keeps them there, an occupied one takes them right above it.
+        editor.apply(onto(&layer, None), None).unwrap();
+        assert_eq!(
+            [at(&editor.project, &main[0]), at(&editor.project, &main[2])],
+            [(layer.clone(), 2_000_000), (layer.clone(), 10_000_000)]
+        );
+        let other = add(
+            &mut editor.project,
+            EditCmd::AddOverlay { asset_id: "b".into(), start_us: 7_000_000, duration_us: None },
+        );
+        assert_eq!(at(&editor.project, &other).0, layer);
+        let tracks = editor.project.tracks.len();
+        editor.apply(onto(&layer, None), None).unwrap();
+        let p = &editor.project;
+        assert_eq!(p.tracks.len(), tracks + 1);
+        assert_eq!(p.tracks[1].id, layer);
+        assert_eq!(p.tracks[1].clips.iter().map(|c| &c.id).collect::<Vec<_>>(), [&other]);
+        assert_eq!(
+            p.tracks[2].clips.iter().map(|c| (&c.id, c.start_us)).collect::<Vec<_>>(),
+            [(&main[0], 3_000_000), (&main[2], 11_000_000)]
+        );
+
+        let before = editor.project.clone();
+        let refused = [
+            onto(MAIN_TRACK, None),
+            onto(MAIN_TRACK, Some(TrackSide::Below)),
+            EditCmd::MoveClips {
+                clip_ids: vec![main[0].clone(), title.clone()],
+                offset_us: 0,
+                track_id: Some(layer.clone()),
+                new_track: None,
+            },
+            EditCmd::MoveClips {
+                clip_ids: vec![main[0].clone(), other.clone()],
+                offset_us: 0,
+                track_id: Some(layer.clone()),
+                new_track: Some(TrackSide::Above),
+            },
+            EditCmd::MoveClips {
+                clip_ids: vec![title.clone()],
+                offset_us: 0,
+                track_id: Some(layer.clone()),
+                new_track: None,
+            },
+            EditCmd::MoveClips {
+                clip_ids: vec![main[1].clone()],
+                offset_us: 0,
+                track_id: None,
+                new_track: Some(TrackSide::Above),
+            },
+        ];
+        for cmd in refused {
+            assert!(editor.apply(cmd, None).is_err());
+            assert_eq!(editor.project, before);
+        }
     }
 
     #[test]
