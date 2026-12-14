@@ -1,31 +1,28 @@
-The seventeenth alpha of Nuzky, a free, open-source video editor for your computer. It's early, so expect rough edges. Nuzky never changes or deletes your original videos.
+The eighteenth alpha of Nuzky, a free, open-source video editor for your computer. It's early, so expect rough edges. Nuzky never changes or deletes your original videos.
 
 ## What's new
 
-- **Motion graphics from the AI agent.** Ask the agent for a lower third, a term card, a list, a chart or a running ticker, and it builds an animated graphic: texts slide or pop in, numbers count up, lines draw themselves and a list ticks on as you say each item. The preview and the export draw it the same. Change its words and numbers yourself in the inspector's new Graphic tab. Find text over faces also finds a graphic over a face and offers a place clear of it.
-- **Unlink the tracks.** Link tracks, after Snapping in the timeline's toolbar, is on in every project, so cutting the main track also cuts the sound under it and moves the captions, titles and overlays above it, as before. Turn it off and trimming or deleting on the main track leaves everything else where it is. Deleting words in the Transcript still cuts the speech and its captions together.
-- **Six new transitions.** Circle, Split, Cross zoom, Whip left, Whip right and Glitch. A cut on the main track without a transition now shows a small dot where one can go. Clicking its "+" or `T` adds a Dissolve and opens the Transitions tab on it, the clip menu has Transition in, and Apply to all cuts gives every cut the same transition.
-- **Export only a part.** Range in the export dialog picks Whole video or Part, with a start and an end. The file holds exactly what the preview plays in that part, the music at that moment included.
-- **Export the sound alone.** Audio under What to export saves the timeline's sound as WAV, FLAC, M4A or MP3, with the cuts, volumes and music as the preview plays them. Podcast and Social level it to −16 or −14 LUFS.
-- **Save the transcript.** Save in the Transcript tab copies the transcript, or saves it as a text file with or without the time of each paragraph. It reads as the panel does, with your corrections and without the words you cut.
-- **Start on your own video.** The first launch opens the home screen with Open a video… instead of a 904 MB download. When the agent needs the speech model, it asks for the one recommended for your computer and says the full size of the download for your language.
-- **Every cut as JSON for agents.** The agent can list every cut with its words and the overlays above it, page by page or into one JSON file, so a long video no longer runs into the AI client's reply limit.
-- **Shapes.** Library › Text has a new Shapes tab: a rectangle, a rounded rectangle, an ellipse, an arrow and a line. Each has its own colour and outline and stays sharp at any size, in a 4K export too, and its outline keeps its width however you scale it. A project with a shape doesn't open in an older Nuzky.
-- **A cleaner cut-out behind you.** A clip's Background cuts the person out with clean edges and hair, at the video's own resolution. It needs a new 15 MB model, which the Background section offers to download, and a clip that already has a background finds the person again once. Finding the person takes longer than before, about a minute for each minute of 1080p video.
-- **Caption styles as they will look.** The style tiles in the Captions tab show your own words over your own video, drawn as the export draws them. The tiles in a caption's inspector, a title's style tiles and the animation and transition tiles show the real frame too.
-- **Your computer stays awake** while Nuzky exports, transcribes or its AI agent edits, so the work doesn't stop when you walk away. The display still turns off as usual.
-- **Projects from a newer Nuzky stay whole.** A project saved by a newer version opens to look at, or you edit a copy, so this version never drops what it doesn't know. A settings file that can't be read is kept aside under a new name, and Nuzky says where.
-- **A glow in full screen.** In the full screen preview, the black beside the video glows softly with the colours at its edges.
-- **Tables in the AI panel.** When the agent answers with a table, the AI panel draws it as a table.
-- **Editing skills for the agent.** The agent knows 11 editing techniques, for example cutting a video to a length you name, playing a wait in a screen recording fast, opening with a hook from later in the video or keeping music under speech.
-- **Homebrew.** On a Mac with Homebrew, `brew install nuzkyapp/tap/nuzky` installs Nuzky.
+- **Eye contact, experimental.** Read your script from a narrow column of text just below the lens, keeping your head towards it, then turn on Eye contact in a video clip's Video tab. Nuzky slides your eyes back towards the lens, on your computer, and keeps a little of the reading movement so they still look alive. Glances further away, blinks and turned heads stay as recorded, and the preview and the export show the same eyes. It needs the 5 MB face models, which the section offers to download.
+- **Move several clips at once.** Select several clips on the main track and drag one of them: they all move. Dropped on the main track they go in back to back; dropped on an upper track they keep their order and the time between them, and the main track closes up behind them. Selected captions and overlays above them move along, and the move is one undo step.
+- **Duplicate as layer.** In the clip menu, Duplicate as layer copies the selected clips onto a new track right above them, at the same times and silent, so you can zoom, mask or add an effect to the copy while the original plays under it. Nuzky 0.1.17 opens a project with such a copy only to look at, and older versions don't open it.
+- **Picture in picture for two clips.** With two clips selected, Split screen has a Corner tile next to Side by side and Stacked, and the swap button switches which clip sits in the corner window.
+- **My layouts.** Save where 2 to 4 selected clips sit in the frame, with their corners, border and shadow, under a name, and apply it to as many selected clips in any project. Layouts stay on this computer.
+- **Relink moved media.** When a video's folder was moved or renamed, its tile, Audio and its clips say Missing. Relink… asks where the file is now and then finds the project's other missing files that moved with it. Clips, cuts and settings stay as they were.
+- **Flash, Punch in and Light leak.** Three new effects for a single moment, such as one word: each hits at the start of its clip and is gone by 80 % of it. Blur, Zoom blur, Shake, Glitch and RGB split get Fade out, which lets the effect die away over its clip.
+- **Pictures and depth in motion graphics.** The agent can put a picture from your project, such as a screenshot of a post or a headline, into a motion graphic, push in on it and draw a highlighter over one sentence. Cards and pictures in a graphic can cast a shadow, and any part of it can tilt in perspective, blur, flip in or come into focus.
+- **A richer edit from the agent.** Ask for a more interesting or dynamic edit and the agent first plans what the viewer sees through the whole video: proof on screen, numbers, names, punch-ins and transitions, how often something changes, and room for the face and the captions. Without such a request it holds back as before.
+- **A tidier AI panel.** Each reply reads as one turn with one Copy at its end. While the agent works, the conversation ends with a Working row and the time, and when you have scrolled up, a button takes you back to the latest message. Select part of a message or a reply to copy just that with Cmd+C or Ctrl+C.
 
 ## Fixes
 
-- Changing the speed of a clip on the main track keeps captions, titles and b-roll over the same picture, as trimming already did.
-- Pinching on a Mac trackpad zooms the timeline as far as your fingers move. Before, it zoomed about half as far.
-- Zooming the timeline of a project with many clips is as smooth as in an empty one.
-- Full screen opens and closes without a flash of the video at the wrong size, and an AI run no longer shrinks the video in full screen.
+- A text's Size in the inspector is the size it is drawn at, its scale included, so two texts with the same Size look the same. Projects draw as before.
+- The first clip on an empty timeline no longer pushes the main track down.
+- Music added with + while the playhead stands at the end of the video starts at the start of the video, where it is exported.
+- Dragging or trimming a clip near the edge of the timeline scrolls it, and a sound dragged below the last track shows where it will land.
+- Trimming a clip off the main track stops at the clip beside it instead of failing, and dragging the middle of a short clip moves it instead of trimming it.
+- Fit shows a video up to two hours long. Before, it stopped at about 5 minutes.
+- Freeze frame sits after the cutting tools, before Duplicate, so Split and the delete buttons are together.
+- On a Mac, adding a YouTube song right after pasting its link no longer fails when Nuzky updates yt-dlp at that moment.
 
 ## Not yet
 
@@ -53,4 +50,4 @@ Open an issue at https://github.com/nuzkyapp/nuzky/issues, or use Send feedback 
 
 ## Source
 
-Nuzky is GPL-3.0-or-later, and its source is the Source code archive below. The installers include FFmpeg, ONNX Runtime and other libraries. Their source, and what each installer was built from, is in [Third-party source for Nuzky v0.1.17-alpha](https://github.com/nuzkyapp/nuzky/releases/tag/third-party-source-0.1.17-alpha).
+Nuzky is GPL-3.0-or-later, and its source is the Source code archive below. The installers include FFmpeg, ONNX Runtime and other libraries. Their source, and what each installer was built from, is in [Third-party source for Nuzky v0.1.18-alpha](https://github.com/nuzkyapp/nuzky/releases/tag/third-party-source-0.1.18-alpha).
