@@ -1,8 +1,12 @@
 package expo.modules.nuzkyengine
 
+import android.Manifest
+import android.app.Activity
 import android.content.ActivityNotFoundException
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Outline
@@ -10,6 +14,7 @@ import android.graphics.RenderEffect
 import android.graphics.Shader
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.View
@@ -17,6 +22,8 @@ import android.view.ViewOutlineProvider
 import android.view.WindowManager
 import android.widget.ImageView
 import expo.modules.kotlin.AppContext
+import expo.modules.kotlin.Promise
+import expo.modules.kotlin.functions.Queues
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import expo.modules.kotlin.views.ExpoView
@@ -34,6 +41,8 @@ object Engine {
     System.loadLibrary("nuzkyjni")
   }
 
+  lateinit var context: Context
+
   @JvmStatic external fun start(context: Context)
 
   @JvmStatic external fun call(method: ByteArray, args: ByteArray): ByteArray
@@ -48,6 +57,7 @@ object Engine {
       return
     }
     if (kind == "frame" && pixels != null) PreviewView.show(text, pixels)
+    if (kind == "job") ExportService.report(context, text)
     NuzkyEngineModule.current?.get()?.sendEvent("onEngine", mapOf("kind" to kind, "json" to text))
   }
 }
@@ -60,7 +70,7 @@ class NuzkyEngineModule : Module() {
     OnCreate {
       current = WeakReference(this@NuzkyEngineModule)
       val context = requireNotNull(appContext.reactContext).applicationContext
-      SignIn.context = context
+      Engine.context = context
       Engine.start(context)
     }
 
@@ -78,7 +88,40 @@ class NuzkyEngineModule : Module() {
 
     AsyncFunction("call") { method: String, args: String -> Engine.call(method, args) }
 
-    Function("continueInBackground") { _: String, _: String -> "unavailable" }
+    Function("continueInBackground") { job: String, title: String ->
+      val activity = appContext.currentActivity
+      if (Build.VERSION.SDK_INT >= 33 && activity != null &&
+        activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+      ) {
+        activity.runOnUiThread { activity.requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 0) }
+      }
+      ExportService.start(Engine.context, job, title)
+      "service"
+    }
+
+    AsyncFunction("share") { uri: String, type: String, apps: List<String>, promise: Promise ->
+      val activity = appContext.currentActivity ?: return@AsyncFunction promise.reject("NO_ACTIVITY", "Nuzky is not open", null)
+      val send = Intent(Intent.ACTION_SEND)
+        .setType(type)
+        .putExtra(Intent.EXTRA_STREAM, Uri.parse(uri))
+        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+      send.clipData = ClipData.newRawUri(null, Uri.parse(uri))
+      share?.resolve(null)
+      share = promise
+      for (app in apps) {
+        try {
+          return@AsyncFunction activity.startActivityForResult(Intent(send).setPackage(app), SHARE)
+        } catch (_: ActivityNotFoundException) {}
+      }
+      activity.startActivityForResult(Intent.createChooser(send, null), SHARE)
+    }.runOnQueue(Queues.MAIN)
+
+    OnActivityResult { _, payload ->
+      if (payload.requestCode == SHARE) {
+        share?.resolve(null)
+        share = null
+      }
+    }
 
     View(PreviewView::class) {
       Prop("ambient") { view: PreviewView, ambient: Boolean -> view.setAmbient(ambient) }
@@ -87,25 +130,34 @@ class NuzkyEngineModule : Module() {
 
   companion object {
     var current: WeakReference<NuzkyEngineModule>? = null
+    private const val SHARE = 0x4e53
+    private var share: Promise? = null
   }
 }
 
-/** Sign in with ChatGPT in the phone's browser; the engine's listener on 127.0.0.1 gets the redirect while Nuzky waits
- * behind it, so the address, which can hold the last ID token, never reaches JavaScript. Coming back to Nuzky without
- * finishing sends `signInClosed`, which cancels the sign-in. */
+/** Sign in with ChatGPT in a browser tab over Nuzky; the engine's listener on 127.0.0.1 gets the redirect, so the
+ * address, which can hold the last ID token, never reaches JavaScript. When the engine is done, Nuzky closes the tab
+ * and the user is back in the app. Closing the tab first sends `signInClosed`, which cancels the sign-in. */
 object SignIn {
-  var context: Context? = null
+  private const val REQUEST = 0x4e49
+  private var opener: WeakReference<Activity>? = null
   private var pending = false
   private val main = Handler(Looper.getMainLooper())
 
   fun handle(kind: String, json: String) {
     main.post {
+      val shown = opener?.get()
+      opener = null
       pending = false
+      shown?.finishActivity(REQUEST)
       if (kind != "signIn") return@post
       val url = runCatching { JSONObject(json).getString("url") }.getOrNull() ?: return@post
-      val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+      val activity = NuzkyEngineModule.current?.get()?.appContext?.currentActivity ?: return@post closed()
+      val tab = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+        .putExtras(Bundle().apply { putBinder("android.support.customtabs.extra.SESSION", null) })
       try {
-        context?.startActivity(intent)
+        activity.startActivityForResult(tab, REQUEST)
+        opener = WeakReference(activity)
         pending = true
       } catch (_: ActivityNotFoundException) {
         closed()
@@ -119,6 +171,7 @@ object SignIn {
   }
 
   private fun closed() {
+    opener = null
     pending = false
     NuzkyEngineModule.current?.get()?.sendEvent("onEngine", mapOf("kind" to "signInClosed", "json" to "null"))
   }

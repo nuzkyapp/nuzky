@@ -1,11 +1,12 @@
 import { Directory, File, Paths } from 'expo-file-system';
 import { Asset, requestPermissionsAsync } from 'expo-media-library/next';
-import { Share } from 'react-native';
+import { Platform, Share } from 'react-native';
 import { create } from 'zustand';
 
 import { send, stop, useAi } from './ai';
 import { projectDuration } from './editor/state';
 import { call, createProject, edit, localPath, message, openProject, startJob, useEngine } from './engine';
+import { share } from '../modules/nuzky-engine';
 import { useSettings } from './settings';
 import { gallery } from './theme';
 import type { MadeReel, ReelCandidate, ReelFinish } from '../../src/lib/types';
@@ -187,7 +188,8 @@ export async function exportReels(reels: Reel[], onProgress: (index: number, pro
     if (toAlbum) {
       await Asset.create(encodeURI(`file://${out}`));
       new File(`file://${out}`).delete();
-    } else await Share.share({ url: `file://${out}` });
+    } else if (Platform.OS === 'android') await share(new File(`file://${out}`).contentUri, 'video/mp4');
+    else await Share.share({ url: `file://${out}` });
   }
   return null;
 }

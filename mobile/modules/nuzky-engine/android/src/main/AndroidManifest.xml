@@ -1,5 +1,14 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROCESSING" />
+  <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
   <application
     android:dataExtractionRules="@xml/nuzky_data_extraction_rules"
-    android:fullBackupContent="@xml/nuzky_backup_rules" />
+    android:fullBackupContent="@xml/nuzky_backup_rules">
+    <service
+      android:name="expo.modules.nuzkyengine.ExportService"
+      android:exported="false"
+      android:foregroundServiceType="dataSync|mediaProcessing" />
+  </application>
 </manifest>

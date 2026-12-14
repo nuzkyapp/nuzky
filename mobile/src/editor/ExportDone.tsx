@@ -5,8 +5,21 @@ import * as SMS from 'expo-sms';
 import { useVideoPlayer, VideoView } from 'expo-video';
 import { Camera, CircleCheck, House, MessageCircle, Music2, Pencil, Share as ShareIcon, SquarePlay } from 'lucide-react-native';
 import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Image, Linking, Pressable, Share, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import {
+  ActivityIndicator,
+  AppState,
+  Image,
+  Linking,
+  Platform,
+  Pressable,
+  Share,
+  StyleSheet,
+  Text,
+  View,
+  useWindowDimensions,
+} from 'react-native';
 
+import { share } from '../../modules/nuzky-engine';
 import { localPath, message, runJob } from '../engine';
 import { useSettings } from '../settings';
 import { color, font, gallery, time } from '../theme';
@@ -53,15 +66,24 @@ const photosError = (e: unknown) => (message(e) === 'PHOTOS' ? `Allow access to 
 const size = (bytes: number) =>
   bytes >= 1_048_576 ? `${Math.round(bytes / 1_048_576)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`;
 
+/** The apps each target hands the file to on Android, in order, before the share sheet. */
+const ANDROID_APPS: Partial<Record<Target, string[]>> = {
+  tiktok: ['com.zhiliaoapp.musically', 'com.ss.android.ugc.trill'],
+  instagram: ['com.instagram.android'],
+  shorts: ['com.google.android.youtube'],
+};
+
 /** Opens the app the file goes to where iOS has a supported way: Instagram's library link for a file in Photos and
- * Messages' composer. TikTok and YouTube have none without their SDKs, so they and More get the share sheet. */
+ * Messages' composer. TikTok and YouTube have none without their SDKs, so they and More get the share sheet. Android
+ * hands the file to the target's app when it is installed. */
 async function post(target: Target, made: Made) {
-  const url = `file://${made.path}`;
+  const video = made.path.endsWith('.mp4');
+  const url = Platform.OS === 'android' ? new File(`file://${made.path}`).contentUri : `file://${made.path}`;
+  if (Platform.OS === 'android' && target !== 'messages') return share(url, video ? 'video/mp4' : 'image/jpeg', ANDROID_APPS[target]);
   if (target === 'instagram' && made.photo && (await Linking.canOpenURL('instagram://app'))) {
     return Linking.openURL(`instagram://library?LocalIdentifier=${encodeURIComponent(made.photo)}`);
   }
   if (target === 'messages' && (await SMS.isAvailableAsync())) {
-    const video = made.path.endsWith('.mp4');
     const filename = made.path.split('/').pop() ?? (video ? 'video.mp4' : 'cover.jpg');
     return SMS.sendSMSAsync([], '', { attachments: { uri: url, mimeType: video ? 'video/mp4' : 'image/jpeg', filename } });
   }
@@ -79,7 +101,18 @@ export function ExportDone({ result, cover, recap, top, bottom, onKeepEditing, o
   const tabs: Tab[] = ['video', ...(cover ? (['cover'] as const) : []), ...(recap ? (['recap'] as const) : [])];
 
   useEffect(() => {
-    if (result.post) post(result.post, result).catch(() => {});
+    if (!result.post) return;
+    const target = result.post;
+    if (AppState.currentState === 'active') {
+      post(target, result).catch(() => {});
+      return;
+    }
+    const back = AppState.addEventListener('change', (state) => {
+      if (state !== 'active') return;
+      back.remove();
+      post(target, result).catch(() => {});
+    });
+    return () => back.remove();
   }, [result]);
 
   const make = async (next: Tab) => {
