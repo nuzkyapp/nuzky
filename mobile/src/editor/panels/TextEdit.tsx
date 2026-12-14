@@ -32,6 +32,9 @@ const PLACES = [
 
 const fail = (e: unknown) => useEngine.setState({ error: message(e) });
 
+/** The height of the tallest tab, Position, so the panel and the preview above it keep their size between tabs. */
+const TAB_BODY = 90;
+
 let sessions = 0;
 
 /** A selected text: its words with the keyboard up, and its font, style, colour, animation and place. */
@@ -82,7 +85,6 @@ export function TextEditPanel({ project, item }: { project: Project; item: Item 
           value={words}
           onChangeText={type}
           editable={!lock}
-          autoFocus={!lock}
           multiline
           keyboardAppearance="dark"
           selectionColor={color.accent}
@@ -99,14 +101,17 @@ export function TextEditPanel({ project, item }: { project: Project; item: Item 
             key={t.id}
             accessibilityRole="tab"
             accessibilityState={{ selected: tab === t.id }}
-            onPress={() => setTab(t.id)}
+            onPress={() => {
+              Keyboard.dismiss();
+              setTab(t.id);
+            }}
             style={styles.tab}>
             <Text style={[styles.tabLabel, tab === t.id && styles.tabLabelOn]}>{t.label}</Text>
             <View style={[styles.underline, tab === t.id && styles.underlineOn]} />
           </Pressable>
         ))}
       </ScrollView>
-      <View pointerEvents={lock ? 'none' : 'auto'} style={lock ? styles.off : undefined}>
+      <View pointerEvents={lock ? 'none' : 'auto'} style={[styles.body, lock && styles.off]}>
         {tab === 'font' && <Fonts style={style} onPick={(fontFamily) => restyle({ fontFamily })} />}
         {tab === 'style' && <Styles project={project} style={style} onPick={(next) => change({ style: next })} />}
         {tab === 'color' && (
@@ -329,6 +334,7 @@ const styles = StyleSheet.create({
   underline: { alignSelf: 'stretch', height: 2, backgroundColor: 'transparent' },
   underlineOn: { backgroundColor: color.fg },
   off: { opacity: 0.4 },
+  body: { minHeight: TAB_BODY },
   list: { gap: 8 },
   font: {
     height: 56,
