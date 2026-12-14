@@ -7,7 +7,7 @@
     android:dataExtractionRules="@xml/nuzky_data_extraction_rules"
     android:fullBackupContent="@xml/nuzky_backup_rules">
     <service
-      android:name="expo.modules.nuzkyengine.ExportService"
+      android:name="expo.modules.nuzkyengine.WorkService"
       android:exported="false"
       android:foregroundServiceType="dataSync|mediaProcessing" />
   </application>
