@@ -3,7 +3,7 @@ import * as ImagePicker from 'expo-image-picker';
 import { useRouter } from 'expo-router';
 import { ChevronLeft, FileX, HardDrive, Maximize2, Pause, Play, Redo2, Undo2, VideoOff } from 'lucide-react-native';
 import { useEffect, useEffectEvent, useMemo, useState } from 'react';
-import { Alert, Linking, PixelRatio, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { Alert, Linking, PixelRatio, Platform, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { continueInBackground } from '../modules/nuzky-engine';
@@ -505,7 +505,11 @@ export default function Editor() {
         <Notice
           Icon={VideoOff}
           title="Export stopped"
-          text="iOS closed Nuzky while it was saving. Your project is safe. Keep Nuzky open until the export finishes."
+          text={
+            Platform.OS === 'ios'
+              ? 'iOS closed Nuzky while it was saving. Your project is safe. Keep Nuzky open until the export finishes.'
+              : 'Nuzky could not finish the export. Your project is safe.'
+          }
           action="Try again"
           onAction={() => startExport()}
         />
