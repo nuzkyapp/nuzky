@@ -11,6 +11,8 @@ import { BackgroundSection } from "./BackgroundSection";
 import { DuckingRow, MonoRow, VoiceSection, speedSlider } from "./MediaSections";
 import { StyleSection } from "./TextSection";
 import { useKeyLabels } from "../../lib/keys";
+import { byPart, overlapping, placeIn, useSavedLayouts } from "../../lib/savedLayouts";
+import { MyLayouts } from "./MyLayouts";
 
 type Found = { clip: Clip; track: Track };
 
@@ -186,10 +188,22 @@ function SplitScreenRows({ found }: { found: Found[] }) {
   };
   const current = splits.find((s) => placed(s));
   const chosen = current && placed(current);
-  const next = chosen && [chosen[chosen.length - 1], ...chosen.slice(0, -1)];
+  const rotated = <T,>(all: T[]) => [all[all.length - 1], ...all.slice(0, -1)];
+  const next = chosen && rotated(chosen);
   const under = (split: Split, clips: Clip[]) => isPip(split) && onMain(clips[0]);
+  const layouts = useSavedLayouts((s) => s.layouts);
+  const own = layouts.map((l) => ({ parts: l.parts, clips: byPart(project, ordered, l.parts) })).find((o) => o.clips);
+  const ownSwaps = !!own && !overlapping(own.parts);
   const apply = (split: Split, clips: Clip[]) => edit({ type: "splitScreen", clipIds: clips.map((c) => c.id), layout: split.layout });
-  const swap = !current || !next ? "choose a layout first" : under(current, next) ? UNDER_ALL : null;
+  const swap = ownSwaps
+    ? null
+    : current && next
+      ? under(current, next)
+        ? UNDER_ALL
+        : null
+      : own
+        ? "the parts of this layout overlap, so the clip on the higher track has to stay in part 1"
+        : "choose a layout first";
   return (
     <Section
       title="Split screen"
@@ -198,7 +212,10 @@ function SplitScreenRows({ found }: { found: Found[] }) {
           label={swap ? `Move each clip to the next part: ${swap}` : "Move each clip to the next part"}
           className={QUIET}
           disabled={!!swap}
-          onClick={() => current && next && apply(current, next)}
+          onClick={() => {
+            if (ownSwaps && own?.clips) placeIn(rotated(own.clips).map((c) => c.id), own.parts);
+            else if (current && next) apply(current, next);
+          }}
         >
           <Repeat2 size={14} />
         </IconButton>
@@ -223,6 +240,7 @@ function SplitScreenRows({ found }: { found: Found[] }) {
           );
         })}
       </div>
+      <MyLayouts ordered={ordered} />
     </Section>
   );
 }
