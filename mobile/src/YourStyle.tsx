@@ -34,12 +34,6 @@ const ICONS: Record<string, LucideIcon> = {
   Spelling: SpellCheck,
 };
 
-const LEVELS = {
-  high: { label: 'High', fg: color.ok, bg: '#30d15826' },
-  medium: { label: 'Medium', fg: color.warn, bg: '#ff9f0a26' },
-  low: { label: 'Low', fg: color.muted, bg: '#ffffff14' },
-};
-
 const act = (action: Parameters<typeof changeStyle>[0]) =>
   changeStyle(action).catch((e) => Alert.alert("Couldn't change your style", message(e)));
 
@@ -87,12 +81,12 @@ export function YourStyle({ bottom, onTalk }: { bottom: number; onTalk?: () => v
       <ScrollView contentContainerStyle={[styles.content, { paddingBottom: bottom }]}>
         <View style={styles.header}>
           <Text style={styles.title}>Your style</Text>
-          <Text style={styles.intro}>The AI follows these rules every time it edits.</Text>
+          <Text style={styles.intro}>The AI follows your rules every time it edits.</Text>
         </View>
         {view && view.suggestions.length > 0 && (
           <View style={styles.section}>
             <View style={styles.sectionHead}>
-              <Text style={styles.sectionTitle}>Learned from your edits</Text>
+              <Text style={styles.sectionTitle}>Suggestions</Text>
               <View style={styles.count}>
                 <Text style={styles.countLabel}>{view.suggestions.length}</Text>
               </View>
@@ -134,21 +128,12 @@ export function YourStyle({ bottom, onTalk }: { bottom: number; onTalk?: () => v
 }
 
 function SuggestionCard({ s, busy }: { s: Suggestion; busy: boolean }) {
-  const level = LEVELS[s.confidence.level];
-  const change =
-    s.update && s.changes.length > 0
-      ? s.changes.map((c) => (c.to === null ? `${c.name} removed` : `${c.name}: ${c.from ?? 'none'} → ${c.to}`)).join(' · ')
-      : s.summary;
+  const kind = s.update ? `Changes your ${s.title} rule` : s.summary.toLowerCase().includes(s.title.toLowerCase()) ? null : s.title;
   const videos = s.confidence.videos;
   return (
     <View style={styles.card} accessibilityLabel={`Suggestion: ${s.title}`}>
-      <View style={styles.cardTop}>
-        <Text style={styles.kind}>{s.title}</Text>
-        <View style={[styles.level, { backgroundColor: level.bg }]}>
-          <Text style={[styles.levelLabel, { color: level.fg }]}>{level.label}</Text>
-        </View>
-      </View>
-      <Text style={styles.change}>{change}</Text>
+      {kind && <Text style={styles.kind}>{kind}</Text>}
+      <Text style={styles.change}>{s.summary}</Text>
       <Text style={styles.seen}>
         Seen in {videos} {videos === 1 ? 'video' : 'videos'}
       </Text>
@@ -236,10 +221,7 @@ const styles = StyleSheet.create({
   },
   countLabel: { color: '#000', fontFamily: font.bold, fontSize: 11 },
   card: { backgroundColor: color.panel, borderRadius: 14, padding: 14, gap: 10 },
-  cardTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   kind: { color: color.muted, fontFamily: font.semibold, fontSize: 12 },
-  level: { height: 20, borderRadius: 6, paddingHorizontal: 7, justifyContent: 'center' },
-  levelLabel: { fontFamily: font.semibold, fontSize: 11 },
   change: { color: color.fg, fontFamily: font.semibold, fontSize: 15 },
   seen: { color: color.muted, fontFamily: font.regular, fontSize: 12 },
   buttons: { flexDirection: 'row', gap: 8 },
