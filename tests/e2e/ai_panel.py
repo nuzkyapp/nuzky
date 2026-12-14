@@ -1,4 +1,4 @@
-import json, os, shutil, subprocess, threading, time, uuid
+import json, os, re, shutil, subprocess, threading, time, uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -97,6 +97,12 @@ def flag(argv, name):
 
 
 MESSAGES = "return window.__nuzky.agent.getState().items.filter((i) => i.kind === 'agent').map((i) => i.text)"
+WORKING_ROW = """const p = document.querySelector('aside[aria-label=AI]'); const field = p.querySelector('[data-tour=ai-field]');
+const row = [...p.querySelectorAll('[role=status]')].find((s) => s.textContent === 'Working');
+return {row: !!row, outsideField: !!row && !field.contains(row), time: row?.nextElementSibling?.textContent ?? null, field: field.innerText,
+        copies: p.querySelectorAll('button[aria-label="Copy reply"]').length};"""
+JUMP = "return !!document.querySelector('aside[aria-label=AI] button[aria-label=\"Go to the latest message\"]')"
+BELOW = "const el = document.querySelector('aside[aria-label=AI] .overflow-y-auto'); return Math.round(el.scrollHeight - el.scrollTop - el.clientHeight);"
 # The blocks of the answer that starts "Here is what went wrong:", each list as the number or bullet shown before each item.
 LISTS = """const p = [...document.querySelectorAll('aside[aria-label=AI] p')].find((p) => p.textContent === 'Here is what went wrong:');
 return p && [...p.parentElement.children].map((e) => e.tagName === 'P' ? e.textContent
@@ -669,7 +675,7 @@ def ai_panel_codex(r):
     r.check('the panel uses Codex', r.s.run("return window.__nuzky.agent.getState().agent === 'codex'")
             and 'Codex' in panel(r)['text'], panel(r)['text'])
     r.check("Codex starts on the first model it lists and that model's default effort",
-            wait(lambda: r.s.run(MODEL) == 'Test First·Medium', 10), r.s.run(MODEL))
+            wait(lambda: r.s.run(MODEL) == 'Test First·Med', 10), r.s.run(MODEL))
 
     before = r.track()
     send(r, 'Cut the pause at the start and add captions')
@@ -1197,8 +1203,12 @@ def ai_panel(r):
     send(r, 'Cut the pause at the start and add captions')
     r.check('the editor locks while the agent edits', wait(lambda: r.state()['aiRun'], 15))
     r.check('its steps show live with plain titles', wait(lambda: 'Read the project' in panel(r)['text'], 10), panel(r)['text'])
+    live = r.s.run(WORKING_ROW)
+    r.check('the conversation ends with a live row saying it works and for how long, the field no longer says it, and the turn has no Copy yet',
+            live['row'] and live['outsideField'] and re.fullmatch(r'\d+:\d\d', live['time'] or '') and 'Working' not in live['field'] and live['copies'] == 0, live)
     r.shot('working')
     wait(lambda: agent(r)['status'] == 'idle' and 'run' in agent(r)['kinds'], 30)
+    r.check('the live row goes when the turn ends', not r.s.run(WORKING_ROW)['row'], r.s.run(WORKING_ROW))
     text = panel(r)['text']
     r.check('a card lists exactly what changed, from the project itself',
             'Shortened the video from' in text and 'Cut out 1 passage, 2.0 s in total' in text and 'Added 2 captions' in text, text)
@@ -1240,7 +1250,9 @@ def ai_panel(r):
         got = clipboard()
         shown = r.s.run("return !!document.querySelector('aside[aria-label=AI] button[aria-label=Copied]')")
         r.shot('message-copied')
-        reply = r.s.run(MESSAGES)[-1]
+        reply = '\n\n'.join(r.s.run(MESSAGES))
+        reply_buttons = r.s.run("return document.querySelectorAll('aside[aria-label=AI] button[aria-label=\"Copy reply\"]').length")
+        under_card = r.s.run("return document.querySelector('aside[aria-label=AI] [data-run-card]')?.nextElementSibling?.getAttribute('aria-label')")
         reply_found = r.s.run("""const b = [...document.querySelectorAll('aside[aria-label=AI] button[aria-label="Copy reply"]')].at(-1);
             b?.focus(); return !!b;""")
         press('Return')
@@ -1253,9 +1265,9 @@ def ai_panel(r):
             set_clipboard(theirs)
     r.check('Copy beside my message puts exactly what I sent on the clipboard and says it is copied',
             found and copied and shown, {'button': found, 'clipboard': got, 'copied shown': shown})
-    r.check("Copy under the agent's reply puts exactly its text on the clipboard and says it is copied",
-            reply_found and reply.startswith('Hotovo.') and reply_copied and reply_shown,
-            {'button': reply_found, 'reply': reply, 'clipboard': reply_got, 'copied shown': reply_shown})
+    r.check("one Copy at the end of the finished turn, under its run card, puts all its messages of that turn on the clipboard and says it is copied",
+            reply_found and reply_buttons == 1 and under_card == 'Copy reply' and reply.startswith('Vystřihnu pauzu') and reply.endswith('dva titulky.') and reply_copied and reply_shown,
+            {'buttons': reply_buttons, 'under card': under_card, 'reply': reply, 'clipboard': reply_got, 'copied shown': reply_shown})
     click(r, 'Added 2 captions')
     r.check('a line of the card selects the clips it is about', wait(lambda: len(r.s.run('return window.__nuzky.store.getState().selection')) == 2, 5))
     click(r, 'Undo')
@@ -1286,7 +1298,7 @@ def ai_panel(r):
     r.shot('model-menu')
     r.key('Escape')
     r.check('Esc closes the menu and the button shows the choice',
-            wait(lambda: not r.s.run(MODELS) and r.s.run(MODEL) == 'Opus 5.5·Extra high', 3), r.s.run(MODEL))
+            wait(lambda: not r.s.run(MODELS) and r.s.run(MODEL) == 'Opus 5.5·X-High', 3), r.s.run(MODEL))
 
     # Choices: the next message continues the conversation; a picked option is the next message.
     send(r, 'What options do I have?')
@@ -1296,6 +1308,8 @@ def ai_panel(r):
     buttons = "return [...document.querySelectorAll('aside[aria-label=AI] [role=group] button')].map((b) => [b.textContent, b.getAttribute('aria-pressed'), b.getAttribute('aria-disabled')])"
     r.check('the choices show as buttons', wait(lambda: len(r.s.run(buttons)) == 2 and agent(r)['status'] == 'idle', 15), r.s.run(buttons))
     r.shot('options')
+    r.check("a reply that ends in choices has its Copy under the choices, not between the message and its question",
+            r.s.run("const g = [...document.querySelectorAll('aside[aria-label=AI] [role=group]')].at(-1); return g?.nextElementSibling?.getAttribute('aria-label') === 'Copy reply'"))
     click(r, 'The last takeClean, 2 s longer') or click(r, 'The last take')
     r.check('a picked choice goes as the next message', wait(lambda: len(runs(r)) == 3 and runs(r)[2]['prompt'].startswith('The last take'), 10)
             and wait(lambda: 'Rozumím: the last take' in panel(r)['text'], 10), runs(r)[-1]['prompt'] if runs(r) else None)
@@ -1332,6 +1346,16 @@ def ai_panel(r):
             and table['bold'] == 'zpoplatnit' and table['code'] == '190 ms' and table['align'] == ['left', 'left', 'right']
             and all(row[0] == 1 and row[2] <= 1 for row in table['lines']) and table['fits'], table)
     r.shot('table')
+    r.check('at the end of the conversation nothing offers a way down', r.s.run(BELOW) <= 2 and not r.s.run(JUMP), r.s.run(BELOW))
+    r.s.run("document.querySelector('aside[aria-label=AI] .overflow-y-auto').scrollTop = 0")
+    r.check('scrolled up to read, a button leads back to the latest message', wait(lambda: r.s.run(JUMP), 3))
+    r.shot('scrolled-up')
+    click(r, 'Go to the latest message')
+    r.check('it goes back to the end and hides', wait(lambda: r.s.run(BELOW) <= 2 and not r.s.run(JUMP), 3), r.s.run(BELOW))
+    r.s.run('window.__nuzky.store.getState().select([arguments[0]])', r.track()[0]['id'])
+    r.check('a chip that makes the field taller keeps the end of the conversation in view',
+            wait(lambda: '1 clip' in panel(r)['text'], 5) and wait(lambda: r.s.run(BELOW) <= 2, 3), r.s.run(BELOW))
+    r.s.run('window.__nuzky.store.getState().select([])')
 
     # A message while it works steers the same agent process, inside the same run.
     send(r, 'steer me please')
@@ -1344,7 +1368,12 @@ def ai_panel(r):
             wait(lambda: r.s.run("return !!document.querySelector('aside[aria-label=AI] button[aria-label=\"Send now\"]')"), 3)
             and 'Tell Claude Code more while it works' in r.s.run("return document.querySelector('aside[aria-label=AI] textarea').placeholder"))
     r.shot('steer-typed')
+    copies = "return document.querySelectorAll('aside[aria-label=AI] button[aria-label=\"Copy reply\"]').length"
+    before_copies = r.s.run(copies)
     r.key('Enter')
+    mid = wait(lambda: (x := r.s.run("return {status: window.__nuzky.agent.getState().status, steered: window.__nuzky.agent.getState().items.some((i) => i.kind === 'user' && i.text === 'Also split it at 4 s'), copies: document.querySelectorAll('aside[aria-label=AI] button[aria-label=\"Copy reply\"]').length}"))['steered'] and x, 5)
+    r.check('a message sent while it works gives the answer so far no Copy until the agent has finished',
+            mid and mid['status'] == 'working' and mid['copies'] == before_copies, {'before': before_copies, 'mid': mid})
     r.check('the agent takes the message in the same process and answers it',
             wait(lambda: 'Beru v potaz: Also split it at 4 s' in panel(r)['text'], 15) and len(runs(r)) == count and runs(r)[-1]['pid'] == pid,
             {'runs': len(runs(r)), 'text': panel(r)['text']})
@@ -1356,6 +1385,8 @@ def ai_panel(r):
     text = panel(r)['text']
     r.check('both splits are one run with one card', text.count('Steerable edit') == 1 and 'Split talk.mp4\n0:02' in text and '0:04' in text
             and len(r.track()) == len(before) + 2, text)
+    r.check('once it has finished, the answer before that message and the reply to it each end with a Copy', r.s.run(copies) == before_copies + 2,
+            {'before': before_copies, 'after': r.s.run(copies)})
     r.shot('steered')
     r.s.run("[...document.querySelectorAll('aside[aria-label=AI] button')].filter((b) => b.textContent.trim() === 'Undo').at(-1).click()")
     r.check("the card's Undo takes back both splits at once", wait(lambda: len(r.track()) == len(before), 10), r.track())
