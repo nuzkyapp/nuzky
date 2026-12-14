@@ -1,5 +1,5 @@
 import { Image } from 'expo-image';
-import { useRouter } from 'expo-router';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 import { Check, Folder, Images, Layers, Plus, Replace, X, type LucideIcon } from 'lucide-react-native';
 import { useEffect, useEffectEvent, useState } from 'react';
 import { ActivityIndicator, FlatList, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
@@ -22,6 +22,7 @@ import { color, font, time } from '../src/theme';
 
 export default function AddMedia() {
   const router = useRouter();
+  const asOverlay = useLocalSearchParams<{ as?: string }>().as === 'overlay';
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
   const project = useEngine((s) => s.snapshot?.project);
@@ -111,13 +112,14 @@ export default function AddMedia() {
           <Action
             Icon={Plus}
             label="Add"
-            prominent
+            prominent={!asOverlay}
             disabled={busy || !!lock}
             onPress={() => place(() => addAtPlayhead(project, chosenAssets, playhead()), false)}
           />
           <Action
             Icon={Layers}
             label="Overlay"
+            prominent={asOverlay}
             disabled={busy || !!lock || !chosenAssets.some((a) => a.kind !== 'audio')}
             onPress={() => place(() => addOverlays(project, chosenAssets, playhead()), true)}
           />
@@ -202,7 +204,7 @@ function Action({
 }
 
 const styles = StyleSheet.create({
-  sheet: { flex: 1, paddingTop: 22, paddingHorizontal: 16, gap: 14 },
+  sheet: { flex: 1, paddingTop: 22, paddingHorizontal: 16, gap: 14, backgroundColor: color.panel },
   header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   title: { color: color.fg, fontFamily: font.semibold, fontSize: 17 },
   close: { width: 30, height: 30, borderRadius: 15, backgroundColor: color.raised, alignItems: 'center', justifyContent: 'center' },

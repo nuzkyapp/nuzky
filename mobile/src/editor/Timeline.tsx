@@ -332,7 +332,7 @@ export function Timeline({ project, thumbs, bottomInset, compact, missing, onMis
                 key={track.id}
                 onLayout={(e) => {
                   rows.current.set(track.id, e.nativeEvent.layout);
-                  if (track.id === MAIN_TRACK) place();
+                  if (track.id === MAIN_TRACK || track.id === useEditor.getState().selection?.trackId) place();
                 }}>
                 <Lane
                   track={track}

@@ -86,6 +86,7 @@ pub fn projects(cache: &Path) -> Result<Value> {
             value["width"] = json!(project.canvas.width);
             value["height"] = json!(project.canvas.height);
             value["poster"] = if poster.exists() { json!(poster) } else { Value::Null };
+            value["missing"] = json!(project.assets.iter().any(|asset| !Path::new(&asset.path).exists()));
             Some(value)
         })
         .collect();

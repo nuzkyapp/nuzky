@@ -1,7 +1,7 @@
 import { useRouter } from 'expo-router';
 import { ChevronDown, Circle, CircleCheck, Sparkles, type LucideIcon } from 'lucide-react-native';
 import { useEffect, useState } from 'react';
-import { ActionSheetIOS, Alert, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { showActionSheet } from '../src/ActionSheet';
@@ -55,12 +55,10 @@ export default function AiPicker() {
     const options = online ? ['Use another account', 'Sign out', 'Cancel'] : ['Sign out', 'Cancel'];
     const pick = (i: number) => (options[i] === 'Sign out' ? out() : options[i] === 'Use another account' ? startSignIn(true) : null);
     const title = status?.state === 'signedIn' ? (status.email ?? 'ChatGPT') : 'ChatGPT';
-    if (Platform.OS === 'ios')
-      ActionSheetIOS.showActionSheetWithOptions(
-        { options, cancelButtonIndex: options.length - 1, destructiveButtonIndex: options.indexOf('Sign out'), title },
-        pick,
-      );
-    else Alert.alert(title, undefined, options.map((text, i) => ({ text, onPress: () => pick(i) })));
+    showActionSheet(
+      { options, cancelButtonIndex: options.length - 1, destructiveButtonIndex: options.indexOf('Sign out'), title },
+      pick,
+    );
   };
 
   const chooseModel = () => {

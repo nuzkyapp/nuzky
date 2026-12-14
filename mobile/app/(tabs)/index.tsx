@@ -1,5 +1,5 @@
 import { Redirect, useFocusEffect, useRouter } from 'expo-router';
-import { ChevronRight, Plus, Scissors, Search } from 'lucide-react-native';
+import { ChevronRight, FileX, Plus, Scissors, Search } from 'lucide-react-native';
 import { useCallback } from 'react';
 import { Image, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -9,7 +9,7 @@ import { useSettings } from '../../src/settings';
 import type { ProjectSummary } from '../../src/types';
 import { color, font, liquidGlass, time } from '../../src/theme';
 
-export type HomeProject = ProjectSummary & { width: number; height: number; poster: string | null };
+export type HomeProject = ProjectSummary & { width: number; height: number; poster: string | null; missing: boolean };
 
 const ago = (ms: number) => {
   const minutes = Math.round((Date.now() - ms) / 60000);
@@ -114,7 +114,13 @@ function Card({ project, onPress }: { project: HomeProject; onPress: () => void 
   return (
     <Pressable accessibilityRole="button" accessibilityLabel={`Open ${project.name}`} onPress={onPress} style={styles.card}>
       <View style={[styles.thumb, { height: tall ? 300 : 100 }]}>
-        {project.poster && <Image source={{ uri: `file://${project.poster}` }} style={StyleSheet.absoluteFill} />}
+        {project.poster && !project.missing && <Image source={{ uri: `file://${project.poster}` }} style={StyleSheet.absoluteFill} />}
+        {project.missing && (
+          <View style={styles.missing}>
+            <FileX size={22} color={color.muted} />
+            <Text style={styles.missingText}>Media missing</Text>
+          </View>
+        )}
         <View style={styles.badge}>
           <Text style={styles.badgeText}>{aspect(project)}</Text>
         </View>
@@ -135,6 +141,8 @@ function Card({ project, onPress }: { project: HomeProject; onPress: () => void 
 }
 
 const styles = StyleSheet.create({
+  missing: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, alignItems: 'center', justifyContent: 'center', gap: 8 },
+  missingText: { color: color.muted, fontFamily: font.medium, fontSize: 13 },
   screen: { flex: 1, backgroundColor: color.bg },
   content: { paddingHorizontal: 16, gap: 16 },
   header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },

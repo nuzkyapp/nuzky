@@ -12,7 +12,7 @@ What the store listings say and what the review teams need. The app is `mobile/`
 
 Description:
 
-> Nuzky edits your videos on your phone, the same way as Nuzky on your computer. Your videos never leave the phone: cutting, captions, transcription and export all run on it.
+> Nuzky edits your videos on your phone, the same way as Nuzky on your computer. Your videos stay on the phone: cutting, captions, transcription and export all run on it. AI editing sends what you ask, the transcript and a few frames to the AI you choose.
 >
 > Cut by deleting words from the transcript, remove retakes and pauses in one step, and add captions that highlight each word as you speak. Move, trim and split clips on a magnetic timeline, place pictures and B-roll in the frame, punch in on a sentence, grade every clip at once and add music that ducks under your voice.
 >

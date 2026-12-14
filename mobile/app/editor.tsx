@@ -149,8 +149,8 @@ export default function Editor() {
   }, [snapshot?.sessionEpoch, snapshot?.recovery]);
   useEffect(() => () => select(null), []);
   useEffect(() => {
-    const shown = Keyboard.addListener('keyboardWillShow', () => setKeyboard(true));
-    const hidden = Keyboard.addListener('keyboardWillHide', () => setKeyboard(false));
+    const shown = Keyboard.addListener(Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow', () => setKeyboard(true));
+    const hidden = Keyboard.addListener(Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide', () => setKeyboard(false));
     return () => {
       shown.remove();
       hidden.remove();
@@ -458,18 +458,19 @@ export default function Editor() {
               <LayerGestures project={project} item={item} box={box} />
               {missingFrame}
               {!panel && video && (
-                <View style={[styles.fullScreenButton, { top: video.top + 8, right: video.right + 8 }]}>
-                  <Glass radius={14} solid="#1c1c20b8">
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel="Full screen"
-                      hitSlop={8}
-                      onPress={() => setFullScreen(true)}
-                      style={styles.round28}>
-                      <Maximize2 size={14} color={color.fg} />
-                    </Pressable>
-                  </Glass>
-                </View>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Full screen"
+                  onPress={() => setFullScreen(true)}
+                  style={[styles.fullScreenButton, styles.target44, { top: video.top, right: video.right }]}>
+                  <View pointerEvents="none">
+                    <Glass radius={14} solid="#1c1c20b8">
+                      <View style={styles.round28}>
+                        <Maximize2 size={14} color={color.fg} />
+                      </View>
+                    </Glass>
+                  </View>
+                </Pressable>
               )}
             </View>
             {snapshot.openRunLabel && <RunPill label={snapshot.openRunLabel} />}
@@ -724,6 +725,7 @@ const styles = StyleSheet.create({
   topBar: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 16 },
   round36: { width: 36, height: 36, alignItems: 'center', justifyContent: 'center' },
   round28: { width: 28, height: 28, alignItems: 'center', justifyContent: 'center' },
+  target44: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   fullScreenButton: { position: 'absolute' },
   row: { flex: 1, flexDirection: 'row' },
   rail: {

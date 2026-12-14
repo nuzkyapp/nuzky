@@ -83,7 +83,7 @@ export const DOCK_TOOLS: DockTool[] = [
   { id: 'audio', label: 'Audio', Icon: AudioLines, open: () => router.push('/sounds') },
   { id: 'text', label: 'Text', Icon: Type, Panel: TextTool },
   { id: 'captions', label: 'Captions', Icon: Captions, Panel: CaptionsTool },
-  { id: 'overlay', label: 'Overlay', Icon: Layers, open: () => router.push('/add-media') },
+  { id: 'overlay', label: 'Overlay', Icon: Layers, open: () => router.push({ pathname: '/add-media', params: { as: 'overlay' } }) },
   { id: 'adjust', label: 'Adjust', Icon: SlidersHorizontal, Panel: LookTool },
   { id: 'transcript', label: 'Transcript', Icon: Scissors, Panel: TranscriptTool, hidden: true, full: true },
   { id: 'transition', label: 'Transition', Icon: Blend, Panel: TransitionTool, hidden: true },

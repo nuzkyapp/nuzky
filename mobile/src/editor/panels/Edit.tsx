@@ -17,7 +17,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { acceptSnapshot, call, edit, message, useEngine } from '../../engine';
 import { Glass } from '../../Glass';
-import { color, font, liquidGlass } from '../../theme';
+import { color, font, liquidGlass, time } from '../../theme';
 import type { Clip, Project, Snapshot } from '../../types';
 import { MAIN_TRACK, mainClips, openPanel, select, useEditor, useEditorWidth, useLock } from '../state';
 import { ToolPanel } from '../ToolPanel';
@@ -265,7 +265,7 @@ export function PickBar({ project }: { project: Project }) {
   return (
     <SelectionBar
       title={clips.length === 0 ? 'Tap clips to select them' : `${clips.length} ${clips.length === 1 ? 'clip' : 'clips'} selected`}
-      detail={clips.length > 0 ? seconds(clips.reduce((sum, c) => sum + c.durationUs, 0)) : undefined}
+      detail={clips.length > 0 ? time(clips.reduce((sum, c) => sum + c.durationUs, 0), true) : undefined}
       action={clips.length > 0 ? 'Delete' : undefined}
       Icon={Trash2}
       onAction={remove}

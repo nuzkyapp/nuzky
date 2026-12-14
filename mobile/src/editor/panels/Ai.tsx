@@ -196,9 +196,14 @@ export function AiPanel({ about = 'project', onClose, header }: { about?: AiAbou
           {turn && !job && items.at(-1)?.kind === 'user' && <ActivityIndicator color={color.accent} style={styles.waiting} />}
         </ScrollView>
         {ready && !turn && !items.length && about === 'project' && (
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chipsRow} contentContainerStyle={styles.chips}>
+          <ScrollView
+            horizontal={!header}
+            scrollEnabled={!header}
+            showsHorizontalScrollIndicator={false}
+            style={styles.chipsRow}
+            contentContainerStyle={[styles.chips, !!header && styles.chipsWrap]}>
             {STARTERS.map((text) => (
-              <Pressable key={text} accessibilityRole="button" onPress={() => setDraft(text)} style={styles.chip}>
+              <Pressable key={text} accessibilityRole="button" hitSlop={4} onPress={() => setDraft(text)} style={styles.chip}>
                 <Text style={styles.chipLabel}>{text}</Text>
               </Pressable>
             ))}
@@ -462,7 +467,8 @@ const styles = StyleSheet.create({
   options: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   chipsRow: { flexGrow: 0 },
   chips: { gap: 8, paddingHorizontal: 16, paddingBottom: 10 },
-  chip: { height: 30, borderRadius: 15, borderWidth: 1, borderColor: '#ffffff24', paddingHorizontal: 12, justifyContent: 'center' },
+  chipsWrap: { flexDirection: 'row', flexWrap: 'wrap' },
+  chip: { height: 36, borderRadius: 18, borderWidth: 1, borderColor: '#ffffff24', paddingHorizontal: 12, justifyContent: 'center' },
   chipChosen: { borderColor: color.accent },
   chipLabel: { color: color.fg, fontFamily: font.medium, fontSize: 12 },
   composerWrap: { borderTopWidth: 1, borderTopColor: '#ffffff12', paddingTop: 6, paddingHorizontal: 10 },
