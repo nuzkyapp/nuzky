@@ -3,7 +3,7 @@
 //! frames, playback, job progress and project changes, and `nz_free` frees an answer.
 
 use std::ffi::{CStr, CString, c_char};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use anyhow::{Context, Result, anyhow};
@@ -159,6 +159,13 @@ fn call(method: &str, args: &Value) -> Result<Value> {
         "downloadVisionModels" => vision::download(args["set"].as_str().unwrap_or("all")),
         "presets" => look::presets(),
         "fonts" => Ok(look::fonts()),
+        "addFont" => {
+            let families = look::add_font(Path::new(&text("path")?))?;
+            if let Some(open) = &app.open {
+                open.preview(nuzky_preview::Msg::Fonts)?;
+            }
+            Ok(families)
+        }
         "stickers" => Ok(look::sticker_catalog()),
         "textSamples" => look::samples(
             serde_json::from_value(args["items"].clone())?,
@@ -358,6 +365,7 @@ fn setup(data: PathBuf, cache: PathBuf) -> Result<Value> {
     std::fs::create_dir_all(&cache)?;
     // SAFETY: the shell calls setup once, before anything in the engine reads the environment.
     unsafe { std::env::set_var("NUZKY_DATA_DIR", &data) };
+    nuzky_engine::text::set_added_fonts(data.join("fonts"));
     let log = std::fs::OpenOptions::new().create(true).append(true).open(cache.join("nuzky.log"))?;
     log::set_boxed_logger(Box::new(FileLog(Mutex::new(log)))).ok();
     log::set_max_level(log::LevelFilter::Info);

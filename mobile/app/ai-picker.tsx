@@ -87,6 +87,10 @@ export default function AiPicker() {
   return (
     <View style={[styles.sheet, { paddingBottom: insets.bottom + 16 }]}>
       <Text style={styles.title}>Who edits for you</Text>
+      <Text style={styles.body}>
+        AI reads what you ask, the transcript and the frames it checks, and sends them to the company you choose. Your
+        videos stay on this phone.
+      </Text>
       <Option
         title="Claude"
         detail={claude?.key ? `Your Anthropic API key ${claude.hint ?? ''}` : 'Add your Anthropic API key'}
@@ -169,6 +173,7 @@ function Option({
 const styles = StyleSheet.create({
   sheet: { paddingTop: 24, paddingHorizontal: 16, gap: 14 },
   title: { color: color.fg, fontFamily: font.semibold, fontSize: 17 },
+  body: { color: color.muted, fontFamily: font.regular, fontSize: 13, lineHeight: 18 },
   option: {
     flexDirection: 'row',
     alignItems: 'center',

@@ -45,8 +45,8 @@ export default function ClaudeKey() {
     <View style={[styles.sheet, { paddingBottom: insets.bottom + 16 }]}>
       <Text style={styles.title}>Claude</Text>
       <Text style={styles.body}>
-        Claude edits with your Anthropic API key. Anthropic bills your account for what it uses. The key stays in this
-        phone's keychain.
+        Claude edits with your Anthropic API key, and Anthropic bills your account for what it uses. What you ask, the
+        transcript and the frames Claude checks go to Anthropic. The key stays in this phone's keychain.
       </Text>
       {claude?.key ? (
         <View style={styles.kept}>

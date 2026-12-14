@@ -1,7 +1,7 @@
 import { Image } from 'expo-image';
-import { Check } from 'lucide-react-native';
+import { Check, Plus } from 'lucide-react-native';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Keyboard, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, Keyboard, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { edit, message, useEngine } from '../../engine';
 import { Glass } from '../../Glass';
@@ -9,7 +9,7 @@ import { color, font, liquidGlass } from '../../theme';
 import type { Project } from '../../types';
 import { KeyboardRoom, LockNote, SliderRow } from '../parts';
 import { openPanel, useEditorWidth } from '../state';
-import { ANIMATIONS, ANIMATION_US, canvasUnit, presetOver, useFonts, useLock, usePresets, useSamples, type TextStyle } from '../styles';
+import { ANIMATIONS, ANIMATION_US, addFont, canvasUnit, presetOver, useFonts, useLock, usePresets, useSamples, type TextStyle } from '../styles';
 import type { Item } from '../tools';
 
 type Tab = 'font' | 'style' | 'color' | 'animation' | 'position';
@@ -189,30 +189,50 @@ function Fonts({ style, onPick }: { style: TextStyle; onPick: (family: string) =
     60,
   );
   const current = style.fontFamily ?? 'Inter';
+  const missing = all && !all.includes(current) ? current : null;
+  const add = async () => {
+    const why = await addFont();
+    if (why) Alert.alert("Couldn't add the font", why);
+  };
   return (
-    <ScrollView horizontal keyboardShouldPersistTaps="handled" showsHorizontalScrollIndicator={false} contentContainerStyle={styles.list}>
-      {fonts?.map((family, i) => {
-        const on = family === current;
-        return (
-          <Pressable
-            key={family}
-            accessibilityRole="button"
-            accessibilityLabel={`Font ${family}`}
-            accessibilityState={{ selected: on }}
-            onPress={() => onPick(family)}
-            style={[styles.font, on && styles.fontOn]}>
-            {samples[i] ? (
-              <Image source={{ uri: samples[i] }} cachePolicy="none" contentFit="contain" style={styles.fontSample} />
-            ) : (
-              <View style={styles.fontSample} />
-            )}
-            <Text numberOfLines={1} style={styles.fontName}>
-              {shortName(family)}
-            </Text>
-          </Pressable>
-        );
-      })}
-    </ScrollView>
+    <View style={styles.fonts}>
+      {missing && (
+        <Text style={styles.missing}>
+          {missing} isn't on this phone, so it shows in Inter. Add the font file to draw it as on your computer.
+        </Text>
+      )}
+      <ScrollView horizontal keyboardShouldPersistTaps="handled" showsHorizontalScrollIndicator={false} contentContainerStyle={styles.list}>
+        {fonts?.map((family, i) => {
+          const on = family === current;
+          return (
+            <Pressable
+              key={family}
+              accessibilityRole="button"
+              accessibilityLabel={`Font ${family}`}
+              accessibilityState={{ selected: on }}
+              onPress={() => onPick(family)}
+              style={[styles.font, on && styles.fontOn]}>
+              {samples[i] ? (
+                <Image source={{ uri: samples[i] }} cachePolicy="none" contentFit="contain" style={styles.fontSample} />
+              ) : (
+                <View style={styles.fontSample} />
+              )}
+              <Text numberOfLines={1} style={styles.fontName}>
+                {shortName(family)}
+              </Text>
+            </Pressable>
+          );
+        })}
+        <Pressable accessibilityRole="button" accessibilityLabel="Add a font" onPress={add} style={[styles.font, missing && styles.fontOn]}>
+          <View style={[styles.fontSample, styles.center]}>
+            <Plus size={18} color={color.fg} />
+          </View>
+          <Text numberOfLines={1} style={styles.fontName}>
+            Add font
+          </Text>
+        </Pressable>
+      </ScrollView>
+    </View>
   );
 }
 
@@ -324,6 +344,9 @@ const styles = StyleSheet.create({
   },
   fontOn: { borderColor: color.accent },
   fontSample: { width: 44, height: 24 },
+  fonts: { gap: 8 },
+  missing: { color: color.warn, fontFamily: font.regular, fontSize: 12, lineHeight: 16 },
+  center: { alignItems: 'center', justifyContent: 'center' },
   fontName: { color: color.muted, fontFamily: font.regular, fontSize: 10, maxWidth: 80 },
   row: { flexDirection: 'row', gap: 8, flexWrap: 'wrap' },
   swatch: { width: 36, height: 36, borderRadius: 18, borderWidth: 2, borderColor: 'transparent', padding: 3 },

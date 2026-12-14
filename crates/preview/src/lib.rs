@@ -39,6 +39,8 @@ pub enum Msg {
     WindowBox(Option<(u32, u32)>),
     /// Draws the frame again, as something it reads from the cache was made.
     Redraw,
+    /// Reads the fonts again and draws the frame, after the user added a font.
+    Fonts,
     /// The share of the width, from the left, drawn without the clips' adjustments; `None` ends the comparison.
     Compare(Option<f32>),
 }
@@ -79,6 +81,7 @@ trait Frames {
     }
     fn compare(&mut self, _split: Option<f32>) {}
     fn reverse(&mut self, _reverse: bool) {}
+    fn reload_fonts(&mut self) {}
 }
 
 impl Frames for Renderer {
@@ -92,6 +95,10 @@ impl Frames for Renderer {
 
     fn compare(&mut self, split: Option<f32>) {
         self.set_compare(split);
+    }
+
+    fn reload_fonts(&mut self) {
+        Renderer::reload_fonts(self);
     }
 
     fn reverse(&mut self, reverse: bool) {
@@ -337,6 +344,10 @@ fn run<F: Frames>(
                         st.dirty = true;
                     }
                     Msg::Redraw => st.dirty = true,
+                    Msg::Fonts => {
+                        renderer.reload_fonts();
+                        st.dirty = true;
+                    }
                     Msg::Compare(split) => {
                         st.compare = split;
                         st.dirty = true;
