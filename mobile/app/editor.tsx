@@ -1,9 +1,9 @@
 import { Directory, File, Paths } from 'expo-file-system';
 import * as ImagePicker from 'expo-image-picker';
 import { useRouter } from 'expo-router';
-import { ChevronLeft, FileX, HardDrive, Maximize2, Pause, Play, Redo2, Undo2, VideoOff } from 'lucide-react-native';
+import { ChevronLeft, CircleAlert, FileX, HardDrive, Maximize2, Pause, Play, Redo2, Undo2, VideoOff, X } from 'lucide-react-native';
 import { useEffect, useEffectEvent, useMemo, useState } from 'react';
-import { Alert, Linking, PixelRatio, Platform, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { Alert, Keyboard, Linking, PixelRatio, Platform, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { continueInBackground } from '../modules/nuzky-engine';
@@ -17,7 +17,7 @@ import { useCaptionsAfterDownload } from '../src/editor/panels/Captions';
 import { PickBar } from '../src/editor/panels/Edit';
 import type { Project } from '../src/types';
 import type { Asset as MediaAsset, ThumbnailFormat } from '../../src/lib/types';
-import { coverBottom, mainClips, openPanel, projectDuration, select, selected, useEditor } from '../src/editor/state';
+import { TEXT_EDIT, coverBottom, mainClips, openPanel, projectDuration, select, selected, useEditor } from '../src/editor/state';
 import { Timeline } from '../src/editor/Timeline';
 import { PhotosNotice, keep } from '../src/editor/panels/Media';
 import { LayerGestures } from '../src/editor/panels/Transform';
@@ -45,6 +45,8 @@ const exportsDir = () => new Directory(Paths.cache, 'exports');
 
 const DOCK_ROOM = 90;
 const TIMELINE_UNDER_TALL_VIDEO = 152;
+/** How long a message that needs no answer, such as why a tool cannot act now, stays over the preview. */
+const ERROR_MS = 5000;
 
 /** What the main track's pictures depend on, so its filmstrip is drawn again only when they change. */
 const filmstripKey = (project: Project) =>
@@ -74,7 +76,6 @@ export default function Editor() {
   const playing = useEngine((s) => s.transport.playing);
   const saved = useEngine((s) => s.saved);
   const saveFailed = useEngine((s) => s.saveFailed);
-  const error = useEngine((s) => s.error);
   const expired = useEngine((s) => s.expired);
   const settings = useSettings();
   const thumbsJob = useEngine(latestJob('thumbs'));
@@ -103,8 +104,11 @@ export default function Editor() {
   const hasProject = project !== null;
   const canvasWidth = project?.canvas.width ?? 0;
   const canvasHeight = project?.canvas.height ?? 0;
-  const missing = useMemo(() => (project ? missingAsset(project) : null), [project]);
+  const lost = useMemo(() => (project ? missingAssets(project) : []), [project]);
+  const missing = lost[0] ?? null;
   const [skipped, setSkipped] = useState<string | null>(null);
+  const [keyboard, setKeyboard] = useState(false);
+  const typing = keyboard && panel === TEXT_EDIT;
 
   const filmstrip = useMemo(() => (project ? filmstripKey(project) : ''), [project]);
 
@@ -144,6 +148,14 @@ export default function Editor() {
     ask();
   }, [snapshot?.sessionEpoch, snapshot?.recovery]);
   useEffect(() => () => select(null), []);
+  useEffect(() => {
+    const shown = Keyboard.addListener('keyboardWillShow', () => setKeyboard(true));
+    const hidden = Keyboard.addListener('keyboardWillHide', () => setKeyboard(false));
+    return () => {
+      shown.remove();
+      hidden.remove();
+    };
+  }, []);
 
   const exportEnded = useEffectEvent(() => {
     if (!exportJob?.done || !saving || !project) return;
@@ -213,6 +225,20 @@ export default function Editor() {
     setExported(null);
   };
 
+  const askExport = () => {
+    if (lost.length === 0) return setExporting(true);
+    const kind = lost.every((a) => a.kind === 'image') ? 'photo' : lost.every((a) => a.kind !== 'image') ? 'video' : 'file';
+    Alert.alert(
+      lost.length === 1 ? `${fileName(lost[0].path)} is missing` : `${lost.length} ${kind}s are missing`,
+      `${lost.length === 1 ? 'Its clips export' : 'Their clips export'} as black. Find the ${lost.length === 1 ? kind : `${kind}s`} first, or export anyway.`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Export anyway', onPress: () => setExporting(true) },
+        { text: lost[0].kind === 'image' ? 'Find photo' : 'Find video', isPreferred: true, onPress: () => findVideo(lost[0]) },
+      ],
+    );
+  };
+
   const leave = async () => {
     await closeProject().catch(() => {});
     router.back();
@@ -253,6 +279,11 @@ export default function Editor() {
     }
   }
 
+  const meta = `${time(durationUs)} · ${format(project)} · ${saveFailed ? 'Not saved' : saved ? 'Saved' : 'Saving…'}`;
+  const missingFrame = missing && missing.path === skipped && (
+    <MissingFrame project={project} assets={lost} finding={finding} onFind={(asset) => !finding && findVideo(asset)} />
+  );
+
   const back = (
     <Pressable accessibilityRole="button" accessibilityLabel="Back to projects" onPress={leave} style={styles.round36}>
       <ChevronLeft size={sideways ? 18 : 20} color={color.fg} />
@@ -282,6 +313,8 @@ export default function Editor() {
       project={project}
       thumbs={thumbs}
       compact={sideways}
+      missing={lost.map((a) => a.id)}
+      onMissing={() => setSkipped(null)}
       bottomInset={liquidGlass && !sideways ? covered || DOCK_ROOM + insets.bottom : 0}
       onScrubbing={(on) => {
         useEngine.setState({ scrubbing: on });
@@ -337,6 +370,7 @@ export default function Editor() {
                 <View style={styles.sideVideo} onLayout={(e) => setBox(e.nativeEvent.layout)}>
                   <Preview style={StyleSheet.absoluteFill} />
                   <LayerGestures project={project} item={item} box={box} />
+                  {missingFrame}
                 </View>
                 {snapshot.openRunLabel ? (
                   <RunPill label={snapshot.openRunLabel} />
@@ -363,11 +397,16 @@ export default function Editor() {
             <AiPanel
               header={
                 <View style={styles.aiHeader}>
-                  <Text numberOfLines={1} style={styles.aiTitle}>
-                    {project.name}
-                  </Text>
+                  <View style={styles.aiTitleGroup}>
+                    <Text numberOfLines={1} style={styles.aiTitle}>
+                      {project.name}
+                    </Text>
+                    <Text numberOfLines={1} style={styles.projectMeta}>
+                      {meta}
+                    </Text>
+                  </View>
                   <Glass radius={15} tint={liquidGlass ? '#0071e3cc' : undefined} solid={color.accentStrong}>
-                    <Pressable accessibilityRole="button" onPress={() => setExporting(true)} style={styles.sideExport}>
+                    <Pressable accessibilityRole="button" onPress={askExport} style={styles.sideExport}>
                       <Text style={styles.sideExportLabel}>Export</Text>
                     </Pressable>
                   </Glass>
@@ -385,11 +424,13 @@ export default function Editor() {
                 height:
                   panel === 'ai'
                     ? window.height - aiHeight - (liquidGlass ? 16 : 0)
-                    : (panel || item) && covered && !full
-                      ? Math.max(260, window.height - covered - TIMELINE_UNDER_TALL_VIDEO)
-                      : panel || wide
-                        ? (full ? 350 : panel ? 300 : 340) + insets.top - 62
-                        : window.height - insets.bottom - DOCK_ROOM - TIMELINE_UNDER_TALL_VIDEO,
+                    : typing && covered
+                      ? window.height - covered
+                      : panel && covered && !full
+                        ? Math.max(260, window.height - covered - TIMELINE_UNDER_TALL_VIDEO)
+                        : panel || wide
+                          ? (full ? 350 : panel ? 300 : 340) + insets.top - 62
+                          : window.height - insets.bottom - DOCK_ROOM - TIMELINE_UNDER_TALL_VIDEO,
               },
             ]}>
             <Preview ambient style={StyleSheet.absoluteFill} />
@@ -402,12 +443,10 @@ export default function Editor() {
                 <Text numberOfLines={1} style={styles.projectTitle}>
                   {project.name}
                 </Text>
-                <Text style={styles.projectMeta}>
-                  {time(durationUs)} · {format(project)} · {saveFailed ? 'Not saved' : saved ? 'Saved' : 'Saving…'}
-                </Text>
+                <Text style={styles.projectMeta}>{meta}</Text>
               </View>
               <Glass radius={18} tint={liquidGlass ? '#0071e3cc' : undefined} solid={color.accentStrong}>
-                <Pressable accessibilityRole="button" onPress={() => setExporting(true)} style={styles.exportButton}>
+                <Pressable accessibilityRole="button" onPress={askExport} style={styles.exportButton}>
                   <Text style={styles.exportLabel}>Export</Text>
                 </Pressable>
               </Glass>
@@ -417,12 +456,14 @@ export default function Editor() {
               onLayout={(e) => setBox(e.nativeEvent.layout)}>
               <Preview style={StyleSheet.absoluteFill} />
               <LayerGestures project={project} item={item} box={box} />
+              {missingFrame}
               {!panel && video && (
                 <View style={[styles.fullScreenButton, { top: video.top + 8, right: video.right + 8 }]}>
                   <Glass radius={14} solid="#1c1c20b8">
                     <Pressable
                       accessibilityRole="button"
                       accessibilityLabel="Full screen"
+                      hitSlop={8}
                       onPress={() => setFullScreen(true)}
                       style={styles.round28}>
                       <Maximize2 size={14} color={color.fg} />
@@ -446,19 +487,13 @@ export default function Editor() {
               </Glass>
             </View>
           </View>
-          {!full && timeline}
+          {!full && !typing && timeline}
+          {liquidGlass && <View style={[styles.underDock, { height: dockBottom }]} />}
           {bottom}
         </>
       )}
       {fullScreen && <FullScreen durationUs={durationUs} onClose={() => setFullScreen(false)} />}
-      {error && (
-        <Pressable
-          accessibilityRole="alert"
-          onPress={() => useEngine.setState({ error: null })}
-          style={[styles.error, { top: insets.top + 50 }]}>
-          <Text style={styles.errorLabel}>{error}</Text>
-        </Pressable>
-      )}
+      <ErrorToast top={insets.top + 50} />
       {exporting && (
         <ExportSheet
           project={project}
@@ -538,10 +573,67 @@ export default function Editor() {
 
 const fileName = (path: string) => path.split('/').pop() ?? path;
 
-/** The first video or photo on the timeline whose file is gone. */
-function missingAsset(project: Project): MediaAsset | null {
+/** The videos and photos on the timeline whose files are gone. */
+function missingAssets(project: Project): MediaAsset[] {
   const used = new Set(project.tracks.flatMap((t) => t.clips.flatMap((c) => (c.content.type === 'media' ? [c.content.assetId] : []))));
-  return project.assets.find((a) => a.kind !== 'audio' && used.has(a.id) && !new File(encodeURI(`file://${a.path}`)).exists) ?? null;
+  return project.assets.filter((a) => a.kind !== 'audio' && used.has(a.id) && !new File(encodeURI(`file://${a.path}`)).exists);
+}
+
+/** Over a preview that is black because the clip under the playhead has lost its file: which file, and Find. */
+function MissingFrame({
+  project,
+  assets,
+  finding,
+  onFind,
+}: {
+  project: Project;
+  assets: MediaAsset[];
+  finding: boolean;
+  onFind: (asset: MediaAsset) => void;
+}) {
+  const asset = useEngine((s) => {
+    const t = s.transport.tUs;
+    for (const track of project.tracks)
+      for (const { content, startUs, durationUs } of track.clips)
+        if (content.type === 'media' && t >= startUs && t < startUs + durationUs && assets.some((a) => a.id === content.assetId)) return content.assetId;
+    return null;
+  });
+  const lost = assets.find((a) => a.id === asset);
+  if (!lost) return null;
+  return (
+    <View pointerEvents="box-none" style={styles.missing}>
+      <FileX size={22} color={color.danger} />
+      <Text numberOfLines={2} style={styles.missingLabel}>
+        {fileName(lost.path)} is missing
+      </Text>
+      <Pressable accessibilityRole="button" onPress={() => onFind(lost)} style={styles.missingButton}>
+        <Text style={styles.missingButtonLabel}>{finding ? 'Finding…' : lost.kind === 'image' ? 'Find photo' : 'Find video'}</Text>
+      </Pressable>
+    </View>
+  );
+}
+
+/** The editor's message over the preview: it goes by itself after a moment unless it tells of a state that lasts. */
+function ErrorToast({ top }: { top: number }) {
+  const error = useEngine((s) => s.error);
+  const lasting = useEngine((s) => s.saveFailed || (!!s.error && s.error === s.previewError));
+  useEffect(() => {
+    if (!error || lasting) return;
+    const timer = setTimeout(() => useEngine.setState((s) => (s.error === error ? { error: null } : {})), ERROR_MS);
+    return () => clearTimeout(timer);
+  }, [error, lasting]);
+  if (!error) return null;
+  return (
+    <Pressable
+      accessibilityRole="alert"
+      accessibilityHint="Dismisses the message"
+      onPress={() => useEngine.setState({ error: null })}
+      style={[styles.error, { top }]}>
+      <CircleAlert size={18} color={color.danger} />
+      <Text style={styles.errorLabel}>{error}</Text>
+      <X size={16} color={color.muted} />
+    </Pressable>
+  );
 }
 
 /** Where the video sits in the preview box, drawn to fit as the native preview draws it. */
@@ -653,7 +745,8 @@ const styles = StyleSheet.create({
   sideActions: { flexDirection: 'row', alignItems: 'center', gap: 16 },
   aiColumn: { backgroundColor: color.panel, borderLeftWidth: 1, borderLeftColor: '#ffffff12' },
   aiHeader: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 14, paddingBottom: 10 },
-  aiTitle: { flex: 1, color: color.fg, fontFamily: font.semibold, fontSize: 13 },
+  aiTitleGroup: { flex: 1, gap: 1 },
+  aiTitle: { color: color.fg, fontFamily: font.semibold, fontSize: 13 },
   sideExport: { height: 30, paddingHorizontal: 12, justifyContent: 'center' },
   sideExportLabel: { color: '#fff', fontFamily: font.semibold, fontSize: 12 },
   titleGroup: { flex: 1, alignItems: 'center', gap: 1 },
@@ -674,6 +767,21 @@ const styles = StyleSheet.create({
   toolLabel: { color: color.muted, fontFamily: font.medium, fontSize: 11 },
   locked: { opacity: 0.35 },
   gone: { display: 'none' },
-  error: { position: 'absolute', left: 16, right: 16, padding: 12, borderRadius: 12, backgroundColor: '#3a1513' },
-  errorLabel: { color: color.fg, fontFamily: font.regular, fontSize: 13 },
+  underDock: { position: 'absolute', left: 0, right: 0, bottom: 0, backgroundColor: color.well },
+  error: {
+    position: 'absolute',
+    left: 16,
+    right: 16,
+    padding: 12,
+    borderRadius: 12,
+    backgroundColor: '#3a1513',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  errorLabel: { flex: 1, color: color.fg, fontFamily: font.regular, fontSize: 13 },
+  missing: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center', gap: 10, padding: 24 },
+  missingLabel: { color: color.fg, fontFamily: font.medium, fontSize: 14, textAlign: 'center' },
+  missingButton: { height: 36, paddingHorizontal: 16, borderRadius: 18, backgroundColor: color.fg, justifyContent: 'center' },
+  missingButtonLabel: { color: '#000', fontFamily: font.semibold, fontSize: 13 },
 });
