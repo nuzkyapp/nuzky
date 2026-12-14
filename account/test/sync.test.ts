@@ -3,7 +3,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, before, describe, test } from "node:test";
 import { pruneHistory } from "../lib/sync.ts";
-import { authorizeUrl, Browser, exchange, form, CLIENT_ID, loopback, SCOPE, startStack, uniqueEmail, waitForMail, type Stack } from "./harness.ts";
+import { authorizeUrl, Browser, exchange, form, CLIENT_ID, loopback, refresh, SCOPE, startStack, uniqueEmail, waitForMail, type Stack } from "./harness.ts";
 
 const PASSWORD = "correct horse battery";
 let stack: Stack;
@@ -16,22 +16,22 @@ after(async () => {
 });
 
 /** Signs up by email as the README describes and returns the browser and the app's tokens. */
-async function signedUp(email = uniqueEmail("sync"), scope = SCOPE) {
-  const browser = new Browser(stack.url);
+async function signedUp(email = uniqueEmail("sync"), scope = SCOPE, on = stack) {
+  const browser = new Browser(on.url);
   const redirectUri = loopback();
-  const { url, verifier } = authorizeUrl(stack.url, redirectUri, { scope });
-  const signIn = new URL((await browser.get(url)).headers.get("location")!, stack.url);
+  const { url, verifier } = authorizeUrl(on.url, redirectUri, { scope });
+  const signIn = new URL((await browser.get(url)).headers.get("location")!, on.url);
   assert.equal((await browser.post("/api/auth/sign-up/email", { email, password: PASSWORD, name: "" })).status, 200);
-  const [mail] = await waitForMail(stack.mail, email);
+  const [mail] = await waitForMail(on.mail, email);
   const verified = await browser.post("/api/auth/email-otp/verify-email", { email, otp: mail.code, oauth_query: signIn.search.slice(1) });
   const code = new URL(((await verified.json()) as { url: string }).url).searchParams.get("code")!;
-  const tokens = await exchange(stack.url, code, redirectUri, verifier);
+  const tokens = await exchange(on.url, code, redirectUri, verifier);
   assert.equal(tokens.status, 200, JSON.stringify(tokens.body));
   return { browser, accessToken: tokens.body.access_token as string, refreshToken: tokens.body.refresh_token as string };
 }
 
-async function read(accessToken: string, known = "") {
-  const response = await fetch(`${stack.url}/api/auth/sync${known}`, { headers: { authorization: `Bearer ${accessToken}` } });
+async function read(accessToken: string, known = "", on = stack) {
+  const response = await fetch(`${on.url}/api/auth/sync${known}`, { headers: { authorization: `Bearer ${accessToken}` } });
   return { status: response.status, body: (await response.json()) as Record<string, any> };
 }
 
@@ -179,5 +179,21 @@ describe("sync", () => {
     pruneHistory(database);
     database.close();
     assert.deepEqual((await get(accessToken, "style/history")).body.revisions.map((r: any) => r.revision), [3]);
+  });
+
+  test("the app keeps syncing after the browser's sign-in has ended", async () => {
+    const short = await startStack({ sessionSeconds: 2 });
+    try {
+      const { refreshToken } = await signedUp(uniqueEmail("ended"), SCOPE, short);
+      await new Promise((resolve) => setTimeout(resolve, 3000));
+      const renewed = await refresh(short.url, refreshToken);
+      assert.equal(renewed.status, 200, JSON.stringify(renewed.body));
+      const accessToken = String(renewed.body.access_token);
+      assert.equal((await read(accessToken, "", short)).status, 200);
+      const who = await fetch(`${short.url}/api/auth/oauth2/userinfo`, { headers: { authorization: `Bearer ${accessToken}` } });
+      assert.equal(who.status, 200);
+    } finally {
+      await short.stop();
+    }
   });
 });
