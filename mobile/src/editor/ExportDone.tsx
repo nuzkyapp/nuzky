@@ -79,13 +79,13 @@ const ANDROID_APPS: Partial<Record<Target, string[]>> = {
 async function post(target: Target, made: Made) {
   const video = made.path.endsWith('.mp4');
   const url = Platform.OS === 'android' ? new File(`file://${made.path}`).contentUri : `file://${made.path}`;
-  if (Platform.OS === 'android' && target !== 'messages') return share(url, video ? 'video/mp4' : 'image/jpeg', ANDROID_APPS[target]);
-  if (target === 'instagram' && made.photo && (await Linking.canOpenURL('instagram://app'))) {
-    return Linking.openURL(`instagram://library?LocalIdentifier=${encodeURIComponent(made.photo)}`);
-  }
   if (target === 'messages' && (await SMS.isAvailableAsync())) {
     const filename = made.path.split('/').pop() ?? (video ? 'video.mp4' : 'cover.jpg');
     return SMS.sendSMSAsync([], '', { attachments: { uri: url, mimeType: video ? 'video/mp4' : 'image/jpeg', filename } });
+  }
+  if (Platform.OS === 'android') return share(url, video ? 'video/mp4' : 'image/jpeg', ANDROID_APPS[target]);
+  if (target === 'instagram' && made.photo && (await Linking.canOpenURL('instagram://app'))) {
+    return Linking.openURL(`instagram://library?LocalIdentifier=${encodeURIComponent(made.photo)}`);
   }
   return Share.share({ url });
 }
