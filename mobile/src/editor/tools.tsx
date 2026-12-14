@@ -21,8 +21,8 @@ import {
   ZoomIn,
   type LucideIcon,
 } from 'lucide-react-native';
-import type { ComponentType } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useEffect, useRef, type ComponentType } from 'react';
+import { Pressable, ScrollView, StyleSheet, Text, View, type ScrollViewInstance } from 'react-native';
 
 import { edit, message, useEngine } from '../engine';
 import { color, font } from '../theme';
@@ -71,6 +71,8 @@ export type ItemTool = {
   when?: (item: Item, project: Project) => boolean;
   /** Whether a tool that switches something is on for this item; called as a hook. */
   useOn?: (item: Item, project: Project) => boolean;
+  /** Why the tool cannot act on this item now, or null; called as a hook. */
+  useWhy?: (item: Item, project: Project) => string | null;
   run?: (item: Item, project: Project) => Promise<unknown>;
   Panel?: ComponentType<{ project: Project; item: Item }>;
 };
@@ -97,6 +99,13 @@ const isVideo = ({ clip }: Item, project: Project) => {
 
 const playhead = () => useEngine.getState().transport.tUs;
 
+/** Whether the playhead is inside the clip, at least `marginUs` from its edges. */
+const usePlayheadIn = (clip: Clip, marginUs: number) =>
+  useEngine((s) => s.transport.tUs > clip.startUs + marginUs && s.transport.tUs < clip.startUs + clip.durationUs - marginUs);
+
+const useSideWhy = ({ clip }: Item, project: Project) =>
+  usePlayheadIn(clip, 1e6 / project.canvas.fps) ? null : 'Move the playhead inside the clip to delete one side of it.';
+
 export const ITEM_TOOLS: ItemTool[] = [
   { id: TEXT_EDIT, label: 'Edit', Icon: Type, kinds: ['text'], Panel: TextEditPanel },
   { id: 'soundVolume', label: 'Volume', Icon: Volume2, kinds: ['audio'], Panel: VolumePanel },
@@ -109,6 +118,7 @@ export const ITEM_TOOLS: ItemTool[] = [
     label: 'Split',
     Icon: Scissors,
     kinds: ['video', 'overlay', 'audio', 'text', 'caption'],
+    useWhy: ({ clip }) => (usePlayheadIn(clip, 0) ? null : 'Move the playhead inside the clip to split it.'),
     run: async ({ clip }) => {
       await edit([{ type: 'splitClip', clipId: clip.id, atUs: playhead() }]);
     },
@@ -118,6 +128,7 @@ export const ITEM_TOOLS: ItemTool[] = [
     label: 'Delete left',
     Icon: PanelLeftClose,
     kinds: ['video', 'overlay', 'audio', 'text', 'caption'],
+    useWhy: useSideWhy,
     run: ({ clip }, project) => deleteSide(project, 'left', clip),
   },
   {
@@ -125,6 +136,7 @@ export const ITEM_TOOLS: ItemTool[] = [
     label: 'Delete right',
     Icon: PanelRightClose,
     kinds: ['video', 'overlay', 'audio', 'text', 'caption'],
+    useWhy: useSideWhy,
     run: ({ clip }, project) => deleteSide(project, 'right', clip),
   },
   ...SOUND_ACTIONS,
@@ -157,21 +169,29 @@ export const ITEM_TOOLS: ItemTool[] = [
   },
 ];
 
-/** The tools that come last in a kind's toolbar, in this order, so Delete stays where the design has it. */
-const LAST: Partial<Record<ClipKind, string[]>> = {
-  video: ['delete', 'detach'],
-  overlay: ['delete', 'split', 'deleteLeft', 'deleteRight'],
-};
+/** The tools every kind shares keep their places: cutting first, then the item's own tools, then copying and Delete. */
+const FIRST = ['split', 'deleteLeft', 'deleteRight'];
+const LAST = ['duplicate', 'layer', 'delete'];
 
 /** The selected item's tools, in place of the dock, with a chevron back to the dock. */
 export function ItemToolbar({ item, project, active }: { item: Item; project: Project; active: string | null }) {
   const lock = useLock();
-  const last = LAST[item.kind] ?? [];
+  const scroll = useRef<ScrollViewInstance>(null);
+  const view = useRef({ x: 0, width: 0, tools: new Map<string, { x: number; width: number }>() });
   const fits = ITEM_TOOLS.filter((tool) => tool.kinds.includes(item.kind) && (tool.when?.(item, project) ?? true));
-  const tools = [...fits.filter((t) => !last.includes(t.id)), ...last.flatMap((id) => fits.filter((t) => t.id === id))];
-  const press = (tool: ItemTool) => {
+  const ordered = (ids: string[]) => ids.flatMap((id) => fits.filter((t) => t.id === id));
+  const tools = [...ordered(FIRST), ...fits.filter((t) => !FIRST.includes(t.id) && !LAST.includes(t.id)), ...ordered(LAST)];
+  const reveal = () => {
+    const { x, width, tools } = view.current;
+    const at = active ? tools.get(active) : undefined;
+    if (!at || !width) return;
+    if (at.x < x) scroll.current?.scrollTo({ x: Math.max(0, at.x - 8), animated: true });
+    else if (at.x + at.width > x + width) scroll.current?.scrollTo({ x: at.x + at.width - width + 8, animated: true });
+  };
+  useEffect(reveal, [active]);
+  const press = (tool: ItemTool, why: string | null) => {
     if (tool.Panel) return openPanel(active === tool.id ? null : tool.id);
-    if (lock) return useEngine.setState({ error: lock });
+    if (why) return useEngine.setState({ error: why });
     tool.run?.(item, project).catch((e) => useEngine.setState({ error: message(e) }));
   };
   return (
@@ -179,30 +199,35 @@ export function ItemToolbar({ item, project, active }: { item: Item; project: Pr
       <Pressable accessibilityRole="button" accessibilityLabel="Back to the tools" onPress={() => select(null)} style={styles.back}>
         <ChevronLeft size={20} color={color.muted} />
       </Pressable>
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.items}>
+      <ScrollView
+        ref={scroll}
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        scrollEventThrottle={64}
+        onLayout={(e) => (view.current.width = e.nativeEvent.layout.width)}
+        onScroll={(e) => (view.current.x = e.nativeEvent.contentOffset.x)}
+        contentContainerStyle={styles.items}>
         {tools.map((tool) => (
-          <ToolButton
+          <View
             key={tool.id}
-            tool={tool}
-            item={item}
-            project={project}
-            open={active === tool.id}
-            locked={!!lock && !tool.Panel}
-            lock={lock}
-            onPress={() => press(tool)}
-          />
+            onLayout={(e) => {
+              view.current.tools.set(tool.id, e.nativeEvent.layout);
+              if (tool.id === active) reveal();
+            }}>
+            <ToolButton tool={tool} item={item} project={project} open={active === tool.id} lock={lock} onPress={(why) => press(tool, why)} />
+          </View>
         ))}
       </ScrollView>
     </View>
   );
 }
 
+/** A tool's icon and label: `accent` while its panel is open, a dot while what it switches is on, dimmed with the reason when it cannot act. */
 function ToolButton({
   tool,
   item,
   project,
   open,
-  locked,
   lock,
   onPress,
 }: {
@@ -210,21 +235,25 @@ function ToolButton({
   item: Item;
   project: Project;
   open: boolean;
-  locked: boolean;
   lock: string | null;
-  onPress: () => void;
+  onPress: (why: string | null) => void;
 }) {
-  const lit = open || (tool.useOn?.(item, project) ?? false);
-  const tint = tool.danger ? color.danger : lit ? color.accent : color.fg;
+  const on = tool.useOn?.(item, project) ?? false;
+  const blocked = tool.useWhy?.(item, project) ?? null;
+  const why = (!tool.Panel && lock) || blocked;
+  const tint = tool.danger ? color.danger : open ? color.accent : color.fg;
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityState={{ selected: lit, disabled: locked }}
-      accessibilityHint={lock ?? undefined}
-      onPress={onPress}
-      style={[styles.tool, locked && styles.locked]}>
-      <tool.Icon size={22} color={tint} />
-      <Text numberOfLines={1} style={[styles.toolLabel, { color: tool.danger ? color.danger : lit ? color.accent : color.muted }]}>
+      accessibilityState={{ selected: open, checked: tool.useOn ? on : undefined, disabled: !!why }}
+      accessibilityHint={why ?? undefined}
+      onPress={() => onPress(why)}
+      style={[styles.tool, !!why && styles.locked]}>
+      <View>
+        <tool.Icon size={22} color={tint} />
+        {on && <View style={styles.on} />}
+      </View>
+      <Text numberOfLines={1} style={[styles.toolLabel, { color: tool.danger ? color.danger : open ? color.accent : color.muted }]}>
         {tool.label}
       </Text>
     </Pressable>
@@ -234,8 +263,9 @@ function ToolButton({
 const styles = StyleSheet.create({
   toolbar: { flexDirection: 'row', alignItems: 'center' },
   back: { width: 40, alignItems: 'center', justifyContent: 'center', alignSelf: 'stretch' },
-  items: { paddingVertical: 4, paddingRight: 6 },
-  tool: { minWidth: 52, paddingHorizontal: 2, alignItems: 'center', gap: 5, paddingVertical: 7 },
+  items: { paddingVertical: 4, paddingRight: 6, gap: 2 },
+  tool: { minWidth: 56, paddingHorizontal: 8, alignItems: 'center', gap: 5, paddingVertical: 7 },
+  on: { position: 'absolute', top: -2, right: -5, width: 7, height: 7, borderRadius: 3.5, backgroundColor: color.accent },
   toolLabel: { fontFamily: font.medium, fontSize: 11 },
   locked: { opacity: 0.35 },
 });
