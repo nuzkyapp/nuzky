@@ -30,7 +30,7 @@ async function copyIn(id: string) {
   const folder = new Directory(Paths.document, 'nuzky', 'media', id.replace(/[^A-Za-z0-9]/g, ''));
   if (!folder.exists) folder.create({ intermediates: true });
   const target = new File(folder, source.name);
-  if (!target.exists) source.copy(target);
+  if (!target.exists) await source.copy(target);
   return localPath(target.uri);
 }
 

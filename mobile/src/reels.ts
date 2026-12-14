@@ -55,7 +55,7 @@ export async function chooseSource(file: string, name: string) {
   const folder = new Directory(Paths.document, 'nuzky', 'media', `reels-${Date.now()}`);
   folder.create({ intermediates: true });
   const target = new File(folder, name);
-  new File(file).copy(target);
+  await new File(file).copy(target);
   const snapshot = await createProject([localPath(target.uri)], 'original');
   const { width, height } = snapshot.project.canvas;
   set({

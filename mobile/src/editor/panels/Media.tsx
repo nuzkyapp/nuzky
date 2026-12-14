@@ -47,7 +47,7 @@ export function keep(source: File, name: string) {
   const folder = new Directory(Paths.document, 'nuzky', 'media', `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`);
   folder.create({ intermediates: true });
   const target = new File(folder, name.replace(/[/\\:]/g, '-'));
-  source.copy(target);
+  source.copySync(target);
   return localPath(target.uri);
 }
 
