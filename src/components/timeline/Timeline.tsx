@@ -3,6 +3,7 @@ import { Copy, Link2, Link2Off, ListVideo, Magnet, Maximize2, Mic, PanelLeftClos
 import { useShallow } from "zustand/react/shallow";
 import {
   MAIN_TRACK,
+  MIN_ZOOM,
   allClips,
   contentEnd,
   deleteSelection,
@@ -458,7 +459,7 @@ export function Timeline({ height }: { height: number }) {
         if (y >= rr.top && y <= rr.bottom) trackId = id;
       }
       const lane = overlayLane.current?.getBoundingClientRect();
-      const over = lane && y >= lane.top && y <= lane.bottom ? ("overlay" as const) : undefined;
+      const over = lane && y >= lane.top && y <= lane.bottom && allClips(project).length > 0 ? ("overlay" as const) : undefined;
       const t = timeAt(x);
       const edges = [0, ...(playing ? [] : [useEditor.getState().timeUs]), ...project.tracks.flatMap((tr) => (isCaptionTrack(tr) ? [] : tr.clips.flatMap((c) => [c.startUs, c.startUs + c.durationUs])))];
       const snapped = snapping && (over || (trackId && trackId !== MAIN_TRACK)) ? snap(t, edges, (SNAP_PX / zoom) * US) : null;
@@ -560,6 +561,23 @@ export function Timeline({ height }: { height: number }) {
     scroller.current?.querySelector<HTMLElement>(`[data-clip-id="${next.id}"]`)?.focus({ preventScroll: true });
   }, [project, select]);
 
+  const placed = useRef({ project, selection });
+  useLayoutEffect(() => {
+    const { project: prev, selection: prevSelection } = placed.current;
+    placed.current = { project, selection };
+    const el = scroller.current;
+    if (!el || !prev || !project || prev === project || agentHeld || useEditor.getState().aiRun) return;
+    const trackOf = (p: Project, id: string) => findClip(p, id)?.track.id;
+    const id = [...(snap0?.select ?? []), ...prevSelection, ...selection].find((id) => trackOf(project, id) && trackOf(project, id) !== trackOf(prev, id));
+    const clip = id && el.querySelector<HTMLElement>(`[data-clip-id="${id}"]`);
+    if (!clip) return;
+    const view = el.getBoundingClientRect();
+    const r = clip.getBoundingClientRect();
+    const [top, bottom] = [view.top + lanesTopNow.current, view.top + el.clientHeight];
+    if (r.top < top) el.scrollTop -= top - r.top;
+    else if (r.bottom > bottom) el.scrollTop += r.bottom - bottom;
+  }, [project, snap0, agentHeld, selection]);
+
   // A preview can take the focused clip off screen for a moment; when it ends, the clip gets focus back.
   useEffect(() => {
     const id = focusPlace.current;
@@ -618,12 +636,10 @@ export function Timeline({ height }: { height: number }) {
           return i < main.length ? main[i].startUs : main.reduce((end, c) => Math.max(end, c.startUs + c.durationUs), 0);
         })();
   const emptyTimeline = allClips(drawn).length === 0;
-  // Until something sits over the video, an empty lane above it shows where a picture over it goes.
-  const overlayLaneShown = !!drawn && !emptyTimeline && !cover && !peekShown && !drawn.tracks.some((t) => t.kind === "video" && t.id !== MAIN_TRACK);
+  const overlayLaneShown = !!drawn && !cover && !peekShown && !drawn.tracks.some((t) => t.kind === "video" && t.id !== MAIN_TRACK);
   const dragTrack = drag ? project.tracks.find((t) => t.id === drag.trackId) : undefined;
   const dragKind = dragTrack?.kind ?? null;
-  // The lane keeps its room so nothing jumps under the pointer, but says something only while it could take the drag.
-  const laneOffered = (!!assetDrag && dragMedia?.kind !== "audio") || (!!drag?.moved && drag.mode === "move" && dragKind === "video");
+  const laneOffered = !emptyTimeline && ((!!assetDrag && dragMedia?.kind !== "audio") || (!!drag?.moved && drag.mode === "move" && dragKind === "video"));
   const overLane = !locked && ((!!place?.over && dragMedia?.kind !== "audio") || !!drag?.onLane);
   const laneRow = overlayLaneShown && (
     <div key="overlay-lane" data-lane className="relative flex shrink-0" style={{ height: OVERLAY_LANE_H + ROW_GAP }}>
@@ -832,7 +848,7 @@ export function Timeline({ height }: { height: number }) {
         </IconButton>
         <RangeInput
           label="Timeline zoom"
-          min={Math.log(4)}
+          min={Math.log(MIN_ZOOM)}
           max={Math.log(600)}
           step={0.01}
           value={Math.log(zoom)}
@@ -1040,10 +1056,18 @@ export function Timeline({ height }: { height: number }) {
               );
               return isMain && laneRow ? [laneRow, row] : row;
             })}
-            {drag?.moved && drag.target === null && dragKind === "audio" && <div className="ml-[152px] h-0.5 rounded-full bg-accent" />}
+            {drag?.moved && drag.target === null && dragKind === "audio" && (
+              <div data-testid="new-audio-track" className="pointer-events-none relative flex shrink-0" style={{ height: ghostHeight + ROW_GAP }}>
+                <div className="sticky left-0 z-[47] shrink-0 border-r border-white/[.07] bg-panel" style={{ width: HEADER_W }} />
+                <div className="relative flex-1">
+                  <div className="h-0.5 rounded-full bg-accent" />
+                  {ghostTiming && <ClipView clip={drag.clip} track={dragTrack!} project={project} zoom={zoom} height={ghostHeight} visible={visible} selected ghost timing={ghostTiming} />}
+                </div>
+              </div>
+            )}
             <RecordingLane zoom={zoom} />
             {/* The header column runs on below the last track, so nothing scrolled under it shows through. */}
-            <div data-lane className="flex flex-1">
+            <div data-lane className="flex flex-1" style={{ minHeight: drag?.moved && drag.mode === "move" && dragKind === "audio" ? ghostHeight : undefined }}>
               <div className="sticky left-0 z-[47] shrink-0 border-r border-white/[.07] bg-panel" style={{ width: HEADER_W }} />
             </div>
           </div>
@@ -1051,8 +1075,7 @@ export function Timeline({ height }: { height: number }) {
           {/* In the cover editor the lanes only choose the frame; clips cannot be selected, moved or trimmed. */}
           {cover && <div className="absolute bottom-0 right-0 z-[41] cursor-pointer" style={{ left: HEADER_W, top: RULER_H }} onPointerDown={startScrub} data-testid="cover-scrub" />}
 
-          {/* Ghost for a drag onto a new track follows the pointer row-less. */}
-          {drag?.moved && drag.target === null && ghostTiming && (
+          {drag?.moved && drag.target === null && dragKind !== "audio" && ghostTiming && (
             <div className="pointer-events-none absolute z-30" style={{ left: HEADER_W, top: lanesTop, height: ghostHeight, width: laneWidth }}>
               <ClipView
                 clip={drag.clip}

@@ -10,8 +10,6 @@ import type { Asset, Clip, Filmstrip, Project, Track } from "../../lib/types";
 import { BeatTicks } from "./BeatTicks";
 import { Waveform } from "./Waveform";
 
-/** Width of the trim handles, and of the zone at each end that trims instead of moving. */
-
 /** Width of `text` in px in the timeline's 11 px Inter at `weight`, measured once per text. */
 const measured = new Map<string, number>();
 let pen: CanvasRenderingContext2D | null = null;
@@ -40,7 +38,9 @@ function fitWords(text: string, room: number) {
   return null;
 }
 
-export const EDGE = 8;
+const EDGE = 8;
+/** Width of the trim handles, and of the zone at each end that trims instead of moving: a quarter of a short clip, so its middle still moves it. */
+export const trimZone = (width: number) => Math.min(EDGE, width / 4);
 /** Size of the zone at each top corner of a sound clip's waveform that drags its fade instead of trimming. */
 const FADE_HANDLE = 16;
 /** A sound clip's name row; its waveform starts below it. */
@@ -339,7 +339,7 @@ export const ClipView = memo(function ClipView({
           <div
             key={side}
             className={`absolute inset-y-0 ${side} flex cursor-ew-resize items-center justify-center ${isCaption ? "" : selected ? "bg-accent" : "group-hover:bg-white/25"}`}
-            style={{ width: EDGE }}
+            style={{ width: trimZone(width) }}
           >
             {/* On a caption, a word or two wide, the handle shows as a 3 px bar so it does not cover the word; it still grabs 8 px. */}
             {isCaption ? (

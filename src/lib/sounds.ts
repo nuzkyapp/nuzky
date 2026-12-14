@@ -2,7 +2,7 @@ import { listen } from "@tauri-apps/api/event";
 import { create } from "zustand";
 import { api, errorText } from "./api";
 import { copyText } from "./clipboard";
-import { aiLocked, currentEpoch, useEditor } from "./store";
+import { aiLocked, currentEpoch, soundStartUs, useEditor } from "./store";
 import type { Sound, SoundKind } from "./types";
 
 export type AudioTab = "project" | "music" | "effects";
@@ -219,7 +219,7 @@ export async function togglePreview(sound: Sound) {
 }
 
 /** Adds the sound at the playhead, or at `timeUs`, downloading it first when needed. */
-export async function addSound(sound: Sound, timeUs = useEditor.getState().timeUs) {
+export async function addSound(sound: Sound, timeUs = soundStartUs()) {
   if (aiLocked() || useSounds.getState().adding.includes(sound.id)) return;
   const { setSnap, toast } = useEditor.getState();
   const epoch = currentEpoch();
