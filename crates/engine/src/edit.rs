@@ -4006,7 +4006,10 @@ mod tests {
         assert_eq!(media(&p, &screen), (2, corner, Some(rounded), 0), "the window goes above the clip it sits over");
         assert_eq!(media(&p, &camera), (1, Transform { opacity: 0.8, ..whole(&p, "b") }, Some(plain), 0));
         assert_eq!(p.tracks.len(), 3, "the window's old track goes once it is empty");
-        assert!(p.tracks[2].muted && !p.tracks[1].muted, "the window's sound stays muted and the other clip's stays on");
+        assert!(
+            p.tracks[2].muted && !p.tracks[1].muted,
+            "the window's sound stays muted and the other clip's stays on"
+        );
 
         let before = p.clone();
         let refused = p.apply(pip([&main, &camera])).unwrap_err().to_string();
