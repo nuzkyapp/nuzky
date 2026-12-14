@@ -24,7 +24,7 @@ After the cut, so nothing planned sits on words that go, and after the captions,
 | A new part | A transition or a title for the part, a change in the music | choosing-transitions, titles, music |
 | A stretch where nothing above applies | A slow push-in over one sentence, or B-roll of what is talked about | zoom, broll |
 
-Use what the user gave you before anything you find or generate, and each of their pictures once, where it is talked about.
+Where a picture or a video the user gave you fits what is said, use it before anything you find or generate, and show it once. Leave out what fits no moment, and say which.
 
 ### Rhythm
 
@@ -40,7 +40,6 @@ Find the empty part of the frame first, such as the wall above a head on a verti
 
 ### Check it
 
-- `inspect_frames(sample: "changes", safe_area: true)` over the whole video: every picture and graphic is readable, clear of the face and the captions, comes on its words and leaves when the thought is over.
-- `activity()` lists where the picture changes (`change` and its peaks): a long stretch without one in a video meant to be dense is a place the plan missed, and several within a second are a place it crowded.
+- `inspect_frames(sample: "changes", safe_area: true)` over the whole video for an overview, then `inspect_frames(times_us, safe_area: true)` at each thing you added: as it comes in, while it shows and as it leaves. It is readable, clear of the face and the captions, comes on its words and leaves when the thought is over.
 - `analyze(kind: "covered_faces")` on a vertical video, as the reframe topic says.
 - Tell the user what you added, in order of time, and what you left plain and why, so they can ask for more or less of a kind.
