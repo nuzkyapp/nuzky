@@ -441,6 +441,11 @@ pub(crate) fn manifest(value: &Value) -> Result<Manifest> {
     }
     ensure!(manifest.inputs.len() <= 20, "PLUGIN_BROKEN: plugin.json: at most 20 inputs");
     ensure!(manifest.effects.is_empty() || api >= 2, "PLUGIN_BROKEN: plugin.json: effects needs nuzkyPlugin 2");
+    ensure!(
+        manifest.effects.len() <= plugin_effects::MAX_PLUGIN_EFFECTS,
+        "PLUGIN_BROKEN: plugin.json: at most {} effects",
+        plugin_effects::MAX_PLUGIN_EFFECTS
+    );
     plugin_effects::check_defs(&manifest.effects).map_err(|e| anyhow!("PLUGIN_BROKEN: plugin.json: {e}"))?;
     let mut ids = HashSet::new();
     for input in &manifest.inputs {
