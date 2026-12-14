@@ -280,17 +280,19 @@ fn export_cancellation_is_prompt_and_preserves_destination() {
     let out = d.join("destination.mp4");
     std::fs::write(&out, b"existing destination").unwrap();
     let cancel = AtomicBool::new(false);
-    let now = Instant::now();
+    let mut cancelled_at = None;
     let mut last = 0;
     let result = export(&p, &d.join("cache"), &out, &options(), &cancel, |progress| {
         last = progress.frame;
         if progress.frame == 2 {
             cancel.store(true, Ordering::Relaxed);
+            cancelled_at = Some(Instant::now());
         }
     });
+    let since_cancel = cancelled_at.expect("the export reached frame 2").elapsed();
     assert!(result.is_err());
     assert!(format!("{:#}", result.unwrap_err()).contains("cancel"));
-    assert!(now.elapsed().as_secs_f64() < 5.0, "cancellation took {:?}", now.elapsed());
+    assert!(since_cancel.as_secs_f64() < 5.0, "cancellation took {since_cancel:?}");
     assert_eq!(last, 2);
     assert_eq!(std::fs::read(&out).unwrap(), b"existing destination");
     assert!(!out.with_extension("nuzky-part.mp4").exists());
