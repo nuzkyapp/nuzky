@@ -1,8 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { Blend, ChevronRight, ClipboardCopy, ClipboardPaste, Copy, FolderSearch, LayoutGrid, ListChecks, Paintbrush, Replace, Scissors, ScissorsLineDashed, Snowflake, Trash2, Unlink } from "lucide-react";
+import { Blend, ChevronRight, ClipboardCopy, ClipboardPaste, Copy, FolderSearch, Layers2, LayoutGrid, ListChecks, Paintbrush, Replace, Scissors, ScissorsLineDashed, Snowflake, Trash2, Unlink } from "lucide-react";
 import { chose } from "../../lib/exit";
 import { pickAndRelink, pickAndReplace } from "../panel/assets";
-import { AI_EDITING, MAIN_TRACK, addTransition, kindsInUse, mainCuts, openCut, transitionName, nothingCopied, attributeTargets, canSplitClip, copySelection, cutSelection, deleteSelection, detachAudio, detachBlocker, duplicateSelection, findClip, freezeAtPlayhead, freezeBlocker, isFreeze, pasteAttributes, pasteAttributesBlocker, pasteClips, selectTrack, splitAtPlayhead, useAiLocked, useEditor } from "../../lib/store";
+import { AI_EDITING, MAIN_TRACK, addTransition, kindsInUse, mainCuts, openCut, transitionName, nothingCopied, attributeTargets, canSplitClip, copySelection, cutSelection, deleteSelection, detachAudio, detachBlocker, duplicateAsLayer, duplicateSelection, findClip, freezeAtPlayhead, freezeBlocker, isFreeze, onVideoTrack, pasteAttributes, pasteAttributesBlocker, pasteClips, selectTrack, splitAtPlayhead, useAiLocked, useEditor } from "../../lib/store";
 import type { Clip } from "../../lib/types";
 import { useKeyLabels } from "../../lib/keys";
 import { Menu, type MenuEntry } from "../ui";
@@ -108,6 +108,7 @@ export function ClipMenu({ at, onClose }: { at: MenuAt; onClose: () => void }) {
   const { clip } = found;
   const n = picked.length;
   const many = (one: string, verb: string) => (n === 1 ? one : `${verb} ${n} clips`);
+  const layers = picked.filter((c) => onVideoTrack(project, c.id)).length;
   const detachable = picked.filter((c) => !detachBlocker(project, c));
   const detachReason = n === 1 ? detachBlocker(project, picked[0]) : "None of the selected clips has sound to detach";
   const replaceReason =
@@ -235,6 +236,13 @@ export function ClipMenu({ at, onClose }: { at: MenuAt; onClose: () => void }) {
         />
       )}
       <Item icon={<Copy size={14} />} label={many("Duplicate", "Duplicate")} shortcut={key("duplicate")} disabled={locked} reason={AI_EDITING} onSelect={run(duplicateSelection)} />
+      <Item
+        icon={<Layers2 size={14} />}
+        label={n === 1 || layers === 0 ? "Duplicate as layer" : layers === n ? `Duplicate ${n} clips as layer` : `Duplicate ${layers} of ${n} clips as layer`}
+        disabled={locked || layers === 0}
+        reason={locked ? AI_EDITING : n === 1 ? "Only clips on video tracks duplicate as a layer" : "None of the selected clips is on a video track"}
+        onSelect={run(duplicateAsLayer)}
+      />
       <Item
         icon={<Unlink size={14} />}
         label={n === 1 || detachable.length === 0 ? "Detach audio" : `Detach audio of ${detachable.length} clip${detachable.length === 1 ? "" : "s"}`}

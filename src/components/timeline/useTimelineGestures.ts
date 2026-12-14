@@ -6,7 +6,7 @@ import { isRetimed, retime } from "../../lib/retime";
 import { FADE_STEP_US, MAIN_TRACK, clipEdges, findClip, isCaptionTrack, mainClips, maxFadeUs, projectDuration, endPreview, showEdit, useEditor } from "../../lib/store";
 import { US, lastFrame, nearestFrame, stepFrame } from "../../lib/time";
 import type { Clip, EditCmd, Project, Track } from "../../lib/types";
-import { EDGE, clipAsset } from "./ClipView";
+import { clipAsset, trimZone } from "./ClipView";
 
 export const SNAP_PX = 8;
 // How near the line between two tracks the pointer drops a clip on a new track there.
@@ -24,6 +24,8 @@ export interface Drag {
   mode: Mode;
   startX: number;
   startY: number;
+  /** The lanes' scroll when the press began, so the timeline scrolling under a drag moves it with the pointer. */
+  startScroll: number;
   moved: boolean;
   toggle: boolean;
   dxUs: number;
@@ -36,6 +38,9 @@ export interface Drag {
   maxDurUs: number | null;
   /** How far left of its start the left edge may go, for a clip played backwards or on a ramp. */
   minLeftUs: number | null;
+  /** Where the clip before it on its track ends and the one after it starts, which a trim stops at. */
+  floorUs: number;
+  ceilUs: number;
   sourceInUs: number | null;
   speed: number;
   /** A fade drag: the sound fade at that end when it started, and the longest it may get. */
@@ -122,11 +127,14 @@ export function dragResult(d: Drag, minUs: number): { startUs: number; durationU
   if (d.mode === "trimL") {
     // The left edge stops where the source starts, at this clip's speed.
     const lower = d.minLeftUs ?? (d.sourceInUs !== null ? Math.ceil(-d.sourceInUs / d.speed) : -clip.startUs);
-    const delta = Math.min(Math.max(d.dxUs, lower, -clip.startUs), clip.durationUs - minUs);
-    const sourceInUs = d.sourceInUs !== null ? Math.max(0, d.sourceInUs + Math.round(delta * d.speed)) : undefined;
+    const delta = Math.min(Math.max(d.dxUs, lower, d.floorUs - clip.startUs), clip.durationUs - minUs);
+    const speed = Math.fround(d.speed);
+    const rounded = Math.round(delta * speed);
+    const shift = d.floorUs > 0 && clip.startUs + roundAway(rounded / speed) < d.floorUs ? Math.ceil(delta * speed) : rounded;
+    const sourceInUs = d.sourceInUs !== null ? Math.max(0, d.sourceInUs + shift) : undefined;
     return { startUs: clip.startUs + delta, durationUs: clip.durationUs - delta, sourceInUs };
   }
-  const dur = Math.max(minUs, Math.min(clip.durationUs + d.dxUs, d.maxDurUs ?? Infinity));
+  const dur = Math.max(minUs, Math.min(clip.durationUs + d.dxUs, d.maxDurUs ?? Infinity, d.ceilUs - clip.startUs));
   return { startUs: clip.startUs, durationUs: dur };
 }
 
@@ -168,6 +176,17 @@ function trackAboveGap(project: Project, rects: (readonly [string, DOMRect])[], 
     if (y < u.bottom - GAP_PX || y > l.top + GAP_PX) continue;
     return alone && (upper === d.trackId || lower === d.trackId) ? undefined : upper;
   }
+}
+
+/** Scrolls the lanes on while the pointer is within 24 px of their edges, faster nearer the edge; true when they moved. */
+function edgeScroll(el: HTMLElement, x: number, y: number, lanesAt: { left: number; top: number }, vertical: boolean, maxLeft = Infinity) {
+  const r = el.getBoundingClientRect();
+  const speed = (d: number) => (d < 24 ? Math.ceil((24 - Math.max(0, d)) / 2) : 0);
+  const [left, top] = [el.scrollLeft, el.scrollTop];
+  const dx = speed(r.left + el.clientWidth - x) - speed(x - r.left - lanesAt.left);
+  el.scrollLeft = dx > 0 ? Math.max(left, Math.min(left + dx, maxLeft)) : left + dx;
+  if (vertical) el.scrollTop += speed(r.top + el.clientHeight - y) - speed(y - r.top - lanesAt.top);
+  return el.scrollLeft !== left || el.scrollTop !== top;
 }
 
 export function snap(value: number, candidates: number[], thr: number): number | null {
@@ -215,7 +234,7 @@ export function useTimelineGestures({
       const { project, zoom, snapping } = live.current;
       const moved = d.moved || Math.hypot(e.clientX - d.startX, e.clientY - d.startY) > 3;
       if (!moved || !project) return null;
-      let dxUs = ((e.clientX - d.startX) / zoom) * US;
+      let dxUs = ((e.clientX - d.startX + (scroller.current?.scrollLeft ?? 0) - d.startScroll) / zoom) * US;
       if (isFade(d.mode)) return { ...d, moved: true, dxUs: Math.round(dxUs) };
       let snapUs: number | null = null;
       const thr = (SNAP_PX / zoom) * US;
@@ -273,7 +292,7 @@ export function useTimelineGestures({
       }
       return { ...d, moved: true, dxUs: Math.round(dxUs), snapUs, target, onLane };
     },
-    [rows, lane],
+    [rows, lane, scroller],
   );
 
   const finish = (d: Drag) => {
@@ -336,9 +355,10 @@ export function useTimelineGestures({
       stopDrag.current?.();
       const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
       const x = e.clientX - rect.left;
+      const edge = trimZone(rect.width);
       // The fade handles sit over the top of the trim zones.
       const fade = (e.target as HTMLElement).closest<HTMLElement>("[data-fade]")?.dataset.fade;
-      const mode: Mode = fade === "in" ? "fadeIn" : fade === "out" ? "fadeOut" : x <= EDGE ? "trimL" : x >= rect.width - EDGE ? "trimR" : "move";
+      const mode: Mode = fade === "in" ? "fadeIn" : fade === "out" ? "fadeOut" : x <= edge ? "trimL" : x >= rect.width - edge ? "trimR" : "move";
       const asset = clipAsset(project, clip);
       const media = clip.content.type === "media" ? clip.content : null;
       const timed = media && asset && asset.kind !== "image" && media.speed !== 0 ? media : null;
@@ -350,6 +370,10 @@ export function useTimelineGestures({
       // The right edge stops where the source ends, at this clip's speed (floored like the engine).
       const maxDurUs = ends ? Math.floor(Math.max(...ends)) : sourceInUs !== null && asset && media ? Math.floor((asset.durationUs - sourceInUs) / media.speed) : null;
       const minLeftUs = ends ? Math.ceil(Math.min(...ends)) : null;
+      const neighbours = track.id === MAIN_TRACK ? [] : track.clips.filter((c) => c.id !== clip.id);
+      const floorUs = Math.max(0, ...neighbours.filter((c) => c.startUs < clip.startUs).map((c) => c.startUs + c.durationUs));
+      const pushes = media?.speed === 0;
+      const ceilUs = pushes ? Infinity : Math.min(Infinity, ...neighbours.filter((c) => c.startUs > clip.startUs).map((c) => c.startUs));
       const selection = useEditor.getState().selection;
       const grouped = mode === "move" && selection.length > 1 && selection.includes(clip.id);
       const group = grouped ? project.tracks.flatMap((t) => (t.id === MAIN_TRACK ? [] : t.clips.filter((c) => c.id !== clip.id && selection.includes(c.id)))) : null;
@@ -360,7 +384,9 @@ export function useTimelineGestures({
           for (const c of t.clips) if (c.id !== clip.id && !group?.includes(c) && !block?.includes(c)) candidates.push(c.startUs, c.startUs + c.durationUs);
       // While the AI edits, pressing a clip only selects it.
       const locked = !!useEditor.getState().aiRun;
-      let d: Drag = { clip, trackId: track.id, mode, startX: e.clientX, startY: e.clientY, moved: false, toggle: e.shiftKey || (MAC ? e.metaKey : e.ctrlKey), dxUs: 0, target: undefined, snapUs: null, candidates, maxDurUs, minLeftUs, sourceInUs, speed: media?.speed ?? 1, fadeUs: (mode === "fadeIn" ? media?.fadeInUs : media?.fadeOutUs) ?? 0, maxFadeUs: maxFadeUs(clip.durationUs), group, block };
+      const el = scroller.current;
+      const maxLeft = el ? el.scrollWidth - el.clientWidth : 0;
+      let d: Drag = { clip, trackId: track.id, mode, startX: e.clientX, startY: e.clientY, startScroll: el?.scrollLeft ?? 0, moved: false, toggle: e.shiftKey || (MAC ? e.metaKey : e.ctrlKey), dxUs: 0, target: undefined, snapUs: null, candidates, maxDurUs, minLeftUs, floorUs, ceilUs, sourceInUs, speed: media?.speed ?? 1, fadeUs: (mode === "fadeIn" ? media?.fadeInUs : media?.fadeOutUs) ?? 0, maxFadeUs: maxFadeUs(clip.durationUs), group, block };
       setDrag(d);
 
       // Pointer moves are handled once per display frame: a fast mouse sends several per frame, and each
@@ -383,21 +409,23 @@ export function useTimelineGestures({
         closeSource();
         api.seek(trimEdge(d, r, snap.project.canvas.fps)).catch((e) => console.error("seek", e));
       };
-      const apply = () => {
+      const apply = (scroll: boolean) => {
         frame = 0;
-        const ev = latest;
-        latest = null;
-        const next = ev && step(d, ev, track.kind);
+        if (!latest) return;
+        const next = step(d, latest, track.kind);
         if (next) {
           setDrag((d = next));
           showEdge();
         }
+        if (scroll && el && d.moved && !isFade(d.mode) && edgeScroll(el, latest.clientX, latest.clientY, lanesAt, d.mode === "move", maxLeft)) follow();
       };
+      const follow = () => (frame ||= requestAnimationFrame(() => apply(true)));
       const end = (commit: boolean) => {
         unfollow();
         window.removeEventListener("keydown", onKey, true);
+        el?.removeEventListener("scroll", follow);
         cancelAnimationFrame(frame);
-        if (commit) apply();
+        if (commit) apply(false);
         stopDrag.current = null;
         setDrag(null);
         if (commit) finishRef.current(d);
@@ -419,15 +447,16 @@ export function useTimelineGestures({
         move: (ev) => {
           if (locked) return;
           latest = ev;
-          frame ||= requestAnimationFrame(apply);
+          follow();
         },
         up: () => end(true),
         cancel: () => end(false),
       });
       window.addEventListener("keydown", onKey, true);
+      el?.addEventListener("scroll", follow);
       stopDrag.current = () => end(false);
     },
-    [step],
+    [step, scroller, lanesAt],
   );
 
   /** Where the playhead lands for a pointer at `x`: on a frame, or on a clip edge within 8 px while snapping. */
@@ -487,14 +516,7 @@ export function useTimelineGestures({
         frame = 0;
         if (!b && Math.hypot(pointer.x - e.clientX, pointer.y - e.clientY) <= 3) return;
         const r = el.getBoundingClientRect();
-        if (autoScroll) {
-          // Within 24 px of an edge of the lanes the timeline scrolls on, faster nearer the edge, so the box reaches clips out of view.
-          const speed = (d: number) => (d < 24 ? Math.ceil((24 - Math.max(0, d)) / 2) : 0);
-          const [left, top] = [el.scrollLeft, el.scrollTop];
-          el.scrollLeft += speed(r.left + el.clientWidth - pointer.x) - speed(pointer.x - r.left - lanesAt.left);
-          el.scrollTop += speed(r.top + el.clientHeight - pointer.y) - speed(pointer.y - r.top - lanesAt.top);
-          if (el.scrollLeft !== left || el.scrollTop !== top) frame = requestAnimationFrame(() => apply(true));
-        }
+        if (autoScroll && edgeScroll(el, pointer.x, pointer.y, lanesAt, true)) frame = requestAnimationFrame(() => apply(true));
         const p = at(pointer.x, pointer.y);
         b = { left: Math.min(start.x, p.x), top: Math.min(start.y, p.y), width: Math.abs(p.x - start.x), height: Math.abs(p.y - start.y) };
         setBox(b);

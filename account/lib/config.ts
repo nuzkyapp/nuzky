@@ -15,6 +15,7 @@ export type Config = {
   mail: { transport: "smtp"; url: string; from: string } | { transport: "file"; dir: string; from: string };
   pwnedPasswordsUrl: string;
   accessTokenSeconds: number;
+  sessionSeconds: number;
   refreshReuseSeconds: number;
   unverifiedTtlSeconds: number;
 };
@@ -69,6 +70,7 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env): Config {
     mail,
     pwnedPasswordsUrl: PWNED_PASSWORDS_URL,
     accessTokenSeconds: 60 * 60,
+    sessionSeconds: 7 * 24 * 60 * 60,
     refreshReuseSeconds: 60,
     unverifiedTtlSeconds: 24 * 60 * 60,
   };
@@ -76,6 +78,7 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (mode === "test") {
     config.pwnedPasswordsUrl = env.PWNED_PASSWORDS_URL?.trim() || PWNED_PASSWORDS_URL;
     config.accessTokenSeconds = seconds(env, "ACCESS_TOKEN_SECONDS", config.accessTokenSeconds);
+    config.sessionSeconds = seconds(env, "SESSION_SECONDS", config.sessionSeconds);
     config.refreshReuseSeconds = seconds(env, "REFRESH_REUSE_SECONDS", config.refreshReuseSeconds);
     config.unverifiedTtlSeconds = seconds(env, "UNVERIFIED_TTL_SECONDS", config.unverifiedTtlSeconds);
     config.telemetryRetentionSeconds = seconds(env, "TELEMETRY_RETENTION_SECONDS", config.telemetryRetentionSeconds);
@@ -90,6 +93,7 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env): Config {
   for (const name of [
     "PWNED_PASSWORDS_URL",
     "ACCESS_TOKEN_SECONDS",
+    "SESSION_SECONDS",
     "REFRESH_REUSE_SECONDS",
     "UNVERIFIED_TTL_SECONDS",
     "TELEMETRY_RETENTION_SECONDS",

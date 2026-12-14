@@ -329,7 +329,7 @@ export function MyStyles({ look, mine, tile }: { look: CaptionLook; mine: Return
   );
 }
 
-function NameField({ initial, error, onSave, onCancel }: { initial: string; error?: string; onSave: (name: string) => void; onCancel: () => void }) {
+export function NameField({ label = "Style name", initial, error, onSave, onCancel }: { label?: string; initial: string; error?: string; onSave: (name: string) => void; onCancel: () => void }) {
   const [name, setName] = useState(initial);
   const ref = useRef<HTMLInputElement>(null);
   useEffect(() => ref.current?.select(), []);
@@ -342,7 +342,7 @@ function NameField({ initial, error, onSave, onCancel }: { initial: string; erro
       <div className="flex items-center gap-1.5">
         <input
           ref={ref}
-          aria-label="Style name"
+          aria-label={label}
           aria-invalid={!!error || undefined}
           value={name}
           maxLength={40}

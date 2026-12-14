@@ -279,6 +279,7 @@ pub(crate) fn label(cmds: &[EditCmd]) -> &'static str {
         EditCmd::SetKeyframes { .. } => "Keyframes",
         EditCmd::SetEffects { .. } => "Effects",
         EditCmd::DuplicateClip { .. } => "Duplicate",
+        EditCmd::DuplicateAsLayer { .. } => "Duplicate as layer",
         EditCmd::PasteClips { .. } => "Paste",
         EditCmd::ReplaceMainClips { .. } => "Cut to beat",
         EditCmd::PasteAttributes { .. } => "Paste attributes",

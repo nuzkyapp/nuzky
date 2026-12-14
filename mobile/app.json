@@ -8,13 +8,13 @@
     "backgroundColor": "#060607",
     "icon": "./assets/icon.png",
     "ios": {
-      "bundleIdentifier": "app.nuzky.mobile",
+      "bundleIdentifier": "com.tomasmach.nuzky",
       "supportsTablet": false,
       "infoPlist": {
         "NSPhotoLibraryUsageDescription": "Nuzky opens the videos you choose to edit them.",
         "NSPhotoLibraryAddUsageDescription": "Nuzky saves the videos you export to Photos.",
         "ITSAppUsesNonExemptEncryption": false,
-        "BGTaskSchedulerPermittedIdentifiers": ["app.nuzky.mobile.export.*"],
+        "BGTaskSchedulerPermittedIdentifiers": ["com.tomasmach.nuzky.export.*"],
         "LSApplicationQueriesSchemes": ["instagram"]
       },
       "entitlements": {
@@ -51,7 +51,7 @@
     ],
     "scheme": "nuzky",
     "android": {
-      "package": "app.nuzky.mobile"
+      "package": "com.tomasmach.nuzky"
     },
     "experiments": {
       "typedRoutes": false
