@@ -64,12 +64,16 @@ pub fn local(n: &LNode, t: f64, shift: Shift) -> Option<(Transform, f32)> {
 
 /// The node's pivot at `t` in its own u, where a growing container has it at the size it has then.
 pub fn pivot_at(n: &LNode, t: f64) -> (f32, f32) {
+    let pivot = match n.exit_pivot {
+        Some((from, pivot)) if t >= from => pivot,
+        _ => n.pivot,
+    };
     match n.grow {
         Some(_) if n.w > 0.0 && n.h > 0.0 => {
             let (w, h) = grow::size_at(n, t);
-            (n.pivot.0 / n.w * w, n.pivot.1 / n.h * h)
+            (pivot.0 / n.w * w, pivot.1 / n.h * h)
         }
-        _ => n.pivot,
+        _ => pivot,
     }
 }
 
@@ -379,6 +383,30 @@ impl Painter<'_> {
     }
 
     fn draw_flat(&mut self, n: &LNode, t: f64, world: Transform, op: f32, target: &mut Pixmap) {
+        let clipped = matches!(n.content, Content::Container { clip: true, .. });
+        let (Some((p, _)), false, Some(_)) = (n.motion.wipe(t), clipped, n.shadow) else {
+            return self.draw_flat_with(n, t, world, op, target, true);
+        };
+        // A wipe cuts what the node shows, not its shadow, which comes in with it. Both go into one picture, so the
+        // node's opacity reaches them once, as it does when the wipe is over.
+        let Some(b) = self.bounds(n, t, world) else { return };
+        let b = intersect(b, [0.0, 0.0, target.width() as f32, target.height() as f32]);
+        let (bx, by) = (b[0].floor() as i32, b[1].floor() as i32);
+        let (bw, bh) = (b[2].ceil() as i32 - bx, b[3].ceil() as i32 - by);
+        if bw <= 0 || bh <= 0 {
+            return;
+        }
+        let Some(mut whole) = Pixmap::new(bw as u32, bh as u32) else { return };
+        let lw = Transform::from_translate(-bx as f32, -by as f32).pre_concat(world);
+        self.draw_shadow(n, t, lw, p, &mut whole);
+        self.draw_flat_with(n, t, lw, 1.0, &mut whole, false);
+        let paint = PixmapPaint { opacity: op, blend_mode: BlendMode::SourceOver, quality: FilterQuality::Nearest };
+        target.draw_pixmap(bx, by, whole.as_ref(), &paint, Transform::identity(), None);
+    }
+
+    /// Draws the node flat; `shadow` is false when its shadow is already under it.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_flat_with(&mut self, n: &LNode, t: f64, world: Transform, op: f32, target: &mut Pixmap, shadow: bool) {
         let wipe = n.motion.wipe(t);
         let size = grow::size_at(n, t);
         let (clip, clip_path) = match &n.content {
@@ -387,11 +415,13 @@ impl Painter<'_> {
         };
         let need_layer = wipe.is_some() || clip || (op < 0.999 && leaf_count(n) > 1);
         if !need_layer {
-            self.draw_shadow(n, t, world, op, target);
+            if shadow {
+                self.draw_shadow(n, t, world, op, target);
+            }
             self.draw_content(n, t, world, op, target);
             return;
         }
-        if clip || wipe.is_some() {
+        if clip && shadow {
             self.draw_shadow(n, t, world, op * wipe.map_or(1.0, |(p, _)| p), target);
         }
         let mut region: Option<[f32; 4]> = None;
@@ -417,7 +447,7 @@ impl Painter<'_> {
         let Some(mut layer) = Pixmap::new(bw as u32, bh as u32) else { return };
         let off = Transform::from_translate(-bx as f32, -by as f32);
         let lw = off.pre_concat(world);
-        if !clip && wipe.is_none() {
+        if !clip && shadow {
             self.draw_shadow(n, t, lw, 1.0, &mut layer);
         }
         self.draw_content(n, t, lw, 1.0, &mut layer);

@@ -226,6 +226,8 @@ pub struct LNode {
     pub children: Vec<LNode>,
     pub motion: Motion,
     pub pivot: (f32, f32),
+    /// The pivot from a scene time on, when the node flips out about another edge than its own pivot's.
+    pub exit_pivot: Option<(f64, (f32, f32))>,
     /// A container's padding: top, right, bottom, left.
     pub pad: [f32; 4],
     /// With `grow`, how its size follows the children that have come in.
@@ -554,6 +556,7 @@ fn build(
     let kind_name = KINDS.iter().copied().find(|k| *k == kind).unwrap_or("group");
     let mut motion = Motion::default();
     let mut pivot_preset: Option<[f32; 2]> = None;
+    let mut flip_out: Option<(f64, [f32; 2])> = None;
 
     let own_enter = spec.enter.as_ref().map(PresetSpec::full);
     let own_exit = spec.exit.as_ref().map(PresetSpec::full);
@@ -605,6 +608,10 @@ fn build(
             }
             _ => {
                 let pv = apply_exit(&mut motion, &p, at, ctx.clock.duration).map_err(err)?;
+                // A flip out turns about its own edge, also after an entrance from another one.
+                if let Some(pv) = pv.filter(|_| p.preset == "flip") {
+                    flip_out = Some((at.unwrap_or(ctx.clock.duration - super::anim::exit_dur(&p)), pv));
+                }
                 pivot_preset = pivot_preset.or(pv);
             }
         }
@@ -1129,6 +1136,7 @@ fn build(
         children,
         motion,
         pivot: (pv[0] * w, pv[1] * h),
+        exit_pivot: flip_out.filter(|_| spec.pivot.is_none()).map(|(at, pv)| (at, (pv[0] * w, pv[1] * h))),
         pad,
         grow,
         slot: Slot { presence, ..Slot::default() },
@@ -1487,6 +1495,7 @@ pub fn lay_out_scene(
         children: vec![root],
         motion: Motion::default(),
         pivot: (0.0, 0.0),
+        exit_pivot: None,
         pad: [0.0; 4],
         grow: None,
         slot: Slot::default(),

@@ -462,7 +462,7 @@ pub fn left(p: &PresetFull, at: Option<f64>, end: f64) -> Option<Track> {
     Some(Track::tween(gone, 1.0, gone + dur, 0.0, p.ease.as_deref().unwrap_or("inOut")))
 }
 
-fn exit_dur(p: &PresetFull) -> f64 {
+pub fn exit_dur(p: &PresetFull) -> f64 {
     p.dur.unwrap_or(match p.preset.as_str() {
         "fade" => 0.3,
         "wipe" => 0.45,

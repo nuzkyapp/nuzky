@@ -56,13 +56,24 @@ pub fn reach(n: &LNode) -> f32 {
     flat + tilted(n, flat)
 }
 
-/// How far past the node's box, grown by `flat`, its tilt brings the nearer edge at any of its keyframes, in u.
+/// The moments between two tilt keyframes the room for a tilt is measured at.
+const TILT_STEPS: usize = 12;
+
+/// How far past the node's box, grown by `flat`, its tilt brings the nearer edge at any time, in u.
 fn tilted(n: &LNode, flat: f32) -> f32 {
     let m = &n.motion;
-    let times = m.tilt_x.iter().chain(&m.tilt_y).flat_map(|track| track.keys.iter().map(|k| k.0));
+    let mut keys: Vec<f64> =
+        m.tilt_x.iter().chain(&m.tilt_y).flat_map(|track| track.keys.iter().map(|k| k.0)).collect();
+    keys.sort_by(f64::total_cmp);
+    keys.dedup();
+    // Between two keyframes too: the nearer edge reaches furthest partway through a turn, not at its ends.
+    let between =
+        keys.windows(2).flat_map(|w| (1..TILT_STEPS).map(move |i| w[0] + (w[1] - w[0]) * i as f64 / TILT_STEPS as f64));
+    let times: Vec<f64> = keys.iter().copied().chain(between).collect();
     let b = [-flat, -flat, n.w + flat, n.h + flat];
-    let at_pivot = Transform::from_translate(n.pivot.0, n.pivot.1);
-    times.fold(0.0f32, |most, t| {
+    times.into_iter().fold(0.0f32, |most, t| {
+        let (px, py) = super::draw::pivot_at(n, t);
+        let at_pivot = Transform::from_translate(px, py);
         let tilt = (m.tilt_x(t), m.tilt_y(t));
         match warp(at_pivot, tilt).and_then(|w| w.map_rect(b)) {
             Some(o) => most.max(b[0] - o[0]).max(b[1] - o[1]).max(o[2] - b[2]).max(o[3] - b[3]),
