@@ -1,5 +1,5 @@
 import { useRouter } from 'expo-router';
-import { ChevronDown, ChevronRight, CircleCheck, Sparkles, type LucideIcon } from 'lucide-react-native';
+import { ChevronDown, Circle, CircleCheck, Sparkles, type LucideIcon } from 'lucide-react-native';
 import { useEffect, useState } from 'react';
 import { ActionSheetIOS, Alert, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -81,6 +81,7 @@ export default function AiPicker() {
 
   return (
     <View style={[styles.sheet, { paddingBottom: insets.bottom + 16 }]}>
+      <View style={[styles.backdrop, { bottom: -insets.bottom }]} />
       <Text style={styles.title}>Who edits for you</Text>
       <Text style={styles.body}>
         AI reads what you ask, the transcript and the frames it checks, and sends them to the company you choose. Your
@@ -92,7 +93,7 @@ export default function AiPicker() {
         tint="#d97757"
         chosen={onClaude}
         onPress={useClaude}
-        onMore={claude?.key ? () => router.push('/claude-key') : undefined}
+        more={claude?.key ? { label: 'Key', onPress: () => router.push('/claude-key') } : undefined}
       />
       <Option
         title="ChatGPT"
@@ -101,7 +102,7 @@ export default function AiPicker() {
         chosen={!onClaude && chatGptReady}
         disabled={signingIn || (!chatGptReady && !online)}
         onPress={useChatGpt}
-        onMore={status?.state === 'signedIn' ? chatGptAccount : undefined}
+        more={status?.state === 'signedIn' ? { label: 'Account', onPress: chatGptAccount } : undefined}
       />
       <Pressable
         accessibilityRole="button"
@@ -126,7 +127,7 @@ function Option({
   chosen,
   disabled,
   onPress,
-  onMore,
+  more,
   Icon = Sparkles,
 }: {
   title: string;
@@ -135,7 +136,7 @@ function Option({
   chosen: boolean;
   disabled?: boolean;
   onPress: () => void;
-  onMore?: () => void;
+  more?: { label: string; onPress: () => void };
   Icon?: LucideIcon;
 }) {
   return (
@@ -154,19 +155,19 @@ function Option({
           {detail}
         </Text>
       </View>
-      {chosen && !onMore && <CircleCheck size={20} color={color.accent} />}
-      {onMore && (
-        <Pressable accessibilityRole="button" accessibilityLabel={`${title} settings`} onPress={onMore} hitSlop={10} style={styles.more}>
-          {chosen && <CircleCheck size={20} color={color.accent} />}
-          <ChevronRight size={16} color={color.muted} />
+      {more && (
+        <Pressable accessibilityRole="button" accessibilityLabel={`${title} ${more.label}`} onPress={more.onPress} style={styles.more}>
+          <Text style={styles.moreLabel}>{more.label}</Text>
         </Pressable>
       )}
+      {chosen ? <CircleCheck size={22} color={color.accent} /> : <Circle size={22} color={color.muted} />}
     </Pressable>
   );
 }
 
 const styles = StyleSheet.create({
   sheet: { paddingTop: 24, paddingHorizontal: 16, gap: 14 },
+  backdrop: { position: 'absolute', top: 0, left: 0, right: 0, backgroundColor: color.panel },
   title: { color: color.fg, fontFamily: font.semibold, fontSize: 17 },
   body: { color: color.muted, fontFamily: font.regular, fontSize: 13, lineHeight: 18 },
   option: {
@@ -184,7 +185,8 @@ const styles = StyleSheet.create({
   text: { flex: 1, gap: 2 },
   optionTitle: { color: color.fg, fontFamily: font.semibold, fontSize: 15 },
   optionDetail: { color: color.muted, fontFamily: font.regular, fontSize: 12 },
-  more: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  more: { height: 44, justifyContent: 'center', paddingHorizontal: 4 },
+  moreLabel: { color: color.accent, fontFamily: font.semibold, fontSize: 14 },
   modelRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', padding: 4 },
   modelLabel: { color: color.fg, fontFamily: font.regular, fontSize: 13 },
   modelValue: { flexDirection: 'row', alignItems: 'center', gap: 4 },

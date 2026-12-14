@@ -43,6 +43,7 @@ export default function ClaudeKey() {
 
   return (
     <View style={[styles.sheet, { paddingBottom: insets.bottom + 16 }]}>
+      <View style={[styles.backdrop, { bottom: -insets.bottom }]} />
       <Text style={styles.title}>Claude</Text>
       <Text style={styles.body}>
         Claude edits with your Anthropic API key, and Anthropic bills your account for what it uses. What you ask, the
@@ -82,22 +83,21 @@ export default function ClaudeKey() {
         disabled={!key.trim() || checking || !online}
         onPress={save}
       />
-      <View style={styles.footer}>
-        <Pressable accessibilityRole="link" onPress={() => Linking.openURL(CONSOLE)} hitSlop={8}>
-          <Text style={styles.link}>Get a key in the Claude Console</Text>
+      <Pressable accessibilityRole="link" onPress={() => Linking.openURL(CONSOLE)} style={styles.secondary}>
+        <Text style={styles.link}>Get a key in the Claude Console</Text>
+      </Pressable>
+      {claude?.key && (
+        <Pressable accessibilityRole="button" onPress={remove} style={[styles.secondary, styles.removeButton]}>
+          <Text style={styles.remove}>Remove key</Text>
         </Pressable>
-        {claude?.key && (
-          <Pressable accessibilityRole="button" onPress={remove} hitSlop={8}>
-            <Text style={styles.remove}>Remove key</Text>
-          </Pressable>
-        )}
-      </View>
+      )}
     </View>
   );
 }
 
 const styles = StyleSheet.create({
   sheet: { paddingTop: 24, paddingHorizontal: 16, gap: 14 },
+  backdrop: { position: 'absolute', top: 0, left: 0, right: 0, backgroundColor: color.panel },
   title: { color: color.fg, fontFamily: font.semibold, fontSize: 17 },
   body: { color: color.muted, fontFamily: font.regular, fontSize: 13, lineHeight: 18 },
   kept: { flexDirection: 'row', justifyContent: 'space-between', paddingHorizontal: 4 },
@@ -117,7 +117,8 @@ const styles = StyleSheet.create({
   fieldError: { borderColor: color.danger },
   input: { flex: 1, color: color.fg, fontFamily: font.regular, fontSize: 15 },
   error: { color: color.danger, fontFamily: font.regular, fontSize: 13, lineHeight: 18 },
-  footer: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 4 },
-  link: { color: color.accent, fontFamily: font.medium, fontSize: 13 },
-  remove: { color: color.danger, fontFamily: font.medium, fontSize: 13 },
+  secondary: { height: 44, borderRadius: 22, backgroundColor: color.raised, alignItems: 'center', justifyContent: 'center' },
+  removeButton: { marginTop: 14 },
+  link: { color: color.accent, fontFamily: font.semibold, fontSize: 15 },
+  remove: { color: color.danger, fontFamily: font.semibold, fontSize: 15 },
 });
