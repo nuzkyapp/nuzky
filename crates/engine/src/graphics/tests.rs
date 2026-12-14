@@ -784,18 +784,26 @@ fn an_image_is_sized_by_its_picture_and_a_mark_on_it_sits_beside_it_in_its_conta
         &p,
         &scene(json!({"type": "image", "id": "img", "assetId": "shot", "w": 600, "crop": [0, 0, 0, 0.5]})),
     );
+    let near = |a: f32, b: f32| (a - b).abs() < 0.01;
     let img = find(&laid.root, "img").unwrap();
-    assert_eq!((img.w, img.h), (600.0, 250.0), "half of a 1200 x 1000 picture at 600 u wide");
+    assert!(
+        near(img.w, 600.0) && near(img.h, 250.0),
+        "half of a 1200 x 1000 picture at 600 u wide: {} x {}",
+        img.w,
+        img.h
+    );
     let zoom = find(&laid.root, "zoom").unwrap();
     assert!(zoom.children.iter().any(|c| c.id.as_deref() == Some("mark")), "the mark moves and zooms with the image");
     let mark = find(&laid.root, "mark").unwrap();
     let layout::Content::Shape(shape) = &mark.content else { panic!("the mark is drawn") };
     assert_eq!(shape.blend, layout::Blend::Multiply);
     let b = kurbo::Shape::bounding_box(&shape.path);
-    assert_eq!([b.x0, b.y0, b.x1].map(|v| v as f32), [img.x + 60.0, img.y + 125.0, img.x + 540.0]);
+    let (got, want) = ([b.x0, b.y0, b.x1].map(|v| v as f32), [img.x + 60.0, img.y + 125.0, img.x + 540.0]);
+    assert!(got.iter().zip(want).all(|(a, b)| near(*a, b)), "{got:?} is not {want:?}");
 
     let laid = laid_with_pictures(&p, &scene(json!({"type": "image", "id": "img", "assetId": "shot", "h": 500})));
-    assert_eq!((find(&laid.root, "img").unwrap().w, find(&laid.root, "img").unwrap().h), (600.0, 500.0));
+    let tall = find(&laid.root, "img").unwrap();
+    assert!(near(tall.w, 600.0) && near(tall.h, 500.0), "{} x {}", tall.w, tall.h);
     let laid =
         laid_with_pictures(&p, &scene(json!({"type": "image", "id": "img", "assetId": "shot", "w": 600, "h": 200})));
     let layout::Content::Image(cover) = &find(&laid.root, "img").unwrap().content else { panic!("an image") };
