@@ -396,10 +396,18 @@ export function LayerGestures({ project, item, box }: { project: Project; item: 
   ).current;
 
   const drawn = shown ? (live?.corners ?? corners) : null;
-  const screen = drawn?.map(([x, y]): Pt => [ox + x * k, oy + y * k]);
+  const onMain = item?.kind === 'video';
+  const screen = drawn?.map(([x, y]): Pt => (onMain ? [x * k, y * k] : [ox + x * k, oy + y * k]));
   return (
     <View style={[StyleSheet.absoluteFill, styles.area]} {...responder.panHandlers}>
-      {screen && <Frame corners={screen} />}
+      {screen &&
+        (onMain ? (
+          <View pointerEvents="none" style={[styles.canvas, { left: ox, top: oy, width: cw * k, height: ch * k }]}>
+            <Frame corners={screen} />
+          </View>
+        ) : (
+          <Frame corners={screen} />
+        ))}
       {live?.guides.x.map((x) => <View key={`x${x}`} pointerEvents="none" style={[styles.guide, { left: ox + x * k - 0.5, top: oy, width: 1, height: ch * k }]} />)}
       {live?.guides.y.map((y) => <View key={`y${y}`} pointerEvents="none" style={[styles.guide, { top: oy + y * k - 0.5, left: ox, height: 1, width: cw * k }]} />)}
     </View>
@@ -450,6 +458,7 @@ const styles = StyleSheet.create({
   toggleLabel: { color: color.fg, fontFamily: font.semibold, fontSize: 14 },
   off: { opacity: 0.35 },
   area: { overflow: 'hidden' },
+  canvas: { position: 'absolute', overflow: 'hidden' },
   box: { position: 'absolute', borderWidth: 1.5, borderColor: color.fg },
   handle: { position: 'absolute', width: 10, height: 10, borderRadius: 5, backgroundColor: '#fff', borderWidth: 1, borderColor: '#00000055' },
   guide: { position: 'absolute', backgroundColor: color.warn },
