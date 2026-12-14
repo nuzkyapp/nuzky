@@ -74,7 +74,8 @@ export async function loadStatus(renew = false) {
 /** Keeps the key once Anthropic accepts it and edits with Claude from then on; resolves with why it did not work, or null. */
 export async function setClaudeKey(key: string): Promise<string | null> {
   try {
-    set({ claude: await call<ClaudeStatus>('claudeSetKey', { key }), models: null, items: [], turn: null });
+    const claude = await call<ClaudeStatus>('claudeSetKey', { key });
+    set(isClaude(useSettings.getState().aiModel) ? { claude, models: null, items: [], turn: null } : { claude, models: null });
   } catch (e) {
     return message(e);
   }

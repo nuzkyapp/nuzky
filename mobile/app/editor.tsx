@@ -242,16 +242,10 @@ export default function Editor() {
     const kind = lost.every((a) => a.kind === 'image') ? 'photo' : lost.every((a) => a.kind !== 'image') ? 'video' : 'file';
     const title = lost.length === 1 ? `${fileName(lost[0].path)} is missing` : `${lost.length} ${kind}s are missing`;
     const find = { text: lost[0].kind === 'image' ? 'Find photo' : 'Find video', isPreferred: true, onPress: () => findVideo(lost[0]) };
-    if (lost.some((a) => a.kind !== 'image'))
-      return Alert.alert(
-        title,
-        `Nuzky needs the ${lost.length === 1 ? 'video' : 'videos'} to export their picture and sound. Find ${lost.length === 1 ? 'it' : 'them'} first.`,
-        [{ text: 'Cancel', style: 'cancel' }, find],
-      );
     Alert.alert(
       title,
-      `${lost.length === 1 ? 'Its clips export' : 'Their clips export'} as black. Find the ${lost.length === 1 ? kind : `${kind}s`} first, or export anyway.`,
-      [{ text: 'Cancel', style: 'cancel' }, { text: 'Export anyway', onPress: () => setExporting(true) }, find],
+      `Nuzky needs ${lost.length === 1 ? 'it' : 'them'} to export the video. Find ${lost.length === 1 ? 'it' : 'them'} first.`,
+      [{ text: 'Cancel', style: 'cancel' }, find],
     );
   };
 
