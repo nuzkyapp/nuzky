@@ -29,8 +29,8 @@ pub struct Migration {
 pub const MIGRATIONS: &[Migration] = &[];
 
 /// Formats that only add what files of the format before leave out, so those files read as they are: 2 adds unlinked
-/// tracks (`Project::unlinked`).
-const ADDS_ONLY: &[u32] = &[2];
+/// tracks (`Project::unlinked`), 3 layer copies (`Clip::layer`).
+const ADDS_ONLY: &[u32] = &[2, 3];
 
 /// The formats from `version` on that a step brings a file up from.
 fn steps(version: u32) -> impl Iterator<Item = u32> {

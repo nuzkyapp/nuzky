@@ -100,6 +100,37 @@ pub struct ShapeData {
     pub round_cap: bool,
     pub polys: Vec<Poly>,
     pub total: f32,
+    pub blend: Blend,
+}
+
+/// How a shape's paint mixes with what the graphic drew under it, never with the footage.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Blend {
+    #[default]
+    Normal,
+    Multiply,
+    Screen,
+}
+
+fn blend_of(s: Option<&str>) -> Result<Blend, String> {
+    Ok(match s {
+        None | Some("normal") => Blend::Normal,
+        Some("multiply") => Blend::Multiply,
+        Some("screen") => Blend::Screen,
+        Some(o) => return Err(format!("bad blend \"{o}\" (normal, multiply, screen)")),
+    })
+}
+
+/// What an image node needs of the media its `assetId` names: the picture's upright size in pixels, or why it cannot
+/// show it.
+pub type Images = HashMap<String, Result<(u32, u32), String>>;
+
+pub struct ImageContent {
+    pub asset_id: String,
+    /// The part of the upright picture the node shows, as shares of its width and height: left, top, right, bottom.
+    pub src: [f32; 4],
+    pub radius: f32,
+    pub stroke: Option<([f32; 4], f32)>,
 }
 
 impl ShapeData {
@@ -136,7 +167,7 @@ impl ShapeData {
             _ => {}
         });
         let total = polys.iter().map(|p| p.cum[p.cum.len() - 1]).sum();
-        ShapeData { path, fill, stroke, dash, round_cap, polys, total }
+        ShapeData { path, fill, stroke, dash, round_cap, polys, total, blend: Blend::Normal }
     }
 }
 
@@ -195,6 +226,7 @@ pub enum Content {
     Number(Box<NumberContent>),
     Shape(ShapeData),
     Pending(Box<PendingPath>),
+    Image(Box<ImageContent>),
 }
 
 pub struct PendingPath {
@@ -205,6 +237,7 @@ pub struct PendingPath {
     stroke: Option<([f32; 4], f32)>,
     dash: Option<[f32; 2]>,
     round_cap: bool,
+    blend: Blend,
 }
 
 pub struct LNode {
@@ -234,6 +267,7 @@ pub struct LNode {
 struct Ctx<'a> {
     fonts: &'a mut Fonts,
     theme: &'a Theme,
+    images: &'a Images,
     clock: Clock<'a>,
     on_plate: bool,
     ids: Vec<String>,
@@ -391,7 +425,7 @@ fn is_container(kind: &str) -> bool {
     matches!(kind, "stack" | "row" | "group" | "plate")
 }
 
-const KINDS: &[&str] = &["text", "number", "box", "ellipse", "path", "stack", "row", "group", "plate"];
+const KINDS: &[&str] = &["text", "number", "box", "ellipse", "path", "stack", "row", "group", "plate", "image"];
 
 fn stroke_of(
     color: &Option<String>,
@@ -510,6 +544,12 @@ fn build(
     if spec.grow.is_some() && !is_container(&spec.kind) {
         return Err(err("grow works on a stack, row, plate or group".into()));
     }
+    if spec.blend.is_some() && !matches!(spec.kind.as_str(), "box" | "ellipse" | "path") {
+        return Err(err("blend works on a box, ellipse or path".into()));
+    }
+    if (spec.asset_id.is_some() || spec.crop.is_some()) && spec.kind != "image" {
+        return Err(err("assetId and crop belong to an image".into()));
+    }
     if let Some(id) = &spec.id {
         if ctx.ids.contains(id) {
             return Err(err(format!("id \"{id}\" is used twice")));
@@ -615,6 +655,7 @@ fn build(
     let theme = ctx.theme;
     let color_of = |s: &Option<String>, d: &str| parse_color(s.as_deref().unwrap_or(d), theme);
     let dash = check_dash(spec.dash).map_err(err)?;
+    let blend = blend_of(spec.blend.as_deref()).map_err(err)?;
 
     let mut children = Vec::new();
     let mut pad = [0.0; 4];
@@ -756,7 +797,51 @@ fn build(
                 fill
             };
             let p = if kind == "box" { rounded_rect(w, h, spec.radius.unwrap_or(0.0)) } else { ellipse(w, h) };
-            content = Content::Shape(ShapeData::new(p, fill, stroke, dash, spec.cap.as_deref() != Some("butt")));
+            let shape = ShapeData::new(p, fill, stroke, dash, spec.cap.as_deref() != Some("butt"));
+            content = Content::Shape(ShapeData { blend, ..shape });
+        }
+        "image" => {
+            let id = spec
+                .asset_id
+                .clone()
+                .ok_or_else(|| err("image needs \"assetId\", the id of a picture of the project".into()))?;
+            let (pw, ph) = ctx
+                .images
+                .get(&id)
+                .cloned()
+                .unwrap_or_else(|| Err(format!("assetId \"{id}\" names no media of the project")))
+                .map_err(err)?;
+            let crop = spec.crop.unwrap_or([0.0; 4]);
+            if !crop.iter().all(|c| (0.0..1.0).contains(c)) || crop[0] + crop[2] > 0.95 || crop[1] + crop[3] > 0.95 {
+                return Err(err(
+                    "crop is [left, top, right, bottom], shares from 0 to 1 that leave at least 5% of the picture"
+                        .into(),
+                ));
+            }
+            let mut src = [crop[0], crop[1], 1.0 - crop[2], 1.0 - crop[3]];
+            let ratio = (src[2] - src[0]) * pw as f32 / ((src[3] - src[1]) * ph as f32);
+            let set_w = forced_w.or(w_spec).or(w_fill.then_some(avail));
+            (w, h) = match (set_w, forced_h.or(h_spec)) {
+                (Some(w), Some(h)) => (w, h),
+                (Some(w), None) => (w, w / ratio),
+                (None, Some(h)) => (h * ratio, h),
+                (None, None) => {
+                    return Err(err(
+                        "image needs w or h (u, or \"fill\" inside a stack, row or group); the other follows its picture"
+                            .into(),
+                    ));
+                }
+            };
+            if !(w > 0.0 && h > 0.0 && w <= MAX_SIDE && h <= MAX_SIDE) {
+                return Err(err(format!("an image is from 0 to {MAX_SIDE} u on each side")));
+            }
+            let (along_x, shown) = if w / h > ratio { (false, ratio / (w / h)) } else { (true, (w / h) / ratio) };
+            let (a, b) = if along_x { (0, 2) } else { (1, 3) };
+            let (mid, half) = ((src[a] + src[b]) / 2.0, (src[b] - src[a]) * shown / 2.0);
+            (src[a], src[b]) = (mid - half, mid + half);
+            let stroke = stroke_of(&spec.stroke, spec.stroke_width, 2.0, theme).map_err(err)?;
+            let radius = spec.radius.unwrap_or(0.0).clamp(0.0, MAX_SIDE);
+            content = Content::Image(Box::new(ImageContent { asset_id: id, src, radius, stroke }));
         }
         "path" => {
             let d = spec.d.clone().ok_or_else(|| err("path needs \"d\"".into()))?;
@@ -776,8 +861,16 @@ fn build(
                 w = 0.0;
                 h = 0.0;
                 let pad = spec.pad.unwrap_or(0.0).clamp(-MAX_SIDE, MAX_SIDE);
-                content =
-                    Content::Pending(Box::new(PendingPath { d, on: on.clone(), pad, fill, stroke, dash, round_cap }));
+                content = Content::Pending(Box::new(PendingPath {
+                    d,
+                    on: on.clone(),
+                    pad,
+                    fill,
+                    stroke,
+                    dash,
+                    round_cap,
+                    blend,
+                }));
             } else {
                 match (forced_w.or(w_spec), forced_h.or(h_spec)) {
                     (Some(bw), Some(bh)) => {
@@ -791,7 +884,7 @@ fn build(
                         h = (b.y1.max(0.0) as f32).min(MAX_SIDE);
                     }
                 }
-                content = Content::Shape(ShapeData::new(p, fill, stroke, dash, round_cap));
+                content = Content::Shape(ShapeData { blend, ..ShapeData::new(p, fill, stroke, dash, round_cap) });
             }
         }
         _ => {
@@ -989,13 +1082,21 @@ fn build(
                         )?);
                     }
                     let fit = |side: fn(&LNode) -> f32| built.iter().flatten().map(side).fold(0.0f32, f32::max);
-                    let inner_w = outer_w.map(|ow| ow - pad[1] - pad[3]).unwrap_or_else(|| fit(|n| n.w));
-                    let inner_h = outer_h.map(|oh| oh - pad[0] - pad[2]).unwrap_or_else(|| fit(|n| n.h));
+                    let mut inner_w = outer_w.map(|ow| ow - pad[1] - pad[3]).unwrap_or_else(|| fit(|n| n.w));
+                    let mut inner_h = outer_h.map(|oh| oh - pad[0] - pad[2]).unwrap_or_else(|| fit(|n| n.h));
                     for &i in flow.iter().filter(|&&i| flags[i].0 || flags[i].1) {
                         let fw = flags[i].0.then_some(inner_w);
                         let fh = flags[i].1.then_some(inner_h);
-                        built[i] =
-                            Some(build(ctx, child_specs[i], cpath(i), depth + 1, inner_w, fw, fh, inherit_for(i))?);
+                        let node = build(ctx, child_specs[i], cpath(i), depth + 1, inner_w, fw, fh, inherit_for(i))?;
+                        // What fills one side has a size of its own on the other, as a picture's follows its proportions,
+                        // and the group holds it: a clipped card around a picture would otherwise be empty.
+                        if outer_h.is_none() && !flags[i].1 {
+                            inner_h = inner_h.max(node.h);
+                        }
+                        if outer_w.is_none() && !flags[i].0 {
+                            inner_w = inner_w.max(node.w);
+                        }
+                        built[i] = Some(node);
                     }
                     for &i in &flow {
                         let (fx, fy) = place_frac(flags[i].3.as_deref().unwrap_or("topLeft")).map_err(err)?;
@@ -1183,7 +1284,10 @@ fn resolve_pending(n: &mut LNode, ox: f32, oy: f32, boxes: &Boxes, moves: &SpanM
             c.x = 0.0;
             c.y = 0.0;
             c.pivot = (((bb.x0 + bb.x1) / 2.0) as f32, ((bb.y0 + bb.y1) / 2.0) as f32);
-            c.content = Content::Shape(ShapeData::new(path, p.fill, p.stroke, p.dash, p.round_cap));
+            c.content = Content::Shape(ShapeData {
+                blend: p.blend,
+                ..ShapeData::new(path, p.fill, p.stroke, p.dash, p.round_cap)
+            });
         }
         resolve_pending(c, ax, ay, boxes, moves)?;
     }
@@ -1336,6 +1440,7 @@ pub fn lay_out_scene(
     canvas: &crate::model::Canvas,
     cues: &BTreeMap<String, f64>,
     duration: f64,
+    images: &Images,
 ) -> Result<Laid, String> {
     let canvas = Canvas::of(canvas);
     let portrait = scene.portrait.as_ref().filter(|_| canvas.vertical);
@@ -1358,6 +1463,7 @@ pub fn lay_out_scene(
     let mut ctx = Ctx {
         fonts,
         theme: &scene.theme,
+        images,
         clock,
         on_plate: false,
         ids: Vec::new(),

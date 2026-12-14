@@ -1086,30 +1086,7 @@ impl Renderer {
         if let Some(image) = self.pictures.get(&key) {
             return Some(image.clone());
         }
-        let decoded = (|| -> Result<Image> {
-            let mut decoder = VideoDecoder::open(Path::new(&asset.path))?;
-            let (t, f) = decoder.next_frame()?.ok_or_else(|| anyhow::anyhow!("no picture"))?;
-            let long = f.width().max(f.height());
-            let alpha = f
-                .format()
-                .descriptor()
-                .is_some_and(|d| unsafe { (*d.as_ptr()).flags } & ffmpeg_next::ffi::AV_PIX_FMT_FLAG_ALPHA as u64 != 0);
-            let pixels = f.width() as u64 * f.height() as u64;
-            let frame = if alpha && long > PICTURE_MAX_SIDE && pixels <= ALPHA_SHRINK_MAX_PIXELS {
-                // Scaled as straight colour, a transparent edge would turn dark; averaged by alpha, as covers shrink.
-                let full = decoder.convert(&f, t, f.width(), f.height())?;
-                let full = Image::new(full.width, full.height, full.data);
-                crate::thumbnail::shrink(&full, long.div_ceil(PICTURE_MAX_SIDE) as usize)
-            } else {
-                let k = (PICTURE_MAX_SIDE as f32 / long as f32).min(1.0);
-                let size = ((f.width() as f32 * k).round() as u32, (f.height() as f32 * k).round() as u32);
-                let frame = decoder.convert(&f, t, size.0, size.1)?;
-                Image::new(frame.width, frame.height, frame.data)
-            };
-            let (data, width, height) = orient(&frame.data, frame.width, frame.height, asset);
-            Ok(Image::new(width, height, Arc::new(data)))
-        })();
-        match decoded {
+        match decode_picture(asset, PICTURE_MAX_SIDE) {
             Ok(image) => {
                 self.pictures.insert(key, image.clone());
                 Some(image)
@@ -1120,6 +1097,31 @@ impl Renderer {
             }
         }
     }
+}
+
+/// The image file of `asset` upright, at most `max_side` pixels on its longer side, its transparency kept.
+pub(crate) fn decode_picture(asset: &Asset, max_side: u32) -> Result<Image> {
+    let mut decoder = VideoDecoder::open(Path::new(&asset.path))?;
+    let (t, f) = decoder.next_frame()?.ok_or_else(|| anyhow::anyhow!("no picture"))?;
+    let long = f.width().max(f.height());
+    let alpha = f
+        .format()
+        .descriptor()
+        .is_some_and(|d| unsafe { (*d.as_ptr()).flags } & ffmpeg_next::ffi::AV_PIX_FMT_FLAG_ALPHA as u64 != 0);
+    let pixels = f.width() as u64 * f.height() as u64;
+    let frame = if alpha && long > max_side && pixels <= ALPHA_SHRINK_MAX_PIXELS {
+        // Scaled as straight colour, a transparent edge would turn dark; averaged by alpha, as covers shrink.
+        let full = decoder.convert(&f, t, f.width(), f.height())?;
+        let full = Image::new(full.width, full.height, full.data);
+        crate::thumbnail::shrink(&full, long.div_ceil(max_side) as usize)
+    } else {
+        let k = (max_side as f32 / long as f32).min(1.0);
+        let size = ((f.width() as f32 * k).round() as u32, (f.height() as f32 * k).round() as u32);
+        let frame = decoder.convert(&f, t, size.0, size.1)?;
+        Image::new(frame.width, frame.height, frame.data)
+    };
+    let (data, width, height) = orient(&frame.data, frame.width, frame.height, asset);
+    Ok(Image::new(width, height, Arc::new(data)))
 }
 
 /// How much a zoom transition enlarges the clip, at most twice; 1 for the other kinds.

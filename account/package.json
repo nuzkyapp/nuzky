@@ -7,9 +7,9 @@
     "node": ">=26"
   },
   "dependencies": {
-    "@better-auth/oauth-provider": "1.7.25",
+    "@better-auth/oauth-provider": "1.7.30",
     "@node-rs/argon2": "2.2.2",
-    "better-auth": "1.7.25",
+    "better-auth": "1.7.30",
     "next": "16.4.6",
     "nodemailer": "10.5.0",
     "react": "19.3.1",

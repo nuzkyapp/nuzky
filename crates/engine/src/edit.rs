@@ -153,10 +153,14 @@ pub enum SplitLayout {
     OneOverTwo,
     /// Four quarters: top left, top right, bottom left, bottom right.
     Grid,
+    /// The first clip in the corner window `addPictureInPicture` puts a picture in, over the second, which covers the
+    /// whole picture with plain edges.
+    PictureInPicture,
 }
 
 impl SplitLayout {
-    /// Each cell's left, top, right and bottom edge, as shares of the canvas.
+    /// Each cell's left, top, right and bottom edge, as shares of the canvas. Picture in picture's first clip goes in
+    /// the corner window `picture_in_picture` places, inside its whole-canvas cell.
     pub fn cells(self) -> &'static [[f32; 4]] {
         const THIRD: f32 = 1.0 / 3.0;
         const TWO_THIRDS: f32 = 2.0 / 3.0;
@@ -173,6 +177,7 @@ impl SplitLayout {
             SplitLayout::Grid => {
                 &[[0.0, 0.0, 0.5, 0.5], [0.5, 0.0, 1.0, 0.5], [0.0, 0.5, 0.5, 1.0], [0.5, 0.5, 1.0, 1.0]]
             }
+            SplitLayout::PictureInPicture => &[[0.0, 0.0, 1.0, 1.0], [0.0, 0.0, 1.0, 1.0]],
         }
     }
 }
@@ -294,7 +299,10 @@ pub enum EditCmd {
     },
     /// Lays 2 to 4 video or image clips out side by side as a split screen: each fills its cell of `layout`, in the
     /// order given, scaled to cover it and cropped evenly to its shape, without rotation, mask or keyframes. Their clips
-    /// usually play at the same time on tracks of their own; nothing about their time changes.
+    /// usually play at the same time on tracks of their own; nothing about their time changes. `pictureInPicture` puts
+    /// the first clip where and as `addPictureInPicture` does, keeping its border, and moves it onto a video track right
+    /// above the second when it is lower; the second covers the canvas without rounded corners or shadow. A main-track
+    /// clip shows under every other track, so it can only be the second.
     SplitScreen {
         clip_ids: Vec<String>,
         layout: SplitLayout,
@@ -435,6 +443,12 @@ pub enum EditCmd {
     /// Places a copy right after the clip.
     DuplicateClip {
         clip_id: String,
+    },
+    /// Copies clips of video tracks onto a new track right above each one's own, at the same time, as a layer over
+    /// the original to zoom, mask or change on its own. The copies of one track share their new track and are
+    /// silent, at volume 0, so nothing is heard twice. The copies are selected.
+    DuplicateAsLayer {
+        clip_ids: Vec<String>,
     },
     /// Pastes copied clips with new ids, keeping their offsets to each other. The clips of each track go back on
     /// it when they all fit there, else on a new track right above it, as when dragging. Clips from the main track
@@ -930,6 +944,13 @@ fn picture_in_picture(canvas: &Canvas, asset: &Asset) -> Transform {
         scale,
         ..Transform::default()
     }
+}
+
+/// The rounded corners and soft shadow of a picture in picture on its window, or plain edges on the clip under it;
+/// a border stays as it was.
+fn pip_shape(shape: Option<Shape>, window: bool) -> Option<Shape> {
+    let (radius, shadow) = if window { (PIP_RADIUS, PIP_SHADOW) } else { (0.0, 0.0) };
+    Some(Shape { radius, shadow, ..shape.unwrap_or_default() }).filter(|s| *s != Shape::default())
 }
 
 /// Over the video: filling the canvas when the picture is at least as large as it both ways, so filling only
@@ -1438,7 +1459,8 @@ impl Project {
             | EditCmd::SplitClip { .. }
             | EditCmd::FreezeFrame { .. }
             | EditCmd::DeleteClips { .. }
-            | EditCmd::DuplicateClip { .. } => self.apply_placement(cmd, &mut out, &mut moved)?,
+            | EditCmd::DuplicateClip { .. }
+            | EditCmd::DuplicateAsLayer { .. } => self.apply_placement(cmd, &mut out, &mut moved)?,
             EditCmd::UpdateClip { .. }
             | EditCmd::SetAnimation { .. }
             | EditCmd::SetTransition { .. }
@@ -1513,6 +1535,7 @@ impl Project {
         }
         self.tidy();
         self.clamp_timing_windows();
+        self.version = self.format();
         Ok(out)
     }
 
@@ -1603,6 +1626,9 @@ impl Project {
                 self.assets.retain(|a| a.id != asset_id);
                 for t in &mut self.tracks {
                     t.clips.retain(|c| !matches!(&c.content, ClipContent::Media { asset_id: a, .. } if *a == asset_id));
+                    t.clips.retain(
+                        |c| !matches!(&c.content, ClipContent::Graphic { scene, .. } if crate::graphics::scene::images(scene).contains(&asset_id)),
+                    );
                     // An image behind a person goes with the image; the person stays.
                     for c in &mut t.clips {
                         if let ClipContent::Media { background, .. } = &mut c.content
@@ -2204,6 +2230,32 @@ impl Project {
                 }
                 self.tracks[target].clips.push(copy);
             }
+            EditCmd::DuplicateAsLayer { clip_ids } => {
+                let mut groups: Vec<(String, Vec<Clip>)> = Vec::new();
+                for id in &clip_ids {
+                    let (ti, ci) = self.find_clip(id).ok_or_else(|| anyhow!("Unknown clip"))?;
+                    ensure!(
+                        self.tracks[ti].kind == TrackKind::Video,
+                        "Only clips on video tracks duplicate as a layer"
+                    );
+                    let original = self.tracks[ti].clips[ci].clone();
+                    let mut copy = Clip { id: new_id(), transition_in: None, layer: true, ..original };
+                    if let ClipContent::Media { volume, .. } = &mut copy.content {
+                        *volume = 0.0;
+                    }
+                    let track = &self.tracks[ti].id;
+                    match groups.iter_mut().find(|g| &g.0 == track) {
+                        Some(group) => group.1.push(copy),
+                        None => groups.push((track.clone(), vec![copy])),
+                    }
+                }
+                for (track_id, copies) in groups {
+                    let ti = self.track_index(&track_id).ok_or_else(|| anyhow!("Unknown track"))?;
+                    let layer = self.insert_track(ti + 1, TrackKind::Video, false);
+                    out.select.extend(copies.iter().map(|c| c.id.clone()));
+                    self.tracks[layer].clips.extend(copies);
+                }
+            }
             _ => unreachable!("command dispatched to the wrong edit group"),
         }
         Ok(())
@@ -2616,10 +2668,7 @@ impl Project {
                 );
                 self.script = if text.trim().is_empty() { String::new() } else { text };
             }
-            EditCmd::LinkTracks { linked } => {
-                self.unlinked = !linked;
-                self.version = self.format();
-            }
+            EditCmd::LinkTracks { linked } => self.unlinked = !linked,
             _ => unreachable!("command dispatched to the wrong edit group"),
         }
         Ok(())
@@ -2909,7 +2958,9 @@ impl Project {
         for (i, id) in clip_ids.iter().enumerate() {
             ensure!(!clip_ids[..i].contains(id), "Give each clip once");
         }
-        for (id, cell) in clip_ids.iter().zip(cells) {
+        let pip = layout == SplitLayout::PictureInPicture;
+        let mut parts = Vec::with_capacity(cells.len());
+        for (i, (id, cell)) in clip_ids.iter().zip(cells).enumerate() {
             let (ti, ci) = self.find_clip(id).ok_or_else(|| anyhow!("Unknown clip"))?;
             let clip = &self.tracks[ti].clips[ci];
             let asset = match &clip.content {
@@ -2920,12 +2971,47 @@ impl Project {
                 .filter(|a| a.kind != AssetKind::Audio && a.width > 0 && a.height > 0)
                 .ok_or_else(|| anyhow!("Only video and image clips go in a split screen"))?;
             let opacity = crate::effects::framing_at(clip, clip.start_us).opacity;
-            let placed = cell_transform(&self.canvas, asset, *cell, opacity);
+            let placed = if pip && i == 0 {
+                ensure!(
+                    self.tracks[ti].id != MAIN_TRACK,
+                    "A main-track clip shows under every other track, so it cannot be the picture in picture; give it second"
+                );
+                Transform { opacity, ..picture_in_picture(&self.canvas, asset) }
+            } else {
+                cell_transform(&self.canvas, asset, *cell, opacity)
+            };
+            parts.push((ti, ci, placed));
+        }
+        for (i, &(ti, ci, placed)) in parts.iter().enumerate() {
             let clip = &mut self.tracks[ti].clips[ci];
-            if let ClipContent::Media { transform, .. } = &mut clip.content {
+            if let ClipContent::Media { transform, shape, .. } = &mut clip.content {
                 *transform = placed;
+                if pip {
+                    *shape = pip_shape(shape.take(), i == 0);
+                }
             }
             clip.keyframes.clear();
+        }
+        if let [(corner, ci, _), (full, ..)] = parts[..]
+            && pip
+            && corner < full
+        {
+            let clip = self.tracks[corner].clips.remove(ci);
+            let from = &self.tracks[corner];
+            let (keep, muted, hidden) = (from.keep_in_place, from.muted, from.hidden);
+            let above = self.tracks.get(full + 1).is_some_and(|t| {
+                t.kind == TrackKind::Video
+                    && (t.keep_in_place, t.muted, t.hidden) == (keep, muted, hidden)
+                    && self.is_free(full + 1, clip.start_us, clip.end_us(), None)
+            });
+            let track = if above {
+                full + 1
+            } else {
+                let at = self.insert_track(full + 1, TrackKind::Video, keep);
+                (self.tracks[at].muted, self.tracks[at].hidden) = (muted, hidden);
+                at
+            };
+            self.tracks[track].clips.push(clip);
         }
         Ok(())
     }
@@ -2993,9 +3079,14 @@ impl Project {
                     );
                     copied.track_kind != TrackKind::Text
                 }
-                ClipContent::Adjustment { .. } | ClipContent::Shape { .. } | ClipContent::Graphic { .. } => {
+                ClipContent::Graphic { scene, .. } => {
+                    ensure!(
+                        crate::graphics::scene::images(scene).iter().all(|id| self.asset(id).is_some()),
+                        "The copied media is no longer in the project"
+                    );
                     copied.track_kind == TrackKind::Video
                 }
+                ClipContent::Adjustment { .. } | ClipContent::Shape { .. } => copied.track_kind == TrackKind::Video,
             };
             ensure!(kind_fits, "A copied clip names a track of another kind");
         }
@@ -3890,6 +3981,83 @@ mod tests {
         assert_eq!(p.find_clip(&layer).map(|(ti, _)| (p.tracks[ti].kind, ti)), Some((TrackKind::Video, 1)));
     }
 
+    /// Picture in picture as a split screen: the first clip where a new picture in picture sits, keeping its opacity
+    /// and border, the second over the whole frame with plain edges. Swapped, the window goes above the other clip,
+    /// and a main-track clip, which shows under every other track, is never the window.
+    #[test]
+    fn a_picture_in_picture_layout_keeps_its_window_above_the_full_frame_clip() {
+        let mut p = project();
+        let wide = Asset { width: 1920, height: 1080, ..asset("wide", AssetKind::Video, 3) };
+        p.apply(EditCmd::AddAssets { assets: vec![wide] }).unwrap();
+        let add = |p: &mut Project, cmd| p.apply(cmd).unwrap().select[0].clone();
+        let main = add(&mut p, EditCmd::AddClip { asset_id: "a".into(), start_us: None, track_id: None });
+        let screen =
+            add(&mut p, EditCmd::AddPictureInPicture { asset_id: "wide".into(), start_us: 0, duration_us: None });
+        let camera = add(&mut p, EditCmd::AddOverlay { asset_id: "b".into(), start_us: 0, duration_us: None });
+        let border = Shape { border_width: 6.0, border_color: "#ff0000".into(), ..Shape::default() };
+        let rounded = Shape { radius: PIP_RADIUS, shadow: PIP_SHADOW, ..border.clone() };
+        let framed = |id: &str, transform, shape| {
+            let mut cmd = update(id);
+            if let EditCmd::UpdateClip { transform: t, shape: s, .. } = &mut cmd {
+                (*t, *s) = (transform, Some(shape));
+            }
+            cmd
+        };
+        p.apply(framed(
+            &camera,
+            Some(Transform { rotation: 15.0, opacity: 0.8, ..Transform::default() }),
+            border.clone(),
+        ))
+        .unwrap();
+        p.apply(framed(&screen, None, rounded.clone())).unwrap();
+        let key = |t_us| Keyframe {
+            t_us,
+            transform: Transform { scale: 2.0, opacity: 0.8, ..Transform::default() },
+            ease: Ease::Linear,
+        };
+        p.apply(EditCmd::SetKeyframes { clip_id: camera.clone(), keyframes: vec![key(0), key(1_000_000)] }).unwrap();
+        let media = |p: &Project, id: &str| {
+            let (ti, ci) = p.find_clip(id).unwrap();
+            let clip = &p.tracks[ti].clips[ci];
+            let ClipContent::Media { transform, shape, .. } = &clip.content else { unreachable!() };
+            (ti, *transform, shape.clone(), clip.keyframes.len())
+        };
+        let mut fresh = p.clone();
+        let new =
+            add(&mut fresh, EditCmd::AddPictureInPicture { asset_id: "b".into(), start_us: 0, duration_us: None });
+        let (_, window, shape, _) = media(&fresh, &new);
+        let whole =
+            |p: &Project, asset: &str| cell_transform(&p.canvas, p.asset(asset).unwrap(), [0.0, 0.0, 1.0, 1.0], 1.0);
+        let plain = Shape { radius: 0.0, shadow: 0.0, ..border.clone() };
+        let pip = |ids: [&String; 2]| EditCmd::SplitScreen {
+            clip_ids: ids.map(String::clone).to_vec(),
+            layout: SplitLayout::PictureInPicture,
+        };
+
+        p.apply(pip([&camera, &screen])).unwrap();
+        assert_eq!(shape.map(|s| (s.radius, s.shadow)), Some((PIP_RADIUS, PIP_SHADOW)));
+        assert_eq!(media(&p, &camera), (2, Transform { opacity: 0.8, ..window }, Some(rounded.clone()), 0));
+        assert_eq!(media(&p, &screen), (1, whole(&p, "wide"), Some(plain.clone()), 0));
+
+        p.tracks[1].muted = true;
+        p.apply(pip([&screen, &camera])).unwrap();
+        let corner = picture_in_picture(&p.canvas, p.asset("wide").unwrap());
+        assert_eq!(media(&p, &screen), (2, corner, Some(rounded), 0), "the window goes above the clip it sits over");
+        assert_eq!(media(&p, &camera), (1, Transform { opacity: 0.8, ..whole(&p, "b") }, Some(plain), 0));
+        assert_eq!(p.tracks.len(), 3, "the window's old track goes once it is empty");
+        assert!(
+            p.tracks[2].muted && !p.tracks[1].muted,
+            "the window's sound stays muted and the other clip's stays on"
+        );
+
+        let before = p.clone();
+        let refused = p.apply(pip([&main, &camera])).unwrap_err().to_string();
+        assert!(refused.contains("main-track"), "{refused}");
+        assert_eq!(p, before);
+        p.apply(pip([&camera, &main])).unwrap();
+        assert_eq!(media(&p, &main), (0, whole(&p, "a"), None, 0));
+    }
+
     fn project() -> Project {
         let mut p = Project::new("t");
         p.apply(EditCmd::AddAssets {
@@ -3943,6 +4111,91 @@ mod tests {
         let sound_start = p.find_clip(&sound).map(|(ti, ci)| p.tracks[ti].clips[ci].start_us).unwrap();
         assert_eq!((p.tracks[0].clips[0].duration_us, sound_start), (3_000_000, 0));
         assert_eq!((starts(&p), end_start(&p)), ([14_000_000, 0], 19_000_000));
+    }
+
+    #[test]
+    fn duplicate_as_layer_copies_clips_onto_a_new_track_right_above_their_own() {
+        let mut p = project();
+        let add = |p: &mut Project, cmd| p.apply(cmd).unwrap().select[0].clone();
+        let first = add(&mut p, EditCmd::AddClip { asset_id: "a".into(), start_us: None, track_id: None });
+        let second = add(&mut p, EditCmd::AddClip { asset_id: "b".into(), start_us: None, track_id: None });
+        let pip_cmd = EditCmd::AddPictureInPicture { asset_id: "b".into(), start_us: 1_000_000, duration_us: None };
+        let pip = add(&mut p, pip_cmd);
+        let style: TextStyle =
+            serde_json::from_value(serde_json::json!({"fontSize": 60.0, "color": "#ffffff"})).unwrap();
+        let title = add(&mut p, EditCmd::AddText { start_us: 0, text: "Hi".into(), style });
+        let before = p.clone();
+        assert!(p.apply(EditCmd::DuplicateAsLayer { clip_ids: vec![first.clone(), title] }).is_err());
+        assert_eq!(p, before);
+
+        let out = p.apply(EditCmd::DuplicateAsLayer { clip_ids: vec![pip, first.clone(), second] }).unwrap();
+        let silent = |clip: &Clip| {
+            let mut clip = Clip { layer: true, ..clip.clone() };
+            if let ClipContent::Media { volume, .. } = &mut clip.content {
+                *volume = 0.0;
+            }
+            clip
+        };
+        let copies = |track: &Track, originals: &[Clip]| {
+            track.clips.len() == originals.len()
+                && track.clips.iter().zip(originals).all(|(copy, original)| {
+                    let copy = Clip { id: original.id.clone(), ..copy.clone() };
+                    copy != *original && copy == silent(original)
+                })
+        };
+        assert_eq!(p.tracks.len(), 5);
+        assert_eq!(
+            [&p.tracks[0], &p.tracks[2], &p.tracks[4]],
+            [&before.tracks[0], &before.tracks[1], &before.tracks[2]]
+        );
+        assert!(copies(&p.tracks[1], &before.tracks[0].clips) && copies(&p.tracks[3], &before.tracks[1].clips));
+        assert!([1, 3].iter().all(|&i| p.tracks[i].kind == TrackKind::Video));
+        let selected: Vec<&String> = [3, 1].iter().flat_map(|&i| p.tracks[i].clips.iter().map(|c| &c.id)).collect();
+        assert_eq!(out.select.iter().collect::<Vec<_>>(), selected);
+        // A layout replaces the clip's Stack copy, never a layer the user made of it, and leaves the layers as they are:
+        // it never places them, and refuses when only layers are chosen.
+        assert!(crate::layout::stack_copies(&p, std::slice::from_ref(&first)).is_empty());
+        p.apply(EditCmd::SetLayout {
+            width: 1080,
+            height: 1920,
+            clip_ids: Some(vec![first.clone()]),
+            layout: Layout::Stack,
+        })
+        .unwrap();
+        let stack = crate::layout::stack_copies(&p, std::slice::from_ref(&first));
+        let layer = add(&mut p, EditCmd::DuplicateAsLayer { clip_ids: vec![first.clone()] });
+        assert_eq!(crate::layout::stack_copies(&p, std::slice::from_ref(&first)), stack);
+        assert!(crate::layout::targets(&p, None).unwrap().iter().all(|(c, _)| !c.layer));
+        let laid = p.clone();
+        let only_layer =
+            EditCmd::SetLayout { width: 1080, height: 1920, clip_ids: Some(vec![layer]), layout: Layout::Stack };
+        assert!(p.apply(only_layer).unwrap_err().to_string().contains("A layout leaves layer copies as they are"));
+        assert_eq!(p, laid);
+        let shape_cmd = EditCmd::AddShape {
+            start_us: 0,
+            duration_us: None,
+            kind: ShapeKind::Rectangle,
+            style: None,
+            transform: None,
+        };
+        let shape = add(&mut p, shape_cmd);
+        let shape_layer = add(&mut p, EditCmd::DuplicateAsLayer { clip_ids: vec![shape] });
+        let fade = EditCmd::SetLayout {
+            width: 1080,
+            height: 1920,
+            clip_ids: Some(vec![shape_layer, first.clone()]),
+            layout: Layout::Fade,
+        };
+        p.apply(fade).unwrap();
+
+        // Layer copies need format 3, which Nuzky 0.1.15 does not open, so it never saves them without the mark.
+        let saved = serde_json::to_vec(&crate::format::Saved::new(&p)).unwrap();
+        let opened = crate::format::read(&saved).unwrap();
+        assert_eq!((opened.version, opened.project.version, opened.newer()), (3, 3, false));
+        let layers: Vec<String> =
+            p.tracks.iter().flat_map(|t| &t.clips).filter(|c| c.layer).map(|c| c.id.clone()).collect();
+        p.apply(EditCmd::DeleteClips { clip_ids: layers }).unwrap();
+        assert_eq!(p.version, 1);
     }
 
     /// A batch names each clip it left alone once, however many of its edits left it alone: 200 motions over clips

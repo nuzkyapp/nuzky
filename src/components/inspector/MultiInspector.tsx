@@ -2,15 +2,17 @@ import { useShallow } from "zustand/react/shallow";
 import { Copy, Layers, Repeat2, RotateCcw, Trash2 } from "lucide-react";
 import { cropAndMask, ownTransform } from "../../lib/keyframes";
 import { LIMITS } from "../../lib/limits";
-import { ADJUST_ROWS, DEFAULT_TRANSFORM, NO_ADJUST, SPEED_PRESETS, SPLIT_LAYOUTS, sameAdjust } from "../../lib/presets";
+import { ADJUST_ROWS, DEFAULT_TRANSFORM, NO_ADJUST, SPEED_PRESETS, SPLIT_LAYOUTS, pipBox, sameAdjust } from "../../lib/presets";
 import { deleteSelection, duplicateSelection, editClips, findClip, isCaptionTrack, patched, readoutTime, textScale, transformAtPlayhead, useCanvasUnit, useEditor, useTextScales, type StylePatch } from "../../lib/store";
-import type { Adjust, Clip, EditCmd, Project, Track, Transform } from "../../lib/types";
+import type { Adjust, Canvas, Clip, EditCmd, Project, Track, Transform } from "../../lib/types";
 import { Button, IconButton, PresetTile, Section, Segmented, Slider } from "../ui";
 import { InspectorHeader, QUIET } from "./Header";
 import { BackgroundSection } from "./BackgroundSection";
 import { DuckingRow, MonoRow, VoiceSection, speedSlider } from "./MediaSections";
 import { StyleSection } from "./TextSection";
 import { useKeyLabels } from "../../lib/keys";
+import { byPart, overlapping, placeIn, useSavedLayouts } from "../../lib/savedLayouts";
+import { MyLayouts } from "./MyLayouts";
 
 type Found = { clip: Clip; track: Track };
 
@@ -99,31 +101,66 @@ function TransformRows({ found, coalesce }: { found: Found[]; coalesce: string }
 }
 
 type Split = (typeof SPLIT_LAYOUTS)[number];
+type Cell = Split["cells"][number];
 const near = (a: number, b: number) => Math.abs(a - b) < 1e-3;
+const isPip = (split: Split) => split.layout === "pictureInPicture";
 
-/** The cell of `split` the clip's centre is in the middle of, or -1. */
-function cellOf(split: Split, clip: Clip) {
-  const t = ownTransform(clip);
-  return split.cells.findIndex(([l, top, r, b]) => near(t.x, (l + r) / 2 - 0.5) && near(t.y, (top + b) / 2 - 0.5));
+/** The corner window of a picture in picture of a w × h picture, in 0..1 of the frame. */
+function corner(canvas: Canvas, w: number, h: number): Cell {
+  const box = pipBox(canvas, w, h);
+  return [box.left / canvas.width, box.top / canvas.height, (box.left + box.width) / canvas.width, (box.top + box.height) / canvas.height];
 }
 
-/** A layout's cells drawn in the frame's shape, numbered in the order clips fill them. */
-function SplitDiagram({ split, aspect }: { split: Split; aspect: number }) {
+/** The part of `split` the clip's centre is in the middle of, or -1. Picture in picture's part 1 is the clip's own corner window. */
+function cellOf(split: Split, clip: Clip, project: Project) {
+  const t = ownTransform(clip);
+  const c = clip.content;
+  const asset = c.type === "media" ? project.assets.find((a) => a.id === c.assetId) : undefined;
+  return split.cells.findIndex((cell, i) => {
+    const [l, top, r, b] = isPip(split) && i === 0 ? (asset ? corner(project.canvas, asset.width, asset.height) : [NaN, NaN, NaN, NaN]) : cell;
+    return near(t.x, (l + r) / 2 - 0.5) && near(t.y, (top + b) / 2 - 0.5);
+  });
+}
+
+/** The smallest a picture in picture's window is drawn, in px, so its number fits in it. */
+const WINDOW_PX = 14;
+
+/**
+ * A layout's cells drawn in the frame's shape, numbered in the order clips fill them. Picture in picture draws its window
+ * where a picture of the frame's shape goes, at least `WINDOW_PX` across, over the whole frame numbered below it.
+ */
+function SplitDiagram({ split, canvas }: { split: Split; canvas: Canvas }) {
+  const aspect = canvas.width / canvas.height;
   // Inside the tile's 4:3 with room around it: a vertical frame fits its height, a wide one its width.
   const [w, h] = aspect >= 4 / 3 ? [80, 80 / aspect] : [44 * aspect, 44];
+  const cells: Cell[] = split.cells.map(([l, t, r, b]) => [l * w, t * h, r * w, b * h]);
+  const pip = isPip(split);
+  if (pip) {
+    const [l, t, r, b] = corner(canvas, canvas.width, canvas.height);
+    cells[0] = [Math.min(l * w, r * w - WINDOW_PX), t * h, r * w, Math.max(b * h, t * h + WINDOW_PX)];
+  }
   return (
     <svg aria-hidden className="absolute inset-0 m-auto" width={w} height={h} viewBox={`0 0 ${w} ${h}`}>
-      {split.cells.map(([l, t, r, b], i) => (
-        <g key={i}>
-          <rect x={l * w + 1} y={t * h + 1} width={(r - l) * w - 2} height={(b - t) * h - 2} rx={2} className="fill-white/[.14]" />
-          <text x={((l + r) / 2) * w} y={((t + b) / 2) * h} dominantBaseline="central" textAnchor="middle" className="fill-fg/80 text-[10px] font-semibold">
-            {i + 1}
-          </text>
-        </g>
-      ))}
+      {[...cells.keys()].reverse().map((i) => {
+        const [l, t, r, b] = cells[i];
+        const box = { x: l + 1, y: t + 1, width: r - l - 2, height: b - t - 2, rx: 2 };
+        const window = pip && i === 0;
+        const y = pip && i === 1 ? Math.max((t + b) / 2, cells[0][3] + 7) : (t + b) / 2;
+        return (
+          <g key={i}>
+            {window && <rect {...box} strokeWidth={1.5} className="fill-bg stroke-bg" />}
+            <rect {...box} className={window ? "fill-white/[.3]" : "fill-white/[.14]"} />
+            <text x={(l + r) / 2} y={y} dominantBaseline="central" textAnchor="middle" className="fill-fg/80 text-[10px] font-semibold">
+              {i + 1}
+            </text>
+          </g>
+        );
+      })}
     </svg>
   );
 }
+
+const UNDER_ALL = "a main-track clip shows under every other track, so it can't go in the corner window";
 
 /**
  * 2 to 4 videos or images side by side: each layout puts them in its cells, the clip on the highest track in the first,
@@ -134,31 +171,50 @@ function SplitScreenRows({ found }: { found: Found[] }) {
   const edit = useEditor((s) => s.edit);
   const track = (f: Found) => project.tracks.findIndex((t) => t.id === f.track.id);
   const ordered = [...found].sort((a, b) => track(b) - track(a) || a.clip.startUs - b.clip.startUs).map((f) => f.clip);
+  const trackOf = (clip: Clip) => track(found.find((f) => f.clip.id === clip.id)!);
+  const onMain = (clip: Clip) => found.some((f) => f.clip.id === clip.id && f.track.id === "main");
   const splits = SPLIT_LAYOUTS.filter((s) => s.cells.length === ordered.length);
-  // The layout every clip sits in a cell of, one clip a cell, and the clips in the order of its cells.
+  // The layout every clip sits in a cell of, one clip a cell, and the clips in the order of its cells. A picture in
+  // picture's window under the other clip is hidden, so that is no layout.
   const placed = (split: Split) => {
     const byCell: (Clip | null)[] = split.cells.map(() => null);
     for (const clip of ordered) {
-      const cell = cellOf(split, clip);
+      const cell = cellOf(split, clip, project);
       if (cell < 0 || byCell[cell]) return null;
       byCell[cell] = clip;
     }
-    return byCell as Clip[];
+    const clips = byCell as Clip[];
+    return isPip(split) && trackOf(clips[0]) < trackOf(clips[1]) ? null : clips;
   };
   const current = splits.find((s) => placed(s));
+  const chosen = current && placed(current);
+  const rotated = <T,>(all: T[]) => [all[all.length - 1], ...all.slice(0, -1)];
+  const next = chosen && rotated(chosen);
+  const under = (split: Split, clips: Clip[]) => isPip(split) && onMain(clips[0]);
+  const layouts = useSavedLayouts((s) => s.layouts);
+  const own = layouts.map((l) => ({ parts: l.parts, clips: byPart(project, ordered, l.parts) })).find((o) => o.clips);
+  const ownSwaps = !!own && !overlapping(own.parts);
   const apply = (split: Split, clips: Clip[]) => edit({ type: "splitScreen", clipIds: clips.map((c) => c.id), layout: split.layout });
-  const aspect = project.canvas.width / project.canvas.height;
+  const swap = ownSwaps
+    ? null
+    : current && next
+      ? under(current, next)
+        ? UNDER_ALL
+        : null
+      : own
+        ? "the parts of this layout overlap, so the clip on the higher track has to stay in part 1"
+        : "choose a layout first";
   return (
     <Section
       title="Split screen"
       actions={
         <IconButton
-          label={current ? "Move each clip to the next part" : "Move each clip to the next part: choose a layout first"}
+          label={swap ? `Move each clip to the next part: ${swap}` : "Move each clip to the next part"}
           className={QUIET}
-          disabled={!current}
+          disabled={!!swap}
           onClick={() => {
-            const byCell = current && placed(current);
-            if (current && byCell) apply(current, [byCell[byCell.length - 1], ...byCell.slice(0, -1)]);
+            if (ownSwaps && own?.clips) placeIn(rotated(own.clips).map((c) => c.id), own.parts);
+            else if (current && next) apply(current, next);
           }}
         >
           <Repeat2 size={14} />
@@ -166,12 +222,25 @@ function SplitScreenRows({ found }: { found: Found[] }) {
       }
     >
       <div className="grid grid-cols-3 gap-2" data-split-screen>
-        {splits.map((split) => (
-          <PresetTile key={split.layout} label={split.label} selected={split === current} onClick={() => apply(split, (split === current && placed(split)) || ordered)}>
-            <SplitDiagram split={split} aspect={aspect} />
-          </PresetTile>
-        ))}
+        {splits.map((split) => {
+          const clips = (split === current && chosen) || ordered;
+          const off = under(split, clips);
+          return (
+            <PresetTile
+              key={split.layout}
+              label={split.label}
+              title={off ? `${split.title ?? split.label}: ${UNDER_ALL}` : split.title}
+              disabled={off}
+              selected={split === current}
+              checkLeft={isPip(split)}
+              onClick={() => apply(split, clips)}
+            >
+              <SplitDiagram split={split} canvas={project.canvas} />
+            </PresetTile>
+          );
+        })}
       </div>
+      <MyLayouts ordered={ordered} />
     </Section>
   );
 }

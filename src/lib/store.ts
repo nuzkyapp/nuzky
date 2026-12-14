@@ -5,7 +5,7 @@ import { closeSource, sourceOpen, toggleSourcePlay } from "./source";
 import { clipOffset, keyframeTolerance, ownTransform, transformAt, upsertKeyframe } from "./keyframes";
 import { DEFAULT_TRANSITION_US, TRANSITIONS, canvasUnit, scaleStyle } from "./presets";
 import { LIMITS } from "./limits";
-import { US } from "./time";
+import { US, lastFrame } from "./time";
 import type { Animation, Asset, Background, Clip, CopiedClip, Delivery, EditCmd, Filmstrip, JobEvent, Project, ProjectVersion, ShapeKind, Snapshot, ModelQuestion, TextStyle, TimeRange, Track, Transform, Transition, TransitionKind, ZoomsApplied } from "./types";
 import type { CaptionLook } from "./speech";
 import { keysOf } from "./keys";
@@ -569,7 +569,7 @@ export const useEditor = create<EditorState>((set, get) => ({
     }
   },
 
-  setZoom: (zoom) => set({ zoom: Math.max(4, Math.min(600, zoom)) }),
+  setZoom: (zoom) => set({ zoom: Math.max(MIN_ZOOM, Math.min(600, zoom)) }),
 
   toast: (t) => {
     const id = ++toastId;
@@ -686,10 +686,25 @@ function perProject<T>(derive: (project: Project) => T): (project: Project) => T
 }
 
 export const allClips: (project: Project) => Clip[] = perProject((project) => project.tracks.flatMap((t) => t.clips));
-/** Assets the timeline shows, as a clip or as the picture behind a person. */
-export const usedAssets: (project: Project) => Set<string> = perProject(
-  (project) => new Set(allClips(project).flatMap((c) => (c.content.type === "media" ? [c.content.assetId, ...(c.content.background?.type === "image" ? [c.content.background.assetId] : [])] : []))),
-);
+/** The pictures a graphic's scene shows in its image nodes, in both of its layouts. */
+export function sceneImages(scene: unknown): string[] {
+  const found: string[] = [];
+  const walk = (node: unknown) => {
+    if (!node || typeof node !== "object") return;
+    const n = node as { type?: unknown; assetId?: unknown; children?: unknown };
+    if (n.type === "image" && typeof n.assetId === "string") found.push(n.assetId);
+    if (Array.isArray(n.children)) n.children.forEach(walk);
+  };
+  const s = scene as { root?: unknown; portrait?: { root?: unknown } } | null;
+  walk(s?.root);
+  walk(s?.portrait?.root);
+  return found;
+}
+/** The assets a clip shows: its media and the picture behind a person, or the pictures in a graphic. */
+const clipAssets = (c: Clip): string[] =>
+  c.content.type === "media" ? [c.content.assetId, ...(c.content.background?.type === "image" ? [c.content.background.assetId] : [])] : c.content.type === "graphic" ? sceneImages(c.content.scene) : [];
+/** Assets the timeline shows, as a clip, as the picture behind a person or in a graphic. */
+export const usedAssets: (project: Project) => Set<string> = perProject((project) => new Set(allClips(project).flatMap(clipAssets)));
 /** Ids of the project's pictures. */
 export const pictureAssets: (project: Project) => Set<string> = perProject((project) => new Set(project.assets.filter((a) => a.kind === "image").map((a) => a.id)));
 
@@ -702,6 +717,17 @@ export const projectDuration: (project: Project) => number = perProject((project
     project.tracks.filter((t) => (t.kind === "audio") === audio).reduce((m, t) => t.clips.reduce((n, c) => Math.max(n, c.startUs + c.durationUs), m), 0);
   return end(false) || end(true);
 });
+
+/**
+ * Where sound added at the playhead starts: at the playhead, or at the start of the video while the playhead stands
+ * at its end, as after adding clips with +, where none of the sound would be exported.
+ */
+export function soundStartUs(): number {
+  const { snap, timeUs } = useEditor.getState();
+  if (!snap) return timeUs;
+  const pictureEnd = snap.project.tracks.filter((t) => t.kind !== "audio").reduce((m, t) => t.clips.reduce((n, c) => Math.max(n, c.startUs + c.durationUs), m), 0);
+  return pictureEnd > 0 && timeUs >= lastFrame(pictureEnd, snap.project.canvas.fps) ? 0 : timeUs;
+}
 
 /**
  * Every start and end of a clip on any track, captions included, and the start of the video, in order. Music
@@ -738,6 +764,9 @@ export function displayTracks(project: Project): Track[] {
 }
 
 export const MAIN_TRACK = "main";
+
+/** The widest zoom, in pixels per second: a two-hour video still fits the timeline. */
+export const MIN_ZOOM = 0.1;
 
 export function isCaptionTrack(track: Track) {
   return track.kind === "text" && track.name === "Captions";
@@ -1019,6 +1048,17 @@ export async function duplicateSelection() {
   await edit((project) => {
     const onMain = (id: string) => mainClips(project).some((c) => c.id === id);
     return [...selection.filter(onMain), ...selection.filter((id) => !onMain(id))].map((id): EditCmd => ({ type: "duplicateClip", clipId: id }));
+  });
+}
+
+export const onVideoTrack = (project: Project, id: string) => findClip(project, id)?.track.kind === "video";
+
+/** Copies the selected clips of video tracks onto a new track right above their own, at the same time, as one undo step. */
+export async function duplicateAsLayer() {
+  const { selection, edit } = useEditor.getState();
+  await edit((project) => {
+    const clipIds = selection.filter((id) => onVideoTrack(project, id));
+    return clipIds.length ? { type: "duplicateAsLayer", clipIds } : null;
   });
 }
 

@@ -24,7 +24,8 @@ pub enum Layout {
 }
 
 /// The clips a layout or reframe places, with their pictures: the video and image clips `clip_ids`, or by default
-/// every one of the main track and any other that filled the canvas. A Stack copy stands for the clip it copies.
+/// every one of the main track and any other that filled the canvas. A Stack copy stands for the clip it copies. Layer
+/// copies keep the framing the user gave them, so no layout places them.
 pub fn targets<'a>(project: &'a Project, clip_ids: Option<&[String]>) -> Result<Vec<(&'a Clip, &'a Asset)>> {
     let video: Vec<(usize, &Clip)> = project
         .tracks
@@ -44,18 +45,27 @@ pub fn targets<'a>(project: &'a Project, clip_ids: Option<&[String]>) -> Result<
         Some(ids) => {
             for id in ids {
                 ensure!(
-                    video.iter().any(|(_, c)| &c.id == id && pictured(c).is_some()),
+                    video.iter().any(|(_, c)| &c.id == id && (c.layer || pictured(c).is_some())),
                     "INVALID_ARGUMENTS: {id} is not a video or image clip"
                 );
             }
-            video.iter().filter(|(_, c)| ids.contains(&c.id)).map(|&(ti, c)| original(&video, ti, c)).collect()
+            ensure!(
+                video.iter().any(|(_, c)| ids.contains(&c.id) && !c.layer),
+                "INVALID_ARGUMENTS: A layout leaves layer copies as they are. Select the clip under the layer, or nothing, to lay out the video"
+            );
+            video
+                .iter()
+                .filter(|(_, c)| ids.contains(&c.id) && !c.layer)
+                .map(|&(ti, c)| original(&video, ti, c))
+                .collect()
         }
         None => video
             .iter()
             .filter(|&&(ti, c)| {
                 let track = &project.tracks[ti];
-                track.id == MAIN_TRACK
-                    || (!track.hidden && pictured(c).is_some_and(|a| fills(&project.canvas, a, &base(c))))
+                !c.layer
+                    && (track.id == MAIN_TRACK
+                        || (!track.hidden && pictured(c).is_some_and(|a| fills(&project.canvas, a, &base(c)))))
             })
             .map(|&(ti, c)| original(&video, ti, c))
             .collect(),
@@ -111,7 +121,7 @@ fn original<'a>(video: &[(usize, &'a Clip)], ti: usize, clip: &'a Clip) -> &'a C
 }
 
 /// Whether `copy` is a silent copy of `of` that plays the same part of the same file at the same time, as Stack
-/// makes it.
+/// makes it. A layer copy is the user's own clip: it is no Stack copy and has none, though it plays what its clip does.
 pub(crate) fn is_copy(copy: &Clip, of: &Clip) -> bool {
     let (
         ClipContent::Media { asset_id: a, source_in_us: a_in, volume, speed: a_speed, reverse: a_rev, .. },
@@ -121,6 +131,8 @@ pub(crate) fn is_copy(copy: &Clip, of: &Clip) -> bool {
         return false;
     };
     copy.id != of.id
+        && !copy.layer
+        && !of.layer
         && *volume == 0.0
         && (a, a_in, a_speed, a_rev) == (b, b_in, b_speed, b_rev)
         && (copy.start_us, copy.duration_us) == (of.start_us, of.duration_us)

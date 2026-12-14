@@ -6,6 +6,7 @@ A small animated graphic that belongs to this video: a name, a number that count
 
 1. Read get_transcript. A graphic belongs to a moment: the words it supports, their `start_us`.
 2. `inspect_frames` where it goes, on the video's canvas: where faces, hands and what a screen recording shows are, and how bright the background is.
+   For a screenshot as evidence, `inspect_image` it at its full size first: find where the sentence the speaker reads out sits, as shares of the picture's width and height, to aim the zoom and the highlighter at it.
 3. Inside a run, `apply_edits` `{"type":"addGraphic","startUs":…,"durationUs":…,"scene":{…},"cues":[{"name":"price","timeUs":<start_us of the word>}]}`. The result names the new clip in `select` and lists its `findings` in `graphics` (below). A scene Nuzky cannot draw is refused with `GRAPHIC_BROKEN` and the node's path; fix it and send it again.
 4. `inspect_frames` with `clip_id` of the graphic, and `safe_area: true` on a vertical video: a contact sheet across the whole graphic over its footage, or at your `times_us`, with its findings, the contrast of each text and how each node moves (below). Judge it as a person would publish it: spacing, alignment, what it covers, whether its text reads over the footage. Stills hide easing, so read the motion numbers too. On a vertical video, also run `analyze(kind: "covered_faces")`: it finds a graphic over the speaker's eyes or mouth (`kind` `graphic`, `label` the scene's name) and suggests a place clear of the face; move it there only after the user agrees, as the reframe topic says.
 5. Fix every finding and change it with `{"type":"updateGraphic","clipId":…,"scene":{…}}` until it is right, then inspect it again. `get_state` lists in `graphic_issues` a graphic that draws nothing, a text cut short because it does not fit and a cue whose word was cut.
@@ -60,11 +61,15 @@ Every node has `type` and optionally `id` (for inputs, `on` targets and sizes). 
 
 A size may be a share of numbers, so a chart keeps true proportions when the user changes a value: `"w": {"value": "p2", "of": ["p1", "p2", "p3"], "max": 600}` is 600 u for the largest of the three number nodes and less for the others.
 
+**Image** `{"type": "image", "id": "shot", "assetId": "<id of a picture of the project>", "w": 760}`: a picture the project has, such as a screenshot of a tweet, a headline or a chart, upright as the file says, transparency kept. Give `w` or `h` in u, or `"w": "fill"`, and the other side follows the picture; with both, it fills the box and cuts off what does not fit, from the middle. `crop` `[left, top, right, bottom]` cuts those shares off the picture first, as a clip's crop does, to show one part of a tall screenshot. `radius`, `stroke` and `strokeWidth` as a box. A video is refused: put it over the footage with `addPictureInPicture` or `addOverlay`. Nuzky draws it from the file's own pixels, so a zoom to three times its size stays sharp as far as the file allows. An image is an `on` target: a path drawn on it has 0 to 100 of the part of the picture it shows. With `w` or `h` alone and no crop that is the whole picture, so where something is in the picture `inspect_image` shows, as a share of its width and height times 100, are its coordinates; a crop, or `w` and `h` together, moves them.
+
 **Path** `{"type": "path", "d": "M0 50 L100 50", "stroke": "accent", "strokeWidth": 6}` (SVG path data; optional `fill`, `cap` `round` or `butt`, `dash`):
 - with `w` and `h`, `d` is in 0 to 100 on both axes of that box,
 - with `"on": "id"` or `"on": "id#2"`, `d` is in 0 to 100 of that node's box, or of span 2 of that text (spans count from 0): y 0 is the cap height and y 100 the baseline, so an underline is at y 115 to 130. `pad` (u) grows the box. It takes no space in the layout; put it in the same container as its target or above it,
 - otherwise `d` is in u.
 `trim` (0 to 1, animatable) draws part of the stroke; `trimStart` cuts its start.
+
+`"blend": "multiply"` on a box, ellipse or path mixes its fill and stroke with what the graphic drew under it, so a yellow highlighter over a screenshot leaves the text dark and readable; `"screen"` lightens instead. It mixes only with the graphic itself, never with the footage, so put the highlighter in the same container as the image.
 
 **Containers**, each with `children`:
 - `stack`: top to bottom. `gap` (u), `align` (`start`, `center`, `end`: across), `justify` (`start`, `center`, `end`, `between`: along, with a fixed `h`), `padding` (u, `[v, h]` or `[t, r, b, l]`).
@@ -111,6 +116,7 @@ A property is a constant or keyframes: `"y": [{"at": 0, "value": 40}, {"at": 0.6
 - Enter on or just before the word (`"price-0.1"`), leave when the idea is over. Entrances 300 to 600 ms with ease-out or a gentle spring, exits 200 to 400 ms with ease-in, 80 to 120 ms between items, never linear for a move. Hold long enough to read: 0.4 s plus a second for every 17 characters, at least a second.
 - Two or three kinds of motion per graphic: a plate wipes in, its text rises after it, a tick draws on its word. A plate enters with its content, never empty before it.
 - Lists and charts come in item by item on the words that name them.
+- A screenshot as evidence is a card, not a sticker: rounded corners, a slow push in on the part that matters, and a highlighter drawn over the one sentence on the word that says it. Zoom a container that holds the image and its highlighter, inside a clipped window, so the mark stays on its words and the card keeps its edges.
 
 ### Findings and motion numbers
 
@@ -182,3 +188,16 @@ A ticker that runs past: the strip has a `w` as long as its names and moves at a
        {"type": "text", "id": "t2", "role": "body", "text": "Notion", "maxLines": 1},
        {"type": "text", "id": "t3", "role": "body", "text": "Linear", "maxLines": 1}]}]}]}}
 ```
+
+A screenshot of a headline as a card: it rises in, pushes in slowly on the headline inside its rounded window, and a highlighter draws itself over the sentence on the word that says it. `inspect_image` showed the sentence at 6 to 70% of the width and 21% of the height; with the bottom 30% cut off, that is 30% of the part shown.
+
+```json
+{"name": "Headline", "artboard": {"anchor": "right", "w": 760},
+ "root": {"type": "group", "clip": true, "fill": "#FFFFFF", "radius": 24, "enter": {"preset": "rise", "dur": 0.6}, "children": [
+   {"type": "group", "pivot": [0.38, 0.3], "scale": [{"at": 0.4, "value": 1}, {"at": "end", "value": 1.3, "ease": "inOut"}], "children": [
+     {"type": "image", "id": "shot", "assetId": "headline", "w": 760, "crop": [0, 0, 0, 0.3]},
+     {"type": "path", "on": "shot", "d": "M6 30 L70 30", "stroke": "#FFE14D", "strokeWidth": 34, "cap": "butt", "blend": "multiply",
+       "enter": {"preset": "draw", "at": "said", "dur": 0.5}}]}]}}
+```
+
+with `"cues": [{"name": "said", "timeUs": <start_us of the word>}]` in addGraphic, and the screenshot's asset id for `assetId`.
