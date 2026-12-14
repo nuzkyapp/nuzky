@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 /// The newest project format this Nuzky reads and writes. A project's file says the oldest format that holds it
 /// (`Project::format`), so Nuzky 0.1.15, which reads format 1 only, still opens every project that needs nothing newer.
-pub const PROJECT_VERSION: u32 = 2;
+pub const PROJECT_VERSION: u32 = 3;
 pub const SAMPLE_RATE: u32 = 48_000;
 pub const CHANNELS: usize = 2;
 
@@ -551,6 +551,9 @@ pub struct Clip {
     /// project only names them: the shader is the plugin's, so a clip whose plugin is missing draws without it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub effects: Vec<Effect>,
+    /// A copy that Duplicate as layer put over its clip, which a layout never takes for the clip's Stack copy.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub layer: bool,
 }
 
 pub const MAX_CLIP_EFFECTS: usize = 4;
@@ -741,6 +744,7 @@ impl Clip {
             keyframes: Vec::new(),
             transition_in: None,
             effects: Vec::new(),
+            layer: false,
         }
     }
 
@@ -1691,9 +1695,16 @@ impl Project {
         }
     }
 
-    /// The oldest format that holds the project: 2 once its tracks are unlinked, else 1.
+    /// The oldest format that holds the project: 3 while a clip is a layer copy, else 2 once its tracks are
+    /// unlinked, else 1.
     pub fn format(&self) -> u32 {
-        if self.unlinked { 2 } else { 1 }
+        if self.tracks.iter().any(|t| t.clips.iter().any(|c| c.layer)) {
+            3
+        } else if self.unlinked {
+            2
+        } else {
+            1
+        }
     }
 
     pub fn thumbnail(&self, format: ThumbnailFormat) -> Option<&Thumbnail> {

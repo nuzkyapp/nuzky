@@ -42,7 +42,11 @@ pub(crate) const TOPICS: &[Topic] = &[
     topic("plugins", "Plugins", "the user's plugins and effects"),
     topic("style", "The creator's style", "reading or changing how the creator edits"),
     topic("ask", "A decision that is the user's", "offering the user choices"),
-    topic("copy", "Repeat, restyle and replace clips", "repeating clips, copying a look, other media in a clip"),
+    topic(
+        "copy",
+        "Repeat, restyle and replace clips",
+        "repeating clips, a copy as a layer, copying a look, other media in a clip",
+    ),
     topic("sound", "How a voice and music sound", "noise, echo, loudness, one ear, music under speech, a WAV"),
     topic("look", "Log footage and what is behind a person", "log footage, LUT, a blurred or replaced background"),
     topic("speed", "Freeze, speed, slow motion and reverse", "a freeze frame, speed, slow motion, reverse"),

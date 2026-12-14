@@ -1022,6 +1022,17 @@ export async function duplicateSelection() {
   });
 }
 
+export const onVideoTrack = (project: Project, id: string) => findClip(project, id)?.track.kind === "video";
+
+/** Copies the selected clips of video tracks onto a new track right above their own, at the same time, as one undo step. */
+export async function duplicateAsLayer() {
+  const { selection, edit } = useEditor.getState();
+  await edit((project) => {
+    const clipIds = selection.filter((id) => onVideoTrack(project, id));
+    return clipIds.length ? { type: "duplicateAsLayer", clipIds } : null;
+  });
+}
+
 /** The clips in `ids` as copied, with their tracks, earliest first. */
 function copiesOf(project: Project, ids: string[]): CopiedClip[] {
   return project.tracks
