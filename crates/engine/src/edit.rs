@@ -2963,14 +2963,20 @@ impl Project {
             && corner < full
         {
             let clip = self.tracks[corner].clips.remove(ci);
-            let keep = self.tracks[corner].keep_in_place;
+            let from = &self.tracks[corner];
+            let (keep, muted, hidden) = (from.keep_in_place, from.muted, from.hidden);
             let above = self.tracks.get(full + 1).is_some_and(|t| {
                 t.kind == TrackKind::Video
-                    && !t.hidden
-                    && t.keep_in_place == keep
+                    && (t.keep_in_place, t.muted, t.hidden) == (keep, muted, hidden)
                     && self.is_free(full + 1, clip.start_us, clip.end_us(), None)
             });
-            let track = if above { full + 1 } else { self.insert_track(full + 1, TrackKind::Video, keep) };
+            let track = if above {
+                full + 1
+            } else {
+                let at = self.insert_track(full + 1, TrackKind::Video, keep);
+                (self.tracks[at].muted, self.tracks[at].hidden) = (muted, hidden);
+                at
+            };
             self.tracks[track].clips.push(clip);
         }
         Ok(())
@@ -3994,11 +4000,13 @@ mod tests {
         assert_eq!(media(&p, &camera), (2, Transform { opacity: 0.8, ..window }, Some(rounded.clone()), 0));
         assert_eq!(media(&p, &screen), (1, whole(&p, "wide"), Some(plain.clone()), 0));
 
+        p.tracks[1].muted = true;
         p.apply(pip([&screen, &camera])).unwrap();
         let corner = picture_in_picture(&p.canvas, p.asset("wide").unwrap());
         assert_eq!(media(&p, &screen), (2, corner, Some(rounded), 0), "the window goes above the clip it sits over");
         assert_eq!(media(&p, &camera), (1, Transform { opacity: 0.8, ..whole(&p, "b") }, Some(plain), 0));
         assert_eq!(p.tracks.len(), 3, "the window's old track goes once it is empty");
+        assert!(p.tracks[2].muted && !p.tracks[1].muted, "the window's sound stays muted and the other clip's stays on");
 
         let before = p.clone();
         let refused = p.apply(pip([&main, &camera])).unwrap_err().to_string();
