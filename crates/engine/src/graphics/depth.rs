@@ -70,7 +70,9 @@ fn tilted(n: &LNode, flat: f32) -> f32 {
             let values: Vec<f64> = inside.chain([track.at(from), track.at(to)]).collect();
             (lo + values.iter().copied().fold(0.0, f64::min), hi + values.iter().copied().fold(0.0, f64::max))
         });
-        ((lo * 1.15).max(-89.0) as f32, (hi * 1.15).min(89.0) as f32)
+        // An ease that overshoots goes past either end of the turn, also past zero when the node comes to rest.
+        let past = 0.15 * (hi - lo);
+        ((lo - past).max(-89.0) as f32, (hi + past).min(89.0) as f32)
     };
     let steps = |(lo, hi): (f32, f32)| {
         let count = ((hi - lo) / TILT_STEP).ceil().max(1.0) as usize;
