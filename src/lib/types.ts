@@ -819,6 +819,8 @@ export type EditCmd = {
   "type": "moveClips",
   clipIds: Array<string>,
   offsetUs: number,
+  trackId?: string | null,
+  newTrack?: TrackSide | null,
 } | {
   "type": "trimClip",
   clipId: string,
