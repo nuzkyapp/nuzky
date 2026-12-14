@@ -80,7 +80,7 @@ export function ActionSheetHost() {
         </View>
       ) : (
         <View style={styles.dialog}>
-          <Text style={styles.title}>{open.title}</Text>
+          <Text style={styles.question}>{open.title}</Text>
           {!!open.message && <Text style={styles.message}>{open.message}</Text>}
           <TextInput autoFocus multiline value={text} onChangeText={setText} style={styles.input} selectionColor={color.accent} />
           <View style={styles.buttons}>
@@ -134,6 +134,7 @@ const styles = StyleSheet.create({
     padding: 20,
     gap: 12,
   },
+  question: { color: color.fg, fontFamily: font.semibold, fontSize: 17 },
   message: { color: color.muted, fontFamily: font.regular, fontSize: 14 },
   input: {
     color: color.fg,
