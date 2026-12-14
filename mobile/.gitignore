@@ -9,6 +9,9 @@ dist/
 web-build/
 expo-env.d.ts
 
+# EAS output of scripts/ios/testflight.sh
+/build
+
 # Native
 .kotlin/
 *.orig.*
