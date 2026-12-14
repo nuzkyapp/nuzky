@@ -1082,13 +1082,23 @@ fn build(
                         )?);
                     }
                     let fit = |side: fn(&LNode) -> f32| built.iter().flatten().map(side).fold(0.0f32, f32::max);
-                    let inner_w = outer_w.map(|ow| ow - pad[1] - pad[3]).unwrap_or_else(|| fit(|n| n.w));
-                    let inner_h = outer_h.map(|oh| oh - pad[0] - pad[2]).unwrap_or_else(|| fit(|n| n.h));
+                    let mut inner_w = outer_w.map(|ow| ow - pad[1] - pad[3]).unwrap_or_else(|| fit(|n| n.w));
+                    let mut inner_h = outer_h.map(|oh| oh - pad[0] - pad[2]).unwrap_or_else(|| fit(|n| n.h));
                     for &i in flow.iter().filter(|&&i| flags[i].0 || flags[i].1) {
                         let fw = flags[i].0.then_some(inner_w);
                         let fh = flags[i].1.then_some(inner_h);
-                        built[i] =
-                            Some(build(ctx, child_specs[i], cpath(i), depth + 1, inner_w, fw, fh, inherit_for(i))?);
+                        let node = build(ctx, child_specs[i], cpath(i), depth + 1, inner_w, fw, fh, inherit_for(i))?;
+                        // A picture that fills one side takes the other from its proportions, and the group holds it:
+                        // a clipped card around it would otherwise be empty.
+                        if matches!(node.content, Content::Image(_)) {
+                            if outer_h.is_none() && !flags[i].1 {
+                                inner_h = inner_h.max(node.h);
+                            }
+                            if outer_w.is_none() && !flags[i].0 {
+                                inner_w = inner_w.max(node.w);
+                            }
+                        }
+                        built[i] = Some(node);
                     }
                     for &i in &flow {
                         let (fx, fy) = place_frac(flags[i].3.as_deref().unwrap_or("topLeft")).map_err(err)?;
