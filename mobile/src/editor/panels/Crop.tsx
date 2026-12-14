@@ -46,7 +46,7 @@ export function CropPanel({ item }: { project: Project; item: Item }) {
   return (
     <ToolPanel
       title="Crop"
-      done={false}
+     
       right={
         <Pressable
           accessibilityRole="button"

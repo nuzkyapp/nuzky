@@ -40,7 +40,7 @@ export function FadePanel({ item }: { project: Project; item: Item }) {
     />
   );
   return (
-    <ToolPanel title="Fade" done={false}>
+    <ToolPanel title="Fade">
       {row('Fade in', 'fadeInUs')}
       {row('Fade out', 'fadeOutUs')}
     </ToolPanel>
