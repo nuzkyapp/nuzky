@@ -8,17 +8,15 @@ use tiny_skia::{IntSize, Pixmap};
 
 use crate::model::{Asset, AssetKind, Project};
 
-/// The most pixels a picture is decoded with; a larger file is scaled down to it.
-const MAX_PIXELS: u64 = 12 << 20;
-/// The decoded pictures kept at once, their halved copies included; the pictures of the scene being drawn and the
-/// ones drawn just before it stay whatever they take.
+/// The most pixels the pictures of one scene are decoded with together; more are scaled down by one factor, the same
+/// in the preview and the export. With the halved copies that is at most 85 MiB a scene, so a scene always fits the
+/// cache.
+const SCENE_PIXELS: f64 = (16u64 << 20) as f64;
+/// The decoded pictures kept at once, their halved copies included: the ones drawn longest ago go first.
 const MAX_CACHE_BYTES: usize = 256 << 20;
-const MAX_CACHED: usize = 256;
-/// Pictures read within this many reads are on screen together, as those of two graphics over each other.
-const RECENT: u64 = 16;
-const MAX_FAILED: usize = 1024;
-/// The pictures one scene shows at most, so the scene being drawn never holds more than a bounded amount.
+/// The pictures one scene shows at most.
 pub const MAX_PICTURES: usize = 8;
+const MAX_FAILED: usize = 1024;
 /// Halved copies stop at this long side.
 const MIN_LEVEL_SIDE: u32 = 32;
 
@@ -35,8 +33,8 @@ impl Picture {
 
 #[derive(Default)]
 struct Cache {
-    /// By file version, with when it was last drawn.
-    pictures: HashMap<String, (Arc<Picture>, u64)>,
+    /// By file version and decoded long side, with when it was last drawn.
+    pictures: HashMap<(String, u32), (Arc<Picture>, u64)>,
     bytes: usize,
     clock: u64,
     /// The file versions that cannot be decoded, so such a file is not read every frame and its graphic can say so.
@@ -82,8 +80,17 @@ pub fn versions(project: &Project, scene: &serde_json::Value) -> BTreeMap<String
 
 /// The pictures of `versions` that can be drawn now, by asset id; a missing or broken file is left out.
 pub fn load_all(project: &Project, versions: &BTreeMap<String, String>) -> HashMap<String, Arc<Picture>> {
-    let scene: HashSet<&str> = versions.values().map(String::as_str).collect();
-    versions.iter().filter_map(|(id, version)| Some((id.clone(), load(project.asset(id)?, version, &scene)?))).collect()
+    let assets: Vec<(&String, &String, &Asset)> =
+        versions.iter().filter_map(|(id, version)| Some((id, version, project.asset(id)?))).collect();
+    let pixels: f64 = assets.iter().map(|(_, _, a)| a.width as f64 * a.height as f64).sum();
+    let k = (SCENE_PIXELS / pixels.max(1.0)).sqrt().min(1.0);
+    assets
+        .into_iter()
+        .filter_map(|(id, version, asset)| {
+            let side = ((asset.width.max(asset.height) as f64 * k).floor() as u32).max(1);
+            Some((id.clone(), load(asset, version, side)?))
+        })
+        .collect()
 }
 
 /// Whether the file of `asset` could not be decoded when a graphic last drew it.
@@ -91,12 +98,13 @@ pub fn unreadable(asset: &Asset) -> bool {
     cache().failed.contains(&crate::media::file_key(&asset.path))
 }
 
-fn load(asset: &Asset, version: &str, scene: &HashSet<&str>) -> Option<Arc<Picture>> {
+fn load(asset: &Asset, version: &str, side: u32) -> Option<Arc<Picture>> {
+    let key = (version.to_owned(), side);
     {
         let mut cache = cache();
         cache.clock += 1;
         let now = cache.clock;
-        if let Some((found, used)) = cache.pictures.get_mut(version) {
+        if let Some((found, used)) = cache.pictures.get_mut(&key) {
             *used = now;
             return Some(found.clone());
         }
@@ -104,7 +112,7 @@ fn load(asset: &Asset, version: &str, scene: &HashSet<&str>) -> Option<Arc<Pictu
             return None;
         }
     }
-    let decoded = decode(asset).map(Arc::new);
+    let decoded = decode(asset, side).map(Arc::new);
     let mut cache = cache();
     let picture = match decoded {
         Ok(picture) => picture,
@@ -117,29 +125,23 @@ fn load(asset: &Asset, version: &str, scene: &HashSet<&str>) -> Option<Arc<Pictu
             return None;
         }
     };
-    let now = cache.clock + 1;
-    cache.clock = now;
-    // The pictures drawn longest ago go first, never one of the scene being drawn or of a graphic drawn with it:
-    // it would be decoded again for the next frame.
-    while cache.bytes + picture.bytes() > MAX_CACHE_BYTES || cache.pictures.len() >= MAX_CACHED {
-        let old = cache.pictures.iter().filter(|(key, kept)| !scene.contains(key.as_str()) && kept.1 + RECENT < now);
-        let Some(key) = old.min_by_key(|(_, kept)| kept.1).map(|(key, _)| key.clone()) else { break };
-        if let Some((gone, _)) = cache.pictures.remove(&key) {
-            cache.bytes -= gone.bytes();
-        }
-    }
-    match cache.pictures.insert(version.to_owned(), (picture.clone(), now)) {
+    let now = cache.clock;
+    match cache.pictures.insert(key.clone(), (picture.clone(), now)) {
         Some((before, _)) => cache.bytes = cache.bytes - before.bytes() + picture.bytes(),
         None => cache.bytes += picture.bytes(),
+    }
+    while cache.bytes > MAX_CACHE_BYTES {
+        let oldest = cache.pictures.iter().filter(|(other, _)| **other != key).min_by_key(|(_, kept)| kept.1);
+        let Some(oldest) = oldest.map(|(other, _)| other.clone()) else { break };
+        if let Some((gone, _)) = cache.pictures.remove(&oldest) {
+            cache.bytes -= gone.bytes();
+        }
     }
     Some(picture)
 }
 
-fn decode(asset: &Asset) -> anyhow::Result<Picture> {
-    let (w, h) = (asset.width.max(1) as u64, asset.height.max(1) as u64);
-    let long = w.max(h) as f64;
-    let k = (MAX_PIXELS as f64 / (w * h) as f64).sqrt().min(1.0);
-    let image = crate::render::decode_picture(asset, (long * k).floor().max(1.0) as u32)?;
+fn decode(asset: &Asset, side: u32) -> anyhow::Result<Picture> {
+    let image = crate::render::decode_picture(asset, side)?;
     let mut data = image.data.to_vec();
     for px in data.as_chunks_mut::<4>().0 {
         let a = px[3] as u16;
