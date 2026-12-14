@@ -131,6 +131,8 @@ export function LookTool({ project }: { project: Project }) {
   }
   const adjust = content.adjust;
   const apply = (next: Adjust, key?: string) => edit([{ type: 'updateClip', clipId: clip.id, adjust: next }], key).catch(fail);
+  const others = mainClips(project).filter((c) => c.content.type === 'media' && !same(c.content.adjust, adjust));
+  const applyToAll = () => edit(others.map((c) => ({ type: 'updateClip', clipId: c.id, adjust }))).catch(fail);
   const show = (next: Adjust) => peek(withAdjust(project, clip.id, next));
   const filter = filterOf(adjust);
   const chosen = FILTERS.find((f) => f.id === filter?.id);
@@ -142,7 +144,22 @@ export function LookTool({ project }: { project: Project }) {
 
   return (
     <PanelFrame>
-      <PanelHead title="Look" detail={asset?.path.split('/').pop()} />
+      <PanelHead
+        title="Look"
+        detail={asset?.path.split('/').pop()}
+        right={
+          others.length > 0 && (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityHint={`Gives the ${others.length} other main-track clips this clip's look`}
+              disabled={!!lock}
+              onPress={applyToAll}
+              style={[styles.all, lock && styles.off]}>
+              <Text style={styles.allLabel}>Apply to all</Text>
+            </Pressable>
+          )
+        }
+      />
       <PanelTabs
         tabs={[
           { id: 'filters', label: 'Filters' },
@@ -296,4 +313,6 @@ const styles = StyleSheet.create({
   },
   chipOn: { backgroundColor: '#2997ff26' },
   chipLabel: { color: color.fg, fontFamily: font.medium, fontSize: 12 },
+  all: { height: 30, paddingHorizontal: 12, borderRadius: 15, backgroundColor: color.raised, justifyContent: 'center' },
+  allLabel: { color: color.accent, fontFamily: font.medium, fontSize: 12 },
 });

@@ -28,10 +28,10 @@ import { edit, message, useEngine } from '../engine';
 import { color, font } from '../theme';
 import type { Clip, Project } from '../types';
 import { AiTool } from './panels/Ai';
-import { CaptionsTool } from './panels/Captions';
+import { CAPTION_TOOLS, CaptionsTool } from './panels/Captions';
 import { CropPanel } from './panels/Crop';
 import { OVERLAY_ACTIONS, OVERLAY_TOOLS } from './panels/Overlay';
-import { SOUND_ACTIONS, SOUND_TOOLS } from './panels/Sound';
+import { FADE_TOOL, SOUND_ACTIONS, SOUND_TOOLS, hasSound } from './panels/Sound';
 import { EditTool, deleteSide, duplicate, freezable, freezeFrame } from './panels/Edit';
 import { SpeedPanel } from './panels/Speed';
 import { TranscriptTool } from './panels/Transcript';
@@ -90,9 +90,9 @@ export const DOCK_TOOLS: DockTool[] = [
 ];
 
 const media = (clip: Clip) => (clip.content.type === 'media' ? clip.content : null);
-const hasSound = ({ clip }: Item, project: Project) => {
+const isVideo = ({ clip }: Item, project: Project) => {
   const content = media(clip);
-  return !!content && !!project.assets.find((a) => a.id === content.assetId)?.hasAudio;
+  return !!content && content.speed > 0 && project.assets.find((a) => a.id === content.assetId)?.kind === 'video';
 };
 
 const playhead = () => useEngine.getState().transport.tUs;
@@ -101,6 +101,7 @@ export const ITEM_TOOLS: ItemTool[] = [
   { id: TEXT_EDIT, label: 'Edit', Icon: Type, kinds: ['text'], Panel: TextEditPanel },
   { id: 'soundVolume', label: 'Volume', Icon: Volume2, kinds: ['audio'], Panel: VolumePanel },
   ...SOUND_TOOLS,
+  ...CAPTION_TOOLS,
   ...OVERLAY_TOOLS,
   ...TRANSFORM_TOOLS,
   {
@@ -128,7 +129,9 @@ export const ITEM_TOOLS: ItemTool[] = [
   },
   ...SOUND_ACTIONS,
   { id: 'speed', label: 'Speed', Icon: Gauge, kinds: ['video'], when: ({ clip }) => (media(clip)?.speed ?? 0) > 0, Panel: SpeedPanel },
-  { id: 'volume', label: 'Volume', Icon: Volume2, kinds: ['video'], when: hasSound, Panel: VolumePanel },
+  { id: 'overlaySpeed', label: 'Speed', Icon: Gauge, kinds: ['overlay'], when: isVideo, Panel: SpeedPanel },
+  { id: 'volume', label: 'Volume', Icon: Volume2, kinds: ['video', 'overlay'], when: hasSound, Panel: VolumePanel },
+  FADE_TOOL,
   { id: 'crop', label: 'Crop', Icon: Crop, kinds: ['video'], Panel: CropPanel },
   {
     id: 'freeze',

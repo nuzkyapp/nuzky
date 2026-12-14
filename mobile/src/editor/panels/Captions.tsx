@@ -1,8 +1,8 @@
 import { Image } from 'expo-image';
 import { useRouter } from 'expo-router';
-import { ChevronRight } from 'lucide-react-native';
+import { ChevronRight, Type } from 'lucide-react-native';
 import { useEffect, useEffectEvent, useState, type ReactNode } from 'react';
-import { ActionSheetIOS, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActionSheetIOS, Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { create } from 'zustand';
 
 import { DownloadProgress, useSpeechDownload } from '../../components/SpeechDownload';
@@ -12,19 +12,27 @@ import { useOnline, useSettings } from '../../settings';
 import { color, font } from '../../theme';
 import type { Clip, Project, Track } from '../../types';
 import { Button, Progress, Toggle, megabytes } from '../../ui';
-import { LockNote, PanelFrame, PanelHead, PanelTabs } from '../parts';
+import { LockNote, PanelFrame, PanelHead, PanelTabs, SliderRow } from '../parts';
 import { isCaptionTrack } from '../state';
 import { ANIMATIONS, ANIMATION_US, canvasUnit, useLock, usePresets, useSamples, type CaptionPreset, type TextStyle } from '../styles';
+import type { ItemTool } from '../tools';
+import { COLORS, Fonts } from './TextEdit';
+
+/**
+ * What captions are made in: a style by its name, or the look of the captions they replace, and the most words in
+ * one caption, 0 for whole phrases.
+ */
+type CaptionRequest = { preset: string; look?: CaptionPreset; maxWords: number };
 
 /** Captions wait for a model download that started for them, also after their panel closed. */
-const useAfterDownload = create<{ preset: string | null; epoch?: string }>(() => ({ preset: null }));
+const useAfterDownload = create<{ request: CaptionRequest | null; epoch?: string }>(() => ({ request: null }));
 
-function makeCaptions(preset: string, cellular: boolean) {
+function makeCaptions(request: CaptionRequest, cellular: boolean) {
   const { speechModel, exactTiming } = useSettings.getState();
-  return startJob('captions', { model: speechModel, measureWords: exactTiming, preset }).catch(async (e) => {
+  return startJob('captions', { model: speechModel, measureWords: exactTiming, ...request }).catch(async (e) => {
     if (!String(e).includes('MODEL_MISSING')) throw e;
     await refreshModels();
-    useAfterDownload.setState({ preset, epoch: useEngine.getState().snapshot?.sessionEpoch });
+    useAfterDownload.setState({ request, epoch: useEngine.getState().snapshot?.sessionEpoch });
     await downloadSpeech(cellular);
   });
 }
@@ -35,11 +43,11 @@ export function useCaptionsAfterDownload() {
   const download = useEngine((s) => (downloadId ? s.jobs[downloadId] : undefined));
   const { cellular } = useOnline();
   const downloadEnded = useEffectEvent(() => {
-    const { preset, epoch } = useAfterDownload.getState();
-    if (!download?.done || preset === null) return;
-    useAfterDownload.setState({ preset: null });
+    const { request, epoch } = useAfterDownload.getState();
+    if (!download?.done || request === null) return;
+    useAfterDownload.setState({ request: null });
     if (!download.error && epoch === useEngine.getState().snapshot?.sessionEpoch)
-      makeCaptions(preset, cellular).catch((e) => useEngine.setState({ error: message(e) }));
+      makeCaptions(request, cellular).catch((e) => useEngine.setState({ error: message(e) }));
   });
   useEffect(() => downloadEnded(), [download?.done]);
 }
@@ -137,6 +145,50 @@ const KEY_WORDS = [
 
 const KEYWORD_COLOR = '#ffd400';
 
+/** Words per caption as the desktop's Generate offers them; 0 is whole phrases. */
+const PER_CAPTION = [
+  { id: 1, label: '1' },
+  { id: 2, label: '2' },
+  { id: 3, label: '3' },
+  { id: 0, label: 'Phrases' },
+];
+
+const BOX = '#000000b3';
+
+const wordCount = (clip: Clip) => (clip.content.type === 'text' ? clip.content.text.split(/\s+/).filter(Boolean).length : 0);
+
+/** A selected caption's words, changed as one undo step. */
+export const CAPTION_TOOLS: ItemTool[] = [
+  {
+    id: 'captionText',
+    label: 'Edit',
+    Icon: Type,
+    kinds: ['caption'],
+    run: ({ clip }) =>
+      new Promise<void>((resolve, reject) => {
+        const text = clip.content.type === 'text' ? clip.content.text : '';
+        Alert.prompt(
+          'Edit caption',
+          undefined,
+          [
+            { text: 'Cancel', style: 'cancel', onPress: () => resolve() },
+            {
+              text: 'Save',
+              isPreferred: true,
+              onPress: (typed?: string) => {
+                const next = typed?.trim();
+                if (!next || next === text) return resolve();
+                edit([{ type: 'updateClip', clipId: clip.id, text: next }]).then(() => resolve(), reject);
+              },
+            },
+          ],
+          'plain-text',
+          text,
+        );
+      }),
+  },
+];
+
 /** Hermes has no `Intl.DisplayNames`, so the languages captions are most often in are named here. */
 const LANGUAGES: Record<string, string> = {
   en: 'English',
@@ -159,7 +211,7 @@ const languageName = (code: string | undefined) => (!code || code === 'auto' ? u
 
 const fail = (e: unknown) => useEngine.setState({ error: message(e) });
 
-type Tab = 'style' | 'words' | 'position' | 'animation';
+type Tab = 'style' | 'text' | 'words' | 'position' | 'animation';
 
 export function CaptionsTool({ project }: { project: Project }) {
   const router = useRouter();
@@ -171,14 +223,15 @@ export function CaptionsTool({ project }: { project: Project }) {
   const presets = usePresets()?.captions ?? null;
   const [tab, setTab] = useState<Tab>('style');
   const [pending, setPending] = useState('Karaoke');
-  const waiting = useAfterDownload((s) => s.preset);
+  const [perCaption, setPerCaption] = useState(2);
+  const waiting = useAfterDownload((s) => s.request);
   const track = project.tracks.find((t) => isCaptionTrack(t) && t.clips.length > 0) ?? null;
   const first = track?.clips.find((c) => c.content.type === 'text') ?? null;
   const style = first?.content.type === 'text' ? first.content.style : null;
   const transform = first?.content.type === 'text' ? first.content.transform : null;
   const unit = canvasUnit(project.canvas);
-  const words =
-    track?.clips.reduce((n, c) => n + (c.content.type === 'text' ? c.content.text.split(/\s+/).filter(Boolean).length : 0), 0) ?? 0;
+  const words = track?.clips.reduce((n, c) => n + wordCount(c), 0) ?? 0;
+  const most = track ? Math.max(0, ...track.clips.map(wordCount)) : 0;
   const running = captionsJob && !captionsJob.done ? captionsJob : null;
   const chooseModel = () => router.push({ pathname: '/captions-model', params: { from: 'Captions' } });
 
@@ -221,6 +274,17 @@ export function CaptionsTool({ project }: { project: Project }) {
       (i) => SIZES[i] && place({ scale: SIZES[i].scale }),
     );
   const highlight = presets?.find((p) => p.name === current)?.style.highlight ?? '#ffe14d';
+  const regroup = (maxWords: number) =>
+    style &&
+    first &&
+    makeCaptions(
+      {
+        preset: current ?? pending,
+        look: { name: 'Custom', style, animIn: first.animIn ?? null, animOut: first.animOut ?? null },
+        maxWords,
+      },
+      cellular,
+    ).catch(fail);
   const modelValue = `${choiceLabel(settings.speechModel)}${settings.exactTiming ? ' · word timing' : ''}`;
   const detail = track ? [languageName(captionsJob?.result?.language), `${words} words`].filter(Boolean).join(' · ') : undefined;
 
@@ -231,6 +295,7 @@ export function CaptionsTool({ project }: { project: Project }) {
         <PanelTabs
           tabs={[
             { id: 'style', label: 'Style' },
+            { id: 'text', label: 'Text' },
             { id: 'words', label: 'Words' },
             { id: 'position', label: 'Position' },
             { id: 'animation', label: 'Animation' },
@@ -255,13 +320,42 @@ export function CaptionsTool({ project }: { project: Project }) {
                   />
                 </Option>
               )}
+              {style?.highlight && (
+                <View style={[styles.option, styles.optionLine]}>
+                  <Swatches label="Highlight color" value={style.highlight} onPick={(c) => c && restyle({ highlight: c })} />
+                </View>
+              )}
               {track && <Option label="Size" value={size.label} onPress={chooseSize} />}
               <Option label="Model" value={modelValue} onPress={chooseModel} last />
             </View>
+            {!track && <Chips label="Per caption" items={PER_CAPTION} current={perCaption} onPick={setPerCaption} />}
+          </>
+        )}
+        {track && style && tab === 'text' && (
+          <>
+            <Fonts style={style} onPick={(fontFamily) => restyle({ fontFamily })} />
+            <Swatches label="Color" value={style.color} onPick={(c) => c && restyle({ color: c })} />
+            <SliderRow
+              label="Outline"
+              value={Math.round(style.strokeWidth / unit)}
+              min={0}
+              max={20}
+              onDone={(v, key) => edit([{ type: 'restyleTrack', trackId: track.id, style: { strokeWidth: v * unit } }], key).catch(fail)}
+            />
+            {style.strokeWidth > 0 && (
+              <Swatches label="Outline color" value={style.strokeColor} onPick={(c) => c && restyle({ strokeColor: c })} />
+            )}
+            <Swatches
+              label="Box"
+              value={style.background?.slice(0, 7) ?? null}
+              none
+              onPick={(c) => restyle({ background: c && c + (style.background ?? BOX).slice(7) })}
+            />
           </>
         )}
         {track && style && tab === 'words' && (
           <>
+            <Chips label="Per caption" items={PER_CAPTION} current={most <= 3 ? most : 0} onPick={regroup} />
             <Chips label="Letters" items={CASES} current={style.letterCase ?? 'none'} onPick={(letterCase) => restyle({ letterCase })} />
             <Chips
               label="Key words"
@@ -292,18 +386,23 @@ export function CaptionsTool({ project }: { project: Project }) {
             />
           ))}
       </View>
-      {!track &&
-        (running ? (
-          <View style={styles.running}>
-            <Progress value={running.progress ?? 0} />
-            <Text style={styles.phase}>{running.phase ?? 'Starting'}</Text>
-            <Pressable accessibilityRole="button" onPress={() => call('cancel', { id: running.id })} hitSlop={8}>
-              <Text style={styles.link}>Cancel</Text>
-            </Pressable>
-          </View>
-        ) : (
-          <Button label="Make captions" disabled={!!lock} onPress={() => makeCaptions(pending, cellular).catch(fail)} />
-        ))}
+      {running ? (
+        <View style={styles.running}>
+          <Progress value={running.progress ?? 0} />
+          <Text style={styles.phase}>{running.phase ?? 'Starting'}</Text>
+          <Pressable accessibilityRole="button" onPress={() => call('cancel', { id: running.id })} hitSlop={8}>
+            <Text style={styles.link}>Cancel</Text>
+          </Pressable>
+        </View>
+      ) : (
+        !track && (
+          <Button
+            label="Make captions"
+            disabled={!!lock}
+            onPress={() => makeCaptions({ preset: pending, maxWords: perCaption }, cellular).catch(fail)}
+          />
+        )
+      )}
       {captionsJob?.error && !captionsJob.cancelled && !running && <Text style={styles.error}>{message(captionsJob.error)}</Text>}
     </PanelFrame>
   );
@@ -383,6 +482,48 @@ function Option({
   );
 }
 
+/** A row of colours to pick from, with None first when `none`. */
+function Swatches({
+  label,
+  value,
+  none,
+  onPick,
+}: {
+  label: string;
+  value: string | null;
+  none?: boolean;
+  onPick: (c: string | null) => void;
+}) {
+  const current = value?.toLowerCase() ?? null;
+  return (
+    <View style={styles.chipRow}>
+      <Text style={styles.chipsLabel}>{label}</Text>
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chips}>
+        {none && (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityState={{ selected: current === null }}
+            onPress={() => onPick(null)}
+            style={[styles.chip, current === null && styles.chipOn]}>
+            <Text style={[styles.chipLabel, current === null && { color: color.accent }]}>None</Text>
+          </Pressable>
+        )}
+        {COLORS.map((c) => (
+          <Pressable
+            key={c}
+            accessibilityRole="button"
+            accessibilityLabel={`${label} ${c}`}
+            accessibilityState={{ selected: current === c }}
+            onPress={() => onPick(c)}
+            style={[styles.swatchRing, current === c && styles.swatchRingOn]}>
+            <View style={[styles.swatchFill, { backgroundColor: c }]} />
+          </Pressable>
+        ))}
+      </ScrollView>
+    </View>
+  );
+}
+
 function Chips<T>({
   label,
   items,
@@ -455,4 +596,7 @@ const styles = StyleSheet.create({
   chip: { height: 32, paddingHorizontal: 14, borderRadius: 16, backgroundColor: color.raised, justifyContent: 'center' },
   chipOn: { backgroundColor: '#2997ff26' },
   chipLabel: { color: color.fg, fontFamily: font.medium, fontSize: 12 },
+  swatchRing: { width: 32, height: 32, borderRadius: 16, borderWidth: 2, borderColor: 'transparent', padding: 3 },
+  swatchRingOn: { borderColor: color.accent },
+  swatchFill: { flex: 1, borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, borderColor: '#ffffff40' },
 });

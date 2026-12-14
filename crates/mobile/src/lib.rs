@@ -210,7 +210,7 @@ fn call(method: &str, args: &Value) -> Result<Value> {
                 "redo" => open.undo(true, args["epoch"].as_str()),
                 "transcript" => transcript::view(&open.host, int("pauseUs")?).map_err(transcript::explain),
                 "suggestZooms" => transcript::suggest_zooms(&open.host).map_err(transcript::explain),
-                "cutWords" | "removePauses" | "applyZooms" => {
+                "cutWords" | "removePauses" | "removeRetakes" | "correctWords" | "applyZooms" => {
                     open.check_epoch(args["epoch"].as_str())?;
                     let done = match method {
                         "cutWords" => transcript::cut(
@@ -219,13 +219,22 @@ fn call(method: &str, args: &Value) -> Result<Value> {
                             Some(serde_json::from_value(args["delete"].clone())?),
                             None,
                             None,
+                            false,
                         ),
-                        "removePauses" => transcript::cut(
+                        "removePauses" | "removeRetakes" => transcript::cut(
                             &open.host,
                             &text("key")?,
                             None,
                             Some(int("pauseUs")?),
                             serde_json::from_value(args["only"].clone())?,
+                            method == "removeRetakes",
+                        ),
+                        "correctWords" => transcript::correct(
+                            &open.host,
+                            &text("key")?,
+                            int("i")? as usize,
+                            text("text")?,
+                            text("expected")?,
                         ),
                         _ => transcript::apply_zooms(
                             &open.host,
@@ -310,6 +319,8 @@ fn call(method: &str, args: &Value) -> Result<Value> {
                     args["language"].as_str().unwrap_or("auto").to_owned(),
                     args["measureWords"].as_bool().unwrap_or(true),
                     text("preset")?,
+                    serde_json::from_value(args["look"].clone())?,
+                    args["maxWords"].as_u64().unwrap_or(2) as usize,
                 ),
                 "transcribe" => {
                     open.check_epoch(args["epoch"].as_str())?;

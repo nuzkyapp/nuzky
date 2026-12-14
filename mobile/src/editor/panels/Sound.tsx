@@ -17,7 +17,9 @@ const assetOf = (project: Project, clip: Clip) => {
   return content ? project.assets.find((a) => a.id === content.assetId) : undefined;
 };
 
-function FadePanel({ item }: { project: Project; item: Item }) {
+export const hasSound = ({ clip }: Item, project: Project) => !!assetOf(project, clip)?.hasAudio;
+
+export function FadePanel({ item }: { project: Project; item: Item }) {
   const lock = useLock();
   const content = media(item.clip);
   if (!content) return null;
@@ -89,6 +91,16 @@ function canDetach(project: Project, clip: Clip) {
 
 export const SOUND_TOOLS: ItemTool[] = [{ id: 'soundFade', label: 'Fade', Icon: ChartNoAxesColumn, kinds: ['audio'], Panel: FadePanel }];
 
+/** Sound fades of a video's own sound, after its volume in the toolbar. */
+export const FADE_TOOL: ItemTool = {
+  id: 'fade',
+  label: 'Fade',
+  Icon: ChartNoAxesColumn,
+  kinds: ['video', 'overlay'],
+  when: hasSound,
+  Panel: FadePanel,
+};
+
 export const SOUND_ACTIONS: ItemTool[] = [
   {
     id: 'beats',
@@ -105,7 +117,8 @@ export const SOUND_ACTIONS: ItemTool[] = [
     id: 'cleanVoice',
     label: 'Clean voice',
     Icon: Mic,
-    kinds: ['audio'],
+    kinds: ['audio', 'video', 'overlay'],
+    when: hasSound,
     useOn: ({ clip }) => !!media(clip)?.cleanVoice,
     run: ({ clip }) => edit([{ type: 'updateClip', clipId: clip.id, cleanVoice: !media(clip)?.cleanVoice }]).then(() => {}),
   },

@@ -22,7 +22,7 @@ const TABS: { id: Tab; label: string }[] = [
   { id: 'position', label: 'Position' },
 ];
 
-const COLORS = ['#ffffff', '#000000', '#ffe14d', '#ff9f0a', '#ff453a', '#ff4fd8', '#2997ff', '#30d158'];
+export const COLORS = ['#ffffff', '#000000', '#ffe14d', '#ff9f0a', '#ff453a', '#ff4fd8', '#2997ff', '#30d158'];
 
 const PLACES = [
   { label: 'Top', y: -0.3 },
@@ -180,7 +180,7 @@ export function TextEditPanel({ project, item }: { project: Project; item: Item 
 
 const shortName = (family: string) => family.split(' ')[0];
 
-function Fonts({ style, onPick }: { style: TextStyle; onPick: (family: string) => void }) {
+export function Fonts({ style, onPick }: { style: TextStyle; onPick: (family: string) => void }) {
   const all = useFonts();
   const opened = useRef(style.fontFamily ?? 'Inter').current;
   const fonts = useMemo(() => all && [...all.filter((f) => f === opened), ...all.filter((f) => f !== opened)], [all, opened]);
