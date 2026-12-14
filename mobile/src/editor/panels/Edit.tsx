@@ -75,7 +75,9 @@ export async function deleteSide(project: Project, side: 'left' | 'right', clip?
   const target = clip ?? mainClips(project).find(inside);
   if (!target || !inside(target)) {
     const touched = [...(clip ? [clip] : []), ...mainClips(project)].some((c) => at >= c.startUs && at <= c.startUs + c.durationUs);
-    throw new Error(`${touched ? "Move the playhead at least a frame away from the clip's edge" : 'Move the playhead over a clip'} to delete one side of it.`);
+    throw new Error(
+      `${touched ? "Move the playhead at least a frame away from the clip's edge" : 'Move the playhead over a clip'} to delete one side of it.`,
+    );
   }
   const end = target.startUs + target.durationUs;
   if (mainClips(project).some((c) => c.id === target.id)) {
@@ -265,7 +267,14 @@ export function PickBar({ project }: { project: Project }) {
   return (
     <SelectionBar
       title={clips.length === 0 ? 'Tap clips to select them' : `${clips.length} ${clips.length === 1 ? 'clip' : 'clips'} selected`}
-      detail={clips.length > 0 ? time(clips.reduce((sum, c) => sum + c.durationUs, 0), true) : undefined}
+      detail={
+        clips.length > 0
+          ? time(
+              clips.reduce((sum, c) => sum + c.durationUs, 0),
+              true,
+            )
+          : undefined
+      }
       action={clips.length > 0 ? 'Delete' : undefined}
       Icon={Trash2}
       onAction={remove}

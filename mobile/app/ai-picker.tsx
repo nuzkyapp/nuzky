@@ -55,10 +55,7 @@ export default function AiPicker() {
     const options = online ? ['Use another account', 'Sign out', 'Cancel'] : ['Sign out', 'Cancel'];
     const pick = (i: number) => (options[i] === 'Sign out' ? out() : options[i] === 'Use another account' ? startSignIn(true) : null);
     const title = status?.state === 'signedIn' ? (status.email ?? 'ChatGPT') : 'ChatGPT';
-    showActionSheet(
-      { options, cancelButtonIndex: options.length - 1, destructiveButtonIndex: options.indexOf('Sign out'), title },
-      pick,
-    );
+    showActionSheet({ options, cancelButtonIndex: options.length - 1, destructiveButtonIndex: options.indexOf('Sign out'), title }, pick);
   };
 
   const chooseModel = () => {
@@ -82,8 +79,8 @@ export default function AiPicker() {
       <View style={[styles.backdrop, { bottom: -insets.bottom }]} />
       <Text style={styles.title}>Who edits for you</Text>
       <Text style={styles.body}>
-        AI reads what you ask, the transcript and the frames it checks, and sends them to the company you choose. Your
-        videos stay on this phone.
+        AI reads what you ask, the transcript and the frames it checks, and sends them to the company you choose. Your videos stay on this
+        phone.
       </Text>
       <Option
         title="Claude"

@@ -38,10 +38,20 @@ const NO_CROP = { left: 0, top: 0, right: 0, bottom: 0 };
 
 function lerp(a: Transform, b: Transform, f: number): Transform {
   const m = (x: number, y: number) => x + (y - x) * f;
-  const t = { ...a, x: m(a.x, b.x), y: m(a.y, b.y), scale: m(a.scale, b.scale), rotation: m(a.rotation, b.rotation), opacity: m(a.opacity, b.opacity) };
+  const t = {
+    ...a,
+    x: m(a.x, b.x),
+    y: m(a.y, b.y),
+    scale: m(a.scale, b.scale),
+    rotation: m(a.rotation, b.rotation),
+    opacity: m(a.opacity, b.opacity),
+  };
   if (!a.crop && !b.crop) return t;
   const [ca, cb] = [a.crop ?? NO_CROP, b.crop ?? NO_CROP];
-  return { ...t, crop: { left: m(ca.left, cb.left), top: m(ca.top, cb.top), right: m(ca.right, cb.right), bottom: m(ca.bottom, cb.bottom) } };
+  return {
+    ...t,
+    crop: { left: m(ca.left, cb.left), top: m(ca.top, cb.top), right: m(ca.right, cb.right), bottom: m(ca.bottom, cb.bottom) },
+  };
 }
 
 /** The transform the renderer uses `offsetUs` into the clip, as the desktop's `transformAt`. */
@@ -104,7 +114,9 @@ function toggleKeyframe(clipId: string) {
   const rest = clip.keyframes.filter((_, j) => j !== i);
   const remove = { type: 'setKeyframes', clipId, keyframes: rest };
   // The last keyframe's values stay as the clip's fixed transform.
-  edit(i < 0 ? add() : rest.length > 0 ? [remove] : [{ type: 'updateClip', clipId, transform: clip.keyframes[i].transform }, remove]).catch(fail);
+  edit(i < 0 ? add() : rest.length > 0 ? [remove] : [{ type: 'updateClip', clipId, transform: clip.keyframes[i].transform }, remove]).catch(
+    fail,
+  );
 }
 
 function KeyframesPanel({ project, item }: { project: Project; item: Item }) {
@@ -126,7 +138,9 @@ function KeyframesPanel({ project, item }: { project: Project; item: Item }) {
   const count = clip.keyframes.length;
   const why = lock ?? (inside ? undefined : 'Move the playhead over this clip');
   return (
-    <ToolPanel title="Keyframes" detail={`${count === 0 ? 'No keyframes' : `${count} ${count === 1 ? 'keyframe' : 'keyframes'}`} · ${scale}×`}>
+    <ToolPanel
+      title="Keyframes"
+      detail={`${count === 0 ? 'No keyframes' : `${count} ${count === 1 ? 'keyframe' : 'keyframes'}`} · ${scale}×`}>
       <View style={styles.keys}>
         <Pressable
           accessibilityRole="button"
@@ -259,16 +273,17 @@ export function LayerGestures({ project, item, box }: { project: Project; item: 
   const k = Math.min(box.width / cw, box.height / ch);
   const [ox, oy] = [(box.width - cw * k) / 2, (box.height - ch * k) / 2];
 
+  const clipId = clip?.id;
   useEffect(() => {
-    if (!shown || !clip) return setCorners(null);
+    if (!shown || !clipId) return setCorners(null);
     let stale = false;
-    call<Pt[] | null>('bounds', { clipId: clip.id, tUs })
+    call<Pt[] | null>('bounds', { clipId, tUs })
       .then((c) => !stale && setCorners(c))
       .catch(() => {});
     return () => {
       stale = true;
     };
-  }, [clip?.id, shown, tUs, revision]);
+  }, [clipId, shown, tUs, revision]);
 
   const now = useRef({ shown, corners, clip, lock, k, ox, oy, cw, ch });
   now.current = { shown, corners, clip, lock, k, ox, oy, cw, ch };
@@ -290,7 +305,8 @@ export function LayerGestures({ project, item, box }: { project: Project; item: 
         send();
       });
   };
-  const drained = () => new Promise<void>((resolve) => (queue.current.busy || queue.current.next ? queue.current.drained.push(resolve) : resolve()));
+  const drained = () =>
+    new Promise<void>((resolve) => (queue.current.busy || queue.current.next ? queue.current.drained.push(resolve) : resolve()));
 
   const touchesOf = (e: GestureResponderEvent) => e.nativeEvent.touches.map((t): Pt => [t.pageX, t.pageY]);
 
@@ -408,8 +424,12 @@ export function LayerGestures({ project, item, box }: { project: Project; item: 
         ) : (
           <Frame corners={screen} />
         ))}
-      {live?.guides.x.map((x) => <View key={`x${x}`} pointerEvents="none" style={[styles.guide, { left: ox + x * k - 0.5, top: oy, width: 1, height: ch * k }]} />)}
-      {live?.guides.y.map((y) => <View key={`y${y}`} pointerEvents="none" style={[styles.guide, { top: oy + y * k - 0.5, left: ox, height: 1, width: cw * k }]} />)}
+      {live?.guides.x.map((x) => (
+        <View key={`x${x}`} pointerEvents="none" style={[styles.guide, { left: ox + x * k - 0.5, top: oy, width: 1, height: ch * k }]} />
+      ))}
+      {live?.guides.y.map((y) => (
+        <View key={`y${y}`} pointerEvents="none" style={[styles.guide, { top: oy + y * k - 0.5, left: ox, height: 1, width: cw * k }]} />
+      ))}
     </View>
   );
 }
@@ -460,6 +480,14 @@ const styles = StyleSheet.create({
   area: { overflow: 'hidden' },
   canvas: { position: 'absolute', overflow: 'hidden' },
   box: { position: 'absolute', borderWidth: 1.5, borderColor: color.fg },
-  handle: { position: 'absolute', width: 10, height: 10, borderRadius: 5, backgroundColor: '#fff', borderWidth: 1, borderColor: '#00000055' },
+  handle: {
+    position: 'absolute',
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+    backgroundColor: '#fff',
+    borderWidth: 1,
+    borderColor: '#00000055',
+  },
   guide: { position: 'absolute', backgroundColor: color.warn },
 });

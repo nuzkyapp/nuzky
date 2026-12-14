@@ -23,7 +23,8 @@ const MAX_TOKENS: u32 = 32_000;
 const BACKOFF: [Duration; 3] = [Duration::from_secs(2), Duration::from_secs(5), Duration::from_secs(10)];
 const HERE: &str = "Nuzky's tools are your functions. MCP resources and prompts are not available here: the guide's rules and the creator's style are below, get_guide gives the guide's topics, and the parameters of apply_edits describe every edit.";
 const KEY_REFUSED: &str = "Anthropic didn't accept the API key. Check it in Settings, AI for editing.";
-const TOO_LONG: &str = "This chat is longer than Claude can read. Start a new chat with your message; your edits stay in the project.";
+const TOO_LONG: &str =
+    "This chat is longer than Claude can read. Start a new chat with your message; your edits stay in the project.";
 
 pub struct ClaudeRequest {
     /// `https://api.anthropic.com/v1`, or a test server.
@@ -298,8 +299,10 @@ fn respond(
                     "signature_delta" => block["signature"] = delta["signature"].clone(),
                     "input_json_delta" => inputs[index].push_str(delta["partial_json"].as_str().unwrap_or_default()),
                     "citations_delta" => {
-                        if let Some(list) = block.as_object_mut().map(|b| b.entry("citations").or_insert(json!([]))) {
-                            list.as_array_mut().map(|list| list.push(delta["citation"].clone()));
+                        if let Some(list) =
+                            block.as_object_mut().and_then(|b| b.entry("citations").or_insert(json!([])).as_array_mut())
+                        {
+                            list.push(delta["citation"].clone());
                         }
                     }
                     _ => {}
@@ -314,7 +317,9 @@ fn respond(
                     emit(search(block, ToolStatus::Running));
                 }
             }
-            "message_start" => log::info!("Claude {} usage at start: {}", event["message"]["model"], event["message"]["usage"]),
+            "message_start" => {
+                log::info!("Claude {} usage at start: {}", event["message"]["model"], event["message"]["usage"])
+            }
             "message_delta" => {
                 log::info!("Claude usage at end: {}", event["usage"]);
                 if let Some(stop_reason) = event["delta"]["stop_reason"].as_str() {
@@ -339,7 +344,12 @@ fn shown(block: &Value) -> bool {
 
 fn search(block: &Value, status: ToolStatus) -> AgentEvent {
     let input = block["input"]["query"].as_str().map(|query| json!({"query": query}));
-    AgentEvent::Tool { id: block["id"].as_str().unwrap_or_default().to_owned(), name: "web_search".into(), status, input }
+    AgentEvent::Tool {
+        id: block["id"].as_str().unwrap_or_default().to_owned(),
+        name: "web_search".into(),
+        status,
+        input,
+    }
 }
 
 /// Sends one request on its own thread, so the turn can stop without waiting for the network.
@@ -413,7 +423,12 @@ fn run_call(req: &ClaudeRequest, call: &Value, stop: &AtomicBool, emit: &mut dyn
     let id = call["id"].as_str().unwrap_or_default().to_owned();
     let name = call["name"].as_str().unwrap_or_default().to_owned();
     let input = call["input"].clone();
-    emit(AgentEvent::Tool { id: id.clone(), name: name.clone(), status: ToolStatus::Running, input: Some(input.clone()) });
+    emit(AgentEvent::Tool {
+        id: id.clone(),
+        name: name.clone(),
+        status: ToolStatus::Running,
+        input: Some(input.clone()),
+    });
     let result = if input.is_object() {
         call_tool(&req.run, &name, input, stop)?
     } else {
@@ -493,7 +508,10 @@ fn failure(code: ErrorCode, message: &str) -> AgentEvent {
 }
 
 fn interrupted(detail: &str) -> AgentEvent {
-    failure(ErrorCode::AgentFailed, &format!("The connection to Claude broke off before the answer was complete.\n{detail}"))
+    failure(
+        ErrorCode::AgentFailed,
+        &format!("The connection to Claude broke off before the answer was complete.\n{detail}"),
+    )
 }
 
 fn refused(status: u16, body: &str) -> AgentEvent {
@@ -511,10 +529,9 @@ fn problem(status: Option<u16>, error: &Value) -> AgentEvent {
         ("authentication_error" | "permission_error", _) | (_, Some(401 | 403)) => {
             failure(ErrorCode::NotSignedIn, KEY_REFUSED)
         }
-        ("rate_limit_error", _) | (_, Some(429)) => failure(
-            ErrorCode::UsageLimit,
-            "Your Anthropic account reached its rate limit. Try again in a minute.",
-        ),
+        ("rate_limit_error", _) | (_, Some(429)) => {
+            failure(ErrorCode::UsageLimit, "Your Anthropic account reached its rate limit. Try again in a minute.")
+        }
         ("overloaded_error", _) | ("api_error", _) | (_, Some(500..)) => {
             failure(ErrorCode::AgentFailed, "Claude isn't available just now. Try again in a few minutes.")
         }

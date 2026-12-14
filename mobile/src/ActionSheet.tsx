@@ -19,10 +19,7 @@ import { create } from 'zustand';
 import { color, font } from './theme';
 
 type Prompt = { title: string; message?: string; buttons: AlertButton[]; value: string };
-type Open =
-  | { kind: 'sheet'; options: ActionSheetIOSOptions; pick: (index: number) => void }
-  | ({ kind: 'prompt' } & Prompt)
-  | null;
+type Open = { kind: 'sheet'; options: ActionSheetIOSOptions; pick: (index: number) => void } | ({ kind: 'prompt' } & Prompt) | null;
 
 const useOpen = create<{ open: Open }>(() => ({ open: null }));
 

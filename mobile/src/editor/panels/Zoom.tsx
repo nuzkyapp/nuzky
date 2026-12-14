@@ -102,7 +102,11 @@ export function ZoomTool({ project }: { project: Project }) {
                   style={[styles.check, on && styles.checkOn]}>
                   {on && <Check size={14} color="#000" strokeWidth={3} />}
                 </Pressable>
-                <Pressable accessibilityRole="button" accessibilityHint="Shows this sentence" onPress={() => seek(zoom.startUs)} style={styles.sentence}>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityHint="Shows this sentence"
+                  onPress={() => seek(zoom.startUs)}
+                  style={styles.sentence}>
                   <Text numberOfLines={2} style={[styles.text, !on && styles.textOff]}>
                     {zoom.text}
                   </Text>
@@ -183,7 +187,15 @@ const styles = StyleSheet.create({
   list: { maxHeight: 220 },
   listItems: { gap: 4 },
   row: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 6 },
-  check: { width: 24, height: 24, borderRadius: 12, borderWidth: 1.5, borderColor: color.muted, alignItems: 'center', justifyContent: 'center' },
+  check: {
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    borderWidth: 1.5,
+    borderColor: color.muted,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   checkOn: { backgroundColor: color.fg, borderColor: color.fg },
   sentence: { flex: 1, gap: 2 },
   text: { color: color.fg, fontFamily: font.regular, fontSize: 14 },

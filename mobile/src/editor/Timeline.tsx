@@ -1,6 +1,6 @@
 import { Blend, FileX, Film, Gauge, Image as ImageIcon, Music, Plus } from 'lucide-react-native';
 import * as Haptics from 'expo-haptics';
-import { useEffect, useRef, useState, type ComponentRef } from 'react';
+import { useEffect, useEffectEvent, useRef, useState, type ComponentRef } from 'react';
 import {
   Image,
   PanResponder,
@@ -278,12 +278,16 @@ export function Timeline({ project, thumbs, bottomInset, compact, missing, onMis
     scrolled.current = Math.max(0, y);
     lanes.current?.scrollTo({ y: scrolled.current, animated: true });
   };
-  useEffect(place, [selection?.trackId, selection?.clipId, bottomInset]);
+  const placeNow = useEffectEvent(place);
+  useEffect(() => placeNow(), [selection?.trackId, selection?.clipId, bottomInset]);
 
   const scrub = (offset: number) => onSeek(Math.round((Math.max(0, offset) / PX_PER_SECOND) * 1e6));
 
   return (
-    <View ref={root} style={[styles.timeline, compact && styles.compact]} onLayout={(e) => {
+    <View
+      ref={root}
+      style={[styles.timeline, compact && styles.compact]}
+      onLayout={(e) => {
         visible.current = e.nativeEvent.layout.height;
         place();
       }}>
@@ -670,14 +674,19 @@ function ClipView({
           {kind === 'audio' && handles && <Waveform project={project} clip={clip} width={w - 24} pxPerSecond={PX_PER_SECOND} />}
         </View>
       )}
-      {!missing && kind !== 'audio' && kind !== 'overlay' && (kind !== 'video' || !thumbs.length) && w > (kind === 'caption' ? 14 : 34) && label !== '' && (
-        <Text
-          numberOfLines={1}
-          ellipsizeMode={kind === 'caption' ? 'clip' : 'tail'}
-          style={[styles.clipLabel, kind === 'caption' && styles.captionLabel, handles && w >= NARROW && styles.clipLabelOn]}>
-          {label}
-        </Text>
-      )}
+      {!missing &&
+        kind !== 'audio' &&
+        kind !== 'overlay' &&
+        (kind !== 'video' || !thumbs.length) &&
+        w > (kind === 'caption' ? 14 : 34) &&
+        label !== '' && (
+          <Text
+            numberOfLines={1}
+            ellipsizeMode={kind === 'caption' ? 'clip' : 'tail'}
+            style={[styles.clipLabel, kind === 'caption' && styles.captionLabel, handles && w >= NARROW && styles.clipLabelOn]}>
+            {label}
+          </Text>
+        )}
       {selected && (
         <View
           pointerEvents="none"
@@ -690,7 +699,11 @@ function ClipView({
       )}
       {handles &&
         clip.keyframes.map((k) => (
-          <View key={k.tUs} pointerEvents="none" style={[styles.keyframe, { left: Math.max(12, Math.min(w - 20, (k.tUs / clip.durationUs) * w - 4)) }]} />
+          <View
+            key={k.tUs}
+            pointerEvents="none"
+            style={[styles.keyframe, { left: Math.max(12, Math.min(w - 20, (k.tUs / clip.durationUs) * w - 4)) }]}
+          />
         ))}
     </View>
   );
@@ -768,7 +781,8 @@ function nearestCut(clips: Clip[], tUs: number) {
 
 function snap(value: number, candidates: number[], threshold: number): number | null {
   let best: number | null = null;
-  for (const c of candidates) if (Math.abs(c - value) <= threshold && (best === null || Math.abs(c - value) < Math.abs(best - value))) best = c;
+  for (const c of candidates)
+    if (Math.abs(c - value) <= threshold && (best === null || Math.abs(c - value) < Math.abs(best - value))) best = c;
   return best;
 }
 
@@ -790,7 +804,16 @@ function mainSlot(main: Clip[], moving: string[], startUs: number, fromUs = 0) {
 const blockLength = (block: Clip[]) => block.reduce((t, c) => t + c.durationUs, 0);
 /** Where the picked main-track clips would start put back to back around the lifted one, which stays in place. */
 const blockLead = (block: Clip[], lifted: Clip) =>
-  lifted.startUs - blockLength(block.slice(0, Math.max(0, block.findIndex((c) => c.id === lifted.id))));
+  lifted.startUs -
+  blockLength(
+    block.slice(
+      0,
+      Math.max(
+        0,
+        block.findIndex((c) => c.id === lifted.id),
+      ),
+    ),
+  );
 const blockStart = (m: Move & { block: Clip[] }) => Math.max(0, blockLead(m.block, m.clip) + m.dxUs);
 /** How early the picked main-track clips may go in so the picked clips that follow them stop at the start no sooner. */
 const blockFloor = (m: Move & { block: Clip[] }) => (m.group.length ? m.block[0].startUs - Math.min(...m.group.map((c) => c.startUs)) : 0);
@@ -829,7 +852,15 @@ function mainDrop(project: Project, m: Move) {
   const main = mainClips(project);
   if (m.block) {
     const block = { ...m, block: m.block };
-    return { ids: m.block.map((c) => c.id), ...mainSlot(main, m.block.map((c) => c.id), blockStart(block), blockFloor(block)) };
+    return {
+      ids: m.block.map((c) => c.id),
+      ...mainSlot(
+        main,
+        m.block.map((c) => c.id),
+        blockStart(block),
+        blockFloor(block),
+      ),
+    };
   }
   if (m.group.length || (m.target !== MAIN_TRACK && !(m.target === undefined && m.track.id === MAIN_TRACK))) return null;
   return { ids: [m.clip.id], ...mainSlot(main, [m.clip.id], Math.max(0, m.clip.startUs + m.dxUs)) };
@@ -839,7 +870,13 @@ function mainDrop(project: Project, m: Move) {
 function moveCmds(project: Project, m: Move): EditCmd[] | null {
   const startUs = Math.max(0, m.clip.startUs + m.dxUs);
   const main = mainDrop(project, m);
-  if (m.block && main) return moveBlock(project, main.ids, main.others[main.at]?.id ?? null, m.group.map((c) => c.id));
+  if (m.block && main)
+    return moveBlock(
+      project,
+      main.ids,
+      main.others[main.at]?.id ?? null,
+      m.group.map((c) => c.id),
+    );
   if (m.group.length) {
     if (startUs === m.clip.startUs) return null;
     return [{ type: 'moveClips', clipIds: [m.clip.id, ...m.group.map((c) => c.id)], offsetUs: startUs - m.clip.startUs }];
@@ -847,7 +884,8 @@ function moveCmds(project: Project, m: Move): EditCmd[] | null {
   if (m.target && typeof m.target === 'object')
     return [{ type: 'moveClip', clipId: m.clip.id, trackId: m.target.below, startUs, newTrack: 'below' }];
   const trackId = m.target === undefined ? m.track.id : m.target;
-  if (trackId === m.track.id && (main ? main.at === m.track.clips.findIndex((c) => c.id === m.clip.id) : startUs === m.clip.startUs)) return null;
+  if (trackId === m.track.id && (main ? main.at === m.track.clips.findIndex((c) => c.id === m.clip.id) : startUs === m.clip.startUs))
+    return null;
   return [{ type: 'moveClip', clipId: m.clip.id, trackId, startUs }];
 }
 
@@ -877,7 +915,11 @@ function MoveLayer({
   const cutUs = main && (main.others[main.at]?.startUs ?? Math.max(0, ...main.others.map((c) => c.startUs + c.durationUs)));
   const trackOf = (clip: Clip) => project.tracks.find((t) => t.clips.some((c) => c.id === clip.id)) ?? m.track;
   const ghosts = m.block
-    ? m.block.map((clip, i) => ({ clip, startUs: blockStart({ ...m, block: m.block! }) + blockLength(m.block!.slice(0, i)), follow: false }))
+    ? m.block.map((clip, i) => ({
+        clip,
+        startUs: blockStart({ ...m, block: m.block! }) + blockLength(m.block!.slice(0, i)),
+        follow: false,
+      }))
     : [{ clip: m.clip, startUs, follow: !m.group.length }];
   ghosts.push(...m.group.map((clip) => ({ clip, startUs: clip.startUs + m.dxUs, follow: false })));
   let bar: number | null = null;
@@ -957,7 +999,16 @@ const styles = StyleSheet.create({
   snapLine: { position: 'absolute', top: 0, bottom: 0, width: 1, backgroundColor: color.accent },
   slot: { position: 'absolute', width: 4, borderRadius: 2, backgroundColor: color.accent },
   newTrack: { position: 'absolute', height: 3, borderRadius: 1.5, backgroundColor: color.accent },
-  keyframe: { position: 'absolute', bottom: 5, width: 8, height: 8, backgroundColor: color.accent, borderWidth: 1, borderColor: '#000', transform: [{ rotate: '45deg' }] },
+  keyframe: {
+    position: 'absolute',
+    bottom: 5,
+    width: 8,
+    height: 8,
+    backgroundColor: color.accent,
+    borderWidth: 1,
+    borderColor: '#000',
+    transform: [{ rotate: '45deg' }],
+  },
   handle: { position: 'absolute', top: 0, bottom: 0, width: 10 },
   handleLeft: { backgroundColor: color.fg, borderTopLeftRadius: 5, borderBottomLeftRadius: 5 },
   handleRight: { backgroundColor: color.fg, borderTopRightRadius: 5, borderBottomRightRadius: 5 },

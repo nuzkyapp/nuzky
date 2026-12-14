@@ -66,7 +66,8 @@ pub fn sign_out() -> Result<Value> {
 const CLAUDE_KEY: Entry = Entry { name: "Claude", host_id: "api key" };
 
 /// Claude's models the panel offers, each with the efforts it takes; medium suits editing with many tool calls.
-const CLAUDE_MODELS: [(&str, &str); 2] = [("claude-opus-5-5", "Claude Opus 5.5"), ("claude-sonnet-5-5", "Claude Sonnet 5.5")];
+const CLAUDE_MODELS: [(&str, &str); 2] =
+    [("claude-opus-5-5", "Claude Opus 5.5"), ("claude-sonnet-5-5", "Claude Sonnet 5.5")];
 
 fn claude_key() -> Result<Option<String>> {
     Vault::Keychain.load(CLAUDE_KEY)
@@ -82,7 +83,10 @@ pub fn claude_status() -> Result<Value> {
 /// Keeps a key once Anthropic accepts it.
 pub fn claude_set_key(key: &str) -> Result<Value> {
     let key = key.trim();
-    anyhow::ensure!(key.starts_with("sk-ant-") && key.is_ascii(), "That isn't an Anthropic API key. It starts with sk-ant-.");
+    anyhow::ensure!(
+        key.starts_with("sk-ant-") && key.is_ascii(),
+        "That isn't an Anthropic API key. It starts with sk-ant-."
+    );
     check_claude_key(ANTHROPIC_API, key).map_err(anyhow::Error::msg)?;
     Vault::Keychain.save(CLAUDE_KEY, &key)?;
     claude_status()
@@ -194,7 +198,8 @@ pub fn send(host: &Arc<Host>, path: &Path, send: Send) -> Result<Value> {
         value["turn"] = json!(turn);
         emit("agent", &value, &[]);
     };
-    let prompt = Message { text: prompt(&send.text, send.playhead_us, &send.selection, send.style), images: Vec::new() };
+    let prompt =
+        Message { text: prompt(&send.text, send.playhead_us, &send.selection, send.style), images: Vec::new() };
     let run: Arc<dyn Tools> = Arc::new(InApp(Backend::shared(host.clone(), path, client)?));
     if is_claude(&send.model) {
         let key = claude_key()?.context("NOT_SIGNED_IN: Add your Anthropic API key in Settings, AI for editing.")?;

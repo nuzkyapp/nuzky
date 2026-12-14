@@ -153,7 +153,13 @@ export const ITEM_TOOLS: ItemTool[] = [
     when: ({ clip }, project) => freezable(project, clip),
     run: ({ clip }, project) => freezeFrame(project, clip),
   },
-  { id: 'duplicate', label: 'Duplicate', Icon: Copy, kinds: ['video', 'overlay', 'audio', 'text', 'caption'], run: ({ clip }) => duplicate(clip) },
+  {
+    id: 'duplicate',
+    label: 'Duplicate',
+    Icon: Copy,
+    kinds: ['video', 'overlay', 'audio', 'text', 'caption'],
+    run: ({ clip }) => duplicate(clip),
+  },
   { id: 'layer', label: 'Duplicate as layer', Icon: Layers2, kinds: ['video', 'overlay'], run: ({ clip }) => duplicate(clip, true) },
   ...OVERLAY_ACTIONS,
   {
@@ -214,7 +220,14 @@ export function ItemToolbar({ item, project, active }: { item: Item; project: Pr
               view.current.tools.set(tool.id, e.nativeEvent.layout);
               if (tool.id === active) reveal();
             }}>
-            <ToolButton tool={tool} item={item} project={project} open={active === tool.id} lock={lock} onPress={(why) => press(tool, why)} />
+            <ToolButton
+              tool={tool}
+              item={item}
+              project={project}
+              open={active === tool.id}
+              lock={lock}
+              onPress={(why) => press(tool, why)}
+            />
           </View>
         ))}
       </ScrollView>

@@ -9,7 +9,18 @@ import { color, font, liquidGlass } from '../../theme';
 import type { Project } from '../../types';
 import { KeyboardRoom, LockNote, SliderRow } from '../parts';
 import { openPanel, useEditorWidth } from '../state';
-import { ANIMATIONS, ANIMATION_US, addFont, canvasUnit, presetOver, useFonts, useLock, usePresets, useSamples, type TextStyle } from '../styles';
+import {
+  ANIMATIONS,
+  ANIMATION_US,
+  addFont,
+  canvasUnit,
+  presetOver,
+  useFonts,
+  useLock,
+  usePresets,
+  useSamples,
+  type TextStyle,
+} from '../styles';
 import type { Item } from '../tools';
 
 type Tab = 'font' | 'style' | 'color' | 'animation' | 'position';

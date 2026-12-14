@@ -190,11 +190,7 @@ export function ReelsPick({ bottom, onBack }: { bottom: number; onBack?: () => v
               <View key={key} style={[styles.toggleRow, i < 2 && styles.line]}>
                 <Icon size={18} color={color.muted} />
                 <Text style={styles.toggleLabel}>{label}</Text>
-                <Toggle
-                  label={label}
-                  value={finish[key]}
-                  onChange={(on) => useReels.setState({ finish: { ...finish, [key]: on } })}
-                />
+                <Toggle label={label} value={finish[key]} onChange={(on) => useReels.setState({ finish: { ...finish, [key]: on } })} />
               </View>
             ))}
           </View>
@@ -219,9 +215,7 @@ export function ReelsPick({ bottom, onBack }: { bottom: number; onBack?: () => v
         )}
         {status && !ready ? (
           <>
-            <Text style={styles.signInText}>
-              AI finds the moments, with Claude or ChatGPT.
-            </Text>
+            <Text style={styles.signInText}>AI finds the moments, with Claude or ChatGPT.</Text>
             <Button kind="white" Icon={Sparkles} label="Set up AI" disabled={!online} onPress={() => router.push('/ai-picker')} />
           </>
         ) : (

@@ -3,7 +3,19 @@ import * as ImagePicker from 'expo-image-picker';
 import { useRouter } from 'expo-router';
 import { ChevronLeft, CircleAlert, FileX, HardDrive, Maximize2, Pause, Play, Redo2, Undo2, VideoOff, X } from 'lucide-react-native';
 import { useEffect, useEffectEvent, useMemo, useState } from 'react';
-import { Alert, Keyboard, Linking, PixelRatio, Platform, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import {
+  Alert,
+  Keyboard,
+  Linking,
+  PixelRatio,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+  useWindowDimensions,
+} from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { continueInBackground } from '../modules/nuzky-engine';
@@ -596,7 +608,8 @@ function MissingFrame({
     const t = s.transport.tUs;
     for (const track of project.tracks)
       for (const { content, startUs, durationUs } of track.clips)
-        if (content.type === 'media' && t >= startUs && t < startUs + durationUs && assets.some((a) => a.id === content.assetId)) return content.assetId;
+        if (content.type === 'media' && t >= startUs && t < startUs + durationUs && assets.some((a) => a.id === content.assetId))
+          return content.assetId;
     return null;
   });
   const lost = assets.find((a) => a.id === asset);

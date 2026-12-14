@@ -199,8 +199,22 @@ type Layout = 'fill' | 'pictureInPicture' | 'sideBySide' | 'topAndBottom';
 const LAYOUTS: { id: Layout; label: string; cells: number[][] }[] = [
   { id: 'fill', label: 'Full', cells: [[0, 0, 1, 1]] },
   { id: 'pictureInPicture', label: 'Corner', cells: [[0.55, 0.06, 0.94, 0.34]] },
-  { id: 'sideBySide', label: 'Side by side', cells: [[0, 0, 0.5, 1], [0.5, 0, 1, 1]] },
-  { id: 'topAndBottom', label: 'Stacked', cells: [[0, 0, 1, 0.5], [0, 0.5, 1, 1]] },
+  {
+    id: 'sideBySide',
+    label: 'Side by side',
+    cells: [
+      [0, 0, 0.5, 1],
+      [0.5, 0, 1, 1],
+    ],
+  },
+  {
+    id: 'topAndBottom',
+    label: 'Stacked',
+    cells: [
+      [0, 0, 1, 0.5],
+      [0, 0.5, 1, 1],
+    ],
+  },
 ];
 
 /** The video and image clips on the nearest video track below the overlay that play while it does. */
@@ -230,7 +244,13 @@ function layoutEdits(project: Project, item: Item, layout: Layout): object[] {
   if (layout === 'fill') {
     const { width: cw, height: ch } = project.canvas;
     const [sx, sy] = asset?.width && asset.height ? [cw / asset.width, ch / asset.height] : [1, 1];
-    const transform = { x: 0, y: 0, scale: Math.round((Math.max(sx, sy) / Math.min(sx, sy)) * 1000) / 1000, rotation: 0, opacity: content.transform.opacity };
+    const transform = {
+      x: 0,
+      y: 0,
+      scale: Math.round((Math.max(sx, sy) / Math.min(sx, sy)) * 1000) / 1000,
+      rotation: 0,
+      opacity: content.transform.opacity,
+    };
     const keys = item.clip.keyframes.length > 0 ? [{ type: 'setKeyframes', clipId: item.clip.id, keyframes: [] }] : [];
     return [{ type: 'updateClip', clipId: item.clip.id, transform }, ...keys];
   }
@@ -273,7 +293,8 @@ function placedBy(project: Project, item: Item, layout: Layout): Placed | null {
 function layoutOf(project: Project, item: Item): Layout | null {
   const t = media(item.clip)?.transform;
   if (!t || Math.abs(t.rotation) > 0.01 || item.clip.keyframes.length > 0) return null;
-  const near = (p: Placed | null) => !!p && Math.abs(p.x - t.x) < 0.005 && Math.abs(p.y - t.y) < 0.005 && Math.abs(p.scale - t.scale) < 0.005;
+  const near = (p: Placed | null) =>
+    !!p && Math.abs(p.x - t.x) < 0.005 && Math.abs(p.y - t.y) < 0.005 && Math.abs(p.scale - t.scale) < 0.005;
   return LAYOUTS.find(({ id }) => near(placedBy(project, item, id)))?.id ?? null;
 }
 
@@ -302,7 +323,11 @@ function LayoutPanel({ project, item }: { project: Project; item: Item }) {
                 {cells.map(([l, t, r, b], i) => (
                   <View
                     key={i}
-                    style={[styles.cell, { left: l * cw * k, top: t * ch * k, width: (r - l) * cw * k, height: (b - t) * ch * k }, i === 0 && styles.cellOn]}
+                    style={[
+                      styles.cell,
+                      { left: l * cw * k, top: t * ch * k, width: (r - l) * cw * k, height: (b - t) * ch * k },
+                      i === 0 && styles.cellOn,
+                    ]}
                   />
                 ))}
               </View>

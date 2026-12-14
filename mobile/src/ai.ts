@@ -37,7 +37,15 @@ type AiState = {
   epoch: string | null;
 };
 
-export const useAi = create<AiState>(() => ({ status: null, claude: null, models: null, modelsError: null, items: [], turn: null, epoch: null }));
+export const useAi = create<AiState>(() => ({
+  status: null,
+  claude: null,
+  models: null,
+  modelsError: null,
+  items: [],
+  turn: null,
+  epoch: null,
+}));
 
 const set = useAi.setState;
 
