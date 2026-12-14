@@ -128,6 +128,23 @@ pub struct StyledSpan {
     pub weight: Option<u16>,
 }
 
+/// A node's shadow: `true` for the theme's, or its colour, blur and offset in u.
+#[derive(Deserialize, Clone, Debug)]
+#[serde(untagged)]
+pub enum ShadowSpec {
+    On(bool),
+    Drop(DropSpec),
+}
+
+#[derive(Deserialize, Clone, Debug, Default)]
+#[serde(deny_unknown_fields)]
+pub struct DropSpec {
+    pub color: Option<String>,
+    pub blur: Option<f32>,
+    pub x: Option<f32>,
+    pub y: Option<f32>,
+}
+
 #[derive(Deserialize, Clone, Debug, Default)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct NodeSpec {
@@ -146,7 +163,7 @@ pub struct NodeSpec {
     pub line_height: Option<f32>,
     pub text_align: Option<String>,
     pub max_lines: Option<usize>,
-    pub shadow: Option<bool>,
+    pub shadow: Option<ShadowSpec>,
     pub value: Option<AnimSpec>,
     pub decimals: Option<u32>,
     pub separator: Option<String>,
@@ -181,6 +198,9 @@ pub struct NodeSpec {
     pub scale_y: Option<AnimSpec>,
     pub rotation: Option<AnimSpec>,
     pub opacity: Option<AnimSpec>,
+    pub tilt_x: Option<AnimSpec>,
+    pub tilt_y: Option<AnimSpec>,
+    pub blur: Option<AnimSpec>,
     pub pivot: Option<Pivot>,
     pub enter: Option<PresetSpec>,
     pub exit: Option<PresetSpec>,

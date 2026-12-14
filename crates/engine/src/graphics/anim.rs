@@ -207,6 +207,9 @@ pub struct Motion {
     pub sx: Vec<Track>,
     pub sy: Vec<Track>,
     pub opacity: Vec<Track>,
+    pub tilt_x: Vec<Track>,
+    pub tilt_y: Vec<Track>,
+    pub blur: Vec<Track>,
     pub trim: Vec<Track>,
     pub trim_start: Option<Track>,
     pub wipe: Vec<(Track, Dir)>,
@@ -246,6 +249,19 @@ impl Motion {
 
     pub fn opacity(&self, t: f64) -> f32 {
         prod(&self.opacity, t).clamp(0.0, 1.0) as f32
+    }
+
+    pub fn tilt_x(&self, t: f64) -> f32 {
+        sum(&self.tilt_x, t) as f32
+    }
+
+    pub fn tilt_y(&self, t: f64) -> f32 {
+        sum(&self.tilt_y, t) as f32
+    }
+
+    /// How much the node and what it holds are blurred, in its own u.
+    pub fn blur(&self, t: f64) -> f32 {
+        sum(&self.blur, t).max(0.0) as f32
     }
 
     pub fn trim(&self, t: f64) -> (f32, f32) {
@@ -288,8 +304,24 @@ pub enum Target {
 }
 
 pub const ENTER_PRESETS: &[&str] =
-    &["fade", "rise", "drop", "slide", "pop", "grow", "wipe", "draw", "words", "count", "none"];
-pub const EXIT_PRESETS: &[&str] = &["fade", "sink", "lift", "slide", "pop", "shrink", "wipe", "none"];
+    &["fade", "rise", "drop", "slide", "pop", "grow", "wipe", "draw", "words", "count", "flip", "focus", "none"];
+pub const EXIT_PRESETS: &[&str] = &["fade", "sink", "lift", "slide", "pop", "shrink", "wipe", "flip", "focus", "none"];
+
+/// How far `flip` turns a node out of the picture, in degrees, and how blurred `focus` starts or ends, in u.
+const FLIP_DEG: f64 = 75.0;
+const FOCUS_BLUR: f64 = 16.0;
+/// How much larger `focus` starts, so the node settles as it sharpens.
+const FOCUS_SCALE: f64 = 1.04;
+
+/// The tilt track a flip toward or from side `d` turns and the angle that tips the opposite edge away from the viewer.
+fn flip_track(m: &mut Motion, d: Dir, angle: f64) -> (&mut Vec<Track>, f64) {
+    match d {
+        Dir::Bottom => (&mut m.tilt_x, angle),
+        Dir::Top => (&mut m.tilt_x, -angle),
+        Dir::Left => (&mut m.tilt_y, angle),
+        Dir::Right => (&mut m.tilt_y, -angle),
+    }
+}
 
 fn axis_pivot(d: Dir) -> [f32; 2] {
     match d {
@@ -320,6 +352,8 @@ fn enter_defaults(name: &str, target: &Target) -> (f64, &'static str) {
         "draw" => (0.7, "outQuint"),
         "words" => (0.5, "outQuint"),
         "count" => (1.4, "outExpo"),
+        "flip" => (0.7, "outQuint"),
+        "focus" => (0.6, "outQuint"),
         _ => (0.0, "linear"),
     }
 }
@@ -384,6 +418,18 @@ pub fn apply_enter(m: &mut Motion, p: &PresetFull, at: f64, target: Target) -> R
             }
             _ => return Err("preset \"count\" works on number nodes only".into()),
         },
+        "flip" => {
+            let d = dir(p.from.as_deref(), Dir::Bottom)?;
+            let (tr, angle) = flip_track(m, d, p.from_value.unwrap_or(FLIP_DEG));
+            tr.push(Track::tween(at, angle, at + dur, 0.0, ease));
+            fade_in(m, dur * 0.4);
+            pivot = Some(axis_pivot(d));
+        }
+        "focus" => {
+            m.blur.push(Track::tween(at, p.from_value.unwrap_or(FOCUS_BLUR), at + dur, 0.0, ease));
+            m.scale.push(Track::tween(at, FOCUS_SCALE, at + dur, 1.0, ease));
+            fade_in(m, dur * 0.6);
+        }
         _ => {}
     }
     Ok(pivot)
@@ -416,11 +462,11 @@ pub fn left(p: &PresetFull, at: Option<f64>, end: f64) -> Option<Track> {
     Some(Track::tween(gone, 1.0, gone + dur, 0.0, p.ease.as_deref().unwrap_or("inOut")))
 }
 
-fn exit_dur(p: &PresetFull) -> f64 {
+pub fn exit_dur(p: &PresetFull) -> f64 {
     p.dur.unwrap_or(match p.preset.as_str() {
         "fade" => 0.3,
         "wipe" => 0.45,
-        "shrink" => 0.4,
+        "shrink" | "flip" => 0.4,
         _ => 0.35,
     })
 }
@@ -464,6 +510,17 @@ pub fn apply_exit(m: &mut Motion, p: &PresetFull, at: Option<f64>, end: f64) -> 
         "wipe" => {
             let d = dir(p.from.as_deref(), Dir::Right)?;
             m.wipe.push((Track::tween(t0, 1.0, t1, 0.0, &e("in")), d));
+        }
+        "flip" => {
+            let d = dir(p.from.as_deref(), Dir::Bottom)?;
+            let (tr, angle) = flip_track(m, d, p.from_value.unwrap_or(FLIP_DEG));
+            tr.push(Track::tween(t0, 0.0, t1, angle, &e("in")));
+            fade_out(m);
+            pivot = Some(axis_pivot(d));
+        }
+        "focus" => {
+            m.blur.push(Track::tween(t0, 0.0, t1, p.from_value.unwrap_or(FOCUS_BLUR), &e("in")));
+            fade_out(m);
         }
         _ => {}
     }
