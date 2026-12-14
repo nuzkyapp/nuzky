@@ -6,7 +6,7 @@ fn glow(uv: vec2<f32>, at: vec2<f32>, size: vec2<f32>) -> f32 {
 }
 
 fn effect(p: Pixel) -> vec4<f32> {
-    let x = clamp(p.time / max(p.duration * 0.8, 0.001), 0.0, 1.0);
+    let x = clamp(p.time / max(nuzky_duration() * 0.8, 0.001), 0.0, 1.0);
     let strength = p.params[0] * (1.0 - pow(1.0 - clamp(x / 0.15, 0.0, 1.0), 2.0)) * (1.0 - smoothstep(0.35, 1.0, x));
     if strength <= 0.0 {
         return p.color;

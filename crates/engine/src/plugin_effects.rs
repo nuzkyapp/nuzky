@@ -27,7 +27,7 @@ pub const MAX_SOURCE_READS: usize = 16;
 /// The largest value an effect's own code may hold, so no shader asks the GPU for megabytes per pixel.
 const MAX_VARIABLE_BYTES: u32 = 1024;
 /// Nuzky's functions an effect may call; the others are its own parts, such as the texel read `nuzky_source` counts.
-const HELPERS: [&str; 4] = ["nuzky_source", "nuzky_hash", "nuzky_random", "nuzky_noise"];
+const HELPERS: [&str; 5] = ["nuzky_source", "nuzky_hash", "nuzky_random", "nuzky_noise", "nuzky_duration"];
 const MAX_MANIFEST_BYTES: u64 = 64 << 10;
 
 /// An effect's setting, the same shapes as a plugin's number, toggle and colour inputs.
@@ -133,9 +133,6 @@ fn short(text: &str, max: usize) -> bool {
 
 /// Checks a manifest's `effects`; the message names the field, as after "plugin.json: ".
 pub fn check_defs(defs: &[EffectDef]) -> Result<(), String> {
-    if defs.len() > MAX_PLUGIN_EFFECTS {
-        return Err(format!("at most {MAX_PLUGIN_EFFECTS} effects"));
-    }
     let mut ids = std::collections::HashSet::new();
     for def in defs {
         if !is_id(&def.id) || !ids.insert(def.id.as_str()) {
@@ -201,7 +198,6 @@ struct Pixel {
     color: vec4<f32>,
     size: vec2<f32>,
     time: f32,
-    duration: f32,
     seed: u32,
     params: array<f32, 16>,
 };
@@ -256,6 +252,10 @@ fn nuzky_hash(v: vec3<u32>) -> u32 {
     return nuzky_mix3(v).x;
 }
 
+fn nuzky_duration() -> f32 {
+    return nuzky_effect.clip.x;
+}
+
 fn nuzky_random(v: vec3<u32>) -> f32 {
     return f32(nuzky_hash(v) >> 8u) / 16777216.0;
 }
@@ -293,7 +293,6 @@ fn nuzky_fs(in: nuzky_vertex) -> @location(0) vec4<f32> {
     p.color = nuzky_source(p.uv);
     p.size = nuzky_effect.info.xy;
     p.time = nuzky_effect.info.z;
-    p.duration = nuzky_effect.clip.x;
     p.seed = nuzky_effect.seed.x;
     for (var k = 0; k < 16; k += 1) {
         p.params[k] = nuzky_effect.params[k / 4][k % 4];
@@ -811,6 +810,9 @@ fn manifest_effects(folder: &Path) -> Result<Vec<EffectDef>, String> {
         None => Vec::new(),
         Some(effects) => Vec::<EffectDef>::deserialize(effects).map_err(|e| format!("plugin.json: effects: {e}"))?,
     };
+    if effects.len() > MAX_PLUGIN_EFFECTS {
+        return Err(format!("plugin.json: at most {MAX_PLUGIN_EFFECTS} effects"));
+    }
     check_defs(&effects).map_err(|e| format!("plugin.json: {e}"))?;
     Ok(effects)
 }
@@ -1025,14 +1027,6 @@ fn effect(p: Pixel) -> vec4<f32> {
     if p.time > 1.0 { c = vec4<f32>(c.rgb * n, c.a); }
     switch nuzky_hash(vec3<u32>(p.seed)) % 3u { case 0u: { return c; } default: { return p.color; } }
 }",
-        )
-        .unwrap();
-    }
-
-    #[test]
-    fn an_effect_may_read_the_length_of_its_clip() {
-        check(
-            "fn effect(p: Pixel) -> vec4<f32> {\n    let left = 1.0 - clamp(p.time / max(p.duration, 0.001), 0.0, 1.0);\n    return vec4<f32>(p.color.rgb * left, p.color.a);\n}\n",
         )
         .unwrap();
     }

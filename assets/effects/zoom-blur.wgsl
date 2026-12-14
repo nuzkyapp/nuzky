@@ -13,7 +13,7 @@ fn tap(p: Pixel, i: f32, jitter: f32, reach: f32) -> vec4<f32> {
 }
 
 fn effect(p: Pixel) -> vec4<f32> {
-    let strength = faded(p.params[1], p.time, p.duration);
+    let strength = faded(p.params[1], p.time, nuzky_duration());
     if strength <= 0.0 {
         return p.color;
     }

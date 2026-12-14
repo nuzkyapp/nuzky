@@ -12,7 +12,7 @@ fn wobble(t: f32, row: f32, seed: u32) -> f32 {
 }
 
 fn effect(p: Pixel) -> vec4<f32> {
-    let strength = faded(p.params[2], p.time, p.duration);
+    let strength = faded(p.params[2], p.time, nuzky_duration());
     if strength <= 0.0 {
         return p.color;
     }
