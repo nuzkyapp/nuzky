@@ -1,18 +1,34 @@
-import { Blend, Film, Gauge, Image as ImageIcon, Music, Plus, Type } from 'lucide-react-native';
-import { useEffect, useRef, useState } from 'react';
-import { Image, PanResponder, Pressable, ScrollView, StyleSheet, Text, View, type ScrollViewInstance } from 'react-native';
+import { Blend, Film, Gauge, Image as ImageIcon, Music, Plus } from 'lucide-react-native';
+import * as Haptics from 'expo-haptics';
+import { useEffect, useRef, useState, type ComponentRef } from 'react';
+import {
+  Image,
+  PanResponder,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+  type LayoutRectangle,
+  type PanResponderGestureState,
+  type ScrollViewInstance,
+} from 'react-native';
 import { router } from 'expo-router';
+import { create } from 'zustand';
 
-import { edit, message, useEngine } from '../engine';
-import type { Clip, Project, Track } from '../types';
+import { call, edit, message, useEngine } from '../engine';
+import type { Clip, EditCmd, Project, Track } from '../types';
 import { TRANSITIONS } from './panels/Transition';
 import { Waveform } from './panels/Waveform';
 import { color, font, time } from '../theme';
 import {
+  AI_EDITING,
   MAIN_TRACK,
   TEXT_EDIT,
   clipKind,
   displayTracks,
+  isCaptionTrack,
+  mainClips,
   openPanel,
   projectDuration,
   select,
@@ -24,6 +40,14 @@ import {
 } from './state';
 
 export const PX_PER_SECOND = 30;
+/** How long a finger rests on a clip before it lifts to move, as iOS lifts a row to reorder it. */
+const LIFT_MS = 350;
+/** How near a moved clip's edge comes to another edge or the playhead before it snaps there. */
+const SNAP_PX = 10;
+/** How near the line between two tracks the finger puts a clip on a new track there. */
+const GAP_PX = 7;
+/** How near the timeline's side the finger scrolls it on while it moves a clip. */
+const EDGE_PX = 44;
 const TILE = 44;
 /** A selected clip narrower than this keeps its picture and gets its trim handles outside it. */
 const NARROW = 44;
@@ -47,20 +71,163 @@ type Props = {
   onScrubbing: (scrubbing: boolean) => void;
 };
 
+/**
+ * Where a moved clip goes: `undefined` its own track, `null` a new track, a track's id that track, `below` a new track
+ * right below that one, as the desktop's drag.
+ */
+type Target = string | null | { below: string } | undefined;
+
+/** A clip lifted by a long press and moved with the finger, with the clips that move along. */
+type Move = {
+  clip: Clip;
+  track: Track;
+  /** Every clip that moves, the lifted one first. */
+  ids: string[];
+  /** Picked clips off the main track that move by the same time; they stay on their tracks. */
+  group: Clip[];
+  /** Picked main-track clips in their order, the lifted one among them, which go in together where the first lands. */
+  block: Clip[] | null;
+  candidates: number[];
+  /** The playhead when the clip lifted; the timeline scrolling on under the finger adds the time it scrolled. */
+  t0: number;
+  /** Where the finger touched, in the lanes' content. */
+  y0: number;
+  dxUs: number;
+  dy: number;
+  target: Target;
+  snapUs: number | null;
+};
+
+const useMove = create<{ move: Move | null }>(() => ({ move: null }));
+
 export function Timeline({ project, thumbs, bottomInset, compact, onSeek, onScrubbing }: Props) {
   const width = useEditorWidth();
   const half = width / 2;
+  const root = useRef<ComponentRef<typeof View>>(null);
   const scroll = useRef<ScrollViewInstance>(null);
   const lanes = useRef<ScrollViewInstance>(null);
   const visible = useRef(0);
   const centeredFor = useRef('');
   const dragging = useRef(false);
+  const rows = useRef(new Map<string, LayoutRectangle>());
   const selection = useEditor((s) => s.selection);
   const [trimming, setTrimming] = useState(false);
+  const moving = useMove((s) => !!s.move);
   const durationUs = projectDuration(project);
   const x = (us: number) => half + (us / 1e6) * PX_PER_SECOND;
   const tracks = displayTracks(project);
   const seconds = Array.from({ length: Math.floor(durationUs / 2e6) + 1 }, (_, i) => i * 2);
+  const live = useRef({ project, tracks, durationUs, onSeek });
+  live.current = { project, tracks, durationUs, onSeek };
+  const finger = useRef({ x: 0, dx: 0, dy: 0, left: 0, width: 0 });
+  const edgeScroll = useRef<ReturnType<typeof setInterval> | null>(null);
+  const laneGap = compact ? 5 : 6;
+
+  const lift = (clip: Clip, track: Track, y: number) => {
+    if (useEngine.getState().snapshot?.openRunLabel) {
+      useEngine.setState({ error: AI_EDITING });
+      return false;
+    }
+    const row = rows.current.get(track.id);
+    if (!row) return false;
+    let picked = useEditor.getState().picked;
+    if (picked && !picked.includes(clip.id)) useEditor.setState({ picked: (picked = [...picked, clip.id]) });
+    const grouped = !!picked && picked.length > 1;
+    const group = grouped
+      ? project.tracks.flatMap((t) => (t.id === MAIN_TRACK ? [] : t.clips.filter((c) => c.id !== clip.id && picked!.includes(c.id))))
+      : [];
+    const block = grouped && track.id === MAIN_TRACK ? mainClips(project).filter((c) => picked!.includes(c.id)) : null;
+    const ids = [...new Set([clip.id, ...(block ?? []).map((c) => c.id), ...group.map((c) => c.id)])];
+    const { tUs, playing } = useEngine.getState().transport;
+    if (playing) call('pause');
+    const candidates = [0, tUs];
+    for (const t of project.tracks)
+      if (isCaptionTrack(track) || !isCaptionTrack(t))
+        for (const c of t.clips) if (!ids.includes(c.id)) candidates.push(c.startUs, c.startUs + c.durationUs);
+    finger.current = { x: NaN, dx: 0, dy: 0, left: 0, width: 0 };
+    root.current?.measureInWindow((left, _, w) => Object.assign(finger.current, { left, width: w }));
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+    useMove.setState({
+      move: { clip, track, ids, group, block, candidates, t0: tUs, y0: row.y + y, dxUs: 0, dy: 0, target: undefined, snapUs: null },
+    });
+    edgeScroll.current = setInterval(() => {
+      const { x: at, left, width: w } = finger.current;
+      const v = at - left < EDGE_PX ? at - left - EDGE_PX : at - left > w - EDGE_PX ? at - left - w + EDGE_PX : 0;
+      const now = useEngine.getState().transport.tUs;
+      const next = Math.round(Math.max(0, Math.min(live.current.durationUs, now + (v / 3 / PX_PER_SECOND) * 1e6)));
+      if (next === now) return;
+      live.current.onSeek(next);
+      step(finger.current.dx, finger.current.dy);
+    }, 16);
+    return true;
+  };
+
+  const step = (dx: number, dy: number) => {
+    const m = useMove.getState().move;
+    if (!m) return;
+    Object.assign(finger.current, { dx, dy });
+    let dxUs = (dx / PX_PER_SECOND) * 1e6 + useEngine.getState().transport.tUs - m.t0;
+    const [from, length] = m.block ? [blockLead(m.block, m.clip), blockLength(m.block)] : [m.clip.startUs, m.clip.durationUs];
+    const threshold = (SNAP_PX / PX_PER_SECOND) * 1e6;
+    const a = snap(from + dxUs, m.candidates, threshold);
+    const b = snap(from + dxUs + length, m.candidates, threshold);
+    let snapUs: number | null = null;
+    if (a !== null && (b === null || Math.abs(a - from - dxUs) <= Math.abs(b - from - dxUs - length))) [dxUs, snapUs] = [a - from, a];
+    else if (b !== null) [dxUs, snapUs] = [b - length - from, b];
+    const floor = m.block ? -blockLead(m.block, m.clip) : -Math.min(m.clip.startUs, ...m.group.map((c) => c.startUs));
+    if (dxUs < floor) [dxUs, snapUs] = [floor, null];
+    const target = m.block || m.group.length ? undefined : targetAt(m, m.y0 + dy);
+    if ((snapUs !== null && snapUs !== m.snapUs) || JSON.stringify(target) !== JSON.stringify(m.target)) Haptics.selectionAsync();
+    useMove.setState({ move: { ...m, dxUs: Math.round(dxUs), dy, target, snapUs } });
+  };
+
+  /** The track under the finger at `y` that the clip can go on, the line between two of them, or above or below them all. */
+  const targetAt = (m: Move, y: number): Target => {
+    const fits = (t: Track) => t.kind === m.track.kind && isCaptionTrack(t) === isCaptionTrack(m.track);
+    const placed = live.current.tracks.flatMap((t) => {
+      const row = rows.current.get(t.id);
+      return row ? [{ track: t, top: row.y, bottom: row.y + row.height }] : [];
+    });
+    const alone = m.track.clips.length === 1;
+    if (m.track.kind !== 'audio')
+      for (let i = 0; i + 1 < placed.length; i++) {
+        const [upper, lower] = [placed[i], placed[i + 1]];
+        if (!fits(upper.track) || !fits(lower.track) || Math.abs(y - upper.bottom + laneGap / 2) > GAP_PX) continue;
+        if (!(alone && (upper.track.id === m.track.id || lower.track.id === m.track.id))) return { below: upper.track.id };
+      }
+    const hit = placed.find((p) => y >= p.top && y < p.bottom);
+    if (hit && fits(hit.track)) return hit.track.id === m.track.id ? undefined : hit.track.id;
+    const own = placed.filter((p) => fits(p.track));
+    if (m.track.kind !== 'audio' && own.length && y < own[0].top) return null;
+    if (m.track.kind === 'audio' && own.length && y >= own[own.length - 1].bottom) return null;
+    return undefined;
+  };
+
+  const stop = () => {
+    if (edgeScroll.current) clearInterval(edgeScroll.current);
+    edgeScroll.current = null;
+    const m = useMove.getState().move;
+    useMove.setState({ move: null });
+    return m;
+  };
+
+  const drop = () => {
+    const m = stop();
+    if (!m) return;
+    const { project } = live.current;
+    const cmds = moveCmds(project, m);
+    const keep = () => {
+      if (useEditor.getState().picked !== null) return;
+      const track = useEngine.getState().snapshot?.project.tracks.find((t) => t.clips.some((c) => c.id === m.clip.id));
+      if (track) select({ trackId: track.id, clipId: m.clip.id });
+    };
+    if (!cmds) return keep();
+    edit(cmds)
+      .then(keep)
+      .catch((e) => useEngine.setState({ error: message(e) }));
+  };
+
+  useEffect(() => () => void stop(), []);
 
   useEffect(() => {
     const follow = (tUs: number) => {
@@ -74,9 +241,8 @@ export function Timeline({ project, thumbs, bottomInset, compact, onSeek, onScru
 
   const layout = tracks.map((t) => t.id).join();
   /** With more tracks than fit, the timeline opens with the main track in the middle of what shows above the dock. */
-  const mainAt = useRef<{ y: number; height: number } | null>(null);
   const centerMain = () => {
-    const main = mainAt.current;
+    const main = rows.current.get(MAIN_TRACK);
     if (compact || !main || !visible.current || centeredFor.current === layout) return;
     centeredFor.current = layout;
     const room = visible.current - bottomInset;
@@ -86,20 +252,20 @@ export function Timeline({ project, thumbs, bottomInset, compact, onSeek, onScru
   const scrub = (offset: number) => onSeek(Math.round((Math.max(0, offset) / PX_PER_SECOND) * 1e6));
 
   return (
-    <View style={[styles.timeline, compact && styles.compact]} onLayout={(e) => {
+    <View ref={root} style={[styles.timeline, compact && styles.compact]} onLayout={(e) => {
         visible.current = e.nativeEvent.layout.height;
         centerMain();
       }}>
       <ScrollView
         ref={lanes}
-        scrollEnabled={!trimming}
+        scrollEnabled={!trimming && !moving}
         alwaysBounceVertical={false}
         showsVerticalScrollIndicator={false}
         contentContainerStyle={[styles.lanes, { paddingBottom: bottomInset }]}>
         <ScrollView
           ref={scroll}
           horizontal
-          scrollEnabled={!trimming}
+          scrollEnabled={!trimming && !moving}
           showsHorizontalScrollIndicator={false}
           scrollEventThrottle={16}
           contentContainerStyle={{ width: x(durationUs) + half }}
@@ -131,14 +297,10 @@ export function Timeline({ project, thumbs, bottomInset, compact, onSeek, onScru
             {tracks.map((track) => (
               <View
                 key={track.id}
-                onLayout={
-                  track.id === MAIN_TRACK
-                    ? (e) => {
-                        mainAt.current = e.nativeEvent.layout;
-                        centerMain();
-                      }
-                    : undefined
-                }>
+                onLayout={(e) => {
+                  rows.current.set(track.id, e.nativeEvent.layout);
+                  if (track.id === MAIN_TRACK) centerMain();
+                }}>
                 <Lane
                   track={track}
                   project={project}
@@ -147,11 +309,19 @@ export function Timeline({ project, thumbs, bottomInset, compact, onSeek, onScru
                   compact={compact}
                   selectedClip={selection?.trackId === track.id ? selection.clipId : null}
                   onTrimming={setTrimming}
+                  onLift={(clip, y) => lift(clip, track, y)}
+                  onDrag={(dx, dy, pageX) => {
+                    finger.current.x = pageX;
+                    step(dx, dy);
+                  }}
+                  onDrop={drop}
+                  onCancel={stop}
                 />
               </View>
             ))}
             {!compact && <Ghost left={x(0)} label="Add sound" onPress={() => router.push('/sounds')} />}
             {!compact && <Ghost left={x(0)} label="Add text" onPress={() => openPanel('text')} />}
+            <MoveLayer project={project} x={x} rows={rows.current} laneGap={laneGap} thumbs={compact ? [] : thumbs} />
           </Pressable>
         </ScrollView>
       </ScrollView>
@@ -240,6 +410,10 @@ function Lane({
   compact,
   selectedClip,
   onTrimming,
+  onLift,
+  onDrag,
+  onDrop,
+  onCancel,
 }: {
   track: Track;
   project: Project;
@@ -248,12 +422,13 @@ function Lane({
   compact?: boolean;
   selectedClip: string | null;
   onTrimming: (on: boolean) => void;
-}) {
+} & Omit<LiftHandlers, 'onLift' | 'onTap'> & { onLift: (clip: Clip, y: number) => boolean }) {
   const kind = clipKind(track);
   const lock = useLock();
   const picked = useEditor((s) => s.picked);
   const marked = useEditor((s) => s.marked);
   const cut = useEditor((s) => s.cut);
+  const lifted = useMove((s) => s.move?.ids);
   const [trim, setTrim] = useState<Trim | null>(null);
   const place = (clip: Clip) => (trim?.clipId === clip.id ? trimmed(clip, project, trim) : clip);
   const width = (us: number) => Math.max(4, (us / 1e6) * PX_PER_SECOND - 2);
@@ -276,13 +451,6 @@ function Lane({
   };
   const chosen = track.clips.find((c) => c.id === selectedClip);
   const mainEnd = track.id === MAIN_TRACK ? Math.max(0, ...track.clips.map((c) => c.startUs + c.durationUs)) : 0;
-  const name = (clip: Clip) => {
-    if (clip.content.type === 'text') return clip.content.text;
-    if (clip.content.type !== 'media') return '';
-    const assetId = clip.content.assetId;
-    const asset = project.assets.find((a) => a.id === assetId);
-    return (kind === 'audio' && asset?.credit ? asset.name : asset?.path.split('/').pop()) ?? '';
-  };
   return (
     <View
       style={[
@@ -317,13 +485,18 @@ function Lane({
             clip={clip}
             kind={kind}
             project={project}
-            label={name(clip)}
+            label={clipName(project, kind, clip)}
             left={x(at.startUs)}
             width={width(at.durationUs)}
             thumbs={kind === 'video' ? thumbs : []}
             selected={clip.id === selectedClip || clip.id === marked || !!picked?.includes(clip.id)}
             handles={clip.id === selectedClip}
-            onPress={() => press(clip)}
+            lifted={!!lifted?.includes(clip.id)}
+            onTap={() => press(clip)}
+            onLift={(y) => onLift(clip, y)}
+            onDrag={onDrag}
+            onDrop={onDrop}
+            onCancel={onCancel}
           />
         );
       })}
@@ -346,6 +519,7 @@ function Lane({
         })}
       {chosen &&
         picked === null &&
+        !lifted &&
         (['left', 'right'] as const).map((side) => {
           const at = place(chosen);
           const outside = width(at.durationUs) < NARROW;
@@ -377,7 +551,8 @@ function ClipView({
   thumbs,
   selected,
   handles,
-  onPress,
+  lifted,
+  ...gesture
 }: {
   clip: Clip;
   kind: ClipKind;
@@ -388,17 +563,24 @@ function ClipView({
   thumbs: string[];
   selected: boolean;
   handles: boolean;
-  onPress: () => void;
-}) {
+  lifted?: boolean;
+} & Partial<LiftHandlers>) {
   const speed = clip.content.type === 'media' ? clip.content.speed : 1;
   const tiles = Math.max(1, Math.ceil(w / TILE));
+  const panHandlers = useLift(gesture);
   return (
-    <Pressable
+    <View
+      accessible
       accessibilityRole="button"
       accessibilityLabel={`${kind === 'video' ? 'Video clip' : kind === 'audio' ? 'Sound' : kind === 'caption' ? 'Caption' : kind === 'text' ? 'Text' : 'Overlay'}${label ? `, ${label}` : ''}`}
       accessibilityState={{ selected }}
-      onPress={onPress}
-      style={[styles.clip, { left, width: w, backgroundColor: FILL[kind], borderRadius: kind === 'video' ? 6 : 5 }]}>
+      onAccessibilityTap={gesture.onTap}
+      {...panHandlers}
+      style={[
+        styles.clip,
+        { left, width: w, backgroundColor: FILL[kind], borderRadius: kind === 'video' ? 6 : 5 },
+        lifted && styles.lifted,
+      ]}>
       {kind === 'video' &&
         Array.from({ length: tiles }, (_, i) => {
           const thumb = thumbs[Math.min(thumbs.length - 1, Math.floor((i / tiles) * thumbs.length))];
@@ -438,7 +620,219 @@ function ClipView({
           ]}
         />
       )}
-    </Pressable>
+    </View>
+  );
+}
+
+type LiftHandlers = {
+  onTap: () => void;
+  /** The finger rested on the clip `y` below its top; false when it cannot move, which keeps the timeline scrolling. */
+  onLift: (y: number) => boolean;
+  onDrag: (dx: number, dy: number, pageX: number) => void;
+  onDrop: () => void;
+  onCancel: () => void;
+};
+
+/** A tap, or a long press that lifts the clip and then moves it with the finger; moving before the lift scrolls. */
+function useLift(handlers: Partial<LiftHandlers>) {
+  const props = useRef(handlers);
+  props.current = handlers;
+  const state = useRef<{ timer: ReturnType<typeof setTimeout> | null; lifted: boolean }>({ timer: null, lifted: false });
+  const settle = () => {
+    if (state.current.timer) clearTimeout(state.current.timer);
+    const lifted = state.current.lifted;
+    state.current = { timer: null, lifted: false };
+    return lifted;
+  };
+  const responder = useRef(
+    PanResponder.create({
+      onStartShouldSetPanResponder: () => !!props.current.onTap,
+      onPanResponderTerminationRequest: () => !state.current.lifted,
+      onPanResponderGrant: (e) => {
+        const y = e.nativeEvent.locationY;
+        state.current.timer = setTimeout(() => {
+          state.current.timer = null;
+          state.current.lifted = props.current.onLift?.(y) ?? false;
+        }, LIFT_MS);
+      },
+      onPanResponderMove: (e, g) => {
+        if (state.current.lifted) props.current.onDrag?.(g.dx, g.dy, e.nativeEvent.pageX);
+        else if (state.current.timer && Math.hypot(g.dx, g.dy) > 8) settle();
+      },
+      onPanResponderRelease: (_, g: PanResponderGestureState) => {
+        const waiting = !!state.current.timer;
+        if (settle()) props.current.onDrop?.();
+        else if (waiting && Math.hypot(g.dx, g.dy) <= 8) props.current.onTap?.();
+      },
+      onPanResponderTerminate: () => {
+        if (settle()) props.current.onCancel?.();
+      },
+    }),
+  ).current;
+  return responder.panHandlers;
+}
+
+const clipName = (project: Project, kind: ClipKind, clip: Clip) => {
+  if (clip.content.type === 'text') return clip.content.text;
+  if (clip.content.type !== 'media') return '';
+  const assetId = clip.content.assetId;
+  const asset = project.assets.find((a) => a.id === assetId);
+  return (kind === 'audio' && asset?.credit ? asset.name : asset?.path.split('/').pop()) ?? '';
+};
+
+function snap(value: number, candidates: number[], threshold: number): number | null {
+  let best: number | null = null;
+  for (const c of candidates) if (Math.abs(c - value) <= threshold && (best === null || Math.abs(c - value) < Math.abs(best - value))) best = c;
+  return best;
+}
+
+/** Where the engine puts a clip moved to the magnetic main track: before the first other clip whose middle is later. */
+const mainInsertIndex = (others: Clip[], startUs: number) => {
+  const i = others.findIndex((c) => c.startUs + c.durationUs / 2 > startUs);
+  return i < 0 ? others.length : i;
+};
+
+/** Where main-track clips moved to `startUs` go in: before `others[at]`, the clips that stay, and not before `fromUs`. */
+function mainSlot(main: Clip[], moving: string[], startUs: number, fromUs = 0) {
+  const others = main.filter((c) => !moving.includes(c.id));
+  let at = mainInsertIndex(others, startUs);
+  let slotUs = others.slice(0, at).reduce((t, c) => t + c.durationUs, 0);
+  for (; slotUs < fromUs && at < others.length; at++) slotUs += others[at].durationUs;
+  return { others, at };
+}
+
+const blockLength = (block: Clip[]) => block.reduce((t, c) => t + c.durationUs, 0);
+/** Where the picked main-track clips would start put back to back around the lifted one, which stays in place. */
+const blockLead = (block: Clip[], lifted: Clip) =>
+  lifted.startUs - blockLength(block.slice(0, Math.max(0, block.findIndex((c) => c.id === lifted.id))));
+const blockStart = (m: Move & { block: Clip[] }) => Math.max(0, blockLead(m.block, m.clip) + m.dxUs);
+/** How early the picked main-track clips may go in so the picked clips that follow them stop at the start no sooner. */
+const blockFloor = (m: Move & { block: Clip[] }) => (m.group.length ? m.block[0].startUs - Math.min(...m.group.map((c) => c.startUs)) : 0);
+
+/**
+ * The edits that put the main-track clips `ids` together, in their order, before the main-track clip `before` (at the
+ * end without one), and move the clips `along` by the time the first of them moves, as the desktop does. Each move
+ * shortens the transition before it for the moment, so the transitions are set again once the clips are in place.
+ */
+function moveBlock(project: Project, ids: string[], before: string | null, along: string[]): EditCmd[] | null {
+  let order = mainClips(project);
+  const block = order.filter((c) => ids.includes(c.id));
+  const rest = order.filter((c) => !ids.includes(c.id));
+  const at = before === null ? rest.length : rest.findIndex((c) => c.id === before);
+  if (block.length === 0 || at < 0) return null;
+  const placed = [...rest.slice(0, at), ...block, ...rest.slice(at)];
+  const kept = placed.findIndex((c, i) => c.id !== order[i].id);
+  if (kept < 0) return null;
+  const shiftUs = rest.slice(0, at).reduce((t, c) => t + c.durationUs, 0) - block[0].startUs;
+  const cmds: EditCmd[] = [];
+  for (const clip of block.filter((c) => !placed.slice(0, kept).includes(c))) {
+    const startUs = before === null ? Math.max(...order.map((c) => c.startUs + c.durationUs)) : order.find((c) => c.id === before)!.startUs;
+    cmds.push({ type: 'moveClip', clipId: clip.id, trackId: MAIN_TRACK, startUs });
+    const next = order.filter((c) => c.id !== clip.id);
+    next.splice(before === null ? next.length : next.findIndex((c) => c.id === before), 0, clip);
+    let t = 0;
+    order = next.map((c) => ({ ...c, startUs: (t += c.durationUs) - c.durationUs }));
+  }
+  for (const c of order.slice(1)) if (c.transitionIn) cmds.push({ type: 'setTransition', clipId: c.id, transition: c.transitionIn });
+  if (along.length > 0 && shiftUs !== 0) cmds.push({ type: 'moveClips', clipIds: along, offsetUs: shiftUs });
+  return cmds;
+}
+
+/** The main-track clips `m` puts in, the slot they go in and the cut that marks it, or null when it does not go on the main track. */
+function mainDrop(project: Project, m: Move) {
+  const main = mainClips(project);
+  if (m.block) {
+    const block = { ...m, block: m.block };
+    return { ids: m.block.map((c) => c.id), ...mainSlot(main, m.block.map((c) => c.id), blockStart(block), blockFloor(block)) };
+  }
+  if (m.group.length || (m.target !== MAIN_TRACK && !(m.target === undefined && m.track.id === MAIN_TRACK))) return null;
+  return { ids: [m.clip.id], ...mainSlot(main, [m.clip.id], Math.max(0, m.clip.startUs + m.dxUs)) };
+}
+
+/** The edits a drop of `m` makes as one undo step, as the desktop's drag; null when nothing would change. */
+function moveCmds(project: Project, m: Move): EditCmd[] | null {
+  const startUs = Math.max(0, m.clip.startUs + m.dxUs);
+  const main = mainDrop(project, m);
+  if (m.block && main) return moveBlock(project, main.ids, main.others[main.at]?.id ?? null, m.group.map((c) => c.id));
+  if (m.group.length) {
+    if (startUs === m.clip.startUs) return null;
+    return [{ type: 'moveClips', clipIds: [m.clip.id, ...m.group.map((c) => c.id)], offsetUs: startUs - m.clip.startUs }];
+  }
+  if (m.target && typeof m.target === 'object')
+    return [{ type: 'moveClip', clipId: m.clip.id, trackId: m.target.below, startUs, newTrack: 'below' }];
+  const trackId = m.target === undefined ? m.track.id : m.target;
+  if (trackId === m.track.id && (main ? main.at === m.track.clips.findIndex((c) => c.id === m.clip.id) : startUs === m.clip.startUs)) return null;
+  return [{ type: 'moveClip', clipId: m.clip.id, trackId, startUs }];
+}
+
+/**
+ * The lifted clips following the finger over the lanes, the line they snap to, and an `accent` mark where they go in:
+ * a cut on the main track, or a bar where a new track opens.
+ */
+function MoveLayer({
+  project,
+  x,
+  rows,
+  laneGap,
+  thumbs,
+}: {
+  project: Project;
+  x: (us: number) => number;
+  rows: Map<string, LayoutRectangle>;
+  laneGap: number;
+  thumbs: string[];
+}) {
+  const m = useMove((s) => s.move);
+  if (!m) return null;
+  const startUs = Math.max(0, m.clip.startUs + m.dxUs);
+  const px = (us: number) => Math.max(4, (us / 1e6) * PX_PER_SECOND - 2);
+  const main = mainDrop(project, m);
+  const mainRow = rows.get(MAIN_TRACK);
+  const cutUs = main && (main.others[main.at]?.startUs ?? Math.max(0, ...main.others.map((c) => c.startUs + c.durationUs)));
+  const trackOf = (clip: Clip) => project.tracks.find((t) => t.clips.some((c) => c.id === clip.id)) ?? m.track;
+  const ghosts = m.block
+    ? m.block.map((clip, i) => ({ clip, startUs: blockStart({ ...m, block: m.block! }) + blockLength(m.block!.slice(0, i)), follow: false }))
+    : [{ clip: m.clip, startUs, follow: !m.group.length }];
+  ghosts.push(...m.group.map((clip) => ({ clip, startUs: clip.startUs + m.dxUs, follow: false })));
+  let bar: number | null = null;
+  if (m.target === null) {
+    const fits = displayTracks(project).filter((t) => t.kind === m.track.kind && isCaptionTrack(t) === isCaptionTrack(m.track));
+    const audio = m.track.kind === 'audio';
+    const edge = rows.get((audio ? fits.at(-1) : fits[0])?.id ?? '');
+    if (edge) bar = audio ? edge.y + edge.height - laneGap : edge.y - laneGap + 1;
+  } else if (m.target && typeof m.target === 'object') {
+    const upper = rows.get(m.target.below);
+    if (upper) bar = upper.y + upper.height - laneGap + 1;
+  }
+  return (
+    <View pointerEvents="none" style={StyleSheet.absoluteFill}>
+      {m.snapUs !== null && <View style={[styles.snapLine, { left: x(m.snapUs) }]} />}
+      {main && mainRow && cutUs !== null && (
+        <View style={[styles.slot, { left: x(cutUs) - 2, top: mainRow.y, height: mainRow.height - laneGap }]} />
+      )}
+      {bar !== null && <View style={[styles.newTrack, { left: x(startUs), width: px(m.clip.durationUs), top: bar }]} />}
+      {ghosts.map(({ clip, startUs, follow }) => {
+        const track = trackOf(clip);
+        const row = rows.get(track.id);
+        const kind = clipKind(track);
+        if (!row) return null;
+        return (
+          <View key={clip.id} style={[styles.floating, { top: row.y + (follow ? m.dy : 0), height: row.height - laneGap }]}>
+            <ClipView
+              clip={clip}
+              kind={kind}
+              project={project}
+              label={clipName(project, kind, clip)}
+              left={x(startUs)}
+              width={px(clip.durationUs)}
+              thumbs={kind === 'video' ? thumbs : []}
+              selected
+              handles={false}
+            />
+          </View>
+        );
+      })}
+    </View>
   );
 }
 
@@ -472,6 +866,11 @@ const styles = StyleSheet.create({
   clip: { position: 'absolute', top: 0, bottom: 0, overflow: 'hidden', flexDirection: 'row', alignItems: 'center', paddingHorizontal: 0 },
   selected: { borderColor: color.fg, borderTopWidth: 2, borderBottomWidth: 2, borderLeftWidth: 10, borderRightWidth: 10 },
   picked: { borderColor: color.fg, borderWidth: 2 },
+  lifted: { opacity: 0.35 },
+  floating: { position: 'absolute', left: 0, right: 0 },
+  snapLine: { position: 'absolute', top: 0, bottom: 0, width: 1, backgroundColor: color.accent },
+  slot: { position: 'absolute', width: 4, borderRadius: 2, backgroundColor: color.accent },
+  newTrack: { position: 'absolute', height: 3, borderRadius: 1.5, backgroundColor: color.accent },
   handle: { position: 'absolute', top: 0, bottom: 0, width: 10 },
   handleLeft: { backgroundColor: color.fg, borderTopLeftRadius: 5, borderBottomLeftRadius: 5 },
   handleRight: { backgroundColor: color.fg, borderTopRightRadius: 5, borderBottomRightRadius: 5 },

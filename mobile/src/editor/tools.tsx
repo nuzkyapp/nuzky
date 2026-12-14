@@ -8,8 +8,12 @@ import {
   Crop,
   Gauge,
   Layers,
+  Layers2,
+  PanelLeftClose,
+  PanelRightClose,
   Scissors,
   SlidersHorizontal,
+  Snowflake,
   Sparkles,
   Trash2,
   Type,
@@ -27,7 +31,7 @@ import { CaptionsTool } from './panels/Captions';
 import { CropPanel } from './panels/Crop';
 import { OVERLAY_ACTIONS, OVERLAY_TOOLS } from './panels/Overlay';
 import { SOUND_ACTIONS, SOUND_TOOLS } from './panels/Sound';
-import { EditTool } from './panels/Edit';
+import { EditTool, deleteSide, duplicate, freezable, freezeFrame } from './panels/Edit';
 import { SpeedPanel } from './panels/Speed';
 import { TranscriptTool } from './panels/Transcript';
 import { TransitionTool } from './panels/Transition';
@@ -103,17 +107,34 @@ export const ITEM_TOOLS: ItemTool[] = [
       await edit([{ type: 'splitClip', clipId: clip.id, atUs: playhead() }]);
     },
   },
+  {
+    id: 'deleteLeft',
+    label: 'Delete left',
+    Icon: PanelLeftClose,
+    kinds: ['video', 'overlay', 'audio', 'text', 'caption'],
+    run: ({ clip }, project) => deleteSide(project, 'left', clip),
+  },
+  {
+    id: 'deleteRight',
+    label: 'Delete right',
+    Icon: PanelRightClose,
+    kinds: ['video', 'overlay', 'audio', 'text', 'caption'],
+    run: ({ clip }, project) => deleteSide(project, 'right', clip),
+  },
   ...SOUND_ACTIONS,
   { id: 'speed', label: 'Speed', Icon: Gauge, kinds: ['video'], when: ({ clip }) => (media(clip)?.speed ?? 0) > 0, Panel: SpeedPanel },
   { id: 'volume', label: 'Volume', Icon: Volume2, kinds: ['video'], when: hasSound, Panel: VolumePanel },
   { id: 'crop', label: 'Crop', Icon: Crop, kinds: ['video'], Panel: CropPanel },
   {
-    id: 'duplicate',
-    label: 'Duplicate',
-    Icon: Copy,
-    kinds: ['video'],
-    run: ({ clip }) => edit([{ type: 'duplicateClip', clipId: clip.id }]),
+    id: 'freeze',
+    label: 'Freeze',
+    Icon: Snowflake,
+    kinds: ['video', 'overlay'],
+    when: ({ clip }, project) => freezable(project, clip),
+    run: ({ clip }, project) => freezeFrame(project, clip),
   },
+  { id: 'duplicate', label: 'Duplicate', Icon: Copy, kinds: ['video', 'overlay', 'audio', 'text', 'caption'], run: ({ clip }) => duplicate(clip) },
+  { id: 'layer', label: 'Duplicate as layer', Icon: Layers2, kinds: ['video', 'overlay'], run: ({ clip }) => duplicate(clip, true) },
   ...OVERLAY_ACTIONS,
   {
     id: 'delete',
@@ -131,7 +152,7 @@ export const ITEM_TOOLS: ItemTool[] = [
 /** The tools that come last in a kind's toolbar, in this order, so Delete stays where the design has it. */
 const LAST: Partial<Record<ClipKind, string[]>> = {
   video: ['delete', 'detach'],
-  overlay: ['delete', 'split'],
+  overlay: ['delete', 'split', 'deleteLeft', 'deleteRight'],
 };
 
 /** The selected item's tools, in place of the dock, with a chevron back to the dock. */
