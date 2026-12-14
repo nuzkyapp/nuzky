@@ -69,7 +69,15 @@ export default function Settings() {
         (speech?.models.find((m) => m.id === settings.speechModel)?.bytes ?? 0) +
           (settings.exactTiming ? (speech?.wordTiming.bytes ?? 0) : 0),
       )}`
-    : 'Download';
+    : 'Not downloaded';
+
+  const askFaces = () =>
+    cellular
+      ? downloadVision(true)
+      : Alert.alert('Download the face models?', `${megabytes(faces.total)}. Reframing uses them to keep faces in frame.`, [
+          { text: 'Cancel', style: 'cancel' },
+          { text: 'Download', isPreferred: true, onPress: () => downloadVision(cellular) },
+        ]);
 
   const stopFaces = () =>
     Alert.alert('Stop downloading the face models?', 'The download continues where it stopped when you start it again.', [
@@ -109,9 +117,11 @@ export default function Settings() {
           <Row
             Icon={ScanFace}
             label="Face models"
-            value={faces.ready ? megabytes(faces.total) : faces.running ? `${Math.round((100 * faces.done) / faces.total)} %` : 'Download'}
+            value={
+              faces.ready ? megabytes(faces.total) : faces.running ? `${Math.round((100 * faces.done) / faces.total)} %` : 'Not downloaded'
+            }
             disabled={!faces.ready && !faces.running && !online}
-            onPress={faces.ready ? undefined : faces.running ? stopFaces : () => downloadVision(cellular)}
+            onPress={faces.ready ? undefined : faces.running ? stopFaces : askFaces}
           />
           <Row Icon={HardDrive} label="Cache" value={cache === null ? '' : megabytes(cache)} onPress={clearCache} />
         </Group>
@@ -125,7 +135,7 @@ export default function Settings() {
         </Group>
         <Group>
           <Row Icon={Compass} label="Take the tour" onPress={tour} />
-          <Row Icon={Info} label="Version" value={version} />
+          <Row Icon={Info} label="Version" value={version.split('-')[0]} />
         </Group>
       </ScrollView>
       <VisionStopped />
