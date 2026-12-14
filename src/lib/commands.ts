@@ -261,7 +261,7 @@ export const COMMANDS: Command[] = [
     label: "Split screen",
     group: "Inspector",
     icon: Columns2,
-    terms: "side by side layout collage rozdělená obrazovka vedle sebe pod sebou koláž rozložení",
+    terms: "side by side picture in picture pip layout collage rozdělená obrazovka vedle sebe pod sebou obraz v obraze koláž rozložení",
     why: () => {
       const s = useEditor.getState();
       if (usePreview.getState().full) return FULL;
