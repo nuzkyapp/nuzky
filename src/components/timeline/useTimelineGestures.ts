@@ -127,9 +127,10 @@ export function dragResult(d: Drag, minUs: number): { startUs: number; durationU
   if (d.mode === "trimL") {
     // The left edge stops where the source starts, at this clip's speed.
     const lower = d.minLeftUs ?? (d.sourceInUs !== null ? Math.ceil(-d.sourceInUs / d.speed) : -clip.startUs);
-    const floor = d.floorUs - clip.startUs;
-    const delta = Math.min(Math.max(d.dxUs, lower, floor), clip.durationUs - minUs);
-    const shift = d.floorUs > 0 && delta === floor ? Math.ceil(delta * d.speed) : Math.round(delta * d.speed);
+    const delta = Math.min(Math.max(d.dxUs, lower, d.floorUs - clip.startUs), clip.durationUs - minUs);
+    const speed = Math.fround(d.speed);
+    const rounded = Math.round(delta * speed);
+    const shift = d.floorUs > 0 && clip.startUs + roundAway(rounded / speed) < d.floorUs ? Math.ceil(delta * speed) : rounded;
     const sourceInUs = d.sourceInUs !== null ? Math.max(0, d.sourceInUs + shift) : undefined;
     return { startUs: clip.startUs + delta, durationUs: clip.durationUs - delta, sourceInUs };
   }

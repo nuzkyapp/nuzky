@@ -561,15 +561,14 @@ export function Timeline({ height }: { height: number }) {
     scroller.current?.querySelector<HTMLElement>(`[data-clip-id="${next.id}"]`)?.focus({ preventScroll: true });
   }, [project, select]);
 
-  const placed = useRef(project);
+  const placed = useRef({ project, selection });
   useLayoutEffect(() => {
-    const before = placed.current;
-    placed.current = project;
+    const { project: prev, selection: prevSelection } = placed.current;
+    placed.current = { project, selection };
     const el = scroller.current;
-    if (!el || !before || !project || before === project || agentHeld || useEditor.getState().aiRun) return;
+    if (!el || !prev || !project || prev === project || agentHeld || useEditor.getState().aiRun) return;
     const trackOf = (p: Project, id: string) => findClip(p, id)?.track.id;
-    const placedIds = snap0?.select.length ? snap0.select : useEditor.getState().selection;
-    const id = placedIds.find((id) => trackOf(project, id) && trackOf(project, id) !== trackOf(before, id));
+    const id = [...(snap0?.select ?? []), ...prevSelection, ...selection].find((id) => trackOf(project, id) && trackOf(project, id) !== trackOf(prev, id));
     const clip = id && el.querySelector<HTMLElement>(`[data-clip-id="${id}"]`);
     if (!clip) return;
     const view = el.getBoundingClientRect();
@@ -577,7 +576,7 @@ export function Timeline({ height }: { height: number }) {
     const [top, bottom] = [view.top + lanesTopNow.current, view.top + el.clientHeight];
     if (r.top < top) el.scrollTop -= top - r.top;
     else if (r.bottom > bottom) el.scrollTop += r.bottom - bottom;
-  }, [project, snap0, agentHeld]);
+  }, [project, snap0, agentHeld, selection]);
 
   // A preview can take the focused clip off screen for a moment; when it ends, the clip gets focus back.
   useEffect(() => {
