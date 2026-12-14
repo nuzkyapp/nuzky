@@ -2,6 +2,7 @@ import { Fragment, createContext, useContext, useEffect, useLayoutEffect, useMem
 import {
   AlertCircle,
   AlertTriangle,
+  ArrowDown,
   ArrowLeft,
   ArrowUp,
   Captions,
@@ -332,6 +333,8 @@ const STEP_ICON: Record<Step["status"], ReactNode> = {
   interrupted: <CircleStop size={14} className="text-muted" />,
 };
 
+const STEP_ROW = "grid min-h-[24px] grid-cols-[18px_auto_minmax(0,1fr)] items-center gap-x-1.5";
+
 function grouped(steps: Step[]): (Step & { times: number })[] {
   const rows: (Step & { times: number })[] = [];
   for (const s of steps) {
@@ -359,9 +362,9 @@ function Steps({ steps, collapsed }: { steps: Step[]; collapsed: boolean }) {
       </button>
     );
   return (
-    <ol className="flex flex-col border-y border-white/[.06] py-1.5" aria-label="Steps">
+    <ol className="flex flex-col" aria-label="Steps">
       {rows.map((s) => (
-        <li key={s.id} className="grid min-h-[26px] grid-cols-[18px_auto_minmax(0,1fr)] items-center gap-x-1.5 text-[12px]">
+        <li key={s.id} className={`${STEP_ROW} text-[12px]`}>
           {STEP_ICON[s.status]}
           <span className={s.status === "running" ? "text-fg" : "text-fg/80"}>{s.title}</span>
           <span className="tabular truncate text-right text-muted" title={s.detail ?? undefined}>
@@ -428,7 +431,9 @@ function ChangeRow({ change, undone, past }: { change: RunChange; undone: boolea
         title={go ? "Show it on the timeline" : undefined}
         className={`flex w-full items-start gap-2 rounded-md py-1 pl-[30px] pr-1.5 text-left text-[12px] leading-[17px] enabled:hover:bg-white/[.06] disabled:cursor-default ${undone ? "text-fg/45" : "text-fg/90"}`}
       >
-        <span className="flex-1">{change.text}</span>
+        <span className="flex-1">
+          {change.text.split(/(\d[\d.,]* (?:ms|s|dB)\b)/).map((part, i) => (i % 2 ? <span key={i} className="whitespace-nowrap">{part}</span> : part))}
+        </span>
         {/* A time says where a change is; one at the very start says nothing the list does not. */}
         {change.atUs !== null && change.atUs >= 500_000 && <span className="tabular shrink-0 text-muted">{formatLength(change.atUs)}</span>}
       </button>
@@ -756,7 +761,7 @@ function CopyButton({ text, label, className = "" }: { text: string; label: stri
 
 function UserMessage({ text, context, attachments }: { text: string; context: string | null; attachments?: Attachment[] }) {
   return (
-    <div className="group flex max-w-[88%] flex-col items-end gap-1 self-end">
+    <div className="group mb-1 mt-3 flex max-w-[88%] flex-col items-end gap-1 self-end">
       {attachments?.length ? <Attached attachments={attachments} /> : null}
       {text && (
         <div className="flex max-w-full items-end gap-1">
@@ -769,7 +774,7 @@ function UserMessage({ text, context, attachments }: { text: string; context: st
   );
 }
 
-function Item({ item, index, collapsed, past, last }: { item: ChatItem; index: number; collapsed: boolean; past: boolean; last: boolean }) {
+function Item({ item, index, collapsed, past, last, turnReply }: { item: ChatItem; index: number; collapsed: boolean; past: boolean; last: boolean; turnReply?: string }) {
   switch (item.kind) {
     case "user":
       return <UserMessage text={item.text} context={item.context} attachments={item.attachments} />;
@@ -779,13 +784,18 @@ function Item({ item, index, collapsed, past, last }: { item: ChatItem; index: n
           <div className="max-w-full select-text break-words leading-[20px] text-fg/90">
             <Markdown text={item.text} />
           </div>
-          <CopyButton text={item.text} label="Copy reply" className="-ml-1" />
+          {turnReply !== undefined && <CopyButton text={turnReply} label="Copy reply" className="-ml-1" />}
         </div>
       );
     case "steps":
       return <Steps steps={item.steps} collapsed={collapsed} />;
     case "options":
-      return <Options item={item} past={past} />;
+      return (
+        <div className="group flex flex-col gap-0.5">
+          <Options item={item} past={past} />
+          {turnReply !== undefined && <CopyButton text={turnReply} label="Copy reply" className="-ml-1 self-start" />}
+        </div>
+      );
     case "run":
       return <RunCard item={item} index={index} past={past} />;
     case "stopped":
@@ -918,12 +928,41 @@ function Conversation() {
     window.addEventListener("pointerdown", dropChatSelection, true);
     return () => window.removeEventListener("pointerdown", dropChatSelection, true);
   }, []);
-  // Follows new content while the user is at the bottom; scrolling up to read stops that.
+  const [scrolledUp, setScrolledUp] = useState(false);
   useLayoutEffect(() => {
     const el = scroller.current;
     if (el && pinned.current) el.scrollTop = el.scrollHeight;
-  }, [items, visionQuestion, sceneQuestion]);
+  }, [items, visionQuestion, sceneQuestion, working]);
+  useEffect(() => {
+    const el = scroller.current;
+    if (!el) return;
+    const keepBottom = new ResizeObserver(() => {
+      if (pinned.current) el.scrollTop = el.scrollHeight;
+    });
+    keepBottom.observe(el);
+    return () => keepBottom.disconnect();
+  }, []);
+  const toLatest = () => {
+    const el = scroller.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  };
   const lastUser = items.map((i) => i.kind).lastIndexOf("user");
+  const turnReplies = new Map<number, string>();
+  let turn: string[] = [];
+  let copyAt = -1;
+  const endTurn = () => {
+    if (copyAt >= 0) turnReplies.set(copyAt, turn.join("\n\n"));
+    turn = [];
+    copyAt = -1;
+  };
+  items.forEach((item, i) => {
+    if (item.kind === "user") endTurn();
+    else if (item.kind === "agent") {
+      turn.push(item.text);
+      copyAt = i;
+    } else if (item.kind === "options" && copyAt === i - 1) copyAt = i;
+  });
+  endTurn();
   // A reopened chat says when it was, and when today's part of it starts.
   const sentAt = (from: number) => {
     const user = items.slice(from).find((i) => i.kind === "user");
@@ -937,30 +976,56 @@ function Conversation() {
     if (later !== null) lines.set(pastCount, later);
   }
   return (
-    <div
-      ref={scroller}
-      onScroll={(e) => {
-        const el = e.currentTarget;
-        pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
-      }}
-      className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-3.5 pb-2 pt-3.5 text-[13px]"
-    >
-      {items.length === 0 ? <Empty /> : <div className="mt-auto" />}
-      {items.map((item, i) => (
-        <Fragment key={i}>
-          {lines.has(i) && (
-            <Separator>
-              <span className="tabular">{dayAndTime(lines.get(i)!)}</span>
-            </Separator>
-          )}
-          {/* The tour's scripted turn stays after the tour, under the real agent's name, so it says no AI wrote it. */}
-          {demoItems && i === 0 && <Separator>Tour demo · no AI ran</Separator>}
-          {/* Steps fold away once the agent has answered after them. */}
-          <Item item={item} index={i} last={i === items.length - 1} past={pastCount !== null && i < pastCount} collapsed={item.kind === "steps" && (i < lastUser || (!working && items.slice(i + 1).some((x) => x.kind === "agent")))} />
-        </Fragment>
-      ))}
-      {project && <ModelsQuestion kind="vision" />}
-      {project && <ModelsQuestion kind="scene" />}
+    <div className="relative flex min-h-0 flex-1 flex-col">
+      <div
+        ref={scroller}
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+          setScrolledUp(!pinned.current);
+        }}
+        className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-3.5 pb-2 pt-3.5 text-[13px]"
+      >
+        {items.length === 0 ? <Empty /> : <div className="mt-auto" />}
+        {items.map((item, i) => (
+          <Fragment key={i}>
+            {lines.has(i) && (
+              <Separator>
+                <span className="tabular">{dayAndTime(lines.get(i)!)}</span>
+              </Separator>
+            )}
+            {demoItems && i === 0 && <Separator>Tour demo · no AI ran</Separator>}
+            <Item item={item} index={i} last={i === items.length - 1} past={pastCount !== null && i < pastCount} turnReply={turnReplies.get(i)} collapsed={item.kind === "steps" && (i < lastUser || (!working && items.slice(i + 1).some((x) => x.kind === "agent")))} />
+          </Fragment>
+        ))}
+        {working && <WorkingRow />}
+        {project && <ModelsQuestion kind="vision" />}
+        {project && <ModelsQuestion kind="scene" />}
+      </div>
+      {scrolledUp && (
+        <button
+          type="button"
+          aria-label="Go to the latest message"
+          title="Go to the latest message"
+          onClick={toLatest}
+          className="absolute bottom-2 left-1/2 flex h-7 w-7 -translate-x-1/2 items-center justify-center rounded-full bg-raised text-fg shadow-[inset_0_0_0_1px_rgb(255_255_255/.1),0_4px_12px_rgb(0_0_0/.4)] transition-colors duration-[120ms] hover:bg-[#35353a]"
+        >
+          <ArrowDown size={15} />
+        </button>
+      )}
+    </div>
+  );
+}
+
+function WorkingRow() {
+  const stopping = useAgent((s) => s.status === "stopping");
+  return (
+    <div className={`${STEP_ROW} text-[12px]`}>
+      <Loader2 size={14} className="animate-spin text-accent" />
+      <span role="status" className="text-fg">
+        {stopping ? "Stopping…" : "Working"}
+      </span>
+      <span className="tabular text-right text-muted">{!stopping && <Elapsed />}</span>
     </div>
   );
 }
@@ -1267,28 +1332,15 @@ function Composer() {
             {frame && pictures && "Frame"}
           </IconButton>
           )}
-          {/* Hidden while the agent answers, so its progress and the reasons have the row. */}
           {(plan || installed) && !working && !demo && <ModelMenu />}
           <span className="flex-1" />
-          {!working && why && (
+          {why && (
             <span className="min-w-0 truncate text-[12px] text-fg/85" role="status">
               {why}
             </span>
           )}
           {working ? (
             <>
-              <span className="tabular flex min-w-0 items-center gap-1.5 text-[12px] text-muted" role="status">
-                <Loader2 size={13} className="shrink-0 animate-spin text-accent" />
-                {why ? (
-                  <span className="truncate text-fg/85">{why}</span>
-                ) : status === "stopping" ? (
-                  "Stopping…"
-                ) : (
-                  <>
-                    Working · <Elapsed />
-                  </>
-                )}
-              </span>
               <Button className="h-7 px-2.5 text-[12px]" disabled={status === "stopping"} title="Stop the agent. What it did so far stays, and Undo takes it back." onClick={() => (demo ? stopDemo() : void stop())}>
                 <CircleStop size={13} /> Stop
               </Button>
@@ -1348,7 +1400,7 @@ function ModelMenu() {
               <span aria-hidden className="text-subtle">
                 ·
               </span>
-              <span className="shrink-0">{effortLabel(effort)}</span>
+              <span className="shrink-0">{EFFORTS[effort]?.short ?? effortLabel(effort)}</span>
             </>
           )}
           <ChevronDown size={13} className="shrink-0 text-muted" />
