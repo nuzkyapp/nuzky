@@ -239,7 +239,7 @@ export function Timeline({ project, thumbs, bottomInset, compact, onSeek, onScru
     });
   }, []);
 
-  const layout = tracks.map((t) => t.id).join();
+  const layout = `${tracks.map((t) => t.id).join()} ${bottomInset}`;
   /** With more tracks than fit, the timeline opens with the main track in the middle of what shows above the dock. */
   const centerMain = () => {
     const main = rows.current.get(MAIN_TRACK);

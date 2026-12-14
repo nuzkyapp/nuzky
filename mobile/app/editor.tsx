@@ -17,7 +17,7 @@ import { useCaptionsAfterDownload } from '../src/editor/panels/Captions';
 import { PickBar } from '../src/editor/panels/Edit';
 import type { Project } from '../src/types';
 import type { Asset as MediaAsset, ThumbnailFormat } from '../../src/lib/types';
-import { mainClips, openPanel, projectDuration, select, selected, useEditor } from '../src/editor/state';
+import { coverBottom, mainClips, openPanel, projectDuration, select, selected, useEditor } from '../src/editor/state';
 import { Timeline } from '../src/editor/Timeline';
 import { PhotosNotice, keep } from '../src/editor/panels/Media';
 import { LayerGestures } from '../src/editor/panels/Transform';
@@ -80,6 +80,7 @@ export default function Editor() {
   const thumbsJob = useEngine(latestJob('thumbs'));
   const exportJob = useEngine(latestJob('export'));
   const panel = useEditor((s) => s.panel);
+  const covered = useEditor((s) => s.covered);
   const selection = useEditor((s) => s.selection);
   const picking = useEditor((s) => s.picked !== null);
   const full = DOCK_TOOLS.some((t) => t.id === panel && t.full);
@@ -281,7 +282,7 @@ export default function Editor() {
       project={project}
       thumbs={thumbs}
       compact={sideways}
-      bottomInset={liquidGlass && !sideways ? DOCK_ROOM + insets.bottom : 0}
+      bottomInset={liquidGlass && !sideways ? covered || DOCK_ROOM + insets.bottom : 0}
       onScrubbing={(on) => {
         useEngine.setState({ scrubbing: on });
         if (on && playing) call('pause');
@@ -384,9 +385,11 @@ export default function Editor() {
                 height:
                   panel === 'ai'
                     ? window.height - aiHeight - (liquidGlass ? 16 : 0)
-                    : panel || wide
-                      ? (full ? 350 : panel ? 300 : 340) + insets.top - 62
-                      : window.height - insets.bottom - DOCK_ROOM - TIMELINE_UNDER_TALL_VIDEO,
+                    : (panel || item) && covered && !full
+                      ? Math.max(260, window.height - covered - TIMELINE_UNDER_TALL_VIDEO)
+                      : panel || wide
+                        ? (full ? 350 : panel ? 300 : 340) + insets.top - 62
+                        : window.height - insets.bottom - DOCK_ROOM - TIMELINE_UNDER_TALL_VIDEO,
               },
             ]}>
             <Preview ambient style={StyleSheet.absoluteFill} />
@@ -571,6 +574,7 @@ function Bottom({
     const tool = ITEM_TOOLS.find((t) => t.id === panel && t.Panel);
     return (
       <View
+        onLayout={coverBottom(liquidGlass ? dockBottom : 0)}
         style={liquidGlass ? [styles.floatingPanel, { bottom: dockBottom }] : { paddingBottom: safeBottom, backgroundColor: color.panel }}>
         {tool?.Panel && <tool.Panel project={project} item={item} />}
         <Bar floating={liquidGlass}>
@@ -583,6 +587,7 @@ function Bottom({
   if (tool?.Panel) return <tool.Panel project={project} />;
   return (
     <View
+      onLayout={coverBottom(liquidGlass ? dockBottom : 0)}
       style={liquidGlass ? [styles.floatingPanel, { bottom: dockBottom }] : { paddingBottom: safeBottom, backgroundColor: color.panel }}>
       <Bar floating={liquidGlass}>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.dockItems}>

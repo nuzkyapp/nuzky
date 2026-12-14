@@ -1,5 +1,5 @@
 import { createContext, useContext } from 'react';
-import { useWindowDimensions } from 'react-native';
+import { useWindowDimensions, type LayoutChangeEvent } from 'react-native';
 import { create } from 'zustand';
 
 import { useEngine } from '../engine';
@@ -27,6 +27,8 @@ export type Item = { track: Track; clip: Clip; kind: ClipKind };
 type EditorState = {
   /** The dock tool whose panel is open, or the item tool open over the item toolbar. */
   panel: string | null;
+  /** How much of the screen's bottom the open panel, toolbar or dock covers, in points; 0 before it is measured. */
+  covered: number;
   selection: Selection | null;
   /** The main-track clip whose cut before it is selected, to choose its transition. */
   cut: string | null;
@@ -36,10 +38,14 @@ type EditorState = {
   marked: string | null;
 };
 
-export const useEditor = create<EditorState>(() => ({ panel: null, selection: null, cut: null, picked: null, marked: null }));
+export const useEditor = create<EditorState>(() => ({ covered: 0, panel: null, selection: null, cut: null, picked: null, marked: null }));
 
 /** The panel a selected text opens with: its words with the keyboard up, font, style and the rest. */
 export const TEXT_EDIT = 'textEdit';
+
+/** Reports the height of what sits over the screen's bottom, `offset` above it. */
+export const coverBottom = (offset: number) => (e: LayoutChangeEvent) =>
+  useEditor.setState({ covered: Math.round(e.nativeEvent.layout.height + offset) });
 
 export const openPanel = (panel: string | null) => useEditor.setState(panel ? { panel } : { panel, cut: null });
 

@@ -6,7 +6,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Glass } from '../Glass';
 import { color, font, liquidGlass } from '../theme';
 import { Slider } from './panels/Slider';
-import { openPanel, useEditorWidth } from './state';
+import { coverBottom, openPanel, useEditorWidth } from './state';
 
 /** A tool's panel: floating glass on iOS 26, a solid sheet elsewhere. It takes the dock's place, or with `above` sits
  * over the selected item's toolbar. */
@@ -15,13 +15,26 @@ export function PanelFrame({ children, gap = 12, above }: { children: ReactNode;
   const width = useEditorWidth();
   const content = <View style={[styles.content, { gap }, liquidGlass && { width: width - 24 }]}>{children}</View>;
   if (liquidGlass) {
+    if (above)
+      return (
+        <Glass radius={28} fill style={styles.above}>
+          {content}
+        </Glass>
+      );
+    const bottom = Math.max(insets.bottom - 8, 12);
     return (
-      <Glass radius={28} fill style={above ? styles.above : [styles.floating, { bottom: Math.max(insets.bottom - 8, 12) }]}>
-        {content}
-      </Glass>
+      <View style={[styles.floating, { bottom }]} onLayout={coverBottom(bottom)}>
+        <Glass radius={28} fill style={styles.above}>
+          {content}
+        </Glass>
+      </View>
     );
   }
-  return <View style={[styles.solid, !above && { paddingBottom: insets.bottom }]}>{content}</View>;
+  return (
+    <View style={[styles.solid, !above && { paddingBottom: insets.bottom }]} onLayout={above ? undefined : coverBottom(0)}>
+      {content}
+    </View>
+  );
 }
 
 /** The panel's title, its detail in muted, what the panel adds on the right, and the white round check that closes it. */
