@@ -1,6 +1,6 @@
 import { Check, ChevronDown, Pause, PenLine, Scissors, Sparkles, type LucideIcon } from 'lucide-react-native';
 import { useEffect, useState } from 'react';
-import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { prompt, showActionSheet } from '../../ActionSheet';
 import { acceptSnapshot, call, message, useEngine } from '../../engine';
