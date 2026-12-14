@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{PoisonError, RwLock, RwLockReadGuard};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
@@ -334,10 +335,17 @@ fn unpack(zip: &Path, sha256: &str, dir: &Path, cancel: &AtomicBool) -> Result<(
             "YTDLP_CORRUPT: yt-dlp did not unpack. Try again."
         );
         std::fs::write(part.join(".sha256"), sha256)?;
-        nuzky_session::jobs::check_cancel(cancel)?;
+        let swapping = loop {
+            nuzky_session::jobs::check_cancel(cancel)?;
+            if let Ok(swapping) = RUNNING.try_write() {
+                break swapping;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        };
         let old = tools.join(format!(".nuzky-old-{}", new_id()));
         std::fs::rename(dir, &old).ok();
         std::fs::rename(&part, dir)?;
+        drop(swapping);
         std::fs::remove_dir_all(old).ok();
         Ok(())
     })();
@@ -370,6 +378,14 @@ fn refresh() {
             log::warn!("Updating yt-dlp failed: {error:#}");
         }
     });
+}
+
+/// Held while a yt-dlp runs: the macOS build reads its own files while it runs, so it fails when its folder
+/// is swapped for a newer version under it.
+static RUNNING: RwLock<()> = RwLock::new(());
+
+fn running() -> RwLockReadGuard<'static, ()> {
+    RUNNING.read().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn command(format: &str, args: &[&str]) -> Result<Command> {
@@ -499,6 +515,7 @@ pub struct Video {
 /// minute. `cancel` stops yt-dlp within 50 ms.
 pub fn video(id: &str, format: &str, max_bytes: u64, cancel: &AtomicBool) -> Result<Video> {
     ensure!(valid_id(id), "INVALID_LINK: {id:?} is not a YouTube video id");
+    let _running = running();
     let mut child = command(format, &["--skip-download", "--dump-single-json", "--no-warnings", "--", &watch_url(id)])?
         .spawn()
         .map_err(|e| anyhow!("YTDLP_FAILED: yt-dlp could not start ({e})"))?;
@@ -588,6 +605,7 @@ fn download_from(
     let result = (|| {
         // yt-dlp reads -o as a template, where % starts a field.
         let output = part.to_str().context("The cache folder's name is not valid text")?.replace('%', "%%");
+        let _running = running();
         let mut child = command(
             format,
             &[
