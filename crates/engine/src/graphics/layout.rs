@@ -1088,15 +1088,13 @@ fn build(
                         let fw = flags[i].0.then_some(inner_w);
                         let fh = flags[i].1.then_some(inner_h);
                         let node = build(ctx, child_specs[i], cpath(i), depth + 1, inner_w, fw, fh, inherit_for(i))?;
-                        // A picture that fills one side takes the other from its proportions, and the group holds it:
-                        // a clipped card around it would otherwise be empty.
-                        if matches!(node.content, Content::Image(_)) {
-                            if outer_h.is_none() && !flags[i].1 {
-                                inner_h = inner_h.max(node.h);
-                            }
-                            if outer_w.is_none() && !flags[i].0 {
-                                inner_w = inner_w.max(node.w);
-                            }
+                        // What fills one side has a size of its own on the other, as a picture's follows its proportions,
+                        // and the group holds it: a clipped card around a picture would otherwise be empty.
+                        if outer_h.is_none() && !flags[i].1 {
+                            inner_h = inner_h.max(node.h);
+                        }
+                        if outer_w.is_none() && !flags[i].0 {
+                            inner_w = inner_w.max(node.w);
                         }
                         built[i] = Some(node);
                     }
