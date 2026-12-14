@@ -6,11 +6,22 @@ The shell is Expo with `expo-router` and `@expo/ui`, so the tab bar, bars, the d
 
 On iOS, plugins are compiled out (QuickJS does not build there), and the app starts no MCP server, command-line agents, yt-dlp, updates or Edit from your phone. FFmpeg for iOS is LGPL only, without x264 or x265; export encodes with VideoToolbox.
 
-AI is ChatGPT on the user's plan, as in the desktop's AI panel: `crates/mobile/src/ai.rs` signs in with `crates/chatgpt` and runs the turn in the engine with Nuzky's tools, minus plugins and YouTube. OpenAI's sign-in page opens inside the app (`SignIn` in `NuzkyEngineModule.swift`), so the engine's listener on 127.0.0.1 gets the redirect; the tokens stay in the iOS Keychain and never reach JavaScript.
+AI is Claude on the user's own Anthropic API key or ChatGPT on the user's plan. Claude runs in the engine as `crates/agent/src/anthropic.rs` (the Messages API with Nuzky's tools, Anthropic's web search and prompt caching); the key goes from the Claude sheet to the engine once, is checked against the model list and kept in the keychain (on Android, a file only the app reads, left out of backups). ChatGPT works as in the desktop's AI panel: `crates/mobile/src/ai.rs` signs in with `crates/chatgpt` and runs the turn in the engine with Nuzky's tools, minus plugins and YouTube. OpenAI's sign-in page opens inside the app (`SignIn` in `NuzkyEngineModule.swift`), so the engine's listener on 127.0.0.1 gets the redirect; the tokens stay in the iOS Keychain and never reach JavaScript.
 
 The face and person models (Reframe in Format, AI picks and the person's mask in the cover editor) run with ONNX Runtime as on the desktop. Microsoft's build for iOS is a static library, so here it is linked into the engine instead of opened at run time: `scripts/fetch-onnxruntime.mjs ios` takes it from the same pinned package as the desktop's library, and `scripts/ios/build-engine.sh` puts it in `NuzkyEngine.xcframework` and its licence and notices in the app's `licenses/onnxruntime/`. The models download from the desktop's pinned sources (`crates/mobile/src/vision.rs`), each feature getting what it lacks before it runs.
 
 iOS moves an app's folder when the app is updated or installed again. Projects name their media by full path, so the engine points a project at the current folder when it lists or opens it (`relocate` in `crates/mobile/src/work.rs`).
+
+## How the editor behaves
+
+The phone edits as the desktop does, through the same `EditCmd`s, each gesture or action one undo step, and blocked with its reason while the AI edits.
+
+- Timeline: the main track opens in view above the dock and a selected clip's track scrolls into view above an open panel. A long press lifts a clip; dragging moves it in time, onto another track or a new one, and reorders the main track, snapping to cuts and the playhead with a tick. Select clips moves or deletes several at once.
+- Preview: the selected clip moves with one finger and scales and turns with two, snapping to the centre and edges. With keyframes, a gesture edits the keyframe at the playhead or adds one there; Keyframes adds, removes and steps between them. Zoom punches in from the playhead to the end of the sentence, and lists the suggested zooms to choose from before they apply.
+- Clip tools keep one order for every kind of clip (its own tools first, then Split, Delete left, Delete right, Duplicate, Delete); blue marks the open panel, a dot a setting that is on.
+- Transcript: a long press on a word corrects it, in the captions that show it too; Remove retakes and pauses cuts both in one step. Captions set their words per caption, font, colours, outline, box and highlight, and one caption's words can be edited.
+- Fonts: a project from the computer may use fonts the phone lacks. The text and caption font lists end with Add font, which takes an OTF or TTF file from Files into `fonts/` in the data folder; the engine draws it from then on, and a missing family is named above the list.
+- Missing media: a project whose file is gone shows Media missing on its card and the missing clips in the editor, with Find video; Not now keeps editing, and export asks first.
 
 ## Layout
 
