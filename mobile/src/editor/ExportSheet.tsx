@@ -1,4 +1,5 @@
-import { Camera, Music2, Share, X, SquarePlay } from 'lucide-react-native';
+import { Camera, MessageCircle, Music2, Share, X, SquarePlay } from 'lucide-react-native';
+import { useRef } from 'react';
 import { Image, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -52,6 +53,8 @@ export function ExportSheet(p: Props) {
   const megabytes = Math.round(((w * h * p.fps * 0.15 + 192_000) * (p.durationUs / 1e6)) / 8 / 1_048_576);
   const running = (p.job && !p.job.done) || p.saving ? (p.job ?? { id: '', kind: 'export' }) : null;
   const percent = p.saving ? 100 : Math.round((running?.progress ?? 0) * 100);
+  const left = useTimeLeft(running?.id ?? null, running?.progress ?? 0);
+  const width = Math.min(window.width - (liquidGlass ? 16 : 0), 440);
   const segments = (items: { label: string; value: number }[], value: number, choose: (v: number) => void) => (
     <View style={[styles.segments, running && { opacity: 0.5 }]}>
       {items.map((item) => (
@@ -67,7 +70,7 @@ export function ExportSheet(p: Props) {
   );
 
   const content = (
-    <View style={[styles.sheet, { paddingBottom: p.bottom }]}>
+    <View style={[styles.sheet, { width, paddingBottom: p.bottom }]}>
       <View style={styles.grabber} />
       <View style={styles.previewRow}>
         {p.thumb ? <Image source={{ uri: p.thumb }} style={[styles.thumb, thumbSize]} /> : <View style={[styles.thumb, thumbSize]} />}
@@ -79,7 +82,7 @@ export function ExportSheet(p: Props) {
             {time(p.durationUs)} · {format(p.project)}
           </Text>
         </View>
-        <Pressable accessibilityLabel="Close" disabled={!!running} onPress={p.onClose} style={[styles.close, running && { opacity: 0.4 }]}>
+        <Pressable accessibilityRole="button" accessibilityLabel="Close" hitSlop={6} disabled={!!running} onPress={p.onClose} style={[styles.close, running && { opacity: 0.4 }]}>
           <X size={16} color={color.fg} />
         </Pressable>
       </View>
@@ -99,15 +102,12 @@ export function ExportSheet(p: Props) {
           p.onFps,
         )}
       </View>
-      <View style={[styles.estimate, running && { opacity: 0.5 }]}>
-        <Text style={styles.estimateLabel}>High quality</Text>
-        <Text style={styles.estimateValue}>About {megabytes} MB</Text>
-      </View>
+      <Text style={[styles.estimate, running && { opacity: 0.5 }]}>About {megabytes} MB</Text>
       {running ? (
         <View style={styles.progressRow}>
           <View style={styles.progress}>
             <View style={[styles.progressFill, { width: `${percent}%` }]} />
-            <Text style={styles.progressLabel}>Saving to Photos</Text>
+            <Text style={styles.progressLabel}>{p.saving ? 'Saving to Photos' : left ? `Exporting · ${left}` : 'Exporting'}</Text>
             <Text style={[styles.progressLabel, { fontFamily: font.bold }]}>{percent}%</Text>
           </View>
           <Pressable disabled={p.saving || !running.id} onPress={p.onCancel} style={styles.cancel}>
@@ -123,7 +123,13 @@ export function ExportSheet(p: Props) {
       <View style={[styles.targets, running && { opacity: 0.4 }]} pointerEvents={running ? 'none' : 'auto'}>
         <Tile icon={<Music2 size={22} color="#fff" />} fill="#000" label="TikTok" onPress={() => p.onExport('tiktok')} />
         <Tile icon={<Camera size={22} color="#fff" />} fill="#c13584" label="Instagram" onPress={() => p.onExport('instagram')} />
-        <Tile icon={<SquarePlay size={22} color="#fff" />} fill="#e62117" label="YouTube Shorts" onPress={() => p.onExport('shorts')} />
+        <Tile icon={<SquarePlay size={22} color="#fff" />} fill="#ff0033" label="Shorts" onPress={() => p.onExport('shorts')} />
+        <Tile
+          icon={<MessageCircle size={22} color="#fff" fill="#fff" />}
+          fill={color.ok}
+          label="Messages"
+          onPress={() => p.onExport('messages')}
+        />
         <Tile icon={<Share size={22} color="#fff" />} fill={color.raised} label="More" onPress={() => p.onExport('more')} />
       </View>
     </View>
@@ -143,6 +149,16 @@ export function ExportSheet(p: Props) {
       )}
     </View>
   );
+}
+
+/** How long the job `id` still takes at the pace it has kept so far, once that pace says something. */
+function useTimeLeft(id: string | null, progress: number): string | null {
+  const started = useRef<{ id: string | null; at: number }>({ id: null, at: 0 });
+  if (started.current.id !== id) started.current = { id, at: Date.now() };
+  const elapsed = (Date.now() - started.current.at) / 1000;
+  if (!id || progress < 0.03 || elapsed < 3) return null;
+  const seconds = (elapsed * (1 - progress)) / progress;
+  return seconds < 60 ? `about ${Math.max(5, Math.round(seconds / 5) * 5)} s left` : `about ${Math.round(seconds / 60)} min left`;
 }
 
 function Tile({ icon, fill, label, onPress }: { icon: React.ReactNode; fill: string; label: string; onPress: () => void }) {
@@ -193,9 +209,7 @@ const styles = StyleSheet.create({
   segment: { flex: 1, flexBasis: 0, borderRadius: 9, alignItems: 'center', justifyContent: 'center' },
   segmentLabel: { color: color.muted, fontFamily: font.medium, fontSize: 13 },
   segmentOn: { color: color.fg, fontFamily: font.semibold },
-  estimate: { flexDirection: 'row', justifyContent: 'space-between' },
-  estimateLabel: { color: color.fg, fontFamily: font.regular, fontSize: 14 },
-  estimateValue: { color: color.muted, fontFamily: font.regular, fontSize: 14 },
+  estimate: { marginTop: -8, color: color.muted, fontFamily: font.regular, fontSize: 13 },
   progressRow: { flexDirection: 'row', gap: 10 },
   progress: {
     flex: 1,
@@ -214,7 +228,7 @@ const styles = StyleSheet.create({
   save: { height: 52, borderRadius: 26, backgroundColor: color.accentStrong, alignItems: 'center', justifyContent: 'center' },
   error: { color: color.danger, fontFamily: font.regular, fontSize: 12 },
   targets: { flexDirection: 'row', justifyContent: 'space-around' },
-  target: { minWidth: 76, alignItems: 'center', gap: 6 },
+  target: { minWidth: 64, alignItems: 'center', gap: 6 },
   targetIcon: {
     width: 52,
     height: 52,
