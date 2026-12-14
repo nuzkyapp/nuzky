@@ -10,6 +10,7 @@ use anyhow::{Result, bail};
 
 use crate::color::{self, Lut3d};
 use crate::effects::{max_animation_scale, source_time, transform_at, transition_at, transition_window};
+use crate::eyes::{Eyes, Found};
 use crate::gpu::{ClipColor, Draw, EffectPass, Fill, Gpu, GpuFault, Image, Layer, Mask, Matte, Reveal, Texels, Vector};
 use crate::matte::Mattes;
 use crate::media::{RgbaFrame, Transfer, VideoDecoder, decode_size, file_key, orient};
@@ -98,6 +99,11 @@ pub struct Renderer {
     mattes: Option<(Mattes, Pending)>,
     /// Each frame's copy blurred behind its person, by frame, matte and radius, kept while the frame is drawn.
     behind: HashMap<(usize, usize, usize), (Image, Image, Image)>,
+    /// The measured eyes of clips with eye contact (`crate::eyes`), read beside the mattes.
+    eyes: Option<Eyes>,
+    /// Each frame with its eyes moved, by the frame as decoded, which the entry keeps, and by how far they moved, which
+    /// a trim elsewhere in the take can change, while the frame is drawn.
+    eye_fixed: HashMap<(usize, [u32; 2]), [RgbaFrame; 2]>,
     /// Background images, upright, by the file as it is now (`media::file_key`), so an image saved again is read again.
     pictures: HashMap<String, Image>,
     pub late_layers: u64,
@@ -397,6 +403,8 @@ impl Renderer {
             proxies: None,
             mattes: None,
             behind: HashMap::new(),
+            eyes: None,
+            eye_fixed: HashMap::new(),
             pictures: HashMap::new(),
             late_layers: 0,
             plugins: plugin_effects::plugins_dir(),
@@ -507,6 +515,7 @@ impl Renderer {
                 grid,
                 shown,
                 time: (t_us - clip.start_us).max(0) as f32 / 1e6,
+                duration: clip.duration_us.max(0) as f32 / 1e6,
                 seed: plugin_effects::seed(&clip.id),
                 params: loaded.def.pack(&effect.params),
             });
@@ -570,8 +579,10 @@ impl Renderer {
         Ok(())
     }
 
-    /// Reads person mattes from `cache_dir`. Without it a clip with a background fails with `MATTE_MISSING`.
+    /// Reads person mattes and measured eyes from `cache_dir`. Without it a clip with a background fails with
+    /// `MATTE_MISSING`, and one with eye contact with `EYES_MISSING`.
     pub fn use_mattes(&mut self, cache_dir: PathBuf, pending: Pending) {
+        self.eyes = Some(Eyes::new(cache_dir.clone()));
         self.mattes = Some((Mattes::new(cache_dir), pending));
     }
 
@@ -712,6 +723,15 @@ impl Renderer {
             })
             .collect();
         self.behind.retain(|key, _| behind_used.contains(&(key.0, key.1)));
+        let drawn: HashSet<usize> = draws
+            .iter()
+            .flat_map(|draw| match draw {
+                Draw::Layer(layer) | Draw::Adjustment(layer) => std::slice::from_ref(layer),
+                Draw::Transition(pair) => &pair[..],
+            })
+            .map(|layer| Arc::as_ptr(&layer.image.data) as usize)
+            .collect();
+        self.eye_fixed.retain(|_, [_, fixed]| drawn.contains(&(Arc::as_ptr(&fixed.data) as usize)));
         self.composite(out_w, out_h, parse_color(&canvas.background), &mut draws, stop)
     }
 
@@ -891,7 +911,7 @@ impl Renderer {
         let mut color = ClipColor::default();
         let mut vector = None;
         let (image, (rotation, mirror), adjust, transfer) = match &clip.content {
-            ClipContent::Media { asset_id, adjust, background, log, lut, .. } => {
+            ClipContent::Media { asset_id, adjust, background, eye_contact, log, lut, .. } => {
                 let Some(asset) = project.asset(asset_id) else { return Ok(None) };
                 // A stable conversion size avoids flushing the decoder queue on every animation frame.
                 let size = decode_resolution(project, clip, asset, k, self.gpu.max_texture_dimension());
@@ -934,7 +954,10 @@ impl Renderer {
                 if playing && !worker.exact {
                     self.late_layers += 1;
                 }
-                let Some(frame) = frame else { return Ok(None) };
+                let Some(mut frame) = frame else { return Ok(None) };
+                if *eye_contact && asset.kind == AssetKind::Video {
+                    frame = self.eyes_for(project, asset, source_t, frame)?;
+                }
                 if !background.is_none() {
                     matte = self.matte_for(project, asset, source_t, &frame, background, place.size)?;
                 }
@@ -1014,6 +1037,32 @@ impl Renderer {
         loaded.map(|lut| (lut, strength.clamp(0.0, 1.0)))
     }
 
+    /// `frame` with its eyes turned back towards the lens (`crate::eyes`); as recorded while they are not measured,
+    /// when the renderer may.
+    fn eyes_for(&mut self, project: &Project, asset: &Asset, source_t: i64, frame: RgbaFrame) -> Result<RgbaFrame> {
+        let shown = crate::eyes::shown_of(project, asset);
+        let found =
+            self.eyes.as_mut().map_or(Found::Missing, |eyes| eyes.find(&asset.path, &shown, source_t, frame.t_us));
+        let (eyes, reference) = match found {
+            Found::Eyes(eyes, reference) => (eyes, reference),
+            Found::Nothing => return Ok(frame),
+            Found::Missing if matches!(self.mattes, Some((_, Pending::Original))) => return Ok(frame),
+            Found::Missing => bail!(
+                "EYES_MISSING: the eyes in {} at {:.2} s are not measured yet",
+                asset.name,
+                frame.t_us as f64 / 1e6
+            ),
+        };
+        let Some(shifts) = crate::eyes::shifts(&eyes, &reference) else { return Ok(frame) };
+        let key = (Arc::as_ptr(&frame.data) as usize, shifts.map(f32::to_bits));
+        if let Some([_, fixed]) = self.eye_fixed.get(&key) {
+            return Ok(fixed.clone());
+        }
+        let fixed = crate::eyes::correct(&frame, &eyes, shifts, asset.rotation, asset.mirror);
+        self.eye_fixed.insert(key, [frame, fixed.clone()]);
+        Ok(fixed)
+    }
+
     /// The person of `frame` and what shows behind them, for a layer of upright `size`; `None` draws the frame as
     /// recorded while its matte is not made, when the renderer may.
     fn matte_for(
@@ -1090,30 +1139,7 @@ impl Renderer {
         if let Some(image) = self.pictures.get(&key) {
             return Some(image.clone());
         }
-        let decoded = (|| -> Result<Image> {
-            let mut decoder = VideoDecoder::open(Path::new(&asset.path))?;
-            let (t, f) = decoder.next_frame()?.ok_or_else(|| anyhow::anyhow!("no picture"))?;
-            let long = f.width().max(f.height());
-            let alpha = f
-                .format()
-                .descriptor()
-                .is_some_and(|d| unsafe { (*d.as_ptr()).flags } & ffmpeg_next::ffi::AV_PIX_FMT_FLAG_ALPHA as u64 != 0);
-            let pixels = f.width() as u64 * f.height() as u64;
-            let frame = if alpha && long > PICTURE_MAX_SIDE && pixels <= ALPHA_SHRINK_MAX_PIXELS {
-                // Scaled as straight colour, a transparent edge would turn dark; averaged by alpha, as covers shrink.
-                let full = decoder.convert(&f, t, f.width(), f.height())?;
-                let full = Image::new(full.width, full.height, full.data);
-                crate::thumbnail::shrink(&full, long.div_ceil(PICTURE_MAX_SIDE) as usize)
-            } else {
-                let k = (PICTURE_MAX_SIDE as f32 / long as f32).min(1.0);
-                let size = ((f.width() as f32 * k).round() as u32, (f.height() as f32 * k).round() as u32);
-                let frame = decoder.convert(&f, t, size.0, size.1)?;
-                Image::new(frame.width, frame.height, frame.data)
-            };
-            let (data, width, height) = orient(&frame.data, frame.width, frame.height, asset);
-            Ok(Image::new(width, height, Arc::new(data)))
-        })();
-        match decoded {
+        match decode_picture(asset, PICTURE_MAX_SIDE) {
             Ok(image) => {
                 self.pictures.insert(key, image.clone());
                 Some(image)
@@ -1124,6 +1150,31 @@ impl Renderer {
             }
         }
     }
+}
+
+/// The image file of `asset` upright, at most `max_side` pixels on its longer side, its transparency kept.
+pub(crate) fn decode_picture(asset: &Asset, max_side: u32) -> Result<Image> {
+    let mut decoder = VideoDecoder::open(Path::new(&asset.path))?;
+    let (t, f) = decoder.next_frame()?.ok_or_else(|| anyhow::anyhow!("no picture"))?;
+    let long = f.width().max(f.height());
+    let alpha = f
+        .format()
+        .descriptor()
+        .is_some_and(|d| unsafe { (*d.as_ptr()).flags } & ffmpeg_next::ffi::AV_PIX_FMT_FLAG_ALPHA as u64 != 0);
+    let pixels = f.width() as u64 * f.height() as u64;
+    let frame = if alpha && long > max_side && pixels <= ALPHA_SHRINK_MAX_PIXELS {
+        // Scaled as straight colour, a transparent edge would turn dark; averaged by alpha, as covers shrink.
+        let full = decoder.convert(&f, t, f.width(), f.height())?;
+        let full = Image::new(full.width, full.height, full.data);
+        crate::thumbnail::shrink(&full, long.div_ceil(max_side) as usize)
+    } else {
+        let k = (max_side as f32 / long as f32).min(1.0);
+        let size = ((f.width() as f32 * k).round() as u32, (f.height() as f32 * k).round() as u32);
+        let frame = decoder.convert(&f, t, size.0, size.1)?;
+        Image::new(frame.width, frame.height, frame.data)
+    };
+    let (data, width, height) = orient(&frame.data, frame.width, frame.height, asset);
+    Ok(Image::new(width, height, Arc::new(data)))
 }
 
 /// How much a zoom transition enlarges the clip, at most twice; 1 for the other kinds.
@@ -1633,6 +1684,7 @@ mod tests {
                     duck_db: 0.0,
                     mono: Default::default(),
                     background: Default::default(),
+                    eye_contact: false,
                     log: Default::default(),
                     lut: Default::default(),
                     reverse: false,

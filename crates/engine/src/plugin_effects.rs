@@ -27,7 +27,7 @@ pub const MAX_SOURCE_READS: usize = 16;
 /// The largest value an effect's own code may hold, so no shader asks the GPU for megabytes per pixel.
 const MAX_VARIABLE_BYTES: u32 = 1024;
 /// Nuzky's functions an effect may call; the others are its own parts, such as the texel read `nuzky_source` counts.
-const HELPERS: [&str; 4] = ["nuzky_source", "nuzky_hash", "nuzky_random", "nuzky_noise"];
+const HELPERS: [&str; 5] = ["nuzky_source", "nuzky_hash", "nuzky_random", "nuzky_noise", "nuzky_duration"];
 const MAX_MANIFEST_BYTES: u64 = 64 << 10;
 
 /// An effect's setting, the same shapes as a plugin's number, toggle and colour inputs.
@@ -133,9 +133,6 @@ fn short(text: &str, max: usize) -> bool {
 
 /// Checks a manifest's `effects`; the message names the field, as after "plugin.json: ".
 pub fn check_defs(defs: &[EffectDef]) -> Result<(), String> {
-    if defs.len() > MAX_PLUGIN_EFFECTS {
-        return Err(format!("at most {MAX_PLUGIN_EFFECTS} effects"));
-    }
     let mut ids = std::collections::HashSet::new();
     for def in defs {
         if !is_id(&def.id) || !ids.insert(def.id.as_str()) {
@@ -210,6 +207,7 @@ struct nuzky_uniforms {
     to_upright: vec4<f32>,
     offsets: vec4<f32>,
     info: vec4<f32>,
+    clip: vec4<f32>,
     seed: vec4<u32>,
     params: array<vec4<f32>, 4>,
 };
@@ -252,6 +250,10 @@ fn nuzky_mix3(v0: vec3<u32>) -> vec3<u32> {
 
 fn nuzky_hash(v: vec3<u32>) -> u32 {
     return nuzky_mix3(v).x;
+}
+
+fn nuzky_duration() -> f32 {
+    return nuzky_effect.clip.x;
 }
 
 fn nuzky_random(v: vec3<u32>) -> f32 {
@@ -701,7 +703,7 @@ static BROKEN: LazyLock<Mutex<HashMap<u64, String>>> = LazyLock::new(Mutex::defa
 pub const BUILT_IN: &str = "nuzky";
 /// The built-in effects' definitions, shared with the app (`src/lib/plugins.ts`).
 pub const BUILT_IN_MANIFEST: &str = include_str!("../../../assets/effects/effects.json");
-const BUILT_IN_SOURCES: [(&str, &str); 7] = [
+const BUILT_IN_SOURCES: [(&str, &str); 10] = [
     ("blur", include_str!("../../../assets/effects/blur.wgsl")),
     ("zoom-blur", include_str!("../../../assets/effects/zoom-blur.wgsl")),
     ("shake", include_str!("../../../assets/effects/shake.wgsl")),
@@ -709,6 +711,9 @@ const BUILT_IN_SOURCES: [(&str, &str); 7] = [
     ("rgb-split", include_str!("../../../assets/effects/rgb-split.wgsl")),
     ("pixelate", include_str!("../../../assets/effects/pixelate.wgsl")),
     ("grain", include_str!("../../../assets/effects/grain.wgsl")),
+    ("flash", include_str!("../../../assets/effects/flash.wgsl")),
+    ("punch", include_str!("../../../assets/effects/punch.wgsl")),
+    ("light-leak", include_str!("../../../assets/effects/light-leak.wgsl")),
 ];
 
 static BUILT_INS: LazyLock<Vec<Arc<Loaded>>> = LazyLock::new(|| {
@@ -805,6 +810,9 @@ fn manifest_effects(folder: &Path) -> Result<Vec<EffectDef>, String> {
         None => Vec::new(),
         Some(effects) => Vec::<EffectDef>::deserialize(effects).map_err(|e| format!("plugin.json: effects: {e}"))?,
     };
+    if effects.len() > MAX_PLUGIN_EFFECTS {
+        return Err(format!("plugin.json: at most {MAX_PLUGIN_EFFECTS} effects"));
+    }
     check_defs(&effects).map_err(|e| format!("plugin.json: {e}"))?;
     Ok(effects)
 }

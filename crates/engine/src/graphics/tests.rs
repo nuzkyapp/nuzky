@@ -22,6 +22,22 @@ fn talk() -> Asset {
     }
 }
 
+/// A picture of the project whose file need not be there: laying out reads only its size.
+fn picture_asset(id: &str, (width, height): (u32, u32)) -> Asset {
+    Asset {
+        id: id.into(),
+        name: id.into(),
+        path: format!("/tmp/nuzky-test-missing/{id}.png"),
+        kind: AssetKind::Image,
+        duration_us: 0,
+        width,
+        height,
+        fps: 0.0,
+        has_audio: false,
+        ..talk()
+    }
+}
+
 fn project() -> Project {
     let mut p = Project::new("graphics");
     p.canvas = Canvas {
@@ -200,8 +216,16 @@ fn a_new_number_keeps_a_chart_in_proportion_and_an_edited_name_keeps_its_place()
     let widths = |values: BTreeMap<String, GraphicValue>| {
         let parts = Parts { scene: &chart, values: &values, cues: &[], scene_us: 3_000_000, offset_us: 0 };
         let (spec, moves) = spec(parts).unwrap();
-        let laid =
-            layout::lay_out_scene(&mut state().fonts, &spec, &moves, &project().canvas, &BTreeMap::new(), 3.0).unwrap();
+        let laid = layout::lay_out_scene(
+            &mut state().fonts,
+            &spec,
+            &moves,
+            &project().canvas,
+            &BTreeMap::new(),
+            3.0,
+            &Default::default(),
+        )
+        .unwrap();
         [1, 3].map(|i| laid.root.children[i].w)
     };
     assert_eq!(widths(BTreeMap::new()), [300.0, 600.0]);
@@ -270,14 +294,19 @@ fn kinds(p: &Project, id: &str) -> Vec<&'static str> {
 #[test]
 fn the_guide_examples_and_a_lower_third_have_no_findings_and_mistakes_each_have_theirs() {
     let mut p = project();
+    p.apply(EditCmd::AddAssets { assets: vec![picture_asset("headline", (1200, 1100))] }).unwrap();
     let examples = guide_examples();
-    assert_eq!(examples.len(), 4);
+    assert_eq!(examples.len(), 6);
     let six = Cue { name: "six".into(), asset_id: String::new(), source_us: 0, at_us: 0, time_us: Some(7_000_000) };
+    let said = Cue { name: "said".into(), asset_id: String::new(), source_us: 0, at_us: 0, time_us: Some(8_000_000) };
+    let tip = Cue { name: "tip".into(), asset_id: String::new(), source_us: 0, at_us: 0, time_us: Some(7_000_000) };
     for (scene, cues) in [
         (examples[0].clone(), None),
         (examples[1].clone(), Some(vec![twelve(7_120_000)])),
         (examples[2].clone(), Some(vec![six])),
         (examples[3].clone(), None),
+        (examples[4].clone(), Some(vec![said])),
+        (examples[5].clone(), Some(vec![tip])),
     ] {
         let id = add(&mut p, scene, 6_500_000, 5_000_000, cues);
         assert_eq!(check::findings(&p, clip(&p, &id)), vec![]);
@@ -434,7 +463,16 @@ fn laid(scene: &Value) -> layout::Laid {
     let values = BTreeMap::new();
     let parts = Parts { scene, values: &values, cues: &[], scene_us: 4_000_000, offset_us: 0 };
     let (spec, moves) = spec(parts).unwrap();
-    layout::lay_out_scene(&mut state().fonts, &spec, &moves, &project().canvas, &BTreeMap::new(), 4.0).unwrap()
+    layout::lay_out_scene(
+        &mut state().fonts,
+        &spec,
+        &moves,
+        &project().canvas,
+        &BTreeMap::new(),
+        4.0,
+        &Default::default(),
+    )
+    .unwrap()
 }
 
 #[test]
@@ -535,7 +573,8 @@ fn laid_on(p: &Project, scene: &Value) -> layout::Laid {
     let values = BTreeMap::new();
     let parts = Parts { scene, values: &values, cues: &[], scene_us: 5_000_000, offset_us: 0 };
     let (spec, moves) = spec(parts).unwrap();
-    layout::lay_out_scene(&mut state().fonts, &spec, &moves, &p.canvas, &BTreeMap::new(), 5.0).unwrap()
+    layout::lay_out_scene(&mut state().fonts, &spec, &moves, &p.canvas, &BTreeMap::new(), 5.0, &Default::default())
+        .unwrap()
 }
 
 fn find<'a>(n: &'a layout::LNode, id: &str) -> Option<&'a layout::LNode> {
@@ -723,4 +762,201 @@ fn every_bundled_font_draws_its_own_spaces_and_digits_at_every_weight() {
             assert_eq!(gap(800), gap(700), "Poppins has no 800 and draws its 700, spaces included");
         }
     }
+}
+
+fn laid_with_pictures(p: &Project, scene: &Value) -> layout::Laid {
+    let values = BTreeMap::new();
+    let parts = Parts { scene, values: &values, cues: &[], scene_us: 4_000_000, offset_us: 0 };
+    let (spec, moves) = spec(parts).unwrap();
+    let images = image::sizes(p, scene);
+    layout::lay_out_scene(&mut state().fonts, &spec, &moves, &p.canvas, &BTreeMap::new(), 4.0, &images).unwrap()
+}
+
+#[test]
+fn an_image_is_sized_by_its_picture_and_a_mark_on_it_sits_beside_it_in_its_container() {
+    let mut p = project();
+    p.apply(EditCmd::AddAssets { assets: vec![picture_asset("shot", (1200, 1000))] }).unwrap();
+    let scene = |image: Value| {
+        json!({"artboard": {"anchor": "center"}, "root": {"type": "group", "children": [
+            {"type": "group", "id": "zoom", "scale": 1.5, "children": [image,
+                {"type": "path", "id": "mark", "on": "img", "d": "M10 50 L90 50", "stroke": "accent", "strokeWidth": 20,
+                    "blend": "multiply"}]}]}})
+    };
+    let laid = laid_with_pictures(
+        &p,
+        &scene(json!({"type": "image", "id": "img", "assetId": "shot", "w": 600, "crop": [0, 0, 0, 0.5]})),
+    );
+    let near = |a: f32, b: f32| (a - b).abs() < 0.01;
+    let img = find(&laid.root, "img").unwrap();
+    assert!(
+        near(img.w, 600.0) && near(img.h, 250.0),
+        "half of a 1200 x 1000 picture at 600 u wide: {} x {}",
+        img.w,
+        img.h
+    );
+    let zoom = find(&laid.root, "zoom").unwrap();
+    assert!(zoom.children.iter().any(|c| c.id.as_deref() == Some("mark")), "the mark moves and zooms with the image");
+    let mark = find(&laid.root, "mark").unwrap();
+    let layout::Content::Shape(shape) = &mark.content else { panic!("the mark is drawn") };
+    assert_eq!(shape.blend, layout::Blend::Multiply);
+    let b = kurbo::Shape::bounding_box(&shape.path);
+    let (got, want) = ([b.x0, b.y0, b.x1].map(|v| v as f32), [img.x + 60.0, img.y + 125.0, img.x + 540.0]);
+    assert!(got.iter().zip(want).all(|(a, b)| near(*a, b)), "{got:?} is not {want:?}");
+
+    let laid = laid_with_pictures(&p, &scene(json!({"type": "image", "id": "img", "assetId": "shot", "h": 500})));
+    let tall = find(&laid.root, "img").unwrap();
+    assert!(near(tall.w, 600.0) && near(tall.h, 500.0), "{} x {}", tall.w, tall.h);
+    let laid =
+        laid_with_pictures(&p, &scene(json!({"type": "image", "id": "img", "assetId": "shot", "w": 600, "h": 200})));
+    let layout::Content::Image(cover) = &find(&laid.root, "img").unwrap().content else { panic!("an image") };
+    let want = [0.0, 0.3, 1.0, 0.7];
+    assert!(
+        cover.src.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-4),
+        "a wide box shows the middle: {:?}",
+        cover.src
+    );
+}
+
+#[test]
+fn an_image_refuses_media_it_cannot_show_and_goes_with_its_picture() {
+    let mut p = project();
+    p.apply(EditCmd::AddAssets { assets: vec![picture_asset("shot", (800, 600))] }).unwrap();
+    let with = |id: &str| {
+        json!({"artboard": {"anchor": "center"}, "root": {"type": "plate", "children": [
+            {"type": "image", "assetId": id, "w": 400}]}})
+    };
+    let refused = |p: &mut Project, scene: Value| {
+        let cmd = EditCmd::AddGraphic {
+            start_us: 0,
+            duration_us: Some(3_000_000),
+            scene,
+            values: None,
+            cues: None,
+            transform: None,
+        };
+        p.apply(cmd).unwrap_err().to_string()
+    };
+    let video = refused(&mut p, with("talk"));
+    assert!(video.starts_with("GRAPHIC_BROKEN: root.children[0]"), "{video}");
+    assert!(video.contains("addPictureInPicture") && video.contains("addOverlay"), "{video}");
+    assert!(refused(&mut p, with("nope")).contains("names no media"));
+    let blended =
+        json!({"artboard": {"anchor": "center"}, "root": {"type": "text", "text": "Hi", "blend": "multiply"}});
+    assert!(refused(&mut p, blended).contains("blend works on a box, ellipse or path"));
+
+    let id = add(&mut p, with("shot"), 0, 3_000_000, None);
+    assert!(issues(&p).iter().any(|(clip, why)| *clip == id && why.contains("is missing")), "{:?}", issues(&p));
+    let copied = crate::edit::CopiedClip {
+        clip: clip(&p, &id).clone(),
+        track_id: p.tracks.iter().find(|t| t.clips.iter().any(|c| c.id == id)).unwrap().id.clone(),
+        track_kind: crate::model::TrackKind::Video,
+        keep_in_place: false,
+    };
+    p.apply(EditCmd::RemoveAsset { asset_id: "shot".into() }).unwrap();
+    assert!(graphics(&p).is_empty(), "a graphic that shows the picture goes with it");
+    let paste = EditCmd::PasteClips { clips: vec![copied], at_us: 0 };
+    assert_eq!(p.apply(paste).unwrap_err().to_string(), "The copied media is no longer in the project");
+}
+
+/// The alpha of the graphic's picture at `t_us`, a row of `width` pixels after another.
+fn alpha(p: &Project, id: &str, t_us: i64) -> (Vec<u8>, usize) {
+    let image = picture(p, clip(p, id), t_us, 0.5).unwrap();
+    (image.data.iter().skip(3).step_by(4).copied().collect(), image.width as usize)
+}
+
+/// The first and last columns of row `y` with an alpha of at least `min`.
+fn span(alpha: &(Vec<u8>, usize), y: usize, min: u8) -> Option<(usize, usize)> {
+    let row = &alpha.0[y * alpha.1..(y + 1) * alpha.1];
+    Some((row.iter().position(|a| *a >= min)?, row.iter().rposition(|a| *a >= min)?))
+}
+
+fn rows(alpha: &(Vec<u8>, usize), min: u8) -> Vec<usize> {
+    (0..alpha.0.len() / alpha.1).filter(|&y| span(alpha, y, min).is_some()).collect()
+}
+
+/// The steepest step of alpha between two pixels one above the other, as a share of the most alpha: near 1 at a
+/// sharp edge, small when blurred.
+fn sharpness(alpha: &(Vec<u8>, usize)) -> f32 {
+    let (a, w) = (&alpha.0, alpha.1);
+    let most = a.iter().copied().max().unwrap_or(0).max(1) as f32;
+    let step = (w..a.len()).map(|i| a[i].abs_diff(a[i - w])).max().unwrap_or(0);
+    step as f32 / most
+}
+
+#[test]
+fn a_card_flips_up_in_perspective_and_lands_on_the_picture_it_has_without_the_flip() {
+    let mut p = project();
+    let card = |enter: &str| {
+        json!({"artboard": {"anchor": "center"}, "root": {"type": "plate", "w": 800, "fill": "#F4F1EA", "enter": enter,
+            "exit": "none", "children": [{"type": "text", "role": "title", "text": "Shoot towards the window", "color": "ink"}]}})
+    };
+    let flip = add(&mut p, card("flip"), 0, 3_000_000, None);
+    let flat = add(&mut p, card("fade"), 4_000_000, 3_000_000, None);
+    let tipped = alpha(&p, &flip, 40_000);
+    let lit = rows(&tipped, 32);
+    let (top, bottom) = (span(&tipped, lit[3], 32).unwrap(), span(&tipped, lit[lit.len() - 4], 32).unwrap());
+    assert!(top.1 - top.0 + 8 < bottom.1 - bottom.0, "the far top edge is narrower: {top:?} {bottom:?}");
+    let rest = rows(&alpha(&p, &flat, 5_500_000), 32);
+    assert!(lit.len() * 3 < rest.len() * 2, "tipped away, it is shorter: {} of {}", lit.len(), rest.len());
+    assert!(lit.last().unwrap().abs_diff(*rest.last().unwrap()) <= 1, "it swings about its bottom edge");
+    assert_eq!(pixels(&p, &flip, 1_500_000), pixels(&p, &flat, 5_500_000), "no jump where the flip ends");
+
+    let seen = check::inspect(&p, clip(&p, &flip), &[0, 1_000_000]).unwrap();
+    let root = seen.motion.iter().find(|m| m.node == "root").unwrap();
+    assert!(root.peak_tilt.is_some_and(|v| v > 300.0), "{root:?}");
+    assert_eq!(kinds(&p, &flip), Vec::<&str>::new());
+}
+
+#[test]
+fn a_shadow_follows_the_outline_and_a_blur_sharpens_into_the_still_picture() {
+    let mut p = project();
+    let dot = |shadow: Value| {
+        json!({"artboard": {"anchor": "center"}, "root": {"type": "ellipse", "w": 200, "h": 200, "fill": "accent",
+            "shadow": shadow, "enter": "none", "exit": "none"}})
+    };
+    let (plain, shadowed) = (
+        add(&mut p, dot(json!(false)), 0, 2_000_000, None),
+        add(&mut p, dot(json!({"blur": 8, "y": 30})), 0, 2_000_000, None),
+    );
+    let (plain, shadowed) = (alpha(&p, &plain, 1_000_000), alpha(&p, &shadowed, 1_000_000));
+    assert_eq!(plain.1, shadowed.1, "the shadow fits the picture's margin");
+    let solid = rows(&plain, 128);
+    let cy = (solid[0] + solid[solid.len() - 1]) / 2;
+    let (x0, x1) = span(&plain, cy, 128).unwrap();
+    let (cx, r, dy, w) = ((x0 + x1) / 2, (x1 - x0) / 2, 15, plain.1);
+    assert_eq!(plain.0[(cy + r + 8) * w + cx], 0);
+    assert!(shadowed.0[(cy + r + 8) * w + cx] > 60, "the shadow shows under the dot");
+    assert_eq!(shadowed.0[(cy + dy + r - 2) * w + cx - r + 2], 0, "round like the dot, not its box");
+
+    let card = |enter: &str| {
+        json!({"artboard": {"anchor": "center"}, "root": {"type": "plate", "fill": "#F4F1EA", "enter": enter,
+            "exit": "none", "children": [{"type": "text", "role": "title", "text": "Sharp", "color": "ink"}]}})
+    };
+    let focus = add(&mut p, card("focus"), 3_000_000, 3_000_000, None);
+    let still = add(&mut p, card("fade"), 7_000_000, 3_000_000, None);
+    let (soft, sharp) = (sharpness(&alpha(&p, &focus, 3_050_000)), sharpness(&alpha(&p, &still, 8_000_000)));
+    assert!(soft * 2.0 < sharp, "blurred while it comes in: {soft} {sharp}");
+    assert_eq!(pixels(&p, &focus, 4_500_000), pixels(&p, &still, 8_500_000), "sharp once it has come in");
+    assert_eq!(kinds(&p, &focus), Vec::<&str>::new());
+
+    let mut blurred = card("fade");
+    blurred["root"]["children"][0]["blur"] = 3.into();
+    let id = add(&mut p, blurred, 11_000_000, 3_000_000, None);
+    assert!(kinds(&p, &id).contains(&"text_blurred"), "{:?}", kinds(&p, &id));
+}
+
+#[test]
+fn a_shadow_is_a_switch_on_text_and_needs_a_fill_to_take_its_own_look() {
+    let p = project();
+    let refused = |root: Value| {
+        let scene = json!({"artboard": {"anchor": "center"}, "root": root});
+        let parts = Parts { scene: &scene, values: &BTreeMap::new(), cues: &[], scene_us: 2_000_000, offset_us: 0 };
+        check(&p, parts, 2_000_000).unwrap_err()
+    };
+    let text = refused(json!({"type": "text", "text": "Hi", "shadow": {"blur": 4}}));
+    assert!(text.contains("true or false"), "{text}");
+    let path = refused(json!({"type": "path", "d": "M0 0 L100 0", "shadow": {"y": 4}}));
+    assert!(path.contains("with a fill"), "{path}");
+    let far = refused(json!({"type": "box", "w": 10, "h": 10, "shadow": {"blur": 500}}));
+    assert!(far.contains("blur is from 0 to 200"), "{far}");
 }

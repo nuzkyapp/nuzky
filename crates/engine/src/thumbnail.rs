@@ -110,7 +110,7 @@ impl Renderer {
             .asset(asset_id)
             .filter(|a| a.kind == AssetKind::Image)
             .ok_or_else(|| anyhow!("INVALID_ARGUMENTS: {asset_id} is not an image of this project"))?;
-        let (w, h) = if asset.rotation % 180 == 90 { (asset.height, asset.width) } else { (asset.width, asset.height) };
+        let (w, h) = (asset.width, asset.height);
         let k = (max_side.min(self.max_texture_dimension()) as f32 / w.max(h).max(1) as f32).min(1.0);
         let (width, height) = (((w as f32 * k) as u32).max(1), ((h as f32 * k) as u32).max(1));
         let mut still = Project::new(&asset.name);

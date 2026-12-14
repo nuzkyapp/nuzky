@@ -229,7 +229,8 @@ pub fn waiting_mattes(project: &Project, thumbnail: &Thumbnail, cache: &Path) ->
     if thumbnail.image.is_some() {
         return 0;
     }
-    nuzky_engine::matte::missing(cache, project).iter().map(|(_, chunks)| chunks.len()).sum()
+    let missing = nuzky_engine::matte::missing(cache, project);
+    missing.iter().chain(&nuzky_engine::eyes::missing(cache, project)).map(|(_, chunks)| chunks.len()).sum()
 }
 
 /// Names of the missing files of the pictures shown at `t_us`.
@@ -328,19 +329,31 @@ fn spawn(
     Ok(id)
 }
 
-/// Finds the person behind whom the project's clip backgrounds go, downloading the person model first when they
-/// need it, so the cover's frame is drawn as the video exports it.
+/// Finds the person behind whom the project's clip backgrounds go and measures the eyes of its clips with eye
+/// contact, downloading the person and face models first when they need them, so the cover's frame is drawn as the
+/// video exports it.
 fn prepare_mattes(project: &Project, cache: &Path, cancel: &AtomicBool, rep: &mut Reporter) -> anyhow::Result<()> {
-    if nuzky_engine::matte::missing(cache, project).is_empty() {
+    if nuzky_engine::matte::prepared(cache, project) {
         return Ok(());
     }
-    nuzky_mcp::vision_models::download_models(
-        models::BACKGROUND,
-        false,
-        "Downloading the person model",
-        cancel,
-        |value, phase| rep.progress(value, Some(phase)),
-    )?;
+    if !nuzky_engine::matte::missing(cache, project).is_empty() {
+        nuzky_mcp::vision_models::download_models(
+            models::BACKGROUND,
+            false,
+            "Downloading the person model",
+            cancel,
+            |value, phase| rep.progress(value, Some(phase)),
+        )?;
+    }
+    if !nuzky_engine::eyes::missing(cache, project).is_empty() {
+        nuzky_mcp::vision_models::download_models(
+            models::EYES,
+            false,
+            "Downloading the face models",
+            cancel,
+            |value, phase| rep.progress(value, Some(phase)),
+        )?;
+    }
     nuzky_vision::matte::prepare(project, cache, &models_dir(), cancel, &mut |p| {
         rep.progress(p, Some("Finding the person"))
     })

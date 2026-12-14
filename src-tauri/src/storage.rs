@@ -15,8 +15,9 @@ use crate::{AppState, CmdResult, err, store};
 /// The prepared 48 kHz sound with its peaks, loudness blocks, cleaned and echo-free versions, and downloaded sounds
 /// not added yet.
 const SOUND: &[&str] = &["pcm", "voice", "dereverb", "sounds"];
-/// Preview copies of heavy video, outlines of the person, cover masks, project cards and pictures sent to agents.
-const PICTURES: &[&str] = &["proxy", "matte", "masks", "posters", "attachments"];
+/// Preview copies of heavy video, outlines of the person, measured eyes, cover masks, project cards and pictures
+/// sent to agents.
+const PICTURES: &[&str] = &["proxy", "matte", "eyes", "masks", "posters", "attachments"];
 const YOUTUBE: &[&str] = &["youtube"];
 /// A file being written is never removed under its writer; one left from a crash goes once it is this old.
 const UNFINISHED_AGE: Duration = Duration::from_secs(24 * 60 * 60);
@@ -131,7 +132,7 @@ fn look(app: &AppHandle) -> CmdResult<Look> {
 /// groups, so a new kind of job is safe before anyone thinks of it.
 fn job_blocks(group: StorageGroupId, kinds: &[String]) -> Option<String> {
     let unrelated: &[&str] = match group {
-        StorageGroupId::Sound => &["proxy", "matte", "cover-mask", "cover-pick", "faces", "reframe", "follow"],
+        StorageGroupId::Sound => &["proxy", "matte", "eyes", "cover-mask", "cover-pick", "faces", "reframe", "follow"],
         _ => &["audio", "voice", "dereverb", "level"],
     };
     let never = ["speech-model", "vision-models", "screen-recording", "voiceover"];
@@ -144,6 +145,7 @@ fn job_blocks(group: StorageGroupId, kinds: &[String]) -> Option<String> {
         "audio" | "voice" | "dereverb" | "level" => "Nuzky to finish preparing the sound",
         "proxy" => "the preview copy of your video",
         "matte" | "cover-mask" | "cover-pick" => "Nuzky to finish finding the person",
+        "eyes" => "Nuzky to finish measuring the eyes",
         _ => "the analysis",
     };
     let wait =

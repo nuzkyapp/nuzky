@@ -11,8 +11,10 @@
 
 mod anim;
 pub mod check;
+mod depth;
 mod draw;
 mod grow;
+mod image;
 mod layout;
 pub mod scene;
 mod text;
@@ -171,9 +173,10 @@ fn spec(parts: Parts) -> Result<(scene::SceneSpec, scene::SpanMoves), String> {
     Ok((spec, moves))
 }
 
-fn layout_key(project: &Project, parts: Parts, cues: &BTreeMap<String, f64>) -> u64 {
+fn layout_key(project: &Project, parts: Parts, cues: &BTreeMap<String, f64>, images: &layout::Images) -> u64 {
     let mut h = std::hash::DefaultHasher::new();
     parts.scene.to_string().hash(&mut h);
+    images.iter().collect::<BTreeMap<_, _>>().hash(&mut h);
     serde_json::to_string(parts.values).unwrap_or_default().hash(&mut h);
     for (name, at) in cues {
         (name, at.to_bits()).hash(&mut h);
@@ -188,12 +191,14 @@ fn laid_in(
     parts: Parts,
     cues: &BTreeMap<String, f64>,
 ) -> (u64, Arc<Result<layout::Laid, String>>) {
-    let key = layout_key(project, parts, cues);
+    let images = image::sizes(project, parts.scene);
+    let key = layout_key(project, parts, cues, &images);
     if let Some(laid) = state.layouts.get(&key) {
         return (key, laid.clone());
     }
     let laid = spec(parts).and_then(|(spec, moves)| {
-        layout::lay_out_scene(&mut state.fonts, &spec, &moves, &project.canvas, cues, parts.scene_us as f64 / 1e6)
+        let duration = parts.scene_us as f64 / 1e6;
+        layout::lay_out_scene(&mut state.fonts, &spec, &moves, &project.canvas, cues, duration, &images)
     });
     if state.layouts.len() >= MAX_LAYOUTS {
         state.layouts.clear();
@@ -217,6 +222,20 @@ pub fn issues(project: &Project) -> Vec<(String, String)> {
                 let which = id.map_or("a text".to_owned(), |id| format!("text \"{id}\""));
                 out.push((clip.id.clone(), format!("{which} does not fit its lines and ends in an ellipsis")));
             }),
+        }
+        for id in scene::images(parts.scene) {
+            let Some(asset) = project.asset(&id) else { continue };
+            let why = if !std::path::Path::new(&asset.path).is_file() {
+                "is missing"
+            } else if image::unreadable(asset) {
+                "cannot be read as a picture"
+            } else {
+                continue;
+            };
+            out.push((
+                clip.id.clone(),
+                format!("the file of picture \"{}\" {why}, so the graphic draws without it", asset.name),
+            ));
         }
         for cue in parts.cues.iter().filter(|cue| !cue_heard(project, clip, cue)) {
             out.push((
@@ -258,8 +277,8 @@ pub fn frame(project: &Project, clip: &Clip) -> Option<Frame> {
     let u = laid.u_px;
     Some(Frame {
         centre: [(a[0] + a[2]) / 2.0 * u, (a[1] + a[3]) / 2.0 * u],
-        size: ((a[2] - a[0] + 2.0 * draw::MARGIN) * u, (a[3] - a[1] + 2.0 * draw::MARGIN) * u),
-        margin: draw::MARGIN * u,
+        size: ((a[2] - a[0] + 2.0 * laid.margin) * u, (a[3] - a[1] + 2.0 * laid.margin) * u),
+        margin: laid.margin * u,
     })
 }
 
@@ -269,15 +288,31 @@ pub fn picture(project: &Project, clip: &Clip, t_us: i64, scale: f32) -> Option<
     let parts = Parts::of(clip)?;
     let cues = cue_times(project, clip);
     let t = scene_time(clip, parts.offset_us, t_us);
+    let versions = image::versions(project, parts.scene);
+    let mut shown = std::hash::DefaultHasher::new();
+    versions.hash(&mut shown);
+    let shown = shown.finish();
+    let drawn = {
+        let mut state = state();
+        let (key, laid) = laid_in(&mut state, project, parts, &cues);
+        let laid = laid.as_ref().as_ref().ok()?;
+        state.pictures.get(&(key ^ shown, draw::signature(laid, t), scale.to_bits())).cloned()
+    };
+    if drawn.is_some() {
+        return drawn;
+    }
+    // Decoded only for a frame not drawn yet, and outside the lock, so a large photo holds up no other graphic.
+    let images = image::load_all(project, &versions);
     let mut state = state();
     let (key, laid) = laid_in(&mut state, project, parts, &cues);
     let laid = laid.as_ref().as_ref().ok()?;
-    let picture_key = (key, draw::signature(laid, t), scale.to_bits());
+    let picture_key = (key ^ shown, draw::signature(laid, t), scale.to_bits());
     if let Some(image) = state.pictures.get(&picture_key) {
         return Some(image.clone());
     }
     let State { fonts, texts, .. } = &mut *state;
-    let mut painter = draw::Painter { laid, key, fonts, cache: texts, px: laid.u_px * scale };
+    let px = laid.u_px * scale;
+    let mut painter = draw::Painter { laid, key, fonts, cache: texts, px, images: &images };
     let pixmap = painter.draw(t)?;
     let (width, height) = (pixmap.width(), pixmap.height());
     let mut rgba = pixmap.take();
@@ -326,9 +361,18 @@ pub fn check(project: &Project, parts: Parts, duration_us: i64) -> Result<(), St
     }
     let cues = parts.cues.iter().map(|c| (c.name.clone(), c.at_us as f64 / 1e6)).collect();
     let (spec, moves) = spec(parts)?;
+    let images = image::sizes(project, parts.scene);
     let mut state = state();
-    layout::lay_out_scene(&mut state.fonts, &spec, &moves, &project.canvas, &cues, parts.scene_us as f64 / 1e6)
-        .map(|_| ())
+    let duration = parts.scene_us as f64 / 1e6;
+    layout::lay_out_scene(&mut state.fonts, &spec, &moves, &project.canvas, &cues, duration, &images)?;
+    if images.len() > image::MAX_PICTURES {
+        return Err(format!("a scene shows at most {} pictures", image::MAX_PICTURES));
+    }
+    // The layout for the other orientation is not laid out here; its pictures have to be the project's all the same.
+    match images.values().find_map(|size| size.as_ref().err()) {
+        Some(why) => Err(format!("in the layout for the other orientation, {why}")),
+        None => Ok(()),
+    }
 }
 
 /// The name a scene gives itself, for the timeline and history.

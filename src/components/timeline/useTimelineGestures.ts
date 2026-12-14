@@ -3,7 +3,7 @@ import { api } from "../../lib/api";
 import { followPointer } from "../../lib/drag";
 import { closeSource } from "../../lib/source";
 import { isRetimed, retime } from "../../lib/retime";
-import { FADE_STEP_US, MAIN_TRACK, clipEdges, findClip, isCaptionTrack, mainClips, maxFadeUs, projectDuration, endPreview, showEdit, useEditor } from "../../lib/store";
+import { FADE_STEP_US, MAIN_TRACK, clipEdges, findClip, isCaptionTrack, mainClips, maxFadeUs, projectDuration, endPreview, showEdit, useEditor, type EditInput } from "../../lib/store";
 import { US, lastFrame, nearestFrame, stepFrame } from "../../lib/time";
 import type { Clip, EditCmd, Project, Track } from "../../lib/types";
 import { clipAsset, trimZone } from "./ClipView";
@@ -51,7 +51,8 @@ export interface Drag {
    * stay, as they sit back to back. */
   group: Clip[] | null;
   /** Set when a selected main-track clip moves the selection: the selected main-track clips in their order, the
-   * grabbed one among them, which go in together where the first of them lands; `group` follows them. */
+   * grabbed one among them, which go in together where the first of them lands, or onto `target` keeping the time
+   * between them; `group` follows them. */
   block: Clip[] | null;
 }
 
@@ -77,6 +78,12 @@ export function mainSlot(main: Clip[], moving: ReadonlySet<string>, startUs: num
 export const blockFloor = (d: Drag & { block: Clip[] }) => (d.group?.length ? d.block[0].startUs - Math.min(...d.group.map((c) => c.startUs)) : 0);
 
 export const blockLength = (block: Clip[]) => block.reduce((t, c) => t + c.durationUs, 0);
+
+/** From the start of the first selected main-track clip to the end of the last, as they go onto another track. */
+export const blockSpan = (block: Clip[]) => block[block.length - 1].startUs + block[block.length - 1].durationUs - block[0].startUs;
+
+/** Whether a drag of several main-track clips takes them off the main track onto `target`. */
+export const lifts = (d: Drag): d is Drag & { block: Clip[] } => !!d.block && d.target !== undefined;
 
 /** Where the selected main-track clips would start put back to back around the grabbed one, which stays in place. */
 export const blockLead = (block: Clip[], grabbed: Clip) => grabbed.startUs - blockLength(block.slice(0, Math.max(0, block.findIndex((c) => c.id === grabbed.id))));
@@ -115,6 +122,16 @@ export function moveBlock(project: Project, ids: string[], before: string | null
   const others = along.filter((id) => (findClip(project, id)?.track.id ?? MAIN_TRACK) !== MAIN_TRACK);
   if (others.length > 0 && shiftUs !== 0) cmds.push({ type: "moveClips", clipIds: others, offsetUs: shiftUs });
   return cmds;
+}
+
+/**
+ * The edits that take the main-track clips `ids` onto `target` by `offsetUs`, keeping the time between them, and
+ * move the clips `along` off the main track by the same time.
+ */
+export function liftBlock(ids: string[], along: string[], offsetUs: number, target: Exclude<Drag["target"], undefined>): EditCmd[] {
+  const onto = target === null ? { trackId: MAIN_TRACK, newTrack: "above" as const } : typeof target === "object" ? { trackId: target.below, newTrack: "below" as const } : { trackId: target };
+  const cmds: EditCmd[] = along.length > 0 && offsetUs !== 0 ? [{ type: "moveClips", clipIds: along, offsetUs }] : [];
+  return [...cmds, { type: "moveClips", clipIds: ids, offsetUs, ...onto }];
 }
 
 /**
@@ -236,11 +253,35 @@ export function useTimelineGestures({
       if (!moved || !project) return null;
       let dxUs = ((e.clientX - d.startX + (scroller.current?.scrollLeft ?? 0) - d.startScroll) / zoom) * US;
       if (isFade(d.mode)) return { ...d, moved: true, dxUs: Math.round(dxUs) };
+      let target: Drag["target"] = undefined;
+      let onLane = false;
+      if (d.mode === "move" && (!d.group || d.block)) {
+        const rects = [...rows.current.entries()].map(([id, el]) => [id, el.getBoundingClientRect()] as const);
+        const hit = rects.find(([, r]) => e.clientY >= r.top && e.clientY <= r.bottom);
+        const above = kind !== "audio" ? trackAboveGap(project, rects, e.clientY, d) : undefined;
+        const laneRect = kind === "video" ? lane.current?.getBoundingClientRect() : undefined;
+        onLane = !!laneRect && e.clientY >= laneRect.top && e.clientY <= laneRect.bottom;
+        if (onLane) {
+          // Under any text tracks above the lane, as Overlay puts media.
+          const upper = rects.filter(([, r]) => r.bottom <= laneRect!.top).sort((a, b) => b[1].bottom - a[1].bottom)[0];
+          target = upper ? { below: upper[0] } : null;
+        } else if (above) {
+          target = { below: above };
+        } else if (hit) {
+          const t = project.tracks.find((tr) => tr.id === hit[0]);
+          if (t && t.kind === kind && t.id !== d.trackId) target = t.id;
+        } else if (rects.length > 0) {
+          const top = Math.min(...rects.map(([, r]) => r.top));
+          const bottom = Math.max(...rects.map(([, r]) => r.bottom));
+          if ((kind !== "audio" && e.clientY < top) || (kind === "audio" && e.clientY > bottom)) target = null;
+        }
+      }
+      const lifted = !!d.block && target !== undefined;
       let snapUs: number | null = null;
       const thr = (SNAP_PX / zoom) * US;
       if (snapping) {
         if (d.mode === "move") {
-          const [from, length] = d.block ? [blockLead(d.block, d.clip), blockLength(d.block)] : [d.clip.startUs, d.clip.durationUs];
+          const [from, length] = !d.block ? [d.clip.startUs, d.clip.durationUs] : lifted ? [d.block[0].startUs, blockSpan(d.block)] : [blockLead(d.block, d.clip), blockLength(d.block)];
           const s = from + dxUs;
           const a = snap(s, d.candidates, thr);
           const b = snap(s + length, d.candidates, thr);
@@ -263,32 +304,8 @@ export function useTimelineGestures({
         }
       }
       if (d.group) {
-        const floor = d.block ? -blockLead(d.block, d.clip) : -Math.min(d.clip.startUs, ...d.group.map((c) => c.startUs));
+        const floor = d.block && !lifted ? -blockLead(d.block, d.clip) : -Math.min(d.block?.[0].startUs ?? d.clip.startUs, ...d.group.map((c) => c.startUs));
         if (dxUs < floor) [dxUs, snapUs] = [floor, null];
-        return { ...d, moved: true, dxUs: Math.round(dxUs), snapUs };
-      }
-      let target: Drag["target"] = undefined;
-      let onLane = false;
-      if (d.mode === "move") {
-        const rects = [...rows.current.entries()].map(([id, el]) => [id, el.getBoundingClientRect()] as const);
-        const hit = rects.find(([, r]) => e.clientY >= r.top && e.clientY <= r.bottom);
-        const above = kind !== "audio" ? trackAboveGap(project, rects, e.clientY, d) : undefined;
-        const laneRect = kind === "video" ? lane.current?.getBoundingClientRect() : undefined;
-        onLane = !!laneRect && e.clientY >= laneRect.top && e.clientY <= laneRect.bottom;
-        if (onLane) {
-          // Under any text tracks above the lane, as Overlay puts media.
-          const upper = rects.filter(([, r]) => r.bottom <= laneRect!.top).sort((a, b) => b[1].bottom - a[1].bottom)[0];
-          target = upper ? { below: upper[0] } : null;
-        } else if (above) {
-          target = { below: above };
-        } else if (hit) {
-          const t = project.tracks.find((tr) => tr.id === hit[0]);
-          if (t && t.kind === kind && t.id !== d.trackId) target = t.id;
-        } else if (rects.length > 0) {
-          const top = Math.min(...rects.map(([, r]) => r.top));
-          const bottom = Math.max(...rects.map(([, r]) => r.bottom));
-          if ((kind !== "audio" && e.clientY < top) || (kind === "audio" && e.clientY > bottom)) target = null;
-        }
       }
       return { ...d, moved: true, dxUs: Math.round(dxUs), snapUs, target, onLane };
     },
@@ -315,13 +332,18 @@ export function useTimelineGestures({
       if (!project) return;
       const ids = d.block.map((c) => c.id);
       const moving = { ...d, block: d.block };
-      const { others, at } = mainSlot(mainClips(project), new Set(ids), blockStart(moving), blockFloor(moving));
-      const before = others[at]?.id ?? null;
       const along = d.group?.map((c) => c.id) ?? [];
       const kept = useEditor.getState().selection;
-      // The engine selects the clips it moved along the main track; unless the selection changed since, the clips
-      // that came along stay selected too.
-      void edit((p) => moveBlock(p, ids, before, along)).then((snap) => {
+      let cmds: EditInput;
+      if (d.target !== undefined) cmds = liftBlock(ids, along, d.dxUs, d.target);
+      else {
+        const { others, at } = mainSlot(mainClips(project), new Set(ids), blockStart(moving), blockFloor(moving));
+        const before = others[at]?.id ?? null;
+        cmds = (p) => moveBlock(p, ids, before, along);
+      }
+      // The engine selects the main-track clips it moved; unless the selection changed since, the clips that came
+      // along stay selected too.
+      void edit(cmds).then((snap) => {
         if (snap && useEditor.getState().selection.join() === snap.select.join()) select(kept.filter((id) => findClip(snap.project, id)));
       });
       return;

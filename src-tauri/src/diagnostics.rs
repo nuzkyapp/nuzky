@@ -380,7 +380,11 @@ fn project_lines(project: &Project, ai_editing: bool, jobs: usize, describe: imp
         line.push_str(&format!(" · {jobs} jobs running"));
     }
     let uses = |id: &str| {
-        let media = |c: &&Clip| matches!(&c.content, ClipContent::Media { asset_id, .. } if asset_id == id);
+        let media = |c: &&Clip| match &c.content {
+            ClipContent::Media { asset_id, .. } => asset_id == id,
+            ClipContent::Graphic { scene, .. } => nuzky_engine::graphics::scene::images(scene).contains(id),
+            _ => false,
+        };
         project.tracks.iter().flat_map(|t| &t.clips).filter(media).count()
     };
     let files = project.assets.iter().take(MAX_FILES).enumerate().map(|(i, asset)| {

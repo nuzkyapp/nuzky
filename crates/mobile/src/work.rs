@@ -410,9 +410,8 @@ pub fn export_extras(host: &Host) -> Result<Value> {
     let tall = project.canvas.height >= project.canvas.width;
     let mut covers: Vec<_> = project.thumbnails.iter().map(|t| t.format).collect();
     covers.sort_by_key(|f| (*f == ThumbnailFormat::Cover9x16) != tall);
-    let recap = recap(host)
-        .ok()
-        .filter(|r| !r.cuts.is_empty() && nuzky_engine::matte::missing(&host.cache_dir, &r.after).is_empty());
+    let recap =
+        recap(host).ok().filter(|r| !r.cuts.is_empty() && nuzky_engine::matte::prepared(&host.cache_dir, &r.after));
     Ok(json!({ "cover": covers.first(), "recap": recap.is_some() }))
 }
 

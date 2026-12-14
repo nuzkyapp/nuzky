@@ -8,6 +8,7 @@ import type { Adjust, Canvas, Clip, EditCmd, Project, Track, Transform } from ".
 import { Button, IconButton, PresetTile, Section, Segmented, Slider } from "../ui";
 import { InspectorHeader, QUIET } from "./Header";
 import { BackgroundSection } from "./BackgroundSection";
+import { EyeContactSection } from "./EyeContactSection";
 import { DuckingRow, MonoRow, VoiceSection, speedSlider } from "./MediaSections";
 import { StyleSection } from "./TextSection";
 import { useKeyLabels } from "../../lib/keys";
@@ -358,6 +359,7 @@ export function MultiInspector({ ids }: { ids: string[] }) {
         {all("transform") && <TransformRows found={found} coalesce={coalesce} />}
         {all("text") && <StyleRows found={found} coalesce={coalesce} />}
         {all("adjust") && <BackgroundSection clips={found.map((f) => f.clip)} />}
+        {info.every((i) => i.kind === "video") && <EyeContactSection clips={found.map((f) => f.clip)} />}
         {all("adjust") && <AdjustRows found={found} coalesce={coalesce} />}
         {all("speed") && <SpeedRows found={found} coalesce={coalesce} />}
         {all("sound") && <VolumeRow found={found} coalesce={coalesce} />}

@@ -3,7 +3,7 @@ import { AudioLines, Film, Image as ImageIcon, Plus, X } from "lucide-react";
 import { api, errorText } from "../../lib/api";
 import { followPointer } from "../../lib/drag";
 import { runAutomatically } from "../../lib/plugins";
-import { MAIN_TRACK, aiLocked, allClips, currentEpoch, findClip, soundStartUs, undoAction, useEditor } from "../../lib/store";
+import { MAIN_TRACK, aiLocked, allClips, currentEpoch, findClip, sceneImages, soundStartUs, undoAction, useEditor } from "../../lib/store";
 import type { Asset, EditCmd } from "../../lib/types";
 import { lockedProps, useLockReason } from "../ui";
 
@@ -314,7 +314,7 @@ export function KindIcon({ kind, size = 14 }: { kind: Asset["kind"]; size?: numb
 /** Removes an asset and its clips at once; the toast's Undo brings both back. */
 export async function removeAsset(asset: Asset) {
   const { snap: before, edit, toast } = useEditor.getState();
-  const n = before ? allClips(before.project).filter((c) => c.content.type === "media" && c.content.assetId === asset.id).length : 0;
+  const n = before ? allClips(before.project).filter((c) => (c.content.type === "media" && c.content.assetId === asset.id) || (c.content.type === "graphic" && sceneImages(c.content.scene).includes(asset.id))).length : 0;
   const snap = await edit({ type: "removeAsset", assetId: asset.id });
   if (snap) toast({ kind: "info", text: n > 0 ? `Removed ${asset.name} and its ${n === 1 ? "clip" : `${n} clips`}` : `Removed ${asset.name}`, action: undoAction(snap) });
 }

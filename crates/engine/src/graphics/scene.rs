@@ -128,6 +128,23 @@ pub struct StyledSpan {
     pub weight: Option<u16>,
 }
 
+/// A node's shadow: `true` for the theme's, or its colour, blur and offset in u.
+#[derive(Deserialize, Clone, Debug)]
+#[serde(untagged)]
+pub enum ShadowSpec {
+    On(bool),
+    Drop(DropSpec),
+}
+
+#[derive(Deserialize, Clone, Debug, Default)]
+#[serde(deny_unknown_fields)]
+pub struct DropSpec {
+    pub color: Option<String>,
+    pub blur: Option<f32>,
+    pub x: Option<f32>,
+    pub y: Option<f32>,
+}
+
 #[derive(Deserialize, Clone, Debug, Default)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct NodeSpec {
@@ -146,7 +163,7 @@ pub struct NodeSpec {
     pub line_height: Option<f32>,
     pub text_align: Option<String>,
     pub max_lines: Option<usize>,
-    pub shadow: Option<bool>,
+    pub shadow: Option<ShadowSpec>,
     pub value: Option<AnimSpec>,
     pub decimals: Option<u32>,
     pub separator: Option<String>,
@@ -181,10 +198,16 @@ pub struct NodeSpec {
     pub scale_y: Option<AnimSpec>,
     pub rotation: Option<AnimSpec>,
     pub opacity: Option<AnimSpec>,
+    pub tilt_x: Option<AnimSpec>,
+    pub tilt_y: Option<AnimSpec>,
+    pub blur: Option<AnimSpec>,
     pub pivot: Option<Pivot>,
     pub enter: Option<PresetSpec>,
     pub exit: Option<PresetSpec>,
     pub note: Option<String>,
+    pub asset_id: Option<String>,
+    pub crop: Option<[f32; 4]>,
+    pub blend: Option<String>,
 }
 
 #[derive(Deserialize, Clone, Debug)]
@@ -281,6 +304,26 @@ pub fn takes(scene: &Value, name: &str, value: &GraphicValue) -> bool {
             (Some("number"), GraphicValue::Number(_)) | (Some("text"), GraphicValue::Text(_))
         )
     })
+}
+
+/// The media every image node of the scene shows, in both of its layouts.
+pub fn images(scene: &Value) -> std::collections::BTreeSet<String> {
+    fn walk(v: &Value, out: &mut std::collections::BTreeSet<String>) {
+        if v.get("type").and_then(Value::as_str) == Some("image")
+            && let Some(id) = v.get("assetId").and_then(Value::as_str)
+        {
+            out.insert(id.to_owned());
+        }
+        for c in v.get("children").and_then(Value::as_array).into_iter().flatten() {
+            walk(c, out);
+        }
+    }
+    let mut out = std::collections::BTreeSet::new();
+    let roots = [scene.get("root"), scene.get("portrait").and_then(|p| p.get("root"))];
+    for root in roots.into_iter().flatten() {
+        walk(root, &mut out);
+    }
+    out
 }
 
 fn find_node_mut<'a>(v: &'a mut Value, id: &str) -> Option<&'a mut Value> {

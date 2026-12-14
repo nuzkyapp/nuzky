@@ -80,6 +80,8 @@ pub struct AppState {
     audio_failed: Mutex<std::collections::HashSet<PathBuf>>,
     /// Files whose person could not be found, by path; not tried again until the app restarts.
     matte_failed: Mutex<std::collections::HashSet<String>>,
+    /// Files whose eyes could not be measured, by path; not tried again until the app restarts.
+    eyes_failed: Mutex<std::collections::HashSet<String>>,
     /// Preview proxies not to make: of video that decodes fast enough, that failed or that the user stopped.
     proxy_skipped: Mutex<std::collections::HashSet<PathBuf>>,
     /// Saving failed when the window was closed; the next close quits without retrying the warning.
@@ -1311,6 +1313,13 @@ fn mattes_missing(state: State<'_, AppState>) -> CmdResult<Vec<String>> {
     Ok(nuzky_engine::matte::missing(&state.cache_dir, &project).into_iter().map(|(asset, _)| asset.path).collect())
 }
 
+/// Files of the open project whose clips with eye contact still wait for their eyes to be measured.
+#[tauri::command]
+fn eyes_missing(state: State<'_, AppState>) -> CmdResult<Vec<String>> {
+    let project = state.project()?;
+    Ok(nuzky_engine::eyes::missing(&state.cache_dir, &project).into_iter().map(|(asset, _)| asset.path).collect())
+}
+
 #[tauri::command]
 fn cancel_job(state: State<'_, AppState>, id: String) {
     if let Some(job) = id.strip_prefix("agent:") {
@@ -1466,6 +1475,7 @@ pub fn run() {
                 jobs: Mutex::new(HashMap::new()),
                 audio_failed: Mutex::new(Default::default()),
                 matte_failed: Mutex::new(Default::default()),
+                eyes_failed: Mutex::new(Default::default()),
                 proxy_skipped: Mutex::new(Default::default()),
                 close_failed: AtomicBool::new(false),
                 quit_confirmed: AtomicBool::new(false),
@@ -1651,6 +1661,7 @@ pub fn run() {
             jobs::vision_models,
             jobs::start_vision_models,
             mattes_missing,
+            eyes_missing,
             jobs::start_transcript,
             cover::cover_view,
             cover::cover_close,
@@ -1885,7 +1896,7 @@ fn quit_question(kinds: &[String]) -> Option<&'static str> {
         Some("A screen recording is not in the project yet. Quitting deletes it.")
     } else if kinds.iter().any(|kind| kind == "voiceover") {
         Some("A voiceover is not in the project yet. Quitting deletes it.")
-    } else if kinds.iter().any(|kind| !matches!(kind.as_str(), "audio" | "proxy" | "matte")) {
+    } else if kinds.iter().any(|kind| !matches!(kind.as_str(), "audio" | "proxy" | "matte" | "eyes")) {
         Some("Speech recognition or analysis is still running. Quitting cancels it.")
     } else {
         None

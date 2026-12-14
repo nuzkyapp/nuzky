@@ -424,7 +424,7 @@ function stopsFor(job: JobEvent, project: Project): boolean {
   const [kind, key] = [job.id.slice(0, at), job.id.slice(at + 1)];
   if (["captions", "transcript", "reframe", "follow", "faces", "reels", "cover-pick", "cover-mask"].includes(kind)) return true;
   if (["audio", "voice", "dereverb", "level", "beats"].includes(kind)) return !project.assets.some((a) => a.id === key);
-  if (kind === "proxy" || kind === "matte") return !project.assets.some((a) => a.path === key);
+  if (kind === "proxy" || kind === "matte" || kind === "eyes") return !project.assets.some((a) => a.path === key);
   return false;
 }
 
@@ -686,10 +686,25 @@ function perProject<T>(derive: (project: Project) => T): (project: Project) => T
 }
 
 export const allClips: (project: Project) => Clip[] = perProject((project) => project.tracks.flatMap((t) => t.clips));
-/** Assets the timeline shows, as a clip or as the picture behind a person. */
-export const usedAssets: (project: Project) => Set<string> = perProject(
-  (project) => new Set(allClips(project).flatMap((c) => (c.content.type === "media" ? [c.content.assetId, ...(c.content.background?.type === "image" ? [c.content.background.assetId] : [])] : []))),
-);
+/** The pictures a graphic's scene shows in its image nodes, in both of its layouts. */
+export function sceneImages(scene: unknown): string[] {
+  const found: string[] = [];
+  const walk = (node: unknown) => {
+    if (!node || typeof node !== "object") return;
+    const n = node as { type?: unknown; assetId?: unknown; children?: unknown };
+    if (n.type === "image" && typeof n.assetId === "string") found.push(n.assetId);
+    if (Array.isArray(n.children)) n.children.forEach(walk);
+  };
+  const s = scene as { root?: unknown; portrait?: { root?: unknown } } | null;
+  walk(s?.root);
+  walk(s?.portrait?.root);
+  return found;
+}
+/** The assets a clip shows: its media and the picture behind a person, or the pictures in a graphic. */
+const clipAssets = (c: Clip): string[] =>
+  c.content.type === "media" ? [c.content.assetId, ...(c.content.background?.type === "image" ? [c.content.background.assetId] : [])] : c.content.type === "graphic" ? sceneImages(c.content.scene) : [];
+/** Assets the timeline shows, as a clip, as the picture behind a person or in a graphic. */
+export const usedAssets: (project: Project) => Set<string> = perProject((project) => new Set(allClips(project).flatMap(clipAssets)));
 /** Ids of the project's pictures. */
 export const pictureAssets: (project: Project) => Set<string> = perProject((project) => new Set(project.assets.filter((a) => a.kind === "image").map((a) => a.id)));
 
@@ -1278,6 +1293,15 @@ export function setVoice(ids: string[], change: VoiceChange, coalesce?: string) 
 /** Sets what shows behind the person on video and image clips, as one undo step. */
 export function setBackground(ids: string[], background: Background, coalesce?: string) {
   return editClips(ids, (c) => (c.content.type === "media" ? { type: "updateClip", clipId: c.id, background } : null), coalesce);
+}
+
+/** Turns eye contact on or off for these video clips (`crates/engine/src/eyes.rs`). */
+export function setEyeContact(ids: string[], eyeContact: boolean) {
+  return editClips(ids, (c, _track, project) => {
+    if (c.content.type !== "media") return null;
+    const assetId = c.content.assetId;
+    return project.assets.some((a) => a.id === assetId && a.kind === "video") ? { type: "updateClip", clipId: c.id, eyeContact } : null;
+  });
 }
 
 /**

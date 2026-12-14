@@ -354,3 +354,94 @@ def timeline_move_main(r):
     r.check('the two clips go in together at the start', wait(lambda: order()[:2] == [second, fourth], 5), order())
     r.check('and the transition between them stays 1 s long', (transition() or {}).get('durationUs') == 1_000_000, transition())
     r.check('nothing in the app failed', not r.errors(), r.errors())
+
+
+ROW = """const b = document.querySelector(arguments[0]).getBoundingClientRect();
+return [b.left, b.top, b.right, b.bottom];"""
+
+
+@flow('timeline_lift_main', 'Dragging one of several selected main-track clips onto the lane above the main track or onto '
+      'an overlay track takes them all there, keeping their times apart, the main track closes up, the selected caption '
+      'moves with them, everything stays selected and one undo puts it back')
+def timeline_lift_main(r):
+    r.import_media(FIXTURES / 'wide.mp4', FIXTURES / 'talk.mp4')
+    for name in ('wide.mp4', 'talk.mp4', 'wide.mp4'):
+        r.add_clip(name)
+    talk = r.track()[1]
+    r.s.call("window.__nuzky.store.getState().edit({type: 'splitClip', clipId: arguments[0], atUs: arguments[1]})",
+             talk['id'], talk['startUs'] + talk['durationUs'] // 2)
+    wait(lambda: len(r.track()) == 4, 5)
+    first, second, third, fourth = (c['id'] for c in r.track())
+    starts = {c['id']: c['startUs'] for c in r.track()}
+    durations = {c['id']: c['durationUs'] for c in r.track()}
+    r.s.call(CAPTION, starts[third] + 200_000)
+    caption = wait(lambda: next((c['id'] for t in r.state()['tracks'] if t['kind'] == 'text' for c in t['clips']), None))
+    where = lambda: {c['id']: (t['id'], c['startUs']) for t in r.state()['tracks'] for c in t['clips']}
+    order = lambda: [c['id'] for c in r.track()]
+    r.s.run('window.__nuzky.store.getState().setZoom(28)')
+    r.s.run("document.querySelector('[aria-label=\"Snapping on\"]').click()")
+    r.check('snapping turns off', wait(lambda: r.s.run("return !!document.querySelector('[aria-label=\"Snapping off\"]')"), 5))
+    r.seek(0)
+    clock.sleep(0.5)
+    middle = lambda clip: (lambda b: ((b[0] + b[2]) / 2, (b[1] + b[3]) / 2))(r.s.run(RECT, clip))
+    click = lambda clip, keys: (r.s.run(PRESS, *middle(clip), keys, []), r.s.run(RELEASE, *middle(clip), keys))
+
+    click(first, {})
+    click(third, {'shiftKey': True})
+    click(caption, {'shiftKey': True})
+    picked = sorted([first, third, caption])
+    r.check('Shift-clicks select the first and third main-track clips and the caption over the third',
+            wait(lambda: sorted(r.s.run(SELECTION)) == picked, 5), r.s.run(SELECTION))
+
+    # The third clip dragged a second later onto the lane above the main track takes the first along, a second later
+    # too, with the second clip's time still between them.
+    x, y = middle(third)
+    lane = r.s.run(ROW, '[data-testid=overlay-lane]')
+    to = (x + 28, (lane[1] + lane[3]) / 2)
+    r.s.run(PRESS, x, y, {}, [(x, y - 10), to])
+    clock.sleep(0.3)
+    r.shot('lift-dragging')
+    bar = r.s.run("const b = document.querySelector('[data-testid=track-gap]')?.getBoundingClientRect(); return b && b.width")
+    span = (starts[third] + durations[third] - starts[first]) / 1_000_000 * 28
+    r.check('while dragging, the bar where the new track goes spans both clips with the time between them',
+            bar is not None and abs(bar - span) < 2, (bar, span))
+    r.s.run(RELEASE, *to, {})
+    lifted = lambda: where().get(first, ('main',))[0] != 'main' and where().get(third, ('main',))[0] != 'main'
+    r.check('both clips leave the main track for one new track', wait(lifted, 5), where())
+    now = where()
+    tracks = [t['id'] for t in r.state()['tracks']]
+    layer = now[first][0]
+    r.check('the new track sits right above the main track and holds both clips a second later',
+            now[third][0] == layer and tracks.index(layer) == tracks.index('main') + 1
+            and now[first][1] == starts[first] + 1_000_000 and now[third][1] == starts[third] + 1_000_000, (now, tracks))
+    r.check('the main track closes up behind them', order() == [second, fourth]
+            and [c['startUs'] for c in r.track()] == [0, durations[second]], r.track())
+    r.check('the selected caption moves a second later with them', now[caption][1] == starts[third] + 1_200_000, now[caption])
+    r.check('everything stays selected', sorted(r.s.run(SELECTION)) == picked, r.s.run(SELECTION))
+    r.shot('lifted')
+    r.s.run(HOVER_UNDO, True)
+    r.check('Undo names the move', wait(lambda: 'Move clips' in (r.s.run(PEEK) or ''), 5), r.s.run(PEEK))
+    r.s.run(HOVER_UNDO, False)
+    r.key('z', ctrlKey=True)
+    r.check('one undo puts the clips and the caption back',
+            wait(lambda: order() == [first, second, third, fourth] and where()[caption][1] == starts[third] + 200_000, 5),
+            (order(), where()))
+
+    # With an overlay track there, the second and the fourth dropped on its row go onto it, where it is free.
+    r.s.call("window.__nuzky.store.getState().edit({type: 'addOverlay', assetId: arguments[0], startUs: arguments[1]})",
+             next(a['id'] for a in r.state()['assets'] if a['name'].startswith('wide')), 60_000_000)
+    overlay = wait(lambda: next((t['id'] for t in r.state()['tracks'] if t['kind'] == 'video' and t['id'] != 'main'), None), 5)
+    r.seek(0)
+    clock.sleep(0.5)
+    click(second, {})
+    click(fourth, {'shiftKey': True})
+    wait(lambda: sorted(r.s.run(SELECTION)) == sorted([second, fourth]), 5)
+    x, y = middle(second)
+    row = r.s.run(ROW, f"[data-track-id='{overlay}']")
+    r.s.run(PRESS, x, y, {}, [(x, y - 10), (x, (row[1] + row[3]) / 2)])
+    r.s.run(RELEASE, x, (row[1] + row[3]) / 2, {})
+    r.check('dropped on an overlay track, the two clips go onto it at their own times',
+            wait(lambda: where()[second] == (overlay, starts[second]) and where()[fourth] == (overlay, starts[fourth]), 5),
+            where())
+    r.check('and the main track closes up', order() == [first, third], order())
+    r.check('nothing in the app failed', not r.errors(), r.errors())

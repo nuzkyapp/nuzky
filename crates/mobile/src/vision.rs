@@ -65,10 +65,15 @@ pub fn download(name: &str) -> Result<Value> {
 /// Finds the person in every frame the project's clip backgrounds show that is not found yet, which an export
 /// needs first.
 pub fn mattes(project: &Project, cache: &Path, cancel: &AtomicBool, report: Report) -> Result<()> {
-    if nuzky_engine::matte::missing(cache, project).is_empty() {
+    if nuzky_engine::matte::prepared(cache, project) {
         return Ok(());
     }
-    get(models::BACKGROUND, cancel, report)?;
+    if !nuzky_engine::matte::missing(cache, project).is_empty() {
+        get(models::BACKGROUND, cancel, report)?;
+    }
+    if !nuzky_engine::eyes::missing(cache, project).is_empty() {
+        get(models::EYES, cancel, report)?;
+    }
     nuzky_vision::matte::prepare(project, cache, &models_dir(), cancel, &mut |part| report(part, "Finding the person"))
 }
 

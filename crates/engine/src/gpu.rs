@@ -737,6 +737,8 @@ pub struct EffectPass {
     pub shown: [u32; 2],
     /// Seconds since the clip started, on the timeline.
     pub time: f32,
+    /// The clip's length on the timeline in seconds.
+    pub duration: f32,
     pub seed: u32,
     pub params: [f32; 16],
 }
@@ -772,6 +774,8 @@ struct EffectUniform {
     offsets: [f32; 4],
     /// Upright size in canvas pixels, time, transfer of the image read.
     info: [f32; 4],
+    /// The clip's length on the timeline in seconds; the other three are unused.
+    clip: [f32; 4],
     seed: [u32; 4],
     params: [[f32; 4]; 4],
 }
@@ -1598,6 +1602,7 @@ impl Gpu {
                 to_upright,
                 offsets,
                 info: [effect.size[0], effect.size[1], effect.time, transfer],
+                clip: [effect.duration, 0.0, 0.0, 0.0],
                 seed: [effect.seed, 0, 0, 0],
                 params: std::array::from_fn(|row| std::array::from_fn(|column| p[row * 4 + column])),
             };
@@ -2088,6 +2093,7 @@ mod tests {
             grid: [2; 2],
             shown: [2; 2],
             time: 0.0,
+            duration: 1.0,
             seed: 0,
             params: [0.0; 16],
         }];

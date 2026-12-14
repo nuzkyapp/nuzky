@@ -29,7 +29,7 @@ pub const MATTE_VERSION: &str = "m2";
 /// The longer side of a matte at most: about the size the preview shows a clip at, and half of a 1080p export's,
 /// which the GPU's filtering fills in smoothly.
 pub const LONG_SIDE: u32 = 960;
-const CHUNK_US: i64 = 2_000_000;
+pub(crate) const CHUNK_US: i64 = 2_000_000;
 /// Decoded before a run of chunks, so the model has seen the person before the first frame it keeps.
 const CONTEXT_US: i64 = 300_000;
 /// Most frames a chunk can hold: 2 s at 240 fps, with room for odd timestamps.
@@ -38,7 +38,7 @@ const MAGIC: &[u8; 4] = b"NZM1";
 /// Chunks a renderer keeps read, each a second or two of mattes.
 const KEPT_CHUNKS: usize = 8;
 
-fn chunk_of(t_us: i64) -> i64 {
+pub(crate) fn chunk_of(t_us: i64) -> i64 {
     t_us.max(0) / CHUNK_US
 }
 
@@ -50,12 +50,23 @@ fn chunk_path(dir: &Path, key: &str, chunk: i64) -> PathBuf {
 /// Each file a drawn clip with a background shows, with the chunks of it that clips show. Hidden tracks
 /// are left out, as the preview and export leave them out.
 pub fn needed(project: &Project) -> Vec<(Asset, BTreeSet<i64>)> {
+    shown_chunks(
+        project,
+        |content, _| matches!(content, ClipContent::Media { background, .. } if !background.is_none()),
+    )
+}
+
+/// Each file the drawn clips that `wants` show, with the chunks of it that they show.
+pub(crate) fn shown_chunks(
+    project: &Project,
+    wants: impl Fn(&ClipContent, &Asset) -> bool,
+) -> Vec<(Asset, BTreeSet<i64>)> {
     let mut files: Vec<(Asset, BTreeSet<i64>)> = Vec::new();
     for track in project.tracks.iter().filter(|t| t.kind == TrackKind::Video && !t.hidden) {
         for (i, clip) in track.clips.iter().enumerate() {
-            let ClipContent::Media { asset_id, background, .. } = &clip.content else { continue };
+            let ClipContent::Media { asset_id, .. } = &clip.content else { continue };
             let Some(asset) = project.asset(asset_id).filter(|a| a.kind != AssetKind::Audio) else { continue };
-            if background.is_none() {
+            if !wants(&clip.content, asset) {
                 continue;
             }
             let chunks = if asset.kind == AssetKind::Image {
@@ -191,7 +202,7 @@ pub fn prepare(
 
 /// The upright size of a frame stored at `size`, and for each of its pixels the stored pixel it shows: the way the
 /// asset is shown, its rotation and then its mirroring, as `texture_uv` samples it.
-fn upright_pixels((w, h): (u32, u32), asset: &Asset) -> ((u32, u32), Vec<usize>) {
+pub(crate) fn upright_pixels((w, h): (u32, u32), asset: &Asset) -> ((u32, u32), Vec<usize>) {
     let (uw, uh) = if asset.rotation % 180 == 90 { (h, w) } else { (w, h) };
     let (w, h) = (w as usize, h as usize);
     let shown = (0..uw as usize * uh as usize)
@@ -270,7 +281,7 @@ impl ChunkWriter<'_> {
 }
 
 /// Removes this chunk as made for an earlier state of the file or by an earlier version: nothing reads it any more.
-fn remove_others(path: &Path) {
+pub(crate) fn remove_others(path: &Path) {
     let (Some(dir), Some(name)) = (path.parent(), path.file_name().map(|n| n.to_string_lossy().into_owned())) else {
         return;
     };
@@ -392,22 +403,29 @@ impl Mattes {
     }
 }
 
-/// The project with every background off, for what looks at where the picture changes rather than how it is
-/// finished, so it needs no matte.
+/// The project with every background and eye contact off, for what looks at where the picture changes rather than
+/// how it is finished, so it needs no matte and no measured eyes.
 pub fn without_backgrounds(project: &Project) -> Project {
     let mut plain = project.clone();
     for clip in plain.tracks.iter_mut().flat_map(|t| &mut t.clips) {
-        if let ClipContent::Media { background, .. } = &mut clip.content {
+        if let ClipContent::Media { background, eye_contact, .. } = &mut clip.content {
             *background = crate::model::Background::None;
+            *eye_contact = false;
         }
     }
     plain
 }
 
-/// Fails when a clip with a background shows a frame whose matte is not made yet, naming the file.
+/// Fails when a clip with a background shows a frame whose matte is not made yet, or a clip with eye contact one
+/// whose eyes are not measured yet (`crate::eyes`), naming the file.
 pub fn check(cache_dir: &Path, project: &Project) -> Result<()> {
     if let Some((asset, _)) = missing(cache_dir, project).first() {
         bail!("MATTE_MISSING: the person's outline in {} is not prepared yet", asset.name);
     }
-    Ok(())
+    crate::eyes::check(cache_dir, project)
+}
+
+/// Whether everything the person and eye analyses of the project need is made, so nothing waits for them.
+pub fn prepared(cache_dir: &Path, project: &Project) -> bool {
+    missing(cache_dir, project).is_empty() && crate::eyes::missing(cache_dir, project).is_empty()
 }

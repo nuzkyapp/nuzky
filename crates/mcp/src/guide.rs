@@ -82,6 +82,7 @@ pub(crate) const SKILLS: &[Skill] = &[
         "motion-graphics",
         "a lower third, a counting number, a list, a chart, a quote, a word underlined as it is said, an end card or another animated graphic"
     ),
+    skill!("visual-plan", "a richer or more dynamic edit: what the viewer sees through the whole video"),
 ];
 
 fn ids() -> Vec<&'static str> {

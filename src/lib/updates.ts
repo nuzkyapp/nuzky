@@ -157,13 +157,13 @@ export function setAutoCheck(auto: boolean) {
   if (auto) checkIfDue();
 }
 
-/** The work restarting would cut short, in order, as the backend names it too (`work_of` in updates.rs). Preparing sound, a preview copy or a person outline starts again after the restart. */
+/** The work restarting would cut short, in order, as the backend names it too (`work_of` in updates.rs). Preparing sound, a preview copy, a person outline or measured eyes starts again after the restart. */
 const WORK: [string, (j: JobEvent) => boolean][] = [
   ["the export", (j) => j.kind === "export" || j.id.startsWith("cover-export:") || (j.kind === "agent" && j.label === "Exporting")],
   ["speech recognition", (j) => j.kind === "captions" || j.kind === "transcript" || (j.kind === "agent" && j.label === "Transcribing")],
   ["the model download", (j) => j.kind === "speech-model" || j.kind === "vision-models" || j.kind === "scene-model"],
   ["learning your style", (j) => j.kind === "style"],
-  ["the analysis", (j) => j.kind !== "audio" && j.kind !== "proxy" && j.kind !== "matte"],
+  ["the analysis", (j) => j.kind !== "audio" && j.kind !== "proxy" && j.kind !== "matte" && j.kind !== "eyes"],
 ];
 
 function workOf(aiRun: string | null, jobs: Record<string, JobEvent>): string | null {
