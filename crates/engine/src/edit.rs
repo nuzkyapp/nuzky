@@ -153,10 +153,14 @@ pub enum SplitLayout {
     OneOverTwo,
     /// Four quarters: top left, top right, bottom left, bottom right.
     Grid,
+    /// The first clip in the corner window `addPictureInPicture` puts a picture in, over the second, which covers the
+    /// whole picture with plain edges.
+    PictureInPicture,
 }
 
 impl SplitLayout {
-    /// Each cell's left, top, right and bottom edge, as shares of the canvas.
+    /// Each cell's left, top, right and bottom edge, as shares of the canvas. Picture in picture's first clip goes in
+    /// the corner window `picture_in_picture` places, inside its whole-canvas cell.
     pub fn cells(self) -> &'static [[f32; 4]] {
         const THIRD: f32 = 1.0 / 3.0;
         const TWO_THIRDS: f32 = 2.0 / 3.0;
@@ -173,6 +177,7 @@ impl SplitLayout {
             SplitLayout::Grid => {
                 &[[0.0, 0.0, 0.5, 0.5], [0.5, 0.0, 1.0, 0.5], [0.0, 0.5, 0.5, 1.0], [0.5, 0.5, 1.0, 1.0]]
             }
+            SplitLayout::PictureInPicture => &[[0.0, 0.0, 1.0, 1.0], [0.0, 0.0, 1.0, 1.0]],
         }
     }
 }
@@ -294,7 +299,10 @@ pub enum EditCmd {
     },
     /// Lays 2 to 4 video or image clips out side by side as a split screen: each fills its cell of `layout`, in the
     /// order given, scaled to cover it and cropped evenly to its shape, without rotation, mask or keyframes. Their clips
-    /// usually play at the same time on tracks of their own; nothing about their time changes.
+    /// usually play at the same time on tracks of their own; nothing about their time changes. `pictureInPicture` puts
+    /// the first clip where and as `addPictureInPicture` does, keeping its border, and moves it onto a video track right
+    /// above the second when it is lower; the second covers the canvas without rounded corners or shadow. A main-track
+    /// clip shows under every other track, so it can only be the second.
     SplitScreen {
         clip_ids: Vec<String>,
         layout: SplitLayout,
@@ -930,6 +938,13 @@ fn picture_in_picture(canvas: &Canvas, asset: &Asset) -> Transform {
         scale,
         ..Transform::default()
     }
+}
+
+/// The rounded corners and soft shadow of a picture in picture on its window, or plain edges on the clip under it;
+/// a border stays as it was.
+fn pip_shape(shape: Option<Shape>, window: bool) -> Option<Shape> {
+    let (radius, shadow) = if window { (PIP_RADIUS, PIP_SHADOW) } else { (0.0, 0.0) };
+    Some(Shape { radius, shadow, ..shape.unwrap_or_default() }).filter(|s| *s != Shape::default())
 }
 
 /// Over the video: filling the canvas when the picture is at least as large as it both ways, so filling only
@@ -2909,7 +2924,9 @@ impl Project {
         for (i, id) in clip_ids.iter().enumerate() {
             ensure!(!clip_ids[..i].contains(id), "Give each clip once");
         }
-        for (id, cell) in clip_ids.iter().zip(cells) {
+        let pip = layout == SplitLayout::PictureInPicture;
+        let mut parts = Vec::with_capacity(cells.len());
+        for (i, (id, cell)) in clip_ids.iter().zip(cells).enumerate() {
             let (ti, ci) = self.find_clip(id).ok_or_else(|| anyhow!("Unknown clip"))?;
             let clip = &self.tracks[ti].clips[ci];
             let asset = match &clip.content {
@@ -2920,12 +2937,47 @@ impl Project {
                 .filter(|a| a.kind != AssetKind::Audio && a.width > 0 && a.height > 0)
                 .ok_or_else(|| anyhow!("Only video and image clips go in a split screen"))?;
             let opacity = crate::effects::framing_at(clip, clip.start_us).opacity;
-            let placed = cell_transform(&self.canvas, asset, *cell, opacity);
+            let placed = if pip && i == 0 {
+                ensure!(
+                    self.tracks[ti].id != MAIN_TRACK,
+                    "A main-track clip shows under every other track, so it cannot be the picture in picture; give it second"
+                );
+                Transform { opacity, ..picture_in_picture(&self.canvas, asset) }
+            } else {
+                cell_transform(&self.canvas, asset, *cell, opacity)
+            };
+            parts.push((ti, ci, placed));
+        }
+        for (i, &(ti, ci, placed)) in parts.iter().enumerate() {
             let clip = &mut self.tracks[ti].clips[ci];
-            if let ClipContent::Media { transform, .. } = &mut clip.content {
+            if let ClipContent::Media { transform, shape, .. } = &mut clip.content {
                 *transform = placed;
+                if pip {
+                    *shape = pip_shape(shape.take(), i == 0);
+                }
             }
             clip.keyframes.clear();
+        }
+        if let [(corner, ci, _), (full, ..)] = parts[..]
+            && pip
+            && corner < full
+        {
+            let clip = self.tracks[corner].clips.remove(ci);
+            let from = &self.tracks[corner];
+            let (keep, muted, hidden) = (from.keep_in_place, from.muted, from.hidden);
+            let above = self.tracks.get(full + 1).is_some_and(|t| {
+                t.kind == TrackKind::Video
+                    && (t.keep_in_place, t.muted, t.hidden) == (keep, muted, hidden)
+                    && self.is_free(full + 1, clip.start_us, clip.end_us(), None)
+            });
+            let track = if above {
+                full + 1
+            } else {
+                let at = self.insert_track(full + 1, TrackKind::Video, keep);
+                (self.tracks[at].muted, self.tracks[at].hidden) = (muted, hidden);
+                at
+            };
+            self.tracks[track].clips.push(clip);
         }
         Ok(())
     }
@@ -3888,6 +3940,83 @@ mod tests {
         .unwrap();
         assert_eq!(p.tracks[0].clips, main);
         assert_eq!(p.find_clip(&layer).map(|(ti, _)| (p.tracks[ti].kind, ti)), Some((TrackKind::Video, 1)));
+    }
+
+    /// Picture in picture as a split screen: the first clip where a new picture in picture sits, keeping its opacity
+    /// and border, the second over the whole frame with plain edges. Swapped, the window goes above the other clip,
+    /// and a main-track clip, which shows under every other track, is never the window.
+    #[test]
+    fn a_picture_in_picture_layout_keeps_its_window_above_the_full_frame_clip() {
+        let mut p = project();
+        let wide = Asset { width: 1920, height: 1080, ..asset("wide", AssetKind::Video, 3) };
+        p.apply(EditCmd::AddAssets { assets: vec![wide] }).unwrap();
+        let add = |p: &mut Project, cmd| p.apply(cmd).unwrap().select[0].clone();
+        let main = add(&mut p, EditCmd::AddClip { asset_id: "a".into(), start_us: None, track_id: None });
+        let screen =
+            add(&mut p, EditCmd::AddPictureInPicture { asset_id: "wide".into(), start_us: 0, duration_us: None });
+        let camera = add(&mut p, EditCmd::AddOverlay { asset_id: "b".into(), start_us: 0, duration_us: None });
+        let border = Shape { border_width: 6.0, border_color: "#ff0000".into(), ..Shape::default() };
+        let rounded = Shape { radius: PIP_RADIUS, shadow: PIP_SHADOW, ..border.clone() };
+        let framed = |id: &str, transform, shape| {
+            let mut cmd = update(id);
+            if let EditCmd::UpdateClip { transform: t, shape: s, .. } = &mut cmd {
+                (*t, *s) = (transform, Some(shape));
+            }
+            cmd
+        };
+        p.apply(framed(
+            &camera,
+            Some(Transform { rotation: 15.0, opacity: 0.8, ..Transform::default() }),
+            border.clone(),
+        ))
+        .unwrap();
+        p.apply(framed(&screen, None, rounded.clone())).unwrap();
+        let key = |t_us| Keyframe {
+            t_us,
+            transform: Transform { scale: 2.0, opacity: 0.8, ..Transform::default() },
+            ease: Ease::Linear,
+        };
+        p.apply(EditCmd::SetKeyframes { clip_id: camera.clone(), keyframes: vec![key(0), key(1_000_000)] }).unwrap();
+        let media = |p: &Project, id: &str| {
+            let (ti, ci) = p.find_clip(id).unwrap();
+            let clip = &p.tracks[ti].clips[ci];
+            let ClipContent::Media { transform, shape, .. } = &clip.content else { unreachable!() };
+            (ti, *transform, shape.clone(), clip.keyframes.len())
+        };
+        let mut fresh = p.clone();
+        let new =
+            add(&mut fresh, EditCmd::AddPictureInPicture { asset_id: "b".into(), start_us: 0, duration_us: None });
+        let (_, window, shape, _) = media(&fresh, &new);
+        let whole =
+            |p: &Project, asset: &str| cell_transform(&p.canvas, p.asset(asset).unwrap(), [0.0, 0.0, 1.0, 1.0], 1.0);
+        let plain = Shape { radius: 0.0, shadow: 0.0, ..border.clone() };
+        let pip = |ids: [&String; 2]| EditCmd::SplitScreen {
+            clip_ids: ids.map(String::clone).to_vec(),
+            layout: SplitLayout::PictureInPicture,
+        };
+
+        p.apply(pip([&camera, &screen])).unwrap();
+        assert_eq!(shape.map(|s| (s.radius, s.shadow)), Some((PIP_RADIUS, PIP_SHADOW)));
+        assert_eq!(media(&p, &camera), (2, Transform { opacity: 0.8, ..window }, Some(rounded.clone()), 0));
+        assert_eq!(media(&p, &screen), (1, whole(&p, "wide"), Some(plain.clone()), 0));
+
+        p.tracks[1].muted = true;
+        p.apply(pip([&screen, &camera])).unwrap();
+        let corner = picture_in_picture(&p.canvas, p.asset("wide").unwrap());
+        assert_eq!(media(&p, &screen), (2, corner, Some(rounded), 0), "the window goes above the clip it sits over");
+        assert_eq!(media(&p, &camera), (1, Transform { opacity: 0.8, ..whole(&p, "b") }, Some(plain), 0));
+        assert_eq!(p.tracks.len(), 3, "the window's old track goes once it is empty");
+        assert!(
+            p.tracks[2].muted && !p.tracks[1].muted,
+            "the window's sound stays muted and the other clip's stays on"
+        );
+
+        let before = p.clone();
+        let refused = p.apply(pip([&main, &camera])).unwrap_err().to_string();
+        assert!(refused.contains("main-track"), "{refused}");
+        assert_eq!(p, before);
+        p.apply(pip([&camera, &main])).unwrap();
+        assert_eq!(media(&p, &main), (0, whole(&p, "a"), None, 0));
     }
 
     fn project() -> Project {

@@ -1136,6 +1136,7 @@ export function PresetTile({
   preview,
   canvas = false,
   picture,
+  checkLeft = false,
   children,
 }: {
   label: string;
@@ -1155,6 +1156,8 @@ export function PresetTile({
   canvas?: boolean;
   /** A picture of the project drawn by the engine, in the canvas's shape, playing while the tile is pointed at or focused. */
   picture?: TileSource | null;
+  /** The selected check sits in the top left corner, as the drawing has its own mark in the top right. */
+  checkLeft?: boolean;
   children?: ReactNode;
 }) {
   const lock = useLockReason();
@@ -1197,7 +1200,7 @@ export function PresetTile({
         {picture !== undefined && <TilePicture source={picture} playing={playing && !disabled} />}
         {children}
         {selected && (
-          <span className="absolute right-1 top-1 flex h-4 w-4 items-center justify-center rounded-full bg-accent-strong text-white shadow-[0_1px_2px_rgb(0_0_0/.5)]">
+          <span className={`absolute ${checkLeft ? "left-1" : "right-1"} top-1 flex h-4 w-4 items-center justify-center rounded-full bg-accent-strong text-white shadow-[0_1px_2px_rgb(0_0_0/.5)]`}>
             <Check size={11} strokeWidth={3} />
           </span>
         )}
