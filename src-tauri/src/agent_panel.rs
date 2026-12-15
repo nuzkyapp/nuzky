@@ -3,6 +3,7 @@
 //! what it does to the UI as `agent` events.
 
 use crate::attachments::{Attachment, AttachmentKind, model_image};
+use crate::telemetry::{REASON_CHARS, cap};
 use crate::{AppState, CmdResult, chatgpt, connect, err, library, store};
 use nuzky_agent::{AgentEvent, AgentId, AgentInfo, ChatGptRequest, McpServer, Message, Tools, Turn, TurnRequest};
 use nuzky_chatgpt::Model as AgentModel;
@@ -807,10 +808,14 @@ fn send(
     }
     let (handle, chat_id) = (app.clone(), id.clone());
     let mut telemetry = crate::telemetry::AiTurn::new(agent.name(), telemetry_model.as_deref(), &id, text);
+    let not_started = telemetry.clone();
     // Kept by the turn's reader, which ends with the turn.
     let awake = crate::awake::hold();
     let emit = move |event| {
         let _ = &awake;
+        if let AgentEvent::Error { code, message } = &event {
+            log::warn!(target: "agent", "{} failed ({code:?}): {}", agent.name(), cap(message, REASON_CHARS));
+        }
         if let Some(turn) = &mut telemetry {
             turn.see(&event);
         }
@@ -835,7 +840,14 @@ fn send(
         Start::Cli(request) => Turn::start(request, emit),
         Start::ChatGpt(request) => Turn::chatgpt(request, emit),
     }
-    .map_err(err)?;
+    .map_err(|error| {
+        let error = err(error);
+        log::warn!(target: "agent", "{} could not start: {}", agent.name(), cap(&error, REASON_CHARS));
+        if let Some(turn) = &not_started {
+            turn.not_started(&error);
+        }
+        error
+    })?;
     let mut active = panel.active.lock().unwrap();
     if panel.stops.load(Ordering::Acquire) != stops || panel.cancelled.lock().unwrap().as_deref() == Some(turn.as_str())
     {
