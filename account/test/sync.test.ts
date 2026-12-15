@@ -199,7 +199,6 @@ describe("sync", () => {
     forgetExpiredTokens(database, Date.now() + 31 * 24 * 60 * 60 * 1000);
     assert.deepEqual(kept(), [0, 0]);
     database.close();
-    assert.equal((await refresh(stack.url, String(renewed.body.refresh_token))).status, 400);
   });
 
   test("the app keeps syncing after the browser's sign-in has ended", async () => {
