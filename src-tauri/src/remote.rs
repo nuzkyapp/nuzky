@@ -39,7 +39,7 @@ const MAX_UPLOAD: u64 = 32 << 30;
 const MAX_TEXT: usize = 8000;
 /// Sharing turns itself off after this long with no page open and no request.
 const IDLE: Duration = Duration::from_secs(30 * 60);
-const MEDIA_EXTENSIONS: &[&str] = &[
+pub(crate) const MEDIA_EXTENSIONS: &[&str] = &[
     "mp4", "mov", "m4v", "mkv", "webm", "avi", "mts", "mp3", "wav", "m4a", "aac", "flac", "ogg", "opus", "png", "jpg",
     "jpeg", "heic", "heif", "webp", "gif", "bmp",
 ];

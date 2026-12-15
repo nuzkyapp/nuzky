@@ -24,7 +24,7 @@ const LOG: &str = "nuzky.log";
 const OLDER_LOG: &str = "nuzky.1.log";
 /// Where the logs of a Nuzky that kept files' names go, once; no report reads them.
 const NAMED_LOGS: [(&str, &str); 2] = [(LOG, "with-names.log"), (OLDER_LOG, "with-names.1.log")];
-/// Made by the first Nuzky that leaves names out of its log, which then sets the logs before it aside.
+/// Made once the logs of a Nuzky that kept names are set aside.
 const NAMES_LEFT_OUT: &str = "names-left-out";
 /// Each of the two files grows to this size; then the older one is replaced.
 const MAX_BYTES: u64 = 1 << 20;
@@ -125,10 +125,15 @@ impl LogFile {
 
 /// Logs an older Nuzky wrote name files, as a path kept its file's name then, and a report would send those names.
 fn set_aside_named_logs(dir: &Path) {
-    if File::create_new(dir.join(NAMES_LEFT_OUT)).is_ok() {
-        for (log, aside) in NAMED_LOGS {
-            std::fs::rename(dir.join(log), dir.join(aside)).ok();
-        }
+    if dir.join(NAMES_LEFT_OUT).exists() {
+        return;
+    }
+    let moved = NAMED_LOGS.iter().all(|(log, aside)| match std::fs::rename(dir.join(log), dir.join(aside)) {
+        Ok(()) => true,
+        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+    });
+    if moved {
+        File::create(dir.join(NAMES_LEFT_OUT)).ok();
     }
 }
 
@@ -682,12 +687,17 @@ fn shorten_paths(text: &str) -> String {
 
 /// Where a file name's extension starts: the dot before 1 to 5 letters or digits that end the name.
 fn extension(name: &[char]) -> Option<usize> {
-    (1..name.len()).find(|&dot| {
-        let ext = name[dot + 1..].iter().take_while(|c| c.is_ascii_alphanumeric()).count();
-        name[dot] == '.'
-            && (1..=5).contains(&ext)
-            && name.get(dot + 1 + ext).is_none_or(|&c| !c.is_alphanumeric() && c != '.')
-    })
+    let dots: Vec<(usize, String)> = (1..name.len())
+        .filter_map(|dot| {
+            let ext = name[dot + 1..].iter().take_while(|c| c.is_ascii_alphanumeric()).count();
+            let ends = name.get(dot + 1 + ext).is_none_or(|&c| !c.is_alphanumeric() && c != '.');
+            (name[dot] == '.' && (1..=5).contains(&ext) && ends)
+                .then(|| (dot, name[dot + 1..dot + 1 + ext].iter().collect::<String>().to_ascii_lowercase()))
+        })
+        .collect();
+    // A dot inside a name, as in `Klient.v2-svatba.mp4`, looks like an extension too; one Nuzky opens is the real one.
+    let opened = |ext: &str| ["nuzky", "json", "srt"].contains(&ext) || crate::remote::MEDIA_EXTENSIONS.contains(&ext);
+    dots.iter().find(|(_, ext)| opened(ext)).or(dots.first()).map(|(dot, _)| *dot)
 }
 
 fn is_separator(c: char) -> bool {
@@ -765,6 +775,7 @@ mod tests {
             ("Cannot read /home/jana/Videos/Trip 2024/clip 1.mov: No such file", "Cannot read ….mov: No such file"),
             ("ffmpeg: '/Users/jana/Movies/IMG_0042.MOV': Invalid data", "ffmpeg: '….MOV': Invalid data"),
             (r"Cannot open C:\Users\Jana\Videos\My.Trip.mp4, skipping", "Cannot open ….mp4, skipping"),
+            ("Cannot read /Users/jana/Klient.v2-svatba-Novák.mp4: Invalid data", "Cannot read ….mp4: Invalid data"),
             ("Saved ~/Projects/wedding.nuzky", "Saved ….nuzky"),
             ("No access to /Users/jana/Movies", "No access to …"),
             ("open file:///home/jana/a.mov", "open ….mov"),
