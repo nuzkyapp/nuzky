@@ -531,6 +531,9 @@ fn settings_set_aside() -> Vec<String> {
 
 #[tauri::command]
 fn boot(app: AppHandle, state: State<'_, AppState>) -> CmdResult<Boot> {
+    // Taken first: a Nuzky that ended for its update did not crash.
+    let update_note = updates::take_note();
+    telemetry::booted();
     Ok(Boot {
         limits: nuzky_engine::edit::LIMITS,
         snapshot: state.session.lock().unwrap().snapshot(Vec::new())?,
@@ -540,8 +543,7 @@ fn boot(app: AppHandle, state: State<'_, AppState>) -> CmdResult<Boot> {
         startup_notice: state.startup_notice.clone(),
         version: app.package_info().version.to_string(),
         update_checks: updates::enabled(),
-        // Taken first: a Nuzky that ended for its update did not crash.
-        update_note: updates::take_note(),
+        update_note,
         crashed: diagnostics::crashed_before(),
         telemetry: telemetry::status(),
     })

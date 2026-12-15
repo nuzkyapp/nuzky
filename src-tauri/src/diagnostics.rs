@@ -322,6 +322,10 @@ pub fn set_graphics(adapter: &str) {
     *GRAPHICS.lock().unwrap_or_else(PoisonError::into_inner) = Some(adapter.to_owned());
 }
 
+pub(crate) fn graphics_known() -> bool {
+    GRAPHICS.lock().unwrap_or_else(PoisonError::into_inner).is_some()
+}
+
 /// This Nuzky's version with the commit it was built from.
 fn version(app: &AppHandle) -> String {
     format!("{} ({})", app.package_info().version, env!("NUZKY_COMMIT"))

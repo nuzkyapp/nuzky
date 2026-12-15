@@ -36,7 +36,7 @@ function Improve() {
   if (!status) return null;
   const rows = [
     { title: "Problems and usage", detail: "Crashes, errors, which features you use and how fast Nuzky runs. Never your videos, sound, captions or file names.", on: status.problems, set: (on: boolean) => setTelemetry(on, status.conversations) },
-    { title: "AI conversations", detail: "What you write in the AI panel, what the AI answers and the tools it calls with their inputs. These can quote what is said in your videos, caption and thumbnail text and web addresses.", on: status.conversations, set: (on: boolean) => setTelemetry(status.problems, on) },
+    { title: "AI conversations", detail: "What you write in the AI panel, what the AI answers, the tools it calls with their inputs and why an answer failed. These can quote what is said in your videos, caption and thumbnail text and web addresses.", on: status.conversations, set: (on: boolean) => setTelemetry(status.problems, on) },
   ];
   const remove = async () => {
     setDeleting(true);

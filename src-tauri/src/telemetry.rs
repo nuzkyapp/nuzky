@@ -22,11 +22,17 @@ const SERVER: &str = "https://account.nuzky.app/api/telemetry";
 /// How often the waiting events are queued and the queue is sent; the first time a minute after starting.
 const ROUND: Duration = Duration::from_secs(10 * 60);
 const FIRST_ROUND: Duration = Duration::from_secs(60);
+/// How long the start event waits for the window and the preview to say what it records.
+const START_WAIT: Duration = Duration::from_secs(10);
 const TIMEOUT: Duration = Duration::from_secs(20);
 const ERRORS_PER_LAUNCH: usize = 50;
+/// Why an AI turn failed, cut to this many characters.
+const REASON_CHARS: usize = 300;
 const ACTIONS_KEPT: usize = 15;
 const BATCH_EVENTS: usize = 400;
 const BATCH_BYTES: usize = 400 * 1024;
+/// The most an event's data may take as JSON, as the server takes it.
+const DATA_BYTES: usize = 64 * 1024;
 const SENT_KEPT: usize = 5;
 /// A batch another Nuzky window took this long ago and never finished goes again.
 const TAKEN_EXPIRES: Duration = Duration::from_secs(60 * 60);
@@ -70,6 +76,10 @@ struct State {
     errors: usize,
     last_error: String,
     started: bool,
+    /// The window asked how the last run ended, which says whether it crashed or ended for an update.
+    booted: bool,
+    /// The newest queue file's time, so no two of this process share a name.
+    stamp: u128,
     /// The privacy choices could not be read at start: nothing is shared and the file is never written this run.
     unreadable: bool,
 }
@@ -119,7 +129,7 @@ pub fn init() {
     *state() = Some(State {
         dir,
         settings,
-        version: env!("CARGO_PKG_VERSION").into(),
+        version: format!("{} ({})", env!("CARGO_PKG_VERSION"), env!("NUZKY_COMMIT")),
         system: String::new(),
         events: Vec::new(),
         actions: VecDeque::new(),
@@ -127,6 +137,8 @@ pub fn init() {
         errors: 0,
         last_error: String::new(),
         started: false,
+        booted: false,
+        stamp: 0,
         unreadable,
     });
 }
@@ -143,7 +155,18 @@ pub fn start(app: &AppHandle) {
     std::thread::Builder::new()
         .name("telemetry".into())
         .spawn(move || {
-            std::thread::sleep(first);
+            let began = Instant::now();
+            let known = || with(|s| s.booted).unwrap_or(true) && diagnostics::graphics_known();
+            while !known() && began.elapsed() < first.min(START_WAIT) {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            let facts = diagnostics::facts();
+            with(|s| {
+                s.reload();
+                s.record_start(facts);
+                s.write();
+            });
+            std::thread::sleep(first.saturating_sub(began.elapsed()));
             loop {
                 send_round();
                 std::thread::sleep(every);
@@ -155,6 +178,11 @@ pub fn start(app: &AppHandle) {
 /// Quitting queues what waits; it goes with the next start.
 pub fn quit() {
     with(|s| s.queue(None));
+}
+
+/// The window took the note of an update, so the start event can say whether the last run crashed.
+pub(crate) fn booted() {
+    with(|s| s.booted = true);
 }
 
 fn new_install() -> String {
@@ -282,7 +310,7 @@ impl State {
         json!({ "install": self.settings.install, "version": self.version, "system": self.system, "events": events })
     }
 
-    /// Writes the waiting events into the queue, in batches the server takes. `facts` add this launch's computer.
+    /// Writes the waiting events into the queue, with what was used. `facts` add this launch's computer.
     fn queue(&mut self, facts: Option<Value>) {
         if !self.on() {
             self.events.clear();
@@ -290,20 +318,39 @@ impl State {
             return;
         }
         if self.settings.problems {
-            if let Some(facts) = facts.filter(|_| !self.started) {
-                self.started = true;
-                self.events.insert(0, event("start", facts));
+            if let Some(facts) = facts {
+                self.record_start(facts);
             }
             if !self.usage.is_empty() {
                 let actions = std::mem::take(&mut self.usage);
                 self.events.push(event("usage", json!({ "actions": actions })));
             }
         }
+        self.write();
+    }
+
+    /// This launch's computer, once.
+    fn record_start(&mut self, facts: Value) {
+        if self.settings.problems && !self.started {
+            self.started = true;
+            self.events.insert(0, event("start", facts));
+        }
+    }
+
+    /// Writes the waiting events into the queue now, so a crash or a kill cannot lose them, in batches the server
+    /// takes, each with the version that recorded it. A file shows in the queue only once whole, as another Nuzky
+    /// window may take it at any moment.
+    fn write(&mut self) {
+        // What the person allows now, also when another window turned something off since.
+        self.reload();
+        let settings = self.settings.clone();
+        self.events.retain(|event| allowed(&settings, event));
         let queue = self.dir.join("queue");
         if self.events.is_empty() || std::fs::create_dir_all(&queue).is_err() {
             return;
         }
-        let stamp = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_nanos();
+        let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_nanos();
+        self.stamp = now.max(self.stamp + 1);
         let events = std::mem::take(&mut self.events);
         let last = events.len() - 1;
         let (mut batch, mut bytes) = (Vec::new(), 0);
@@ -311,8 +358,15 @@ impl State {
             bytes += event.to_string().len();
             batch.push(event);
             if batch.len() == BATCH_EVENTS || bytes > BATCH_BYTES || n == last {
-                let name = format!("{stamp}-{}-{n:03}.json", std::process::id());
-                std::fs::write(queue.join(name), serde_json::to_vec(&batch).unwrap_or_default()).ok();
+                let name = format!("{}-{}-{n:03}.json", self.stamp, std::process::id());
+                let json = json!({ "version": self.version, "events": batch });
+                let part = queue.join(format!("{name}.part"));
+                if std::fs::write(&part, serde_json::to_vec(&json).unwrap_or_default())
+                    .and_then(|()| std::fs::rename(&part, queue.join(name)))
+                    .is_err()
+                {
+                    std::fs::remove_file(&part).ok();
+                }
                 (batch, bytes) = (Vec::new(), 0);
             }
         }
@@ -341,6 +395,7 @@ pub fn log(level: log::Level, target: &str, text: &str) {
             s.last_error = text.to_owned();
             let data = json!({ "source": target, "message": cap(&clean(text), 2000), "actions": s.actions() });
             s.events.push(event("error", data));
+            s.write();
         });
     }
 }
@@ -422,6 +477,7 @@ pub(crate) fn job(app: &AppHandle, kind: &'static str, status: &'static str, sec
     });
 }
 
+#[derive(Clone)]
 struct Tool {
     id: String,
     name: String,
@@ -430,6 +486,7 @@ struct Tool {
 }
 
 /// One answer in the AI panel, as its events stream in.
+#[derive(Clone)]
 pub(crate) struct AiTurn {
     agent: &'static str,
     model: String,
@@ -468,16 +525,28 @@ impl AiTurn {
                     self.tools.push(Tool { id: id.clone(), name: name.clone(), input: input.clone(), status: *status })
                 }
             },
-            AgentEvent::Done { stopped } => self.end(if *stopped { "stopped" } else { "done" }),
-            AgentEvent::Error { code, .. } => {
+            AgentEvent::Done { stopped } => self.end(if *stopped { "stopped" } else { "done" }, None),
+            AgentEvent::Error { code, message } => {
                 let code = serde_json::to_value(code).ok();
-                self.end(code.as_ref().and_then(Value::as_str).unwrap_or("error"));
+                self.end(code.as_ref().and_then(Value::as_str).unwrap_or("error"), Some(message));
             }
             AgentEvent::Session { .. } => {}
         }
     }
 
-    fn end(&self, end: &str) {
+    /// The turn could not start, so the agent never answered it. `reason` is Nuzky's own, never the agent's text.
+    pub(crate) fn not_started(&self, reason: &str) {
+        with(|s| {
+            if s.settings.problems {
+                let mut data = self.turn("START_FAILED");
+                data["reason"] = json!(cap(&clean(reason), REASON_CHARS));
+                s.events.push(event("aiTurn", data));
+            }
+        });
+    }
+
+    /// The aiTurn event.
+    fn turn(&self, end: &str) -> Value {
         let count = |failed: bool| {
             let mut counts: BTreeMap<&str, u32> = BTreeMap::new();
             for tool in self.tools.iter().filter(|tool| !failed || tool.status == ToolStatus::Failed) {
@@ -486,11 +555,16 @@ impl AiTurn {
             counts
         };
         let seconds = tenths(self.started.elapsed().as_secs_f64());
+        json!({ "agent": self.agent, "model": self.model, "seconds": seconds, "end": end,
+                "tools": count(false), "failed": count(true) })
+    }
+
+    /// `reason` is what the agent said when it failed, which can quote the conversation, so only AI conversations
+    /// send it.
+    fn end(&self, end: &str, reason: Option<&str>) {
         with(|s| {
             if s.settings.problems {
-                let data = json!({ "agent": self.agent, "model": self.model, "seconds": seconds, "end": end,
-                                   "tools": count(false), "failed": count(true) });
-                s.events.push(event("aiTurn", data));
+                s.events.push(event("aiTurn", self.turn(end)));
             }
             if s.settings.conversations {
                 let tools: Vec<Value> = self
@@ -503,9 +577,12 @@ impl AiTurn {
                         json!({ "name": tool.name, "input": input, "status": tool.status })
                     })
                     .collect();
-                let data = json!({ "chat": self.chat, "agent": self.agent, "model": self.model, "end": end,
-                                   "prompt": cap(&clean_said(&self.prompt), 4000),
-                                   "answer": cap(&clean_said(&self.answer), 8000), "tools": tools });
+                let mut data = json!({ "chat": self.chat, "agent": self.agent, "model": self.model, "end": end,
+                                       "prompt": cap(&clean_said(&self.prompt), 4000),
+                                       "answer": cap(&clean_said(&self.answer), 8000), "tools": tools });
+                if let Some(reason) = reason {
+                    data["reason"] = json!(cap(&clean(reason), REASON_CHARS));
+                }
                 s.events.push(event("aiChat", data));
             }
         });
@@ -580,14 +657,65 @@ fn drop_disallowed(queue: &Path, settings: &Settings) {
 }
 
 fn keep_allowed(path: &Path, settings: &Settings) {
-    let events: Vec<Value> =
-        std::fs::read(path).ok().and_then(|json| serde_json::from_slice(&json).ok()).unwrap_or_default();
+    let (version, events) = read_queued(path);
     let kept: Vec<&Value> = events.iter().filter(|event| allowed(settings, event)).collect();
     if kept.is_empty() {
         std::fs::remove_file(path).ok();
     } else if kept.len() < events.len() {
-        std::fs::write(path, serde_json::to_vec(&kept).unwrap_or_default()).ok();
+        let json = match version {
+            Some(version) => json!({ "version": version, "events": kept }),
+            None => json!(kept),
+        };
+        std::fs::write(path, serde_json::to_vec(&json).unwrap_or_default()).ok();
     }
+}
+
+/// A file in the queue. One written by an older Nuzky holds only its events, without the version that recorded them.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Queued {
+    Versioned { version: String, events: Vec<Value> },
+    Unversioned(Vec<Value>),
+}
+
+/// The file's version and events; a file that cannot be read holds none.
+fn read_queued(path: &Path) -> (Option<String>, Vec<Value>) {
+    match std::fs::read(path).ok().and_then(|json| serde_json::from_slice(&json).ok()) {
+        Some(Queued::Versioned { version, events }) => (Some(version), events),
+        Some(Queued::Unversioned(events)) => (None, events),
+        None => (None, Vec::new()),
+    }
+}
+
+/// Queued files that go to the server in one request.
+struct Batch {
+    version: String,
+    paths: Vec<PathBuf>,
+    events: Vec<Value>,
+    bytes: usize,
+}
+
+/// The taken files in as few batches as the server takes, oldest first, each of one version. A file without its
+/// version goes as `current`.
+fn batches(paths: Vec<PathBuf>, current: &str) -> Vec<Batch> {
+    let mut batches: Vec<Batch> = Vec::new();
+    for path in paths {
+        let (version, mut events) = read_queued(&path);
+        // The server refuses a whole batch for one event whose data is larger; such an event goes nowhere.
+        events.retain(|event| event["data"].to_string().len() <= DATA_BYTES);
+        let version = version.unwrap_or_else(|| current.to_owned());
+        let bytes: usize = events.iter().map(|event| event.to_string().len()).sum();
+        let last = batches.iter_mut().rev().find(|batch| batch.version == version);
+        match last.filter(|b| b.events.len() + events.len() <= BATCH_EVENTS && b.bytes + bytes <= BATCH_BYTES) {
+            Some(batch) => {
+                batch.paths.push(path);
+                batch.events.extend(events);
+                batch.bytes += bytes;
+            }
+            None => batches.push(Batch { version, paths: vec![path], events, bytes }),
+        }
+    }
+    batches
 }
 
 /// The newest batches as they went, for Show what was sent.
@@ -620,8 +748,13 @@ fn send_round() {
         return;
     }
     let url = server();
-    let taken = take_queue(&queue);
-    for (n, path) in taken.iter().enumerate() {
+    let batches = batches(take_queue(&queue), envelope["version"].as_str().unwrap_or_default());
+    let remove = |batch: &Batch| {
+        for path in &batch.paths {
+            std::fs::remove_file(path).ok();
+        }
+    };
+    for (n, batch) in batches.iter().enumerate() {
         // What the person allows now, also when another window changed it during this round.
         let Some(now) = with(|s| {
             s.reload();
@@ -629,31 +762,28 @@ fn send_round() {
         }) else {
             break;
         };
-        let events: Vec<Value> =
-            std::fs::read(path).ok().and_then(|json| serde_json::from_slice(&json).ok()).unwrap_or_default();
-        let events: Vec<Value> = events.into_iter().filter(|event| allowed(&now, event)).collect();
+        let events: Vec<Value> = batch.events.iter().filter(|event| allowed(&now, event)).cloned().collect();
         // Delete what was sent, meanwhile, made this a new install; the old one's events go nowhere.
         if events.is_empty() || now.install != settings.install {
-            std::fs::remove_file(path).ok();
+            remove(batch);
             continue;
         }
         let mut body = envelope.clone();
+        body["version"] = json!(batch.version);
         body["events"] = json!(events);
         match post(&url, &body) {
             Ok(()) => {
-                std::fs::remove_file(path).ok();
+                remove(batch);
                 with(|s| s.sent(&events));
             }
-            Err(Failure::Never) => {
-                std::fs::remove_file(path).ok();
-            }
+            Err(Failure::Never) => remove(batch),
             Err(Failure::Later) => {
                 let now = with(|s| {
                     s.reload();
                     s.settings.clone()
                 })
                 .unwrap_or(now);
-                for rest in &taken[n..] {
+                for rest in batches[n..].iter().flat_map(|batch| &batch.paths) {
                     keep_allowed(rest, &now);
                     put_back(rest);
                 }
@@ -774,6 +904,32 @@ mod tests {
         let clean = json!({ "startUs": 1_000_000, "inputs": { "api_key": "[hidden]" }, "text": "cut …",
                             "files": { "…": "….png" } });
         assert_eq!(clean_input(&input), clean);
+    }
+
+    #[test]
+    fn queued_files_go_in_few_batches_each_with_the_version_that_recorded_it() {
+        let dir = std::env::temp_dir().join(format!("nuzky-telemetry-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let error = |n: usize| event("error", json!({ "source": "ui", "message": n.to_string() }));
+        let (old, new) = ("0.1.14-alpha (aaaaaaa)", "0.1.15-alpha (bbbbbbb)");
+        let files = [
+            json!({ "version": old, "events": [error(1)] }),
+            json!([error(2)]),
+            json!({ "version": old, "events": [error(3)] }),
+            json!({ "version": new, "events": vec![error(4); BATCH_EVENTS] }),
+        ];
+        let paths = files.iter().enumerate().map(|(n, json)| {
+            let path = dir.join(format!("{n}.json"));
+            std::fs::write(&path, json.to_string()).unwrap();
+            path
+        });
+        let batches = batches(paths.collect(), new);
+        std::fs::remove_dir_all(&dir).ok();
+        let shape: Vec<(&str, usize, usize)> =
+            batches.iter().map(|batch| (batch.version.as_str(), batch.paths.len(), batch.events.len())).collect();
+        assert_eq!(shape, [(old, 2, 2), (new, 1, 1), (new, 1, BATCH_EVENTS)]);
+        let messages: Vec<&Value> = batches[0].events.iter().map(|event| &event["data"]["message"]).collect();
+        assert_eq!(messages, ["1", "3"]);
     }
 
     #[test]

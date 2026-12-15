@@ -705,6 +705,18 @@ pub async fn agent_send(
         .map_err(err)?
 }
 
+/// Why a turn could not start, in Nuzky's words: the error's code and the system's cause, without the agent's path,
+/// which would hide the cause in what is sent.
+fn start_reason(error: &anyhow::Error) -> String {
+    let top = error.to_string();
+    let cause = error.root_cause().to_string();
+    let code = top.split_once(':').map(|(code, _)| code);
+    match code.filter(|code| !code.is_empty() && code.bytes().all(|c| c.is_ascii_uppercase() || c == b'_')) {
+        Some(code) if cause != top => format!("{code}: {cause}"),
+        _ => cause,
+    }
+}
+
 #[allow(clippy::too_many_arguments, reason = "one argument per field the panel sends")]
 fn send(
     app: &AppHandle,
@@ -807,10 +819,14 @@ fn send(
     }
     let (handle, chat_id) = (app.clone(), id.clone());
     let mut telemetry = crate::telemetry::AiTurn::new(agent.name(), telemetry_model.as_deref(), &id, text);
+    let not_started = telemetry.clone();
     // Kept by the turn's reader, which ends with the turn.
     let awake = crate::awake::hold();
     let emit = move |event| {
         let _ = &awake;
+        if let AgentEvent::Error { code, .. } = &event {
+            log::warn!(target: "agent", "{} failed ({code:?})", agent.name());
+        }
         if let Some(turn) = &mut telemetry {
             turn.see(&event);
         }
@@ -835,7 +851,14 @@ fn send(
         Start::Cli(request) => Turn::start(request, emit),
         Start::ChatGpt(request) => Turn::chatgpt(request, emit),
     }
-    .map_err(err)?;
+    .map_err(|error| {
+        let reason = start_reason(&error);
+        log::warn!(target: "agent", "{} could not start: {reason}", agent.name());
+        if let Some(turn) = &not_started {
+            turn.not_started(&reason);
+        }
+        err(error)
+    })?;
     let mut active = panel.active.lock().unwrap();
     if panel.stops.load(Ordering::Acquire) != stops || panel.cancelled.lock().unwrap().as_deref() == Some(turn.as_str())
     {
