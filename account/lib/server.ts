@@ -6,6 +6,7 @@ import { CLIENT_ID, createAuth, REDIRECT_URI, SCOPES, type Auth } from "./auth";
 import { PWNED_PASSWORDS_URL, readConfig, type Config } from "./config";
 import { createMailer } from "./mail";
 import { createSyncTable, pruneHistory } from "./sync";
+import { forgetExpiredTokens } from "./tokens";
 
 type Server = { auth: Auth; config: Config };
 
@@ -43,6 +44,7 @@ async function start(): Promise<Server> {
   await seedDesktopClient(auth);
   await deleteUnverifiedAccounts(auth, config.unverifiedTtlSeconds);
   pruneHistory(database);
+  forgetExpiredTokens(database);
   const sweep = setInterval(
     () => {
       deleteUnverifiedAccounts(auth, config.unverifiedTtlSeconds).catch((error) =>
@@ -52,6 +54,11 @@ async function start(): Promise<Server> {
         pruneHistory(database);
       } catch (error) {
         console.error("Forgetting old synced revisions failed", error);
+      }
+      try {
+        forgetExpiredTokens(database);
+      } catch (error) {
+        console.error("Forgetting expired refresh tokens failed", error);
       }
     },
     Math.min(config.unverifiedTtlSeconds, 60 * 60) * 1000,
