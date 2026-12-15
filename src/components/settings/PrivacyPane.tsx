@@ -36,7 +36,7 @@ function Improve() {
   if (!status) return null;
   const rows = [
     { title: "Problems and usage", detail: "Crashes, errors, which features you use and how fast Nuzky runs. Never your videos, sound, captions or file names.", on: status.problems, set: (on: boolean) => setTelemetry(on, status.conversations) },
-    { title: "AI conversations", detail: "What you write in the AI panel, what the AI answers and the tools it calls. Its answers can quote what is said in your videos.", on: status.conversations, set: (on: boolean) => setTelemetry(status.problems, on) },
+    { title: "AI conversations", detail: "What you write in the AI panel, what the AI answers and the tools it calls with their inputs. These can quote what is said in your videos, caption and thumbnail text and web addresses.", on: status.conversations, set: (on: boolean) => setTelemetry(status.problems, on) },
   ];
   const remove = async () => {
     setDeleting(true);
@@ -131,7 +131,7 @@ export function PrivacyPane() {
       pane: "account" as const,
       target: "account",
     },
-    { title: "Claude Code, Codex and Gemini", detail: "In the AI panel they send the conversation to their own provider, as they do in a terminal.", state: "When you send" },
+    { title: "Claude Code, Codex, OpenCode and Gemini", detail: "In the AI panel they send the conversation to their own provider, as they do in a terminal.", state: "When you send" },
     { title: "Plugin gallery", detail: "GitHub, only while the Gallery in the Plugins tab is open.", state: "When open" },
     { title: "Edit from your phone", detail: "Only your local network, while sharing is on. Turn it on or off with the QR code button in the top bar.", state: sharing ? "On" : "Off", on: sharing },
   ];

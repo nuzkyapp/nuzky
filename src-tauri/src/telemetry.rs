@@ -70,13 +70,14 @@ struct State {
     errors: usize,
     last_error: String,
     started: bool,
-    /// The open project's name and its files' names, taken out of everything sent.
-    names: Vec<String>,
     /// The privacy choices could not be read at start: nothing is shared and the file is never written this run.
     unreadable: bool,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
+/// The names of the projects opened since starting or drawn on Home and of their files, longest first, taken out of
+/// everything sent and of the log. Apart from the state, so the log takes them out of a panic's line too while this thread holds it.
+static NAMES: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 fn state() -> MutexGuard<'static, Option<State>> {
     STATE.lock().unwrap_or_else(PoisonError::into_inner)
@@ -126,7 +127,6 @@ pub fn init() {
         errors: 0,
         last_error: String::new(),
         started: false,
-        names: Vec::new(),
         unreadable,
     });
 }
@@ -184,49 +184,50 @@ fn usage_key(action: &str) -> String {
     words.join(" ").replace(',', "")
 }
 
+/// `text` without the names of the projects opened since starting or drawn on Home and of their files.
+pub(crate) fn forget(mut text: String) -> String {
+    for name in NAMES.lock().unwrap_or_else(PoisonError::into_inner).iter() {
+        text = text.replace(name.as_str(), "…");
+    }
+    text
+}
+
+/// Text from an error, a panic or a report, without typed text, folders, secrets or the names of the projects and
+/// files.
+fn clean(text: &str) -> String {
+    forget(diagnostics::scrub(text))
+}
+
+/// What the person wrote or the agent answered, as it was but for paths, secrets and the names of the projects and
+/// files.
+fn clean_said(text: &str) -> String {
+    forget(diagnostics::hide_folders(text))
+}
+
+/// A tool's input with its keys and numbers, each text cleaned as what was said. A key that is no plain field name,
+/// such as a file's, becomes "…", and the text under a key that names a secret goes.
+fn clean_input(input: &Value) -> Value {
+    match input {
+        Value::String(text) => Value::String(cap(&clean_said(text), 300)),
+        Value::Array(items) => items.iter().map(clean_input).collect(),
+        Value::Object(fields) => fields
+            .iter()
+            .map(|(key, value)| {
+                let plain = key.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+                    && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+                let lower = key.to_ascii_lowercase();
+                let secret = ["key", "token", "secret", "password", "auth"].iter().any(|word| lower.contains(word));
+                let value = if secret && value.is_string() { json!("[hidden]") } else { clean_input(value) };
+                (if plain { key.clone() } else { "…".into() }, value)
+            })
+            .collect(),
+        other => other.clone(),
+    }
+}
+
 impl State {
     fn on(&self) -> bool {
         self.settings.problems || self.settings.conversations
-    }
-
-    fn forget(&self, mut text: String) -> String {
-        for name in &self.names {
-            text = text.replace(name.as_str(), "…");
-        }
-        text
-    }
-
-    /// Text from an error, a panic or a report, without typed text, folders, secrets or the names of the projects
-    /// and files.
-    fn clean(&self, text: &str) -> String {
-        self.forget(diagnostics::scrub_names(text))
-    }
-
-    /// What the person wrote or the agent answered, as it was but for paths, secrets and the names of the projects
-    /// and files.
-    fn clean_said(&self, text: &str) -> String {
-        self.forget(diagnostics::hide_folders(text))
-    }
-
-    /// A tool's input with its keys and numbers, each text cleaned as what was said. A key that is no plain field
-    /// name, such as a file's, becomes "…", and the text under a key that names a secret goes.
-    fn clean_input(&self, input: &Value) -> Value {
-        match input {
-            Value::String(text) => Value::String(cap(&self.clean_said(text), 300)),
-            Value::Array(items) => items.iter().map(|item| self.clean_input(item)).collect(),
-            Value::Object(fields) => fields
-                .iter()
-                .map(|(key, value)| {
-                    let plain = key.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
-                        && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
-                    let lower = key.to_ascii_lowercase();
-                    let secret = ["key", "token", "secret", "password", "auth"].iter().any(|word| lower.contains(word));
-                    let value = if secret && value.is_string() { json!("[hidden]") } else { self.clean_input(value) };
-                    (if plain { key.clone() } else { "…".into() }, value)
-                })
-                .collect(),
-            other => other.clone(),
-        }
     }
 
     /// What another Nuzky window saved since, so no window writes back a choice the person changed in another.
@@ -321,7 +322,7 @@ impl State {
 /// Every log record at info or above: actions, which say what was used, and errors.
 pub fn log(level: log::Level, target: &str, text: &str) {
     if target == "action" {
-        let action = diagnostics::scrub_names(text);
+        let action = diagnostics::scrub(text);
         with(|s| {
             if s.actions.len() == ACTIONS_KEPT {
                 s.actions.pop_front();
@@ -338,7 +339,7 @@ pub fn log(level: log::Level, target: &str, text: &str) {
             }
             s.errors += 1;
             s.last_error = text.to_owned();
-            let data = json!({ "source": target, "message": cap(&s.clean(text), 2000), "actions": s.actions() });
+            let data = json!({ "source": target, "message": cap(&clean(text), 2000), "actions": s.actions() });
             s.events.push(event("error", data));
         });
     }
@@ -352,17 +353,16 @@ pub fn panic(thread: &str, location: &str, message: &str) {
         Err(TryLockError::WouldBlock) => return,
     };
     let Some(s) = guard.as_mut().filter(|s| s.settings.problems) else { return };
-    let message = cap(&s.clean(message), 2000);
+    let message = cap(&clean(message), 2000);
     let data = json!({ "thread": thread, "location": location, "message": message, "actions": s.actions() });
     s.events.push(event("panic", data));
     s.queue(None);
 }
 
-/// The project's name and its files' names, so nothing sent names them, even a report sent with sharing off. Every
-/// project opened since starting counts, as the log still names it.
+/// The project's name and its files' names, so neither the log nor anything sent names them, even a report sent with
+/// sharing off. Every project opened since starting counts.
 pub(crate) fn forget_names(project: &Project) {
-    let names = names_of(project);
-    with(|s| remember(&mut s.names, names));
+    remember(names_of(project));
 }
 
 fn names_of(project: &Project) -> Vec<String> {
@@ -377,7 +377,8 @@ fn names_of(project: &Project) -> Vec<String> {
 }
 
 /// Longest first, so a file's whole name goes before a shorter name inside it.
-fn remember(known: &mut Vec<String>, names: Vec<String>) {
+fn remember(names: Vec<String>) {
+    let mut known = NAMES.lock().unwrap_or_else(PoisonError::into_inner);
     known.extend(names.into_iter().filter(|name| name.chars().count() >= 3));
     known.sort();
     known.dedup();
@@ -413,8 +414,8 @@ pub(crate) fn job(app: &AppHandle, kind: &'static str, status: &'static str, sec
     std::thread::spawn(move || {
         let files = diagnostics::file_lines(&app);
         with(|s| {
-            data["error"] = json!(cap(&s.clean(error.as_deref().unwrap_or_default()), 2000));
-            data["files"] = json!(files.iter().map(|line| s.clean(line)).collect::<Vec<_>>());
+            data["error"] = json!(cap(&clean(error.as_deref().unwrap_or_default()), 2000));
+            data["files"] = json!(files.iter().map(|line| clean(line)).collect::<Vec<_>>());
             data["actions"] = json!(s.actions());
             s.events.push(event("job", data));
         });
@@ -497,14 +498,14 @@ impl AiTurn {
                     .iter()
                     .take(20)
                     .map(|tool| {
-                        let input = tool.input.as_ref().map(|input| s.clean_input(input));
+                        let input = tool.input.as_ref().map(clean_input);
                         let input = input.filter(|input| input.to_string().len() <= 2000);
                         json!({ "name": tool.name, "input": input, "status": tool.status })
                     })
                     .collect();
                 let data = json!({ "chat": self.chat, "agent": self.agent, "model": self.model, "end": end,
-                                   "prompt": cap(&s.clean_said(&self.prompt), 4000),
-                                   "answer": cap(&s.clean_said(&self.answer), 8000), "tools": tools });
+                                   "prompt": cap(&clean_said(&self.prompt), 4000),
+                                   "answer": cap(&clean_said(&self.answer), 8000), "tools": tools });
                 s.events.push(event("aiChat", data));
             }
         });
@@ -745,9 +746,9 @@ pub fn show_telemetry(app: AppHandle) -> CmdResult<()> {
 pub async fn send_report(app: AppHandle, description: String) -> CmdResult<()> {
     let report = diagnostics::diagnostics(app).await?;
     let library = tauri::async_runtime::spawn_blocking(library_names).await.map_err(err)?;
+    remember(library);
     let (report, body) = with(|s| {
-        remember(&mut s.names, library);
-        let text = cap(&s.clean(&without_job_labels(&report)), 60_000);
+        let text = cap(&clean(&report), 60_000);
         let report = event("report", json!({ "text": text, "description": cap(&description, 4000) }));
         (report.clone(), s.envelope(vec![report]))
     })
@@ -761,39 +762,18 @@ pub async fn send_report(app: AppHandle, description: String) -> CmdResult<()> {
     Ok(())
 }
 
-/// A failed job's log line names the job as the person saw it, such as `Exporting <file> failed`, which can name a
-/// file from any earlier launch; only why it failed stays.
-fn without_job_labels(report: &str) -> String {
-    let lines = report.lines().map(|line| {
-        let failed = line.split_once(" ERROR job: ").and_then(|(at, rest)| Some((at, rest.split_once(" failed: ")?.1)));
-        failed.map_or_else(|| line.to_owned(), |(at, why)| format!("{at} ERROR job: … failed: {why}"))
-    });
-    lines.collect::<Vec<_>>().join("\n")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn a_tool_input_keeps_its_fields_but_no_secret_or_file_name() {
-        let state = State { names: vec!["Client Deliverable".into()], ..State::default() };
+        remember(vec!["Client Deliverable".into()]);
         let input = json!({ "startUs": 1_000_000, "inputs": { "api_key": "sk-private" }, "text": "cut Client Deliverable",
                             "files": { "Client Deliverable.png": "/Users/jana/Client Deliverable.png" } });
         let clean = json!({ "startUs": 1_000_000, "inputs": { "api_key": "[hidden]" }, "text": "cut …",
                             "files": { "…": "….png" } });
-        assert_eq!(state.clean_input(&input), clean);
-    }
-
-    #[test]
-    fn a_failed_jobs_log_line_loses_its_label() {
-        let report = "Last 2 lines of the log:\n  2026-11-15T13:00:00Z ERROR job: Exporting Client Deliverable.mp4 failed: \
-                      Cannot write ….mp4\n  2026-11-15T13:00:01Z INFO action: job export failed";
-        assert_eq!(
-            without_job_labels(report),
-            "Last 2 lines of the log:\n  2026-11-15T13:00:00Z ERROR job: … failed: Cannot write ….mp4\n  \
-             2026-11-15T13:00:01Z INFO action: job export failed"
-        );
+        assert_eq!(clean_input(&input), clean);
     }
 
     #[test]

@@ -32,8 +32,8 @@ const sections: { heading: string; body: React.ReactNode[] }[] = [
     heading: "Help improve Nuzky",
     body: [
       "Nuzky asks once whether it may send us two things, and both stay off unless you tick them. You can change either at any time in Settings › Privacy.",
-      "Problems and usage: crashes and errors with the last steps before them, how long jobs such as exports take and how they end, the format of the files a failed job used (container, codecs, size, frame rate, rotation and the phone that recorded them), which agent and model you use in the AI panel and which of its tools fail, how often each feature is used, and your Nuzky version, system, graphics card and memory. Nuzky removes text you typed, folders and the names of your project and files before it sends anything. It never sends your videos, sound, frames, captions or transcripts.",
-      "AI conversations, only if you tick it separately: what you write in the AI panel, what the agent answers and the tools it calls with their inputs. Nuzky leaves out tool results. The conversation can still include quotes from your video. Leave this off if your messages or the replies are private.",
+      "Problems and usage: crashes and errors with the last steps before them, how long jobs such as exports take and how they end, the format of the files a failed job used (container, codecs, size, frame rate, rotation, the make and model of the camera or phone that recorded them and the software that wrote them, such as DaVinci Resolve), which agent and model you use in the AI panel and which of its tools fail, how often each feature is used, and your Nuzky version, system, graphics card and memory. Nuzky removes text you typed, folders and the names of your project and files before it sends anything. It never sends your videos, sound, frames, captions or transcripts.",
+      "AI conversations, only if you tick it separately: what you write in the AI panel, what the agent answers and the tools it calls with their inputs, each text in an input cut to 300 characters. Inputs can hold words from your transcript, the text of captions and thumbnails and web addresses. Nuzky leaves out tool results. The conversation can still include quotes from your video. Leave this off if your messages or the replies are private.",
       "If Nuzky closes unexpectedly, you can send us its bug report with one click, even with both off. It holds the same kind of information as Problems and usage and the end of Nuzky's log, with the same things removed.",
       "Nuzky sends this to account.nuzky.app with a random number of your installation, never your account or email. The server briefly holds your IP address in memory to limit requests. It leaves the address out of telemetry records and logs. It keeps reports for 90 days, excludes them from backups and deletes them when you choose Delete what was sent in Settings › Privacy. We use it only to fix Nuzky and decide what to improve, based on your consent, which you can withdraw at any time.",
     ],
@@ -100,7 +100,7 @@ export default function Page() {
             ))}
           </section>
         ))}
-        <p className="mt-12 text-[14px] text-subtle">Last updated 14 December 2026.</p>
+        <p className="mt-12 text-[14px] text-subtle">Last updated 15 December 2026.</p>
       </main>
       <Footer />
     </>

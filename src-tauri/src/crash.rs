@@ -171,7 +171,7 @@ impl Crash {
         let mut crash = Crash::default();
         let clean = |value: &str, chars: usize| -> String {
             let value: String = value.chars().filter(|c| !c.is_control()).take(chars).collect();
-            crate::diagnostics::scrub_names(value.trim())
+            crate::diagnostics::scrub(value.trim())
         };
         for line in text.lines() {
             let Some((key, value)) = line.split_once(": ") else { continue };

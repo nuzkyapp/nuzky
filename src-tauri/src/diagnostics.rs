@@ -3,9 +3,9 @@
 //! its files. Nothing is sent anywhere; the person attaches the report to an issue they submit themselves.
 //!
 //! The log keeps no one's work or identity. Text between double quotes, curly quotes or backticks, where captions,
-//! project names and other typed text appear in error and panic messages, is left out, a path keeps only its last
-//! part and tokens and keys are hidden. Debug and trace records, where libraries dump whole HTTP requests, stay in
-//! the terminal.
+//! project names and other typed text appear in error and panic messages, is left out, a path keeps only its file's
+//! extension, the names of the projects opened since starting or drawn on Home and of their files go, and tokens and
+//! keys are hidden. Debug and trace records, where libraries dump whole HTTP requests, stay in the terminal.
 
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
@@ -22,6 +22,10 @@ use crate::{AppState, CmdResult, jobs, store, updates};
 
 const LOG: &str = "nuzky.log";
 const OLDER_LOG: &str = "nuzky.1.log";
+/// Where the logs of a Nuzky that kept files' names go, once; no report reads them.
+const NAMED_LOGS: [(&str, &str); 2] = [(LOG, "with-names.log"), (OLDER_LOG, "with-names.1.log")];
+/// Made once the logs of a Nuzky that kept names are set aside.
+const NAMES_LEFT_OUT: &str = "names-left-out";
 /// Each of the two files grows to this size; then the older one is replaced.
 const MAX_BYTES: u64 = 1 << 20;
 /// How much of the log a report includes.
@@ -52,6 +56,7 @@ pub fn init() {
     .build();
     let dir = logs_dir();
     let file = LogFile::open(&dir).inspect_err(|error| eprintln!("Nuzky cannot write its log: {error}")).ok();
+    set_aside_named_logs(&dir);
     if let Err(error) = watch_for_crashes(&dir) {
         eprintln!("Nuzky cannot tell whether it crashed: {error}");
     }
@@ -81,13 +86,18 @@ impl Log for Logger {
         }
         let text = record.args().to_string();
         if let Some(file) = &self.file {
-            let now = jiff::Timestamp::now();
-            file.append(&format!("{now:.0} {} {}: {text}\n", record.level(), record.target()));
+            file.append(&log_line(record.level(), record.target(), &text));
         }
         crate::telemetry::log(record.level(), record.target(), &text);
     }
 
     fn flush(&self) {}
+}
+
+/// A record as the log file keeps it, cleaned of what it keeps of no one.
+fn log_line(level: Level, target: &str, text: &str) -> String {
+    let now = jiff::Timestamp::now();
+    format!("{now:.0} {level} {target}: {}\n", crate::telemetry::forget(scrub(text)))
 }
 
 /// Opened for each record, so a Nuzky in another window that moved the full log aside never leaves this one writing
@@ -103,7 +113,6 @@ impl LogFile {
     }
 
     fn append(&self, record: &str) {
-        let record = scrub(record);
         let path = self.dir.join(LOG);
         if std::fs::metadata(&path).is_ok_and(|log| log.len() + record.len() as u64 > MAX_BYTES) {
             std::fs::rename(&path, self.dir.join(OLDER_LOG)).ok();
@@ -111,6 +120,20 @@ impl LogFile {
         if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&path) {
             file.write_all(record.as_bytes()).ok();
         }
+    }
+}
+
+/// Logs an older Nuzky wrote name files, as a path kept its file's name then, and a report would send those names.
+fn set_aside_named_logs(dir: &Path) {
+    if dir.join(NAMES_LEFT_OUT).exists() {
+        return;
+    }
+    let moved = NAMED_LOGS.iter().all(|(log, aside)| match std::fs::rename(dir.join(log), dir.join(aside)) {
+        Ok(()) => true,
+        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+    });
+    if moved {
+        File::create(dir.join(NAMES_LEFT_OUT)).ok();
     }
 }
 
@@ -395,6 +418,10 @@ fn project_lines(project: &Project, ai_editing: bool, jobs: usize, describe: imp
 }
 
 fn log_lines(dir: &Path) -> Vec<String> {
+    // Logs an older Nuzky wrote name files; until they are set aside, a report holds no log.
+    if !dir.join(NAMES_LEFT_OUT).exists() {
+        return Vec::new();
+    }
     [OLDER_LOG, LOG]
         .iter()
         .filter_map(|name| std::fs::read(dir.join(name)).ok())
@@ -583,20 +610,16 @@ pub fn log_ui_error(message: String) {
     log::error!(target: "ui", "{message}");
 }
 
-/// The log line without typed text, folders or secrets.
+/// The log line, and what Nuzky sends by itself, without typed text, folders, files' names or secrets: a path keeps
+/// only its file's extension.
 pub fn scrub(text: &str) -> String {
-    hide_secrets(&shorten_paths(&hide_quoted(text), true))
-}
-
-/// As `scrub`, and a path keeps only its file's extension, for what Nuzky sends by itself.
-pub(crate) fn scrub_names(text: &str) -> String {
-    hide_secrets(&shorten_paths(&hide_quoted(text), false))
+    hide_secrets(&shorten_paths(&hide_quoted(text)))
 }
 
 /// Paths, which name the person's folders and files, out of text the person wrote or an agent answered; a path keeps
 /// only its extension.
 pub(crate) fn hide_folders(text: &str) -> String {
-    hide_secrets(&shorten_paths(text, false))
+    hide_secrets(&shorten_paths(text))
 }
 
 /// Text between double quotes, curly quotes or backticks on one line: captions, words and project names in error and
@@ -640,10 +663,10 @@ fn closing(chars: &[char], from: usize, quote: char) -> Option<usize> {
     None
 }
 
-/// Paths lose their folders, which name the person and where their files are. A folder may hold spaces, commas and
-/// apostrophes, so a path is taken to run to the end of its line, or to the line's last `'` when one opened it; that
-/// can drop words after it, never a folder. Without `keep_name` the file's name goes too, up to its extension.
-fn shorten_paths(text: &str, keep_name: bool) -> String {
+/// Paths lose their folders, which name the person and where their files are, and their file's name up to its
+/// extension. A folder may hold spaces, commas and apostrophes, so a path is taken to run to the end of its line, or to
+/// the line's last `'` when one opened it; that can drop words after it, never a folder.
+fn shorten_paths(text: &str) -> String {
     let chars: Vec<char> = text.chars().collect();
     let mut out = String::with_capacity(text.len());
     let mut i = 0;
@@ -659,25 +682,25 @@ fn shorten_paths(text: &str, keep_name: bool) -> String {
         let path = &chars[i..end];
         let trimmed = path.iter().rposition(|c| !is_separator(*c)).map_or(0, |last| last + 1);
         let name = path[..trimmed].iter().rposition(|c| is_separator(*c)).map_or(0, |sep| sep + 1);
-        if keep_name {
-            out.extend(&path[name..]);
-        } else {
-            out.push('…');
-            out.extend(&path[name + extension(&path[name..]).unwrap_or(path.len() - name)..]);
-        }
+        out.push('…');
+        out.extend(&path[name + extension(&path[name..]).unwrap_or(path.len() - name)..]);
         i = end;
     }
     out
 }
 
-/// Where a file name's extension starts: the dot before 1 to 5 letters or digits that end the name.
+/// Where a file name's extension starts: its last dot before a letter or digit, so a dot inside the name, as in
+/// `Klient.v2 svatba.mp4` or `Svatba 12.6 Novákovi`, never is. It stays only when Nuzky opens or writes such files and
+/// it ends the name; otherwise the whole name goes.
 fn extension(name: &[char]) -> Option<usize> {
-    (1..name.len()).find(|&dot| {
-        let ext = name[dot + 1..].iter().take_while(|c| c.is_ascii_alphanumeric()).count();
-        name[dot] == '.'
-            && (1..=5).contains(&ext)
-            && name.get(dot + 1 + ext).is_none_or(|&c| !c.is_alphanumeric() && c != '.')
-    })
+    let dot =
+        (1..name.len()).rev().find(|&i| name[i] == '.' && name.get(i + 1).is_some_and(|c| c.is_alphanumeric()))?;
+    let len = name[dot + 1..].iter().take_while(|c| c.is_alphanumeric()).count();
+    let ext = name[dot + 1..dot + 1 + len].iter().collect::<String>().to_ascii_lowercase();
+    let ends = name.get(dot + 1 + len).is_none_or(|c| c.is_whitespace() || ":,;.)]}'\"`".contains(*c));
+    let known =
+        ["nuzky", "json", "srt", "txt", "rs", "dylib", "dll", "so"].iter().chain(crate::remote::MEDIA_EXTENSIONS);
+    (ends && known.into_iter().any(|e| *e == ext)).then_some(dot)
 }
 
 fn is_separator(c: char) -> bool {
@@ -750,16 +773,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn scrub_keeps_file_names_and_drops_folders_text_and_secrets() {
+    fn scrub_keeps_only_a_files_extension_and_drops_folders_text_and_secrets() {
         for (line, clean) in [
-            (
-                "Cannot read /home/jana/Videos/Trip 2024/clip 1.mov: No such file",
-                "Cannot read clip 1.mov: No such file",
-            ),
-            ("ffmpeg: '/Users/jana/Movies/IMG_0042.MOV': Invalid data", "ffmpeg: 'IMG_0042.MOV': Invalid data"),
-            (r"Cannot open C:\Users\Jana\Videos\clip.mp4, skipping", "Cannot open clip.mp4, skipping"),
-            ("Saved ~/Projects/wedding.nuzky", "Saved wedding.nuzky"),
-            ("open file:///home/jana/a.mov", "open a.mov"),
+            ("Cannot read /home/jana/Videos/Trip 2024/clip 1.mov: No such file", "Cannot read ….mov: No such file"),
+            ("ffmpeg: '/Users/jana/Movies/IMG_0042.MOV': Invalid data", "ffmpeg: '….MOV': Invalid data"),
+            (r"Cannot open C:\Users\Jana\Videos\My.Trip.mp4, skipping", "Cannot open ….mp4, skipping"),
+            ("Cannot read /Users/jana/Klient.v2-svatba-Novák.mp4: Invalid data", "Cannot read ….mp4: Invalid data"),
+            ("Cannot read /Users/jana/Klient.v2 svatba.mp4: Invalid data", "Cannot read ….mp4: Invalid data"),
+            ("Moved /Users/jana/Logo.png-klient-Novák.png: denied", "Moved ….png: denied"),
+            ("Cannot read /Users/jana/Logo.png svatba.png: denied", "Cannot read ….png: denied"),
+            ("Cannot write /Users/jana/Promo.mp4 Klient Novák.chapters.txt: denied", "Cannot write ….txt: denied"),
+            ("No access to /Users/jana/Videa/Svatba 12.6 Novákovi", "No access to …"),
+            ("No access to /Users/jana/Jana.Nova: denied", "No access to …"),
+            ("Saved ~/Projects/wedding.nuzky", "Saved ….nuzky"),
+            ("No access to /Users/jana/Movies", "No access to …"),
+            ("open file:///home/jana/a.mov", "open ….mov"),
             ("Caption \"Ahoj, tady Jana\" is too long", "Caption \"…\" is too long"),
             (
                 "byte index 2 is not a char boundary; it is inside '€' (bytes 1..4) of `#€ secret plan`",
@@ -772,9 +800,9 @@ mod tests {
             ),
             ("Bearer sk-abc.def refused", "Bearer [hidden] refused"),
             ("Authorization: Token abc DEF\nnext", "Authorization: [hidden]\nnext"),
-            ("Cannot open /Users/jana/Jana's private/clip.mov", "Cannot open clip.mov"),
-            ("Cannot read /home/jana/Family, Jana/clip.mov: denied", "Cannot read clip.mov: denied"),
-            ("ffmpeg: '/Users/jana/Jana's Videos/a.mov': Invalid data", "ffmpeg: 'a.mov': Invalid data"),
+            ("Cannot open /Users/jana/Jana's private/clip.mov", "Cannot open ….mov"),
+            ("Cannot read /home/jana/Family, Jana/clip.mov: denied", "Cannot read ….mov: denied"),
+            ("ffmpeg: '/Users/jana/Jana's Videos/a.mov': Invalid data", "ffmpeg: '….mov': Invalid data"),
             ("No poster for “Klient Novák, svatba”: no GPU", "No poster for “…”: no GPU"),
             (
                 "ws://127.0.0.1:4321/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef refused",
@@ -787,20 +815,6 @@ mod tests {
             ("https://huggingface.co/ggml-org/whisper-vad", "https://huggingface.co/ggml-org/whisper-vad"),
         ] {
             assert_eq!(scrub(line), clean, "{line}");
-        }
-    }
-
-    #[test]
-    fn what_nuzky_sends_keeps_only_a_files_extension() {
-        for (line, clean) in [
-            ("Cannot read /home/jana/Videos/Trip 2024/clip 1.mov: No such file", "Cannot read ….mov: No such file"),
-            ("ffmpeg: '/Users/jana/Movies/IMG_0042.MOV': Invalid data", "ffmpeg: '….MOV': Invalid data"),
-            (r"Cannot open C:\Users\Jana\Videos\My.Trip.mp4, skipping", "Cannot open ….mp4, skipping"),
-            ("Saved ~/Projects/wedding.nuzky", "Saved ….nuzky"),
-            ("No access to /Users/jana/Movies", "No access to …"),
-            ("Caption \"Ahoj, tady Jana\" is too long", "Caption \"…\" is too long"),
-        ] {
-            assert_eq!(scrub_names(line), clean, "{line}");
         }
     }
 
@@ -838,8 +852,8 @@ mod tests {
             log.lines().find(|line| line.contains("Thread export")).unwrap_or_else(|| panic!("no panic in {log:?}"));
         assert!(line.contains(" ERROR panic: Thread export panicked at "), "{line}");
         assert!(line.contains("diagnostics.rs:"), "{line}");
-        assert!(line.ends_with("Cannot write reel.mp4 with token=[hidden]"), "{line}");
-        assert!(!log.contains(&token) && !log.contains("/home/jana") && !log.contains("private"), "{log}");
+        assert!(line.ends_with("Cannot write ….mp4 with token=[hidden]"), "{line}");
+        assert!(!log.contains(&token) && !log.contains("/home/jana") && !log.contains("reel"), "{log}");
         assert!(!log.contains("1d2e3f4a5b6c") && !log.contains("ureq_proto"), "{log}");
         std::fs::remove_dir_all(dir).ok();
     }
@@ -909,6 +923,7 @@ mod tests {
         };
         std::fs::write(dir.join(OLDER_LOG), (0..1000).map(|n| line(n) + "\n").collect::<String>()).unwrap();
         std::fs::write(dir.join(LOG), (1000..1100).map(|n| line(n) + "\n").collect::<String>()).unwrap();
+        File::create(dir.join(NAMES_LEFT_OUT)).unwrap();
         let report =
             report(&["Nuzky 0.1.0-alpha (abc1234)".into()], &["Project: shape".into(), "File 1: hevc".into()], &dir);
 
@@ -940,6 +955,33 @@ mod tests {
         );
         assert!(!summary.contains("Client-confidential"), "{summary}");
         assert!(full.contains("ERROR nuzky_app::jobs: Exporting Client-confidential 1051.mp4 failed"), "{full}");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// A report names no file from the log: not one Nuzky never knew, not one of a project it opened, and not one a
+    /// line of an older Nuzky's log kept.
+    #[test]
+    fn a_report_names_no_file_from_the_log() {
+        let dir = std::env::temp_dir().join(format!("nuzky-report-names-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::create_dir_all(&dir).unwrap();
+        let older =
+            "2026-12-01T10:00:00Z WARN nuzky_app::library: Cannot remove empty project 57bf68c32edb.nuzky: denied\n";
+        std::fs::write(dir.join(LOG), older).unwrap();
+        set_aside_named_logs(&dir);
+        let mut project = Project::new("Wedding");
+        project.apply(EditCmd::AddAssets { assets: vec![asset("C0179", AssetKind::Video)] }).unwrap();
+        crate::telemetry::forget_names(&project);
+        let file = LogFile::open(&dir).unwrap();
+        file.append(&log_line(Level::Error, "ui", "Cannot read /Volumes/Untitled/M4ROOT/CLIP/C0177.MP4: Invalid data"));
+        file.append(&log_line(Level::Error, "job", "Transcribing C0179.mov failed: no speech"));
+        set_aside_named_logs(&dir);
+
+        let full = report(&[], &[], &dir).full;
+        assert!(full.contains(" ERROR ui: Cannot read ….MP4: Invalid data\n"), "{full}");
+        assert!(full.contains(" ERROR job: Transcribing … failed: no speech\n"), "{full}");
+        assert!(!full.contains("C0177") && !full.contains("C0179") && !full.contains("57bf68c32edb"), "{full}");
+        assert_eq!(std::fs::read_to_string(dir.join("with-names.log")).unwrap(), older, "the older log stays aside");
         std::fs::remove_dir_all(dir).ok();
     }
 
