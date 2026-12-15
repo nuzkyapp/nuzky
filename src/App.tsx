@@ -36,6 +36,7 @@ import { Home } from "./components/home/Home";
 import { openDraft, useCapCut, openDraftFolder } from "./lib/capcut";
 import { newProjectFromMedia, openProject, refreshLibrary, showHome, trashProjects, useLibrary } from "./lib/library";
 import { checkForUpdates, startUpdates, useUpdates } from "./lib/updates";
+import { startWhatsNew } from "./lib/whatsNew";
 import { useSounds } from "./lib/sounds";
 import { useStickers } from "./lib/stickers";
 import { useGallery } from "./lib/gallery";
@@ -504,6 +505,7 @@ async function startEditor() {
   if (boot.engineError) useEditor.setState({ engineError: boot.engineError });
   useEditor.getState().setSnap(boot.snapshot, true, true);
   useEditor.setState({ saveState: "saved" });
+  startWhatsNew(boot.version);
   startUpdates(boot.version, boot.updateChecks, boot.updateNote);
   startTelemetry(boot.telemetry);
   void checkYtdlp();

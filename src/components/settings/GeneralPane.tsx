@@ -5,6 +5,7 @@ import { closeSettings } from "../../lib/settings";
 import { SETUP_STEPS, useSetup } from "../../lib/setup";
 import { trySample } from "../../lib/tour";
 import { checkForUpdates, downloadUpdate, setAutoCheck, useUpdates } from "../../lib/updates";
+import { hasNotes, openWhatsNew } from "../../lib/whatsNew";
 import { Button, Switch } from "../ui";
 import { UpdateNuzkyButton } from "../Updates";
 import { Group, Item } from "./parts";
@@ -52,11 +53,25 @@ export function GeneralPane() {
             <Switch label="Check for updates automatically" checked={auto} onChange={setAutoCheck} />
           </Item>
         )}
-        {enabled && latest && (
-          <div className="border-t border-white/[.06] px-3.5 py-2">
-            <button type="button" onClick={downloadUpdate} className="text-[12px] font-medium text-accent hover:underline">
-              What's new in Nuzky {latest}…
-            </button>
+        {(hasNotes(version) || (enabled && latest)) && (
+          <div className="flex gap-4 border-t border-white/[.06] px-3.5 py-2">
+            {hasNotes(version) && (
+              <button
+                type="button"
+                onClick={() => {
+                  closeSettings();
+                  openWhatsNew();
+                }}
+                className="text-[12px] font-medium text-accent hover:underline"
+              >
+                What's new in this version…
+              </button>
+            )}
+            {enabled && latest && (
+              <button type="button" onClick={downloadUpdate} className="text-[12px] font-medium text-accent hover:underline">
+                What's new in Nuzky {latest}…
+              </button>
+            )}
           </div>
         )}
       </Group>

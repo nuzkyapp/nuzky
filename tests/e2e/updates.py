@@ -229,7 +229,8 @@ def updates(r):
         menu = wait(lambda: r.s.run(MENU), 3)
         r.check("its menu offers to update to it, what's new, a check and the update settings",
                 menu == [{'label': 'Update to Nuzky 99.0.0', 'checked': None}, {'label': "What's new in Nuzky 99.0.0…", 'checked': None},
-                         {'label': 'Check for updates', 'checked': None}, {'label': 'Update settings…', 'checked': None}], menu)
+                         {'label': "What's new in this version…", 'checked': None}, {'label': 'Check for updates', 'checked': None},
+                         {'label': 'Update settings…', 'checked': None}], menu)
         r.check('opened from the keyboard, the menu has the focus', wait(lambda: r.s.run(IN_MENU), 3))
         # The menu fades in.
         time.sleep(0.5)
@@ -774,11 +775,13 @@ def install(r, server, version):
     r.s.run("const s = JSON.parse(localStorage.getItem('nuzky.updates')); s.by = '0.0.9';"
             "localStorage.setItem('nuzky.updates', JSON.stringify(s)); window.__nuzky.agent.setState({draft: ''});" + RELOAD)
     wait(lambda: r.s.run(LOADED, retries=3), 30)
-    updated = {'kind': 'success', 'text': f'Updated to Nuzky {version}.'}
+    updated = {'kind': 'success', 'text': f'Updated to Nuzky {version.replace("-", "\u2011")}.'}
     r.check('the restarted Nuzky says it updated and opens on the editor with the project and the draft, offering no update',
             wait(lambda: updated in (toasts(r) or []), 5) and r.s.run(VIEW) == 'editor' and r.s.run(NAME) == 'Survives the update'
             and r.s.run(DRAFT) == 'Cut the long pauses' and not r.note.exists() and not r.s.run(EDITOR_BUTTON),
             (toasts(r), r.s.run(VIEW), r.s.run(DRAFT), r.s.run(EDITOR_BUTTON)))
+    offers = next((t['choices'] for t in r.s.run(CHOICES) or [] if t['text'] == updated['text']), None)
+    r.check("it offers What's new", offers == ["What's new"], offers)
     wait(lambda: r.s.run("return !!document.querySelector('header')"), 10)
     time.sleep(0.5)
     r.shot('updated')

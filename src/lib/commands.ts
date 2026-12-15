@@ -21,6 +21,7 @@ import {
   Maximize,
   Mic,
   Music,
+  Newspaper,
   Paintbrush,
   Palette,
   PanelLeftClose,
@@ -64,6 +65,7 @@ import { useSounds } from "./sounds";
 import { useStickers } from "./stickers";
 import { AI_EDITING, READ_ONLY, freezeBlocker, mainCuts, nothingCopied, pasteAttributesBlocker, projectDuration, splitBlocker, useEditor, type PanelTab } from "./store";
 import { useVoiceover } from "./voiceover";
+import { hasNotes, openWhatsNew, useWhatsNew } from "./whatsNew";
 import { openYoutube } from "./youtube";
 
 /** An editor action the launcher finds by name: it runs, or the keyboard goes to the control that does it. */
@@ -301,6 +303,15 @@ export const COMMANDS: Command[] = [
   { id: "youtube", label: "Video from YouTube", group: "Media tab", icon: Link2, terms: "download link odkaz stáhnout", why: locked, run: () => openYoutube() },
   { id: "settings", label: "Settings", group: "Top bar", icon: Settings, terms: "preferences options nastavení předvolby", why: () => null, run: () => openSettings() },
   { id: "keys", label: "Keyboard shortcuts", group: "Settings", icon: Keyboard, terms: "keys hotkeys klávesové zkratky klávesy", why: () => null, run: () => openSettings("keyboard") },
+  {
+    id: "whatsNew",
+    label: "What's new",
+    group: "Settings",
+    icon: Newspaper,
+    terms: "changelog release notes version novinky co je nového verze změny",
+    why: () => (hasNotes(useWhatsNew.getState().version) ? null : "This version has no notes."),
+    run: openWhatsNew,
+  },
 ];
 
 const wordsOf = (text: string) => fold(text).split(/[^\p{L}\p{N}]+/u).filter(Boolean);

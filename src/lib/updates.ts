@@ -7,6 +7,7 @@ import { showEditor } from "./library";
 import { useSounds } from "./sounds";
 import { useEditor, whenIdle } from "./store";
 import type { JobEvent } from "./types";
+import { hasNotes, openWhatsNew } from "./whatsNew";
 
 /**
  * Whether a newer Nuzky was released, and installing it. A check asks the backend, which reads only
@@ -108,7 +109,8 @@ function restarted(version: string, text: string) {
   } catch {
     return;
   }
-  if (note.from && note.from !== version) useEditor.getState().toast({ kind: "success", text: `Updated to Nuzky ${version}.` });
+  if (note.from && note.from !== version)
+    useEditor.getState().toast({ kind: "success", text: `Updated to Nuzky ${version.replaceAll("-", "\u2011")}.`, action: hasNotes(version) ? { label: "What's new", run: openWhatsNew } : undefined });
   if (note.view === "editor") showEditor();
   if (note.draft && !useAgent.getState().draft) useAgent.setState({ draft: note.draft });
 }
