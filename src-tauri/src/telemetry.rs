@@ -341,6 +341,10 @@ impl State {
     /// takes, each with the version that recorded it. A file shows in the queue only once whole, as another Nuzky
     /// window may take it at any moment.
     fn write(&mut self) {
+        // What the person allows now, also when another window turned something off since.
+        self.reload();
+        let settings = self.settings.clone();
+        self.events.retain(|event| allowed(&settings, event));
         let queue = self.dir.join("queue");
         if self.events.is_empty() || std::fs::create_dir_all(&queue).is_err() {
             return;
@@ -535,7 +539,7 @@ impl AiTurn {
         with(|s| {
             if s.settings.problems {
                 let mut data = self.turn("START_FAILED");
-                data["reason"] = json!(cap(&s.clean(reason), REASON_CHARS));
+                data["reason"] = json!(cap(&clean(reason), REASON_CHARS));
                 s.events.push(event("aiTurn", data));
             }
         });
@@ -577,7 +581,7 @@ impl AiTurn {
                                        "prompt": cap(&clean_said(&self.prompt), 4000),
                                        "answer": cap(&clean_said(&self.answer), 8000), "tools": tools });
                 if let Some(reason) = reason {
-                    data["reason"] = json!(cap(&clean_said(reason), REASON_CHARS));
+                    data["reason"] = json!(cap(&clean(reason), REASON_CHARS));
                 }
                 s.events.push(event("aiChat", data));
             }
