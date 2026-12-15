@@ -16,7 +16,7 @@ const CHOICES = [
   {
     label: "AI conversations",
     detail:
-      "What you write in the AI panel, what the AI answers and the tools it calls with their inputs, so I can see where it misunderstands you. These can quote what is said in your videos, caption and thumbnail text and web addresses.",
+      "What you write in the AI panel, what the AI answers, the tools it calls with their inputs and why an answer failed, so I can see where it misunderstands you. These can quote what is said in your videos, caption and thumbnail text and web addresses.",
   },
 ] as const;
 
