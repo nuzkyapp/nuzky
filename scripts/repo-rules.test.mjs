@@ -63,6 +63,13 @@ test('every error code the app reads is one the Rust side still sends', () => {
   assert.deepEqual(missing, [], `the app reads error codes that no Rust code sends any more: ${missing.join(', ')}. Rename them in the app too.`);
 });
 
+test('no effect returns what a scroll call gives back', () => {
+  const found = files('src', '.tsx')
+    .concat(files('src', '.ts'))
+    .flatMap((file) => [...read(file).matchAll(/use(?:Layout)?Effect\(\s*\(\)\s*=>\s*(?![{\s]|\(\)\s*=>)[^\n]*?\.scroll(?:IntoView|To|By)?\(/g)].map(() => file));
+  assert.deepEqual(found, [], `${found.join(', ')}: WebView2 on Windows returns a Promise from scrollIntoView, scrollTo and scrollBy, React calls it as the effect's cleanup and the window stops drawing. Put the call in braces.`);
+});
+
 test('every MCP tool is in the agent guide and in a test of the real binary', () => {
   const tools = [...read('crates/mcp/src/lib.rs').matchAll(/tool::<[^>]+>\(\s*"([a-z_]+)"/g)].map(([, name]) => name);
   assert.ok(tools.length > 40, `found only ${tools.length} tools; the pattern no longer matches crates/mcp/src/lib.rs`);

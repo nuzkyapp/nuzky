@@ -69,7 +69,9 @@ function TransitionEditor({ cut }: { cut: Cut }) {
   const blocker = useEditor((s) => (s.snap ? applyToAllBlocker(s.snap.project, cut.clipId) : null));
   const list = useRef<HTMLDivElement>(null);
   const footer = useRef<HTMLDivElement>(null);
-  useEffect(() => list.current?.querySelector('[aria-pressed="true"]')?.scrollIntoView({ block: "nearest" }), [cut.clipId]);
+  useEffect(() => {
+    list.current?.querySelector('[aria-pressed="true"]')?.scrollIntoView({ block: "nearest" });
+  }, [cut.clipId]);
   // Toasts rise above the footer, so the one Apply shows never covers the button.
   useLayoutEffect(() => {
     const el = footer.current;
