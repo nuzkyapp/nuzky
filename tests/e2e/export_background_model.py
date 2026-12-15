@@ -1,0 +1,106 @@
+"""Exporting a video whose clip has a background while the person model is missing, as after the update that changed
+the model: the export dialog says that the export downloads it first, Export… downloads it from a loopback server as
+the export's first step, with Cancel export stopping it, then finds the person and writes the colour behind her, and
+the paused preview shows the same."""
+import json
+import time
+
+from e2e.background import FACE, ROOM, SOURCE, frame_of, frames, green, select
+from e2e.harness import MODELS, flow, preview_rect, wait
+from e2e.speech_model import Models
+
+MODEL = 'rvm-mobilenetv3.onnx'
+URL = '/github.com/PeterL1n/RobustVideoMatting/releases/download/v1.0.0/rvm_mobilenetv3_fp32.onnx'
+DIALOG = "return document.querySelector('[role=dialog]')?.innerText ?? ''"
+BUTTON = "[...document.querySelectorAll('[role=dialog] button')].find((b) => b.textContent === arguments[0])"
+JOB = "const s = window.__nuzky.store.getState(); return s.exportJobId && s.jobs[s.exportJobId] || null"
+NOTE = 'Export first downloads the person model the backgrounds need (15 MB, once).'
+
+
+def before(r):
+    (r.work / 'data/nuzky/models').mkdir(parents=True, exist_ok=True)
+    r.models = Models({URL: MODELS / MODEL})
+    r.env['NUZKY_MODEL_URL'] = f'http://127.0.0.1:{r.models.http.server_port}'
+
+
+def open_dialog(r):
+    r.key('e', ctrlKey=True)
+    shown = wait(lambda: r.s.run(DIALOG), 5)
+    time.sleep(0.5)  # the dialog fades in over 200 ms
+    return shown
+
+
+def export(r, target):
+    r.s.run('window.__nuzky.answerNextSave(arguments[0])', str(target))
+    r.s.run(f'{BUTTON}.click()', 'Export…')
+
+
+@flow('export_background_model', 'A video with a background exports while the person model is missing: the dialog says '
+      'the export downloads it first, Cancel export stops the download, and the next export downloads it, finds the '
+      'person and has the background, as the preview then shows', before=before)
+def export_background_model(r):
+    if not SOURCE.exists():
+        raise RuntimeError('tmp-test/talking-head.mov is missing: run scripts/fixtures.sh')
+    installed = r.work / 'data/nuzky/models' / MODEL
+    r.import_media(SOURCE)
+    r.add_clip('talking-head.mov')
+    clip = r.track()[0]
+    edited = r.s.call("window.__nuzky.store.getState().edit({type: 'updateClip', clipId: arguments[0], background: arguments[1]})",
+                      clip['id'], {'type': 'color', 'color': '#00ff00'})
+    r.check('the clip gets a green background', edited['ok'], edited)
+    select(r, [])
+
+    needed = r.s.call('window.__nuzky.api.exportModels(arguments[0]).then((m) => JSON.stringify(m))', r.state()['epoch'])
+    r.check('the app knows the export needs the 15 MB person model',
+            needed['ok'] and json.loads(needed['value']) == {'background': True, 'eyes': False, 'sizeMb': 15}, needed)
+    r.check('Ctrl+E opens the export dialog', open_dialog(r))
+    r.check('the dialog says the export downloads the person model first, with its size',
+            wait(lambda: NOTE in r.s.run(DIALOG), 10), r.s.run(DIALOG))
+    r.check('Export… stays available', r.s.run(f"return {BUTTON}?.getAttribute('aria-disabled') !== 'true'", 'Export…'))
+    r.shot('export-needs-model')
+
+    # Slow enough that the download is on screen and can be stopped.
+    r.models.rate = 1_500_000
+    export(r, r.work / 'stopped.mp4')
+    phase = lambda: (r.s.run(JOB) or {}).get('phase') or ''
+    downloading = wait(lambda: phase().startswith('Downloading the person model') and (r.s.run(JOB) or {}).get('progress', 0) > 0.1, 15, 0.1)
+    r.check('Export… first downloads the person model, with its progress', downloading, r.s.run(JOB))
+    r.shot('export-downloading')
+    r.s.run(f'{BUTTON}.click()', 'Cancel export')
+    job = wait(lambda: (j := r.s.run(JOB)) and j['status'] != 'running' and j, 10, 0.1)
+    r.check('Cancel export stops the download and writes nothing', job and job['status'] == 'cancelled'
+            and not installed.exists() and not (r.work / 'stopped.mp4').exists(), job)
+    r.check('the dialog still says the export downloads the model', wait(lambda: NOTE in r.s.run(DIALOG), 5), r.s.run(DIALOG))
+
+    r.models.rate = 0
+    asked = len(r.models.requests)
+    target = r.work / 'green.mp4'
+    r.s.run("window.__nuzky.store.setState({exportJobId: null})")
+    export(r, target)
+    job = wait(lambda: (j := r.s.run(JOB)) and j['status'] != 'running' and j, 180, 0.2)
+    r.check('the next export downloads the rest of the model and finishes', job and job['status'] == 'done' and installed.exists()
+            and installed.stat().st_size == (MODELS / MODEL).stat().st_size, job)
+    r.check('the download continues where Cancel export stopped it', any(q['range'] for q in r.models.requests[asked:]),
+            r.models.requests[asked:])
+    time.sleep(0.4)
+    r.shot('export-done')
+    r.check('the done export does not offer the download again', NOTE not in r.s.run(DIALOG), r.s.run(DIALOG))
+
+    keyed = frames(target)
+    corners = min(float(green(f[a]).mean()) for f in keyed[::15] for a in ROOM)
+    face = max(float(green(f[FACE]).mean()) for f in keyed[::15])
+    r.check('the exported video has green behind her and none on her face', corners > 0.97 and face < 0.01,
+            {'room green': round(corners, 4), 'face green': round(face, 4)})
+
+    r.key('Escape')
+    wait(lambda: not r.s.run(DIALOG), 5)
+    r.seek(4_000_000)
+    time.sleep(1.5)
+    rect = preview_rect(r)
+    r.shot('preview-after-export')
+    shown = frame_of(r.work / 'preview-after-export.png', rect)
+    share = min(float(green(shown[a]).mean()) for a in ROOM)
+    r.check('the paused preview then shows the green background too', share > 0.9, round(share, 4))
+    r.check('the dialog opened again offers no download', open_dialog(r) and NOTE not in r.s.run(DIALOG), r.s.run(DIALOG))
+    r.key('Escape')
+    r.check('no error toast', not r.errors(), r.errors())

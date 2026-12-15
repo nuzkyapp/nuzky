@@ -62,6 +62,7 @@ pub const COMMANDS: &[&str] = &[
     "effect_issues",
     "export_captions",
     "export_hdr_unavailable",
+    "export_models",
     "filmstrip",
     "find_beats",
     "font_weights",

@@ -128,9 +128,7 @@ pub async fn start_recap(
             recap.swish = Some(sound("nuzky:swish-tiny")?);
             recap.whoosh = Some(sound("nuzky:swish-short")?);
             recap.land = Some(sound("nuzky:soft-hit")?);
-            nuzky_vision::matte::prepare(&recap.after, &cache, &nuzky_analysis::models_dir(), &cancel, &mut |p| {
-                rep.progress(p, Some("Finding the person"));
-            })?;
+            crate::jobs::prepare_mattes(&recap.after, &cache, &cancel, &mut rep)?;
             nuzky_engine::recap::render(
                 &recap,
                 &cache,
