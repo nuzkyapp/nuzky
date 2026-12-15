@@ -418,6 +418,10 @@ fn project_lines(project: &Project, ai_editing: bool, jobs: usize, describe: imp
 }
 
 fn log_lines(dir: &Path) -> Vec<String> {
+    // Logs an older Nuzky wrote name files; until they are set aside, a report holds no log.
+    if !dir.join(NAMES_LEFT_OUT).exists() {
+        return Vec::new();
+    }
     [OLDER_LOG, LOG]
         .iter()
         .filter_map(|name| std::fs::read(dir.join(name)).ok())
@@ -685,19 +689,26 @@ fn shorten_paths(text: &str) -> String {
     out
 }
 
-/// Where a file name's extension starts: the dot before 1 to 5 letters or digits that end the name.
+/// Where a file name's extension starts: the dot before 1 to 5 letters or digits that end the name, before a space,
+/// punctuation or the end. A dot inside a name, as in `Klient.v2 svatba.mp4`, can look like one too: then the one
+/// extension Nuzky opens is it, and with none or several, none is, so the whole name goes.
 fn extension(name: &[char]) -> Option<usize> {
+    let ends = |c: &char| c.is_whitespace() || ":,;)]}'\"`".contains(*c);
     let dots: Vec<(usize, String)> = (1..name.len())
         .filter_map(|dot| {
             let ext = name[dot + 1..].iter().take_while(|c| c.is_ascii_alphanumeric()).count();
-            let ends = name.get(dot + 1 + ext).is_none_or(|&c| !c.is_alphanumeric() && c != '.');
-            (name[dot] == '.' && (1..=5).contains(&ext) && ends)
+            (name[dot] == '.' && (1..=5).contains(&ext) && name.get(dot + 1 + ext).is_none_or(ends))
                 .then(|| (dot, name[dot + 1..dot + 1 + ext].iter().collect::<String>().to_ascii_lowercase()))
         })
         .collect();
-    // A dot inside a name, as in `Klient.v2-svatba.mp4`, looks like an extension too; one Nuzky opens is the real one.
+    if let [(dot, _)] = dots[..] {
+        return Some(dot);
+    }
     let opened = |ext: &str| ["nuzky", "json", "srt"].contains(&ext) || crate::remote::MEDIA_EXTENSIONS.contains(&ext);
-    dots.iter().find(|(_, ext)| opened(ext)).or(dots.first()).map(|(dot, _)| *dot)
+    match dots.iter().filter(|(_, ext)| opened(ext)).collect::<Vec<_>>()[..] {
+        [(dot, _)] => Some(*dot),
+        _ => None,
+    }
 }
 
 fn is_separator(c: char) -> bool {
@@ -776,6 +787,9 @@ mod tests {
             ("ffmpeg: '/Users/jana/Movies/IMG_0042.MOV': Invalid data", "ffmpeg: '….MOV': Invalid data"),
             (r"Cannot open C:\Users\Jana\Videos\My.Trip.mp4, skipping", "Cannot open ….mp4, skipping"),
             ("Cannot read /Users/jana/Klient.v2-svatba-Novák.mp4: Invalid data", "Cannot read ….mp4: Invalid data"),
+            ("Cannot read /Users/jana/Klient.v2 svatba.mp4: Invalid data", "Cannot read ….mp4: Invalid data"),
+            ("Moved /Users/jana/Logo.png-klient-Novák.png: denied", "Moved ….png: denied"),
+            ("Cannot read /Users/jana/Logo.png svatba.png: denied", "Cannot read …"),
             ("Saved ~/Projects/wedding.nuzky", "Saved ….nuzky"),
             ("No access to /Users/jana/Movies", "No access to …"),
             ("open file:///home/jana/a.mov", "open ….mov"),
@@ -914,6 +928,7 @@ mod tests {
         };
         std::fs::write(dir.join(OLDER_LOG), (0..1000).map(|n| line(n) + "\n").collect::<String>()).unwrap();
         std::fs::write(dir.join(LOG), (1000..1100).map(|n| line(n) + "\n").collect::<String>()).unwrap();
+        File::create(dir.join(NAMES_LEFT_OUT)).unwrap();
         let report =
             report(&["Nuzky 0.1.0-alpha (abc1234)".into()], &["Project: shape".into(), "File 1: hevc".into()], &dir);
 

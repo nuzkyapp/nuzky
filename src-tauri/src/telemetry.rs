@@ -748,7 +748,7 @@ pub async fn send_report(app: AppHandle, description: String) -> CmdResult<()> {
     let library = tauri::async_runtime::spawn_blocking(library_names).await.map_err(err)?;
     remember(library);
     let (report, body) = with(|s| {
-        let text = cap(&clean(&without_job_labels(&report)), 60_000);
+        let text = cap(&clean(&report), 60_000);
         let report = event("report", json!({ "text": text, "description": cap(&description, 4000) }));
         (report.clone(), s.envelope(vec![report]))
     })
@@ -760,16 +760,6 @@ pub async fn send_report(app: AppHandle, description: String) -> CmdResult<()> {
         .map_err(|_| UNREACHABLE.to_owned())?;
     with(|s| s.sent(&[report]));
     Ok(())
-}
-
-/// A failed job's log line names the job as the person saw it, such as `Exporting <file> failed`, which can name a
-/// file from any earlier launch; only why it failed stays.
-fn without_job_labels(report: &str) -> String {
-    let lines = report.lines().map(|line| {
-        let failed = line.split_once(" ERROR job: ").and_then(|(at, rest)| Some((at, rest.split_once(" failed: ")?.1)));
-        failed.map_or_else(|| line.to_owned(), |(at, why)| format!("{at} ERROR job: … failed: {why}"))
-    });
-    lines.collect::<Vec<_>>().join("\n")
 }
 
 #[cfg(test)]
@@ -784,17 +774,6 @@ mod tests {
         let clean = json!({ "startUs": 1_000_000, "inputs": { "api_key": "[hidden]" }, "text": "cut …",
                             "files": { "…": "….png" } });
         assert_eq!(clean_input(&input), clean);
-    }
-
-    #[test]
-    fn a_failed_jobs_log_line_loses_its_label() {
-        let report = "Last 2 lines of the log:\n  2026-11-15T13:00:00Z ERROR job: Exporting Client Deliverable.mp4 failed: \
-                      Cannot write ….mp4\n  2026-11-15T13:00:01Z INFO action: job export failed";
-        assert_eq!(
-            without_job_labels(report),
-            "Last 2 lines of the log:\n  2026-11-15T13:00:00Z ERROR job: … failed: Cannot write ….mp4\n  \
-             2026-11-15T13:00:01Z INFO action: job export failed"
-        );
     }
 
     #[test]

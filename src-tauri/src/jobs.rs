@@ -102,7 +102,7 @@ impl Reporter {
             }
             Err(_) if cancelled => self.event.status = "cancelled",
             Err(e) => {
-                log::error!(target: "job", "{} failed: {e:#}", self.event.label);
+                log::error!(target: "job", "{} failed: {e:#}", self.event.kind);
                 self.event.status = "failed";
                 self.event.message = Some(format!("{e:#}"));
             }

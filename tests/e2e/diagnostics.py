@@ -103,8 +103,8 @@ def diagnostics(r):
     time.sleep(0.6)  # The dialog has faded in.
     r.shot('export-failed')
     log = log_text(r)
-    r.check('the log records the failed export with the file name and without its folders',
-            re.search(r'^\S+Z ERROR job: Exporting out\.mp4 failed: .+$', log, re.M) and secret_free(r, log), log[-600:])
+    r.check('the log records the failed export by its kind, without the file name or its folders',
+            re.search(r'^\S+Z ERROR job: export failed: .+$', log, re.M) and 'out.mp4' not in log and secret_free(r, log), log[-600:])
 
     r.s.run(CLICK, '[role=dialog]', 'Open logs folder')
     r.check('Open logs folder opens the logs folder in the data folder',
@@ -165,7 +165,7 @@ def diagnostics(r):
             re.search(r'^Last \d+ actions:\n(  .+\n)*  \S+Z import 1 files\n(  .+\n)*  \S+Z user addClip', text, re.M)
             and re.search(r'^  \S+Z job export failed$', text, re.M), text[text.find('actions:') - 20:][:900])
     r.check('and the end of the log with the failed export and the cleaned interface error, without folders',
-            re.search(r'^Last \d+ lines of the log:$', text, re.M) and 'Exporting out.mp4 failed' in text
+            re.search(r'^Last \d+ lines of the log:$', text, re.M) and 'ERROR job: export failed' in text
             and 'Cannot draw ….mp4' in text and 'Ahoj' not in text and secret_free(r, text), text[-600:])
     r.check('a toast says they were copied',
             wait(lambda: any(t['text'] == 'Diagnostics copied. Paste them into your bug report.' for t in r.s.run(TOASTS)), 3), r.s.run(TOASTS))
