@@ -632,13 +632,10 @@ pub fn start_export(
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 // Clips with a background need the person found in every frame they show first, and the model that
                 // finds them.
-                if !options.audio_only && prepare_mattes(&project, &cache, &cancel, &mut rep)? {
-                    // With the model in, the preview finds the person too, and a paused one shows what was found.
-                    let state = app.state::<AppState>();
-                    if let Ok(open) = state.project() {
-                        ensure_mattes(&state, &open);
-                    }
-                    state.engine.send(crate::engine::Msg::Redraw);
+                if !options.audio_only && !nuzky_engine::matte::prepared(&cache, &project) {
+                    let prepared = prepare_mattes(&project, &cache, &cancel, &mut rep);
+                    refresh_mattes(&app);
+                    prepared?;
                 }
                 export(&project, &cache, &out, &options, &cancel, |p| {
                     rep.progress(p.fraction, Some(p.phase.label()));
@@ -1003,20 +1000,19 @@ fn models_to_get(project: &Project, cache: &Path) -> Vec<(&'static [Model], &'st
 
 /// Finds the person behind whom the project's clip backgrounds go and measures the eyes of its clips with eye
 /// contact, downloading the person and face models first when they need them, so an export or a cover has them as
-/// the preview shows them. True when it downloaded models.
+/// the preview shows them.
 pub(crate) fn prepare_mattes(
     project: &Project,
     cache: &Path,
     cancel: &AtomicBool,
     rep: &mut Reporter,
-) -> anyhow::Result<bool> {
+) -> anyhow::Result<()> {
     if nuzky_engine::matte::prepared(cache, project) {
-        return Ok(false);
+        return Ok(());
     }
     let sets = models_to_get(project, cache);
-    let downloads = !sets.is_empty();
     // Models that could not run are not worth downloading.
-    if downloads {
+    if !sets.is_empty() {
         nuzky_vision::runtime::require()?;
     }
     for (set, what) in sets {
@@ -1028,8 +1024,17 @@ pub(crate) fn prepare_mattes(
     }
     nuzky_vision::matte::prepare(project, cache, &models_dir(), cancel, &mut |p| {
         rep.progress(p, Some("Finding the person"))
-    })?;
-    Ok(downloads)
+    })
+}
+
+/// After an export or a recap got models or found the person, also when it stopped partway: the open project's
+/// preview finds the person with them, and a paused one shows what was found.
+pub(crate) fn refresh_mattes(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    if let Ok(open) = state.project() {
+        ensure_mattes(&state, &open);
+    }
+    state.engine.send(crate::engine::Msg::Redraw);
 }
 
 /// The models exporting the open project downloads before it renders: the person model of its clip backgrounds, the

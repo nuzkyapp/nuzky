@@ -128,7 +128,11 @@ pub async fn start_recap(
             recap.swish = Some(sound("nuzky:swish-tiny")?);
             recap.whoosh = Some(sound("nuzky:swish-short")?);
             recap.land = Some(sound("nuzky:soft-hit")?);
-            crate::jobs::prepare_mattes(&recap.after, &cache, &cancel, &mut rep)?;
+            if !nuzky_engine::matte::prepared(&cache, &recap.after) {
+                let prepared = crate::jobs::prepare_mattes(&recap.after, &cache, &cancel, &mut rep);
+                crate::jobs::refresh_mattes(&worker);
+                prepared?;
+            }
             nuzky_engine::recap::render(
                 &recap,
                 &cache,

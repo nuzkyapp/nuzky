@@ -1,7 +1,7 @@
 """Exporting a video whose clip has a background while the person model is missing, as after the update that changed
 the model: the export dialog says that the export downloads it first, Export… downloads it from a loopback server as
-the export's first step, with Cancel export stopping it, then finds the person and writes the colour behind her, and
-the paused preview shows the same."""
+the export's first step, with Cancel export stopping it, then finds the person and writes the colour behind her. An
+export stopped while it finds the person leaves the paused preview finding her too, so it shows the colour."""
 import json
 import time
 
@@ -49,6 +49,8 @@ def export_background_model(r):
                       clip['id'], {'type': 'color', 'color': '#00ff00'})
     r.check('the clip gets a green background', edited['ok'], edited)
     select(r, [])
+    # Paused here from now on, so only the app redraws the preview.
+    r.seek(4_000_000)
 
     needed = r.s.call('window.__nuzky.api.exportModels(arguments[0]).then((m) => JSON.stringify(m))', r.state()['epoch'])
     r.check('the app knows the export needs the 15 MB person model',
@@ -74,14 +76,34 @@ def export_background_model(r):
 
     r.models.rate = 0
     asked = len(r.models.requests)
-    target = r.work / 'green.mp4'
     r.s.run("window.__nuzky.store.setState({exportJobId: null})")
-    export(r, target)
-    job = wait(lambda: (j := r.s.run(JOB)) and j['status'] != 'running' and j, 180, 0.2)
-    r.check('the next export downloads the rest of the model and finishes', job and job['status'] == 'done' and installed.exists()
+    export(r, r.work / 'stopped-finding.mp4')
+    finding = wait(lambda: phase().startswith('Finding the person'), 60, 0.05)
+    r.s.run(f'{BUTTON}.click()', 'Cancel export')
+    job = wait(lambda: (j := r.s.run(JOB)) and j['status'] != 'running' and j, 10, 0.1)
+    r.check('the next export downloads the rest of the model and Cancel export stops it while it finds the person',
+            finding and job and job['status'] == 'cancelled' and installed.exists()
             and installed.stat().st_size == (MODELS / MODEL).stat().st_size, job)
     r.check('the download continues where Cancel export stopped it', any(q['range'] for q in r.models.requests[asked:]),
             r.models.requests[asked:])
+    mattes = "return Object.values(window.__nuzky.store.getState().jobs).filter((j) => j.kind === 'matte').map((j) => j.status)"
+    r.check('the preview goes on finding the person', wait(lambda: r.s.run(mattes), 10), r.s.run(mattes))
+    r.check('and finishes it', wait(lambda: (m := r.s.run(mattes)) and all(s != 'running' for s in m), 120, 0.2), r.s.run(mattes))
+    r.key('Escape')
+    wait(lambda: not r.s.run(DIALOG), 5)
+    time.sleep(1.5)
+    rect = preview_rect(r)
+    r.shot('preview-after-stopped-export')
+    shown = frame_of(r.work / 'preview-after-stopped-export.png', rect)
+    share = min(float(green(shown[a]).mean()) for a in ROOM)
+    r.check('the paused preview shows the green background without being moved', share > 0.9, round(share, 4))
+
+    target = r.work / 'green.mp4'
+    r.check('the export dialog opens again', open_dialog(r))
+    r.s.run("window.__nuzky.store.setState({exportJobId: null})")
+    export(r, target)
+    job = wait(lambda: (j := r.s.run(JOB)) and j['status'] != 'running' and j, 180, 0.2)
+    r.check('the next export finishes', job and job['status'] == 'done', job)
     time.sleep(0.4)
     r.shot('export-done')
     r.check('the done export does not offer the download again', NOTE not in r.s.run(DIALOG), r.s.run(DIALOG))
@@ -94,13 +116,6 @@ def export_background_model(r):
 
     r.key('Escape')
     wait(lambda: not r.s.run(DIALOG), 5)
-    r.seek(4_000_000)
-    time.sleep(1.5)
-    rect = preview_rect(r)
-    r.shot('preview-after-export')
-    shown = frame_of(r.work / 'preview-after-export.png', rect)
-    share = min(float(green(shown[a]).mean()) for a in ROOM)
-    r.check('the paused preview then shows the green background too', share > 0.9, round(share, 4))
     r.check('the dialog opened again offers no download', open_dialog(r) and NOTE not in r.s.run(DIALOG), r.s.run(DIALOG))
     r.key('Escape')
     r.check('no error toast', not r.errors(), r.errors())

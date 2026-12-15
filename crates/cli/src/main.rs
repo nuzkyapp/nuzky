@@ -409,7 +409,7 @@ fn main() -> Result<()> {
                 warn_effects(&project);
             }
         }
-        ["vision-models"] => install_models(&[nuzky_vision::models::ALL, nuzky_vision::models::BACKGROUND].concat())?,
+        ["vision-models"] => install_models(&[nuzky_vision::models::BACKGROUND, nuzky_vision::models::ALL].concat())?,
         ["vision-models", "scene"] => install_models(nuzky_vision::models::SCENE)?,
         ["thumbnail-frames", project, rest @ ..] => {
             let format = match rest {
