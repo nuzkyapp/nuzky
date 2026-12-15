@@ -143,6 +143,7 @@ fn generate() -> String {
     types.visit::<crate::jobs::SpeechSetup>();
     types.visit::<crate::model_question::ModelQuestion>();
     types.visit::<crate::jobs::VisionModels>();
+    types.visit::<crate::jobs::ExportModels>();
     types.visit::<crate::store::ProjectSummary>();
     types.visit::<crate::library::Listing>();
     types.visit::<crate::library::DeletedCollection>();

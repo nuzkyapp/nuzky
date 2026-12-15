@@ -1098,6 +1098,17 @@ export type Effect = {
  */
 export type EffectValue = boolean | number | string;
 
+/**
+ * The models exporting the open project downloads before it renders: the person model of its clip backgrounds, the
+ * face models of its eye contact and their size. Neither when ONNX Runtime cannot load, as the export then downloads
+ * nothing and fails saying why.
+ */
+export type ExportModels = {
+  background: boolean,
+  eyes: boolean,
+  sizeMb: number,
+};
+
 export type ExportRequest = {
   /**
    * Short side in pixels: 720, 1080, 1440 or 2160.

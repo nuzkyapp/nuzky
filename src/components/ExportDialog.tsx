@@ -12,7 +12,7 @@ import { CoverExport } from "./cover/CoverExport";
 import { LogsButton } from "./Feedback";
 import { FormatShape } from "./home/Home";
 import { US, clock, formatTime, lengthText, parseClock } from "../lib/time";
-import type { AudioLoudness, Canvas, Delivery, ExportRequest, Project, RecapInfo, TimeRange } from "../lib/types";
+import type { AudioLoudness, Canvas, Delivery, ExportModels, ExportRequest, Project, RecapInfo, TimeRange } from "../lib/types";
 import { Button, Checkbox, IconButton, Menu, type MenuEntry, Notice, NumberInput, ProgressBar, Segmented, trapTab } from "./ui";
 
 export const RESOLUTIONS = [
@@ -218,6 +218,37 @@ export async function exportVideo(path: string, options: ExportRequest, epoch: s
   return true;
 }
 
+/**
+ * The person and face models exporting the open project downloads first, asked again when the project changes and when
+ * a download ends; null until known for the project open now.
+ */
+function useExportModels(asked: boolean) {
+  const project = useEditor((s) => s.snap?.project);
+  const epoch = useEditor((s) => s.snap?.sessionEpoch);
+  const ended = useEditor((s) => Object.values(s.jobs).filter((j) => (j.kind === "export" || j.kind === "vision-models") && j.status !== "running").length);
+  const [known, setKnown] = useState<{ epoch: string | undefined; models: ExportModels | null }>({ epoch: undefined, models: null });
+  useEffect(() => {
+    if (!asked || !project) return;
+    let live = true;
+    const asking = currentEpoch();
+    api.exportModels(asking).then(
+      (models) => live && asking === currentEpoch() && setKnown({ epoch: asking, models }),
+      () => live && setKnown({ epoch: asking, models: null }),
+    );
+    return () => {
+      live = false;
+    };
+  }, [asked, project, ended]);
+  const models = asked && known.epoch === epoch ? known.models : null;
+  return models?.background || models?.eyes ? models : null;
+}
+
+/** What Export downloads before it renders, as the clips' backgrounds and eye contact need it. */
+function downloadNote({ background, eyes, sizeMb }: ExportModels) {
+  const what = background && eyes ? "the person and face models the backgrounds and eye contact need" : background ? "the person model the backgrounds need" : "the face models eye contact needs";
+  return `Export first downloads ${what} (${sizeMb} MB, once).`;
+}
+
 function usePluginBeforeExport() {
   const name = usePlugins((s) => (s.exportWaits ? (s.pass === "export" ? (s.list?.find((p) => p.id === s.running)?.name ?? "") : "") : null));
   const index = usePlugins((s) => s.step?.index ?? 0);
@@ -312,6 +343,7 @@ export function ExportDialog() {
   /** Why this video cannot export in HDR; null when it can, undefined while its clips are being looked at. */
   const [hdrUnavailable, setHdrUnavailable] = useState<string | null | undefined>(undefined);
   const running = job?.status === "running";
+  const download = useExportModels(open && what === "video");
 
   // Options start from the project each time the dialog opens; preset, resolution, quality, .srt and HDR are remembered.
   useEffect(() => {
@@ -886,6 +918,7 @@ export function ExportDialog() {
           </fieldset>
           )}
 
+          {download && !settingsLocked && !asking && <p className="text-[12px] text-muted">{downloadNote(download)}</p>}
           {report && (what === "video" || what === "audio") && <PassNotes report={report} />}
           {before && (
             <div className="flex flex-col gap-2" role="status">

@@ -21,6 +21,7 @@ use nuzky_mcp::transcript::{
     self, MODELS, VAD_INTEGRITY, download_failed, download_speech, missing_model_bytes, model_path,
 };
 use nuzky_session::{host::Host, transcripts::TranscriptStore};
+use nuzky_vision::models::{self as vision, Model};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -629,11 +630,12 @@ pub fn start_export(
             let name = out.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             let mut rep = Reporter::new(&app, &job_id, "export", format!("Exporting {name}"));
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                // Clips with a background need the person found in every frame they show first.
-                if !options.audio_only {
-                    nuzky_vision::matte::prepare(&project, &cache, &models_dir(), &cancel, &mut |p| {
-                        rep.progress(p, Some("Finding the person"));
-                    })?;
+                // Clips with a background need the person found in every frame they show first, and the model that
+                // finds them.
+                if !options.audio_only && !nuzky_engine::matte::prepared(&cache, &project) {
+                    let prepared = prepare_mattes(&project, &cache, &cancel, &mut rep);
+                    refresh_mattes(&app);
+                    prepared?;
                 }
                 export(&project, &cache, &out, &options, &cancel, |p| {
                     rep.progress(p.fraction, Some(p.phase.label()));
@@ -980,6 +982,95 @@ pub fn start_speech_setup(app: AppHandle, model: String, language: String) -> Re
         return Err(format!("Starting the speech model download: {error}"));
     }
     Ok(id)
+}
+
+/// The sets of models that finding the person behind the project's clip backgrounds and measuring the eyes of its
+/// clips with eye contact still need, with what they are called: each set whose work is not done and that is not
+/// installed.
+fn models_to_get(project: &Project, cache: &Path) -> Vec<(&'static [Model], &'static str)> {
+    let dir = models_dir();
+    let mattes = !nuzky_engine::matte::missing(cache, project).is_empty();
+    let eyes = !nuzky_engine::eyes::missing(cache, project).is_empty();
+    [(mattes, vision::BACKGROUND, "person model"), (eyes, vision::EYES, "face models")]
+        .into_iter()
+        .filter(|&(needed, set, _)| needed && !vision::missing(set, &dir).is_empty())
+        .map(|(_, set, what)| (set, what))
+        .collect()
+}
+
+/// Finds the person behind whom the project's clip backgrounds go and measures the eyes of its clips with eye
+/// contact, downloading the person and face models first when they need them, so an export or a cover has them as
+/// the preview shows them.
+pub(crate) fn prepare_mattes(
+    project: &Project,
+    cache: &Path,
+    cancel: &AtomicBool,
+    rep: &mut Reporter,
+) -> anyhow::Result<()> {
+    if nuzky_engine::matte::prepared(cache, project) {
+        return Ok(());
+    }
+    let sets = models_to_get(project, cache);
+    // Models that could not run are not worth downloading.
+    if !sets.is_empty() {
+        nuzky_vision::runtime::require()?;
+    }
+    for (set, what) in sets {
+        let phase = format!("Downloading the {what}");
+        nuzky_mcp::vision_models::download_models(set, false, &phase, cancel, |value, phase| {
+            rep.progress(value, Some(phase))
+        })
+        .map_err(|error| download_failed(error, what))?;
+    }
+    nuzky_vision::matte::prepare(project, cache, &models_dir(), cancel, &mut |p| {
+        rep.progress(p, Some("Finding the person"))
+    })
+}
+
+/// After an export or a recap got models or found the person, also when it stopped partway: the open project's
+/// preview finds the person with them, and a paused one shows what was found.
+pub(crate) fn refresh_mattes(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    if let Ok(open) = state.project() {
+        ensure_mattes(&state, &open);
+    }
+    state.engine.send(crate::engine::Msg::Redraw);
+}
+
+/// The models exporting the open project downloads before it renders: the person model of its clip backgrounds, the
+/// face models of its eye contact and their size. Neither when ONNX Runtime cannot load, as the export then downloads
+/// nothing and fails saying why.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Serialize, Clone, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportModels {
+    pub background: bool,
+    pub eyes: bool,
+    pub size_mb: u64,
+}
+
+/// What an export of the open project would download first, for the export dialog to say so. Async, so loading ONNX
+/// Runtime the first time never holds up the window.
+#[tauri::command]
+pub async fn export_models(app: AppHandle, expected_epoch: Option<String>) -> Result<ExportModels, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let host = crate::lock_session(&state.session, expected_epoch.as_deref())?.host.clone();
+        let project = host.session.state().map_err(crate::err)?.project;
+        let sets = models_to_get(&project, &state.cache_dir);
+        if sets.is_empty() || nuzky_vision::runtime::require().is_err() {
+            return Ok(ExportModels::default());
+        }
+        let dir = models_dir();
+        let bytes: u64 = sets.iter().flat_map(|(set, _)| vision::missing(set, &dir)).map(|m| m.size).sum();
+        Ok(ExportModels {
+            background: sets.iter().any(|(set, _)| *set == vision::BACKGROUND),
+            eyes: sets.iter().any(|(set, _)| *set == vision::EYES),
+            size_mb: bytes.div_ceil(1_000_000),
+        })
+    })
+    .await
+    .map_err(crate::err)?
 }
 
 #[cfg_attr(test, derive(ts_rs::TS))]

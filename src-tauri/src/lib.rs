@@ -1660,6 +1660,7 @@ pub fn run() {
             model_question::answer_model_question,
             jobs::vision_models,
             jobs::start_vision_models,
+            jobs::export_models,
             mattes_missing,
             eyes_missing,
             jobs::start_transcript,

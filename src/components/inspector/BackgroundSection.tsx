@@ -224,7 +224,7 @@ function useWaiting(paths: string[], wanted: boolean) {
   return wanted && paths.some((p) => missing.includes(p));
 }
 
-/** Whether the person model can run and is installed, and how far its download is; checked again after one. */
+/** Whether the person model can run and is installed, and how far its download is; checked again after one and after an export. */
 function usePersonModel() {
   const [status, setStatus] = useState<{ sizeMb: number; downloaded: boolean; unavailable: string | null } | null>(null);
   const downloading = useEditor((s) => {
@@ -232,6 +232,7 @@ function usePersonModel() {
     return job ? job.progress : null;
   });
   const busy = downloading !== null;
+  const exported = useEditor((s) => Object.values(s.jobs).filter((j) => j.kind === "export" && j.status !== "running").length);
   useEffect(() => {
     if (busy) return;
     let current = true;
@@ -242,6 +243,6 @@ function usePersonModel() {
     return () => {
       current = false;
     };
-  }, [busy]);
+  }, [busy, exported]);
   return status && { ...status, downloading };
 }
