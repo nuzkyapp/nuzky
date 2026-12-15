@@ -26,11 +26,13 @@ const FIRST_ROUND: Duration = Duration::from_secs(60);
 const START_WAIT: Duration = Duration::from_secs(10);
 const TIMEOUT: Duration = Duration::from_secs(20);
 const ERRORS_PER_LAUNCH: usize = 50;
-/// Why an AI turn failed, cut to this many characters, in its event and in the log.
-pub(crate) const REASON_CHARS: usize = 300;
+/// Why an AI turn failed, cut to this many characters.
+const REASON_CHARS: usize = 300;
 const ACTIONS_KEPT: usize = 15;
 const BATCH_EVENTS: usize = 400;
 const BATCH_BYTES: usize = 400 * 1024;
+/// The most an event's data may take as JSON, as the server takes it.
+const DATA_BYTES: usize = 64 * 1024;
 const SENT_KEPT: usize = 5;
 /// A batch another Nuzky window took this long ago and never finished goes again.
 const TAKEN_EXPIRES: Duration = Duration::from_secs(60 * 60);
@@ -191,7 +193,7 @@ fn event(kind: &str, data: Value) -> Value {
     json!({ "kind": kind, "at": jiff::Timestamp::now().to_string(), "data": data })
 }
 
-pub(crate) fn cap(text: &str, chars: usize) -> String {
+fn cap(text: &str, chars: usize) -> String {
     match text.char_indices().nth(chars) {
         Some((end, _)) => format!("{}…", &text[..end]),
         None => text.to_owned(),
@@ -528,18 +530,19 @@ impl AiTurn {
         }
     }
 
-    /// The turn could not start, so the agent never answered it.
-    pub(crate) fn not_started(&self, error: &str) {
+    /// The turn could not start, so the agent never answered it. `reason` is Nuzky's own, never the agent's text.
+    pub(crate) fn not_started(&self, reason: &str) {
         with(|s| {
             if s.settings.problems {
-                let data = self.turn(s, "START_FAILED", Some(error));
+                let mut data = self.turn("START_FAILED");
+                data["reason"] = json!(cap(&s.clean(reason), REASON_CHARS));
                 s.events.push(event("aiTurn", data));
             }
         });
     }
 
-    /// The aiTurn event, with why it failed.
-    fn turn(&self, s: &State, end: &str, reason: Option<&str>) -> Value {
+    /// The aiTurn event.
+    fn turn(&self, end: &str) -> Value {
         let count = |failed: bool| {
             let mut counts: BTreeMap<&str, u32> = BTreeMap::new();
             for tool in self.tools.iter().filter(|tool| !failed || tool.status == ToolStatus::Failed) {
@@ -548,19 +551,16 @@ impl AiTurn {
             counts
         };
         let seconds = tenths(self.started.elapsed().as_secs_f64());
-        let mut data = json!({ "agent": self.agent, "model": self.model, "seconds": seconds, "end": end,
-                               "tools": count(false), "failed": count(true) });
-        if let Some(reason) = reason {
-            data["reason"] = json!(cap(&clean(reason), REASON_CHARS));
-        }
-        data
+        json!({ "agent": self.agent, "model": self.model, "seconds": seconds, "end": end,
+                "tools": count(false), "failed": count(true) })
     }
 
+    /// `reason` is what the agent said when it failed, which can quote the conversation, so only AI conversations
+    /// send it.
     fn end(&self, end: &str, reason: Option<&str>) {
         with(|s| {
             if s.settings.problems {
-                let data = self.turn(s, end, reason);
-                s.events.push(event("aiTurn", data));
+                s.events.push(event("aiTurn", self.turn(end)));
             }
             if s.settings.conversations {
                 let tools: Vec<Value> = self
@@ -573,9 +573,12 @@ impl AiTurn {
                         json!({ "name": tool.name, "input": input, "status": tool.status })
                     })
                     .collect();
-                let data = json!({ "chat": self.chat, "agent": self.agent, "model": self.model, "end": end,
-                                   "prompt": cap(&clean_said(&self.prompt), 4000),
-                                   "answer": cap(&clean_said(&self.answer), 8000), "tools": tools });
+                let mut data = json!({ "chat": self.chat, "agent": self.agent, "model": self.model, "end": end,
+                                       "prompt": cap(&clean_said(&self.prompt), 4000),
+                                       "answer": cap(&clean_said(&self.answer), 8000), "tools": tools });
+                if let Some(reason) = reason {
+                    data["reason"] = json!(cap(&clean_said(reason), REASON_CHARS));
+                }
                 s.events.push(event("aiChat", data));
             }
         });
@@ -693,7 +696,9 @@ struct Batch {
 fn batches(paths: Vec<PathBuf>, current: &str) -> Vec<Batch> {
     let mut batches: Vec<Batch> = Vec::new();
     for path in paths {
-        let (version, events) = read_queued(&path);
+        let (version, mut events) = read_queued(&path);
+        // The server refuses a whole batch for one event whose data is larger; such an event goes nowhere.
+        events.retain(|event| event["data"].to_string().len() <= DATA_BYTES);
         let version = version.unwrap_or_else(|| current.to_owned());
         let bytes: usize = events.iter().map(|event| event.to_string().len()).sum();
         let last = batches.iter_mut().rev().find(|batch| batch.version == version);

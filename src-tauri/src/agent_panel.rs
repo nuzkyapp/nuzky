@@ -3,7 +3,6 @@
 //! what it does to the UI as `agent` events.
 
 use crate::attachments::{Attachment, AttachmentKind, model_image};
-use crate::telemetry::{REASON_CHARS, cap};
 use crate::{AppState, CmdResult, chatgpt, connect, err, library, store};
 use nuzky_agent::{AgentEvent, AgentId, AgentInfo, ChatGptRequest, McpServer, Message, Tools, Turn, TurnRequest};
 use nuzky_chatgpt::Model as AgentModel;
@@ -706,6 +705,18 @@ pub async fn agent_send(
         .map_err(err)?
 }
 
+/// Why a turn could not start, in Nuzky's words: the error's code and the system's cause, without the agent's path,
+/// which would hide the cause in what is sent.
+fn start_reason(error: &anyhow::Error) -> String {
+    let top = error.to_string();
+    let cause = error.root_cause().to_string();
+    let code = top.split_once(':').map(|(code, _)| code);
+    match code.filter(|code| !code.is_empty() && code.bytes().all(|c| c.is_ascii_uppercase() || c == b'_')) {
+        Some(code) if cause != top => format!("{code}: {cause}"),
+        _ => cause,
+    }
+}
+
 #[allow(clippy::too_many_arguments, reason = "one argument per field the panel sends")]
 fn send(
     app: &AppHandle,
@@ -813,8 +824,8 @@ fn send(
     let awake = crate::awake::hold();
     let emit = move |event| {
         let _ = &awake;
-        if let AgentEvent::Error { code, message } = &event {
-            log::warn!(target: "agent", "{} failed ({code:?}): {}", agent.name(), cap(message, REASON_CHARS));
+        if let AgentEvent::Error { code, .. } = &event {
+            log::warn!(target: "agent", "{} failed ({code:?})", agent.name());
         }
         if let Some(turn) = &mut telemetry {
             turn.see(&event);
@@ -841,12 +852,12 @@ fn send(
         Start::ChatGpt(request) => Turn::chatgpt(request, emit),
     }
     .map_err(|error| {
-        let error = err(error);
-        log::warn!(target: "agent", "{} could not start: {}", agent.name(), cap(&error, REASON_CHARS));
+        let reason = start_reason(&error);
+        log::warn!(target: "agent", "{} could not start: {reason}", agent.name());
         if let Some(turn) = &not_started {
-            turn.not_started(&error);
+            turn.not_started(&reason);
         }
-        error
+        err(error)
     })?;
     let mut active = panel.active.lock().unwrap();
     if panel.stops.load(Ordering::Acquire) != stops || panel.cancelled.lock().unwrap().as_deref() == Some(turn.as_str())
