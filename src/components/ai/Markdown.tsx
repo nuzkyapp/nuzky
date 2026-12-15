@@ -41,7 +41,7 @@ export function Markdown({ text }: { text: string }) {
               <tr>
                 {head.map((t, c) => (
                   <th key={c} className={`${cell(c)} pb-1.5 text-[12px] font-medium text-muted`}>
-                    {inline(t)}
+                    {inlineMarkdown(t)}
                   </th>
                 ))}
               </tr>
@@ -51,7 +51,7 @@ export function Markdown({ text }: { text: string }) {
                 <tr key={k} className="border-t border-white/[.06]">
                   {head.map((_, c) => (
                     <td key={c} className={`${cell(c)} py-1.5`}>
-                      {inline(r[c] ?? "")}
+                      {inlineMarkdown(r[c] ?? "")}
                     </td>
                   ))}
                 </tr>
@@ -90,7 +90,7 @@ export function Markdown({ text }: { text: string }) {
         >
           {items.map((t, k) => (
             <li key={k} className="whitespace-pre-wrap">
-              {inline(t)}
+              {inlineMarkdown(t)}
             </li>
           ))}
         </List>,
@@ -103,7 +103,7 @@ export function Markdown({ text }: { text: string }) {
       const body = para.map((p) => p.replace(/^#{1,6}\s+/, "")).join("\n");
       blocks.push(
         <p key={blocks.length} className={`whitespace-pre-wrap ${heading ? "font-semibold text-fg" : ""}`}>
-          {inline(body)}
+          {inlineMarkdown(body)}
         </p>,
       );
     }
@@ -153,7 +153,8 @@ function showFile(path: string) {
   );
 }
 
-function inline(text: string): ReactNode[] {
+/** Bold, italics, inline code and links in one line of text, drawn as React text. */
+export function inlineMarkdown(text: string): ReactNode[] {
   const out: ReactNode[] = [];
   const re = /(\[[^\]\n]+\]\((?:<[^>\n]+>|(?:[^()\n]|\([^()\n]*\))+)\)|`[^`]+`|\*\*[^*]+\*\*|__[^_]+__|\*[^*\s][^*]*\*|_[^_\s][^_]*_)/g;
   let last = 0;
@@ -165,10 +166,10 @@ function inline(text: string): ReactNode[] {
     if (link && file)
       out.push(
         <button key={out.length} type="button" title={file} onClick={() => showFile(file)} className="text-left text-accent *:text-inherit hover:underline">
-          {inline(link[1])}
+          {inlineMarkdown(link[1])}
         </button>,
       );
-    else if (link) out.push(<Fragment key={out.length}>{inline(link[1])} ({link[2].replace(/^<(.*)>$/, "$1")})</Fragment>);
+    else if (link) out.push(<Fragment key={out.length}>{inlineMarkdown(link[1])} ({link[2].replace(/^<(.*)>$/, "$1")})</Fragment>);
     else if (t.startsWith("`")) out.push(<code key={out.length} className="rounded bg-white/[.08] px-1 text-[12px]">{t.slice(1, -1)}</code>);
     else if (t.startsWith("**") || t.startsWith("__")) out.push(<strong key={out.length} className="font-semibold text-fg">{t.slice(2, -2)}</strong>);
     else out.push(<em key={out.length}>{t.slice(1, -1)}</em>);

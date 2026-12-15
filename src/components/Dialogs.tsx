@@ -14,6 +14,7 @@ import { SettingsDialog } from "./settings/SettingsDialog";
 import { SetupDialog } from "./setup/SetupDialog";
 import { ShareDialog } from "./ShareDialog";
 import { LearnDialog } from "./style/LearnDialog";
+import { WhatsNewDialog } from "./WhatsNewDialog";
 import { YoutubeDialog } from "./YoutubeDialog";
 
 export default function Dialogs() {
@@ -39,6 +40,7 @@ export default function Dialogs() {
       <ImproveDialog />
       <SettingsDialog />
       <HistoryDialog />
+      <WhatsNewDialog />
     </>
   );
 }

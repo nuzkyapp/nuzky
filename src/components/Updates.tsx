@@ -3,13 +3,14 @@ import { CircleArrowDown, Loader2, RotateCw } from "lucide-react";
 import { useWindowSize } from "../lib/dock";
 import { openSettings } from "../lib/settings";
 import { cancelUpdate, checkForUpdates, downloadUpdate, installUpdate, restartBlocker, restartToUpdate, useRestartBlocker, useUpdates, waitFor } from "../lib/updates";
+import { hasNotes, openWhatsNew, unread, useWhatsNew } from "../lib/whatsNew";
 import { Button, IconButton, Menu, type MenuEntry } from "./ui";
 
 type ShowMenu = (items: MenuEntry[], at: { x: number; y: number; above?: boolean }, label: string, keyboard: boolean) => void;
 
-/** Updating when there is something newer (or its download where this copy can't), stopping its download or restarting into it; what's new; a check now; the automatic check in Settings. */
+/** Updating when there is something newer (or its download where this copy can't), stopping its download or restarting into it; what's new in it and in this version; a check now; the automatic check in Settings. */
 function updateMenu(): MenuEntry[] {
-  const { latest, canInstall, checking, install } = useUpdates.getState();
+  const { version, latest, canInstall, checking, install } = useUpdates.getState();
   const blocked = restartBlocker();
   const update: MenuEntry[] = !latest
     ? []
@@ -25,20 +26,28 @@ function updateMenu(): MenuEntry[] {
           "separator",
         ];
   const busy = checking ? "Checking for updates…" : install?.stage === "downloading" ? "The update is downloading." : install ? `Nuzky ${latest} is ready to install.` : null;
-  return [...update, { label: "Check for updates", disabled: busy, run: () => void checkForUpdates(true) }, { label: "Update settings…", run: () => openSettings("general", "auto-update") }];
+  const notes: MenuEntry[] = hasNotes(version) ? [{ label: "What's new in this version…", run: openWhatsNew }] : [];
+  return [...update, ...notes, { label: "Check for updates", disabled: busy, run: () => void checkForUpdates(true) }, { label: "Update settings…", run: () => openSettings("general", "auto-update") }];
 }
 
 /**
- * The foot of the home sidebar: this version, or the newer one to update to in an accent row, which
- * shows the download's progress beside its Stop, then Restart to update, or why it waits. Its menu
- * updates, stops the download, restarts, checks for updates and opens the update settings.
+ * The foot of the home sidebar: this version, with What's new beside it until its notes were read, or the newer one
+ * to update to in an accent row, which shows the download's progress beside its Stop, then Restart to update, or why
+ * it waits. Its menu updates, stops the download, restarts, shows what's new, checks for updates and opens the update settings.
  * Nuzky starts on the home screen, so a new version is seen at the next launch.
  */
 export function VersionRow({ showMenu }: { showMenu: ShowMenu }) {
   const { version, enabled, latest, checking, install } = useUpdates();
   const blocked = useRestartBlocker();
+  const news = useWhatsNew((s) => unread(s.since, s.version).length > 0);
   if (!version) return null;
-  if (!enabled) return <p className="flex h-8 items-center px-2.5 text-[12px] text-muted">Nuzky {version}</p>;
+  if (!enabled)
+    return (
+      <div className="relative">
+        <p className={`flex h-8 items-center pl-2.5 text-[12px] text-muted ${news ? "pr-[88px]" : "pr-2.5"}`}>Nuzky {version}</p>
+        {news && <WhatsNewButton />}
+      </div>
+    );
 
   const accent = "bg-accent/[.16] shadow-[inset_0_0_0_1px_rgb(41_151_255/.45)]";
   // Installing takes a moment and offers nothing to choose.
@@ -55,6 +64,7 @@ export function VersionRow({ showMenu }: { showMenu: ShowMenu }) {
   };
   const found = !!latest && (checking !== "manual" || !!install);
   const downloading = install?.stage === "downloading" ? install : null;
+  const plain = !install && checking !== "manual" && !found;
 
   return (
     <div className="relative">
@@ -66,7 +76,7 @@ export function VersionRow({ showMenu }: { showMenu: ShowMenu }) {
         onClick={open}
         className={`flex w-full shrink-0 items-center gap-2.5 rounded-lg pl-2.5 text-left text-[13px] transition-colors duration-[120ms] ease-out ${
           found ? `min-h-9 py-1.5 hover:bg-accent/[.22] ${accent}` : "h-8 hover:bg-white/[.05]"
-        } ${downloading ? "pr-14" : "pr-2.5"}`}
+        } ${downloading ? "pr-14" : plain && news ? "pr-[88px]" : "pr-2.5"}`}
       >
         {downloading ? (
           <>
@@ -100,7 +110,24 @@ export function VersionRow({ showMenu }: { showMenu: ShowMenu }) {
           Stop
         </Button>
       )}
+      {plain && news && <WhatsNewButton />}
     </div>
+  );
+}
+
+/** Beside the version until the notes of the versions since the last one were read; an accent text action, as a toast's. */
+function WhatsNewButton() {
+  const version = useWhatsNew((s) => s.version);
+  return (
+    <button
+      type="button"
+      data-whats-new-button
+      title={`What's new in Nuzky ${version}`}
+      onClick={openWhatsNew}
+      className="absolute top-1/2 right-1.5 h-6 -translate-y-1/2 rounded-md px-1.5 text-[12px] font-medium text-accent transition-colors duration-[120ms] ease-out hover:bg-white/[.08]"
+    >
+      What's new
+    </button>
   );
 }
 
