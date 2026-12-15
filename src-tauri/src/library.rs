@@ -847,6 +847,7 @@ fn spawn_poster_worker() -> Sender<PosterRequest> {
                 Err(RecvTimeoutError::Disconnected) => break,
             };
             let project = &request.project;
+            crate::telemetry::forget_names(project);
             let drawn = request.cover.and_then(|format| project.thumbnail(format)).and_then(|cover| {
                 guarded(&mut renderer, |r| draw_cover(r, project, cover))
                     .inspect_err(|error| log::warn!("The cover of “{}” cannot be drawn: {error:#}", project.name))
