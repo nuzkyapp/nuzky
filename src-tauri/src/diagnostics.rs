@@ -689,26 +689,18 @@ fn shorten_paths(text: &str) -> String {
     out
 }
 
-/// Where a file name's extension starts: the dot before 1 to 5 letters or digits that end the name, before a space,
-/// punctuation or the end. A dot inside a name, as in `Klient.v2 svatba.mp4`, can look like one too: then the one
-/// extension Nuzky opens is it, and with none or several, none is, so the whole name goes.
+/// Where a file name's extension starts: its last dot before a letter or digit, so a dot inside the name, as in
+/// `Klient.v2 svatba.mp4` or `Svatba 12.6 Novákovi`, never is. It stays only when Nuzky opens or writes such files and
+/// it ends the name; otherwise the whole name goes.
 fn extension(name: &[char]) -> Option<usize> {
-    let ends = |c: &char| c.is_whitespace() || ":,;)]}'\"`".contains(*c);
-    let dots: Vec<(usize, String)> = (1..name.len())
-        .filter_map(|dot| {
-            let ext = name[dot + 1..].iter().take_while(|c| c.is_ascii_alphanumeric()).count();
-            (name[dot] == '.' && (1..=5).contains(&ext) && name.get(dot + 1 + ext).is_none_or(ends))
-                .then(|| (dot, name[dot + 1..dot + 1 + ext].iter().collect::<String>().to_ascii_lowercase()))
-        })
-        .collect();
-    if let [(dot, _)] = dots[..] {
-        return Some(dot);
-    }
-    let opened = |ext: &str| ["nuzky", "json", "srt"].contains(&ext) || crate::remote::MEDIA_EXTENSIONS.contains(&ext);
-    match dots.iter().filter(|(_, ext)| opened(ext)).collect::<Vec<_>>()[..] {
-        [(dot, _)] => Some(*dot),
-        _ => None,
-    }
+    let dot =
+        (1..name.len()).rev().find(|&i| name[i] == '.' && name.get(i + 1).is_some_and(|c| c.is_alphanumeric()))?;
+    let len = name[dot + 1..].iter().take_while(|c| c.is_alphanumeric()).count();
+    let ext = name[dot + 1..dot + 1 + len].iter().collect::<String>().to_ascii_lowercase();
+    let ends = name.get(dot + 1 + len).is_none_or(|c| c.is_whitespace() || ":,;.)]}'\"`".contains(*c));
+    let known =
+        ["nuzky", "json", "srt", "txt", "rs", "dylib", "dll", "so"].iter().chain(crate::remote::MEDIA_EXTENSIONS);
+    (ends && known.into_iter().any(|e| *e == ext)).then_some(dot)
 }
 
 fn is_separator(c: char) -> bool {
@@ -789,7 +781,10 @@ mod tests {
             ("Cannot read /Users/jana/Klient.v2-svatba-Novák.mp4: Invalid data", "Cannot read ….mp4: Invalid data"),
             ("Cannot read /Users/jana/Klient.v2 svatba.mp4: Invalid data", "Cannot read ….mp4: Invalid data"),
             ("Moved /Users/jana/Logo.png-klient-Novák.png: denied", "Moved ….png: denied"),
-            ("Cannot read /Users/jana/Logo.png svatba.png: denied", "Cannot read …"),
+            ("Cannot read /Users/jana/Logo.png svatba.png: denied", "Cannot read ….png: denied"),
+            ("Cannot write /Users/jana/Promo.mp4 Klient Novák.chapters.txt: denied", "Cannot write ….txt: denied"),
+            ("No access to /Users/jana/Videa/Svatba 12.6 Novákovi", "No access to …"),
+            ("No access to /Users/jana/Jana.Nova: denied", "No access to …"),
             ("Saved ~/Projects/wedding.nuzky", "Saved ….nuzky"),
             ("No access to /Users/jana/Movies", "No access to …"),
             ("open file:///home/jana/a.mov", "open ….mov"),
