@@ -3,6 +3,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, before, describe, test } from "node:test";
 import { pruneHistory } from "../lib/sync.ts";
+import { forgetExpiredTokens } from "../lib/tokens.ts";
 import { authorizeUrl, Browser, exchange, form, CLIENT_ID, loopback, refresh, SCOPE, startStack, uniqueEmail, waitForMail, type Stack } from "./harness.ts";
 
 const PASSWORD = "correct horse battery";
@@ -179,6 +180,25 @@ describe("sync", () => {
     pruneHistory(database);
     database.close();
     assert.deepEqual((await get(accessToken, "style/history")).body.revisions.map((r: any) => r.revision), [3]);
+  });
+
+  test("refresh tokens are forgotten once their 30 days are over, and the one in use is kept until then", async () => {
+    const email = uniqueEmail("expired");
+    const { refreshToken } = await signedUp(email);
+    const renewed = await refresh(stack.url, refreshToken);
+    assert.equal(renewed.status, 200, JSON.stringify(renewed.body));
+    const database = new DatabaseSync(path.join(path.dirname(stack.mail), "account.db"));
+    database.exec("PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;");
+    const id = (database.prepare('SELECT id FROM "user" WHERE email = ?').get(email) as { id: string }).id;
+    const kept = () =>
+      ["oauthRefreshToken", "oauthAccessToken"].map(
+        (table) => (database.prepare(`SELECT count(*) AS n FROM ${table} WHERE userId = ?`).get(id) as { n: number }).n,
+      );
+    forgetExpiredTokens(database);
+    assert.deepEqual(kept(), [2, 2]);
+    forgetExpiredTokens(database, Date.now() + 31 * 24 * 60 * 60 * 1000);
+    assert.deepEqual(kept(), [0, 0]);
+    database.close();
   });
 
   test("the app keeps syncing after the browser's sign-in has ended", async () => {
