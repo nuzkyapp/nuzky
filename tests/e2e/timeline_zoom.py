@@ -121,7 +121,7 @@ def build(r):
     r.s.call("window.__nuzky.store.getState().edit({type: 'addCaptions', segments: arguments[0], style: {fontSize: 60, color: '#ffffff'}})", segments)
     r.s.call("window.__nuzky.api.soundAdd('nuzky:dancing', 0, window.__nuzky.store.getState().snap.sessionEpoch).then((s) => window.__nuzky.store.getState().setSnap(s))")
     wait(lambda: any(t['kind'] == 'audio' and t['clips'] for t in r.state()['tracks']), 20)
-    # Project status › Music › Cut to beat finds the song's beat, which its clip then draws.
+    # Tools › Cut to beat finds the song's beat, which its clip then draws.
     reveal(r)
     beats = wait(lambda: r.s.run("return !!document.querySelector('[data-beat-ticks]')"), 90)
     r.s.run('window.__nuzky.store.getState().select([]); document.activeElement?.blur()')
