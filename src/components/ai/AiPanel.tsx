@@ -274,7 +274,7 @@ function AgentMenu({ tab }: { tab?: { selected: boolean; onSelect: () => void } 
             tabIndex={tab.selected ? 0 : -1}
             title={tab.selected ? "Choose the agent" : `Show ${name}`}
             onClick={tab.selected ? toggle : tab.onSelect}
-            className={`relative flex h-7 max-w-full min-w-0 items-center gap-1 rounded-[7px] pr-1.5 pl-2.5 text-[12px] font-semibold transition-colors duration-[120ms] ease-out ${tab.selected ? "text-fg" : "text-muted hover:text-fg"}`}
+            className={`relative flex h-7 max-w-full min-w-0 items-center gap-1 rounded-[7px] pr-1 pl-2 text-[12px] font-semibold transition-colors duration-[120ms] ease-out ${tab.selected ? "text-fg" : "text-muted hover:text-fg"}`}
           >
             <span className="truncate">{name.replace(/ Code$/, "")}</span>
             <ChevronDown size={13} className={`shrink-0 text-muted ${tab.selected ? "" : "invisible"}`} />
@@ -372,7 +372,7 @@ function ColumnSwitch({ demo }: { demo: boolean }) {
           tabIndex={column === "ai" ? 0 : -1}
           title="The tour plays a short scripted edit of the sample. No agent runs."
           onClick={() => set("ai")}
-          className={`relative h-7 shrink-0 rounded-[7px] px-2.5 text-[12px] font-semibold transition-colors duration-[120ms] ease-out ${column === "ai" ? "text-fg" : "text-muted hover:text-fg"}`}
+          className={`relative h-7 shrink-0 rounded-[7px] px-2 text-[12px] font-semibold transition-colors duration-[120ms] ease-out ${column === "ai" ? "text-fg" : "text-muted hover:text-fg"}`}
         >
           AI demo
         </button>
@@ -388,7 +388,7 @@ function ColumnSwitch({ demo }: { demo: boolean }) {
         aria-label={dot ? "Inspector, something is selected" : "Inspector"}
         tabIndex={column === "inspector" ? 0 : -1}
         onClick={() => set("inspector")}
-        className={`relative flex h-7 shrink-0 items-center gap-1.5 rounded-[7px] px-2.5 text-[12px] font-semibold transition-colors duration-[120ms] ease-out ${column === "inspector" ? "text-fg" : "text-muted hover:text-fg"}`}
+        className={`relative flex h-7 shrink-0 items-center gap-1 rounded-[7px] px-2 text-[12px] font-semibold transition-colors duration-[120ms] ease-out ${column === "inspector" ? "text-fg" : "text-muted hover:text-fg"}`}
       >
         Inspector
         {dot && <span aria-hidden className="h-1.5 w-1.5 rounded-full bg-accent" />}
@@ -403,7 +403,7 @@ export function SharedColumnHeader({ panel }: { panel: React.RefObject<HTMLEleme
   const demo = useAgent((s) => s.demo);
   const move = (e: React.PointerEvent) => panel.current && startMove(e, panel.current);
   return (
-    <header onPointerDown={(e) => e.target === e.currentTarget && move(e)} className="flex h-12 shrink-0 items-center gap-1 border-b border-white/[.07] pr-2 pl-1.5">
+    <header onPointerDown={(e) => e.target === e.currentTarget && move(e)} className="flex h-12 shrink-0 items-center gap-0.5 border-b border-white/[.07] pr-2 pl-1.5">
       <PlaceMenu panel={panel} />
       <ColumnSwitch demo={demo} />
       <span className="flex-1 cursor-grab self-stretch" onPointerDown={move} />
@@ -1599,7 +1599,7 @@ export function AiPanel({
       <header
         // The header's empty space moves the panel too; its buttons keep their clicks.
         onPointerDown={(e) => about === "project" && e.target === e.currentTarget && move(e)}
-        className="flex h-12 shrink-0 items-center gap-1 border-b border-white/[.07] pl-1.5 pr-2"
+        className={`flex h-12 shrink-0 items-center border-b border-white/[.07] pl-1.5 pr-2 ${shared ? "gap-0.5" : "gap-1"}`}
       >
         {about === "project" && <PlaceMenu panel={panelRef} />}
         {listing ? (

@@ -1,9 +1,6 @@
 import { useEffect, useState } from "react";
 import { create } from "zustand";
-import { useCover } from "./cover";
 import { GAP, PANE_MIN, PREVIEW_MIN, RAIL } from "./layout";
-import { useReels } from "./reels";
-import { useVoiceover } from "./voiceover";
 
 /** Where the AI panel sits: a full-height column at either edge, sharing the inspector's column, or floating. */
 export type DockMode = "right" | "left" | "inspector" | "float";
@@ -25,11 +22,9 @@ const TOP_BAR = 48;
 const EDITOR_MIN = RAIL + PANE_MIN.inspector + PREVIEW_MIN + 4 * GAP;
 const LIBRARY_INLINE = PANE_MIN.library + GAP;
 
-/** The cover editor, reels or the voiceover take the library's pane, which then stays beside the rail. */
-export const libraryInline = () => !!useCover.getState().open || useReels.getState().open || useVoiceover.getState().phase !== "closed";
-
 type Saved = { open: boolean; mode: DockMode; width: number; float: Rect };
-type Dock = Saved & { column: Column };
+/** `libraryInline`: the cover editor, reels or the voiceover take the library's pane, which then stays beside the rail (LeftPanel keeps it). */
+type Dock = Saved & { column: Column; libraryInline: boolean };
 const KEY = "nuzky.aiPanel";
 /** Saved places from before the right column became the default say so, so the inspector's place moves to it once. */
 const PLACES = 2;
@@ -54,7 +49,7 @@ function load(): Saved {
   }
 }
 
-export const useDock = create<Dock>(() => ({ ...load(), column: "ai" }));
+export const useDock = create<Dock>(() => ({ ...load(), column: "ai", libraryInline: false }));
 useDock.subscribe((s) => localStorage.setItem(KEY, JSON.stringify({ open: s.open, mode: s.mode, width: s.width, float: s.float, places: PLACES })));
 
 // Whatever opens the panel, such as a message sent from elsewhere, also shows the conversation where it shares the column.
@@ -77,7 +72,7 @@ export function togglePanel() {
 
 /** The widest a docked column can be in this window, or null when a column does not fit at all. */
 export function dockMax(windowW: number): number | null {
-  const room = windowW - EDITOR_MIN - (libraryInline() ? LIBRARY_INLINE : 0) - GAP;
+  const room = windowW - EDITOR_MIN - (useDock.getState().libraryInline ? LIBRARY_INLINE : 0) - GAP;
   return room < DOCK_MIN ? null : Math.min(DOCK_MAX, room);
 }
 
@@ -114,11 +109,8 @@ export function showInspector() {
 }
 
 export function useDockLayout() {
-  const { open, mode, width, float, column } = useDock();
+  const { open, mode, width, float, column, libraryInline } = useDock();
   const { w, h } = useWindowSize();
-  useCover((s) => s.open);
-  useReels((s) => s.open);
-  const inline = useVoiceover((s) => s.phase !== "closed") || libraryInline();
   const shown = shownMode(mode, w);
   return {
     open,
@@ -127,8 +119,9 @@ export function useDockLayout() {
     float: clampFloat(float, w, h),
     sideFits: dockMax(w) !== null,
     column,
+    libraryInline,
     /** Docked, the AI takes the library's room: the library opens over the preview from its rail. */
-    folded: open && shown !== "float" && !inline,
+    folded: open && shown !== "float" && !libraryInline,
   };
 }
 

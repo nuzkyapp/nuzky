@@ -245,7 +245,7 @@ def flow_tour(r):
     # A window too narrow for the column makes the AI panel share the inspector's column: the step shows the inspector there.
     resize(r, 1024, 900)
     shows_inspector = "const d = window.__nuzky.dock.getState(); return d.open && d.column === 'inspector'"
-    r.check('shrunk under 1028 px, the AI panel shares the inspector column, which shows the inspector, and Lower under speech stays in the hole', wait(
+    r.check('shrunk under 1030 px, the AI panel shares the inspector column, which shows the inspector, and Lower under speech stays in the hole', wait(
         lambda: r.s.run(shows_inspector) and r.s.run(
             "const b = document.querySelector('[data-tour=duck]')?.getBoundingClientRect(); return !!b && b.width > 0 && !!document.elementFromPoint(b.left + 8, b.top + b.height / 2)?.closest('[data-tour=duck]')"), 5),
         r.s.run('return window.__nuzky.dock.getState()'))

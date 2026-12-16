@@ -661,7 +661,8 @@ export default function App() {
           library folded, over the timeline's start; always clear of a panel docked left. */}
       <Toasts
         bottom={home || dock.folded ? 18 : panes.timeline + 18}
-        left={home ? 268 : (dock.open && dock.mode === "left" ? dock.width + GAP : 0) + (dock.folded ? 18 : RAIL + 2 * GAP + 12)}
+        left={home ? 268 : (dock.open && dock.mode === "left" ? dock.width + GAP : 0) + (dock.folded || dock.libraryInline ? 18 : RAIL + 2 * GAP + 12)}
+        width={home || dock.folded ? 336 : Math.min(336, panes.library + (dock.libraryInline ? RAIL + GAP : 0) - 24)}
       />
       <DisabledHint />
       <Tooltip />

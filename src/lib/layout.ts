@@ -8,7 +8,7 @@ export const PANE_MIN: Record<Pane, number> = { library: 280, inspector: 300, ti
 /** The share of the window a pane takes until someone resizes it, close to CapCut's. */
 const SHARE: Record<Pane, number> = { library: 0.2, inspector: 0.22, timeline: 0.26 };
 /** The library's rail of icons at the editor's left edge, always shown. */
-export const RAIL = 58;
+export const RAIL = 60;
 /** The timeline's default height never goes under this, so a small window still shows two tracks whole. */
 const TIMELINE_DEFAULT_MIN = 200;
 /** The narrowest preview whose transport still shows the current time in full; it keeps 300 px of height. */

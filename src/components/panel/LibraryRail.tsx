@@ -32,7 +32,7 @@ export function LibraryRail({ ref, value, folded, onChoose }: { ref: Ref<HTMLDiv
       aria-orientation="vertical"
       data-folded={folded || undefined}
       onKeyDown={tabListKeys(IDS, value, (id) => onChoose(id, true), { vertical: true, follow: !folded })}
-      className="pane relative flex shrink-0 flex-col overflow-y-auto p-1"
+      className="pane relative flex shrink-0 flex-col overflow-y-auto px-0.5 py-1"
       style={{ width: RAIL }}
     >
       <SegThumb value={value} className="rounded-[10px] bg-white/[.11]" />

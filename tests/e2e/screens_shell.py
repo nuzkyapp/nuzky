@@ -34,7 +34,8 @@ def screens_shell(r):
         r.s.run(f'{ST}.select([]); {ST}.seek(1500000)')
         step(r, f'{tag}-rail-media', lambda: click_tab(r, 'media'))
         labels = r.s.run("""return [...document.querySelectorAll('[role=tablist][aria-label=Library] [role=tab]')]
-                            .map((t) => { const s = t.querySelector('span'); return [t.dataset.tab, s.scrollWidth <= t.clientWidth, t.offsetHeight]; })""")
+                            .map((t) => { const s = t.querySelector('span').getBoundingClientRect(), b = t.getBoundingClientRect();
+                                          return [t.dataset.tab, s.left >= b.left && s.right <= b.right, t.offsetHeight]; })""")
         r.check(f'{tag}: nine rail items, every label whole', len(labels) == 9 and all(ok for _, ok, _ in labels), labels)
         step(r, f'{tag}-rail-tools', lambda: click_tab(r, 'tools'))
 
@@ -46,11 +47,14 @@ def screens_shell(r):
         r.check(f'{tag}: ↑ on the rail moves to Plugins and shows it', r.s.run(f'return {ST}.panelTab') == 'plugins'
                 and r.s.run('return document.activeElement?.dataset.tab') == 'plugins')
         click_tab(r, 'media')
+        # Opened right after working in the library, the library would stay open over the preview.
+        r.s.run('document.activeElement?.blur()')
+        time.sleep(2.2)
 
         step(r, f'{tag}-ai', lambda: set_ai(r, True))
         folded = r.s.run('return !!document.querySelector("[role=tablist][aria-label=Library][data-folded]")')
         r.check(f'{tag}: the library folds into its rail beside the AI', folded and not r.s.run(PANE))
-        r.check(f'{tag}: the AI shares the inspector column only where a column does not fit', shared(r) == (width < 1028))
+        r.check(f'{tag}: the AI shares the inspector column only where a column does not fit', shared(r) == (width < 1030))
         step(r, f'{tag}-ai-media', lambda: click_tab(r, 'media'))
         r.check(f'{tag}: a rail item opens the library over the preview', r.s.run(PANE))
         step(r, f'{tag}-ai-tools', lambda: click_tab(r, 'tools'))

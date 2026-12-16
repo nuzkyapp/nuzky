@@ -71,7 +71,7 @@ def toolbar(r):
     r.check('leaving the window gives Freeze frame its title back', left['text'] is None and left['titles'] == ['Split at playhead (S)', 'Freeze frame (Shift+R)'], left)
     # A media tile has a title of its own and so does its Remove button: moving onto Remove shows Remove's, and the
     # button's empty title keeps the system from showing the tile's.
-    tile = "[...document.querySelectorAll('[role=tablist][aria-label=Library] ~ [role=tabpanel] span')].find((e) => e.textContent === 'talk.mp4').closest('.group')"
+    tile = "[...document.querySelectorAll('[data-library-pane] [role=tabpanel] span')].find((e) => e.textContent === 'talk.mp4').closest('.group')"
     hover = "arguments[0].dispatchEvent(new PointerEvent('pointerover', {bubbles: true, pointerType: 'mouse'}))"
     r.s.run(f"{hover.replace('arguments[0]', tile)}")
     wait(lambda: r.s.run("return document.querySelector('[data-tooltip] span')?.textContent ?? null"), 2)

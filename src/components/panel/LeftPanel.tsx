@@ -1,6 +1,7 @@
 import { X } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef } from "react";
 import { useCover } from "../../lib/cover";
+import { useDock } from "../../lib/dock";
 import { GAP, PANE_MIN, RAIL } from "../../lib/layout";
 import { useReels } from "../../lib/reels";
 import { closeVoiceover, useVoiceover } from "../../lib/voiceover";
@@ -21,6 +22,15 @@ import { TransitionsTab } from "./TransitionsTab";
 import { VoiceoverPanel } from "./VoiceoverPanel";
 
 const closeLibrary = () => useEditor.setState({ libraryOpen: false });
+
+/** The cover editor, reels and the voiceover take the library's pane, so a docked AI column needs room for it beside the rail. */
+function keepInline() {
+  const inline = !!useCover.getState().open || useReels.getState().open || useVoiceover.getState().phase !== "closed";
+  if (useDock.getState().libraryInline !== inline) useDock.setState({ libraryInline: inline });
+}
+useCover.subscribe(keepInline);
+useReels.subscribe(keepInline);
+useVoiceover.subscribe(keepInline);
 const JUST_WORKED_MS = 2000;
 
 /**
@@ -91,7 +101,7 @@ export function LeftPanel({ width, max, folded, onResize, onReset }: { width: nu
     if (open && id === tab) return closeLibrary();
     openLibrary(id);
     // From the keyboard, the keys go on into the library that opened.
-    if (keyboard) requestAnimationFrame(() => document.querySelector<HTMLElement>("[data-library-pane] :is(button, input, [tabindex='0']):not([disabled])")?.focus());
+    if (keyboard) requestAnimationFrame(() => document.querySelector<HTMLElement>("[data-library-pane] [role=tabpanel] :is(button, input, [tabindex='0']):not([disabled])")?.focus());
   };
   const onKeyDown = (e: React.KeyboardEvent) => {
     if (e.key !== "Escape" || !folded || !open) return;
