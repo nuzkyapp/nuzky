@@ -113,9 +113,7 @@ def flow_tour(r):
     time.sleep(1)
     r.check('nothing opens over it, Get set up included', not r.s.run(SETUP_OPEN) and not r.s.run('return !!document.querySelector("dialog[open]")'))
     r.shot('0-first-start-1440')
-    # Someone who docks the AI panel as a column at the right edge; its default place, the inspector's, is the one a
-    # narrower window falls back to below.
-    r.s.run("window.__nuzky.dock.setState({mode: 'right'})")
+    r.check('the AI panel docks as a column at the right edge by default', r.s.run('return window.__nuzky.dock.getState().mode') == 'right')
     hands = Hands(r)
     click(r, 'Try the sample video', 'main')
     r.check('Try the sample video opens the sample in the editor',
@@ -244,20 +242,21 @@ def flow_tour(r):
     r.check('the AI panel, a column that fits beside the editor, stays open', r.s.run('return window.__nuzky.dock.getState().open'))
     time.sleep(0.5)
     r.shot('7-duck-1440')
-    # A narrower window puts the AI panel in the inspector's place: the step keeps it out of the way meanwhile.
-    resize(r, 1200, 900)
-    r.check('shrunk under 1330 px, the AI panel closes and Lower under speech stays in the hole', wait(
-        lambda: not r.s.run('return window.__nuzky.dock.getState().open') and r.s.run(
+    # A window too narrow for the column makes the AI panel share the inspector's column: the step shows the inspector there.
+    resize(r, 1024, 900)
+    shows_inspector = "const d = window.__nuzky.dock.getState(); return d.open && d.column === 'inspector'"
+    r.check('shrunk under 1030 px, the AI panel shares the inspector column, which shows the inspector, and Lower under speech stays in the hole', wait(
+        lambda: r.s.run(shows_inspector) and r.s.run(
             "const b = document.querySelector('[data-tour=duck]')?.getBoundingClientRect(); return !!b && b.width > 0 && !!document.elementFromPoint(b.left + 8, b.top + b.height / 2)?.closest('[data-tour=duck]')"), 5),
         r.s.run('return window.__nuzky.dock.getState()'))
     r.key('j', ctrlKey=True)
     time.sleep(0.3)
-    r.check('opened again with Ctrl+J meanwhile, it stays out of the way', not r.s.run('return window.__nuzky.dock.getState().open'))
+    r.check('switched to the conversation with Ctrl+J meanwhile, the column stays on the inspector', r.s.run(shows_inspector))
     resize(r, 1440, 900)
     r.s.run("document.querySelector('[data-tour=duck] input').focus()")
     press('space')
     r.check('Space ticks Lower under speech, which moves on to Export', at_step(r, 'export', 10) and project(r)['songs'][0]['duckDb'] > 0, [tour(r), project(r)['songs']])
-    r.check('the AI panel is back', wait(lambda: r.s.run('return window.__nuzky.dock.getState().open'), 5))
+    r.check('the AI panel is back', wait(lambda: r.s.run("const d = window.__nuzky.dock.getState(); return d.open && d.column === 'ai'"), 5))
 
     t = tour(r)
     r.check('without a real AI the last step says the tour used a demo and offers Connect your AI in place of Done',
@@ -285,7 +284,7 @@ def flow_tour(r):
     r.check('and the scripted turn, still shown under it, says no AI ran', DEMO in a['separators'] and 'AI demo' not in (a['header'] or ''), a)
     r.shot('9-done-1440')
 
-    # The smallest window: the AI panel takes the inspector's place, which Lower under speech needs.
+    # The smallest window: the AI panel shares the inspector's column, which Lower under speech needs.
     r.check('the window is 1024 × 640', resize(r, 1024, 640))
     leave_editor(r)
     names = "return (window.__nuzky.library.getState().projects ?? []).map((p) => p.name)"
@@ -347,13 +346,14 @@ def flow_tour(r):
     r.shot('6-song-1024')
     press('Return')
     r.check('Fine-tune', at_step(r, 'duck', 20), tour(r))
-    r.check('the AI panel in the inspector place closes for it, so Lower under speech shows',
-            not r.s.run('return window.__nuzky.dock.getState().open') and r.s.run("return !!document.querySelector('[data-tour=duck]')"))
+    r.check('the column the AI panel shares with the inspector switches to the inspector for it, so Lower under speech shows',
+            r.s.run(shows_inspector) and r.s.run("return !!document.querySelector('[data-tour=duck]')"))
     r.check('the card keeps off the video', not tour(r)['overVideo'], tour(r))
     time.sleep(0.5)
     r.shot('7-duck-1024')
     click_at(hands, card_button(r, 'Next'))
-    r.check('Export, with the AI panel back', at_step(r, 'export', 5) and r.s.run('return window.__nuzky.dock.getState().open'), tour(r))
+    r.check('Export, with the conversation back in the column', at_step(r, 'export', 5)
+            and r.s.run("const d = window.__nuzky.dock.getState(); return d.open && d.column === 'ai'"), tour(r))
     r.check('the keyboard is on Open my own video…, not in the field of the panel that came back',
             wait(lambda: tour(r)['focus'] == 'Open my own video…', 5), tour(r))
     time.sleep(0.5)

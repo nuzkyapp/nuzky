@@ -66,7 +66,7 @@ import {
   type Step,
 } from "../../lib/agent";
 import { demoBlocked, sendDemo, stopDemo } from "../../lib/demo";
-import { DOCK_LABELS, TOO_NARROW, useDock, useDockLayout, type DockMode } from "../../lib/dock";
+import { DOCK_LABELS, TOO_NARROW, useDock, useDockLayout, type Column, type DockMode } from "../../lib/dock";
 import { api, type WebPage } from "../../lib/api";
 import { copyText } from "../../lib/clipboard";
 import { FINISH_DRAFT } from "../../lib/capcut";
@@ -76,7 +76,7 @@ import { openSettings } from "../../lib/settings";
 import { openRecap, undoAction, undoStep, useEditor } from "../../lib/store";
 import { formatLength, formatTime } from "../../lib/time";
 import { whenLabel } from "../../lib/library";
-import { Button, IconButton, LockReason, ProgressBar, Segmented } from "../ui";
+import { Button, IconButton, LockReason, ProgressBar, SegThumb, Segmented, tabListKeys } from "../ui";
 import { MODEL_QUESTION, answerModelQuestion } from "../ModelQuestionDialog";
 import { Markdown } from "./Markdown";
 import { IMAGE_EXTENSIONS, VIDEO_EXTENSIONS } from "../panel/assets";
@@ -98,10 +98,13 @@ function Menu({
   width = "w-72",
   place = "left-0",
   shrink = false,
+  seg,
   trigger,
   children,
 }: {
   label: string;
+  /** Makes it a segment of a `seg-track`, as the agent's tab in the column shared with the inspector. */
+  seg?: string;
   up?: boolean;
   width?: string;
   /** Where the menu starts against its button, e.g. at the field's edge instead. */
@@ -146,6 +149,7 @@ function Menu({
   return (
     <div
       className={shrink ? "relative min-w-0" : "relative"}
+      data-seg={seg}
       ref={ref}
       onBlur={(e) => e.relatedTarget && !e.currentTarget.contains(e.relatedTarget) && setOpen(false)}
     >
@@ -193,7 +197,7 @@ function MenuItem({ checked, disabled, reason, onClick, children }: { checked?: 
 }
 
 /** The grip: drag it (or the header) to move the panel, click it to pick a place; arrows move a floating panel. */
-function PlaceMenu({ panel }: { panel: React.RefObject<HTMLElement | null> }) {
+export function PlaceMenu({ panel }: { panel: React.RefObject<HTMLElement | null> }) {
   const { mode, sideFits } = useDockLayout();
   return (
     <Menu
@@ -245,7 +249,8 @@ function PlaceMenu({ panel }: { panel: React.RefObject<HTMLElement | null> }) {
   );
 }
 
-function AgentMenu() {
+/** The agent's name, which opens the menu of agents. As the agent's `tab` of the column shared with the inspector, it opens the menu once chosen. */
+function AgentMenu({ tab }: { tab?: { selected: boolean; onSelect: () => void } }) {
   const agents = useAgent((s) => s.agents);
   const agent = useAgent((s) => s.agent);
   const busy = useAgent((s) => s.status !== "idle");
@@ -254,20 +259,41 @@ function AgentMenu() {
   return (
     <Menu
       label="Agent"
-      trigger={({ open, toggle, ref }) => (
-        <button
-          ref={ref}
-          type="button"
-          aria-haspopup="menu"
-          aria-expanded={open}
-          title="Choose the agent"
-          onClick={toggle}
-          className={`flex h-7 min-w-0 items-center gap-1 rounded-md px-1.5 text-[13px] font-semibold text-fg hover:bg-white/[.08] ${open ? "bg-white/[.08]" : ""}`}
-        >
-          <span className="truncate">{name}</span>
-          <ChevronDown size={14} className="shrink-0 text-muted" />
-        </button>
-      )}
+      seg={tab && "ai"}
+      shrink={!!tab}
+      trigger={({ open, toggle, ref }) =>
+        tab ? (
+          <button
+            ref={ref}
+            type="button"
+            role="tab"
+            data-tab="ai"
+            aria-selected={tab.selected}
+            aria-haspopup={tab.selected ? "menu" : undefined}
+            aria-expanded={tab.selected ? open : undefined}
+            tabIndex={tab.selected ? 0 : -1}
+            title={tab.selected ? "Choose the agent" : `Show ${name}`}
+            onClick={tab.selected ? toggle : tab.onSelect}
+            className={`relative flex h-7 max-w-full min-w-0 items-center gap-1 rounded-[7px] pr-1 pl-2 text-[12px] font-semibold transition-colors duration-[120ms] ease-out ${tab.selected ? "text-fg" : "text-muted hover:text-fg"}`}
+          >
+            <span className="truncate">{name.replace(/ Code$/, "")}</span>
+            <ChevronDown size={13} className={`shrink-0 text-muted ${tab.selected ? "" : "invisible"}`} />
+          </button>
+        ) : (
+          <button
+            ref={ref}
+            type="button"
+            aria-haspopup="menu"
+            aria-expanded={open}
+            title="Choose the agent"
+            onClick={toggle}
+            className={`flex h-7 min-w-0 items-center gap-1 rounded-md px-1.5 text-[13px] font-semibold text-fg hover:bg-white/[.08] ${open ? "bg-white/[.08]" : ""}`}
+          >
+            <span className="truncate">{name}</span>
+            <ChevronDown size={14} className="shrink-0 text-muted" />
+          </button>
+        )
+      }
     >
       {(close) => (
         <>
@@ -322,6 +348,80 @@ function AgentMenu() {
         </>
       )}
     </Menu>
+  );
+}
+
+const COLUMNS: Column[] = ["ai", "inspector"];
+/** The switch had the keyboard when it changed the column, so the switch drawn in the column's new header takes it. */
+let switchFocused = false;
+
+/** The switch of the column the AI shares with the inspector: the agent, whose tab opens its menu once chosen, and the inspector, with a dot while something is selected. */
+function ColumnSwitch({ demo }: { demo: boolean }) {
+  const column = useDock((s) => s.column);
+  const selected = useEditor((s) => s.selection.length > 0 || s.cut !== null);
+  const list = useRef<HTMLDivElement>(null);
+  const set = (c: Column) => {
+    switchFocused = !!list.current?.contains(document.activeElement);
+    useDock.setState({ column: c });
+  };
+  // After the field, which takes focus as the conversation shows.
+  useEffect(() => {
+    if (switchFocused) requestAnimationFrame(() => list.current?.querySelector<HTMLElement>(`[data-tab="${useDock.getState().column}"]`)?.focus());
+    switchFocused = false;
+  }, []);
+  const dot = selected && column === "ai";
+  return (
+    <div ref={list} role="tablist" aria-label="Column" onKeyDown={tabListKeys(COLUMNS, column, set)} className="seg-track relative flex min-w-0 shrink items-center gap-0.5 rounded-[9px] p-0.5">
+      <SegThumb value={column} className="rounded-[7px]" />
+      {demo ? (
+        <button
+          type="button"
+          role="tab"
+          data-tab="ai"
+          data-seg="ai"
+          aria-selected={column === "ai"}
+          tabIndex={column === "ai" ? 0 : -1}
+          title="The tour plays a short scripted edit of the sample. No agent runs."
+          onClick={() => set("ai")}
+          className={`relative h-7 shrink-0 rounded-[7px] px-2 text-[12px] font-semibold transition-colors duration-[120ms] ease-out ${column === "ai" ? "text-fg" : "text-muted hover:text-fg"}`}
+        >
+          AI demo
+        </button>
+      ) : (
+        <AgentMenu tab={{ selected: column === "ai", onSelect: () => set("ai") }} />
+      )}
+      <button
+        type="button"
+        role="tab"
+        data-tab="inspector"
+        data-seg="inspector"
+        aria-selected={column === "inspector"}
+        aria-label={dot ? "Inspector, something is selected" : "Inspector"}
+        tabIndex={column === "inspector" ? 0 : -1}
+        onClick={() => set("inspector")}
+        className={`relative flex h-7 shrink-0 items-center gap-1 rounded-[7px] px-2 text-[12px] font-semibold transition-colors duration-[120ms] ease-out ${column === "inspector" ? "text-fg" : "text-muted hover:text-fg"}`}
+      >
+        Inspector
+        {dot && <span aria-hidden className="h-1.5 w-1.5 rounded-full bg-accent" />}
+      </button>
+    </div>
+  );
+}
+
+/** The header of the column the AI shares with the inspector while it shows the inspector: the grip, the switch and Close AI. */
+export function SharedColumnHeader({ panel }: { panel: React.RefObject<HTMLElement | null> }) {
+  const { withKey } = useKeyLabels();
+  const demo = useAgent((s) => s.demo);
+  const move = (e: React.PointerEvent) => panel.current && startMove(e, panel.current);
+  return (
+    <header onPointerDown={(e) => e.target === e.currentTarget && move(e)} className="flex h-12 shrink-0 items-center gap-0.5 border-b border-white/[.07] pr-2 pl-1.5">
+      <PlaceMenu panel={panel} />
+      <ColumnSwitch demo={demo} />
+      <span className="flex-1 cursor-grab self-stretch" onPointerDown={move} />
+      <IconButton label={withKey("Close AI", "aiPanel")} onClick={() => useDock.setState({ open: false })} className="h-7 w-7">
+        <X size={16} />
+      </IconButton>
+    </header>
   );
 }
 
@@ -1468,12 +1568,15 @@ export function AiPanel({
   style,
   about = "project",
   onClose,
+  shared = false,
 }: {
   panelRef: React.RefObject<HTMLElement | null>;
   className?: string;
   style?: React.CSSProperties;
   about?: AiAbout;
   onClose?: () => void;
+  /** In the column it shares with the inspector, with the switch between them in place of the agent's name. */
+  shared?: boolean;
 }) {
   const { withKey } = useKeyLabels();
   const busy = useAgent((s) => s.status !== "idle");
@@ -1492,7 +1595,6 @@ export function AiPanel({
   useEffect(() => {
     if (about === "style" && useAgent.getState().pastCount !== null) newChat();
   }, [about]);
-  const { mode } = useDockLayout();
   useEffect(() => {
     if (useAgent.getState().agents === null) void loadAgents();
   }, []);
@@ -1502,14 +1604,13 @@ export function AiPanel({
     <aside
       ref={panelRef as React.RefObject<HTMLElement>}
       aria-label="AI"
-      data-dock-slot={mode === "inspector" ? "inspector" : undefined}
       className={`pane flex flex-col overflow-hidden ${className}`}
       style={style}
     >
       <header
         // The header's empty space moves the panel too; its buttons keep their clicks.
         onPointerDown={(e) => about === "project" && e.target === e.currentTarget && move(e)}
-        className="flex h-12 shrink-0 items-center gap-1 border-b border-white/[.07] pl-1.5 pr-2"
+        className={`flex h-12 shrink-0 items-center border-b border-white/[.07] pl-1.5 pr-2 ${shared ? "gap-0.5" : "gap-1"}`}
       >
         {about === "project" && <PlaceMenu panel={panelRef} />}
         {listing ? (
@@ -1519,6 +1620,8 @@ export function AiPanel({
             </IconButton>
             <h2 className="min-w-0 truncate px-1 text-[13px] font-semibold text-fg">Chats in {projectName ?? "this project"}</h2>
           </>
+        ) : shared ? (
+          <ColumnSwitch demo={demo} />
         ) : demo ? (
           <h2 className="min-w-0 truncate px-1.5 text-[13px] font-semibold text-fg" title="The tour plays a short scripted edit of the sample. No agent runs.">
             AI demo

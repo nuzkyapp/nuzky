@@ -9,7 +9,7 @@ import { stopRecording, useScreen, watchScreenRecording } from "../lib/screen";
 import { useStyle } from "../lib/style";
 import { formatLength, when } from "../lib/time";
 import { editCopy } from "../lib/library";
-import { AI_EDITING, PLUGIN_RUN, READ_ONLY, openExport, projectDuration, restoreVersion, stopAiRun, useAiLocked, useEditor, whenIdle } from "../lib/store";
+import { AI_EDITING, PLUGIN_RUN, READ_ONLY, openExport, openLibrary, projectDuration, restoreVersion, stopAiRun, useAiLocked, useEditor, whenIdle } from "../lib/store";
 import type { ProjectVersion } from "../lib/types";
 import { Button, IconButton, Menu, ProgressBar } from "./ui";
 import { ShareButton } from "./ShareDialog";
@@ -183,7 +183,7 @@ export function JobIndicator() {
             ? (useEditor.setState({ view: "editor" }), useCover.getState().open || openCover())
             : j.kind === "style"
               ? useStyle.setState(({ projectsLearning }) => ({ learnOpen: true, learnTab: projectsLearning?.jobId === j.id ? projectsLearning.tab : "videos" }))
-              : useEditor.setState({ view: "editor", panelTab: j.kind === "transcript" ? "transcript" : "captions" })
+              : (useEditor.setState({ view: "editor" }), openLibrary(j.kind === "transcript" ? "transcript" : "captions"))
       }
       className="bar flex h-8 items-center rounded-full px-3 text-[12px] font-medium text-fg transition-colors duration-[120ms] hover:bg-white/[.13]"
     >

@@ -3,7 +3,7 @@ import { create } from "zustand";
 import { open as pickFiles } from "@tauri-apps/plugin-dialog";
 import { api, errorText, plainError } from "./api";
 import { runAutomatically } from "./plugins";
-import { allClips, blobUrl, stopAiRun, switchProject, useEditor } from "./store";
+import { allClips, blobUrl, openLibrary, stopAiRun, switchProject, useEditor } from "./store";
 import type { Collection, Library, LibraryProject, Project, Said, Snapshot } from "./types";
 import { MEDIA_EXTENSIONS, VIDEO_EXTENSIONS, toastImport } from "../components/panel/assets";
 
@@ -253,7 +253,7 @@ export function showEditor(atUs?: number) {
   useEditor.setState({ view: "editor", launcherOpen: false });
   if (atUs !== undefined) {
     useEditor.getState().seek(atUs);
-    useEditor.setState({ panelTab: "transcript" });
+    openLibrary("transcript");
   }
 }
 

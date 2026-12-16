@@ -854,19 +854,21 @@ export function Switch({ label, checked, onChange, disabledReason, describedBy }
 }
 
 /**
- * Keyboard for a tablist: ←/→ move to the previous/next tab (wrapping), Home/End to the first/last,
- * and focus follows. The keys stop here, so they never also move the playhead.
- * Tabs carry `data-tab={id}`.
+ * Keyboard for a tablist: ←/→ (↑/↓ when `vertical`) move to the previous/next tab (wrapping), Home/End to the first/last,
+ * and focus follows. With `follow: false` only focus moves, from the focused tab, and Enter or Space chooses it. The keys
+ * stop here, so they never also move the playhead. Tabs carry `data-tab={id}`.
  */
-export function tabListKeys<T extends string>(ids: readonly T[], value: T, onChange: (id: T) => void) {
+export function tabListKeys<T extends string>(ids: readonly T[], value: T | null, onChange: (id: T) => void, { vertical = false, follow = true } = {}) {
   return (e: KeyboardEvent<HTMLElement>) => {
-    const i = ids.indexOf(value);
+    const focused = (document.activeElement as HTMLElement | null)?.dataset.tab as T | undefined;
+    const i = ids.indexOf(follow || !focused ? (value ?? ids[0]) : focused);
     const n = ids.length;
-    const to = e.key === "ArrowRight" ? (i + 1) % n : e.key === "ArrowLeft" ? (i + n - 1) % n : e.key === "Home" ? 0 : e.key === "End" ? n - 1 : -1;
+    const [back, next] = vertical ? ["ArrowUp", "ArrowDown"] : ["ArrowLeft", "ArrowRight"];
+    const to = e.key === next ? (i + 1) % n : e.key === back ? (i + n - 1) % n : e.key === "Home" ? 0 : e.key === "End" ? n - 1 : -1;
     if (to < 0) return;
     e.preventDefault();
     e.stopPropagation();
-    onChange(ids[to]);
+    if (follow) onChange(ids[to]);
     e.currentTarget.querySelector<HTMLElement>(`[data-tab="${ids[to]}"]`)?.focus();
   };
 }

@@ -12,7 +12,7 @@ SEARCHES = ['Spotify logo svg', 'Spotify brand colors']
 SEARCH_TOOL = {'type': 'web_search', 'external_web_access': False}
 PANEL = """const p = document.querySelector('aside[aria-label=AI]'); if (!p) return null; const b = p.getBoundingClientRect();
 return {left: Math.round(b.left), top: Math.round(b.top), width: Math.round(b.width), right: Math.round(window.innerWidth - b.right),
-        bottom: Math.round(window.innerHeight - b.bottom), text: p.innerText, slot: p.dataset.dockSlot ?? null,
+        bottom: Math.round(window.innerHeight - b.bottom), text: p.innerText, slot: p.closest('[data-dock-slot]')?.dataset.dockSlot ?? null,
         inspector: !!document.querySelector('aside[aria-label=Inspector]'), windowWidth: window.innerWidth};"""
 CLICK = """const scope = arguments[1] ? document.querySelector(arguments[1]) : document;
 const all = [...scope.querySelectorAll('button, [role^=menuitem]')];
@@ -512,7 +512,7 @@ def ai_panel_web_search(r):
             r.shot(f'{agent_id}-searched')
             webdriver('POST', r.s.path + '/window/rect', {'width': 1024, 'height': 640})
             wait(lambda: panel(r)['windowWidth'] <= 1030 and panel(r)['slot'] == 'inspector', 5)
-            # In the inspector's place the panel draws anew, with its steps folded.
+            # Sharing the inspector's column, the panel draws anew, with its steps folded.
             r.s.run(UNFOLD)
             wait(lambda: r.s.run(STEP_ROWS) == steps, 3)
             time.sleep(0.5)  # WebKitGTK's screenshot can trail a change made just before it.
@@ -1168,9 +1168,10 @@ def ai_panel(r):
     r.s.run('document.body.focus()')
     r.key('j', ctrlKey=True)
     p = wait(lambda: panel(r), 5)
-    r.check("Ctrl+J opens it in the inspector's place, under the top bar to the bottom, as wide as the inspector",
-            p and p['right'] == 6 and p['top'] == 48 and p['bottom'] == 6 and p['width'] == round(p['windowWidth'] * 0.22)
-            and p['slot'] == 'inspector' and not p['inspector'], p)
+    r.check('Ctrl+J opens it as a column at the right edge, under the top bar to the bottom, beside the inspector',
+            p and p['right'] == 6 and p['top'] == 48 and p['bottom'] == 6 and p['width'] == 360 and p['slot'] is None and p['inspector'], p)
+    r.check('beside it the library folds into its rail',
+            r.s.run("return !!document.querySelector('[role=tablist][aria-label=Library][data-folded]') && !document.querySelector('[data-library-pane]')"))
     r.check('the field takes focus', wait(lambda: r.s.run('return document.activeElement?.tagName') == 'TEXTAREA', 3))
     agents = wait(lambda: r.s.run('return window.__nuzky.agent.getState().agents'), 10) or []
     r.check('Claude Code is found and Codex, OpenCode and Gemini are not installed',
@@ -1443,10 +1444,16 @@ def ai_panel(r):
     inspector = r.s.run("const b = document.querySelector('aside[aria-label=Inspector]').getBoundingClientRect(); return [b.left + b.width / 2, b.top + b.height / 2]")
     r.s.run(DRAG, inspector[0], inspector[1], True)
     # As wide as the inspector, which with the column gone from the left edge takes 22 % of the window again.
-    r.check("dropped on the inspector it takes the inspector's place and width, running down beside the timeline",
+    r.check("dropped on the inspector it shares the inspector's column at its width, running down beside the timeline, showing the conversation",
             wait(lambda: panel(r)['slot'] == 'inspector' and not panel(r)['inspector'] and panel(r)['width'] == round(panel(r)['windowWidth'] * 0.22)
                  and panel(r)['bottom'] == 6, 3), panel(r))
     r.shot('in-inspector-place')
+    switch = "[role=tablist][aria-label=Column]"
+    r.s.run(f"document.querySelector('{switch} [data-tab=inspector]').click()")
+    r.check('the switch in its header shows the inspector in the column instead',
+            wait(lambda: r.s.run("return !!document.querySelector('[data-dock-slot=inspector] aside[aria-label=Inspector]')") and panel(r) is None, 3))
+    r.s.run(f"document.querySelector('{switch} [data-tab=ai]').click()")
+    r.check('and the agent\'s tab the conversation again', wait(lambda: (panel(r) or {}).get('slot') == 'inspector', 3), panel(r))
     r.s.run("document.querySelector('aside[aria-label=AI] button[aria-label=\"Move panel\"]').dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true}))")
     r.check('the grip also opens the places as a menu', wait(lambda: click(r, 'Floating') is not None, 3))
     p = wait(lambda: (lambda p: p if p and p['slot'] is None and p['inspector'] else None)(panel(r)), 3)
@@ -1492,13 +1499,13 @@ def ai_panel(r):
     click(r, 'AI', 'header')
     r.check('AI in the top bar opens it again where it was', wait(lambda: (panel(r) or {}).get('slot') is None and panel(r)['width'] == p['width'] + 24, 3), panel(r))
 
-    # The smallest window has no room for a column beside the editor: it takes the inspector's place.
+    # The smallest window has no room for a column beside the editor: it shares the inspector's column.
     r.s.run("document.querySelector('aside[aria-label=AI] button[aria-label=\"Move panel\"]').dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true}))")
     wait(lambda: click(r, 'Dock right') is not None, 3)
     r.check('docked right again from the menu', wait(lambda: panel(r)['right'] == 6 and panel(r)['inspector'], 3), panel(r))
     webdriver('POST', r.s.path + '/window/rect', {'width': 1024, 'height': 640})
     small = wait(lambda: panel(r)['windowWidth'] <= 1030, 5)
-    r.check("in a 1024 x 640 window it takes the inspector's place, and goes back once there is room",
+    r.check("in a 1024 x 640 window it shares the inspector's column, and goes back once there is room",
             small and wait(lambda: panel(r)['slot'] == 'inspector', 3), panel(r))
     r.shot('small-window')
     webdriver('POST', r.s.path + '/window/rect', {'width': 1440, 'height': 900})

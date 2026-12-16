@@ -4,17 +4,20 @@ import { create } from "zustand";
 export type Pane = "library" | "inspector" | "timeline";
 
 const KEYS: Record<Pane, string> = { library: "nuzky.libraryWidth", inspector: "nuzky.inspectorWidth", timeline: "nuzky.timelineHeight" };
-/** Under 420 px the library's tabs take two rows (LeftPanel), so it can go down to 280 px. */
 export const PANE_MIN: Record<Pane, number> = { library: 280, inspector: 300, timeline: 160 };
 /** The share of the window a pane takes until someone resizes it, close to CapCut's. */
-const SHARE: Record<Pane, number> = { library: 0.21, inspector: 0.22, timeline: 0.26 };
+const SHARE: Record<Pane, number> = { library: 0.2, inspector: 0.22, timeline: 0.26 };
+/** The library's rail of icons at the editor's left edge, always shown. */
+export const RAIL = 60;
 /** The timeline's default height never goes under this, so a small window still shows two tracks whole. */
 const TIMELINE_DEFAULT_MIN = 200;
 /** The narrowest preview whose transport still shows the current time in full; it keeps 300 px of height. */
 export const PREVIEW_MIN = 340;
 const PREVIEW_MIN_H = 300;
 const TOP_BAR = 48;
-const GAP = 6;
+export const GAP = 6;
+/** How much of the preview a library opened over it leaves in view. */
+const PREVIEW_PEEK = 80;
 
 const load = (pane: Pane) => {
   const v = Number(localStorage.getItem(KEYS[pane]));
@@ -35,14 +38,21 @@ export function setPane(pane: Pane, size: number | null) {
  * The sizes the panes get in an editor `editorW` wide (the window less a docked AI column) and a
  * window `h` high, and the most each may take now. When the preview would get under 340 px, the
  * inspector gives up space first, then the library; each gets its size back when there is room.
+ * `folded`: the library is not beside the rail but opens over the preview, so `library` is the width
+ * it opens at there and the inspector alone shares the room with the preview.
  */
-export function paneLayout(saved: Record<Pane, number | null>, editorW: number, h: number) {
-  const room = editorW - 4 * GAP - PREVIEW_MIN;
+export function paneLayout(saved: Record<Pane, number | null>, editorW: number, h: number, folded = false) {
+  const room = editorW - RAIL - (folded ? 4 : 5) * GAP - PREVIEW_MIN;
   const wanted = (pane: "library" | "inspector") => Math.max(PANE_MIN[pane], saved[pane] ?? Math.round(editorW * SHARE[pane]));
-  const inspector = Math.max(PANE_MIN.inspector, Math.min(wanted("inspector"), room - wanted("library")));
-  const library = Math.max(PANE_MIN.library, Math.min(wanted("library"), room - inspector));
   const timelineMax = Math.max(PANE_MIN.timeline, h - TOP_BAR - PREVIEW_MIN_H - 2 * GAP);
   const timeline = Math.min(timelineMax, Math.max(PANE_MIN.timeline, saved.timeline ?? Math.max(TIMELINE_DEFAULT_MIN, Math.round(h * SHARE.timeline))));
+  if (folded) {
+    const inspector = Math.max(PANE_MIN.inspector, Math.min(wanted("inspector"), room));
+    const over = Math.max(PANE_MIN.library, room - inspector + PREVIEW_MIN - PREVIEW_PEEK);
+    return { library: Math.min(wanted("library"), over), inspector, timeline, max: { library: over, inspector: Math.max(PANE_MIN.inspector, room), timeline: timelineMax } };
+  }
+  const inspector = Math.max(PANE_MIN.inspector, Math.min(wanted("inspector"), room - wanted("library")));
+  const library = Math.max(PANE_MIN.library, Math.min(wanted("library"), room - inspector));
   return {
     library,
     inspector,

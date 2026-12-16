@@ -4,6 +4,7 @@ import { usePreview } from "../lib/preview";
 import { useReels } from "../lib/reels";
 import { useEditor } from "../lib/store";
 import { DockDragLayer, DockedAiPanel, FloatingAiPanel } from "./ai/AiDock";
+import { SharedColumn } from "./ai/SharedColumn";
 import { AgentCursor } from "./AgentCursor";
 import { Inspector } from "./inspector/Inspector";
 import { LeftPanel } from "./panel/LeftPanel";
@@ -40,18 +41,26 @@ export default function Editor({ panes, dock }: { panes: ReturnType<typeof paneL
         <div className="flex min-w-0 flex-1 flex-col">
           {/* The 6 px gaps between the panes are their resize handles. */}
           <div className="flex min-h-0 flex-1 px-1.5">
-            <LeftPanel width={panes.library} />
-            <Splitter
-              what="library"
-              axis="x"
-              grow={1}
-              size={panes.library}
-              min={PANE_MIN.library}
+            <LeftPanel
+              width={panes.library}
               max={panes.max.library}
+              folded={dock.folded}
               onResize={(w) => setPane("library", w)}
               onReset={() => setPane("library", null)}
-              className="relative -mx-0.5"
             />
+            {!dock.folded && (
+              <Splitter
+                what="library"
+                axis="x"
+                grow={1}
+                size={panes.library}
+                min={PANE_MIN.library}
+                max={panes.max.library}
+                onResize={(w) => setPane("library", w)}
+                onReset={() => setPane("library", null)}
+                className="relative -mx-0.5"
+              />
+            )}
             <Preview />
             {!reels && !(dock.open && dock.mode === "inspector") && (
               <>
@@ -86,7 +95,7 @@ export default function Editor({ panes, dock }: { panes: ReturnType<typeof paneL
           </div>
         </div>
         {dock.open && dock.mode === "right" && <DockedAiPanel side="right" width={dock.width} />}
-        {dock.open && dock.mode === "inspector" && <DockedAiPanel side="right" width={panes.inspector} inspectorMax={panes.max.inspector} />}
+        {dock.open && dock.mode === "inspector" && <SharedColumn width={panes.inspector} max={panes.max.inspector} />}
       </div>
       {/* Floating above the editor, it would float above the home screen and the full screen preview too; hidden there, it keeps what was typed. */}
       {dock.open && dock.mode === "float" && (

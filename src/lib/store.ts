@@ -75,6 +75,8 @@ interface EditorState {
   exportPreset: Delivery | null;
   exportJobId: string | null;
   panelTab: PanelTab;
+  /** The library opened over the preview from its rail, while the AI panel takes the library's room. */
+  libraryOpen: boolean;
   ratioOpen: boolean;
   /** The home screen with every project, or the editor of the open project behind it. */
   view: "home" | "editor";
@@ -472,6 +474,7 @@ export const useEditor = create<EditorState>((set, get) => ({
   exportPreset: null,
   exportJobId: null,
   panelTab: "media",
+  libraryOpen: false,
   ratioOpen: false,
   view: "home",
   launcherOpen: false,
@@ -808,7 +811,12 @@ export const transitionName = (kind: TransitionKind) => TRANSITIONS.find((t) => 
 /** Selects the cut before `clipId` and opens the Transitions tab on it. */
 export function openCut(clipId: string) {
   useEditor.getState().selectCut(clipId);
-  useEditor.setState({ panelTab: "transitions" });
+  openLibrary("transitions");
+}
+
+/** Shows the library on `tab`, also where it is folded into its rail. */
+export function openLibrary(tab: PanelTab) {
+  useEditor.setState({ panelTab: tab, libraryOpen: true });
 }
 
 /** Puts `kind` on the cut before `clipId`, at the length the cut has or the default one, then opens the cut. */

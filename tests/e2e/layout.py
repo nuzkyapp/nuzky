@@ -5,7 +5,8 @@ from e2e.harness import CLI, FIXTURES, LINUX, _windows, flow, preview_crop, titl
 # Nulls while the editor is still drawing after a reload.
 SIZES = """const width = (e) => e ? Math.round(e.getBoundingClientRect().width) : null;
 const timeline = document.querySelector('section[aria-label=Timeline]');
-return {library: width(document.querySelector('[role=tablist][aria-label=Library]')?.closest('aside')),
+return {library: width(document.querySelector('[data-library-pane]')),
+        rail: width(document.querySelector('[role=tablist][aria-label=Library]')),
         inspector: width(document.querySelector('aside[aria-label=Inspector]')),
         preview: width(document.querySelector('section[aria-label=Preview]')),
         timeline: timeline ? Math.round(timeline.getBoundingClientRect().height) : null,
@@ -33,7 +34,7 @@ const stage = document.querySelector('section[aria-label=Preview]').getBoundingC
 const canvas = document.querySelector('section[aria-label=Preview] canvas').getBoundingClientRect();
 const beside = canvas.left - stage.left >= 12 ? {left: (stage.left + canvas.left) / 2 - 2, top: canvas.top + canvas.height / 2}
                                               : {left: canvas.left + canvas.width / 2, top: (stage.top + canvas.top) / 2 - 2};
-const name = [...document.querySelectorAll('[role=tablist][aria-label=Library] ~ [role=tabpanel] span')].find((e) => e.textContent === 'talk.mp4');
+const name = [...document.querySelectorAll('[data-library-pane] [role=tabpanel] span')].find((e) => e.textContent === 'talk.mp4');
 const tile = name.closest('.group');
 const dot = [...document.querySelectorAll('[role=status]')].find((s) => s.textContent.trim() === 'Saved')?.querySelector('span[aria-hidden]');
 return {stage: box({...beside, width: 4, height: 4}), saved: dot ? getComputedStyle(dot).backgroundColor : null,
@@ -71,7 +72,7 @@ return {tile: {left: tile.left + 2, top: tile.top + 2, width: 4, height: 4, view
         group: getComputedStyle(group).backgroundColor, radius: getComputedStyle(group).borderRadius};"""
 
 
-COLUMNS = """const tile = [...document.querySelectorAll('[role=tablist][aria-label=Library] ~ [role=tabpanel] *')].find((e) => e.textContent === 'talk.mp4');
+COLUMNS = """const tile = [...document.querySelectorAll('[data-library-pane] [role=tabpanel] *')].find((e) => e.textContent === 'talk.mp4');
 return getComputedStyle(tile.closest('.grid')).gridTemplateColumns.split(' ').length;"""
 
 
@@ -126,8 +127,8 @@ def layout(r):
     first = sizes(r)
     columns = r.s.run(COLUMNS)
     w, h = first['window']
-    r.check("by default the library takes 21 % and the inspector 22 % of the window's width and the timeline 26 % of its height, at least 200 px",
-            first['library'] == round(w * 0.21) and first['inspector'] == round(w * 0.22) and first['timeline'] == max(200, round(h * 0.26)), first)
+    r.check("by default the library beside its 60 px rail takes 20 % and the inspector 22 % of the window's width and the timeline 26 % of its height, at least 200 px",
+            first['rail'] == 60 and first['library'] == round(w * 0.2) and first['inspector'] == round(w * 0.22) and first['timeline'] == max(200, round(h * 0.26)), first)
     r.shot('default')
     look = r.s.run(LOOK)
     stage = preview_crop(r.work / 'default.png', look['stage']).getpixel((1, 1))
@@ -135,7 +136,7 @@ def layout(r):
     r.check('the media tile of a video the timeline uses carries a check and says so in its tooltip', look['used'], look)
     r.check('Saved in the top bar starts with a green dot', look['saved'] == 'rgb(48, 209, 88)', look['saved'])
     r.check("the project's name and Saved sit in the middle of the window", title_centred(r), title_place(r))
-    fade = r.s.run("""const img = [...document.querySelectorAll('[role=tablist][aria-label=Library] ~ [role=tabpanel] span')]
+    fade = r.s.run("""const img = [...document.querySelectorAll('[data-library-pane] [role=tabpanel] span')]
         .find((e) => e.textContent === 'talk.mp4').closest('.group').querySelector('img'); const st = getComputedStyle(img);
         return {loaded: img.dataset.loaded ?? null, opacity: st.opacity, fades: st.animationName === 'img-in' && st.animationDuration === '0.18s'};""")
     r.check("the media tile's thumbnail, which arrives after the tile, fades in over 180 ms instead of popping in, and then shows fully",
@@ -165,8 +166,7 @@ def layout(r):
     wide = sizes(r)
     r.check('the library stops where the preview has 340 px left, and the inspector keeps its width',
             wide['preview'] == 340 and wide['inspector'] == first['inspector'] + 24, wide)
-    tabs = r.s.run("return [...document.querySelectorAll('[role=tablist][aria-label=Library] [role=tab]')].map((t) => t.getBoundingClientRect().width)")
-    r.check('the library tabs share the extra width', min(tabs) > 50, tabs)
+    r.check('the rail keeps its width beside the wider library', wide['rail'] == 60, wide)
     r.check('the wider library shows more media in a row instead of larger tiles', columns == 2 and r.s.run(COLUMNS) >= 5, [columns, r.s.run(COLUMNS)])
     r.shot('resized')
 
@@ -186,17 +186,17 @@ def layout(r):
                 small['preview'] >= 340 and small['library'] == 280, small)
         r.check('the timeline leaves 300 px above it for the preview', small['timeline'] == 640 - 48 - 300 - 12, small)
         tabs = r.s.run("return [...document.querySelectorAll('[role=tablist][aria-label=Library] [role=tab]')].map((t) => { const s = t.querySelector('span');"
-                       " const b = t.getBoundingClientRect(); return {top: Math.round(b.top), whole: s.scrollWidth <= s.clientWidth + 1 && s.getBoundingClientRect().right <= b.right + 1}; })")
-        rows = sorted({t['top'] for t in tabs})
-        r.check('in the narrowest library the tabs take two rows of four, every label whole inside its tab',
-                len(tabs) == 8 and len(rows) == 2 and all(t['whole'] for t in tabs) and [t['top'] for t in tabs].count(rows[0]) == 4, tabs)
+                       " const b = t.getBoundingClientRect(), l = s.getBoundingClientRect(), list = t.parentElement.getBoundingClientRect();"
+                       " return {height: Math.round(b.height), inside: b.bottom <= list.bottom + 1, whole: l.left >= list.left && l.right <= list.right}; })")
+        r.check('under the tallest timeline the rail still shows its nine items, each at least 31 px tall with its label whole',
+                len(tabs) == 9 and all(t['height'] >= 31 and t['inside'] and t['whole'] for t in tabs), tabs)
         r.check('in the smallest window the name and Saved still sit in the middle', title_centred(r), title_place(r))
         r.shot('small-window')
         resize(r, w, h)
         r.check('back in the large window the inspector and the timeline are as the user left them',
                 wait(lambda: (lambda s: s['inspector'] == wide['inspector'] and s['timeline'] == wide['timeline'])(sizes(r)), 5), sizes(r))
         plate = lambda: r.s.run(f'return {PLATE_OFF}(document.querySelector(arguments[0]))', LIBRARY_TABS)
-        r.check("after the library's tabs changed width, the chosen tab's plate still lies exactly under it", wait(lambda: (lambda off: off is not None and off <= 1)(plate()), 5), plate())
+        r.check("after the window changed size, the chosen rail item's plate still lies exactly under it", wait(lambda: (lambda off: off is not None and off <= 1)(plate()), 5), plate())
 
     clip = r.track()[0]['id']
     r.s.run('window.__nuzky.store.getState().select([arguments[0]])', clip)

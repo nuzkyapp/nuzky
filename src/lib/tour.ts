@@ -2,13 +2,13 @@ import { create } from "zustand";
 import { useAgent, type ChatItem } from "./agent";
 import { api } from "./api";
 import { SAMPLE_REQUEST, lastDemoOutcome } from "./demo";
-import { dockMax, useDock } from "./dock";
+import { shownMode, useDock } from "./dock";
 import { newSampleProject, pickVideosForNewProject } from "./library";
 import { toggleFullPreview, usePreview } from "./preview";
 import { useSetup } from "./setup";
 import { useSounds } from "./sounds";
 import { useSpeech, useWordPick } from "./speech";
-import { allClips, isCaptionTrack, projectDuration, useEditor } from "./store";
+import { allClips, isCaptionTrack, openLibrary, projectDuration, useEditor } from "./store";
 import type { Project, Snapshot } from "./types";
 import { keysOf } from "./keys";
 
@@ -57,8 +57,8 @@ export const STEP: Record<TourStep, { title: string; text: string; target: strin
   transcript: {
     title: "Fix anything by hand",
     text: "Every word is here. Select words and press Delete to cut them.",
-    target: "[data-tour=library]",
-    focus: "[data-tour=library] [role=listbox][aria-label=Transcript]",
+    target: "[data-library-pane]",
+    focus: "[data-library-pane] [role=listbox][aria-label=Transcript]",
     next: true,
     side: "right",
   },
@@ -100,6 +100,8 @@ export const useTour = create<TourState>(() => ({ step: null, epoch: null, stopp
 
 /** The tour closed the AI panel to show the inspector, and opens it again after. */
 let closedPanel = false;
+/** The tour switched the column the AI shares with the inspector to the inspector, and switches it back after. */
+let switchedColumn = false;
 /** What was in the AI field before the tour wrote its request there. */
 let keptDraft = "";
 /** Watch it edit stays a moment after the edit ends, so its card can be read to the end. */
@@ -118,18 +120,30 @@ function songClip(project: Project) {
 }
 
 /**
- * Lower under speech is in the inspector, so while its step shows the AI panel stays out of the way: in the inspector's
- * place (chosen so, or a column that does not fit this window, under about 1330 px) or floating, maybe over it. Checked
- * again whenever the panel or the window changes.
+ * Lower under speech is in the inspector, so while its step shows the AI panel stays out of the way: where it shares the
+ * inspector's column, the column shows the inspector; floating, maybe over it, it closes. Checked again whenever the panel
+ * or the window changes.
  */
 function clearInspector() {
-  const { open, mode } = useDock.getState();
-  if (useTour.getState().step !== "duck" || !open || ((mode === "left" || mode === "right") && dockMax(window.innerWidth) !== null)) return;
-  closedPanel = true;
-  useDock.setState({ open: false });
+  const { open, mode, column } = useDock.getState();
+  if (useTour.getState().step !== "duck" || !open) return;
+  const shown = shownMode(mode, window.innerWidth);
+  if (shown === "inspector" && column === "ai") {
+    switchedColumn = true;
+    useDock.setState({ column: "inspector" });
+  } else if (shown === "float") {
+    closedPanel = true;
+    useDock.setState({ open: false });
+  }
 }
 useDock.subscribe(clearInspector);
 window.addEventListener("resize", clearInspector);
+
+function giveBackPanel() {
+  if (closedPanel) useDock.setState({ open: true });
+  else if (switchedColumn) useDock.setState({ column: "ai" });
+  closedPanel = switchedColumn = false;
+}
 
 function show(step: TourStep) {
   window.clearTimeout(leaveWatch);
@@ -144,11 +158,11 @@ function show(step: TourStep) {
   if (caption !== Infinity) useEditor.getState().seek(caption);
   useWordPick.setState({ startUs: null });
   if (step === "transcript") {
-    useEditor.setState({ panelTab: "transcript" });
+    openLibrary("transcript");
     pickFirstWord();
   }
   if (step === "song") {
-    useEditor.setState({ panelTab: "audio" });
+    openLibrary("audio");
     // The built-in songs show while nothing is searched.
     useSounds.setState((s) => ({ tab: "music", search: { ...s.search, music: { ...s.search.music, query: "" } } }));
   }
@@ -161,10 +175,7 @@ function show(step: TourStep) {
   // Undo may have come while Watch it edit was still showing.
   if (step === "undo" && snap) followUndo(snap);
   // Once the step is set, so the panel coming back is not kept out of the inspector again.
-  if (step !== "duck" && closedPanel) {
-    closedPanel = false;
-    useDock.setState({ open: true });
-  }
+  if (step !== "duck") giveBackPanel();
   clearInspector();
 }
 
@@ -213,10 +224,7 @@ export function endTour() {
   window.clearTimeout(leaveWatch);
   useWordPick.setState({ startUs: null });
   useTour.setState({ step: null, epoch: null, stopped: false });
-  if (closedPanel) {
-    closedPanel = false;
-    useDock.setState({ open: true });
-  }
+  giveBackPanel();
   const agent = useAgent.getState();
   // A request the tour wrote and nobody sent goes; what was typed before comes back.
   if (agent.draft === SAMPLE_REQUEST) useAgent.setState({ draft: keptDraft });

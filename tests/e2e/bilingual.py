@@ -94,19 +94,22 @@ def bilingual(r):
     r.check('Redo brings them back', wait(lambda: english(r) is not None, 5))
     en = english(r)
 
-    # Picking English in Languages makes the tab about English; Edit style shows an English caption in the inspector,
-    # whose place the AI panel took to translate.
+    # Picking English in Languages makes the tab about English, which stays open over the preview beside the AI panel that
+    # translated, as Translate was pressed there; Edit style shows an English caption in the inspector.
     r.s.run("document.querySelector('[role=radio][aria-label=\"English captions\"]').click()")
     picked = wait(lambda: r.s.run("return [...document.querySelectorAll('h3')].some((h) => h.textContent === 'Style · English')"), 5)
     r.check('picking English makes the tab about the English captions', picked and r.s.run(
         "return !!document.querySelector('[data-translate-again]') && !document.querySelector('[data-generate-captions]')"))
     inspector = f"return [!!document.querySelector('aside[aria-label=AI]'), !!document.querySelector('{SECTION}')]"
-    r.check("the AI panel that translated sits in the inspector's place", r.s.run(inspector) == [True, False], r.s.run(inspector))
+    r.check('the AI panel that translated is open beside the inspector', r.s.run(inspector) == [True, False], r.s.run(inspector))
+    r.key('j', ctrlKey=True)
+    r.check('Ctrl+J puts it away, and the library is beside its rail again', wait(lambda: r.s.run(inspector)[0] is False, 5)
+            and r.s.run("return !document.querySelector('[role=tablist][aria-label=Library][data-folded]')"))
     r.seek(en['clips'][0]['startUs'])
     r.s.run("document.querySelector('[data-edit-caption-style]').click()")
     selection = lambda: r.s.run('return window.__nuzky.store.getState().selection')
-    r.check('Edit style puts the AI panel away and shows the English caption at the playhead in the inspector',
-            wait(lambda: r.s.run(inspector) == [False, True] and selection() == [en['clips'][0]['id']], 5), [r.s.run(inspector), selection()])
+    r.check('Edit style shows the English caption at the playhead in the inspector',
+            wait(lambda: r.s.run(inspector)[1] and selection() == [en['clips'][0]['id']], 5), [r.s.run(inspector), selection()])
     r.s.run(f"document.querySelector('{SECTION} button[title=\"Apply Yellow to all captions\"]').click()")
     yellow = wait(lambda: (t := english(r)) and t['clips'][0]['content']['style']['color'] != en_style['color'] and t, 5)
     r.check('a style applies to the English captions', yellow, english(r)['clips'][0]['content']['style'])
