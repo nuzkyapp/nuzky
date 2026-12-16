@@ -12,7 +12,7 @@ import { canRetrySpeech, followDefaultModel, retrySpeech, useSpeech } from "./li
 import { useNames } from "./lib/names";
 import { reportBug } from "./lib/diagnostics";
 import { CRASHED, sendReport, startTelemetry, useTelemetry } from "./lib/telemetry";
-import { currentEpoch, leftBehind, PLUGIN_RUN, runWasDiscarded, undoAction, useEditor } from "./lib/store";
+import { currentEpoch, leftBehind, PLUGIN_RUN, runningExports, runWasDiscarded, undoAction, useEditor } from "./lib/store";
 import { formatDuration } from "./lib/time";
 import { MOVES_SOURCE, RESTS_IN_COVER, RESTS_IN_FULL, WORKS_IN_REELS, isClipboard, runAction } from "./lib/actions";
 import type { Asset, JobEvent, ProjectSummary, Snapshot, ModelQuestion, Transport } from "./lib/types";
@@ -44,7 +44,7 @@ import { listenEffects, listenPlugins, runPlugin, usePlugins, warnExported } fro
 import { exportVideo } from "./components/ExportDialog";
 import { addProjects, findDrafts, listenStyle, loadStyle, useStyle } from "./lib/style";
 import { closeCover, closeExport, deleteOverlay, deleteText, loadModels as loadVisionModels, onCoverJob, selectedOverlay, useCover } from "./lib/cover";
-import { answerNextSave, savesAsked } from "./lib/exportFolder";
+import { answerNextFolder, answerNextSave, foldersAsked, savesAsked } from "./lib/exportFolder";
 import { candidateOf, closeReels, onReelsJob, openReelsToFind, playEnding, toggleReelPlay, useReels } from "./lib/reels";
 import { useChapters } from "./lib/chapters";
 import { onBeatsFound } from "./lib/beats";
@@ -197,8 +197,8 @@ function onJob(job: JobEvent) {
   if (job.kind === "beats" && job.status === "done") onBeatsFound(job.id.slice("beats:".length));
   if (job.kind === "beats" && job.status === "failed") toast({ kind: "error", text: `The beat could not be found: ${plainError(job.message ?? "")}` });
   if (job.kind === "captions" && job.status === "done") toast({ kind: "success", text: `Added ${job.output ?? "captions"}` });
-  // The dialog says what an export was drawn without; with it closed a toast does, unless one already names it.
-  if (job.kind === "export" && job.status === "done" && job.message && !exportOpen) warnExported(job.message);
+  // The dialog closes once an export starts, so a toast says what it was drawn without, unless one already names it.
+  if (job.kind === "export" && job.status === "done" && job.message) warnExported(job.message);
   // The panel shows the failure too, with Open logs folder. In another project the toast goes.
   const retry = { label: "Try again", run: () => retrySpeech(job.id), valid: () => canRetrySpeech(job.id) };
   if (job.kind === "captions" && job.status === "failed") toast({ kind: "error", text: `Captions failed: ${plainError(job.message ?? "")}`, action: retry });
@@ -250,14 +250,34 @@ function onJob(job: JobEvent) {
   if (job.kind === "scene-model" && job.status === "failed") toast({ kind: "error", text: `Scene model failed: ${plainError(job.message ?? "")}` });
   // A cover shows the background once the person behind whom it goes is found, and the eyes once they are measured.
   if ((job.kind === "matte" || job.kind === "eyes") && job.status === "done") useCover.setState((s) => ({ masks: s.masks + 1 }));
-  // The dialog shows the result itself; with it closed, a toast reports it.
-  if (job.kind === "export" && job.id === exportJobId && !exportOpen) {
-    if (job.status === "done") {
-      toast({ kind: "success", text: "Export finished", action: job.output ? { label: "Show in folder", run: () => revealItemInDir(job.output!) } : undefined });
-      useEditor.setState({ exportJobId: null });
-    }
-    if (job.status === "failed") toast({ kind: "error", text: `Export failed: ${plainError(job.message ?? "")}`, action: { label: "Details", run: () => useEditor.setState({ exportOpen: true }) } });
+  if (job.kind === "export" || job.id.startsWith("cover-export:")) endExport(job);
+  // The dialog closes once an export starts, so a toast reports the result; a failure the open dialog shows itself.
+  if (job.kind === "export" && job.id === exportJobId) {
+    if (job.status === "done") toast({ kind: "success", text: "Export finished", action: job.output ? { label: "Show in folder", run: () => revealItemInDir(job.output!) } : undefined });
+    if (job.status === "done" || job.status === "cancelled") useEditor.setState({ exportJobId: null });
+    if (job.status === "failed" && !exportOpen) toast({ kind: "error", text: `Export failed: ${plainError(job.message ?? "")}`, action: { label: "Details", run: () => useEditor.setState({ exportOpen: true }) } });
   }
+}
+
+function endExport(job: JobEvent) {
+  if (job.status === "running") return;
+  const { exportStarted, jobs } = useEditor.getState();
+  if (job.status !== "done" && !runningExports(jobs).length) useEditor.setState({ exportPopover: false });
+  const started = exportStarted[job.id];
+  if (job.status !== "failed" && started) {
+    const { [job.id]: _, ...rest } = exportStarted;
+    useEditor.setState({ exportStarted: rest });
+  }
+  if (job.status !== "done" || !job.output) return;
+  const path = job.output;
+  const name = path.split(/[\\/]/).pop() || path;
+  const folder = path.replace(/[\\/][^\\/]*$/, "");
+  const facts = started ?? { projectPath: null, w: 0, h: 0, fps: 0, durationUs: 0, startedAtMs: Date.now() };
+  useEditor.setState({ lastExport: { ...facts, path, name, folder, finishedAtMs: Date.now(), bytes: null } });
+  api.exportDestination(path).then(
+    (at) => at && useEditor.setState((s) => (s.lastExport?.path === path ? { lastExport: { ...s.lastExport, bytes: at.bytes } } : {})),
+    () => {},
+  );
 }
 
 function useBackendEvents() {
@@ -501,7 +521,7 @@ window.addEventListener("focus", () => {
 // Test hook for WebDriver runs; native file dialogs cannot be automated.
 if (import.meta.env.DEV)
   Object.assign(window, {
-    __nuzky: { importPaths, importLutPaths, luts: useLuts, exportVideo, plugins: usePlugins, runPlugin, gallery: useGallery, store: useEditor, cover: useCover, reels: useReels, chapters: useChapters, openReelsToFind, speech: useSpeech, names: useNames, api, agent: useAgent, agentCursor: useAgentCursor, dock: useDock, setup: useSetup, library: useLibrary, style: useStyle, addProjects, findDrafts, newProjectFromMedia, capcut: useCapCut, openDraft, openDraftFolder, openProject, refreshLibrary, trashProjects, updates: useUpdates, checkForUpdates, sounds: useSounds, stickers: useStickers, tour: useTour, youtube: useYoutube, previewWindow: appWindow, separateWindow: usePreviewWindow, remote: useRemote, source: useSource, keys: useKeys, keysQuestion: useKeysQuestion, telemetry: useTelemetry, settings: useSettings, openSettings, voiceover: useVoiceover, micLevel: useMicLevel, answerNextSave, savesAsked },
+    __nuzky: { importPaths, importLutPaths, luts: useLuts, exportVideo, plugins: usePlugins, runPlugin, gallery: useGallery, store: useEditor, cover: useCover, reels: useReels, chapters: useChapters, openReelsToFind, speech: useSpeech, names: useNames, api, agent: useAgent, agentCursor: useAgentCursor, dock: useDock, setup: useSetup, library: useLibrary, style: useStyle, addProjects, findDrafts, newProjectFromMedia, capcut: useCapCut, openDraft, openDraftFolder, openProject, refreshLibrary, trashProjects, updates: useUpdates, checkForUpdates, sounds: useSounds, stickers: useStickers, tour: useTour, youtube: useYoutube, previewWindow: appWindow, separateWindow: usePreviewWindow, remote: useRemote, source: useSource, keys: useKeys, keysQuestion: useKeysQuestion, telemetry: useTelemetry, settings: useSettings, openSettings, voiceover: useVoiceover, micLevel: useMicLevel, answerNextSave, savesAsked, answerNextFolder, foldersAsked },
   });
 
 async function startEditor() {

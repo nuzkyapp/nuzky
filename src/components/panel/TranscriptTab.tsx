@@ -1,8 +1,7 @@
 import { useMemo, useState } from "react";
-import { AlertCircle, AlertTriangle, Check, ChevronDown, Clock, Copy, Download, FileText, GalleryVerticalEnd, RefreshCw, ScrollText, Scissors } from "lucide-react";
+import { AlertCircle, AlertTriangle, Check, ChevronDown, Clock, Copy, Download, FileText, RefreshCw, ScrollText, Scissors } from "lucide-react";
 import { cleanupSummary, copyTranscript, correctWord, cutWords, removePauses, removeRetakes, saveTranscript, speechBlocker, startSpeech, tokenCounts, tokenize, useSpeech, useTranscriptView, type Token } from "../../lib/speech";
 import { captionWordsIn } from "../../lib/keywords";
-import { offersReels, openReels } from "../../lib/reels";
 import { useEditor } from "../../lib/store";
 import { US, formatDuration } from "../../lib/time";
 import type { Clip, Project } from "../../lib/types";
@@ -49,16 +48,6 @@ function missingClips(project: Project, untranscribed: string[]): number {
 const describe = (tokens: Token[]) => (removedUs: number) => `${tokenCounts(tokens)} (${formatDuration(removedUs)})`;
 
 const total = (tokens: Token[]) => tokens.reduce((s, t) => s + t.endUs - t.startUs, 0);
-
-/** Reels from a long video, for a recording long enough to hold several. */
-function ReelsButton({ project, className = "" }: { project: Project; className?: string }) {
-  if (!offersReels(project)) return null;
-  return (
-    <Button className={`h-7 px-2 text-[12px] ${className}`} title="Reels from a long video: your AI finds moments that work on their own, you pick and make them" onClick={openReels}>
-      <GalleryVerticalEnd size={14} /> Reels…
-    </Button>
-  );
-}
 
 /** The transcript as text, as the panel shows it: copied, or saved in a .txt file with or without the paragraphs' times. */
 function SaveTranscriptButton() {
@@ -164,7 +153,6 @@ export function TranscriptTab() {
           {!running && <JobError job={last} />}
           {errorNote}
           <div className="flex gap-2 self-start">
-            <ReelsButton project={project} />
             <ChaptersButton />
           </div>
         </div>
@@ -185,7 +173,6 @@ export function TranscriptTab() {
           </IconButton>
         </div>
         <div className="flex gap-2 [&>*]:min-w-0 [&>*]:flex-1">
-          <ReelsButton project={project} />
           <SuggestZoomsButton state={zooms} blocker={cutBlocker ?? (busy ? "Wait for speech recognition to finish" : null)} />
           <SuggestBrollButton state={broll} blocker={busy ? "Wait for speech recognition to finish" : null} />
         </div>

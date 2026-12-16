@@ -1163,8 +1163,8 @@ def ai_panel_chats(r):
       'offers choices, stops at once, keeps a failed message, and docks, floats and resizes where the user put it',
       before=setup)
 def ai_panel(r):
-    r.check('the panel starts closed, with AI in the top bar', panel(r) is None and r.s.run(
-        "return !![...document.querySelectorAll('header button')].find((b) => b.textContent.trim() === 'AI')"))
+    r.check('the panel starts closed, with Ask AI in the top bar', panel(r) is None and r.s.run(
+        "return !![...document.querySelectorAll('header button')].find((b) => b.textContent.trim() === 'Ask AI')"))
     r.s.run('document.body.focus()')
     r.key('j', ctrlKey=True)
     p = wait(lambda: panel(r), 5)
@@ -1496,8 +1496,8 @@ def ai_panel(r):
             wait(lambda: r.s.run('return window.__nuzky.store.getState().view') == 'editor' and (panel(r) or {}).get('width') == p['width'] + 24, 3), panel(r))
     click(r, 'Close AI (Ctrl+J)')
     r.check('× closes it entirely', wait(lambda: panel(r) is None, 3))
-    click(r, 'AI', 'header')
-    r.check('AI in the top bar opens it again where it was', wait(lambda: (panel(r) or {}).get('slot') is None and panel(r)['width'] == p['width'] + 24, 3), panel(r))
+    click(r, 'Ask AI', 'header')
+    r.check('Ask AI in the top bar opens it again where it was', wait(lambda: (panel(r) or {}).get('slot') is None and panel(r)['width'] == p['width'] + 24, 3), panel(r))
 
     # The smallest window has no room for a column beside the editor: it shares the inspector's column.
     r.s.run("document.querySelector('aside[aria-label=AI] button[aria-label=\"Move panel\"]').dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true}))")

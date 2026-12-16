@@ -6,7 +6,8 @@ video with the captions of both languages as .srt, unchanged."""
 import json, subprocess, time
 from pathlib import Path
 
-from e2e.export_srt import matches, open_dialog, close_dialog, save, DIALOG
+from e2e.export import EXPORT, save_as
+from e2e.export_srt import matches, open_dialog, close_dialog, DIALOG
 from e2e.harness import CLI, FIXTURES, MACOS, Bridge, flow, link_models, wait, webdriver
 from e2e.reel import MODEL, poll
 
@@ -26,6 +27,15 @@ BOX = """return (([l]) => l && {checked: l.querySelector('input').checked, disab
 TOGGLE = "[...document.querySelectorAll('[role=dialog] label')].find((l) => l.textContent.includes(arguments[0])).querySelector('input').click()"
 TRANSLATE = 'document.querySelector("[data-translate-captions]")'
 
+
+
+def export_over(r, target):
+    """Exports to `target` from the open dialog, allowing the video there to be replaced; the files beside it are asked about."""
+    save_as(r, target)
+    if wait(lambda: 'is already in' in r.s.run(DIALOG), 2):
+        r.s.run("document.querySelector('[role=dialog] [role=alert] input[type=checkbox]').click()")
+        time.sleep(0.2)
+    r.s.run(f'{EXPORT}.click()')
 
 def setup(r):
     link_models(r, ('ggml-silero-v5.1.2.bin', f'ggml-{MODEL}.bin'))
@@ -297,7 +307,7 @@ def export(r):
     boxes = wait(lambda: (s := r.s.run(BOX, 'Also save as .srt'), c := r.s.run(BOX, 'Also save as .chapters.txt'))[0]['checked'] and c['checked'] and (s, c), 5)
     r.check('Also save as .chapters.txt sits under the captions and can be checked', boxes, boxes)
     r.shot('export-chapters')
-    save(r, 'Export…', to=folder / 'Morning routine.mp4')
+    export_over(r, folder / 'Morning routine.mp4')
     job = wait(lambda: (j := next((j for j in r.state()['jobs'] if j['kind'] == 'export'), None)) and j['status'] != 'running' and j, 300)
     r.check('the video exports', job and job['status'] == 'done', job)
     names = sorted(p.name for p in folder.iterdir())
@@ -308,14 +318,12 @@ def export(r):
     tracks = project(r)['tracks']
     matches(r, folder / 'Morning routine.cs.srt', next(t for t in tracks if t['name'] == 'Captions' and not t.get('translation')), 'Czech')
     matches(r, folder / 'Morning routine.en.srt', next(t for t in tracks if t.get('translation') == 'en'), 'English')
-    r.check('the dialog says the chapters are beside the video', wait(lambda: 'Chapters saved beside it' in r.s.run(DIALOG), 5), r.s.run(DIALOG))
     r.shot('export-chapters-saved')
-    close_dialog(r)
 
     # An existing chapters file is replaced only once someone says so.
     (folder / 'Morning routine.chapters.txt').write_text('my own notes')
     open_dialog(r)
-    save(r, 'Export…', to=folder / 'Morning routine.mp4')
+    export_over(r, folder / 'Morning routine.mp4')
     asked = wait(lambda: 'already exist' in r.s.run(DIALOG) and r.s.run(DIALOG), 10)
     r.check('an existing chapters file is kept and the dialog asks', asked and 'Morning routine.chapters.txt' in asked
             and (folder / 'Morning routine.chapters.txt').read_text() == 'my own notes', asked)
@@ -327,7 +335,7 @@ def export(r):
     chapters_file = folder / 'Morning routine.chapters.txt'
     chapters_file.unlink()
     open_dialog(r)
-    save(r, 'Export…', to=folder / 'Morning routine.mp4')
+    export_over(r, folder / 'Morning routine.mp4')
     asked = wait(lambda: 'already exist' in r.s.run(DIALOG) and r.s.run(DIALOG), 10)
     r.check('with only the captions there, the dialog asks about them alone', asked and 'Morning routine.chapters.txt' not in asked, asked)
     chapters_file.write_text("a colleague's notes")

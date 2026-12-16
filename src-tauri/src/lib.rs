@@ -15,6 +15,7 @@ mod cover;
 mod crash;
 mod diagnostics;
 mod engine;
+mod export_destination;
 #[cfg(target_os = "macos")]
 mod file_dialogs;
 mod glossary;
@@ -1443,6 +1444,7 @@ pub fn run() {
             if let Some(window) = app.get_webview_window("main") {
                 window.set_theme(Some(tauri::Theme::Dark))?;
             }
+            export_destination::remember_exports(app.handle());
             let handle = app.handle().clone();
             nuzky_session::on_set_aside(move || {
                 let _ = handle.emit("settings-set-aside", ());
@@ -1646,6 +1648,8 @@ pub fn run() {
             export_captions,
             caption_files,
             export_hdr_unavailable,
+            export_destination::export_destination,
+            export_destination::open_export,
             recap::recap_info,
             recap::start_recap,
             filmstrip,

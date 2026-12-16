@@ -311,12 +311,11 @@ def plugin_effects(r):
     start = 'window.__nuzky.api.startExport(arguments[0], arguments[1], arguments[2], arguments[3])'
     started = r.s.call(start, str(r.work / 'in-dialog.mp4'), options, r.state()['epoch'], True)
     r.s.run('window.__nuzky.store.setState({exportJobId: arguments[0], exportOpen: true})', started.get('value'))
-    alert = "return [...document.querySelectorAll('[role=dialog] [role=alert]')].map((a) => a.textContent)"
-    r.check('the export dialog says what the export was drawn without and why', wait(lambda: r.s.run(alert) == [exported], 120), r.s.run(alert))
+    r.check('a toast says what the export was drawn without and why, also with the export dialog open',
+            wait(lambda: toasts(r, 'Exported without') == [{'kind': 'warning', 'text': exported, 'action': None}], 120), r.s.run(TOASTS))
     time.sleep(0.5)
     r.shot('export-dialog')
-    r.check('with the dialog open no second toast repeats it', not toasts(r, 'Exported without') and len(toasts(r, 'VHS')) == 1, r.s.run(TOASTS))
-    r.s.run(CLICK, '[role=dialog]', 'Done')
+    r.s.run(CLICK, '[role=dialog]', 'Cancel')
     wait(lambda: not r.s.run("return !!document.querySelector('[role=dialog]')"), 5)
 
     export(r, 'again.mp4')
