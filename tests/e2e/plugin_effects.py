@@ -102,7 +102,7 @@ def toasts(r, text):
 
 def adjust(r, clip_id):
     r.focus_clip(clip_id)
-    return wait(lambda: r.s.run(TAB, 'Adjust'), 5)
+    return wait(lambda: r.s.run(TAB, 'Color'), 5)
 
 
 def open_plugin(r, plugin_id):
@@ -166,7 +166,7 @@ def plugin_effects(r):
     r.add_clip(photo.name)
     clip = r.track()[0]
     r.seek(clip['durationUs'] // 2)
-    r.check('the inspector opens the Adjust tab', adjust(r, clip['id']))
+    r.check('the inspector opens the Color tab', adjust(r, clip['id']))
     r.check('without a plugin the Effects section still has its +', wait(lambda: r.s.run(f'return !!{ADD} && !{ADD}.getAttribute("aria-disabled")'), 10))
     r.s.run(f'{ADD}.click()')
     items = lambda: r.s.run("return [...document.querySelectorAll('[role=menuitem]')].map((b) => b.textContent.trim())")
@@ -236,7 +236,7 @@ def plugin_effects(r):
     r.check('the plugins list turns off the automatic runs of an effects-only plugin, which has nothing to run',
             wait(lambda: (a := r.s.run(auto)) and 'vhs' not in a['import'] and 'vhs' not in a['export'], 5), r.s.run(auto))
     r.check('an effects-only plugin lists its effect and says where to add it', open_plugin(r, 'vhs') and wait(lambda:
-            'This plugin only adds effects. Select a video or image, then add them in Adjust → Effects.' in r.s.run(INSPECTOR)
+            'This plugin only adds effects. Select a video or image, then add them in Color → Effects.' in r.s.run(INSPECTOR)
             and 'VHS' in r.s.run(INSPECTOR), 5), r.s.run(INSPECTOR))
     r.check('it offers no switches to run by itself and no button', not any(
         word in r.s.run(INSPECTOR) for word in ('Run after import', 'Run before export', 'Run\n')), r.s.run(INSPECTOR))
@@ -245,7 +245,7 @@ def plugin_effects(r):
     r.check('a plugin with a script lists its effects after its settings, above its switches and its button', open_plugin(r, 'warm') and wait(lambda:
             (t := r.s.run(INSPECTOR)) and 'Remove clips' in t and 'Warm' in t and 'Run after import' in t
             and t.index('Effects') < t.index('Run after import') < t.index('Remove clips')
-            and 'Select a video or image, then add them in Adjust → Effects.' in t, 5),
+            and 'Select a video or image, then add them in Color → Effects.' in t, 5),
             r.s.run(INSPECTOR))
     time.sleep(0.5)
     r.shot('plugin-script-and-effects')

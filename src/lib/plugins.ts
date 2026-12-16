@@ -429,7 +429,7 @@ export function openPlugin(id: string | null) {
 }
 
 /** Where a plugin's effects are added. */
-export const ADD_EFFECTS = "Select a video or image, then add them in Adjust → Effects.";
+export const ADD_EFFECTS = "Select a video or image, then add them in Color → Effects.";
 
 /** Why the plugin cannot run on this project now, or null. */
 export function pluginBlocked(p: Plugin, hasWords: boolean): string | null {

@@ -7,12 +7,13 @@ import { useCover } from "../../lib/cover";
 import { useGallery } from "../../lib/gallery";
 import { usePlugins } from "../../lib/plugins";
 import { findClip, isCaptionTrack, isFreeze, mainCuts, useEditor } from "../../lib/store";
-import { formatDuration, formatTime } from "../../lib/time";
+import { formatTime } from "../../lib/time";
 import { graphicInputs, graphicName } from "../../lib/graphics";
 import { shapeName } from "../../lib/shapes";
 import { isRecordedVoiceover } from "../../lib/voiceover";
 import type { Asset, Clip } from "../../lib/types";
 import { CoverInspector } from "../cover/CoverInspector";
+import { resolutionName } from "../QualityChip";
 import { TransitionSettings } from "../panel/TransitionsTab";
 import { AiLock, TabBar, TabPanel } from "../ui";
 import { AnimationSection } from "./AnimationSection";
@@ -34,12 +35,12 @@ import { ShapeStyleSection } from "./ShapeStyleSection";
 import { TextSection } from "./TextSection";
 import { TransformSection } from "./TransformSection";
 
-type TabId = "video" | "adjust" | "speed" | "animation" | "audio" | "text" | "shape" | "graphic" | "transform";
+type TabId = "video" | "color" | "speed" | "animation" | "audio" | "text" | "shape" | "graphic" | "transform";
 type Kind = "video" | "image" | "audio" | "text" | "caption" | "adjustment" | "shape" | "graphic";
 
 function tabsFor(kind: Kind, hasSound: boolean, freeze: boolean, inputs: boolean): { id: TabId; label: string }[] {
   if (kind === "audio") return [{ id: "audio", label: "Audio" }];
-  if (kind === "adjustment") return [{ id: "adjust", label: "Adjust" }];
+  if (kind === "adjustment") return [{ id: "color", label: "Color" }];
   if (kind === "graphic") return [...(inputs ? [{ id: "graphic" as const, label: "Graphic" }] : []), { id: "transform", label: "Transform" }];
   if (kind === "text" || kind === "caption" || kind === "shape")
     return [
@@ -47,17 +48,19 @@ function tabsFor(kind: Kind, hasSound: boolean, freeze: boolean, inputs: boolean
       { id: "animation", label: "Animation" },
       { id: "transform", label: "Transform" },
     ];
-  const tabs: { id: TabId; label: string }[] = [
-    { id: "video", label: kind === "image" ? "Image" : "Video" },
-    { id: "adjust", label: "Adjust" },
+  if (kind === "image") return [{ id: "video", label: "Image" }, { id: "color", label: "Color" }];
+  return [
+    { id: "video", label: "Video" },
+    ...(hasSound && !freeze ? [{ id: "audio" as const, label: "Audio" }] : []),
+    ...(freeze ? [] : [{ id: "speed" as const, label: "Speed" }]),
+    { id: "color", label: "Color" },
   ];
-  if (kind === "video" && !freeze) tabs.push({ id: "speed", label: "Speed" });
-  tabs.push({ id: "animation", label: "Animation" });
-  if (hasSound && !freeze) tabs.push({ id: "audio", label: "Audio" });
-  return tabs;
 }
 
 const KIND_ICON = { video: Film, image: ImageIcon, audio: AudioLines, text: Type, caption: Captions, adjustment: SlidersHorizontal, shape: Shapes, graphic: Layers };
+const KIND_NAME = { video: "Video", image: "Image", audio: "Audio", text: "Title", caption: "Caption", adjustment: "Adjustment layer", shape: "Shape", graphic: "Graphic" };
+
+const rate = (fps: number) => `${Math.round(fps * 100) / 100} fps`;
 
 type Chosen = Partial<Record<Kind, TabId>>;
 // Outside the inspector, which the AI panel replaces while it is open in its place.
@@ -73,18 +76,22 @@ function ClipInspector({ clip, kind, asset, music, chosen, onChoose }: { clip: C
   const inputs = c.type === "graphic" ? graphicInputs(c) : [];
   const tabs = tabsFor(kind, hasSound, freeze, inputs.length > 0);
   const tab = tabs.find((t) => t.id === chosen[kind])?.id ?? tabs[0].id;
-  const title = kind === "caption" ? "Caption" : kind === "text" ? "Text" : kind === "adjustment" ? "Adjustment layer" : c.type === "shape" ? shapeName(c.kind) : c.type === "graphic" ? graphicName(c.scene) : (asset?.name ?? "Missing media");
+  const words = c.type === "text" ? c.text.trim().split("\n")[0].trim() : "";
+  const title = words || (kind === "text" || kind === "caption" || kind === "adjustment" ? KIND_NAME[kind] : c.type === "shape" ? shapeName(c.kind) : c.type === "graphic" ? graphicName(c.scene) : (asset?.name ?? "Missing media"));
   // A YouTube video's hidden footage stays hidden: until the clip reaches into it, times count within the part.
   const part = asset?.part;
   const within = !!part && c.type === "media" && c.sourceInUs >= part.startUs && c.sourceInUs + clip.durationUs * c.speed <= part.endUs + 1000;
   const [origin, length] = within && part ? [part.startUs, part.endUs - part.startUs] : [0, asset?.durationUs ?? 0];
-  const detail =
-    formatDuration(clip.durationUs) +
-    (asset && asset.kind !== "image" && c.type === "media"
+  const source =
+    asset && asset.kind !== "image" && c.type === "media"
       ? c.reverse
-        ? ` · backwards from ${c.sourceInUs + clip.durationUs * c.speed - origin >= length - 1000 ? "the end" : formatDuration(c.sourceInUs + clip.durationUs * c.speed - origin)} of ${formatDuration(length)}`
-        : ` · ${freeze ? "freeze frame at" : "from"} ${formatDuration(c.sourceInUs - origin)} of ${formatDuration(length)}`
-      : "");
+        ? `backwards from ${c.sourceInUs + clip.durationUs * c.speed - origin >= length - 1000 ? "the end" : formatTime(c.sourceInUs + clip.durationUs * c.speed - origin)} of ${formatTime(length)}`
+        : `${freeze ? "freeze frame at" : "from"} ${formatTime(c.sourceInUs - origin)} of ${formatTime(length)}`
+      : null;
+  const picture = asset && asset.kind !== "audio" && asset.width > 0 ? (asset.kind === "video" ? resolutionName(Math.min(asset.width, asset.height)) : `${asset.width} × ${asset.height}`) : null;
+  const format = [picture, asset?.kind === "video" && asset.fps > 0 && rate(asset.fps)];
+  const unusual = c.type === "media" && (c.reverse || freeze);
+  const detail = [KIND_NAME[kind] !== title && KIND_NAME[kind], formatTime(clip.durationUs), ...(unusual ? [source, ...format] : [...format, source])].filter(Boolean).join(" · ");
 
   return (
     <>
@@ -101,12 +108,13 @@ function ClipInspector({ clip, kind, asset, music, chosen, onChoose }: { clip: C
               <BackgroundSection clips={[clip]} fold />
               {asset?.kind === "video" && <EyeContactSection clips={[clip]} fold />}
               <MotionSection clip={clip} />
+              <AnimationSection clip={clip} fold />
             </>
           )}
           {tab === "text" && c.type === "text" && <TextSection clip={clip} text={c.text} style={c.style} caption={kind === "caption"} />}
           {tab === "shape" && c.type === "shape" && <ShapeStyleSection clip={clip} content={c} />}
           {tab === "graphic" && <GraphicSection clipId={clip.id} inputs={inputs} />}
-          {tab === "adjust" && (c.type === "media" || c.type === "adjustment") && (
+          {tab === "color" && (c.type === "media" || c.type === "adjustment") && (
             <>
               <ColorSection clip={clip} content={c} />
               <AdjustSection clip={clip} content={c} />

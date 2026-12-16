@@ -85,7 +85,7 @@ def log_lut(r):
     r.seek(middle)
     r.focus_clip(clip['id'])
     wait(lambda: r.s.run(TAB, '[role=tablist][aria-label=Library]', 'Filters'), 5)
-    wait(lambda: r.s.run(TAB, 'aside[aria-label=Inspector]', 'Adjust'), 5)
+    wait(lambda: r.s.run(TAB, 'aside[aria-label=Inspector]', 'Color'), 5)
     content = lambda: r.s.run(CLIP, clip['id'])
     time.sleep(2)
     rect = preview_rect(r)

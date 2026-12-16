@@ -147,7 +147,7 @@ export function BeatsSection({ clip, asset }: { clip: Clip; asset: Asset }) {
     section.current?.scrollIntoView({ block: "start" });
     if (!ready) return;
     const row = section.current?.querySelector<HTMLElement>("[data-rhythm][aria-pressed=true]") ?? section.current?.querySelector<HTMLElement>("[data-rhythm]");
-    // Only when the focus went nowhere else meanwhile, as when Project status's button left with the selection.
+    // Only when the focus went nowhere else meanwhile, as when Cut to beat in Tools left with the selection.
     const focus = document.activeElement;
     if (!focus || focus === document.body || section.current?.closest("aside")?.contains(focus)) row?.focus({ preventScroll: true });
     // In the smallest window the section is taller than the inspector: the Cut row stays in view, the header may not.
