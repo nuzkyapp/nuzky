@@ -5,7 +5,7 @@ import { COVER_FORMATS, openCover, thumbnailOf } from "../../lib/cover";
 import { CAPTION_STYLES, canvasUnit, formatLabel, isLook } from "../../lib/presets";
 import { useSounds } from "../../lib/sounds";
 import { speechBlocker, useTranscriptView } from "../../lib/speech";
-import { isCaptionTrack, mainClips, projectDuration, useEditor, type PanelTab } from "../../lib/store";
+import { isCaptionTrack, mainClips, openLibrary, projectDuration, useEditor, type PanelTab } from "../../lib/store";
 import { formatLength } from "../../lib/time";
 import { isRecordedVoiceover } from "../../lib/voiceover";
 import type { Clip, Project, TranscriptView } from "../../lib/types";
@@ -40,7 +40,7 @@ function focusWhenShown(selector: string) {
 
 /** Each control exists once: a step opens the library tab that has it and focuses it there. */
 function reach(tab: PanelTab, selector = `#${tabIds("library", tab).tab}`) {
-  useEditor.setState({ panelTab: tab });
+  openLibrary(tab);
   focusWhenShown(selector);
 }
 

@@ -3,8 +3,10 @@ import { create } from "zustand";
 import { followPointer } from "../../lib/drag";
 import { DOCK_DEFAULT, DOCK_LABELS, DOCK_MIN, clampFloat, clampWidth, dockMax, useDock, type DockMode, type Rect } from "../../lib/dock";
 import { PANE_MIN, setPane } from "../../lib/layout";
+import { useReels } from "../../lib/reels";
+import { Inspector } from "../inspector/Inspector";
 import { Splitter } from "../ui";
-import { AiPanel } from "./AiPanel";
+import { AiPanel, SharedColumnHeader } from "./AiPanel";
 
 const TOP_BAR = 48;
 const GAP = 6;
@@ -60,7 +62,7 @@ export function startMove(e: React.PointerEvent, panel: HTMLElement, onClick?: (
       : {};
   // Only what the drag set is taken back, so a left or top React wrote meanwhile stays.
   const cleared = Object.fromEntries([...Object.keys(lift), "transform", "cursor"].map((k) => [k, ""]));
-  // Taken before the panel moves: in the inspector's place the panel itself is the slot.
+  // Taken before the panel moves: sharing the inspector's column, the panel's own column is the slot.
   const slot = document.querySelector<HTMLElement>("[data-dock-slot=inspector]")?.getBoundingClientRect();
   let moved = false;
   const end = () => {
@@ -119,14 +121,9 @@ export function DockDragLayer() {
   );
 }
 
-/**
- * A full-height column at the left or right edge, beside the whole editor. In the inspector's place
- * it is the right column as wide as the inspector, which it replaces, and resizing it resizes the
- * inspector; `inspectorMax` is then the most the inspector may take.
- */
-export function DockedAiPanel({ side, width, inspectorMax }: { side: "left" | "right"; width: number; inspectorMax?: number }) {
+/** A full-height column at the left or right edge, beside the whole editor. */
+export function DockedAiPanel({ side, width }: { side: "left" | "right"; width: number }) {
   const panel = useRef<HTMLElement>(null);
-  const inspector = inspectorMax !== undefined;
   return (
     <div className={`relative flex shrink-0 flex-col pb-1.5 ${side === "right" ? "pr-1.5" : "pl-1.5"}`} style={{ width: width + GAP }}>
       {/* Shows the column's place while the panel is lifted out of it. */}
@@ -138,11 +135,47 @@ export function DockedAiPanel({ side, width, inspectorMax }: { side: "left" | "r
         axis="x"
         grow={side === "right" ? -1 : 1}
         size={width}
-        min={inspector ? PANE_MIN.inspector : DOCK_MIN}
-        max={inspector ? inspectorMax : (dockMax(window.innerWidth) ?? DOCK_MIN)}
-        onResize={(w) => (inspector ? setPane("inspector", w) : useDock.setState({ width: w }))}
-        onReset={() => (inspector ? setPane("inspector", null) : useDock.setState({ width: DOCK_DEFAULT }))}
+        min={DOCK_MIN}
+        max={dockMax(window.innerWidth) ?? DOCK_MIN}
+        onResize={(w) => useDock.setState({ width: w })}
+        onReset={() => useDock.setState({ width: DOCK_DEFAULT })}
         className={`absolute bottom-1.5 top-0 ${side === "right" ? "-left-2" : "-right-2"}`}
+      />
+    </div>
+  );
+}
+
+/**
+ * The right column the AI shares with the inspector, as wide as the inspector, which resizing it resizes: a switch in its
+ * header shows the conversation or the inspector. Reels hide the inspector, so there it shows the conversation alone.
+ */
+export function SharedColumn({ width, max }: { width: number; max: number }) {
+  const panel = useRef<HTMLElement>(null);
+  const column = useDock((s) => s.column);
+  const reels = useReels((s) => s.open);
+  return (
+    <div data-dock-slot="inspector" className="relative flex shrink-0 flex-col pr-1.5 pb-1.5" style={{ width: width + GAP }}>
+      <div aria-hidden className="pane absolute top-0 right-1.5 bottom-1.5 left-0" />
+      {column === "inspector" && !reels ? (
+        <section ref={panel} className="pane relative flex min-h-0 flex-1 flex-col overflow-hidden">
+          <SharedColumnHeader panel={panel} />
+          <div className="flex min-h-0 flex-1 [&>aside]:min-h-0 [&>aside]:flex-1 [&>aside]:rounded-none [&>aside]:bg-transparent [&>aside]:outline-0">
+            <Inspector width={width} />
+          </div>
+        </section>
+      ) : (
+        <AiPanel panelRef={panel} shared={!reels} className="relative min-h-0 flex-1" />
+      )}
+      <Splitter
+        what="AI panel"
+        axis="x"
+        grow={-1}
+        size={width}
+        min={PANE_MIN.inspector}
+        max={max}
+        onResize={(w) => setPane("inspector", w)}
+        onReset={() => setPane("inspector", null)}
+        className="absolute top-0 bottom-1.5 -left-2"
       />
     </div>
   );

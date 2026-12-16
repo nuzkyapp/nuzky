@@ -4,7 +4,7 @@ import { create } from "zustand";
 import { send, sendBlocked, useAgent } from "./agent";
 import { api, errorText, plainError } from "./api";
 import { useDock } from "./dock";
-import { PLUGIN_RUN, aiLocked, enqueue, stopAiRun, undoAction, useEditor, type Toast } from "./store";
+import { PLUGIN_RUN, aiLocked, enqueue, openLibrary, stopAiRun, undoAction, useEditor, type Toast } from "./store";
 import builtInDefs from "../../assets/effects/effects.json";
 import type { Project, Snapshot } from "./types";
 
@@ -422,7 +422,10 @@ useEditor.subscribe((s, prev) => {
 /** Shows the plugin in the inspector, from the Plugins tab or the launcher. */
 export function openPlugin(id: string | null) {
   usePlugins.setState({ open: id, preview: null });
-  if (id) useEditor.setState({ panelTab: "plugins", cut: null });
+  if (id) {
+    useEditor.setState({ cut: null });
+    openLibrary("plugins");
+  }
 }
 
 /** Where a plugin's effects are added. */

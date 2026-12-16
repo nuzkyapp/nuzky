@@ -63,7 +63,7 @@ import { useSource } from "./source";
 import { openSettings } from "./settings";
 import { useSounds } from "./sounds";
 import { useStickers } from "./stickers";
-import { AI_EDITING, READ_ONLY, freezeBlocker, mainCuts, nothingCopied, pasteAttributesBlocker, projectDuration, splitBlocker, useEditor, type PanelTab } from "./store";
+import { AI_EDITING, READ_ONLY, freezeBlocker, mainCuts, nothingCopied, openLibrary, pasteAttributesBlocker, projectDuration, splitBlocker, useEditor, type PanelTab } from "./store";
 import { useVoiceover } from "./voiceover";
 import { hasNotes, openWhatsNew, useWhatsNew } from "./whatsNew";
 import { openYoutube } from "./youtube";
@@ -197,7 +197,7 @@ function tab(id: string, label: string, panelTab: PanelTab, icon: LucideIcon, te
     terms,
     why: libraryWhy,
     run: () => {
-      useEditor.setState({ panelTab });
+      openLibrary(panelTab);
       open?.();
       focusWhenShown(control ?? tabButton, tabButton);
     },

@@ -3,7 +3,7 @@ import { AlertTriangle, Check, ExternalLink } from "lucide-react";
 import { api, errorText, plainError } from "../../../lib/api";
 import { pickOneVideo } from "../../../lib/library";
 import { useSetup } from "../../../lib/setup";
-import { useEditor } from "../../../lib/store";
+import { openLibrary } from "../../../lib/store";
 import { BrowserFailed, openWebPage } from "../../WebPage";
 import type { AgentKind, AgentStatus } from "../../../lib/types";
 import { Button } from "../../ui";
@@ -272,7 +272,7 @@ function WithoutAi({ onAgents }: { onAgents: () => void }) {
   }, []);
   const openVideo = () =>
     void pickOneVideo(() => {
-      useEditor.setState({ panelTab: "transcript" });
+      openLibrary("transcript");
       useSetup.getState().closeSetup();
     });
   return (
