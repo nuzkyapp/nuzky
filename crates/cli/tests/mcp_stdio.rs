@@ -6117,8 +6117,8 @@ fn a_plugin_effect_is_saved_checked_and_put_on_a_clip_over_stdio() {
 fn agents_use_nuzkys_own_effects_more_transitions_and_keyframe_curves_over_stdio() {
     let mut c = Client::start(true, None, Some(None));
     let tools = c.rpc("tools/list", json!({}));
-    let schema =
-        tools["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == "apply_edits").unwrap().to_string();
+    let apply = tools["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == "apply_edits").unwrap();
+    let schema = apply["inputSchema"]["properties"]["edits"]["description"].as_str().unwrap();
     for name in
         ["\"easeIn\"", "\"easeOut\"", "\"spin\"", "\"wipeDown\"", "\"zoomOut\"", "\"crossZoom\"", "\"whipRight\""]
     {
@@ -6278,7 +6278,11 @@ fn agents_read_when_where_frames_quiet_and_hum_of_a_clip_over_stdio() {
     assert_eq!(voice["pause"], false, "{voice}");
     let both = c.call("quiet_point", json!({"times_us": [1_150_000, 2_200_000], "within_us": 100_000}));
     let alone = c.call("quiet_point", json!({"time_us": 1_150_000, "within_us": 100_000}));
-    assert_eq!(both["points"], json!([alone, voice]));
+    let answer = |mut one: Value| {
+        one.as_object_mut().unwrap().retain(|key, _| key != "revision" && key != "session_epoch");
+        one
+    };
+    assert_eq!(both["points"], json!([answer(alone), answer(voice)]));
     assert!(c.error("quiet_point", json!({})).contains("INVALID_ARGUMENTS"));
 
     // Mains hum at 50 Hz with its harmonics and the whine, in the file's own sound.
