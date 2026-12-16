@@ -30,7 +30,7 @@ export interface AssetDrag {
   y: number;
 }
 
-export type PanelTab = "media" | "audio" | "text" | "captions" | "transcript" | "transitions" | "filters" | "plugins";
+export type PanelTab = "media" | "audio" | "text" | "captions" | "transcript" | "transitions" | "filters" | "plugins" | "tools";
 
 interface EditorState {
   snap: Snapshot | null;
