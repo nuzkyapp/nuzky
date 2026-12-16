@@ -5,6 +5,7 @@ import {
   Blend,
   Captions,
   ChevronLeft,
+  Compass,
   Columns2,
   ChevronRight,
   ChevronsLeft,
@@ -14,10 +15,15 @@ import {
   Copy,
   Download,
   Film,
+  Folder,
+  FolderInput,
+  FolderOpen,
+  GalleryVerticalEnd,
   History,
   Image,
   Keyboard,
   Link2,
+  ListChecks,
   Maximize,
   Mic,
   Music,
@@ -28,7 +34,9 @@ import {
   PanelRightClose,
   Play,
   Puzzle,
+  QrCode,
   RectangleHorizontal,
+  RectangleVertical,
   Redo2,
   RotateCwSquare,
   ScreenShare,
@@ -41,6 +49,7 @@ import {
   SkipForward,
   SlidersHorizontal,
   Snowflake,
+  Square,
   Sparkles,
   SquareSplitHorizontal,
   Trash2,
@@ -51,38 +60,73 @@ import {
   VolumeX,
   ZoomIn,
   ZoomOut,
+  WandSparkles,
   type LucideIcon,
 } from "lucide-react";
 import { RESTS_IN_COVER, RESTS_IN_FULL, WORKS_IN_REELS, runAction } from "./actions";
+import { addDraftFolder } from "./capcut";
 import { openCover, useCover } from "./cover";
 import { ACTIONS, type ActionId } from "./keys";
-import { fold } from "./library";
+import { fold, newProject, openProjectFile, pickOneVideo, pickVideosForNewProject, showHome, useLibrary } from "./library";
+import { ANIMATIONS, DEFAULT_ANIMATION_US, FORMATS, TRANSITIONS } from "./presets";
 import { usePreview } from "./preview";
-import { useReels } from "./reels";
+import { offersReels, openReelsToFind, useReels } from "./reels";
+import { openSharing } from "./remote";
 import { useSource } from "./source";
 import { openSettings } from "./settings";
+import { useSetup } from "./setup";
 import { useSounds } from "./sounds";
 import { useStickers } from "./stickers";
-import { AI_EDITING, READ_ONLY, freezeBlocker, mainCuts, nothingCopied, openLibrary, pasteAttributesBlocker, projectDuration, rotateBlocker, rotateSelection, splitBlocker, useEditor, type PanelTab } from "./store";
+import { openStyle } from "./style";
+import {
+  AI_EDITING,
+  READ_ONLY,
+  addTransition,
+  findClip,
+  freezeBlocker,
+  mainCuts,
+  nothingCopied,
+  openLibrary,
+  pasteAttributesBlocker,
+  projectDuration,
+  rotateBlocker,
+  rotateSelection,
+  splitBlocker,
+  transitionTarget,
+  useEditor,
+  type PanelTab,
+} from "./store";
+import { trySample } from "./tour";
+import type { AnimationKind, Clip, Project } from "./types";
 import { useVoiceover } from "./voiceover";
 import { hasNotes, openWhatsNew, useWhatsNew } from "./whatsNew";
 import { openYoutube } from "./youtube";
 
-/** An editor action the launcher finds by name: it runs, or the keyboard goes to the control that does it. */
+/** Where a command lives, as the palette groups them: the one home each feature has, then Nuzky itself. */
+export const SECTIONS = ["Tools", "Selected clip", "Add", "Timeline", "Preview", "Deliver", "App"] as const;
+export type Section = (typeof SECTIONS)[number];
+
+/** Something the palette finds by name: it runs, or the keyboard goes to the control that does it. */
 export type Command = {
   id: string;
   label: string;
-  /** Its group or where it lives, shown under the name. */
-  group: string;
+  section: Section;
+  /** A few words after the name: where it lives or what it does. */
+  detail: string;
   icon: LucideIcon;
   /** More words it is found by, in English and Czech. */
   terms: string;
   /** The editor's key action, whose keys the row shows. */
   key?: ActionId;
+  /** It also works over the home screen; the others need the editor. */
+  home?: boolean;
   /** Why it cannot run now, or null. */
   why: () => string | null;
   run: () => void;
 };
+
+/** The one-click edits of the whole video in the rail's Tools, first in the palette under Tools. */
+export const TOOL_COMMANDS: Command[] = [];
 
 const FULL = "Leave the full screen preview first.";
 const sentence = (text: string) => `${text[0].toUpperCase()}${text.slice(1)}.`;
@@ -135,38 +179,40 @@ function whyNot(action: ActionId): string | null {
   return null;
 }
 
-/** Each key's action with where its button lives, its icon, the words it is found by, and a name of its own where the key's is too short to tell. */
-const KEYED: Partial<Record<ActionId, { group: string; icon: LucideIcon; terms: string; label?: string }>> = {
-  playPause: { group: "Preview", icon: Play, terms: "start stop přehrát pustit zastavit pauza" },
-  framePrev: { group: "Preview", icon: ChevronLeft, terms: "step back předchozí snímek políčko zpět" },
-  frameNext: { group: "Preview", icon: ChevronRight, terms: "step forward další snímek políčko dopředu" },
-  secondBack: { group: "Preview", icon: ChevronsLeft, terms: "rewind zpět sekunda přetočit" },
-  secondForward: { group: "Preview", icon: ChevronsRight, terms: "dopředu sekunda přetočit" },
-  cutPrev: { group: "Timeline", icon: SkipBack, terms: "edge clip předchozí střih hrana klip" },
-  cutNext: { group: "Timeline", icon: SkipForward, terms: "edge clip další střih hrana klip" },
-  goStart: { group: "Preview", icon: ArrowLeftToLine, terms: "beginning playhead na začátek" },
-  goEnd: { group: "Preview", icon: ArrowRightToLine, terms: "playhead na konec" },
-  mute: { group: "Preview", icon: VolumeX, terms: "sound volume unmute ztlumit zvuk hlasitost" },
-  fullScreen: { group: "Preview", icon: Maximize, terms: "fullscreen celá obrazovka přes celou obrazovku" },
-  previewWindow: { group: "Preview", icon: ScreenShare, terms: "second screen monitor display external pop out detach separate druhý monitor obrazovka samostatné vlastní okno náhled" },
-  split: { group: "Timeline", icon: Scissors, terms: "cut razor blade rozdělit rozstřihnout střih nůžky" },
-  deleteLeft: { group: "Timeline", icon: PanelLeftClose, terms: "trim start smazat vlevo oříznout začátek ustřihnout" },
-  deleteRight: { group: "Timeline", icon: PanelRightClose, terms: "trim end smazat vpravo oříznout konec ustřihnout" },
-  freeze: { group: "Timeline", icon: Snowflake, terms: "still hold zmrazit snímek zastavit obraz" },
-  addTransition: { group: "Timeline", icon: Blend, terms: "dissolve fade cut přechod prolínačka střih" },
-  delete: { group: "Timeline", icon: Trash2, terms: "remove clip smazat odstranit vymazat klip" },
-  duplicate: { group: "Timeline", icon: Copy, terms: "copy clip duplikovat zdvojit klip" },
-  copy: { group: "Clip menu", icon: ClipboardCopy, terms: "kopírovat zkopírovat klipy", label: "Copy clips" },
-  cut: { group: "Clip menu", icon: ScissorsLineDashed, terms: "vyjmout klipy", label: "Cut clips" },
-  paste: { group: "Clip menu", icon: ClipboardPaste, terms: "vložit klipy", label: "Paste clips" },
-  pasteAttributes: { group: "Clip menu", icon: Paintbrush, terms: "style look vložit vlastnosti styl vzhled" },
-  undo: { group: "Timeline", icon: Undo2, terms: "back zpět vrátit krok" },
-  redo: { group: "Timeline", icon: Redo2, terms: "znovu opakovat krok" },
-  zoomIn: { group: "Timeline", icon: ZoomIn, terms: "přiblížit časovou osu zvětšit" },
-  zoomOut: { group: "Timeline", icon: ZoomOut, terms: "oddálit časovou osu zmenšit" },
-  import: { group: "Media tab", icon: Upload, terms: "add files video photo importovat přidat soubory média video fotky" },
-  export: { group: "Top bar", icon: Download, terms: "render save video exportovat uložit vyrenderovat" },
-  aiPanel: { group: "Top bar", icon: Sparkles, terms: "agent chat claude codex chatgpt umělá inteligence asistent" },
+type Keyed = { section: Section; detail: string; icon: LucideIcon; terms: string; label?: string };
+
+/** Each key's action with its section, where its button lives, its icon, the words it is found by, and a name of its own where the key's is too short to tell. */
+const KEYED: Partial<Record<ActionId, Keyed>> = {
+  playPause: { section: "Preview", detail: "Preview", icon: Play, terms: "start stop přehrát pustit zastavit pauza" },
+  framePrev: { section: "Preview", detail: "Playhead", icon: ChevronLeft, terms: "step back předchozí snímek políčko zpět" },
+  frameNext: { section: "Preview", detail: "Playhead", icon: ChevronRight, terms: "step forward další snímek políčko dopředu" },
+  secondBack: { section: "Preview", detail: "Playhead", icon: ChevronsLeft, terms: "rewind zpět sekunda přetočit" },
+  secondForward: { section: "Preview", detail: "Playhead", icon: ChevronsRight, terms: "dopředu sekunda přetočit" },
+  cutPrev: { section: "Timeline", detail: "Playhead", icon: SkipBack, terms: "edge clip předchozí střih hrana klip" },
+  cutNext: { section: "Timeline", detail: "Playhead", icon: SkipForward, terms: "edge clip další střih hrana klip" },
+  goStart: { section: "Preview", detail: "Playhead", icon: ArrowLeftToLine, terms: "beginning playhead na začátek" },
+  goEnd: { section: "Preview", detail: "Playhead", icon: ArrowRightToLine, terms: "playhead na konec" },
+  mute: { section: "Preview", detail: "Preview", icon: VolumeX, terms: "sound volume unmute ztlumit zvuk hlasitost" },
+  fullScreen: { section: "Preview", detail: "Preview", icon: Maximize, terms: "fullscreen celá obrazovka přes celou obrazovku" },
+  previewWindow: { section: "Preview", detail: "Preview", icon: ScreenShare, terms: "second screen monitor display external pop out detach separate druhý monitor obrazovka samostatné vlastní okno náhled" },
+  split: { section: "Timeline", detail: "Timeline", icon: Scissors, terms: "cut razor blade rozdělit rozstřihnout střih nůžky" },
+  deleteLeft: { section: "Timeline", detail: "Timeline", icon: PanelLeftClose, terms: "trim start delete left smazat vlevo oříznout začátek ustřihnout" },
+  deleteRight: { section: "Timeline", detail: "Timeline", icon: PanelRightClose, terms: "trim end delete right smazat vpravo oříznout konec ustřihnout" },
+  freeze: { section: "Timeline", detail: "Timeline", icon: Snowflake, terms: "still hold zmrazit snímek zastavit obraz" },
+  addTransition: { section: "Timeline", detail: "Timeline", icon: Blend, terms: "dissolve fade cut přechod prolínačka střih" },
+  delete: { section: "Timeline", detail: "Timeline", icon: Trash2, terms: "remove clip smazat odstranit vymazat klip" },
+  duplicate: { section: "Timeline", detail: "Timeline", icon: Copy, terms: "copy clip duplikovat zdvojit klip" },
+  copy: { section: "Selected clip", detail: "Clip menu", icon: ClipboardCopy, terms: "kopírovat zkopírovat klipy", label: "Copy clips" },
+  cut: { section: "Selected clip", detail: "Clip menu", icon: ScissorsLineDashed, terms: "vyjmout klipy", label: "Cut clips" },
+  paste: { section: "Selected clip", detail: "Clip menu", icon: ClipboardPaste, terms: "vložit klipy", label: "Paste clips" },
+  pasteAttributes: { section: "Selected clip", detail: "Clip menu", icon: Paintbrush, terms: "style look vložit vlastnosti styl vzhled" },
+  undo: { section: "Timeline", detail: "Timeline", icon: Undo2, terms: "back zpět vrátit krok" },
+  redo: { section: "Timeline", detail: "Timeline", icon: Redo2, terms: "znovu opakovat krok" },
+  zoomIn: { section: "Timeline", detail: "View", icon: ZoomIn, terms: "přiblížit časovou osu zvětšit", label: "Zoom the timeline in" },
+  zoomOut: { section: "Timeline", detail: "View", icon: ZoomOut, terms: "oddálit časovou osu zmenšit", label: "Zoom the timeline out" },
+  import: { section: "Add", detail: "Media", icon: Upload, terms: "add files video photo importovat přidat soubory média video fotky" },
+  export: { section: "Deliver", detail: "Top bar", icon: Download, terms: "render save video exportovat uložit vyrenderovat" },
+  aiPanel: { section: "App", detail: "Top bar", icon: Sparkles, terms: "agent chat claude codex chatgpt umělá inteligence asistent" },
 };
 
 /** Waits for what `selector` names to show, as a tab draws it, then moves the keyboard to it. */
@@ -189,10 +235,12 @@ function libraryWhy(): string | null {
 /** A tab of the library, with the keyboard on the control that does the action, else on the tab. */
 function tab(id: string, label: string, panelTab: PanelTab, icon: LucideIcon, terms: string, control?: string, open?: () => void): Command {
   const tabButton = `[role=tab][data-tab="${panelTab}"]`;
+  const name = `${panelTab[0].toUpperCase()}${panelTab.slice(1)}`;
   return {
     id,
     label,
-    group: `${panelTab[0].toUpperCase()}${panelTab.slice(1)} tab`,
+    section: "Add",
+    detail: name === label ? "Library" : name,
     icon,
     terms,
     why: libraryWhy,
@@ -227,11 +275,12 @@ function controlWhy(selector: string): string | null {
 }
 
 /** A button on screen, pressed as a click would, with the keyboard left on it. */
-function button(id: string, label: string, group: string, icon: LucideIcon, terms: string, selector: string): Command {
+function button(id: string, label: string, section: Section, detail: string, icon: LucideIcon, terms: string, selector: string): Command {
   return {
     id,
     label,
-    group,
+    section,
+    detail,
     icon,
     terms,
     why: () => controlWhy(selector),
@@ -244,8 +293,8 @@ function button(id: string, label: string, group: string, icon: LucideIcon, term
 }
 
 
-/** Every action the launcher offers, the most used first, as ties keep this order. */
-export const COMMANDS: Command[] = [
+/** Every action the palette offers, the most used first, as ties keep this order. */
+const COMMANDS: Command[] = [
   ...ACTIONS.filter((a) => KEYED[a.id]).map(
     (a): Command => ({ id: a.id, label: a.label, ...KEYED[a.id]!, key: a.id, why: () => whyNot(a.id), run: () => runAction(a.id) }),
   ),
@@ -261,7 +310,8 @@ export const COMMANDS: Command[] = [
   {
     id: "splitScreen",
     label: "Split screen",
-    group: "Inspector",
+    section: "Selected clip",
+    detail: "Inspector",
     icon: Columns2,
     terms: "side by side picture in picture pip layout collage rozdělená obrazovka vedle sebe pod sebou obraz v obraze koláž rozložení",
     why: () => {
@@ -274,11 +324,12 @@ export const COMMANDS: Command[] = [
   },
   tab("plugins", "Plugins", "plugins", Puzzle, "plugin rozšíření doplňky", undefined),
   tab("media", "Media", "media", Film, "library files média knihovna soubory", undefined),
-  button("detach", "Detach audio", "Timeline", Unlink, "separate sound oddělit zvuk odpojit", "[data-detach-audio]"),
+  button("detach", "Detach audio", "Selected clip", "Timeline", Unlink, "separate sound oddělit zvuk odpojit", "[data-detach-audio]"),
   {
     id: "rotate",
     label: "Rotate 90°",
-    group: "Clip menu",
+    section: "Selected clip",
+    detail: "Clip menu",
     icon: RotateCwSquare,
     terms: "turn otočit natočit",
     why: () => {
@@ -295,18 +346,19 @@ export const COMMANDS: Command[] = [
     run: () => void rotateSelection(),
   },
   {
-    ...button("voiceover", "Record voiceover", "Timeline", Mic, "microphone narration nahrát komentář mikrofon hlas", "[data-voiceover-button]"),
+    ...button("voiceover", "Record voiceover", "Add", "Timeline", Mic, "microphone narration nahrát komentář mikrofon hlas", "[data-voiceover-button]"),
     // Its button closes the voiceover while it is open.
     why: () => (useVoiceover.getState().phase !== "closed" ? "The voiceover is open." : controlWhy("[data-voiceover-button]")),
   },
-  button("compare", "Compare before and after", "Preview", SquareSplitHorizontal, "original colour porovnat před po originál barvy", "[data-compare]"),
-  button("ratio", "Ratio", "Preview", RectangleHorizontal, "format aspect vertical 9:16 16:9 formát poměr stran na výšku na šířku", "[data-ratio]"),
-  button("quality", "Resolution and frame rate", "Top bar", SlidersHorizontal, "quality fps 1080p 4k kvalita rozlišení snímková frekvence", "[data-quality]"),
-  button("versions", "Versions", "Top bar", History, "history restore verze historie obnovit", "[data-versions]"),
+  button("compare", "Compare before and after", "Preview", "Preview", SquareSplitHorizontal, "original colour porovnat před po originál barvy", "[data-compare]"),
+  button("ratio", "Ratio", "Preview", "Preview", RectangleHorizontal, "format aspect vertical 9:16 16:9 formát poměr stran na výšku na šířku", "[data-ratio]"),
+  button("quality", "Resolution and frame rate", "Deliver", "Top bar", SlidersHorizontal, "quality fps 1080p 4k kvalita rozlišení snímková frekvence", "[data-quality]"),
+  button("versions", "Versions", "App", "Top bar", History, "history restore verze historie obnovit", "[data-versions]"),
   {
     id: "cover",
     label: "Make a cover",
-    group: "Main track",
+    section: "Deliver",
+    detail: "Cover",
     icon: Image,
     terms: "thumbnail obálka náhled titulní obrázek",
     why: () => {
@@ -318,19 +370,173 @@ export const COMMANDS: Command[] = [
     },
     run: () => openCover(),
   },
-  { id: "youtube", label: "Video from YouTube", group: "Media tab", icon: Link2, terms: "download link odkaz stáhnout", why: locked, run: () => openYoutube() },
-  { id: "settings", label: "Settings", group: "Top bar", icon: Settings, terms: "preferences options nastavení předvolby", why: () => null, run: () => openSettings() },
-  { id: "keys", label: "Keyboard shortcuts", group: "Settings", icon: Keyboard, terms: "keys hotkeys klávesové zkratky klávesy", why: () => null, run: () => openSettings("keyboard") },
+  { id: "youtube", label: "Video from YouTube", section: "Add", detail: "Media", icon: Link2, terms: "download link odkaz stáhnout", why: locked, run: () => openYoutube() },
+  {
+    id: "reels",
+    label: "Reels",
+    section: "Deliver",
+    detail: "Short clips of this video",
+    icon: GalleryVerticalEnd,
+    terms: "shorts tiktok moments clips vertical krátká videa momenty",
+    why: () => {
+      const s = useEditor.getState();
+      if (!s.snap) return "Open a project first.";
+      if (useReels.getState().open) return "Reels are open.";
+      if (useCover.getState().open) return "Close the cover editor first.";
+      if (usePreview.getState().full) return FULL;
+      return offersReels(s.snap.project) ? null : "Reels need a video of 3 minutes or more.";
+    },
+    run: openReelsToFind,
+  },
+  {
+    id: "share",
+    label: "Edit from your phone",
+    section: "App",
+    detail: "Or another computer",
+    icon: QrCode,
+    terms: "qr code remote mobile share telefon mobil sdílet",
+    home: true,
+    why: () => (useEditor.getState().snap ? null : "Open a project first."),
+    run: () => void openSharing(),
+  },
+  { id: "settings", label: "Settings", section: "App", detail: "Settings", icon: Settings, terms: "preferences options nastavení předvolby", home: true, why: () => null, run: () => openSettings() },
+  { id: "keys", label: "Keyboard shortcuts", section: "App", detail: "Settings", icon: Keyboard, terms: "keys hotkeys klávesové zkratky klávesy", home: true, why: () => null, run: () => openSettings("keyboard") },
   {
     id: "whatsNew",
     label: "What's new",
-    group: "Settings",
+    section: "App",
+    detail: "Settings",
+    home: true,
     icon: Newspaper,
     terms: "changelog release notes version novinky co je nového verze změny",
     why: () => (hasNotes(useWhatsNew.getState().version) ? null : "This version has no notes."),
     run: openWhatsNew,
   },
 ];
+
+/** What each entry animation does, after its name in the palette. */
+const ANIMATION_DETAIL: Record<AnimationKind, string> = {
+  fade: "fade in",
+  zoomIn: "slowly zoom in",
+  zoomOut: "start close, pull back",
+  slideUp: "slide in from below",
+  slideDown: "slide in from above",
+  slideLeft: "slide in from the right",
+  slideRight: "slide in from the left",
+  pop: "pop in with a bounce",
+  typewriter: "type the text letter by letter",
+};
+
+/** Whether a clip has the Animation tab: a video, a picture, a text or a shape; not sound, adjustment layers or graphics, which move by their scene. */
+function animates(project: Project, clip: Clip): boolean {
+  const c = clip.content;
+  if (c.type === "text" || c.type === "shape") return true;
+  return c.type === "media" && findClip(project, clip.id)?.track.kind !== "audio";
+}
+
+/** Why the selected clips cannot take an entry animation of `kind` now, or null. */
+function animationWhy(kind: AnimationKind, textOnly: boolean): string | null {
+  const s = useEditor.getState();
+  if (!s.snap) return "Open a project first.";
+  if (useCover.getState().open) return "Close the cover editor first.";
+  if (useReels.getState().open) return "Leave reels first.";
+  if (s.snap.readOnly) return READ_ONLY;
+  if (s.aiRun && s.lockShown) return AI_EDITING;
+  const project = s.snap.project;
+  const clips = s.selection.map((id) => findClip(project, id)?.clip).filter((c): c is Clip => !!c);
+  if (!clips.length) return "Select a clip first.";
+  if (!clips.some((c) => animates(project, c))) return "Select a video, picture, text or shape first.";
+  if (textOnly && !clips.some((c) => c.content.type === "text")) return `${ANIMATIONS.find((a) => a.kind === kind)?.label} is for text. Select a text first.`;
+  return null;
+}
+
+/** Each entry animation for the selected clips, at the inspector's length or the clip's, whichever is shorter. */
+const ANIMATION_COMMANDS: Command[] = ANIMATIONS.map((a) => ({
+  id: `animation:${a.kind}`,
+  label: a.label,
+  section: "Selected clip",
+  detail: `Animation · ${ANIMATION_DETAIL[a.kind]}`,
+  icon: WandSparkles,
+  terms: "animation animate in entry intro animace nájezd",
+  why: () => animationWhy(a.kind, !!a.textOnly),
+  run: () => {
+    const s = useEditor.getState();
+    void s.edit((project) =>
+      s.selection.flatMap((id) => {
+        const clip = findClip(project, id)?.clip;
+        if (!clip || !animates(project, clip) || (a.textOnly && clip.content.type !== "text")) return [];
+        const durationUs = Math.min(DEFAULT_ANIMATION_US, Math.max(100_000, Math.floor(clip.durationUs / 100_000) * 100_000));
+        return [{ type: "setAnimation", clipId: id, slot: "in", animation: { kind: a.kind, durationUs } } as const];
+      }),
+    );
+  },
+}));
+
+/** Each transition kind, put on the cut the Transitions tab would name, which then opens. */
+const TRANSITION_COMMANDS: Command[] = TRANSITIONS.map((t) => ({
+  id: `transition:${t.kind}`,
+  label: t.label,
+  section: "Add",
+  detail: "Transitions",
+  icon: Blend,
+  terms: "transition cut přechod střih",
+  why: () => whyNot("addTransition"),
+  run: () => {
+    const s = useEditor.getState();
+    const target = s.snap && transitionTarget(s.snap.project, s.selection, s.cut, s.timeUs);
+    if (target) void addTransition(target.clipId, t.kind);
+  },
+}));
+
+const FORMAT_ICONS: Record<string, LucideIcon> = { "9:16": RectangleVertical, "16:9": RectangleHorizontal, "1:1": Square, "4:5": RectangleVertical };
+
+const goHome = (page: "projects" | "drafts", filter = "all") => {
+  useLibrary.setState({ page, filter, selection: [] });
+  showHome();
+};
+
+/** What the home screen does, found from either screen: starting and opening projects, its pages and each collection. */
+function homeCommands(): Command[] {
+  const ready = () => null;
+  return [
+    ...FORMATS.map((f): Command => ({
+      id: `new:${f.label}`,
+      label: `New ${f.label} project`,
+      section: "App",
+      detail: f.hint,
+      icon: FORMAT_ICONS[f.label] ?? RectangleHorizontal,
+      terms: "empty new project start nový prázdný projekt",
+      home: true,
+      why: ready,
+      run: () => newProject(f.width, f.height),
+    })),
+    { id: "fromVideos", label: "New project from videos…", section: "App", detail: "First video's format", icon: Film, terms: "start import nový projekt z videí", home: true, why: ready, run: () => void pickVideosForNewProject() },
+    { id: "openFile", label: "Open project file…", section: "App", detail: "From anywhere", icon: FolderOpen, terms: "open file otevřít soubor projekt", home: true, why: ready, run: () => void openProjectFile() },
+    { id: "fromDraft", label: "New project from a CapCut draft…", section: "App", detail: "Its cut, captions and zooms", icon: FolderInput, terms: "capcut draft import koncept", home: true, why: ready, run: () => void addDraftFolder() },
+    { id: "reelsFromVideo", label: "Reels from a long video…", section: "App", detail: "AI finds the moments", icon: GalleryVerticalEnd, terms: "shorts tiktok moments new project krátká videa", home: true, why: ready, run: () => void pickOneVideo(openReelsToFind) },
+    { id: "style", label: "Your style", section: "App", detail: "How your videos are cut", icon: Scissors, terms: "style edit md rules styl pravidla", home: true, why: ready, run: openStyle },
+    { id: "drafts", label: "CapCut drafts", section: "App", detail: "Open one as a project", icon: Film, terms: "capcut draft koncepty", home: true, why: ready, run: () => goHome("drafts") },
+    { id: "setup", label: "Get set up", section: "App", detail: "Models, music and your AI", icon: ListChecks, terms: "setup start models download nastavení modely", home: true, why: ready, run: () => useSetup.getState().openSetup() },
+    { id: "tour", label: "Take the tour", section: "App", detail: "On the sample video", icon: Compass, terms: "tour sample help learn prohlídka ukázka", home: true, why: ready, run: trySample },
+    ...useLibrary.getState().collections.map((c): Command => ({
+      id: `collection:${c.id}`,
+      label: c.name,
+      section: "App",
+      detail: "Collection",
+      icon: Folder,
+      terms: "collection folder kolekce složka",
+      home: true,
+      why: ready,
+      run: () => goHome("projects", c.id),
+    })),
+  ];
+}
+
+/** What the palette offers over the editor, or only what works over the home screen, the Tools first. */
+export function paletteCommands(home: boolean): Command[] {
+  const all = [...TOOL_COMMANDS, ...COMMANDS, ...ANIMATION_COMMANDS, ...TRANSITION_COMMANDS, ...homeCommands()];
+  return home ? all.filter((c) => c.home) : all;
+}
 
 const wordsOf = (text: string) => fold(text).split(/[^\p{L}\p{N}]+/u).filter(Boolean);
 
@@ -362,16 +568,16 @@ function wordScore(typed: string, word: string): number {
 export type Found = { command: Command; score: number; /** Every typed word matched without a typo. */ exact: boolean };
 
 /**
- * The commands every typed word matches, best first: by name, group or the words they are found by, ignoring case
+ * The commands every typed word matches, best first: by name, detail or the words they are found by, ignoring case
  * and accents, a part of a word or a word with a typo.
  */
-export function findCommands(query: string, commands = COMMANDS): Found[] {
+export function findCommands(query: string, commands: Command[]): Found[] {
   const typed = wordsOf(query);
   if (typed.length === 0) return [];
   const whole = fold(query.trim());
   return commands
     .flatMap((command) => {
-      const words = wordsOf(`${command.label} ${command.group} ${command.terms}`);
+      const words = wordsOf(`${command.label} ${command.detail} ${command.terms}`);
       const scores = typed.map((t) => Math.max(0, ...words.map((w) => wordScore(t, w))));
       if (scores.some((s) => s === 0)) return [];
       const named = fold(command.label).startsWith(whole) ? 3 : 0;

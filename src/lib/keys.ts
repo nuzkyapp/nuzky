@@ -38,7 +38,7 @@ export const ACTIONS = [
   { id: "import", group: "App", label: "Import media" },
   { id: "export", group: "App", label: "Export" },
   { id: "aiPanel", group: "App", label: "Open or close the AI panel" },
-  { id: "projects", group: "App", label: "Projects" },
+  { id: "projects", group: "App", label: "Search projects, actions and settings" },
 ] as const;
 
 export type ActionId = (typeof ACTIONS)[number]["id"];

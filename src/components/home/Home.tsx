@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode, type Ref } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import {
   AlertCircle,
   ArrowUpDown,
   ChevronDown,
   ChevronLeft,
+  ChevronRight,
   Compass,
   Copy,
   Folder,
@@ -25,10 +26,11 @@ import {
   Sparkles,
   Trash2,
   Upload,
+  UserRound,
   X,
 } from "lucide-react";
 import { followPointer } from "../../lib/drag";
-import { addDraftFolder, useCapCut } from "../../lib/capcut";
+import { addDraftFolder, findDrafts, useCapCut } from "../../lib/capcut";
 import { useStyle } from "../../lib/style";
 import { StylePage } from "../style/StylePage";
 import { AiPanel } from "../ai/AiPanel";
@@ -60,7 +62,7 @@ import {
 import { FORMATS } from "../../lib/presets";
 import { openReelsToFind } from "../../lib/reels";
 import { useAgent } from "../../lib/agent";
-import { useSetup, stepsLeft } from "../../lib/setup";
+import { SETUP_STEPS, useSetup, stepsLeft } from "../../lib/setup";
 import { trySample } from "../../lib/tour";
 import { useEditor } from "../../lib/store";
 import { formatLength } from "../../lib/time";
@@ -74,9 +76,14 @@ import { ProjectCard } from "./ProjectCard";
 import { DraftsSection } from "./Drafts";
 import { Poster } from "./Poster";
 import { VersionRow } from "../Updates";
-import { FeedbackRow } from "../Feedback";
+import { FeedbackButton } from "../Feedback";
 import { useWindowButtons } from "../../lib/window";
 import { openSettings } from "../../lib/settings";
+import { openPalette } from "../../lib/palette";
+import { actionOf, chordsOf, keysOf, useKeys } from "../../lib/keys";
+import { initial, useAccount } from "../../lib/account";
+import { Keycap } from "../settings/KeysPane";
+import { useSyncedLabel } from "../settings/AccountPane";
 
 type MenuState = { items: MenuEntry[]; at: { x: number; y: number; align?: "start" | "end"; above?: boolean }; label: string; keyboard: boolean; back: HTMLElement | null; /** The card it acts on. */ target?: string };
 
@@ -135,7 +142,6 @@ export function Home() {
   const said = useSaidSearch(query, filter === "all" ? null : filter);
   const [menu, setMenu] = useState<MenuState | null>(null);
   const [drag, setDrag] = useState<{ paths: string[]; x: number; y: number; over: string | null } | null>(null);
-  const searchField = useRef<HTMLInputElement>(null);
   const grid = useRef<HTMLDivElement>(null);
   const [focusPath, setFocusPath] = useState<string | null>(null);
   const [creating, setCreating] = useState<string[] | null>(null);
@@ -150,17 +156,18 @@ export function Home() {
     const offSaved = useEditor.subscribe((s, prev) => {
       if (s.saveState === "saved" && prev.saveState !== "saved") void refreshLibrary();
     });
-    // A search started in the launcher continues here.
-    const handed = useLibrary.getState().handoffQuery;
-    if (handed) {
-      setQuery(handed);
-      useLibrary.setState({ handoffQuery: null });
-    }
     return () => {
       window.removeEventListener("focus", onFocus);
       offSaved();
     };
   }, []);
+
+  const handed = useLibrary((s) => s.handoffQuery);
+  useEffect(() => {
+    if (handed === null) return;
+    setQuery(handed);
+    useLibrary.setState({ handoffQuery: null });
+  }, [handed]);
 
   const collectionOf = (id: string | null) => collections.find((c) => c.id === id);
   const inView = useMemo(() => (projects ?? []).filter((p) => filter === "all" || p.collection === filter), [projects, filter]);
@@ -168,8 +175,6 @@ export function Home() {
   const searching = query.trim().length > 0;
   const found = useMemo(() => (searching ? sorted.filter((p) => matches(p, query, collections)) : sorted), [sorted, searching, query, collections]);
   const firstRun = filter === "all" && !searching && onlyPristine(projects, current);
-  const drafts = filter === "all" && !searching && !firstRun;
-  const hasDrafts = useCapCut((s) => (s.drafts?.length ?? 0) > 0) && drafts;
   const hits = useMemo(
     () => (said.result && said.query === query ? said.result.hits.filter((h) => inView.some((p) => p.path === h.path)) : []),
     [said, query, inView],
@@ -190,13 +195,6 @@ export function Home() {
 
   const tabStop = found.some((p) => p.path === focusPath) ? focusPath : (found.find((p) => p.path === current?.path) ?? found[0])?.path;
   const cardEl = (path: string) => grid.current?.querySelector<HTMLElement>(`[data-path="${CSS.escape(path)}"]`) ?? null;
-  /** Enter and ↓ in the search field move to the first result, so what opens next is in plain view. */
-  const focusFirstResult = () => {
-    const first = grid.current?.querySelector<HTMLElement>("[data-path]") ?? document.querySelector<HTMLElement>('section[aria-label="Said in your videos"] button');
-    if (first?.dataset.path) setFocusPath(first.dataset.path);
-    first?.focus();
-    first?.scrollIntoView({ block: "nearest" });
-  };
 
   const select = (paths: string[]) => useLibrary.setState({ selection: paths });
   const toggle = (p: LibraryProject, range: boolean) => {
@@ -349,22 +347,22 @@ export function Home() {
     }
   };
 
-  // Keys of the home screen: Esc goes back to the editor, typing searches.
+  // Keys of the home screen: Esc clears the search or goes back to the editor, typing opens the palette.
   useEffect(() => {
     const onKey = (e: globalThis.KeyboardEvent) => {
-      if (menu || useLibrary.getState().pendingSwitch || document.querySelector("dialog[open]") || useStyle.getState().learnOpen || useSetup.getState().open) return;
+      if (menu || useEditor.getState().launcherOpen || useLibrary.getState().pendingSwitch || document.querySelector("dialog[open]") || useStyle.getState().learnOpen || useSetup.getState().open) return;
       const typing = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement;
-      // The style page has no search; its fields take what is typed.
+      // The style page's fields take what is typed.
       const style = useLibrary.getState().page === "style";
       const mod = e.ctrlKey || e.metaKey;
       const key = e.key.toLowerCase();
       if (e.key === "Escape" && !typing) {
-        if (useLibrary.getState().selection.length > 0) select([]);
+        if (searching) setQuery("");
+        else if (useLibrary.getState().selection.length > 0) select([]);
         else showEditor();
-      } else if (mod && (key === "k" || key === "f") && !style) {
+      } else if (mod && (key === "k" || key === "f")) {
         e.preventDefault();
-        searchField.current?.focus();
-        searchField.current?.select();
+        openPalette(searching && !style ? query : "");
       } else if (mod && key === "z" && !e.shiftKey && !typing) {
         // Undo here takes back the last Trash, move or deleted collection, while its toast still offers it.
         if (undoLastToast()) e.preventDefault();
@@ -378,18 +376,23 @@ export function Home() {
         e.preventDefault();
         const r = document.querySelector("[data-new-project]")?.getBoundingClientRect();
         if (r) showMenu(newProjectItems(), { x: r.right, y: r.bottom + 6, align: "end" }, "New project", true);
-      } else if (!typing && !style && !mod && !e.altKey && e.key.length === 1 && e.key !== " ") {
-        // Typing anywhere starts a search, as in the launcher.
+      } else if (actionOf(chordsOf(e)) === "projects" && (!typing || mod || e.altKey)) {
         e.preventDefault();
-        searchField.current?.focus();
-        setQuery((q) => q + e.key);
+        openPalette();
+      } else if (!typing && !style && !mod && !e.altKey && e.key.length === 1 && e.key !== " ") {
+        // Typing anywhere opens the palette with what was typed.
+        e.preventDefault();
+        openPalette(e.key);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   });
 
-  const title = filter === "all" ? "All projects" : (collectionOf(filter)?.name ?? "All projects");
+  const place = filter === "all" ? "Projects" : (collectionOf(filter)?.name ?? "Projects");
+  const title = searching ? `Results for “${query.trim()}”` : place;
+  const draftCount = useCapCut((s) => s.drafts?.length ?? 0);
+  const keyOnHome = useHomeKey();
   const sections = useMemo(() => {
     // A few projects need no groups: each card says when it was opened.
     if (searching || sort === "name" || found.length < 12) return [{ title: null as string | null, items: found }];
@@ -413,6 +416,7 @@ export function Home() {
         </Button>
         {/* Sharing works on the open project, so a phone can start one from here too. */}
         <div className="bar flex items-center rounded-full">
+          <FeedbackButton />
           <ShareButton />
         </div>
         <div className="flex-1" />
@@ -422,60 +426,80 @@ export function Home() {
         {page === "style" && <AiButton />}
       </header>
       <div className="flex min-h-0 flex-1 gap-1.5 px-1.5 pb-1.5">
-        <Sidebar drag={drag} creating={creating} setCreating={setCreating} showMenu={showMenu} />
-        <main className="pane relative flex min-w-0 flex-1 flex-col" aria-label={page === "style" ? "Your style" : title}>
+        <Sidebar drag={drag} creating={creating} setCreating={setCreating} showMenu={showMenu} paletteKey={keyOnHome} />
+        <main className="pane relative flex min-w-0 flex-1 flex-col" aria-label={page === "style" ? "Your style" : page === "drafts" ? "CapCut drafts" : searching ? title : place}>
           {page === "style" ? (
             <StylePage />
           ) : (
             <>
-          <div className="flex h-16 shrink-0 items-center gap-2 pl-6 pr-4">
-            <h1 className="max-w-[40%] shrink-0 truncate text-[17px] font-semibold text-fg">{title}</h1>
-            {projects && !firstRun && <span className="tabular shrink-0 text-[13px] text-muted">{inView.length}</span>}
-            <div className="min-w-4 flex-1" />
-            {!firstRun && (
-              <SearchField ref={searchField} value={query} onChange={setQuery} onEnter={focusFirstResult} onDown={focusFirstResult} />
+          <div className="flex shrink-0 items-start gap-2 pt-5 pr-5 pb-4 pl-6">
+            <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+              <div className="flex min-w-0 items-center gap-1.5">
+                <h1 className="truncate text-[22px] leading-7 font-semibold tracking-[-0.02em] text-fg">{page === "drafts" ? "CapCut drafts" : title}</h1>
+                {searching && page === "projects" && (
+                  <IconButton round label="Clear search (Esc)" onClick={() => setQuery("")} className="h-7 w-7 shrink-0">
+                    <X size={15} />
+                  </IconButton>
+                )}
+              </div>
+              {page === "drafts"
+                ? draftCount > 0 && <p className="tabular text-[13px] text-muted">{draftCount === 1 ? "1 draft on this computer" : `${draftCount} drafts on this computer`}</p>
+                : projects && !firstRun && !searching && <p className="tabular text-[13px] text-muted">{inView.length === 1 ? "1 project" : `${inView.length} projects`}</p>}
+            </div>
+            {page === "drafts" ? (
+              draftCount > 0 && (
+                <Button pill onClick={() => void addDraftFolder()} className="mt-0.5 shrink-0">
+                  <FolderPlus size={15} /> Add a draft folder…
+                </Button>
+              )
+            ) : (
+              <>
+                {!firstRun && (
+                  <Button
+                    pill
+                    aria-haspopup="menu"
+                    title="Sort projects"
+                    onClick={(e) => {
+                      const r = e.currentTarget.getBoundingClientRect();
+                      showMenu(
+                        [
+                          { label: "Last edited", checked: sort === "opened", run: () => setSort("opened") },
+                          { label: "Name", checked: sort === "name", run: () => setSort("name") },
+                        ],
+                        { x: r.right, y: r.bottom + 6, align: "end" },
+                        "Sort by",
+                        e.detail === 0,
+                      );
+                    }}
+                    className="mt-0.5 shrink-0"
+                  >
+                    <ArrowUpDown size={14} /> {sort === "name" ? "Name" : "Last edited"} <ChevronDown size={13} className="text-muted" />
+                  </Button>
+                )}
+                <Button pill title="Open a project file (Ctrl+O)" onClick={() => void openProjectFile()} className="mt-0.5 shrink-0">
+                  <FolderOpen size={15} /> Open…
+                </Button>
+                <Button
+                  variant="primary"
+                  pill
+                  data-new-project
+                  aria-haspopup="menu"
+                  title="New project (Ctrl+N)"
+                  onClick={(e) => {
+                    const r = e.currentTarget.getBoundingClientRect();
+                    showMenu(newProjectItems(), { x: r.right, y: r.bottom + 6, align: "end" }, "New project", e.detail === 0);
+                  }}
+                  className="mt-0.5 shrink-0"
+                >
+                  <Plus size={15} /> New project
+                </Button>
+              </>
             )}
-            {!firstRun && (
-            <Button
-              variant="ghost"
-              aria-haspopup="menu"
-              title="Sort projects"
-              onClick={(e) => {
-                const r = e.currentTarget.getBoundingClientRect();
-                showMenu(
-                  [
-                    { label: "Recent", checked: sort === "opened", run: () => setSort("opened") },
-                    { label: "Name", checked: sort === "name", run: () => setSort("name") },
-                  ],
-                  { x: r.right, y: r.bottom + 6, align: "end" },
-                  "Sort by",
-                  e.detail === 0,
-                );
-              }}
-              className="shrink-0"
-            >
-              <ArrowUpDown size={14} /> {sort === "name" ? "Name" : "Recent"} <ChevronDown size={13} />
-            </Button>
-            )}
-            <IconButton label="Open file… (Ctrl+O)" onClick={() => void openProjectFile()}>
-              <FolderOpen size={16} />
-            </IconButton>
-            <Button
-              variant="primary"
-              data-new-project
-              aria-haspopup="menu"
-              title="New project (Ctrl+N)"
-              onClick={(e) => {
-                const r = e.currentTarget.getBoundingClientRect();
-                showMenu(newProjectItems(), { x: r.right, y: r.bottom + 6, align: "end" }, "New project", e.detail === 0);
-              }}
-              className="shrink-0"
-            >
-              <Plus size={15} /> New project <ChevronDown size={13} />
-            </Button>
           </div>
           <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-24">
-            {firstRun ? (
+            {page === "drafts" ? (
+              <DraftsPage />
+            ) : firstRun ? (
               <>
                 <FirstRun />
                 <DraftsSection title="Continue a CapCut draft" className="mx-auto mt-12 max-w-[748px]" />
@@ -497,7 +521,7 @@ export function Home() {
                   <div ref={grid} role="listbox" aria-label="Projects" aria-multiselectable onKeyDown={onGridKey} className="flex flex-col gap-7 pt-1">
                     {sections.map((section) => (
                       <section key={section.title ?? "all"} role="group" aria-label={section.title ?? undefined}>
-                        {(section.title ?? (searching || hasDrafts ? "Projects" : null)) && <h2 className="mb-3 text-[13px] font-semibold text-fg">{section.title ?? "Projects"}</h2>}
+                        {(section.title ?? (searching ? "Projects" : null)) && <h2 className="mb-3 text-[13px] font-semibold text-fg">{section.title ?? "Projects"}</h2>}
                         <div className="grid grid-cols-[repeat(auto-fill,minmax(200px,1fr))] [@media(max-height:720px)]:grid-cols-[repeat(auto-fill,minmax(140px,156px))] gap-x-4 gap-y-5">
                           {section.items.map((p) => (
                             <ProjectCard
@@ -518,10 +542,9 @@ export function Home() {
                     ))}
                   </div>
                 )}
-                {drafts && <DraftsSection title="CapCut drafts" className={found.length > 0 ? "mt-7" : "pt-1"} />}
                 {searching && <SaidResults query={query} said={said} hits={hits} projects={projects} first={found.length === 0} />}
                 {found.length === 0 && !searching && filter !== "all" && (
-                  <Empty icon={<Folder size={28} className="text-muted" />} title={`No projects in ${title} yet`}>
+                  <Empty icon={<Folder size={28} className="text-muted" />} title={`No projects in ${place} yet`}>
                     <span className="block">Drag projects onto it from All projects, or start a new one here.</span>
                     <Button pill onClick={() => useLibrary.setState({ filter: "all" })} className="mt-4">
                       Show all projects
@@ -530,7 +553,7 @@ export function Home() {
                 )}
                 {searching && found.length === 0 && hits.length === 0 && !said.searching && said.query === query && (
                   <div className="flex flex-col items-center gap-2 pt-16 text-[13px] text-muted">
-                    <span>Nothing matches “{query.trim()}”{filter === "all" ? "" : ` in ${title}`}.</span>
+                    <span>Nothing matches “{query.trim()}”{filter === "all" ? "" : ` in ${place}`}.</span>
                     <Button variant="ghost" onClick={() => setQuery("")} className="text-accent! hover:text-accent!">
                       Clear search
                     </Button>
@@ -564,37 +587,26 @@ export function Home() {
   );
 }
 
-function SearchField({ ref, value, onChange, onEnter, onDown }: { ref: Ref<HTMLInputElement>; value: string; onChange: (v: string) => void; onEnter: () => void; onDown: () => void }) {
-  return (
-    <label className="relative flex h-8 w-[300px] min-w-[180px] shrink items-center">
-      <Search size={14} className="pointer-events-none absolute left-2.5 text-muted" />
-      <input
-        ref={ref}
-        type="search"
-        value={value}
-        placeholder="Search names and what was said"
-        aria-label="Search projects and what was said in them"
-        title="Search (Ctrl+K)"
-        onChange={(e) => onChange(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === "Escape" && value) {
-            e.stopPropagation();
-            onChange("");
-          } else if (e.key === "Enter") onEnter();
-          else if (e.key === "ArrowDown") {
-            e.preventDefault();
-            onDown();
-          }
-        }}
-        className={`h-8 w-full text-ellipsis rounded-lg border border-white/[.08] bg-white/[.055] pl-8 text-[13px] text-fg outline-none placeholder:text-muted focus:border-accent [&::-webkit-search-cancel-button]:hidden ${value ? "pr-7" : "pr-2"}`}
-      />
-      {value && (
-        <button type="button" aria-label="Clear search" title="Clear search" onClick={() => onChange("")} className="absolute right-1.5 flex h-5 w-5 items-center justify-center rounded-full text-muted hover:bg-white/[.08] hover:text-fg">
-          <X size={12} />
-        </button>
-      )}
-    </label>
-  );
+/** The palette's key as it works on the home screen: the preset's, unless the home screen gives that key a job of its own. */
+function useHomeKey() {
+  const keys = useKeys();
+  const key = keysOf("projects", keys)[0];
+  return key && key !== "Ctrl+O" && key !== "Ctrl+N" ? key : "Ctrl+K";
+}
+
+/** CapCut's drafts on this computer, all of them, or how to add a folder of them. */
+function DraftsPage() {
+  const drafts = useCapCut((s) => s.drafts);
+  if (drafts?.length === 0)
+    return (
+      <Empty icon={<Film size={28} className="text-muted" />} title="No CapCut drafts on this computer">
+        <span className="block">Drafts CapCut keeps here show up by themselves. For drafts kept elsewhere, add their folder.</span>
+        <Button pill onClick={() => void addDraftFolder()} className="mt-4">
+          <FolderPlus size={15} /> Add a draft folder…
+        </Button>
+      </Empty>
+    );
+  return <DraftsSection page className="pt-1" />;
 }
 
 /**
@@ -789,18 +801,23 @@ function SelectionBar({ showMenu, newCollection }: { showMenu: (items: MenuEntry
   );
 }
 
-/** All projects, then the collections; projects dragged onto a collection move there. */
+/**
+ * Search, which opens the palette; All projects, Your style, CapCut drafts and the collections, where projects dragged
+ * onto a collection move; at the foot the version or the update, Get set up, the tour, Settings and the account.
+ */
 function Sidebar({
   drag,
   creating,
   setCreating,
   showMenu,
+  paletteKey,
 }: {
   drag: { over: string | null } | null;
   /** Projects waiting for a new collection, or null; an empty list is a new collection from the sidebar. */
   creating: string[] | null;
   setCreating: (paths: string[] | null) => void;
   showMenu: (items: MenuEntry[], at: MenuState["at"], label: string, keyboard: boolean) => void;
+  paletteKey: string;
 }) {
   const projects = useLibrary((s) => s.projects);
   const collections = useLibrary((s) => s.collections);
@@ -811,7 +828,10 @@ function Sidebar({
   const page = useLibrary((s) => s.page);
   const suggestions = useStyle((s) => s.view?.suggestions.length ?? 0);
   const left = useSetup((s) => stepsLeft(s.states));
+  const done = useSetup((s) => SETUP_STEPS.filter((step) => s.states[step] === "done").length);
+  const drafts = useCapCut((s) => s.drafts?.length ?? 0);
   const pick = (id: string) => useLibrary.setState({ filter: id, page: "projects", selection: [] });
+  useEffect(() => void findDrafts(), []);
 
   const rowKeys = (e: KeyboardEvent<HTMLElement>) => {
     if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
@@ -832,103 +852,164 @@ function Sidebar({
 
   return (
     <div className="pane flex w-[232px] shrink-0 flex-col">
-      <nav aria-label="Collections" className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto p-2">
-        <Row icon={<LayoutGrid size={16} />} label="All projects" count={empty ? 0 : projects?.length} on={page === "projects" && filter === "all"} onClick={() => pick("all")} onKeyDown={rowKeys} />
-        <Row
-          icon={<Scissors size={16} />}
-          label="Your style"
-          count={suggestions || undefined}
-          countLabel={suggestions === 1 ? "1 suggestion" : `${suggestions} suggestions`}
-          on={page === "style"}
-          onClick={() => useLibrary.setState({ page: "style", selection: [] })}
-          onKeyDown={rowKeys}
-        />
-        <Row
-          icon={<ListChecks size={16} />}
-          label="Get set up"
-          count={left || undefined}
-          countLabel={left === 1 ? "1 step left" : `${left} steps left`}
-          on={false}
-          onClick={() => useSetup.getState().openSetup()}
-          onKeyDown={rowKeys}
-        />
-        <Row icon={<Compass size={16} />} label="Take the tour" count={undefined} on={false} onClick={trySample} onKeyDown={rowKeys} />
-        <Row icon={<Settings size={16} />} label="Settings" count={undefined} on={false} onClick={() => openSettings()} onKeyDown={rowKeys} />
-        <div className="mt-4 mb-1 flex h-7 items-center justify-between pl-2.5">
-          <h2 className="text-[13px] font-semibold text-fg">Collections</h2>
-          <IconButton label="New collection" onClick={() => setCreating([])} className="h-7 w-7">
-            <Plus size={15} />
-          </IconButton>
-        </div>
-        {collections.map((c) =>
-          renaming === c.id ? (
+      <div className="shrink-0 p-2 pb-1">
+        <button
+          type="button"
+          data-search
+          aria-haspopup="dialog"
+          aria-label="Search projects, actions and settings"
+          onClick={() => openPalette()}
+          className="flex h-8 w-full items-center gap-2 rounded-lg border border-white/[.08] bg-white/[.055] pr-1 pl-2.5 text-left text-[13px] text-muted transition-colors duration-[120ms] ease-out hover:bg-white/[.08]"
+        >
+          <Search size={14} className="shrink-0" />
+          <span className="flex-1">Search</span>
+          <span className="flex shrink-0 scale-90">
+            <Keycap chord={paletteKey} changed={false} or={false} />
+          </span>
+        </button>
+      </div>
+      <nav aria-label="Collections" className="flex min-h-0 flex-1 flex-col">
+        <div data-sidebar-list className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto p-2 pt-1">
+          <Row icon={<LayoutGrid size={16} />} label="All projects" count={empty ? 0 : projects?.length} on={page === "projects" && filter === "all"} onClick={() => pick("all")} onKeyDown={rowKeys} />
+          <Row
+            icon={<Scissors size={16} />}
+            label="Your style"
+            count={suggestions || undefined}
+            countLabel={suggestions === 1 ? "1 suggestion" : `${suggestions} suggestions`}
+            on={page === "style"}
+            onClick={() => useLibrary.setState({ page: "style", selection: [] })}
+            onKeyDown={rowKeys}
+          />
+          <Row icon={<Film size={16} />} label="CapCut drafts" count={drafts || undefined} on={page === "drafts"} onClick={() => useLibrary.setState({ page: "drafts", selection: [] })} onKeyDown={rowKeys} />
+          <div className="mt-4 mb-0.5 flex h-7 items-center justify-between pl-2.5">
+            <h2 className="text-[12px] font-semibold text-muted">Collections</h2>
+            <IconButton label="New collection" onClick={() => setCreating([])} className="h-7 w-7">
+              <Plus size={15} />
+            </IconButton>
+          </div>
+          {collections.map((c) =>
+            renaming === c.id ? (
+              <NameField
+                key={c.id}
+                initial={c.name}
+                label="Collection name"
+                onDone={(name) => {
+                  setRenaming(null);
+                  if (name !== null) void renameCollection(c.id, name);
+                }}
+              />
+            ) : (
+              <Row
+                key={c.id}
+                drop={c.id}
+                dropping={!!drag}
+                over={drag?.over === c.id}
+                icon={<Folder size={16} />}
+                label={c.name}
+                count={count(c.id)}
+                on={page === "projects" && filter === c.id}
+                onClick={() => pick(c.id)}
+                onKeyDown={(e) => {
+                  if (e.key === "F2") {
+                    e.preventDefault();
+                    setRenaming(c.id);
+                  } else if (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) {
+                    e.preventDefault();
+                    const r = e.currentTarget.getBoundingClientRect();
+                    collectionMenu(c, { x: r.left + 12, y: r.bottom }, true);
+                  } else rowKeys(e);
+                }}
+                onContextMenu={(at) => collectionMenu(c, at, false)}
+              />
+            ),
+          )}
+          {creating !== null ? (
             <NameField
-              key={c.id}
-              initial={c.name}
-              label="Collection name"
-              onDone={(name) => {
-                setRenaming(null);
-                if (name !== null) void renameCollection(c.id, name);
+              initial=""
+              label="New collection name"
+              onDone={async (name) => {
+                const paths = creating;
+                setCreating(null);
+                if (name === null) return;
+                const created = await createCollection(name, paths);
+                if (!created) return;
+                if (paths.length === 0) pick(created.id);
+                else useEditor.getState().toast({ kind: "success", text: paths.length === 1 ? `Moved the project to ${created.name}.` : `Moved ${paths.length} projects to ${created.name}.` });
               }}
             />
           ) : (
-            <Row
-              key={c.id}
-              drop={c.id}
-              dropping={!!drag}
-              over={drag?.over === c.id}
-              icon={<Folder size={16} />}
-              label={c.name}
-              count={count(c.id)}
-              on={page === "projects" && filter === c.id}
-              onClick={() => pick(c.id)}
-              onKeyDown={(e) => {
-                if (e.key === "F2") {
-                  e.preventDefault();
-                  setRenaming(c.id);
-                } else if (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) {
-                  e.preventDefault();
-                  const r = e.currentTarget.getBoundingClientRect();
-                  collectionMenu(c, { x: r.left + 12, y: r.bottom }, true);
-                } else rowKeys(e);
-              }}
-              onContextMenu={(at) => collectionMenu(c, at, false)}
-            />
-          ),
-        )}
-        {creating !== null ? (
-          <NameField
-            initial=""
-            label="New collection name"
-            onDone={async (name) => {
-              const paths = creating;
-              setCreating(null);
-              if (name === null) return;
-              const created = await createCollection(name, paths);
-              if (!created) return;
-              if (paths.length === 0) pick(created.id);
-              else useEditor.getState().toast({ kind: "success", text: paths.length === 1 ? `Moved the project to ${created.name}.` : `Moved ${paths.length} projects to ${created.name}.` });
-            }}
+            collections.length === 0 && (
+              <button
+                type="button"
+                data-row
+                onKeyDown={rowKeys}
+                onClick={() => setCreating([])}
+                className="flex h-8 items-center gap-2.5 rounded-lg px-2.5 text-left text-[13px] text-muted transition-colors duration-[120ms] hover:bg-white/[.05] hover:text-fg"
+              >
+                <FolderPlus size={16} /> New collection
+              </button>
+            )
+          )}
+        </div>
+        <div className="flex shrink-0 flex-col gap-0.5 p-2 pt-1">
+          <VersionRow showMenu={showMenu} />
+          <div aria-hidden className="mx-1 my-1.5 h-px bg-white/[.06]" />
+          <Row
+            icon={<ListChecks size={16} />}
+            label="Get set up"
+            end={left > 0 ? <span className="tabular text-[12px] text-muted" aria-label={left === 1 ? "1 step left" : `${left} steps left`}>{`${done} of ${SETUP_STEPS.length}`}</span> : undefined}
+            on={false}
+            onClick={() => useSetup.getState().openSetup()}
+            onKeyDown={rowKeys}
           />
-        ) : (
-          collections.length === 0 && (
-            <button
-              type="button"
-              data-row
-              onKeyDown={rowKeys}
-              onClick={() => setCreating([])}
-              className="flex h-8 items-center gap-2.5 rounded-lg px-2.5 text-left text-[13px] text-muted transition-colors duration-[120ms] hover:bg-white/[.05] hover:text-fg"
-            >
-              <FolderPlus size={16} /> New collection
-            </button>
-          )
-        )}
+          <Row icon={<Compass size={16} />} label="Take the tour" on={false} onClick={trySample} onKeyDown={rowKeys} />
+          <Row
+            icon={<Settings size={16} />}
+            label="Settings"
+            end={
+              <span className="flex scale-90">
+                <Keycap chord="Ctrl+," changed={false} or={false} />
+              </span>
+            }
+            on={false}
+            onClick={() => openSettings()}
+            onKeyDown={rowKeys}
+          />
+          <AccountRow onKeyDown={rowKeys} />
+        </div>
       </nav>
-      <div className="shrink-0 p-2 pt-0">
-        <FeedbackRow showMenu={showMenu} />
-        <VersionRow showMenu={showMenu} />
-      </div>
     </div>
+  );
+}
+
+/** Who is signed in and when Your style last synced, or Sign in; it opens Settings › Account. */
+function AccountRow({ onKeyDown }: { onKeyDown: (e: KeyboardEvent<HTMLButtonElement>) => void }) {
+  const status = useAccount((s) => s.status);
+  const sync = useAccount((s) => s.sync);
+  const synced = useSyncedLabel(sync?.syncedMs ?? null);
+  if (!status) return null;
+  const signedIn = status.state === "signedIn" ? status : null;
+  const line = !signedIn ? "Nuzky account" : !sync || sync.syncing ? "Syncing…" : sync.error ? "Couldn't sync" : (synced ?? "Not synced yet");
+  return (
+    <button
+      type="button"
+      data-row
+      data-account
+      onClick={() => openSettings("account")}
+      onKeyDown={onKeyDown}
+      className="mt-1 flex h-11 shrink-0 items-center gap-2.5 rounded-[10px] bg-white/[.04] pr-2 pl-1.5 text-left transition-colors duration-[120ms] ease-out hover:bg-white/[.07]"
+    >
+      <span aria-hidden className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[12px] font-semibold ${signedIn ? "bg-white/[.14] text-fg" : "bg-white/[.1] text-muted"}`}>
+        {signedIn ? initial(signedIn) : <UserRound size={15} />}
+      </span>
+      <span className="flex min-w-0 flex-1 flex-col">
+        <span className="truncate text-[12px] leading-4 font-medium text-fg" title={signedIn?.email}>
+          {signedIn ? signedIn.email : "Sign in"}
+        </span>
+        <span className="truncate text-[11px] leading-[14px] text-muted">{line}</span>
+      </span>
+      <ChevronRight size={14} className="shrink-0 text-muted" />
+    </button>
   );
 }
 
@@ -937,6 +1018,7 @@ function Row({
   label,
   count,
   countLabel,
+  end,
   on,
   onClick,
   onKeyDown,
@@ -947,9 +1029,11 @@ function Row({
 }: {
   icon: ReactNode;
   label: string;
-  count: number | undefined;
+  count?: number;
   /** Says what the count is; such a count is news, in accent. */
   countLabel?: string;
+  /** In place of a count, such as a key. */
+  end?: ReactNode;
   on: boolean;
   onClick: () => void;
   onKeyDown: (e: KeyboardEvent<HTMLButtonElement>) => void;
@@ -979,6 +1063,7 @@ function Row({
     >
       <span className={`shrink-0 ${on || over ? "text-accent" : "text-muted"}`}>{icon}</span>
       <span className="min-w-0 flex-1 truncate">{label}</span>
+      {end}
       {count !== undefined &&
         (countLabel ? (
           <span className="tabular shrink-0 text-[12px] font-medium text-accent" aria-label={countLabel} title={countLabel}>

@@ -167,6 +167,8 @@ export const ANIMATIONS: { kind: AnimationKind; label: string; textOnly?: boolea
   { kind: "typewriter", label: "Typewriter", textOnly: true },
 ];
 
+export const DEFAULT_ANIMATION_US = 500_000;
+
 export const TRANSITIONS: { kind: TransitionKind; label: string }[] = [
   { kind: "dissolve", label: "Dissolve" },
   { kind: "fadeBlack", label: "Fade to black" },

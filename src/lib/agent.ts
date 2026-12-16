@@ -581,6 +581,25 @@ export function translateCaptions(language: string) {
   if (useAgent.getState().status === "working") useAgent.setState({ translating: language });
 }
 
+/**
+ * The palette's Ask: goes to the editor, as the AI works on the open project, and opens the AI panel. It sends `text`
+ * when the agent can take a message now; otherwise `text` waits in an empty field, which takes the keyboard, so
+ * nothing typed there before is lost.
+ */
+export async function askAgent(text: string) {
+  useEditor.setState({ view: "editor", launcherOpen: false });
+  useDock.setState({ open: true });
+  if (useAgent.getState().agents === null) await loadAgents();
+  if (anyAgent() && !sendBlocked()) {
+    void send(text, "project", []);
+    return;
+  }
+  const s = useAgent.getState();
+  if (!s.draft.trim()) useAgent.setState({ draft: text });
+  else useEditor.getState().toast({ kind: "info", text: "Your unsent message stays in the AI field. Send or clear it first." });
+  window.setTimeout(() => document.querySelector<HTMLTextAreaElement>('aside[aria-label="AI"] textarea')?.focus(), 0);
+}
+
 /** `attachments`: what goes with it; by default the draft's, when it sends the draft. */
 export async function send(text = useAgent.getState().draft.trim(), about: AiAbout = useAgent.getState().about, attachments?: Attachment[]) {
   const s = useAgent.getState();

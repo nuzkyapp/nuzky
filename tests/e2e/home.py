@@ -1,4 +1,4 @@
-"""The home screen and the launcher. Nuzky starts on every project, with the last one open behind it: pictures
+"""The home screen and the palette. Nuzky starts on every project, with the last one open behind it: pictures
 rendered like the export, a project's cover when it has one, collections, Rename, Duplicate, the Trash with Undo,
 and search through names and through what was said. Over the editor, the launcher opens recent projects, starts new
 ones and searches the same way. Opening another project while an agent edits asks whether to keep or undo its
@@ -51,6 +51,12 @@ if (!el) return false; el.click(); return true;"""
 BAR_START = "return Math.round(document.querySelector(arguments[0]).getBoundingClientRect().left);"
 AFTER_WINDOW_BUTTONS = 92
 VIEW = "const s = window.__nuzky.store.getState(); return {view: s.view, launcher: s.launcherOpen, name: s.snap.project.name, path: s.snap.path, timeUs: s.timeUs, tab: s.panelTab, aiRun: s.aiRun, canvas: [s.snap.project.canvas.width, s.snap.project.canvas.height]};"
+
+
+def home_search(r, text):
+    """Shows the home screen's results for `text`, as Show all results in the palette hands a search over."""
+    r.s.run('window.__nuzky.library.setState({handoffQuery: arguments[0]})', text)
+    wait(lambda: r.s.run("return document.querySelector('main h1')?.textContent") == f'Results for “{text}”', 3)
 
 
 def projects_dir(r):
@@ -210,7 +216,7 @@ def home(r):
     r.check('an empty untitled project nobody has open is cleared away', not (projects_dir(r) / 'empty.nuzky').exists())
     r.check('the damaged project says why and cannot open', (card(r, 'broken.nuzky') or {}).get('meta') == 'Damaged file'
             and card(r, 'broken.nuzky')['disabled'], card(r, 'broken.nuzky'))
-    r.check('the open project says its shape and that it is open', (card(r, 'Talk to camera') or {}).get('meta') == '9:16 · Open now', card(r, 'Talk to camera'))
+    r.check('the open project says that it is open and its shape', (card(r, 'Talk to camera') or {}).get('meta') == 'Open now · 9:16', card(r, 'Talk to camera'))
     sections = r.s.run(SECTIONS)
     order = [c['name'] for c in cards(r)]
     r.check('a few projects show newest first, without date groups', sections == [] and order[0] == 'Talk to camera'
@@ -427,7 +433,7 @@ def home(r):
     # Nuzky opened it on start and it was closed unchanged, so it keeps the day it last changed instead of moving to Today.
     talk_card = card(r, 'Talk to camera') or {}
     r.check('a project opened on start and closed unchanged keeps the day it last changed',
-            os.stat(open_card).st_mtime == changed and not any(w in talk_card.get('meta', '') for w in ('ago', 'Just now')),
+            os.stat(open_card).st_mtime == changed and not any(w in talk_card.get('meta', '').lower() for w in ('ago', 'just now')),
             {'changed': changed, 'now': os.stat(open_card).st_mtime, 'card': talk_card})
     r.shot('closed-unchanged')
     r.s.run("window.__nuzky.openProject({path: arguments[0], name: 'Talk to camera'})", open_card)
@@ -440,10 +446,10 @@ def home(r):
     job = r.s.call("window.__nuzky.api.startTranscript(arguments[0], 'en', false, window.__nuzky.store.getState().snap.sessionEpoch)", small)
     r.check('the open project is transcribed', job['ok'] and wait(lambda: any(j['kind'] == 'transcript' and j['status'] == 'done' for j in r.state()['jobs']), 600),
             r.state()['jobs'])
-    r.s.run(TYPE, 'main input[type=search]', 'croatia')
+    home_search(r, 'croatia')
     names = wait(lambda: [c['name'] for c in cards(r)] == ['Croatia day two'] and [c['name'] for c in cards(r)], 3)
     r.check('typing a name shows only the projects that match', names, [c['name'] for c in cards(r)])
-    r.s.run(TYPE, 'main input[type=search]', 'laptop')
+    home_search(r, 'laptop')
     quote = """const s = document.querySelector('section[aria-label="Said in your videos"]');
         return s && [...s.querySelectorAll('button')].map((b) => ({text: b.textContent, mark: b.querySelector('mark')?.textContent}));"""
     hits = wait(lambda: (r.s.run(quote) or None), 20)
@@ -462,11 +468,11 @@ def home(r):
     client = r.s.run("return window.__nuzky.library.getState().collections.find((c) => c.name === 'Client work').id")
     r.s.call('window.__nuzky.api.setCollection([arguments[0]], arguments[1]).then(() => window.__nuzky.refreshLibrary())', talk, client)
     click(r, 'Client work', 'nav[aria-label=Collections]')
-    r.s.run(TYPE, 'main input[type=search]', 'the')
+    home_search(r, 'the')
     hits = wait(lambda: (r.s.run(quote) or None), 20)
     r.check('in a collection, a word said in its project is found although newer projects elsewhere say it more',
             hits and any('Talk to camera' in h['text'] for h in hits), hits)
-    r.s.run(TYPE, 'main input[type=search]', 'laptop')
+    home_search(r, 'laptop')
     wait(lambda: (r.s.run(quote) or [{}])[0].get('mark', '').lower().startswith('laptop'), 20)
     r.s.run("document.querySelector('section[aria-label=\"Said in your videos\"] button').click()")
     v = wait(lambda: view(r)['view'] == 'editor' and view(r), 5)
@@ -779,6 +785,6 @@ def first_run(r):
     r.check('it opens the editor with the video on the timeline', v and assets and 'talk' in assets[0], (view(r), assets))
     r.s.run("window.__nuzky.store.setState({view: 'home'})")
     r.check('after the first video, home shows the project instead of the first start',
-            wait(lambda: OPEN_VIDEO not in text() and any(c['path'] == view(r)['path'] and c['meta'].endswith('Open now') for c in cards(r)), 10), (text(), cards(r)))
+            wait(lambda: OPEN_VIDEO not in text() and any(c['path'] == view(r)['path'] and c['meta'].startswith('Open now') for c in cards(r)), 10), (text(), cards(r)))
     time.sleep(0.5)
     r.shot('home-after-first-video')

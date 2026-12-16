@@ -37,8 +37,8 @@ interface LibraryState {
   collections: Collection[];
   /** "all" or a collection id. */
   filter: string;
-  /** What the home screen shows: the projects, or the creator's style. */
-  page: "projects" | "style";
+  /** What the home screen shows: the projects, the creator's style, or CapCut's drafts. */
+  page: "projects" | "style" | "drafts";
   sort: Sort;
   /** Paths of the selected projects on the home screen. */
   selection: string[];
@@ -52,7 +52,7 @@ interface LibraryState {
   renaming: string | null;
   /** Why the projects could not be listed, until a list arrives. */
   loadError: string | null;
-  /** A search the launcher hands to the home screen with Show all results. */
+  /** A search the palette hands to the home screen with Show all results. */
   handoffQuery: string | null;
 }
 
