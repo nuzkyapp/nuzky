@@ -31,7 +31,7 @@ import { SECTIONS, findCommands, paletteCommands, type Command, type Section } f
 import { Keycap } from "../settings/KeysPane";
 import { PANE_ICONS, findSettings, type SettingFound } from "../../lib/settingsIndex";
 import { PANE_TITLES, openSettings } from "../../lib/settings";
-import { agentName, anyAgent, askAgent, sendBlocked, useAgent } from "../../lib/agent";
+import { agentName, anyAgent, askAgent, loadAgents, sendBlocked, useAgent } from "../../lib/agent";
 import { usePalette } from "../../lib/palette";
 import { shapeName } from "../../lib/shapes";
 import { graphicName } from "../../lib/graphics";
@@ -155,6 +155,8 @@ export function Launcher() {
   const keys = useKeys();
   useEffect(() => {
     usePalette.setState({ initial: "" });
+    // Ask names the agent the AI panel would use.
+    if (useAgent.getState().agents === null) void loadAgents();
     void refreshLibrary();
     void loadPlugins();
     const back = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -308,7 +310,9 @@ export function Launcher() {
       ),
     };
   };
-  const settings = searching ? findSettings(query).slice(0, SETTINGS_SHOWN) : [];
+  // An action's key shows under Settings only when keys are asked for: typed, the action itself is the row to run.
+  const keysAsked = /\b(keys?|shortcuts?|hotkeys?|zkratk|klaves)/.test(fold(query));
+  const settings = searching ? findSettings(query).filter((r) => keysAsked || !r.target.startsWith("key:")).slice(0, SETTINGS_SHOWN) : [];
 
   const name = anyAgent() ? agentName(agent) : "AI";
   const askWhy = snap ? null : "Open a project first.";
@@ -316,7 +320,7 @@ export function Launcher() {
     id: "ask",
     disabled: askWhy,
     saysWhy: true,
-    run: () => askAgent(query.trim()),
+    run: () => void askAgent(query.trim()),
     node: (on) => (
       <Row
         active={on}

@@ -95,3 +95,20 @@ def screens_home_palette(r):
         finally:
             bridge.close()
     close_all(r)
+
+    # Typing on the home screen opens the palette with the letter typed; Ctrl+Enter there asks the agent in the editor.
+    home(r)
+    r.s.run('document.activeElement?.blur()')
+    r.key('m')
+    r.check('a letter typed on the home screen opens the palette with it',
+            wait(lambda: r.s.run("return document.querySelector('[role=combobox]')?.value") == 'm', 3), r.s.run("return document.querySelector('[role=combobox]')?.value"))
+    r.s.run(TYPE, '[role=combobox]', 'Tighten the opener')
+    time.sleep(0.5)
+    ask = "return [...document.querySelectorAll('#launcher-list [role=group][aria-label=Ask] [role=option]')].map((o) => o.textContent)"
+    r.check('the last row asks the agent what was typed', (r.s.run(ask) or [''])[0].startswith('Ask Claude: “Tighten the opener”'), r.s.run(ask))
+    r.key('Enter', ctrlKey=True)
+    said = "return window.__nuzky.agent.getState().items.filter((i) => i.kind === 'user').map((i) => i.text)"
+    r.check('Ctrl+Enter goes to the editor, opens the AI panel and sends it',
+            wait(lambda: r.s.run(f'return {ST}.view') == 'editor' and r.s.run("return !!document.querySelector('aside[aria-label=AI]')")
+                 and 'Tighten the opener' in (r.s.run(said) or []), 10), r.s.run(said))
+    r.shot('asked')

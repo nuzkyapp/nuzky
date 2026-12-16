@@ -586,9 +586,10 @@ export function translateCaptions(language: string) {
  * when the agent can take a message now; otherwise `text` waits in an empty field, which takes the keyboard, so
  * nothing typed there before is lost.
  */
-export function askAgent(text: string) {
+export async function askAgent(text: string) {
   useEditor.setState({ view: "editor", launcherOpen: false });
   useDock.setState({ open: true });
+  if (useAgent.getState().agents === null) await loadAgents();
   if (anyAgent() && !sendBlocked()) {
     void send(text, "project", []);
     return;

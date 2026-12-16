@@ -445,9 +445,11 @@ export function Home() {
                 : projects && !firstRun && !searching && <p className="tabular text-[13px] text-muted">{inView.length === 1 ? "1 project" : `${inView.length} projects`}</p>}
             </div>
             {page === "drafts" ? (
-              <Button pill onClick={() => void addDraftFolder()} className="mt-0.5 shrink-0">
-                <FolderPlus size={15} /> Add a draft folder…
-              </Button>
+              draftCount > 0 && (
+                <Button pill onClick={() => void addDraftFolder()} className="mt-0.5 shrink-0">
+                  <FolderPlus size={15} /> Add a draft folder…
+                </Button>
+              )
             ) : (
               <>
                 {!firstRun && (

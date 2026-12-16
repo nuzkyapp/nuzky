@@ -232,11 +232,12 @@ function libraryWhy(): string | null {
 /** A tab of the library, with the keyboard on the control that does the action, else on the tab. */
 function tab(id: string, label: string, panelTab: PanelTab, icon: LucideIcon, terms: string, control?: string, open?: () => void): Command {
   const tabButton = `[role=tab][data-tab="${panelTab}"]`;
+  const name = `${panelTab[0].toUpperCase()}${panelTab.slice(1)}`;
   return {
     id,
     label,
     section: "Add",
-    detail: `${panelTab[0].toUpperCase()}${panelTab.slice(1)}`,
+    detail: name === label ? "Library" : name,
     icon,
     terms,
     why: libraryWhy,

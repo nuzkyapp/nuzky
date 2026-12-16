@@ -70,9 +70,9 @@ def settings(r):
     # Ctrl+K leaves Settings for the palette, which finds an action's key with its pane; choosing it shows it lit up in Keyboard.
     r.key('k', ctrlKey=True)
     r.check('Ctrl+K in Settings closes it and opens the palette', wait(lambda: not r.s.run(OPEN) and r.s.run(PALETTE), 3))
-    r.s.run(TYPE, '[role=combobox]', 'split')
+    r.s.run(TYPE, '[role=combobox]', 'split shortcut')
     results = wait(lambda: r.s.run(RESULTS), 3) or []
-    r.check('typing "split" lists the Split key under Settings with its pane and its key',
+    r.check('typing "split shortcut" lists the Split key under Settings with its pane and its key',
             'Split at the playheadSettings › KeyboardS' in results, results)
     time.sleep(0.3)
     r.shot('search')
