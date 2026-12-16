@@ -57,7 +57,7 @@ def web_pages(r):
 
 
 def ai_panel(r):
-    r.s.run("[...document.querySelectorAll('header button')].find((b) => b.textContent.trim() === 'AI').click()")
+    r.s.run("[...document.querySelectorAll('header button')].find((b) => b.textContent.trim() === 'Ask AI').click()")
     rows = wait(lambda: 'Use your ChatGPT plan' in r.s.run(PANEL_TEXT) and r.s.run(INSTALLS), 10)
     r.check('without an agent installed, the AI panel offers Install for Claude Code, Codex, OpenCode and Gemini',
             rows == ['Claude Code', 'Codex', 'OpenCode', 'Gemini'], (rows, r.s.run(PANEL_TEXT)))

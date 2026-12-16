@@ -100,9 +100,10 @@ def thumbnail(r):
     time.sleep(1)
     r.check('Undo that shortens the video under the playhead saves no draft and keeps Redo',
             copied and undone and cover(r) is None and r.s.run("return window.__nuzky.store.getState().snap.canRedo"))
-    r.check('the cover editor names its view and offers Back to video and Export cover in the top bar', r.s.run("""
-        const h = document.querySelector('header'); const buttons = [...h.querySelectorAll('button')].map((b) => b.textContent.trim());
-        return h.textContent.includes('Cover') && buttons.includes('Back to video') && buttons.includes('Export cover');"""))
+    r.check('the cover editor names its view, chooses Cover in Video · Reels · Cover and offers Export cover in the top bar', r.s.run("""
+        const h = document.querySelector('header'); const buttons = [...h.querySelectorAll('button')].map((b) => b.getAttribute('aria-label') ?? b.textContent.trim());
+        return h.textContent.includes('Cover') && h.querySelector('[aria-label=Deliver] [data-seg=cover]')?.getAttribute('aria-pressed') === 'true'
+          && buttons.includes('Export cover');"""))
     r.check('the cover editor, which has no timeline toolbar, keeps Undo and Redo in the top bar', r.s.run(
         """const labels = [...document.querySelectorAll('header button')].map((b) => b.getAttribute('aria-label') ?? '');
         return labels.some((l) => l.startsWith('Undo')) && labels.some((l) => l.startsWith('Redo'));"""))
@@ -117,8 +118,8 @@ def thumbnail(r):
     r.check('choosing a frame on the timeline saves the draft at that frame', chosen and abs(chosen['timeUs'] - 2_000_000) < 50_000, chosen)
     r.key('z', ctrlKey=True)
     r.check('Undo takes the made draft back', wait(lambda: cover(r) is None, 5))
-    click(r, 'Back to video', 'header')
-    r.check('Back to video leaves the cover editor', wait(lambda: r.s.run(
+    click(r, 'Video', 'header [aria-label=Deliver]')
+    r.check('Video in the top bar leaves the cover editor', wait(lambda: r.s.run(
         "return !document.querySelector('[data-testid=cover-stage]') && !!document.querySelector('section[aria-label=Preview] canvas')"), 5))
 
     # Make the app see missing models, but restore its isolated files before any job can download them.
@@ -218,7 +219,7 @@ def thumbnail(r):
 
     # The other format, made from the Export dialog with the playhead elsewhere, shows the hook without saving: the
     # editor moving the playhead to the cover's frame chooses nothing. Export and selecting its row each make that draft.
-    click(r, 'Back to video', 'header')
+    click(r, 'Video', 'header [aria-label=Deliver]')
     r.seek(1_000_000)
     r.key('e', ctrlKey=True)
     click(r, 'Cover', '[aria-label="What to export"]')

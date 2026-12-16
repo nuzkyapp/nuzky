@@ -1,17 +1,18 @@
-import { useEffect, useState } from "react";
-import { AlertCircle, ChevronLeft, Download, Eye, FolderOpen, History, Loader2, Puzzle, Redo2, Settings, Sparkles, Undo2 } from "lucide-react";
+import { useEffect, useState, type ReactNode } from "react";
+import { AlertCircle, Clapperboard, Eye, GalleryVerticalEnd, History, ImageIcon, LayoutGrid, Loader2, Puzzle, Redo2, Settings, Sparkles, Undo2, Upload } from "lucide-react";
 import { useAgent } from "../lib/agent";
 import { api, errorText } from "../lib/api";
 import { togglePanel, useDock, useWindowSize } from "../lib/dock";
-import { closeCover, exportCover, openCover, useCover } from "../lib/cover";
-import { useReels } from "../lib/reels";
+import { exportCover, openCover, useCover } from "../lib/cover";
+import { chooseDeliverable, deliverableBlocker, useDeliverable } from "../lib/deliverable";
 import { stopRecording, useScreen, watchScreenRecording } from "../lib/screen";
 import { useStyle } from "../lib/style";
 import { formatLength, when } from "../lib/time";
 import { editCopy } from "../lib/library";
 import { AI_EDITING, PLUGIN_RUN, READ_ONLY, openExport, projectDuration, restoreVersion, stopAiRun, useAiLocked, useEditor, whenIdle } from "../lib/store";
 import type { ProjectVersion } from "../lib/types";
-import { Button, IconButton, Menu, ProgressBar } from "./ui";
+import { Button, IconButton, Menu, Segmented } from "./ui";
+import { ExportCapsule, useExportCapsuleShown } from "./ExportCapsule";
 import { ShareButton } from "./ShareDialog";
 import { UpdateButton } from "./Updates";
 import { FeedbackButton } from "./Feedback";
@@ -101,20 +102,22 @@ function ProjectsButton() {
   const open = useEditor((s) => s.launcherOpen);
   return (
     <Button variant="bar" pill aria-haspopup="dialog" aria-expanded={open} title={withKey("Projects", "projects")} onClick={() => useEditor.setState({ launcherOpen: !open })} className={open ? "bg-white/[.13]" : ""}>
-      <FolderOpen size={15} /> Projects
+      <LayoutGrid size={15} /> Projects
     </Button>
   );
 }
 
-/** Background work. A model download shows first, with its Stop; export reopens its dialog; captions and transcripts open their tab; a preview proxy and work an AI agent started can be stopped. */
+/**
+ * Background work besides exports, which the export capsule shows. A model download shows first, with its Stop;
+ * captions and transcripts open their tab; a preview proxy and work an AI agent started can be stopped.
+ */
 export function JobIndicator() {
   const jobs = useEditor((s) => s.jobs);
-  const running = Object.values(jobs).filter((j) => j.status === "running");
+  const running = Object.values(jobs).filter((j) => j.status === "running" && j.kind !== "export" && !j.id.startsWith("cover-export:"));
   if (running.length === 0) return null;
   const j =
-    // Its Stop is here (and in Get set up for the download it started); an export and recognition have theirs in their dialog and tab.
+    // Its Stop is here (and in Get set up for the download it started); recognition has its own in its tab.
     running.find((x) => x.kind === "speech-model" || x.kind === "vision-models" || x.kind === "scene-model") ??
-    running.find((x) => x.kind === "export") ??
     running.find((x) => x.kind === "captions" || x.kind === "transcript") ??
     // Ahead of the audio prepared beside them, so their Stop is there.
     running.find((x) => x.kind === "proxy" || x.kind === "agent" || x.kind === "beats") ??
@@ -125,9 +128,8 @@ export function JobIndicator() {
   const body = (
     <>
       <Loader2 size={14} className="shrink-0 animate-spin text-accent" />
-      <span className="max-w-[220px] truncate">{j.kind === "export" ? "Exporting" : (j.phase ?? j.label)}</span>
+      <span className="max-w-[220px] truncate">{j.phase ?? j.label}</span>
       {pct && <span className="tabular text-muted">{pct}</span>}
-      {j.kind === "export" && <ProgressBar value={j.progress} label={j.label} className="w-16" />}
       {running.length > 1 && <span className="text-muted">+{running.length - 1}</span>}
     </>
   );
@@ -169,21 +171,18 @@ export function JobIndicator() {
       </span>
     );
   }
-  // A cover export reopens the Export dialog; picking frames and masks open the cover editor.
-  const coverExport = j.id.startsWith("cover-export:");
-  const cover = j.kind === "cover" && !coverExport;
+  // Picking frames and masks open the cover editor.
+  const cover = j.kind === "cover";
   return (
     <button
       type="button"
-      title={j.kind === "export" || coverExport ? "Show export progress" : cover ? "Show the cover" : j.kind === "transcript" ? "Show transcript" : j.kind === "style" ? "Show learning" : "Show captions"}
+      title={cover ? "Show the cover" : j.kind === "transcript" ? "Show transcript" : j.kind === "style" ? "Show learning" : "Show captions"}
       onClick={() =>
-        j.kind === "export" || coverExport
-          ? useEditor.setState({ view: "editor", exportOpen: true })
-          : cover
-            ? (useEditor.setState({ view: "editor" }), useCover.getState().open || openCover())
-            : j.kind === "style"
-              ? useStyle.setState(({ projectsLearning }) => ({ learnOpen: true, learnTab: projectsLearning?.jobId === j.id ? projectsLearning.tab : "videos" }))
-              : useEditor.setState({ view: "editor", panelTab: j.kind === "transcript" ? "transcript" : "captions" })
+        cover
+          ? (useEditor.setState({ view: "editor" }), useCover.getState().open || openCover())
+          : j.kind === "style"
+            ? useStyle.setState(({ projectsLearning }) => ({ learnOpen: true, learnTab: projectsLearning?.jobId === j.id ? projectsLearning.tab : "videos" }))
+            : useEditor.setState({ view: "editor", panelTab: j.kind === "transcript" ? "transcript" : "captions" })
       }
       className="bar flex h-8 items-center rounded-full px-3 text-[12px] font-medium text-fg transition-colors duration-[120ms] hover:bg-white/[.13]"
     >
@@ -232,23 +231,49 @@ function RecordingIndicator() {
   );
 }
 
-/** Opens and closes the AI panel; it stays open or closed across launches. */
+/** Opens and closes the AI panel; it stays open or closed across launches. "Ask AI" while closed, "AI" in `accent` while open. */
 function AiToggle() {
   const { withKey } = useKeyLabels();
   const open = useDock((s) => s.open);
   const working = useAgent((s) => s.status !== "idle");
   return (
     <Button
-      variant="bar"
+      variant={open ? "accent" : "bar"}
       pill
       data-ai-toggle
       aria-pressed={open}
       title={open ? withKey("Close AI", "aiPanel") : working ? `${withKey("Open AI", "aiPanel")}. It is still working.` : withKey("Open AI", "aiPanel")}
       onClick={togglePanel}
-      className={open ? "bg-white/[.15]" : ""}
     >
-      {working && !open ? <Loader2 size={15} className="animate-spin text-accent" /> : <Sparkles size={15} className={open ? "text-accent" : ""} />} AI
+      {working && !open ? <Loader2 size={15} className="animate-spin text-accent" /> : <Sparkles size={15} className={open ? "text-accent" : ""} />}
+      {open ? "AI" : "Ask AI"}
     </Button>
+  );
+}
+
+/** Video, Reels or Cover: what the user delivers, beside Export. Navigation, not an edit, so the AI lock leaves it alone. */
+function DeliverableSwitch() {
+  const value = useDeliverable();
+  const project = useEditor((s) => s.snap?.project);
+  const narrow = useWindowSize().w < 1280;
+  const option = (id: "video" | "reels" | "cover", name: string, icon: ReactNode) => ({
+    id,
+    name: narrow ? name : undefined,
+    label: narrow ? icon : name,
+    disabled: value === id ? null : deliverableBlocker(id, project),
+  });
+  return (
+    <Segmented
+      variant="bar"
+      label="Deliver"
+      value={value}
+      onChange={chooseDeliverable}
+      options={[
+        option("video", "Video", <Clapperboard size={15} />),
+        option("reels", "Reels", <GalleryVerticalEnd size={15} />),
+        option("cover", "Cover", <ImageIcon size={15} />),
+      ]}
+    />
   );
 }
 
@@ -346,10 +371,12 @@ export function TopBar() {
   const snap = useEditor((s) => s.snap);
   const { undo, redo } = useEditor.getState();
   const aiRun = useEditor((s) => s.aiRun);
-  const cover = useCover((s) => !!s.open);
-  const empty = !snap || projectDuration(snap.project) === 0;
+  const deliverable = useDeliverable();
+  const cover = deliverable === "cover";
   // Choosing reels makes them, each a project to export on its own; the long video is not exported there.
-  const reels = useReels((s) => s.open);
+  const reels = deliverable === "reels";
+  const empty = !snap || projectDuration(snap.project) === 0;
+  const exporting = useExportCapsuleShown();
   const buttonsInBar = useWindowButtons((s) => s.inBar);
   const readOnly = !!snap?.readOnly;
   return (
@@ -357,21 +384,12 @@ export function TopBar() {
     // only then does the name move away from it.
     <header data-tauri-drag-region="deep" className="grid h-12 shrink-0 grid-cols-[1fr_minmax(0,auto)_1fr] items-center gap-x-5 px-1.5">
       <div className={`flex items-center gap-2 ${buttonsInBar ? "pl-[86px]" : ""}`}>
-        {/* The cover editor takes over the panes, so its way back is where the eye starts. */}
-        {cover ? (
-          <Button variant="bar" pill title="Back to the video (Esc)" onClick={closeCover}>
-            <ChevronLeft size={15} /> Back to video
-          </Button>
-        ) : (
-          <>
-            <ProjectsButton />
-            <div className="bar flex items-center rounded-full">
-              <FeedbackButton />
-              <ShareButton />
-            </div>
-            <UpdateButton />
-          </>
-        )}
+        <ProjectsButton />
+        <div className="bar flex items-center rounded-full">
+          <FeedbackButton />
+          <ShareButton />
+        </div>
+        <UpdateButton />
       </div>
       {/* The save state hangs off the name's right edge, so "Saving…" and "Saved" never move the name; the room kept
           for it is as wide as Saved, so the name and Saved together sit in the middle. */}
@@ -400,7 +418,7 @@ export function TopBar() {
         </div>
       </div>
       <div className="flex items-center justify-end gap-2">
-        <AiRunBar />
+        {reels && <AiRunBar />}
         <RecordingIndicator />
         <JobIndicator />
         <AiToggle />
@@ -423,17 +441,21 @@ export function TopBar() {
         </div>
         {/* The quality the video exports at sits just before Export; the cover and the reels export their own. */}
         {!cover && !reels && <QualityChip />}
-        {!reels && (
+        <DeliverableSwitch />
+        {exporting ? (
+          <ExportCapsule />
+        ) : (
           <Button
             data-tour="export"
             variant="primary"
             pill
-            disabled={empty}
-            disabledReason="Add a clip to the timeline to export"
+            disabled={empty || reels}
+            disabledReason={reels ? "Each reel exports on its own: open it from its card" : "Add a clip to the timeline to export"}
+            aria-label={cover ? "Export cover" : "Export"}
             title={withKey(cover ? "Export cover" : "Export video", "export")}
             onClick={cover ? () => void exportCover() : openExport}
           >
-            <Download size={15} /> {cover ? "Export cover" : "Export"}
+            <Upload size={15} /> Export
           </Button>
         )}
       </div>

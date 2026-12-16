@@ -1006,8 +1006,10 @@ export function Segmented<T extends string | number>({
   disabled = false,
   disabledReason,
   compact = false,
+  variant = "track",
 }: {
-  options: { id: T; label: ReactNode; title?: string }[];
+  /** `disabled`: why this one option cannot be chosen now; `name`: its accessible name when `label` is an icon. */
+  options: { id: T; label: ReactNode; title?: string; disabled?: string | null; name?: string }[];
   value: T | null;
   onChange: (id: T) => void;
   label: string;
@@ -1015,34 +1017,47 @@ export function Segmented<T extends string | number>({
   disabledReason?: string;
   /** Narrower padding, so five segments share a menu's width evenly. */
   compact?: boolean;
+  /** `bar`: a capsule of its own in the top bar, its segments as wide as their words. */
+  variant?: "track" | "bar";
 }) {
   const reasonId = useId();
   const lock = useLockReason();
   disabled = disabled || !!lock;
   const reason = lock ?? (disabled ? disabledReason : undefined);
+  const bar = variant === "bar";
   return (
-    <div role="group" aria-label={label} className="seg-track relative flex gap-0.5 rounded-[9px] p-0.5">
-      <SegThumb value={value} className={`rounded-[7px] ${disabled ? "opacity-40" : ""}`} />
-      {options.map((o) => (
-        <button
-          key={o.id}
-          type="button"
-          data-seg={o.id}
-          aria-pressed={o.id === value}
-          title={disabled ? reason : o.title}
-          {...disabledProps(disabled, () => onChange(o.id), reason ? reasonId : undefined)}
-          className={`tabular relative h-7 flex-1 rounded-[7px] ${compact ? "px-1" : "px-2"} text-[12px] font-medium whitespace-nowrap transition-colors duration-[120ms] ease-out disabled:cursor-not-allowed disabled:opacity-40 aria-disabled:cursor-not-allowed aria-disabled:opacity-40 ${
-            o.id === value ? "text-fg" : `text-muted ${disabled ? "" : "enabled:hover:text-fg"}`
-          }`}
-        >
-          {o.label}
-        </button>
-      ))}
-      {reason && (
-        <span id={reasonId} hidden>
-          {reason}
-        </span>
-      )}
+    <div role="group" aria-label={label} className={bar ? "bar relative flex h-8 items-center gap-0.5 rounded-full p-0.5" : "seg-track relative flex gap-0.5 rounded-[9px] p-0.5"}>
+      <SegThumb value={value} className={`${bar ? "rounded-full" : "rounded-[7px]"} ${disabled ? "opacity-40" : ""}`} />
+      {options.map((o, i) => {
+        const off = disabled || !!o.disabled;
+        const why = disabled ? reason : (o.disabled ?? undefined);
+        return (
+          <button
+            key={o.id}
+            type="button"
+            data-seg={o.id}
+            aria-pressed={o.id === value}
+            aria-label={o.name}
+            title={off ? why : (o.title ?? o.name)}
+            {...disabledProps(off, () => onChange(o.id), why ? `${reasonId}-${i}` : undefined)}
+            className={`tabular relative flex h-7 items-center justify-center gap-1.5 font-medium whitespace-nowrap transition-colors duration-[120ms] ease-out disabled:cursor-not-allowed disabled:opacity-40 aria-disabled:cursor-not-allowed aria-disabled:opacity-40 ${
+              bar ? "flex-none rounded-full px-3 text-[13px]" : `flex-1 rounded-[7px] ${compact ? "px-1" : "px-2"} text-[12px]`
+            } ${o.id === value ? "text-fg" : `text-muted ${off ? "" : "enabled:hover:text-fg"}`}`}
+          >
+            {o.label}
+          </button>
+        );
+      })}
+      {options.map((o, i) => {
+        const why = disabled ? reason : o.disabled;
+        return (
+          why && (
+            <span key={o.id} id={`${reasonId}-${i}`} hidden>
+              {why}
+            </span>
+          )
+        );
+      })}
     </div>
   );
 }

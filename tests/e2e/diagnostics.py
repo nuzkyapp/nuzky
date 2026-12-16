@@ -90,7 +90,7 @@ def diagnostics(r):
     locked.mkdir()
     allow = deny(locked, 0o500)
     target = locked / 'out.mp4'
-    # Started as Export… does after the save panel, which cannot be driven, with the dialog open on it.
+    # Started as the dialog's Export does, into a folder Save to cannot choose here, with the dialog open on it.
     options = {'resolution': 720, 'fps': 30, 'quality': 'small'}
     started = r.s.call(START_EXPORT, str(target), options, r.state()['epoch'], False)
     r.s.run('window.__nuzky.store.setState({exportJobId: arguments[0], exportOpen: true})', started.get('value'))
@@ -99,7 +99,7 @@ def diagnostics(r):
             alert == "Export failed: Nuzky isn't allowed to save in that folder. Export to another folder.Open logs folder" and not re.search(r'\b[A-Z_]{4,}:', alert) and secret_free(r, alert), alert)
     buttons = r.s.run(DIALOG_BUTTONS)
     # Started from the dialog, the last button is Retry; this export never told the dialog where it went.
-    r.check('the failure offers Open logs folder, and Export… to try again', 'Open logs folder' in buttons and buttons[-1] == 'Export…', buttons)
+    r.check('the failure offers Open logs folder, and Export to try again', 'Open logs folder' in buttons and buttons[-1] == 'Export', buttons)
     time.sleep(0.6)  # The dialog has faded in.
     r.shot('export-failed')
     log = log_text(r)
@@ -113,9 +113,10 @@ def diagnostics(r):
     allow()
     again = r.s.call(START_EXPORT, str(target), options, r.state()['epoch'], False)
     r.s.run('window.__nuzky.store.setState({exportJobId: arguments[0]})', again.get('value'))
-    done = wait(lambda: 'Saved to' in (r.s.run("return document.querySelector('[role=dialog]')?.textContent ?? ''") or ''), 120)
+    done = wait(lambda: (j := r.s.run('return window.__nuzky.store.getState().jobs[arguments[0]] ?? null', again.get('value')))
+                and j['status'] == 'done', 120)
     r.check('once the folder can be written the same export succeeds', done and target.stat().st_size > 1000)
-    r.s.run(CLICK, '[role=dialog]', 'Done')
+    r.s.run(CLICK, '[role=dialog]', 'Cancel')
 
     # A speech model download that fails at once: Nuzky may not write to its models folder, so nothing goes online.
     models = r.work / 'data/nuzky/models'

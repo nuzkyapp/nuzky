@@ -24,6 +24,28 @@ export interface Toast {
 }
 
 /** A media item being dragged from the media panel onto the timeline. */
+/** An export as it was asked for: the file and the picture it writes, kept apart from the project open now. */
+export interface ExportStarted {
+  /** The project it exports, which may no longer be the one open. */
+  projectPath: string | null;
+  path: string;
+  /** The file's name with its extension. */
+  name: string;
+  folder: string;
+  /** The picture's size and frame rate; 0 for the sound alone. */
+  w: number;
+  h: number;
+  fps: number;
+  durationUs: number;
+  startedAtMs: number;
+}
+
+export interface LastExport extends ExportStarted {
+  finishedAtMs: number;
+  /** The file's size once known. */
+  bytes: number | null;
+}
+
 export interface AssetDrag {
   assetId: string;
   x: number;
@@ -74,6 +96,12 @@ interface EditorState {
   /** Open the export dialog on this preset, such as Reels & TikTok for a reel just made, without remembering it. */
   exportPreset: Delivery | null;
   exportJobId: string | null;
+  /** What each export the dialog started writes, by its job, while it runs; Home and the export popover show it. */
+  exportStarted: Record<string, ExportStarted>;
+  /** The export that finished last, in any project, for the export popover. */
+  lastExport: LastExport | null;
+  /** The popover of the export capsule, which takes Export's place while an export runs. */
+  exportPopover: boolean;
   panelTab: PanelTab;
   ratioOpen: boolean;
   /** The home screen with every project, or the editor of the open project behind it. */
@@ -471,6 +499,9 @@ export const useEditor = create<EditorState>((set, get) => ({
   exportRecap: null,
   exportPreset: null,
   exportJobId: null,
+  exportStarted: {},
+  lastExport: null,
+  exportPopover: false,
   panelTab: "media",
   ratioOpen: false,
   view: "home",
@@ -1496,8 +1527,22 @@ export function openRecap(runId: string | null) {
   useEditor.setState({ exportOpen: true, exportRecap: { runId } });
 }
 
+/** The exports and cover exports running now, the dialog's first. */
+export function runningExports(jobs: Record<string, JobEvent>, first: string | null = null): JobEvent[] {
+  const running = Object.values(jobs).filter((j) => j.status === "running" && (j.kind === "export" || j.id.startsWith("cover-export:")));
+  return running.sort((a, b) => Number(b.id === first) - Number(a.id === first));
+}
+
+/** "8 s left" or "3 min left" from how far a job got since it started; null until that says something. */
+export function exportEta(progress: number, startedAtMs: number | undefined, nowMs = Date.now()) {
+  if (!startedAtMs || progress < 0.03 || progress >= 1) return null;
+  const left = ((nowMs - startedAtMs) / 1000 / progress) * (1 - progress);
+  return left < 60 ? `${Math.max(1, Math.ceil(left))} s left` : `${Math.ceil(left / 60)} min left`;
+}
+
+/** Export, also Ctrl+E: while an export runs its popover opens, where it can be followed or cancelled; else the dialog. */
 export function openExport() {
-  const { snap, exportJobId, jobs } = useEditor.getState();
-  const running = exportJobId && jobs[exportJobId]?.status === "running";
-  if (running || (snap && projectDuration(snap.project) > 0)) useEditor.setState({ exportOpen: true });
+  const { snap, jobs } = useEditor.getState();
+  if (runningExports(jobs).length) useEditor.setState({ exportPopover: true });
+  else if (snap && projectDuration(snap.project) > 0) useEditor.setState({ exportOpen: true });
 }

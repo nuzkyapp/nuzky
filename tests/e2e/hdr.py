@@ -3,6 +3,7 @@ import math
 import subprocess
 import time
 
+from e2e.export import EXPORT, save_as
 from e2e.harness import CLI, FIXTURES, flow, preview_crop, preview_rect, wait
 
 # HLG signal values of a phone shot in a 2 x 4 grid: greys at 50 %, at HDR reference white (75 %) and in the
@@ -105,10 +106,10 @@ def hdr(r):
 
 
 DIALOG = "return document.querySelector('[role=dialog]')?.textContent ?? ''"
-HDR = "document.querySelector(\"[role=dialog] [aria-label='Dynamic range'] [data-seg=hdr]\")"
-RANGE = f"const b = {HDR}; return b && {{disabled: b.getAttribute('aria-disabled') === 'true', title: b.title}}"
-PICKED = "return document.querySelector(\"[role=dialog] [aria-label='Dynamic range'] [aria-pressed=true]\").textContent"
-EXPORT = "[...document.querySelectorAll('[role=dialog] button')].find((b) => b.textContent === 'Export…').click()"
+FORMAT = "document.querySelector(\"[role=dialog] button[aria-label^='Format:']\")"
+HDR = "[...document.querySelectorAll('[role=menu][aria-label=Format] [role=menuitemradio]')].find((i) => i.textContent.includes('HEVC HDR'))"
+RANGE = f"if (!document.querySelector('[role=menu][aria-label=Format]')) {FORMAT}.click(); const b = {HDR}; return b && {{disabled: b.getAttribute('aria-disabled') === 'true', title: b.title}}"
+PICKED = f"return {FORMAT}.getAttribute('aria-label')"
 
 
 def hlg_frame(path, at):
@@ -121,7 +122,7 @@ def hlg_frame(path, at):
 
 
 @flow('hdr_export', 'Export in HDR keeps an iPhone HLG clip HDR, 10-bit HEVC in HLG with the same light and its '
-                    'highlights above reference white, and a video without HDR footage says why HDR is off')
+                    'highlights above reference white, and a video without HDR footage says why Format offers no HDR')
 def hdr_export(r):
     hlg = phone_clip(r, 'hlg-phone', 'arib-std-b67', list(PATCHES.values()))
     r.import_media(hlg)
@@ -129,17 +130,18 @@ def hdr_export(r):
     r.s.call("window.__nuzky.store.getState().edit({type: 'addText', startUs: 0, text: 'HDR', style: {fontSize: 80, color: '#ffffff'}})")
     r.key('e', ctrlKey=True)
     r.check('Ctrl+E opens the export dialog', wait(lambda: r.s.run(DIALOG), 5))
-    r.check('Dynamic range offers HDR for a video filmed in HDR, starting on SDR',
-            wait(lambda: (b := r.s.run(RANGE)) and not b['disabled'], 10) and r.s.run(PICKED) == 'SDR', r.s.run(DIALOG))
+    time.sleep(0.5)  # the dialog fades in over 200 ms
+    r.check('Format offers HEVC HDR for a video filmed in HDR, starting on H.264',
+            wait(lambda: (b := r.s.run(RANGE)) and not b['disabled'], 10) and r.s.run(PICKED) == 'Format: MP4 · H.264, AAC', r.s.run(DIALOG))
     r.s.run(f'{HDR}.click()')
-    dialog = wait(lambda: 'HEVC HDR' in (d := r.s.run(DIALOG)) and d, 5)
-    r.check('HDR picked says it writes HEVC in HLG', dialog and 'MP4 · HEVC HDR + AAC' in dialog
+    dialog = wait(lambda: 'HLG, as iPhones record' in (d := r.s.run(DIALOG)) and d, 5)
+    r.check('HDR picked says it writes HEVC in HLG', dialog and r.s.run(PICKED) == 'Format: MP4 · HEVC HDR, AAC'
             and 'HLG, as iPhones record. Flatter on non-HDR screens.' in dialog, dialog)
     time.sleep(0.4)
     r.shot('hdr-export-dialog')
     target = r.work / 'hdr-export.mp4'
-    r.s.run('window.__nuzky.answerNextSave(arguments[0])', str(target))
-    r.s.run(EXPORT)
+    save_as(r, target)
+    r.s.run(f'{EXPORT}.click()')
     job = wait(lambda: next((j for j in r.state()['jobs'] if j['kind'] == 'export' and j['status'] != 'running'), None), 180)
     r.check('the HDR export finishes', job and job['status'] == 'done' and target.exists(), job)
     time.sleep(0.4)
@@ -167,14 +169,16 @@ def hdr_export(r):
     r.add_clip('talk.mp4')
     r.key('e', ctrlKey=True)
     wait(lambda: r.s.run(DIALOG), 5)
+    time.sleep(0.5)
     reason = 'No clip in this video was filmed in HDR.'
     off = wait(lambda: (b := r.s.run(RANGE)) and b['disabled'] and b, 10)
-    r.check('without HDR footage HDR is off and says why, though HDR was picked last time',
-            off and off['title'] == reason and 'H.264 + AAC' in r.s.run(DIALOG) and r.s.run(PICKED) == 'SDR'
+    r.check('without HDR footage HEVC HDR is off and says why, though HDR was picked last time',
+            off and off['title'] == reason and r.s.run(PICKED) == 'Format: MP4 · H.264, AAC'
             and f'{reason} It exports in SDR.' in r.s.run(DIALOG),
             [off, r.s.run(DIALOG)[:200]])
     time.sleep(0.4)
     r.shot('hdr-export-sdr-video')
+    r.key('Escape')
     epoch = r.state()['epoch']
     refused = r.s.call('window.__nuzky.api.startExport(arguments[0], arguments[1], arguments[2], true)', str(r.work / 'refused.mp4'),
                        {'resolution': 720, 'fps': 30, 'quality': 'small', 'hdr': True}, epoch)

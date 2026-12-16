@@ -100,7 +100,7 @@ def resolution(r):
     r.check('Export opens at 4K although the last export was 1080p', picked == '4K', picked)
     r.shot('resolution-export')
     # Only quality changes here; the 4K stays this project's and is not remembered for the 1080p ones.
-    r.s.run("[...document.querySelectorAll('[role=group][aria-label=Quality] button')].find((b) => b.textContent === 'High').click()")
+    r.s.run("[...document.querySelectorAll('[role=group][aria-label=Quality] button')].find((b) => b.textContent === 'Best').click()")
     r.s.run("window.__nuzky.store.setState({exportOpen: false})")
 
     quality(r, resolution='FHD')

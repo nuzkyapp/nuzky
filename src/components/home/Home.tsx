@@ -66,6 +66,7 @@ import { useEditor } from "../../lib/store";
 import { formatLength } from "../../lib/time";
 import type { Collection, LibraryProject, Said } from "../../lib/types";
 import { AiRunBar, JobIndicator } from "../TopBar";
+import { ExportCapsule } from "../ExportCapsule";
 import { ShareButton } from "../ShareDialog";
 import { Button, IconButton, Menu, type MenuEntry } from "../ui";
 import { ProjectCard } from "./ProjectCard";
@@ -416,6 +417,7 @@ export function Home() {
         <div className="flex-1" />
         <AiRunBar />
         <JobIndicator />
+        <ExportCapsule home />
         {page === "style" && <AiButton />}
       </header>
       <div className="flex min-h-0 flex-1 gap-1.5 px-1.5 pb-1.5">

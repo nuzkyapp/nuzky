@@ -1,8 +1,8 @@
 import { Pause, Play, SkipBack, SkipForward } from "lucide-react";
-import { candidateOf, closeReels, playEnding, toggleReelPlay, useReels } from "../../lib/reels";
+import { candidateOf, playEnding, toggleReelPlay, useReels } from "../../lib/reels";
 import { useEditor } from "../../lib/store";
 import { formatTime } from "../../lib/time";
-import { Button, IconButton } from "../ui";
+import { IconButton } from "../ui";
 import { useKeyLabels } from "../../lib/keys";
 
 /** The playhead in the recording; the reel's span stands over its words. */
@@ -11,7 +11,7 @@ function Where() {
   return <span className="tabular truncate text-[13px] font-medium text-fg">{formatTime(timeUs)}</span>;
 }
 
-/** The transport while choosing reels: the reel from its start, its ending, and Done. */
+/** The transport while choosing reels: the reel from its start and its ending. Video in the top bar goes back. */
 export function ReelBar() {
   const { withKey } = useKeyLabels();
   const playing = useEditor((s) => s.playing);
@@ -39,11 +39,7 @@ export function ReelBar() {
           <SkipForward size={16} />
         </IconButton>
       </div>
-      <div className="flex justify-end">
-        <Button pill className="h-8 px-3.5" title="Back to editing (Esc)" onClick={closeReels}>
-          Done
-        </Button>
-      </div>
+      <span />
     </div>
   );
 }

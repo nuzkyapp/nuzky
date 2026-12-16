@@ -11,6 +11,8 @@ import type { AccountProvider, AccountStatus, AgentAccess, ImportedKeys, AgentCo
  */
 type Epoch = string | undefined;
 
+export type ExportDestination = { bytes: number; modifiedMs: number | null };
+
 export type FeedbackKind = "idea" | "message";
 export type WebPage = "chatGptUsage" | "claudeCodeSetup" | "codexSetup" | "openCodeSetup" | "antigravitySetup";
 
@@ -217,6 +219,10 @@ export const api = {
   captionFiles: (path: string) => invoke<string[]>("caption_files", { path }),
   /** Why the project cannot export in HDR, as a sentence; null when it can. */
   exportHdrUnavailable: () => invoke<string | null>("export_hdr_unavailable"),
+  /** What is already at `path`, which an export would replace only when asked to; null when nothing is there. */
+  exportDestination: (path: string) => invoke<ExportDestination | null>("export_destination", { path }),
+  /** Opens a file an export wrote in the system's app for it; any other file is refused. */
+  openExport: (path: string) => invoke<void>("open_export", { path }),
   filmstrip: (assetId: string) => invoke<Filmstrip | null>("filmstrip", { assetId }),
   layerBounds: (tUs: number) => invoke<LayerBounds[]>("layer_bounds", { tUs: Math.round(tUs) }),
   /** What a recap of an AI run, or with null of everything cut since the import, would count and how long it is. */
