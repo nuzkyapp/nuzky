@@ -1,14 +1,13 @@
 import { useState } from "react";
 import type { TileSource } from "../../lib/tiles";
 import { Ban } from "lucide-react";
-import { ANIMATIONS } from "../../lib/presets";
+import { ANIMATIONS, DEFAULT_ANIMATION_US } from "../../lib/presets";
 import { editClip, useEditor } from "../../lib/store";
 import { US } from "../../lib/time";
 import type { AnimationKind, Clip } from "../../lib/types";
 import { PictureGrid, PresetTile, Section, Segmented, Slider } from "../ui";
 import { useFold } from "./folds";
 
-const DEFAULT_US = 500_000;
 
 /**
  * How far through each animation its tile's still is drawn, so no two tiles look alike when still: Pop at its
@@ -34,7 +33,7 @@ export function AnimationSection({ clip, fold = false }: { clip: Clip; fold?: bo
   const text = clip.content.type === "text";
   const current = slot === "in" ? clip.animIn : clip.animOut;
   const maxS = Math.max(0.1, Math.min(5, Math.floor((clip.durationUs / US) * 10) / 10));
-  const durationUs = Math.min(current?.durationUs ?? DEFAULT_US, Math.round(maxS * US));
+  const durationUs = Math.min(current?.durationUs ?? DEFAULT_ANIMATION_US, Math.round(maxS * US));
 
   const pick = (kind: AnimationKind | null) => edit({ type: "setAnimation", clipId: clip.id, slot, animation: kind ? { kind, durationUs } : null });
   const epoch = useEditor((s) => s.snap?.sessionEpoch);

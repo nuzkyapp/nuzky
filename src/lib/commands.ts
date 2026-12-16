@@ -18,6 +18,7 @@ import {
   Folder,
   FolderInput,
   FolderOpen,
+  Clapperboard,
   GalleryVerticalEnd,
   History,
   Image,
@@ -70,7 +71,9 @@ import { ACTIONS, type ActionId } from "./keys";
 import { fold, newProject, openProjectFile, pickOneVideo, pickVideosForNewProject, showHome, useLibrary } from "./library";
 import { ANIMATIONS, DEFAULT_ANIMATION_US, FORMATS, TRANSITIONS } from "./presets";
 import { usePreview } from "./preview";
-import { offersReels, openReelsToFind, useReels } from "./reels";
+import { openReelsToFind, useReels } from "./reels";
+import { chooseDeliverable, deliverableBlocker } from "./deliverable";
+import { TOOLS, type ToolId } from "./tools";
 import { openSharing } from "./remote";
 import { useSource } from "./source";
 import { openSettings } from "./settings";
@@ -90,6 +93,7 @@ import {
   pasteAttributesBlocker,
   projectDuration,
   rotateBlocker,
+  runningExports,
   rotateSelection,
   splitBlocker,
   transitionTarget,
@@ -125,8 +129,29 @@ export type Command = {
   run: () => void;
 };
 
+const TOOL_TERMS: Record<ToolId, string> = {
+  cleanup: "retakes pauses filler silence remove cut speech vyčistit řeč pauzy přeřeky vata",
+  captions: "subtitles generate titulky vygenerovat",
+  zooms: "zoom punch in přiblížit zoomy",
+  beat: "music rhythm beats song hudba rytmus beat",
+  reframe: "vertical 9:16 face crop vertikální obličej ořez",
+  recap: "summary changes shrnutí rekapitulace",
+};
+
 /** The one-click edits of the whole video in the rail's Tools, first in the palette under Tools. */
-export const TOOL_COMMANDS: Command[] = [];
+export const TOOL_COMMANDS: Command[] = TOOLS.map((t) => ({
+  id: `tool-${t.id}`,
+  label: t.label,
+  section: "Tools",
+  detail: t.detail.replace(/\.$/, ""),
+  icon: t.icon,
+  terms: TOOL_TERMS[t.id],
+  why: () => {
+    const why = t.why();
+    return why && (/[.!?…]$/.test(why) ? why : `${why}.`);
+  },
+  run: t.run,
+}));
 
 const FULL = "Leave the full screen preview first.";
 const sentence = (text: string) => `${text[0].toUpperCase()}${text.slice(1)}.`;
@@ -168,8 +193,7 @@ function whyNot(action: ActionId): string | null {
     case "pasteAttributes":
       return pasteAttributesBlocker(project, s.selection, s.clipboard);
     case "export": {
-      const running = s.exportJobId && s.jobs[s.exportJobId]?.status === "running";
-      return running || projectDuration(project) > 0 ? null : "Add a video or picture first.";
+      return runningExports(s.jobs).length > 0 || projectDuration(project) > 0 ? null : "Add a video or picture first.";
     }
     case "undo":
       return s.snap.canUndo ? null : "Nothing to undo.";
@@ -382,11 +406,21 @@ const COMMANDS: Command[] = [
       const s = useEditor.getState();
       if (!s.snap) return "Open a project first.";
       if (useReels.getState().open) return "Reels are open.";
-      if (useCover.getState().open) return "Close the cover editor first.";
       if (usePreview.getState().full) return FULL;
-      return offersReels(s.snap.project) ? null : "Reels need a video of 3 minutes or more.";
+      const why = deliverableBlocker("reels", s.snap.project);
+      return why && `${why}.`;
     },
-    run: openReelsToFind,
+    run: () => chooseDeliverable("reels"),
+  },
+  {
+    id: "backToVideo",
+    label: "Back to video",
+    section: "Deliver",
+    detail: "Leave reels or the cover",
+    icon: Clapperboard,
+    terms: "video timeline edit zpět střih",
+    why: () => (useReels.getState().open || useCover.getState().open ? null : "The video is shown."),
+    run: () => chooseDeliverable("video"),
   },
   {
     id: "share",

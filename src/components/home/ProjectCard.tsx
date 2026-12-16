@@ -2,17 +2,30 @@ import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type 
 import { Check, Ellipsis } from "lucide-react";
 import { blocked, renameProject, useLibrary, whenLabel } from "../../lib/library";
 import { formatLabel } from "../../lib/presets";
-import { useEditor } from "../../lib/store";
+import { api } from "../../lib/api";
+import { exportEta, runningExports, useEditor } from "../../lib/store";
+import { ProgressBar } from "../ui";
 import type { LibraryProject } from "../../lib/types";
 import { Poster } from "./Poster";
 
 /** Width over height of a card's picture box; the picture keeps its own shape inside it, on the stage's black. */
 const CARD_BOX = 4 / 5;
 
+/** The export of this project that runs now, wherever the editor is. */
+function useCardExport(path: string) {
+  return useEditor((s) => {
+    const job = runningExports(s.jobs).find((j) => s.exportStarted[j.id]?.projectPath === path);
+    return job ? { job, started: s.exportStarted[job.id] } : null;
+  });
+}
+
+const clock = (ms: number) => new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+
 /** The line under the name: when it was edited, its shape and its collection; or what keeps it from opening. */
-function meta(p: LibraryProject, open: boolean, collection: string | undefined) {
+function meta(p: LibraryProject, open: boolean, collection: string | undefined, exportStartedMs?: number) {
   if (p.state === "busy") return "In use elsewhere";
   if (p.state === "broken") return "Damaged file";
+  if (exportStartedMs) return [`Started ${clock(exportStartedMs)}`, p.width > 0 && p.height > 0 ? formatLabel(p.width, p.height) : null].filter(Boolean).join(" · ");
   const when = whenLabel(p.modifiedMs);
   const edited = open ? "Open now" : `Edited ${/^(Just now|Yesterday)$/.test(when) ? when.toLowerCase() : when}`;
   return [edited, p.width > 0 && p.height > 0 ? formatLabel(p.width, p.height) : null, collection].filter(Boolean).join(" · ");
@@ -47,6 +60,8 @@ export function ProjectCard({
   const collection = useLibrary((s) => s.collections.find((c) => c.id === p.collection)?.name);
   const renaming = useLibrary((s) => s.renaming === p.path);
   const reason = blocked(p);
+  const exporting = useCardExport(p.path);
+  const line = meta(p, open, collection, exporting?.started.startedAtMs);
 
   const onClick = (e: MouseEvent) => {
     if ((e.target as Element).closest("[data-card-button]")) return;
@@ -59,7 +74,7 @@ export function ProjectCard({
       role="option"
       aria-selected={selected}
       aria-disabled={reason ? true : undefined}
-      aria-label={`${p.name}, ${meta(p, open, collection)}`}
+      aria-label={`${p.name}, ${line}`}
       title={reason ?? undefined}
       data-path={p.path}
       tabIndex={focusable ? 0 : -1}
@@ -82,6 +97,7 @@ export function ProjectCard({
         style={{ aspectRatio: `${CARD_BOX}` }}
       >
         <Poster p={p} box={CARD_BOX} ai={ai} />
+        {exporting && <CardExport {...exporting} />}
         <button
           type="button"
           tabIndex={-1}
@@ -120,7 +136,33 @@ export function ProjectCard({
         </div>
       )}
       <div data-meta className={`tabular mt-0.5 truncate text-[12px] ${p.state === "broken" ? "text-danger" : "text-muted"}`}>
-        {meta(p, open, collection)}
+        {line}
+      </div>
+    </div>
+  );
+}
+
+/** An export of the card's project running: what it makes, how far it got and Cancel, over a dimmed picture. */
+function CardExport({ job, started }: NonNullable<ReturnType<typeof useCardExport>>) {
+  const left = exportEta(job.progress, started.startedAtMs);
+  const what = started.w > 0 ? `Exporting ${started.w} × ${started.h}` : "Exporting sound";
+  return (
+    <div data-card-export className="absolute inset-0 flex flex-col justify-center gap-2 bg-black/65 px-3.5" role="status">
+      <div className="flex items-baseline justify-between gap-2 text-[12px] font-medium text-fg">
+        <span className="tabular truncate">{what}</span>
+        <span className="tabular shrink-0">{Math.round(job.progress * 100)}%</span>
+      </div>
+      <ProgressBar value={job.progress} label={`Exporting ${started.name}`} />
+      <div className="flex items-center justify-between gap-2 text-[12px] text-muted">
+        <span className="tabular truncate">{left ? `About ${left}` : job.phase || "Starting…"}</span>
+        <button
+          type="button"
+          data-card-button
+          onClick={() => void api.cancelJob(job.id)}
+          className="shrink-0 rounded-md px-1.5 py-0.5 font-medium text-fg hover:bg-white/10 focus-visible:outline-2 focus-visible:outline-accent"
+        >
+          Cancel
+        </button>
       </div>
     </div>
   );

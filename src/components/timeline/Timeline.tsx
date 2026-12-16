@@ -26,6 +26,7 @@ import {
   AI_EDITING,
   useEditor,
 } from "../../lib/store";
+import { useDockLayout } from "../../lib/dock";
 import { US, formatDuration, formatTime } from "../../lib/time";
 import type { Clip, EditCmd, Project, Track } from "../../lib/types";
 import { candidateReason, thumbnailOf, useCandidates, useCover } from "../../lib/cover";
@@ -367,7 +368,8 @@ export function Timeline({ height }: { height: number }) {
   const lanesTop = RULER_H + (chapterBand ? BAND_H : 0);
   const lanesAt = useMemo(() => ({ left: HEADER_W, top: lanesTop }), [lanesTop]);
   const chaptersOpen = useChapters((s) => s.open);
-  const transcriptTab = useEditor((s) => s.panelTab === "transcript");
+  const folded = useDockLayout().folded;
+  const transcriptTab = useEditor((s) => s.panelTab === "transcript" && (s.libraryOpen || !folded));
   const chaptersShown = chaptersOpen && transcriptTab;
   const lanesTopNow = useRef(lanesTop);
   lanesTopNow.current = lanesTop;
