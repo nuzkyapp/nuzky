@@ -45,7 +45,7 @@ import { chaptersBlocked, openChapters, useChapters } from "../../lib/chapters";
 import { HistoryButton, type Peek } from "./HistoryButton";
 import { OverlayButton } from "./OverlayButton";
 import { TrackHeader } from "./TrackHeader";
-import { SNAP_PX, blockFloor, blockLength, blockSpan, blockStart, dragFade, dragResult, isFade, lifts, mainInsertIndex, mainSlot, snap, useTimelineGestures, type Drag } from "./useTimelineGestures";
+import { SNAP_PX, blockFloor, blockLength, blockSpan, blockStart, dragFade, dragResult, isFade, keepSelection, mainInsertIndex, mainSlot, packs, snap, useTimelineGestures, type Drag } from "./useTimelineGestures";
 import { useKeyLabels } from "../../lib/keys";
 import { closeVoiceover, openVoiceover, useMicLevel, useVoiceover } from "../../lib/voiceover";
 
@@ -203,17 +203,22 @@ function nudge(clipId: string, dir: -1 | 1, second: boolean) {
 
 /**
  * Alt+↑/↓ moves a video or text clip a layer up or down: onto a new track right past the next video or
- * text track above or below its own. Main-track clips stay, and nothing goes below the main track.
+ * text track above or below its own. A selected clip takes the selected clips of its track along, and the
+ * selection stays. Main-track clips stay, and nothing goes below the main track.
  */
 function restack(clipId: string, up: boolean, moving: () => void) {
-  editClip(clipId, (c, track, project): EditCmd | null => {
+  const selection = useEditor.getState().selection;
+  const done = editClip(clipId, (c, track, project): EditCmd | null => {
     if (track.kind === "audio" || track.id === MAIN_TRACK) return null;
     const visual = project.tracks.filter((t) => t.kind !== "audio");
     const past = visual[visual.findIndex((t) => t.id === track.id) + (up ? 1 : -1)];
     if (!past || (!up && past.id === MAIN_TRACK)) return null;
     moving();
-    return { type: "moveClip", clipId: c.id, trackId: past.id, startUs: c.startUs, newTrack: up ? "above" : "below" };
+    const newTrack = up ? "above" : "below";
+    const ids = selection.includes(c.id) ? track.clips.filter((o) => selection.includes(o.id)).map((o) => o.id) : [c.id];
+    return ids.length > 1 ? { type: "moveClips", clipIds: ids, offsetUs: 0, trackId: past.id, newTrack } : { type: "moveClip", clipId: c.id, trackId: past.id, startUs: c.startUs, newTrack };
   });
+  if (selection.length > 1 && selection.includes(clipId)) keepSelection(done);
 }
 
 /** Focuses a clip and scrolls it into view, clear of the sticky ruler, the chapters under it and the track headers. */
@@ -618,28 +623,28 @@ export function Timeline({ height }: { height: number }) {
   const fadeContent = fading?.clip.content.type === "media" ? fading.clip.content : null;
   const fades = fading && fadeContent ? { inUs: fading.mode === "fadeIn" ? fadeUs : fadeContent.fadeInUs, outUs: fading.mode === "fadeOut" ? fadeUs : fadeContent.fadeOutUs } : undefined;
   // A main-track clip trimmed at its end shows where it ends up; elsewhere the ghost follows the pointer.
-  // Selected main-track clips moved together show as one ghost of them back to back, and taken onto another track
-  // with the time between them kept.
-  const block = drag?.moved && drag.block && !lifts(drag) ? { ...drag, block: drag.block } : null;
-  const lifted = drag?.moved && lifts(drag) ? drag.block : null;
+  // Selected main-track clips moved together show as one ghost of them back to back; the selected clips of another
+  // track, or main-track clips taken onto another track, keep the time between them.
+  const block = drag?.moved && packs(drag) ? drag : null;
+  const spread = drag?.moved && !block && drag.block ? drag.block : null;
   const ghostTiming = !drag?.moved
     ? null
     : block
       ? { startUs: blockStart(block), durationUs: blockLength(block.block) }
-      : lifted
-        ? { startUs: Math.max(0, lifted[0].startUs + drag.dxUs), durationUs: blockSpan(lifted) }
+      : spread
+        ? { startUs: Math.max(0, spread[0].startUs + drag.dxUs), durationUs: blockSpan(spread) }
         : (drag.mode !== "move" && layout?.timing.get(drag.clip.id)) || dragResult(drag, minUs);
-  // The selected clips off the main track follow the time the first selected main-track clip moves when they go in.
+  // The selected clips on other tracks follow the time the first selected main-track clip moves when they go in.
   const groupShiftUs = !ghostTiming || !drag?.group
     ? 0
     : block && layout?.slotUs != null
       ? layout.slotUs - block.block[0].startUs
-      : ghostTiming.startUs - (lifted ?? [drag.clip])[0].startUs;
-  /** The ghosts of what the drag carries onto another track: the clip, or the selected main-track clips at their times. */
+      : ghostTiming.startUs - (spread ?? [drag.clip])[0].startUs;
+  /** The ghosts of what the drag carries: the clip, or the selected clips of its track at their times. */
   const carried = (track: Track, height: number) =>
     drag &&
     ghostTiming &&
-    (lifted ?? [drag.clip]).map((clip) => (
+    (spread ?? [drag.clip]).map((clip) => (
       <ClipView
         key={clip.id}
         clip={clip}
@@ -650,7 +655,7 @@ export function Timeline({ height }: { height: number }) {
         visible={visible}
         selected
         ghost
-        timing={lifted ? { startUs: clip.startUs + groupShiftUs, durationUs: clip.durationUs } : ghostTiming}
+        timing={spread ? { startUs: clip.startUs + groupShiftUs, durationUs: clip.durationUs } : ghostTiming}
       />
     ));
   const gapBelow = drag?.moved && drag.target && typeof drag.target === "object" ? drag.target.below : null;
