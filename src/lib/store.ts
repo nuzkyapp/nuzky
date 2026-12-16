@@ -1263,6 +1263,24 @@ export function addAdjustmentLayer() {
   return edit({ type: "addAdjustment", startUs: Math.round(timeUs), durationUs: null, adjust: null });
 }
 
+/** Why the selection has no media to replace, or null when it is one media clip that takes other media. */
+export function replaceBlocker(project: Project, selection: string[]): string | null {
+  if (selection.length === 0) return "Select a clip first";
+  if (selection.length > 1) return "Select one clip to replace its media";
+  const clip = findClip(project, selection[0])?.clip;
+  if (!clip) return "Select a clip first";
+  if (clip.content.type !== "media") return "Only video, image and sound clips take other media";
+  if (isFreeze(clip)) return "A freeze frame holds a frame of its video; freeze a frame of the other media instead";
+  return null;
+}
+
+/** Why Rotate 90° has nothing to turn in the selection, or null. */
+export function rotateBlocker(project: Project, selection: string[]): string | null {
+  if (selection.length === 0) return "Select a clip first";
+  const kinds = selection.map((id) => findClip(project, id)?.track.kind);
+  return kinds.some((k) => k && k !== "audio") ? null : "Audio has no picture to turn";
+}
+
 /** Turns the selected pictures and texts a quarter turn clockwise, keyframes by the same angle, as one undo step. */
 export function rotateSelection() {
   return editClips(useEditor.getState().selection, (clip, track): EditCmd[] | null => {

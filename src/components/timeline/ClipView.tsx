@@ -110,6 +110,7 @@ export const ClipView = memo(function ClipView({
   visible,
   fades,
   mark,
+  agentMark,
   replacing,
   dimmed,
   onPointerDown,
@@ -134,6 +135,8 @@ export const ClipView = memo(function ClipView({
   fades?: { inUs: number; outUs: number };
   /** While Undo or Redo is hovered: how this clip changes when the step is taken. */
   mark?: PeekMark;
+  /** While an agent edits: its colour, when its last change added or changed this clip. */
+  agentMark?: string;
   /** Dragged media dropped now would go in this clip, or is too short for it. */
   replacing?: "replace" | "short";
   /** While Undo or Redo is hovered: the clip stays as it is, so it steps back for the ones that change. */
@@ -286,6 +289,8 @@ export const ClipView = memo(function ClipView({
                   : "border border-white/10 group-hover:border-white/30"
         }`}
       />
+
+      {agentMark && <span data-agent-mark aria-hidden className="pointer-events-none absolute inset-0 rounded-[4px] border-[1.5px] border-dashed" style={{ borderColor: agentMark }} />}
 
       {(mark || replacing) && width > 56 && (
         <span
