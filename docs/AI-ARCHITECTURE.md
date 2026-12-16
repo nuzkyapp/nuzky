@@ -67,7 +67,7 @@ Every request of an agent sends every tool again, and a rough cut of a minute of
 
 Together, the message took 38 or 39 requests and 2.5 to 2.6 million input tokens instead of 62 to 65 requests and 6.6 to 6.9 million, in two runs each, and the cuts were as good: no word cut through, the restarted sentence cut, captions over all the speech, the picture reframed to 9:16 and an export whose check found nothing.
 
-Claude reads `$defs` without writing them out, so on Claude Opus 5.5 the text form saves less: apply_edits went from 30,800 tokens to 21,400 and all the tools from 83,500 to 74,400 (`count_tokens`). Claude also looked at its cuts in two or three get_waveform calls already, so the same message took 20 or 21 requests before and 27 after, two runs each. The later runs did more: both reframed the picture to 9:16, which neither earlier run did.
+On Claude Opus 5.5 the text form saves less: apply_edits went from 30,800 tokens to 21,400 and all the tools from 83,500 to 74,400 (`count_tokens`). In two runs each, Claude called get_waveform two or three times a message both before and after, and the message took 20 or 21 requests before and 27 after; both later runs also reframed the picture to 9:16, which neither earlier run did.
 
 ### What a client keeps
 
