@@ -76,6 +76,14 @@ def screens_shell(r):
             r.key('j', ctrlKey=True)
             time.sleep(0.5)
             r.check(f'{tag}: Ctrl+J there shows the conversation again', ai_open(r) and r.s.run('return window.__nuzky.dock.getState().column') == 'ai')
+            r.s.run("document.querySelector('[role=tablist][aria-label=Column] [data-tab=ai]').focus()")
+            r.key('ArrowRight')
+            time.sleep(0.4)
+            r.check(f'{tag}: → on the switch shows the inspector and keeps the keyboard on the switch',
+                    r.s.run('return window.__nuzky.dock.getState().column') == 'inspector' and r.s.run('return document.activeElement?.dataset.tab') == 'inspector')
+            r.key('ArrowLeft')
+            time.sleep(0.4)
+            r.check(f'{tag}: ← goes back to the conversation', ai_open(r) and r.s.run('return document.activeElement?.dataset.tab') == 'ai')
         r.s.run(f'{ST}.select([])')
 
         r.s.run(f"{ST}.toast({{kind: 'info', text: 'Imported 3 videos'}})")

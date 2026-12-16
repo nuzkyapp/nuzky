@@ -352,15 +352,26 @@ function AgentMenu({ tab }: { tab?: { selected: boolean; onSelect: () => void } 
 }
 
 const COLUMNS: Column[] = ["ai", "inspector"];
+/** The switch had the keyboard when it changed the column, so the switch drawn in the column's new header takes it. */
+let switchFocused = false;
 
 /** The switch of the column the AI shares with the inspector: the agent, whose tab opens its menu once chosen, and the inspector, with a dot while something is selected. */
 function ColumnSwitch({ demo }: { demo: boolean }) {
   const column = useDock((s) => s.column);
   const selected = useEditor((s) => s.selection.length > 0 || s.cut !== null);
-  const set = (c: Column) => useDock.setState({ column: c });
+  const list = useRef<HTMLDivElement>(null);
+  const set = (c: Column) => {
+    switchFocused = !!list.current?.contains(document.activeElement);
+    useDock.setState({ column: c });
+  };
+  // After the field, which takes focus as the conversation shows.
+  useEffect(() => {
+    if (switchFocused) requestAnimationFrame(() => list.current?.querySelector<HTMLElement>(`[data-tab="${useDock.getState().column}"]`)?.focus());
+    switchFocused = false;
+  }, []);
   const dot = selected && column === "ai";
   return (
-    <div role="tablist" aria-label="Column" onKeyDown={tabListKeys(COLUMNS, column, set)} className="seg-track relative flex min-w-0 shrink items-center gap-0.5 rounded-[9px] p-0.5">
+    <div ref={list} role="tablist" aria-label="Column" onKeyDown={tabListKeys(COLUMNS, column, set)} className="seg-track relative flex min-w-0 shrink items-center gap-0.5 rounded-[9px] p-0.5">
       <SegThumb value={column} className="rounded-[7px]" />
       {demo ? (
         <button
