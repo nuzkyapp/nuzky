@@ -18,7 +18,7 @@ import { WhatsNewDialog } from "./WhatsNewDialog";
 import { YoutubeDialog } from "./YoutubeDialog";
 
 export default function Dialogs() {
-  const launcher = useEditor((s) => s.launcherOpen && s.view !== "home");
+  const launcher = useEditor((s) => s.launcherOpen);
   // Learning from videos opens from Your style, the top bar or a toast, anywhere.
   const learnOpen = useStyle((s) => s.learnOpen);
   return (

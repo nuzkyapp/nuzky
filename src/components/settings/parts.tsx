@@ -11,10 +11,11 @@ export function Group({ title, id, children, note }: { title?: string; id?: stri
   );
 }
 
-/** One setting: its name over what it does or how it is now, and its control at the right. */
-export function Item({ title, detail, id, children }: { title: ReactNode; detail?: ReactNode; id?: string; children?: ReactNode }) {
+/** One setting: its name over what it does or how it is now, and its control at the right; `icon` leads it in a small square. */
+export function Item({ title, detail, id, icon, children }: { title: ReactNode; detail?: ReactNode; id?: string; icon?: ReactNode; children?: ReactNode }) {
   return (
     <div data-setting={id} className="flex min-h-[44px] items-center gap-3 border-t border-white/[.06] px-3.5 py-2.5 first:border-t-0">
+      {icon && <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px] bg-white/[.07] text-fg/85">{icon}</span>}
       <div className="flex min-w-0 flex-1 flex-col gap-0.5">
         <span className="text-[13px] font-medium text-fg">{title}</span>
         {detail && <span className="text-[12px] text-muted">{detail}</span>}

@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { CircleAlert, Film, Lock, Sparkles, TriangleAlert } from "lucide-react";
 import { loadPoster, useLibrary } from "../../lib/library";
+import { formatLabel } from "../../lib/presets";
 import { formatLength } from "../../lib/time";
 import type { LibraryProject, ThumbnailFormat } from "../../lib/types";
 import { FadeImg } from "../ui";
@@ -58,15 +59,18 @@ export function Poster({ p, box, ai = false, compact = false }: { p: LibraryProj
         )}
       </div>
       {!compact && (
-        // The chips keep the card's corners, whatever the picture's shape, so a row of cards lines its lengths up.
-        <div className="absolute inset-x-2 bottom-2 flex flex-row-reverse flex-wrap-reverse justify-between gap-1">
+        // The chips keep the card's corners, whatever the picture's shape, so a row of cards lines its shapes and lengths up.
+        <div className="absolute inset-x-2 bottom-2 flex flex-wrap-reverse items-end justify-between gap-1">
+          <span className="flex flex-wrap gap-1">
+            {p.width > 0 && p.height > 0 && <span className={`tabular ${chip}`}>{formatLabel(p.width, p.height)}</span>}
+            {(ai || p.state === "missing") && (
+              <span className={`whitespace-nowrap ${chip}`}>
+                {ai ? <Sparkles size={11} className="text-accent" /> : <TriangleAlert size={11} className="text-warn" />}
+                {ai ? "AI" : `${p.missing} missing`}
+              </span>
+            )}
+          </span>
           {p.state !== "busy" && <span className={`tabular ${chip}`}>{formatLength(p.durationUs)}</span>}
-          {(ai || p.state === "missing") && (
-            <span className={`whitespace-nowrap ${chip}`}>
-              {ai ? <Sparkles size={11} className="text-accent" /> : <TriangleAlert size={11} className="text-warn" />}
-              {ai ? "AI" : `${p.missing} missing`}
-            </span>
-          )}
         </div>
       )}
       {!compact && p.state === "busy" && (

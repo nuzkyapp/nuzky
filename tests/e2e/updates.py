@@ -242,8 +242,8 @@ def updates(r):
         if wait(lambda: r.s.run('return window.innerWidth') == 1024, 5):
             r.check('in a 1024 x 640 window the notice still sits at the foot of the sidebar, in full',
                     r.s.run("""const b = document.querySelector('[data-version]').getBoundingClientRect();
-                               const nav = document.querySelector('nav[aria-label=Collections]').getBoundingClientRect();
-                               return b.bottom <= window.innerHeight - 6 && b.top >= nav.bottom && b.width > 180;"""))
+                               const list = document.querySelector('[data-sidebar-list]').getBoundingClientRect();
+                               return b.bottom <= window.innerHeight - 6 && b.top >= list.bottom && b.width > 180;"""))
             r.shot('update-available-small')
         webdriver('POST', r.s.path + '/window/rect', {'width': 1440, 'height': 900})
 

@@ -27,10 +27,10 @@ function useColumns() {
   return [grid, columns] as const;
 }
 
-/** CapCut's drafts on this computer as cards, newest first: one row of them, or all. */
-export function DraftsSection({ title, className = "" }: { title: string; className?: string }) {
+/** CapCut's drafts on this computer as cards, newest first: one row of them, or all; on their own page, all of them under the page's title. */
+export function DraftsSection({ title, page = false, className = "" }: { title?: string; page?: boolean; className?: string }) {
   const drafts = useCapCut((s) => s.drafts);
-  const showAll = useCapCut((s) => s.showAll);
+  const showAll = useCapCut((s) => s.showAll) || page;
   const projects = useLibrary((s) => s.projects);
   const [grid, columns] = useColumns();
   const [focused, setFocused] = useState<string | null>(null);
@@ -77,19 +77,21 @@ export function DraftsSection({ title, className = "" }: { title: string; classN
 
   return (
     <section aria-label="CapCut drafts" hidden={!drafts?.length} className={className}>
-      <div className="mb-3 flex h-7 items-center gap-2">
-        <h2 className="text-[13px] font-semibold text-fg">{title}</h2>
-        <span className="tabular text-[13px] text-muted">{drafts?.length}</span>
-        <div className="flex-1" />
-        <IconButton label="Add a draft folder…" onClick={() => void addDraftFolder()} className="h-7 w-7">
-          <FolderPlus size={15} />
-        </IconButton>
-        {(drafts?.length ?? 0) > columns && (
-          <Button variant="ghost" onClick={() => useCapCut.setState({ showAll: !showAll })} className="h-7 px-2 text-[12px] text-accent! hover:text-accent!">
-            {showAll ? "Show fewer" : "Show all"}
-          </Button>
-        )}
-      </div>
+      {!page && (
+        <div className="mb-3 flex h-7 items-center gap-2">
+          <h2 className="text-[13px] font-semibold text-fg">{title}</h2>
+          <span className="tabular text-[13px] text-muted">{drafts?.length}</span>
+          <div className="flex-1" />
+          <IconButton label="Add a draft folder…" onClick={() => void addDraftFolder()} className="h-7 w-7">
+            <FolderPlus size={15} />
+          </IconButton>
+          {(drafts?.length ?? 0) > columns && (
+            <Button variant="ghost" onClick={() => useCapCut.setState({ showAll: !showAll })} className="h-7 px-2 text-[12px] text-accent! hover:text-accent!">
+              {showAll ? "Show fewer" : "Show all"}
+            </Button>
+          )}
+        </div>
+      )}
       <div ref={grid} role="group" aria-label="CapCut drafts, newest first" onKeyDown={onKey} className="grid grid-cols-[repeat(auto-fill,minmax(148px,168px))] gap-x-4 gap-y-5">
         {shown.map((d) => (
           <DraftCard

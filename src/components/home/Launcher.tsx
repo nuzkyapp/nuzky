@@ -18,22 +18,29 @@ import {
 } from "../../lib/library";
 import { loadPlugins, openPlugin, plainDetail, usePlugins } from "../../lib/plugins";
 import { FORMATS, formatLabel } from "../../lib/presets";
-import { useEditor } from "../../lib/store";
+import { findClip, useEditor } from "../../lib/store";
 import { formatLength } from "../../lib/time";
-import type { LibraryProject, SaidHit } from "../../lib/types";
+import type { LibraryProject, Project, SaidHit } from "../../lib/types";
 import { PluginMark } from "../panel/PluginsTab";
 import { Button, trapTab } from "../ui";
 import { FormatShape, Quote, SpeechNote } from "./Home";
 import { Poster } from "./Poster";
 import { SwitchChoice } from "./SwitchConfirm";
 import { actionOf, chordsOf, keysOf, useKeys } from "../../lib/keys";
-import { findCommands, type Command } from "../../lib/commands";
+import { SECTIONS, findCommands, paletteCommands, type Command, type Section } from "../../lib/commands";
 import { Keycap } from "../settings/KeysPane";
+import { PANE_ICONS, findSettings, type SettingFound } from "../../lib/settingsIndex";
+import { PANE_TITLES, openSettings } from "../../lib/settings";
+import { agentName, anyAgent, askAgent, sendBlocked, useAgent } from "../../lib/agent";
+import { usePalette } from "../../lib/palette";
+import { shapeName } from "../../lib/shapes";
+import { graphicName } from "../../lib/graphics";
 
 const RECENT = 5;
 const FOUND = 6;
 const SAID = 6;
-const ACTIONS_SHOWN = 6;
+const ACTIONS_SHOWN = 8;
+const SETTINGS_SHOWN = 4;
 
 type Option = {
   id: string;
@@ -44,12 +51,19 @@ type Option = {
   saysWhy?: boolean;
 };
 
+type Group = { title: string; options: Option[]; /** The group's name for screen readers and tests, where the title names a clip. */ label?: string };
+
 function Thumb({ p }: { p: LibraryProject }) {
   return (
-    <span className="relative h-9 w-9 shrink-0 overflow-hidden rounded-md bg-stage outline outline-1 -outline-offset-1 outline-white/[.06]">
+    <span className="relative h-7 w-7 shrink-0 overflow-hidden rounded-[7px] bg-stage outline outline-1 -outline-offset-1 outline-white/[.06]">
       <Poster p={p} box={1} compact />
     </span>
   );
+}
+
+/** An icon in its small square, as every row of the palette leads with. */
+function Tile({ children, accent = false }: { children: ReactNode; accent?: boolean }) {
+  return <span className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px] ${accent ? "bg-accent/[.16] text-accent" : "bg-white/[.07] text-fg/85"}`}>{children}</span>;
 }
 
 /** What a row says about a project: where it is and its shape, or why it cannot open. */
@@ -71,40 +85,60 @@ function detail(p: LibraryProject, collection: string | undefined): ReactNode {
   return <span className="tabular">{parts.join(" · ")}</span>;
 }
 
-/** `off`: it cannot run now, and `sub` says why, so only the rest dims; `nudged` lights the reason up after Enter. */
-function Row({ active, thumb, title, sub, end, off, nudged }: { active: boolean; thumb: ReactNode; title: ReactNode; sub: ReactNode; end?: ReactNode; off?: boolean; nudged?: boolean }) {
+/**
+ * One line: the icon, the name and after it in `muted` where it lives or what it does, then its key.
+ * `off`: it cannot run now, and the detail says why, so only the rest dims; `nudged` lights the reason up after Enter.
+ */
+function Row({ active, icon, title, sub, end, off, nudged }: { active: boolean; icon: ReactNode; title: ReactNode; sub?: ReactNode; end?: ReactNode; off?: boolean; nudged?: boolean }) {
   const dim = off ? "opacity-60" : "";
   return (
-    <div className={`flex h-12 items-center gap-3 rounded-[10px] px-2 ${active ? "bg-white/[.08]" : ""}`}>
-      <span className={`flex shrink-0 ${dim}`}>{thumb}</span>
-      <div className="min-w-0 flex-1">
-        <div className={`truncate text-[13px] font-medium text-fg ${dim}`}>{title}</div>
-        <div className={`flex min-w-0 items-center gap-1 truncate text-[12px] transition-colors duration-300 ease-out ${nudged ? "text-fg" : "text-muted"}`} data-nudged={nudged || undefined}>
-          {sub}
-        </div>
+    <div className={`flex h-10 items-center gap-3 rounded-[10px] px-2 ${active ? "bg-white/[.08]" : ""}`}>
+      <span className={`flex shrink-0 ${dim}`}>{icon}</span>
+      <div className="flex min-w-0 flex-1 items-center gap-2.5">
+        <span className={`max-w-[65%] shrink-0 truncate text-[14px] font-medium text-fg ${dim}`}>{title}</span>
+        {sub && (
+          <span className={`flex min-w-0 items-center gap-1 truncate text-[13px] transition-colors duration-300 ease-out ${nudged ? "text-fg" : "text-muted"}`} data-nudged={nudged || undefined}>
+            {sub}
+          </span>
+        )}
       </div>
-      {end && <div className={`flex shrink-0 items-center gap-2 text-[12px] text-muted ${dim}`}>{end}</div>}
+      {end && <div className={`flex shrink-0 items-center gap-0.5 text-[12px] text-muted ${dim}`}>{end}</div>}
       {active && !off && (
-        <span aria-hidden className="flex h-5 w-6 shrink-0 items-center justify-center rounded-[5px] border border-white/15 text-muted">
-          <CornerDownLeft size={11} />
+        <span aria-hidden className="flex h-[22px] w-6 shrink-0 items-center justify-center rounded-[5px] bg-white/[.08] text-fg/90">
+          <CornerDownLeft size={12} />
         </span>
       )}
     </div>
   );
 }
 
+/** A clip's name as the inspector's header gives it. */
+function clipName(project: Project, id: string): string | null {
+  const found = findClip(project, id);
+  if (!found) return null;
+  const c = found.clip.content;
+  if (c.type === "text") return c.text.trim().split("\n")[0] || "Text";
+  if (c.type === "shape") return shapeName(c.kind);
+  if (c.type === "graphic") return graphicName(c.scene);
+  if (c.type === "adjustment") return "Adjustment layer";
+  return project.assets.find((a) => a.id === c.assetId)?.name ?? "Missing media";
+}
+
 /**
- * Over the editor (Projects, Ctrl+K): the open project, the recent ones, new projects in each format,
- * and search through the editor's actions, names and what was said. The keyboard stays in the search
- * field: ↑/↓ move, Enter opens or runs, Esc goes back to editing.
+ * The palette, over the editor and the home screen (Ctrl+K): the open project, the recent ones and new projects in
+ * each format; typed, the actions by where they live, plugins, projects, settings and what was said, then Ask the AI.
+ * The keyboard stays in the search field: ↑/↓ move, Enter opens or runs, Ctrl+Enter asks, Esc closes.
  */
 export function Launcher() {
   const projects = useLibrary((s) => s.projects);
   const collections = useLibrary((s) => s.collections);
   const pending = useLibrary((s) => s.pendingSwitch);
   const snap = useEditor((s) => s.snap);
+  const home = useEditor((s) => s.view === "home");
   const aiRun = useEditor((s) => s.aiRun);
-  const [query, setQuery] = useState("");
+  const selection = useEditor((s) => s.selection);
+  const agent = useAgent((s) => s.agent);
+  const [query, setQuery] = useState(() => usePalette.getState().initial);
   const said = useSaidSearch(query);
   const [active, setActive] = useState(0);
   const [nudged, setNudged] = useState<string | null>(null);
@@ -120,14 +154,18 @@ export function Launcher() {
   // Rows name the keys as they are now.
   const keys = useKeys();
   useEffect(() => {
+    usePalette.setState({ initial: "" });
     void refreshLibrary();
     void loadPlugins();
     const back = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     return () => back?.focus();
   }, []);
-  // Back in the field once the question about the agent's changes is answered.
+  // Back in the field once the question about the agent's changes is answered; a letter typed to open it stays typed.
   useEffect(() => {
-    if (!pending) input.current?.focus();
+    if (pending) return;
+    const field = input.current;
+    field?.focus();
+    field?.setSelectionRange(field.value.length, field.value.length);
   }, [pending]);
 
   const close = () => (pending ? void resolveSwitch("cancel") : useEditor.setState({ launcherOpen: false }));
@@ -142,7 +180,7 @@ export function Launcher() {
     id: `p:${p.path}`,
     disabled: blocked(p),
     run: () => openProject(p),
-    node: (on) => <Row active={on} thumb={<Thumb p={p} />} title={p.name} sub={detail(p, collectionName(p))} end={end ?? whenLabel(p.modifiedMs)} />,
+    node: (on) => <Row active={on} icon={<Thumb p={p} />} title={p.name} sub={detail(p, collectionName(p))} end={end ?? whenLabel(p.modifiedMs)} />,
   });
   const hitOption = (hit: SaidHit): Option | null => {
     const p = projects?.find((x) => x.path === hit.path);
@@ -151,55 +189,48 @@ export function Launcher() {
       id: `s:${hit.path}:${hit.startUs}`,
       disabled: blocked(p),
       run: () => openProject(p, hit.startUs),
-      node: (on) => (
-        <Row
-          active={on}
-          thumb={<Thumb p={p} />}
-          title={
-            <>
-              {p.name} <span className="tabular pl-1 font-normal text-muted">{formatLength(hit.startUs)}</span>
-            </>
-          }
-          sub={<Quote hit={hit} />}
-        />
-      ),
+      node: (on) => <Row active={on} icon={<Thumb p={p} />} title={p.name} sub={<Quote hit={hit} />} end={<span className="tabular">{formatLength(hit.startUs)}</span>} />,
     };
   };
-  const allOption: Option = {
-    id: "all",
-    run: showHome,
+  const linkOption = (id: string, label: string, run: () => void, count?: number): Option => ({
+    id,
+    run,
     node: (on) => (
-      <div className={`flex h-10 items-center gap-3 rounded-[10px] px-2 text-[13px] ${on ? "bg-white/[.08]" : ""}`}>
-        <span className="flex w-9 justify-center text-muted">
-          <LayoutGrid size={16} />
-        </span>
-        <span className="flex-1 font-medium text-fg">All projects</span>
-        <span className="tabular text-[12px] text-muted">{projects?.length ?? ""}</span>
-        <ChevronRight size={14} className="text-muted" />
-      </div>
+      <Row
+        active={on}
+        icon={
+          <Tile>
+            <LayoutGrid size={15} />
+          </Tile>
+        }
+        title={label}
+        end={
+          <>
+            {count !== undefined && <span className="tabular pr-1">{count}</span>}
+            <ChevronRight size={14} />
+          </>
+        }
+      />
     ),
-  };
+  });
+  const allOption = linkOption(
+    "all",
+    "All projects",
+    () => {
+      useLibrary.setState({ page: "projects", filter: "all", selection: [] });
+      showHome();
+    },
+    projects?.length,
+  );
 
   const allFound = useMemo(() => (searching ? (projects ?? []).filter((p) => matches(p, query, collections)).length : 0), [projects, query, collections, searching]);
   const allHits = said.result && said.query === query ? said.result.hits.length : 0;
   // More than fit here: the home screen shows all of them, with the same search.
-  const moreOption: Option = {
-    id: "more",
-    run: () => {
-      useLibrary.setState({ handoffQuery: query, filter: "all" });
-      showHome();
-    },
-    node: (on) => (
-      <div className={`flex h-10 items-center gap-3 rounded-[10px] px-2 text-[13px] ${on ? "bg-white/[.08]" : ""}`}>
-        <span className="flex w-9 justify-center text-muted">
-          <LayoutGrid size={16} />
-        </span>
-        <span className="flex-1 font-medium text-fg">Show all results</span>
-        <ChevronRight size={14} className="text-muted" />
-      </div>
-    ),
-  };
-  // A plugin works on the open project, so it is offered only over the editor.
+  const moreOption = linkOption("more", "Show all results", () => {
+    useLibrary.setState({ handoffQuery: query, filter: "all", page: "projects", selection: [] });
+    showHome();
+  });
+  // A plugin works on the open project, so it opens in the editor.
   const pluginOptions: Option[] =
     searching && snap
       ? (plugins ?? [])
@@ -211,11 +242,11 @@ export function Launcher() {
               openPlugin(p.id);
               showEditor();
             },
-            node: (on: boolean) => <Row active={on} thumb={<span className="flex w-9 justify-center"><PluginMark plugin={p} size={28} /></span>} title={p.name} sub={p.error ? `Can’t load: ${plainDetail(p.error)}` : p.description} end="Plugin" />,
+            node: (on: boolean) => <Row active={on} icon={<PluginMark plugin={p} size={28} />} title={p.name} sub={p.error ? `Can’t load: ${plainDetail(p.error)}` : p.description} end="Plugin" />,
           }))
       : [];
-  // Actions work on the open project, so they are offered only over the editor.
-  const commands = searching && snap ? findCommands(query).slice(0, ACTIONS_SHOWN) : [];
+  // Over the home screen only what works there; the editor's actions wait for the editor.
+  const commands = searching ? findCommands(query, paletteCommands(home || !snap)).slice(0, ACTIONS_SHOWN) : [];
   const commandOption = (command: Command): Option => {
     const why = command.why();
     const key = command.key && keysOf(command.key, keys)[0];
@@ -226,36 +257,93 @@ export function Launcher() {
       saysWhy: true,
       run: () => {
         useEditor.setState({ launcherOpen: false });
-        // Once the launcher has given the keyboard back, so a control it moves to keeps it.
+        // Once the palette has given the keyboard back, so a control it moves to keeps it.
         requestAnimationFrame(command.run);
       },
       node: (on) => (
         <Row
           active={on}
-          thumb={
-            <span className="flex w-9 shrink-0 justify-center text-muted">
-              <command.icon size={18} />
-            </span>
+          icon={
+            <Tile>
+              <command.icon size={15} />
+            </Tile>
           }
           title={command.label}
-          sub={why ?? command.group}
-          end={key ? <span className="flex items-center gap-0.5"><Keycap chord={key} changed={false} or={false} /></span> : undefined}
+          sub={why ?? command.detail}
+          end={key ? <Keycap chord={key} changed={false} or={false} /> : undefined}
           off={!!why}
           nudged={nudged === id}
         />
       ),
     };
   };
-  const actionsGroup = commands.length ? [{ title: "Actions", options: commands.map((c) => commandOption(c.command)) }] : [];
+  const selected = snap && selection.length > 0 ? (selection.length === 1 ? clipName(snap.project, selection[0]) : `${selection.length} clips`) : null;
+  const sectionTitle = (section: Section) => (section === "Selected clip" && selected ? `${selection.length === 1 ? "Selected clip" : "Selected"} · ${selected}` : section);
+  // The section of the best match goes first, then the others in the order of their best matches.
+  const sections: Section[] = [...new Set(commands.map((c) => c.command.section))];
+  const actionGroups: Group[] = sections
+    .sort((a, b) => commands.findIndex((c) => c.command.section === a) - commands.findIndex((c) => c.command.section === b) || SECTIONS.indexOf(a) - SECTIONS.indexOf(b))
+    .map((section) => ({ title: sectionTitle(section), label: section, options: commands.filter((c) => c.command.section === section).map((c) => commandOption(c.command)) }));
+
+  const settingOption = (r: SettingFound): Option => {
+    const Icon = PANE_ICONS[r.pane];
+    return {
+      id: `setting:${r.target}:${r.label}`,
+      run: () => {
+        useEditor.setState({ launcherOpen: false });
+        openSettings(r.pane, r.target);
+      },
+      node: (on) => (
+        <Row
+          active={on}
+          icon={
+            <Tile>
+              <Icon size={15} />
+            </Tile>
+          }
+          title={r.label}
+          sub={`Settings › ${PANE_TITLES[r.pane]}`}
+          end={r.keys?.[0] ? <Keycap chord={r.keys[0]} changed={false} or={false} /> : undefined}
+        />
+      ),
+    };
+  };
+  const settings = searching ? findSettings(query).slice(0, SETTINGS_SHOWN) : [];
+
+  const name = anyAgent() ? agentName(agent) : "AI";
+  const askWhy = snap ? null : "Open a project first.";
+  const askOption: Option = {
+    id: "ask",
+    disabled: askWhy,
+    saysWhy: true,
+    run: () => askAgent(query.trim()),
+    node: (on) => (
+      <Row
+        active={on}
+        icon={
+          <Tile accent>
+            <Sparkles size={15} />
+          </Tile>
+        }
+        title={`Ask ${name}: “${query.trim()}”`}
+        sub={askWhy ?? (snap && anyAgent() ? sendBlocked() : null) ?? undefined}
+        end={<Keycap chord="Ctrl+Enter" changed={false} or={false} />}
+        off={!!askWhy}
+        nudged={nudged === "ask"}
+      />
+    ),
+  };
+
   // A project whose name was typed goes before actions found only through a typo.
   const actionsFirst = found.length === 0 || commands[0]?.exact;
-  const groups: { title: string; options: Option[] }[] = searching
+  const groups: Group[] = searching
     ? [
-        ...(actionsFirst ? actionsGroup : []),
+        ...(actionsFirst ? actionGroups : []),
         ...(pluginOptions.length ? [{ title: "Plugins", options: pluginOptions }] : []),
         // Typing an action's name, a line saying no project has it is only in the way.
         ...(found.length || !commands.length ? [{ title: "Projects", options: found.map((p) => projectOption(p)) }] : []),
-        ...(actionsFirst ? [] : actionsGroup),
+        ...(actionsFirst ? [] : actionGroups),
+        ...(settings.length ? [{ title: "Settings", options: settings.map(settingOption) }] : []),
         // Nor does a note on what was said, once an action is found and nothing was said.
         ...(commands.length && !hits.length && !(allFound > FOUND || allHits > SAID)
           ? []
@@ -265,6 +353,7 @@ export function Launcher() {
                 options: [...hits.map(hitOption).filter((o): o is Option => !!o), ...(allFound > FOUND || allHits > SAID ? [moreOption] : [])],
               },
             ]),
+        { title: "", label: "Ask", options: [askOption] },
       ]
     : [
         ...(currentProject
@@ -278,7 +367,7 @@ export function Launcher() {
                     node: (on: boolean) => (
                       <Row
                         active={on}
-                        thumb={<Thumb p={currentProject} />}
+                        icon={<Thumb p={currentProject} />}
                         title={currentProject.name}
                         sub={
                           aiRun ? (
@@ -325,6 +414,9 @@ export function Launcher() {
     } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
       if (options.length > 0) setActive((at + (e.key === "ArrowDown" ? 1 : -1) + options.length) % options.length);
+    } else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+      e.preventDefault();
+      if (searching) choose(askOption);
     } else if (e.key === "Enter" && e.target === input.current) {
       e.preventDefault();
       choose(options[at]);
@@ -338,14 +430,14 @@ export function Launcher() {
   return (
     <div data-exit className="fixed inset-0 z-[80]" onKeyDown={onKeyDown}>
       <div className="scrim-in absolute inset-0 bg-black/55" onPointerDown={close} />
-      <div className="pointer-events-none absolute inset-x-0 top-[88px] flex justify-center px-6">
+      <div className="pointer-events-none absolute inset-x-0 top-[min(120px,14vh)] flex justify-center px-6">
         <div
           role="dialog"
           aria-modal
           aria-label="Projects"
-          className="dialog-in overlay overlay-thick pointer-events-auto flex max-h-[calc(100vh-112px)] w-[680px] max-w-full flex-col rounded-[20px] p-2.5"
+          className="dialog-in overlay overlay-thick pointer-events-auto flex max-h-[calc(100vh-min(120px,14vh)-24px)] w-[640px] max-w-full flex-col overflow-hidden rounded-[18px]"
         >
-          <label className="flex h-12 shrink-0 items-center gap-3 rounded-[14px] border border-white/[.08] bg-white/[.06] px-3.5 focus-within:border-accent">
+          <label className="flex h-[54px] shrink-0 items-center gap-3 border-b border-white/[.08] pr-3 pl-4">
             <Search size={18} className="shrink-0 text-muted" />
             <input
               ref={input}
@@ -353,8 +445,8 @@ export function Launcher() {
               aria-expanded
               aria-controls="launcher-list"
               aria-activedescendant={options.length > 0 ? `launcher-option-${at}` : undefined}
-              aria-label="Search actions, projects and what was said in them"
-              placeholder="Search actions, projects and what was said"
+              aria-label="Search projects, actions, settings and what was said"
+              placeholder="Search projects, actions and settings"
               value={query}
               disabled={!!pending}
               onChange={(e) => setQuery(e.target.value)}
@@ -365,12 +457,20 @@ export function Launcher() {
                 <X size={14} />
               </button>
             )}
+            <span aria-hidden className="flex shrink-0">
+              <Keycap chord="Esc" changed={false} or={false} />
+            </span>
           </label>
-          <div ref={list} id="launcher-list" role="listbox" aria-label="Projects" className="mt-2 min-h-0 flex-1 overflow-y-auto">
+          <div ref={list} id="launcher-list" role="listbox" aria-label="Projects" className="min-h-0 flex-1 overflow-y-auto p-2">
             {groups.map((group) => (
-              <div key={group.title} role="group" aria-label={group.title} className="pb-1">
-                {(group.options.length > 0 || searching) && (
-                  <div className="flex items-center gap-2 px-2 pt-2 pb-1 text-[12px] font-semibold text-muted">
+              <div
+                key={group.label ?? group.title}
+                role="group"
+                aria-label={group.label ?? group.title}
+                className={group.label === "Ask" ? "mt-1 border-t border-white/[.08] pt-2" : "pb-1"}
+              >
+                {group.title && (group.options.length > 0 || searching) && (
+                  <div className="flex items-center gap-2 truncate px-2 pt-2 pb-1 text-[12px] font-semibold text-muted">
                     {group.title}
                     {group.title === "Said in your videos" && said.searching && <Loader2 size={12} className="animate-spin" aria-label="Searching" />}
                   </div>
@@ -409,33 +509,29 @@ export function Launcher() {
             ))}
           </div>
           {pending ? (
-            <div className="mt-1 shrink-0 rounded-[14px] bg-white/[.05] p-4 outline outline-1 -outline-offset-1 outline-white/[.08]">
+            <div className="m-2 mt-0 shrink-0 rounded-[14px] bg-white/[.05] p-4 outline outline-1 -outline-offset-1 outline-white/[.08]">
               <SwitchChoice pending={pending} />
             </div>
           ) : (
-            <>
-              {/* Two ways in on their own row, then the empty project in each format. */}
-              <div className="mt-1 flex shrink-0 flex-col gap-2 border-t border-white/[.08] px-1 pt-2.5">
-                <div className="flex items-center gap-1.5">
-                  <Button variant="ghost" pill onClick={() => void pickVideosForNewProject()} className="h-7 px-2.5 text-[12px]">
-                    <Upload size={13} /> From videos…
+            !searching && (
+              // The ways to start something, while nothing is typed; typed, they are rows like the rest.
+              <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-t border-white/[.08] px-3 py-2.5">
+                <Button variant="ghost" pill onClick={() => void pickVideosForNewProject()} className="h-7 px-2.5 text-[12px]">
+                  <Upload size={13} /> From videos…
+                </Button>
+                <Button variant="ghost" pill onClick={() => void openProjectFile()} className="h-7 px-2.5 text-[12px]">
+                  <FolderOpen size={13} /> Open file…
+                </Button>
+                <span className="flex-1" />
+                <span className="pr-1 text-[12px] text-muted">Empty project</span>
+                {FORMATS.map((f) => (
+                  <Button key={f.label} pill title={`New empty ${f.label} project · ${f.hint}`} onClick={() => newProject(f.width, f.height)} className="tabular h-7 gap-1.5 px-2.5 text-[12px]">
+                    <FormatShape width={f.width} height={f.height} size={11} />
+                    {f.label}
                   </Button>
-                  <Button variant="ghost" pill onClick={() => void openProjectFile()} className="h-7 px-2.5 text-[12px]">
-                    <FolderOpen size={13} /> Open file…
-                  </Button>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <span className="pr-1 pl-2.5 text-[12px] text-muted">Empty project</span>
-                  {FORMATS.map((f) => (
-                    <Button key={f.label} pill title={`New empty ${f.label} project · ${f.hint}`} onClick={() => newProject(f.width, f.height)} className="tabular h-7 gap-1.5 px-2.5 text-[12px]">
-                      <FormatShape width={f.width} height={f.height} size={11} />
-                      {f.label}
-                    </Button>
-                  ))}
-                </div>
+                ))}
               </div>
-              <div className="flex shrink-0 justify-end px-2 pt-2 pb-0.5 text-[11px] text-muted">↑↓ move · ↵ {options[at]?.id.startsWith("action:") ? "run" : "open"} · Esc keep editing</div>
-            </>
+            )
           )}
         </div>
       </div>

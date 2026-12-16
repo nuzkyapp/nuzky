@@ -1,4 +1,4 @@
-"""Actions in the launcher: Ctrl+K (Cmd+K) finds the editor's actions by English or Czech words, parts of words and words
+"""Actions in the palette: Ctrl+K (Cmd+K) finds the editor's actions by English or Czech words, parts of words and words
 with a typo, shows each one's key, Enter runs it or moves the keyboard to its control, a row that cannot run says why,
 Esc closes it, typing in a text field types, and another editor's keys keep their own jobs."""
 import time
@@ -7,7 +7,9 @@ from e2e.harness import FIXTURES, Bridge, flow, press, wait
 from e2e.home import TYPE, resize
 
 OPEN = 'return window.__nuzky.store.getState().launcherOpen'
-ROWS = """return [...document.querySelectorAll('#launcher-list [role=group][aria-label=Actions] [role=option]')].map((o) => ({
+SECTIONS = ['Tools', 'Selected clip', 'Add', 'Timeline', 'Preview', 'Deliver', 'App']
+ROWS = """return [...document.querySelectorAll('#launcher-list [role=group]')].filter((g) => """ + repr(SECTIONS) + """.includes(g.getAttribute('aria-label')))
+  .flatMap((g) => [...g.querySelectorAll('[role=option]')]).map((o) => ({
   text: o.textContent, chosen: o.getAttribute('aria-selected') === 'true', disabled: o.getAttribute('aria-disabled') === 'true'}))"""
 CHOSEN = "return document.querySelector('#launcher-list [role=option][aria-selected=true]')?.textContent ?? null"
 GROUPS = "return [...document.querySelectorAll('#launcher-list [role=group]')].filter((g) => g.querySelector('[role=option]')).map((g) => g.getAttribute('aria-label'))"
@@ -55,7 +57,7 @@ def launcher_actions(r):
 
     r.check('Ctrl+K opens the launcher with the keyboard in its field', open_launcher(r))
     placeholder = r.s.run("return document.querySelector('[role=combobox]').placeholder")
-    r.check('its field says it finds actions', placeholder == 'Search actions, projects and what was said', placeholder)
+    r.check('its field says it finds actions', placeholder == 'Search projects, actions and settings', placeholder)
     r.check('with nothing typed it lists projects, not actions', not r.s.run(ROWS), r.s.run(ROWS))
 
     # Real key presses into the field: a typo of Split.
@@ -65,8 +67,7 @@ def launcher_actions(r):
     r.check('typing "splt" finds Split first, despite the typo', first, r.s.run(ROWS))
     rows = r.s.run(ROWS)
     r.check('the row says where Split lives and shows its key, S', rows and rows[0]['text'] == 'Split at the playheadTimelineS', rows)
-    r.check('the key hints say Enter runs it', '↵ run' in (r.s.run("return document.querySelector('[role=dialog][aria-label=Projects]').textContent") or ''))
-    r.check('Actions come before the other results', (r.s.run(GROUPS) or [None])[0] == 'Actions', r.s.run(GROUPS))
+    r.check('Split comes first under Timeline, and Ask the AI is the last row', (r.s.run(GROUPS) or [None])[0] == 'Timeline' and r.s.run(GROUPS)[-1] == 'Ask', r.s.run(GROUPS))
     time.sleep(0.3)
     r.shot('typo')
     press('Return')
@@ -78,11 +79,11 @@ def launcher_actions(r):
     open_launcher(r, metaKey=True)
     r.check('Cmd+K opens it too', r.s.run(OPEN))
     r.check('"rozdelit" finds Split', 'Split at the playhead' in (search(r, 'rozdelit') or ''), r.s.run(ROWS))
-    r.check('"přiblížit časovou osu" finds Zoom in', 'Zoom in' in (search(r, 'přiblížit časovou osu') or ''), r.s.run(ROWS))
+    r.check('"přiblížit časovou osu" finds Zoom the timeline in', 'Zoom the timeline in' in (search(r, 'přiblížit časovou osu') or ''), r.s.run(ROWS))
     r.check('"titul" finds Add captions', 'Add captions' in (search(r, 'titul') or ''), r.s.run(ROWS))
     chosen = search(r, 'přidat titulky')
     r.check('"přidat titulky" finds Add captions first', chosen and 'Add captions' in chosen, r.s.run(ROWS))
-    r.check('nothing was said, so only the action shows', r.s.run(GROUPS) == ['Actions'] and 'Said in your videos' not in r.s.run(
+    r.check('nothing was said, so only the action shows, then Ask', r.s.run(GROUPS) == ['Add', 'Ask'] and 'Said in your videos' not in r.s.run(
         "return document.querySelector('#launcher-list').textContent"), r.s.run(GROUPS))
     time.sleep(0.3)
     r.shot('czech')
@@ -98,10 +99,12 @@ def launcher_actions(r):
     open_launcher(r)
     search(r, 'zoom')
     rows = r.s.run(ROWS)
-    r.check('"zoom" lists Zoom in and Zoom out with their keys', rows and 'Zoom in' in rows[0]['text'] and rows[0]['text'].endswith('+')
-            and any('Zoom out' in row['text'] and row['text'].endswith('-') for row in rows), rows)
+    r.check('"zoom" lists Zoom the timeline in and out with their keys', rows and 'Zoom the timeline in' in rows[0]['text'] and rows[0]['text'].endswith('+')
+            and any('Zoom the timeline out' in row['text'] and row['text'].endswith('-') for row in rows), rows)
+    r.check('and the zoom animations and transitions under their own sections',
+            {'Selected clip', 'Add'} <= set(r.s.run(GROUPS) or []), r.s.run(GROUPS))
     press('Down')
-    r.check('↓ moves to Zoom out', 'Zoom out' in (r.s.run(CHOSEN) or ''), r.s.run(CHOSEN))
+    r.check('↓ moves to Zoom the timeline out', 'Zoom the timeline out' in (r.s.run(CHOSEN) or ''), r.s.run(CHOSEN))
     press('Up')
     press('Return')
     r.check('Enter zooms the timeline in', wait(lambda: r.s.run('return window.__nuzky.store.getState().zoom') > zoom, 5))

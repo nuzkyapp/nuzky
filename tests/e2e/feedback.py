@@ -1,4 +1,4 @@
-"""Send feedback. The foot of the home sidebar and the editor's top bar open one menu. Report a bug asks what happened,
+"""Send feedback. The home screen's header and the editor's top bar open one menu. Report a bug asks what happened,
 shows what the report includes, then opens the repository's bug form in the browser with the version and its commit,
 the system, the description and a summary of the report filled in, and saves the whole report in the logs folder to
 drag into the issue. Share an idea opens the idea form with the version, and Message me on X opens the author's profile.
@@ -19,7 +19,8 @@ OPEN = "const b = document.querySelector(arguments[0]); b.focus(); b.click();"
 IN_MENU = "return !!document.activeElement?.closest('[role=menu][aria-label=\"Send feedback\"]')"
 FOCUSED = "return document.activeElement === document.querySelector(arguments[0])"
 TOASTS = "return window.__nuzky.store.getState().toasts.map((t) => ({kind: t.kind, text: t.text}));"
-ROW, BUTTON = 'nav + div [data-feedback]', 'header [data-feedback]'
+# The home screen's header, and the editor's top bar, which stays in the page behind the home screen.
+ROW, BUTTON = '[aria-label=Projects] > header [data-feedback]', 'header [data-feedback]'
 DIALOG = 'dialog[aria-labelledby=bug-report-title]'
 DIALOG_TEXT = "const d = document.querySelector(arguments[0]); return d?.open ? d.textContent : null"
 TYPE = """const t = document.querySelector('#bug-report-text');
@@ -81,9 +82,9 @@ def feedback(r):
     this_system = f'{system()} · {platform.machine().replace("arm64", "aarch64").replace("AMD64", "x86_64")}'
     form = 'https://github.com/nuzkyapp/nuzky/issues/new'
 
-    r.check('the foot of the home sidebar offers Send feedback, above the version',
-            r.s.run("""const f = document.querySelector(arguments[0]), v = document.querySelector('nav + div p, [data-version]');
-                       return !!f && f.textContent.trim() === 'Send feedback' && !!v && f.getBoundingClientRect().bottom <= v.getBoundingClientRect().top;""", ROW))
+    r.check("the home screen's header offers Send feedback beside Edit from your phone",
+            r.s.run("""const f = document.querySelector(arguments[0]), q = f?.parentElement.querySelector('[aria-label^="Edit from your phone"]');
+                       return !!f && f.getAttribute('aria-label') === 'Send feedback' && !!q && f.getBoundingClientRect().right <= q.getBoundingClientRect().left;""", ROW))
     r.s.run(OPEN, ROW)
     menu = wait(lambda: r.s.run(MENU), 3)
     r.check('it opens a menu: Report a bug, Share an idea, Copy diagnostics, Open logs folder and Message me on X', menu == ITEMS, menu)
@@ -91,7 +92,7 @@ def feedback(r):
     time.sleep(0.3)  # The menu shows once it has been placed.
     r.shot('home-menu')
     r.key('Escape')
-    r.check('Esc closes the menu and focus returns to the row', wait(lambda: not r.s.run(MENU) and r.s.run(FOCUSED, ROW), 3))
+    r.check('Esc closes the menu and focus returns to the button', wait(lambda: not r.s.run(MENU) and r.s.run(FOCUSED, ROW), 3))
     r.check('opening the menu opened nothing', opened(r) == [], opened(r))
 
     before = len(opened(r))
@@ -146,10 +147,9 @@ def feedback(r):
 
     webdriver('POST', r.s.path + '/window/rect', {'width': 1024, 'height': 640})
     if wait(lambda: r.s.run('return window.innerWidth') == 1024, 5):
-        r.check('in a 1024 x 640 window Send feedback still sits whole in the sidebar foot',
+        r.check('in a 1024 x 640 window Send feedback still sits whole in the header',
                 r.s.run("""const b = document.querySelector(arguments[0]).getBoundingClientRect();
-                           const nav = document.querySelector('nav[aria-label=Collections]').getBoundingClientRect();
-                           return b.bottom <= window.innerHeight - 6 && b.top >= nav.bottom && b.width > 180;""", ROW))
+                           return b.top >= 0 && b.bottom <= 48 && b.width >= 28 && b.right <= window.innerWidth;""", ROW))
         r.shot('home-small')
         r.s.run(OPEN, ROW)
         wait(lambda: r.s.run(MENU), 3)

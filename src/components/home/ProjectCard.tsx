@@ -9,13 +9,13 @@ import { Poster } from "./Poster";
 /** Width over height of a card's picture box; the picture keeps its own shape inside it, on the stage's black. */
 const CARD_BOX = 4 / 5;
 
-/** The line under the name: when, and its collection; or what keeps it from opening. */
+/** The line under the name: when it was edited, its shape and its collection; or what keeps it from opening. */
 function meta(p: LibraryProject, open: boolean, collection: string | undefined) {
   if (p.state === "busy") return "In use elsewhere";
   if (p.state === "broken") return "Damaged file";
-  const when = open ? "Open now" : whenLabel(p.modifiedMs);
-  const shape = p.width > 0 && p.height > 0 ? `${formatLabel(p.width, p.height)} · ` : "";
-  return shape + (collection ? `${when} · ${collection}` : when);
+  const when = whenLabel(p.modifiedMs);
+  const edited = open ? "Open now" : `Edited ${/^(Just now|Yesterday)$/.test(when) ? when.toLowerCase() : when}`;
+  return [edited, p.width > 0 && p.height > 0 ? formatLabel(p.width, p.height) : null, collection].filter(Boolean).join(" · ");
 }
 
 export function ProjectCard({

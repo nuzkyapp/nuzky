@@ -54,6 +54,7 @@ import { titleWindow } from "./lib/window";
 import { actionOf, chordsOf, suppressSpaceRelease, useKeys } from "./lib/keys";
 import { useKeysQuestion } from "./lib/keysQuestion";
 import { openSettings, useSettings } from "./lib/settings";
+import { useAccount } from "./lib/account";
 import { useMicLevel, useVoiceover } from "./lib/voiceover";
 
 const isMedia = (path: string) => MEDIA_EXTENSIONS.includes(path.split(".").pop()?.toLowerCase() ?? "");
@@ -495,7 +496,7 @@ window.addEventListener("focus", () => {
 // Test hook for WebDriver runs; native file dialogs cannot be automated.
 if (import.meta.env.DEV)
   Object.assign(window, {
-    __nuzky: { importPaths, importLutPaths, luts: useLuts, exportVideo, plugins: usePlugins, runPlugin, gallery: useGallery, store: useEditor, cover: useCover, reels: useReels, chapters: useChapters, openReelsToFind, speech: useSpeech, names: useNames, api, agent: useAgent, agentCursor: useAgentCursor, dock: useDock, setup: useSetup, library: useLibrary, style: useStyle, addProjects, findDrafts, newProjectFromMedia, capcut: useCapCut, openDraft, openDraftFolder, openProject, refreshLibrary, trashProjects, updates: useUpdates, checkForUpdates, sounds: useSounds, stickers: useStickers, tour: useTour, youtube: useYoutube, previewWindow: appWindow, separateWindow: usePreviewWindow, remote: useRemote, source: useSource, keys: useKeys, keysQuestion: useKeysQuestion, telemetry: useTelemetry, settings: useSettings, openSettings, voiceover: useVoiceover, micLevel: useMicLevel, answerNextSave, savesAsked },
+    __nuzky: { importPaths, importLutPaths, luts: useLuts, exportVideo, plugins: usePlugins, runPlugin, gallery: useGallery, store: useEditor, cover: useCover, reels: useReels, chapters: useChapters, openReelsToFind, speech: useSpeech, names: useNames, api, agent: useAgent, agentCursor: useAgentCursor, dock: useDock, setup: useSetup, library: useLibrary, style: useStyle, addProjects, findDrafts, newProjectFromMedia, capcut: useCapCut, openDraft, openDraftFolder, openProject, refreshLibrary, trashProjects, updates: useUpdates, checkForUpdates, sounds: useSounds, stickers: useStickers, tour: useTour, youtube: useYoutube, previewWindow: appWindow, separateWindow: usePreviewWindow, remote: useRemote, source: useSource, keys: useKeys, keysQuestion: useKeysQuestion, telemetry: useTelemetry, settings: useSettings, openSettings, account: useAccount, voiceover: useVoiceover, micLevel: useMicLevel, answerNextSave, savesAsked },
   });
 
 async function startEditor() {
@@ -623,6 +624,7 @@ export default function App() {
   const projectName = useEditor((s) => s.snap?.project.name ?? null);
   useEffect(() => titleWindow(view === "editor" ? projectName : null), [view, projectName]);
   const setupOpen = useSetup((s) => s.open);
+  const launcherOpen = useEditor((s) => s.launcherOpen);
   const dock = useDockLayout();
   const win = useWindowSize();
   // A column docked at either edge narrows the editor; in the inspector's place the panel is the inspector's width.
@@ -647,7 +649,7 @@ export default function App() {
         </Suspense>
       )}
       {home && (
-        <div className="fixed inset-0 z-[60]" inert={snap.recovery || setupOpen}>
+        <div className="fixed inset-0 z-[60]" inert={snap.recovery || setupOpen || launcherOpen}>
           <Home />
         </div>
       )}
