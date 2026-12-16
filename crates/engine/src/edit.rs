@@ -5140,6 +5140,54 @@ mod tests {
     }
 
     #[test]
+    fn clips_of_a_layer_go_together_onto_another_layer() {
+        let mut p = project();
+        let add = |p: &mut Project, cmd| p.apply(cmd).unwrap().select[0].clone();
+        let overlay = |p: &mut Project, start_us| {
+            add(p, EditCmd::AddOverlay { asset_id: "b".into(), start_us, duration_us: None })
+        };
+        add(&mut p, EditCmd::AddClip { asset_id: "a".into(), start_us: None, track_id: None });
+        let (first, second, other) = (overlay(&mut p, 0), overlay(&mut p, 4_000_000), overlay(&mut p, 1_000_000));
+        let layer = p.tracks[1].id.clone();
+        let upper = p.tracks[2].id.clone();
+        assert_eq!(p.tracks[2].clips[0].id, other);
+        let at = |p: &Project, id: &str| {
+            let (ti, ci) = p.find_clip(id).unwrap();
+            (p.tracks[ti].id.clone(), p.tracks[ti].clips[ci].start_us)
+        };
+        let onto = |track_id: &str, offset_us, new_track| EditCmd::MoveClips {
+            clip_ids: vec![second.clone(), first.clone()],
+            offset_us,
+            track_id: Some(track_id.into()),
+            new_track,
+        };
+
+        // Free there 5 s later: both go onto the upper layer, and their own empty layer goes.
+        let out = p.apply(onto(&upper, 5_000_000, None)).unwrap();
+        assert_eq!(out.select, [first.clone(), second.clone()]);
+        assert_eq!([at(&p, &first), at(&p, &second)], [(upper.clone(), 5_000_000), (upper.clone(), 9_000_000)]);
+        assert!(p.track_index(&layer).is_none());
+        assert_eq!(p.tracks.len(), 2);
+
+        // Back at their times they would cover the other overlay, so they go on a new track right above it.
+        p.apply(onto(&upper, -5_000_000, None)).unwrap();
+        assert_eq!(p.tracks.len(), 3);
+        assert_eq!(p.tracks[1].clips.iter().map(|c| &c.id).collect::<Vec<_>>(), [&other]);
+        assert_eq!(
+            p.tracks[2].clips.iter().map(|c| (&c.id, c.start_us)).collect::<Vec<_>>(),
+            [(&first, 0), (&second, 4_000_000)]
+        );
+
+        // Under the other overlay, on a new track between it and the main track.
+        let top = p.tracks[2].id.clone();
+        p.apply(onto(&upper, 0, Some(TrackSide::Below))).unwrap();
+        assert!(p.track_index(&top).is_none());
+        assert_eq!(p.tracks[2].id, upper);
+        assert_eq!([at(&p, &first).0, at(&p, &second).0], [p.tracks[1].id.clone(), p.tracks[1].id.clone()]);
+        assert_eq!([at(&p, &first).1, at(&p, &second).1], [0, 4_000_000]);
+    }
+
+    #[test]
     fn trim_is_clamped_to_source_length() {
         let mut p = project();
         p.apply(EditCmd::AddClip { asset_id: "b".into(), start_us: None, track_id: None }).unwrap();

@@ -204,7 +204,8 @@ def timeline_move(r):
     r.key('z', ctrlKey=True)
     r.check('one undo puts the three back on the captions track', wait(lambda: captions() == moved, 5), captions())
 
-    # With only the main-track clip selected beside it, a caption dragged up past the tracks still moves in time only.
+    # With only the main-track clip selected beside it, a caption dragged up past the tracks goes onto a new track as
+    # it would alone, and the main-track clip stays; dragged along its track it moves in time only.
     click(ids['Four'], {})
     click(video['id'], {'shiftKey': True})
     pair = sorted([ids['Four'], video['id']])
@@ -212,7 +213,16 @@ def timeline_move(r):
     x, y = middle(ids['Four'])
     r.s.run(PRESS, x, y, {}, [(x + 10, y), (x + 30, y - 80)])
     r.s.run(RELEASE, x + 30, y - 80, {})
-    r.check('a caption selected with the main-track clip moves 0.3 s on its own track',
+    r.check('a caption selected with the main-track clip and dropped above the tracks goes onto a new track 0.3 s later',
+            wait(lambda: captions()['Four'][0] not in (track, video['id']) and captions()['Four'][1] == 4_300_000, 5), captions())
+    r.check('the main-track clip stays where it was', [(c['id'], c['startUs']) for c in r.track()] == [(video['id'], video['startUs'])],
+            r.track())
+    r.key('z', ctrlKey=True)
+    wait(lambda: captions()['Four'] == (track, 4_000_000), 5)
+    x, y = middle(ids['Four'])
+    r.s.run(PRESS, x, y, {}, [(x + 10, y), (x + 30, y)])
+    r.s.run(RELEASE, x + 30, y, {})
+    r.check('dragged along its track it moves 0.3 s on it',
             wait(lambda: captions()['Four'] == (track, 4_300_000), 5), captions())
     r.check('and both stay selected', sorted(r.s.run(SELECTION)) == pair, r.s.run(SELECTION))
 
@@ -444,4 +454,131 @@ def timeline_lift_main(r):
             wait(lambda: where()[second] == (overlay, starts[second]) and where()[fourth] == (overlay, starts[fourth]), 5),
             where())
     r.check('and the main track closes up', order() == [first, third], order())
+    r.check('nothing in the app failed', not r.errors(), r.errors())
+
+
+TOP_ROW = """const el = document.querySelector('[data-timeline]');
+const top = document.querySelector(`[data-track-id='${arguments[0]}']`).getBoundingClientRect().top;
+el.scrollTop += top - el.getBoundingClientRect().top - 32;"""
+GHOSTS = "return document.querySelectorAll(`[data-track-id='${arguments[0]}'] .opacity-85`).length"
+
+
+@flow('timeline_move_layer', 'Several selected clips of an upper layer, picked with Shift-clicks or a box, dragged onto another '
+      'layer, above the tracks or between two layers go there together at their times, the ghost shows each of them, the '
+      'selected caption follows in time, everything stays selected, one undo puts it back, and Alt+↑ moves them a layer')
+def timeline_move_layer(r):
+    r.import_media(FIXTURES / 'wide.mp4', FIXTURES / 'talk.mp4')
+    for name in ('wide.mp4', 'talk.mp4', 'wide.mp4'):
+        r.add_clip(name)
+    first, second, third = (c['id'] for c in r.track())
+    starts = {c['id']: c['startUs'] for c in r.track()}
+    tracks = lambda: [t['id'] for t in r.state()['tracks']]
+    where = lambda: {c['id']: (t['id'], c['startUs']) for t in r.state()['tracks'] for c in t['clips']}
+    # Duplicate as layer: the first and third clips onto one layer, then the second onto a layer under it.
+    r.s.call("window.__nuzky.store.getState().edit({type: 'duplicateAsLayer', clipIds: arguments[0]})", [first, third])
+    wait(lambda: len(tracks()) == 2, 5)
+    r.s.call("window.__nuzky.store.getState().edit({type: 'duplicateAsLayer', clipIds: arguments[0]})", [second])
+    wait(lambda: len(tracks()) == 3, 5)
+    upper, lower = tracks()[2], tracks()[1]
+    one, three = (c['id'] for c in r.track(upper))
+    two = r.track(lower)[0]['id']
+    r.s.call(CAPTION, starts[third] + 200_000)
+    caption = wait(lambda: next((c['id'] for t in r.state()['tracks'] if t['kind'] == 'text' for c in t['clips']), None))
+    r.s.run('window.__nuzky.store.getState().setZoom(28)')
+    r.s.run("document.querySelector('[aria-label=\"Snapping on\"]').click()")
+    r.check('snapping turns off', wait(lambda: r.s.run("return !!document.querySelector('[aria-label=\"Snapping off\"]')"), 5))
+    r.s.run('window.__nuzky.store.getState().select([])')
+    r.seek(0)
+    clock.sleep(0.5)
+    middle = lambda clip: (lambda b: ((b[0] + b[2]) / 2, (b[1] + b[3]) / 2))(r.s.run(RECT, clip))
+    click = lambda clip, keys: (r.s.run(PRESS, *middle(clip), keys, []), r.s.run(RELEASE, *middle(clip), keys))
+    row = lambda track: r.s.run(ROW, f"[data-track-id='{track}']")
+    before = where()
+
+    click(one, {})
+    click(three, {'shiftKey': True})
+    click(caption, {'shiftKey': True})
+    picked = sorted([one, three, caption])
+    r.check('Shift-clicks select both copies on the layer and the caption',
+            wait(lambda: sorted(r.s.run(SELECTION)) == picked, 5), r.s.run(SELECTION))
+    r.shot('selected')
+
+    # The third copy dragged straight down onto the lower layer takes the first along; they fit around the copy there.
+    x, y = middle(three)
+    to = (x, (row(lower)[1] + row(lower)[3]) / 2)
+    r.s.run(PRESS, x, y, {}, [(x, y + 10), to])
+    clock.sleep(0.3)
+    r.shot('dragging-onto-layer')
+    r.check('while dragging, the lower layer shows a ghost of each of the two copies', r.s.run(GHOSTS, lower) == 2,
+            r.s.run(GHOSTS, lower))
+    r.s.run(RELEASE, *to, {})
+    r.check('both copies go onto the lower layer at their own times',
+            wait(lambda: where()[one] == (lower, starts[first]) and where()[three] == (lower, starts[third]), 5), where())
+    r.check('their empty layer goes, the copy there and the caption stay',
+            upper not in tracks() and where()[two] == before[two] and where()[caption] == before[caption], (tracks(), where()))
+    r.check('everything stays selected', sorted(r.s.run(SELECTION)) == picked, r.s.run(SELECTION))
+    r.shot('onto-layer')
+    r.s.run(HOVER_UNDO, True)
+    r.check('Undo names the move', wait(lambda: 'Move clips' in (r.s.run(PEEK) or ''), 5), r.s.run(PEEK))
+    r.s.run(HOVER_UNDO, False)
+    r.key('z', ctrlKey=True)
+    r.check('one undo puts them back on their layer', wait(lambda: where() == before, 5), where())
+
+    # A box over the upper layer picks both copies; dragged a second later onto a spot the lower copy covers, they go
+    # onto a new track right above it, and the caption, added with Shift, moves a second too.
+    r.s.run('window.__nuzky.store.getState().select([])')
+    band = row(upper)
+    y = (band[1] + band[3]) / 2
+    past = r.s.run(RECT, three)[2] + 40
+    r.check('the box starts on empty space of the layer', r.s.run(EMPTY, past, y))
+    r.s.run(PRESS, past, y, {}, [(past - 10, y), (middle(three)[0], y), (middle(one)[0], y + 4)])
+    r.s.run(RELEASE, middle(one)[0], y + 4, {})
+    r.check('the box selects both copies', wait(lambda: sorted(r.s.run(SELECTION)) == sorted([one, three]), 5), r.s.run(SELECTION))
+    click(caption, {'shiftKey': True})
+    wait(lambda: sorted(r.s.run(SELECTION)) == picked, 5)
+    x, y = middle(one)
+    to = (x + 28, (row(lower)[1] + row(lower)[3]) / 2)
+    r.s.run(PRESS, x, y, {}, [(x, y + 10), to])
+    r.s.run(RELEASE, *to, {})
+    moved = lambda: where()[one][0] not in (upper, lower) and where()[one][0] == where()[three][0]
+    r.check('over the lower copy they go together onto a new track', wait(moved, 5), where())
+    now = where()
+    r.check('right above the lower layer, a second later, and nothing overlaps',
+            tracks().index(now[one][0]) == tracks().index(lower) + 1 and now[one][1] == starts[first] + 1_000_000
+            and now[three][1] == starts[third] + 1_000_000 and r.track(lower) == [c for c in r.track(lower) if c['id'] == two],
+            (tracks(), now))
+    r.check('the selected caption moves a second later on its own track',
+            now[caption] == (before[caption][0], before[caption][1] + 1_000_000), now[caption])
+    r.key('z', ctrlKey=True)
+    wait(lambda: where() == before, 5)
+
+    # Dropped on the line between the lower layer and the main track, they go under the lower copy. The timeline
+    # scrolls so the upper layer sits right under the ruler and the line stays clear of the edge that scrolls on.
+    r.s.run(TOP_ROW, upper)
+    clock.sleep(0.3)
+    click(one, {})
+    click(three, {'shiftKey': True})
+    wait(lambda: sorted(r.s.run(SELECTION)) == sorted([one, three]), 5)
+    x, y = middle(one)
+    line = (row(lower)[3] + row('main')[1]) / 2
+    r.s.run(PRESS, x, y, {}, [(x, y + 10), (x, line)])
+    clock.sleep(0.3)
+    bar = r.s.run("const b = document.querySelector('[data-testid=track-gap]')?.getBoundingClientRect(); return b && b.width")
+    span = (starts[third] - starts[first] + r.track(upper)[1]['durationUs']) / 1_000_000 * 28
+    r.check('while dragging, the bar between the tracks spans both copies', bar is not None and abs(bar - span) < 2, (bar, span))
+    r.shot('dragging-between')
+    r.s.run(RELEASE, x, line, {})
+    under = lambda: where()[one][0] not in (upper, lower) and where()[three][0] == where()[one][0]
+    r.check('they go on a new track between the main track and the lower layer', wait(under, 5)
+            and tracks().index(where()[one][0]) == 1 and tracks().index(lower) == 2, (tracks(), where()))
+    r.shot('between')
+
+    # Alt+↑ on one of them moves both a layer up, past the lower layer, and they stay selected.
+    r.s.run("document.querySelector(`[data-clip-id='${arguments[0]}']`).focus()", one)
+    r.key('ArrowUp', altKey=True)
+    r.check('Alt+↑ moves both copies together onto a new track right above the lower layer',
+            wait(lambda: where()[one][0] == where()[three][0] and tracks().index(where()[one][0]) == tracks().index(lower) + 1
+                 and where()[one][1] == starts[first], 5), (tracks(), where()))
+    r.check('and both stay selected', sorted(r.s.run(SELECTION)) == sorted([one, three]), r.s.run(SELECTION))
+    r.check('the main track never changed', [c['id'] for c in r.track()] == [first, second, third], r.track())
     r.check('nothing in the app failed', not r.errors(), r.errors())
