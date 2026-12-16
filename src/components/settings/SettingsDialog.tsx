@@ -148,7 +148,6 @@ function Dialog() {
             e.preventDefault();
             closeSettings();
           } else if (((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") || (actionOf(chordsOf(e.nativeEvent)) === "projects" && (!typing || e.ctrlKey || e.metaKey || e.altKey))) {
-            // The palette searches every setting, so its key leaves Settings for it.
             e.preventDefault();
             closeSettings();
             openPalette();

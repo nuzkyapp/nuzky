@@ -66,7 +66,6 @@ export function VersionRow({ showMenu }: { showMenu: ShowMenu }) {
   const found = !!latest && (checking !== "manual" || !!install);
   const downloading = install?.stage === "downloading" ? install : null;
   const plain = !install && checking !== "manual" && !found;
-  // What the card offers under its row: updating, or restarting once nothing waits for it.
   const next = downloading
     ? null
     : install

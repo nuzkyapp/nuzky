@@ -160,7 +160,6 @@ export function Home() {
     };
   }, []);
 
-  // A search started in the palette continues here, as results with a way to clear them.
   const handed = useLibrary((s) => s.handoffQuery);
   useEffect(() => {
     if (handed === null) return;

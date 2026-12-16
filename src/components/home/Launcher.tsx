@@ -155,7 +155,6 @@ export function Launcher() {
   const keys = useKeys();
   useEffect(() => {
     usePalette.setState({ initial: "" });
-    // Ask names the agent the AI panel would use.
     if (useAgent.getState().agents === null) void loadAgents();
     void refreshLibrary();
     void loadPlugins();
@@ -247,7 +246,6 @@ export function Launcher() {
             node: (on: boolean) => <Row active={on} icon={<PluginMark plugin={p} size={28} />} title={p.name} sub={p.error ? `Can’t load: ${plainDetail(p.error)}` : p.description} end="Plugin" />,
           }))
       : [];
-  // Over the home screen only what works there; the editor's actions wait for the editor.
   const commands = searching ? findCommands(query, paletteCommands(home || !snap)).slice(0, ACTIONS_SHOWN) : [];
   const commandOption = (command: Command): Option => {
     const why = command.why();
@@ -281,7 +279,6 @@ export function Launcher() {
   };
   const selected = snap && selection.length > 0 ? (selection.length === 1 ? clipName(snap.project, selection[0]) : `${selection.length} clips`) : null;
   const sectionTitle = (section: Section) => (section === "Selected clip" && selected ? `${selection.length === 1 ? "Selected clip" : "Selected"} · ${selected}` : section);
-  // The section of the best match goes first, then the others in the order of their best matches.
   const sections: Section[] = [...new Set(commands.map((c) => c.command.section))];
   const actionGroups: Group[] = sections
     .sort((a, b) => commands.findIndex((c) => c.command.section === a) - commands.findIndex((c) => c.command.section === b) || SECTIONS.indexOf(a) - SECTIONS.indexOf(b))
@@ -310,7 +307,6 @@ export function Launcher() {
       ),
     };
   };
-  // An action's key shows under Settings only when keys are asked for: typed, the action itself is the row to run.
   const keysAsked = /\b(keys?|shortcuts?|hotkeys?|zkratk|klaves)/.test(fold(query));
   const settings = searching ? findSettings(query).filter((r) => keysAsked || !r.target.startsWith("key:")).slice(0, SETTINGS_SHOWN) : [];
 
@@ -518,7 +514,6 @@ export function Launcher() {
             </div>
           ) : (
             !searching && (
-              // The ways to start something, while nothing is typed; typed, they are rows like the rest.
               <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-t border-white/[.08] px-3 py-2.5">
                 <Button variant="ghost" pill onClick={() => void pickVideosForNewProject()} className="h-7 px-2.5 text-[12px]">
                   <Upload size={13} /> From videos…
