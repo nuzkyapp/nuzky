@@ -58,6 +58,15 @@ A run groups one agent turn. There is one linear history: a run is one entry in 
 
 The tools and their descriptions are in `crates/mcp/src/lib.rs`, the access of each in `crates/mcp/src/rules.rs`, and `get_guide` serves the agent guide.
 
+### What a request costs
+
+Every request of an agent sends every tool again, and a rough cut of a minute of video takes 40 to 65 of them, so the tools' size and the number of rounds decide most of what a message uses of the user's plan. Measured on 16 Dec 2026 with the panel's ChatGPT turn on gpt-6.3-astra at high effort, asked to cut, caption and export the sample video:
+
+- OpenAI's models get a function's parameters with every `$ref` written out where it is used, so apply_edits' schema with `$defs` cost 52,000 tokens of each request, more than all the other tools together. Its `edits` go to every client as an array of objects whose description writes out each edit as compact type text, each type used in several places once under its name (`crates/mcp/src/schema_text.rs`), about 13,500 tokens; the server still checks every edit against the full types. All the tools went from 85,000 tokens a request to 42,000.
+- Checking cuts took one get_waveform call, and so one request, per cut: 25 to 29 of the 62 to 65 requests. `get_waveform(each_cut: true)` draws every cut, 16 a call, and `quiet_point(times_us)` finds the quiet place of every planned cut in one call.
+
+Together, the message took 38 or 39 requests and 2.5 to 2.6 million input tokens instead of 62 to 65 requests and 6.6 to 6.9 million, in two runs each, and the cuts were as good: no word cut through, the restarted sentence cut, captions over all the speech, the picture reframed to 9:16 and an export whose check found nothing.
+
 ### What a client keeps
 
 Measured with Claude Code 2.1.332 started as the AI panel starts it (27 Nov 2026), and in its documentation: it cuts a server's instructions and the description of a tool it loads at the start at 4,096 characters, and it keeps a text result over 50,000 characters in a file and gives the model only a note, which an agent with only Nuzky's tools cannot read. The whole guide is about 81,000 characters and the panel's agents have no tool that reads MCP resources, so:

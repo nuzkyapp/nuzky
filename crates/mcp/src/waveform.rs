@@ -16,6 +16,10 @@ use serde_json::{Value, json};
 
 pub const MAX_RANGE_US: i64 = 60_000_000;
 pub const DEFAULT_WIDTH: u32 = 1200;
+/// A cut's own picture: this wide, showing this much of the timeline on each side of it, at most so many a call.
+pub const CUT_WIDTH: u32 = 600;
+pub const AROUND_CUT_US: i64 = 1_000_000;
+pub const MAX_CUTS: usize = 16;
 /// How much of what a cut threw away shows on each side of it.
 const SHOWN_US: i64 = 500_000;
 /// Rows of the picture: times, the waveform, then word brackets and up to three rows of words.
@@ -75,6 +79,20 @@ impl Span<'_> {
     }
 }
 
+/// The cuts in the speech as heard between `start` and `end`, in timeline microseconds.
+pub fn cuts(project: &Project, (start, end): (i64, i64)) -> Vec<i64> {
+    parts(&heard(project), start, end).1
+}
+
+/// Speech alone: music under it would hide the gaps between words.
+fn heard(project: &Project) -> Project {
+    let mut speech = project.clone();
+    for (track, original) in speech.tracks.iter_mut().zip(&project.tracks) {
+        track.clips.retain(|clip| is_heard(project, original, clip));
+    }
+    speech
+}
+
 /// A PNG of `start..end` and its cuts, `{t_us, split_words}`. `words` are the source words of each
 /// heard file.
 pub fn draw(
@@ -84,11 +102,7 @@ pub fn draw(
     (start, end): (i64, i64),
     width: u32,
 ) -> Result<(Vec<u8>, Vec<Value>)> {
-    // Speech alone: music under it would hide the gaps between words.
-    let mut speech = project.clone();
-    for (track, original) in speech.tracks.iter_mut().zip(&project.tracks) {
-        track.clips.retain(|clip| is_heard(project, original, clip));
-    }
+    let speech = heard(project);
     let (parts, cuts) = parts(&speech, start, end);
     let per_px = parts.iter().map(Part::length).sum::<f64>() / f64::from(width);
     let mut starts = Vec::with_capacity(parts.len());

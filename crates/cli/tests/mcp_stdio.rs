@@ -1012,7 +1012,9 @@ fn initialize_list_state_edit_end_undo_over_stdio() {
     assert_eq!(picture["annotations"]["openWorldHint"], true);
     assert_eq!(picture["inputSchema"]["required"], json!(["run_id", "url"]));
     let apply = tools.iter().find(|t| t["name"] == "apply_edits").unwrap();
-    assert!(apply["inputSchema"]["$defs"]["EditCmd"].is_object());
+    assert!(
+        apply["inputSchema"]["properties"]["edits"]["description"].as_str().unwrap().contains("rippleDeleteRanges")
+    );
     assert!(apply["inputSchema"]["properties"]["expected_speech_layout_key"].is_object());
     let captions = tools.iter().find(|t| t["name"] == "build_captions").unwrap();
     assert!(!captions["inputSchema"]["required"].as_array().unwrap().contains(&json!("style")));
@@ -3603,6 +3605,15 @@ fn get_waveform_shows_what_a_cut_threw_away_over_stdio() {
     let bytes = base64::prelude::BASE64_STANDARD.decode(content[1]["data"].as_str().unwrap()).unwrap();
     let (frame, rgba) = decode_png(&bytes);
     assert_eq!((frame.width, frame.height), (800, 216));
+    let each = c.rpc("tools/call", json!({"name":"get_waveform","arguments":{"each_cut":true}}));
+    let pictures = each["result"]["content"].as_array().unwrap();
+    let listed: Value = serde_json::from_str(pictures[0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(listed["cuts"][0], json!({"t_us":1_200_000,"range_us":[200_000,2_200_000],"split_words":["w0","w1"]}));
+    assert_eq!(listed["next_from_us"], Value::Null, "{listed}");
+    assert_eq!(pictures.len(), listed["cuts"].as_array().unwrap().len() + 1);
+    let first = base64::prelude::BASE64_STANDARD.decode(pictures[1]["data"].as_str().unwrap()).unwrap();
+    assert_eq!(decode_png(&first).0.width, 600);
+    assert!(c.error("get_waveform", json!({})).contains("INVALID_ARGUMENTS"));
 
     // 1.5 s heard plus the 0.6 s skipped source, shown once between the two cut lines.
     let x = |offset_us: i64| (offset_us as f64 / 2_100_000.0 * f64::from(frame.width)).round() as u32;
@@ -6268,6 +6279,10 @@ fn agents_read_when_where_frames_quiet_and_hum_of_a_clip_over_stdio() {
     assert_eq!(at * 30 % 1_000_000 / 30, 0, "not on a frame: {quiet}");
     let voice = c.call("quiet_point", json!({"time_us": 2_200_000, "within_us": 100_000}));
     assert_eq!(voice["pause"], false, "{voice}");
+    let both = c.call("quiet_point", json!({"times_us": [1_150_000, 2_200_000], "within_us": 100_000}));
+    let alone = c.call("quiet_point", json!({"time_us": 1_150_000, "within_us": 100_000}));
+    assert_eq!(both["points"], json!([alone, voice]));
+    assert!(c.error("quiet_point", json!({})).contains("INVALID_ARGUMENTS"));
 
     // Mains hum at 50 Hz with its harmonics and the whine, in the file's own sound.
     let spectrum = c.call("audio_spectrum", json!({"clip_id": clip}));

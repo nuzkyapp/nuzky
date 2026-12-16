@@ -587,24 +587,44 @@ impl Backend {
     }
 
     fn waveform(&self, args: Waveform, state: &SessionState) -> Result<CallToolResult> {
-        let width = args.width.unwrap_or(waveform::DEFAULT_WIDTH);
+        let each_cut = args.each_cut.unwrap_or(false);
+        let width = args.width.unwrap_or(if each_cut { waveform::CUT_WIDTH } else { waveform::DEFAULT_WIDTH });
         ensure!((400..=2400).contains(&width), "INVALID_ARGUMENTS: width must be 400..=2400");
+        ensure!(each_cut || args.range_us.is_some(), "INVALID_ARGUMENTS: give range_us, or each_cut: true");
         let project = self.media_project(&state.project);
-        let range = activity::timeline_range(&project, Some(args.range_us))?;
+        let range = activity::timeline_range(&project, args.range_us)?;
         ensure!(
-            range.1 - range.0 <= waveform::MAX_RANGE_US,
-            "INVALID_RANGE: range_us spans at most 60 s; look at a second or two around a cut"
+            each_cut || range.1 - range.0 <= waveform::MAX_RANGE_US,
+            "INVALID_RANGE: range_us spans at most 60 s; look at a second or two around a cut, or at each cut with each_cut"
         );
         media::check_media(&project)?;
         let derived = transcript::derive(&project, &self.host.transcripts)?;
         self.prepare_sound(&project, state, "get_waveform")?;
-        let (png, cuts) = waveform::draw(&project, &derived.sources, &self.host.cache_dir, range, width)?;
-        let info = json!({"revision": state.stamp.revision, "session_epoch": state.stamp.session_epoch,
-            "range_us": [range.0, range.1], "cuts": cuts, "untranscribed": derived.untranscribed});
-        Ok(CallToolResult::success(vec![
-            ContentBlock::text(info.to_string()),
-            ContentBlock::image(BASE64_STANDARD.encode(png), "image/png"),
-        ]))
+        let draw = |range| waveform::draw(&project, &derived.sources, &self.host.cache_dir, range, width);
+        let mut info = json!({"revision": state.stamp.revision, "session_epoch": state.stamp.session_epoch,
+            "range_us": [range.0, range.1], "untranscribed": derived.untranscribed});
+        let mut content = Vec::new();
+        if each_cut {
+            let all = waveform::cuts(&project, range);
+            let mut cuts = Vec::new();
+            for &t in all.iter().take(waveform::MAX_CUTS) {
+                let around =
+                    ((t - waveform::AROUND_CUT_US).max(0), (t + waveform::AROUND_CUT_US).min(project.duration_us()));
+                let (png, near) = draw(around)?;
+                let split =
+                    near.into_iter().find(|cut| cut["t_us"] == t).map_or(json!([]), |cut| cut["split_words"].clone());
+                cuts.push(json!({"t_us": t, "range_us": [around.0, around.1], "split_words": split}));
+                content.push(ContentBlock::image(BASE64_STANDARD.encode(png), "image/png"));
+            }
+            info["cuts"] = json!(cuts);
+            info["next_from_us"] = json!(all.get(waveform::MAX_CUTS));
+        } else {
+            let (png, cuts) = draw(range)?;
+            info["cuts"] = json!(cuts);
+            content.push(ContentBlock::image(BASE64_STANDARD.encode(png), "image/png"));
+        }
+        content.insert(0, ContentBlock::text(info.to_string()));
+        Ok(CallToolResult::success(content))
     }
 
     fn clip_metadata(&self, args: ClipMetadata, state: &SessionState) -> Result<Value> {
@@ -667,7 +687,15 @@ impl Backend {
         activity::timeline_range(&project, None)?;
         media::check_media(&project)?;
         self.prepare_sound(&project, state, "quiet_point")?;
-        inputs::quiet_point(&project, &self.host.cache_dir, args.time_us, within)
+        let quiet = |time| inputs::quiet_point(&project, &self.host.cache_dir, time, within);
+        match (args.time_us, args.times_us) {
+            (Some(time), None) => quiet(time),
+            (None, Some(times)) => {
+                ensure!((1..=32).contains(&times.len()), "INVALID_ARGUMENTS: times_us holds 1 to 32 times");
+                Ok(json!({"points": times.into_iter().map(quiet).collect::<Result<Vec<_>>>()?}))
+            }
+            _ => anyhow::bail!("INVALID_ARGUMENTS: give time_us or times_us"),
+        }
     }
 
     fn audio_spectrum(&self, args: AudioSpectrum, state: &SessionState) -> Result<Value> {

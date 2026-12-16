@@ -323,9 +323,12 @@ pub struct Activity {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Waveform {
-    /// Half-open timeline range, at most 60 s.
-    pub range_us: [i64; 2],
-    /// Picture width in pixels, 400 to 2400, default 1200.
+    /// Half-open timeline range, at most 60 s; with each_cut the part whose cuts to draw, the whole timeline when
+    /// left out.
+    pub range_us: Option<[i64; 2]>,
+    /// One picture of each cut in the range, a second on each side of it, at most 16 a call.
+    pub each_cut: Option<bool>,
+    /// Picture width in pixels, 400 to 2400, default 1200, or 600 for each cut.
     pub width: Option<u32>,
 }
 #[derive(Clone, Copy, Deserialize, JsonSchema)]
@@ -721,7 +724,9 @@ pub struct FrameSheet {
 #[serde(deny_unknown_fields)]
 pub struct QuietPoint {
     /// Timeline time to cut near, integer microseconds.
-    pub time_us: i64,
+    pub time_us: Option<i64>,
+    /// Instead of time_us: up to 32 times, each answered as time_us would be, in `points`.
+    pub times_us: Option<Vec<i64>>,
     /// How far either side to listen, 20000 to 5000000, default 300000.
     pub within_us: Option<i64>,
 }
