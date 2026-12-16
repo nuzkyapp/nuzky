@@ -1,11 +1,11 @@
 import { useMemo, useState } from "react";
 import { AlertCircle, AlertTriangle, Check, ChevronDown, Clock, Copy, Download, FileText, GalleryVerticalEnd, RefreshCw, ScrollText, Scissors } from "lucide-react";
-import { copyTranscript, correctWord, cutWords, removePauses, removeRetakes, saveTranscript, speechBlocker, startSpeech, tokenCounts, tokenize, useSpeech, useTranscriptView, type Token } from "../../lib/speech";
+import { cleanupSummary, copyTranscript, correctWord, cutWords, removePauses, removeRetakes, saveTranscript, speechBlocker, startSpeech, tokenCounts, tokenize, useSpeech, useTranscriptView, type Token } from "../../lib/speech";
 import { captionWordsIn } from "../../lib/keywords";
 import { offersReels, openReels } from "../../lib/reels";
 import { useEditor } from "../../lib/store";
 import { US, formatDuration } from "../../lib/time";
-import type { Clip, Project, TranscriptView } from "../../lib/types";
+import type { Clip, Project } from "../../lib/types";
 import { Button, Checkbox, IconButton, Menu, NumberInput } from "../ui";
 import { JobError, SpeechFields, SpeechJobCard, useSpeechJobs } from "./SpeechControls";
 import { TranscriptText } from "./TranscriptText";
@@ -45,23 +45,10 @@ function missingClips(project: Project, untranscribed: string[]): number {
     .filter((c) => c.content.type === "media" && c.content.volume > 0 && untranscribed.includes(c.content.assetId)).length;
 }
 
-const count = (n: number, what: string) => (n > 0 ? `${n} ${what}${n === 1 ? "" : "s"}` : null);
-
 /** "3 words (1.2 s)", or the pauses and hesitations when no word is included: "1 pause, 1 hesitation (0.9 s)". */
 const describe = (tokens: Token[]) => (removedUs: number) => `${tokenCounts(tokens)} (${formatDuration(removedUs)})`;
 
 const total = (tokens: Token[]) => tokens.reduce((s, t) => s + t.endUs - t.startUs, 0);
-
-/** What removing retakes cuts, "2 retakes, 3 filler words, 1 hesitation and pauses over 0.5 s", or null when nothing. */
-function retakeParts(view: TranscriptView, pauses: number, pauseUs: number): string | null {
-  const parts = [
-    count(view.retakes, "retake"),
-    count(view.fillers, "filler word"),
-    count(view.hesitations.length, "hesitation"),
-    pauses > 0 ? `pauses over ${formatDuration(pauseUs)}` : null,
-  ].filter((p) => p !== null);
-  return parts.length ? parts.slice(0, -1).join(", ") + (parts.length > 1 ? " and " : "") + parts[parts.length - 1] : null;
-}
 
 /** Reels from a long video, for a recording long enough to hold several. */
 function ReelsButton({ project, className = "" }: { project: Project; className?: string }) {
@@ -134,7 +121,7 @@ export function TranscriptTab() {
   const broll = useBrollSuggestions(view);
 
   const removeAll = () => view && removePauses(view.key, pauseUs, null, [], describe(pauses));
-  const retakes = view ? retakeParts(view, pauses.length, pauseUs) : null;
+  const retakes = view ? cleanupSummary(view, pauses.length, pauseUs) : null;
   const removeAllRetakes = () => view && retakes && removeRetakes(view.key, pauseUs, (removedUs) => `${retakes} (${formatDuration(removedUs)})`);
   const deleteRange = async (lo: number, hi: number) => {
     if (!view) return false;

@@ -1084,12 +1084,13 @@ pub struct VisionModels {
     pub unavailable: Option<String>,
 }
 
-/// The models of a set: "background" for a clip's background, "eyes" for its eye contact, otherwise every model,
-/// which covers need.
+/// The models of a set: "background" for a clip's background, "eyes" for its eye contact, "reframe" for following the
+/// face, otherwise every model, which covers need.
 fn vision_set(set: Option<&str>) -> &'static [nuzky_vision::models::Model] {
     match set {
         Some("background") => nuzky_vision::models::BACKGROUND,
         Some("eyes") => nuzky_vision::models::EYES,
+        Some("reframe") => nuzky_vision::models::REFRAME,
         _ => nuzky_vision::models::ALL,
     }
 }
@@ -1119,6 +1120,7 @@ pub fn start_vision_models(app: AppHandle, repair: Option<bool>, set: Option<Str
         let (label, phase) = match set.as_deref() {
             Some("background") => ("Person model", "Downloading the person model"),
             Some("eyes") => ("Face models", "Downloading the face models"),
+            Some("reframe") => ("Face model", "Downloading the face model"),
             _ => ("Cover models", "Downloading cover models"),
         };
         let mut rep = Reporter::new(&worker_app, &job_id, "vision-models", label.into());
