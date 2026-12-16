@@ -1,18 +1,19 @@
 import { useEffect, useState } from "react";
-import { AlertCircle, ChevronLeft, Download, Eye, FolderOpen, History, Loader2, Puzzle, Redo2, Settings, Sparkles, Undo2 } from "lucide-react";
+import { AlertCircle, ChevronLeft, Download, Eye, FolderOpen, History, Loader2, Redo2, Settings, Sparkles, Undo2 } from "lucide-react";
 import { useAgent } from "../lib/agent";
 import { api, errorText } from "../lib/api";
-import { togglePanel, useDock, useWindowSize } from "../lib/dock";
+import { togglePanel, useDock } from "../lib/dock";
 import { closeCover, exportCover, openCover, useCover } from "../lib/cover";
 import { useReels } from "../lib/reels";
 import { stopRecording, useScreen, watchScreenRecording } from "../lib/screen";
 import { useStyle } from "../lib/style";
 import { formatLength, when } from "../lib/time";
 import { editCopy } from "../lib/library";
-import { AI_EDITING, PLUGIN_RUN, READ_ONLY, openExport, openLibrary, projectDuration, restoreVersion, stopAiRun, useAiLocked, useEditor, whenIdle } from "../lib/store";
+import { AI_EDITING, READ_ONLY, openExport, openLibrary, projectDuration, restoreVersion, useAiLocked, useEditor, whenIdle } from "../lib/store";
 import type { ProjectVersion } from "../lib/types";
 import { Button, IconButton, Menu, ProgressBar } from "./ui";
 import { ShareButton } from "./ShareDialog";
+import { AiRunCapsule } from "./AiRunCapsule";
 import { UpdateButton } from "./Updates";
 import { FeedbackButton } from "./Feedback";
 import { QualityChip } from "./QualityChip";
@@ -252,39 +253,6 @@ function AiToggle() {
   );
 }
 
-/** While an agent edits, what it is doing and a way to take over. */
-export function AiRunBar() {
-  const label = useEditor((s) => (s.lockShown ? s.aiRun : null));
-  const compact = useWindowSize().w < 1280;
-  if (!label) return null;
-  const plugin = label.startsWith(PLUGIN_RUN) ? label.slice(PLUGIN_RUN.length) : null;
-  return (
-    <div data-tour="run-bar" className="bar flex h-8 min-w-0 max-w-[420px] items-center gap-2 rounded-full pl-3 pr-1 text-[12px] font-medium text-fg" role="status">
-      {plugin ? <Puzzle size={14} className="shrink-0 text-accent" /> : <Sparkles size={14} className="shrink-0 text-accent" />}
-      <span className={`truncate ${compact ? "max-w-[140px]" : ""}`}>
-        {plugin ? (
-          <>
-            {plugin} <span className="font-normal text-muted">is running</span>
-          </>
-        ) : (
-          <>
-            AI is editing <span className="font-normal text-muted">· {label}</span>
-          </>
-        )}
-      </span>
-      <Button
-        pill
-        className="h-6 shrink-0 px-2.5 text-[12px]"
-        title="Stop the AI, keep what it did so far, and edit yourself"
-        // The backend stops the AI panel's agent too, so it does not go on editing.
-        onClick={() => void stopAiRun().then(() => useEditor.setState({ view: "editor", launcherOpen: false }))}
-      >
-        Stop and edit
-      </Button>
-    </div>
-  );
-}
-
 /** Versions listed in the menu, so it fits the smallest window. */
 const VERSIONS_SHOWN = 20;
 
@@ -400,7 +368,7 @@ export function TopBar() {
         </div>
       </div>
       <div className="flex items-center justify-end gap-2">
-        <AiRunBar />
+        {reels && <AiRunCapsule />}
         <RecordingIndicator />
         <JobIndicator />
         <AiToggle />

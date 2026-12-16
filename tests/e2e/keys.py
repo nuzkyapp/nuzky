@@ -142,7 +142,7 @@ def keys(r):
     if left:
         r.key('z', ctrlKey=True)
 
-    # A Premiere Pro file: Split on X, Duplicate on W (which Premiere's set gives Delete right), Export on Ctrl+M.
+    # A Premiere Pro file: Split on X, Duplicate on W (which Premiere's set gives Trim right), Export on Ctrl+M.
     path = r.work / 'mine.kys'
     path.write_text(kys([('cmd.sequence.razorateditline', False, 'X'), ('cmd.edit.duplicate', False, 'W'),
                          ('cmd.file.export.movie', True, 'M')]))
@@ -153,7 +153,7 @@ def keys(r):
     status = wait(lambda: r.s.run(STATUS), 5)
     state = r.s.run(KEYS)
     r.check('the file says what it took and which action lost its key',
-            status == "Imported 3 keys from “mine.kys” over Premiere Pro's keys. Delete right of the playhead has no key now.Undo", status)
+            status == "Imported 3 keys from “mine.kys” over Premiere Pro's keys. Trim right of the playhead has no key now.Undo", status)
     r.check('its keys go over Premiere Pro\'s set', state['preset'] == 'premiere' and state['changed'].get('split') == ['X']
             and state['changed'].get('duplicate') == ['W'] and state['changed'].get('deleteRight') == [], state)
     time.sleep(0.5)

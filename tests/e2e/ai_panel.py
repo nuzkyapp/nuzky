@@ -774,7 +774,7 @@ def ai_panel_codex(r):
             {'runs': [(x['pid'], x['prompt'][:20]) for x in runs(r)[6:]], 'text': panel(r)['text'][-300:]})
     idle(r)
 
-    # Stop and edit while a message waits stops for good: the message goes back to the field.
+    # The run's Stop in the timeline while a message waits stops for good: the message goes back to the field.
     r.s.run("[...document.querySelectorAll('aside[aria-label=AI] button')].filter((b) => b.textContent.trim() === 'Undo').at(-1).click()")
     wait(lambda: r.track() == before, 10)
     send(r, 'think first, then a slow edit')
@@ -786,8 +786,8 @@ def ai_panel_codex(r):
             and agent(r)['draft'] == 'And this', {'draft': agent(r)['draft']})
     r.s.run("window.__nuzky.agent.setState({draft: ''})")
     r.check('the waiting Codex opens its run', wait(lambda: r.state()['aiRun'], 15))
-    click(r, 'Stop and edit', 'header')
-    r.check('Stop and edit sends nothing more and puts the waiting message back into the field',
+    click(r, 'Stop', '[data-tour=run-bar]')
+    r.check('the run\'s Stop sends nothing more and puts the waiting message back into the field',
             wait(lambda: not r.state()['aiRun'] and agent(r)['status'] == 'idle' and agent(r)['draft'] == 'Then that', 10)
             and not wait(lambda: len(runs(r)) > 9, 3), {'runs': len(runs(r)), 'agent': agent(r)})
     r.s.run("window.__nuzky.agent.setState({draft: ''})")
@@ -1392,14 +1392,14 @@ def ai_panel(r):
     r.s.run("[...document.querySelectorAll('aside[aria-label=AI] button')].filter((b) => b.textContent.trim() === 'Undo').at(-1).click()")
     r.check("the card's Undo takes back both splits at once", wait(lambda: len(r.track()) == len(before), 10), r.track())
 
-    # Stop, in the panel and in the top bar.
-    for where in ('Stop', 'Stop and edit'):
+    # Stop, in the panel and in the timeline.
+    for where in ('Stop', 'the run\'s Stop'):
         send(r, 'slow edit please')
         r.check(f'a slow edit locks the editor ({where})', wait(lambda: r.state()['aiRun'] and 'Pracuju' in panel(r)['text'], 15))
         pid = runs(r)[-1]['pid']
         bridge = next(b['bridge'] for b in bridges(r) if b['pid'] == pid)
         started = time.time()
-        click(r, where, 'aside[aria-label=AI]' if where == 'Stop' else 'header')
+        click(r, 'Stop', 'aside[aria-label=AI]' if where == 'Stop' else '[data-tour=run-bar]')
         gone = wait(lambda: not alive(pid) and not alive(bridge), 5, 0.05)
         took = round(time.time() - started, 2)
         r.check(f'{where} ends the agent and the bridge it started within seconds and unlocks the editor',

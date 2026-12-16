@@ -65,7 +65,8 @@ import { trySample } from "../../lib/tour";
 import { useEditor } from "../../lib/store";
 import { formatLength } from "../../lib/time";
 import type { Collection, LibraryProject, Said } from "../../lib/types";
-import { AiRunBar, JobIndicator } from "../TopBar";
+import { JobIndicator } from "../TopBar";
+import { AiRunCapsule } from "../AiRunCapsule";
 import { ShareButton } from "../ShareDialog";
 import { Button, IconButton, Menu, type MenuEntry } from "../ui";
 import { ProjectCard } from "./ProjectCard";
@@ -414,7 +415,7 @@ export function Home() {
           <ShareButton />
         </div>
         <div className="flex-1" />
-        <AiRunBar />
+        <AiRunCapsule />
         <JobIndicator />
         {page === "style" && <AiButton />}
       </header>

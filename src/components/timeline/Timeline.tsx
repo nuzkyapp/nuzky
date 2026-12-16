@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
-import { Copy, Link2, Link2Off, ListVideo, Magnet, Maximize2, Mic, PanelLeftClose, PanelRightClose, RotateCwSquare, Scissors, Snowflake, Trash2, Unlink, ZoomIn, ZoomOut } from "lucide-react";
+import { ArrowDownToLine, Copy, Layers, Link2, Link2Off, ListVideo, Magnet, Maximize2, Mic, Music, PanelLeftClose, PanelRightClose, Replace, Scissors, Snowflake, Trash2, ZoomIn, ZoomOut } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import {
   MAIN_TRACK,
@@ -17,14 +17,13 @@ import {
   isCaptionTrack,
   mainClips,
   projectDuration,
-  rotateSelection,
+  replaceBlocker,
   splitAtPlayhead,
   splitBlocker,
   toggleTrackLink,
   freezeAtPlayhead,
   freezeBlocker,
   AI_EDITING,
-  useAiLocked,
   useEditor,
 } from "../../lib/store";
 import { US, formatDuration, formatTime } from "../../lib/time";
@@ -34,7 +33,8 @@ import { describePeek } from "../../lib/peek";
 import { playRelease, useAgentCursor } from "../../lib/agentCursor";
 import { usePlugins } from "../../lib/plugins";
 import { usePreview } from "../../lib/preview";
-import { addDropResolver, type DropMedia } from "../panel/assets";
+import { addDropResolver, pickAndReplace, type DropMedia } from "../panel/assets";
+import { AiRunCapsule } from "../AiRunCapsule";
 import { IconButton, RangeInput } from "../ui";
 import { ClipMenu, type MenuAt } from "./ClipMenu";
 import { ClipView } from "./ClipView";
@@ -56,6 +56,11 @@ const ROW_GAP = 4;
 const REPLACE_END = 24;
 const OVERLAY_LANE_H = 20;
 const END_TIP = "The video ends here. Sound after this point is not exported.";
+const LABEL = "@max-[960px]:hidden group-data-[running]/tools:@max-[1080px]:hidden";
+const LABELLED = "w-auto gap-1.5 pr-3 pl-2.5 @max-[960px]:w-8 @max-[960px]:p-0 group-data-[running]/tools:@max-[1080px]:w-8 group-data-[running]/tools:@max-[1080px]:p-0";
+const SLIDER = "@max-[740px]:hidden group-data-[running]/tools:@max-[960px]:hidden";
+const SIDE_TOOLS = "group-data-[running]/tools:@max-[1200px]:hidden";
+const RIGHT = "group-data-[running]/tools:@max-[800px]:hidden";
 
 /**
  * The take being recorded, as a red clip that grows from where it started, on a lane of its own under the tracks;
@@ -353,7 +358,9 @@ export function Timeline({ height }: { height: number }) {
       return asset ? { kind: asset.kind, hasAudio: asset.hasAudio, durationUs: asset.durationUs } : s.fileDrag?.kind ? { kind: s.fileDrag.kind, several: s.fileDrag.several } : null;
     }),
   );
-  const locked = useAiLocked() || !!agentHeld;
+  const running = useEditor((s) => !!s.aiRun && s.lockShown);
+  const locked = running || !!agentHeld;
+  const recent = useAgentCursor((s) => s.recent);
   // In the cover editor the timeline chooses the cover's frame: clicks and drags move the playhead, which is the frame.
   const cover = useCover((s) => s.open);
   const chapterBand = useChapterBandShown() && !cover;
@@ -768,8 +775,8 @@ export function Timeline({ height }: { height: number }) {
       : picked.length
         ? "Detach audio: none of the selected clips has sound to detach"
         : "Detach audio: select a video first";
-  const rotatable = picked.some((f) => f.track.kind !== "audio");
-  const rotateLabel = rotatable ? "Rotate 90°" : picked.length ? "Rotate: audio has no picture to turn" : "Rotate: select a clip first";
+  const toReplace = picked.length === 1 ? picked[0] : null;
+  const replaceBlocked = replaceBlocker(project, selection);
   const deleteLabel = cut ? withKey("Delete transition", "delete") : selection.length ? withKey("Delete selection", "delete") : "Delete: select a clip first";
   // While the AI edits, the editing buttons say so instead of what they would need.
   const lockedLabel = (action: string) => `${action}: the AI is editing`;
@@ -777,42 +784,57 @@ export function Timeline({ height }: { height: number }) {
 
   return (
     <section className="pane flex shrink-0 flex-col overflow-hidden bg-well" style={{ height }} aria-label="Timeline">
-      <div data-tips-above className="flex h-11 shrink-0 items-center gap-1.5 px-2.5 [@media(max-height:720px)]:h-9">
+      <div
+        data-tips-above
+        data-running={running || undefined}
+        className="group/tools @container flex h-11 shrink-0 items-center gap-1.5 px-2.5 [@media(max-height:720px)]:h-9"
+      >
         {cover ? (
-          <p className="truncate pl-1.5 text-[12px] text-muted">
+          <p className="min-w-0 truncate pl-1.5 text-[12px] text-muted">
             {coverFromImage ? "Moving the playhead keeps the image; Use frame takes this frame." : "Click or drag on the timeline to choose the cover's frame."}
           </p>
         ) : (
-          <div className="bar flex items-center rounded-full">
+          <div data-timeline-tools className="bar flex shrink-0 items-center rounded-full">
             <HistoryButton redo={false} locked={locked} lines={peekShown && !peekShown.redo ? peekLines : null} onPeek={setPeek} />
             <HistoryButton redo locked={locked} lines={peekShown?.redo ? peekLines : null} onPeek={setPeek} />
             <span aria-hidden className="mx-1 h-4 w-px bg-white/[.12]" />
-            <IconButton round label={locked ? lockedLabel("Split") : splitBlocked ? `Split: ${splitBlocked}` : withKey("Split at playhead", "split")} disabled={locked || !!splitBlocked} onClick={splitAtPlayhead}>
-              <Scissors size={16} />
+            <IconButton
+              round
+              label={locked ? lockedLabel("Split") : splitBlocked ? `Split: ${splitBlocked}` : withKey("Split at playhead", "split")}
+              disabled={locked || !!splitBlocked}
+              onClick={splitAtPlayhead}
+              className={LABELLED}
+            >
+              <Scissors size={16} className="shrink-0" />
+              <span className={LABEL}>Split</span>
             </IconButton>
             <IconButton
               round
-              label={locked ? lockedLabel("Delete left") : splitBlocked ? `Delete left: ${splitBlocked}` : withKey("Delete left of playhead", "deleteLeft")}
+              label={locked ? lockedLabel("Trim left") : splitBlocked ? `Trim left: ${splitBlocked}` : withKey("Trim left of playhead", "deleteLeft")}
               disabled={locked || !!splitBlocked}
               onClick={() => deleteSide("left")}
+              className={LABELLED}
             >
-              <PanelLeftClose size={16} />
+              <PanelLeftClose size={16} className="shrink-0" />
+              <span className={LABEL}>Trim left</span>
             </IconButton>
             <IconButton
               round
-              label={locked ? lockedLabel("Delete right") : splitBlocked ? `Delete right: ${splitBlocked}` : withKey("Delete right of playhead", "deleteRight")}
+              label={locked ? lockedLabel("Trim right") : splitBlocked ? `Trim right: ${splitBlocked}` : withKey("Trim right of playhead", "deleteRight")}
               disabled={locked || !!splitBlocked}
               onClick={() => deleteSide("right")}
+              className={LABELLED}
             >
-              <PanelRightClose size={16} />
+              <PanelRightClose size={16} className="shrink-0" />
+              <span className={LABEL}>Trim right</span>
+            </IconButton>
+            <IconButton round label={locked ? lockedLabel("Freeze frame") : freezeBlocked ? `Freeze frame: ${freezeBlocked}` : withKey("Freeze frame", "freeze")} disabled={locked || !!freezeBlocked} onClick={() => void freezeAtPlayhead()}>
+              <Snowflake size={16} />
             </IconButton>
             <IconButton round label={locked ? lockedLabel("Delete") : deleteLabel} disabled={locked || (selection.length === 0 && !cut)} onClick={deleteSelection}>
               <Trash2 size={16} />
             </IconButton>
             <span aria-hidden className="mx-1 h-4 w-px bg-white/[.12]" />
-            <IconButton round label={locked ? lockedLabel("Freeze frame") : freezeBlocked ? `Freeze frame: ${freezeBlocked}` : withKey("Freeze frame", "freeze")} disabled={locked || !!freezeBlocked} onClick={() => void freezeAtPlayhead()}>
-              <Snowflake size={16} />
-            </IconButton>
             <IconButton
               round
               label={locked ? lockedLabel("Duplicate") : selection.length ? withKey("Duplicate", "duplicate") : "Duplicate: select a clip first"}
@@ -822,17 +844,31 @@ export function Timeline({ height }: { height: number }) {
               <Copy size={15} />
             </IconButton>
             <IconButton round label={locked ? lockedLabel("Detach audio") : detachLabel} disabled={locked || detachable.length === 0} onClick={() => void detachAudio(detachable)} data-detach-audio>
-              <Unlink size={15} />
-            </IconButton>
-            <IconButton round label={locked ? lockedLabel("Rotate") : rotateLabel} disabled={locked || !rotatable} onClick={rotateSelection} data-rotate>
-              <RotateCwSquare size={15} />
-            </IconButton>
-            <span aria-hidden className="mx-1 h-4 w-px bg-white/[.12]" />
-            <IconButton round label={snapping ? "Snapping on" : "Snapping off"} active={snapping} onClick={() => setSnapping(!snapping)}>
-              <Magnet size={16} />
+              <Music size={15} />
             </IconButton>
             <IconButton
               round
+              label={locked ? lockedLabel("Replace media") : replaceBlocked ? `Replace media: ${replaceBlocked.toLowerCase()}` : "Replace media…"}
+              disabled={locked || !!replaceBlocked}
+              onClick={() => toReplace && void pickAndReplace(toReplace.clip.id, toReplace.track.kind === "audio")}
+              data-replace-media
+            >
+              <Replace size={15} />
+            </IconButton>
+            <span aria-hidden className="mx-1 h-4 w-px bg-white/[.12]" />
+            <IconButton round label={snapping ? "Snapping on" : "Snapping off"} active={snapping} onClick={() => setSnapping(!snapping)} className={`${LABELLED} ${snapping ? "inset-ring inset-ring-accent" : ""}`}>
+              <Magnet size={16} className="shrink-0" />
+              <span className={`${LABEL} ${snapping ? "text-fg" : ""}`}>Snap</span>
+            </IconButton>
+          </div>
+        )}
+        <AiRunCapsule />
+        <div className="flex-1" />
+        <div className={`flex shrink-0 items-center gap-1.5 ${RIGHT}`}>
+          {!cover && (
+            <IconButton
+              round
+              className={SIDE_TOOLS}
               label={locked ? lockedLabel(linked ? "Unlink tracks" : "Link tracks") : linked ? "Tracks linked: main-track trims and deletes move the other tracks too" : "Tracks unlinked: main-track trims and deletes leave the other tracks in place"}
               active={linked}
               disabled={locked}
@@ -841,65 +877,66 @@ export function Timeline({ height }: { height: number }) {
             >
               {linked ? <Link2 size={16} /> : <Link2Off size={16} />}
             </IconButton>
-          </div>
-        )}
-        <div className="flex-1" />
-        {!cover && (
+          )}
+          {!cover && (
+            <IconButton
+              round
+              className={SIDE_TOOLS}
+              label={voiceoverBusy ? `Chapters for YouTube: ${chaptersBlocked() ?? ""}` : "Chapters for YouTube"}
+              active={chaptersShown && !voiceoverOpen}
+              disabled={voiceoverBusy}
+              onClick={() => (chaptersShown && !voiceoverOpen ? useChapters.setState({ open: false }) : openChapters())}
+              data-chapters-timeline
+            >
+              <ListVideo size={16} />
+            </IconButton>
+          )}
+          {!cover && (
+            <IconButton
+              round
+              className={SIDE_TOOLS}
+              label={voiceoverOpen ? "Close voiceover" : locked ? lockedLabel("Record voiceover") : "Record voiceover"}
+              active={voiceoverOpen}
+              disabled={voiceoverOpen ? voiceoverBusy : locked}
+              onClick={() => void (voiceoverOpen ? closeVoiceover() : openVoiceover())}
+              data-voiceover-button
+            >
+              <Mic size={16} />
+            </IconButton>
+          )}
+          <IconButton round label={withKey("Zoom out", "zoomOut")} onClick={() => setZoom(zoom / 1.3)}>
+            <ZoomOut size={16} />
+          </IconButton>
+          <RangeInput
+            label="Timeline zoom"
+            min={0}
+            max={Math.log(600 / MIN_ZOOM)}
+            step={0.01}
+            value={Math.log(zoom / MIN_ZOOM)}
+            valueText={`${Math.round(zoom)} pixels per second`}
+            onChange={(v) => setZoom(MIN_ZOOM * Math.exp(v))}
+            className={`w-24 ${SLIDER}`}
+          />
+          <IconButton round label={withKey("Zoom in", "zoomIn")} onClick={() => setZoom(zoom * 1.3)}>
+            <ZoomIn size={16} />
+          </IconButton>
           <IconButton
             round
-            label={voiceoverBusy ? `Chapters for YouTube: ${chaptersBlocked() ?? ""}` : "Chapters for YouTube"}
-            active={chaptersShown && !voiceoverOpen}
-            disabled={voiceoverBusy}
-            onClick={() => (chaptersShown && !voiceoverOpen ? useChapters.setState({ open: false }) : openChapters())}
-            data-chapters-timeline
+            label="Fit timeline to view"
+            disabled={duration === 0}
+            onClick={() => {
+              const w = (scroller.current?.clientWidth ?? 800) - HEADER_W - 40;
+              zoomAnchor.current = { t: 0, px: 0 };
+              setZoom(w / Math.max(1, duration / US));
+              if (useEditor.getState().zoom === zoom && scroller.current) {
+                zoomAnchor.current = null;
+                scroller.current.scrollLeft = 0;
+              }
+            }}
           >
-            <ListVideo size={16} />
+            <Maximize2 size={15} />
           </IconButton>
-        )}
-        {!cover && (
-          <IconButton
-            round
-            label={voiceoverOpen ? "Close voiceover" : locked ? lockedLabel("Record voiceover") : "Record voiceover"}
-            active={voiceoverOpen}
-            disabled={voiceoverOpen ? voiceoverBusy : locked}
-            onClick={() => void (voiceoverOpen ? closeVoiceover() : openVoiceover())}
-            data-voiceover-button
-          >
-            <Mic size={16} />
-          </IconButton>
-        )}
-        <IconButton round label={withKey("Zoom out", "zoomOut")} onClick={() => setZoom(zoom / 1.3)}>
-          <ZoomOut size={16} />
-        </IconButton>
-        <RangeInput
-          label="Timeline zoom"
-          min={0}
-          max={Math.log(600 / MIN_ZOOM)}
-          step={0.01}
-          value={Math.log(zoom / MIN_ZOOM)}
-          valueText={`${Math.round(zoom)} pixels per second`}
-          onChange={(v) => setZoom(MIN_ZOOM * Math.exp(v))}
-          className="w-24"
-        />
-        <IconButton round label={withKey("Zoom in", "zoomIn")} onClick={() => setZoom(zoom * 1.3)}>
-          <ZoomIn size={16} />
-        </IconButton>
-        <IconButton
-          round
-          label="Fit timeline to view"
-          disabled={duration === 0}
-          onClick={() => {
-            const w = (scroller.current?.clientWidth ?? 800) - HEADER_W - 40;
-            zoomAnchor.current = { t: 0, px: 0 };
-            setZoom(w / Math.max(1, duration / US));
-            if (useEditor.getState().zoom === zoom && scroller.current) {
-              zoomAnchor.current = null;
-              scroller.current.scrollLeft = 0;
-            }
-          }}
-        >
-          <Maximize2 size={15} />
-        </IconButton>
+        </div>
       </div>
 
       {/*
@@ -919,7 +956,13 @@ export function Timeline({ height }: { height: number }) {
           its own stacking context, and the playhead has to pass over the ruler but under the corner.
         */}
         <div className="relative flex flex-col" style={{ width: HEADER_W + laneWidth, minHeight: "100%" }}>
-          <div className="sticky left-0 top-0 z-[48] shrink-0 border-b border-r border-white/[.07] bg-panel" style={{ width: HEADER_W, height: RULER_H, marginBottom: -RULER_H }} />
+          <div
+            className="sticky left-0 top-0 z-[48] flex shrink-0 items-center gap-1.5 border-b border-r border-white/[.07] bg-panel px-3 text-[11px] text-muted"
+            style={{ width: HEADER_W, height: RULER_H, marginBottom: -RULER_H }}
+          >
+            <Layers size={13} className="shrink-0" />
+            {tracks.length} {tracks.length === 1 ? "track" : "tracks"}
+          </div>
           {/* Ruler */}
           <div className="sticky top-0 z-40 flex shrink-0" style={{ height: RULER_H }}>
             <div className="shrink-0" style={{ width: HEADER_W }} />
@@ -989,8 +1032,9 @@ export function Timeline({ height }: { height: number }) {
                     style={{ marginBlock: ROW_GAP / 2 }}
                   >
                     {isMain && emptyTimeline && !peekShown && (
-                      <div className="pointer-events-none absolute inset-1 flex items-center justify-center rounded-[7px] border border-dashed border-white/15 text-[12px] text-muted">
-                        Drag media here, or press + on a media item
+                      <div className="pointer-events-none absolute inset-1 flex items-center justify-center gap-2 rounded-[7px] border border-dashed border-white/15 text-[12px] text-muted">
+                        <ArrowDownToLine size={14} className="shrink-0" />
+                        Drag clips here from Media to build the cut
                       </div>
                     )}
                     {track.clips.map((clip) => {
@@ -1017,6 +1061,7 @@ export function Timeline({ height }: { height: number }) {
                           selected={!peekShown && selection.includes(clip.id)}
                           locked={locked || !!peekShown}
                           mark={described?.marks.get(clip.id) ?? pluginMarks?.get(clip.id)}
+                          agentMark={recent?.ids.has(clip.id) ? recent.color : undefined}
                           replacing={clip.id === replacing?.clipId ? (replacing.short ? "short" : "replace") : undefined}
                           dimmed={!!peekShown && !described?.marks.has(clip.id)}
                           tabbable={!cover && clip.id === tabStop}

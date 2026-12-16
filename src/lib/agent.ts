@@ -523,7 +523,7 @@ export function sendBlocked(thumbnail = useAgent.getState().thumbnail): string |
   if (s.status !== "idle") return "Wait for the answer, or stop it";
   const last = s.items[s.items.length - 1];
   if (last?.kind === "error" && last.code === "SESSION_GONE") return "Start a new chat to send this";
-  if (useEditor.getState().aiRun) return "Another agent is editing. Wait for it, or stop it in the top bar";
+  if (useEditor.getState().aiRun) return "Another agent is editing. Wait for it, or stop it in the timeline";
   const models = useCover.getState().models;
   if (thumbnail && models?.unavailable) return "Finding faces doesn't work on this computer, so the AI can't make a thumbnail here";
   if (thumbnail && models && !models.downloaded) return `Download the cover models first (${models.sizeMb} MB)`;
@@ -768,7 +768,7 @@ function onEvent(e: AgentEvent) {
     fail(e.code, e.message);
     void watchJobs();
   } else {
-    // Codex stops for a message sent while it worked, which then goes next; the user's Stop, also Stop and edit, sends nothing more.
+    // Codex stops for a message sent while it worked, which then goes next; the user's Stop, also the one in the timeline, sends nothing more.
     const next = s.status === "working" && (!e.stopped || s.next?.stopped) ? s.next : null;
     const stopped = e.stopped && !next;
     // A stopped turn marks the step it was on; one that changed nothing says so.
@@ -776,7 +776,7 @@ function onEvent(e: AgentEvent) {
     const turnStart = marked.map((it) => it.kind).lastIndexOf("user") + 1;
     const turn = marked.slice(turnStart);
     // What the turn changed comes last, after the agent's closing words.
-    // A run of a stopped turn was stopped, whether by the panel's Stop or Stop and edit in the top bar.
+    // A run of a stopped turn was stopped, whether by the panel's Stop or the one in the timeline.
     const runs = turn.filter((it) => it.kind === "run").map((it) => (stopped ? { ...it, stopped: true } : it));
     const ordered = [...marked.slice(0, turnStart), ...turn.filter((it) => it.kind !== "run"), ...runs];
     const draft = s.next && !next ? (s.draft ? `${s.next.text}\n${s.draft}` : s.next.text) : s.draft;

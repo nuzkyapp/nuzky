@@ -54,13 +54,13 @@ return w && {tag: w.tagName, role: w.getAttribute('role'), text: w.textContent, 
              opacity: getComputedStyle(w).opacity, width: Math.round(w.getBoundingClientRect().width),
              shown: [...w.querySelectorAll('span')].filter((e) => e.getBoundingClientRect().width > 1).map((e) => e.textContent)};"""
 MUTED = 'rgb(161, 161, 169)'
-# Where the top bar's update control, the project's name, its save state and the AI run capsule are, left to right.
+# Where the top bar's update control, the project's name, its save state and an AI run capsule are, left to right.
 HEADER = """const h = document.querySelector('header'), x = (e) => e && [Math.round(e.getBoundingClientRect().left), Math.round(e.getBoundingClientRect().right)];
 const statuses = [...h.querySelectorAll('[role=status]')];
 return {update: x(h.querySelector('[data-update-button], [data-update-waiting], [data-update-progress]')),
         name: x(h.querySelector(':scope > div:nth-child(2) > div')?.firstElementChild),
         saved: x(statuses.find((s) => /^(Saved|Saving)/.test(s.textContent.trim()))),
-        run: x(statuses.find((s) => s.textContent.includes('AI is editing')))};"""
+        run: x(h.querySelector('[data-tour=run-bar]'))};"""
 # The sidebar row's text, percentage and Stop as drawn: hidden or covered, the percentage is not what a point on it hits.
 ROW_PROGRESS = """const b = document.querySelector('[data-version]'), stop = b.parentElement.querySelector('button:not([data-version])');
 const pct = [...b.querySelectorAll('span')].find((s) => !s.children.length && /^\\d+%$/.test(s.textContent)), label = pct?.parentElement;
@@ -573,9 +573,9 @@ def install(r, server, version):
         webdriver('POST', r.s.path + '/window/rect', {'width': 1024, 'height': 640})
         if wait(lambda: r.s.run('return window.innerWidth') == 1024, 5):
             waiting, header = r.s.run(WAITING), r.s.run(HEADER)
-            r.check('in a 1024 px window it is a 32 px circle with the reason in its tooltip, and the AI run capsule leaves the save state clear',
+            r.check('in a 1024 px window it is a 32 px circle with the reason in its tooltip, and the AI run capsule stays in the timeline, not the top bar',
                     waiting and waiting['width'] == 32 and waiting['shown'] == [] and waiting['title'] == 'Nuzky 99.0.0 is ready. Restart when an AI edit finishes.'
-                    and header['run'] and header['saved'] and header['saved'][1] <= header['run'][0] and header['update'][1] <= header['name'][0],
+                    and header['run'] is None and header['saved'] and header['update'][1] <= header['name'][0],
                     (waiting, header))
             r.shot('restart-waits-editor-small')
         webdriver('POST', r.s.path + '/window/rect', {'width': 1440, 'height': 900})

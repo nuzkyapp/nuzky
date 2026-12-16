@@ -16,7 +16,7 @@ import { formatTime } from "../../lib/time";
 import type { SafeArea } from "../../lib/types";
 import { CoverBar, CoverStage } from "../cover/CoverStage";
 import { CropGuide, ReelBar } from "../reels/ReelBar";
-import { AiRunBar } from "../TopBar";
+import { AiRunCapsule } from "../AiRunCapsule";
 import { CompareDivider } from "./CompareDivider";
 import { IconButton, LockReason, RangeInput, trapTab } from "../ui";
 import { KindIcon } from "../panel/assets";
@@ -385,14 +385,14 @@ export function Preview() {
         </div>
       </div>
       <div className={`flex shrink-0 justify-center px-5 py-2.5 @max-[460px]:px-2 ${full ? "relative flex-col items-center gap-2 @min-[1280px]:flex-row" : ""}`}>
-        {/* The top bar is hidden; what the AI is doing and its Stop stay in view beside the transport, where they take
+        {/* The top bar and the timeline are hidden; what the AI is doing and its Stop stay in view beside the transport, where they take
             nothing from the video. A screen too narrow for both puts them above it. */}
         {full && (
           <div
             className="flex empty:hidden @min-[1280px]:absolute @min-[1280px]:inset-y-0 @min-[1280px]:right-[calc(50%+var(--transport-half)+12px)] @min-[1280px]:max-w-[calc(50%-var(--transport-half)-32px)] @min-[1280px]:items-center"
             style={{ "--transport-half": cover || reels || source ? "310px" : "380px" } as React.CSSProperties}
           >
-            <AiRunBar />
+            <AiRunCapsule />
           </div>
         )}
         {cover ? <CoverBar format={cover} /> : reels ? <ReelBar /> : source ? (

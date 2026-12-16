@@ -631,7 +631,7 @@ def launcher(r):
         r.check('its toast says the AI edit was undone and offers no Undo, which would take back the change before it',
                 ended and all('Undid the AI edit' in t['text'] and not t['undo'] for t in ended), ended)
 
-        # Undo changes that cannot be saved: the run stays, and Stop and edit later still takes it back.
+        # Undo changes that cannot be saved: the run stays, and the run's Stop later still takes it back.
         run = bridge.call('begin_run', {'label': 'Split once more'})
         wait(lambda: view(r)['aiRun'], 10)
         bridge.call('apply_edits', {'run_id': run['run_id'], 'request_id': 'more', 'edits': [{'type': 'splitClip', 'clipId': r.track()[0]['id'], 'atUs': 3_000_000}]})
@@ -646,11 +646,11 @@ def launcher(r):
         finally:
             allow()
         r.check('Undo changes that cannot be saved says so and leaves the run open', refused and view(r)['aiRun'], refused)
-        click(r, 'Stop and edit')
+        click(r, 'Stop', '[data-tour=run-bar]')
         more = """return [...document.querySelectorAll('[data-toast]')].filter((t) => t.textContent.includes('Split once more'))
             .map((t) => ({text: t.textContent, undo: [...t.querySelectorAll('button')].some((b) => b.textContent === 'Undo')}));"""
         ended = wait(lambda: r.s.run(more), 10)
-        r.check('Stop and edit afterwards still takes the AI edit back, and offers no Undo of the change before it',
+        r.check('Stop afterwards still takes the AI edit back, and offers no Undo of the change before it',
                 ended and all('Undid the AI edit' in t['text'] and not t['undo'] for t in ended) and len(r.track()) == 1
                 and view(r)['name'] == 'Croatia, day 2', ended)
         r.s.run("window.__nuzky.store.setState({toasts: []})")

@@ -63,7 +63,7 @@ import { useSource } from "./source";
 import { openSettings } from "./settings";
 import { useSounds } from "./sounds";
 import { useStickers } from "./stickers";
-import { AI_EDITING, READ_ONLY, freezeBlocker, mainCuts, nothingCopied, openLibrary, pasteAttributesBlocker, projectDuration, splitBlocker, useEditor, type PanelTab } from "./store";
+import { AI_EDITING, READ_ONLY, freezeBlocker, mainCuts, nothingCopied, openLibrary, pasteAttributesBlocker, projectDuration, rotateBlocker, rotateSelection, splitBlocker, useEditor, type PanelTab } from "./store";
 import { useVoiceover } from "./voiceover";
 import { hasNotes, openWhatsNew, useWhatsNew } from "./whatsNew";
 import { openYoutube } from "./youtube";
@@ -275,7 +275,25 @@ export const COMMANDS: Command[] = [
   tab("plugins", "Plugins", "plugins", Puzzle, "plugin rozšíření doplňky", undefined),
   tab("media", "Media", "media", Film, "library files média knihovna soubory", undefined),
   button("detach", "Detach audio", "Timeline", Unlink, "separate sound oddělit zvuk odpojit", "[data-detach-audio]"),
-  button("rotate", "Rotate 90°", "Timeline", RotateCwSquare, "turn otočit natočit", "[data-rotate]"),
+  {
+    id: "rotate",
+    label: "Rotate 90°",
+    group: "Clip menu",
+    icon: RotateCwSquare,
+    terms: "turn otočit natočit",
+    why: () => {
+      const s = useEditor.getState();
+      if (!s.snap) return "Open a project first.";
+      if (useCover.getState().open) return "Close the cover editor first.";
+      if (useReels.getState().open) return "Leave reels first.";
+      if (usePreview.getState().full) return FULL;
+      if (s.snap.readOnly) return READ_ONLY;
+      if (locked()) return AI_EDITING;
+      const blocker = rotateBlocker(s.snap.project, s.selection);
+      return blocker && sentence(blocker);
+    },
+    run: () => void rotateSelection(),
+  },
   {
     ...button("voiceover", "Record voiceover", "Timeline", Mic, "microphone narration nahrát komentář mikrofon hlas", "[data-voiceover-button]"),
     // Its button closes the voiceover while it is open.
