@@ -2,7 +2,7 @@ import json, time
 
 from e2e.harness import FIXTURES, Bridge, flow, preview_brightness, wait, webdriver
 
-TOOLBAR = "section[aria-label=Timeline] .bar"
+TOOLBAR = "section[aria-label=Timeline] [data-timeline-tools]"
 BUTTONS = f"""return [...document.querySelectorAll('{TOOLBAR} button')].map((b) => [b.getAttribute('aria-label'),
   b.getAttribute('aria-disabled') === 'true' || b.disabled]);"""
 PRESS = f"""const b = [...document.querySelectorAll('{TOOLBAR} button')].find((b) => b.getAttribute('aria-label').startsWith(arguments[0]));
@@ -23,13 +23,24 @@ KEYS = """return window.__nuzky.store.getState().snap.project.tracks.flatMap((t)
   .find((c) => c.id === arguments[0]).keyframes.map((k) => k.transform.rotation)"""
 CLIP = """const c = window.__nuzky.store.getState().snap.project.tracks.flatMap((t) => t.clips).find((c) => c.id === arguments[0]);
 return {rotation: c.content.transform.rotation, volume: c.content.volume};"""
+MENU_ROTATE = """const item = [...document.querySelectorAll('[role=menu] [role=menuitem]')].find((i) => i.textContent === 'Rotate 90°');
+if (!item || item.getAttribute('aria-disabled') === 'true') return false;
+item.click();
+return true;"""
 CLIP_OPACITY = """return window.__nuzky.store.getState().snap.project.tracks.flatMap((t) => t.clips)
   .find((c) => c.id === arguments[0]).content.transform.opacity"""
 
 
-@flow('toolbar', "The timeline's toolbar leads with Undo and Redo, which leave the top bar; Rotate 90° turns the picture "
-      'in the preview and on disk, Undo and Redo there take it back and forth, Detach audio moves the sound to its own '
-      'track, and while the AI edits every button says why it is off')
+def rotate(r, clip):
+    """Rotate 90° from the clip's menu, as a right-click opens it."""
+    r.s.run("""const el = document.querySelector(`[data-clip-id='${arguments[0]}']`); const b = el.getBoundingClientRect();
+        el.dispatchEvent(new MouseEvent('contextmenu', {bubbles: true, cancelable: true, clientX: b.left + 20, clientY: b.top + 20}));""", clip)
+    return wait(lambda: r.s.run(MENU_ROTATE), 3)
+
+
+@flow('toolbar', "The timeline's toolbar leads with Undo and Redo, which leave the top bar; Rotate 90° in the clip menu turns the "
+      'picture in the preview and on disk, Undo and Redo there take it back and forth, Detach audio moves the sound to its own '
+      'track, and while the AI edits every button says why it is off and the capsule beside them offers Stop')
 def toolbar(r):
     r.import_media(FIXTURES / 'talk.mp4')
     r.add_clip('talk.mp4')
@@ -38,9 +49,11 @@ def toolbar(r):
     r.focus_clip(clip)
     time.sleep(1.5)
     labels = [label for label, _ in r.s.run(BUTTONS)]
-    r.check('the toolbar reads Undo, Nothing to redo, Split, Delete left, Delete right, Delete, Freeze frame, Duplicate, Detach audio, Rotate, Snapping, Link tracks',
-            [l.split(' (')[0].split(':')[0] for l in labels] == ['Undo', 'Nothing to redo', 'Split at playhead', 'Delete left of playhead',
-             'Delete right of playhead', 'Delete selection', 'Freeze frame', 'Duplicate', 'Detach audio', 'Rotate 90°', 'Snapping on', 'Tracks linked'], labels)
+    r.check('the toolbar reads Undo, Nothing to redo, Split, Trim left, Trim right, Freeze frame, Delete, Duplicate, Detach audio, Replace, Snapping',
+            [l.split(' (')[0].split(':')[0] for l in labels] == ['Undo', 'Nothing to redo', 'Split at playhead', 'Trim left of playhead',
+             'Trim right of playhead', 'Freeze frame', 'Delete selection', 'Duplicate', 'Detach audio', 'Replace media…', 'Snapping on'], labels)
+    shown = r.s.run(f"return [...document.querySelectorAll('{TOOLBAR} button span')].map((s) => s.textContent)")
+    r.check('Split, Trim left, Trim right and Snap show their names beside their icons', shown == ['Split', 'Trim left', 'Trim right', 'Snap'], shown)
     r.check('with nothing to redo, Redo says so', labels[1] == 'Nothing to redo', labels[1])
     r.check('the top bar has no Undo or Redo of its own', not r.s.run(HEADER_UNDO))
 
@@ -118,7 +131,7 @@ def toolbar(r):
     # talk.mp4 is portrait and fills the 9:16 canvas; turned a quarter it lies across the middle, black above it.
     upright = preview_brightness(r, r.work / 'before.png', 0.1)
 
-    r.check('Rotate 90° turns the clip a quarter', r.s.run(PRESS, 'Rotate') and wait(lambda: r.s.run(CLIP, clip)['rotation'] == 90, 5),
+    r.check('Rotate 90° turns the clip a quarter', rotate(r, clip) and wait(lambda: r.s.run(CLIP, clip)['rotation'] == 90, 5),
             r.s.run(CLIP, clip))
     time.sleep(1.5)
     r.shot('rotated')
@@ -128,8 +141,9 @@ def toolbar(r):
     saved = lambda: next(c['content']['transform']['rotation'] for t in json.loads(r.saved_project().read_text())['tracks']
                          for c in t['clips'] if c['id'] == clip)
     r.check('the project file on disk has the turned clip', wait(lambda: saved() == 90, 10), saved())
-    r.s.run(PRESS, 'Rotate')
-    r.s.run(PRESS, 'Rotate')
+    rotate(r, clip)
+    wait(lambda: r.s.run(CLIP, clip)['rotation'] == 180, 5)
+    rotate(r, clip)
     r.check('two more quarters go the short way round, to -90°', wait(lambda: r.s.run(CLIP, clip)['rotation'] == -90, 5),
             r.s.run(CLIP, clip))
 
@@ -146,7 +160,7 @@ def toolbar(r):
         const at = (tUs, rotation) => ({tUs, ease: 'linear', transform: {...c.content.transform, rotation}});
         return {type: 'setKeyframes', clipId: c.id, keyframes: [at(0, 0), at(2_000_000, 150)]}; })""", clip)
     r.focus_clip(clip)
-    r.s.run(PRESS, 'Rotate')
+    rotate(r, clip)
     r.check('Rotate 90° turns keyframes 0° and 150° to 90° and 240°', wait(lambda: r.s.run(KEYS, clip) == [90, 240], 5), r.s.run(KEYS, clip))
     r.seek(2_000_000)
     time.sleep(0.5)
@@ -185,6 +199,11 @@ def toolbar(r):
         r.check('while the AI edits, every editing button is off and says so',
                 all(off for label, off in buttons if not label.startswith('Snapping'))
                 and all('AI' in label for label in editing), buttons)
+        capsule = r.s.run("""const c = document.querySelector('section[aria-label=Timeline] [data-tour=run-bar]'), b = c?.querySelector('button');
+            return c && {text: c.textContent, role: c.getAttribute('role'), stop: b.getAttribute('aria-disabled') !== 'true'};""")
+        r.check('beside them the capsule says who edits, with Stop enabled',
+                capsule == {'text': 'AI agent is editingStop', 'role': 'status', 'stop': True}, capsule)
+        r.shot('toolbar-ai-editing')
         bridge.call('end_run', {'run_id': run['run_id'], 'action': 'keep'})
     finally:
         bridge.close()

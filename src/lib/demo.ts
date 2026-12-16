@@ -38,7 +38,7 @@ export function demoReply(r: SampleRun): string {
 /** Why the request cannot be sent now, or null. */
 export function demoBlocked(): string | null {
   if (useAgent.getState().status !== "idle") return "Wait for the answer, or stop it";
-  if (useEditor.getState().aiRun) return "Another agent is editing. Wait for it, or stop it in the top bar";
+  if (useEditor.getState().aiRun) return "Another agent is editing. Wait for it, or stop it in the timeline";
   return null;
 }
 
@@ -161,7 +161,7 @@ function fail(mine: Turn, text: string, why: string) {
   useEditor.getState().toast({ kind: "error", text: `The sample edit didn't run. ${why}` });
 }
 
-/** Stop in the panel. Stop and edit in the top bar ends the run itself, and the turn ends stopped the same way. */
+/** Stop in the panel. Stop in the timeline ends the run itself, and the turn ends stopped the same way. */
 export function stopDemo() {
   const mine = turn;
   if (!mine || useAgent.getState().status !== "working") return;

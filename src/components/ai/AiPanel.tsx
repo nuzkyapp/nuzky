@@ -1071,14 +1071,14 @@ async function pickAttachments() {
   if (picked) await attach(Array.isArray(picked) ? picked : [picked]);
 }
 
-/** An agent outside the panel, such as one in a terminal, is editing: the panel waits, and the top bar stops it. */
+/** An agent outside the panel, such as one in a terminal, is editing: the panel waits, and Stop in the timeline stops it. */
 function OtherRun({ label }: { label: string }) {
   return (
     <div role="status" className="mb-2 grid grid-cols-[20px_1fr] gap-2 rounded-[10px] bg-raised p-3 text-[12px] leading-[18px] text-fg/85">
       <Info size={16} className="text-accent" />
       <div>
         <div className="text-[13px] font-semibold text-fg">Another agent is editing.</div>
-        {label}. Wait until it finishes, or stop it with Stop and edit in the top bar.
+        {label}. Wait until it finishes, or stop it with Stop in the timeline.
       </div>
     </div>
   );

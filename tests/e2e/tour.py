@@ -144,8 +144,8 @@ def flow_tour(r):
     press('Return')
     r.check('Enter starts the turn and Watch it edit', at_step(r, 'watch', 10), tour(r))
     r.check('the editor locks for the run', wait(lambda: project(r)['aiRun'] is not None, 10), project(r))
-    r.check('the card says to watch the timeline and that Stop and edit takes over',
-            'Watch the timeline change. Stop and edit, at the top, lets you take over.' in (tour(r)['card'] or ''), tour(r))
+    r.check('the card says to watch the timeline and that Stop takes over',
+            'Watch the timeline change. Stop in the timeline lets you take over.' in (tour(r)['card'] or ''), tour(r))
     r.shot('2-watch-1440')
     r.check('the panel labels the scripted turn as a demo', wait(lambda: DEMO in agent(r)['separators'], 5), agent(r)['separators'])
     r.check('the turn ends', wait(lambda: agent(r)['status'] == 'idle', 30), agent(r))
@@ -361,7 +361,7 @@ def flow_tour(r):
     press('Escape')
     r.check('Esc ends the tour', wait(lambda: tour(r)['step'] is None, 5), tour(r))
 
-    # Get set up's own Try the sample video, from the keyboard; Stop and edit in the top bar, inside the second hole, ends
+    # Get set up's own Try the sample video, from the keyboard; Stop in the timeline, inside the second hole, ends
     # the turn as stopped after the cut, before the captions; One Undo then undoes and redoes that cut; the home screen
     # ends the tour.
     leave_editor(r)
@@ -374,9 +374,9 @@ def flow_tour(r):
     wait(lambda: tour(r)['focus'] == 'Request to the AI demo', 5)
     uncut = project(r)['durationUs']
     press('Return')
-    r.check('the run bar shows Stop and edit', wait(lambda: r.s.run("return !!document.querySelector('[data-tour=run-bar] button')"), 10))
+    r.check('the run capsule shows Stop', wait(lambda: r.s.run("return !!document.querySelector('[data-tour=run-bar] button')"), 10))
     r.check('the cut shows before the captions', wait(lambda: (x := project(r))['durationUs'] < uncut and x['captions'] == 0, 10), project(r))
-    r.check('a real click reaches Stop and edit', click_at(hands, '[data-tour=run-bar] button'))
+    r.check('a real click reaches Stop', click_at(hands, '[data-tour=run-bar] button'))
     t = wait(lambda: (x := tour(r))['stopped'] and x, 15) or tour(r)
     r.check('the card says what it changed stays and offers Next', t['step'] == 'watch' and 'What it changed so far stays' in (t['card'] or '')
             and 'Next' in t['card'], t)

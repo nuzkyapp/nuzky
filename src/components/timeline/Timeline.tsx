@@ -56,10 +56,11 @@ const ROW_GAP = 4;
 const REPLACE_END = 24;
 const OVERLAY_LANE_H = 20;
 const END_TIP = "The video ends here. Sound after this point is not exported.";
-const LABEL = "@max-[1000px]:hidden group-data-[running]/tools:@max-[1200px]:hidden";
-const LABELLED = "w-auto gap-1.5 pr-3 pl-2.5 @max-[1000px]:w-8 @max-[1000px]:p-0 group-data-[running]/tools:@max-[1200px]:w-8 group-data-[running]/tools:@max-[1200px]:p-0";
-const SLIDER = "@max-[760px]:hidden group-data-[running]/tools:@max-[960px]:hidden";
-const RIGHT = "group-data-[running]/tools:@max-[840px]:hidden";
+const LABEL = "@max-[960px]:hidden group-data-[running]/tools:@max-[1080px]:hidden";
+const LABELLED = "w-auto gap-1.5 pr-3 pl-2.5 @max-[960px]:w-8 @max-[960px]:p-0 group-data-[running]/tools:@max-[1080px]:w-8 group-data-[running]/tools:@max-[1080px]:p-0";
+const SLIDER = "@max-[740px]:hidden group-data-[running]/tools:@max-[960px]:hidden";
+const SIDE_TOOLS = "group-data-[running]/tools:@max-[1200px]:hidden";
+const RIGHT = "group-data-[running]/tools:@max-[800px]:hidden";
 
 /**
  * The take being recorded, as a red clip that grows from where it started, on a lane of its own under the tracks;
@@ -867,6 +868,7 @@ export function Timeline({ height }: { height: number }) {
           {!cover && (
             <IconButton
               round
+              className={SIDE_TOOLS}
               label={locked ? lockedLabel(linked ? "Unlink tracks" : "Link tracks") : linked ? "Tracks linked: main-track trims and deletes move the other tracks too" : "Tracks unlinked: main-track trims and deletes leave the other tracks in place"}
               active={linked}
               disabled={locked}
@@ -879,6 +881,7 @@ export function Timeline({ height }: { height: number }) {
           {!cover && (
             <IconButton
               round
+              className={SIDE_TOOLS}
               label={voiceoverBusy ? `Chapters for YouTube: ${chaptersBlocked() ?? ""}` : "Chapters for YouTube"}
               active={chaptersShown && !voiceoverOpen}
               disabled={voiceoverBusy}
@@ -891,6 +894,7 @@ export function Timeline({ height }: { height: number }) {
           {!cover && (
             <IconButton
               round
+              className={SIDE_TOOLS}
               label={voiceoverOpen ? "Close voiceover" : locked ? lockedLabel("Record voiceover") : "Record voiceover"}
               active={voiceoverOpen}
               disabled={voiceoverOpen ? voiceoverBusy : locked}

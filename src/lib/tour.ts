@@ -37,7 +37,7 @@ export const STEP: Record<TourStep, { title: string; text: string; target: strin
   },
   watch: {
     title: "Watch it edit",
-    text: "Watch the timeline change. Stop and edit, at the top, lets you take over.",
+    text: "Watch the timeline change. Stop in the timeline lets you take over.",
     target: "section[aria-label=Timeline]",
     extra: "[data-tour=run-bar]",
     next: false,

@@ -12,6 +12,11 @@ WIDTH = f"return Math.round(document.querySelector('{TOOLS}').getBoundingClientR
 LABELS = f"return [...document.querySelectorAll('{TOOLS} [data-timeline-tools] button span')].filter((s) => s.offsetParent).map((s) => s.textContent)"
 
 
+def editor(r):
+    r.s.run("window.__nuzky.store.setState({view: 'editor', launcherOpen: false})")
+    wait(lambda: r.s.run(EDITOR), 5)
+
+
 def fits(r, name):
     r.check(f'{name}: every tool fits in the toolbar ({r.s.run(WIDTH)} px)', r.s.run(FITS), r.s.run(LABELS))
 
@@ -31,10 +36,11 @@ def screens_timeline(r):
         resize(r, width, height)
         set_ai(r, False)
         close_all(r)
+        editor(r)
         r.s.run(f'{ST}.select([]); {ST}.seek(1500000)')
         step(r, f'{tag}-nothing-selected', lambda: time.sleep(0.8))
         fits(r, f'{tag} nothing selected')
-        step(r, f'{tag}-video-clip', lambda: (r.focus_clip(main[0]['id']), time.sleep(0.8)))
+        step(r, f'{tag}-video-clip', lambda: (editor(r), r.focus_clip(main[0]['id']), time.sleep(0.8)))
         fits(r, f'{tag} video clip')
         set_ai(r, True)
         step(r, f'{tag}-ai-docked', lambda: time.sleep(0.8))
@@ -43,8 +49,9 @@ def screens_timeline(r):
         try:
             run = bridge.call('begin_run', {'label': 'Tighten the opener'})
             wait(lambda: r.s.run(f'return {ST}.lockShown'), 10)
-            audio = next(t for t in r.state()['tracks'] if t['kind'] == 'audio')['clips'][0]['id']
-            bridge.call('apply_edits', {'run_id': run['run_id'], 'request_id': f'{tag}-volume', 'edits': [{'type': 'updateClip', 'clipId': audio, 'volume': 0.6}]})
+            title = next((t, c) for t in r.state()['tracks'] for c in t['clips'] if c['text'])
+            bridge.call('apply_edits', {'run_id': run['run_id'], 'request_id': f'{tag}-move', 'edits': [
+                {'type': 'moveClip', 'clipId': title[1]['id'], 'trackId': title[0]['id'], 'startUs': title[1]['startUs'] + 500_000}]})
             wait(lambda: r.s.run("return !!document.querySelector('[data-agent-mark]')"), 8)
             time.sleep(2.5)
             step(r, f'{tag}-ai-editing-docked', lambda: time.sleep(0.3))
@@ -72,7 +79,7 @@ def screens_timeline(r):
     time.sleep(0.5)
     r.s.run("""const el = document.querySelector(`[data-clip-id='${arguments[0]}']`); const b = el.getBoundingClientRect();
                el.dispatchEvent(new MouseEvent('contextmenu', {bubbles: true, clientX: b.left + 40, clientY: b.top + 20}));""", main[0]['id'])
-    step(r, '1440x900-clip-menu', lambda: wait(lambda: r.s.run("return !!document.querySelector('[role=menu][aria-label=\"Clip actions\"]')"), 5))
+    step(r, '1440x900-clip-menu', lambda: (wait(lambda: r.s.run("return !!document.querySelector('[role=menu][aria-label=\"Clip actions\"]')"), 5), time.sleep(0.6)))
     r.check('the clip menu has Rotate 90°', r.s.run("return [...document.querySelectorAll('[role=menu] [role=menuitem]')].some((i) => i.textContent === 'Rotate 90°')"))
     r.key('Escape')
     time.sleep(0.3)
