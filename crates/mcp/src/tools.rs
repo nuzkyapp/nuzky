@@ -617,7 +617,7 @@ impl Backend {
                 content.push(ContentBlock::image(BASE64_STANDARD.encode(png), "image/png"));
             }
             info["cuts"] = json!(cuts);
-            info["next_from_us"] = json!(all.get(waveform::MAX_CUTS));
+            info["next_from_us"] = json!(all.get(waveform::MAX_CUTS).map(|_| all[waveform::MAX_CUTS - 1] + 1));
         } else {
             let (png, cuts) = draw(range)?;
             info["cuts"] = json!(cuts);

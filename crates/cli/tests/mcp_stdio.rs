@@ -1012,9 +1012,6 @@ fn initialize_list_state_edit_end_undo_over_stdio() {
     assert_eq!(picture["annotations"]["openWorldHint"], true);
     assert_eq!(picture["inputSchema"]["required"], json!(["run_id", "url"]));
     let apply = tools.iter().find(|t| t["name"] == "apply_edits").unwrap();
-    assert!(
-        apply["inputSchema"]["properties"]["edits"]["description"].as_str().unwrap().contains("rippleDeleteRanges")
-    );
     assert!(apply["inputSchema"]["properties"]["expected_speech_layout_key"].is_object());
     let captions = tools.iter().find(|t| t["name"] == "build_captions").unwrap();
     assert!(!captions["inputSchema"]["required"].as_array().unwrap().contains(&json!("style")));

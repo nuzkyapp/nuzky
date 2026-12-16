@@ -63,9 +63,11 @@ The tools and their descriptions are in `crates/mcp/src/lib.rs`, the access of e
 Every request of an agent sends every tool again, and a rough cut of a minute of video takes 40 to 65 of them, so the tools' size and the number of rounds decide most of what a message uses of the user's plan. Measured on 16 Dec 2026 with the panel's ChatGPT turn on gpt-6.3-astra at high effort, asked to cut, caption and export the sample video:
 
 - OpenAI's models get a function's parameters with every `$ref` written out where it is used, so apply_edits' schema with `$defs` cost 52,000 tokens of each request, more than all the other tools together. Its `edits` go to every client as an array of objects whose description writes out each edit as compact type text, each type used in several places once under its name (`crates/mcp/src/schema_text.rs`), about 13,500 tokens; the server still checks every edit against the full types. All the tools went from 85,000 tokens a request to 42,000.
-- Checking cuts took one get_waveform call, and so one request, per cut: 25 to 29 of the 62 to 65 requests. `get_waveform(each_cut: true)` draws every cut, 16 a call, and `quiet_point(times_us)` finds the quiet place of every planned cut in one call.
+- Checking cuts took one get_waveform call, and so one request, per cut: 25 to 29 of the 62 to 65 requests. `get_waveform(each_cut: true)` draws every cut, 16 a call, and `quiet_point(times_us)` finds the quiet place of up to 32 planned cuts in one call.
 
 Together, the message took 38 or 39 requests and 2.5 to 2.6 million input tokens instead of 62 to 65 requests and 6.6 to 6.9 million, in two runs each, and the cuts were as good: no word cut through, the restarted sentence cut, captions over all the speech, the picture reframed to 9:16 and an export whose check found nothing.
+
+Claude reads `$defs` without writing them out, so on Claude Opus 5.5 the text form saves less: apply_edits went from 30,800 tokens to 21,400 and all the tools from 83,500 to 74,400 (`count_tokens`). Claude also looked at its cuts in two or three get_waveform calls already, so the same message took 20 or 21 requests before and 27 after, two runs each. The later runs did more: both reframed the picture to 9:16, which neither earlier run did.
 
 ### What a client keeps
 
