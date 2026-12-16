@@ -26,17 +26,25 @@ export function picturedClips(project: Project, ids: string[]): string[] {
     .map((c) => c.id);
 }
 
+/** Why Reframe cannot start now, or null, in the ratio menu's words. */
+export function whyNotReframe(project: Project): string | null {
+  if (!project.tracks.some((t) => t.kind === "video" && t.clips.some((c) => c.content.type === "media"))) return "Add a video to the timeline first";
+  if (useReframe.getState().job) return "Already following the face";
+  if (useFollow.getState().job) return "Already following a clip. Stop it in the preview.";
+  return null;
+}
+
 /**
  * Changes the canvas to `width`×`height` and places the selected video and image clips, or every one when none is
- * selected, to follow the face. The job applies it as one undo step; the preview then offers Undo.
+ * selected or with `whole`, to follow the face. The job applies it as one undo step; the preview then offers Undo.
  */
-export async function reframe(width: number, height: number) {
+export async function reframe(width: number, height: number, { whole = false }: { whole?: boolean } = {}) {
   if (aiLocked() || useReframe.getState().job || useFollow.getState().job) return;
   // Edits made just before are part of what is reframed, not a change that would make it fail.
   await whenIdle();
   const { snap, selection, toast } = useEditor.getState();
   if (!snap) return;
-  const ids = picturedClips(snap.project, selection);
+  const ids = whole ? [] : picturedClips(snap.project, selection);
   useReframe.setState({ done: null });
   useFollow.setState({ done: null, picking: null });
   try {

@@ -15,7 +15,7 @@ const variants: Record<Variant, string> = {
   primary: "btn-prominent font-semibold",
   secondary: "bg-white/[.09] text-fg shadow-[inset_0_1px_0_rgb(255_255_255/.07),inset_0_0_0_1px_rgb(255_255_255/.07)] hover:bg-white/[.14]",
   ghost: "text-muted hover:bg-white/[.08] hover:text-fg",
-  /** A quiet action in a list of rows, as Edit in Project status: a faint fill without the secondary's edge. */
+  /** A quiet action in a list of rows, as Review in Tools: a faint fill without the secondary's edge. */
   plain: "bg-white/[.06] text-fg hover:bg-white/[.12]",
   danger: "bg-danger/15 text-danger shadow-[inset_0_0_0_1px_rgb(255_69_58/.4)] hover:bg-danger/25",
   /** A floating toolbar capsule, e.g. in the top bar. */

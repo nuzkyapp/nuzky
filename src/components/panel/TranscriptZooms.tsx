@@ -1,8 +1,7 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useRef, type KeyboardEvent } from "react";
 import { ZoomIn } from "lucide-react";
-import { api, errorText } from "../../lib/api";
-import { aiLocked, applyZooms, useEditor } from "../../lib/store";
-import type { SuggestedZoom, TranscriptView, ZoomSuggestions } from "../../lib/types";
+import { applySuggestedZooms, dismissZooms, suggestZooms, useSuggestedZooms, useZooms } from "../../lib/zooms";
+import type { SuggestedZoom, TranscriptView } from "../../lib/types";
 import { Button } from "../ui";
 
 /** "1.24×" */
@@ -20,43 +19,13 @@ export interface ZoomSuggestionState {
 }
 
 /**
- * Suggested punch-ins for the transcript. They belong to the words they were made for, so they go
- * when the speech changes or is recognised again.
+ * Suggested punch-ins for the transcript. They belong to the words they were made for, so they hide when the speech
+ * changes or is recognised again.
  */
 export function useZoomSuggestions(view: TranscriptView | null): ZoomSuggestionState {
-  const [found, setFound] = useState<ZoomSuggestions | null>(null);
-  const [pending, setPending] = useState<ZoomSuggestionState["pending"]>(null);
-  const key = view?.key;
-  useEffect(() => setFound((f) => (f && f.key === key ? f : null)), [key]);
-
-  const suggest = async () => {
-    setPending("suggesting");
-    try {
-      const next = await api.suggestZooms();
-      if (next.zooms.length === 0) {
-        useEditor.getState().toast({ kind: "info", text: "No sentence stands out enough for a zoom." });
-        setFound(null);
-      } else setFound(next);
-    } catch (e) {
-      useEditor.getState().toast({ kind: "error", text: errorText(e) });
-    } finally {
-      setPending(null);
-    }
-  };
-
-  const apply = async () => {
-    if (!found || aiLocked()) return false;
-    setPending("applying");
-    try {
-      const done = await applyZooms(found.key, found.zooms.map(({ from, to, scale }) => ({ from, to, scale })));
-      if (done) setFound(null);
-      return done;
-    } finally {
-      setPending(null);
-    }
-  };
-
-  return { zooms: found && found.key === key ? found.zooms : null, pending, suggest, apply, dismiss: () => setFound(null) };
+  const zooms = useSuggestedZooms(view?.key);
+  const pending = useZooms((s) => s.pending);
+  return { zooms, pending, suggest: async () => void (await suggestZooms()), apply: applySuggestedZooms, dismiss: dismissZooms };
 }
 
 /** Opens the suggestions; disabled with the reason while the words are incomplete or recognition runs. */

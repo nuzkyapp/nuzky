@@ -231,13 +231,14 @@ export const api = {
   startSpeechSetup: (model: string, language: string) => invoke<string>("start_speech_setup", { model, language }),
   /** Download starts the download an agent waits for, for the speech model of `model`; false tells the agent the user said not now. */
   answerModelQuestion: (id: string, download: boolean, model?: string) => invoke<void>("answer_model_question", { id, download, model }),
-  /** Whether the face and person models covers need, or with "background" the person model of clip backgrounds,
-   * can run here, are installed and what is left to download. */
-  visionModels: (set?: "background" | "eyes") => invoke<VisionModels>("vision_models", { set }),
+  /** Whether the face and person models covers need, or with "background" the person model of clip backgrounds, with
+   * "eyes" the face models of eye contact and with "reframe" the face model Reframe follows, can run here, are installed
+   * and what is left to download. */
+  visionModels: (set?: "background" | "eyes" | "reframe") => invoke<VisionModels>("vision_models", { set }),
   /** The person and face models exporting the open project would download first, as its clip backgrounds and eye contact need them. */
   exportModels: (epoch: Epoch) => invoke<ExportModels>("export_models", { expectedEpoch: epoch }),
-  /** Downloads the missing cover models (or the "background" set) as a `vision-models` job; `repair` downloads damaged ones again too. */
-  startVisionModels: (repair = false, set?: "background" | "eyes") => invoke<string>("start_vision_models", { repair, set }),
+  /** Downloads the missing cover models (or the "background", "eyes" or "reframe" set) as a `vision-models` job; `repair` downloads damaged ones again too. */
+  startVisionModels: (repair = false, set?: "background" | "eyes" | "reframe") => invoke<string>("start_vision_models", { repair, set }),
   /** The cover of `format` `width` pixels wide, drawn as the export draws it, or `draft` in its place; `refreshMask` looks for a mask a job just made. */
   coverView: async (format: ThumbnailFormat, width: number, refreshMask: boolean, draft: Thumbnail | null) => {
     const buffer = await invoke<ArrayBuffer>("cover_view", { format, width: Math.round(width), refreshMask, draft });

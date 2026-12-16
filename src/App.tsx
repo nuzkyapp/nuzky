@@ -230,6 +230,12 @@ function onJob(job: JobEvent) {
       text: `${job.label} failed: ${plainError(job.message ?? "")}`,
       action: { label: "Try again", run: () => api.startVisionModels(false, "eyes").catch((e) => toast({ kind: "error", text: plainError(errorText(e)) })) },
     });
+  if (job.kind === "vision-models" && job.label === "Face model" && job.status === "failed")
+    toast({
+      kind: "error",
+      text: `${job.label} failed: ${plainError(job.message ?? "")}`,
+      action: { label: "Try again", run: () => api.startVisionModels(false, "reframe").catch((e) => toast({ kind: "error", text: plainError(errorText(e)) })) },
+    });
   // Get set up and the cover editor show their own download's failure while they are on screen.
   if (job.kind === "vision-models" && job.label === "Cover models" && job.status === "failed" && !showsVisionDownload(job.id) && !useCover.getState().open)
     toast({ kind: "error", text: `Face and person models failed: ${plainError(job.message ?? "")}`, action: { label: "Get set up", run: () => (useSetup.getState().showStep("vision"), useSetup.getState().openSetup()) } });
