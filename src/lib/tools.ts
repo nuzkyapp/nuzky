@@ -141,7 +141,7 @@ function cleanup(x: ToolInputs): ToolState {
   const view = x.view;
   if (!view) return { line: muted("Checking…"), job: null, action: review };
   if (view.untranscribed.length > 0) {
-    const download = x.speechMissingMb ? ` · downloads ${x.speechMissingMb} MB first` : "";
+    const download = x.speechMissingMb ? ` · downloads ${x.speechMissingMb}\u00a0MB first` : "";
     return { line: muted((view.words.length ? "Partly transcribed" : "Not transcribed") + download), job: null, action: transcribe(job ? BUSY : null, view) };
   }
   if (view.words.length === 0) return { line: muted("No words recognised"), job: null, action: transcribe(job ? BUSY : null, view) };
@@ -237,7 +237,7 @@ function reframeTool(x: ToolInputs): ToolState {
   }
   if (models && !models.downloaded)
     return {
-      line: muted(`Needs the face model · ${models.sizeMb} MB`),
+      line: muted(`Needs the face model · ${models.sizeMb}\u00a0MB`),
       job: null,
       action: { label: "Download", name: "Download the face model", title: `Download the face model Reframe follows (${models.sizeMb} MB)`, why: null, anytime: true, run: () => void downloadFaceModel() },
     };
@@ -248,7 +248,8 @@ function reframeTool(x: ToolInputs): ToolState {
 
 function recap(x: ToolInputs): ToolState {
   const make: ToolAction = { label: "Make", name: "Make a recap", title: "Open Export on Recap", why: null, anytime: true, run: () => openRecap(null) };
-  if (!x.recap) return { line: muted("Checking…"), job: null, action: make };
+  if (!x.project.tracks.some((t) => t.clips.length > 0)) return { line: muted("Nothing cut yet"), job: null, action: { ...make, why: "Cut something first" } };
+  if (!x.recap) return { line: muted("Checking…"), job: null, action: { ...make, why: "Checking what was cut" } };
   if (x.recap.error) return { line: { text: x.recap.error, tone: "danger" }, job: null, action: make };
   const cuts = x.recap.info?.cuts ?? 0;
   if (cuts === 0) return { line: muted("Nothing cut yet"), job: null, action: { ...make, why: "Cut something first" } };

@@ -127,8 +127,8 @@ def layout(r):
     first = sizes(r)
     columns = r.s.run(COLUMNS)
     w, h = first['window']
-    r.check("by default the library beside its 60 px rail takes 20 % and the inspector 22 % of the window's width and the timeline 26 % of its height, at least 200 px",
-            first['rail'] == 60 and first['library'] == round(w * 0.2) and first['inspector'] == round(w * 0.22) and first['timeline'] == max(200, round(h * 0.26)), first)
+    r.check("by default the library beside its 60 px rail takes 22 % and the inspector 22 % of the window's width and the timeline 34 % of its height, at least 200 px",
+            first['rail'] == 60 and first['library'] == round(w * 0.22) and first['inspector'] == round(w * 0.22) and first['timeline'] == max(200, round(h * 0.34)), first)
     r.shot('default')
     look = r.s.run(LOOK)
     stage = preview_crop(r.work / 'default.png', look['stage']).getpixel((1, 1))

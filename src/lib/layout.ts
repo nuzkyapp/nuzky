@@ -6,7 +6,7 @@ export type Pane = "library" | "inspector" | "timeline";
 const KEYS: Record<Pane, string> = { library: "nuzky.libraryWidth", inspector: "nuzky.inspectorWidth", timeline: "nuzky.timelineHeight" };
 export const PANE_MIN: Record<Pane, number> = { library: 280, inspector: 300, timeline: 160 };
 /** The share of the window a pane takes until someone resizes it, close to CapCut's. */
-const SHARE: Record<Pane, number> = { library: 0.2, inspector: 0.22, timeline: 0.26 };
+const SHARE: Record<Pane, number> = { library: 0.22, inspector: 0.22, timeline: 0.34 };
 /** The library's rail of icons at the editor's left edge, always shown. */
 export const RAIL = 60;
 /** The timeline's default height never goes under this, so a small window still shows two tracks whole. */
@@ -18,6 +18,7 @@ const TOP_BAR = 48;
 export const GAP = 6;
 /** How much of the preview a library opened over it leaves in view. */
 const PREVIEW_PEEK = 80;
+const FOLDED_LIBRARY = 360;
 
 const load = (pane: Pane) => {
   const v = Number(localStorage.getItem(KEYS[pane]));
@@ -49,7 +50,7 @@ export function paneLayout(saved: Record<Pane, number | null>, editorW: number, 
   if (folded) {
     const inspector = Math.max(PANE_MIN.inspector, Math.min(wanted("inspector"), room));
     const over = Math.max(PANE_MIN.library, room - inspector + PREVIEW_MIN - PREVIEW_PEEK);
-    return { library: Math.min(wanted("library"), over), inspector, timeline, max: { library: over, inspector: Math.max(PANE_MIN.inspector, room), timeline: timelineMax } };
+    return { library: Math.min(Math.max(PANE_MIN.library, saved.library ?? FOLDED_LIBRARY), over), inspector, timeline, max: { library: over, inspector: Math.max(PANE_MIN.inspector, room), timeline: timelineMax } };
   }
   const inspector = Math.max(PANE_MIN.inspector, Math.min(wanted("inspector"), room - wanted("library")));
   const library = Math.max(PANE_MIN.library, Math.min(wanted("library"), room - inspector));

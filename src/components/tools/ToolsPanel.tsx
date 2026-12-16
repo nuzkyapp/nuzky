@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { AlertCircle, AlertTriangle, Check, Loader2, X, type LucideIcon } from "lucide-react";
+import { AlertCircle, AlertTriangle, Check, Loader2, Square, type LucideIcon } from "lucide-react";
 import { api, errorText, plainError } from "../../lib/api";
 import { loadBeats, useBeats } from "../../lib/beats";
 import { useReframe } from "../../lib/reframe";
@@ -98,7 +98,7 @@ function ToolRow({ id, icon: Icon, label, detail, state }: { id: ToolId; icon: L
         stop.run();
       }}
     >
-      <X size={13} aria-hidden /> Stop
+      <Square size={10} fill="currentColor" aria-hidden /> Stop
     </Button>
   ) : (
     action && (

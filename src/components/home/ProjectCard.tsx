@@ -147,14 +147,14 @@ function CardExport({ job, started }: NonNullable<ReturnType<typeof useCardExpor
   const left = exportEta(job.progress, started.startedAtMs);
   const what = started.w > 0 ? `Exporting ${started.w} × ${started.h}` : "Exporting sound";
   return (
-    <div data-card-export className="absolute inset-0 flex flex-col justify-center gap-2 bg-black/65 px-3.5" role="status">
+    <div data-card-export className="@container absolute inset-0 flex flex-col justify-center gap-2 bg-black/75 px-3.5" role="status" title={`${what} · ${started.name}`}>
       <div className="flex items-baseline justify-between gap-2 text-[12px] font-medium text-fg">
-        <span className="tabular truncate">{what}</span>
-        <span className="tabular shrink-0">{Math.round(job.progress * 100)}%</span>
+        <span className="tabular truncate @max-[200px]:hidden">{what}</span>
+        <span className="tabular ml-auto shrink-0">{Math.round(job.progress * 100)}%</span>
       </div>
       <ProgressBar value={job.progress} label={`Exporting ${started.name}`} />
       <div className="flex items-center justify-between gap-2 text-[12px] text-muted">
-        <span className="tabular truncate">{left ? `About ${left}` : job.phase || "Starting…"}</span>
+        <span className="tabular truncate">{left ? <><span className="@max-[200px]:hidden">About </span>{left}</> : job.phase || "Starting…"}</span>
         <button
           type="button"
           data-card-button

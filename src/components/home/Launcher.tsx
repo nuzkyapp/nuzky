@@ -97,7 +97,7 @@ function Row({ active, icon, title, sub, end, off, nudged }: { active: boolean; 
       <div className="flex min-w-0 flex-1 items-center gap-2.5">
         <span className={`max-w-[65%] shrink-0 truncate text-[14px] font-medium text-fg ${dim}`}>{title}</span>
         {sub && (
-          <span className={`flex min-w-0 items-center gap-1 truncate text-[13px] transition-colors duration-300 ease-out ${nudged ? "text-fg" : "text-muted"}`} data-nudged={nudged || undefined}>
+          <span className={`min-w-0 truncate text-[13px] transition-colors duration-300 ease-out ${nudged ? "text-fg" : "text-muted"}`} data-nudged={nudged || undefined}>
             {sub}
           </span>
         )}

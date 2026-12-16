@@ -61,12 +61,12 @@ const followPlayhead = (t: number, playing: boolean, generation: number) => {
 function Timecode({ duration }: { duration: number }) {
   const now = formatTime(useEditor((s) => s.timeUs));
   return (
-    <span className="tabular truncate pl-3 text-[13px]">
+    <span className="tabular whitespace-nowrap pl-3 text-[13px]">
       <span className="text-[15px] font-semibold text-fg @max-[560px]:text-[13px]">
         {now.slice(0, -3)}
         <span className="font-medium text-muted">{now.slice(-3)}</span>
       </span>
-      <span className="text-muted @max-[560px]:hidden"> / {formatTime(duration)}</span>
+      <span className="text-muted @max-[640px]:hidden"> / {formatTime(duration)}</span>
     </span>
   );
 }
@@ -82,19 +82,19 @@ function SourceTransport({ children }: { children: React.ReactNode }) {
   const idle = duration === 0;
   return (
     <div className="bar grid h-11 w-full max-w-[620px] grid-cols-[1fr_auto_1fr] items-center gap-2 rounded-full px-1.5">
-      <span className="tabular truncate pl-3 text-[13px]">
+      <span className="tabular whitespace-nowrap pl-3 text-[13px]">
         {!picture && (
           <>
             <span className="text-[15px] font-semibold text-fg @max-[560px]:text-[13px]">
               {now.slice(0, -3)}
               <span className="font-medium text-muted">{now.slice(-3)}</span>
             </span>
-            <span className="text-muted @max-[560px]:hidden"> / {formatTime(duration)}</span>
+            <span className="text-muted @max-[640px]:hidden"> / {formatTime(duration)}</span>
           </>
         )}
       </span>
       <div className="flex items-center gap-2.5">
-        <IconButton round label={withKey("Go to start", "goStart")} onClick={() => seekSource(0)} disabled={idle} className="@max-[440px]:hidden">
+        <IconButton round label={withKey("Go to start", "goStart")} onClick={() => seekSource(0)} disabled={idle} className="@max-[500px]:hidden">
           <SkipBack size={16} />
         </IconButton>
         <button
@@ -107,7 +107,7 @@ function SourceTransport({ children }: { children: React.ReactNode }) {
         >
           {playing ? <Pause size={16} fill="currentColor" /> : <Play size={16} fill="currentColor" className="translate-x-px" />}
         </button>
-        <IconButton round label={withKey("Go to end", "goEnd")} onClick={() => seekSource(duration)} disabled={idle} className="@max-[440px]:hidden">
+        <IconButton round label={withKey("Go to end", "goEnd")} onClick={() => seekSource(duration)} disabled={idle} className="@max-[500px]:hidden">
           <SkipForward size={16} />
         </IconButton>
       </div>
@@ -304,7 +304,7 @@ export function Preview() {
   // The window only shows the video, so it opens while an agent edits too. The smallest preview leaves it to Shift+F.
   const windowButton = (
     <LockReason.Provider value={null}>
-      <IconButton round label={withKey(windowOpen ? "Close the preview window" : "Open the preview window", "previewWindow")} active={windowOpen} onClick={() => void togglePreviewWindow()} className="@max-[440px]:hidden" data-preview-window>
+      <IconButton round label={withKey(windowOpen ? "Close the preview window" : "Open the preview window", "previewWindow")} active={windowOpen} onClick={() => void togglePreviewWindow()} className="@max-[500px]:hidden" data-preview-window>
         <ScreenShare size={16} />
       </IconButton>
     </LockReason.Provider>
@@ -401,7 +401,7 @@ export function Preview() {
             {windowButton}
             {fullButton}
           </SourceTransport>
-        ) : <div className="bar grid h-11 w-full max-w-[760px] grid-cols-[1fr_auto_1fr] items-center gap-2 rounded-full px-1.5">
+        ) : <div className="bar grid h-11 w-full max-w-[760px] grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2 rounded-full px-1.5">
           <div className="flex min-w-0 items-center justify-between gap-1">
             <Timecode duration={duration} />
             {/* The speed changes nothing in the project, so it stays open to the user while an agent edits. */}
@@ -410,7 +410,7 @@ export function Preview() {
             </LockReason.Provider>
           </div>
           <div className="flex items-center gap-2.5">
-            <IconButton round label={withKey("Go to start", "goStart")} onClick={() => seek(0)} disabled={empty} className="@max-[440px]:hidden">
+            <IconButton round label={withKey("Go to start", "goStart")} onClick={() => seek(0)} disabled={empty} className="@max-[500px]:hidden">
               <SkipBack size={16} />
             </IconButton>
             <button
@@ -423,7 +423,7 @@ export function Preview() {
             >
               {playing ? <Pause size={16} fill="currentColor" /> : <Play size={16} fill="currentColor" className="translate-x-px" />}
             </button>
-            <IconButton round label={withKey("Go to end", "goEnd")} onClick={() => seek(duration)} disabled={empty} className="@max-[440px]:hidden">
+            <IconButton round label={withKey("Go to end", "goEnd")} onClick={() => seek(duration)} disabled={empty} className="@max-[500px]:hidden">
               <SkipForward size={16} />
             </IconButton>
           </div>
@@ -437,6 +437,7 @@ export function Preview() {
                 active={compare !== null}
                 disabled={compare === null && !adjusted}
                 onClick={toggleCompare}
+                className="@max-[440px]:hidden"
                 data-compare
               >
                 <SquareSplitHorizontal size={16} />
@@ -448,6 +449,8 @@ export function Preview() {
               active={showSafe && !!area}
               disabled={!area}
               onClick={toggleSafe}
+              className="@max-[440px]:hidden"
+              data-safe-zone
             >
               <Smartphone size={16} />
             </IconButton>

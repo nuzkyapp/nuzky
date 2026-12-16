@@ -114,6 +114,7 @@ function ProjectsButton() {
  */
 export function JobIndicator() {
   const jobs = useEditor((s) => s.jobs);
+  const narrow = useWindowSize().w < 1280;
   const running = Object.values(jobs).filter((j) => j.status === "running" && j.kind !== "export" && !j.id.startsWith("cover-export:"));
   if (running.length === 0) return null;
   const j =
@@ -129,7 +130,7 @@ export function JobIndicator() {
   const body = (
     <>
       <Loader2 size={14} className="shrink-0 animate-spin text-accent" />
-      <span className="max-w-[220px] truncate">{j.phase ?? j.label}</span>
+      <span className={narrow ? "sr-only" : "max-w-[220px] truncate"}>{j.phase ?? j.label}</span>
       {pct && <span className="tabular text-muted">{pct}</span>}
       {running.length > 1 && <span className="text-muted">+{running.length - 1}</span>}
     </>
@@ -137,13 +138,13 @@ export function JobIndicator() {
   // A reframe or a follow shows its progress and Stop on the preview, making reels beside their button.
   if (j.kind === "audio" || j.kind === "matte" || j.kind === "eyes" || j.kind === "reframe" || j.kind === "follow" || j.kind === "faces" || j.kind === "reels")
     return (
-      <span className="bar flex h-8 items-center gap-1.5 rounded-full px-3 text-[12px] font-medium text-fg" role="status">
+      <span className="bar flex h-8 items-center gap-1.5 rounded-full px-3 text-[12px] font-medium text-fg" role="status" title={narrow ? (j.phase ?? j.label) : undefined}>
         {body}
       </span>
     );
   if (j.kind === "proxy" || j.kind === "agent" || j.kind === "beats")
     return (
-      <span className="bar flex h-8 items-center gap-1.5 rounded-full pl-3 pr-1 text-[12px] font-medium text-fg" role="status">
+      <span className="bar flex h-8 items-center gap-1.5 rounded-full pl-3 pr-1 text-[12px] font-medium text-fg" role="status" title={narrow ? (j.phase ?? j.label) : undefined}>
         {body}
         <Button
           pill
@@ -164,7 +165,7 @@ export function JobIndicator() {
   if (j.kind === "speech-model" || j.kind === "vision-models" || j.kind === "scene-model") {
     const stop = { "speech-model": "Stop downloading the speech model", "vision-models": "Stop downloading the face and person models", "scene-model": "Stop downloading the scene model" }[j.kind];
     return (
-      <span className="bar flex h-8 items-center gap-1.5 rounded-full pl-3 pr-1 text-[12px] font-medium text-fg" role="status">
+      <span className="bar flex h-8 items-center gap-1.5 rounded-full pl-3 pr-1 text-[12px] font-medium text-fg" role="status" title={narrow ? (j.phase ?? j.label) : undefined}>
         {body}
         <Button pill className="h-6 shrink-0 px-2.5 text-[12px]" aria-label={stop} title={stop} onClick={() => void api.cancelJob(j.id)}>
           Stop

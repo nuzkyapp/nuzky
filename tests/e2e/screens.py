@@ -37,6 +37,22 @@ def set_ai(r, on):
         time.sleep(0.5)
 
 
+TRANSPORT = """const bar = [...document.querySelectorAll('section[aria-label=Preview] .bar')].find((b) => b.querySelector('button[aria-label^=Play], button[aria-label^=Pause]'));
+if (!bar) return null;
+const b = bar.getBoundingClientRect(), play = bar.querySelector('button[aria-label^=Play], button[aria-label^=Pause]').getBoundingClientRect();
+const time = bar.querySelector('.tabular');
+const sides = [...bar.children].filter((c) => !c.contains(bar.querySelector('button[aria-label^=Play], button[aria-label^=Pause]')));
+return {offset: Math.round(Math.abs((b.left + b.right) / 2 - (play.left + play.right) / 2)),
+        time: time ? time.textContent : null, timeWhole: time ? time.scrollWidth <= time.clientWidth + 1 && time.getBoundingClientRect().left >= b.left : false,
+        overflow: sides.some((c) => c.scrollWidth > c.clientWidth + 1)};"""
+
+
+def transport_ok(r, tag):
+    t = r.s.run(TRANSPORT)
+    r.check(f'{tag}: Play sits in the middle of the transport and the current time shows whole',
+            t and t['offset'] <= 2 and t['timeWhole'] and not t['overflow'] and ':' in (t['time'] or ''), t)
+
+
 def step(r, name, fn):
     try:
         fn()
@@ -55,7 +71,7 @@ def screens(r):
     time.sleep(1)
     state = r.state()
     main = next(t for t in state['tracks'] if t['id'] == 'main')['clips']
-    text = next((c['id'] for t in state['tracks'] for c in t['clips'] if c.get('kind') == 'text' or 'text' in c), None)
+    text = next((c['id'] for t in state['tracks'] for c in t['clips'] if c.get('text')), None)
     st = 'window.__nuzky.store.getState()'
     for width, height in SIZES:
         tag = f'{width}x{height}'
@@ -64,11 +80,13 @@ def screens(r):
         close_all(r)
         r.s.run(f'{st}.select([]); {st}.seek(1500000)')
         step(r, f'{tag}-editor', lambda: time.sleep(0.8))
+        transport_ok(r, f'{tag} editor')
         if text:
             step(r, f'{tag}-title', lambda: (r.s.run(f'{st}.select([arguments[0]])', text), time.sleep(0.8)))
         step(r, f'{tag}-video-clip', lambda: (r.s.run(f'{st}.select([arguments[0]])', main[0]['id']), time.sleep(0.8)))
         r.s.run(f'{st}.select([])')
         step(r, f'{tag}-ai', lambda: set_ai(r, True))
+        transport_ok(r, f'{tag} AI docked')
         bridge = Bridge(r, r.s.run(f'return {st}.snap.path'))
         try:
             run = bridge.call('begin_run', {'label': 'Tighten the opener'})

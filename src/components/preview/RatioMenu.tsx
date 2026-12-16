@@ -114,8 +114,8 @@ export function RatioMenu() {
           open ? "bg-white/[.14] text-fg" : "text-fg enabled:hover:bg-white/[.08]"
         }`}
       >
-        <RectangleHorizontal size={14} className="text-muted @max-[560px]:hidden" />
-        <span className="@max-[560px]:hidden">Ratio</span>
+        <RectangleHorizontal size={14} className="text-muted @max-[640px]:hidden" />
+        <span className="@max-[640px]:hidden">Ratio</span>
         <span className="tabular font-normal whitespace-nowrap text-muted">{formatLabel(canvas.width, canvas.height)}</span>
         <ChevronDown size={13} className="text-muted" />
       </button>
