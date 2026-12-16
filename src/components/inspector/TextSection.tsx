@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ownTransform } from "../../lib/keyframes";
 import { create } from "zustand";
 import { AlignCenter, AlignLeft, AlignRight, Ban, RotateCcw } from "lucide-react";
@@ -29,6 +29,8 @@ export function FieldRow({ label, children }: { label: string; children: React.R
   );
 }
 
+const TALLEST_TEXT = 5 * 18 + 2 * 8 + 2;
+
 /**
  * The clip's text. While it has focus the field shows what was typed, not the confirmed project,
  * which arrives a moment later and would move the caret or drop keys typed in between.
@@ -37,12 +39,21 @@ function TextField({ clipId, text }: { clipId: string; text: string }) {
   const edit = useEditor((s) => s.edit);
   const [draft, setDraft] = useState<string | null>(null);
   const lock = useLockReason();
+  const field = useRef<HTMLTextAreaElement>(null);
+  const shown = draft ?? text;
+  useLayoutEffect(() => {
+    const el = field.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight + 2, TALLEST_TEXT)}px`;
+  }, [shown]);
   return (
     <textarea
+      ref={field}
       aria-label="Text"
       disabled={!!lock}
       title={lock ?? undefined}
-      value={draft ?? text}
+      value={shown}
       rows={2}
       onChange={(e) => {
         setDraft(e.target.value);
@@ -111,7 +122,7 @@ export function TextSection({ clip, text, style, caption }: { clip: Clip; text: 
   const timed = clip.content.type === "text" && !!clip.content.words?.length;
   return (
     <>
-      <Section title="Text">
+      <Section>
         <TextField clipId={clip.id} text={text} />
         {caption && <CaptionTracks clip={clip} />}
         {caption && <ApplyTo />}
@@ -360,11 +371,12 @@ export function MainStyle({ style, styles, setStyle, unit = 1, scale = 1, scales
       </FieldRow>
       <Slider label="Size" mixed={sizeMixed} value={style.fontSize * scale} min={sizeMin} max={sizeMax} step={1} format={(v) => String(Math.round(v))} onChange={setSize} />
       <ColorInput label="Color" mixed={differ((s) => s.color)} value={style.color} onChange={(v) => setStyle({ color: v }, "color")} />
-      <FieldRow label="Case">
+      <div className="flex min-h-7 items-center gap-2">
+        <span className="w-20 shrink-0 text-[12px] leading-4 text-muted">Case</span>
         <div className="min-w-0 flex-1">
           <Segmented label="Case" value={differ((s) => s.letterCase ?? "none") ? null : (style.letterCase ?? "none")} onChange={(letterCase) => setStyle({ letterCase }, "case")} options={CASES} />
         </div>
-      </FieldRow>
+      </div>
     </>
   );
 }

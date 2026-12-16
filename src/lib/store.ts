@@ -1257,7 +1257,7 @@ export function addShape(kind: ShapeKind) {
   return edit({ type: "addShape", startUs: Math.round(timeUs), durationUs: null, kind, style: null, transform: null });
 }
 
-/** Adds an adjustment layer from the playhead for 3 s and selects it, so the inspector shows its Adjust tab. */
+/** Adds an adjustment layer from the playhead for 3 s and selects it, so the inspector shows its Color tab. */
 export function addAdjustmentLayer() {
   const { edit, timeUs } = useEditor.getState();
   return edit({ type: "addAdjustment", startUs: Math.round(timeUs), durationUs: null, adjust: null });

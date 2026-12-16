@@ -200,13 +200,13 @@ def layout(r):
 
     clip = r.track()[0]['id']
     r.s.run('window.__nuzky.store.getState().select([arguments[0]])', clip)
-    wait(lambda: r.s.run("return [...document.querySelectorAll('aside[aria-label=Inspector] [role=tab]')].some((t) => t.textContent.trim() === 'Adjust')"), 5)
+    wait(lambda: r.s.run("return [...document.querySelectorAll('aside[aria-label=Inspector] [role=tab]')].some((t) => t.textContent.trim() === 'Color')"), 5)
     groups = r.s.run("""return [...document.querySelectorAll('aside[aria-label=Inspector] [role=group]')].filter((g) => g.querySelector('[aria-pressed=true]'))
         .map((g) => { const a = g.querySelector(':scope > .seg-thumb')?.getBoundingClientRect(), b = g.querySelector('[aria-pressed=true]').getBoundingClientRect();
           return a ? Math.round(Math.abs(a.left - b.left) + Math.abs(a.width - b.width)) : null; })""")
     r.check("every segmented control in the Video tab has its plate under the chosen segment", groups and all(g is not None and g <= 1 for g in groups), groups)
-    moved = slide(r, INSPECTOR_TABS, 'Adjust')
-    r.check("choosing Adjust slides the inspector tabs' plate from Video to Adjust, where it settles", slid(moved), moved)
+    moved = slide(r, INSPECTOR_TABS, 'Color')
+    r.check("choosing Color slides the inspector tabs' plate from Video to Color, where it settles", slid(moved), moved)
     unfold(r, 'Finish')
     sliders = wait(lambda: (lambda s: s if len(s) == 10 else None)(r.s.run(SLIDERS)), 5) or r.s.run(SLIDERS)
     r.check('every Adjust slider has its short name on its own row, beside it, in full, as in CapCut',

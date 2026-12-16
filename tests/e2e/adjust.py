@@ -104,7 +104,7 @@ def adjust(r):
     middle = clip['startUs'] + clip['durationUs'] // 2
     r.seek(middle)
     r.focus_clip(clip['id'])
-    wait(lambda: r.s.run(TAB, 'aside[aria-label=Inspector]', 'Adjust'), 5)
+    wait(lambda: r.s.run(TAB, 'aside[aria-label=Inspector]', 'Color'), 5)
     time.sleep(1.5)
     rect = preview_rect(r)
     before = shown(r, 'original', rect, lambda p: True)

@@ -215,20 +215,27 @@ export function TransformSection({ clip, asset, caption = false, fold = false, f
         </div>
       )}
       <Slider label="Scale" neutral={100} value={transform.scale * 100} min={10} max={400} step={1} unit="%" format={(v) => String(Math.round(v))} onChange={(v) => set({ scale: v / 100 }, "scale")} />
-      <Slider label="Position X" neutral={0} value={transform.x * 100} min={-100} max={100} step={0.5} unit="%" format={(v) => v.toFixed(1)} onChange={(v) => set({ x: v / 100 }, "x")} />
-      <Slider label="Position Y" neutral={0} value={transform.y * 100} min={-100} max={100} step={0.5} unit="%" format={(v) => v.toFixed(1)} onChange={(v) => set({ y: v / 100 }, "y")} />
+      <div className="grid grid-cols-2 gap-2">
+        <Slider label="Position X" narrow neutral={0} value={transform.x * 100} min={-100} max={100} step={0.5} unit="%" format={(v) => v.toFixed(1)} onChange={(v) => set({ x: v / 100 }, "x")} />
+        <Slider label="Position Y" narrow neutral={0} value={transform.y * 100} min={-100} max={100} step={0.5} unit="%" format={(v) => v.toFixed(1)} onChange={(v) => set({ y: v / 100 }, "y")} />
+      </div>
       <Slider label="Rotation" neutral={0} value={transform.rotation} min={-180} max={180} step={1} unit="°" format={(v) => String(Math.round(v))} onChange={(v) => set({ rotation: v }, "rot")} />
       <Slider label="Opacity" neutral={100} value={transform.opacity * 100} min={0} max={100} step={1} unit="%" format={(v) => String(Math.round(v))} onChange={(v) => set({ opacity: v / 100 }, "opacity")} />
       {asset && asset.kind !== "audio" && (
-        <Segmented
-          label="Fit or fill"
-          value={framing}
-          onChange={(id) => (id === "fit" ? set({ scale: 1, x: 0, y: 0 }, "fit") : set({ scale: fillScale, x: 0, y: 0 }, "fill"))}
-          options={[
-            { id: "fit", label: <SegLabel icon={<Minimize size={13} />}>Fit</SegLabel> },
-            { id: "fill", label: <SegLabel icon={<Maximize size={13} />}>Fill</SegLabel> },
-          ]}
-        />
+        <div className="flex min-h-7 items-center gap-2">
+          <span className="w-20 shrink-0 text-[12px] leading-4 text-muted">Frame</span>
+          <div className="min-w-0 flex-1">
+            <Segmented
+              label="Frame"
+              value={framing}
+              onChange={(id) => (id === "fit" ? set({ scale: 1, x: 0, y: 0 }, "fit") : set({ scale: fillScale, x: 0, y: 0 }, "fill"))}
+              options={[
+                { id: "fit", label: <SegLabel icon={<Minimize size={13} />}>Fit</SegLabel>, title: "Show the whole picture inside the frame" },
+                { id: "fill", label: <SegLabel icon={<Maximize size={13} />}>Fill</SegLabel>, title: "Fill the frame, cutting off what spills over" },
+              ]}
+            />
+          </div>
+        </div>
       )}
       {follow && asset && <FollowButton clip={clip} asset={asset} />}
     </Section>

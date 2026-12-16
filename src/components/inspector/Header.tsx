@@ -13,8 +13,12 @@ export function InspectorHeader({ icon: Icon, title, detail, tone }: { icon: Luc
         <Icon size={16} />
       </span>
       <div className="min-w-0">
-        <div className="truncate text-[15px] font-semibold leading-5 tracking-[-0.015em] text-fg">{title}</div>
-        <div className="tabular mt-px truncate text-[12px] text-muted">{detail}</div>
+        <div className="truncate text-[15px] font-semibold leading-5 tracking-[-0.015em] text-fg" title={title}>
+          {title}
+        </div>
+        <div className="tabular mt-px truncate text-[12px] text-muted" title={detail}>
+          {detail}
+        </div>
       </div>
     </div>
   );
