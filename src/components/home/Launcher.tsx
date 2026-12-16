@@ -344,12 +344,12 @@ export function Launcher() {
     ? [
         ...(actionsFirst ? actionGroups : []),
         ...(pluginOptions.length ? [{ title: "Plugins", options: pluginOptions }] : []),
-        // Typing an action's name, a line saying no project has it is only in the way.
-        ...(found.length || !commands.length ? [{ title: "Projects", options: found.map((p) => projectOption(p)) }] : []),
+        // Typing an action's or a setting's name, a line saying no project has it is only in the way.
+        ...(found.length || !(commands.length || settings.length) ? [{ title: "Projects", options: found.map((p) => projectOption(p)) }] : []),
         ...(actionsFirst ? [] : actionGroups),
         ...(settings.length ? [{ title: "Settings", options: settings.map(settingOption) }] : []),
         // Nor does a note on what was said, once an action is found and nothing was said.
-        ...(commands.length && !hits.length && !(allFound > FOUND || allHits > SAID)
+        ...((commands.length || settings.length) && !hits.length && !(allFound > FOUND || allHits > SAID)
           ? []
           : [
               {
