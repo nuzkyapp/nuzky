@@ -1,28 +1,18 @@
-The eighteenth alpha of Nuzky, a free, open-source video editor for your computer. It's early, so expect rough edges. Nuzky never changes or deletes your original videos.
+The nineteenth alpha of Nuzky, a free, open-source video editor for your computer. It's early, so expect rough edges. Nuzky never changes or deletes your original videos.
 
 ## What's new
 
-- **Eye contact, experimental.** Read your script from a narrow column of text just below the lens, keeping your head towards it, then turn on Eye contact in a video clip's Video tab. Nuzky slides your eyes back towards the lens, on your computer, and keeps a little of the reading movement so they still look alive. Glances further away, blinks and turned heads stay as recorded, and the preview and the export show the same eyes. It needs the 5 MB face models, which the section offers to download.
-- **Move several clips at once.** Select several clips on the main track and drag one of them: they all move. Dropped on the main track they go in back to back; dropped on an upper track they keep their order and the time between them, and the main track closes up behind them. Selected captions and overlays above them move along, and the move is one undo step.
-- **Duplicate as layer.** In the clip menu, Duplicate as layer copies the selected clips onto a new track right above them, at the same times and silent, so you can zoom, mask or add an effect to the copy while the original plays under it. Nuzky 0.1.17 opens a project with such a copy only to look at, and older versions don't open it.
-- **Picture in picture for two clips.** With two clips selected, Split screen has a Corner tile next to Side by side and Stacked, and the swap button switches which clip sits in the corner window.
-- **My layouts.** Save where 2 to 4 selected clips sit in the frame, with their corners, border and shadow, under a name, and apply it to as many selected clips in any project. Layouts stay on this computer.
-- **Relink moved media.** When a video's folder was moved or renamed, its tile, Audio and its clips say Missing. Relink… asks where the file is now and then finds the project's other missing files that moved with it. Clips, cuts and settings stay as they were.
-- **Flash, Punch in and Light leak.** Three new effects for a single moment, such as one word: each hits at the start of its clip and is gone by 80 % of it. Blur, Zoom blur, Shake, Glitch and RGB split get Fade out, which lets the effect die away over its clip.
-- **Pictures and depth in motion graphics.** The agent can put a picture from your project, such as a screenshot of a post or a headline, into a motion graphic, push in on it and draw a highlighter over one sentence. Cards and pictures in a graphic can cast a shadow, and any part of it can tilt in perspective, blur, flip in or come into focus.
-- **A richer edit from the agent.** Ask for a more interesting or dynamic edit and the agent first plans what the viewer sees through the whole video: proof on screen, numbers, names, punch-ins and transitions, how often something changes, and room for the face and the captions. Without such a request it holds back as before.
-- **A tidier AI panel.** Each reply reads as one turn with one Copy at its end. While the agent works, the conversation ends with a Working row and the time, and when you have scrolled up, a button takes you back to the latest message. Select part of a message or a reply to copy just that with Cmd+C or Ctrl+C.
+- **What's new in the app.** After an update, a What's new button beside the version at the foot of the home screen's sidebar opens every version's notes, with the versions you got since you last ran Nuzky marked New. It stays until you open it once, and the updates menu, the Updated to Nuzky toast and Settings › General open it too. The notes come with the app, so they show offline.
+- **Overlay above the main track.** The empty lane above the main track has an Overlay button, so you can put a video or picture over the video without dragging it there. It lists Import media… and the project's videos and pictures, and the one you choose goes over the video at the playhead. Menus too tall for the window now scroll.
+- **Lighter AI edits.** Each request the agent sends carries about half the tokens: its tools take 42,000 tokens instead of 85,000. It also checks all the cuts with a few calls instead of one call per cut, so an edit makes fewer requests and your AI plan's limit lasts longer.
 
 ## Fixes
 
-- A text's Size in the inspector is the size it is drawn at, its scale included, so two texts with the same Size look the same. Projects draw as before.
-- The first clip on an empty timeline no longer pushes the main track down.
-- Music added with + while the playhead stands at the end of the video starts at the start of the video, where it is exported.
-- Dragging or trimming a clip near the edge of the timeline scrolls it, and a sound dragged below the last track shows where it will land.
-- Trimming a clip off the main track stops at the clip beside it instead of failing, and dragging the middle of a short clip moves it instead of trimming it.
-- Fit shows a video up to two hours long. Before, it stopped at about 5 minutes.
-- Freeze frame sits after the cutting tools, before Duplicate, so Split and the delete buttons are together.
-- On a Mac, adding a YouTube song right after pasting its link no longer fails when Nuzky updates yt-dlp at that moment.
+- Exporting a clip with a Background or Eye contact downloads the missing person or face model as the export's first step, and the export dialog says so beforehand. Before, the export failed and Retry failed the same way.
+- On Windows, the Transitions tab no longer turns the window into "Something went wrong" when the playhead moves to another cut or another clip is selected.
+- The app's log no longer holds the names of your files and projects, so a problem report never sends them. Logs an older Nuzky wrote are kept aside, where no report reads them.
+- With Problems and usage on, an AI agent that cannot start sends why, and with AI conversations on, so does an answer that failed. Errors are saved at once, so the ones right before a crash still arrive, each with the version that recorded it.
+- The timeline's zoom slider fills from its left end again.
 
 ## Not yet
 
@@ -50,4 +40,4 @@ Open an issue at https://github.com/nuzkyapp/nuzky/issues, or use Send feedback 
 
 ## Source
 
-Nuzky is GPL-3.0-or-later, and its source is the Source code archive below. The installers include FFmpeg, ONNX Runtime and other libraries. Their source, and what each installer was built from, is in [Third-party source for Nuzky v0.1.18-alpha](https://github.com/nuzkyapp/nuzky/releases/tag/third-party-source-0.1.18-alpha).
+Nuzky is GPL-3.0-or-later, and its source is the Source code archive below. The installers include FFmpeg, ONNX Runtime and other libraries. Their source, and what each installer was built from, is in [Third-party source for Nuzky v0.1.19-alpha](https://github.com/nuzkyapp/nuzky/releases/tag/third-party-source-0.1.19-alpha).
