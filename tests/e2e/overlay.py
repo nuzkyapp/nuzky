@@ -1,7 +1,8 @@
-"""Putting a picture over the video. Overlay on a media tile puts it over the whole picture at the playhead on a track
-above the main one, without touching the talking head's clip; the tile's menu, opened from the keyboard, offers the same
-and picture in picture."""
+"""Putting a picture over the video. Overlay on a media tile, or in the header of the empty lane above the main track,
+puts it over the whole picture at the playhead on a track above the main one, without touching the talking head's clip;
+the tile's menu, opened from the keyboard, offers the same and picture in picture."""
 import time
+import wave
 
 from PIL import Image, ImageStat
 
@@ -351,6 +352,103 @@ def overlay_preview(r):
         r.s.run(RELEASE, x, y)
         time.sleep(1)
         r.check('and dropping it there adds nothing', not placed(r, red))
+        bridge.call('end_run', {'run_id': run, 'action': 'keep'})
+    finally:
+        bridge.close()
+    r.check('no error toast', not r.errors(), r.errors())
+
+
+BUTTON = "document.querySelector('[data-overlay-button]')"
+MENU_ITEMS = ("const m = document.querySelector('[role=menu][aria-label=Overlay]');"
+              "return m && [...m.querySelectorAll('[role=menuitem]')].map((i) => i.textContent)")
+
+
+@flow('overlay-button', 'Overlay in the header of the empty lane above the main track offers Import media… and the project\'s '
+      'videos and pictures; the one chosen goes over the video at the playhead, and the button goes once something sits there')
+def overlay_button(r):
+    from e2e.relink import ANSWER_FILE_DIALOG
+
+    for name, colour in (('red.png', (230, 30, 30)), ('blue.png', (30, 60, 230)), ('green.png', (30, 200, 60))):
+        Image.new('RGB', (1280, 720), colour).save(r.work / name)
+    with wave.open(str(r.work / 'hum.wav'), 'wb') as sound:
+        sound.setnchannels(1), sound.setsampwidth(2), sound.setframerate(48_000)
+        sound.writeframes(b'\0\0' * 48_000 * 2)
+    r.import_media(FIXTURES / 'talk.mp4', r.work / 'red.png', r.work / 'hum.wav')
+    r.check('an empty timeline offers no Overlay', wait(lambda: r.s.run(LANE), 5) and not r.s.run(f'return !!{BUTTON}'))
+    r.add_clip('talk.mp4')
+    red = next(a['id'] for a in r.state()['assets'] if a['name'] == 'red.png')
+    main = r.track()
+    r.seek(AT_US)
+    r.s.run('window.__nuzky.store.getState().select([])')
+    shown = wait(lambda: r.s.run(f'return {BUTTON}?.textContent'), 5)
+    if not r.check('the empty lane above the main track holds Overlay in its header', shown == 'Overlay', shown):
+        return
+    box = r.s.run(f'const b = {BUTTON}.getBoundingClientRect(); return [b.left, b.top, b.right, b.bottom]')
+    lane = r.s.run(LANE)
+    main_top = r.s.run("return document.querySelector(`[data-clip-id='${arguments[0]}']`).getBoundingClientRect().top", main[0]['id'])
+    r.check('it sits beside the lane, above the main track', lane[0] - 3 <= box[1] and box[3] <= main_top and box[3] - box[1] >= 20, [box, lane, main_top])
+    r.shot('button')
+
+    r.s.run(f'{BUTTON}.focus(); {BUTTON}.click()')
+    items = wait(lambda: r.s.run(MENU_ITEMS), 5)
+    r.check('it opens Import media… and the project\'s videos and pictures, without its sound',
+            items == ['Import media…', 'talk.mp4', 'red.png'], items)
+    time.sleep(0.3)
+    r.shot('menu')
+    for key in ('ArrowDown', 'ArrowDown', 'Enter'):
+        r.key(key)
+    found = wait(lambda: placed(r, red) or None, 10)
+    if not r.check('the picture chosen lands on a track right above the main track', found and found[0][0] == 1, found):
+        return
+    clip = found[0][1]
+    r.check('it starts at the playhead and lasts 3 s', (clip['startUs'], clip['durationUs']) == (AT_US, 3_000_000), (clip['startUs'], clip['durationUs']))
+    t = clip['content']['transform']
+    r.check('it covers the picture as Overlay does', (t['x'], t['y'], t['scale']) == (0, 0, 1) and not clip['content'].get('shape'), t)
+    r.check('the new clip is selected', r.s.run('return window.__nuzky.store.getState().selection') == [clip['id']])
+    r.check('the talking head\'s clip stays as it was', r.track() == main)
+    r.check('Overlay goes with the lane once the picture sits over the video', wait(lambda: r.s.run(f'return !{BUTTON}'), 5))
+    r.s.run('window.__nuzky.store.getState().select([])')
+    time.sleep(0.5)
+    r.shot('placed')
+    r.key('z', ctrlKey=True)
+    r.check('one undo removes the picture and brings Overlay back', wait(lambda: not placed(r, red) and r.s.run(f'return !!{BUTTON}'), 5))
+
+    r.s.run(ANSWER_FILE_DIALOG, [str(r.work / 'blue.png'), str(r.work / 'green.png')])
+    r.s.run(f'{BUTTON}.click()')
+    wait(lambda: r.s.run(MENU_ITEMS), 5)
+    r.key('Enter')
+    names = lambda: {a['id']: a['name'] for a in r.state()['assets']}
+    over = lambda: sorted((c['startUs'], names().get(c['content'].get('assetId'))) for _, c in
+                          [(i, c) for i, t in enumerate(project(r)['tracks']) if i > 0 for c in t['clips']])
+    both = wait(lambda: len(over()) == 2 and over(), 15)
+    r.check('Import media… puts the two pictures picked over the video one after the other from the playhead',
+            both == [(AT_US, 'blue.png'), (AT_US + 3_000_000, 'green.png')], over())
+    r.s.run('window.__nuzky.store.getState().select([])')
+    time.sleep(0.5)
+    r.shot('imported')
+    r.key('z', ctrlKey=True)
+    wait(lambda: len(over()) == 1, 5)
+    r.key('z', ctrlKey=True)
+    if not r.check('undo takes the imported pictures off again', wait(lambda: not over() and r.s.run(f'return !!{BUTTON}'), 5), over()):
+        return
+
+    webdriver('POST', r.s.path + '/window/rect', {'width': 1024, 'height': 640})
+    wait(lambda: r.s.run('return window.innerWidth') == 1024, 5)
+    time.sleep(1)
+    r.shot('button-1024')
+    whole = r.s.run(f'const b = {BUTTON}; return b.scrollWidth <= b.clientWidth && b.getBoundingClientRect().right <= b.parentElement.getBoundingClientRect().right')
+    r.check('the whole word Overlay fits in the header in a 1024 × 640 window', whole)
+
+    bridge = Bridge(r, r.saved_project())
+    try:
+        run = bridge.call('begin_run', {'label': 'Edit'})['run_id']
+        r.check('the app shows the AI lock', wait(lambda: r.state()['aiRun'], 5))
+        said = wait(lambda: r.s.run(f'const b = {BUTTON}; return b && b.getAttribute("aria-disabled") === "true" && b.title'), 5)
+        r.check('under the lock Overlay says why it does nothing', bool(said) and said.startswith('AI is editing'), said)
+        r.s.run(f'{BUTTON}.click()')
+        time.sleep(0.5)
+        r.check('and opens no menu', not r.s.run(MENU_ITEMS))
+        r.shot('locked')
         bridge.call('end_run', {'run_id': run, 'action': 'keep'})
     finally:
         bridge.close()

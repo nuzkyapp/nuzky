@@ -1541,6 +1541,10 @@ export function Menu({
   }, [at.x, at.y, at.align, at.above]);
 
   useEffect(() => {
+    if (active >= 0) ref.current?.querySelector(`[data-index="${active}"]`)?.scrollIntoView({ block: "nearest" });
+  }, [active]);
+
+  useEffect(() => {
     const outside = (e: PointerEvent) => {
       const target = e.target as Element | null;
       if (target?.closest?.("[data-menu]")) return;
@@ -1614,7 +1618,7 @@ export function Menu({
         aria-activedescendant={active >= 0 ? `${id}-${active}` : undefined}
         onKeyDown={onKeyDown}
         onContextMenu={(e) => e.preventDefault()}
-        className="overlay menu-in fixed z-[140] w-max max-w-[min(420px,calc(100vw-16px))] rounded-xl p-1 text-[13px] text-fg outline-none"
+        className="overlay menu-in fixed z-[140] max-h-[calc(100vh-16px)] w-max max-w-[min(420px,calc(100vw-16px))] overflow-y-auto rounded-xl p-1 text-[13px] text-fg outline-none"
         style={{ minWidth, left: place?.left ?? at.x, top: place?.top ?? at.y, visibility: place ? "visible" : "hidden" }}
       >
         {items.map((item, i) =>

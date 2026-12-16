@@ -42,6 +42,7 @@ import { CutMarkers } from "./CutMarkers";
 import { BAND_H, ChapterBand, useChapterBandShown } from "./ChapterBand";
 import { chaptersBlocked, openChapters, useChapters } from "../../lib/chapters";
 import { HistoryButton, type Peek } from "./HistoryButton";
+import { OverlayButton } from "./OverlayButton";
 import { TrackHeader } from "./TrackHeader";
 import { SNAP_PX, blockFloor, blockLength, blockSpan, blockStart, dragFade, dragResult, isFade, lifts, mainInsertIndex, mainSlot, snap, useTimelineGestures, type Drag } from "./useTimelineGestures";
 import { useKeyLabels } from "../../lib/keys";
@@ -665,7 +666,9 @@ export function Timeline({ height }: { height: number }) {
   const overLane = !locked && ((!!place?.over && dragMedia?.kind !== "audio") || !!drag?.onLane);
   const laneRow = overlayLaneShown && (
     <div key="overlay-lane" data-lane className="relative flex shrink-0" style={{ height: OVERLAY_LANE_H + ROW_GAP }}>
-      <div className="sticky left-0 z-[47] shrink-0 border-r border-white/[.07] bg-panel" style={{ width: HEADER_W }} />
+      <div className="sticky left-0 z-[47] flex shrink-0 items-center border-r border-white/[.07] bg-panel pl-2" style={{ width: HEADER_W }}>
+        {!emptyTimeline && <OverlayButton locked={locked} />}
+      </div>
       <div ref={overlayLane} data-lane data-testid="overlay-lane" className="relative flex-1" style={{ marginBlock: ROW_GAP / 2 }}>
         {laneOffered && (
           <div
