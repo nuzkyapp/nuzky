@@ -13,10 +13,10 @@ const CARD_BOX = 4 / 5;
 
 /** The export of this project that runs now, wherever the editor is. */
 function useCardExport(path: string) {
-  return useEditor((s) => {
-    const job = runningExports(s.jobs).find((j) => s.exportStarted[j.id]?.projectPath === path);
-    return job ? { job, started: s.exportStarted[job.id] } : null;
-  });
+  const id = useEditor((s) => runningExports(s.jobs).find((j) => s.exportStarted[j.id]?.projectPath === path)?.id ?? null);
+  const job = useEditor((s) => (id ? s.jobs[id] : undefined));
+  const started = useEditor((s) => (id ? s.exportStarted[id] : undefined));
+  return job && started ? { job, started } : null;
 }
 
 const clock = (ms: number) => new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
