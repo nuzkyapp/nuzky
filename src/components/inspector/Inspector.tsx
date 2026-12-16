@@ -89,7 +89,9 @@ function ClipInspector({ clip, kind, asset, music, chosen, onChoose }: { clip: C
         : `${freeze ? "freeze frame at" : "from"} ${formatTime(c.sourceInUs - origin)} of ${formatTime(length)}`
       : null;
   const picture = asset && asset.kind !== "audio" && asset.width > 0 ? (asset.kind === "video" ? resolutionName(Math.min(asset.width, asset.height)) : `${asset.width} × ${asset.height}`) : null;
-  const detail = [KIND_NAME[kind] !== title && KIND_NAME[kind], formatTime(clip.durationUs), picture, asset?.kind === "video" && asset.fps > 0 && rate(asset.fps), source].filter(Boolean).join(" · ");
+  const format = [picture, asset?.kind === "video" && asset.fps > 0 && rate(asset.fps)];
+  const unusual = c.type === "media" && (c.reverse || freeze);
+  const detail = [KIND_NAME[kind] !== title && KIND_NAME[kind], formatTime(clip.durationUs), ...(unusual ? [source, ...format] : [...format, source])].filter(Boolean).join(" · ");
 
   return (
     <>
