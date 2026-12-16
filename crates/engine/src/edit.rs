@@ -336,7 +336,8 @@ pub enum EditCmd {
     /// track's clips would overlap a clip there, they all go on a new track right above it, as when pasting.
     /// Main-track clips sit back to back, so they move only onto another track. `track_id` takes all the clips onto
     /// that track, or onto a new track right above it when one would overlap a clip there; with `new_track` onto a
-    /// new track right above or below it. The main track closes up behind main-track clips that leave it.
+    /// new track right above or below it. All the clips of one track going onto a new track keep that track's name,
+    /// caption language and hidden or muted state. The main track closes up behind main-track clips that leave it.
     #[cfg_attr(feature = "ts", ts(optional_fields = nullable))]
     MoveClips {
         clip_ids: Vec<String>,
