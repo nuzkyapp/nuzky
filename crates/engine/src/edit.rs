@@ -1044,11 +1044,16 @@ impl Project {
         let mut from = Vec::new();
         for id in ids {
             let (ti, ci) = self.find_clip(id).ok_or_else(|| anyhow!("Unknown clip"))?;
-            from.push((self.tracks[ti].kind, self.tracks[ti].keep_in_place));
+            from.push((self.tracks[ti].kind, self.tracks[ti].keep_in_place, ti));
             clips.push(self.tracks[ti].clips.remove(ci));
         }
-        let Some(&(kind, keep)) = from.first() else { return Ok(()) };
-        ensure!(from.iter().all(|(k, _)| *k == kind), "Only clips of one kind go onto one track");
+        let Some(&(kind, keep, first)) = from.first() else { return Ok(()) };
+        ensure!(from.iter().all(|(k, ..)| *k == kind), "Only clips of one kind go onto one track");
+        let moved_track = (first != 0 && from.iter().all(|f| f.2 == first) && self.tracks[first].clips.is_empty())
+            .then(|| {
+                let t = &self.tracks[first];
+                (t.name.clone(), t.translation.clone(), t.muted, t.hidden)
+            });
         clips.sort_by_key(|c| c.start_us);
         ensure!(
             clips.windows(2).all(|w| w[0].end_us() <= w[1].start_us),
@@ -1075,6 +1080,10 @@ impl Project {
                 }
             }
         };
+        if let Some((name, translation, muted, hidden)) = moved_track.filter(|_| self.tracks[target].clips.is_empty()) {
+            let t = &mut self.tracks[target];
+            (t.name, t.translation, t.muted, t.hidden) = (name, translation, muted, hidden);
+        }
         out.select.extend(clips.iter().map(|c| c.id.clone()));
         self.tracks[target].clips.extend(clips);
         Ok(())
@@ -5185,6 +5194,55 @@ mod tests {
         assert_eq!(p.tracks[2].id, upper);
         assert_eq!([at(&p, &first).0, at(&p, &second).0], [p.tracks[1].id.clone(), p.tracks[1].id.clone()]);
         assert_eq!([at(&p, &first).1, at(&p, &second).1], [0, 4_000_000]);
+
+        // Every caption of a hidden English translation onto a new track moves the track: it stays hidden English
+        // captions. One caption alone goes onto a plain new track and leaves the rest where they are.
+        let style: TextStyle =
+            serde_json::from_value(serde_json::json!({"fontSize": 60.0, "color": "#ffffff"})).unwrap();
+        let segment = |start_us: i64| CaptionSegment {
+            start_us,
+            end_us: start_us + 1_000_000,
+            text: "Hi".into(),
+            words: Vec::new(),
+        };
+        p.apply(EditCmd::AddCaptions {
+            segments: vec![segment(0), segment(2_000_000)],
+            style,
+            anim_in: None,
+            anim_out: None,
+            transform: None,
+            translation: Some("en".into()),
+        })
+        .unwrap();
+        let english = p.tracks.last().unwrap().id.clone();
+        let captions: Vec<String> = p.tracks.last().unwrap().clips.iter().map(|c| c.id.clone()).collect();
+        p.apply(EditCmd::UpdateTrack {
+            track_id: english.clone(),
+            muted: None,
+            hidden: Some(true),
+            keep_in_place: None,
+        })
+        .unwrap();
+        let caption_track = |p: &Project, id: &str| p.tracks[p.find_clip(id).unwrap().0].clone();
+        let above_upper = |clip_ids: &[String]| EditCmd::MoveClips {
+            clip_ids: clip_ids.to_vec(),
+            offset_us: 0,
+            track_id: Some(upper.clone()),
+            new_track: Some(TrackSide::Above),
+        };
+        p.apply(above_upper(&captions)).unwrap();
+        let moved = caption_track(&p, &captions[0]);
+        assert!(p.track_index(&english).is_none());
+        assert_eq!(caption_track(&p, &captions[1]).id, moved.id);
+        assert_eq!((moved.name.as_str(), moved.translation.as_deref(), moved.hidden), ("Captions", Some("en"), true));
+        assert_eq!(p.tracks[p.track_index(&moved.id).unwrap() - 1].id, upper);
+        p.apply(above_upper(&captions[1..])).unwrap();
+        let alone = caption_track(&p, &captions[1]);
+        assert_eq!((alone.name.as_str(), alone.translation, alone.hidden), ("Text", None, false));
+        assert_eq!(
+            caption_track(&p, &captions[0]),
+            Track { clips: p.tracks[p.track_index(&moved.id).unwrap()].clips.clone(), ..moved }
+        );
     }
 
     #[test]

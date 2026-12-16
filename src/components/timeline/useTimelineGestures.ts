@@ -124,10 +124,6 @@ export function moveBlock(project: Project, ids: string[], before: string | null
   return cmds;
 }
 
-/**
- * Where clips of the track `from` dropped above the tracks, or a sound below them, go, as one clip goes: onto a new
- * track right above a video track, above the top track for text, below the bottom one for sound.
- */
 function newTrackFor(project: Project, from: Track) {
   if (from.kind === "video") return { trackId: from.id, newTrack: "above" as const };
   const kin = project.tracks.filter((t) => (t.kind === "audio") === (from.kind === "audio"));
