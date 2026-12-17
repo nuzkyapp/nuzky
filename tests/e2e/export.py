@@ -191,13 +191,17 @@ EXPORT = "[...document.querySelectorAll('[role=dialog] button')].find((b) => b.t
 SET_NAME = """const i = document.getElementById('export-file-name');
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, arguments[0]);
     i.dispatchEvent(new Event('input', {bubbles: true}));"""
+EXPORTS = "return Object.values(window.__nuzky.store.getState().jobs).filter((j) => j.kind === 'export').map((j) => j.id)"
 CAPSULE = "return document.querySelector('header [data-export-capsule]')?.textContent ?? ''"
 WAV_STREAM = 'stream=codec_name,sample_rate,channels,duration_ts:format=format_name'
 
 
-def finished(r, timeout=300):
-    """The export the dialog started, once it ends; its job stays the dialog's only while it runs."""
-    job_id = wait(lambda: r.s.run('return window.__nuzky.store.getState().exportJobId'), 15)
+def export_now(r, timeout=300):
+    """Presses Export in the open dialog and returns the export's job once it ends. The job is the export the press
+    added: the dialog forgets its job as soon as the export ends, which a short sound alone does between two polls."""
+    before = r.s.run(EXPORTS)
+    r.s.run(f'{EXPORT}.click()')
+    job_id = wait(lambda: next((i for i in r.s.run(EXPORTS) if i not in before), None), 15)
     return job_id and wait(lambda: (j := r.s.run('return window.__nuzky.store.getState().jobs[arguments[0]] ?? null', job_id))
                            and j['status'] != 'running' and j, timeout)
 
@@ -282,8 +286,7 @@ def export_audio(r):
     r.shot('export-audio-mp3-podcast')
     podcast = r.work / 'talk podcast.mp3'
     save_as(r, podcast)
-    r.s.run(f'{EXPORT}.click()')
-    job = finished(r, 180)
+    job = export_now(r, 180)
     codecs = job and job['status'] == 'done' and ffprobe(podcast)[1]
     log = subprocess.run(['ffmpeg', '-nostdin', '-hide_banner', '-i', str(podcast), '-af', 'ebur128=peak=true', '-f', 'null', '-'],
                          capture_output=True, text=True).stderr
@@ -325,8 +328,7 @@ def export_audio(r):
     asked = wait(lambda: 'clash.mp4 is already in' in r.s.run(DIALOG), 5)
     r.s.run("document.querySelector('[role=dialog] [role=alert] input[type=checkbox]').click()")
     allowed = wait(lambda: r.s.run(f"return {EXPORT}.getAttribute('aria-disabled') !== 'true'"), 5)
-    r.s.run(f'{EXPORT}.click()')
-    job = finished(r, 300)
+    job = export_now(r, 300)
     replaced = job and job['status'] == 'done' and ffprobe(clash)[1]
     r.check('Replace the existing file, then Export, writes the video over it',
             asked and allowed and replaced == {'h264', 'aac'}, [asked, allowed, job, replaced])

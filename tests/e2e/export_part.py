@@ -2,7 +2,7 @@ import json
 import subprocess
 import time
 
-from e2e.export import EXPORT, finished, save_as, sound_of
+from e2e.export import export_now, save_as, sound_of
 from e2e.harness import CLI, FIXTURES, changed_share, flow, wait
 
 DIALOG = "return document.querySelector('[role=dialog]')?.textContent ?? ''"
@@ -37,8 +37,7 @@ def export_to(r, target):
     """Exports to `target`; returns the file name the dialog offered, without its extension, and the finished job."""
     offered = r.s.run("return document.getElementById('export-file-name')?.value ?? null")
     save_as(r, target)
-    r.s.run(f'{EXPORT}.click()')
-    job = finished(r, 300)
+    job = export_now(r, 300)
     return offered, job
 
 
@@ -79,9 +78,9 @@ def export_part(r):
     r.s.run(PART)
     shown = wait(lambda: value(r, 'Start of the part'), 5)
     dialog = r.s.run(DIALOG)
-    r.check('the dialog opens on Whole video; Part starts at the playhead and lasts 10 s, which the line under the title says',
+    r.check('the dialog opens on Whole video; Part starts at the playhead and lasts 10 s, which the size line in the footer says',
             whole == 'Whole video' and shown == '0:04.00' and value(r, 'End of the part') == '0:14.00'
-            and '10.0 s' in dialog and '00:10.00' in dialog, [whole, shown, value(r, 'End of the part'), dialog[:200]])
+            and '10.0 s video' in dialog, [whole, shown, value(r, 'End of the part'), dialog[:200]])
     srt, chapters = r.s.run(CHECKBOX, '.srt'), r.s.run(CHECKBOX, '.chapters.txt')
     r.check('with Part the .srt and chapters files are disabled with the reason',
             srt and chapters and srt['disabled'] and chapters['disabled'] and srt['title'] == chapters['title'] == WHOLE_ONLY,

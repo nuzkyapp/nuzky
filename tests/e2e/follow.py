@@ -98,8 +98,9 @@ def follow(r):
     r.shot('follow-picking')
     if r.check('the window goes to its smallest size', resize(r, 1024, 640)):
         time.sleep(1)
-        whole = r.s.run(f'const c = document.querySelector("{CHIP} span"); return c.scrollWidth <= c.clientWidth')
-        r.check('the chip says it whole in the smallest window', whole)
+        said = r.s.run(f'const s = [...document.querySelectorAll("{CHIP} > span")].filter((c) => c.getClientRects().length); '
+                       'return s.length === 1 && s[0].scrollWidth <= s[0].clientWidth && s[0].textContent')
+        r.check('the chip says it whole in the smallest window', said == 'Box what to follow', said)
         r.shot('follow-picking-1024')
         resize(r, 1440, 900)
         time.sleep(1)

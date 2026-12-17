@@ -156,8 +156,8 @@ def cover_follows_the_shader(r, clip):
       'from the + menu changes the preview with its bands across the rotated photo as shown, and a second one stacks '
       'under a line; a shader an agent saves shows in the open cover and its tile as the cover export draws it; the '
       'Plugins tab lists each plugin\'s effects; a broken shader leaves the clip drawn without it, says so plainly once '
-      'and hands the detail to the AI; the project opens and exports without the plugin, warning once, in the export '
-      'dialog or a toast')
+      'and hands the detail to the AI; the project opens and exports without the plugin, warning once in a toast, also '
+      'with the export dialog open')
 def plugin_effects(r):
     # Fix with AI and Make an effect put their text in the AI panel's field without running an agent.
     r.s.run("window.__nuzky.agent.setState({agent: 'antigravity'})")
@@ -307,25 +307,26 @@ def plugin_effects(r):
     look(r, 'missing')
 
     exported = "Exported without VHS: it isn't installed on this computer."
+    export(r, 'again.mp4')
+    time.sleep(1)
+    r.check('with the warning still open, the export adds no toast', not toasts(r, 'Exported without'), r.s.run(TOASTS))
+    r.s.run('window.__nuzky.store.setState({toasts: []})')
+
     options = {'resolution': 720, 'fps': 30, 'quality': 'small'}
     start = 'window.__nuzky.api.startExport(arguments[0], arguments[1], arguments[2], arguments[3])'
     started = r.s.call(start, str(r.work / 'in-dialog.mp4'), options, r.state()['epoch'], True)
     r.s.run('window.__nuzky.store.setState({exportJobId: arguments[0], exportOpen: true})', started.get('value'))
-    r.check('a toast says what the export was drawn without and why, also with the export dialog open',
+    r.check('once that warning is gone, a toast says what the export was drawn without and why, also with the export dialog open',
             wait(lambda: toasts(r, 'Exported without') == [{'kind': 'warning', 'text': exported, 'action': None}], 120), r.s.run(TOASTS))
     time.sleep(0.5)
     r.shot('export-dialog')
     r.s.run(CLICK, '[role=dialog]', 'Cancel')
     wait(lambda: not r.s.run("return !!document.querySelector('[role=dialog]')"), 5)
-
-    export(r, 'again.mp4')
-    time.sleep(1)
-    r.check('with the dialog closed and the warning still open, the export adds no toast', not toasts(r, 'Exported without'), r.s.run(TOASTS))
     r.s.run('window.__nuzky.store.setState({toasts: []})')
     out = export(r, 'without.mp4')
     job = r.state()['jobs'][-1]
     r.check('the export finishes and says it was drawn without VHS because it is not installed', out.exists() and job['message'] == exported, job)
-    r.check('once that warning is gone, a toast says it', wait(lambda: toasts(r, 'Exported without') == [{'kind': 'warning', 'text': exported, 'action': None}], 5),
+    r.check('with the dialog closed, a toast says it', wait(lambda: toasts(r, 'Exported without') == [{'kind': 'warning', 'text': exported, 'action': None}], 5),
             r.s.run(TOASTS))
     r.shot('exported')
     r.check('no error toast', not r.errors(), r.errors())

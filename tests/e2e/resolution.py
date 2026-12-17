@@ -11,6 +11,10 @@ from e2e.quality import chip, quality
 PROJECT = 'return window.__nuzky.store.getState().snap.project'
 RATIO = 'section[aria-label=Preview] button[data-ratio]'
 TEXTS = "return window.__nuzky.store.getState().snap.project.tracks.flatMap((t) => t.clips).filter((c) => c.content.type === 'text').map((c) => c.content.style)"
+TIMECODE_CUT = """const t = document.querySelector('section[aria-label=Preview] .bar > div:first-child > span.tabular');
+if (!t) return null;
+const box = t.getBoundingClientRect(), column = t.parentElement.getBoundingClientRect();
+return t.scrollWidth > t.clientWidth || box.left < column.left || box.right > column.right"""
 BORDER = "return window.__nuzky.store.getState().snap.project.tracks[0].clips[0].content.shape.borderWidth"
 
 
@@ -149,6 +153,6 @@ def resolution_captions(r):
         time.sleep(0.5)
         lines = r.s.run(f'return Math.round(document.querySelector("{RATIO}").getBoundingClientRect().height)')
         r.check(f'the Ratio button stays one line at {width}x{height}', lines <= 32, lines)
-        clipped = r.s.run("const t = document.querySelector('section[aria-label=Preview] span.tabular.truncate'); return t ? t.scrollWidth > t.clientWidth : null")
+        clipped = r.s.run(TIMECODE_CUT)
         r.check(f'the timecode is not cut short at {width}x{height}', clipped is False, clipped)
         r.shot(f'resolution-captions-{width}')

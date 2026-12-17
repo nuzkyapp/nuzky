@@ -25,7 +25,13 @@ return {ticks: svg ? [...svg.querySelectorAll('path')].map((p) => (p.getAttribut
         drops: [...(clip?.querySelectorAll('[data-beat-drop]') ?? [])].map((d) => d.innerText.trim()),
         box: box && [box.left, box.top, box.width, box.height], ticksTop: svg?.getBoundingClientRect().top, width: window.innerWidth};"""
 PROJECT = 'return window.__nuzky.store.getState().snap.project'
-TOOLS_BUTTON = """const b = document.querySelector('[data-tool=beat] button');
+TOOLS_BUTTON = """const row = document.querySelector('[data-tool=beat]');
+if (arguments[0] && row?.querySelector('[role=progressbar]')) {
+  const st = window.__nuzky.store.getState();
+  st.select([st.snap.project.tracks.filter((t) => t.kind === 'audio').flatMap((t) => t.clips)[0].id]);
+  return true;
+}
+const b = row?.querySelector('button[aria-label="Cut to beat"]');
 const ready = !!b && b.getAttribute('aria-disabled') !== 'true';
 if (ready) b.click();
 return ready;"""
@@ -93,10 +99,12 @@ def fit(r):
     time.sleep(0.5)
 
 
-def reveal(r):
-    """Tools from the rail, then its Cut to beat, which selects the song and shows its Beats section."""
+def reveal(r, finding=False):
+    """Tools from the rail, then its Cut to beat, which selects the song and shows its Beats section. Adding the song
+    selected it, so its Beats section may already be finding the beat, and the row shows that with Stop until Run comes
+    back. With `finding` the song is selected again then, to show the section while it finds the beat."""
     r.s.run("window.__nuzky.store.getState().select([]); if (!document.querySelector('[data-tool]')) document.querySelector('[data-tab=tools]').click()")
-    return wait(lambda: r.s.run(TOOLS_BUTTON), 10)
+    return wait(lambda: r.s.run(TOOLS_BUTTON, finding), 60)
 
 
 def in_view(r, selector):
@@ -278,7 +286,7 @@ def beat_cuts_states(r):
         r.add_clip(path.name)
     click = add_song(r, 'Click track.opus')
     r.check('the click track lies on a music track', click, r.state()['tracks'])
-    r.check('Cut to beat is offered', reveal(r))
+    r.check('Cut to beat is offered', reveal(r, finding=True))
     r.check('the section shows finding the beat with a bar', wait(lambda: finding(r), 10), beats(r))
     pill = lambda: r.s.run("return [...document.querySelectorAll('[role=status]')].map((s) => s.innerText.replace(/\\s+/g, ' ')).find((t) => t.includes('Finding the beat')) ?? null")
     r.check('the top bar lists the job', (p := pill()) and 'Finding the beat in Click track' in p, p)

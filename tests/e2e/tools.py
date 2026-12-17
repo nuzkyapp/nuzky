@@ -8,6 +8,8 @@ from e2e.layout import resize
 
 ST = 'window.__nuzky.store.getState()'
 ORDER = ['cleanup', 'captions', 'zooms', 'beat', 'reframe', 'recap']
+# The rows in their order on screen, as a list: the macOS bridge returns an object's keys sorted.
+IDS = "return [...document.querySelectorAll('ul[aria-label=Tools] > [data-tool]')].map((li) => li.dataset.tool)"
 ROWS = """return Object.fromEntries([...document.querySelectorAll('ul[aria-label=Tools] > [data-tool]')].map((li) => {
   const b = li.querySelector('button');
   return [li.dataset.tool, {state: li.querySelector('[data-tool-state]')?.textContent ?? null, running: !!li.querySelector('[role=progressbar]'),
@@ -34,7 +36,7 @@ def press_tool(r, tool):
 def open_tools(r):
     """The rail's Tools item, as a click."""
     r.s.run(f"{ST}.select([]); document.querySelector('[data-tab=tools]').click()")
-    return wait(lambda: list(rows(r)) == ORDER, 10)
+    return wait(lambda: r.s.run(IDS) == ORDER, 10)
 
 
 def lands(r, tab, attr):
@@ -46,7 +48,7 @@ def lands(r, tab, attr):
       'opens the place with the keyboard on it, under the AI lock only the ones that open a place work', before=link_models)
 def tools(r):
     r.s.run("window.__nuzky.speech.setState({model: 'small', language: 'en'})")
-    r.check('the rail opens Tools with its six tools in order', open_tools(r), rows(r))
+    r.check('the rail opens Tools with its six tools in order', open_tools(r), r.s.run(IDS))
     empty = rows(r)
     r.check('in an empty project each tool says why it waits',
             empty['cleanup']['state'] == 'Add a video with sound or a voice-over to the timeline first' and empty['cleanup']['disabled']
@@ -135,7 +137,8 @@ def tools(r):
     r.check('Suggest finds sentences and lands on Apply in Transcript', landed, r.s.run(FOCUSED))
     if r.s.run("return !!document.querySelector('[data-zoom-apply]')"):
         open_tools(r)
-        r.check('Tools keeps the marked sentences with Review', (row(r, 'zooms')['state'] or '').endswith(' marked') and row(r, 'zooms')['action'] == 'Review', row(r, 'zooms'))
+        kept = wait(lambda: (z := row(r, 'zooms')) and (z['state'] or '').endswith(' marked') and z['action'] == 'Review', 5)
+        r.check('Tools keeps the marked sentences with Review', kept, row(r, 'zooms'))
         press_tool(r, 'zooms')
         landed = lands(r, 'transcript', 'data-zoom-apply')
         r.check('Review opens Transcript on Apply', landed is True, landed)
