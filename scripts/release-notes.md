@@ -1,18 +1,12 @@
-The nineteenth alpha of Nuzky, a free, open-source video editor for your computer. It's early, so expect rough edges. Nuzky never changes or deletes your original videos.
+The twentieth alpha of Nuzky, a free, open-source video editor for your computer. It's early, so expect rough edges. Nuzky never changes or deletes your original videos.
 
 ## What's new
 
-- **What's new in the app.** After an update, a What's new button beside the version at the foot of the home screen's sidebar opens every version's notes, with the versions you got since you last ran Nuzky marked New. It stays until you open it once, and the updates menu, the Updated to Nuzky toast and Settings › General open it too. The notes come with the app, so they show offline.
-- **Overlay above the main track.** The empty lane above the main track has an Overlay button, so you can put a video or picture over the video without dragging it there. It lists Import media… and the project's videos and pictures, and the one you choose goes over the video at the playhead. Menus too tall for the window now scroll.
-- **Lighter AI edits.** Each request the agent sends carries about half the tokens: its tools take 42,000 tokens instead of 85,000. It also checks all the cuts with a few calls instead of one call per cut, so an edit makes fewer requests and your AI plan's limit lasts longer.
+- **Move a layer's clips together.** Select several clips on one track off the main track, with Shift-click, Cmd-click (Ctrl-click outside macOS) or a box, and drag one of them onto another track of their kind other than the main track: they all go there and keep the time between them. Dropped on the line between two tracks, above the tracks or, for sound, below them, they go on a new track, and when one of them would land on another clip, they all go onto a new track right above it. Alt+↑ and Alt+↓ move selected video or text clips a layer together. Selected captions on other tracks move by the same time, and the move is one undo step.
 
 ## Fixes
 
-- Exporting a clip with a Background or Eye contact downloads the missing person or face model as the export's first step, and the export dialog says so beforehand. Before, the export failed and Retry failed the same way.
-- On Windows, the Transitions tab no longer turns the window into "Something went wrong" when the playhead moves to another cut or another clip is selected.
-- The app's log no longer holds the names of your files and projects, so a problem report never sends them. Logs an older Nuzky wrote are kept aside, where no report reads them.
-- With Problems and usage on, an AI agent that cannot start sends why, and with AI conversations on, so does an answer that failed. Errors are saved at once, so the ones right before a crash still arrive, each with the version that recorded it.
-- The timeline's zoom slider fills from its left end again.
+- With Codex 0.178 in the AI panel, searching the web and making a picture work again. Before, each stopped the request with "Codex used a tool Nuzky did not give it (tool_call)".
 
 ## Not yet
 
@@ -40,4 +34,4 @@ Open an issue at https://github.com/nuzkyapp/nuzky/issues, or use Send feedback 
 
 ## Source
 
-Nuzky is GPL-3.0-or-later, and its source is the Source code archive below. The installers include FFmpeg, ONNX Runtime and other libraries. Their source, and what each installer was built from, is in [Third-party source for Nuzky v0.1.19-alpha](https://github.com/nuzkyapp/nuzky/releases/tag/third-party-source-0.1.19-alpha).
+Nuzky is GPL-3.0-or-later, and its source is the Source code archive below. The installers include FFmpeg, ONNX Runtime and other libraries. Their source, and what each installer was built from, is in [Third-party source for Nuzky v0.1.20-alpha](https://github.com/nuzkyapp/nuzky/releases/tag/third-party-source-0.1.20-alpha).
