@@ -41,8 +41,8 @@ function PersonSwitch({ label, checked, onChange }: { label: string; checked: bo
   const models = useCover((s) => s.models);
   const download = !checked && !!models && !models.downloaded && !models.unavailable;
   return (
-    <div className="flex min-h-6 items-center justify-between gap-2">
-      <span className="text-[13px] text-fg">{label}</span>
+    <div className="flex min-h-6 flex-wrap items-center justify-between gap-x-2 gap-y-1.5">
+      <span className="text-[13px] whitespace-nowrap text-fg">{label}</span>
       {download ? (
         <Button
           pill
