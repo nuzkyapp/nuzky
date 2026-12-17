@@ -8,7 +8,7 @@ import { showActionSheet } from '../../src/ActionSheet';
 import { aiReady, loadStatus, providerName, useAi } from '../../src/ai';
 import { VisionStopped, useVisionDownload } from '../../src/components/VisionDownload';
 import { call, message, openProject, useEngine } from '../../src/engine';
-import { cancelVisionDownload, choiceLabel, downloadVision, modelReady, refreshModels, refreshVision, useModels } from '../../src/models';
+import { cancelVisionDownload, choiceBytes, choiceLabel, downloadVision, modelReady, refreshModels, refreshVision, useModels } from '../../src/models';
 import { setSettings, useOnline, useSettings } from '../../src/settings';
 import { color, font } from '../../src/theme';
 import { Group, Row, ScreenTitle, megabytes } from '../../src/ui';
@@ -65,10 +65,7 @@ export default function Settings() {
 
   const installed = modelReady(speech, settings.speechModel, settings.exactTiming);
   const modelValue = installed
-    ? `${choiceLabel(settings.speechModel)} · ${megabytes(
-        (speech?.models.find((m) => m.id === settings.speechModel)?.bytes ?? 0) +
-          (settings.exactTiming ? (speech?.wordTiming.bytes ?? 0) : 0),
-      )}`
+    ? `${choiceLabel(settings.speechModel)} · ${megabytes(choiceBytes(speech, settings.speechModel, settings.exactTiming))}`
     : 'Not downloaded';
 
   const askFaces = () =>
