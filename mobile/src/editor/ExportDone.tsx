@@ -120,6 +120,7 @@ export function ExportDone({ result, title, cover, recap, onBack, onKeepEditing 
   }, [note]);
   const [box, setBox] = useState<{ width: number; height: number } | null>(null);
   const files = useRef<string[]>([]);
+  const picking = useRef(false);
   const current = made[tab];
   const done = current?.state === 'done' ? current : null;
   const tabs: Tab[] = ['video', ...(cover ? (['cover'] as const) : []), ...(recap ? (['recap'] as const) : [])];
@@ -165,11 +166,15 @@ export function ExportDone({ result, title, cover, recap, onBack, onKeepEditing 
   };
 
   const toFiles = async (file: Made) => {
+    if (picking.current) return;
+    picking.current = true;
     setNote(null);
     try {
       if (await saveToFiles(file)) setNote({ tab, text: 'Saved to Files', failed: false });
     } catch (e) {
       setNote({ tab, text: message(e), failed: true });
+    } finally {
+      picking.current = false;
     }
   };
 
