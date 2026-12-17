@@ -284,7 +284,7 @@ export function HeroDownload({ release, base = "" }: { release: Release; base?: 
               <span className="text-muted">For 64-bit Intel or AMD PCs</span>
             </Status>
             <Note>
-              The .deb is for Ubuntu 24.04 or newer, the AppImage for other distributions with glibc 2.39 or newer.
+              The .deb is for Ubuntu 24.04, the AppImage for newer Ubuntu and other distributions with glibc 2.39 or newer.
               <br />
               Also for {also("mac")} and {also("windows")}. {version}
             </Note>

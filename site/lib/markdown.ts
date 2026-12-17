@@ -232,8 +232,8 @@ ${latestJson} holds the latest version in its \`version\` field. The commands be
 | --- | --- |
 | macOS | \`${fileName.dmg("<version>")}\` |
 | Windows | \`${fileName.exe("<version>")}\` |
-| Linux, Ubuntu 24.04 and systems based on it | \`${fileName.deb("<version>")}\` |
-| Linux, other systems | \`${fileName.appimage("<version>")}\` |
+| Linux, Ubuntu 24.04 | \`${fileName.deb("<version>")}\` |
+| Linux, newer Ubuntu and other distributions | \`${fileName.appimage("<version>")}\` |
 
 ## 3. Install
 
@@ -280,7 +280,7 @@ Check: \`Get-ItemProperty HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\U
 
 Nuzky is already installed if \`command -v nuzky-app\` prints a path or \`~/Applications/Nuzky.AppImage\` exists.
 
-On Ubuntu or a distribution based on it (\`ID=ubuntu\`, or \`ubuntu\` in \`ID_LIKE\`, in /etc/os-release), download the .deb and let apt check, without installing anything, that this system has the libraries it needs. The .deb is built for Ubuntu 24.04, so newer Ubuntu releases may lack them:
+On Ubuntu 24.04 (\`ID=ubuntu\` and \`VERSION_ID="24.04"\` in /etc/os-release), download the .deb and let apt check, without installing anything, that this system has the libraries it needs:
 
 ${sh(["tmp=$(mktemp -d)", 'deb="$tmp/' + fileName.deb(shellVersion) + '"', `curl -fL -o "$deb" "${download("deb")}"`, 'apt-get install -s "$deb" > /dev/null && echo "$deb"'])}
 
@@ -288,7 +288,7 @@ If apt reports unmet dependencies, install the AppImage below instead. If it pri
 
 Check: \`dpkg-query -W nuzky\` prints the version.
 
-On any other distribution, install the AppImage, which needs no sudo. Keep the name Nuzky.AppImage without a version: Nuzky updates this file in place, and agents connected to Nuzky run it from this path.
+On newer Ubuntu releases and on any other distribution, install the AppImage, which needs no sudo. Keep the name Nuzky.AppImage without a version: Nuzky updates this file in place, and agents connected to Nuzky run it from this path.
 
 ${sh([
   "mkdir -p ~/Applications",
