@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { create } from "zustand";
-import { GAP, PANE_MIN, PREVIEW_MIN, RAIL } from "./layout";
+import { GAP, PANE_MIN, PREVIEW_MIN, RAIL, TOP_BAR } from "./layout";
 
 /** Where the AI panel sits: a full-height column at either edge, sharing the inspector's column, or floating. */
 export type DockMode = "right" | "left" | "inspector" | "float";
@@ -13,7 +13,6 @@ export const DOCK_MIN = 300;
 const DOCK_MAX = 640;
 const FLOAT_MIN_W = 300;
 const FLOAT_MIN_H = 320;
-const TOP_BAR = 48;
 /**
  * The editor beside a docked panel: the rail, a 300 px inspector, the narrowest preview, and the gaps; the library opens
  * over the preview. The cover editor, reels and the voiceover keep the library's pane beside the rail, so the editor needs

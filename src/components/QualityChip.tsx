@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { ChevronDown } from "lucide-react";
+import { TOP_CAPSULE } from "../lib/layout";
 import { canvasSize } from "../lib/presets";
 import { AI_EDITING, projectDuration, useAiLocked, useEditor } from "../lib/store";
 import { formatLength } from "../lib/time";
@@ -81,7 +82,7 @@ export function QualityChip() {
         disabledReason={AI_EDITING}
         // A click has a pointer position; Enter and Space have none.
         onClick={(e) => setOpen(open ? null : { keyboard: e.detail === 0 })}
-        className={`tabular ${open ? "bg-white/[.13]" : ""}`}
+        className={`tabular ${TOP_CAPSULE} ${open ? "bg-white/[.13]" : ""}`}
       >
         {name} {options.fps}
         <ChevronDown size={13} className="text-muted" />
@@ -94,7 +95,7 @@ export function QualityChip() {
           aria-label="Quality"
           // Keys stay here: Space or an arrow would otherwise play or move the playhead.
           onKeyDown={(e) => e.stopPropagation()}
-          className="overlay overlay-solid menu-in absolute right-0 top-10 z-50 flex w-[18rem] origin-top-right flex-col gap-2 rounded-xl p-3"
+          className="overlay overlay-solid menu-in absolute right-0 top-[42px] z-50 flex w-[18rem] origin-top-right flex-col gap-2 rounded-xl p-3"
         >
           <AiLock>
             <div className="flex items-baseline justify-between text-[12px] text-muted">

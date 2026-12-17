@@ -2,7 +2,7 @@ import { TrianglesCenterlineDashedHorizontal, TrianglesCenterlineDashedVertical,
 import { flipsOf, type FlipAxis } from "../../lib/flip";
 import { flipClips } from "../../lib/store";
 import type { Clip } from "../../lib/types";
-import { NumberInput, lockedProps, useLockReason } from "../ui";
+import { lockedProps, useLockReason } from "../ui";
 
 /** lucide's flip-horizontal-2 and flip-vertical-2 as the mockups draw them: the mirror line between two triangles. */
 const AXES: { axis: FlipAxis; label: string; Icon: LucideIcon }[] = [
@@ -37,24 +37,5 @@ export function FlipButtons({ clip }: { clip: Clip }) {
         );
       })}
     </>
-  );
-}
-
-/** A video's or image's rotation: its field without a slider, as the preview's handle turns it, then the flips. */
-export function RotationRow({ clip, rotation, onChange }: { clip: Clip; rotation: number; onChange: (v: number) => void }) {
-  const lock = useLockReason();
-  const turned = !lock && Math.round(rotation) !== 0;
-  return (
-    <div data-peek-row className="flex min-h-7 items-center gap-2" title={lock ?? undefined}>
-      <span className={`w-20 shrink-0 truncate text-[12px] leading-4 ${turned ? "text-fg" : "text-muted"}`}>Rotation</span>
-      <span className="relative flex shrink-0 items-center">
-        <NumberInput label="Rotation value" value={rotation} min={-180} max={180} step={1} format={(v) => String(Math.round(v))} onChange={onChange} className="w-16 pr-[18px]" />
-        <span aria-hidden className="pointer-events-none absolute right-1.5 text-[11px] text-muted">
-          °
-        </span>
-      </span>
-      <span className="min-w-0 flex-1" />
-      <FlipButtons clip={clip} />
-    </div>
   );
 }

@@ -9,7 +9,9 @@ import { useDock } from "./dock";
 import { languageName } from "./speech";
 import { formatTime } from "./time";
 import { useEditor } from "./store";
-import type { Snapshot } from "./types";
+import { graphicName } from "./graphics";
+import { shapeName } from "./shapes";
+import type { Clip, Project, Snapshot } from "./types";
 
 /**
  * An agent the panel can run: the user's own installed Claude Code, Codex, OpenCode or Gemini (Google's Antigravity CLI, `antigravity`), or ChatGPT
@@ -500,12 +502,21 @@ export function detach(path: string) {
   useAgent.setState((s) => ({ attachments: s.attachments.filter((a) => a.path !== path) }));
 }
 
+export function clipName(clip: Clip, project: Project): string {
+  const c = clip.content;
+  if (c.type === "media") return project.assets.find((a) => a.id === c.assetId)?.name ?? "Missing media";
+  if (c.type === "text") return c.text.trim().split("\n")[0].trim() || "Title";
+  return c.type === "shape" ? shapeName(c.kind) : c.type === "graphic" ? graphicName(c.scene) : "Adjustment layer";
+}
+
 function describeContext(c: PromptContext): string | null {
   if (c.style) return "Your style";
   const parts: string[] = c.thumbnail ? ["Make a thumbnail"] : [];
-  if (c.selection) parts.push(c.selection.length === 1 ? "1 clip" : `${c.selection.length} clips`);
-  if (c.playheadUs !== null) parts.push(`${c.frame ? "Frame" : "Playhead"} ${formatTime(c.playheadUs, false)}`);
-  return parts.length ? parts.join(" · ") : null;
+  const project = useEditor.getState().snap?.project;
+  const one = c.selection?.length === 1 && project ? project.tracks.flatMap((t) => t.clips).find((clip) => clip.id === c.selection![0]) : undefined;
+  if (c.selection) parts.push(one && project ? clipName(one, project) : c.selection.length === 1 ? "1 clip" : `${c.selection.length} clips`);
+  if (c.playheadUs !== null) parts.push(`${c.frame ? "Frame" : "Playhead"} ${formatTime(c.playheadUs)}`);
+  return parts.length ? parts.join("  ·  ") : null;
 }
 
 /** Why a message cannot be sent right now, or null; `thumbnail`: whether it asks for one. */

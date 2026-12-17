@@ -6,7 +6,7 @@ import json, os, shutil, subprocess, time
 
 import numpy as np
 
-from e2e.harness import CLI, FIXTURES, MODELS, Bridge, changed_share, export, flow, press, unfold, wait, webdriver
+from e2e.harness import CLI, FIXTURES, MODELS, Bridge, changed_share, export, flow, open_more, press, unfold, wait, webdriver
 
 SOURCE = FIXTURES / 'talking-head.mov'
 JOB = "return window.__nuzky.store.getState().jobs[arguments[0]] ?? null"
@@ -72,6 +72,7 @@ def eye_contact(r):
     path = next(a['path'] for a in r.s.run(ASSETS) if a['id'] == clip['assetId'])
 
     r.focus_clip(clip['id'])
+    open_more(r)
     folded = (f"return [...document.querySelectorAll('{SECTION} section button[aria-expanded=false]')]"
               ".find((b) => b.querySelector('h3')?.textContent === 'Eye contact')?.innerText.replace(/\\s+/g, ' ').trim() ?? null")
     r.check('Eye contact is folded in the Video tab and says Experimental and Off', wait(lambda: r.s.run(folded) == 'Eye contact Experimental Off', 10),

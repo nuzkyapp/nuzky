@@ -1,11 +1,11 @@
-import { Fragment, useEffect, useRef, type ComponentType, type KeyboardEvent } from "react";
+import { Fragment, useEffect, useRef, useState, type ComponentType, type KeyboardEvent } from "react";
 import { UserRound, X } from "lucide-react";
 import { initial, useAccount } from "../../lib/account";
 import { actionOf, chordsOf, useKeys } from "../../lib/keys";
 import { openPalette } from "../../lib/palette";
 import { PANES, PANE_TITLES, closeSettings, useSettings, type Pane } from "../../lib/settings";
 import { PANE_ICONS } from "../../lib/settingsIndex";
-import { IconButton, trapTab } from "../ui";
+import { trapTab } from "../ui";
 import { AccountPane } from "./AccountPane";
 import { AiPane } from "./AiPane";
 import { GeneralPane } from "./GeneralPane";
@@ -41,15 +41,12 @@ function AccountTab({ on }: { on: boolean }) {
   const signedIn = status?.state === "signedIn" ? status : null;
   return (
     <>
-      <span
-        aria-hidden="true"
-        className={`flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-full text-[13px] font-semibold ${signedIn ? "bg-white/[.14] text-fg" : "bg-white/[.1] text-muted"}`}
-      >
-        {signedIn ? initial(signedIn) : <UserRound size={16} className={on ? "text-accent" : undefined} />}
+      <span aria-hidden="true" className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[13px] font-semibold ${signedIn ? "bg-avatar text-white" : "bg-white/[.1] text-muted"}`}>
+        {signedIn ? initial(signedIn) : <UserRound size={15} className={on ? "text-fg" : undefined} />}
       </span>
-      <span className="flex min-w-0 flex-col" title={signedIn ? [signedIn.name, signedIn.email].filter(Boolean).join("\n") : undefined}>
-        <span className="truncate text-[13px] leading-4 font-medium">{signedIn ? (signedIn.name ?? signedIn.email) : "Sign in"}</span>
-        <span className="truncate text-[11px] leading-[14px] font-normal text-muted">{signedIn?.name ? signedIn.email : "Nuzky account"}</span>
+      <span className="flex min-w-0 flex-col gap-px" title={signedIn ? [signedIn.name, signedIn.email].filter(Boolean).join("\n") : undefined}>
+        <span className={`truncate text-[13px] leading-4 font-semibold ${on ? "text-fg" : "text-fg/[.87]"}`}>{signedIn ? "Account" : "Sign in"}</span>
+        <span className="truncate text-[11px] leading-[13px] font-normal text-muted">{signedIn ? signedIn.email : "Nuzky account"}</span>
       </span>
     </>
   );
@@ -63,6 +60,7 @@ function Dialog() {
   const dialog = useRef<HTMLDivElement>(null);
   const body = useRef<HTMLDivElement>(null);
   const Body = BODIES[pane];
+  const [keyed, setKeyed] = useState(false);
 
   useEffect(() => {
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -126,7 +124,7 @@ function Dialog() {
     <div
       data-scrim
       data-exit
-      className="scrim-in fixed inset-0 z-[100] flex items-center justify-center bg-black/55"
+      className="scrim-in fixed inset-0 z-[100] flex items-center justify-center bg-black/60"
       onPointerDown={(e) => {
         if (e.target !== e.currentTarget) return;
         e.preventDefault();
@@ -141,6 +139,7 @@ function Dialog() {
         data-settings
         tabIndex={-1}
         onKeyDown={(e) => {
+          setKeyed(true);
           // The editor's and the home screen's keys wait while Settings is open; F8 still reaches the toasts.
           if (e.key !== "F8") e.stopPropagation();
           const typing = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement;
@@ -153,9 +152,9 @@ function Dialog() {
             openPalette();
           } else trapTab(e);
         }}
-        className="dialog-in overlay overlay-solid flex h-[640px] max-h-[calc(100vh-48px)] w-[880px] max-w-[calc(100vw-48px)] overflow-hidden rounded-[20px] text-fg outline-none"
+        className="dialog-in relative mb-[clamp(0px,calc(100vh-648px),40px)] flex h-[600px] max-h-[calc(100vh-48px)] w-[880px] max-w-[calc(100vw-48px)] overflow-hidden rounded-[14px] bg-panel text-fg shadow-[0_1px_3px_rgb(0_0_0/.4),0_24px_64px_rgb(0_0_0/.5)] outline-none after:pointer-events-none after:absolute after:inset-0 after:rounded-[14px] after:border after:border-white/[.12] [&_:focus-visible]:outline-offset-0"
       >
-        <div className="flex w-[220px] shrink-0 flex-col border-r border-white/[.06] bg-black/[.12] p-3 pt-4">
+        <div className="flex w-[214px] shrink-0 flex-col border-r border-white/[.05] bg-well px-2 py-3.5">
           <div role="tablist" aria-orientation="vertical" aria-label="Settings" onKeyDown={railKeys} className="-mx-1 -my-1 flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-1 py-1">
             {PANES.map((id) => {
               const Icon = PANE_ICONS[id];
@@ -174,33 +173,39 @@ function Dialog() {
                       // WebKit leaves the keyboard where it was on a click, so the ring would stay on the pane before.
                       e.currentTarget.focus();
                     }}
-                    className={`flex shrink-0 items-center text-left text-[13px] transition-colors duration-[120ms] ease-out ${id === "account" ? "h-11 gap-2 rounded-[10px] px-2" : "h-8 gap-2.5 rounded-lg px-2.5"} ${on ? "bg-white/[.1] font-medium text-fg" : "text-fg hover:bg-white/[.05]"} ${id === "storage" ? "mt-3" : ""}`}
+                    className={`flex shrink-0 items-center gap-2.5 rounded-lg text-left text-[13px] transition-colors duration-[120ms] ease-out ${keyed ? "" : "focus-visible:outline-none"} ${id === "account" ? "h-11 px-2" : "h-8 px-2.5"} ${on ? "bg-white/[.1] font-semibold text-fg" : "font-medium text-fg/[.87] hover:bg-white/[.05]"}`}
                   >
                     {id === "account" ? (
                       <AccountTab on={on} />
                     ) : (
                       <>
-                        <Icon size={16} className={on ? "text-accent" : "text-muted"} />
+                        <Icon size={15} className={on ? "text-fg" : "text-fg/80"} />
                         {PANE_TITLES[id]}
                       </>
                     )}
                   </button>
-                  {id === "account" && <div aria-hidden="true" className="mx-2 my-1.5 h-px shrink-0 bg-white/[.06]" />}
+                  {id === "account" && <div aria-hidden="true" className="h-px shrink-0 bg-white/[.06]" />}
                 </Fragment>
               );
             })}
           </div>
         </div>
         <div role="tabpanel" id="settings-panel" aria-labelledby={`settings-tab-${pane}`} className="flex min-w-0 flex-1 flex-col">
-          <div className="flex items-center justify-between gap-3 px-6 pt-5 pb-4">
-            <h2 id="settings-title" className="text-[17px] font-semibold leading-[22px] tracking-[-0.025em]">
+          <div className="flex items-center justify-between gap-3 px-7 pt-5 pb-4">
+            <h2 id="settings-title" className="text-[20px] leading-6 font-semibold tracking-[-0.3px]">
               {PANE_TITLES[pane]}
             </h2>
-            <IconButton round label="Close" onClick={closeSettings} className="h-7 w-7 bg-white/[.07]">
-              <X size={15} />
-            </IconButton>
+            <button
+              type="button"
+              aria-label="Close"
+              title="Close (Esc)"
+              onClick={closeSettings}
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-white/[.05] text-muted transition-colors duration-[120ms] ease-out hover:bg-white/[.1] hover:text-fg"
+            >
+              <X size={14} />
+            </button>
           </div>
-          <div ref={body} tabIndex={-1} data-settings-body className="scroll-shown flex min-h-0 flex-1 flex-col overflow-y-auto pb-6 pl-6 pr-3.5 [scrollbar-gutter:stable] outline-none">
+          <div ref={body} tabIndex={-1} data-settings-body className="scroll-shown flex min-h-0 flex-1 flex-col overflow-y-auto pb-6 pl-7 pr-[18px] [scrollbar-gutter:stable] outline-none">
             <Body key={pane} />
           </div>
         </div>

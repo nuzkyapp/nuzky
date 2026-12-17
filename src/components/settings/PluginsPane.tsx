@@ -30,7 +30,7 @@ export function PluginsPane() {
   };
 
   return (
-    <div className="flex flex-col gap-6">
+    <div className="flex flex-col gap-4">
       <Group title="Run automatically" id="plugins-auto" note={runnable.length ? "Each runs on the whole project with the settings it last had." : undefined}>
         {runnable.length === 0 ? (
           <Item title="No plugins that run" detail="Add one in the Plugins tab of the editor's library, or ask your AI to make one." />
@@ -48,8 +48,8 @@ export function PluginsPane() {
             </thead>
             <tbody>
               {runnable.map((p) => (
-                <tr key={p.id} data-plugin={p.id} className="border-t border-white/[.06]">
-                  <td className="px-3.5 py-2.5 text-[13px] font-medium text-fg">{p.name}</td>
+                <tr key={p.id} data-plugin={p.id} className="border-t border-white/[.05]">
+                  <td className="px-3.5 py-2.5 text-[13px] font-semibold text-fg">{p.name}</td>
                   {TRIGGERS.map(([trigger, label]) => (
                     <td key={trigger} className="text-center">
                       <span className="inline-flex">

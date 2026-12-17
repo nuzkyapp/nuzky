@@ -24,7 +24,7 @@ for (const dir of arguments[1]) {{
     if (dir < 0 ? z >= 600 : z <= 4) break;
     const at = await frame();
     el.dispatchEvent(new WheelEvent('wheel', {{bubbles: true, cancelable: true, ctrlKey: true, deltaY: 100 * dir, deltaMode: 0,
-      clientX: r.left + 152 + arguments[0], clientY: r.top + 60}}));
+      clientX: r.left + 142 + arguments[0], clientY: r.top + 60}}));
     steps.push({{at, zoom: store.getState().zoom}});
   }}
 }}

@@ -2,13 +2,15 @@ import { useEffect, useRef, useState } from "react";
 import { create } from "zustand";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { Maximize, Minimize, Pause, Play, SkipBack, SkipForward } from "lucide-react";
+import { Maximize2, Minimize2, SkipBack, SkipForward } from "lucide-react";
 import { api } from "../../lib/api";
 import { useFrameStream } from "../../lib/frameStream";
 import { FROM_PREVIEW_WINDOW, actionOf, chordsOf, suppressSpaceRelease, useKeyLabels, type ActionId } from "../../lib/keys";
+import { TRANSPORT, TRANSPORT_ICON } from "../../lib/layout";
 import { formatTime } from "../../lib/time";
 import type { PreviewProject, Transport } from "../../lib/types";
 import { IconButton } from "../ui";
+import { PlayButton, TimeFace } from "./Transport";
 
 /** What the window shows, as the editor's engine reports it. The time changes with every frame, so only the timecode reads it. */
 const useWindow = create(() => ({
@@ -40,15 +42,7 @@ const followFrames = (t: number, playing: boolean, generation: number) => {
 function Timecode() {
   const now = formatTime(useWindow((s) => s.timeUs));
   const duration = useWindow((s) => s.project.durationUs);
-  return (
-    <span className="tabular truncate pl-3 text-[13px]">
-      <span className="text-[15px] font-semibold text-fg">
-        {now.slice(0, -3)}
-        <span className="font-medium text-muted">{now.slice(-3)}</span>
-      </span>
-      <span className="text-muted @max-[560px]:hidden"> / {formatTime(duration)}</span>
-    </span>
-  );
+  return <TimeFace now={now} length={formatTime(duration)} lengthClass="@max-[620px]:hidden" />;
 }
 
 /** The window's keys: its own full screen, closing it, and the editor's playback keys, which the editor runs. */
@@ -76,7 +70,7 @@ function useKeys() {
       if (action === "fullScreen") {
         if (!e.repeat) void toggleFull();
       } else if (action === "previewWindow") void api.closePreviewWindow();
-      else if (FROM_PREVIEW_WINDOW.has(action) && !(e.repeat && (action === "playPause" || action === "mute" || action === "playBackward" || action === "stop" || action === "playForward"))) send(action);
+      else if (FROM_PREVIEW_WINDOW.has(action) && !(e.repeat && (action === "playPause" || action === "mute" || action === "loop" || action === "slower" || action === "faster" || action === "playBackward" || action === "stop" || action === "playForward"))) send(action);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -132,7 +126,7 @@ export default function PreviewWindow() {
   const empty = durationUs === 0;
   return (
     <main className="@container fixed inset-0 flex flex-col bg-black" aria-label="Preview window">
-      <div ref={boxRef} className="relative mx-4 mt-3 min-h-0 flex-1 overflow-hidden">
+      <div ref={boxRef} className="relative mx-1 mt-1.5 min-h-0 flex-1 overflow-hidden">
         <div className="absolute inset-0 flex items-center justify-center">
           {/* Square corners and a hairline without a blurred shadow, as the editor's frame (DESIGN.md, Platform notes). */}
           <div className="relative overflow-hidden bg-black shadow-[0_0_0_1px_rgb(255_255_255/.07)]" style={{ width: fit.w, height: fit.h }} onDoubleClick={() => void toggleFull()}>
@@ -153,30 +147,21 @@ export default function PreviewWindow() {
           </div>
         </div>
       </div>
-      <div className="flex shrink-0 justify-center px-5 py-2.5">
-        <div className="bar grid h-11 w-full max-w-[620px] grid-cols-[1fr_auto_1fr] items-center gap-2 rounded-full px-1.5">
-          <Timecode />
-          <div className="flex items-center gap-2.5">
-            <IconButton round label={withKey("Go to start", "goStart")} onClick={() => send("goStart")} disabled={empty} className="@max-[440px]:hidden">
-              <SkipBack size={16} />
-            </IconButton>
-            <button
-              type="button"
-              aria-label={withKey(playing ? "Pause" : "Play", "playPause")}
-              title={withKey(playing ? "Pause" : "Play", "playPause")}
-              disabled={empty}
-              onClick={() => send("playPause")}
-              className="flex h-[38px] w-[38px] items-center justify-center rounded-full bg-fg text-black shadow-[0_1px_3px_rgb(0_0_0/.4)] transition-transform duration-[120ms] ease-out active:scale-95 disabled:cursor-not-allowed disabled:opacity-40"
-            >
-              {playing ? <Pause size={16} fill="currentColor" /> : <Play size={16} fill="currentColor" className="translate-x-px" />}
-            </button>
-            <IconButton round label={withKey("Go to end", "goEnd")} onClick={() => send("goEnd")} disabled={empty} className="@max-[440px]:hidden">
-              <SkipForward size={16} />
+      <div className="flex shrink-0 justify-center px-2 pt-[11px] pb-2.5">
+        <div data-transport className={TRANSPORT}>
+          <div className="flex min-w-0 items-center justify-between gap-2 pr-2">
+            <Timecode />
+            <IconButton round label={withKey("Go to start", "goStart")} onClick={() => send("goStart")} disabled={empty} className={`${TRANSPORT_ICON} @max-[540px]:hidden`}>
+              <SkipBack size={18} />
             </IconButton>
           </div>
-          <div className="flex items-center justify-end gap-1">
-            <IconButton round label={withKey(full ? "Exit full screen" : "Full screen", "fullScreen")} onClick={() => void toggleFull()}>
-              {full ? <Minimize size={16} /> : <Maximize size={16} />}
+          <PlayButton playing={playing} label={withKey(playing ? "Pause" : "Play", "playPause")} title={withKey(playing ? "Pause" : "Play", "playPause")} disabled={empty} onClick={() => send("playPause")} />
+          <div className="flex min-w-0 items-center justify-between gap-1.5 pr-2 pl-2.5">
+            <IconButton round label={withKey("Go to end", "goEnd")} onClick={() => send("goEnd")} disabled={empty} className={`${TRANSPORT_ICON} @max-[540px]:hidden`}>
+              <SkipForward size={18} />
+            </IconButton>
+            <IconButton round label={withKey(full ? "Exit full screen" : "Full screen", "fullScreen")} onClick={() => void toggleFull()} className={`${TRANSPORT_ICON} ml-auto`}>
+              {full ? <Minimize2 size={18} /> : <Maximize2 size={18} />}
             </IconButton>
           </div>
         </div>

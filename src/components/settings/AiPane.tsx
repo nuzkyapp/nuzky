@@ -13,13 +13,13 @@ export function AiPane() {
   const suggestions = useStyle((s) => s.view?.suggestions.length ?? 0);
   const pointer = useAgentCursor((s) => s.enabled);
   return (
-    <div className="flex flex-col gap-6">
+    <div className="flex flex-col gap-4">
       <section data-setting="chatgpt" aria-label="ChatGPT account" className="flex flex-col gap-2 rounded-[14px]">
-        <h3 className="text-[13px] font-semibold text-fg">ChatGPT account</h3>
+        <h3 className="text-[12px] font-semibold text-muted">ChatGPT account</h3>
         <ChatGptSection />
       </section>
       <section data-setting="agents" aria-label="Agents outside Nuzky" className="flex flex-col gap-2 rounded-[14px]">
-        <h3 className="text-[13px] font-semibold text-fg">Agents outside Nuzky</h3>
+        <h3 className="text-[12px] font-semibold text-muted">Agents outside Nuzky</h3>
         <AgentsSection />
       </section>
       <Group title="While an agent edits" id="agent-pointer">

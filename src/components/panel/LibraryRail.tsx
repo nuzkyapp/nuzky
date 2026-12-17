@@ -1,20 +1,20 @@
-import { Blend, Captions, Film, Music, Palette, Puzzle, ScrollText, Type, Wand } from "lucide-react";
-import type { Ref } from "react";
+import { Blend, Captions, Clapperboard, Music2, Palette, Puzzle, ScrollText, Type, WandSparkles } from "lucide-react";
+import { Fragment, type Ref } from "react";
 import { RAIL } from "../../lib/layout";
 import type { PanelTab } from "../../lib/store";
 import { SegThumb, tabIds, tabListKeys } from "../ui";
 
-// CapCut's order; Tools, one click on the whole video, after a gap.
-export const LIBRARY_TABS: { id: PanelTab; label: string; icon: typeof Film }[] = [
-  { id: "media", label: "Media", icon: Film },
-  { id: "audio", label: "Audio", icon: Music },
+// CapCut's order; Tools, one click on the whole video, under a hairline.
+export const LIBRARY_TABS: { id: PanelTab; label: string; icon: typeof Clapperboard }[] = [
+  { id: "media", label: "Media", icon: Clapperboard },
+  { id: "audio", label: "Audio", icon: Music2 },
   { id: "text", label: "Text", icon: Type },
   { id: "captions", label: "Captions", icon: Captions },
   { id: "transcript", label: "Transcript", icon: ScrollText },
   { id: "transitions", label: "Transitions", icon: Blend },
   { id: "filters", label: "Filters", icon: Palette },
   { id: "plugins", label: "Plugins", icon: Puzzle },
-  { id: "tools", label: "Tools", icon: Wand },
+  { id: "tools", label: "Tools", icon: WandSparkles },
 ];
 
 const IDS = LIBRARY_TABS.map((t) => t.id);
@@ -25,40 +25,42 @@ const IDS = LIBRARY_TABS.map((t) => t.id);
  */
 export function LibraryRail({ ref, value, folded, onChoose }: { ref: Ref<HTMLDivElement>; value: PanelTab | null; folded: boolean; onChoose: (id: PanelTab, keyboard: boolean) => void }) {
   return (
-    <div
-      ref={ref}
-      role="tablist"
-      aria-label="Library"
-      aria-orientation="vertical"
-      data-folded={folded || undefined}
-      onKeyDown={tabListKeys(IDS, value, (id) => onChoose(id, true), { vertical: true, follow: !folded })}
-      className="pane relative flex shrink-0 flex-col overflow-y-auto px-0.5 py-1"
-      style={{ width: RAIL }}
-    >
-      <SegThumb value={value} className="rounded-[10px] bg-white/[.11]" />
-      {LIBRARY_TABS.map((t) => {
-        const on = value === t.id;
-        return (
-          <button
-            key={t.id}
-            type="button"
-            role="tab"
-            id={tabIds("library", t.id).tab}
-            data-tab={t.id}
-            data-seg={t.id}
-            aria-selected={on}
-            aria-controls={on ? tabIds("library", t.id).panel : undefined}
-            tabIndex={(value ?? IDS[0]) === t.id ? 0 : -1}
-            onClick={(e) => onChoose(t.id, e.detail === 0)}
-            className={`relative flex min-h-[31px] flex-[0_1_48px] flex-col items-center justify-center gap-0.5 rounded-[10px] text-[11px] leading-[13px] font-medium tracking-[-0.02em] whitespace-nowrap transition-colors duration-[120ms] ease-out ${
-              t.id === "tools" ? "mt-1.5" : ""
-            } ${on ? "text-fg" : "text-fg/70 hover:text-fg"}`}
-          >
-            <t.icon size={16} className={`shrink-0 transition-colors duration-[120ms] ease-out ${on ? "text-accent" : ""}`} />
-            <span>{t.label}</span>
-          </button>
-        );
-      })}
+    <div ref={ref} className="pane shrink-0 overflow-hidden [container-type:size]" style={{ width: RAIL }}>
+      <div
+        role="tablist"
+        aria-label="Library"
+        aria-orientation="vertical"
+        data-folded={folded || undefined}
+        onKeyDown={tabListKeys(IDS, value, (id) => onChoose(id, true), { vertical: true, follow: !folded })}
+        className="relative flex h-full flex-col items-center gap-0.5 overflow-y-auto px-[3px] py-2 [@container(max-height:380px)]:gap-px [@container(max-height:380px)]:py-1"
+      >
+        <SegThumb value={value} className="rounded-[10px] bg-white/[.12]" />
+        {LIBRARY_TABS.map((t) => {
+          const on = value === t.id;
+          return (
+            <Fragment key={t.id}>
+              {t.id === "tools" && <span aria-hidden className="h-px w-7 shrink-0 bg-white/10" />}
+              <button
+                type="button"
+                role="tab"
+                id={tabIds("library", t.id).tab}
+                data-tab={t.id}
+                data-seg={t.id}
+                aria-selected={on}
+                aria-controls={on ? tabIds("library", t.id).panel : undefined}
+                tabIndex={(value ?? IDS[0]) === t.id ? 0 : -1}
+                onClick={(e) => onChoose(t.id, e.detail === 0)}
+                className={`group relative flex min-h-[31px] w-full flex-[0_1_47px] flex-col items-center justify-center gap-[5px] rounded-[10px] [@container(max-height:380px)]:gap-0.5 text-[11px] leading-[13px] font-medium tracking-[-0.045em] whitespace-nowrap transition-colors duration-[120ms] ease-out ${
+                  on ? "text-fg" : "text-muted hover:text-fg"
+                }`}
+              >
+                <t.icon size={18} className={`shrink-0 [@container(max-height:380px)]:size-4 transition-colors duration-[120ms] ease-out ${on ? "text-white" : "text-fg/80 group-hover:text-fg"}`} />
+                <span>{t.label}</span>
+              </button>
+            </Fragment>
+          );
+        })}
+      </div>
     </div>
   );
 }

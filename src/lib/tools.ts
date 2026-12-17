@@ -155,7 +155,7 @@ function captions(x: ToolInputs): ToolState {
   if (job?.kind === "captions") return { line: null, job: jobOf(job, "Making captions", "Stop making captions"), action: null };
   if (made.count > 0)
     return {
-      line: { text: `Done · ${count(made.count, "caption")}${made.style ? ` · ${made.style}` : ""}`, tone: "ok" },
+      line: { text: `Done · ${count(made.count, "line")}`, tone: "ok" },
       job: null,
       action: { label: "Open", name: "Open captions", title: "Open Captions", why: null, anytime: true, run: () => openPlace("captions") },
     };
@@ -237,7 +237,7 @@ function reframeTool(x: ToolInputs): ToolState {
   }
   if (models && !models.downloaded)
     return {
-      line: muted(`Needs the face model · ${models.sizeMb}\u00a0MB`),
+      line: muted("Needs the face model"),
       job: null,
       action: { label: "Download", name: "Download the face model", title: `Download the face model Reframe follows (${models.sizeMb} MB)`, why: null, anytime: true, run: () => void downloadFaceModel() },
     };
@@ -253,7 +253,7 @@ function recap(x: ToolInputs): ToolState {
   if (x.recap.error) return { line: { text: x.recap.error, tone: "danger" }, job: null, action: make };
   const cuts = x.recap.info?.cuts ?? 0;
   if (cuts === 0) return { line: muted("Nothing cut yet"), job: null, action: { ...make, why: "Cut something first" } };
-  return { line: muted(`${count(cuts, "cut")} to show`), job: null, action: make };
+  return { line: muted(`${count(cuts, "change")} to show`), job: null, action: make };
 }
 
 export const TOOL_STATE: Record<ToolId, (x: ToolInputs) => ToolState> = { cleanup, captions, zooms, beat, reframe: reframeTool, recap };
@@ -322,7 +322,7 @@ const tool = (id: ToolId, label: string, detail: string, icon: LucideIcon): Tool
 /** The one-click tools for the whole video, in the order the Tools panel lists them. */
 export const TOOLS: Tool[] = [
   tool("cleanup", "Clean up speech", "Retakes, long pauses and filler words.", AudioWaveform),
-  tool("captions", "Captions", "What is said, on screen in your caption style.", Captions),
+  tool("captions", "Captions", "Transcribed, in your caption style.", Captions),
   tool("zooms", "Suggest zooms", "Punch in where you make a point.", ZoomIn),
   tool("beat", "Cut to beat", "Cuts land on the beat of the song.", AudioLines),
   tool("reframe", "Reframe for vertical", "Keeps the face in frame at 9:16.", ScanFace),

@@ -1,7 +1,8 @@
 import { useState } from "react";
-import { AtSign, Bug, ClipboardCopy, FolderOpen, Lightbulb, Megaphone } from "lucide-react";
+import { AtSign, Bug, ClipboardCopy, FolderOpen, Lightbulb, MessageSquareHeart } from "lucide-react";
 import { api, errorText, type FeedbackKind } from "../lib/api";
 import { copyDiagnostics, openLogs, reportBug } from "../lib/diagnostics";
+import { TOP_ICON } from "../lib/layout";
 import { useEditor } from "../lib/store";
 import { IconButton, Menu, type MenuEntry } from "./ui";
 
@@ -27,7 +28,6 @@ export function FeedbackButton() {
   const [menu, setMenu] = useState<{ at: { x: number; y: number }; keyboard: boolean; back: HTMLElement } | null>(null);
   return (
     <>
-      {/* An icon in the top bar's capsule beside Edit from your phone, in the editor and on the home screen. */}
       <IconButton
         round
         label="Send feedback"
@@ -38,9 +38,9 @@ export function FeedbackButton() {
           const r = e.currentTarget.getBoundingClientRect();
           setMenu({ at: { x: r.left, y: r.bottom + 6 }, keyboard: e.detail === 0, back: e.currentTarget });
         }}
-        className={menu ? "bg-white/[.13]" : ""}
+        className={`${TOP_ICON} ${menu ? "bg-white/[.13] text-fg!" : ""}`}
       >
-        <Megaphone size={16} />
+        <MessageSquareHeart size={17} />
       </IconButton>
       {menu && (
         <Menu

@@ -22,9 +22,9 @@ const EDGE_CORNERS: { edge: Edge; from: number; to: number }[] = [
   { edge: "left", from: 3, to: 0 },
 ];
 
-const HANDLE = 10;
+const HANDLE = 9;
 const CROP_BAR = 18;
-const ROTATE_GAP = 26;
+const ROTATE_GAP = 24;
 const SNAP_SCREEN_PX = 6;
 /** A line or an arrow thinner than this on screen still catches a click this wide. */
 const MIN_HIT = 20;
@@ -636,8 +636,8 @@ export function LayerBox({ width, height, bleed, source }: { width: number; heig
                 )}
               </>
             )}
-            <polygon points={screen.map((p) => p.join(",")).join(" ")} fill="none" stroke="var(--color-fg)" strokeWidth={1.5} />
-            <line x1={top[0]} y1={top[1]} x2={up[0]} y2={up[1]} stroke="var(--color-fg)" strokeWidth={1.5} />
+            <polygon points={screen.map((p) => p.join(",")).join(" ")} fill="none" stroke="var(--color-fg)" strokeOpacity={0.9} strokeWidth={1} />
+            <line x1={top[0]} y1={top[1]} x2={up[0]} y2={up[1]} stroke="var(--color-fg)" strokeOpacity={0.72} strokeWidth={1} />
           </svg>
           {/* Over the box's outline, which would hide a guide on the frame's edge. */}
           {live?.guides.x.map((x) => <div key={`x${x}`} data-guide="x" className={`${guide} inset-y-0 w-px`} style={{ left: Math.min(width - 1, Math.max(0, x * k - 0.5)) }} />)}
@@ -648,7 +648,7 @@ export function LayerBox({ width, height, bleed, source }: { width: number; heig
               role="presentation"
               data-handle="scale"
               onPointerDown={onHandle("scale", selected)}
-              className="absolute rounded-[2px] border border-black/60 bg-fg"
+              className="absolute rounded-[2px] border border-black/[.67] bg-fg"
               style={{ left: x - HANDLE / 2, top: y - HANDLE / 2, width: HANDLE, height: HANDLE, cursor: i % 2 === 0 ? "nwse-resize" : "nesw-resize" }}
             />
           ))}
@@ -684,7 +684,7 @@ export function LayerBox({ width, height, bleed, source }: { width: number; heig
             data-handle="rotate"
             onPointerDown={onHandle("rotate", selected)}
             className="absolute rounded-full border border-black/60 bg-fg"
-            style={{ left: up[0] - 6, top: up[1] - 6, width: 12, height: 12, cursor: "grab" }}
+            style={{ left: up[0] - 5.5, top: up[1] - 5.5, width: 11, height: 11, cursor: "grab" }}
           />}
         </>
       )}

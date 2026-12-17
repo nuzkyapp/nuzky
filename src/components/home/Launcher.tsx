@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { ChevronRight, CornerDownLeft, FolderOpen, LayoutGrid, Loader2, Lock, Search, Sparkles, TriangleAlert, Upload, X } from "lucide-react";
+import { ChevronRight, FolderOpen, LayoutGrid, Loader2, Lock, Search, Sparkles, TriangleAlert, Upload, X } from "lucide-react";
 import {
   blocked,
   fold,
@@ -28,13 +28,13 @@ import { Poster } from "./Poster";
 import { SwitchChoice } from "./SwitchConfirm";
 import { actionOf, chordsOf, keysOf, useKeys } from "../../lib/keys";
 import { SECTIONS, findCommands, paletteCommands, type Command, type Section } from "../../lib/commands";
-import { Keycap } from "../settings/KeysPane";
 import { PANE_ICONS, findSettings, type SettingFound } from "../../lib/settingsIndex";
 import { PANE_TITLES, openSettings } from "../../lib/settings";
 import { agentName, anyAgent, askAgent, loadAgents, sendBlocked, useAgent } from "../../lib/agent";
 import { usePalette } from "../../lib/palette";
 import { shapeName } from "../../lib/shapes";
 import { graphicName } from "../../lib/graphics";
+import { AgentMark } from "../ai/AgentMark";
 
 const RECENT = 5;
 const FOUND = 6;
@@ -55,7 +55,7 @@ type Group = { title: string; options: Option[]; /** The group's name for screen
 
 function Thumb({ p }: { p: LibraryProject }) {
   return (
-    <span className="relative h-7 w-7 shrink-0 overflow-hidden rounded-[7px] bg-stage outline outline-1 -outline-offset-1 outline-white/[.06]">
+    <span className="relative size-[26px] shrink-0 overflow-hidden rounded-[7px] bg-stage outline outline-1 -outline-offset-1 outline-white/[.06]">
       <Poster p={p} box={1} compact />
     </span>
   );
@@ -63,7 +63,16 @@ function Thumb({ p }: { p: LibraryProject }) {
 
 /** An icon in its small square, as every row of the palette leads with. */
 function Tile({ children, accent = false }: { children: ReactNode; accent?: boolean }) {
-  return <span className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px] ${accent ? "bg-accent/[.16] text-accent" : "bg-white/[.07] text-fg/85"}`}>{children}</span>;
+  return <span className={`flex size-[26px] shrink-0 items-center justify-center rounded-[7px] ${accent ? "bg-accent/[.16] text-accent" : "bg-white/[.05] text-fg/[.94]"}`}>{children}</span>;
+}
+
+const MAC = navigator.userAgent.includes("Mac");
+const GLYPHS: Record<string, string> = MAC ? { Ctrl: "⌘", Alt: "⌥", Shift: "⇧", Enter: "↵" } : { Enter: "↵" };
+
+function Key({ chord }: { chord: string }) {
+  const parts = chord.split(/\+(?!$)/);
+  const text = parts.map((p) => GLYPHS[p] ?? (p === "Esc" ? "esc" : p === "-" ? "\u2212" : p === "=" && parts.length > 1 ? "+" : p)).join(" ");
+  return <kbd className={`flex h-[22px] shrink-0 items-center rounded-md bg-white/[.07] px-[7px] font-sans text-[11px] font-medium ${text === "esc" ? "text-muted" : "text-fg/80"}`}>{text}</kbd>;
 }
 
 /** What a row says about a project: where it is and its shape, or why it cannot open. */
@@ -92,20 +101,20 @@ function detail(p: LibraryProject, collection: string | undefined): ReactNode {
 function Row({ active, icon, title, sub, end, off, nudged }: { active: boolean; icon: ReactNode; title: ReactNode; sub?: ReactNode; end?: ReactNode; off?: boolean; nudged?: boolean }) {
   const dim = off ? "opacity-60" : "";
   return (
-    <div className={`flex h-10 items-center gap-3 rounded-[10px] px-2 ${active ? "bg-white/[.08]" : ""}`}>
+    <div className={`flex h-10 items-center gap-3 rounded-lg px-2.5 ${active ? "bg-white/[.08]" : ""}`}>
       <span className={`flex shrink-0 ${dim}`}>{icon}</span>
-      <div className="flex min-w-0 flex-1 items-center gap-2.5">
+      <div className="flex min-w-0 flex-1 items-center gap-3">
         <span className={`max-w-[65%] shrink-0 truncate text-[14px] font-medium text-fg ${dim}`}>{title}</span>
         {sub && (
-          <span className={`min-w-0 truncate text-[13px] transition-colors duration-300 ease-out ${nudged ? "text-fg" : "text-muted"}`} data-nudged={nudged || undefined}>
+          <span className={`min-w-0 truncate text-[13px] transition-colors duration-300 ease-out ${nudged ? "text-fg" : "text-tertiary"}`} data-nudged={nudged || undefined}>
             {sub}
           </span>
         )}
       </div>
-      {end && <div className={`flex shrink-0 items-center gap-0.5 text-[12px] text-muted ${dim}`}>{end}</div>}
+      {end && <div className={`flex shrink-0 items-center gap-0.5 text-[12px] text-tertiary ${dim}`}>{end}</div>}
       {active && !off && (
-        <span aria-hidden className="flex h-[22px] w-6 shrink-0 items-center justify-center rounded-[5px] bg-white/[.08] text-fg/90">
-          <CornerDownLeft size={12} />
+        <span aria-hidden className="flex">
+          <Key chord="Enter" />
         </span>
       )}
     </div>
@@ -201,7 +210,7 @@ export function Launcher() {
         active={on}
         icon={
           <Tile>
-            <LayoutGrid size={15} />
+            <LayoutGrid size={14} />
           </Tile>
         }
         title={label}
@@ -265,12 +274,12 @@ export function Launcher() {
           active={on}
           icon={
             <Tile>
-              <command.icon size={15} />
+              <command.icon size={14} />
             </Tile>
           }
           title={command.label}
           sub={why ?? command.detail}
-          end={key ? <Keycap chord={key} changed={false} or={false} /> : undefined}
+          end={key ? <Key chord={key} /> : undefined}
           off={!!why}
           nudged={nudged === id}
         />
@@ -297,12 +306,12 @@ export function Launcher() {
           active={on}
           icon={
             <Tile>
-              <Icon size={15} />
+              <Icon size={14} />
             </Tile>
           }
           title={r.label}
           sub={`Settings › ${PANE_TITLES[r.pane]}`}
-          end={r.keys?.[0] ? <Keycap chord={r.keys[0]} changed={false} or={false} /> : undefined}
+          end={r.keys?.[0] ? <Key chord={r.keys[0]} /> : undefined}
         />
       ),
     };
@@ -310,7 +319,8 @@ export function Launcher() {
   const keysAsked = /\b(keys?|shortcuts?|hotkeys?|zkratk|klaves)/.test(fold(query));
   const settings = searching ? findSettings(query).filter((r) => keysAsked || !r.target.startsWith("key:")).slice(0, SETTINGS_SHOWN) : [];
 
-  const name = anyAgent() ? agentName(agent) : "AI";
+  const named = anyAgent();
+  const name = named ? agentName(agent).replace(/ Code$/, "") : "AI";
   const askWhy = snap ? null : "Open a project first.";
   const askOption: Option = {
     id: "ask",
@@ -321,13 +331,17 @@ export function Launcher() {
       <Row
         active={on}
         icon={
-          <Tile accent>
-            <Sparkles size={15} />
-          </Tile>
+          named ? (
+            <AgentMark agent={agent} size={20} />
+          ) : (
+            <Tile accent>
+              <Sparkles size={14} />
+            </Tile>
+          )
         }
         title={`Ask ${name}: “${query.trim()}”`}
-        sub={askWhy ?? (snap && anyAgent() ? sendBlocked() : null) ?? undefined}
-        end={<Keycap chord="Ctrl+Enter" changed={false} or={false} />}
+        sub={askWhy ?? (snap && named ? sendBlocked() : null) ?? undefined}
+        end={<Key chord="Ctrl+Enter" />}
         off={!!askWhy}
         nudged={nudged === "ask"}
       />
@@ -427,17 +441,35 @@ export function Launcher() {
   };
 
   let index = 0;
+  const option = (option: Option, i: number) => (
+    <div
+      key={option.id}
+      id={`launcher-option-${i}`}
+      data-option={i}
+      role="option"
+      // While the question about an AI run is open, Enter answers it, so no row looks chosen.
+      aria-selected={i === at && !pending}
+      aria-disabled={option.disabled ? true : undefined}
+      title={(!option.saysWhy && option.disabled) || undefined}
+      onPointerMove={() => i !== at && setActive(i)}
+      onClick={() => choose(option)}
+      className={option.disabled && !option.saysWhy ? "opacity-60" : ""}
+    >
+      {option.node(i === at && !pending)}
+    </div>
+  );
+  const ask = groups.find((g) => g.label === "Ask");
   return (
     <div data-exit className="fixed inset-0 z-[80]" onKeyDown={onKeyDown}>
-      <div className="scrim-in absolute inset-0 bg-black/55" onPointerDown={close} />
+      <div className="scrim-in absolute inset-0 bg-black/50" onPointerDown={close} />
       <div className="pointer-events-none absolute inset-x-0 top-[min(120px,14vh)] flex justify-center px-6">
         <div
           role="dialog"
           aria-modal
           aria-label="Projects"
-          className="dialog-in overlay overlay-thick pointer-events-auto flex max-h-[calc(100vh-min(120px,14vh)-24px)] w-[640px] max-w-full flex-col overflow-hidden rounded-[18px]"
+          className="dialog-in overlay overlay-thick pointer-events-auto flex max-h-[calc(100vh-min(120px,14vh)-24px)] w-[640px] max-w-full flex-col overflow-hidden rounded-[14px] bg-[#1a1a1d] shadow-[inset_0_1px_0_rgb(255_255_255/.08),inset_0_0_0_1px_rgb(255_255_255/.12),0_1px_3px_rgb(0_0_0/.35),0_24px_56px_rgb(0_0_0/.55)]"
         >
-          <label className="flex h-[54px] shrink-0 items-center gap-3 border-b border-white/[.08] pr-3 pl-4">
+          <label className="flex h-14 shrink-0 items-center gap-3 border-b border-white/[.07] px-[18px]">
             <Search size={18} className="shrink-0 text-muted" />
             <input
               ref={input}
@@ -450,7 +482,7 @@ export function Launcher() {
               value={query}
               disabled={!!pending}
               onChange={(e) => setQuery(e.target.value)}
-              className="min-w-0 flex-1 bg-transparent text-[17px] text-fg outline-none placeholder:text-muted disabled:opacity-60"
+              className="min-w-0 flex-1 bg-transparent text-[17px] text-fg caret-accent outline-none placeholder:text-muted disabled:opacity-60"
             />
             {query && (
               <button type="button" aria-label="Clear search" title="Clear search" onClick={() => (setQuery(""), input.current?.focus())} className="flex h-6 w-6 items-center justify-center rounded-full text-muted hover:bg-white/[.08] hover:text-fg">
@@ -458,55 +490,40 @@ export function Launcher() {
               </button>
             )}
             <span aria-hidden className="flex shrink-0">
-              <Keycap chord="Esc" changed={false} or={false} />
+              <Key chord="Esc" />
             </span>
           </label>
-          <div ref={list} id="launcher-list" role="listbox" aria-label="Projects" className="min-h-0 flex-1 overflow-y-auto p-2">
-            {groups.map((group) => (
-              <div
-                key={group.label ?? group.title}
-                role="group"
-                aria-label={group.label ?? group.title}
-                className={group.label === "Ask" ? "mt-1 border-t border-white/[.08] pt-2" : "pb-1"}
-              >
-                {group.title && (group.options.length > 0 || searching) && (
-                  <div className="flex items-center gap-2 truncate px-2 pt-2 pb-1 text-[12px] font-semibold text-muted">
-                    {group.title}
-                    {group.title === "Said in your videos" && said.searching && <Loader2 size={12} className="animate-spin" aria-label="Searching" />}
-                  </div>
-                )}
-                {group.options.map((option) => {
-                  const i = index++;
-                  return (
-                    <div
-                      key={option.id}
-                      id={`launcher-option-${i}`}
-                      data-option={i}
-                      role="option"
-                      // While the question about an AI run is open, Enter answers it, so no row looks chosen.
-                      aria-selected={i === at && !pending}
-                      aria-disabled={option.disabled ? true : undefined}
-                      title={(!option.saysWhy && option.disabled) || undefined}
-                      onPointerMove={() => i !== at && setActive(i)}
-                      onClick={() => choose(option)}
-                      className={option.disabled && !option.saysWhy ? "opacity-60" : ""}
-                    >
-                      {option.node(i === at && !pending)}
-                    </div>
-                  );
-                })}
-                {searching && group.title === "Projects" && group.options.length === 0 && <div className="px-2 py-1.5 text-[13px] text-muted">No project names match.</div>}
-                {searching && group.title === "Said in your videos" && (
-                  <div className="px-2">
-                    {fold(query).replace(/\s+/g, "").length < 2 ? (
-                      <p className="py-1 text-[13px] text-muted">Type a little more to search what was said.</p>
-                    ) : (
-                      <SpeechNote query={query} said={said} hits={hits.length} projects={projects ?? []} inScope={() => true} />
+          <div id="launcher-list" role="listbox" aria-label="Projects" className="flex min-h-0 flex-1 flex-col">
+            <div ref={list} className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-2 pt-1.5 pb-2">
+              {groups
+                .filter((group) => group !== ask)
+                .map((group) => (
+                  <div key={group.label ?? group.title} role="group" aria-label={group.label ?? group.title} className="flex flex-col gap-0.5">
+                    {group.title && (group.options.length > 0 || searching) && (
+                      <div className="flex items-center gap-2 truncate px-2.5 pt-2.5 pb-1 text-[12px] font-semibold text-tertiary">
+                        {group.title}
+                        {group.title === "Said in your videos" && said.searching && <Loader2 size={12} className="animate-spin" aria-label="Searching" />}
+                      </div>
+                    )}
+                    {group.options.map((o) => option(o, index++))}
+                    {searching && group.title === "Projects" && group.options.length === 0 && <div className="px-2.5 py-1.5 text-[13px] text-muted">No project names match.</div>}
+                    {searching && group.title === "Said in your videos" && (
+                      <div className="px-2.5">
+                        {fold(query).replace(/\s+/g, "").length < 2 ? (
+                          <p className="py-1 text-[13px] text-muted">Type a little more to search what was said.</p>
+                        ) : (
+                          <SpeechNote query={query} said={said} hits={hits.length} projects={projects ?? []} inScope={() => true} />
+                        )}
+                      </div>
                     )}
                   </div>
-                )}
+                ))}
+            </div>
+            {ask && (
+              <div role="group" aria-label="Ask" className="shrink-0 border-t border-white/[.07] p-1 px-2">
+                {ask.options.map((o) => option(o, index++))}
               </div>
-            ))}
+            )}
           </div>
           {pending ? (
             <div className="m-2 mt-0 shrink-0 rounded-[14px] bg-white/[.05] p-4 outline outline-1 -outline-offset-1 outline-white/[.08]">
@@ -514,7 +531,7 @@ export function Launcher() {
             </div>
           ) : (
             !searching && (
-              <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-t border-white/[.08] px-3 py-2.5">
+              <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-t border-white/[.07] px-3 py-2.5">
                 <Button variant="ghost" pill onClick={() => void pickVideosForNewProject()} className="h-7 px-2.5 text-[12px]">
                   <Upload size={13} /> From videos…
                 </Button>
