@@ -121,6 +121,7 @@ export function Timeline({ project, thumbs, bottomInset, compact, missing, onMis
   const dragging = useRef(false);
   const rows = useRef(new Map<string, LayoutRectangle>());
   const selection = useEditor((s) => s.selection);
+  const captionsPanel = useEditor((s) => s.panel === 'captions');
   const [trimming, setTrimming] = useState(false);
   const moving = useMove((s) => !!s.move);
   const durationUs = projectDuration(project);
@@ -258,13 +259,16 @@ export function Timeline({ project, thumbs, bottomInset, compact, missing, onMis
    */
   const place = () => {
     const main = rows.current.get(MAIN_TRACK);
-    const chosen = useEditor.getState().selection?.trackId;
+    const { selection, panel } = useEditor.getState();
+    const captions = panel === 'captions' ? live.current.tracks.find((t) => isCaptionTrack(t) && t.clips.length > 0) : undefined;
+    const chosen = selection?.trackId ?? captions?.id;
     const row = chosen ? rows.current.get(chosen) : undefined;
     if (!visible.current) return;
     if (row) return reveal(row, main);
     if (!main || centeredFor.current === layout) return;
     centeredFor.current = layout;
-    lanes.current?.scrollTo({ y: Math.max(0, main.y + main.height / 2 - room() / 2), animated: false });
+    const fits = main.y + main.height - laneGap + REVEAL_MARGIN <= room();
+    lanes.current?.scrollTo({ y: fits ? 0 : Math.max(0, main.y + main.height / 2 - room() / 2), animated: false });
   };
   const reveal = (row: LayoutRectangle, main?: LayoutRectangle) => {
     const [top, space] = [scrolled.current, room()];
@@ -276,11 +280,12 @@ export function Timeline({ project, thumbs, bottomInset, compact, missing, onMis
       const [lo, hi] = [Math.min(from, span(main)[0]), Math.max(to, span(main)[1])];
       if (hi - lo <= space) y = Math.min(lo, Math.max(hi - space, top));
     }
+    if (Math.max(to, main ? span(main)[1] : 0) <= space) y = 0;
     scrolled.current = Math.max(0, y);
     lanes.current?.scrollTo({ y: scrolled.current, animated: true });
   };
   const placeNow = useEffectEvent(place);
-  useEffect(() => placeNow(), [selection?.trackId, selection?.clipId, bottomInset]);
+  useEffect(() => placeNow(), [selection?.trackId, selection?.clipId, bottomInset, captionsPanel]);
 
   const scrub = (offset: number) => onSeek(Math.round((Math.max(0, offset) / PX_PER_SECOND) * 1e6));
 
@@ -643,7 +648,7 @@ function ClipView({
   const speed = clip.content.type === 'media' ? clip.content.speed : 1;
   const pitch = Math.max(16, Math.round(HEIGHT.video * (project.canvas.width / project.canvas.height)));
   const tiles = Math.max(1, Math.ceil(w / pitch));
-  const totalUs = Math.max(1, projectDuration(project));
+  const totalUs = Math.max(1, ...mainClips(project).map((c) => c.startUs + c.durationUs));
   const thumbAt = (i: number) => {
     const tUs = clip.startUs + ((i * pitch + pitch / 2) / PX_PER_SECOND) * 1e6;
     return thumbs[Math.max(0, Math.min(thumbs.length - 1, Math.floor((tUs / totalUs) * thumbs.length)))];

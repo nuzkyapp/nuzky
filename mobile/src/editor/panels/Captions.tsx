@@ -66,6 +66,7 @@ const HIGHLIGHTS = ['#ffffff', '#ffd60a', '#30d158', '#ff6482', '#64d2ff'];
 
 const SAMPLE = 'the takeoff';
 const TILE_GAP = 8;
+const NEAR = 120;
 
 function ordered(presets: CaptionPreset[]) {
   const first = FIRST.flatMap(([name, label]) => presets.filter((p) => p.name === name).map((p) => ({ preset: p, label })));
@@ -475,9 +476,19 @@ function useFrame(project: Project) {
   return frame;
 }
 
+const rgb = (hex: string) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+
+/** The dot a highlight colour is, or is close to, as the presets' yellow is to the dots'. */
+function nearest(hex: string) {
+  const [r, g, b] = rgb(hex.toLowerCase());
+  const off = (dot: string) => rgb(dot).reduce((sum, v, i) => sum + Math.abs(v - [r, g, b][i]), 0);
+  const best = HIGHLIGHTS.reduce((a, c) => (off(c) < off(a) ? c : a));
+  return off(best) <= NEAR ? best : null;
+}
+
 /** The spoken word's colour as a row of dots; the chosen one in a white ring, and tapping it again turns the highlight off. */
 function Highlight({ value, onPick }: { value: string | null; onPick: (color: string | null) => void }) {
-  const current = value?.toLowerCase() ?? null;
+  const current = value ? nearest(value) : null;
   return (
     <View style={styles.highlight}>
       <Text style={styles.highlightLabel}>Highlight</Text>
