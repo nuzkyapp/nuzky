@@ -6,7 +6,7 @@ import { getPersonModel } from '../../models';
 import { useOnline } from '../../settings';
 import { color, font } from '../../theme';
 import type { Clip, Project } from '../../types';
-import { ChipRow, LABEL, PanelTabs, SliderRow } from '../parts';
+import { ChipRow, PanelTabs, SliderRow } from '../parts';
 import { MAIN_TRACK, select, useLock } from '../state';
 import type { Item, ItemTool } from '../tools';
 import { ToolPanel } from '../ToolPanel';
@@ -347,7 +347,7 @@ export const OVERLAY_ACTIONS: ItemTool[] = [
 
 const styles = StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'center', gap: 12 },
-  label: { width: LABEL, marginLeft: 2, color: color.fg, fontFamily: font.regular, fontSize: 14 },
+  label: { width: 88, marginLeft: 2, color: color.fg, fontFamily: font.regular, fontSize: 14 },
   shape: {
     flex: 1,
     height: 40,

@@ -344,7 +344,7 @@ export function KeyboardRoom() {
 
 const EDGE = 16;
 const ITEM_GAP = 8;
-export const LABEL = 88;
+const LABEL = 88;
 
 /** Dark enough that the timeline lanes under a panel do not show through it. */
 const PANEL_TINT = '#222226d9';
