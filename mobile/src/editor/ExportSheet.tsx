@@ -6,6 +6,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Glass } from '../Glass';
 import type { Job, Project } from '../types';
 import type { Target } from './ExportDone';
+import { QUALITIES, useExportEstimate, type Quality } from './exportQuality';
 import { color, font, gallery, liquidGlass, time } from '../theme';
 
 export const RESOLUTIONS = [
@@ -21,11 +22,13 @@ type Props = {
   thumb?: string;
   side: number;
   fps: number;
+  quality: Quality;
   job: Job | null;
   saving: boolean;
   bottom: number;
   onSide: (side: number) => void;
   onFps: (fps: number) => void;
+  onQuality: (quality: Quality) => void;
   onExport: (post?: Target) => void;
   onCancel: () => void;
   onClose: () => void;
@@ -47,15 +50,14 @@ export function format(project: Project): string {
 export function ExportSheet(p: Props) {
   const window = useWindowDimensions();
   const insets = useSafeAreaInsets();
-  const [w, h] = outputSize(p.project, p.side);
   const aspect = p.project.canvas.width / p.project.canvas.height;
   const thumbSize = aspect > 1 ? { width: 128, height: 128 / aspect } : { width: 128 * aspect, height: 128 };
-  const megabytes = Math.round(((w * h * p.fps * 0.15 + 192_000) * (p.durationUs / 1e6)) / 8 / 1_048_576);
+  const estimate = useExportEstimate(p.side, p.fps, p.durationUs);
   const running = (p.job && !p.job.done) || p.saving ? (p.job ?? { id: '', kind: 'export' }) : null;
   const percent = p.saving ? 100 : Math.round((running?.progress ?? 0) * 100);
   const left = useTimeLeft(running?.id ?? null, running?.progress ?? 0);
   const width = Math.min(window.width - (liquidGlass ? 16 : 0), 440);
-  const segments = (items: { label: string; value: number }[], value: number, choose: (v: number) => void) => (
+  const segments = <T,>(items: { label: string; value: T }[], value: T, choose: (v: T) => void) => (
     <View style={[styles.segments, running && { opacity: 0.5 }]}>
       {items.map((item) => (
         <Pressable
@@ -108,7 +110,13 @@ export function ExportSheet(p: Props) {
           p.onFps,
         )}
       </View>
-      <Text style={[styles.estimate, running && { opacity: 0.5 }]}>About {megabytes} MB</Text>
+      <View style={styles.group}>
+        <Text style={styles.groupLabel}>Quality</Text>
+        {segments(QUALITIES, p.quality, p.onQuality)}
+      </View>
+      <Text style={[styles.estimate, running && { opacity: 0.5 }]}>
+        {estimate ? `About ${Math.round(estimate.bytes[p.quality] / 1_048_576)} MB · ${estimate.codec} · AAC` : ' '}
+      </Text>
       {running ? (
         <View style={styles.progressRow}>
           <View style={styles.progress}>

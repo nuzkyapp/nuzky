@@ -23,6 +23,7 @@ import { AI_EDITING, EditorWidth } from '../src/editor/state';
 import { Notice } from '../src/components/Notice';
 import { ExportDone, saveToPhotos, type Exported, type Target } from '../src/editor/ExportDone';
 import { ExportSheet, RESOLUTIONS, format } from '../src/editor/ExportSheet';
+import type { Quality } from '../src/editor/exportQuality';
 import { FullScreen } from '../src/editor/FullScreen';
 import { AiPanel, RunPill, useAiPanelHeight } from '../src/editor/panels/Ai';
 import { useCaptionsAfterDownload } from '../src/editor/panels/Captions';
@@ -101,6 +102,7 @@ export default function Editor() {
   const [saving, setSaving] = useState(false);
   const [side, setSide] = useState(settings.exportResolution);
   const [fps, setFps] = useState(30);
+  const [quality, setQuality] = useState<Quality>('recommended');
   const [postTo, setPostTo] = useState<Target | undefined>();
   const [exported, setExported] = useState<Exported | null>(null);
   const [extras, setExtras] = useState<{ cover: ThumbnailFormat | null; recap: boolean }>({ cover: null, recap: false });
@@ -176,7 +178,7 @@ export default function Editor() {
       if (!exportJob.cancelled || expired === exportJob.id) setStopped(exportJob.error.startsWith('NO_SPACE') ? 'space' : 'failed');
       return;
     }
-    finishExport(exportJob.result.path, exportJob.result.bytes).finally(() => setSaving(false));
+    finishExport(exportJob.result.path, exportJob.result.bytes, exportJob.result.codec).finally(() => setSaving(false));
   });
   useEffect(() => exportEnded(), [exportJob?.done]);
 
@@ -198,7 +200,7 @@ export default function Editor() {
       const dir = exportsDir();
       if (!dir.exists) dir.create({ intermediates: true });
       const out = `${localPath(dir.uri)}/${project!.name.replace(/[/\\:]/g, ' ')} ${Date.now()}.mp4`;
-      const job = await startJob('export', { path: out, resolution: side, fps });
+      const job = await startJob('export', { path: out, resolution: side, fps, quality });
       console.log(`background export: ${continueInBackground(job, project!.name)}`);
     } catch (e) {
       setSaving(false);
@@ -206,7 +208,7 @@ export default function Editor() {
     }
   }
 
-  async function finishExport(path: string, bytes: number) {
+  async function finishExport(path: string, bytes: number, codec: string) {
     let photo: string | undefined;
     try {
       photo = await saveToPhotos(path);
@@ -222,7 +224,7 @@ export default function Editor() {
       path,
       photo,
       post: postTo,
-      meta: `${label} · ${fps} fps · ${time(durationUs)} · ${Math.round(bytes / 1_048_576)} MB`,
+      meta: `${label} · ${fps} fps · ${time(durationUs)} · ${codec} · ${Math.round(bytes / 1_048_576)} MB`,
       aspect: width / height,
     });
   }
@@ -512,11 +514,13 @@ export default function Editor() {
           thumb={thumbs[0]}
           side={side}
           fps={fps}
+          quality={quality}
           job={saving && !exportJob?.done ? { id: '', kind: 'export', phase: 'Starting', ...exportJob } : exportJob}
           saving={saving && !!exportJob?.done}
           bottom={liquidGlass ? 24 : insets.bottom + 16}
           onSide={setSide}
           onFps={setFps}
+          onQuality={setQuality}
           onExport={startExport}
           onCancel={() => exportJob && call('cancel', { id: exportJob.id })}
           onClose={() => setExporting(false)}

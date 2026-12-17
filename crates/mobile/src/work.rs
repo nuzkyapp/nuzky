@@ -7,7 +7,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use anyhow::{Context, Result, bail, ensure};
 use nuzky_analysis::{CaptionGrouping, VAD_MODEL, align_model, models_dir};
 use nuzky_engine::edit::{CaptionPreset, EditCmd, caption_preset, new_id};
-use nuzky_engine::export::{ExportOptions, export as render_export};
+use nuzky_engine::export::{
+    ExportOptions, Quality, export as render_export, export_size, hardware_bits_per_pixel, hardware_hevc,
+};
 use nuzky_engine::model::{Asset, Project, ThumbnailFormat};
 use nuzky_engine::recap::{Recap, RecapOptions};
 use nuzky_engine::render::{Pending, Renderer, Wait};
@@ -272,21 +274,59 @@ fn free_bytes(_: &Path) -> Option<u64> {
     None
 }
 
-/// About how big an export gets: the video at the encoder's bit rate, the sound at 192 kb/s, and room to spare.
-fn export_bytes(project: &Project, resolution: Option<u32>, fps: Option<u32>) -> u64 {
-    let (w, h) = (project.canvas.width as f64, project.canvas.height as f64);
-    let scale = resolution.map_or(1.0, |side| side as f64 / w.min(h));
-    let fps = fps.map_or(project.canvas.fps as f64, f64::from);
-    let seconds = project.duration_us() as f64 / 1e6;
-    let video = w * h * scale * scale * fps * nuzky_engine::export::VIDEOTOOLBOX_BITS_PER_PIXEL / 8.0;
-    ((video + 24_000.0) * seconds * 1.2) as u64
+fn export_options(
+    project: &Project,
+    resolution: Option<u32>,
+    fps: Option<u32>,
+    quality: Quality,
+) -> Result<ExportOptions> {
+    let mut options = ExportOptions { resolution, fps, crf: quality.crf(), ..ExportOptions::default() };
+    let (w, h) = export_size(project, &options)?;
+    options.hevc = hardware_hevc((w, h, fps.unwrap_or(project.canvas.fps)));
+    Ok(options)
+}
+
+/// About how big an export gets: the video at the encoder's bit rate and the sound at 192 kb/s.
+fn export_bytes(project: &Project, options: &ExportOptions) -> Result<u64> {
+    let (w, h) = export_size(project, options)?;
+    let fps = options.fps.unwrap_or(project.canvas.fps);
+    let video = f64::from(w) * f64::from(h) * f64::from(fps) * hardware_bits_per_pixel(options.crf, options.hevc) / 8.0;
+    Ok(((video + 24_000.0) * project.duration_us() as f64 / 1e6) as u64)
+}
+
+fn codec(options: &ExportOptions) -> &'static str {
+    if options.hevc { "HEVC" } else { "H.264" }
+}
+
+/// The codec an export of the open project at `resolution` and `fps` writes, and about how big it gets at each quality.
+pub fn export_estimate(host: &Host, resolution: Option<u32>, fps: Option<u32>) -> Result<Value> {
+    let project = host.session.state()?.project;
+    let options = export_options(&project, resolution, fps, Quality::Recommended)?;
+    let bytes = |quality: Quality| export_bytes(&project, &ExportOptions { crf: quality.crf(), ..options.clone() });
+    Ok(json!({
+        "codec": codec(&options),
+        "bytes": {
+            "small": bytes(Quality::Small)?,
+            "recommended": bytes(Quality::Recommended)?,
+            "high": bytes(Quality::High)?,
+        },
+    }))
 }
 
 /// Exports the open project; once it is out, the style learns from it as the desktop's export teaches it.
-pub fn export(host: &Host, cache: PathBuf, out: PathBuf, resolution: Option<u32>, fps: Option<u32>) -> Result<Value> {
+pub fn export(
+    host: &Host,
+    cache: PathBuf,
+    out: PathBuf,
+    resolution: Option<u32>,
+    fps: Option<u32>,
+    quality: Quality,
+) -> Result<Value> {
     let state = host.session.state()?;
     let project = state.project;
-    let need = export_bytes(&project, resolution, fps);
+    let options = export_options(&project, resolution, fps, quality)?;
+    let bytes = export_bytes(&project, &options)?;
+    let need = bytes + bytes / 5;
     if let Some(free) = out.parent().and_then(free_bytes)
         && free < need
     {
@@ -294,12 +334,12 @@ pub fn export(host: &Host, cache: PathBuf, out: PathBuf, resolution: Option<u32>
     }
     let moment = nuzky_mcp::style::moment(&host.session, project.clone(), state.open_run.is_some(), false);
     let transcripts = host.transcripts.clone();
+    let codec = codec(&options);
     jobs::spawn("export", move |cancel, report| {
-        let options = ExportOptions { resolution, fps, ..ExportOptions::default() };
         vision::mattes(&project, &cache, cancel, report)?;
         render_export(&project, &cache, &out, &options, cancel, |p| report(p.fraction, p.phase.label()))?;
         learn(moment, transcripts);
-        Ok(json!({ "path": out, "bytes": std::fs::metadata(&out)?.len() }))
+        Ok(json!({ "path": out, "bytes": std::fs::metadata(&out)?.len(), "codec": codec }))
     })
 }
 
