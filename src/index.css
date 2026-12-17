@@ -27,10 +27,14 @@
   --color-raised: #2c2c30;
   --color-line: #36363b;
   --color-fg: #f2f2f5;
+  --color-secondary: #d4d4da;
   --color-muted: #a1a1a9;
+  --color-tertiary: #8e8e96;
+  --color-faint: #7c7c84;
   --color-subtle: #6e6e75;
   --color-accent: #2997ff;
   --color-accent-strong: #0071e3;
+  --color-accent-light: #64b5ff;
   --color-danger: #ff453a;
   --color-warn: #ff9f0a;
   --color-ok: #30d158;

@@ -94,8 +94,9 @@ export function IconButton({
   children,
   disabled,
   onClick,
+  quiet = false,
   ...rest
-}: ComponentProps<"button"> & { label: string; active?: boolean; /** Round, for icons grouped in a toolbar capsule. */ round?: boolean }) {
+}: ComponentProps<"button"> & { label: string; active?: boolean; /** Round, for icons grouped in a toolbar capsule. */ round?: boolean; /** `muted` at rest, as the icons in a pane's header. */ quiet?: boolean }) {
   const lock = useLockReason();
   disabled = disabled || !!lock;
   return (
@@ -107,7 +108,7 @@ export function IconButton({
       {...disabledProps(disabled, onClick)}
       className={`icon-btn ${round ? "icon-btn-round" : ""} transition-colors duration-[120ms] ease-out disabled:cursor-not-allowed disabled:opacity-40 ${
         disabled ? "cursor-not-allowed opacity-40" : "active:brightness-75"
-      } ${active ? "bg-accent/[.18] text-accent" : disabled ? "text-muted" : "text-fg/80 hover:bg-white/[.08] hover:text-fg"} ${className}`}
+      } ${active ? "bg-accent/[.18] text-accent" : disabled ? "text-muted" : quiet ? "text-muted hover:bg-white/[.08] hover:text-fg" : "text-fg/80 hover:bg-white/[.08] hover:text-fg"} ${className}`}
       {...rest}
     >
       {children}
