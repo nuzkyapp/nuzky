@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type RefObject } from "react";
 import { ArrowDownToLine, Copy, Layers, Link2, Link2Off, ListVideo, Magnet, Maximize2, Mic, Music2, PanelLeftClose, PanelRightClose, RotateCw, Scissors, Snowflake, Trash2, ZoomIn, ZoomOut } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import {
@@ -59,10 +59,11 @@ const ROW_GAP = 6;
 const REPLACE_END = 24;
 const OVERLAY_LANE_H = 20;
 const END_TIP = "The video ends here. Sound after this point is not exported.";
-const LABEL = "@max-[1060px]:hidden group-data-[running]/tools:@max-[1150px]:hidden";
-const TOOL = "h-7 w-[34px] aria-disabled:hover:bg-white/20";
+const LABEL = "@max-[1015px]:hidden group-data-[running]/tools:@max-[1095px]:hidden";
+const TOOL = "h-7 w-[35px] aria-disabled:hover:bg-white/20";
+const HISTORY = "h-7 w-8 aria-disabled:hover:bg-white/20";
 const QUIET = "text-muted! not-aria-disabled:hover:text-fg!";
-const LABELLED = `group/tool h-7 w-auto gap-1.5 pr-3 pl-2 aria-disabled:hover:bg-white/20 @max-[1060px]:w-[34px] @max-[1060px]:p-0 group-data-[running]/tools:@max-[1150px]:w-[34px] group-data-[running]/tools:@max-[1150px]:p-0`;
+const LABELLED = `group/tool h-7 w-auto gap-[7px] pr-2.5 pl-2.5 font-medium aria-disabled:hover:bg-white/20 @max-[1015px]:w-[35px] @max-[1015px]:p-0 group-data-[running]/tools:@max-[1095px]:w-[35px] group-data-[running]/tools:@max-[1095px]:p-0`;
 const TOOL_LABEL = `${LABEL} text-fg/90 group-hover/tool:text-fg`;
 const DIVIDER = "mx-1 h-[18px] w-px shrink-0 bg-white/[.08]";
 const SLIDER = "@max-[740px]:hidden group-data-[running]/tools:@max-[960px]:hidden";
@@ -102,12 +103,18 @@ function RecordingLane({ zoom }: { zoom: number }) {
   );
 }
 
-function rowHeight(track: Track) {
-  if (track.id === MAIN_TRACK) return 70;
-  if (track.kind === "video") return 40;
-  if (track.kind === "audio") return 58;
-  return 36;
+function rowHeight(track: Track, compact: boolean) {
+  if (track.id === MAIN_TRACK) return compact ? 56 : 70;
+  if (track.kind === "video") return compact ? 34 : 40;
+  if (track.kind === "audio") return compact ? 40 : 58;
+  return compact ? 28 : 36;
 }
+
+const shortWindow = matchMedia("(max-height: 720px)");
+const onShortWindow = (changed: () => void) => {
+  shortWindow.addEventListener("change", changed);
+  return () => shortWindow.removeEventListener("change", changed);
+};
 
 type Timing = { startUs: number; durationUs: number };
 
@@ -294,6 +301,12 @@ function useCutMotion(lanes: RefObject<HTMLElement | null>, project: Project | u
   });
 }
 
+const keepHeadIn = (head: HTMLElement, x: number) => {
+  const over = x < 60 ? head.offsetWidth / 2 - LANE_PAD - x : 0;
+  const translate = over > 0 ? `${over}px 0` : "";
+  if (head.style.translate !== translate) head.style.translate = translate;
+};
+
 /**
  * The playhead line, the one part of the timeline that follows playback frame by frame; it keeps itself in view while playing,
  * except while `follow` is off: a box select scrolls the timeline itself.
@@ -304,8 +317,11 @@ function Playhead({ zoom, scroller, follow, atUs, fraction, height }: { zoom: nu
   const line = useRef<HTMLDivElement>(null);
   const time = useRef<HTMLSpanElement>(null);
   useLayoutEffect(() => {
-    if (!playing && time.current) time.current.textContent = formatTime(timeUs, fraction);
-  }, [playing, timeUs, fraction]);
+    if (!playing && time.current) {
+      time.current.textContent = formatTime(timeUs, fraction);
+      keepHeadIn(time.current, (timeUs / US) * zoom);
+    }
+  }, [playing, timeUs, fraction, zoom]);
   // While playing, the time arrives with each frame the engine draws, 30 times a second for most phone videos, so the
   // line would move in steps of 2 px at the default zoom and 20 px at the closest. It moves on every display frame
   // instead, by the time passed since the last frame arrived, and never more than 100 ms past it, so it waits for a
@@ -326,7 +342,10 @@ function Playhead({ zoom, scroller, follow, atUs, fraction, height }: { zoom: nu
       const us = (drawn = Math.max(drawn, last.us + Math.min(Math.max(0, now - last.at), 100) * 1000));
       if (line.current) line.current.style.transform = `translateX(${(us / US) * zoom}px)`;
       const text = formatTime(us, fraction);
-      if (text !== label && time.current) time.current.textContent = label = text;
+      if (text !== label && time.current) {
+        time.current.textContent = label = text;
+        keepHeadIn(time.current, (us / US) * zoom);
+      }
       frame = requestAnimationFrame(move);
     };
     move(performance.now());
@@ -373,6 +392,7 @@ export function Timeline({ height }: { height: number }) {
   const splitBlocked = useEditor((s) => (s.snap ? splitBlocker(s.snap.project, s.selection, s.timeUs) : "move the playhead over a clip"));
   const freezeBlocked = useEditor((s) => (s.snap ? freezeBlocker(s.snap.project, s.selection, Math.round(s.timeUs)) : "move the playhead over a video clip to freeze its frame"));
   const zoom = useEditor((s) => s.zoom);
+  const compact = useSyncExternalStore(onShortWindow, () => shortWindow.matches);
   // Media dragged from the panel, or files dragged in from the desktop.
   const assetDrag = useEditor((s) => s.assetDrag ?? s.fileDrag);
   const dragMedia = useEditor(
@@ -700,7 +720,7 @@ export function Timeline({ height }: { height: number }) {
         })();
   const emptyTimeline = allClips(drawn).length === 0;
   const overlayRows = overlayLaneShownFor(drawn, cover, !!peekShown) && tracks.some((t) => t.id === MAIN_TRACK) ? OVERLAY_LANE_H + ROW_GAP : 0;
-  const lanesEnd = lanesTop + tracks.reduce((h, t) => h + rowHeight(t) + ROW_GAP, overlayRows) + (recording ? 58 + ROW_GAP : 0);
+  const lanesEnd = lanesTop + tracks.reduce((h, t) => h + rowHeight(t, compact) + ROW_GAP, overlayRows) + (recording ? 58 + ROW_GAP : 0);
   const overlayLaneShown = overlayLaneShownFor(drawn, cover, !!peekShown);
   const dragTrack = drag ? project.tracks.find((t) => t.id === drag.trackId) : undefined;
   const dragKind = dragTrack?.kind ?? null;
@@ -795,7 +815,7 @@ export function Timeline({ height }: { height: number }) {
     return [...described.lines, ...(before ? [off(before, "left")] : []), ...(after ? [off(after, "right")] : [])];
   })();
   // A sound clip's name has its own row, so its ghost needs an audio row's height to keep its waveform.
-  const ghostHeight = dragKind === "audio" ? rowHeight(dragTrack!) : 40;
+  const ghostHeight = dragKind === "audio" ? rowHeight(dragTrack!, compact) : 40;
   const picked = selection.flatMap((id) => {
     const found = findClip(project, id);
     return found ? [found] : [];
@@ -822,7 +842,7 @@ export function Timeline({ height }: { height: number }) {
       <div
         data-timeline-toolbar
         data-running={running || undefined}
-        className="group/tools @container flex h-14 shrink-0 items-center gap-1.5 border-b border-white/[.09] px-3 pt-px [@media(max-height:720px)]:h-12"
+        className="group/tools @container flex h-14 shrink-0 items-center gap-1.5 border-b border-white/[.09] px-3 pt-px [@media(max-height:720px)]:h-11"
       >
         {cover ? (
           <p className="min-w-0 truncate pl-1.5 text-[12px] text-muted">
@@ -833,10 +853,10 @@ export function Timeline({ height }: { height: number }) {
             <div
               data-timeline-tools
               data-locked={locked || undefined}
-              className="flex h-9 shrink-0 items-center gap-1 rounded-full bg-white/[.045] px-2 shadow-[inset_0_0_0_1px_rgb(255_255_255/.07)] data-locked:bg-white/[.016] data-locked:shadow-[inset_0_0_0_1px_rgb(255_255_255/.025)]"
+              className="flex h-9 shrink-0 items-center gap-1 rounded-full bg-white/[.045] pr-1 pl-2 shadow-[inset_0_0_0_1px_rgb(255_255_255/.07)] data-locked:bg-white/[.016] data-locked:shadow-[inset_0_0_0_1px_rgb(255_255_255/.025)]"
             >
-              <HistoryButton redo={false} locked={locked} lines={peekShown && !peekShown.redo ? peekLines : null} onPeek={setPeek} className={TOOL} />
-              <HistoryButton redo locked={locked} lines={peekShown?.redo ? peekLines : null} onPeek={setPeek} className={TOOL} />
+              <HistoryButton redo={false} locked={locked} lines={peekShown && !peekShown.redo ? peekLines : null} onPeek={setPeek} className={HISTORY} />
+              <HistoryButton redo locked={locked} lines={peekShown?.redo ? peekLines : null} onPeek={setPeek} className={HISTORY} />
               <span aria-hidden className={DIVIDER} />
               <IconButton
                 round
@@ -986,7 +1006,7 @@ export function Timeline({ height }: { height: number }) {
             round
             label="Fit timeline to view"
             disabled={duration === 0}
-            className={`h-7 w-7 ${QUIET}`}
+            className={`h-7 w-7 ${SIDE_TOOLS} ${QUIET}`}
             onClick={() => {
               const w = (scroller.current?.clientWidth ?? 800) - HEADER_W - 40;
               zoomAnchor.current = { t: 0, px: 0 };
@@ -1070,7 +1090,7 @@ export function Timeline({ height }: { height: number }) {
           >
             {drag?.moved && drag.target === null && !drag.onLane && dragKind !== "audio" && <div className="h-0.5 rounded-full bg-accent" style={{ marginLeft: HEADER_W }} title="Drop to create a new track" />}
             {tracks.map((track) => {
-              const h = rowHeight(track);
+              const h = rowHeight(track, compact);
               const isMain = track.id === MAIN_TRACK;
               const row = (
                 <div key={track.id} data-lane className="relative flex shrink-0" style={{ height: h + ROW_GAP }}>

@@ -10,16 +10,15 @@ import type { Asset, Clip, Filmstrip, Project, Track } from "../../lib/types";
 import { BeatTicks } from "./BeatTicks";
 import { Waveform } from "./Waveform";
 
-/** Width of `text` in px in the timeline's 11 px Inter at `weight`, measured once per text. */
 const measured = new Map<string, number>();
 let pen: CanvasRenderingContext2D | null = null;
-function labelWidth(text: string, weight: number) {
-  const key = `${weight} ${text}`;
+function labelWidth(text: string, weight: number, size = 11) {
+  const key = `${weight} ${size} ${text}`;
   let w = measured.get(key);
   if (w === undefined) {
     pen ??= document.createElement("canvas").getContext("2d");
-    if (!pen) return text.length * 6.5;
-    pen.font = `${weight} 11px "Inter UI"`;
+    if (!pen) return text.length * size * 0.6;
+    pen.font = `${weight} ${size}px "Inter UI"`;
     w = Math.ceil(pen.measureText(text).width);
     if (measured.size > 4000) measured.clear();
     measured.set(key, w);
@@ -248,7 +247,7 @@ export const ClipView = memo(function ClipView({
         >
           <Icon size={14} className={`shrink-0 ${selected ? "" : "text-fg/70"}`} />
           <span className="truncate">{label}</span>
-          {selected && width > 150 && <span className="timecode ml-auto shrink-0 pr-1.5 pl-2 text-[12px] font-medium text-fg/80">{formatTime(durationUs)}</span>}
+          {selected && width - 2 * (handle + 10) >= labelWidth(label, 600, 13) + 92 && <span className="timecode ml-auto shrink-0 pr-1.5 pl-2 text-[12px] font-medium text-fg/80">{formatTime(durationUs)}</span>}
         </div>
       ) : sound ? (
         <div className="pointer-events-none absolute top-[3px] flex h-[15px] items-center gap-1.5 text-[12px] font-medium text-fg/90" style={{ left: Math.max(nameLeft, handle + 4), right: handle + 8 }}>
