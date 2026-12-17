@@ -184,7 +184,7 @@ def layout(r):
         small = sizes(r)
         r.check('in the smallest window the library goes down to its narrowest and the preview keeps at least 340 px',
                 small['preview'] >= 340 and small['library'] == 280, small)
-        r.check('the timeline leaves 300 px above it for the preview', small['timeline'] == 640 - 48 - 300 - 12, small)
+        r.check('the timeline leaves 300 px above it for the preview', small['timeline'] == 640 - 60 - 300 - 12, small)
         tabs = r.s.run("return [...document.querySelectorAll('[role=tablist][aria-label=Library] [role=tab]')].map((t) => { const s = t.querySelector('span');"
                        " const b = t.getBoundingClientRect(), l = s.getBoundingClientRect(), list = t.parentElement.getBoundingClientRect();"
                        " return {height: Math.round(b.height), inside: b.bottom <= list.bottom + 1, whole: l.left >= list.left && l.right <= list.right}; })")
@@ -233,16 +233,15 @@ def layout(r):
     time.sleep(0.3)
     r.shot('text')
 
-    # A track of only pictures takes the pictures' colour in its header, as its clips have.
     r.import_media(FIXTURES / 'face-open.png')
     r.s.call("""(() => { const st = window.__nuzky.store.getState();
         const asset = st.snap.project.assets.find((a) => a.name === 'face-open.png');
         return st.edit({type: 'addPictureInPicture', assetId: asset.id, startUs: 0, durationUs: null}); })()""")
     tone = lambda: r.s.run("""const lane = [...document.querySelectorAll('[data-lane]')].find((l) => l.querySelector('[aria-label^="face-open.png"]'));
         const tile = lane?.querySelector('[data-track-tile]');
-        return tile ? getComputedStyle(tile).backgroundColor : null;""")
-    r.check("a track holding only a picture shows its tile in the pictures' indigo",
-            wait(lambda: tone() == 'rgb(67, 70, 142)', 5), tone())
+        return tile ? tile.dataset.kind : null;""")
+    r.check("a track holding only a picture shows the picture icon in its header",
+            wait(lambda: tone() == 'image', 5), tone())
     if LINUX:
         name = r.s.run('return window.__nuzky.store.getState().snap.project.name')
         r.check('the window is titled with the open project, as the taskbar and window switcher show it',

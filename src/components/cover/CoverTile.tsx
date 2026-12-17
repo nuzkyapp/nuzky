@@ -6,8 +6,8 @@ import { useEffectsVersion } from "../../lib/plugins";
 import { projectDuration, useEditor } from "../../lib/store";
 import type { ThumbnailFormat } from "../../lib/types";
 
-const W = 44;
-const H = 56;
+const W = 36;
+const H = 48;
 
 /**
  * The Cover tile at the start of the main track, as in CapCut: the cover as it exports, or an empty shape
@@ -69,14 +69,14 @@ export function CoverTile() {
       aria-disabled={empty || undefined}
       onClick={empty ? undefined : () => (open ? closeCover() : openCover())}
       data-testid="cover-tile"
-      className={`relative shrink-0 overflow-hidden rounded-[7px] aria-disabled:cursor-not-allowed aria-disabled:opacity-40 ${
+      className={`relative shrink-0 overflow-hidden rounded-[6px] aria-disabled:cursor-not-allowed aria-disabled:opacity-40 ${
         open ? "shadow-[0_0_0_2px_var(--color-accent)]" : format ? "shadow-[inset_0_0_0_1px_rgb(255_255_255/.1)] hover:shadow-[inset_0_0_0_1px_rgb(255_255_255/.3)]" : "bg-white/[.05] shadow-[inset_0_0_0_1px_rgb(255_255_255/.1)] hover:bg-white/[.08] hover:shadow-[inset_0_0_0_1px_rgb(255_255_255/.3)]"
       }`}
       style={{ width: W, height: H }}
     >
       {format && <canvas ref={canvas} className={`absolute inset-0 h-full w-full object-cover ${drawn ? "" : "bg-white/[.04]"}`} />}
-      {!format && <ImagePlus size={15} className="absolute left-1/2 top-[14px] -translate-x-1/2 text-muted" />}
-      <span className="absolute inset-x-0.5 bottom-0.5 rounded-[4px] bg-black/60 text-center text-[11px] leading-[14px] text-fg">Cover</span>
+      {!format && <ImagePlus size={15} className="absolute left-1/2 top-[11px] -translate-x-1/2 text-muted" />}
+      <span className="absolute inset-x-0.5 bottom-0.5 rounded-[4px] bg-black/60 text-center text-[10px] leading-[13px] font-semibold text-fg">Cover</span>
     </button>
   );
 }

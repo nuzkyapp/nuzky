@@ -27,7 +27,7 @@ CALM = 'window.__nuzky.store.getState().select([]); document.activeElement?.blur
 SCRUB = """const ruler = document.querySelector('[data-ruler]').getBoundingClientRect();
 const clip = document.querySelector(`[data-clip-id='${arguments[0]}']`).getBoundingClientRect();
 const at = (type) => new PointerEvent(type, {bubbles: true, button: 0, pointerId: 1,
-  clientX: clip.left - 1 + arguments[1], clientY: ruler.top + ruler.height / 2});
+  clientX: clip.left - 1.5 + arguments[1], clientY: ruler.top + ruler.height / 2});
 document.querySelector('[data-ruler]').dispatchEvent(at('pointerdown'));
 window.dispatchEvent(at('pointerup'));"""
 

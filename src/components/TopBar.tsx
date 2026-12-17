@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { AlertCircle, Clapperboard, Eye, GalleryVerticalEnd, History, ImageIcon, LayoutGrid, Loader2, Redo2, Settings, Sparkles, Undo2, Upload } from "lucide-react";
+import { AlertCircle, ArrowUpFromLine, Clapperboard, Eye, GalleryVerticalEnd, History, ImageIcon, LayoutGrid, Loader2, Redo2, Settings, Sparkles, Undo2 } from "lucide-react";
 import { useAgent } from "../lib/agent";
 import { api, errorText } from "../lib/api";
 import { togglePanel, useDock, useWindowSize } from "../lib/dock";
@@ -21,6 +21,7 @@ import { QualityChip } from "./QualityChip";
 import { useWindowButtons } from "../lib/window";
 import { useKeyLabels } from "../lib/keys";
 import { openSettings } from "../lib/settings";
+import { GAP, RAIL, TOP_CAPSULE, TOP_ICON } from "../lib/layout";
 
 function SaveStatus() {
   const saveState = useEditor((s) => s.saveState);
@@ -102,7 +103,15 @@ function ProjectsButton() {
   const { withKey } = useKeyLabels();
   const open = useEditor((s) => s.launcherOpen);
   return (
-    <Button variant="bar" pill aria-haspopup="dialog" aria-expanded={open} title={withKey("Projects", "projects")} onClick={() => useEditor.setState({ launcherOpen: !open })} className={open ? "bg-white/[.13]" : ""}>
+    <Button
+      variant="bar"
+      pill
+      aria-haspopup="dialog"
+      aria-expanded={open}
+      title={withKey("Projects", "projects")}
+      onClick={() => useEditor.setState({ launcherOpen: !open })}
+      className={`${TOP_CAPSULE} w-[98px] gap-[7px] px-0 ${open ? "bg-white/[.13]" : ""}`}
+    >
       <LayoutGrid size={15} /> Projects
     </Button>
   );
@@ -138,13 +147,13 @@ export function JobIndicator() {
   // A reframe or a follow shows its progress and Stop on the preview, making reels beside their button.
   if (j.kind === "audio" || j.kind === "matte" || j.kind === "eyes" || j.kind === "reframe" || j.kind === "follow" || j.kind === "faces" || j.kind === "reels")
     return (
-      <span className="bar flex h-8 items-center gap-1.5 rounded-full px-3 text-[12px] font-medium text-fg" role="status" title={narrow ? (j.phase ?? j.label) : undefined}>
+      <span className="bar flex h-[34px] items-center gap-1.5 rounded-full px-3 text-[12px] font-medium text-fg" role="status" title={narrow ? (j.phase ?? j.label) : undefined}>
         {body}
       </span>
     );
   if (j.kind === "proxy" || j.kind === "agent" || j.kind === "beats" || j.kind === "zooms")
     return (
-      <span className="bar flex h-8 items-center gap-1.5 rounded-full pl-3 pr-1 text-[12px] font-medium text-fg" role="status" title={narrow ? (j.phase ?? j.label) : undefined}>
+      <span className="bar flex h-[34px] items-center gap-1.5 rounded-full pl-3 pr-1 text-[12px] font-medium text-fg" role="status" title={narrow ? (j.phase ?? j.label) : undefined}>
         {body}
         <Button
           pill
@@ -167,7 +176,7 @@ export function JobIndicator() {
   if (j.kind === "speech-model" || j.kind === "vision-models" || j.kind === "scene-model") {
     const stop = { "speech-model": "Stop downloading the speech model", "vision-models": "Stop downloading the face and person models", "scene-model": "Stop downloading the scene model" }[j.kind];
     return (
-      <span className="bar flex h-8 items-center gap-1.5 rounded-full pl-3 pr-1 text-[12px] font-medium text-fg" role="status" title={narrow ? (j.phase ?? j.label) : undefined}>
+      <span className="bar flex h-[34px] items-center gap-1.5 rounded-full pl-3 pr-1 text-[12px] font-medium text-fg" role="status" title={narrow ? (j.phase ?? j.label) : undefined}>
         {body}
         <Button pill className="h-6 shrink-0 px-2.5 text-[12px]" aria-label={stop} title={stop} onClick={() => void api.cancelJob(j.id)}>
           Stop
@@ -188,7 +197,7 @@ export function JobIndicator() {
             ? useStyle.setState(({ projectsLearning }) => ({ learnOpen: true, learnTab: projectsLearning?.jobId === j.id ? projectsLearning.tab : "videos" }))
             : (useEditor.setState({ view: "editor" }), openLibrary(j.kind === "transcript" ? "transcript" : "captions"))
       }
-      className="bar flex h-8 items-center rounded-full px-3 text-[12px] font-medium text-fg transition-colors duration-[120ms] hover:bg-white/[.13]"
+      className="bar flex h-[34px] items-center rounded-full px-3 text-[12px] font-medium text-fg transition-colors duration-[120ms] hover:bg-white/[.13]"
     >
       <span className="flex items-center gap-1.5" role="status">
         {body}
@@ -214,7 +223,7 @@ function RecordingIndicator() {
   if (!recording) return null;
   const what = recording.window ? recording.window.app : "screen";
   return (
-    <span className="bar flex h-8 items-center gap-1.5 rounded-full pl-3 pr-1 text-[12px] font-medium text-fg" role="status" data-screen-recording>
+    <span className="bar flex h-[34px] items-center gap-1.5 rounded-full pl-3 pr-1 text-[12px] font-medium text-fg" role="status" data-screen-recording>
       {!recording.ended && <span aria-hidden className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-danger" />}
       <span className="max-w-[160px] truncate">{recording.ended ? "Recording not added" : `Recording ${what}`}</span>
       {!recording.ended && <span className="tabular text-muted">{formatLength(Math.max(0, now - recording.startedMs) * 1000)}</span>}
@@ -242,14 +251,15 @@ function AiToggle() {
   const working = useAgent((s) => s.status !== "idle");
   return (
     <Button
-      variant={open ? "accent" : "bar"}
+      variant={open ? "accent" : "ghost"}
       pill
       data-ai-toggle
       aria-pressed={open}
       title={open ? withKey("Close AI", "aiPanel") : working ? `${withKey("Open AI", "aiPanel")}. It is still working.` : withKey("Open AI", "aiPanel")}
       onClick={togglePanel}
+      className={`h-[34px] gap-[7px] font-medium! ${open ? "px-3.5" : "w-[94px] px-0 text-fg/[.87]! shadow-[inset_0_0_0_1px_rgb(255_255_255/.08)] hover:text-fg!"}`}
     >
-      {working && !open ? <Loader2 size={15} className="animate-spin text-accent" /> : <Sparkles size={15} className={open ? "text-accent" : ""} />}
+      {working && !open ? <Loader2 size={16} className="animate-spin text-accent" /> : <Sparkles size={16} className={open ? "text-accent" : "text-muted"} />}
       {open ? "AI" : "Ask AI"}
     </Button>
   );
@@ -294,6 +304,7 @@ function VersionsButton() {
         round
         aria-haspopup="menu"
         aria-expanded={!!menu}
+        className={TOP_ICON}
         data-versions
         label={aiRun ? "Versions are available when the AI is done" : "Versions"}
         disabled={!!aiRun}
@@ -353,10 +364,10 @@ export function TopBar() {
   return (
     // The middle column centres the name on the window; the side columns are equal until one side needs more room, and
     // only then does the name move away from it.
-    <header data-tauri-drag-region="deep" className="grid h-12 shrink-0 grid-cols-[1fr_minmax(0,auto)_1fr] items-center gap-x-5 px-1.5">
-      <div className={`flex items-center gap-2 ${buttonsInBar ? "pl-[86px]" : ""}`}>
+    <header data-tauri-drag-region="deep" className="grid h-[60px] shrink-0 grid-cols-[1fr_minmax(0,auto)_1fr] items-center gap-x-5 px-1.5">
+      <div className="flex items-center gap-1.5" style={{ paddingLeft: buttonsInBar ? RAIL + GAP : undefined }}>
         <ProjectsButton />
-        <div className="bar flex items-center rounded-full">
+        <div className="flex items-center gap-1">
           <FeedbackButton />
           <ShareButton />
         </div>
@@ -393,20 +404,19 @@ export function TopBar() {
         <RecordingIndicator />
         <JobIndicator />
         <AiToggle />
-        <div className="bar flex items-center rounded-full">
-          {/* Undo and Redo lead the timeline's toolbar; the cover editor and the reels list have none. */}
+        <div className="flex items-center">
           {(cover || reels) && (
             <>
-              <IconButton round label={aiRun ? "Undo is available when the AI is done" : withKey("Undo", "undo")} disabled={!snap?.canUndo || !!aiRun} onClick={undo}>
+              <IconButton round label={aiRun ? "Undo is available when the AI is done" : withKey("Undo", "undo")} disabled={!snap?.canUndo || !!aiRun} onClick={undo} className={TOP_ICON}>
                 <Undo2 size={16} />
               </IconButton>
-              <IconButton round label={aiRun ? "Redo is available when the AI is done" : withKey("Redo", "redo")} disabled={!snap?.canRedo || !!aiRun} onClick={redo}>
+              <IconButton round label={aiRun ? "Redo is available when the AI is done" : withKey("Redo", "redo")} disabled={!snap?.canRedo || !!aiRun} onClick={redo} className={TOP_ICON}>
                 <Redo2 size={16} />
               </IconButton>
             </>
           )}
           <VersionsButton />
-          <IconButton round aria-haspopup="dialog" label="Settings (Ctrl+,)" onClick={() => openSettings()}>
+          <IconButton round aria-haspopup="dialog" label="Settings (Ctrl+,)" onClick={() => openSettings()} className={TOP_ICON}>
             <Settings size={16} />
           </IconButton>
         </div>
@@ -425,8 +435,9 @@ export function TopBar() {
             aria-label={cover ? "Export cover" : "Export"}
             title={withKey(cover ? "Export cover" : "Export video", "export")}
             onClick={cover ? () => void exportCover() : openExport}
+            className="h-[34px] w-[106px] gap-[7px] px-0"
           >
-            <Upload size={15} /> Export
+            <ArrowUpFromLine size={16} /> Export
           </Button>
         )}
       </div>

@@ -14,8 +14,12 @@ const TIMELINE_DEFAULT_MIN = 200;
 /** The narrowest preview whose transport still shows the current time in full; it keeps 300 px of height. */
 export const PREVIEW_MIN = 340;
 const PREVIEW_MIN_H = 300;
-const TOP_BAR = 48;
+export const TOP_BAR = 60;
 export const GAP = 6;
+export const TOP_CAPSULE = "h-[34px] shadow-[inset_0_1px_0_rgb(255_255_255/.05),inset_0_0_0_1px_rgb(255_255_255/.09)] contrast-more:shadow-[inset_0_0_0_1px_rgb(255_255_255/.35)]";
+export const TRANSPORT = "bar grid h-11 w-full max-w-[744px] grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center rounded-full shadow-[inset_0_1px_0_rgb(255_255_255/.05),inset_0_0_0_1px_rgb(255_255_255/.06)] contrast-more:shadow-[inset_0_0_0_1px_rgb(255_255_255/.35)]";
+export const TRANSPORT_ICON = "h-9 w-9";
+export const TOP_ICON = "h-[34px] w-[34px] text-muted! hover:text-fg! aria-disabled:hover:text-muted!";
 /** How much of the preview a library opened over it leaves in view. */
 const PREVIEW_PEEK = 80;
 const FOLDED_LIBRARY = 360;

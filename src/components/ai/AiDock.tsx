@@ -2,11 +2,10 @@ import { useRef } from "react";
 import { create } from "zustand";
 import { followPointer } from "../../lib/drag";
 import { DOCK_DEFAULT, DOCK_LABELS, DOCK_MIN, clampFloat, clampWidth, dockMax, useDock, type DockMode, type Rect } from "../../lib/dock";
+import { GAP, TOP_BAR } from "../../lib/layout";
 import { Splitter } from "../ui";
 import { AiPanel } from "./AiPanel";
 
-const TOP_BAR = 48;
-const GAP = 6;
 /** How close to a window edge the pointer must be to dock there. */
 const EDGE = 64;
 

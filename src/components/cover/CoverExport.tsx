@@ -1,12 +1,12 @@
 import { useEffect, useState } from "react";
-import { AlertCircle, AlertTriangle, Upload } from "lucide-react";
+import { AlertCircle, AlertTriangle, ArrowUpFromLine } from "lucide-react";
 import { api, errorText, plainError } from "../../lib/api";
 import { COVER_FORMATS, coverFormat, openCover, thumbnailOf, useCover } from "../../lib/cover";
 import { keepExportFolder, safeName } from "../../lib/exportFolder";
 import { currentEpoch, runningExports, useEditor } from "../../lib/store";
 import { formatTime } from "../../lib/time";
 import type { ThumbnailFormat } from "../../lib/types";
-import { ExportFileRows, REPLACE_FIRST, fileOf, folderOf, useExportFile } from "../ExportFile";
+import { EXPORT_LABEL, ExportFileRows, FORM, REPLACE_FIRST, fileOf, folderOf, useExportFile } from "../ExportFile";
 import { Button, Segmented } from "../ui";
 
 type Kind = "png" | "jpg";
@@ -80,10 +80,10 @@ export function CoverExport({ close, onFacts }: { close: () => void; onFacts: (f
 
   return (
     <>
-      <div className="mt-4 flex min-h-0 flex-col gap-4 overflow-y-auto border-t border-white/[.08] px-6 pt-4 pb-5">
-        <div className="grid grid-cols-[96px_minmax(0,1fr)] items-center gap-x-3.5 gap-y-3">
+      <div className="flex min-h-0 flex-col gap-3.5 overflow-y-auto border-t border-white/[.07] p-5">
+        <div className={FORM}>
           {cover && <ExportFileRows file={file} ext={kind} onEnter={() => void start()} />}
-          <span className="text-right text-[13px] text-muted">Format</span>
+          <span className={EXPORT_LABEL}>Format</span>
           <div className="flex min-w-0 items-center gap-3">
             <div className="min-w-0 flex-1">
               <Segmented
@@ -100,7 +100,7 @@ export function CoverExport({ close, onFacts }: { close: () => void; onFacts: (f
               {f.width}×{f.height}
             </span>
           </div>
-          <span className="text-right text-[13px] text-muted">File</span>
+          <span className={EXPORT_LABEL}>File</span>
           <Segmented
             label="File type"
             value={kind}
@@ -121,25 +121,26 @@ export function CoverExport({ close, onFacts }: { close: () => void; onFacts: (f
           </p>
         )}
         {failed && (
-          <div className="flex items-start gap-2 rounded-xl bg-danger/10 p-3 text-[13px] text-danger" role="alert">
+          <div className="flex items-start gap-2 rounded-[10px] border border-danger/30 bg-danger/10 p-3 text-[12px] font-medium text-danger" role="alert">
             <AlertCircle size={16} className="mt-px shrink-0" />
             <span>Export failed: {plainError(failed)}</span>
           </div>
         )}
       </div>
 
-      <div className="flex shrink-0 items-center justify-end gap-2.5 border-t border-white/[.08] px-6 py-4">
-        <Button pill onClick={close}>
+      <div data-tips-end className="flex shrink-0 items-center justify-end gap-2 border-t border-white/[.07] py-3.5 pr-4 pl-5">
+        <Button pill onClick={close} className="h-[34px] px-4">
           Cancel
         </Button>
         {cover ? (
-          <Button pill variant="primary" disabled={!!blocked} disabledReason={blocked ?? undefined} onClick={() => void start()}>
-            <Upload size={15} /> {failed ? "Retry" : "Export"}
+          <Button pill variant="primary" disabled={!!blocked} disabledReason={blocked ?? undefined} onClick={() => void start()} className="h-[34px] gap-[7px] px-[18px] shadow-[inset_0_1px_0_rgb(255_255_255/.12)]">
+            <ArrowUpFromLine size={16} /> {failed ? "Retry" : "Export"}
           </Button>
         ) : (
           <Button
             pill
             variant="primary"
+            className="h-[34px] px-[18px] shadow-[inset_0_1px_0_rgb(255_255_255/.12)]"
             data-autofocus
             onClick={() => {
               close();

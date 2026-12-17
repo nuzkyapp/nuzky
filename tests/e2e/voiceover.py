@@ -202,7 +202,7 @@ def voiceover(r):
     widths = seen.get('widths') or [0, 0]
     r.check('it grows on the timeline as it records', widths[0] and widths[1] and widths[1] > widths[0], widths)
     r.check('Cmd+Z and Ctrl+Z wait while it records', seen.get('undo') == [SCRIPT, 'recording'], seen.get('undo'))
-    r.check('L and the preview speed wait while it records, and the pill says why', seen.get('speed') == [True, 'The voiceover records at 1x', 'Preview speed: 1x'], seen.get('speed'))
+    r.check('L and the preview speed wait while it records, and the pill says why', seen.get('speed') == [True, 'The voiceover records at 1×', 'Playback speed: 1×'], seen.get('speed'))
     p = seen.get('panel')
     r.check('the script shows large to read, and Stop takes Record\'s place', p and p['reading'] == SCRIPT and 'StopSpace' in p['buttons'], p)
     before = len(r.state()['assets'])
