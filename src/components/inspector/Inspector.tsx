@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { create } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import { AudioLines, Blend, Captions, Film, Image as ImageIcon, Layers, Shapes, SlidersHorizontal, Type } from "lucide-react";
@@ -6,7 +7,7 @@ import { useAgentCursor } from "../../lib/agentCursor";
 import { useCover } from "../../lib/cover";
 import { useGallery } from "../../lib/gallery";
 import { usePlugins } from "../../lib/plugins";
-import { findClip, isCaptionTrack, isFreeze, mainCuts, useEditor } from "../../lib/store";
+import { findClip, isCaptionTrack, isFreeze, mainCuts, useAiLocked, useEditor } from "../../lib/store";
 import { formatTime } from "../../lib/time";
 import { graphicInputs, graphicName } from "../../lib/graphics";
 import { shapeName } from "../../lib/shapes";
@@ -15,13 +16,15 @@ import type { Asset, Clip } from "../../lib/types";
 import { CoverInspector } from "../cover/CoverInspector";
 import { resolutionName } from "../QualityChip";
 import { TransitionSettings } from "../panel/TransitionsTab";
-import { AiLock, TabBar, TabPanel } from "../ui";
+import { AiLock, InspectorLook, TabBar, TabPanel } from "../ui";
 import { AnimationSection } from "./AnimationSection";
 import { BackgroundSection } from "./BackgroundSection";
 import { EyeContactSection } from "./EyeContactSection";
 import { BeatsSection } from "./BeatsSection";
 import { EffectsSection } from "./EffectsSection";
-import { InspectorHeader } from "./Header";
+import { BODY, InspectorHeader } from "./Header";
+import { MoreFold, openMore, useMoreOpen } from "./More";
+import { openFold } from "./folds";
 import { AdjustSection, AudioSection, ColorSection, SpeedSection, VoiceSection } from "./MediaSections";
 import { GraphicSection } from "./GraphicSection";
 import { MaskSection } from "./MaskSection";
@@ -92,26 +95,46 @@ function ClipInspector({ clip, kind, asset, music, chosen, onChoose }: { clip: C
   const format = [picture, asset?.kind === "video" && asset.fps > 0 && rate(asset.fps)];
   const unusual = c.type === "media" && (c.reverse || freeze);
   const detail = [KIND_NAME[kind] !== title && KIND_NAME[kind], formatTime(clip.durationUs), ...(unusual ? [source, ...format] : [...format, source])].filter(Boolean).join(" · ");
+  const pictureId = asset && asset.kind !== "audio" ? asset.id : null;
+  const thumb = useEditor((s) => (pictureId ? (s.thumbs[pictureId] ?? null) : undefined));
+  useEffect(() => {
+    if (pictureId) useEditor.getState().loadThumb(pictureId);
+  }, [pictureId]);
+  const locked = useAiLocked();
+  const more = useMoreOpen((s) => !!s[kind]);
+  const media = tab === "video" && c.type === "media";
+  const crop = () => {
+    openFold("shape");
+    openMore(kind);
+    requestAnimationFrame(() => {
+      const fold = [...document.querySelectorAll<HTMLElement>("aside[aria-label=Inspector] section h3")].find((h) => h.textContent === "Crop and shape")?.closest("button");
+      fold?.scrollIntoView({ block: "nearest" });
+      fold?.focus({ preventScroll: true });
+    });
+  };
+  const moreSummary = ["crop", "mask", "background", asset?.kind === "video" && "eye contact", "motion", "animation"].filter(Boolean).join(", ");
 
   return (
     <>
-      <InspectorHeader icon={KIND_ICON[kind]} title={title} detail={detail} tone={kind} />
-      <TabBar group="clip" label="Clip settings" className="mx-3 mb-1" tabs={tabs} value={tab} onChange={(id) => onChoose({ ...chosen, [kind]: id })} />
-      {/* A tab of its own scroll, so another tab opens at its top rather than where the last one was scrolled to. */}
-      <TabPanel key={tab} group="clip" id={tab} className="scroll-shown min-h-0 flex-1 overflow-y-auto">
-        <AiLock>
-          {(tab === "video" || tab === "transform") && <TransformSection clip={clip} asset={asset} caption={kind === "caption"} fold={tab === "video"} follow={asset?.kind === "video"} />}
-          {tab === "video" && c.type === "media" && (
-            <>
-              <ShapeSection clip={clip} content={c} asset={asset} />
-              {asset && <MaskSection clip={clip} asset={asset} />}
-              <BackgroundSection clips={[clip]} fold />
-              {asset?.kind === "video" && <EyeContactSection clips={[clip]} fold />}
-              <MotionSection clip={clip} />
-              <AnimationSection clip={clip} fold />
-            </>
-          )}
-          {tab === "text" && c.type === "text" && <TextSection clip={clip} text={c.text} style={c.style} caption={kind === "caption"} />}
+      <InspectorHeader icon={KIND_ICON[kind]} title={title} detail={detail} picture={thumb} />
+      <div data-ai-dim={locked || undefined} className="flex min-h-0 flex-1 flex-col">
+        <TabBar group="clip" label="Clip settings" className="mx-2.5 mt-2.5" large tabs={tabs} value={tab} onChange={(id) => onChoose({ ...chosen, [kind]: id })} />
+        <TabPanel key={tab} group="clip" id={tab} className={BODY}>
+          <AiLock>
+            {(tab === "video" || tab === "transform") && (
+              <TransformSection clip={clip} asset={asset} caption={kind === "caption"} fold={tab === "video"} follow={asset?.kind === "video"} onCrop={media ? crop : undefined} />
+            )}
+            {media && (
+              <MoreFold title="More" summary={moreSummary.replace(/^./, (l) => l.toUpperCase())} open={more} onToggle={() => useMoreOpen.setState({ [kind]: !more })}>
+                <ShapeSection clip={clip} content={c} asset={asset} />
+                {asset && <MaskSection clip={clip} asset={asset} />}
+                <BackgroundSection clips={[clip]} fold />
+                {asset?.kind === "video" && <EyeContactSection clips={[clip]} fold />}
+                <MotionSection clip={clip} />
+                <AnimationSection clip={clip} fold />
+              </MoreFold>
+            )}
+            {tab === "text" && c.type === "text" && <TextSection clip={clip} text={c.text} style={c.style} caption={kind === "caption"} />}
           {tab === "shape" && c.type === "shape" && <ShapeStyleSection clip={clip} content={c} />}
           {tab === "graphic" && <GraphicSection clipId={clip.id} inputs={inputs} />}
           {tab === "color" && (c.type === "media" || c.type === "adjustment") && (
@@ -131,8 +154,9 @@ function ClipInspector({ clip, kind, asset, music, chosen, onChoose }: { clip: C
               {kind === "audio" && <SpeedSection clip={clip} content={c} asset={asset} />}
             </>
           )}
-        </AiLock>
-      </TabPanel>
+          </AiLock>
+        </TabPanel>
+      </div>
     </>
   );
 }
@@ -149,7 +173,7 @@ function CutInspector({ clipId }: { clipId: string }) {
         title={t ? (TRANSITIONS.find((k) => k.kind === t.kind)?.label ?? "Transition") : "Cut"}
         detail={`${t ? "Transition · " : ""}cut at ${formatTime(cut.atUs)}`}
       />
-      <div className="scroll-shown min-h-0 flex-1 overflow-y-auto">
+      <div className={BODY}>
         <AiLock>
           <TransitionSettings cut={cut} />
         </AiLock>
@@ -198,7 +222,7 @@ export function Inspector({ width }: { width: number }) {
 
   return (
     <aside className="pane flex shrink-0 flex-col overflow-hidden" style={{ width }} aria-label="Inspector" data-dock-slot="inspector">
-      {body}
+      <InspectorLook value={!cover && !plugin && !shared}>{body}</InspectorLook>
     </aside>
   );
 }

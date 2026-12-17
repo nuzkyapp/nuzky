@@ -8,7 +8,7 @@ import { isRecordedVoiceover } from "../../lib/voiceover";
 import type { Project } from "../../lib/types";
 import { FRAME_RATES } from "../ExportDialog";
 import { AiLock, Button, ColorInput, Section, Segmented, Slider, tabIds } from "../ui";
-import { InspectorHeader } from "./Header";
+import { BODY, InspectorHeader } from "./Header";
 
 const DEFAULT_BLUR = 0.5;
 
@@ -141,7 +141,7 @@ export function ProjectSection() {
   return (
     <>
       <InspectorHeader icon={Film} title="Project" detail={`${formatLength(projectDuration(project))} · ${fps} fps`} />
-      <div className="scroll-shown min-h-0 flex-1 overflow-y-auto">
+      <div className={BODY}>
         <AiLock>
           <ProjectSettings />
         </AiLock>

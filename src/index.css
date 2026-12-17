@@ -385,6 +385,27 @@ input[type="range"].range:disabled {
 .range.range-locked:disabled::-webkit-slider-thumb {
   background: #8e8e93;
 }
+.range.range-dim:disabled::-webkit-slider-runnable-track {
+  background: linear-gradient(
+    to right,
+    rgb(255 255 255 / 0.13) var(--fill-from),
+    var(--color-accent) var(--fill-from),
+    var(--color-accent) var(--fill-to),
+    rgb(255 255 255 / 0.13) var(--fill-to)
+  );
+}
+.range.range-dim:disabled::-webkit-slider-thumb {
+  background: #f7f7f9;
+  box-shadow:
+    0 0 0 0.5px rgb(0 0 0 / 0.35),
+    0 1px 3px rgb(0 0 0 / 0.5);
+}
+[data-ai-dim] {
+  opacity: 0.4;
+}
+[data-ai-dim] :is([aria-disabled="true"], :disabled, .opacity-40, label:has(:disabled)):not(.opacity-0) {
+  opacity: 1;
+}
 /* A slider that draws what it changes (Saturation, Temperature, Tint): the colour from min to max, full from 0 to the thumb and half under the panel elsewhere. */
 .range.range-tint::-webkit-slider-runnable-track {
   height: 6px;

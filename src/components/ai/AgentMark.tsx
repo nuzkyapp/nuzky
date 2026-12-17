@@ -3,7 +3,6 @@ import type { AgentId } from "../../lib/agent";
 import { CLAY, GEMINI } from "../../lib/agentCursor";
 import { ChatGptLogo } from "../ChatGptLogo";
 
-/** The agent's own mark on a small rounded tile: Claude's asterisk on its clay, the others' logos on a quiet tile. */
 export function AgentMark({ agent, size = 18 }: { agent: AgentId; size?: 18 | 20 }) {
   const radius = 5;
   const glyph = size === 20 ? 13 : 12;

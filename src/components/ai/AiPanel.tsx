@@ -428,7 +428,6 @@ export function SharedColumnHeader({ panel }: { panel: React.RefObject<HTMLEleme
   );
 }
 
-/** A negative amount with a true minus ("−1.40 s"), as the agent's own text has a hyphen. */
 const minus = (text: string) => text.replace(/(^|[\s(])-(?=\d)/g, "$1\u2212");
 
 const STEP_ICON: Record<Step["status"], ReactNode> = {
@@ -548,7 +547,6 @@ function ChangeRow({ change, undone, past }: { change: RunChange; undone: boolea
   );
 }
 
-/** The quiet pills of a run card: Undo and Export recap…. */
 const CARD_PILL = "h-6 bg-white/[.07]! px-[9px]! text-[12px] font-medium hover:bg-white/[.12]! aria-disabled:hover:bg-white/[.07]!";
 
 /** `past`: from an earlier visit, which this session's Undo cannot take back; Versions can. */
@@ -1127,7 +1125,6 @@ function Conversation() {
   );
 }
 
-/** While the agent works, beside Stop: the time it has worked, or Stopping…. */
 function Working() {
   const stopping = useAgent((s) => s.status === "stopping");
   return (
@@ -1227,7 +1224,6 @@ function Composer() {
     const end = clips.reduce((m, c) => Math.max(m, c.startUs + c.durationUs), 0);
     return { range: `${formatTime(start, false)}–${formatTime(end, false)}` };
   }, [selection, project]);
-  // Hundredths only while paused, so the chip does not redraw with every frame while playing.
   const playhead = useEditor((s) => formatTime(s.timeUs, !s.playing));
   const otherRun = useEditor((s) => (s.aiRun && status === "idle" ? s.aiRun : null));
   const asking = useEditor((s) => about === "project" && (!!s.visionModelQuestion || !!s.sceneModelQuestion));

@@ -502,7 +502,6 @@ export function detach(path: string) {
   useAgent.setState((s) => ({ attachments: s.attachments.filter((a) => a.path !== path) }));
 }
 
-/** The name a clip goes by in the AI panel: its file's, or the first line of a text. */
 export function clipName(clip: Clip, project: Project): string {
   const c = clip.content;
   if (c.type === "media") return project.assets.find((a) => a.id === c.assetId)?.name ?? "Missing media";

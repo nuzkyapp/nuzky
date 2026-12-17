@@ -1,12 +1,12 @@
-import { useRef, useState, type ReactNode } from "react";
+import { useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { ChevronDown, ChevronLeft, ChevronRight, Diamond, Maximize, Minimize, RotateCcw } from "lucide-react";
+import { ChevronDown, ChevronLeft, ChevronRight, Diamond, RotateCcw } from "lucide-react";
 import { clipOffset, cropAndMask, curveIndex, keyframeIndexAt, keyframeTolerance, ownTransform, transformAt, upsertKeyframe } from "../../lib/keyframes";
 import { LIMITS } from "../../lib/limits";
 import { DEFAULT_TRANSFORM } from "../../lib/presets";
 import { editClip, isCaptionTrack, readoutTime, setClipTransform, transformAtPlayhead, useEditor } from "../../lib/store";
 import type { Asset, Clip, Ease, EditCmd, Transform } from "../../lib/types";
-import { Button, IconButton, Menu, NumberInput, Section, Segmented, Slider, useLockReason } from "../ui";
+import { Button, IconButton, Menu, NumberInput, PropertyField, ROW_LABEL, Section, Segmented, Slider, useLockReason } from "../ui";
 import { FollowButton } from "./FollowButton";
 import { summaryOf, useFold } from "./folds";
 import { QUIET } from "./Header";
@@ -151,7 +151,6 @@ function summary(t: Moves, keyframes: number) {
     Math.abs(t.scale - 1) > 1e-4 && `scale ${Math.round(t.scale * 100)} %`,
     (Math.abs(t.x) > 1e-4 || Math.abs(t.y) > 1e-4) && "moved",
     Math.abs(t.rotation) > 1e-4 && `rotated ${Math.round(t.rotation)}°`,
-    t.opacity < 1 - 1e-4 && `opacity ${Math.round(t.opacity * 100)} %`,
     keyframes > 0 && `${keyframes} keyframe${keyframes === 1 ? "" : "s"}`,
   ].filter((p): p is string => !!p);
   return summaryOf(parts).replace(/, /g, " · ");
@@ -161,7 +160,21 @@ function summary(t: Moves, keyframes: number) {
  * `caption`: says that this moves the one caption, since its style can go to every caption. `fold`: the section
  * folds, as in a video's or image's tab with other sections under it. `follow`: offers Follow under Fit and Fill.
  */
-export function TransformSection({ clip, asset, caption = false, fold = false, follow = false }: { clip: Clip; asset?: Asset; caption?: boolean; fold?: boolean; follow?: boolean }) {
+export function TransformSection({
+  clip,
+  asset,
+  caption = false,
+  fold = false,
+  follow = false,
+  onCrop,
+}: {
+  clip: Clip;
+  asset?: Asset;
+  caption?: boolean;
+  fold?: boolean;
+  follow?: boolean;
+  onCrop?: () => void;
+}) {
   const canvas = useEditor((s) => s.snap!.project.canvas);
   // Plain values, so playback re-renders the section only when a keyframed value moves or a keyframe is passed.
   const at = useEditor(useShallow((s) => atPlayhead(clip, readoutTime(s), canvas.fps)));
@@ -194,6 +207,7 @@ export function TransformSection({ clip, asset, caption = false, fold = false, f
     ]);
 
   return (
+    <>
     <Section
       title="Transform"
       fold={fold ? folding : undefined}
@@ -216,19 +230,21 @@ export function TransformSection({ clip, asset, caption = false, fold = false, f
       )}
       <Slider label="Scale" neutral={100} value={transform.scale * 100} min={10} max={400} step={1} unit="%" format={(v) => String(Math.round(v))} onChange={(v) => set({ scale: v / 100 }, "scale")} />
       <PositionRow x={transform.x} y={transform.y} onChange={(axis, v) => set({ [axis]: v }, axis)} />
-      <Slider label="Rotation" neutral={0} value={transform.rotation} min={-180} max={180} step={1} unit="°" format={(v) => String(Math.round(v))} onChange={(v) => set({ rotation: v }, "rot")} />
-      <Slider label="Opacity" neutral={100} value={transform.opacity * 100} min={0} max={100} step={1} unit="%" format={(v) => String(Math.round(v))} onChange={(v) => set({ opacity: v / 100 }, "opacity")} />
+      <RotateRow value={transform.rotation} onChange={(v) => set({ rotation: v }, "rot")} />
       {asset && asset.kind !== "audio" && (
-        <div className="flex min-h-7 items-center gap-2">
-          <span className="w-20 shrink-0 text-[12px] leading-4 text-muted">Frame</span>
+        <div className="flex min-h-[26px] items-center gap-2">
+          <span data-row-label className={`${ROW_LABEL} text-muted`}>
+            Frame
+          </span>
           <div className="min-w-0 flex-1">
             <Segmented
               label="Frame"
               value={framing}
-              onChange={(id) => (id === "fit" ? set({ scale: 1, x: 0, y: 0 }, "fit") : set({ scale: fillScale, x: 0, y: 0 }, "fill"))}
+              onChange={(id) => (id === "crop" ? onCrop?.() : id === "fit" ? set({ scale: 1, x: 0, y: 0 }, "fit") : set({ scale: fillScale, x: 0, y: 0 }, "fill"))}
               options={[
-                { id: "fit", label: <SegLabel icon={<Minimize size={13} />}>Fit</SegLabel>, title: "Show the whole picture inside the frame" },
-                { id: "fill", label: <SegLabel icon={<Maximize size={13} />}>Fill</SegLabel>, title: "Fill the frame, cutting off what spills over" },
+                { id: "fit", label: "Fit", title: "Show the whole picture inside the frame" },
+                { id: "fill", label: "Fill", title: "Fill the frame, cutting off what spills over" },
+                ...(onCrop ? [{ id: "crop", label: "Crop…", title: "Crop the picture in Crop and shape" }] : []),
               ]}
             />
           </div>
@@ -236,6 +252,25 @@ export function TransformSection({ clip, asset, caption = false, fold = false, f
       )}
       {follow && asset && <FollowButton clip={clip} asset={asset} />}
     </Section>
+    <Section>
+      <Slider label="Opacity" neutral={100} value={transform.opacity * 100} min={0} max={100} step={1} unit="%" format={(v) => String(Math.round(v))} onChange={(v) => set({ opacity: v / 100 }, "opacity")} />
+    </Section>
+    </>
+  );
+}
+
+function RotateRow({ value, onChange }: { value: number; onChange: (v: number) => void }) {
+  const lock = useLockReason();
+  const turned = !lock && Math.abs(value) > 1e-4;
+  return (
+    <div data-peek-row className="flex min-h-[26px] items-center gap-2" title={lock ?? undefined}>
+      <span data-row-label className={`${ROW_LABEL} ${turned ? "text-fg" : "text-muted"}`}>
+        Rotate
+      </span>
+      <PropertyField className="w-16" unit="°">
+        <NumberInput bare label="Rotation value" value={value} min={-180} max={180} step={1} format={(v) => String(Math.round(v))} onChange={onChange} />
+      </PropertyField>
+    </div>
   );
 }
 
@@ -243,40 +278,26 @@ function PositionRow({ x, y, onChange }: { x: number; y: number; onChange: (axis
   const lock = useLockReason();
   const moved = !lock && (Math.abs(x) > 1e-4 || Math.abs(y) > 1e-4);
   return (
-    <div className="flex min-h-7 items-center gap-2" title={lock ?? undefined}>
-      <span className={`w-20 shrink-0 truncate text-[12px] leading-4 ${moved ? "text-fg" : "text-muted"}`}>Position</span>
+    <div className="flex min-h-[26px] items-center gap-2" title={lock ?? undefined}>
+      <span data-row-label className={`${ROW_LABEL} truncate ${moved ? "text-fg" : "text-muted"}`}>
+        Position
+      </span>
       <div className="grid min-w-0 flex-1 grid-cols-2 gap-2">
         {(["x", "y"] as const).map((axis) => (
-          <span key={axis} className="relative flex items-center">
-            <span aria-hidden className="pointer-events-none absolute left-2 text-[11px] text-muted">
-              {axis.toUpperCase()}
-            </span>
+          <PropertyField key={axis} className="w-full min-w-0" lead={<span aria-hidden className="text-faint">{axis.toUpperCase()}</span>}>
             <NumberInput
+              bare
               label={`Position ${axis.toUpperCase()} value`}
               value={(axis === "x" ? x : y) * 100}
               min={-100}
               max={100}
               step={0.5}
-              format={(v) => v.toFixed(1)}
+              format={(v) => String(Math.round(v * 10) / 10)}
               onChange={(v) => onChange(axis, v / 100)}
-              className="w-full min-w-0 pr-[18px] pl-6"
             />
-            <span aria-hidden className="pointer-events-none absolute right-1.5 text-[11px] text-muted">
-              %
-            </span>
-          </span>
+          </PropertyField>
         ))}
       </div>
     </div>
-  );
-}
-
-/** Icon and text of a segment, centred together. */
-function SegLabel({ icon, children }: { icon: ReactNode; children: ReactNode }) {
-  return (
-    <span className="inline-flex items-center justify-center gap-1.5">
-      {icon}
-      {children}
-    </span>
   );
 }

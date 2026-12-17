@@ -6,7 +6,7 @@ import { ADJUST_ROWS, DEFAULT_TRANSFORM, NO_ADJUST, SPEED_PRESETS, SPLIT_LAYOUTS
 import { deleteSelection, duplicateSelection, editClips, findClip, isCaptionTrack, patched, readoutTime, textScale, transformAtPlayhead, useCanvasUnit, useEditor, useTextScales, type StylePatch } from "../../lib/store";
 import type { Adjust, Canvas, Clip, EditCmd, Project, Track, Transform } from "../../lib/types";
 import { Button, IconButton, PresetTile, Section, Segmented, Slider } from "../ui";
-import { InspectorHeader, QUIET } from "./Header";
+import { BODY, InspectorHeader, QUIET } from "./Header";
 import { BackgroundSection } from "./BackgroundSection";
 import { EyeContactSection } from "./EyeContactSection";
 import { DuckingRow, MonoRow, VoiceSection, speedSlider } from "./MediaSections";
@@ -346,7 +346,7 @@ export function MultiInspector({ ids }: { ids: string[] }) {
   return (
     <>
       <InspectorHeader icon={Layers} title={`${found.length} clips selected`} detail={detail} />
-      <div className="scroll-shown min-h-0 flex-1 overflow-y-auto">
+      <div className={BODY}>
         <div className="grid grid-cols-2 gap-2 border-b border-white/[.07] px-4 pb-4 pt-1">
           <Button onClick={duplicateSelection} title={withKey("Duplicate", "duplicate")}>
             <Copy size={14} /> Duplicate

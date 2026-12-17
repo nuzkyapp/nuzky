@@ -67,10 +67,8 @@ function Tile({ children, accent = false }: { children: ReactNode; accent?: bool
 }
 
 const MAC = navigator.userAgent.includes("Mac");
-/** On macOS the modifiers are drawn as its glyphs; Ctrl means Cmd there, as everywhere in Nuzky. */
 const GLYPHS: Record<string, string> = MAC ? { Ctrl: "⌘", Alt: "⌥", Shift: "⇧", Enter: "↵" } : { Enter: "↵" };
 
-/** A chord as one key cap, its parts drawn as the platform names them: "⌘ +", "⌘ ↵", "esc". */
 function Key({ chord }: { chord: string }) {
   const parts = chord.split(/\+(?!$)/);
   const text = parts.map((p) => GLYPHS[p] ?? (p === "Esc" ? "esc" : p === "-" ? "\u2212" : p === "=" && parts.length > 1 ? "+" : p)).join(" ");

@@ -1,7 +1,7 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
+import { useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
 import { AlertTriangle, Check, ChevronDown } from "lucide-react";
 import { DEFAULT_FONT, fontCss, useFontFamilies } from "../lib/fonts";
-import { useLockReason } from "./ui";
+import { InspectorLook, useLockReason } from "./ui";
 
 const MENU_W = 260;
 const MENU_H = 340;
@@ -13,18 +13,21 @@ const MENU_H = 340;
  */
 export function FontPicker({
   value,
+  weight,
   mixed = false,
   onChange,
   disabled,
   disabledReason,
 }: {
   value: string | null | undefined;
+  weight?: number;
   mixed?: boolean;
   onChange: (family: string) => void;
   disabled?: boolean;
   disabledReason?: string;
 }) {
   const lock = useLockReason();
+  const look = useContext(InspectorLook);
   disabled = disabled || !!lock;
   disabledReason = lock ?? disabledReason;
   const [open, setOpen] = useState(false);
@@ -47,9 +50,11 @@ export function FontPicker({
         title={disabled ? disabledReason : missing ? `${current} is not installed on this computer, so ${DEFAULT_FONT} is used` : mixed ? undefined : current}
         aria-disabled={disabled || undefined}
         onClick={disabled ? undefined : () => setOpen(!open)}
-        className={`flex h-8 min-w-0 flex-1 items-center gap-1.5 rounded-lg bg-white/[.09] pl-2.5 pr-2 text-left text-fg shadow-[inset_0_1px_0_rgb(255_255_255/.06),inset_0_0_0_1px_rgb(255_255_255/.06)] transition-colors duration-[120ms] ease-out aria-disabled:cursor-not-allowed aria-disabled:opacity-40 ${disabled ? "" : "hover:bg-white/[.14]"}`}
+        className={`flex min-w-0 flex-1 items-center gap-1.5 rounded-lg pr-2 pl-2.5 text-left text-fg transition-colors duration-[120ms] ease-out aria-disabled:cursor-not-allowed aria-disabled:opacity-40 ${
+          look ? `h-7 bg-white/[.05] shadow-[inset_0_0_0_1px_rgb(255_255_255/.07)] ${disabled ? "" : "hover:bg-white/[.08]"}` : `h-8 bg-white/[.09] shadow-[inset_0_1px_0_rgb(255_255_255/.06),inset_0_0_0_1px_rgb(255_255_255/.06)] ${disabled ? "" : "hover:bg-white/[.14]"}`
+        }`}
       >
-        <span className="min-w-0 flex-1 truncate text-[13px] leading-5" style={{ fontFamily: mixed ? undefined : fontCss(current) }}>
+        <span className="min-w-0 flex-1 truncate text-[13px] leading-5" style={{ fontFamily: mixed ? undefined : fontCss(current), fontWeight: mixed ? undefined : weight }}>
           {mixed ? "—" : current}
         </span>
         {missing && <AlertTriangle size={14} className="shrink-0 text-warn" aria-label="Not installed" />}
