@@ -96,12 +96,12 @@ export function ProjectCard({
       className="group/card relative flex min-w-0 cursor-default flex-col outline-none"
     >
       <div
-        className={`relative w-full overflow-hidden rounded-[10px] bg-stage outline transition-[outline-color] duration-[120ms] ease-out ${
+        className={`relative isolate w-full overflow-hidden rounded-[10px] bg-stage outline-2 transition-[outline-color] duration-[120ms] ease-out after:pointer-events-none after:absolute after:inset-0 after:z-[2] after:rounded-[10px] after:shadow-[inset_0_0_0_1px_rgb(255_255_255/.07)] after:transition-shadow after:duration-[120ms] after:ease-out group-hover/card:after:shadow-[inset_0_0_0_1px_rgb(255_255_255/.35)] ${
           selected
-            ? "outline-2 outline-offset-0 outline-accent group-focus-visible/card:outline-offset-2"
+            ? "outline-offset-0 outline-accent group-focus-visible/card:outline-offset-2"
             : menuOpen
-              ? "outline-2 outline-offset-2 outline-accent"
-              : "outline-1 -outline-offset-1 outline-white/[.07] group-hover/card:outline-white/[.35] group-focus-visible/card:outline-2 group-focus-visible/card:outline-offset-2 group-focus-visible/card:outline-accent"
+              ? "outline-offset-2 outline-accent"
+              : "outline-offset-2 outline-transparent group-focus-visible/card:outline-accent"
         }`}
         style={{ aspectRatio: `${CARD_BOX}` }}
       >
