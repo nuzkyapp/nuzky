@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { ChevronRight, FolderOpen, LayoutGrid, Loader2, Lock, Search, Sparkles, TriangleAlert, Upload, X } from "lucide-react";
+import { ChevronRight, FolderOpen, LayoutGrid, Loader2, Lock, Search, Sparkles, TriangleAlert, Upload } from "lucide-react";
 import {
   blocked,
   fold,
@@ -28,6 +28,7 @@ import { Poster } from "./Poster";
 import { SwitchChoice } from "./SwitchConfirm";
 import { actionOf, chordsOf, keysOf, useKeys } from "../../lib/keys";
 import { SECTIONS, findCommands, paletteCommands, type Command, type Section } from "../../lib/commands";
+import { withPeriod } from "../../lib/tools";
 import { PANE_ICONS, findSettings, type SettingFound } from "../../lib/settingsIndex";
 import { PANE_TITLES, openSettings } from "../../lib/settings";
 import { agentName, anyAgent, askAgent, loadAgents, sendBlocked, useAgent } from "../../lib/agent";
@@ -98,7 +99,7 @@ function detail(p: LibraryProject, collection: string | undefined): ReactNode {
  * One line: the icon, the name and after it in `muted` where it lives or what it does, then its key.
  * `off`: it cannot run now, and the detail says why, so only the rest dims; `nudged` lights the reason up after Enter.
  */
-function Row({ active, icon, title, sub, end, off, nudged }: { active: boolean; icon: ReactNode; title: ReactNode; sub?: ReactNode; end?: ReactNode; off?: boolean; nudged?: boolean }) {
+function Row({ active, icon, title, sub, end, keys, off, nudged }: { active: boolean; icon: ReactNode; title: ReactNode; sub?: ReactNode; end?: ReactNode; keys?: string; off?: boolean; nudged?: boolean }) {
   const dim = off ? "opacity-60" : "";
   return (
     <div className={`flex h-10 items-center gap-3 rounded-lg px-2.5 ${active ? "bg-white/[.08]" : ""}`}>
@@ -112,6 +113,11 @@ function Row({ active, icon, title, sub, end, off, nudged }: { active: boolean; 
         )}
       </div>
       {end && <div className={`flex shrink-0 items-center gap-0.5 text-[12px] text-tertiary ${dim}`}>{end}</div>}
+      {keys && (
+        <span className={active && !off ? "sr-only" : `flex shrink-0 ${dim}`}>
+          <Key chord={keys} />
+        </span>
+      )}
       {active && !off && (
         <span aria-hidden className="flex">
           <Key chord="Enter" />
@@ -279,7 +285,7 @@ export function Launcher() {
           }
           title={command.label}
           sub={why ?? command.detail}
-          end={key ? <Key chord={key} /> : undefined}
+          keys={key || undefined}
           off={!!why}
           nudged={nudged === id}
         />
@@ -289,8 +295,11 @@ export function Launcher() {
   const selected = snap && selection.length > 0 ? (selection.length === 1 ? clipName(snap.project, selection[0]) : `${selection.length} clips`) : null;
   const sectionTitle = (section: Section) => (section === "Selected clip" && selected ? `${selection.length === 1 ? "Selected clip" : "Selected"} · ${selected}` : section);
   const sections: Section[] = [...new Set(commands.map((c) => c.command.section))];
+  const place = (section: Section) => (section === "Selected clip" && !selected ? SECTIONS.length : SECTIONS.indexOf(section));
+  const exact = (section: Section) => commands.some((c) => c.command.section === section && c.exact);
+  const best = (section: Section) => commands.findIndex((c) => c.command.section === section);
   const actionGroups: Group[] = sections
-    .sort((a, b) => commands.findIndex((c) => c.command.section === a) - commands.findIndex((c) => c.command.section === b) || SECTIONS.indexOf(a) - SECTIONS.indexOf(b))
+    .sort((a, b) => Number(exact(b)) - Number(exact(a)) || (exact(a) ? 0 : best(a) - best(b)) || place(a) - place(b))
     .map((section) => ({ title: sectionTitle(section), label: section, options: commands.filter((c) => c.command.section === section).map((c) => commandOption(c.command)) }));
 
   const settingOption = (r: SettingFound): Option => {
@@ -310,8 +319,8 @@ export function Launcher() {
             </Tile>
           }
           title={r.label}
-          sub={`Settings › ${PANE_TITLES[r.pane]}`}
-          end={r.keys?.[0] ? <Key chord={r.keys[0]} /> : undefined}
+          sub={`Settings · ${PANE_TITLES[r.pane]}`}
+          keys={r.keys?.[0]}
         />
       ),
     };
@@ -322,6 +331,10 @@ export function Launcher() {
   const named = anyAgent();
   const name = named ? agentName(agent).replace(/ Code$/, "") : "AI";
   const askWhy = snap ? null : "Open a project first.";
+  const whyAsk = () => {
+    const why = sendBlocked();
+    return why && withPeriod(why);
+  };
   const askOption: Option = {
     id: "ask",
     disabled: askWhy,
@@ -340,8 +353,8 @@ export function Launcher() {
           )
         }
         title={`Ask ${name}: “${query.trim()}”`}
-        sub={askWhy ?? (snap && named ? sendBlocked() : null) ?? undefined}
-        end={<Key chord="Ctrl+Enter" />}
+        sub={askWhy ?? (snap && named ? whyAsk() : null) ?? undefined}
+        keys="Ctrl+Enter"
         off={!!askWhy}
         nudged={nudged === "ask"}
       />
@@ -484,11 +497,6 @@ export function Launcher() {
               onChange={(e) => setQuery(e.target.value)}
               className="min-w-0 flex-1 bg-transparent text-[17px] text-fg caret-accent outline-none placeholder:text-muted disabled:opacity-60"
             />
-            {query && (
-              <button type="button" aria-label="Clear search" title="Clear search" onClick={() => (setQuery(""), input.current?.focus())} className="flex h-6 w-6 items-center justify-center rounded-full text-muted hover:bg-white/[.08] hover:text-fg">
-                <X size={14} />
-              </button>
-            )}
             <span aria-hidden className="flex shrink-0">
               <Key chord="Esc" />
             </span>

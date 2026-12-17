@@ -18,7 +18,7 @@ const toY = (speed: number) => PAD + (1 - (Math.log10(speed) - LOG_MIN) / LOG_SP
 const fromY = (y: number) => 10 ** (LOG_MIN + (1 - (y - PAD) / (H - 2 * PAD)) * LOG_SPAN);
 export const roundSpeed = (s: number) => Math.round(Math.min(LIMITS.maxSpeed, Math.max(LIMITS.minSpeed, s)) * 100) / 100;
 const roundAt = (at: number) => Math.round(at * 1000) / 1000;
-const speedLabel = (s: number) => `${Number(s.toFixed(2))}x`;
+const speedLabel = (s: number) => `${Number(s.toFixed(2))}×`;
 
 /** Point `i` moved to `at` and `speed`; the first and last stay at the clip's edges, the others between their neighbours. */
 export function movePoint(points: SpeedPoint[], i: number, at: number, speed: number): SpeedPoint[] {

@@ -51,9 +51,10 @@ def tools(r):
     r.check('the rail opens Tools with its six tools in order', open_tools(r), r.s.run(IDS))
     empty = rows(r)
     r.check('in an empty project each tool says why it waits',
-            empty['cleanup']['state'] == 'Add a video with sound or a voice-over to the timeline first' and empty['cleanup']['disabled']
+            empty['cleanup']['state'] == 'Needs a video with sound'
+            and empty['cleanup']['title'] == 'Add a video with sound or a voice-over to the timeline first.' and empty['cleanup']['disabled']
             and empty['beat']['state'] == 'Add a song to a music track' and empty['beat']['disabled']
-            and empty['reframe']['disabled'] and empty['reframe']['title'] in ('Add a video to the timeline first', None)
+            and empty['reframe']['disabled'] and empty['reframe']['title'] in ('Add a video to the timeline first.', None)
             and wait(lambda: row(r, 'recap')['state'] == 'Nothing cut yet' and row(r, 'recap')['disabled'], 10), rows(r))
 
     r.import_media(FIXTURES / 'talk.mp4')
@@ -63,7 +64,7 @@ def tools(r):
                                                      and row(r, 'cleanup')['action'] == 'Transcribe', 10), rows(r))
     zooms = row(r, 'zooms')
     r.check('Suggest zooms waits for a transcript and points to Clean up speech',
-            zooms['state'] == 'Needs a transcript' and zooms['disabled'] and zooms['title'] == 'Transcribe in Clean up speech first', zooms)
+            zooms['state'] == 'Needs a transcript' and zooms['disabled'] and zooms['title'] == 'Transcribe in Clean up speech first.', zooms)
     r.check('Captions offers Generate', row(r, 'captions')['action'] == 'Generate' and not row(r, 'captions')['disabled'], rows(r))
     rights = r.s.run("return [...document.querySelectorAll('ul[aria-label=Tools] button')].map((b) => b.getBoundingClientRect().right)")
     r.check('the actions end on one edge', len(set(round(x) for x in rights)) == 1, rights)
@@ -75,7 +76,7 @@ def tools(r):
     press('Tab')
     first = r.s.run(FOCUSED)
     press('Tab')
-    second = r.s.run(FOCUSED)
+    second = wait(lambda: (f := r.s.run(FOCUSED))['tool'] != first['tool'] and f, 3) or r.s.run(FOCUSED)
     r.check('Tab from the rail item reaches Clean up speech, then Captions', (first['tool'], second['tool']) == ('cleanup', 'captions'), [first, second])
     r.shot('tools-new')
 
@@ -88,7 +89,7 @@ def tools(r):
         wait(lambda: r.s.run(f'return {ST}.lockShown'), 10)
         locked = rows(r)
         r.check('under the AI lock Stop works and Generate waits with the reason',
-                not locked['cleanup']['disabled'] and locked['captions']['disabled'] and locked['captions']['title'] in (AI_EDITING, 'Wait for speech recognition to finish'),
+                not locked['cleanup']['disabled'] and locked['captions']['disabled'] and locked['captions']['title'] in (AI_EDITING, 'Wait for speech recognition to finish.'),
                 locked)
         r.shot('tools-locked')
         r.s.run("document.querySelector('[data-tool=cleanup] button').focus(); document.querySelector('[data-tool=cleanup] button').click()")

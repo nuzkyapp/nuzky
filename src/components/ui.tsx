@@ -533,7 +533,7 @@ export function PropertyField({ className = "", lead, unit, children }: { classN
       {lead}
       {children}
       {unit && (
-        <span aria-hidden className="-ml-1.5">
+        <span aria-hidden className={/^[a-z]/i.test(unit) ? "-ml-[3px]" : "-ml-1.5"}>
           {unit}
         </span>
       )}
@@ -697,8 +697,21 @@ export const GROUP = "flex flex-col gap-2";
 export interface Fold {
   open: boolean;
   onToggle: () => void;
-  summary: string;
+  summary: string | string[];
   set: boolean;
+}
+
+export function Summary({ items, className = "" }: { items: string | string[]; className?: string }) {
+  if (typeof items === "string") return <span className={`min-w-0 truncate ${className}`}>{items}</span>;
+  return (
+    <span className={`flex h-4 min-w-0 flex-wrap overflow-hidden leading-4 ${className}`}>
+      {items.map((item, i) => (
+        <span key={item} className="whitespace-pre">
+          {i ? `, ${item}` : item}
+        </span>
+      ))}
+    </span>
+  );
 }
 
 /**
@@ -744,7 +757,7 @@ export function Section({
               {fold.open ? <ChevronDown size={14} className="shrink-0 text-muted" /> : <ChevronRight size={14} className="shrink-0 text-muted" />}
               <h3 className="shrink-0 text-[13px] font-semibold text-fg">{title}</h3>
               {tag && <span className="shrink-0 text-[11px] text-muted">{tag}</span>}
-              {!fold.open && <span className={`tabular truncate text-[12px] ${fold.set ? "text-fg" : "text-muted"}`}>{fold.summary}</span>}
+              {!fold.open && <Summary items={fold.summary} className={`tabular text-[12px] ${fold.set ? "text-fg" : "text-muted"}`} />}
             </button>
           ) : (
             <div className="flex items-baseline gap-1.5">
@@ -800,7 +813,7 @@ function BoxSection({ title, tag, children, actions, ref, fold }: { title?: stri
             >
               <h3 className="shrink-0 text-[13px] font-semibold text-fg">{title}</h3>
               {tag && <span className="shrink-0 text-[11px] text-muted">{tag}</span>}
-              {closed && <span className={`tabular min-w-0 truncate text-[12px] ${fold.set ? "text-fg" : "text-muted"}`}>{fold.summary}</span>}
+              {closed && <Summary items={fold.summary} className={`tabular text-[12px] ${fold.set ? "text-fg" : "text-muted"}`} />}
               {(closed || !actions) && <span className="ml-auto flex">{chevron}</span>}
             </button>
           ) : (
@@ -844,7 +857,7 @@ export function Notice({ kind, children, className = "" }: { kind: keyof typeof 
  * A section folded to its title and a summary of what is inside, for settings that are seldom needed. `flush` drops
  * the section's own padding and line, for a fold inside a padded column such as the library's.
  */
-export function Disclosure({ title, summary, open, onToggle, flush = false, children }: { title: string; summary: string; open: boolean; onToggle: () => void; flush?: boolean; children: ReactNode }) {
+export function Disclosure({ title, summary, open, onToggle, flush = false, children }: { title: string; summary: string | string[]; open: boolean; onToggle: () => void; flush?: boolean; children: ReactNode }) {
   const look = useContext(InspectorLook);
   if (look && !flush)
     return (
@@ -862,7 +875,7 @@ export function Disclosure({ title, summary, open, onToggle, flush = false, chil
       >
         {open ? <ChevronDown size={14} className="shrink-0 text-muted" /> : <ChevronRight size={14} className="shrink-0 text-muted" />}
         <span className="shrink-0">{title}</span>
-        {!open && <span className="truncate text-[12px] font-normal text-muted">{summary}</span>}
+        {!open && <Summary items={summary} className="text-[12px] font-normal text-muted" />}
       </button>
       {open && <div className={flush ? "flex flex-col gap-3" : GROUP}>{children}</div>}
     </section>
@@ -932,6 +945,7 @@ export function Checkbox({
   children,
   tour,
   describedBy,
+  toggle = false,
 }: {
   label: string;
   checked: boolean;
@@ -951,6 +965,7 @@ export function Checkbox({
   tour?: string;
   /** The id of the line that says what it does, for screen readers. */
   describedBy?: string;
+  toggle?: boolean;
 }) {
   const lock = useLockReason();
   disabled = disabled || !!lock;
@@ -958,6 +973,28 @@ export function Checkbox({
   useEffect(() => {
     if (input.current) input.current.indeterminate = mixed;
   }, [mixed]);
+  if (toggle)
+    return (
+      <label className="flex min-h-[26px] cursor-pointer items-center gap-2 has-[:disabled]:cursor-not-allowed has-[:disabled]:opacity-40" title={lock ?? title} data-tour={tour}>
+        {children ?? <span className={`min-w-0 flex-1 text-[13px] leading-4 ${(checked || mixed) && !lock ? "text-fg" : "text-muted"}`}>{label}</span>}
+        {detail && <span className="tabular shrink-0 text-[12px] text-muted">{detail}</span>}
+        <span className="relative flex h-5 w-[34px] shrink-0">
+          <input
+            ref={input}
+            type="checkbox"
+            role={mixed ? undefined : "switch"}
+            checked={checked && !mixed}
+            disabled={disabled}
+            tabIndex={tabIndex}
+            onChange={(e) => onChange(e.target.checked)}
+            aria-label={children ? label : undefined}
+            aria-describedby={describedBy}
+            className="peer absolute inset-0 m-0 h-full w-full cursor-[inherit] opacity-0"
+          />
+          <SwitchTrack on={checked || mixed} knob={mixed ? "mid" : checked ? "on" : "off"} />
+        </span>
+      </label>
+    );
   return (
     <label
       className={`flex cursor-pointer has-[:disabled]:cursor-not-allowed has-[:disabled]:opacity-40 ${children ? "min-w-0 flex-1 items-start gap-3" : "items-center gap-2"}`}
@@ -1003,17 +1040,25 @@ export function Switch({ label, checked, onChange, disabledReason, describedBy }
       aria-describedby={describedBy}
       title={reason ?? label}
       {...disabledProps(!!reason, () => onChange(!checked))}
-      className={`relative h-[22px] w-[38px] shrink-0 rounded-full transition-colors duration-[120ms] ease-out ${checked ? "bg-accent-strong" : "bg-white/[.16]"} ${
-        reason ? "cursor-not-allowed opacity-40" : ""
-      }`}
+      className={`relative flex h-5 w-[34px] shrink-0 rounded-full ${reason ? "cursor-not-allowed opacity-40" : ""}`}
+    >
+      <SwitchTrack on={checked} knob={checked ? "on" : "off"} />
+    </button>
+  );
+}
+
+function SwitchTrack({ on, knob }: { on: boolean; knob: "on" | "off" | "mid" }) {
+  return (
+    <span
+      aria-hidden
+      className={`pointer-events-none absolute inset-0 rounded-full transition-colors duration-[120ms] ease-out peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-accent ${on ? "bg-accent-strong" : "bg-white/[.16]"}`}
     >
       <span
-        aria-hidden
-        className={`absolute left-0 top-[2px] h-[18px] w-[18px] rounded-full bg-white shadow-[0_1px_3px_rgb(0_0_0/.35)] transition-transform duration-[120ms] ease-out ${
-          checked ? "translate-x-[18px]" : "translate-x-[2px]"
+        className={`absolute top-0.5 left-0.5 size-4 rounded-full bg-white shadow-[0_1px_2px_rgb(0_0_0/.28)] transition-transform duration-[120ms] ease-out ${
+          knob === "on" ? "translate-x-[14px]" : knob === "mid" ? "translate-x-[7px]" : ""
         }`}
       />
-    </button>
+    </span>
   );
 }
 
