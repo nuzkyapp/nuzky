@@ -235,18 +235,19 @@ export function ItemToolbar({ item, project, active }: { item: Item; project: Pr
   const scroll = useRef<ScrollViewInstance>(null);
   const view = useRef({ x: 0, width: 0, tools: new Map<string, { x: number; width: number }>() });
   const [room, setRoom] = useState(0);
-  const [natural, setNatural] = useState<Record<string, number>>({});
+  const [labels, setLabels] = useState<Record<string, number>>({});
   const fits = ITEM_TOOLS.filter((tool) => tool.kinds.includes(item.kind) && (tool.when?.(item, project) ?? true));
   const tools = fits.filter((t) => t.id !== 'delete').sort((a, b) => rank(a) - rank(b));
   const remove = fits.find((t) => t.id === 'delete');
   const toolWidth = Math.max(52, (width - 2 * EDGE - BACK - 2) / 6);
+  const natural = (id: string) => (labels[id] === undefined ? undefined : Math.max(toolWidth, labels[id] + 2 * TOOL_PAD));
   const fill = filling(
-    tools.map((t) => natural[t.id]),
+    tools.map((t) => natural(t.id)),
     room,
   );
   const measure = (id: string) => (contentWidth: number) => {
-    const w = Math.max(toolWidth, Math.ceil(contentWidth) + 2 * TOOL_PAD);
-    setNatural((all) => (all[id] === w ? all : { ...all, [id]: w }));
+    const w = Math.ceil(contentWidth);
+    setLabels((all) => (all[id] === w ? all : { ...all, [id]: w }));
   };
   const reveal = () => {
     const { x, width, tools } = view.current;
@@ -298,7 +299,7 @@ export function ItemToolbar({ item, project, active }: { item: Item; project: Pr
               view.current.tools.set(tool.id, e.nativeEvent.layout);
               if (tool.id === active) reveal();
             }}>
-            {button(tool, natural[tool.id] === undefined ? undefined : natural[tool.id] + (i < fill.count ? fill.extra : 0))}
+            {button(tool, natural(tool.id) === undefined ? undefined : natural(tool.id)! + (i < fill.count ? fill.extra : 0))}
           </View>
         ))}
       </ScrollView>
