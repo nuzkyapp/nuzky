@@ -1781,6 +1781,12 @@ impl Backend {
         let paged = args.limit.is_some() || args.cursor.is_some();
         let count = if paged { fits.min(limit) } else { fits };
         let next = sentences.get(count).map(|sentence| format!("{}.{}", sentence["from"], key));
+        // A cut belongs to the page of the sentence after it.
+        let time = |sentence: Option<&Value>| sentence.and_then(|s| s["start_us"].as_i64());
+        let page = (
+            if args.cursor.is_some() { time(sentences.first()).unwrap_or(i64::MIN) } else { i64::MIN },
+            time(sentences.get(count)).unwrap_or(i64::MAX),
+        );
         if paged || next.is_some() {
             sentences.truncate(count);
             let span =
@@ -1799,6 +1805,13 @@ impl Backend {
             object.remove("pauses");
         }
         result["transcript_key"] = json!(key);
+        let cuts: Vec<_> = transcript::cut_views(&state.project, &derived)
+            .into_iter()
+            .filter(|c| args.range_us.is_none_or(|[a, b]| a <= c.at_us && c.at_us <= b))
+            .filter(|c| page.0 <= c.at_us && c.at_us < page.1)
+            .map(|c| json!({"id": c.id, "kind": c.kind, "at_us": c.at_us, "duration_us": c.duration_us, "text": c.words.join(" ")}))
+            .collect();
+        result["cuts"] = json!(cuts);
         match crate::glossary::list() {
             Ok(names) => result["names"] = json!(names),
             Err(error) => {
@@ -1938,7 +1951,9 @@ impl Backend {
             &hesitations,
             [keep_before, keep_after],
         )?;
-        let cut = transcript::plan_cut(&state.project, &derived, ranges)?;
+        // Each cut says why it was made, as the retake analysis reads its words, so it can come back by kind.
+        let cuts = transcript::cut_kinds(&derived, ranges, &hesitations, &transcript::word_kinds(&derived));
+        let cut = transcript::plan_speech_cut(&state.project, &derived, cuts)?;
         let after = cut.preview.duration_us();
         let preview_text: String =
             cut.words.iter().map(|w| w.text.trim()).collect::<Vec<_>>().join(" ").chars().take(PREVIEW_CHARS).collect();

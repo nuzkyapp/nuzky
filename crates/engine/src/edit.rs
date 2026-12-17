@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::layout::{DEFAULT_BACKGROUND_BLUR, Layout};
 use crate::model::{
     Adjust, Animation, Asset, AssetKind, Background, CAPTIONS_TRACK, Canvas, CaptionWord, Chapter, Clip, ClipContent,
-    Crop, Cue, Ease, Effect, GraphicValue, Keyframe, Keywords, LetterCase, LogProfile, Lut, MAX_CANVAS_SIDE,
+    Crop, Cue, CutKind, Ease, Effect, GraphicValue, Keyframe, Keywords, LetterCase, LogProfile, Lut, MAX_CANVAS_SIDE,
     MAX_CLIP_EFFECTS, MAX_FPS, MAX_SCRIPT_CHARS, Mono, Project, ReelCandidate, Shape, ShapeKind, ShapeStyle,
     SpeedPoint, TextAlign, TextShadow, TextStyle, Thumbnail, ThumbnailFormat, Track, TrackKind, Transform, Transition,
     WordCorrection, word_ranges,
@@ -581,6 +581,20 @@ pub enum EditCmd {
         #[serde(default)]
         keep_track_ids: Option<Vec<String>>,
     },
+    /// A cut made from the transcript: cuts the ranges as `RippleDeleteRanges` does and keeps what each took out with
+    /// its kind in `speechCuts`, so the transcript shows it struck through and `restoreSpeechCuts` brings it back.
+    /// The Transcript panel and edit_transcript make it.
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    CutSpeech {
+        cuts: Vec<SpeechCutRange>,
+        keep_track_ids: Vec<String>,
+    },
+    /// Brings back cuts made from the transcript, by the ids get_transcript lists in `cuts`, as one step: each opens its
+    /// time again on the tracks it cut, puts back what it took and joins it to what was left beside it, so captions and
+    /// clips read as before the cut. A cut whose surroundings were cut away or moved cannot come back and is refused.
+    RestoreSpeechCuts {
+        ids: Vec<String>,
+    },
     RenameProject {
         name: String,
     },
@@ -739,6 +753,8 @@ pub struct TransformPatch {
 }
 
 /// Tells a field given as null (`Some(None)`) from one left out (`None`).
+mod speech_cuts;
+
 mod present {
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
@@ -859,6 +875,16 @@ pub const MIN_ZOOM_PIECE_US: i64 = 300_000;
 pub struct TimeRange {
     pub start_us: i64,
     pub end_us: i64,
+}
+
+/// A timeline range a transcript cut takes out, and why.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SpeechCutRange {
+    pub start_us: i64,
+    pub end_us: i64,
+    pub kind: CutKind,
 }
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -1293,39 +1319,44 @@ impl Project {
             if delta < 0 {
                 self.ripple_delete_track(ti, TimeRange { start_us: at, end_us: at - delta }, min);
             } else {
-                let across = self.tracks[ti].clips.iter().position(|c| c.start_us < at && at < c.end_us());
-                for c in self.tracks[ti].clips.iter_mut().filter(|c| c.start_us >= at) {
-                    c.start_us += delta;
+                self.open_track(ti, at, delta);
+            }
+        }
+    }
+
+    /// Opens `delta` of time at `at` on one track: later clips move along, and a clip across the edge opens there too:
+    /// video, sound and a caption split, the caption between its words; other text and images grow rather than
+    /// showing twice.
+    fn open_track(&mut self, ti: usize, at: i64, delta: i64) {
+        let across = self.tracks[ti].clips.iter().position(|c| c.start_us < at && at < c.end_us());
+        for c in self.tracks[ti].clips.iter_mut().filter(|c| c.start_us >= at) {
+            c.start_us += delta;
+        }
+        let Some(ci) = across else { return };
+        let still = self.source_limit(&self.tracks[ti].clips[ci]).is_none();
+        let clip = &mut self.tracks[ti].clips[ci];
+        match heard_sides(clip, at - clip.start_us, at - clip.start_us) {
+            Some((before, _)) if before.is_empty() => clip.start_us += delta,
+            Some((_, after)) if after.is_empty() => {}
+            None if still => {
+                let offset = at - clip.start_us;
+                for k in clip.keyframes.iter_mut().filter(|k| k.t_us >= offset) {
+                    k.t_us += delta;
                 }
-                // A clip across the edge opens there too: video, sound and a caption split, the caption between
-                // its words; other text and images grow rather than showing twice.
-                let Some(ci) = across else { continue };
-                let still = self.source_limit(&self.tracks[ti].clips[ci]).is_none();
-                let clip = &mut self.tracks[ti].clips[ci];
-                match heard_sides(clip, at - clip.start_us, at - clip.start_us) {
-                    Some((before, _)) if before.is_empty() => clip.start_us += delta,
-                    Some((_, after)) if after.is_empty() => {}
-                    None if still => {
-                        let offset = at - clip.start_us;
-                        for k in clip.keyframes.iter_mut().filter(|k| k.t_us >= offset) {
-                            k.t_us += delta;
-                        }
-                        clip.duration_us += delta;
-                        if let ClipContent::Graphic { scene, cues, scene_us, offset_us, .. } = &mut clip.content {
-                            crate::graphics::shift_scene(scene, cues, *offset_us + offset, delta);
-                            *scene_us += delta;
-                        }
-                    }
-                    sides => {
-                        if let Some((_, after)) = &sides {
-                            set_words(clip, after.clone());
-                        }
-                        let second = self.split_clip(ti, ci, at);
-                        self.tracks[ti].clips[second].start_us += delta;
-                        if let Some((before, _)) = sides {
-                            set_words(&mut self.tracks[ti].clips[ci], before);
-                        }
-                    }
+                clip.duration_us += delta;
+                if let ClipContent::Graphic { scene, cues, scene_us, offset_us, .. } = &mut clip.content {
+                    crate::graphics::shift_scene(scene, cues, *offset_us + offset, delta);
+                    *scene_us += delta;
+                }
+            }
+            sides => {
+                if let Some((_, after)) = &sides {
+                    set_words(clip, after.clone());
+                }
+                let second = self.split_clip(ti, ci, at);
+                self.tracks[ti].clips[second].start_us += delta;
+                if let Some((before, _)) = sides {
+                    set_words(&mut self.tracks[ti].clips[ci], before);
                 }
             }
         }
@@ -1563,9 +1594,11 @@ impl Project {
             | EditCmd::RenameProject { .. }
             | EditCmd::SetScript { .. }
             | EditCmd::LinkTracks { .. } => self.apply_tracks(cmd)?,
-            EditCmd::AddCaptions { .. } | EditCmd::ReplaceCaptions { .. } | EditCmd::RippleDeleteRanges { .. } => {
-                self.apply_captions(cmd, &mut out)?
-            }
+            EditCmd::AddCaptions { .. }
+            | EditCmd::ReplaceCaptions { .. }
+            | EditCmd::RippleDeleteRanges { .. }
+            | EditCmd::CutSpeech { .. } => self.apply_captions(cmd, &mut out)?,
+            EditCmd::RestoreSpeechCuts { ids } => self.restore_speech_cuts(&ids, &mut out)?,
             EditCmd::PasteClips { clips, at_us } => self.paste_clips(clips, at_us, &mut out)?,
             EditCmd::SplitScreen { clip_ids, layout } => self.split_screen(&clip_ids, layout)?,
             EditCmd::SetLayout { width, height, clip_ids, layout } => {
@@ -1736,6 +1769,20 @@ impl Project {
                     }
                     t.overlays.retain(|o| o.asset_id != asset_id);
                 }
+                // A cut that would bring the media back, or is found by it, cannot come back without it.
+                self.speech_cuts.retain(|cut| {
+                    let uses = |a: &String| *a == asset_id;
+                    !cut.before.iter().chain(&cut.after).any(|e| uses(&e.asset_id))
+                        && !cut.tracks.iter().flat_map(|t| &t.track.clips).any(|c| match &c.content {
+                            ClipContent::Media { asset_id: a, background, .. } => {
+                                uses(a) || matches!(background, Background::Image { asset_id: a } if uses(a))
+                            }
+                            ClipContent::Graphic { scene, .. } => {
+                                crate::graphics::scene::images(scene).contains(&asset_id)
+                            }
+                            _ => false,
+                        })
+                });
             }
             EditCmd::AddClip { asset_id, start_us, track_id } => {
                 let asset = self.asset(&asset_id).ok_or_else(|| anyhow!("Unknown media"))?.clone();
@@ -2815,43 +2862,8 @@ impl Project {
                 self.tracks[ti].clips = clips;
             }
             EditCmd::RippleDeleteRanges { ranges, keep_track_ids } => {
-                // A mistyped id would silently cut the track the caller meant to keep.
-                if let Some(unknown) = keep_track_ids.iter().flatten().find(|id| self.track_index(id).is_none()) {
-                    bail!("Unknown track in keepTrackIds: {unknown}");
-                }
-                let kept: Vec<bool> = match &keep_track_ids {
-                    Some(ids) => self.tracks.iter().map(|t| ids.contains(&t.id)).collect(),
-                    // Only audio keeps its place, also in projects written before that was checked.
-                    None => self.tracks.iter().map(stays_in_place).collect(),
-                };
-                let mut ranges = merge_ranges(ranges);
-                if let Some(main) = self.track_index(MAIN_TRACK).filter(|&ti| !kept[ti]) {
-                    let mut slivers = Vec::new();
-                    for clip in &self.tracks[main].clips {
-                        let mut start = clip.start_us;
-                        for range in &ranges {
-                            let end = range.start_us.min(clip.end_us());
-                            if start < end && end - start < min {
-                                slivers.push(TimeRange { start_us: start, end_us: end });
-                            }
-                            start = start.max(range.end_us);
-                            if start >= clip.end_us() {
-                                break;
-                            }
-                        }
-                        if start < clip.end_us() && clip.end_us() - start < min {
-                            slivers.push(TimeRange { start_us: start, end_us: clip.end_us() });
-                        }
-                    }
-                    // Packing also removes these fragments; every moving track must lose that time.
-                    ranges.extend(slivers);
-                    ranges = merge_ranges(ranges);
-                    // A thumbnail's frame moves with the picture, so it keeps showing the same moment.
-                    for thumbnail in &mut self.thumbnails {
-                        let t = thumbnail.time_us;
-                        thumbnail.time_us -= ranges.iter().map(|r| (t.min(r.end_us) - r.start_us).max(0)).sum::<i64>();
-                    }
-                }
+                let kept = self.kept_tracks(keep_track_ids.as_deref())?;
+                let ranges = self.ripple_ranges(ranges, &kept, min);
                 // Later ranges first, so earlier coordinates stay valid while cutting.
                 for range in ranges.into_iter().rev() {
                     for ti in (0..self.tracks.len()).filter(|&ti| !kept[ti]) {
@@ -2859,9 +2871,60 @@ impl Project {
                     }
                 }
             }
+            EditCmd::CutSpeech { cuts, keep_track_ids } => {
+                let kept = self.kept_tracks(Some(&keep_track_ids))?;
+                self.cut_speech(cuts, &kept, min)?;
+            }
             _ => unreachable!("command dispatched to the wrong edit group"),
         }
         Ok(())
+    }
+
+    /// Which tracks a ripple cut leaves alone: `ids`, or by default the tracks kept in place.
+    fn kept_tracks(&self, ids: Option<&[String]>) -> Result<Vec<bool>> {
+        // A mistyped id would silently cut the track the caller meant to keep.
+        if let Some(unknown) = ids.into_iter().flatten().find(|id| self.track_index(id).is_none()) {
+            bail!("Unknown track in keepTrackIds: {unknown}");
+        }
+        Ok(match ids {
+            Some(ids) => self.tracks.iter().map(|t| ids.contains(&t.id)).collect(),
+            // Only audio keeps its place, also in projects written before that was checked.
+            None => self.tracks.iter().map(stays_in_place).collect(),
+        })
+    }
+
+    /// The ranges a ripple cut takes out, merged, with the slivers of main-track clips it would leave, which packing
+    /// removes too; moves thumbnails with the picture.
+    fn ripple_ranges(&mut self, ranges: Vec<TimeRange>, kept: &[bool], min: i64) -> Vec<TimeRange> {
+        let mut ranges = merge_ranges(ranges);
+        if let Some(main) = self.track_index(MAIN_TRACK).filter(|&ti| !kept[ti]) {
+            let mut slivers = Vec::new();
+            for clip in &self.tracks[main].clips {
+                let mut start = clip.start_us;
+                for range in &ranges {
+                    let end = range.start_us.min(clip.end_us());
+                    if start < end && end - start < min {
+                        slivers.push(TimeRange { start_us: start, end_us: end });
+                    }
+                    start = start.max(range.end_us);
+                    if start >= clip.end_us() {
+                        break;
+                    }
+                }
+                if start < clip.end_us() && clip.end_us() - start < min {
+                    slivers.push(TimeRange { start_us: start, end_us: clip.end_us() });
+                }
+            }
+            // Packing also removes these fragments; every moving track must lose that time.
+            ranges.extend(slivers);
+            ranges = merge_ranges(ranges);
+            // A thumbnail's frame moves with the picture, so it keeps showing the same moment.
+            for thumbnail in &mut self.thumbnails {
+                let t = thumbnail.time_us;
+                thumbnail.time_us -= ranges.iter().map(|r| (t.min(r.end_us) - r.start_us).max(0)).sum::<i64>();
+            }
+        }
+        ranges
     }
 
     fn correct_words(&mut self, corrections: Vec<WordCorrection>) -> Result<()> {

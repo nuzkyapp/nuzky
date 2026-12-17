@@ -459,6 +459,8 @@ fn reel_project(
     reel.reel_candidates.clear();
     reel.thumbnails.clear();
     reel.chapters.clear();
+    // The long video's cuts are not the reel's to bring back.
+    reel.speech_cuts.clear();
     reel.imported = None;
     frame(&mut reel, framing)?;
     nuzky_session::validate(&reel)?;

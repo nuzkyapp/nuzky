@@ -15,7 +15,11 @@ const fn topic(id: &'static str, heading: &'static str, when: &'static str) -> T
 }
 
 pub(crate) const TOPICS: &[Topic] = &[
-    topic("cut", "Cut slips and pauses, then caption", "a rough cut by words, captions, checking cuts, export"),
+    topic(
+        "cut",
+        "Cut slips and pauses, then caption",
+        "a rough cut by words, bringing cuts back, captions, checking cuts, export",
+    ),
     topic("translate", "Captions in another language", "captions in a second language"),
     topic("capcut", "Finish a draft from CapCut", "get_state has imported, or a CapCut look to copy"),
     topic("footage", "See the footage", "finding where something happens"),

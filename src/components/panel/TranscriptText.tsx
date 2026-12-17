@@ -1,8 +1,8 @@
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent } from "react";
-import { Trash2, ZoomIn } from "lucide-react";
+import { RotateCcw, Trash2, ZoomIn } from "lucide-react";
 import { keyAsText, keyLine, markKeyWords, onKey, type CaptionWordRef } from "../../lib/keywords";
 import { followPointer } from "../../lib/drag";
-import { MAX_WORD_CHARS, paragraphs, sentenceAt, tokenAt, tokenCounts, useWordPick, type Token } from "../../lib/speech";
+import { MAX_WORD_CHARS, cutCount, cutLabel, paragraphs, restoreCuts, sentenceAt, tokenAt, tokenCounts, useWordPick, type Token } from "../../lib/speech";
 import { aiLocked, useEditor } from "../../lib/store";
 import { formatDuration, formatTime } from "../../lib/time";
 import { Button, useLockReason } from "../ui";
@@ -99,6 +99,28 @@ function keyLook(key: string, selected: boolean, playing: boolean): CSSPropertie
   return keyAsText(key) ? { color: key } : { textDecorationLine: "underline", textDecorationColor: keyLine(key), textDecorationThickness: 2, textUnderlineOffset: 4 };
 }
 
+/** Words, and cut passages of words, break lines between them; a chip never starts a line on its own. */
+const wraps = (t: Token) => t.kind === "word" || (t.kind === "cut" && t.cut.words.length > 0);
+
+/** What a cut took out, struck through and quiet: its words, or for a pause or hesitation its length as a chip. */
+function CutToken({ t, id, index, selected, rounded }: { t: Extract<Token, { kind: "cut" }>; id: string; index: number; selected: boolean; rounded: string }) {
+  const { cut } = t;
+  const look = selected ? `bg-accent/30 text-fg ${rounded}` : "text-muted hover:bg-raised";
+  const common = { id, "data-t": index, role: "option", "aria-selected": selected, "aria-label": cutLabel(cut), title: `${cutLabel(cut)}. Double-click to restore.` } as const;
+  if (cut.words.length > 0)
+    return (
+      <span {...common} className={`cursor-pointer line-through decoration-from-font ${selected ? "" : "rounded-sm"} ${look}`}>
+        {cut.words.join(" ")}
+      </span>
+    );
+  const chip = cut.kind === "hesitation" ? `Hesitation ${formatDuration(cut.durationUs)}` : formatDuration(cut.durationUs);
+  return (
+    <span {...common} className={`tabular cursor-pointer whitespace-nowrap rounded px-1 text-[11px] line-through ${cut.kind === "hesitation" ? "border border-dashed" : "border"} ${selected ? `border-transparent ${look}` : "border-white/15 text-muted hover:bg-raised"}`}>
+      {chip}
+    </span>
+  );
+}
+
 /** One paragraph; re-renders only when the current word, the selection, the word being corrected, the zooms or the key words change. */
 const Paragraph = memo(function Paragraph({
   tokens,
@@ -144,14 +166,16 @@ const Paragraph = memo(function Paragraph({
       <Fragment key={i}>
         {/* The space between two selected tokens is filled too, so the selection reads as one band. Before a
             chip it does not break, so a chip never starts a line on its own. */}
-        {i > from && (spaceSelected || joined ? <span className={`${spaceSelected ? "bg-accent/30" : ""} ${joined ? MARK : ""}`}>{t.kind === "word" ? " " : "\u00a0"}</span> : t.kind === "word" ? " " : "\u00a0")}
+        {i > from && (spaceSelected || joined ? <span className={`${spaceSelected ? "bg-accent/30" : ""} ${joined ? MARK : ""}`}>{wraps(t) ? " " : "\u00a0"}</span> : wraps(t) ? " " : "\u00a0")}
         {mark && !joined && (
           <span aria-hidden title={`Suggested zoom, ${zoomLabel(mark.scale)}`} className="tabular mr-1 inline-flex items-center gap-0.5 text-[11px] text-accent">
             <ZoomIn size={11} />
             {zoomLabel(mark.scale)}
           </span>
         )}
-        {t.kind === "word" && i === editing ? (
+        {t.kind === "cut" ? (
+          <CutToken t={t} id={optionId(i)} index={i} selected={selected} rounded={`${i === lo ? "rounded-l-sm" : ""} ${i === hi ? "rounded-r-sm" : ""}`} />
+        ) : t.kind === "word" && i === editing ? (
           <WordField word={t.text} onDone={onEdited} />
         ) : t.kind === "word" ? (
           <span
@@ -260,7 +284,10 @@ export function TranscriptText({
   // Indices change with the words or the pause length; a corrected word keeps them, and so does a
   // word being corrected.
   const shown = useRef(tokens);
+  // Cuts already asked back: a second double-click before the text shows them back asks for nothing.
+  const restoring = useRef(new Set<string>());
   useEffect(() => {
+    restoring.current.clear();
     if (!sameShape(shown.current, tokens)) {
       setSel(null);
       setEditing(null);
@@ -387,12 +414,28 @@ export function TranscriptText({
     if (lo >= 0 && (await onDelete(lo, hi))) setSel(null);
   };
 
+  /** Brings the cuts back as one step; while the AI edits, the notice says why not. */
+  const restore = async (cuts: Extract<Token, { kind: "cut" }>[]) => {
+    if (lock) {
+      aiLocked();
+      return;
+    }
+    const asked = cuts.filter((t) => !restoring.current.has(t.cut.id));
+    if (asked.length === 0) return;
+    asked.forEach((t) => restoring.current.add(t.cut.id));
+    const kinds = new Set(asked.map((t) => t.cut.kind));
+    const what = `${cutCount(asked.length, kinds.size === 1 ? asked[0].cut.kind : null)} (${formatDuration(asked.reduce((s, t) => s + t.cut.durationUs, 0))})`;
+    if (await restoreCuts(asked.map((t) => t.cut.id), what)) setSel(null);
+    else asked.forEach((t) => restoring.current.delete(t.cut.id));
+  };
+
   /** Delete cuts the words and never falls through to deleting the selected timeline clips. */
   const onDeleteKey = (e: KeyboardEvent<HTMLElement>) => {
     if (e.key !== "Delete" && e.key !== "Backspace") return false;
     e.preventDefault();
     e.stopPropagation();
-    if (blocker) useEditor.getState().toast({ kind: "info", text: `${blocker}.` });
+    if (lo >= 0 && uncut.length === 0) useEditor.getState().toast({ kind: "info", text: "Struck-through words are cut already. Restore brings them back (R)." });
+    else if (blocker) useEditor.getState().toast({ kind: "info", text: `${blocker}.` });
     else remove();
     return true;
   };
@@ -403,6 +446,12 @@ export function TranscriptText({
       e.preventDefault();
       e.stopPropagation();
       toggleKey();
+      return;
+    }
+    if ((e.key === "r" || e.key === "R") && !e.ctrlKey && !e.metaKey && !e.altKey && struck.length > 0) {
+      e.preventDefault();
+      e.stopPropagation();
+      void restore(struck);
       return;
     }
     const key = e.key;
@@ -445,8 +494,14 @@ export function TranscriptText({
     if (under.length === 0) useEditor.getState().toast({ kind: "info", text: "No caption shows these words. Generate captions first." });
     else markKeyWords(under, !allKey);
   }
-  const lengthUs = lo >= 0 ? tokens[hi].endUs - tokens[lo].startUs : 0;
-  const summary = tokenCounts(picked);
+  const struck = picked.filter((t): t is Extract<Token, { kind: "cut" }> => t.kind === "cut");
+  const uncut = picked.filter((t) => t.kind !== "cut");
+  const struckUs = struck.reduce((s, t) => s + t.cut.durationUs, 0);
+  const lengthUs = uncut.length > 0 ? uncut[uncut.length - 1].endUs - uncut[0].startUs : struckUs;
+  const kinds = new Set(struck.map((t) => t.cut.kind));
+  const summary = [uncut.length > 0 ? tokenCounts(uncut) : null, struck.length > 0 ? cutCount(struck.length, kinds.size === 1 ? struck[0].cut.kind : null) : null]
+    .filter((p) => p !== null)
+    .join(", ");
 
   return (
     <>
@@ -462,8 +517,10 @@ export function TranscriptText({
         onClick={onClick}
         onDoubleClick={(e) => {
           const i = indexAt(e.target);
-          doubled.current = i;
-          if (i !== null) startEdit(i);
+          const t = i === null ? null : tokens[i];
+          doubled.current = t?.kind === "cut" ? null : i;
+          if (t?.kind === "cut") void restore([t]);
+          else if (i !== null) startEdit(i);
         }}
         onKeyDown={onKeyDown}
         className="scroll-shown min-h-0 flex-1 overflow-y-auto px-3.5 pt-3 pb-6 focus-visible:-outline-offset-2!"
@@ -496,7 +553,12 @@ export function TranscriptText({
             <span className="tabular min-w-0 flex-1 truncate text-[12px] text-muted" title={lo === hi ? MORE : `${summary} · ${formatDuration(lengthUs)}`}>
               {summary} · {formatDuration(lengthUs)}
             </span>
-            {captioned && (
+            {struck.length > 0 && (
+              <Button className="h-7 px-2.5" title="Bring the struck-through words back onto the timeline (R)" onClick={() => void restore(struck)}>
+                <RotateCcw size={14} /> Restore
+              </Button>
+            )}
+            {captioned && uncut.length > 0 && (
               <Button
                 className="h-7 px-2.5"
                 aria-pressed={allKey}
@@ -509,9 +571,11 @@ export function TranscriptText({
                 Key word
               </Button>
             )}
-            <Button variant="danger" className="h-7" disabled={!!blocker} disabledReason={blocker ?? undefined} title="Cut from the timeline (Delete)" onClick={remove}>
-              <Trash2 size={14} /> Delete
-            </Button>
+            {uncut.length > 0 && (
+              <Button variant="danger" className="h-7" disabled={!!blocker} disabledReason={blocker ?? undefined} title="Cut from the timeline (Delete)" onClick={remove}>
+                <Trash2 size={14} /> Delete
+              </Button>
+            )}
           </div>
         </div>
       )}

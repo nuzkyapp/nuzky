@@ -724,6 +724,43 @@ export type CurrentCut = {
 };
 
 /**
+ * The moment of a media file that plays right next to a cut, which finds the cut again after later edits.
+ */
+export type CutEdge = {
+  assetId: string,
+  sourceUs: number,
+};
+
+/**
+ * Why a transcript cut took its part out, so cuts of one kind can come back together.
+ */
+export type CutKind = "pause" | "hesitation" | "filler" | "retake" | "manual";
+
+/**
+ * What a transcript cut took out of one track.
+ */
+export type CutTrack = {
+  /**
+   * The track as it was, holding what the cut took out of it as its clips, timed from the cut's start; each keeps
+   * the id of the clip it was part of.
+   */
+  track: Track,
+  /**
+   * The track's place in the stack, for a track the cut left empty.
+   */
+  index: number,
+  /**
+   * For each clip, the piece of the same clip the cut left right after it, which it joins again.
+   */
+  joins: Array<string | null>,
+  /**
+   * How far before the cut's start its clips reach, from where their times count: a clip the cut took away whole,
+   * such as a caption whose words were all cut, is kept whole, with the silence around its words.
+   */
+  leadUs?: number,
+};
+
+/**
  * What Undo needs to bring a deleted collection back.
  */
 export type DeletedCollection = {
@@ -1022,6 +1059,13 @@ export type EditCmd = {
   "type": "rippleDeleteRanges",
   ranges: Array<TimeRange>,
   keepTrackIds?: Array<string> | null,
+} | {
+  "type": "cutSpeech",
+  cuts: Array<SpeechCutRange>,
+  keepTrackIds: Array<string>,
+} | {
+  "type": "restoreSpeechCuts",
+  ids: Array<string>,
 } | {
   "type": "renameProject",
   name: string,
@@ -1589,6 +1633,11 @@ export type Project = {
    * picture (`LinkTracks`). Left out while false, so a project that never unlinked saves as before.
    */
   unlinked?: boolean,
+  /**
+   * What cuts made from the transcript took out, oldest first, so the transcript shows it struck through and it
+   * can come back (`EditCmd::RestoreSpeechCuts`).
+   */
+  speechCuts?: Array<SpeechCut>,
 };
 
 /**
@@ -2071,6 +2120,36 @@ export type SoundSettings = {
   freesound: boolean,
   hasKey: boolean,
   youtubeRights: boolean,
+};
+
+/**
+ * A part of the timeline a transcript cut took out (`EditCmd::CutSpeech`), kept until it is restored.
+ */
+export type SpeechCut = {
+  id: string,
+  kind: CutKind,
+  /**
+   * How long it was on the timeline.
+   */
+  durationUs: number,
+  /**
+   * What played right before it and right after it; either finds where it lies now.
+   */
+  before?: CutEdge | null,
+  after?: CutEdge | null,
+  /**
+   * Every track it cut, also the ones it took nothing from, which open again when it comes back.
+   */
+  tracks: Array<CutTrack>,
+};
+
+/**
+ * A timeline range a transcript cut takes out, and why.
+ */
+export type SpeechCutRange = {
+  startUs: number,
+  endUs: number,
+  kind: CutKind,
 };
 
 export type SpeechModel = {
@@ -2831,6 +2910,18 @@ export type TranscriptCut = {
 };
 
 /**
+ * A transcript cut as the transcript shows it: where it lies now, why it was made, how long it was and the words it
+ * took, as the project's corrections read them.
+ */
+export type TranscriptCutView = {
+  id: string,
+  kind: CutKind,
+  atUs: number,
+  durationUs: number,
+  words: Array<string>,
+};
+
+/**
  * Voice between two words of one clip that recognition did not write, such as an "eee": after
  * word `after_word`, at `start_us..end_us` on the timeline (`nuzky_analysis::hesitations`).
  */
@@ -2874,6 +2965,10 @@ export type TranscriptView = {
    */
   retakes: number,
   fillers: number,
+  /**
+   * What cuts made from the transcript took out, where they lie now, in timeline order.
+   */
+  cuts: Array<TranscriptCutView>,
 };
 
 /**

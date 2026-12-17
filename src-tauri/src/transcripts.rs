@@ -10,7 +10,7 @@ use nuzky_engine::{
     edit::{TimeRange, merge_ranges},
     model::MAX_CORRECTION_CHARS,
 };
-use nuzky_mcp::transcript::{self, Derived, Hesitation, Pause};
+use nuzky_mcp::transcript::{self, CutView, Derived, Hesitation, Pause};
 use nuzky_session::{Expect, host::Host, transcripts::TranscriptStore};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
@@ -51,6 +51,8 @@ pub struct TranscriptView {
     /// removing retakes cuts besides the pauses and hesitations.
     retakes: usize,
     fillers: usize,
+    /// What cuts made from the transcript took out, where they lie now, in timeline order.
+    cuts: Vec<CutView>,
 }
 
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -100,6 +102,7 @@ fn view(host: &Host, pause_us: i64) -> Result<TranscriptView> {
             .collect(),
         pauses,
         hesitations: transcript::hesitations(&project, &derived, &host.cache_dir),
+        cuts: transcript::cut_views(&project, &derived),
         untranscribed: derived.untranscribed,
         retakes: attempts.len(),
         // Words; a filler in an attempt that goes anyway is not counted twice.
@@ -132,12 +135,18 @@ fn cut(host: &Host, key: &str, target: Target) -> Result<(Vec<String>, i64, i64)
     let derived = transcript::derive(&state.project, &host.transcripts)?;
     transcript::check_key(&state.project, &derived, key)?;
     let found = transcript::hesitations(&state.project, &derived, &host.cache_dir);
-    let ranges = match target {
-        Target::Words { delete, hesitations } => {
-            let hesitations = transcript::pick_hesitations(&found, &hesitations)?;
-            transcript::edit_ranges(&state.project, &derived, Some(delete.as_slice()), None, None, &hesitations)?
+    // Words the user deletes are their own cut; Remove retakes and pauses says what each word it cuts is.
+    let (kinds, sounds) = match &target {
+        Target::Retakes { .. } => (transcript::word_kinds(&derived), found.clone()),
+        Target::Words { hesitations, .. } | Target::Pauses { hesitations, .. } => {
+            (Vec::new(), transcript::pick_hesitations(&found, hesitations)?)
         }
-        Target::Pauses { pause_us, only, hesitations } => {
+    };
+    let ranges = match target {
+        Target::Words { delete, .. } => {
+            transcript::edit_ranges(&state.project, &derived, Some(delete.as_slice()), None, None, &sounds)?
+        }
+        Target::Pauses { pause_us, only, .. } => {
             let pauses = transcript::pauses(&state.project, &derived, pause_us)?;
             let picked = match only {
                 Some(only) => only
@@ -146,10 +155,9 @@ fn cut(host: &Host, key: &str, target: Target) -> Result<(Vec<String>, i64, i64)
                     .collect::<Result<Vec<_>>>()?,
                 None => pauses.iter().collect(),
             };
-            let hesitations = transcript::pick_hesitations(&found, &hesitations)?;
-            let around = match hesitations.is_empty() {
+            let around = match sounds.is_empty() {
                 true => Vec::new(),
-                false => transcript::edit_ranges(&state.project, &derived, None, None, None, &hesitations)?,
+                false => transcript::edit_ranges(&state.project, &derived, None, None, None, &sounds)?,
             };
             merge_ranges(
                 picked
@@ -159,10 +167,11 @@ fn cut(host: &Host, key: &str, target: Target) -> Result<(Vec<String>, i64, i64)
                     .collect(),
             )
         }
-        Target::Retakes { pause_us } => retake_ranges(&state.project, &derived, pause_us, &found)?,
+        Target::Retakes { pause_us } => retake_ranges(&state.project, &derived, pause_us, &sounds)?,
     };
     ensure!(!ranges.is_empty(), "Nothing to cut");
-    let plan = transcript::plan_cut(&state.project, &derived, ranges)?;
+    let cuts = transcript::cut_kinds(&derived, ranges, &sounds, &kinds);
+    let plan = transcript::plan_speech_cut(&state.project, &derived, cuts)?;
     let edited = host.session.edit(
         vec![plan.edit],
         None,
