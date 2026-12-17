@@ -556,7 +556,7 @@ pub fn write(timeline: &ImportedTimeline) -> Result<Written> {
         let name = media.map_or_else(|| p.clip.name.clone(), |m| m.name.clone());
         let path = p.clip.path.as_deref().expect("a placed clip plays a file");
         let available = match media {
-            Some(_) if !p.still() => range(p.timecode, p.media_frames.max(p.source_in + 1)),
+            Some(_) if !p.still() => range(p.timecode, p.media_frames.max(1)),
             _ => Value::Null,
         };
         let warp = match p.clip.speed {
@@ -572,7 +572,10 @@ pub fn write(timeline: &ImportedTimeline) -> Result<Written> {
             "OTIO_SCHEMA": "Clip.2",
             "metadata": metadata,
             "name": if p.clip.name.is_empty() { name.clone() } else { p.clip.name.clone() },
-            "source_range": range(p.timecode + p.source_in, p.duration()),
+            // Where it starts in its file stays as it was cut, between frames too.
+            "source_range": {"OTIO_SCHEMA": "TimeRange.1",
+                "start_time": {"OTIO_SCHEMA": "RationalTime.1", "rate": fps, "value": p.timecode as f64 + p.source_in_us as f64 * fps / 1e6},
+                "duration": time(p.duration())},
             "effects": if warp.is_null() { json!([]) } else { json!([warp]) },
             "markers": [],
             "enabled": true,

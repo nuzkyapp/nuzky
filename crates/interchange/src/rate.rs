@@ -45,6 +45,11 @@ impl Rate {
         Time { num: i128::from(frames) * i128::from(self.den), den: i128::from(self.num) }
     }
 
+    /// `us` microseconds, to the microsecond.
+    pub fn exact(us: f64) -> Time {
+        Time { num: us.round() as i128, den: 1_000_000 }
+    }
+
     /// A time between frames, to a thousandth of one.
     pub fn between(self, frames: f64) -> Time {
         Time { num: (frames * 1000.0).round() as i128 * i128::from(self.den), den: i128::from(self.num) * 1000 }

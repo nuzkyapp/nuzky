@@ -64,7 +64,7 @@ def export_timeline(r):
             left == ['Colour adjustments and LUTs', 'Titles and texts'], left)
     dialog = r.s.run(DIALOG)
     r.check('it says the captions go beside it as .srt and the file links to the original media',
-            'Saved beside it as Morning routine.srt' in dialog and 'links to the original media' in dialog, dialog)
+            'Morning routine.srt, beside the .xml' in dialog and 'links to the original media' in dialog, dialog)
     time.sleep(0.3)
     r.shot('timeline-premiere')
 

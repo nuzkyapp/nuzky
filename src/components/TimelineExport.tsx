@@ -122,6 +122,7 @@ export function TimelineExport({ close, onFacts }: { close: () => void; onFacts:
   };
 
   const blocked = empty ?? (shown?.error ? plainError(shown.error) : null);
+  const leftOut = saved ? saved.leftOut : (shown?.result?.leftOut ?? null);
   return (
     <div ref={root} className="flex flex-col">
       <fieldset disabled={!!saved || busy} className="min-w-0 disabled:opacity-50">
@@ -140,7 +141,7 @@ export function TimelineExport({ close, onFacts }: { close: () => void; onFacts:
           />
           <span className="text-right text-[13px] text-muted">Captions</span>
           <p className="min-w-0 break-words text-[13px] text-fg">
-            {captions.length === 0 ? <span className="text-muted">No captions to save</span> : `Saved beside it as ${captions.join(" · ")}`}
+            {captions.length === 0 ? <span className="text-muted">No captions to save</span> : `${captions.join(" · ")}, beside the .${format}`}
           </p>
         </div>
       </fieldset>
@@ -149,17 +150,22 @@ export function TimelineExport({ close, onFacts }: { close: () => void; onFacts:
         {!saved && blocked && (
           <Notice kind="warn">{blocked}</Notice>
         )}
-        {!saved && shown?.result && (shown.result.leftOut.length > 0 ? (
-          <>
-            <p className="text-[13px] text-muted">These stay in Nuzky:</p>
-            <LeftOut lines={shown.result.leftOut} />
-          </>
-        ) : (
-          <p className="flex items-center gap-1.5 text-[13px] text-fg">
-            <CheckCircle2 size={15} className="shrink-0 text-ok" />
-            Everything on the timeline comes over.
-          </p>
-        ))}
+        {/* Once saved, the list stays, quieter: it is what to do again in the other editor. */}
+        {leftOut && (
+          <div className={`flex flex-col gap-3 ${saved ? "opacity-50" : ""}`}>
+            {leftOut.length > 0 ? (
+              <>
+                <p className="text-[13px] text-muted">These stay in Nuzky:</p>
+                <LeftOut lines={leftOut} />
+              </>
+            ) : (
+              <p className="flex items-center gap-1.5 text-[13px] text-fg">
+                <CheckCircle2 size={15} className="shrink-0 text-ok" />
+                Everything on the timeline comes over.
+              </p>
+            )}
+          </div>
+        )}
         {saved && (
           <div className="flex items-start gap-2 rounded-xl bg-ok/10 p-3 text-[13px] text-fg" role="status">
             <CheckCircle2 size={16} className="mt-px shrink-0 text-ok" />

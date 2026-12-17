@@ -53,6 +53,18 @@ pub fn write(timeline: &ImportedTimeline) -> Written {
             unwritten.add("Transitions");
         }
     }
+    // A stereo track pair takes a file's first two channels.
+    let mut wide: Vec<&str> = tracks
+        .iter()
+        .flat_map(|(_, clips)| clips.iter().filter(|p| p.sounds()).filter_map(|p| p.media))
+        .filter(|m| m.channels > 2)
+        .map(|m| m.name.as_str())
+        .collect();
+    wide.sort();
+    wide.dedup();
+    for name in wide {
+        unwritten.add(format!("Sound channels after the first two: {name}"));
+    }
     let mut groups: Vec<Vec<Link>> = Vec::new();
     let mut next = 0;
     let mut id = || {
@@ -186,15 +198,6 @@ pub fn write(timeline: &ImportedTimeline) -> Written {
     Written { text: xml.finish(), unwritten: unwritten.lines() }
 }
 
-/// How fast a clip plays its file: a frozen frame so slowly that its whole length stays inside one frame.
-fn speed(p: &Placed) -> f64 {
-    match p.clip.speed {
-        _ if p.still() => 1.0,
-        s if s > 0.0 => s,
-        _ => 1.0 / (p.duration() + 1) as f64,
-    }
-}
-
 /// `side`: None for a picture, Some(None) for a mono sound, Some(Some(0 or 1)) for a side of a stereo one.
 #[allow(clippy::too_many_arguments)]
 fn clipitem<'a>(
@@ -209,15 +212,12 @@ fn clipitem<'a>(
     let p = item.p;
     let Some(path) = p.clip.path.as_deref() else { return };
     let name = if p.clip.name.is_empty() { p.media.map_or("", |m| m.name.as_str()) } else { p.clip.name.as_str() };
-    let s = speed(p);
-    let (first, last) = if p.still() {
-        (0, p.duration())
-    } else {
-        let first = (p.source_in as f64 / s).round() as i64;
-        (first, first + p.duration())
-    };
-    let ticks = |frames: f64| ((frames / rate.fps() * TICKS_PER_SECOND).round() as i64).to_string();
-    let source = if p.still() { 0.0 } else { p.source_in as f64 };
+    let (source_us, s) = p.timing(rate);
+    // `in` counts frames of the file after its speed change, the nearest Premiere has; the ticks are exact.
+    let first = rate.frames((source_us / s).round() as i64);
+    let (first, last) = (first, first + p.duration());
+    let ticks = |us: f64| ((us / 1e6 * TICKS_PER_SECOND).round() as i64).to_string();
+    let length_us = p.duration() as f64 * 1e6 / rate.fps();
     let mut attrs = vec![("id", item.id.as_str())];
     if let Some(side) = side {
         attrs.push(("premiereChannelType", if side.is_some() { "stereo" } else { "mono" }));
@@ -230,8 +230,8 @@ fn clipitem<'a>(
     xml.text("end", p.end);
     xml.text("in", first);
     xml.text("out", last);
-    xml.text("pproTicksIn", ticks(source));
-    xml.text("pproTicksOut", ticks(source + if p.still() { p.duration() as f64 } else { p.duration() as f64 * s }));
+    xml.text("pproTicksIn", ticks(source_us));
+    xml.text("pproTicksOut", ticks(source_us + length_us * s));
     let count = files.len();
     let (file, written) = files.entry(path).or_insert_with(|| (format!("file-{}", count + 1), false));
     if *written {

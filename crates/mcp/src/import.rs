@@ -263,8 +263,10 @@ fn media(clip: &MediaClip, track: TrackKind, assets: &Assets, project: &Project,
         return None;
     }
     let still = asset.kind == AssetKind::Image;
+    // A held frame of a video stays one, silent, as Nuzky's freeze frames are.
+    let freeze = clip.speed == 0.0 && track == TrackKind::Video && asset.kind == AssetKind::Video;
     let mut speed = if still { 1.0 } else { clip.speed as f32 };
-    if !(MIN_SPEED..=MAX_SPEED).contains(&speed) {
+    if !freeze && !(MIN_SPEED..=MAX_SPEED).contains(&speed) {
         left.add(format!("Speeds outside {MIN_SPEED}× to {MAX_SPEED}×, set to the nearest"));
         speed = speed.clamp(MIN_SPEED, MAX_SPEED);
     }
@@ -315,13 +317,13 @@ fn media(clip: &MediaClip, track: TrackKind, assets: &Assets, project: &Project,
     let content = ClipContent::Media {
         asset_id: asset.id.clone(),
         source_in_us,
-        volume: clip.volume.filter(|v| v.is_finite()).unwrap_or(1.0).max(0.0),
+        volume: if freeze { 0.0 } else { clip.volume.filter(|v| v.is_finite()).unwrap_or(1.0).max(0.0) },
         transform: transform(clip.transform),
         speed,
         keep_pitch: speed != 1.0,
         adjust: Default::default(),
-        fade_in_us: clip.fade_in_us.clamp(0, half),
-        fade_out_us: clip.fade_out_us.clamp(0, half),
+        fade_in_us: if freeze { 0 } else { clip.fade_in_us.clamp(0, half) },
+        fade_out_us: if freeze { 0 } else { clip.fade_out_us.clamp(0, half) },
         clean_voice: false,
         dereverb: 0.0,
         normalize: false,

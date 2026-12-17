@@ -94,8 +94,8 @@ pub(crate) struct Placed<'a> {
     /// Frames on the timeline, `end` after the last.
     pub start: i64,
     pub end: i64,
-    /// Where it starts in its file, in frames of the timeline's rate from the file's first.
-    pub source_in: i64,
+    /// Where it starts in its file, from the file's first frame, exactly as it was cut.
+    pub source_in_us: i64,
     /// Where the file's timecode starts, in frames of the timeline's rate.
     pub timecode: i64,
     /// How long the file is, in whole frames of the timeline's rate, one more for a part of one.
@@ -114,6 +114,23 @@ impl Placed<'_> {
 
     pub fn still(&self) -> bool {
         self.clip.still || self.media.is_some_and(|m| m.still)
+    }
+
+    /// Where it starts in its file and how fast it plays it, as editors that hold no frame read it: a still from its
+    /// start at its own pace, a frozen frame from just after the start of the frame it holds, so slowly that its whole
+    /// length stays in the first half of that frame, which an editor showing the frame a time is in and one showing
+    /// the nearest frame both show.
+    pub fn timing(&self, rate: rate::Rate) -> (f64, f64) {
+        if self.still() {
+            return (0.0, 1.0);
+        }
+        if self.clip.speed > 0.0 {
+            return (self.source_in_us as f64, self.clip.speed);
+        }
+        let frame_us = 1e6 / self.media.and_then(|m| m.fps).filter(|f| *f > 0.0).unwrap_or(rate.fps());
+        let held = (self.source_in_us as f64 / frame_us + 1e-6).floor() * frame_us;
+        let length_us = self.duration() as f64 * 1e6 / rate.fps();
+        (held + frame_us * 0.05, frame_us * 0.4 / length_us)
     }
 
     /// Its linear gain: 0 on a muted track.
@@ -139,13 +156,13 @@ pub(crate) fn placed<'a>(timeline: &'a ImportedTimeline, track: &'a Track, rate:
         let length = media.map_or(clip.source_out_us, |m| m.duration_us);
         let media_frames = (length as f64 * rate.fps() / 1e6 - 1e-6).ceil().max(0.0) as i64;
         let still = clip.still || media.is_some_and(|m| m.still);
-        let mut source_in = if still { 0 } else { rate.frames(clip.source_in_us.max(0)) };
+        let mut source_in_us = if still { 0 } else { clip.source_in_us.max(0) };
         if !still {
-            let used = ((end - start) as f64 * clip.speed.max(0.0)).ceil().max(1.0) as i64;
-            source_in = source_in.min(media_frames - used).max(0);
+            let used = ((end - start) as f64 * 1e6 / rate.fps() * clip.speed.max(0.0)).ceil().max(1.0) as i64;
+            source_in_us = source_in_us.min(length - used).max(0);
         }
         let timecode = media.map_or(0, |m| rate.frames(m.timecode_us.max(0)));
-        out.push(Placed { clip, media, start, end, source_in, timecode, media_frames });
+        out.push(Placed { clip, media, start, end, source_in_us, timecode, media_frames });
     }
     out
 }
@@ -407,10 +424,12 @@ impl Read {
                 });
                 let sound =
                     found.map(|(a, at)| (self.timeline.tracks[a].muted, self.timeline.tracks[a].clips.remove(at)));
+                // A muted video track keeps its clips' volume, so turning it back on brings their sound back.
+                let track_muted = self.timeline.tracks[v].muted;
                 let clip = &mut self.timeline.tracks[v].clips[c];
                 match sound {
                     Some((muted, sound)) => {
-                        clip.volume = if muted { Some(0.0) } else { sound.volume };
+                        clip.volume = if muted && !track_muted { Some(0.0) } else { sound.volume };
                         (clip.fade_in_us, clip.fade_out_us) = (sound.fade_in_us, sound.fade_out_us);
                     }
                     None if any_audio => clip.volume = Some(0.0),

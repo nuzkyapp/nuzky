@@ -182,14 +182,6 @@ pub fn write(timeline: &ImportedTimeline) -> Written {
     Written { text: xml.finish(), unwritten: unwritten.lines() }
 }
 
-/// How fast a clip plays its file: a frozen frame so slowly that its whole length stays inside one frame.
-fn speed(p: &Placed) -> f64 {
-    match p.clip.speed {
-        s if s > 0.0 => s,
-        _ => 1.0 / (p.duration() + 1) as f64,
-    }
-}
-
 /// Where a file's time starts: at its timecode, exactly, in frames of its own rate.
 fn timecode(media: Option<&Media>, rate: Rate) -> Time {
     let Some(m) = media.filter(|m| m.timecode_us > 0 && !m.still) else { return rate.at(0) };
@@ -203,7 +195,8 @@ fn local_start(p: &Placed, rate: Rate) -> Time {
     if p.still() {
         return rate.at(0);
     }
-    timecode(p.media, rate) + rate.at((p.source_in as f64 / speed(p)).round() as i64)
+    let (source_in_us, speed) = p.timing(rate);
+    timecode(p.media, rate) + Rate::exact(source_in_us / speed)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -235,7 +228,7 @@ fn clip(
         _ => {}
     }
     xml.open("asset-clip", &attrs);
-    let s = speed(p);
+    let s = p.timing(rate).1;
     if s != 1.0 && !p.still() {
         let t = ((p.media_frames as f64 / s).round() as i64).max(1);
         xml.open("timeMap", &[]);
