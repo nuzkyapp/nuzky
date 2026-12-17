@@ -3509,9 +3509,6 @@ impl Project {
     }
 }
 
-/// Where `key` takes a clip framed as `to` when it takes one framed as `base` there: zoomed as much about the same
-/// canvas point, so a motion keeps zooming into what it zoomed into; shifted, turned and faded as much; with the
-/// key's crop and mask.
 pub fn refused(track: &Track) -> anyhow::Error {
     let name = match &track.translation {
         Some(code) => language_name(code).unwrap_or(code).to_owned(),
@@ -3550,6 +3547,9 @@ fn scale_pixels(clip: &mut Clip, k: f32, canvas: &Canvas) {
     }
 }
 
+/// Where `key` takes a clip framed as `to` when it takes one framed as `base` there: zoomed as much about the same
+/// canvas point, so a motion keeps zooming into what it zoomed into; shifted, turned and faded as much; with the
+/// key's crop and mask.
 fn follow(base: &Transform, key: &Transform, to: &Transform) -> Transform {
     let zoom = if base.scale > 0.0 { key.scale / base.scale } else { 1.0 };
     Transform {
