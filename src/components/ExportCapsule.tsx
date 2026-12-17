@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { CheckCircle2, Film, FolderOpen, Loader2, Play } from "lucide-react";
 import { api, errorText, plainError } from "../lib/api";
-import { useLibrary } from "../lib/library";
+import { loadPoster, refreshLibrary, useLibrary } from "../lib/library";
 import { exportEta, runningExports, useEditor, type ExportStarted } from "../lib/store";
 import { formatLength, when } from "../lib/time";
 import { useWindowSize } from "../lib/dock";
@@ -35,6 +35,12 @@ function ago(ms: number, now: number) {
 
 function Thumb({ projectPath }: { projectPath: string | null }) {
   const url = useLibrary((s) => (projectPath ? s.posters[projectPath]?.url : null));
+  const project = useLibrary((s) => (projectPath ? s.projects?.find((p) => p.path === projectPath) : undefined));
+  useEffect(() => {
+    if (!projectPath) return;
+    if (project) loadPoster(project);
+    else void refreshLibrary(3000);
+  }, [projectPath, project]);
   return (
     <span className="relative flex h-9 w-16 shrink-0 items-center justify-center overflow-hidden rounded-md bg-stage text-muted after:absolute after:inset-0 after:rounded-md after:border after:border-white/[.08]">
       {url ? <img src={url} alt="" className="h-full w-full object-cover" /> : <Film size={15} />}
