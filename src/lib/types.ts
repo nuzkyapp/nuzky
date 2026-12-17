@@ -3225,7 +3225,7 @@ export type ZoomedOnClicks = {
    */
   snapshot: Snapshot | null,
   /**
-   * Zooms written, and the clicks they show.
+   * Zooms the clips have now, and the clicks they show; with no snapshot, the zooms they already had.
    */
   zooms: number,
   clicks: number,
