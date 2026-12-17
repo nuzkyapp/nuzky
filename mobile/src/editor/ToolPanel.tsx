@@ -8,6 +8,7 @@ import { useLock } from './state';
 export function ToolPanel({
   title,
   detail,
+  mono,
   right,
   done = true,
   dock,
@@ -16,6 +17,7 @@ export function ToolPanel({
 }: {
   title: string;
   detail?: string;
+  mono?: boolean;
   right?: ReactNode;
   done?: boolean;
   dock?: boolean;
@@ -24,8 +26,8 @@ export function ToolPanel({
 }) {
   const lock = useLock();
   return (
-    <PanelFrame gap={14} above={!dock}>
-      <PanelHead title={title} detail={detail} right={right} done={done} onClose={onClose} />
+    <PanelFrame above={!dock}>
+      <PanelHead title={title} detail={detail} mono={mono} right={right} done={done} onClose={onClose} />
       <LockNote reason={lock} />
       {children}
     </PanelFrame>
