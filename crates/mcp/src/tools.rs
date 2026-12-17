@@ -2230,23 +2230,33 @@ impl Backend {
             owns_run(state, run_id)?;
         }
         let project = self.media_project(&state.project);
+        let every = args.clip_id.is_none();
         let clip_ids = match args.clip_id {
             Some(id) => vec![id],
             None => nuzky_vision::clicks::recorded(&project),
         };
         ensure!(!clip_ids.is_empty(), "NO_POINTER: no clip of a screen recording made with Record screen in Nuzky");
         let mut clips = Vec::new();
+        let mut skipped = Vec::new();
         let mut commands = Vec::new();
         for id in &clip_ids {
-            let plan = nuzky_vision::clicks::plan(&project, id, args.scale, args.at_us.as_deref())?;
+            let plan = match nuzky_vision::clicks::plan(&project, id, args.scale, args.at_us.as_deref()) {
+                Ok(plan) => plan,
+                // Of every recording's clips, one that cannot zoom, such as a picture in picture, is left as it is.
+                Err(error) if every => {
+                    skipped.push(json!({"clip_id": id, "reason": format!("{error:#}")}));
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
             let keyframes = plan.keyframes.len();
             clips
                 .push(json!({"clip_id": plan.clip_id, "clicks": plan.clicks, "zooms": plan.zooms, "scale": plan.scale,
                 "follows_pointer": plan.follows, "keyframes": keyframes}));
             commands.extend(plan.commands);
         }
-        let mut out = json!({ "clips": clips });
-        if let Some(run_id) = run_id {
+        let mut out = json!({ "clips": clips, "skipped": skipped });
+        if let (Some(run_id), false) = (run_id, commands.is_empty()) {
             let applied = self.host.session.apply_edits(
                 &run_id,
                 &new_id(),

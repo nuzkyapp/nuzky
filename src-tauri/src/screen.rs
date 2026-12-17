@@ -505,36 +505,42 @@ mod mac {
         let mut pointer = Pointer { version: VERSION, ..Pointer::default() };
         let mut recorded = area(window);
         let mut looked = Instant::now();
+        let height = main_display().height;
+        let since = time(started);
+        // The last look, kept when the pointer starts to move after resting, so it is not read as moving all along.
+        let mut last: Option<(i64, f32, f32)> = None;
+        let mut follow = |recorded: Option<Rect>, pointer: &mut Pointer, now: Instant| {
+            let Some(area) = recorded else { return };
+            // Each click on the window where it was then.
+            for (at, x, y) in std::mem::take(&mut *clicks.lock().unwrap()) {
+                let [x, y] = area.share(Point { x, y: height - y });
+                pointer.clicks.push((since + ((at - uptime) * 1e6) as i64, x, y));
+            }
+            let [x, y] = area.share(location());
+            let t = time(now);
+            if pointer.moves.last().is_none_or(|&(_, px, py)| (px - x).abs() > 1e-4 || (py - y).abs() > 1e-4) {
+                if let Some(rest) = last.filter(|rest| pointer.moves.last().is_some_and(|m| m.0 < rest.0)) {
+                    pointer.moves.push(rest);
+                }
+                pointer.moves.push((t, x, y));
+            }
+            last = Some((t, x, y));
+        };
         while !done.load(Ordering::Acquire) {
             std::thread::sleep(EVERY);
             let now = Instant::now();
-            // A window may be moved while it is recorded.
-            if window.is_some() && now - looked >= Duration::from_millis(250) {
+            // A window may be moved while it is recorded; a click is placed on it as it is when clicked.
+            let clicked = !clicks.lock().unwrap().is_empty();
+            if window.is_some() && (clicked || now - looked >= Duration::from_millis(250)) {
                 recorded = area(window).or(recorded);
                 looked = now;
             }
-            let Some(area) = recorded else { continue };
-            let [x, y] = area.share(location());
-            if pointer.moves.last().is_none_or(|&(_, px, py)| (px - x).abs() > 1e-4 || (py - y).abs() > 1e-4) {
-                pointer.moves.push((time(now), x, y));
-            }
+            follow(recorded, &mut pointer, now);
         }
         app.run_on_main_thread(stop_watching_clicks).ok();
         // SAFETY: the activity begun above, ended once.
         unsafe { process.endActivity(&activity) };
-        let height = main_display().height;
-        if let Some(area) = recorded {
-            let since = time(started);
-            pointer.clicks = clicks
-                .lock()
-                .unwrap()
-                .iter()
-                .map(|&(at, x, y)| {
-                    let [x, y] = area.share(Point { x, y: height - y });
-                    (since + ((at - uptime) * 1e6) as i64, x, y)
-                })
-                .collect();
-        }
+        follow(recorded, &mut pointer, Instant::now());
         pointer.clicks.sort_by_key(|c| c.0);
         pointer
     }

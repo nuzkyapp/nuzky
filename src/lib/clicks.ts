@@ -32,12 +32,17 @@ async function zoom(clipIds: string[], fresh: boolean) {
   else if (!fresh) toast({ kind: "info", text: done.zooms > 0 ? "It already zooms in on its clicks" : "No clicks in this clip to zoom on" });
 }
 
-/** Zooms clips of a screen recording just placed on the timeline in on their clicks, as an undo step of its own. */
+/**
+ * Zooms clips of a screen recording just placed on the timeline in on their clicks, as an undo step of its own. Nuzky
+ * looks for the clicks of every video placed, so a recording placed as it is imported zooms too.
+ */
 export function zoomPlaced(snap: Snapshot | null) {
-  const { byAsset } = useClicks.getState();
-  const placed = (snap?.select ?? []).filter((id) => {
-    const clip = snap && findClip(snap.project, id)?.clip;
-    return clip?.content.type === "media" && (byAsset[clip.content.assetId] ?? 0) > 0 && clip.keyframes.length === 0;
+  if (!snap) return;
+  const placed = snap.select.filter((id) => {
+    const clip = findClip(snap.project, id)?.clip;
+    if (clip?.content.type !== "media" || clip.keyframes.length > 0) return false;
+    const assetId = clip.content.assetId;
+    return snap.project.assets.find((a) => a.id === assetId)?.kind === "video";
   });
   if (placed.length > 0) void zoom(placed, true);
 }

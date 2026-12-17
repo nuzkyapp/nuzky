@@ -109,10 +109,7 @@ pub fn reframe(
     };
     for (i, (clip, asset)) in clips.iter().enumerate() {
         // A recording's zooms on clicks are keyframes around its framing, which its transform keeps.
-        let base = match (&pointers[i], &clip.content) {
-            (Some(_), ClipContent::Media { transform, .. }) => *transform,
-            _ => base(clip),
-        };
+        let base = if pointers[i].is_some() { clicks::framing(clip) } else { base(clip) };
         let placement = Placement::new(&project.canvas, &canvas, asset, &base);
         // Only the faces the clip's crop leaves can be followed.
         let [left, top, right, bottom] = placement.visible;

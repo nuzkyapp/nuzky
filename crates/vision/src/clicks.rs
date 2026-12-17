@@ -7,7 +7,7 @@ use anyhow::{Context, Result, ensure};
 use nuzky_engine::{
     Project,
     edit::EditCmd,
-    layout::{covering, fitted},
+    layout::{self, covering, fitted},
     model::{Asset, AssetKind, Canvas, Clip, ClipContent, Crop, Ease, Keyframe, TrackKind, Transform},
     pointer::Pointer,
     retime::Retime,
@@ -28,8 +28,9 @@ const HOLD_US: i64 = 1_600_000;
 const OUT_US: i64 = 900_000;
 /// A click whose zoom would start less than this after the one before ends stays in that zoom instead.
 const APART_US: i64 = 1_500_000;
-/// How long the zoomed picture takes to move to the next click.
+/// How long the zoomed picture takes to move to the next click, and at least, when the clicks come quicker.
 const PAN_US: i64 = 600_000;
+const MIN_PAN_US: i64 = 250_000;
 /// The share of the frame across and down, around its middle, where the next click may land without the zoomed
 /// picture moving to it.
 const MIDDLE: f32 = 0.6;
@@ -37,8 +38,10 @@ const MIDDLE: f32 = 0.6;
 const LOOK_US: i64 = 250_000;
 /// How far the pointer may move, as a share of the canvas across and down, before the picture follows it.
 const DEAD_ZONE: [f32; 2] = [0.25, 0.2];
-/// A click in a recording's last half second is the one that stopped it, as on the system's own Stop.
+/// A click high on the picture in a recording's last half second is the one that stopped it, on the system's own Stop
+/// in the menu bar.
 const LAST_US: i64 = 500_000;
+const MENU_BAR: f32 = 0.05;
 
 /// A click a clip shows, at a timeline time, in fractions of the recording's picture.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -98,19 +101,32 @@ pub fn plan(project: &Project, clip_id: &str, scale: Option<f32>, only: Option<&
     let pointer = Pointer::of(asset).with_context(|| {
         format!("NO_POINTER: {} was not recorded with Record screen in Nuzky, so it has no clicks", asset.name)
     })?;
-    let ClipContent::Media { transform: base, .. } = &clip.content else { unreachable!("a video clip is media") };
+    let base = framing(clip);
     ensure!(
         base.rotation.rem_euclid(360.0) == 0.0 && base.scale >= 0.999,
         "NOT_FRAMED: the picture is turned or smaller than the frame. Zoom on clicks needs it upright, fitting or \
          filling the frame"
     );
-    plan_for(&project.canvas, clip, asset, &pointer, base, scale, only)
+    plan_for(&project.canvas, clip, asset, &pointer, &base, scale, only)
+}
+
+/// The clip's framing under its zooms: where its transform puts the picture, with the crop, mask and opacity of its
+/// first keyframe, which the inspector changes once the clip has keyframes.
+pub(crate) fn framing(clip: &Clip) -> Transform {
+    let ClipContent::Media { transform, .. } = &clip.content else { return layout::base(clip) };
+    Transform {
+        x: transform.x,
+        y: transform.y,
+        scale: transform.scale,
+        rotation: transform.rotation,
+        ..layout::base(clip)
+    }
 }
 
 /// How many clicks a recording kept that a clip of it can zoom on.
 pub fn count(asset: &Asset, pointer: &Pointer) -> usize {
     let inside = |v: f32| (0.0..=1.0).contains(&v);
-    pointer.clicks.iter().filter(|&&(t, x, y)| t < asset.duration_us - LAST_US && inside(x) && inside(y)).count()
+    pointer.clicks.iter().filter(|&&(t, x, y)| kept(asset, t, y) && inside(x) && inside(y)).count()
 }
 
 /// `plan` for the clip framed by `base` on `canvas`, as Reframe places it.
@@ -156,22 +172,24 @@ pub(crate) fn plan_for(
         }
         let mut centre = frame.position(zoomed, [group[0].x, group[0].y]);
         keys.push((full, centre, zoomed));
+        // The picture leaves a click only once it was made.
+        let mut made = first;
         for click in &group[1..] {
+            let at = click.at_us - clip.start_us;
             let lands = frame.lands(centre, zoomed, [click.x, click.y]);
             if lands.iter().all(|v| (v - 0.5).abs() <= MIDDLE / 2.0) {
+                made = at;
                 continue;
             }
-            let to = click.at_us - clip.start_us - READY_US;
             let previous = keys.last().map_or(0, |k| k.0);
-            if to <= previous {
-                continue;
-            }
-            let from = (to - PAN_US).max(previous);
+            let from = (at - READY_US - PAN_US).max(previous).max(made);
+            let to = (at - READY_US).max(from + MIN_PAN_US);
             if from > previous {
                 keys.push((from, centre, zoomed));
             }
             centre = frame.position(zoomed, [click.x, click.y]);
             keys.push((to, centre, zoomed));
+            made = at;
         }
         let leave = (last + HOLD_US).max(keys.last().map_or(0, |k| k.0));
         let end = if leave + OUT_US <= clip.duration_us {
@@ -239,9 +257,7 @@ fn clicks(clip: &Clip, asset: &Asset, pointer: &Pointer, visible: [f32; 4]) -> V
     let mut clicks: Vec<Click> = pointer
         .clicks
         .iter()
-        .filter(|&&(t, x, y)| {
-            t < asset.duration_us - LAST_US && (left..=right).contains(&x) && (top..=bottom).contains(&y)
-        })
+        .filter(|&&(t, x, y)| kept(asset, t, y) && (left..=right).contains(&x) && (top..=bottom).contains(&y))
         .filter_map(|&(t, x, y)| {
             let offset = retime.offset_of(t as f64).round() as i64;
             (0..clip.duration_us).contains(&offset).then_some(Click { at_us: clip.start_us + offset, x, y })
@@ -249,6 +265,12 @@ fn clicks(clip: &Clip, asset: &Asset, pointer: &Pointer, visible: [f32; 4]) -> V
         .collect();
     clicks.sort_by_key(|c| c.at_us);
     clicks
+}
+
+/// Whether a click at `t` and `y` down the picture is one to zoom on: in the recording, and not the system's Stop in
+/// the menu bar at its very end.
+fn kept(asset: &Asset, t: i64, y: f32) -> bool {
+    t < asset.duration_us && !(t >= asset.duration_us - LAST_US && y < MENU_BAR)
 }
 
 /// Clicks that share one zoom: the next joins when its zoom would start less than `APART_US` after this one ends.
@@ -458,6 +480,30 @@ mod tests {
         let one = super::plan(&project, &clip.id, Some(1.4), Some(&[start + 20_000_000])).unwrap();
         assert_eq!((one.zooms.len(), one.zooms[0].clicks, one.clicks.len()), (1, 1, 4));
         assert!(one.keyframes.iter().all(|k| k.transform.scale <= 1.4 + 1e-4));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn quick_clicks_far_apart_each_show_where_they_were_made_and_a_last_click_counts() {
+        // Left, then right 350 ms later, then a click on Save in the last half second, which is no Stop.
+        let clicks = [(4_000_000, 0.15, 0.5), (4_350_000, 0.85, 0.5), (29_700_000, 0.5, 0.5)];
+        let (dir, project) = recording(&pointer(&clicks), (1920, 1080));
+        let clip = &project.tracks[0].clips[0];
+        let plan = plan(&project, &clip.id, None, None).unwrap();
+        assert_eq!(plan.clicks.len(), 3);
+        let frame = Frame::new(&project.canvas, project.asset("screen").unwrap(), &Transform::default());
+        let at = |u: i64| {
+            let i = plan.keyframes.partition_point(|k| k.t_us <= u);
+            let (a, b) = (&plan.keyframes[i - 1], &plan.keyframes[i.min(plan.keyframes.len() - 1)]);
+            let p = if b.t_us > a.t_us { a.ease.at((u - a.t_us) as f32 / (b.t_us - a.t_us) as f32) } else { 0.0 };
+            let lerp = |f: fn(&Transform) -> f32| f(&a.transform) + (f(&b.transform) - f(&a.transform)) * p;
+            ([lerp(|t| t.x), lerp(|t| t.y)], lerp(|t| t.scale))
+        };
+        for &(t, x, y) in &clicks[..2] {
+            let (position, scale) = at(clip.start_us + t);
+            let [lx, _] = frame.lands(position, scale, [x, y]);
+            assert!((0.05..0.95).contains(&lx), "the click at {t} lands at {lx}");
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 
