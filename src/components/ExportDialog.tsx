@@ -10,7 +10,7 @@ import { useLibrary } from "../lib/library";
 import { cancelExport, copyError, failedText, ranText, runBeforeExport, skippedText, usePlugins, type PassReport } from "../lib/plugins";
 import { currentEpoch, isCaptionTrack, projectDuration, runningExports, stopAiRun, useEditor, type ExportStarted } from "../lib/store";
 import { CoverExport } from "./cover/CoverExport";
-import { EXPORT_LABEL, ExportFileRows, FIELD, FORM, REPLACE_FIRST, fileOf, folderOf, useExportFile } from "./ExportFile";
+import { EXPORT_LABEL, ExportFileRows, FIELD, FORM, LINE, REPLACE_FIRST, fileOf, folderOf, useExportFile } from "./ExportFile";
 import { LogsButton } from "./Feedback";
 import { FormatShape } from "./home/Home";
 import { US, clock, formatTime, lengthText, parseClock } from "../lib/time";
@@ -693,7 +693,7 @@ export function ExportDialog() {
     ...group(runs.map((r) => ({ label: runLabel(r), checked: recapRun === r.runId, run: () => setRecapRun(r.runId) }))),
   ];
   const label = EXPORT_LABEL;
-  const menuButton = `${FIELD} gap-2 text-left transition-colors duration-[120ms] ease-out enabled:hover:bg-white/[.08]`;
+  const menuButton = `${FIELD} ${LINE} gap-2 text-left transition-colors duration-[120ms] ease-out enabled:hover:bg-white/[.08]`;
   const fileRows = <ExportFileRows file={file} ext={ext} onEnter={start} disabled={settingsLocked} />;
 
   const rangeRows = (

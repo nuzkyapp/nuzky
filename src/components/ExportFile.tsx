@@ -8,7 +8,8 @@ import { Button, Checkbox, Notice } from "./ui";
 
 export const FORM = "grid grid-cols-[96px_minmax(0,1fr)] items-center gap-x-4 gap-y-3.5";
 export const EXPORT_LABEL = "text-[12px] font-medium text-muted";
-export const FIELD = "flex h-8 min-w-0 items-center rounded-lg border border-white/[.08] bg-white/[.05] px-2.5 text-[13px] font-medium text-fg";
+export const FIELD = "flex h-8 min-w-0 items-center rounded-lg border bg-white/[.05] px-2.5 text-[13px] font-medium text-fg";
+export const LINE = "border-white/[.08]";
 
 export const fileOf = (path: string) => path.split(/[\\/]/).pop() || path;
 export const folderOf = (path: string) => path.replace(/[\\/][^\\/]*$/, "");
@@ -84,7 +85,7 @@ export function ExportFileRows({ file, ext, onEnter, disabled = false }: { file:
       </label>
       <div
         className={`${FIELD} cursor-text gap-0.5 ${
-          file.problem && file.folder ? "border-danger" : at && file.path && !file.replace ? "border-warn" : "focus-within:border-accent focus-within:shadow-[0_0_0_0.5px_var(--color-accent)]"
+          file.problem && file.folder ? "border-danger" : at && file.path && !file.replace ? "border-warn" : `${LINE} focus-within:border-accent focus-within:shadow-[0_0_0_0.5px_var(--color-accent)]`
         }`}
         onPointerDown={(e) => {
           if (e.target === e.currentTarget) {
@@ -131,7 +132,7 @@ export function ExportFileRows({ file, ext, onEnter, disabled = false }: { file:
       )}
       <span className={EXPORT_LABEL}>Save to</span>
       <div className="flex min-w-0 items-center gap-4">
-        <div className={`${FIELD} flex-1 gap-2`} title={file.folder ?? undefined}>
+        <div className={`${FIELD} ${LINE} flex-1 gap-2`} title={file.folder ?? undefined}>
           <Folder size={15} className="shrink-0 text-muted" />
           {where ? (
             <>
