@@ -171,8 +171,8 @@ function RuleRow({ Icon, label, value, onPress }: { Icon: LucideIcon; label: str
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: color.bg },
-  content: { gap: 16, paddingTop: 4, paddingHorizontal: 16 },
-  header: { gap: 4, paddingHorizontal: 4 },
+  content: { gap: 16, paddingTop: 4, paddingHorizontal: 20 },
+  header: { gap: 4 },
   titleRow: { minHeight: 44, justifyContent: 'center' },
   intro: { color: color.muted, fontFamily: font.regular, fontSize: 15 },
   section: { gap: 8 },

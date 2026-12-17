@@ -314,7 +314,7 @@ export function Progress({ value }: { value: number }) {
 }
 
 export const megabytes = (bytes: number) =>
-  bytes >= 1024 ** 3 ? `${(bytes / 1024 ** 3).toFixed(1)} GB` : `${Math.round(bytes / 1024 ** 2)} MB`;
+  bytes >= 1024 ** 3 ? `${(bytes / 1024 ** 3).toFixed(1)}\u00a0GB` : `${Math.round(bytes / 1024 ** 2)}\u00a0MB`;
 
 const styles = StyleSheet.create({
   screenTitle: { color: color.fg, fontFamily: font.bold, fontSize: 28, letterSpacing: -0.4 },

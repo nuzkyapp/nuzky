@@ -145,8 +145,8 @@ export default function Settings() {
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: color.bg },
-  content: { paddingTop: 4, paddingHorizontal: 16, gap: 20 },
-  titleRow: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 4 },
+  content: { paddingTop: 4, paddingHorizontal: 20, gap: 20 },
+  titleRow: { minHeight: 44, justifyContent: 'center' },
   offline: { flexDirection: 'row', gap: 12, alignItems: 'center', backgroundColor: color.well, borderRadius: 20, padding: 16 },
   offlineText: { flex: 1, color: color.muted, fontFamily: font.regular, fontSize: 13, lineHeight: 18 },
 });

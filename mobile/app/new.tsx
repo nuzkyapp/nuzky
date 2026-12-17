@@ -2,7 +2,7 @@ import { Image } from 'expo-image';
 import { Directory, File, Paths } from 'expo-file-system';
 import { Album, Asset, AssetField, MediaType, Query, requestPermissionsAsync, type AssetMetadata } from 'expo-media-library/next';
 import { useRouter } from 'expo-router';
-import { ImageOff, Images, X } from 'lucide-react-native';
+import { ImageOff, Images, Scan, X } from 'lucide-react-native';
 import { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
@@ -188,10 +188,12 @@ export default function NewProject() {
             options={FORMATS.map((f) => ({
               value: f.value,
               label: 'label' in f ? f.label : f.value,
-              icon:
-                'shape' in f
-                  ? (on: boolean) => <View style={[styles.shape, f.shape, { borderColor: on ? color.fg : color.subtle }]} />
-                  : undefined,
+              icon: (on: boolean) =>
+                'shape' in f ? (
+                  <View style={[styles.shape, f.shape, { borderColor: on ? color.fg : color.subtle }]} />
+                ) : (
+                  <Scan size={15} strokeWidth={1.5} absoluteStrokeWidth color={on ? color.fg : color.subtle} />
+                ),
             }))}
             onChange={setFormat}
             style={styles.formats}
