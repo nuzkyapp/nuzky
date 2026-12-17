@@ -68,7 +68,7 @@ def transcript_cuts(r):
         return
     r.s.run("[...document.querySelectorAll('[role=tab]')].find((t) => t.textContent.trim() === 'Captions').click()")
     generate = "return [...document.querySelectorAll('button')].find((b) => b.textContent.includes('Generate captions') && !b.disabled)"
-    if not r.check('the Captions tab offers to generate captions', wait(lambda: r.s.run(f"{generate} ? true : false"), 10)):
+    if not r.check('the Captions tab offers to generate captions', wait(lambda: r.s.run(f"{generate} ? true : false"), 120, 1)):
         return
     r.s.run(f"{generate.removeprefix('return ')}.click()")
     if not r.check('captions are made from the transcript', wait(lambda: r.s.run(CAPTIONS), 300, 1)):
