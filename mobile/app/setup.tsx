@@ -11,7 +11,7 @@ import { call, message, openProject, useEngine } from '../src/engine';
 import { choiceBytes, downloadSpeech, downloadVision, modelReady, refreshModels, refreshVision, useModels } from '../src/models';
 import { setSettings, useOnline, useSettings } from '../src/settings';
 import { color, font } from '../src/theme';
-import { Button, megabytes } from '../src/ui';
+import { Button, ScreenTitle, megabytes } from '../src/ui';
 
 export default function Setup() {
   const insets = useSafeAreaInsets();
@@ -58,7 +58,7 @@ export default function Setup() {
       <ScrollView contentContainerStyle={[styles.content, { paddingTop: insets.top + 24, paddingBottom: insets.bottom }]}>
         <View style={styles.header}>
           <Text style={styles.count}>{Number(ready) + Number(faces.ready) + Number(aiReady)} of 3 done</Text>
-          <Text style={styles.title}>Get Nuzky ready</Text>
+          <ScreenTitle large>Get Nuzky ready</ScreenTitle>
           <Text style={styles.intro}>
             Your videos stay on this phone. AI editing sends what you ask, the transcript and a few frames to the AI you choose.
           </Text>
@@ -91,7 +91,7 @@ export default function Setup() {
               label={online ? 'Download' : 'Download when you are online'}
               disabled={!online}
               onPress={() => downloadSpeech(cellular)}
-              style={styles.stepButton}
+              height={44}
             />
           )}
         </View>
@@ -114,7 +114,7 @@ export default function Setup() {
               label={online ? 'Download' : 'Download when you are online'}
               disabled={!online}
               onPress={() => downloadVision(cellular)}
-              style={styles.stepButton}
+              height={44}
             />
           )}
         </View>
@@ -143,13 +143,13 @@ export default function Setup() {
               label={online ? 'Set up AI' : 'Set up AI when you are online'}
               disabled={!online}
               onPress={() => router.push('/ai-picker')}
-              style={styles.stepButton}
+              height={44}
             />
           )}
         </View>
         <View style={styles.spacer} />
         <View style={styles.footer}>
-          <Button Icon={Play} label="Try the sample video" disabled={opening} onPress={sample} style={styles.footerButton} />
+          <Button Icon={Play} label="Try the sample video" disabled={opening} onPress={sample} />
           <Pressable accessibilityRole="button" onPress={finish} style={styles.skip}>
             <Text style={styles.skipLabel}>{ready && faces.ready && aiReady ? 'Done' : 'Skip for now'}</Text>
           </Pressable>
@@ -163,24 +163,21 @@ export default function Setup() {
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: color.bg },
-  content: { flexGrow: 1, paddingHorizontal: 20, gap: 22 },
-  header: { gap: 8 },
-  count: { color: color.muted, fontFamily: font.regular, fontSize: 13 },
-  title: { color: color.fg, fontFamily: font.bold, fontSize: 28 },
+  content: { flexGrow: 1, paddingHorizontal: 16, gap: 12 },
+  header: { gap: 8, paddingHorizontal: 4, paddingBottom: 4 },
+  count: { color: color.muted, fontFamily: font.medium, fontSize: 13, fontVariant: ['tabular-nums'] },
   intro: { color: color.muted, fontFamily: font.regular, fontSize: 15, lineHeight: 21 },
-  step: { backgroundColor: color.panel, borderRadius: 14, padding: 14, gap: 12 },
+  step: { backgroundColor: color.panel, borderRadius: 20, padding: 14, gap: 12 },
   stepTop: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   badge: { width: 28, height: 28, borderRadius: 14, backgroundColor: color.raised, alignItems: 'center', justifyContent: 'center' },
   badgeDone: { backgroundColor: color.ok },
-  number: { color: color.fg, fontFamily: font.semibold, fontSize: 13 },
+  number: { color: color.fg, fontFamily: font.semibold, fontSize: 13, fontVariant: ['tabular-nums'] },
   stepText: { flex: 1, gap: 2 },
   stepTitle: { color: color.fg, fontFamily: font.semibold, fontSize: 15 },
-  stepDetail: { color: color.muted, fontFamily: font.regular, fontSize: 12 },
+  stepDetail: { color: color.muted, fontFamily: font.regular, fontSize: 13 },
   link: { color: color.accent, fontFamily: font.semibold, fontSize: 13 },
-  stepButton: { height: 42, borderRadius: 12 },
   spacer: { flex: 1 },
   footer: { gap: 10, paddingBottom: 14 },
-  footerButton: { borderRadius: 14 },
   skip: { height: 50, alignItems: 'center', justifyContent: 'center' },
   skipLabel: { color: color.fg, fontFamily: font.semibold, fontSize: 15 },
 });
