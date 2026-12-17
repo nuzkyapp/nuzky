@@ -2,7 +2,7 @@ The twentieth alpha of Nuzky, a free, open-source video editor for your computer
 
 ## What's new
 
-- **Move a layer's clips together.** Select several clips on a track above the main track, with Shift-click, Cmd-click (Ctrl-click outside macOS) or a box, and drag one of them onto another track: they all go there and keep the time between them. Dropped on the line between two tracks or above the tracks, they go on a new track, and when one of them would land on another clip, they all go onto a new track right above it. Alt+↑ and Alt+↓ move them a layer together. Selected captions on other tracks move by the same time, and the move is one undo step.
+- **Move a layer's clips together.** Select several clips on one track off the main track, with Shift-click, Cmd-click (Ctrl-click outside macOS) or a box, and drag one of them onto another track of their kind other than the main track: they all go there and keep the time between them. Dropped on the line between two tracks, above the tracks or, for sound, below them, they go on a new track, and when one of them would land on another clip, they all go onto a new track right above it. Alt+↑ and Alt+↓ move selected video or text clips a layer together. Selected captions on other tracks move by the same time, and the move is one undo step.
 
 ## Fixes
 
