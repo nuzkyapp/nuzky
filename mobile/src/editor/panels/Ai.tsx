@@ -295,7 +295,6 @@ function StopButton({ height }: { height: number }) {
   );
 }
 
-/** In the composer's place while the AI works: what it is doing, the progress of a job it runs, and Stop. */
 function EditingBar({ job, editing }: { job: Job | undefined; editing: boolean }) {
   const progress = job?.progress ?? null;
   const label = job
@@ -321,7 +320,6 @@ function EditingBar({ job, editing }: { job: Job | undefined; editing: boolean }
   );
 }
 
-/** A short piece of the bar running along it while the AI works without a measured progress. */
 function Sweep() {
   const [width, setWidth] = useState(0);
   const at = useRef(new Animated.Value(0)).current;
@@ -347,7 +345,6 @@ function Sweep() {
   );
 }
 
-/** An open ring turning, in `accent`, for the step that runs. */
 function Spinner() {
   const turn = useRef(new Animated.Value(0)).current;
   useEffect(() => {
@@ -467,7 +464,6 @@ const inline = (line: string) =>
     ),
   );
 
-/** A step the AI ran: a mark for how it went, its title, and a detail such as a count or what it searched for. */
 function StepRow({ step, last }: { step: Step; last: boolean }) {
   return (
     <View style={[styles.step, !last && styles.stepLine]}>

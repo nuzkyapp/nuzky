@@ -53,7 +53,6 @@ const MIN_HIT = 44;
 /** The room kept around a selected clip's track when the lanes scroll to it. */
 const REVEAL_MARGIN = 8;
 const TOP_PAD = 10;
-/** How tall the ruler over the lanes is: its time labels, its dots and the playhead's grip. */
 const RULER = 25;
 const MISSING_FILL = '#3a1513';
 const HANDLE = 10;
@@ -1012,7 +1011,6 @@ function ClipIcon({ kind, project, clip }: { kind: ClipKind; project: Project; c
   return video ? <Film size={11} color={color.fg} /> : <ImageIcon size={11} color={color.fg} />;
 }
 
-/** An empty lane to add to, as long as the video, with its label kept at the visible left edge while the lanes scroll. */
 function Ghost({ x, durationUs, label, onPress }: { x: (us: number) => number; durationUs: number; label: string; onPress: () => void }) {
   const scrolled = useEngine((s) => Math.round((s.transport.tUs / 1e6) * PX_PER_SECOND));
   const start = x(0) - 1;
@@ -1032,7 +1030,6 @@ function Ghost({ x, durationUs, label, onPress }: { x: (us: number) => number; d
   );
 }
 
-/** What stays at the visible left edge of a clip that runs off it while the lanes scroll, `inset` in from either edge. */
 function Sticky({
   left,
   width,
@@ -1057,7 +1054,6 @@ function Sticky({
   );
 }
 
-/** The white frame around the selected clip: 2 pt above and below it and a trim handle with a grip at each end. */
 function SelectionFrame({ left, width, height }: { left: number; width: number; height: number }) {
   return (
     <View pointerEvents="none" style={[styles.frame, { left, width, height: height + 4 }]}>

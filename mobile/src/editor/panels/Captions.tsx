@@ -61,7 +61,6 @@ const FIRST: [string, string][] = [
   ['Clean', 'Clean'],
 ];
 
-/** The spoken word's colours the Style tab offers; the chosen one again turns the highlight off. */
 const HIGHLIGHTS = ['#ffffff', '#ffd60a', '#30d158', '#ff6482', '#64d2ff'];
 
 const SAMPLE = 'the takeoff';
@@ -391,7 +390,6 @@ export function CaptionsTool({ project }: { project: Project }) {
   );
 }
 
-/** The four styles fill the row and the others follow it, each drawn by the engine over the frame under the playhead. */
 function StyleTiles({
   project,
   captionY,
@@ -448,7 +446,6 @@ function StyleTiles({
   );
 }
 
-/** The picture under the playhead without texts and captions, for the style tiles; drawn again once the playhead rests. */
 function useFrame(project: Project) {
   const [frame, setFrame] = useState<string | null>(null);
   const moment = useEngine((s) => Math.round(s.transport.tUs / 500_000));
@@ -478,7 +475,6 @@ function useFrame(project: Project) {
 
 const rgb = (hex: string) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
 
-/** The dot a highlight colour is, or is close to, as the presets' yellow is to the dots'. */
 function nearest(hex: string) {
   const [r, g, b] = rgb(hex.toLowerCase());
   const off = (dot: string) => rgb(dot).reduce((sum, v, i) => sum + Math.abs(v - [r, g, b][i]), 0);
@@ -486,7 +482,6 @@ function nearest(hex: string) {
   return off(best) <= NEAR ? best : null;
 }
 
-/** The spoken word's colour as a row of dots; the chosen one in a white ring, and tapping it again turns the highlight off. */
 function Highlight({ value, onPick }: { value: string | null; onPick: (color: string | null) => void }) {
   const current = value ? nearest(value) : null;
   return (

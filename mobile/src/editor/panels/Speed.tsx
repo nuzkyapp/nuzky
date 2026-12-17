@@ -11,7 +11,6 @@ import { ToolPanel } from '../ToolPanel';
 
 const [MIN, MAX] = [0.1, 10];
 const [LOG_MIN, LOG_MAX] = [Math.log2(MIN), Math.log2(MAX)];
-/** How many octaves of the range the dial shows at once. */
 const SHOWN = 4;
 const HOME = -2;
 const PRESETS = [0.5, 1, 1.5, 2, 3];
@@ -23,7 +22,6 @@ const BUBBLE = 50;
 const LABEL = 44;
 
 const clampLow = (lo: number) => Math.min(LOG_MAX - SHOWN, Math.max(LOG_MIN, lo));
-/** The window that shows `speed`: 0.25× to 4× when it fits there, otherwise the nearest one that has it. */
 const windowFor = (speed: number) => {
   const at = Math.log2(speed);
   return at >= HOME && at <= HOME + SHOWN ? HOME : clampLow(at - SHOWN / 2);
@@ -66,10 +64,6 @@ export function SpeedPanel({ project, item }: { project: Project; item: Item }) 
   );
 }
 
-/**
- * A ruler of speeds on a log scale, an octave between long ticks, that shows four octaves of 0.1× to 10× at once and
- * slides on while the finger holds it at an end. It snaps to the presets; one drag is one edit.
- */
 function SpeedDial({
   value,
   lock,
