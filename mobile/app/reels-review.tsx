@@ -7,7 +7,8 @@ import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
 import { Preview, call, message, openProject, useEngine } from '../src/engine';
 import { exportReels, useReels, type Reel } from '../src/reels';
 import { color, font, time } from '../src/theme';
-import { Button } from '../src/ui';
+import { Glass } from '../src/Glass';
+import { Button, GlassButton, NavBar } from '../src/ui';
 
 const STRIP = 7;
 
@@ -17,7 +18,6 @@ const still = (reel: Reel, tUs: number, width: number, height: number) =>
     (p) => `file://${p}`,
   );
 
-/** The reels just made: swipe through them, play them, open one in the editor, export one or all. */
 export default function ReelsReview() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
@@ -108,26 +108,23 @@ export default function ReelsReview() {
 
   return (
     <SafeAreaView edges={['top']} style={styles.screen}>
-      <View style={styles.header}>
-        <Pressable accessibilityRole="button" accessibilityLabel="Close" onPress={() => router.back()} style={styles.round}>
-          <X size={20} color={color.fg} />
-        </Pressable>
-        <View style={styles.titles}>
-          <Text style={styles.title}>
-            Reel {index + 1} of {reels.length}
-          </Text>
-          <Text numberOfLines={1} style={styles.meta}>
-            {reel.title} · {time(reel.durationUs)}
-          </Text>
-        </View>
-        <Pressable
-          accessibilityRole="button"
-          disabled={busy}
-          onPress={() => exportSome(reels)}
-          style={[styles.exportAll, busy && styles.dim]}>
-          <Text style={styles.exportAllLabel}>Export all</Text>
-        </Pressable>
-      </View>
+      <NavBar
+        left={<GlassButton Icon={X} label="Close" onPress={() => router.back()} />}
+        title={`Reel ${index + 1} of ${reels.length}`}
+        subtitle={`${reel.title} · ${time(reel.durationUs)}`}
+        right={
+          <Glass radius={22} style={busy && styles.dim}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityState={{ disabled: busy }}
+              disabled={busy}
+              onPress={() => exportSome(reels)}
+              style={styles.exportAll}>
+              <Text style={styles.exportAllLabel}>Export all</Text>
+            </Pressable>
+          </Glass>
+        }
+      />
       <View style={styles.carousel} onLayout={(e) => setArea(e.nativeEvent.layout.height)}>
         {cardW > 0 && (
           <FlatList
@@ -164,11 +161,7 @@ export default function ReelsReview() {
                     )}
                     {current && (
                       <View style={styles.playPill}>
-                        {live === item.path && playing ? (
-                          <Pause size={16} color={color.fg} fill={color.fg} />
-                        ) : (
-                          <Play size={16} color={color.fg} />
-                        )}
+                        {live === item.path && playing ? <Pause size={18} color="#fff" fill="#fff" /> : <Play size={18} color="#fff" />}
                       </View>
                     )}
                   </Pressable>
@@ -207,25 +200,20 @@ const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: color.bg },
   flex: { flex: 1 },
   dim: { opacity: 0.4 },
-  header: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingTop: 4, paddingHorizontal: 16, paddingBottom: 8 },
-  round: { width: 36, height: 36, borderRadius: 18, backgroundColor: color.panel, alignItems: 'center', justifyContent: 'center' },
-  titles: { flex: 1, gap: 1 },
-  title: { color: color.fg, fontFamily: font.semibold, fontSize: 17 },
-  meta: { color: color.muted, fontFamily: font.regular, fontSize: 12 },
-  exportAll: { height: 36, borderRadius: 18, paddingHorizontal: 14, backgroundColor: color.raised, justifyContent: 'center' },
-  exportAllLabel: { color: color.fg, fontFamily: font.semibold, fontSize: 13 },
+  exportAll: { height: 44, paddingHorizontal: 16, justifyContent: 'center' },
+  exportAllLabel: { color: color.fg, fontFamily: font.semibold, fontSize: 15 },
   carousel: { flex: 1, justifyContent: 'center' },
-  card: { flex: 1, borderRadius: 20, overflow: 'hidden', backgroundColor: color.panel },
+  card: { flex: 1, borderRadius: 24, overflow: 'hidden', backgroundColor: color.panel },
   playPill: {
     position: 'absolute',
     top: 12,
     right: 12,
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    backgroundColor: '#1c1c20b8',
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: '#000000a0',
     borderWidth: 1,
-    borderColor: '#ffffff1f',
+    borderColor: color.rim,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -249,6 +237,6 @@ const styles = StyleSheet.create({
     borderRightWidth: 10,
   },
   trimLabels: { flexDirection: 'row', justifyContent: 'space-between' },
-  trimLabel: { color: color.muted, fontFamily: font.regular, fontSize: 11 },
-  footer: { flexDirection: 'row', gap: 10, paddingTop: 14, paddingHorizontal: 16 },
+  trimLabel: { color: color.muted, fontFamily: font.medium, fontSize: 12, fontVariant: ['tabular-nums'] },
+  footer: { flexDirection: 'row', gap: 10, paddingTop: 16, paddingHorizontal: 16 },
 });

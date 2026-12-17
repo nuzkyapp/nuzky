@@ -21,6 +21,7 @@ import { prompt, showActionSheet } from './ActionSheet';
 import { message } from './engine';
 import { changeStyle, loadStyle, useStyle } from './style';
 import { color, font } from './theme';
+import { Button, Group, ScreenTitle } from './ui';
 import type { Suggestion } from '../../src/lib/types';
 
 const ICONS: Record<string, LucideIcon> = {
@@ -37,7 +38,6 @@ const ICONS: Record<string, LucideIcon> = {
 const act = (action: Parameters<typeof changeStyle>[0]) =>
   changeStyle(action).catch((e) => Alert.alert("Couldn't change your style", message(e)));
 
-/** Your style: what the AI follows every time it edits, and what it learned from the user's own edits. */
 export function YourStyle({ bottom, onTalk }: { bottom: number; onTalk?: () => void }) {
   const view = useStyle((s) => s.view);
   const busy = useStyle((s) => s.busy);
@@ -80,7 +80,9 @@ export function YourStyle({ bottom, onTalk }: { bottom: number; onTalk?: () => v
     <SafeAreaView edges={['top']} style={styles.screen}>
       <ScrollView contentContainerStyle={[styles.content, { paddingBottom: bottom }]}>
         <View style={styles.header}>
-          <Text style={styles.title}>Your style</Text>
+          <View style={styles.titleRow}>
+            <ScreenTitle large>Your style</ScreenTitle>
+          </View>
           <Text style={styles.intro}>The AI follows your rules every time it edits.</Text>
         </View>
         {view && view.suggestions.length > 0 && (
@@ -97,10 +99,9 @@ export function YourStyle({ bottom, onTalk }: { bottom: number; onTalk?: () => v
           </View>
         )}
         {view && (
-          <View style={styles.section}>
-            <Text style={styles.groupTitle}>Your rules</Text>
-            <View style={styles.rows}>
-              {view.rules.map((rule) => (
+          <Group title="Your rules">
+            {[
+              ...view.rules.map((rule) => (
                 <RuleRow
                   key={`rule:${rule.title}`}
                   Icon={ICONS[rule.title] ?? WandSparkles}
@@ -108,20 +109,13 @@ export function YourStyle({ bottom, onTalk }: { bottom: number; onTalk?: () => v
                   value={rule.summary}
                   onPress={() => removeRule(rule.title, rule.summary)}
                 />
-              ))}
-              {view.own.map((text, i) => (
-                <RuleRow key={`own:${i}`} Icon={PenLine} label={text} onPress={() => editOwn(i)} />
-              ))}
-              <RuleRow Icon={Plus} label="Add a rule" last onPress={() => editOwn(null)} />
-            </View>
-          </View>
+              )),
+              ...view.own.map((text, i) => <RuleRow key={`own:${i}`} Icon={PenLine} label={text} onPress={() => editOwn(i)} />),
+              <RuleRow key="add" Icon={Plus} label="Add a rule" onPress={() => editOwn(null)} />,
+            ]}
+          </Group>
         )}
-        {onTalk && (
-          <Pressable accessibilityRole="button" onPress={onTalk} style={styles.talk}>
-            <Sparkles size={16} color={color.accent} />
-            <Text style={styles.talkLabel}>Talk it through with AI</Text>
-          </Pressable>
-        )}
+        {onTalk && <Button kind="raised" Icon={Sparkles} label="Talk it through with AI" onPress={onTalk} />}
       </ScrollView>
     </SafeAreaView>
   );
@@ -138,55 +132,29 @@ function SuggestionCard({ s, busy }: { s: Suggestion; busy: boolean }) {
         Seen in {videos} {videos === 1 ? 'video' : 'videos'}
       </Text>
       <View style={styles.buttons}>
-        <CardButton label="Not my style" disabled={busy} onPress={() => act({ type: 'reject', title: s.title })} />
-        <CardButton
+        <Button
+          kind="raised"
+          height={40}
+          label="Not my style"
+          disabled={busy}
+          onPress={() => act({ type: 'reject', title: s.title })}
+          style={styles.cardButton}
+        />
+        <Button
+          height={40}
           label="Add to my style"
-          prominent
           disabled={busy}
           onPress={() => act({ type: 'accept', titles: [s.title], seen: [s.text] })}
+          style={styles.cardButton}
         />
       </View>
     </View>
   );
 }
 
-function CardButton({
-  label,
-  prominent,
-  disabled,
-  onPress,
-}: {
-  label: string;
-  prominent?: boolean;
-  disabled: boolean;
-  onPress: () => void;
-}) {
+function RuleRow({ Icon, label, value, onPress }: { Icon: LucideIcon; label: string; value?: string; onPress: () => void }) {
   return (
-    <Pressable
-      accessibilityRole="button"
-      disabled={disabled}
-      onPress={onPress}
-      style={[styles.cardButton, { backgroundColor: prominent ? color.accentStrong : color.raised }, disabled && styles.dim]}>
-      <Text style={[styles.cardButtonLabel, { color: prominent ? '#fff' : color.fg }]}>{label}</Text>
-    </Pressable>
-  );
-}
-
-function RuleRow({
-  Icon,
-  label,
-  value,
-  last,
-  onPress,
-}: {
-  Icon: LucideIcon;
-  label: string;
-  value?: string;
-  last?: boolean;
-  onPress: () => void;
-}) {
-  return (
-    <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={onPress} style={[styles.row, !last && styles.rowLine]}>
+    <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={onPress} style={styles.row}>
       <Icon size={18} color={color.muted} />
       <Text numberOfLines={value ? 1 : 2} style={styles.rowLabel}>
         {label}
@@ -196,52 +164,37 @@ function RuleRow({
           {value}
         </Text>
       ) : null}
-      <ChevronRight size={14} color="#6e6e75" />
+      <ChevronRight size={14} color={color.subtle} />
     </Pressable>
   );
 }
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: color.bg },
-  content: { gap: 20, paddingTop: 8, paddingHorizontal: 16 },
-  header: { gap: 6 },
-  title: { color: color.fg, fontFamily: font.bold, fontSize: 28, letterSpacing: -0.4 },
-  intro: { color: color.muted, fontFamily: font.regular, fontSize: 14 },
+  content: { gap: 16, paddingTop: 4, paddingHorizontal: 16 },
+  header: { gap: 4, paddingHorizontal: 4 },
+  titleRow: { minHeight: 44, justifyContent: 'center' },
+  intro: { color: color.muted, fontFamily: font.regular, fontSize: 15 },
   section: { gap: 8 },
   sectionHead: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  sectionTitle: { color: color.fg, fontFamily: font.semibold, fontSize: 13 },
+  sectionTitle: { color: color.muted, fontFamily: font.semibold, fontSize: 13 },
   count: {
     height: 20,
     minWidth: 20,
     borderRadius: 10,
-    paddingHorizontal: 7,
-    backgroundColor: color.accent,
+    paddingHorizontal: 6,
+    backgroundColor: color.accentStrong,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  countLabel: { color: '#000', fontFamily: font.bold, fontSize: 11 },
-  card: { backgroundColor: color.panel, borderRadius: 14, padding: 14, gap: 10 },
-  kind: { color: color.muted, fontFamily: font.semibold, fontSize: 12 },
-  change: { color: color.fg, fontFamily: font.semibold, fontSize: 15 },
-  seen: { color: color.muted, fontFamily: font.regular, fontSize: 12 },
-  buttons: { flexDirection: 'row', gap: 8 },
-  cardButton: { flex: 1, height: 36, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
-  cardButtonLabel: { fontFamily: font.semibold, fontSize: 13 },
-  dim: { opacity: 0.4 },
-  groupTitle: { color: color.muted, fontFamily: font.semibold, fontSize: 13 },
-  rows: { backgroundColor: color.panel, borderRadius: 14, overflow: 'hidden' },
-  row: { minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, paddingVertical: 8 },
-  rowLine: { borderBottomWidth: 1, borderBottomColor: '#ffffff0d' },
-  rowLabel: { flex: 1, color: color.fg, fontFamily: font.regular, fontSize: 14 },
-  rowValue: { maxWidth: '50%', color: color.muted, fontFamily: font.regular, fontSize: 13 },
-  talk: {
-    height: 46,
-    borderRadius: 14,
-    backgroundColor: color.raised,
-    flexDirection: 'row',
-    gap: 8,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  talkLabel: { color: color.fg, fontFamily: font.semibold, fontSize: 13 },
+  countLabel: { color: '#fff', fontFamily: font.bold, fontSize: 11, fontVariant: ['tabular-nums'] },
+  card: { backgroundColor: color.panel, borderRadius: 20, padding: 16, gap: 8 },
+  kind: { color: color.muted, fontFamily: font.semibold, fontSize: 13 },
+  change: { color: color.fg, fontFamily: font.semibold, fontSize: 16 },
+  seen: { color: color.muted, fontFamily: font.regular, fontSize: 13 },
+  buttons: { flexDirection: 'row', gap: 8, paddingTop: 4 },
+  cardButton: { flex: 1, paddingHorizontal: 12 },
+  row: { minHeight: 52, flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 16, paddingVertical: 8 },
+  rowLabel: { flex: 1, color: color.fg, fontFamily: font.medium, fontSize: 15 },
+  rowValue: { maxWidth: '50%', color: color.muted, fontFamily: font.regular, fontSize: 15 },
 });

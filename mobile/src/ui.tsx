@@ -1,11 +1,15 @@
-import { ChevronLeft, ChevronRight, type LucideIcon } from 'lucide-react-native';
+import { ChevronLeft, ChevronRight, X, type LucideIcon } from 'lucide-react-native';
 import { Children, Fragment, type ReactNode } from 'react';
-import { Pressable, StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native';
+import { Pressable, StyleSheet, Text, View, type StyleProp, type TextStyle, type ViewStyle } from 'react-native';
 
+import { useEngine } from './engine';
+import { Glass } from './Glass';
 import { color, font } from './theme';
 
-export function ScreenTitle({ children }: { children: string }) {
-  return <Text style={styles.screenTitle}>{children}</Text>;
+const tellWhy = (reason: string) => useEngine.setState({ error: reason });
+
+export function ScreenTitle({ children, large }: { children: string; large?: boolean }) {
+  return <Text style={[styles.screenTitle, large && styles.screenTitleLarge]}>{children}</Text>;
 }
 
 export function BackLink({ label, onPress }: { label: string; onPress: () => void }) {
@@ -17,7 +21,106 @@ export function BackLink({ label, onPress }: { label: string; onPress: () => voi
   );
 }
 
-/** A titled card of rows divided by hairlines, as in Settings. */
+export function NavBar({
+  left,
+  title,
+  subtitle,
+  right,
+  style,
+}: {
+  left?: ReactNode;
+  title?: string;
+  subtitle?: string;
+  right?: ReactNode;
+  style?: StyleProp<ViewStyle>;
+}) {
+  return (
+    <View style={[styles.navBar, style]}>
+      <View style={styles.navSide}>{left}</View>
+      <View style={styles.navTitles}>
+        {title && (
+          <Text numberOfLines={1} accessibilityRole="header" style={styles.navTitle}>
+            {title}
+          </Text>
+        )}
+        {subtitle && (
+          <Text numberOfLines={1} style={styles.navSubtitle}>
+            {subtitle}
+          </Text>
+        )}
+      </View>
+      <View style={[styles.navSide, styles.navRight]}>{right}</View>
+    </View>
+  );
+}
+
+export function GlassButton({
+  Icon,
+  label,
+  onPress,
+  size = 44,
+  iconSize = 22,
+  iconColor = color.fg,
+  disabled,
+  reason,
+  style,
+}: {
+  Icon: LucideIcon;
+  label: string;
+  onPress: () => void;
+  size?: number;
+  iconSize?: number;
+  iconColor?: string;
+  disabled?: boolean;
+  reason?: string | null;
+  style?: StyleProp<ViewStyle>;
+}) {
+  const off = disabled || !!reason;
+  return (
+    <Glass radius={size / 2} style={[off && styles.dimmed, style]}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={label}
+        accessibilityHint={reason ?? undefined}
+        accessibilityState={{ disabled: off }}
+        disabled={disabled && !reason}
+        hitSlop={size < 44 ? (44 - size) / 2 : undefined}
+        onPress={() => (reason ? tellWhy(reason) : onPress())}
+        style={{ width: size, height: size, alignItems: 'center', justifyContent: 'center' }}>
+        <Icon size={iconSize} color={iconColor} />
+      </Pressable>
+    </Glass>
+  );
+}
+
+export function SheetHeader({
+  title,
+  onClose,
+  closeLabel = 'Close',
+  grabber = true,
+}: {
+  title: string;
+  onClose: () => void;
+  closeLabel?: string;
+  grabber?: boolean;
+}) {
+  return (
+    <View style={styles.sheetHeader}>
+      <View style={styles.grabberRow}>
+        <View style={[styles.grabber, !grabber && styles.hidden]} />
+      </View>
+      <View style={styles.sheetTitleRow}>
+        <Text numberOfLines={1} accessibilityRole="header" style={styles.sheetTitle}>
+          {title}
+        </Text>
+        <Pressable accessibilityRole="button" accessibilityLabel={closeLabel} hitSlop={7} onPress={onClose} style={styles.close}>
+          <X size={16} color={color.muted} />
+        </Pressable>
+      </View>
+    </View>
+  );
+}
+
 export function Group({
   title,
   children,
@@ -54,11 +157,12 @@ type RowProps = {
   disabled?: boolean;
   toggle?: { value: boolean; onChange: (value: boolean) => void };
   right?: ReactNode;
+  style?: StyleProp<ViewStyle>;
 };
 
-export function Row({ Icon, label, detail, value, onPress, disabled, toggle, right }: RowProps) {
+export function Row({ Icon, label, detail, value, onPress, disabled, toggle, right, style }: RowProps) {
   const body = (
-    <View style={[styles.row, detail ? styles.rowTall : null, disabled && styles.disabled]}>
+    <View style={[styles.row, detail ? styles.rowTall : null, disabled && styles.dimmed, style]}>
       {Icon && <Icon size={18} color={color.muted} />}
       <View style={styles.rowText}>
         <Text style={styles.rowLabel}>{label}</Text>
@@ -67,7 +171,7 @@ export function Row({ Icon, label, detail, value, onPress, disabled, toggle, rig
       {value !== undefined && <Text style={styles.rowValue}>{value}</Text>}
       {right}
       {toggle && <Toggle value={toggle.value} onChange={toggle.onChange} disabled={disabled} label={label} />}
-      {onPress && !toggle && <ChevronRight size={14} color="#6e6e75" />}
+      {onPress && !toggle && <ChevronRight size={14} color={color.subtle} />}
     </View>
   );
   if (!onPress || toggle) return body;
@@ -78,17 +182,18 @@ export function Row({ Icon, label, detail, value, onPress, disabled, toggle, rig
   );
 }
 
-/** The design's 44 × 26 switch; on is `ok`. Drawn here because the system switch is larger and sits off centre on iOS 26. */
 export function Toggle({
   value,
   onChange,
   disabled,
   label,
+  large,
 }: {
   value: boolean;
   onChange: (v: boolean) => void;
   disabled?: boolean;
   label: string;
+  large?: boolean;
 }) {
   return (
     <Pressable
@@ -98,8 +203,8 @@ export function Toggle({
       disabled={disabled}
       hitSlop={8}
       onPress={() => onChange(!value)}
-      style={[styles.switch, value && styles.switchOn]}>
-      <View style={[styles.knob, value && styles.knobOn]} />
+      style={[styles.switch, large && styles.switchLarge, value && styles.switchOn]}>
+      <View style={[styles.knob, large && styles.knobLarge, value && styles.knobOn]} />
     </Pressable>
   );
 }
@@ -109,24 +214,41 @@ export function Segmented<T extends string | number>({
   value,
   onChange,
   label,
+  fill,
+  disabled,
+  style,
+  segmentStyle,
+  onStyle,
+  labelStyle,
 }: {
-  options: { value: T; label: string }[];
+  options: { value: T; label: string; icon?: (on: boolean) => ReactNode }[];
   value: T;
   onChange: (value: T) => void;
   label: string;
+  fill?: boolean;
+  disabled?: boolean;
+  style?: StyleProp<ViewStyle>;
+  segmentStyle?: StyleProp<ViewStyle>;
+  onStyle?: StyleProp<ViewStyle>;
+  labelStyle?: StyleProp<TextStyle>;
 }) {
   return (
-    <View accessibilityRole="radiogroup" accessibilityLabel={label} style={styles.segmented}>
+    <View accessibilityRole="radiogroup" accessibilityLabel={label} style={[styles.segmented, disabled && styles.dimmed, style]}>
       {options.map((option) => {
         const on = option.value === value;
         return (
           <Pressable
             key={String(option.value)}
             accessibilityRole="radio"
-            accessibilityState={{ selected: on }}
+            accessibilityLabel={option.label}
+            accessibilityState={{ selected: on, disabled }}
+            disabled={disabled}
             onPress={() => onChange(option.value)}
-            style={[styles.segment, on && styles.segmentOn]}>
-            <Text style={[styles.segmentLabel, on && styles.segmentLabelOn]}>{option.label}</Text>
+            style={[styles.segment, fill && styles.segmentFill, segmentStyle, on && [styles.segmentOn, onStyle]]}>
+            {option.icon?.(on)}
+            <Text numberOfLines={1} style={[styles.segmentLabel, labelStyle, on && styles.segmentLabelOn]}>
+              {option.label}
+            </Text>
           </Pressable>
         );
       })}
@@ -140,6 +262,8 @@ export function Button({
   kind = 'prominent',
   Icon,
   disabled,
+  reason,
+  height = 52,
   style,
 }: {
   label: string;
@@ -147,16 +271,33 @@ export function Button({
   kind?: 'prominent' | 'raised' | 'white';
   Icon?: LucideIcon;
   disabled?: boolean;
+  reason?: string | null;
+  height?: number;
   style?: StyleProp<ViewStyle>;
 }) {
-  const fg = kind === 'white' ? '#000' : kind === 'raised' ? color.fg : '#fff';
+  const off = disabled || !!reason;
+  const quiet = off && kind === 'prominent';
+  const fg = quiet ? '#f2f2f580' : kind === 'white' ? '#000' : kind === 'raised' ? color.fg : '#fff';
   return (
     <Pressable
       accessibilityRole="button"
-      disabled={disabled}
-      onPress={onPress}
-      style={[styles.button, styles[kind], disabled && styles.disabled, style]}>
-      {Icon && <Icon size={17} color={fg} />}
+      accessibilityLabel={label}
+      accessibilityHint={reason ?? undefined}
+      accessibilityState={{ disabled: off }}
+      disabled={disabled && !reason}
+      onPress={() => (reason ? tellWhy(reason) : onPress())}
+      style={({ pressed }) => [
+        styles.button,
+        { height, borderRadius: height / 2 },
+        styles[kind],
+        kind === 'prominent' && !quiet && styles.glow,
+        quiet && styles.quiet,
+        off && !quiet && styles.dimmed,
+        style,
+        pressed && !off && styles.pressed,
+      ]}>
+      {kind === 'prominent' && !quiet && <View pointerEvents="none" style={[styles.highlight, { borderRadius: height / 2 }]} />}
+      {Icon && <Icon size={18} color={fg} />}
       <Text numberOfLines={1} adjustsFontSizeToFit style={[styles.buttonLabel, { color: fg }]}>
         {label}
       </Text>
@@ -177,31 +318,56 @@ export const megabytes = (bytes: number) =>
 
 const styles = StyleSheet.create({
   screenTitle: { color: color.fg, fontFamily: font.bold, fontSize: 28, letterSpacing: -0.4 },
+  screenTitleLarge: { fontSize: 34, letterSpacing: -0.8 },
   back: { flexDirection: 'row', alignItems: 'center', gap: 2, alignSelf: 'flex-start', marginLeft: -6 },
   backLabel: { color: color.accent, fontFamily: font.regular, fontSize: 17 },
+  navBar: { height: 52, paddingHorizontal: 16, flexDirection: 'row', alignItems: 'center', gap: 8 },
+  navSide: { minWidth: 44, flexDirection: 'row', alignItems: 'center' },
+  navRight: { justifyContent: 'flex-end' },
+  navTitles: { flex: 1, alignItems: 'center', gap: 1 },
+  navTitle: { color: color.fg, fontFamily: font.semibold, fontSize: 17 },
+  navSubtitle: { color: color.muted, fontFamily: font.medium, fontSize: 12 },
+  sheetHeader: { paddingTop: 8, paddingRight: 16, paddingBottom: 12, paddingLeft: 20, gap: 10 },
+  grabberRow: { alignItems: 'center' },
+  grabber: { width: 36, height: 5, borderRadius: 3, backgroundColor: '#ffffff40' },
+  hidden: { opacity: 0 },
+  sheetTitleRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 },
+  sheetTitle: { flex: 1, color: color.fg, fontFamily: font.semibold, fontSize: 17 },
+  close: { width: 30, height: 30, borderRadius: 15, backgroundColor: '#ffffff1f', alignItems: 'center', justifyContent: 'center' },
   group: { gap: 8 },
   groupTitle: { color: color.muted, fontFamily: font.semibold, fontSize: 13 },
-  rows: { backgroundColor: color.panel, borderRadius: 14, overflow: 'hidden' },
-  divider: { height: StyleSheet.hairlineWidth, backgroundColor: '#ffffff17' },
-  row: { minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14 },
-  rowTall: { minHeight: 58, paddingVertical: 8 },
+  rows: { backgroundColor: color.panel, borderRadius: 20, paddingVertical: 4, overflow: 'hidden' },
+  divider: { height: 1, backgroundColor: color.hairline },
+  row: { minHeight: 52, flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 16 },
+  rowTall: { minHeight: 60, paddingVertical: 8 },
   rowText: { flex: 1, gap: 2 },
-  rowLabel: { color: color.fg, fontFamily: font.regular, fontSize: 14 },
+  rowLabel: { color: color.fg, fontFamily: font.medium, fontSize: 15 },
   rowDetail: { color: color.muted, fontFamily: font.regular, fontSize: 12 },
-  rowValue: { color: color.muted, fontFamily: font.regular, fontSize: 13 },
-  disabled: { opacity: 0.4 },
+  rowValue: { color: color.muted, fontFamily: font.regular, fontSize: 15 },
+  dimmed: { opacity: 0.4 },
   switch: { width: 44, height: 26, borderRadius: 13, padding: 2, backgroundColor: color.raised, justifyContent: 'center' },
+  switchLarge: { width: 51, height: 31, borderRadius: 16 },
   switchOn: { backgroundColor: color.ok },
   knob: { width: 22, height: 22, borderRadius: 11, backgroundColor: '#fff' },
+  knobLarge: { width: 27, height: 27, borderRadius: 14 },
   knobOn: { alignSelf: 'flex-end' },
-  segmented: { flexDirection: 'row', backgroundColor: color.well, borderRadius: 10, padding: 3, gap: 2 },
-  segment: { height: 38, paddingHorizontal: 12, borderRadius: 8, justifyContent: 'center', alignItems: 'center' },
-  segmentOn: { backgroundColor: color.raised },
-  segmentLabel: { color: color.muted, fontFamily: font.regular, fontSize: 13 },
+  segmented: { flexDirection: 'row', backgroundColor: color.well, borderRadius: 12, padding: 3, gap: 2 },
+  segment: {
+    height: 30,
+    paddingHorizontal: 12,
+    borderRadius: 9,
+    borderWidth: 1,
+    borderColor: 'transparent',
+    flexDirection: 'row',
+    gap: 6,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  segmentFill: { flex: 1, paddingHorizontal: 4 },
+  segmentOn: { backgroundColor: color.raised, borderColor: '#ffffff1f' },
+  segmentLabel: { color: color.muted, fontFamily: font.medium, fontSize: 13 },
   segmentLabelOn: { color: color.fg, fontFamily: font.semibold },
   button: {
-    height: 50,
-    borderRadius: 25,
     flexDirection: 'row',
     gap: 8,
     alignItems: 'center',
@@ -209,8 +375,12 @@ const styles = StyleSheet.create({
     paddingHorizontal: 20,
   },
   prominent: { backgroundColor: color.accentStrong },
+  glow: { boxShadow: '0px 6px 18px #0071e340' },
   raised: { backgroundColor: color.raised },
   white: { backgroundColor: '#fff' },
+  quiet: { backgroundColor: '#ffffff14' },
+  pressed: { filter: [{ brightness: 0.9 }] },
+  highlight: { ...StyleSheet.absoluteFill, borderTopWidth: 1, borderColor: '#ffffff30' },
   buttonLabel: { fontFamily: font.semibold, fontSize: 16 },
   track: { height: 4, borderRadius: 2, backgroundColor: color.raised, overflow: 'hidden', flex: 1 },
   bar: { height: 4, borderRadius: 2, backgroundColor: color.accent },
