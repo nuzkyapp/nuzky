@@ -80,11 +80,13 @@ def alive(pid):
         return False
 
 
-MODEL = "return document.querySelector('aside[aria-label=AI] button[title=\"Choose the model and effort\"]')?.textContent.trim()"
+MODEL = """const b = document.querySelector('aside[aria-label=AI] button[title="Choose the model and effort"]');
+return b && [...b.children].map((c) => (c.matches('span[aria-hidden]') && !c.textContent ? '·' : c.textContent.trim())).join('')"""
 MODELS = "return [...document.querySelectorAll('[role=menu][aria-label=Model] [role^=menuitem]')].map((b) => b.textContent.trim())"
 EFFORT = """return [...document.querySelectorAll('[role=menu][aria-label=Model] [role=group][aria-label=Effort] button')]
   .map((b) => [b.textContent.trim(), b.getAttribute('aria-pressed')])"""
 MENU = '[role=menu][aria-label=Model]'
+LAST_CARD = "return [...document.querySelectorAll('aside[aria-label=AI] [data-run-card]')].at(-1)?.innerText ?? ''"
 
 
 def open_models(r):
@@ -1384,7 +1386,8 @@ def ai_panel(r):
     r.check('it is answered once, by that process', len(runs(r)) == count and 'Rozumím: also split' not in panel(r)['text'],
             {'runs': len(runs(r)), 'text': panel(r)['text']})
     text = panel(r)['text']
-    r.check('both splits are one run with one card', text.count('Steerable edit') == 1 and 'Split talk.mp4\n0:02' in text and '0:04' in text
+    r.check('both splits are one run with one card', text.count('Steerable edit') == 1
+            and (card := r.s.run(LAST_CARD)).startswith('Steerable edit') and 'Split talk.mp4\n00:02.00' in card and 'Split talk.mp4\n00:04.00' in card
             and len(r.track()) == len(before) + 2, text)
     r.check('once it has finished, the answer before that message and the reply to it each end with a Copy', r.s.run(copies) == before_copies + 2,
             {'before': before_copies, 'after': r.s.run(copies)})
@@ -1405,7 +1408,7 @@ def ai_panel(r):
         r.check(f'{where} ends the agent and the bridge it started within seconds and unlocks the editor',
                 gone and wait(lambda: not r.state()['aiRun'], 3), {'seconds': took, 'agent': alive(pid), 'bridge': alive(bridge)})
         r.check(f'what it did so far stays, and the stopped card says what ({where})',
-                wait(lambda: idle(r) and 'Stopped: Slow edit' in panel(r)['text'] and 'Split talk.mp4\n0:02' in panel(r)['text'], 5), panel(r)['text'])
+                wait(lambda: idle(r) and (card := r.s.run(LAST_CARD)).startswith('Stopped: Slow edit') and 'Split talk.mp4\n00:02.00' in card, 5), r.s.run(LAST_CARD))
         if where == 'Stop':
             r.shot('stopped')
         r.s.run('window.__nuzky.store.getState().undo()')
