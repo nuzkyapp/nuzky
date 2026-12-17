@@ -1,4 +1,5 @@
 import { useShallow } from "zustand/react/shallow";
+import { flipMask, flipsOf } from "../../lib/flip";
 import { ownTransform } from "../../lib/keyframes";
 import { editClip, readoutTime, setClipTransform, transformAtPlayhead, useEditor } from "../../lib/store";
 import type { Asset, Clip, EditCmd, Mask, MaskKind, Transform } from "../../lib/types";
@@ -33,8 +34,12 @@ function everywhere(clip: Clip, change: (mask: Mask | null | undefined) => Mask 
  * width and height.
  */
 export function MaskSection({ clip, asset }: { clip: Clip; asset: Asset }) {
-  // Plain values, so playback re-renders the section only when a keyframed mask moves.
-  const mask = useEditor(useShallow((s) => transformAtPlayhead(clip, readoutTime(s)).mask ?? null));
+  const flips = flipsOf(clip);
+  // Plain values, so playback re-renders the section only when a keyframed mask moves. Shown where the box shows it.
+  const mask = useEditor(useShallow((s) => {
+    const m = transformAtPlayhead(clip, readoutTime(s)).mask;
+    return m ? flipMask(m, flips) : null;
+  }));
   const keyed = clip.keyframes.length > 0;
   const short = Math.min(asset.width, asset.height) || 1;
   const side = { width: asset.width / short, height: asset.height / short };
@@ -48,7 +53,7 @@ export function MaskSection({ clip, asset }: { clip: Clip; asset: Asset }) {
   const setInvert = (invert: boolean) => editClip(clip.id, (c) => everywhere(c, (m) => (m ? { ...m, invert } : null)));
   // Built from the transform at the playhead when the edit is sent, so a second slider never overwrites the first.
   const set = (key: Value, value: number) =>
-    setClipTransform(clip.id, (t) => (t.mask ? { mask: { ...t.mask, [key]: value } } : {}), `${clip.id}:mask:${key}`);
+    setClipTransform(clip.id, (t) => (t.mask ? { mask: flipMask({ ...flipMask(t.mask, flips), [key]: value }, flips) } : {}), `${clip.id}:mask:${key}`);
   const said = summaryOf(mask ? [mask.kind, ...(mask.feather > 0 ? [`feather ${Math.round(mask.feather * 100)} %`] : []), ...(mask.invert ? ["inverted"] : [])] : []);
   const fold = useFold("mask", said, !!mask);
 

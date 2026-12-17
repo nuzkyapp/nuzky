@@ -7,6 +7,8 @@ import { DEFAULT_TRANSFORM } from "../../lib/presets";
 import { editClip, isCaptionTrack, readoutTime, setClipTransform, transformAtPlayhead, useEditor } from "../../lib/store";
 import type { Asset, Clip, Ease, EditCmd, Transform } from "../../lib/types";
 import { Button, IconButton, Menu, NumberInput, Section, Segmented, Slider, useLockReason } from "../ui";
+import { flipsOf } from "../../lib/flip";
+import { FlipButtons } from "./FlipButtons";
 import { FollowButton } from "./FollowButton";
 import { summaryOf, useFold } from "./folds";
 import { QUIET } from "./Header";
@@ -145,12 +147,13 @@ function atPlayhead(clip: Clip, timeUs: number, fps: number): AtPlayhead {
   };
 }
 
-/** What the folded Transform says is set: "Scale 116 % · moved · 2 keyframes". */
-function summary(t: Moves, keyframes: number) {
+/** What the folded Transform says is set: "Scale 116 % · moved · flipped · 2 keyframes". */
+function summary(t: Moves, keyframes: number, flipped: boolean) {
   const parts = [
     Math.abs(t.scale - 1) > 1e-4 && `scale ${Math.round(t.scale * 100)} %`,
     (Math.abs(t.x) > 1e-4 || Math.abs(t.y) > 1e-4) && "moved",
     Math.abs(t.rotation) > 1e-4 && `rotated ${Math.round(t.rotation)}°`,
+    flipped && "flipped",
     t.opacity < 1 - 1e-4 && `opacity ${Math.round(t.opacity * 100)} %`,
     keyframes > 0 && `${keyframes} keyframe${keyframes === 1 ? "" : "s"}`,
   ].filter((p): p is string => !!p);
@@ -178,7 +181,7 @@ export function TransformSection({ clip, asset, caption = false, fold = false, f
   // Which of the two the clip shows now, so the segmented control marks it; any other framing marks neither.
   const centred = Math.abs(transform.x) < 1e-4 && Math.abs(transform.y) < 1e-4;
   const framing = !centred ? null : Math.abs(transform.scale - 1) < 1e-4 ? "fit" : Math.abs(transform.scale - fillScale) < 1e-4 ? "fill" : null;
-  const said = summary(transform, clip.keyframes.length);
+  const said = summary(transform, clip.keyframes.length, flipsOf(clip).some(Boolean));
   const folding = useFold("transform", said, said !== "None");
 
   // New text is centred; captions sit low in the frame, where the engine puts them.
@@ -189,6 +192,7 @@ export function TransformSection({ clip, asset, caption = false, fold = false, f
         type: "updateClip",
         clipId: c.id,
         transform: { ...DEFAULT_TRANSFORM, y: isCaptionTrack(track) ? LIMITS.captionY : 0, ...cropAndMask(transformAtPlayhead(c, useEditor.getState().timeUs)) },
+        ...(c.content.type === "media" && { flipHorizontal: false, flipVertical: false }),
       },
       { type: "setKeyframes", clipId: c.id, keyframes: [] },
     ]);
@@ -216,7 +220,12 @@ export function TransformSection({ clip, asset, caption = false, fold = false, f
       )}
       <Slider label="Scale" neutral={100} value={transform.scale * 100} min={10} max={400} step={1} unit="%" format={(v) => String(Math.round(v))} onChange={(v) => set({ scale: v / 100 }, "scale")} />
       <PositionRow x={transform.x} y={transform.y} onChange={(axis, v) => set({ [axis]: v }, axis)} />
-      <Slider label="Rotation" neutral={0} value={transform.rotation} min={-180} max={180} step={1} unit="°" format={(v) => String(Math.round(v))} onChange={(v) => set({ rotation: v }, "rot")} />
+      <div className="flex items-center gap-2">
+        <div className="min-w-0 flex-1">
+          <Slider label="Rotation" neutral={0} value={transform.rotation} min={-180} max={180} step={1} unit="°" format={(v) => String(Math.round(v))} onChange={(v) => set({ rotation: v }, "rot")} />
+        </div>
+        {asset && asset.kind !== "audio" && <FlipButtons clip={clip} />}
+      </div>
       <Slider label="Opacity" neutral={100} value={transform.opacity * 100} min={0} max={100} step={1} unit="%" format={(v) => String(Math.round(v))} onChange={(v) => set({ opacity: v / 100 }, "opacity")} />
       {asset && asset.kind !== "audio" && (
         <div className="flex min-h-7 items-center gap-2">

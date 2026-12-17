@@ -1,8 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { Blend, ChevronRight, ClipboardCopy, ClipboardPaste, Copy, FolderSearch, Layers2, LayoutGrid, ListChecks, Paintbrush, Replace, RotateCwSquare, Scissors, ScissorsLineDashed, Snowflake, Trash2, Unlink } from "lucide-react";
+import { Blend, ChevronRight, ClipboardCopy, ClipboardPaste, Copy, FlipHorizontal2, FlipVertical2, FolderSearch, Layers2, LayoutGrid, ListChecks, Paintbrush, Replace, RotateCwSquare, Scissors, ScissorsLineDashed, Snowflake, Trash2, Unlink } from "lucide-react";
 import { chose } from "../../lib/exit";
 import { pickAndRelink, pickAndReplace } from "../panel/assets";
-import { AI_EDITING, MAIN_TRACK, addTransition, kindsInUse, mainCuts, openCut, transitionName, nothingCopied, attributeTargets, canSplitClip, copySelection, cutSelection, deleteSelection, detachAudio, detachBlocker, duplicateAsLayer, duplicateSelection, findClip, freezeAtPlayhead, freezeBlocker, onVideoTrack, pasteAttributes, pasteAttributesBlocker, pasteClips, replaceBlocker, rotateBlocker, rotateSelection, selectTrack, splitAtPlayhead, useAiLocked, useEditor } from "../../lib/store";
+import { AI_EDITING, MAIN_TRACK, addTransition, kindsInUse, mainCuts, openCut, transitionName, nothingCopied, attributeTargets, canSplitClip, copySelection, cutSelection, deleteSelection, detachAudio, detachBlocker, duplicateAsLayer, duplicateSelection, findClip, flipBlocker, flipSelection, freezeAtPlayhead, freezeBlocker, onVideoTrack, pasteAttributes, pasteAttributesBlocker, pasteClips, replaceBlocker, rotateBlocker, rotateSelection, selectTrack, splitAtPlayhead, useAiLocked, useEditor } from "../../lib/store";
 import type { Clip } from "../../lib/types";
 import { useKeyLabels } from "../../lib/keys";
 import { Menu, type MenuEntry } from "../ui";
@@ -113,6 +113,7 @@ export function ClipMenu({ at, onClose }: { at: MenuAt; onClose: () => void }) {
   const detachReason = n === 1 ? detachBlocker(project, picked[0]) : "None of the selected clips has sound to detach";
   const replaceReason = replaceBlocker(project, selection);
   const rotateReason = rotateBlocker(project, selection);
+  const flipReason = flipBlocker(project, selection);
   const gone = clip.content.type === "media" && missing.includes(clip.content.assetId) ? project.assets.find((a) => clip.content.type === "media" && a.id === clip.content.assetId) : undefined;
   const copies = clipboard?.length ?? 0;
   const looks = attributeTargets(project, selection, clipboard).reduce((sum, g) => sum + g.clipIds.length, 0);
@@ -245,6 +246,8 @@ export function ClipMenu({ at, onClose }: { at: MenuAt; onClose: () => void }) {
         onSelect={run(() => detachAudio(detachable.map((c) => c.id)))}
       />
       <Item icon={<RotateCwSquare size={14} />} label="Rotate 90°" disabled={locked || !!rotateReason} reason={locked ? AI_EDITING : rotateReason} onSelect={run(rotateSelection)} />
+      <Item icon={<FlipHorizontal2 size={14} />} label="Flip horizontally" disabled={locked || !!flipReason} reason={locked ? AI_EDITING : flipReason} onSelect={run(() => flipSelection("horizontal"))} />
+      <Item icon={<FlipVertical2 size={14} />} label="Flip vertically" disabled={locked || !!flipReason} reason={locked ? AI_EDITING : flipReason} onSelect={run(() => flipSelection("vertical"))} />
       {gone && <Item icon={<FolderSearch size={14} />} label="Relink media…" disabled={locked} reason={AI_EDITING} onSelect={run(() => pickAndRelink(gone))} />}
       <Item
         icon={<Replace size={14} />}

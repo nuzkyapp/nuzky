@@ -3,6 +3,7 @@ import { useShallow } from "zustand/react/shallow";
 import { api, errorText, plainError } from "./api";
 import { closeSource, sourceOpen, toggleSourcePlay } from "./source";
 import { clipOffset, keyframeTolerance, ownTransform, transformAt, upsertKeyframe } from "./keyframes";
+import { flipsOf, type FlipAxis } from "./flip";
 import { DEFAULT_TRANSITION_US, TRANSITIONS, canvasUnit, scaleStyle } from "./presets";
 import { LIMITS } from "./limits";
 import { US, lastFrame } from "./time";
@@ -1333,6 +1334,30 @@ export function rotateSelection() {
     return cmds;
   });
 }
+
+/** A video or image: media on a video track, which only takes pictures. */
+const flippable = (found: { clip: Clip; track: Track } | null) => !!found && found.track.kind === "video" && found.clip.content.type === "media";
+
+/** Why Flip has no picture to mirror in the selection, or null. */
+export function flipBlocker(project: Project, selection: string[]): string | null {
+  if (selection.length === 0) return "Select a clip first";
+  return selection.some((id) => flippable(findClip(project, id))) ? null : "Only videos and images flip";
+}
+
+/**
+ * Mirrors the videos and images among `ids` left to right or top to bottom, as one undo step; when every one of them
+ * already is, it flips them back.
+ */
+export function flipClips(ids: string[], axis: FlipAxis) {
+  return useEditor.getState().edit((project) => {
+    const clips = ids.map((id) => findClip(project, id)).filter(flippable).map((found) => found!.clip);
+    if (clips.length === 0) return null;
+    const on = !clips.every((clip) => flipsOf(clip)[axis === "horizontal" ? 0 : 1]);
+    return clips.map((clip): EditCmd => (axis === "horizontal" ? { type: "updateClip", clipId: clip.id, flipHorizontal: on } : { type: "updateClip", clipId: clip.id, flipVertical: on }));
+  });
+}
+
+export const flipSelection = (axis: FlipAxis) => flipClips(useEditor.getState().selection, axis);
 
 /** Sound fades move in steps of 0.1 s, in the inspector and on the timeline alike. */
 export const FADE_STEP_US = US / 10;
