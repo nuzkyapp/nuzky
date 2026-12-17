@@ -8,7 +8,16 @@ import { aiReady as canEdit, isClaude, loadStatus, useAi } from '../src/ai';
 import { DownloadProgress, DownloadStopped, describe, useSpeechDownload } from '../src/components/SpeechDownload';
 import { VisionProgress, VisionStopped, useVisionDownload } from '../src/components/VisionDownload';
 import { call, message, openProject, useEngine } from '../src/engine';
-import { choiceBytes, downloadSpeech, downloadVision, modelReady, refreshModels, refreshVision, useModels } from '../src/models';
+import {
+  choiceBytes,
+  downloadSpeech,
+  downloadVision,
+  missingBytes,
+  modelReady,
+  refreshModels,
+  refreshVision,
+  useModels,
+} from '../src/models';
 import { setSettings, useOnline, useSettings } from '../src/settings';
 import { color, font } from '../src/theme';
 import { Button, ScreenTitle, megabytes } from '../src/ui';
@@ -73,7 +82,7 @@ export default function Setup() {
             <View style={styles.stepText}>
               <Text style={styles.stepTitle}>Captions model</Text>
               <Text style={styles.stepDetail}>
-                {describe(speechModel, exactTiming)} · {megabytes(choiceBytes(speech, speechModel, exactTiming))}
+                {describe(speechModel, exactTiming)} · {megabytes((ready ? choiceBytes : missingBytes)(speech, speechModel, exactTiming))}
               </Text>
             </View>
             {!running && (

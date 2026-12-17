@@ -63,7 +63,7 @@ The look is the cinematic mockups in `docs/design/cinematic/mobile/`; the frame 
 - A control that cannot act while the AI edits stays dimmed but pressable, and pressing it says why in the editor's notice (`reason` on `Button` and `GlassButton`).
 - Error notice (`Notice`): a card 12 pt from the sides and 28 pt above the bottom over a dimmed screen, 20 pt corners, the `danger` icon in a tinted 36 pt circle, the title in 17 semibold, one or two `muted` sentences and the primary button. On iOS 26 it is glass with the card's colour at 94 % inside, so text over a busy screen stays readable.
 
-Where N7 to N9 differ from DESIGN.md, the phone follows them: the chosen filter chip in the sound library is a white (`fg`) capsule with black text, not `accent`; `subtle` also carries a second fact beside a `muted` or `fg` one, such as the codec or a sound's total length; the waveform on the playing sound is mirrored about its middle; and the lengths and sizes of these three screens are Inter with tabular figures, as drawn.
+Where N7 to N9 differ from DESIGN.md, the phone follows them: the chosen filter chip in the sound library is a white (`fg`) capsule with black text, not `accent`; `subtle` also carries a second fact beside a `muted` or `fg` one, such as the codec or a sound's total length; the waveform on the playing sound is mirrored about its middle; and the lengths and sizes of these three screens are Inter with tabular figures, as drawn. Two details go beyond N9 so they show on black footage: the finished video's card has N8's 1 pt white 10 % hairline inside its edge, and its length pill a white 12 % edge. On iOS 26 and later the sound library's sheet is `#1c1c1f` at 90 % over the system's glass, as N7 draws it.
 
 ## The editor's look
 
