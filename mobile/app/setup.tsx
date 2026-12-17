@@ -57,8 +57,10 @@ export default function Setup() {
     <View style={styles.screen}>
       <ScrollView contentContainerStyle={[styles.content, { paddingTop: insets.top + 24, paddingBottom: insets.bottom }]}>
         <View style={styles.header}>
-          <Text style={styles.count}>{Number(ready) + Number(faces.ready) + Number(aiReady)} of 3 done</Text>
-          <ScreenTitle large>Get Nuzky ready</ScreenTitle>
+          <View style={styles.heading}>
+            <ScreenTitle large>Get Nuzky ready</ScreenTitle>
+            <Text style={styles.count}>{Number(ready) + Number(faces.ready) + Number(aiReady)} of 3 done</Text>
+          </View>
           <Text style={styles.intro}>
             Your videos stay on this phone. AI editing sends what you ask, the transcript and a few frames to the AI you choose.
           </Text>
@@ -91,7 +93,6 @@ export default function Setup() {
               label={online ? 'Download' : 'Download when you are online'}
               disabled={!online}
               onPress={() => downloadSpeech(cellular)}
-              height={44}
             />
           )}
         </View>
@@ -114,7 +115,6 @@ export default function Setup() {
               label={online ? 'Download' : 'Download when you are online'}
               disabled={!online}
               onPress={() => downloadVision(cellular)}
-              height={44}
             />
           )}
         </View>
@@ -143,7 +143,6 @@ export default function Setup() {
               label={online ? 'Set up AI' : 'Set up AI when you are online'}
               disabled={!online}
               onPress={() => router.push('/ai-picker')}
-              height={44}
             />
           )}
         </View>
@@ -163,11 +162,12 @@ export default function Setup() {
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: color.bg },
-  content: { flexGrow: 1, paddingHorizontal: 16, gap: 12 },
-  header: { gap: 8, paddingHorizontal: 4, paddingBottom: 4 },
-  count: { color: color.muted, fontFamily: font.medium, fontSize: 13, fontVariant: ['tabular-nums'] },
+  content: { flexGrow: 1, paddingHorizontal: 20, gap: 12 },
+  header: { gap: 12, paddingBottom: 4 },
+  heading: { gap: 4 },
+  count: { color: color.muted, fontFamily: font.regular, fontSize: 14, fontVariant: ['tabular-nums'] },
   intro: { color: color.muted, fontFamily: font.regular, fontSize: 15, lineHeight: 21 },
-  step: { backgroundColor: color.panel, borderRadius: 20, padding: 14, gap: 12 },
+  step: { backgroundColor: color.panel, borderRadius: 20, padding: 16, gap: 12 },
   stepTop: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   badge: { width: 28, height: 28, borderRadius: 14, backgroundColor: color.raised, alignItems: 'center', justifyContent: 'center' },
   badgeDone: { backgroundColor: color.ok },
