@@ -952,7 +952,8 @@ fn hardware_hevc_encoder() -> Option<ff::Codec> {
 
 /// Whether the phone's hardware HEVC encoder, VideoToolbox or MediaCodec, opens for `w` × `h` at `fps`.
 pub fn hardware_hevc((w, h, fps): (u32, u32, u32)) -> bool {
-    static OPENS: std::sync::Mutex<Vec<((u32, u32, u32), bool)>> = std::sync::Mutex::new(Vec::new());
+    type Opens = Vec<((u32, u32, u32), bool)>;
+    static OPENS: std::sync::Mutex<Opens> = std::sync::Mutex::new(Vec::new());
     let mut known = OPENS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(&(_, opens)) = known.iter().find(|(size, _)| *size == (w, h, fps)) {
         return opens;
