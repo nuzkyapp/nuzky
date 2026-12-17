@@ -1028,7 +1028,7 @@ export function Segmented<T extends string | number>({
   const reason = lock ?? (disabled ? disabledReason : undefined);
   const bar = variant === "bar";
   return (
-    <div role="group" aria-label={label} className={bar ? "bar relative flex h-8 items-center gap-0.5 rounded-full p-0.5" : "seg-track relative flex gap-0.5 rounded-[9px] p-0.5"}>
+    <div role="group" aria-label={label} className={bar ? "bar relative flex h-[34px] items-center gap-0.5 rounded-full p-0.5" : "seg-track relative flex gap-0.5 rounded-[9px] p-0.5"}>
       <SegThumb value={value} className={`${bar ? "rounded-full" : "rounded-[7px]"} ${disabled ? "opacity-40" : ""}`} />
       {options.map((o, i) => {
         const off = disabled || !!o.disabled;
@@ -1042,7 +1042,7 @@ export function Segmented<T extends string | number>({
             aria-label={o.name}
             title={off ? why : (o.title ?? o.name)}
             {...disabledProps(off, () => onChange(o.id), why ? `${reasonId}-${i}` : undefined)}
-            className={`tabular relative flex h-7 items-center justify-center gap-1.5 font-medium whitespace-nowrap transition-colors duration-[120ms] ease-out disabled:cursor-not-allowed disabled:opacity-40 aria-disabled:cursor-not-allowed aria-disabled:opacity-40 ${
+            className={`tabular relative flex ${bar ? "h-[30px]" : "h-7"} items-center justify-center gap-1.5 font-medium whitespace-nowrap transition-colors duration-[120ms] ease-out disabled:cursor-not-allowed disabled:opacity-40 aria-disabled:cursor-not-allowed aria-disabled:opacity-40 ${
               bar ? "flex-none rounded-full px-3 text-[13px]" : `flex-1 rounded-[7px] ${compact ? "px-1" : "px-2"} text-[12px]`
             } ${o.id === value ? "text-fg" : `text-muted ${off ? "" : "enabled:hover:text-fg"}`}`}
           >
