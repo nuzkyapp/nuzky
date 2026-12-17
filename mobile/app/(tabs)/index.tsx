@@ -39,11 +39,13 @@ const GAP = 10;
 const RESUME_HEIGHT = 232;
 const TAB_BAR = 62;
 const NEW_PROJECT = 48;
+const LONGEST = 1280;
 
 const pictures = new Map<string, string>();
 
 function usePicture(project: HomeProject | undefined, box: { width: number; height: number }) {
-  const scale = project ? Math.max(box.width / project.width, box.height / project.height) * PixelRatio.get() : 0;
+  const fill = project ? Math.max(box.width / project.width, box.height / project.height) * PixelRatio.get() : 0;
+  const scale = project ? Math.min(fill, LONGEST / Math.max(project.width, project.height)) : 0;
   const path = project?.path;
   const width = project ? Math.round(project.width * scale) & ~1 : 0;
   const height = project ? Math.round(project.height * scale) & ~1 : 0;
