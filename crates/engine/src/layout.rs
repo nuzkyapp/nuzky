@@ -64,6 +64,7 @@ pub fn targets<'a>(project: &'a Project, clip_ids: Option<&[String]>) -> Result<
             .filter(|&&(ti, c)| {
                 let track = &project.tracks[ti];
                 !c.layer
+                    && !track.locked
                     && (track.id == MAIN_TRACK
                         || (!track.hidden && pictured(c).is_some_and(|a| fills(&project.canvas, a, &base(c)))))
             })

@@ -442,6 +442,7 @@ fn lanes(
             muted: from.muted,
             hidden: from.hidden,
             keep_in_place,
+            locked: false,
             clips,
             translation: None,
         });

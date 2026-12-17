@@ -74,6 +74,7 @@ fn recap(dir: &Path, music: bool) -> Recap {
             muted: false,
             hidden: false,
             keep_in_place: true,
+            locked: false,
             clips: vec![song],
             translation: None,
         });

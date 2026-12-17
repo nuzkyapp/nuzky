@@ -4,12 +4,12 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use nuzky_analysis::{AudioSource, CaptionGrouping, HESITATION_US, group_words};
 use nuzky_engine::{
     Project,
     audio::prepared_peaks,
-    edit::{CaptionPreset, EditCmd, TimeRange, TransformPatch, merge_ranges, stays_in_place},
+    edit::{CaptionPreset, EditCmd, TimeRange, TransformPatch, merge_ranges, refused, stays_in_place},
     effects::source_time,
     model::{Asset, Clip, ClipContent, MAX_CORRECTION_CHARS, Track, WordCorrection},
     retime::Retime,
@@ -1257,6 +1257,15 @@ pub fn plan_cut(project: &Project, derived: &Derived, ranges: Vec<TimeRange>) ->
         .filter(|t| stays_in_place(t) && !t.clips.iter().any(|c| speaking.contains(c.id.as_str())))
         .map(|t| t.id.clone())
         .collect();
+    let cut_on = |id: &str| {
+        derived
+            .words
+            .iter()
+            .any(|w| w.clip_id == id && ranges.iter().any(|r| r.start_us < w.end_us && w.start_us < r.end_us))
+    };
+    if let Some(track) = project.tracks.iter().find(|t| t.locked && t.clips.iter().any(|c| cut_on(&c.id))) {
+        bail!("EDIT_REJECTED: {}", refused(track));
+    }
     let edit = EditCmd::RippleDeleteRanges { ranges: ranges.clone(), keep_track_ids: Some(kept) };
     let mut preview = project.clone();
     preview.apply(edit.clone()).context("EDIT_REJECTED: preview failed")?;
@@ -1582,6 +1591,7 @@ pub(crate) mod tests {
             muted: false,
             hidden: false,
             keep_in_place: false,
+            locked: false,
             clips: vec![overlay],
             translation: None,
         });
