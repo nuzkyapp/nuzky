@@ -62,7 +62,6 @@ import {
   VolumeX,
   ZoomIn,
   ZoomOut,
-  WandSparkles,
   type LucideIcon,
 } from "lucide-react";
 import { RESTS_IN_COVER, RESTS_IN_FULL, WORKS_IN_REELS, runAction } from "./actions";
@@ -144,7 +143,7 @@ export const TOOL_COMMANDS: Command[] = TOOLS.map((t) => ({
   id: `tool-${t.id}`,
   label: t.label,
   section: "Tools",
-  detail: t.detail.replace(/\.$/, ""),
+  detail: `Tools · ${t.detail[0].toLowerCase()}${t.detail.slice(1).replace(/\.$/, "")}`,
   icon: t.icon,
   terms: TOOL_TERMS[t.id],
   why: () => {
@@ -492,7 +491,7 @@ const ANIMATION_COMMANDS: Command[] = ANIMATIONS.map((a) => ({
   label: a.label,
   section: "Selected clip",
   detail: `Animation · ${ANIMATION_DETAIL[a.kind]}`,
-  icon: WandSparkles,
+  icon: Sparkles,
   terms: "animation animate in entry intro animace nájezd",
   why: () => animationWhy(a.kind, !!a.textOnly),
   run: () => {
