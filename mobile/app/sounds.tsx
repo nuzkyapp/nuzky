@@ -9,7 +9,7 @@ import { stopSound } from '../src/editor/panels/Sound';
 import { addAtPlayhead, pickFiles, selections } from '../src/editor/panels/Media';
 import { select, useLock } from '../src/editor/state';
 import { useOnline } from '../src/settings';
-import { color, font, time } from '../src/theme';
+import { color, font, liquidGlass, time } from '../src/theme';
 import type { Project, Snapshot } from '../src/types';
 import { Segmented, SheetHeader } from '../src/ui';
 
@@ -446,7 +446,7 @@ function usePeaks(assetId: string | undefined) {
 }
 
 const styles = StyleSheet.create({
-  sheet: { flex: 1, backgroundColor: color.panel },
+  sheet: { flex: 1, backgroundColor: liquidGlass ? '#1c1c1fe6' : color.panel },
   controls: { paddingHorizontal: 16, paddingBottom: 12, gap: 12 },
   tabs: { backgroundColor: '#ffffff14' },
   tab: { height: 32 },
