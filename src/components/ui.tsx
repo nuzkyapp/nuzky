@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type ComponentProps, type CSSProperties, type KeyboardEvent, type ReactNode, type Ref } from "react";
 import { createPortal } from "react-dom";
-import { AlertTriangle, Check, ChevronDown, ChevronRight, ImageOff, Minus, Search, X } from "lucide-react";
+import { AlertTriangle, Check, ChevronDown, ChevronRight, ImageOff, Lock, Minus, Search, X } from "lucide-react";
 import { followPointer } from "../lib/drag";
 import { chose } from "../lib/exit";
 import { fontCss } from "../lib/fonts";
@@ -127,7 +127,8 @@ export function DisabledHint() {
     if (!el || !text || !keyboard.current) return setHint(null);
     const r = el.getBoundingClientRect();
     const above = r.bottom + 40 > window.innerHeight;
-    setHint({ text, x: Math.max(138, Math.min(window.innerWidth - 138, r.left + r.width / 2)), y: above ? r.top - 6 : r.bottom + 6, above });
+    const half = text === AI_EDITING ? 155 : 138;
+    setHint({ text, x: Math.max(half, Math.min(window.innerWidth - half, r.left + r.width / 2)), y: above ? r.top - 6 : r.bottom + 6, above });
   };
   // A run that starts or ends locks or unlocks the focused control, so its hint follows.
   const locked = useAiLocked();
@@ -167,9 +168,12 @@ export function DisabledHint() {
   return (
     <div
       aria-hidden
-      className={`overlay pointer-events-none fixed z-[130] max-w-[260px] -translate-x-1/2 rounded-lg px-2.5 py-1.5 text-[12px] text-fg ${hint.above ? "-translate-y-full" : ""}`}
+      className={`overlay pointer-events-none fixed z-[130] -translate-x-1/2 text-fg ${hint.above ? "-translate-y-full" : ""} ${
+        hint.text === AI_EDITING ? "flex max-w-[340px] items-center gap-2.5 rounded-xl px-3 py-[9px] text-[13px] leading-4 font-medium" : "max-w-[260px] rounded-lg px-2.5 py-1.5 text-[12px]"
+      }`}
       style={{ left: hint.x, top: hint.y }}
     >
+      {hint.text === AI_EDITING && <Lock size={14} className="shrink-0 text-muted" />}
       {hint.text}
     </div>
   );
@@ -191,7 +195,7 @@ const TIP_WARM_MS = 800;
  * top layer over a modal dialog too. Mount once.
  */
 export function Tooltip() {
-  const [tip, setTip] = useState<{ text: string; key: string | null; x: number; y: number; above: boolean; instant: boolean } | null>(null);
+  const [tip, setTip] = useState<{ text: string; key: string | null; x: number; start: number; y: number; above: boolean; instant: boolean; lock: boolean } | null>(null);
   const box = useRef<HTMLDivElement>(null);
   // Centred under its control, but inside the window by its real width.
   useLayoutEffect(() => {
@@ -199,6 +203,12 @@ export function Tooltip() {
     if (!el || !tip) return;
     // A webview without popovers, where `:popover-open` would throw, shows it as a plain fixed box instead.
     if ("showPopover" in el && !el.matches(":popover-open")) el.showPopover();
+    if (tip.lock) {
+      const left = Math.max(8, Math.min(window.innerWidth - el.offsetWidth - 8, tip.start));
+      el.style.left = `${left}px`;
+      el.style.setProperty("--notch", `${tip.x - left}px`);
+      return;
+    }
     const half = el.offsetWidth / 2 + 8;
     el.style.left = `${Math.max(half, Math.min(window.innerWidth - half, tip.x))}px`;
   }, [tip]);
@@ -223,9 +233,10 @@ export function Tooltip() {
       if (!target?.isConnected || !title || quiet || (target.matches(":focus-visible") && target.getAttribute("aria-disabled") === "true")) return;
       const r = target.getBoundingClientRect();
       const m = SHORTCUT.exec(title);
-      // Over controls whose tooltip would cover what they act on, such as the timeline's tools over the ruler and playhead.
-      const above = !!target.closest("[data-tips-above]") || r.bottom + 40 > window.innerHeight;
-      setTip({ text: m ? m[1] : title, key: m ? m[2] : null, x: r.left + r.width / 2, y: above ? r.top - 6 : r.bottom + 6, above, instant });
+      const above = r.bottom + 40 > window.innerHeight;
+      const lock = title === AI_EDITING;
+      const gap = lock ? 8 : 6;
+      setTip({ text: m ? m[1] : title, key: m ? m[2] : null, x: r.left + r.width / 2, start: r.left - 6, y: above ? r.top - gap : r.bottom + gap, above, instant, lock });
       shown = true;
       window.clearTimeout(cooling);
       // An element that goes away under the pointer, as a button an edit removes, takes its tooltip with it.
@@ -330,9 +341,17 @@ export function Tooltip() {
       data-tooltip
       aria-hidden
       popover="manual"
-      className={`overlay pointer-events-none fixed inset-auto z-[150] m-0 flex max-w-[280px] -translate-x-1/2 items-center gap-2 overflow-visible rounded-lg border-0 px-2 py-[5px] text-[12px] leading-4 text-fg ${tip.above ? "-translate-y-full" : ""} ${tip.instant ? "" : "tip-in"}`}
-      style={{ left: tip.x, top: tip.y }}
+      className={`overlay pointer-events-none fixed inset-auto z-[150] m-0 flex items-center overflow-visible border-0 leading-4 text-fg ${
+        tip.lock ? "max-w-[340px] gap-2.5 rounded-xl px-3 py-[9px] text-[13px] font-medium" : "max-w-[280px] -translate-x-1/2 gap-2 rounded-lg px-2 py-[5px] text-[12px]"
+      } ${tip.above ? "-translate-y-full" : ""} ${tip.instant ? "" : "tip-in"}`}
+      style={{ left: tip.lock ? tip.start : tip.x, top: tip.y }}
     >
+      {tip.lock && <Lock size={14} className="shrink-0 text-muted" />}
+      {tip.lock && (
+        <svg aria-hidden width="14" height="7" viewBox="0 0 14 7" className={`absolute left-[var(--notch)] -translate-x-1/2 fill-[rgb(36_36_41/.98)] ${tip.above ? "-bottom-[5px] rotate-180" : "-top-[5px]"}`}>
+          <path d="M0 7L7 0L14 7Z" />
+        </svg>
+      )}
       <span className="min-w-0">{tip.text}</span>
       {tip.key && <kbd className="tabular shrink-0 rounded-[4px] bg-white/[.08] px-[5px] font-sans text-[11px] leading-4 font-medium text-muted shadow-[inset_0_0_0_1px_rgb(255_255_255/.1)]">{tip.key}</kbd>}
     </div>,

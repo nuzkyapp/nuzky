@@ -34,7 +34,7 @@ export function useChapterBandShown() {
  * from its start to the next, with its title. Clicking one moves the playhead to its start, a double click or F2
  * opens its title in the Transcript tab. A chapter the list leaves out is a dashed mark at its start.
  */
-export function ChapterBand({ zoom, header, top, endUs }: { zoom: number; header: number; top: number; endUs: number }) {
+export function ChapterBand({ zoom, column, header, top, endUs }: { zoom: number; column: number; header: number; top: number; endUs: number }) {
   const { list } = useChapterList();
   const finding = useChapters((s) => s.finding);
   const chapters = (list?.chapters ?? []).map((c, i) => ({ ...c, i }));
@@ -52,17 +52,15 @@ export function ChapterBand({ zoom, header, top, endUs }: { zoom: number; header
   return (
     <>
       <div
-        className="sticky left-0 z-[48] flex shrink-0 items-center gap-2 border-b border-r border-white/[.07] bg-panel pl-[7px] text-[12px] text-muted"
-        style={{ width: header, height: BAND_H, top, marginBottom: -BAND_H }}
+        className="sticky left-0 z-[48] flex shrink-0 items-center gap-1.5 bg-well pl-[9px] text-[12px] font-medium text-muted"
+        style={{ width: column, height: BAND_H, top, marginBottom: -BAND_H }}
       >
-        <span className="flex w-6 justify-center" aria-hidden>
-          <ListVideo size={14} />
-        </span>
+        <ListVideo size={16} className="shrink-0" aria-hidden />
         Chapters
       </div>
-      <div className="sticky z-40 flex shrink-0" style={{ top, height: BAND_H }}>
+      <div className="sticky z-40 flex shrink-0 bg-well" style={{ top, height: BAND_H }}>
         <div className="shrink-0" style={{ width: header }} />
-        <div data-chapter-band role="list" aria-label="Chapters for YouTube" className="relative flex-1 overflow-x-clip border-b border-white/[.07] bg-well">
+        <div data-chapter-band role="list" aria-label="Chapters for YouTube" className="relative flex-1 overflow-x-clip">
           {finding && listed.length === 0 && <div className="skeleton absolute top-1 h-[15px] rounded-[4px]" style={{ left: 0, width: Math.max(24, x(endUs) - 2) }} aria-label="Finding chapters" />}
           {listed.map((c, k) => {
             const next = starts[k + 1] ?? endUs;

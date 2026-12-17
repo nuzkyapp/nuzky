@@ -133,7 +133,7 @@ export function Waveform({
     const ctx = el.getContext("2d", { willReadFrequently: true })!;
     ctx.fillStyle = color;
     // Bars never overlap, so alpha here looks the same as CSS opacity and spares a transparency layer per canvas.
-    ctx.globalAlpha = 0.95;
+    ctx.globalAlpha = 0.9;
     for (let x = Math.ceil(from / PITCH) * PITCH; x < to; x += PITCH) {
       const [a, b] = [peakAtX(x), peakAtX(Math.min(x + PITCH, across))];
       const peak = barPeak(blocks, Math.min(a, b), Math.max(a, b));

@@ -16,7 +16,7 @@ b.dispatchEvent(new PointerEvent(arguments[1] ? 'pointerover' : 'pointerout', {{
 TIP = f"""const t = document.querySelector('[data-tooltip]'); const r = t?.getBoundingClientRect();
 const b = (name) => [...document.querySelectorAll('{TOOLBAR} button')].find((b) => b.getAttribute('aria-label').startsWith(name));
 return {{text: t?.querySelector('span')?.textContent ?? null, key: t?.querySelector('kbd')?.textContent ?? null, fading: !!t?.classList.contains('tip-in'),
-        above: t ? Math.round(b('Split').getBoundingClientRect().top - r.bottom) : null,
+        below: t ? Math.round(r.top - b('Split').getBoundingClientRect().bottom) : null,
         titles: [b('Split').title, b('Freeze').title]}};"""
 HEADER_UNDO = "return [...document.querySelectorAll('header button')].some((b) => /^(Undo|Redo)/.test(b.getAttribute('aria-label') ?? ''))"
 KEYS = """return window.__nuzky.store.getState().snap.project.tracks.flatMap((t) => t.clips)
@@ -62,9 +62,9 @@ def toolbar(r):
     r.check("hovering Split empties the button's own title, so the system's own tooltip never shows, and shows nothing yet",
             held['text'] is None and held['titles'][0] == '', held)
     shown = wait(lambda: (lambda t: t if t['text'] else None)(r.s.run(TIP)), 2)
-    r.check("after a moment Nuzky's own tooltip says Split at playhead with S as a key, fading in 6 px over the button, clear of the ruler and playhead",
+    r.check("after a moment Nuzky's own tooltip says Split at playhead with S as a key, fading in 6 px under the button",
             shown and shown['text'] == 'Split at playhead' and shown['key'] == 'S' and shown['fading']
-            and (time.sleep(0.2) or r.s.run(TIP)['above'] == 6), shown)
+            and (time.sleep(0.2) or r.s.run(TIP)['below'] == 6), shown)
     r.shot('tooltip')
     r.s.run(HOVER_TOOL, 'Freeze', True)
     # Well before the 600 ms a first tooltip waits, once React has drawn the switch.
