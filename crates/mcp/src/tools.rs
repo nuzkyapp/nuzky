@@ -3636,8 +3636,9 @@ mod project_surface_tests {
 
     #[test]
     fn get_state_shows_every_part_of_the_project() {
-        // Agents read these elsewhere: the corrections in get_transcript's words, the chapters from the chapters tool.
-        let elsewhere = ["version", "word_corrections", "chapters"];
+        // Agents read these elsewhere: the corrections in get_transcript's words, the chapters from the chapters tool,
+        // the transcript cuts in get_transcript's cuts.
+        let elsewhere = ["version", "word_corrections", "chapters", "speech_cuts"];
         let schema = schemars::schema_for!(Project).to_value();
         let project = Project { script: "Say hi".into(), ..Project::new("Shown") };
         let state = SessionState {

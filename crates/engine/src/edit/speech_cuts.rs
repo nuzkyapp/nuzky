@@ -249,6 +249,9 @@ impl Project {
             }
         }
         let parents = self.lineage(Some(cut));
+        // Where the other kept cuts lie once this one's time is open: a piece never joins across one, which would
+        // leave that cut inside a clip, where it could no longer come back.
+        let stops: Vec<i64> = self.speech_cut_places().into_iter().flatten().collect();
         for taken in &cut.tracks {
             let Some(ti) = self.track_index(&taken.track.id) else { continue };
             // Which clip each piece put back went into, and the clip it was part of.
@@ -273,7 +276,7 @@ impl Project {
                 let clips = &mut self.tracks[ti].clips;
                 clips.push(placed);
                 clips.sort_by_key(|c| c.start_us);
-                let (at, mut absorbed) = join_around(clips, &id, &original, join.as_deref(), &from, &parents);
+                let (at, mut absorbed) = join_around(clips, &id, &original, join.as_deref(), (&from, &parents, &stops));
                 // Joined to a piece that came back with the clip's own id, it takes that id again.
                 if clips[at].id != original && !self.tracks.iter().flat_map(|t| &t.clips).any(|c| c.id == original) {
                     absorbed.push(std::mem::replace(&mut self.tracks[ti].clips[at].id, original.clone()));
@@ -490,16 +493,15 @@ fn descends(parents: &HashMap<String, String>, id: &str, of: &str) -> bool {
 
 /// Joins the clip `id`, put back from the clip `original`, to the pieces of that clip beside it: one that is the clip
 /// or descends from it (`parents`), `right`, the piece the cut left after it, or a part this cut put back of it
-/// (`from`). It takes the settings of such a piece when it plays the same file, and joins it when nothing marks the
-/// edge between them; a clip that only looks alike stays apart. Returns where the joined clip is and the ids of the
+/// (`from`), unless another kept cut lies between them (`stops`). It takes the settings of such a piece when it plays
+/// the same file, and joins it when nothing marks the edge between them; a clip that only looks alike stays apart. Returns where the joined clip is and the ids of the
 /// clips it took in.
 fn join_around(
     clips: &mut Vec<Clip>,
     id: &str,
     original: &str,
     right: Option<&str>,
-    from: &HashMap<String, String>,
-    parents: &HashMap<String, String>,
+    (from, parents, stops): (&HashMap<String, String>, &HashMap<String, String>, &[i64]),
 ) -> (usize, Vec<String>) {
     let mut at = clips.iter().position(|c| c.id == id).expect("the clip just put back");
     let own = |c: &Clip, before: bool| match from.get(&c.id) {
@@ -510,9 +512,15 @@ fn join_around(
         (ClipContent::Media { asset_id: x, .. }, ClipContent::Media { asset_id: y, .. }) => x == y,
         (a, b) => std::mem::discriminant(a) == std::mem::discriminant(b),
     };
-    let left = at.checked_sub(1).filter(|&l| clips[l].end_us() == clips[at].start_us && own(&clips[l], true));
-    let next = (at + 1 < clips.len() && clips[at + 1].start_us == clips[at].end_us() && own(&clips[at + 1], false))
-        .then_some(at + 1);
+    let open = |t: i64| !stops.contains(&t);
+    let left = at
+        .checked_sub(1)
+        .filter(|&l| clips[l].end_us() == clips[at].start_us && open(clips[at].start_us) && own(&clips[l], true));
+    let next = (at + 1 < clips.len()
+        && clips[at + 1].start_us == clips[at].end_us()
+        && open(clips[at].end_us())
+        && own(&clips[at + 1], false))
+    .then_some(at + 1);
     let like = |n: &usize| same_file(&clips[*n], &clips[at]);
     if let Some(n) = left.filter(like).or(next.filter(like)) {
         let source = clips[n].clone();
@@ -629,7 +637,7 @@ mod tests {
             assert_eq!(p.duration_us(), before.duration_us() - 500_000);
             assert_eq!((p.speech_cuts.len(), p.version), (1, 4));
             let captions = p.tracks.iter().find(|t| t.is_captions()).unwrap();
-            assert_eq!(captions.clips.len(), 3, "the caption cut in its middle is two captions");
+            assert_eq!(captions.clips.len(), 4, "the caption cut in its middle is two captions");
             assert_eq!(p.locate_speech_cut(&p.speech_cuts[0]), Some(1_000_000));
             restore(&mut p, &[&id]).unwrap();
             assert_eq!(p, before);

@@ -4604,6 +4604,7 @@ fn transcript_sentences_and_pages_preserve_long_talk_over_stdio() {
     assert_eq!(
         first.as_object().unwrap().keys().map(String::as_str).collect::<Vec<_>>(),
         [
+            "cuts",
             "names",
             "next_cursor",
             "pauses",
