@@ -8,11 +8,13 @@ export const buildFromSource = `${repo}/blob/main/docs/BUILDING.md`;
 export const license = `${repo}/blob/main/LICENSE`;
 export const bugReport = `${repo}/issues/new?template=bug_report.yml`;
 const latest = `${releases}/latest`;
+/** The version of the latest release, which installed copies read too. */
+export const latestJson = `${latest}/download/latest.json`;
 
 export type FileId = "dmg" | "exe" | "deb" | "appimage";
 
 // The names the release workflow gives the installers (docs/BUILDING.md, Release files).
-const fileName: Record<FileId, (version: string) => string> = {
+export const fileName: Record<FileId, (version: string) => string> = {
   dmg: (v) => `Nuzky_${v}_aarch64.dmg`,
   exe: (v) => `Nuzky_${v}_x64-setup.exe`,
   deb: (v) => `Nuzky_${v}_amd64.deb`,
@@ -33,7 +35,7 @@ const semver = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-(0|[1-9]\d*|\d*[A-Za-
 // of what is published. It goes into links, so only a valid version is used. Without the file (nothing published
 // yet, no network) the page still renders, with every download leading to the latest release page.
 export async function getRelease(): Promise<Release> {
-  const version: string | null = await fetch(`${latest}/download/latest.json`, { next: { revalidate: 3600 }, signal: AbortSignal.timeout(5000) })
+  const version: string | null = await fetch(latestJson, { next: { revalidate: 3600 }, signal: AbortSignal.timeout(5000) })
     .then((res) => (res.ok ? res.json() : null))
     .then((json) => (typeof json?.version === "string" && semver.test(json.version) ? json.version : null))
     .catch(() => null);
@@ -48,6 +50,9 @@ export async function getRelease(): Promise<Release> {
 }
 
 export const homebrew = "brew install nuzkyapp/tap/nuzky";
+
+/** What a visitor pastes into their AI agent to have it install Nuzky by /install.md. */
+export const agentInstall = `Read ${url}/install.md and install Nuzky for me`;
 
 export type SystemId = "mac" | "linux" | "windows";
 // What each system needs. Claim nothing past this.
@@ -73,8 +78,8 @@ export const systems: {
     name: "Linux",
     requirement: "64-bit Intel or AMD PC (x86_64) with glibc 2.39 or newer",
     files: [
-      { id: "deb", label: "Download .deb", what: "For Ubuntu 24.04 or newer", phone: "A .deb for Ubuntu 24.04 or newer" },
-      { id: "appimage", label: "Download AppImage", what: "For other distributions", phone: "An AppImage for other distributions" },
+      { id: "deb", label: "Download .deb", what: "For Ubuntu 24.04", phone: "A .deb for Ubuntu 24.04" },
+      { id: "appimage", label: "Download AppImage", what: "For newer Ubuntu and other distributions", phone: "An AppImage for newer Ubuntu and other distributions" },
     ],
   },
   {

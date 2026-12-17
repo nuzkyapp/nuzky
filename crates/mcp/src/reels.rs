@@ -17,7 +17,7 @@ use nuzky_session::transcripts::TranscriptStore;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::transcript::{self, Derived};
+use crate::transcript::{self, Derived, PauseCut};
 
 pub const DEFAULT_MAX_DURATION_US: i64 = 60_000_000;
 const WIDTH: u32 = 1080;
@@ -106,11 +106,12 @@ fn cut(
     project: &Project,
     derived: &Derived,
     keep: &[[usize; 2]],
-    pause_us: i64,
+    pauses: PauseCut,
     hesitations: &[transcript::Hesitation],
     shots: Option<&dyn Fn() -> bool>,
 ) -> Result<transcript::Cut> {
-    let ranges = transcript::edit_ranges(project, derived, None, Some(keep), Some(pause_us), hesitations)?;
+    let (ranges, _) =
+        transcript::speech_cut(project, derived, None, Some(keep), Some(pauses), hesitations, [None, None])?;
     let cut = transcript::plan_cut(project, derived, ranges)?;
     let preview = &cut.preview;
     // A clip playing any part of a word, so a word split across two clips keeps both pieces.
@@ -237,7 +238,8 @@ fn hook_and_duration(
     to: usize,
     pause_us: i64,
 ) -> Result<(String, i64)> {
-    let duration_us = cut(project, derived, &[[from, to]], pause_us, &[], None)?.preview.duration_us();
+    let pauses = PauseCut::worth_a_cut(pause_us);
+    let duration_us = cut(project, derived, &[[from, to]], pauses, &[], None)?.preview.duration_us();
     Ok((opening(&derived.words, from..=to), duration_us))
 }
 
@@ -352,9 +354,14 @@ pub fn make(
                 && words.get(candidate.to).is_some_and(|w| w.end_us == candidate.end_us),
             "SPEECH_CHANGED: the video changed since reel {id} was proposed; propose it again"
         );
-        let reel = cut(project, derived, &[[candidate.from, candidate.to]], pause_of(candidate), &[], None)?.preview;
+        let length = |pauses| -> Result<i64> {
+            Ok(cut(project, derived, &[[candidate.from, candidate.to]], pauses, &[], None)?.preview.duration_us())
+        };
+        let pause_us = pause_of(candidate);
+        let proposed_before_short_pauses_stayed =
+            || -> Result<bool> { Ok(length(PauseCut::every(pause_us))? == candidate.duration_us) };
         ensure!(
-            reel.duration_us() == candidate.duration_us,
+            length(PauseCut::worth_a_cut(pause_us))? == candidate.duration_us || proposed_before_short_pauses_stayed()?,
             "SPEECH_CHANGED: the video changed since reel {id} was proposed; propose it again"
         );
         planned.push(candidate);
@@ -446,7 +453,8 @@ fn reel_project(
     framing: Framing,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Project> {
-    let mut reel = cut(project, derived, keep, pause_of(candidate), hesitations, Some(cancelled))?.preview;
+    let pauses = PauseCut::worth_a_cut(pause_of(candidate));
+    let mut reel = cut(project, derived, keep, pauses, hesitations, Some(cancelled))?.preview;
     reel.name = candidate.title.clone();
     reel.reel_candidates.clear();
     reel.thumbnails.clear();
@@ -601,7 +609,7 @@ mod tests {
         assert_eq!(trimmed.hook, "word1");
         assert_eq!(
             trimmed.duration_us,
-            cut(&project, &derived, &[[1, 1]], PAUSE, &[], None).unwrap().preview.duration_us()
+            cut(&project, &derived, &[[1, 1]], PauseCut::worth_a_cut(PAUSE), &[], None).unwrap().preview.duration_us()
         );
         assert_eq!(
             (trimmed.title, trimmed.why, trimmed.score),
@@ -668,7 +676,7 @@ mod tests {
         let take = project.tracks[0].clips[1].id.clone();
         project.apply(EditCmd::SplitClip { clip_id: take, at_us: 9_600_000 }).unwrap();
         let derived = Derived::new(&project, sources, vec![]);
-        let reel = cut(&project, &derived, &[[3, 5]], PAUSE, &[], None).unwrap().preview;
+        let reel = cut(&project, &derived, &[[3, 5]], PauseCut::worth_a_cut(PAUSE), &[], None).unwrap().preview;
         let assets: Vec<_> = reel.tracks[0]
             .clips
             .iter()
