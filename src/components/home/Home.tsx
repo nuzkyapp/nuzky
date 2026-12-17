@@ -424,7 +424,7 @@ export function Home() {
           <ChevronLeft size={15} className="shrink-0" />
           <span className="truncate">{current?.project.name ?? "Editor"}</span>
         </button>
-        <div className="-ml-1 flex items-center [&_.icon-btn]:text-muted [&_.icon-btn:hover]:text-fg">
+        <div className="flex items-center gap-px [&_.icon-btn]:text-muted [&_.icon-btn:hover]:text-fg">
           <FeedbackButton />
           <ShareButton />
         </div>
