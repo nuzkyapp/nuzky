@@ -1,6 +1,6 @@
 import { exportCover, useCover } from "./cover";
 import type { ActionId } from "./keys";
-import { SPEEDS, rememberSpeed, toggleFullPreview, toggleMuted, usePreview } from "./preview";
+import { SPEEDS, rememberSpeed, toggleFullPreview, toggleLoop, toggleMuted, usePreview } from "./preview";
 import { api } from "./api";
 import { togglePreviewWindow } from "./previewWindow";
 import { seekSource, sourceDuration, toggleSourcePlay, useSource } from "./source";
@@ -53,6 +53,18 @@ export function chooseSpeed(speed: number) {
   const { rate } = usePreview.getState();
   if (useEditor.getState().playing && Math.abs(rate) !== speed) void api.playAt(rate < 0 ? -speed : speed);
 }
+
+export function stepSpeed(direction: -1 | 1) {
+  const { rate, speed } = usePreview.getState();
+  const now = useEditor.getState().playing ? Math.abs(rate) : speed;
+  chooseSpeed(direction > 0 ? faster(now) : (SPEEDS.findLast((s) => s < now - 1e-6) ?? SPEEDS[0]));
+}
+
+useEditor.subscribe((s, prev) => {
+  if (!prev.playing || s.playing || !s.snap || !usePreview.getState().loop || recordingVoiceover()) return;
+  const { rate } = usePreview.getState();
+  if (rate > 0 ? s.timeUs >= projectDuration(s.snap.project) : s.timeUs <= 0) void api.playAt(rate);
+});
 
 const CLIPBOARD = { copy: copySelection, cut: cutSelection, paste: pasteClips, pasteAttributes } as const;
 export const isClipboard = (action: ActionId): action is keyof typeof CLIPBOARD => action in CLIPBOARD;
@@ -125,6 +137,11 @@ export function runAction(action: ActionId, repeat = false) {
       return s.snap ? s.seek(projectDuration(s.snap.project)) : undefined;
     case "mute":
       return repeat ? undefined : toggleMuted();
+    case "loop":
+      return repeat ? undefined : toggleLoop();
+    case "slower":
+    case "faster":
+      return repeat || !s.snap ? undefined : stepSpeed(action === "slower" ? -1 : 1);
     case "fullScreen":
       return repeat ? undefined : void toggleFullPreview();
     case "previewWindow":

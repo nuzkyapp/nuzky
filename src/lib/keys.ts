@@ -18,6 +18,9 @@ export const ACTIONS = [
   { id: "goStart", group: "Playback", label: "Go to start" },
   { id: "goEnd", group: "Playback", label: "Go to end" },
   { id: "mute", group: "Playback", label: "Mute the preview" },
+  { id: "loop", group: "Playback", label: "Loop the preview" },
+  { id: "slower", group: "Playback", label: "Play the preview slower" },
+  { id: "faster", group: "Playback", label: "Play the preview faster" },
   { id: "fullScreen", group: "Playback", label: "Full screen preview" },
   { id: "previewWindow", group: "Playback", label: "Preview window" },
   { id: "split", group: "Edit", label: "Split at the playhead" },
@@ -44,7 +47,7 @@ export const ACTIONS = [
 export type ActionId = (typeof ACTIONS)[number]["id"];
 
 /** What the preview window's keys do in the editor: they play and move the playhead, as the window has no timeline. */
-export const FROM_PREVIEW_WINDOW = new Set<ActionId>(["playPause", "playBackward", "stop", "playForward", "framePrev", "frameNext", "secondBack", "secondForward", "cutPrev", "cutNext", "goStart", "goEnd", "mute"]);
+export const FROM_PREVIEW_WINDOW = new Set<ActionId>(["playPause", "playBackward", "stop", "playForward", "framePrev", "frameNext", "secondBack", "secondForward", "cutPrev", "cutNext", "goStart", "goEnd", "mute", "loop", "slower", "faster"]);
 export type Keymap = Record<ActionId, string[]>;
 
 const NUZKY: Keymap = {
@@ -61,6 +64,9 @@ const NUZKY: Keymap = {
   goStart: ["Home"],
   goEnd: ["End"],
   mute: ["M"],
+  loop: ["Shift+L"],
+  slower: ["<"],
+  faster: [">"],
   fullScreen: ["F"],
   previewWindow: ["Shift+F"],
   split: ["S"],
@@ -100,6 +106,9 @@ const COMMON = {
   goEnd: ["End"],
   // None of the other editors has a key for these; M is a marker there, which Nuzky does not have.
   mute: ["M"],
+  loop: [],
+  slower: ["<"],
+  faster: [">"],
   // Full screen on another screen, beside each set's full screen key.
   previewWindow: ["Shift+F"],
   aiPanel: ["Ctrl+J"],
@@ -125,11 +134,11 @@ export const PRESETS = {
   },
   finalCut: {
     name: "Final Cut Pro",
-    keys: { ...COMMON, cutPrev: ["↑", ";"], cutNext: ["↓", "'"], fullScreen: ["Ctrl+Shift+F"], split: ["Ctrl+B"], deleteLeft: ["Alt+["], deleteRight: ["Alt+]"], freeze: ["Alt+F"], addTransition: ["Ctrl+T"], duplicate: ["Ctrl+D"], pasteAttributes: ["Ctrl+Shift+V"], zoomIn: ["Ctrl+=", "Ctrl++"], zoomOut: ["Ctrl+-"], export: ["Ctrl+E"], projects: ["Ctrl+K"] },
+    keys: { ...COMMON, cutPrev: ["↑", ";"], cutNext: ["↓", "'"], loop: ["Ctrl+L"], fullScreen: ["Ctrl+Shift+F"], split: ["Ctrl+B"], deleteLeft: ["Alt+["], deleteRight: ["Alt+]"], freeze: ["Alt+F"], addTransition: ["Ctrl+T"], duplicate: ["Ctrl+D"], pasteAttributes: ["Ctrl+Shift+V"], zoomIn: ["Ctrl+=", "Ctrl++"], zoomOut: ["Ctrl+-"], export: ["Ctrl+E"], projects: ["Ctrl+K"] },
   },
   resolve: {
     name: "DaVinci Resolve",
-    keys: { ...COMMON, fullScreen: ["Ctrl+F"], split: ["Ctrl+\\", "Ctrl+B"], deleteLeft: ["Ctrl+Shift+["], deleteRight: ["Ctrl+Shift+]"], freeze: ["Shift+R"], addTransition: ["Ctrl+T"], duplicate: [], pasteAttributes: ["Alt+V"], zoomIn: ["Ctrl+=", "Ctrl++"], zoomOut: ["Ctrl+-"], export: ["Ctrl+E"], projects: ["Shift+1"] },
+    keys: { ...COMMON, loop: ["Ctrl+/"], fullScreen: ["Ctrl+F"], split: ["Ctrl+\\", "Ctrl+B"], deleteLeft: ["Ctrl+Shift+["], deleteRight: ["Ctrl+Shift+]"], freeze: ["Shift+R"], addTransition: ["Ctrl+T"], duplicate: [], pasteAttributes: ["Alt+V"], zoomIn: ["Ctrl+=", "Ctrl++"], zoomOut: ["Ctrl+-"], export: ["Ctrl+E"], projects: ["Shift+1"] },
   },
   premiere: {
     name: "Premiere Pro",
