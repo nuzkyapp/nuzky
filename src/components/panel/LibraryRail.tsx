@@ -32,7 +32,7 @@ export function LibraryRail({ ref, value, folded, onChoose }: { ref: Ref<HTMLDiv
         aria-orientation="vertical"
         data-folded={folded || undefined}
         onKeyDown={tabListKeys(IDS, value, (id) => onChoose(id, true), { vertical: true, follow: !folded })}
-        className="relative flex h-full flex-col items-center gap-0.5 overflow-y-auto px-[3px] py-2 [@container(max-height:380px)]:gap-px [@container(max-height:380px)]:py-1"
+        className="relative flex h-full flex-col items-center gap-0.5 overflow-x-hidden overflow-y-auto px-[2px] py-2 [@container(max-height:380px)]:gap-px [@container(max-height:380px)]:py-1"
       >
         <SegThumb value={value} className="rounded-[10px] bg-white/[.12]" />
         {LIBRARY_TABS.map((t) => {

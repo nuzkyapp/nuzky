@@ -24,7 +24,7 @@ const OFF: &[&str] = &[
     "features.hooks=false",
     "features.multi_agent=false",
     // Offered only with a paid ChatGPT login. It saves the image under Codex's home without the sandbox
-    // and reports nothing in --json, so the panel shows only the import that follows.
+    // and reports at most a step without the image in --json, so the panel shows only the import that follows.
     "features.image_generation=true",
     "features.view_image=false",
     "features.tool_suggest=false",
@@ -211,6 +211,12 @@ impl Parser {
                     input,
                 }))
             }
+            // codex-cli 0.178.0 reports its own steps too: exec, the JavaScript Code Mode it searches the web and
+            // generates images in, wait for a long exec, and the generation. A search in exec comes as its own web_search.
+            Some("tool_call") if matches!(item["tool"].as_str(), Some("exec" | "wait" | "image_generation")) => {
+                self.kept |= completed;
+                None
+            }
             Some("agent_message" | "todo_list" | "error") | None => None,
             // A shell command, a file change, another agent or another server's tool.
             Some(kind) => {
@@ -326,6 +332,7 @@ mod tests {
             json!({"id":"item_1","type":"command_execution","command":"bash -lc ls","aggregated_output":"","exit_code":null,"status":"in_progress"}),
             json!({"id":"item_1","type":"file_change","changes":[{"path":"x.txt","kind":"add"}],"status":"completed"}),
             json!({"id":"item_1","type":"mcp_tool_call","server":"ploi","tool":"deploy_site","arguments":{},"result":null,"error":null,"status":"in_progress"}),
+            json!({"id":"item_1","type":"tool_call","tool":"local_shell"}),
         ] {
             let line = json!({"type":"item.started","item":item}).to_string();
             let (events, _) = run(&[&line]);
@@ -358,6 +365,32 @@ mod tests {
                 ),
                 search("ws_3", ToolStatus::Done, Some(json!({"query": "Spotify brand colors · Spotify green hex"}))),
             ]
+        );
+        assert!(session.is_some());
+    }
+
+    // Lines from real codex-cli 0.178.0 turns with Nuzky's settings and a stand-in MCP server, the search results left
+    // out. The wait comes from a turn told to let the image's exec yield after a second.
+    #[test]
+    fn code_mode_steps_of_codex_0_178_let_the_turn_search_and_make_an_image() {
+        let (events, session) = run(&[
+            r#"{"type":"thread.started","thread_id":"01a28477-5385-7590-a23f-371b2cc98bbc"}"#,
+            r#"{"type":"turn.started"}"#,
+            r#"{"type":"item.started","item":{"id":"item_3","type":"tool_call","tool":"exec"}}"#,
+            r#"{"type":"item.started","item":{"id":"item_4","type":"web_search","call_id":"exec-04fe9004-e410-4046-b605-e7544200a0a8","query":"","action":{"type":"other"}}}"#,
+            r#"{"type":"item.completed","item":{"id":"item_4","type":"web_search","call_id":"exec-04fe9004-e410-4046-b605-e7544200a0a8","query":"site:nuzky.app","action":{"type":"search","query":"site:nuzky.app"},"results":[]}}"#,
+            r#"{"type":"item.completed","item":{"id":"item_3","type":"tool_call","tool":"exec"}}"#,
+            r#"{"type":"item.started","item":{"id":"item_5","type":"tool_call","tool":"exec"}}"#,
+            r#"{"type":"item.started","item":{"id":"item_6","type":"tool_call","tool":"image_generation"}}"#,
+            r#"{"type":"item.completed","item":{"id":"item_6","type":"tool_call","tool":"image_generation"}}"#,
+            r#"{"type":"item.completed","item":{"id":"item_5","type":"tool_call","tool":"exec"}}"#,
+            r#"{"type":"item.completed","item":{"id":"item_5","type":"tool_call","tool":"wait"}}"#,
+        ]);
+        let search =
+            |status, input| Ok(AgentEvent::Tool { id: "item_4@7".into(), name: "web_search".into(), status, input });
+        assert_eq!(
+            events,
+            [search(ToolStatus::Running, None), search(ToolStatus::Done, Some(json!({"query": "site:nuzky.app"})))]
         );
         assert!(session.is_some());
     }

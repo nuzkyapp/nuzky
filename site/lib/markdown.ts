@@ -4,7 +4,7 @@
 import { type Comparison, comparisons } from "./comparisons";
 import { type Faq, capcutDraftParts, faq, features, maker, makerNote, updateSteps } from "./content";
 import { type Guide, guides } from "./guides";
-import { type Release, buildFromSource, license, releases, repo, systems, url } from "./site";
+import { type FileId, type Release, agentInstall, buildFromSource, fileName, homebrew, latestJson, license, releases, repo, systems, url } from "./site";
 
 const raw = repo.replace("github.com", "raw.githubusercontent.com") + "/main";
 // Links within the site point at the Markdown of the page.
@@ -70,6 +70,8 @@ ${list(features)}
 ## Download
 
 ${downloads(r)}
+
+Or paste this into Claude Code, Codex or another AI agent: "${agentInstall}".
 
 ${updateSteps}
 
@@ -171,6 +173,7 @@ No account required, no watermark, no subscription. Editing, captions and export
 ${list(comparisons.map((c) => `[${c.name}](${url}${c.path}.md): ${c.covers}`))}
 ${list(guides.map((g) => `[${g.title}](${url}${g.path}.md): ${g.description}`))}
 - [Everything in one file](${url}/llms-full.txt): Every page above in a single Markdown file
+- [Install Nuzky](${url}/install.md): Steps for an AI agent to install the latest release on the user's computer
 
 ## Source
 
@@ -185,6 +188,123 @@ ${list(guides.map((g) => `[${g.title}](${url}${g.path}.md): ${g.description}`))}
 - [Release notes](${r.notes})
 - [All releases](${releases})
 - [License](${license}): GPL-3.0-or-later
+`;
+}
+
+const shellVersion = "${v}";
+const download = (id: FileId) => `${releases}/download/v${shellVersion}/${fileName[id](shellVersion)}`;
+const sh = (lines: string[]) => ["```sh", `v=$(curl -fsSL ${latestJson} | sed -E 's/.*"version" *: *"([^"]+)".*/\\1/')`, ...lines, "```"].join("\n");
+
+export function installMarkdown() {
+  return `# Install Nuzky
+
+> For AI agents. The person you work for asked you to install Nuzky, a free, open source desktop video editor (${url}). Install its latest release on this computer, check that it is installed and tell them how to open it and connect you to it.
+
+Before each step, tell the person in a sentence what you are about to do.
+
+## Rules
+
+- Install only the latest published release from GitHub, with the files below. Don't build Nuzky from source or from the main branch, and don't download it from anywhere else.
+- Never turn off or get around a protection of the system: don't change Gatekeeper settings or remove the quarantine attribute on macOS, don't turn off SmartScreen or Microsoft Defender or run \`Unblock-File\` on Windows, and don't change SELinux or AppArmor on Linux. When the system asks the person something, tell them what it means and what to click.
+- Use \`sudo\` or administrator rights only after the person agrees. Tell them first what the command does and why it needs them. If it asks for a password you can't type, give them the command to run in their own terminal.
+- If this computer isn't supported, tell the person why and install nothing.
+- If Nuzky is already installed, don't install it again. Tell the person, with the version if the check for their system below shows it. Nuzky updates itself: when a newer version is out, the version number at the bottom of its home screen's sidebar offers Update.
+- Install only on the person's own computer. If you run in a cloud sandbox or on a server, tell them and install nothing.
+
+## 1. Check the computer
+
+Nuzky runs on:
+
+${list(systems.map((s) => `${s.name}: ${s.requirement}`))}
+
+It doesn't run on macOS 14 or older, Intel Macs, Windows or Linux on ARM, or Linux without glibc 2.39 or newer (Alpine and other musl systems have no glibc).
+
+- macOS: \`sw_vers -productVersion\` prints the macOS version. \`sysctl -n hw.optional.arm64\` prints 1 on Apple silicon, also in a terminal running under Rosetta; anything else means an Intel Mac.
+- Windows, in PowerShell: \`[Environment]::OSVersion.Version.Major\` prints 10 on Windows 10 and 11. \`(Get-CimInstance Win32_Processor).Architecture\` prints 9 on a 64-bit Intel or AMD PC and 12 on ARM.
+- Windows through Git Bash (\`uname -s\` starts with MINGW or MSYS) or WSL (\`/proc/version\` mentions Microsoft): this is a Windows computer. Install the Windows version by running the Windows commands with \`powershell.exe -NoProfile -Command\`, not the Linux one. Nuzky's Connect (step 4) sets up agents that run in Windows, so an agent in WSL doesn't get it; tell the person to start their agent in Windows to edit with it.
+- Linux: \`uname -m\` prints x86_64 on a 64-bit Intel or AMD PC, \`getconf GNU_LIBC_VERSION\` prints the glibc version, and \`/etc/os-release\` names the distribution.
+
+## 2. The files
+
+${latestJson} holds the latest version in its \`version\` field. The commands below read it into \`v\`. Where curl is missing but wget is installed, use \`wget -qO-\` for \`curl -fsSL\` and \`wget -O\` for \`curl -fL -o\`. Each installer is at \`${releases}/download/v<version>/<file>\`:
+
+| System | File |
+| --- | --- |
+| macOS | \`${fileName.dmg("<version>")}\` |
+| Windows | \`${fileName.exe("<version>")}\` |
+| Linux, Ubuntu 24.04 | \`${fileName.deb("<version>")}\` |
+| Linux, newer Ubuntu and other distributions | \`${fileName.appimage("<version>")}\` |
+
+## 3. Install
+
+### macOS
+
+Nuzky is already installed if \`/Applications/Nuzky.app\` exists.
+
+If Homebrew is installed (\`command -v brew\` prints a path), install Nuzky with it:
+
+\`\`\`sh
+${homebrew}
+\`\`\`
+
+Without Homebrew, download the disk image and copy Nuzky to Applications:
+
+${sh([
+  "tmp=$(mktemp -d)",
+  `curl -fL -o "$tmp/Nuzky.dmg" "${download("dmg")}"`,
+  'hdiutil attach -nobrowse -readonly -mountpoint "$tmp/disk" "$tmp/Nuzky.dmg"',
+  'ditto "$tmp/disk/Nuzky.app" /Applications/Nuzky.app',
+  'hdiutil detach "$tmp/disk"',
+])}
+
+If this account can't write to /Applications, ask the person whether to run \`ditto\` with sudo.
+
+Check: \`defaults read /Applications/Nuzky.app/Contents/Info.plist CFBundleShortVersionString\` prints the version, and \`spctl --assess --type execute -v /Applications/Nuzky.app\` says accepted, because Apple notarized Nuzky.
+
+### Windows
+
+Nuzky is already installed if \`HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Nuzky\` exists in the registry.
+
+The installer isn't signed yet. Before you start it, tell the person: if Windows says "Windows protected your PC", click More info, then Run anyway. It installs Nuzky for this Windows user without administrator rights, and downloads Microsoft WebView2 if it's missing. \`/P\` installs with a progress bar and no questions, and puts Nuzky in the Start menu and on the desktop. Write \`curl.exe\`, because \`curl\` in Windows PowerShell is another command.
+
+\`\`\`powershell
+$v = (curl.exe -fsSL ${latestJson} | ConvertFrom-Json).version
+$setup = Join-Path $env:TEMP "${fileName.exe(shellVersion)}"
+curl.exe -fL -o $setup "${download("exe")}"
+Start-Process -FilePath $setup -ArgumentList '/P' -Wait
+\`\`\`
+
+Check: \`Get-ItemProperty HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Nuzky | Select-Object DisplayVersion, InstallLocation\` shows the version and the folder with \`nuzky-app.exe\`.
+
+### Linux
+
+Nuzky is already installed if \`command -v nuzky-app\` prints a path or \`~/Applications/Nuzky.AppImage\` exists.
+
+On Ubuntu 24.04 (\`ID=ubuntu\` and \`VERSION_ID="24.04"\` in /etc/os-release), download the .deb and let apt check, without installing anything, that this system has the libraries it needs:
+
+${sh(["tmp=$(mktemp -d)", 'deb="$tmp/' + fileName.deb(shellVersion) + '"', `curl -fL -o "$deb" "${download("deb")}"`, 'apt-get install -s "$deb" > /dev/null && echo "$deb"'])}
+
+If apt reports unmet dependencies, install the AppImage below instead. If it prints the path, install the .deb with \`sudo apt install <path>\`. apt needs sudo to install it with the libraries it uses for the whole system, so ask the person first. apt may note that the download is performed unsandboxed as root; that is harmless.
+
+Check: \`dpkg-query -W nuzky\` prints the version.
+
+On newer Ubuntu releases and on any other distribution, install the AppImage, which needs no sudo. Keep the name Nuzky.AppImage without a version: Nuzky updates this file in place, and agents connected to Nuzky run it from this path.
+
+${sh([
+  "mkdir -p ~/Applications",
+  `curl -fL -o ~/Applications/Nuzky.AppImage.part "${download("appimage")}" && chmod +x ~/Applications/Nuzky.AppImage.part && mv ~/Applications/Nuzky.AppImage.part ~/Applications/Nuzky.AppImage`,
+])}
+
+Check: \`ls -l ~/Applications/Nuzky.AppImage\` shows an executable file. An AppImage shows its version only in Nuzky, at the bottom of the home screen's sidebar.
+
+## 4. Tell the person how to start
+
+When the check passes, tell the person the version you installed and:
+
+- How to open Nuzky. On a Mac, from Applications or Spotlight; the first time, macOS may ask whether to open an app downloaded from the internet, and they click Open. On Windows, from the Start menu or the desktop. With the .deb, from the app menu. With the AppImage, by double-clicking ~/Applications/Nuzky.AppImage or running it in a terminal.
+- How to connect you to Nuzky, so you can edit their videos in it. Nuzky does this itself for Claude Code, Codex and Gemini (Antigravity CLI): in Nuzky, open Settings (Cmd+, on a Mac, Ctrl+, elsewhere, or Settings in the home screen's sidebar), choose AI, and under Agents outside Nuzky click Connect next to their agent. Connect backs up the agent's settings, adds Nuzky's MCP server and turns on Agent access. Then they start a new session of the agent and ask it to edit the video open in Nuzky. For Claude Desktop, Cursor, OpenCode or another agent, the same place copies the setup to paste, and the person turns on Agent access there.
+
+Don't add Nuzky to the agent's settings yourself. Connect writes the path of this copy of Nuzky and turns on Agent access, without which an agent can't edit.
 `;
 }
 

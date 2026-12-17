@@ -533,7 +533,7 @@ export function PropertyField({ className = "", lead, unit, children }: { classN
       {lead}
       {children}
       {unit && (
-        <span aria-hidden className="-ml-1.5">
+        <span aria-hidden className={/^[a-z]/i.test(unit) ? "-ml-[3px]" : "-ml-1.5"}>
           {unit}
         </span>
       )}
@@ -697,8 +697,21 @@ export const GROUP = "flex flex-col gap-2";
 export interface Fold {
   open: boolean;
   onToggle: () => void;
-  summary: string;
+  summary: string | string[];
   set: boolean;
+}
+
+export function Summary({ items, className = "" }: { items: string | string[]; className?: string }) {
+  if (typeof items === "string") return <span className={`min-w-0 truncate ${className}`}>{items}</span>;
+  return (
+    <span className={`flex h-4 min-w-0 flex-wrap overflow-hidden leading-4 ${className}`}>
+      {items.map((item, i) => (
+        <span key={item} className="whitespace-pre">
+          {i ? `, ${item}` : item}
+        </span>
+      ))}
+    </span>
+  );
 }
 
 /**
@@ -744,7 +757,7 @@ export function Section({
               {fold.open ? <ChevronDown size={14} className="shrink-0 text-muted" /> : <ChevronRight size={14} className="shrink-0 text-muted" />}
               <h3 className="shrink-0 text-[13px] font-semibold text-fg">{title}</h3>
               {tag && <span className="shrink-0 text-[11px] text-muted">{tag}</span>}
-              {!fold.open && <span className={`tabular truncate text-[12px] ${fold.set ? "text-fg" : "text-muted"}`}>{fold.summary}</span>}
+              {!fold.open && <Summary items={fold.summary} className={`tabular text-[12px] ${fold.set ? "text-fg" : "text-muted"}`} />}
             </button>
           ) : (
             <div className="flex items-baseline gap-1.5">
@@ -800,7 +813,7 @@ function BoxSection({ title, tag, children, actions, ref, fold }: { title?: stri
             >
               <h3 className="shrink-0 text-[13px] font-semibold text-fg">{title}</h3>
               {tag && <span className="shrink-0 text-[11px] text-muted">{tag}</span>}
-              {closed && <span className={`tabular min-w-0 truncate text-[12px] ${fold.set ? "text-fg" : "text-muted"}`}>{fold.summary}</span>}
+              {closed && <Summary items={fold.summary} className={`tabular text-[12px] ${fold.set ? "text-fg" : "text-muted"}`} />}
               {(closed || !actions) && <span className="ml-auto flex">{chevron}</span>}
             </button>
           ) : (
@@ -828,11 +841,11 @@ function BoxSection({ title, tag, children, actions, ref, fold }: { title?: stri
 
 const NOTICES = { warn: { box: "border-warn/[.28] bg-warn/10 text-warn-fg", icon: <AlertTriangle size={16} className="-my-px shrink-0 text-warn" /> } };
 
-export function Notice({ kind, children, className = "" }: { kind: keyof typeof NOTICES; children: ReactNode; className?: string }) {
+export function Notice({ kind, children, className = "", role = "alert" }: { kind: keyof typeof NOTICES; children: ReactNode; className?: string; role?: "alert" | "status" }) {
   return (
     <div
       className={`flex items-start gap-2 rounded-[10px] border p-3 text-[12px] leading-[15px] font-medium [&_input:not(:checked)+span]:border-[1.5px] [&_input:not(:checked)+span]:border-white/30 [&_input:not(:checked)+span]:bg-transparent ${NOTICES[kind].box}`}
-      role="alert"
+      role={role}
     >
       {NOTICES[kind].icon}
       <div className={`flex min-w-0 flex-col gap-2.5 ${className}`}>{children}</div>
@@ -844,7 +857,7 @@ export function Notice({ kind, children, className = "" }: { kind: keyof typeof 
  * A section folded to its title and a summary of what is inside, for settings that are seldom needed. `flush` drops
  * the section's own padding and line, for a fold inside a padded column such as the library's.
  */
-export function Disclosure({ title, summary, open, onToggle, flush = false, children }: { title: string; summary: string; open: boolean; onToggle: () => void; flush?: boolean; children: ReactNode }) {
+export function Disclosure({ title, summary, open, onToggle, flush = false, children }: { title: string; summary: string | string[]; open: boolean; onToggle: () => void; flush?: boolean; children: ReactNode }) {
   const look = useContext(InspectorLook);
   if (look && !flush)
     return (
@@ -862,7 +875,7 @@ export function Disclosure({ title, summary, open, onToggle, flush = false, chil
       >
         {open ? <ChevronDown size={14} className="shrink-0 text-muted" /> : <ChevronRight size={14} className="shrink-0 text-muted" />}
         <span className="shrink-0">{title}</span>
-        {!open && <span className="truncate text-[12px] font-normal text-muted">{summary}</span>}
+        {!open && <Summary items={summary} className="text-[12px] font-normal text-muted" />}
       </button>
       {open && <div className={flush ? "flex flex-col gap-3" : GROUP}>{children}</div>}
     </section>
@@ -932,6 +945,7 @@ export function Checkbox({
   children,
   tour,
   describedBy,
+  toggle = false,
 }: {
   label: string;
   checked: boolean;
@@ -951,6 +965,7 @@ export function Checkbox({
   tour?: string;
   /** The id of the line that says what it does, for screen readers. */
   describedBy?: string;
+  toggle?: boolean;
 }) {
   const lock = useLockReason();
   disabled = disabled || !!lock;
@@ -958,6 +973,28 @@ export function Checkbox({
   useEffect(() => {
     if (input.current) input.current.indeterminate = mixed;
   }, [mixed]);
+  if (toggle)
+    return (
+      <label className="flex min-h-[26px] cursor-pointer items-center gap-2 has-[:disabled]:cursor-not-allowed has-[:disabled]:opacity-40" title={lock ?? title} data-tour={tour}>
+        {children ?? <span className={`min-w-0 flex-1 text-[13px] leading-4 ${(checked || mixed) && !lock ? "text-fg" : "text-muted"}`}>{label}</span>}
+        {detail && <span className="tabular shrink-0 text-[12px] text-muted">{detail}</span>}
+        <span className="relative flex h-5 w-[34px] shrink-0">
+          <input
+            ref={input}
+            type="checkbox"
+            role={mixed ? undefined : "switch"}
+            checked={checked && !mixed}
+            disabled={disabled}
+            tabIndex={tabIndex}
+            onChange={(e) => onChange(e.target.checked)}
+            aria-label={children ? label : undefined}
+            aria-describedby={describedBy}
+            className="peer absolute inset-0 m-0 h-full w-full cursor-[inherit] opacity-0"
+          />
+          <SwitchTrack on={checked || mixed} knob={mixed ? "mid" : checked ? "on" : "off"} />
+        </span>
+      </label>
+    );
   return (
     <label
       className={`flex cursor-pointer has-[:disabled]:cursor-not-allowed has-[:disabled]:opacity-40 ${children ? "min-w-0 flex-1 items-start gap-3" : "items-center gap-2"}`}
@@ -1003,17 +1040,25 @@ export function Switch({ label, checked, onChange, disabledReason, describedBy }
       aria-describedby={describedBy}
       title={reason ?? label}
       {...disabledProps(!!reason, () => onChange(!checked))}
-      className={`relative h-[22px] w-[38px] shrink-0 rounded-full transition-colors duration-[120ms] ease-out ${checked ? "bg-accent-strong" : "bg-white/[.16]"} ${
-        reason ? "cursor-not-allowed opacity-40" : ""
-      }`}
+      className={`relative flex h-5 w-[34px] shrink-0 rounded-full ${reason ? "cursor-not-allowed opacity-40" : ""}`}
+    >
+      <SwitchTrack on={checked} knob={checked ? "on" : "off"} />
+    </button>
+  );
+}
+
+function SwitchTrack({ on, knob }: { on: boolean; knob: "on" | "off" | "mid" }) {
+  return (
+    <span
+      aria-hidden
+      className={`pointer-events-none absolute inset-0 rounded-full transition-colors duration-[120ms] ease-out peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-accent ${on ? "bg-accent-strong" : "bg-white/[.16]"}`}
     >
       <span
-        aria-hidden
-        className={`absolute left-0 top-[2px] h-[18px] w-[18px] rounded-full bg-white shadow-[0_1px_3px_rgb(0_0_0/.35)] transition-transform duration-[120ms] ease-out ${
-          checked ? "translate-x-[18px]" : "translate-x-[2px]"
+        className={`absolute top-0.5 left-0.5 size-4 rounded-full bg-white shadow-[0_1px_2px_rgb(0_0_0/.28)] transition-transform duration-[120ms] ease-out ${
+          knob === "on" ? "translate-x-[14px]" : knob === "mid" ? "translate-x-[7px]" : ""
         }`}
       />
-    </button>
+    </span>
   );
 }
 
@@ -1195,8 +1240,16 @@ export function Segmented<T extends string | number>({
   const reason = lock ?? (disabled ? disabledReason : undefined);
   const bar = variant === "bar";
   return (
-    <div role="group" aria-label={label} className={bar ? "bar relative flex h-[34px] items-center gap-0.5 rounded-full p-0.5" : `seg-track relative flex gap-0.5 p-0.5 ${look ? "rounded-lg" : "rounded-[9px]"}`}>
-      <SegThumb value={value} className={`${bar ? "rounded-full" : look ? "rounded-md" : "rounded-[7px]"} ${disabled ? "opacity-40" : ""}`} />
+    <div
+      role="group"
+      aria-label={label}
+      className={
+        bar
+          ? "relative flex h-[34px] items-center gap-0.5 rounded-full bg-white/[.043] p-0.5 shadow-[inset_0_0_0_1px_rgb(255_255_255/.07)] contrast-more:shadow-[inset_0_0_0_1px_rgb(255_255_255/.35)]"
+          : `seg-track relative flex gap-0.5 p-0.5 ${look ? "rounded-lg" : "rounded-[9px]"}`
+      }
+    >
+      <SegThumb value={value} className={`${bar ? "rounded-full shadow-none" : look ? "rounded-md" : "rounded-[7px]"} ${disabled ? "opacity-40" : ""}`} />
       {options.map((o, i) => {
         const off = disabled || !!o.disabled;
         const why = disabled ? reason : (o.disabled ?? undefined);
@@ -1210,8 +1263,8 @@ export function Segmented<T extends string | number>({
             title={off ? why : (o.title ?? o.name)}
             {...disabledProps(off, () => onChange(o.id), why ? `${reasonId}-${i}` : undefined)}
             className={`tabular relative flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors duration-[120ms] ease-out disabled:cursor-not-allowed disabled:opacity-40 aria-disabled:cursor-not-allowed aria-disabled:opacity-40 ${bar ? "h-[30px]" : look ? "h-6" : "h-7"} ${
-              bar ? "flex-none rounded-full px-3 text-[13px]" : `flex-1 ${look ? "rounded-md" : "rounded-[7px]"} ${compact ? "px-1" : "px-2"} text-[12px]`
-            } ${o.id === value ? `text-fg ${look ? "font-semibold" : "font-medium"}` : `font-medium text-muted ${off ? "" : "enabled:hover:text-fg"}`}`}
+              bar ? "flex-none rounded-full px-3.5 text-[13px]" : `flex-1 ${look ? "rounded-md" : "rounded-[7px]"} ${compact ? "px-1" : "px-2"} text-[12px]`
+            } ${o.id === value ? "font-semibold text-fg" : `font-medium text-muted ${off ? "" : "enabled:hover:text-fg"}`}`}
           >
             {o.label}
           </button>
@@ -1660,12 +1713,27 @@ export function trapTab(e: KeyboardEvent<HTMLElement>) {
   }
 }
 
+export function KeyCaps({ chord, className = "" }: { chord: string | undefined; className?: string }) {
+  if (!chord) return null;
+  const caps = chord === "<" || chord === ">" ? ["⇧", chord] : chord.split(/\+(?!$)/).map((part) => (part === "Shift" ? "⇧" : part));
+  return (
+    <span className={`flex shrink-0 items-center gap-1 ${className}`}>
+      {caps.map((cap, i) => (
+        <kbd key={i} className="flex h-[18px] min-w-[18px] items-center justify-center rounded-[5px] bg-white/[.08] px-[5px] font-sans text-[11px] font-medium text-muted shadow-[inset_0_-1px_0_rgb(255_255_255/.12)]">
+          {cap}
+        </kbd>
+      ))}
+    </span>
+  );
+}
+
 export type MenuEntry =
   | {
       label: string;
       icon?: ReactNode;
       /** Shown on the right, e.g. "F2". */
       shortcut?: string;
+      keys?: string;
       run?: () => void;
       /** Why it cannot be chosen now; it stays reachable and says so. */
       disabled?: string | null;
@@ -1838,6 +1906,7 @@ export function Menu({
               </span>
               <span className="min-w-0 flex-1 truncate whitespace-nowrap">{item.label}</span>
               {item.shortcut && <span className="min-w-0 truncate pl-4 text-[12px] text-muted">{item.shortcut}</span>}
+              {item.keys && <KeyCaps chord={item.keys} className="pl-4" />}
               {item.submenu && <ChevronRight size={14} className="shrink-0 text-muted" />}
             </div>
           ),

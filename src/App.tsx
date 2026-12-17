@@ -30,7 +30,7 @@ import { listenPreviewWindow, usePreviewWindow } from "./lib/previewWindow";
 import { togglePanel, useDock, useDockLayout, useWindowSize } from "./lib/dock";
 import { checkYtdlp, useSetup } from "./lib/setup";
 import { useTour } from "./lib/tour";
-import { GAP, RAIL, paneLayout, usePanes } from "./lib/layout";
+import { GAP, MARGIN, RAIL, paneLayout, usePanes } from "./lib/layout";
 import { Button, DisabledHint, Tooltip } from "./components/ui";
 import { Home } from "./components/home/Home";
 import { openDraft, useCapCut, openDraftFolder } from "./lib/capcut";
@@ -656,8 +656,9 @@ export default function App() {
   const dock = useDockLayout();
   const win = useWindowSize();
   // A column docked at either edge narrows the editor; sharing the inspector's column, the panel is the inspector's width.
-  const column = dock.open && (dock.mode === "left" || dock.mode === "right") ? dock.width + GAP : 0;
-  const panes = paneLayout(usePanes(), win.w - column, win.h, dock.folded);
+  const side = dock.open && (dock.mode === "left" || dock.mode === "right");
+  const column = side ? dock.width + MARGIN : 0;
+  const panes = paneLayout(usePanes(), win.w - column, win.h, dock.folded, side);
   useShortcuts();
   useBackendEvents();
   useUiContext();
@@ -691,7 +692,7 @@ export default function App() {
           library folded, over the timeline's start; always clear of a panel docked left. */}
       <Toasts
         bottom={home || dock.folded ? 18 : panes.timeline + 18}
-        left={home ? 268 : (dock.open && dock.mode === "left" ? dock.width + GAP : 0) + (dock.folded || dock.libraryInline ? 18 : RAIL + 2 * GAP + 12)}
+        left={home ? 268 : (dock.open && dock.mode === "left" ? dock.width + MARGIN : 0) + (dock.folded || dock.libraryInline ? 18 : MARGIN + RAIL + GAP + 12)}
         width={home || dock.folded ? 336 : Math.min(336, panes.library + (dock.libraryInline ? RAIL + GAP : 0) - 24)}
       />
       <DisabledHint />

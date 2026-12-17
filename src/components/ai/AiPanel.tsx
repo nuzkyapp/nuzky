@@ -1292,7 +1292,7 @@ function Composer() {
     <div className="shrink-0 px-3 pt-1 pb-3">
       {otherRun && <OtherRun label={otherRun} />}
       {/* A click on the model menu or its button keeps the focus there, which the menu needs to stay open. */}
-      <div data-tour="ai-field" onClick={(e) => !(e.target as Element).closest("[role=menu],[aria-haspopup=menu]") && field.current?.focus()} className="flex flex-col gap-2.5 rounded-xl border border-white/[.08] bg-white/[.055] pt-2.5 pr-2.5 pb-2 pl-3 transition-colors duration-[120ms] has-[textarea:focus]:border-accent">
+      <div data-tour="ai-field" onClick={(e) => !(e.target as Element).closest("[role=menu],[aria-haspopup=menu]") && field.current?.focus()} className="flex flex-col gap-2.5 rounded-xl border border-white/[.08] bg-white/[.055] pt-2.5 pr-2.5 pb-2 pl-3">
         {about === "style" && (
           <div className="flex flex-wrap gap-1.5">
             <span className="flex h-[22px] items-center gap-1.5 rounded-md bg-white/[.08] px-2 text-[12px] text-fg" title="Messages here are about your style, for all your videos">
@@ -1655,7 +1655,7 @@ export function AiPanel({
         <span className={`flex-1 self-stretch ${about === "project" ? "cursor-grab" : ""}`} onPointerDown={about === "project" ? move : undefined} />
         {about === "project" && !listing && !demo && (
           <IconButton
-            label={busy ? "Past chats: wait for the answer, or stop it" : kept === null ? "Past chats: loading…" : kept === 0 ? "Past chats: none in this project yet" : "Past chats in this project"}
+            label={busy ? "Past chats: wait for the answer, or stop it." : kept === null ? "Past chats: loading…" : kept === 0 ? "Past chats: none in this project yet." : "Past chats in this project"}
             disabled={busy || !kept}
             onClick={() => setListing(true)}
             className="h-7 w-7"
@@ -1666,7 +1666,7 @@ export function AiPanel({
         )}
         {!listing && !demo && (
         <IconButton
-          label={busy ? "New chat: wait for the answer, or stop it" : empty ? "New chat: there is nothing to clear yet" : left ? "New chat: stops what the agent is still doing" : "New chat"}
+          label={busy ? "New chat: wait for the answer, or stop it." : empty ? "New chat: there is nothing to clear yet." : left ? "New chat: stops what the agent is still doing" : "New chat"}
           disabled={busy || empty}
           onClick={newChat}
           className="h-7 w-7"

@@ -73,7 +73,7 @@ def settings(r):
     r.s.run(TYPE, '[role=combobox]', 'split shortcut')
     results = wait(lambda: r.s.run(RESULTS), 3) or []
     r.check('typing "split shortcut" lists the Split key under Settings with its pane and its key',
-            'Split at the playheadSettings › KeyboardS' in results, results)
+            any(x.startswith('Split at the playheadSettings · KeyboardS') for x in results), results)
     time.sleep(0.3)
     r.shot('search')
     r.s.run(CHOOSE, 'Split at the playhead')

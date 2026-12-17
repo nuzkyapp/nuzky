@@ -124,11 +124,15 @@ export function LeftPanel({ width, max, folded, onResize, onReset }: { width: nu
       {shown && (
         <div
           data-library-pane
-          className={`pane flex flex-col overflow-hidden ${folded ? "absolute top-0 bottom-0 z-40 shadow-[0_18px_50px_rgb(0_0_0/.55)] outline-white/[.12]" : "shrink-0"}`}
+          className={`pane flex flex-col overflow-hidden ${
+            folded
+              ? "absolute top-0 bottom-0 z-40 bg-[#1a1a1d] shadow-[0_1px_3px_rgb(0_0_0/.35),0_24px_56px_rgb(0_0_0/.55),inset_0_1px_0_rgb(255_255_255/.08)] outline-white/[.12]"
+              : "shrink-0"
+          }`}
           style={folded ? { left: RAIL + GAP, width } : { width }}
         >
-          <header className="flex h-10 shrink-0 items-center gap-2 pr-1.5 pl-3.5">
-            <h2 className="min-w-0 flex-1 truncate text-[13px] font-semibold text-fg">{label}</h2>
+          <header className={`flex shrink-0 items-center gap-2 ${folded ? "h-12 border-b border-white/[.07] pr-2 pl-4" : "h-10 pr-1.5 pl-3.5"}`}>
+            <h2 className={`min-w-0 flex-1 truncate font-semibold text-fg ${folded ? "text-[15px]" : "text-[13px]"}`}>{label}</h2>
             {folded && (
               <IconButton
                 label="Close library (Esc)"
