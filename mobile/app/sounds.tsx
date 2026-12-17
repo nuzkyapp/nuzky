@@ -40,7 +40,6 @@ const SHORT = 'Under 1 min';
 const playhead = () => Math.round(useEngine.getState().transport.tUs);
 const isMood = (word: string) => MOODS.some((m) => m.toLowerCase() === word);
 
-/** The project's own sounds, each once, as rows. */
 function projectSounds(project: Project): Row[] {
   return project.assets
     .filter((a) => a.kind === 'audio')
