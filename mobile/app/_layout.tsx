@@ -1,3 +1,4 @@
+import { JetBrainsMono_400Regular, JetBrainsMono_500Medium, JetBrainsMono_600SemiBold } from '@expo-google-fonts/jetbrains-mono';
 import {
   Inter_400Regular,
   Inter_500Medium,
@@ -16,7 +17,16 @@ import { call, message, startEngine, useEngine } from '../src/engine';
 import { color, font, liquidGlass } from '../src/theme';
 
 export default function Root() {
-  const [fonts] = useFonts({ Inter_400Regular, Inter_500Medium, Inter_600SemiBold, Inter_700Bold, Inter_800ExtraBold });
+  const [fonts] = useFonts({
+    Inter_400Regular,
+    Inter_500Medium,
+    Inter_600SemiBold,
+    Inter_700Bold,
+    Inter_800ExtraBold,
+    JetBrainsMono_400Regular,
+    JetBrainsMono_500Medium,
+    JetBrainsMono_600SemiBold,
+  });
   const ready = useEngine((s) => s.ready);
   const error = useEngine((s) => s.error);
 
