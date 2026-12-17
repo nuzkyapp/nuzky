@@ -5,14 +5,13 @@ import { AlignCenter, AlignLeft, AlignRight, ChevronDown, CircleSlash, RotateCcw
 import { LIMITS } from "../../lib/limits";
 import { BOX_RADIUS, KEYWORD_COLOR, KEYWORD_PICKS, TEXT_GROUPS, TEXT_PRESETS, isLook, sameStyle, scaleStyle, weightOf } from "../../lib/presets";
 import { languageName } from "../../lib/speech";
-import { applyCaptionLook, captionLookCmds, editClip, endPreview, showPastEntry, isCaptionTrack, patched, placeCaptions, presetOver, restyleCaptions, useCanvasUnit, useEditor, useTextScales, type StylePatch } from "../../lib/store";
+import { applyCaptionLook, captionLookCmds, editClip, endPreview, showPastEntry, isCaptionTrack, patched, placeCaptions, presetOver, previewHandlers, restyleCaptions, useCanvasUnit, useEditor, useTextScales, type StylePatch } from "../../lib/store";
 import type { Animation, CaptionPreset, Clip, EditCmd, LetterCase, Project, TextAlign, TextPreset, TextShadow, TextStyle, Track, Transform } from "../../lib/types";
 import { FontPicker } from "../FontPicker";
 import { useSpeechLanguage } from "../panel/CaptionLanguages";
 import { MyStyles, StyleTile, builtInStyles, forTrack, useMyStyles, useRestyleSource, type Tile } from "./CaptionStyles";
 import { ALL_WEIGHTS, DEFAULT_FONT, WEIGHT_NAMES, useFontWeights } from "../../lib/fonts";
 import { Button, Checkbox, Chip, ColorInput, Disclosure, LockReason, PictureGrid, ROW_LABEL, Section, Segmented, Slider, TextSwatch, lockedProps, parseNumber, useLockReason } from "../ui";
-import { previewHandlers } from "../../lib/store";
 import { MoreFold } from "./More";
 import { captionKeys, keyAsText, markKeyWords } from "../../lib/keywords";
 
@@ -431,26 +430,30 @@ function WeightSelect({ style, mixed, fonts, onChange }: { style: TextStyle; mix
   return (
     <div className="w-[104px] shrink-0">
       <span className="relative flex has-[:disabled]:opacity-40">
-      <select aria-label="Weight" disabled={!!lock || !list || !!single} title={lock ?? single ?? undefined} value={mixed && draft === null ? "" : shown}
-        onChange={(e) => {
-          setDraft(Number(e.target.value));
-          onChange(Number(e.target.value));
-        }}
-        onBlur={() => setDraft(null)}
-        className="h-7 min-w-0 flex-1 appearance-none rounded-lg bg-white/[.05] pr-7 pl-2.5 text-[13px] text-fg shadow-[inset_0_0_0_1px_rgb(255_255_255/.07)] transition-colors duration-[120ms] ease-out enabled:hover:bg-white/[.08] disabled:cursor-not-allowed"
-      >
-        {mixed && draft === null && (
-          <option value="" disabled>
-            —
-          </option>
-        )}
-        {(list ?? [shown]).map((w) => (
-          <option key={w} value={w}>
-            {WEIGHT_NAMES[w] ?? w}
-          </option>
-        ))}
-      </select>
-      <ChevronDown size={14} aria-hidden className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 text-muted" />
+        <select
+          aria-label="Weight"
+          disabled={!!lock || !list || !!single}
+          title={lock ?? single ?? undefined}
+          value={mixed && draft === null ? "" : shown}
+          onChange={(e) => {
+            setDraft(Number(e.target.value));
+            onChange(Number(e.target.value));
+          }}
+          onBlur={() => setDraft(null)}
+          className="h-7 min-w-0 flex-1 appearance-none rounded-lg bg-white/[.05] pr-7 pl-2.5 text-[13px] text-fg shadow-[inset_0_0_0_1px_rgb(255_255_255/.07)] transition-colors duration-[120ms] ease-out enabled:hover:bg-white/[.08] disabled:cursor-not-allowed"
+        >
+          {mixed && draft === null && (
+            <option value="" disabled>
+              —
+            </option>
+          )}
+          {(list ?? [shown]).map((w) => (
+            <option key={w} value={w}>
+              {WEIGHT_NAMES[w] ?? w}
+            </option>
+          ))}
+        </select>
+        <ChevronDown size={14} aria-hidden className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 text-muted" />
       </span>
     </div>
   );

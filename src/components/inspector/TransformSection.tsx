@@ -208,53 +208,53 @@ export function TransformSection({
 
   return (
     <>
-    <Section
-      title="Transform"
-      fold={fold ? folding : undefined}
-      actions={
-        <>
-          <KeyframeControls clip={clip} at={at} />
-          <span aria-hidden className="mx-1 h-3.5 w-px bg-white/[.08]" />
-          <IconButton label={keyed ? "Reset transform and remove keyframes" : "Reset transform"} className={QUIET} onClick={reset}>
-            <RotateCcw size={14} />
-          </IconButton>
-        </>
-      }
-    >
-      {caption && <p className="-mt-1 text-[12px] text-muted">Moves this caption only. Position of all captions, in the Text tab, moves every caption.</p>}
-      {keyed && (
-        <div className="-mt-1 flex min-h-6 items-center justify-between gap-2">
-          <p className="tabular text-[12px] text-muted">{atIndex >= 0 ? `Edits change keyframe ${atIndex + 1}` : "Edits add a keyframe"}</p>
-          {clip.keyframes.length > 1 && <CurveMenu clip={clip} index={at.curve} last={atIndex === clip.keyframes.length - 1} />}
-        </div>
-      )}
-      <Slider label="Scale" neutral={100} value={transform.scale * 100} min={10} max={400} step={1} unit="%" format={(v) => String(Math.round(v))} onChange={(v) => set({ scale: v / 100 }, "scale")} />
-      <PositionRow x={transform.x} y={transform.y} onChange={(axis, v) => set({ [axis]: v }, axis)} />
-      <RotateRow value={transform.rotation} onChange={(v) => set({ rotation: v }, "rot")} />
-      {asset && asset.kind !== "audio" && (
-        <div className="flex min-h-[26px] items-center gap-2">
-          <span data-row-label className={`${ROW_LABEL} text-muted`}>
-            Frame
-          </span>
-          <div className="min-w-0 flex-1">
-            <Segmented
-              label="Frame"
-              value={framing}
-              onChange={(id) => (id === "crop" ? onCrop?.() : id === "fit" ? set({ scale: 1, x: 0, y: 0 }, "fit") : set({ scale: fillScale, x: 0, y: 0 }, "fill"))}
-              options={[
-                { id: "fit", label: "Fit", title: "Show the whole picture inside the frame" },
-                { id: "fill", label: "Fill", title: "Fill the frame, cutting off what spills over" },
-                ...(onCrop ? [{ id: "crop", label: "Crop…", title: "Crop the picture in Crop and shape" }] : []),
-              ]}
-            />
+      <Section
+        title="Transform"
+        fold={fold ? folding : undefined}
+        actions={
+          <>
+            <KeyframeControls clip={clip} at={at} />
+            <span aria-hidden className="mx-1 h-3.5 w-px bg-white/[.08]" />
+            <IconButton label={keyed ? "Reset transform and remove keyframes" : "Reset transform"} className={QUIET} onClick={reset}>
+              <RotateCcw size={14} />
+            </IconButton>
+          </>
+        }
+      >
+        {caption && <p className="-mt-1 text-[12px] text-muted">Moves this caption only. Position of all captions, in the Text tab, moves every caption.</p>}
+        {keyed && (
+          <div className="-mt-1 flex min-h-6 items-center justify-between gap-2">
+            <p className="tabular text-[12px] text-muted">{atIndex >= 0 ? `Edits change keyframe ${atIndex + 1}` : "Edits add a keyframe"}</p>
+            {clip.keyframes.length > 1 && <CurveMenu clip={clip} index={at.curve} last={atIndex === clip.keyframes.length - 1} />}
           </div>
-        </div>
-      )}
-      {follow && asset && <FollowButton clip={clip} asset={asset} />}
-    </Section>
-    <Section>
-      <Slider label="Opacity" neutral={100} value={transform.opacity * 100} min={0} max={100} step={1} unit="%" format={(v) => String(Math.round(v))} onChange={(v) => set({ opacity: v / 100 }, "opacity")} />
-    </Section>
+        )}
+        <Slider label="Scale" neutral={100} value={transform.scale * 100} min={10} max={400} step={1} unit="%" format={(v) => String(Math.round(v))} onChange={(v) => set({ scale: v / 100 }, "scale")} />
+        <PositionRow x={transform.x} y={transform.y} onChange={(axis, v) => set({ [axis]: v }, axis)} />
+        <RotateRow value={transform.rotation} onChange={(v) => set({ rotation: v }, "rot")} />
+        {asset && asset.kind !== "audio" && (
+          <div className="flex min-h-[26px] items-center gap-2">
+            <span data-row-label className={`${ROW_LABEL} text-muted`}>
+              Frame
+            </span>
+            <div className="min-w-0 flex-1">
+              <Segmented
+                label="Frame"
+                value={framing}
+                onChange={(id) => (id === "crop" ? onCrop?.() : id === "fit" ? set({ scale: 1, x: 0, y: 0 }, "fit") : set({ scale: fillScale, x: 0, y: 0 }, "fill"))}
+                options={[
+                  { id: "fit", label: "Fit", title: "Show the whole picture inside the frame" },
+                  { id: "fill", label: "Fill", title: "Fill the frame, cutting off what spills over" },
+                  ...(onCrop ? [{ id: "crop", label: "Crop…", title: "Crop the picture in Crop and shape" }] : []),
+                ]}
+              />
+            </div>
+          </div>
+        )}
+        {follow && asset && <FollowButton clip={clip} asset={asset} />}
+      </Section>
+      <Section>
+        <Slider label="Opacity" neutral={100} value={transform.opacity * 100} min={0} max={100} step={1} unit="%" format={(v) => String(Math.round(v))} onChange={(v) => set({ opacity: v / 100 }, "opacity")} />
+      </Section>
     </>
   );
 }

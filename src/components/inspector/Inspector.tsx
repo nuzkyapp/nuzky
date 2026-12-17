@@ -135,25 +135,25 @@ function ClipInspector({ clip, kind, asset, music, chosen, onChoose }: { clip: C
               </MoreFold>
             )}
             {tab === "text" && c.type === "text" && <TextSection clip={clip} text={c.text} style={c.style} caption={kind === "caption"} />}
-          {tab === "shape" && c.type === "shape" && <ShapeStyleSection clip={clip} content={c} />}
-          {tab === "graphic" && <GraphicSection clipId={clip.id} inputs={inputs} />}
-          {tab === "color" && (c.type === "media" || c.type === "adjustment") && (
-            <>
-              <ColorSection clip={clip} content={c} />
-              <AdjustSection clip={clip} content={c} />
-              <EffectsSection clip={clip} />
-            </>
-          )}
-          {tab === "speed" && c.type === "media" && <SpeedSection clip={clip} content={c} asset={asset} />}
-          {tab === "animation" && <AnimationSection clip={clip} />}
-          {tab === "audio" && c.type === "media" && (
-            <>
-              <AudioSection clip={clip} content={c} />
-              {music && asset && <BeatsSection clip={clip} asset={asset} />}
-              <VoiceSection clips={[clip]} coalesce={clip.id} />
-              {kind === "audio" && <SpeedSection clip={clip} content={c} asset={asset} />}
-            </>
-          )}
+            {tab === "shape" && c.type === "shape" && <ShapeStyleSection clip={clip} content={c} />}
+            {tab === "graphic" && <GraphicSection clipId={clip.id} inputs={inputs} />}
+            {tab === "color" && (c.type === "media" || c.type === "adjustment") && (
+              <>
+                <ColorSection clip={clip} content={c} />
+                <AdjustSection clip={clip} content={c} />
+                <EffectsSection clip={clip} />
+              </>
+            )}
+            {tab === "speed" && c.type === "media" && <SpeedSection clip={clip} content={c} asset={asset} />}
+            {tab === "animation" && <AnimationSection clip={clip} />}
+            {tab === "audio" && c.type === "media" && (
+              <>
+                <AudioSection clip={clip} content={c} />
+                {music && asset && <BeatsSection clip={clip} asset={asset} />}
+                <VoiceSection clips={[clip]} coalesce={clip.id} />
+                {kind === "audio" && <SpeedSection clip={clip} content={c} asset={asset} />}
+              </>
+            )}
           </AiLock>
         </TabPanel>
       </div>
