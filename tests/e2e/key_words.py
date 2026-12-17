@@ -107,7 +107,7 @@ def key_words(r):
 
     # The transcript. By its time: a take may say the same word twice. Words are the options without a label of their own.
     r.s.run("[...document.querySelectorAll('[role=tab]')].find((t) => t.textContent.trim() === 'Transcript')?.click()")
-    view = json.loads(r.s.call('window.__nuzky.api.transcriptView(500000).then(JSON.stringify)')['value'])
+    view = json.loads(r.s.call('window.__nuzky.api.transcriptView(3).then(JSON.stringify)')['value'])
 
     def transcript_word(start_us):
         k = min(range(len(view['words'])), key=lambda i: abs(view['words'][i]['startUs'] - start_us))

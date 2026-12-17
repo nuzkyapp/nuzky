@@ -344,11 +344,11 @@ def style_auto(r):
     # The user corrects the AI's cut: a side remark goes, three misheard words are put right, and one "the" of
     # several is changed for its sentence, which is no spelling.
     epoch = "window.__nuzky.store.getState().snap.sessionEpoch"
-    shown = answer(r, "window.__nuzky.api.transcriptView(700000)")
+    shown = answer(r, "window.__nuzky.api.transcriptView(3)")
     texts = [w['text'].strip().lower().strip('.,') for w in shown['words']]
     remark = texts.index('by'), texts.index('now')
-    r.s.call(f"window.__nuzky.api.cutWords(arguments[0], [arguments[1]], [], {epoch})", shown['key'], list(remark))
-    shown = answer(r, "window.__nuzky.api.transcriptView(700000)")
+    r.s.call(f"window.__nuzky.api.cutWords(arguments[0], [arguments[1]], [], 3, {epoch})", shown['key'], list(remark))
+    shown = answer(r, "window.__nuzky.api.transcriptView(3)")
     texts = [w['text'].strip().lower().strip('.,') for w in shown['words']]
     # As typed in the transcript: the recognised punctuation stays.
     said = [w['text'].strip() for w in shown['words']]
@@ -431,7 +431,7 @@ def style_auto(r):
     r.shot('learned-rules')
 
     # One more corrected word: learning now makes other choices for Spelling than the user accepted.
-    shown = answer(r, "window.__nuzky.api.transcriptView(700000)")
+    shown = answer(r, "window.__nuzky.api.transcriptView(3)")
     said = [w['text'].strip() for w in shown['words']]
     i = [w.lower().strip('.,') for w in said].index('music')
     fix = [{'i': i, 'text': 'Sound' + trail(said[i]), 'expected': said[i]}]

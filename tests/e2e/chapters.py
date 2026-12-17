@@ -62,7 +62,7 @@ def rows(r):
 
 
 def words(r):
-    return json.loads(r.s.call('window.__nuzky.api.transcriptView(500000).then((v) => JSON.stringify(v.words))')['value'])
+    return json.loads(r.s.call('window.__nuzky.api.transcriptView(3).then((v) => JSON.stringify(v.words))')['value'])
 
 
 def small_window(r, name):

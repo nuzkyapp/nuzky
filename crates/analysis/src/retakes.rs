@@ -17,6 +17,7 @@ use serde::Serialize;
 const SENTENCE_GAP_US: i64 = 600_000;
 /// A pause this long after "jakoby" or "prostě" sets it apart from the rest of the sentence.
 const FILLER_PAUSE_US: i64 = 150_000;
+const CLEAN_CUT_GAP_US: i64 = 40_000;
 /// A sentence of at most this many compared words may stand between two attempts.
 const ASIDE_WORDS: usize = 3;
 /// A trailing-off attempt is at most this many words.
@@ -269,6 +270,8 @@ pub fn retakes(words: &[TimelineWord], languages: &HashMap<String, String>) -> R
         .filter(|&[from, to]| !grouped.iter().any(|&[a, b]| a <= from && to <= b))
         .map(|[from, to]| Filler { from, to, text: text(words, from, to) })
         .collect();
+    let attempts: Vec<[usize; 2]> = grouped.iter().copied().chain(unfinished.iter().map(|u| [u.from, u.to])).collect();
+    let fillers = cut_cleanly(words, fillers, &attempts);
     let mut ranges: Vec<[usize; 2]> = grouped
         .into_iter()
         .chain(fillers.iter().map(|f| [f.from, f.to]))
@@ -283,6 +286,32 @@ pub fn retakes(words: &[TimelineWord], languages: &HashMap<String, String>) -> R
         }
     }
     Retakes { groups, fillers, unfinished, review, suggested_delete }
+}
+
+/// The fillers a cut can take without a piece of a word that stays: at least CLEAN_CUT_GAP_US of silence, a frame or
+/// two of measured word times, parts them from a neighbour that stays, unless a cut is there already.
+fn cut_cleanly(words: &[TimelineWord], mut fillers: Vec<Filler>, attempts: &[[usize; 2]]) -> Vec<Filler> {
+    loop {
+        let mut goes = vec![false; words.len()];
+        for &[from, to] in attempts.iter().chain(fillers.iter().map(|f| [f.from, f.to]).collect::<Vec<_>>().iter()) {
+            goes[from..=to].fill(true);
+        }
+        let parted = |a: usize, b: usize| {
+            goes[a] && goes[b]
+                || words[a].clip_id != words[b].clip_id
+                || words[b].start_us - words[a].end_us >= CLEAN_CUT_GAP_US
+        };
+        let clean: Vec<Filler> = fillers
+            .iter()
+            .filter(|f| f.from == 0 || parted(f.from - 1, f.from))
+            .filter(|f| f.to + 1 >= words.len() || parted(f.to, f.to + 1))
+            .cloned()
+            .collect();
+        if clean.len() == fillers.len() {
+            return clean;
+        }
+        fillers = clean;
+    }
 }
 
 /// Words that trail off, ending in an ellipsis, followed in the same file by a new sentence that
@@ -1181,6 +1210,43 @@ mod tests {
         let found = one(&[("Kamera musí, ehm, stát.", 900_000), ("Kamera musí stát pevně na stativu.", 900_000)]);
         assert_eq!(found.groups[0].delete, [[0, 3]]);
         assert_eq!(found.suggested_delete, [[0, 3]]);
+    }
+
+    /// A filler said straight into the word after it, or straight after the word before it, cannot be cut without a
+    /// piece of that word, so it stays; one with a little silence on both sides goes, and a neighbour that goes with it
+    /// needs no silence.
+    #[test]
+    fn a_filler_without_silence_next_to_a_word_it_leaves_is_not_cut() {
+        let words = |gaps: [i64; 3]| {
+            let mut t = 0;
+            ["Kamera", "ehm", "stojí", "pevně."]
+                .iter()
+                .enumerate()
+                .map(|(i, text)| {
+                    t += if i == 0 { 0 } else { gaps[i - 1] };
+                    let word = TimelineWord {
+                        start_us: t,
+                        end_us: t + 300_000,
+                        text: (*text).into(),
+                        probability: 0.9,
+                        clip_id: "clip".into(),
+                        asset_id: "take".into(),
+                        source_start_us: t,
+                    };
+                    t += 300_000;
+                    word
+                })
+                .collect::<Vec<_>>()
+        };
+        let cut = |gaps| retakes(&words(gaps), &HashMap::new()).suggested_delete;
+        assert_eq!(cut([CLEAN_CUT_GAP_US, CLEAN_CUT_GAP_US, 100_000]), [[1, 1]]);
+        assert!(cut([CLEAN_CUT_GAP_US, CLEAN_CUT_GAP_US - 1, 100_000]).is_empty());
+        assert!(cut([0, 200_000, 100_000]).is_empty());
+        assert!(retakes(&words([200_000, 0, 100_000]), &HashMap::new()).fillers.is_empty());
+
+        let mut glued = words([200_000, 0, 100_000]);
+        glued[2].clip_id = "next".into();
+        assert_eq!(retakes(&glued, &HashMap::new()).suggested_delete, [[1, 1]], "a cut is there already");
     }
 
     /// A pause of FILLER_PAUSE_US on both sides sets "jakoby" apart; a microsecond less does not.

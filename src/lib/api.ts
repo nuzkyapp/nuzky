@@ -3,7 +3,7 @@ import type { GalleryPlugin, GalleryState } from "./gallery";
 import type { StorageUsage, StyleSettings, TelemetryStatus } from "./types";
 import type { EffectIssue, ListedPlugin, PluginRow, PluginValues } from "./plugins";
 import type { ColorLook, LutInfo } from "./color";
-import type { AccountProvider, AccountStatus, AgentAccess, ImportedKeys, AgentConnection, AgentKind, AgentSetup, AgentStatus, Animation, BeatCutDone, BeatPlans, Boot, BrollChoice, BrollSuggestions, CapCutDraft, CaptionPreset, ChapterList, ChatGptStatus, Collection, CoverView, DeletedCollection, SpeechModel, SpeechSetup, EditCmd, ExportModels, ExportRequest, Filmstrip, FontFamilies, HistoryPeek, LayerBounds, Library, Mono, Part, PreviewStarted, PreviewWindowBoot, Project, ProjectPoster, ProjectSummary, ProjectVersion, RecapInfo, ReelCandidate, ReelFinish, ReelFraming, Rhythm, Said, SampleRun, ScreenRecording, ScreenWindow, Snapshot, Sound, SoundKind, SoundPage, SoundSettings, StickerCatalog, StyleAction, StylePair, StyleView, SyncRevision, SyncStatus, RevisionView, TextStyle, Thumbnail, ThumbnailFormat, TileFrame, TileRequest, TimelineExport, TimelineFormat, TimelinePlan, TranscriptCut, TranscriptView, VideoPreview, VisionModels, WordsCorrected, YoutubeVideo, ZoomSuggestions, ZoomsApplied, VoiceoverState } from "./types";
+import type { AccountProvider, AccountStatus, AgentAccess, ImportedKeys, AgentConnection, AgentKind, AgentSetup, AgentStatus, Animation, BeatCutDone, BeatPlans, Boot, BrollChoice, BrollSuggestions, CapCutDraft, CaptionPreset, ChapterList, ChatGptStatus, Collection, CoverView, CutLevel, DeletedCollection, SpeechModel, SpeechSetup, EditCmd, ExportModels, ExportRequest, Filmstrip, FontFamilies, HistoryPeek, LayerBounds, Library, Mono, Part, PreviewStarted, PreviewWindowBoot, Project, ProjectPoster, ProjectSummary, ProjectVersion, RecapInfo, ReelCandidate, ReelFinish, ReelFraming, Rhythm, Said, SampleRun, ScreenRecording, ScreenWindow, Snapshot, Sound, SoundKind, SoundPage, SoundSettings, StickerCatalog, StyleAction, StylePair, StyleView, SyncRevision, SyncStatus, RevisionView, TextStyle, Thumbnail, ThumbnailFormat, TileFrame, TileRequest, TimelineExport, TimelineFormat, TimelinePlan, TranscriptCut, TranscriptView, VideoPreview, VisionModels, WordsCorrected, YoutubeVideo, ZoomSuggestions, ZoomsApplied, VoiceoverState } from "./types";
 
 /**
  * The session a change was made for. Mutating commands carry it, so a change still in flight when
@@ -292,7 +292,12 @@ export const api = {
   deleteName: (name: string) => invoke<string[]>("delete_name", { name }),
   /** Recognises the heard media without a transcript, or all of it with `refresh`. */
   startTranscript: (model: string, language: string, refresh: boolean, epoch: Epoch) => invoke<string>("start_transcript", { model, language, refresh, expectedEpoch: epoch }),
-  transcriptView: (pauseUs: number) => invoke<TranscriptView>("transcript_view", { pauseUs: Math.round(pauseUs) }),
+  /** The timeline's speech, its pauses and what Remove retakes and pauses cuts at the slider's step `level`. */
+  transcriptView: (level: number) => invoke<TranscriptView>("transcript_view", { level }),
+  /** The slider's step from Natural (1) to Aggressive (5) and where it comes from. */
+  cutLevel: () => invoke<CutLevel>("cut_level"),
+  /** Keeps the slider's step for every project. */
+  setCutLevel: (level: number) => invoke<CutLevel>("set_cut_level", { level }),
   /** The transcript as the panel shows it, in paragraphs, each led by the time of its first word with `timed`. */
   transcriptText: (timed: boolean, epoch: Epoch) => invoke<string>("transcript_text", { timed, expectedEpoch: epoch }),
   /** Saves `transcriptText` at `path`; without `replaceExisting` an existing file fails with OUTPUT_EXISTS. */
@@ -303,13 +308,13 @@ export const api = {
   /** The language most of the timeline's speech was recognised in, such as "cs"; null before any is recognised. */
   speechLanguage: () => invoke<string | null>("speech_language"),
   /** Inclusive word index ranges and the hesitations after these words, as one undo step. */
-  cutWords: (key: string, ranges: [number, number][], hesitations: number[], epoch: Epoch) =>
-    invoke<TranscriptCut>("cut_words", { key, delete: ranges, hesitations, expectedEpoch: epoch }),
-  /** The view's pauses at `pauseUs`, by index, or all of them, and the hesitations after these words. */
-  removePauses: (key: string, pauseUs: number, only: number[] | null, hesitations: number[], epoch: Epoch) =>
-    invoke<TranscriptCut>("remove_pauses", { key, pauseUs: Math.round(pauseUs), only, hesitations, expectedEpoch: epoch }),
-  /** What the retake analysis suggests deleting, every hesitation and every pause longer than `pauseUs`, as one undo step. */
-  removeRetakes: (key: string, pauseUs: number, epoch: Epoch) => invoke<TranscriptCut>("remove_retakes", { key, pauseUs: Math.round(pauseUs), expectedEpoch: epoch }),
+  cutWords: (key: string, ranges: [number, number][], hesitations: number[], level: number, epoch: Epoch) =>
+    invoke<TranscriptCut>("cut_words", { key, delete: ranges, hesitations, level, expectedEpoch: epoch }),
+  /** The view's pauses at the slider's step `level`, by index, or all of them, and the hesitations after these words. */
+  removePauses: (key: string, level: number, only: number[] | null, hesitations: number[], epoch: Epoch) =>
+    invoke<TranscriptCut>("remove_pauses", { key, level, only, hesitations, expectedEpoch: epoch }),
+  /** What the retake analysis suggests deleting, every hesitation and every pause the slider's step `level` shortens, as one undo step. */
+  removeRetakes: (key: string, level: number, epoch: Epoch) => invoke<TranscriptCut>("remove_retakes", { key, level, expectedEpoch: epoch }),
   /** Words by view index, the text they should read and the text the view shows, with the captions that show them, as one undo step. */
   correctWords: (key: string, corrections: { i: number; text: string; expected: string }[], epoch: Epoch) =>
     invoke<WordsCorrected>("correct_words", { key, corrections, expectedEpoch: epoch }),

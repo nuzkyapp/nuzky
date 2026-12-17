@@ -317,6 +317,10 @@ impl Backend {
                 let a: ChangeStyle = parse(arguments)?;
                 crate::style::for_agent(&crate::style::Store::default().act_for_agent(a.action)?)
             }
+            "set_cut_level" => {
+                let a: SetCutLevel = parse(arguments)?;
+                Ok(json!({"cut_level": crate::cut_level::set(a.level)?}))
+            }
             "text_styles" => {
                 let _: TextStyles = parse(arguments)?;
                 crate::caption_styles::text_styles(&state.project.canvas)
@@ -1813,6 +1817,7 @@ impl Backend {
             .map(|c| json!({"id": c.id, "kind": c.kind, "at_us": c.at_us, "duration_us": c.duration_us, "text": c.words.join(" ")}))
             .collect();
         result["cuts"] = json!(cuts);
+        result["cut_level"] = json!(crate::cut_level::current()?);
         match crate::glossary::list() {
             Ok(names) => result["names"] = json!(names),
             Err(error) => {

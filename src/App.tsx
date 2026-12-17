@@ -8,7 +8,7 @@ import { setLimits } from "./lib/limits";
 import { onFacesJob } from "./lib/faces";
 import { onReframeJob } from "./lib/reframe";
 import { onFollowJob } from "./lib/follow";
-import { canRetrySpeech, followDefaultModel, retrySpeech, useSpeech } from "./lib/speech";
+import { canRetrySpeech, followDefaultModel, loadCutLevel, retrySpeech, useSpeech } from "./lib/speech";
 import { useNames } from "./lib/names";
 import { reportBug } from "./lib/diagnostics";
 import { CRASHED, sendReport, startTelemetry, useTelemetry } from "./lib/telemetry";
@@ -286,6 +286,8 @@ function useBackendEvents() {
     const offStyle = listenStyle();
     void loadStyle();
     offs.push(listen("transcripts-changed", () => useSpeech.setState((s) => ({ stored: s.stored + 1 }))));
+    offs.push(listen("cut-level-changed", () => void loadCutLevel()));
+    void loadCutLevel();
     offs.push(listenPlugins());
     offs.push(listenEffects());
     offs.push(

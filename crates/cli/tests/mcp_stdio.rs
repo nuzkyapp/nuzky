@@ -993,7 +993,7 @@ fn initialize_list_state_edit_end_undo_over_stdio() {
     let mut c = Client::new(true);
     let list = c.rpc("tools/list", json!({}));
     let tools = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 57);
+    assert_eq!(tools.len(), 58);
     let styles = tools.iter().find(|t| t["name"] == "text_styles").unwrap();
     assert_eq!(styles["annotations"]["readOnlyHint"], true);
     let beats = tools.iter().find(|t| t["name"] == "cut_to_beats").unwrap();
@@ -1884,6 +1884,29 @@ fn an_agent_reads_the_style_and_keeps_what_the_creator_agreed_to() {
     let mut reader = Client::start(false, None, Some(None));
     assert!(reader.error("change_style", json!({"action": {"type": "setOwn", "text": "x"}})).contains("READ_ONLY"));
     assert!(!reader.dir.join("data/nuzky/EDIT.md").exists());
+    reader.finish();
+}
+
+/// The Transcript slider's step starts from the style's pauses, an agent reads it with the transcript and moves it for
+/// every project, and a client that cannot write cannot move it.
+#[test]
+fn an_agent_reads_and_moves_the_transcript_slider() {
+    let style = "# Editing style\n\n## Settings\n\n| Setting | Value |\n|---|---|\n| edit_transcript shorten_pauses_us | 200000 |\n";
+    let mut c = Client::start(true, None, Some(Some(style)));
+    let read = c.call("get_transcript", json!({}))["cut_level"].clone();
+    assert_eq!(
+        read,
+        json!({"level": 5, "source": "style", "tightness": {"pauseUs": 200000, "sentencePauseUs": 200000, "beforeWordUs": 40000, "afterWordUs": 60000}})
+    );
+    let moved = c.call("set_cut_level", json!({"level": 1}))["cut_level"].clone();
+    assert_eq!((moved["level"].as_u64(), moved["source"].as_str()), (Some(1), Some("chosen")));
+    assert_eq!(c.call("get_transcript", json!({}))["cut_level"]["tightness"]["sentencePauseUs"], 1_200_000);
+    assert!(c.error("set_cut_level", json!({"level": 6})).contains("INVALID_CUT_LEVEL"));
+    assert_eq!(c.call("get_state", json!({}))["revision"], 0);
+    c.finish();
+    let mut reader = Client::start(false, None, Some(None));
+    assert!(reader.error("set_cut_level", json!({"level": 2})).contains("READ_ONLY"));
+    assert!(!reader.dir.join("data/nuzky/cut-level.json").exists());
     reader.finish();
 }
 
@@ -4630,6 +4653,7 @@ fn transcript_sentences_and_pages_preserve_long_talk_over_stdio() {
     assert_eq!(
         first.as_object().unwrap().keys().map(String::as_str).collect::<Vec<_>>(),
         [
+            "cut_level",
             "cuts",
             "names",
             "next_cursor",
