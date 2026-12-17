@@ -493,36 +493,38 @@ export function Launcher() {
               <Key chord="Esc" />
             </span>
           </label>
-          <div ref={list} id="launcher-list" role="listbox" aria-label="Projects" className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-2 pt-1.5 pb-2">
-            {groups.map((group) =>
-              group === ask ? null : (
-              <div key={group.label ?? group.title} role="group" aria-label={group.label ?? group.title} className="flex flex-col gap-0.5">
-                {group.title && (group.options.length > 0 || searching) && (
-                  <div className="flex items-center gap-2 truncate px-2.5 pt-2.5 pb-1 text-[12px] font-semibold text-tertiary">
-                    {group.title}
-                    {group.title === "Said in your videos" && said.searching && <Loader2 size={12} className="animate-spin" aria-label="Searching" />}
-                  </div>
-                )}
-                {group.options.map((o) => option(o, index++))}
-                {searching && group.title === "Projects" && group.options.length === 0 && <div className="px-2.5 py-1.5 text-[13px] text-muted">No project names match.</div>}
-                {searching && group.title === "Said in your videos" && (
-                  <div className="px-2.5">
-                    {fold(query).replace(/\s+/g, "").length < 2 ? (
-                      <p className="py-1 text-[13px] text-muted">Type a little more to search what was said.</p>
-                    ) : (
-                      <SpeechNote query={query} said={said} hits={hits.length} projects={projects ?? []} inScope={() => true} />
+          <div id="launcher-list" role="listbox" aria-label="Projects" className="flex min-h-0 flex-1 flex-col">
+            <div ref={list} className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-2 pt-1.5 pb-2">
+              {groups
+                .filter((group) => group !== ask)
+                .map((group) => (
+                  <div key={group.label ?? group.title} role="group" aria-label={group.label ?? group.title} className="flex flex-col gap-0.5">
+                    {group.title && (group.options.length > 0 || searching) && (
+                      <div className="flex items-center gap-2 truncate px-2.5 pt-2.5 pb-1 text-[12px] font-semibold text-tertiary">
+                        {group.title}
+                        {group.title === "Said in your videos" && said.searching && <Loader2 size={12} className="animate-spin" aria-label="Searching" />}
+                      </div>
+                    )}
+                    {group.options.map((o) => option(o, index++))}
+                    {searching && group.title === "Projects" && group.options.length === 0 && <div className="px-2.5 py-1.5 text-[13px] text-muted">No project names match.</div>}
+                    {searching && group.title === "Said in your videos" && (
+                      <div className="px-2.5">
+                        {fold(query).replace(/\s+/g, "").length < 2 ? (
+                          <p className="py-1 text-[13px] text-muted">Type a little more to search what was said.</p>
+                        ) : (
+                          <SpeechNote query={query} said={said} hits={hits.length} projects={projects ?? []} inScope={() => true} />
+                        )}
+                      </div>
                     )}
                   </div>
-                )}
+                ))}
+            </div>
+            {ask && (
+              <div role="group" aria-label="Ask" className="shrink-0 border-t border-white/[.07] p-1 px-2">
+                {ask.options.map((o) => option(o, index++))}
               </div>
-              ),
             )}
           </div>
-          {ask && (
-            <div role="group" aria-label="Ask" className="shrink-0 border-t border-white/[.07] p-1 px-2">
-              {ask.options.map((o) => option(o, index++))}
-            </div>
-          )}
           {pending ? (
             <div className="m-2 mt-0 shrink-0 rounded-[14px] bg-white/[.05] p-4 outline outline-1 -outline-offset-1 outline-white/[.08]">
               <SwitchChoice pending={pending} />
