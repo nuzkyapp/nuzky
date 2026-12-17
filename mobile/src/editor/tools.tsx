@@ -22,7 +22,7 @@ import {
   ZoomIn,
   type LucideIcon,
 } from 'lucide-react-native';
-import { useEffect, useRef, type ComponentType } from 'react';
+import { useEffect, useRef, useState, type ComponentType } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View, type ScrollViewInstance } from 'react-native';
 
 import { edit, message, useEngine } from '../engine';
@@ -219,16 +219,36 @@ const rank = (tool: ItemTool) => {
   return at < 0 ? ORDER.indexOf('deleteLeft') - 0.5 : at;
 };
 
+function filling(widths: (number | undefined)[], room: number) {
+  if (!room || widths.some((w) => w === undefined)) return { count: 0, extra: 0 };
+  let count = 0;
+  let sum = 0;
+  while (count < widths.length && sum + widths[count]! <= room + 1) sum += widths[count++]!;
+  if (count === 0 || count === widths.length) return { count: 0, extra: 0 };
+  return { count, extra: (room - sum) / count };
+}
+
 /** The selected item's tools, in place of the dock, with a chevron back to the dock and Delete at the end. */
 export function ItemToolbar({ item, project, active }: { item: Item; project: Project; active: string | null }) {
   const lock = useLock();
   const width = useEditorWidth() - (liquidGlass ? 24 : 0);
   const scroll = useRef<ScrollViewInstance>(null);
   const view = useRef({ x: 0, width: 0, tools: new Map<string, { x: number; width: number }>() });
+  const [room, setRoom] = useState(0);
+  const [labels, setLabels] = useState<Record<string, number>>({});
   const fits = ITEM_TOOLS.filter((tool) => tool.kinds.includes(item.kind) && (tool.when?.(item, project) ?? true));
   const tools = fits.filter((t) => t.id !== 'delete').sort((a, b) => rank(a) - rank(b));
   const remove = fits.find((t) => t.id === 'delete');
-  const toolWidth = Math.max(52, (width - 2 * EDGE - BACK - 1) / 6);
+  const toolWidth = Math.max(52, (width - 2 * EDGE - BACK - 2) / 6);
+  const natural = (id: string) => (labels[id] === undefined ? undefined : Math.max(toolWidth, labels[id] + 2 * TOOL_PAD));
+  const fill = filling(
+    tools.map((t) => natural(t.id)),
+    room,
+  );
+  const measure = (id: string) => (contentWidth: number) => {
+    const w = Math.ceil(contentWidth);
+    setLabels((all) => (all[id] === w ? all : { ...all, [id]: w }));
+  };
   const reveal = () => {
     const { x, width, tools } = view.current;
     const at = active ? tools.get(active) : undefined;
@@ -242,7 +262,7 @@ export function ItemToolbar({ item, project, active }: { item: Item; project: Pr
     if (why) return useEngine.setState({ error: why });
     tool.run?.(item, project).catch((e) => useEngine.setState({ error: message(e) }));
   };
-  const button = (tool: ItemTool) => (
+  const button = (tool: ItemTool, size?: number) => (
     <ToolButton
       tool={tool}
       item={item}
@@ -250,6 +270,8 @@ export function ItemToolbar({ item, project, active }: { item: Item; project: Pr
       open={active === tool.id}
       lock={lock}
       width={toolWidth}
+      size={size}
+      onMeasure={measure(tool.id)}
       onPress={(why) => press(tool, why)}
     />
   );
@@ -265,20 +287,28 @@ export function ItemToolbar({ item, project, active }: { item: Item; project: Pr
         showsHorizontalScrollIndicator={false}
         scrollEventThrottle={64}
         style={styles.scroll}
-        onLayout={(e) => (view.current.width = e.nativeEvent.layout.width)}
+        onLayout={(e) => {
+          view.current.width = e.nativeEvent.layout.width;
+          setRoom(e.nativeEvent.layout.width);
+        }}
         onScroll={(e) => (view.current.x = e.nativeEvent.contentOffset.x)}>
-        {tools.map((tool) => (
+        {tools.map((tool, i) => (
           <View
             key={tool.id}
             onLayout={(e) => {
               view.current.tools.set(tool.id, e.nativeEvent.layout);
               if (tool.id === active) reveal();
             }}>
-            {button(tool)}
+            {button(tool, natural(tool.id) === undefined ? undefined : natural(tool.id)! + (i < fill.count ? fill.extra : 0))}
           </View>
         ))}
       </ScrollView>
-      {remove && button(remove)}
+      {remove && (
+        <>
+          <View style={styles.divider} />
+          {button(remove)}
+        </>
+      )}
     </View>
   );
 }
@@ -291,6 +321,8 @@ function ToolButton({
   open,
   lock,
   width,
+  size,
+  onMeasure,
   onPress,
 }: {
   tool: ItemTool;
@@ -299,6 +331,8 @@ function ToolButton({
   open: boolean;
   lock: string | null;
   width: number;
+  size?: number;
+  onMeasure: (contentWidth: number) => void;
   onPress: (why: string | null) => void;
 }) {
   const on = tool.useOn?.(item, project) ?? false;
@@ -311,27 +345,31 @@ function ToolButton({
       accessibilityState={{ selected: open, checked: tool.useOn ? on : undefined, disabled: !!why }}
       accessibilityHint={why ?? undefined}
       onPress={() => onPress(why)}
-      style={[styles.tool, { minWidth: width }, open && styles.toolOpen, !!why && styles.locked]}>
-      <View>
-        <tool.Icon size={21} color={tint} />
-        {on && <View style={styles.on} />}
+      style={[styles.tool, size === undefined ? { minWidth: width } : { width: size }, open && styles.toolOpen, !!why && styles.locked]}>
+      <View style={styles.toolContent} onLayout={(e) => onMeasure(e.nativeEvent.layout.width)}>
+        <View>
+          <tool.Icon size={21} color={tint} />
+          {on && <View style={styles.on} />}
+        </View>
+        <Text numberOfLines={1} style={[styles.toolLabel, open && styles.toolLabelOpen, { color: tint }]}>
+          {tool.label}
+        </Text>
       </View>
-      <Text numberOfLines={1} style={[styles.toolLabel, open && styles.toolLabelOpen, { color: tint }]}>
-        {tool.label}
-      </Text>
     </Pressable>
   );
 }
 
 const EDGE = 6;
 const BACK = 36;
+const TOOL_PAD = 6;
 
 const styles = StyleSheet.create({
   toolbar: { height: 62, paddingHorizontal: EDGE, flexDirection: 'row', alignItems: 'center' },
   back: { width: BACK, height: 50, alignItems: 'center', justifyContent: 'center' },
   divider: { width: 1, height: 28, backgroundColor: '#ffffff1f' },
   scroll: { flex: 1 },
-  tool: { height: 50, borderRadius: 22, paddingHorizontal: 6, alignItems: 'center', justifyContent: 'center', gap: 4 },
+  tool: { height: 50, borderRadius: 22, paddingHorizontal: TOOL_PAD, alignItems: 'center', justifyContent: 'center' },
+  toolContent: { alignItems: 'center', gap: 4 },
   toolOpen: { backgroundColor: '#2997ff24' },
   on: { position: 'absolute', top: -2, right: -5, width: 7, height: 7, borderRadius: 3.5, backgroundColor: color.accent },
   toolLabel: { fontFamily: font.medium, fontSize: 11 },

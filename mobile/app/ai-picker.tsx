@@ -1,14 +1,15 @@
 import { useRouter } from 'expo-router';
-import { ChevronDown, Circle, CircleCheck, Sparkles, type LucideIcon } from 'lucide-react-native';
-import { useEffect, useState } from 'react';
+import { ChevronDown, Circle, CircleCheck } from 'lucide-react-native';
+import { useEffect, useState, type ReactNode } from 'react';
 import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { showActionSheet } from '../src/ActionSheet';
+import { ChatGptMark, ClaudeMark } from '../src/components/AiMarks';
 import { CLAUDE_DEFAULT, isClaude, loadModels, loadStatus, modelName, planReady, signIn, signOut, useAi } from '../src/ai';
 import { message } from '../src/engine';
 import { setSettings, useOnline, useSettings } from '../src/settings';
-import { color, font } from '../src/theme';
+import { color, font, liquidGlass } from '../src/theme';
 import { SheetHeader } from '../src/ui';
 
 export default function AiPicker() {
@@ -75,7 +76,7 @@ export default function AiPicker() {
         : 'Sign in when you are online';
 
   return (
-    <View style={[styles.sheet, { paddingBottom: insets.bottom + 16 }]}>
+    <View style={{ paddingBottom: liquidGlass ? 0 : insets.bottom + 16 }}>
       <View style={[styles.backdrop, { bottom: -insets.bottom }]} />
       <SheetHeader title="Who edits for you" grabber={false} onClose={() => router.back()} />
       <View style={styles.content}>
@@ -85,6 +86,7 @@ export default function AiPicker() {
         </Text>
         <Option
           title="Claude"
+          mark={<ClaudeMark />}
           detail={claude?.key ? `Your Anthropic API key ${claude.hint ?? ''}` : 'Add your Anthropic API key'}
           tint="#d97757"
           chosen={onClaude}
@@ -93,6 +95,7 @@ export default function AiPicker() {
         />
         <Option
           title="ChatGPT"
+          mark={<ChatGptMark />}
           detail={chatGptDetail}
           tint="#10a37f"
           chosen={!onClaude && chatGptReady}
@@ -125,7 +128,7 @@ function Option({
   disabled,
   onPress,
   more,
-  Icon = Sparkles,
+  mark,
 }: {
   title: string;
   detail: string;
@@ -134,7 +137,7 @@ function Option({
   disabled?: boolean;
   onPress: () => void;
   more?: { label: string; onPress: () => void };
-  Icon?: LucideIcon;
+  mark: ReactNode;
 }) {
   return (
     <Pressable
@@ -143,9 +146,7 @@ function Option({
       disabled={disabled}
       onPress={onPress}
       style={[styles.option, chosen && styles.optionOn, disabled && styles.dim]}>
-      <View style={[styles.icon, { backgroundColor: tint }]}>
-        <Icon size={18} color="#fff" />
-      </View>
+      <View style={[styles.icon, { backgroundColor: tint }]}>{mark}</View>
       <View style={styles.text}>
         <Text style={styles.optionTitle}>{title}</Text>
         <Text style={styles.optionDetail} numberOfLines={2}>
@@ -163,7 +164,6 @@ function Option({
 }
 
 const styles = StyleSheet.create({
-  sheet: {},
   content: { paddingHorizontal: 16, gap: 12 },
   backdrop: { position: 'absolute', top: 0, left: 0, right: 0, backgroundColor: color.panel },
   body: { color: color.muted, fontFamily: font.regular, fontSize: 13, lineHeight: 18, paddingHorizontal: 4, paddingBottom: 4 },

@@ -6,7 +6,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { forgetClaudeKey, setClaudeKey, useAi } from '../src/ai';
 import { message } from '../src/engine';
 import { useOnline } from '../src/settings';
-import { color, font } from '../src/theme';
+import { color, font, liquidGlass } from '../src/theme';
 import { Button, SheetHeader } from '../src/ui';
 
 const CONSOLE = 'https://platform.claude.com/settings/keys';
@@ -41,7 +41,7 @@ export default function ClaudeKey() {
     ]);
 
   return (
-    <View style={[styles.sheet, { paddingBottom: insets.bottom + 16 }]}>
+    <View style={{ paddingBottom: liquidGlass ? 0 : insets.bottom + 16 }}>
       <View style={[styles.backdrop, { bottom: -insets.bottom }]} />
       <SheetHeader title="Claude" grabber={false} onClose={() => router.back()} />
       <View style={styles.content}>
@@ -97,7 +97,6 @@ export default function ClaudeKey() {
 }
 
 const styles = StyleSheet.create({
-  sheet: {},
   content: { paddingHorizontal: 16, gap: 12 },
   backdrop: { position: 'absolute', top: 0, left: 0, right: 0, backgroundColor: color.panel },
   body: { color: color.muted, fontFamily: font.regular, fontSize: 13, lineHeight: 18, paddingHorizontal: 4, paddingBottom: 4 },

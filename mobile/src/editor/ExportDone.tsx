@@ -198,6 +198,7 @@ export function ExportDone({ result, title, cover, recap, onBack, onKeepEditing 
       {card && done && tab === 'cover' && (
         <View style={[styles.card, card]}>
           <Image resizeMode="cover" source={{ uri: `file://${done.path}` }} style={styles.cardInside} />
+          <View pointerEvents="none" style={styles.cardRim} />
         </View>
       )}
       {card && done && tab !== 'cover' && (
@@ -314,6 +315,7 @@ function Player({ path, durationUs, size }: { path: string; durationUs?: number;
           </View>
         )}
       </Pressable>
+      <View pointerEvents="none" style={styles.cardRim} />
       {!isPlaying && (
         <View pointerEvents="box-none" style={styles.center}>
           <GlassButton Icon={Play} label="Play" size={56} iconSize={24} onPress={() => player.play()} />
@@ -331,8 +333,19 @@ const styles = StyleSheet.create({
   hero: { flex: 1, paddingTop: 4, alignItems: 'center', justifyContent: 'center' },
   card: { borderRadius: 26, backgroundColor: color.raised, boxShadow: '0px 16px 40px #00000099' },
   cardInside: { ...StyleSheet.absoluteFill, borderRadius: 26, overflow: 'hidden' },
+  cardRim: { ...StyleSheet.absoluteFill, borderRadius: 26, borderWidth: 1, borderColor: '#ffffff1a' },
   center: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center' },
-  pill: { position: 'absolute', left: 12, bottom: 12, borderRadius: 8, paddingVertical: 3, paddingHorizontal: 8, backgroundColor: '#000000a0' },
+  pill: {
+    position: 'absolute',
+    left: 12,
+    bottom: 12,
+    borderRadius: 8,
+    paddingVertical: 2,
+    paddingHorizontal: 7,
+    borderWidth: 1,
+    borderColor: '#ffffff1f',
+    backgroundColor: '#000000a0',
+  },
   pillLabel: { color: '#fff', fontFamily: font.semibold, fontSize: 12, fontVariant: ['tabular-nums'] },
   progress: { position: 'absolute', left: 0, right: 0, bottom: 0, height: 3, backgroundColor: '#ffffff40' },
   progressFill: { height: 3, backgroundColor: '#fff' },

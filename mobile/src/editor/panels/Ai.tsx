@@ -142,6 +142,7 @@ export function AiPanel({ about = 'project', onClose, header }: { about?: AiAbou
 
   const height = keyboard ? Math.min(fullHeight, window.height - keyboard - insets.top - 24) : fullHeight;
   const fit = !header && about === 'project' && quiet({ items, turn });
+  const fadeFrom = header || !liquidGlass ? color.panel : SHEET_FILL;
 
   const submit = () => {
     const text = draft.trim();
@@ -167,7 +168,7 @@ export function AiPanel({ about = 'project', onClose, header }: { about?: AiAbou
               hitSlop={8}
               onPress={() => router.push('/ai-picker')}
               style={[styles.picker, !online && styles.dim]}>
-              <Text style={styles.pickerLabel}>{ready ? providerName(model) : 'Set up'}</Text>
+              <Text style={styles.pickerLabel}>{providerName(model)}</Text>
               <ChevronDown size={16} color={color.muted} />
             </Pressable>
           </View>
@@ -180,36 +181,39 @@ export function AiPanel({ about = 'project', onClose, header }: { about?: AiAbou
         </View>
       )}
       <View style={[!fit && styles.flex, !online && styles.dim]} pointerEvents={online ? 'auto' : 'none'}>
-        <ScrollView
-          ref={thread}
-          style={fit ? styles.fitted : styles.flex}
-          contentContainerStyle={[styles.thread, !!header && styles.columnThread]}
-          keyboardShouldPersistTaps="handled"
-          onContentSizeChange={() => thread.current?.scrollToEnd({ animated: true })}>
-          {!ready && status && (
-            <View style={styles.signIn}>
-              <Text style={styles.agentText}>
-                {status.state === 'signedIn' && !status.plan
-                  ? "ChatGPT hasn't allowed Nuzky to use your plan yet. Sign in again and allow it, or edit with Claude."
-                  : status.state === 'signedOut' && status.notice === 'ended'
-                    ? 'Your ChatGPT sign-in ended. Sign in again, or edit with Claude.'
-                    : about === 'style'
-                      ? 'Talk your style through with AI. It changes how it edits every video.'
-                      : 'Tell AI what to change in your own words. It edits this video with Claude or ChatGPT.'}
-              </Text>
-              <Button kind="white" Icon={Sparkles} label="Set up AI" onPress={() => router.push('/ai-picker')} />
-            </View>
-          )}
-          {ready && modelsError && !models && (
-            <View style={styles.signIn}>
-              <Text style={styles.errorText}>{modelsError}</Text>
-              <Button kind="raised" label="Try again" onPress={loadModels} />
-            </View>
-          )}
-          {items.map((item, i) => (
-            <Item key={i} item={item} about={about} onRetry={setDraft} />
-          ))}
-        </ScrollView>
+        <View style={fit ? undefined : styles.flex}>
+          <ScrollView
+            ref={thread}
+            style={fit ? styles.fitted : styles.flex}
+            contentContainerStyle={[styles.thread, !!header && styles.columnThread]}
+            keyboardShouldPersistTaps="handled"
+            onContentSizeChange={() => thread.current?.scrollToEnd({ animated: true })}>
+            {!ready && status && (
+              <View style={styles.signIn}>
+                <Text style={styles.agentText}>
+                  {status.state === 'signedIn' && !status.plan
+                    ? "ChatGPT hasn't allowed Nuzky to use your plan yet. Sign in again and allow it, or edit with Claude."
+                    : status.state === 'signedOut' && status.notice === 'ended'
+                      ? 'Your ChatGPT sign-in ended. Sign in again, or edit with Claude.'
+                      : about === 'style'
+                        ? 'Talk your style through with AI. It changes how it edits every video.'
+                        : 'Tell AI what to change in your own words. It edits this video with Claude or ChatGPT.'}
+                </Text>
+                <Button Icon={Sparkles} label="Set up AI" onPress={() => router.push('/ai-picker')} />
+              </View>
+            )}
+            {ready && modelsError && !models && (
+              <View style={styles.signIn}>
+                <Text style={styles.errorText}>{modelsError}</Text>
+                <Button kind="raised" label="Try again" onPress={loadModels} />
+              </View>
+            )}
+            {items.map((item, i) => (
+              <Item key={i} item={item} about={about} onRetry={setDraft} />
+            ))}
+          </ScrollView>
+          <View pointerEvents="none" style={[styles.fade, { backgroundImage: `linear-gradient(to bottom, ${fadeFrom}, ${fadeFrom}00)` }]} />
+        </View>
         {ready && !turn && !items.length && about === 'project' && (
           <ScrollView
             horizontal={!header}
@@ -228,12 +232,11 @@ export function AiPanel({ about = 'project', onClose, header }: { about?: AiAbou
           style={[styles.composerWrap, { paddingBottom: header ? keyboard + 14 : keyboard ? 10 : liquidGlass ? 16 : insets.bottom + 8 }]}>
           {turn ? (
             <EditingBar job={job} editing={editing} />
-          ) : (
-            <View style={[styles.composer, !ready && styles.dim]}>
+          ) : ready ? (
+            <View style={styles.composer}>
               <TextInput
                 value={draft}
                 onChangeText={setDraft}
-                editable={ready}
                 multiline
                 placeholder="Tell AI what to change…"
                 placeholderTextColor={color.muted}
@@ -248,7 +251,7 @@ export function AiPanel({ about = 'project', onClose, header }: { about?: AiAbou
                 <ArrowUp size={18} color="#fff" />
               </Pressable>
             </View>
-          )}
+          ) : null}
         </View>
       </View>
     </View>
@@ -495,7 +498,9 @@ function StepRow({ step, last }: { step: Step; last: boolean }) {
 }
 
 const CLOSE_PT = 80;
+const FADE = 12;
 const SHEET_TINT = '#1c1c20e6';
+const SHEET_FILL = '#131316';
 const SHEET_SHADOW = '0px -6px 30px #00000099';
 
 const styles = StyleSheet.create({
@@ -517,7 +522,7 @@ const styles = StyleSheet.create({
   pressed: { filter: [{ brightness: 0.9 }] },
   grabberRow: { alignItems: 'center', paddingTop: 8, paddingBottom: 10 },
   grabber: { width: 36, height: 5, borderRadius: 3, backgroundColor: '#ffffff40' },
-  head: { flexDirection: 'row', alignItems: 'center', minHeight: 30, paddingLeft: 20, paddingRight: 16, marginBottom: 10 },
+  head: { flexDirection: 'row', alignItems: 'center', minHeight: 30, paddingLeft: 20, paddingRight: 16 },
   picker: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   pickerLabel: { color: color.fg, fontFamily: font.semibold, fontSize: 17 },
   offline: {
@@ -531,10 +536,11 @@ const styles = StyleSheet.create({
     marginBottom: 10,
   },
   offlineText: { flex: 1, color: color.muted, fontFamily: font.regular, fontSize: 13, lineHeight: 18 },
-  thread: { gap: 10, paddingHorizontal: 16, paddingBottom: 10 },
+  thread: { gap: 10, paddingTop: FADE, paddingHorizontal: 16, paddingBottom: 10 },
+  fade: { position: 'absolute', top: 0, left: 0, right: 0, height: FADE },
   columnThread: { paddingHorizontal: 14 },
   columnInput: { fontSize: 13 },
-  signIn: { gap: 12 },
+  signIn: { gap: 12, paddingHorizontal: 4 },
   userRow: { flexDirection: 'row', justifyContent: 'flex-end' },
   bubble: {
     maxWidth: '78%',

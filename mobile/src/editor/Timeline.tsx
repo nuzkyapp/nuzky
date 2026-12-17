@@ -56,6 +56,8 @@ const TOP_PAD = 10;
 const RULER = 25;
 const MISSING_FILL = '#3a1513';
 const HANDLE = 10;
+const GHOST = 28;
+const GHOST_LABEL_BOTTOM = 22;
 const HEIGHT: Record<ClipKind, number> = { caption: 22, text: 24, overlay: 30, video: 56, audio: 30 };
 const COMPACT: Record<ClipKind, number> = { caption: 20, text: 20, overlay: 24, video: 44, audio: 20 };
 const FILL: Record<ClipKind, string> = {
@@ -107,6 +109,8 @@ type Move = {
 };
 
 const useMove = create<{ move: Move | null }>(() => ({ move: null }));
+
+const useLanesShown = create<{ bottom: number }>(() => ({ bottom: Infinity }));
 
 export function Timeline({ project, thumbs, bottomInset, compact, missing, onMissing, onSeek, onScrubbing }: Props) {
   const width = useEditorWidth();
@@ -286,6 +290,11 @@ export function Timeline({ project, thumbs, bottomInset, compact, missing, onMis
   };
   const placeNow = useEffectEvent(place);
   useEffect(() => placeNow(), [selection?.trackId, selection?.clipId, bottomInset, captionsPanel]);
+  const showLanes = () => {
+    if (!compact && visible.current) useLanesShown.setState({ bottom: scrolled.current + room() });
+  };
+  const showLanesNow = useEffectEvent(showLanes);
+  useEffect(() => showLanesNow(), [bottomInset]);
 
   const scrub = (offset: number) => onSeek(Math.round((Math.max(0, offset) / PX_PER_SECOND) * 1e6));
 
@@ -296,11 +305,15 @@ export function Timeline({ project, thumbs, bottomInset, compact, missing, onMis
       onLayout={(e) => {
         visible.current = e.nativeEvent.layout.height;
         place();
+        showLanes();
       }}>
       <ScrollView
         ref={lanes}
         scrollEventThrottle={32}
-        onScroll={(e) => (scrolled.current = e.nativeEvent.contentOffset.y)}
+        onScroll={(e) => {
+          scrolled.current = e.nativeEvent.contentOffset.y;
+          showLanes();
+        }}
         scrollEnabled={!trimming && !moving}
         alwaysBounceVertical={false}
         showsVerticalScrollIndicator={false}
@@ -1013,15 +1026,17 @@ function ClipIcon({ kind, project, clip }: { kind: ClipKind; project: Project; c
 
 function Ghost({ x, durationUs, label, onPress }: { x: (us: number) => number; durationUs: number; label: string; onPress: () => void }) {
   const scrolled = useEngine((s) => Math.round((s.transport.tUs / 1e6) * PX_PER_SECOND));
+  const [top, setTop] = useState<number | null>(null);
+  const clear = useLanesShown((s) => top !== null && top + GHOST_LABEL_BOTTOM <= s.bottom);
   const start = x(0) - 1;
   return (
-    <View style={[styles.lane, { height: 28 }]}>
+    <View style={[styles.lane, { height: GHOST }]} onLayout={(e) => setTop(e.nativeEvent.layout.y)}>
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={label}
         onPress={onPress}
         style={[styles.ghost, { left: start, width: Math.max(x(durationUs) - start, 160) }]}>
-        <View style={[styles.ghostLabel, { left: Math.max(8, scrolled + 8 - start) }]}>
+        <View style={[styles.ghostLabel, { left: Math.max(8, scrolled + 8 - start) }, !clear && styles.hidden]}>
           <Plus size={12} color={color.muted} />
           <Text style={styles.ghostText}>{label}</Text>
         </View>
@@ -1170,6 +1185,7 @@ const styles = StyleSheet.create({
   },
   ghostLabel: { position: 'absolute', top: 0, bottom: 0, flexDirection: 'row', alignItems: 'center', gap: 4 },
   ghostText: { color: color.muted, fontFamily: font.medium, fontSize: 11 },
+  hidden: { opacity: 0 },
   playhead: { position: 'absolute', top: 19, width: 2, backgroundColor: '#ffffff', boxShadow: '0px 0px 3px #00000099' },
   playheadCompact: { top: 4 },
   grip: { position: 'absolute', top: 15, width: 12, height: 8, borderRadius: 3, backgroundColor: '#ffffff' },

@@ -93,14 +93,16 @@ export function ReelsPick({ bottom, onBack }: { bottom: number; onBack?: () => v
   const percent = transcribing?.progress ?? 0;
   return (
     <SafeAreaView edges={['top']} style={styles.screen}>
-      {onBack ? (
-        <NavBar left={<GlassButton Icon={ChevronLeft} label="Back" onPress={onBack} />} title="Reels from a video" />
-      ) : (
-        <View style={styles.titleRow}>
-          <ScreenTitle large>Reels</ScreenTitle>
-        </View>
-      )}
-      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+      {onBack && <NavBar left={<GlassButton Icon={ChevronLeft} label="Back" onPress={onBack} />} title="Reels from a video" />}
+      <ScrollView
+        contentInsetAdjustmentBehavior="never"
+        contentContainerStyle={[styles.content, onBack && styles.underBar]}
+        keyboardShouldPersistTaps="handled">
+        {!onBack && (
+          <View style={styles.titleRow}>
+            <ScreenTitle large>Reels</ScreenTitle>
+          </View>
+        )}
         <View style={styles.block}>
           <Pressable
             accessibilityRole="button"
@@ -223,7 +225,7 @@ export function ReelsPick({ bottom, onBack }: { bottom: number; onBack?: () => v
         {status && !ready ? (
           <>
             <Text style={styles.signInText}>AI finds the moments, with Claude or ChatGPT.</Text>
-            <Button kind="white" Icon={Sparkles} label="Set up AI" disabled={!online} onPress={() => router.push('/ai-picker')} />
+            <Button Icon={Sparkles} label="Set up AI" disabled={!online} onPress={() => router.push('/ai-picker')} />
           </>
         ) : (
           <Button
@@ -241,8 +243,9 @@ export function ReelsPick({ bottom, onBack }: { bottom: number; onBack?: () => v
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: color.bg },
   flex: { flex: 1 },
-  titleRow: { minHeight: 44, justifyContent: 'center', paddingTop: 4, paddingHorizontal: 20 },
-  content: { gap: 16, paddingTop: 16, paddingHorizontal: 16, paddingBottom: 12 },
+  titleRow: { minHeight: 44, justifyContent: 'center' },
+  content: { gap: 16, paddingTop: 4, paddingHorizontal: 20, paddingBottom: 20 },
+  underBar: { paddingTop: 16 },
   block: { gap: 12 },
   thumb: { height: 160, borderRadius: 20, overflow: 'hidden', backgroundColor: color.panel, justifyContent: 'flex-end', padding: 10 },
   center: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, alignItems: 'center', justifyContent: 'center', gap: 8 },
@@ -260,7 +263,7 @@ const styles = StyleSheet.create({
     borderColor: color.rim,
   },
   pillLabel: { color: '#fff', fontFamily: font.semibold, fontSize: 12, fontVariant: ['tabular-nums'] },
-  meta: { gap: 2, paddingHorizontal: 4 },
+  meta: { gap: 2 },
   sourceTitle: { color: color.fg, fontFamily: font.semibold, fontSize: 15 },
   sourceInfo: { color: color.muted, fontFamily: font.regular, fontSize: 13, fontVariant: ['tabular-nums'] },
   job: { backgroundColor: color.panel, borderRadius: 20, paddingVertical: 14, paddingHorizontal: 16, gap: 10 },
@@ -280,9 +283,9 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
   },
   topicInput: { flex: 1, color: color.fg, fontFamily: font.regular, fontSize: 15 },
-  footer: { paddingTop: 8, paddingHorizontal: 16, gap: 12 },
+  footer: { paddingTop: 12, paddingHorizontal: 20, gap: 10, backgroundColor: color.bg, borderTopWidth: 1, borderColor: color.hairline },
   half: { opacity: 0.5 },
   offline: { flexDirection: 'row', gap: 12, alignItems: 'center', backgroundColor: color.well, borderRadius: 14, padding: 12 },
   offlineText: { flex: 1, color: color.muted, fontFamily: font.regular, fontSize: 13, lineHeight: 18 },
-  signInText: { color: color.fg, fontFamily: font.regular, fontSize: 14, lineHeight: 20, paddingHorizontal: 4 },
+  signInText: { color: color.fg, fontFamily: font.regular, fontSize: 14, lineHeight: 20 },
 });

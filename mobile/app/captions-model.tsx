@@ -87,7 +87,7 @@ export default function CaptionsModel() {
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: color.bg },
-  content: { paddingTop: 8, paddingHorizontal: 16, gap: 20 },
+  content: { paddingTop: 8, paddingHorizontal: 20, gap: 20 },
   choice: { minHeight: 60, flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 16, paddingVertical: 8 },
   radio: {
     width: 22,
