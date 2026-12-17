@@ -127,7 +127,8 @@ export function DisabledHint() {
     if (!el || !text || !keyboard.current) return setHint(null);
     const r = el.getBoundingClientRect();
     const above = r.bottom + 40 > window.innerHeight;
-    setHint({ text, x: Math.max(138, Math.min(window.innerWidth - 138, r.left + r.width / 2)), y: above ? r.top - 6 : r.bottom + 6, above });
+    const half = text === AI_EDITING ? 155 : 138;
+    setHint({ text, x: Math.max(half, Math.min(window.innerWidth - half, r.left + r.width / 2)), y: above ? r.top - 6 : r.bottom + 6, above });
   };
   // A run that starts or ends locks or unlocks the focused control, so its hint follows.
   const locked = useAiLocked();
@@ -167,9 +168,12 @@ export function DisabledHint() {
   return (
     <div
       aria-hidden
-      className={`overlay pointer-events-none fixed z-[130] max-w-[260px] -translate-x-1/2 rounded-lg px-2.5 py-1.5 text-[12px] text-fg ${hint.above ? "-translate-y-full" : ""}`}
+      className={`overlay pointer-events-none fixed z-[130] -translate-x-1/2 text-fg ${hint.above ? "-translate-y-full" : ""} ${
+        hint.text === AI_EDITING ? "flex max-w-[340px] items-center gap-2.5 rounded-xl px-3 py-[9px] text-[13px] leading-4 font-medium" : "max-w-[260px] rounded-lg px-2.5 py-1.5 text-[12px]"
+      }`}
       style={{ left: hint.x, top: hint.y }}
     >
+      {hint.text === AI_EDITING && <Lock size={14} className="shrink-0 text-muted" />}
       {hint.text}
     </div>
   );
