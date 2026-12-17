@@ -46,7 +46,7 @@ function PersonSwitch({ label, checked, onChange }: { label: string; checked: bo
       {download ? (
         <Button
           pill
-          className="h-6 shrink-0 gap-1 px-2.5 text-[12px]"
+          className="h-6 shrink-0 gap-1 px-2 text-[12px]"
           title={`${label} needs the cover models, downloaded once`}
           onClick={() => {
             onChange(true);
