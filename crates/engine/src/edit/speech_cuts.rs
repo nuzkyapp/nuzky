@@ -136,8 +136,25 @@ impl Project {
     /// that played it beside the cut. None when neither plays any longer or they lie apart; at the start of a timeline
     /// left without any media.
     pub fn locate_speech_cut(&self, cut: &SpeechCut) -> Option<i64> {
-        let ends = cut.before.as_ref().map_or_else(Vec::new, |e| self.moments(e, true));
-        let starts = cut.after.as_ref().map_or_else(Vec::new, |e| self.moments(e, false));
+        // A clip another cut names as playing the same moment beside it plays that cut's copy of the take.
+        let claimed = |edge: &CutEdge, end: bool| -> Vec<&str> {
+            self.speech_cuts
+                .iter()
+                .filter(|other| other.id != cut.id)
+                .filter_map(|other| if end { other.before.as_ref() } else { other.after.as_ref() })
+                .filter(|e| {
+                    e.asset_id == edge.asset_id && (e.source_us - edge.source_us).abs() as f64 <= SAME_MOMENT_US
+                })
+                .filter_map(|e| e.clip_id.as_deref())
+                .filter(|id| edge.clip_id.as_deref() != Some(*id))
+                .collect()
+        };
+        let found = |edge: &Option<CutEdge>, end: bool| -> Vec<Moment> {
+            let Some(edge) = edge else { return Vec::new() };
+            let taken = claimed(edge, end);
+            self.moments(edge, end).into_iter().filter(|m| !taken.contains(&m.clip.as_str())).collect()
+        };
+        let (ends, starts) = (found(&cut.before, true), found(&cut.after, false));
         let sure = |found: &[Moment], edge: &Option<CutEdge>| {
             let own = edge.as_ref().and_then(|e| e.clip_id.as_ref());
             found
@@ -151,8 +168,13 @@ impl Project {
             (Some(t), None) | (None, Some(t)) => Some(t),
             (None, None) => {
                 let both: Vec<i64> = ends.iter().map(|m| m.at).filter(|t| starts.iter().any(|m| m.at == *t)).collect();
-                let empty =
-                    !self.tracks.iter().flat_map(|t| &t.clips).any(|c| matches!(c.content, ClipContent::Media { .. }));
+                // The cut took the last media of the tracks it cut; what it left in place, such as music, plays on.
+                let empty = !self
+                    .tracks
+                    .iter()
+                    .filter(|t| !cut.kept.contains(&t.id))
+                    .flat_map(|t| &t.clips)
+                    .any(|c| matches!(c.content, ClipContent::Media { .. }));
                 match both.as_slice() {
                     [t] => Some(*t),
                     [] if empty => Some(0),
@@ -229,6 +251,15 @@ impl Project {
                 self.open_track(ti, at, length);
             }
         }
+        // The piece a cut left after it is part of the clip the cut went through, also after later cuts.
+        let mut parents: HashMap<String, String> = HashMap::new();
+        for taken in self.speech_cuts.iter().chain([cut]).flat_map(|c| &c.tracks) {
+            for (piece, join) in taken.track.clips.iter().zip(&taken.joins) {
+                if let Some(join) = join {
+                    parents.insert(join.clone(), piece.id.clone());
+                }
+            }
+        }
         for taken in &cut.tracks {
             let Some(ti) = self.track_index(&taken.track.id) else { continue };
             // Which clip each piece put back went into, and the clip it was part of.
@@ -238,7 +269,7 @@ impl Project {
                 placed.start_us += at - taken.lead_us;
                 // What lies there since keeps its place; the clip comes back into the room around it.
                 let span = (placed.start_us, placed.end_us());
-                let (mut start, mut end) = span;
+                let (mut start, mut end) = (span.0.max(0), span.1);
                 for c in self.tracks[ti].clips.iter().filter(|c| c.start_us < span.1 && span.0 < c.end_us()) {
                     if c.start_us <= at { start = start.max(c.end_us()) } else { end = end.min(c.start_us) }
                 }
@@ -253,7 +284,7 @@ impl Project {
                 let clips = &mut self.tracks[ti].clips;
                 clips.push(placed);
                 clips.sort_by_key(|c| c.start_us);
-                let at = join_around(clips, &id, &original, join.as_deref(), &from);
+                let at = join_around(clips, &id, &original, join.as_deref(), &from, &parents);
                 // Joined to a piece that came back with the clip's own id, it takes that id again.
                 if clips[at].id != original && !self.tracks.iter().flat_map(|t| &t.clips).any(|c| c.id == original) {
                     self.tracks[ti].clips[at].id = original.clone();
@@ -385,9 +416,10 @@ fn joinable(a: &Clip, b: &Clip) -> bool {
     let faded = |c: &Clip, out: bool| matches!(c.content, ClipContent::Media { fade_in_us, fade_out_us, .. } if (if out { fade_out_us } else { fade_in_us }) > 0);
     let keyframes: Vec<_> =
         a.keyframes.iter().map(|k| crate::model::Keyframe { t_us: k.t_us - a.duration_us, ..*k }).collect();
+    // A title the cut shortened keeps its entrance and exit on what was left, which joining puts back in place.
     if a.end_us() != b.start_us
-        || a.anim_out.is_some()
-        || b.anim_in.is_some()
+        || (a.anim_out.is_some() && a.anim_out != b.anim_out)
+        || (b.anim_in.is_some() && b.anim_in != a.anim_in)
         || b.transition_in.is_some()
         || faded(a, true)
         || faded(b, false)
@@ -444,51 +476,54 @@ fn join(a: &mut Clip, b: Clip) {
     a.duration_us += b.duration_us;
 }
 
-/// Joins the clip `id`, put back from the clip `original`, to the piece of it before and to `right`, the piece after,
-/// or to the clip itself where another cut brought it back. A part of another clip this cut put back (`from`) stays
-/// apart, so a split inside the cut stays where it was. Returns where the joined clip is.
+/// Joins the clip `id`, put back from the clip `original`, to what is beside it. It takes the settings of a piece of
+/// its own clip (`right` is the piece the cut left after it, `parents` names the clip each piece a cut left came
+/// from, `from` the clip each part this cut put back came from) and joins any neighbour it plays on from unchanged;
+/// a part of another clip this cut put back stays apart, so a split inside the cut stays where it was. Returns where
+/// the joined clip is.
 fn join_around(
     clips: &mut Vec<Clip>,
     id: &str,
     original: &str,
     right: Option<&str>,
     from: &HashMap<String, String>,
+    parents: &HashMap<String, String>,
 ) -> usize {
     let mut at = clips.iter().position(|c| c.id == id).expect("the clip just put back");
-    let lineage = |c: &Clip, placed: &Clip, before: bool| match from.get(&c.id) {
-        Some(other) => {
-            other == original
-                && (!matches!(c.content, ClipContent::Media { .. })
-                    || if before { continues(c, placed) } else { continues(placed, c) })
-        }
-        None if matches!(c.content, ClipContent::Media { .. }) => {
-            if before {
-                continues(c, placed)
-            } else {
-                continues(placed, c)
+    let descends = |c: &str| {
+        let mut c = c;
+        for _ in 0..=parents.len() {
+            if c == original {
+                return true;
+            }
+            match parents.get(c) {
+                Some(parent) => c = parent,
+                None => return false,
             }
         }
-        None => c.id == original || (!before && Some(c.id.as_str()) == right),
+        false
     };
-    let left =
-        at.checked_sub(1).filter(|&l| clips[l].end_us() == clips[at].start_us && lineage(&clips[l], &clips[at], true));
-    let next = (at + 1 < clips.len()
-        && clips[at + 1].start_us == clips[at].end_us()
-        && lineage(&clips[at + 1], &clips[at], false))
-    .then_some(at + 1);
-    if let Some(l) = left {
-        let from = clips[l].clone();
-        adopt(&from, &mut clips[at]);
-        if joinable(&clips[l], &clips[at]) {
-            let placed = clips.remove(at);
-            join(&mut clips[l], placed);
-            at = l;
-        }
-    } else if let Some(n) = next {
-        let from = clips[n].clone();
-        adopt(&from, &mut clips[at]);
+    let own = |c: &Clip, before: bool| match from.get(&c.id) {
+        Some(other) => other == original,
+        None => descends(&c.id) || (!before && Some(c.id.as_str()) == right),
+    };
+    let apart = |c: &Clip| from.get(&c.id).is_some_and(|other| other != original);
+    let media = |c: &Clip| matches!(c.content, ClipContent::Media { .. });
+    // Text joins only its own clip; sound and picture also what plays on from it with the same settings.
+    let may_join = |c: &Clip, before: bool| !apart(c) && (media(c) || own(c, before));
+    let left = at.checked_sub(1).filter(|&l| clips[l].end_us() == clips[at].start_us);
+    let next = (at + 1 < clips.len() && clips[at + 1].start_us == clips[at].end_us()).then_some(at + 1);
+    if let Some(n) = left.filter(|&l| own(&clips[l], true)).or(next.filter(|&n| own(&clips[n], false))) {
+        let source = clips[n].clone();
+        adopt(&source, &mut clips[at]);
     }
-    if next.is_some() && at + 1 < clips.len() && joinable(&clips[at], &clips[at + 1]) {
+    if let Some(l) = left.filter(|&l| may_join(&clips[l], true) && joinable(&clips[l], &clips[at])) {
+        let placed = clips.remove(at);
+        join(&mut clips[l], placed);
+        at = l;
+    }
+    if next.is_some() && at + 1 < clips.len() && may_join(&clips[at + 1], false) && joinable(&clips[at], &clips[at + 1])
+    {
         let after = clips.remove(at + 1);
         join(&mut clips[at], after);
     }
@@ -705,6 +740,54 @@ mod tests {
         };
         assert_eq!(texts(&p, "Long title"), texts(&before, "Long title"), "the title is whole again");
         assert_eq!(texts(&p, "later"), [(8_800_000, 9_300_000)], "captions made since moved with the picture");
+    }
+
+    /// A cut that starts at a split keeps the split and each side's settings; one whose title reached before what was
+    /// later trimmed from the start comes back from 0; one that emptied the timeline but for music comes back at 0.
+    #[test]
+    fn a_cut_at_a_split_at_the_start_or_alone_still_fits() {
+        let edit = |p: &mut Project, json: serde_json::Value| p.apply(serde_json::from_value(json).unwrap()).unwrap();
+        let (mut p, music) = talk();
+        let main = p.tracks[0].clips[0].id.clone();
+        edit(&mut p, serde_json::json!({"type": "splitClip", "clipId": main, "atUs": 5_000_000}));
+        let second = p.tracks[0].clips[1].id.clone();
+        edit(&mut p, serde_json::json!({"type": "updateClip", "clipId": second, "volume": 0.5}));
+        let id = cut(&mut p, &music, 5000, 6000, CutKind::Pause);
+        restore(&mut p, &[&id]).unwrap();
+        let volumes: Vec<_> = p.tracks[0]
+            .clips
+            .iter()
+            .map(|c| match &c.content {
+                ClipContent::Media { volume, .. } => (c.start_us, *volume),
+                _ => unreachable!(),
+            })
+            .collect();
+        assert_eq!(volumes, [(0, 1.0), (5_000_000, 0.5)]);
+
+        // The title [1.2, 4.2) keeps its longer side after a cut at 1.5-1.8; 1.3 s trimmed from the start later.
+        let (mut p, music) = talk();
+        let id = cut(&mut p, &music, 1500, 1800, CutKind::Manual);
+        let main = p.tracks[0].clips[0].clone();
+        edit(
+            &mut p,
+            serde_json::json!({"type": "trimClip", "clipId": main.id, "startUs": 0,
+            "durationUs": main.duration_us - 1_300_000, "sourceInUs": 1_300_000}),
+        );
+        restore(&mut p, &[&id]).unwrap();
+        assert!(p.tracks.iter().flat_map(|t| &t.clips).all(|c| c.start_us >= 0));
+
+        let mut p = Project::new("alone");
+        p.apply(EditCmd::AddAssets { assets: vec![asset("v", AssetKind::Video, 4), asset("m", AssetKind::Audio, 20)] })
+            .unwrap();
+        p.apply(EditCmd::AddClip { asset_id: "v".into(), start_us: None, track_id: None }).unwrap();
+        p.apply(EditCmd::AddClip { asset_id: "m".into(), start_us: Some(0), track_id: None }).unwrap();
+        let music = p.tracks.iter().find(|t| t.kind == TrackKind::Audio).unwrap().id.clone();
+        let before = p.clone();
+        let id = cut(&mut p, &music, 0, 4000, CutKind::Manual);
+        assert!(p.tracks[0].clips.is_empty());
+        assert_eq!(p.locate_speech_cut(&p.speech_cuts[0]), Some(0));
+        restore(&mut p, &[&id]).unwrap();
+        assert_eq!(p, before);
     }
 
     /// The same pause cut in two copies of a take comes back in the copy it was cut from.
