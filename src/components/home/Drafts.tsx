@@ -90,7 +90,7 @@ export function DraftsSection({ title, page = false, className = "" }: { title?:
           )}
         </div>
       )}
-      <div ref={grid} role="group" aria-label="CapCut drafts, newest first" onKeyDown={onKey} className={`grid gap-5 ${page ? "grid-cols-[repeat(auto-fill,minmax(240px,1fr))] [@media(max-height:720px)]:grid-cols-[repeat(auto-fill,minmax(150px,196px))]" : "grid-cols-[repeat(auto-fill,minmax(160px,1fr))]"}`}>
+      <div ref={grid} role="group" aria-label="CapCut drafts, newest first" onKeyDown={onKey} className={`grid gap-5 ${page ? "grid-cols-[repeat(auto-fill,minmax(240px,1fr))] [@media(max-height:720px)]:grid-cols-[repeat(auto-fill,160px)]" : "grid-cols-[repeat(auto-fill,minmax(160px,1fr))]"}`}>
         {shown.map((d) => (
           <DraftCard
             key={d.path}
