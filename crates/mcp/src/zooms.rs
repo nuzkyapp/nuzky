@@ -29,12 +29,28 @@ pub struct WordZoom {
 
 /// Sentences of the timeline to punch in on, from the stored words and the sound of the files.
 pub fn suggest(project: &Project, derived: &Derived, cache: &Path) -> Result<Vec<nuzky_analysis::Zoom>> {
+    transcribed(derived)?;
+    nuzky_analysis::emphasis(project, &derived.words, &derived.sources, cache)
+}
+
+pub fn suggest_cancellable(
+    project: &Project,
+    derived: &Derived,
+    cache: &Path,
+    cancelled: impl Fn() -> bool,
+    progress: impl FnMut(f32),
+) -> Result<Vec<nuzky_analysis::Zoom>> {
+    transcribed(derived)?;
+    nuzky_analysis::emphasis_cancellable(project, &derived.words, &derived.sources, cache, cancelled, progress)
+}
+
+fn transcribed(derived: &Derived) -> Result<()> {
     ensure!(
         derived.untranscribed.is_empty(),
         "TRANSCRIPT_MISSING: transcribe every heard asset first, untranscribed: {}",
         derived.untranscribed.join(", ")
     );
-    nuzky_analysis::emphasis(project, &derived.words, &derived.sources, cache)
+    Ok(())
 }
 
 /// Timeline ranges of word zooms. Each starts midway into the silence before its first word and
