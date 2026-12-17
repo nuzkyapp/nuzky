@@ -9,12 +9,10 @@ import {
   Check,
   CheckCircle2,
   ChevronDown,
-  Camera,
   ChevronRight,
   CircleStop,
   Clapperboard,
   Copy,
-  Crosshair,
   Download,
   ExternalLink,
   Film,
@@ -22,6 +20,7 @@ import {
   Image as ImageIcon,
   Info,
   Loader2,
+  LocateFixed,
   Plug,
   MessagesSquare,
   MessageSquareText,
@@ -31,6 +30,7 @@ import {
   ScanFace,
   Scissors,
   Sparkles,
+  Square,
   SquarePen,
   Undo2,
   X,
@@ -42,6 +42,7 @@ import {
   detach,
   choose,
   chooseAgent,
+  clipName,
   seesPictures,
   jobText,
   markUndone,
@@ -74,10 +75,11 @@ import { downloadModels, useCover } from "../../lib/cover";
 import { chose } from "../../lib/exit";
 import { openSettings } from "../../lib/settings";
 import { openRecap, undoAction, undoStep, useEditor } from "../../lib/store";
-import { formatLength, formatTime } from "../../lib/time";
+import { formatTime } from "../../lib/time";
 import { whenLabel } from "../../lib/library";
 import { Button, IconButton, LockReason, ProgressBar, SegThumb, Segmented, tabListKeys } from "../ui";
 import { MODEL_QUESTION, answerModelQuestion } from "../ModelQuestionDialog";
+import { AgentMark } from "./AgentMark";
 import { Markdown } from "./Markdown";
 import { IMAGE_EXTENSIONS, VIDEO_EXTENSIONS } from "../panel/assets";
 import { ChatGptLogo } from "../ChatGptLogo";
@@ -223,7 +225,7 @@ export function PlaceMenu({ panel }: { panel: React.RefObject<HTMLElement | null
             const step = e.shiftKey ? 96 : 24;
             moveFloatBy(e.key === "ArrowLeft" ? -step : e.key === "ArrowRight" ? step : 0, e.key === "ArrowUp" ? -step : e.key === "ArrowDown" ? step : 0);
           }}
-          className={`flex h-7 w-6 shrink-0 cursor-grab items-center justify-center rounded-md text-muted transition-colors duration-[120ms] hover:bg-white/[.08] hover:text-fg active:cursor-grabbing ${open ? "bg-white/[.08] text-fg" : ""}`}
+          className={`flex h-7 w-6 shrink-0 cursor-grab items-center justify-center rounded-md text-subtle transition-colors duration-[120ms] hover:bg-white/[.08] hover:text-fg active:cursor-grabbing ${open ? "bg-white/[.08] text-fg" : ""}`}
         >
           <GripVertical size={15} />
         </button>
@@ -287,10 +289,11 @@ function AgentMenu({ tab }: { tab?: { selected: boolean; onSelect: () => void } 
             aria-expanded={open}
             title="Choose the agent"
             onClick={toggle}
-            className={`flex h-7 min-w-0 items-center gap-1 rounded-md px-1.5 text-[13px] font-semibold text-fg hover:bg-white/[.08] ${open ? "bg-white/[.08]" : ""}`}
+            className={`flex h-7 min-w-0 items-center gap-[5px] rounded-md px-1.5 text-[13px] font-semibold text-fg hover:bg-white/[.08] ${open ? "bg-white/[.08]" : ""}`}
           >
+            <AgentMark agent={agent} />
             <span className="truncate">{name}</span>
-            <ChevronDown size={14} className="shrink-0 text-muted" />
+            <ChevronDown size={13} className="shrink-0 text-tertiary" />
           </button>
         )
       }
@@ -418,12 +421,15 @@ export function SharedColumnHeader({ panel }: { panel: React.RefObject<HTMLEleme
       <PlaceMenu panel={panel} />
       <ColumnSwitch demo={demo} />
       <span className="flex-1 cursor-grab self-stretch" onPointerDown={move} />
-      <IconButton label={withKey("Close AI", "aiPanel")} onClick={() => useDock.setState({ open: false })} className="h-7 w-7">
-        <X size={16} />
+      <IconButton label={withKey("Close AI", "aiPanel")} onClick={() => useDock.setState({ open: false })} className="h-7 w-7" quiet>
+        <X size={15} />
       </IconButton>
     </header>
   );
 }
+
+/** A negative amount with a true minus ("−1.40 s"), as the agent's own text has a hyphen. */
+const minus = (text: string) => text.replace(/(^|[\s(])-(?=\d)/g, "$1\u2212");
 
 const STEP_ICON: Record<Step["status"], ReactNode> = {
   running: <Loader2 size={14} className="animate-spin text-accent" />,
@@ -433,7 +439,6 @@ const STEP_ICON: Record<Step["status"], ReactNode> = {
   interrupted: <CircleStop size={14} className="text-muted" />,
 };
 
-const STEP_ROW = "grid min-h-[24px] grid-cols-[18px_auto_minmax(0,1fr)] items-center gap-x-1.5";
 
 function grouped(steps: Step[]): (Step & { times: number })[] {
   const rows: (Step & { times: number })[] = [];
@@ -456,19 +461,21 @@ function Steps({ steps, collapsed }: { steps: Step[]; collapsed: boolean }) {
   const rows = grouped(steps);
   if (!open)
     return (
-      <button type="button" onClick={() => setOpen(true)} className="-ml-1 flex items-center gap-1 self-start rounded-md px-1 py-0.5 text-[12px] text-muted hover:bg-white/[.06] hover:text-fg">
+      <button type="button" onClick={() => setOpen(true)} className="-ml-1 flex items-center gap-1 self-start rounded-md px-1 py-0.5 text-[12px] text-tertiary hover:bg-white/[.06] hover:text-fg">
         <ChevronRight size={14} />
         {rows.length === 1 ? "1 step" : `${rows.length} steps`}
       </button>
     );
   return (
-    <ol className="flex flex-col" aria-label="Steps">
+    <ol className="flex flex-col border-y border-white/[.06] py-1.5" aria-label="Steps">
       {rows.map((s) => (
-        <li key={s.id} className={`${STEP_ROW} text-[12px]`}>
-          {STEP_ICON[s.status]}
-          <span className={s.status === "running" ? "text-fg" : "text-muted"}>{s.title}</span>
-          <span className="tabular truncate text-right text-muted" title={s.detail ?? undefined}>
-            {s.status === "stopped" ? "Stopped" : s.status === "interrupted" ? "Interrupted" : s.times > 1 ? `${s.times} times` : s.detail}
+        <li key={s.id} className="flex h-[26px] items-center gap-2 text-[12px]">
+          <span className="flex w-3.5 shrink-0 justify-center">{STEP_ICON[s.status]}</span>
+          <span className={`min-w-0 shrink truncate ${s.status === "running" ? "font-medium text-fg" : "text-secondary"}`} title={s.title}>
+            {s.title}
+          </span>
+          <span className="tabular ml-auto min-w-0 truncate pl-2 text-right text-tertiary" title={s.detail ?? undefined}>
+            {s.status === "stopped" ? "Stopped" : s.status === "interrupted" ? "Interrupted" : s.times > 1 ? `${s.times} times` : s.detail && minus(s.detail)}
           </span>
         </li>
       ))}
@@ -480,7 +487,7 @@ function Options({ item, past }: { item: Extract<ChatItem, { kind: "options" }>;
   const busy = useAgent((s) => s.status !== "idle");
   return (
     <div className="flex flex-col gap-1.5" role="group" aria-label={item.question ?? "Options"}>
-      {item.question && <p className="leading-[20px] text-fg/90">{item.question}</p>}
+      {item.question && <p className="mb-2 leading-[20px] text-fg/[.94]">{item.question}</p>}
       {item.options.map((o) => {
         const chosen = item.chosen === o.label;
         const off = item.chosen !== null || busy || past;
@@ -492,15 +499,15 @@ function Options({ item, past }: { item: Extract<ChatItem, { kind: "options" }>;
             aria-pressed={chosen}
             title={off && !chosen ? (item.chosen ? "Already answered" : past ? "From an earlier visit. Write your answer below." : "Wait for the answer, or stop it") : undefined}
             onClick={off ? undefined : () => choose(item.id, o.label)}
-            className={`flex flex-col items-start gap-0.5 rounded-[10px] px-3 py-2 text-left transition-colors duration-[120ms] ${
-              chosen ? "bg-accent/[.18] shadow-[inset_0_0_0_1px_rgb(41_151_255/.6)]" : off ? "cursor-not-allowed bg-raised opacity-50" : "bg-raised hover:bg-[#35353a]"
+            className={`flex items-center gap-2.5 rounded-[10px] px-3 py-2 text-left transition-colors duration-[120ms] ${
+              chosen ? "bg-accent-strong/[.18] shadow-[inset_0_0_0_1px_rgb(41_151_255/.6)]" : off ? "cursor-not-allowed bg-raised opacity-50" : "bg-raised hover:bg-[#35353a]"
             }`}
           >
-            <span className="flex items-center gap-1.5 text-[13px] font-medium text-fg">
-              {chosen && <Check size={13} className="text-accent" />}
-              {o.label}
+            <span className="flex min-w-0 flex-1 flex-col items-start gap-0.5">
+              <span className="text-[13px] font-medium text-fg">{o.label}</span>
+              {o.detail && <span className="text-[12px] leading-[17px] text-muted">{o.detail}</span>}
             </span>
-            {o.detail && <span className="text-[12px] leading-[17px] text-muted">{o.detail}</span>}
+            {chosen && <Check size={15} className="shrink-0 text-accent-light" />}
           </button>
         );
       })}
@@ -529,17 +536,20 @@ function ChangeRow({ change, undone, past }: { change: RunChange; undone: boolea
         disabled={!go}
         onClick={show}
         title={go ? "Show it on the timeline" : undefined}
-        className={`flex w-full items-start gap-2 rounded-md py-1 pl-[30px] pr-1.5 text-left text-[12px] leading-[17px] enabled:hover:bg-white/[.06] disabled:cursor-default ${undone ? "text-fg/45" : "text-fg/90"}`}
+        className={`flex w-full items-start gap-2 rounded-md py-0.5 pr-1.5 pl-[29px] text-left text-[12px] leading-[15px] enabled:hover:bg-white/[.06] disabled:cursor-default ${undone ? "text-fg/45" : "text-secondary"}`}
       >
         <span className="flex-1">
-          {change.text.split(/(\d[\d.,]* (?:ms|s|dB)\b)/).map((part, i) => (i % 2 ? <span key={i} className="whitespace-nowrap">{part}</span> : part))}
+          {minus(change.text).split(/([\u2212-]?\d[\d.,]* (?:ms|s|dB)\b)/).map((part, i) => (i % 2 ? <span key={i} className="whitespace-nowrap">{part}</span> : part))}
         </span>
         {/* A time says where a change is; one at the very start says nothing the list does not. */}
-        {change.atUs !== null && change.atUs >= 500_000 && <span className="tabular shrink-0 text-muted">{formatLength(change.atUs)}</span>}
+        {change.atUs !== null && change.atUs >= 500_000 && <span className={`tabular shrink-0 ${undone ? "" : "text-tertiary"}`}>{formatTime(change.atUs)}</span>}
       </button>
     </li>
   );
 }
+
+/** The quiet pills of a run card: Undo and Export recap…. */
+const CARD_PILL = "h-6 bg-white/[.07]! px-[9px]! text-[12px] font-medium hover:bg-white/[.12]! aria-disabled:hover:bg-white/[.07]!";
 
 /** `past`: from an earlier visit, which this session's Undo cannot take back; Versions can. */
 function RunCard({ item, index, past }: { item: Extract<ChatItem, { kind: "run" }>; index: number; past: boolean }) {
@@ -550,32 +560,34 @@ function RunCard({ item, index, past }: { item: Extract<ChatItem, { kind: "run" 
   const valid = !!undo && (undo.valid?.() ?? true) && !locked;
   const label = item.undone ? `Undone: ${item.label}` : item.stopped ? `Stopped: ${item.label}` : item.label;
   return (
-    <div data-run-card className="flex flex-col gap-1.5 rounded-[10px] bg-raised p-3">
+    <div data-run-card className="flex flex-col gap-2 rounded-[10px] border border-white/[.04] bg-white/[.04] p-3">
       <div className="flex items-center gap-2">
         {item.undone ? (
-          <Undo2 size={16} className="shrink-0 text-muted" />
+          <Undo2 size={15} className="shrink-0 text-muted" />
         ) : item.stopped ? (
-          <CircleStop size={16} className="shrink-0 text-muted" />
+          <CircleStop size={15} className="shrink-0 text-muted" />
         ) : (
-          <CheckCircle2 size={16} className="shrink-0 text-ok" />
+          <CheckCircle2 size={15} className="shrink-0 text-ok" />
         )}
         <span className="min-w-0 flex-1 truncate text-[13px] font-semibold text-fg" title={label}>
           {label}
         </span>
         {undo && (
           <Button
-            className="h-7 shrink-0 px-2.5 text-[12px]"
+            variant="plain"
+            pill
+            className={`${CARD_PILL} shrink-0 gap-[5px]`}
             disabled={!valid}
             disabledReason={locked ? "AI is editing. Wait for it, or stop it." : "Later changes are on top of this run. Undo them first."}
             title="Undo everything this run did"
             onClick={() => void undoStep(item.snap!).then((done) => done && markUndone(index))}
           >
-            <Undo2 size={13} /> Undo
+            <Undo2 size={12} className="text-secondary" /> Undo
           </Button>
         )}
       </div>
       {item.changes && item.changes.length > 0 ? (
-        <ul className="-mx-1.5 flex flex-col" aria-label="What changed">
+        <ul className="-mx-1.5 flex flex-col gap-1" aria-label="What changed">
           {item.changes.map((c, i) => (
             <ChangeRow key={i} change={c} undone={!!item.undone} past={past} />
           ))}
@@ -585,11 +597,13 @@ function RunCard({ item, index, past }: { item: Extract<ChatItem, { kind: "run" 
       )}
       {item.runId && item.cut && !item.undone && (
         <Button
-          className="ml-6 h-7 self-start px-2.5 text-[12px]"
+          variant="plain"
+          pill
+          className={`${CARD_PILL} mt-0.5 ml-[23px] gap-1.5 self-start`}
           title="A short vertical video of how this run cut the video"
           onClick={() => openRecap(item.runId)}
         >
-          <Clapperboard size={13} /> Export recap…
+          <Clapperboard size={13} className="text-secondary" /> Export recap…
         </Button>
       )}
     </div>
@@ -860,15 +874,15 @@ function CopyButton({ text, label, shown = false, className = "" }: { text: stri
 
 function UserMessage({ text, context, attachments }: { text: string; context: string | null; attachments?: Attachment[] }) {
   return (
-    <div className="group mb-1 mt-3 flex max-w-[88%] flex-col items-end gap-1 self-end">
+    <div className="group flex max-w-[88%] flex-col items-end gap-[5px] self-end">
       {attachments?.length ? <Attached attachments={attachments} /> : null}
       {text && (
         <div className="flex max-w-full items-end gap-1">
           <CopyButton text={text} label="Copy message" />
-          <div className="min-w-0 select-text whitespace-pre-wrap break-words rounded-[14px] rounded-br-[4px] bg-raised px-3 py-2 leading-[19px] text-fg">{text}</div>
+          <div className="min-w-0 select-text whitespace-pre-wrap break-words rounded-[14px] rounded-br-[4px] bg-raised px-3 py-[9px] leading-[20px] text-fg">{text}</div>
         </div>
       )}
-      {context && <div className="tabular text-[11px] text-muted">{context}</div>}
+      {context && <div className="tabular text-[11px] font-medium whitespace-pre text-tertiary">{context}</div>}
     </div>
   );
 }
@@ -879,7 +893,7 @@ function Item({ item, index, collapsed, past, last }: { item: ChatItem; index: n
       return <UserMessage text={item.text} context={item.context} attachments={item.attachments} />;
     case "agent":
       return (
-        <div className="max-w-full select-text break-words leading-[20px] text-fg/90">
+        <div className="max-w-full select-text break-words leading-[20px] text-fg/[.94]">
           <Markdown text={item.text} />
         </div>
       );
@@ -984,7 +998,7 @@ function dayAndTime(ms: number) {
 
 function Separator({ children }: { children: ReactNode }) {
   return (
-    <div className="flex items-center gap-3 text-[12px] text-muted" role="separator">
+    <div className="flex items-center gap-2.5 text-[12px] text-tertiary" role="separator">
       <span className="h-px flex-1 bg-white/[.06]" />
       {children}
       <span className="h-px flex-1 bg-white/[.06]" />
@@ -1059,9 +1073,6 @@ function Conversation() {
     } else if ((item.kind === "run" || item.kind === "stopped") && copyAt >= 0) copyAt = i;
   });
   endTurn();
-  const last = items.at(-1);
-  const stepRunning = last?.kind === "steps" && last.steps.some((s) => s.status === "running");
-  const asking = project && (!!visionQuestion || !!sceneQuestion);
   // A reopened chat says when it was, and when today's part of it starts.
   const sentAt = (from: number) => {
     const user = items.slice(from).find((i) => i.kind === "user");
@@ -1083,7 +1094,7 @@ function Conversation() {
           pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
           setScrolledUp(!pinned.current);
         }}
-        className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-3.5 pb-2 pt-3.5 text-[13px]"
+        className="flex min-h-0 flex-1 flex-col gap-3.5 overflow-y-auto px-4 pt-4 pb-2 text-[13px]"
       >
         {items.length === 0 ? <Empty /> : <div className="mt-auto" />}
         {items.map((item, i) => (
@@ -1095,12 +1106,11 @@ function Conversation() {
             )}
             {demoItems && i === 0 && <Separator>Tour demo · no AI ran</Separator>}
             <Item item={item} index={i} last={i === items.length - 1} past={pastCount !== null && i < pastCount} collapsed={item.kind === "steps" && (i < lastUser || (!working && items.slice(i + 1).some((x) => x.kind === "agent")))} />
-            {turnReplies.has(i) && <CopyButton text={turnReplies.get(i)!} label="Copy reply" shown className="-ml-1 -mt-1.5" />}
+            {turnReplies.has(i) && <CopyButton text={turnReplies.get(i)!} label="Copy reply" shown className="-mt-2.5 -ml-1" />}
           </Fragment>
         ))}
         {project && <ModelsQuestion kind="vision" />}
         {project && <ModelsQuestion kind="scene" />}
-        {working && !asking && <WorkingRow spinner={!stepRunning} />}
       </div>
       {scrolledUp && (
         <button
@@ -1117,22 +1127,20 @@ function Conversation() {
   );
 }
 
-function WorkingRow({ spinner }: { spinner: boolean }) {
+/** While the agent works, beside Stop: the time it has worked, or Stopping…. */
+function Working() {
   const stopping = useAgent((s) => s.status === "stopping");
   return (
-    <div className={`${STEP_ROW} text-[12px]`}>
-      {spinner ? <Loader2 size={14} className="animate-spin text-accent" /> : <span />}
-      <span role="status" className="text-fg">
-        {stopping ? "Stopping…" : "Working"}
-      </span>
-      <span className="tabular text-right text-muted">{!stopping && <Elapsed />}</span>
-    </div>
+    <span role="status" className="tabular flex shrink-0 items-center gap-1.5 pr-2 text-[12px] font-medium text-tertiary">
+      <Loader2 size={13} className="animate-spin" />
+      {stopping ? "Stopping…" : <>Working · <Elapsed /></>}
+    </span>
   );
 }
 
 function Chip({ icon, children, onRemove, label }: { icon: ReactNode; children: ReactNode; onRemove: () => void; label: string }) {
   return (
-    <span className="flex h-[22px] min-w-0 items-center gap-1.5 whitespace-nowrap rounded-md bg-white/[.08] pl-1.5 text-[12px] text-fg/90 [&>svg]:text-muted">
+    <span className="flex h-[22px] min-w-0 items-center gap-[5px] rounded-md bg-white/[.08] pl-[7px] text-[12px] font-medium whitespace-nowrap text-secondary [&>svg]:shrink-0 [&>svg]:text-muted">
       {icon}
       {children}
       <button
@@ -1143,7 +1151,7 @@ function Chip({ icon, children, onRemove, label }: { icon: ReactNode; children: 
           e.stopPropagation();
           onRemove();
         }}
-        className="flex h-[22px] w-5 items-center justify-center rounded-r-md text-muted hover:bg-white/[.08] hover:text-fg"
+        className="flex h-[22px] w-[17px] shrink-0 items-center rounded-r-md text-tertiary hover:text-fg"
       >
         <X size={11} />
       </button>
@@ -1214,13 +1222,15 @@ function Composer() {
     const chosen = new Set(selection);
     const clips = project?.tracks.flatMap((t) => t.clips).filter((c) => chosen.has(c.id)) ?? [];
     if (!clips.length) return null;
+    if (clips.length === 1) return { one: clipName(clips[0], project!) };
     const start = clips.reduce((m, c) => Math.min(m, c.startUs), Infinity);
     const end = clips.reduce((m, c) => Math.max(m, c.startUs + c.durationUs), 0);
-    return `${formatTime(start, false)}–${formatTime(end, false)}`;
+    return { range: `${formatTime(start, false)}–${formatTime(end, false)}` };
   }, [selection, project]);
-  // Whole seconds, so the chip does not redraw with every frame while playing.
-  const playhead = useEditor((s) => formatTime(s.timeUs, false));
+  // Hundredths only while paused, so the chip does not redraw with every frame while playing.
+  const playhead = useEditor((s) => formatTime(s.timeUs, !s.playing));
   const otherRun = useEditor((s) => (s.aiRun && status === "idle" ? s.aiRun : null));
+  const asking = useEditor((s) => about === "project" && (!!s.visionModelQuestion || !!s.sceneModelQuestion));
   const field = useRef<HTMLTextAreaElement>(null);
   const name = agentName(agent, agents);
   const pictures = seesPictures(agent);
@@ -1276,19 +1286,19 @@ function Composer() {
       title={blocked ?? (draft.trim() || attachments.length || (thumbnail && !working) ? sendTitle : "Type a message first")}
       aria-disabled={!!blocked || (!draft.trim() && !thumbnail && !attachments.length) || undefined}
       onClick={submit}
-      className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-accent-strong text-white transition-colors duration-[120ms] hover:bg-[#0064c8] aria-disabled:cursor-not-allowed aria-disabled:bg-white/[.08] aria-disabled:text-white/40"
+      className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-accent-strong text-white transition-colors duration-[120ms] hover:bg-[#0064c8] aria-disabled:cursor-not-allowed aria-disabled:bg-white/[.08] aria-disabled:text-tertiary"
     >
-      <ArrowUp size={16} />
+      <ArrowUp size={15} />
     </button>
   );
 
   return (
-    <div className="shrink-0 px-2.5 pb-2.5">
+    <div className="shrink-0 px-3 pt-1 pb-3">
       {otherRun && <OtherRun label={otherRun} />}
       {/* A click on the model menu or its button keeps the focus there, which the menu needs to stay open. */}
-      <div data-tour="ai-field" onClick={(e) => !(e.target as Element).closest("[role=menu],[aria-haspopup=menu]") && field.current?.focus()} className="rounded-xl border border-white/[.08] bg-white/[.055] px-2.5 pb-1.5 pt-2 transition-colors duration-[120ms] has-[textarea:focus]:border-accent">
+      <div data-tour="ai-field" onClick={(e) => !(e.target as Element).closest("[role=menu],[aria-haspopup=menu]") && field.current?.focus()} className="flex flex-col gap-2.5 rounded-xl border border-white/[.08] bg-white/[.055] pt-2.5 pr-2.5 pb-2 pl-3 transition-colors duration-[120ms] has-[textarea:focus]:border-accent">
         {about === "style" && (
-          <div className="mb-2 flex flex-wrap gap-1.5">
+          <div className="flex flex-wrap gap-1.5">
             <span className="flex h-[22px] items-center gap-1.5 rounded-md bg-white/[.08] px-2 text-[12px] text-fg" title="Messages here are about your style, for all your videos">
               <Scissors size={12} className="text-muted" />
               Your style
@@ -1296,7 +1306,7 @@ function Composer() {
           </div>
         )}
         {!demo && (attachments.length > 0 || attaching > 0 || (about === "project" && ((selected > 0 && !dropSelection) || !dropPlayhead || frame || thumbnail))) && (
-          <div className="mb-2 flex max-h-[76px] flex-wrap gap-1.5 overflow-y-auto">
+          <div className="flex max-h-[76px] flex-wrap gap-1.5 overflow-y-auto">
             {attachments.map((a) => (
               <Chip
                 key={a.path}
@@ -1321,26 +1331,34 @@ function Composer() {
               </Chip>
             )}
             {about === "project" && selected > 0 && !dropSelection && (
-              <Chip icon={<Film size={12} />} label="the selected clips" onRemove={() => useAgent.setState({ dropSelection: true })}>
-                {selected === 1 ? "1 clip" : `${selected} clips`}
-                {range && <span className="tabular text-muted">· {range}</span>}
+              <Chip icon={<Film size={11} />} label="the selected clips" onRemove={() => useAgent.setState({ dropSelection: true })}>
+                {range && "one" in range ? (
+                  <span className="max-w-[160px] truncate" title={range.one}>
+                    {range.one}
+                  </span>
+                ) : (
+                  <>
+                    {`${selected} clips`}
+                    {range && <span className="tabular text-tertiary">· {range.range}</span>}
+                  </>
+                )}
               </Chip>
             )}
             {about !== "project" ? null : frame && pictures ? (
-              <Chip icon={<Camera size={12} />} label="the frame" onRemove={() => useAgent.setState({ frame: false })}>
+              <Chip icon={<ImageIcon size={11} />} label="the frame" onRemove={() => useAgent.setState({ frame: false })}>
                 <span className="tabular">Frame {playhead}</span>
               </Chip>
             ) : (
               !dropPlayhead && (
-                <Chip icon={<Crosshair size={12} />} label="the playhead" onRemove={() => useAgent.setState({ dropPlayhead: true, frame: false })}>
-                  <span className="tabular">Playhead {playhead}</span>
+                <Chip icon={<LocateFixed size={11} />} label="the playhead" onRemove={() => useAgent.setState({ dropPlayhead: true, frame: false })}>
+                  <span className="tabular">{playhead}</span>
                 </Chip>
               )
             )}
           </div>
         )}
         {!working && thumbnail && models && !models.downloaded && !models.unavailable && (
-          <div className="mb-2 flex items-center gap-2 text-[12px] text-fg/85" role="status">
+          <div className="flex items-center gap-2 text-[12px] text-fg/85" role="status">
             {modelsJob ? (
               <>
                 <Loader2 size={13} className="shrink-0 animate-spin text-accent" />
@@ -1360,7 +1378,7 @@ function Composer() {
           </div>
         )}
         {!working && running.length > 0 ? (
-          <div className="mb-2 flex items-center gap-2 text-[12px] text-fg/85" role="status">
+          <div className="flex items-center gap-2 text-[12px] text-fg/85" role="status">
             <Loader2 size={13} className="shrink-0 animate-spin text-accent" />
             <span className="tabular min-w-0 flex-1 truncate">
               {jobText(running[0])}
@@ -1373,7 +1391,7 @@ function Composer() {
         ) : (
           !working &&
           failed && (
-            <div className="mb-2 flex items-center gap-2 text-[12px] text-fg/85" role="status">
+            <div className="flex items-center gap-2 text-[12px] text-fg/85" role="status">
               <AlertCircle size={13} className="shrink-0 text-danger" />
               <span className="min-w-0 flex-1 truncate" title={jobText(failed)}>
                 {jobText(failed)}
@@ -1383,11 +1401,11 @@ function Composer() {
         )}
         <textarea
           ref={field}
-          rows={2}
+          rows={1}
           value={draft}
           readOnly={demo}
           aria-label={demo ? "Request to the AI demo" : `Message to ${name}`}
-          placeholder={demo ? (working ? "" : "After the tour, ask your own AI here") : working ? `Tell ${name} more while it works…` : blocked === "Start a new chat to send this" ? `${name} can't continue this chat` : reopened ? `Continue with ${name}` : agent === "chatgpt" && !plan ? "Sign in to ChatGPT to start" : thumbnail ? "Add a note, e.g. the hook (optional)" : about === "style" ? "What should change in how you edit?" : hasItems ? "Ask for changes…" : `Ask ${name} to edit…`}
+          placeholder={demo ? (working ? "" : "After the tour, ask your own AI here") : working ? `Tell ${name} more while it works…` : blocked === "Start a new chat to send this" ? `${name} can't continue this chat` : reopened ? `Continue with ${name}` : agent === "chatgpt" && !plan ? "Sign in to ChatGPT to start" : thumbnail ? "Add a note, e.g. the hook (optional)" : about === "style" ? "What should change in how you edit?" : hasItems ? "Ask for another change…" : `Ask ${name} to edit…`}
           onChange={(e) => useAgent.setState({ draft: e.target.value })}
           onPaste={(e) => {
             // A screenshot, or a file copied in Finder; text pastes as usual.
@@ -1407,17 +1425,18 @@ function Composer() {
               submit();
             }
           }}
-          className="block max-h-40 w-full resize-none bg-transparent text-[13px] leading-[19px] text-fg outline-none placeholder:text-muted"
+          className="block max-h-40 w-full resize-none bg-transparent text-[13px] leading-[19px] text-fg outline-none placeholder:text-faint"
         />
-        <div className="mt-1 flex items-center gap-2">
+        <div className="flex items-center gap-0.5">
           {!demo && (
             <IconButton
               label={pictures ? "Attach pictures or videos. You can also paste them into the field." : `${name} can't see pictures here`}
               disabled={!pictures}
               onClick={() => void pickAttachments()}
               className="h-7 w-7"
+              quiet
             >
-              <Plus size={16} />
+              <Plus size={15} />
             </IconButton>
           )}
           {about === "project" && !demo && (
@@ -1427,22 +1446,32 @@ function Composer() {
             active={frame && pictures}
             onClick={() => useAgent.setState(frame ? { frame: false } : { frame: true, dropPlayhead: false })}
             className={frame && pictures ? "h-7 w-auto gap-1.5 px-2 text-[12px] font-medium" : "h-7 w-7"}
+            quiet
           >
-            <Camera size={15} />
+            <ImageIcon size={15} />
             {frame && pictures && "Frame"}
           </IconButton>
           )}
           {(plan || installed) && !working && !demo && <ModelMenu />}
           <span className="flex-1" />
-          {why && (
-            <span className="min-w-0 truncate text-[12px] text-fg/85" role="status">
+          {why ? (
+            <span className="min-w-0 truncate pr-2 text-[12px] text-fg/85" role="status">
               {why}
             </span>
+          ) : (
+            working && !asking && <Working />
           )}
           {working ? (
             <>
-              <Button className="h-7 px-2.5 text-[12px]" disabled={status === "stopping"} title="Stop the agent. What it did so far stays, and Undo takes it back." onClick={() => (demo ? stopDemo() : void stop())}>
-                <CircleStop size={13} /> Stop
+              <Button
+                variant="plain"
+                pill
+                className="h-7 gap-1.5 bg-white/[.09]! px-[11px]! text-[12px] font-semibold hover:bg-white/[.14]! aria-disabled:hover:bg-white/[.09]!"
+                disabled={status === "stopping"}
+                title="Stop the agent. What it did so far stays, and Undo takes it back."
+                onClick={() => (demo ? stopDemo() : void stop())}
+              >
+                <Square size={10} strokeWidth={2.5} /> Stop
               </Button>
               {(draft.trim() || attachments.length > 0) && sendButton}
             </>
@@ -1492,18 +1521,16 @@ function ModelMenu() {
           aria-label={`Model: ${name}${effort ? `, effort: ${effortLabel(effort)}` : ""}`}
           title="Choose the model and effort"
           onClick={toggle}
-          className={`flex h-7 min-w-0 max-w-full items-center gap-1 rounded-md px-1.5 text-[12px] text-fg/85 hover:bg-white/[.08] ${open ? "bg-white/[.08]" : ""}`}
+          className={`flex h-7 min-w-0 max-w-full items-center gap-1.5 rounded-lg px-2 text-[12px] text-secondary hover:bg-white/[.08] ${open ? "bg-white/[.08]" : ""}`}
         >
           <span className="truncate">{name}</span>
           {effort && (
             <>
-              <span aria-hidden className="text-subtle">
-                ·
-              </span>
+              <span aria-hidden className="size-[3px] shrink-0 rounded-full bg-subtle" />
               <span className="shrink-0">{EFFORTS[effort]?.short ?? effortLabel(effort)}</span>
             </>
           )}
-          <ChevronDown size={13} className="shrink-0 text-muted" />
+          <ChevronDown size={13} className="shrink-0 text-tertiary" />
         </button>
       )}
     >
@@ -1610,12 +1637,12 @@ export function AiPanel({
       <header
         // The header's empty space moves the panel too; its buttons keep their clicks.
         onPointerDown={(e) => about === "project" && e.target === e.currentTarget && move(e)}
-        className={`flex h-12 shrink-0 items-center border-b border-white/[.07] pl-1.5 pr-2 ${shared ? "gap-0.5" : "gap-1"}`}
+        className="flex h-12 shrink-0 items-center gap-0.5 border-b border-white/[.07] pr-2 pl-1"
       >
         {about === "project" && <PlaceMenu panel={panelRef} />}
         {listing ? (
           <>
-            <IconButton label="Back to the chat (Esc)" onClick={() => setListing(false)} className="h-7 w-7">
+            <IconButton label="Back to the chat (Esc)" onClick={() => setListing(false)} className="h-7 w-7" quiet>
               <ArrowLeft size={15} />
             </IconButton>
             <h2 className="min-w-0 truncate px-1 text-[13px] font-semibold text-fg">Chats in {projectName ?? "this project"}</h2>
@@ -1636,6 +1663,7 @@ export function AiPanel({
             disabled={busy || !kept}
             onClick={() => setListing(true)}
             className="h-7 w-7"
+            quiet
           >
             <MessagesSquare size={15} />
           </IconButton>
@@ -1646,12 +1674,13 @@ export function AiPanel({
           disabled={busy || empty}
           onClick={newChat}
           className="h-7 w-7"
+          quiet
         >
           <SquarePen size={15} />
         </IconButton>
         )}
-        <IconButton label={about === "style" ? "Close AI" : withKey("Close AI", "aiPanel")} onClick={onClose ?? (() => useDock.setState({ open: false }))} className="h-7 w-7">
-          <X size={16} />
+        <IconButton label={about === "style" ? "Close AI" : withKey("Close AI", "aiPanel")} onClick={onClose ?? (() => useDock.setState({ open: false }))} className="h-7 w-7" quiet>
+          <X size={15} />
         </IconButton>
       </header>
       {listing ? (

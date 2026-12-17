@@ -98,9 +98,9 @@ def flag(argv, name):
 
 MESSAGES = "return window.__nuzky.agent.getState().items.filter((i) => i.kind === 'agent').map((i) => i.text)"
 WORKING_ROW = """const p = document.querySelector('aside[aria-label=AI]'); const field = p.querySelector('[data-tour=ai-field]');
-const row = [...p.querySelectorAll('[role=status]')].find((s) => s.textContent === 'Working');
-return {row: !!row, outsideField: !!row && !field.contains(row), time: row?.nextElementSibling?.textContent ?? null, field: field.innerText,
-        copies: p.querySelectorAll('button[aria-label="Copy reply"]').length};"""
+const row = [...p.querySelectorAll('[role=status]')].find((s) => s.textContent.startsWith('Working'));
+return {row: !!row, inField: !!row && field.contains(row), time: row?.textContent.match(/(\\d+:\\d\\d)$/)?.[1] ?? null,
+        conversation: p.querySelector('.overflow-y-auto').innerText, copies: p.querySelectorAll('button[aria-label="Copy reply"]').length};"""
 JUMP = "return !!document.querySelector('aside[aria-label=AI] button[aria-label=\"Go to the latest message\"]')"
 BELOW = "const el = document.querySelector('aside[aria-label=AI] .overflow-y-auto'); return Math.round(el.scrollHeight - el.scrollTop - el.clientHeight);"
 # The blocks of the answer that starts "Here is what went wrong:", each list as the number or bullet shown before each item.
@@ -1182,7 +1182,7 @@ def ai_panel(r):
     r.s.run("window.__nuzky.agent.setState({draft: ''})")
     clip = r.track()[0]
     r.s.run('window.__nuzky.store.getState().select([arguments[0]])', clip['id'])
-    r.check('the selection shows as a chip that goes with the message', wait(lambda: '1 clip' in panel(r)['text'], 5), panel(r)['text'])
+    r.check('the selection shows as a chip that goes with the message', wait(lambda: "Don't send the selected clips" in r.s.run(CHIPS), 5), r.s.run(CHIPS))
     click(r, "Don't send the playhead")
     click(r, 'Show the agent the frame at the playhead')
     r.check('the camera button shows the agent the frame: the playhead comes back as a Frame chip with ×',
@@ -1205,11 +1205,11 @@ def ai_panel(r):
     r.check('the editor locks while the agent edits', wait(lambda: r.state()['aiRun'], 15))
     r.check('its steps show live with plain titles', wait(lambda: 'Read the project' in panel(r)['text'], 10), panel(r)['text'])
     live = r.s.run(WORKING_ROW)
-    r.check('the conversation ends with a live row saying it works and for how long, the field no longer says it, and the turn has no Copy yet',
-            live['row'] and live['outsideField'] and re.fullmatch(r'\d+:\d\d', live['time'] or '') and 'Working' not in live['field'] and live['copies'] == 0, live)
+    r.check('beside Stop the field says it works and for how long, the conversation has no live row, and the turn has no Copy yet',
+            live['row'] and live['inField'] and re.fullmatch(r'\d+:\d\d', live['time'] or '') and 'Working' not in live['conversation'] and live['copies'] == 0, live)
     r.shot('working')
     wait(lambda: agent(r)['status'] == 'idle' and 'run' in agent(r)['kinds'], 30)
-    r.check('the live row goes when the turn ends', not r.s.run(WORKING_ROW)['row'], r.s.run(WORKING_ROW))
+    r.check('Working goes when the turn ends', not r.s.run(WORKING_ROW)['row'], r.s.run(WORKING_ROW))
     text = panel(r)['text']
     r.check('a card lists exactly what changed, from the project itself',
             'Shortened the video from' in text and 'Cut out 1 passage, 2.0 s in total' in text and 'Added 2 captions' in text, text)
@@ -1355,7 +1355,7 @@ def ai_panel(r):
     r.check('it goes back to the end and hides', wait(lambda: r.s.run(BELOW) <= 2 and not r.s.run(JUMP), 3), r.s.run(BELOW))
     r.s.run('window.__nuzky.store.getState().select([arguments[0]])', r.track()[0]['id'])
     r.check('a chip that makes the field taller keeps the end of the conversation in view',
-            wait(lambda: '1 clip' in panel(r)['text'], 5) and wait(lambda: r.s.run(BELOW) <= 2, 3), r.s.run(BELOW))
+            wait(lambda: "Don't send the selected clips" in r.s.run(CHIPS), 5) and wait(lambda: r.s.run(BELOW) <= 2, 3), r.s.run(BELOW))
     r.s.run('window.__nuzky.store.getState().select([])')
 
     # A message while it works steers the same agent process, inside the same run.
