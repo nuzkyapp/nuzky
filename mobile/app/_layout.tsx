@@ -54,7 +54,7 @@ export default function Root() {
         <Stack.Screen name="new" options={{ presentation: 'fullScreenModal' }} />
         <Stack.Screen name="setup" options={{ gestureEnabled: false }} />
         <Stack.Screen name="add-media" options={sheet(0.72)} />
-        <Stack.Screen name="sounds" options={sheet(0.78)} />
+        <Stack.Screen name="sounds" options={sheet(740 / 844)} />
         <Stack.Screen name="reels-review" options={{ gestureEnabled: false }} />
         <Stack.Screen name="ai-picker" options={fitted} />
         <Stack.Screen name="claude-key" options={fitted} />
@@ -64,19 +64,25 @@ export default function Root() {
   );
 }
 
-/** A short sheet as tall as what it holds. */
-const fitted: NativeStackNavigationOptions = {
+const SHEET_RADIUS = 34;
+
+const sheetSurface: NativeStackNavigationOptions = {
   presentation: 'formSheet',
-  sheetAllowedDetents: 'fitToContents',
   sheetGrabberVisible: true,
-  contentStyle: { backgroundColor: liquidGlass ? 'transparent' : color.panel },
+  sheetCornerRadius: liquidGlass ? undefined : SHEET_RADIUS,
+  contentStyle: liquidGlass
+    ? { backgroundColor: 'transparent' }
+    : {
+        backgroundColor: color.panel,
+        borderColor: color.rim,
+        borderTopWidth: 1,
+        borderLeftWidth: 1,
+        borderRightWidth: 1,
+        borderTopLeftRadius: SHEET_RADIUS,
+        borderTopRightRadius: SHEET_RADIUS,
+      },
 };
 
-/** A library over the editor: the system sheet, glass on iOS 26 and the solid panel before it. */
-const sheet = (height: number): NativeStackNavigationOptions => ({
-  presentation: 'formSheet',
-  sheetAllowedDetents: [height],
-  sheetGrabberVisible: true,
-  sheetCornerRadius: liquidGlass ? undefined : 20,
-  contentStyle: { backgroundColor: liquidGlass ? 'transparent' : color.panel },
-});
+const fitted: NativeStackNavigationOptions = { ...sheetSurface, sheetAllowedDetents: 'fitToContents' };
+
+const sheet = (height: number): NativeStackNavigationOptions => ({ ...sheetSurface, sheetAllowedDetents: [height] });
