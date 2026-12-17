@@ -7,7 +7,7 @@ ST = 'window.__nuzky.store.getState()'
 ROWS = """return Object.fromEntries([...document.querySelectorAll('[data-tool]')].map((li) => {
   const b = li.querySelector('button');
   return [li.dataset.tool, {state: li.querySelector('[data-tool-state]')?.textContent ?? null,
-    job: li.querySelector('[role=progressbar]') ? li.innerText.split('\\n').slice(2).join(' ') : null,
+    job: li.querySelector('[role=progressbar]') ? li.innerText.split('\\n').slice(2).join(' ').replace(/\\s+/g, ' ') : null,
     action: b?.textContent.trim() ?? null, disabled: b?.getAttribute('aria-disabled') === 'true'}];
 }));"""
 FAKE_JOBS = """const s = window.__nuzky.store;
