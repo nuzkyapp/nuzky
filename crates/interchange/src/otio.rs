@@ -658,7 +658,10 @@ pub fn write(timeline: &ImportedTimeline) -> Result<Written> {
                     "out_offset": time(after),
                 }));
             }
+            // A video's own volume too, which stays when its sound is not on the timeline, as a picture without
+            // sound has none.
             let framing = Kept {
+                volume: p.clip.volume,
                 transform: p.clip.transform.map(KeptTransform::from),
                 keyframes: p
                     .clip

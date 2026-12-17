@@ -189,11 +189,17 @@ fn a_cut_goes_to_other_editors_and_comes_back_from_opentimelineio_the_same() {
 
     // The same cut for Final Cut Pro and Premiere Pro, with the same files at the same places.
     for (file, editor) in [("Talk.fcpxml", "Final Cut Pro XML"), ("Talk.xml", "Premiere Pro XML")] {
-        let path = dir.join("out").join(file);
+        // A folder of its own, as the captions beside each would otherwise be there already.
+        let path = dir.join(editor).join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         let out = run(cli(&dir).arg("timeline").arg(&saved).arg(&path));
         assert!(String::from_utf8_lossy(&out.stderr).contains(editor));
         let text = std::fs::read_to_string(&path).unwrap();
-        let xml = roxmltree::Document::parse(&text).unwrap();
+        let xml = roxmltree::Document::parse_with_options(
+            &text,
+            roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() },
+        )
+        .unwrap();
         let files: Vec<_> = xml
             .descendants()
             .filter_map(|n| n.attribute("src").or_else(|| (n.has_tag_name("pathurl")).then(|| n.text().unwrap_or(""))))

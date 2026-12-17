@@ -412,7 +412,7 @@ impl Read {
     /// A video clip with its sound again, where the editor split them, as editors write picture and sound on tracks
     /// of their own: the clip on an audio track playing the same part of the same file at the same time is its sound.
     /// That clip goes, and its volume, fades and a muted track come to the video clip. A video clip whose sound has
-    /// no clip of its own plays none, once the timeline has an audio track at all.
+    /// no clip of its own plays none, once the timeline has an audio track at all, unless the file says its volume.
     pub fn sound_joined(mut self) -> Self {
         const SAME_US: i64 = 1_000;
         let any_audio = self.timeline.tracks.iter().any(|t| t.kind == TrackKind::Audio);
@@ -442,7 +442,8 @@ impl Read {
                         clip.volume = if muted && !track_muted { Some(0.0) } else { sound.volume };
                         (clip.fade_in_us, clip.fade_out_us) = (sound.fade_in_us, sound.fade_out_us);
                     }
-                    None if any_audio => clip.volume = Some(0.0),
+                    // Nuzky says each video's own volume; another editor's video without its sound plays none.
+                    None if any_audio && clip.volume.is_none() => clip.volume = Some(0.0),
                     None => {}
                 }
             }
