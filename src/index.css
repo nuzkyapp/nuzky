@@ -11,6 +11,13 @@
   font-display: block;
 }
 
+@font-face {
+  font-family: "Geist Mono UI";
+  src: url("../assets/fonts/geistmono/GeistMono-Variable.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: block;
+}
+
 @theme {
   --color-bg: #060607;
   --color-stage: #000000;
@@ -27,6 +34,7 @@
   --color-danger: #ff453a;
   --color-warn: #ff9f0a;
   --color-ok: #30d158;
+  --color-playhead: #ff5837;
   /* "clip-text" would collide with Tailwind's bg-clip-text (background-clip: text). */
   --color-clip-video: #245891;
   --color-clip-image: #43468e;
@@ -37,6 +45,7 @@
   --color-clip-shape: #1d6670;
   --color-clip-graphic: #8a2e2a;
   --font-sans: "Inter UI", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "Geist Mono UI", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 }
 
 /* The root stays at 16 px, so Tailwind's rem sizes are px values; body text is 13 px. */
@@ -89,6 +98,12 @@ select {
 
 .tabular {
   font-variant-numeric: tabular-nums;
+}
+
+.timecode {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums slashed-zero;
+  letter-spacing: 0;
 }
 
 

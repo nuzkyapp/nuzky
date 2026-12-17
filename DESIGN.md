@@ -75,6 +75,7 @@ Tailwind theme variables in `src/index.css`. Contrast figures are for 13 px text
 | `ok` | Success icons |
 | `danger` | Errors, destructive |
 | `warn` | Warnings, snap guides (timeline and preview), always with a dark outline so they stay visible on bright footage |
+| `playhead` | The timeline's playhead and the time on its head, the one warm line over the clips, with a dark outline |
 
 Never put white text on `accent` (2.9:1); text on `accent` is black, buttons use `accent-strong`.
 
@@ -93,7 +94,7 @@ Clip tokens. They always come with an icon and a label, never colour alone; capt
 
 ## Type
 
-Inter for the whole UI, the nearest open face to SF Pro. 11 px minimum for anything informative: ruler labels, badges, clip names and durations, library tab labels; only the marks on timeline clips and the numbers of the split-screen layouts are 10 px, semibold. Never light weights. Section titles are sentence case, no uppercase eyebrows. Timecodes and every number that changes use tabular numerals.
+Inter for the whole UI, the nearest open face to SF Pro, and Geist Mono (`timecode`, bundled like Inter) for timecodes and the lengths and times beside them: the transport, the ruler, the playhead, clip and media lengths. 11 px minimum for anything informative: ruler labels, badges, clip names and durations, library tab labels; only the marks on timeline clips and the numbers of the split-screen layouts are 10 px, semibold. Never light weights. Section titles are sentence case, no uppercase eyebrows. Timecodes and every number that changes use tabular numerals.
 
 ## Shape and spacing
 
