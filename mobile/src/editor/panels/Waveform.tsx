@@ -1,5 +1,5 @@
-import { useEffect, useMemo } from 'react';
-import { StyleSheet, View } from 'react-native';
+import { useEffect, useMemo, useRef } from 'react';
+import { Animated, Easing, StyleSheet, View } from 'react-native';
 import Svg, { Path } from 'react-native-svg';
 import { create } from 'zustand';
 
@@ -16,6 +16,7 @@ const usePeaks = create<Record<string, Peaks>>(() => ({}));
 const BAR = 3;
 const CHUNK = 1200;
 const BARS = '#7fe0a466';
+const SILENT = 3;
 
 /**
  * The waveform of a sound clip, mirrored around its middle and `height` tall at its loudest, with its bars' beat;
@@ -63,10 +64,11 @@ export function Waveform({
   const pieces = useMemo(() => {
     const bars = Math.floor(width / BAR);
     const level = (i: number) => {
-      if (!peaks || peaks.peaks.length === 0) return 0;
+      if (!peaks) return null;
       const at = (px: number) => Math.floor(((sourceInUs + (px / pxPerSecond) * 1e6 * speed) / 1e6) * peaks.perSecond);
       const from = at(i * BAR);
       const to = Math.max(from + 1, at((i + 1) * BAR));
+      if (to > peaks.peaks.length) return null;
       let loudest = 0;
       for (let k = from; k < to && k < peaks.peaks.length; k++) loudest = Math.max(loudest, peaks.peaks[k]);
       return Math.sqrt(loudest / 255);
@@ -76,12 +78,20 @@ export function Waveform({
       const to = Math.min(bars, Math.floor(((piece + 1) * CHUNK) / BAR));
       let d = '';
       for (let i = Math.floor((piece * CHUNK) / BAR); i < to; i++) {
-        const h = Math.max(2, level(i) * reach);
+        const loud = level(i);
+        if (loud === null) break;
+        if (loud * reach < SILENT) continue;
+        const h = Math.max(2, loud * reach);
         d += `M${i * BAR - piece * CHUNK + 1} ${(height - h) / 2 + 1}V${(height + h) / 2 - 1}`;
       }
       return d;
     });
   }, [peaks, width, height, sourceInUs, speed, pxPerSecond]);
+  const read = !peaks
+    ? 0
+    : peaks.complete
+      ? width
+      : Math.max(0, Math.min(width, (((peaks.peaks.length / peaks.perSecond) * 1e6 - sourceInUs) / speed / 1e6) * pxPerSecond));
 
   if (!content || !asset) return null;
   return (
@@ -95,6 +105,7 @@ export function Waveform({
           <Path d={d} stroke={BARS} strokeWidth={2} strokeLinecap="round" />
         </Svg>
       ))}
+      {read < width && <Reading left={read} />}
       {barOffsets(project, clip).map((offset) => (
         <View key={offset} style={[styles.beat, { left: (offset / 1e6) * pxPerSecond - 2.5 }]} />
       ))}
@@ -102,7 +113,23 @@ export function Waveform({
   );
 }
 
+function Reading({ left }: { left: number }) {
+  const pulse = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(pulse, { toValue: 1, duration: 800, easing: Easing.inOut(Easing.ease), useNativeDriver: true }),
+        Animated.timing(pulse, { toValue: 0, duration: 800, easing: Easing.inOut(Easing.ease), useNativeDriver: true }),
+      ]),
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [pulse]);
+  return <Animated.View style={[styles.reading, { left, opacity: pulse.interpolate({ inputRange: [0, 1], outputRange: [0.3, 1] }) }]} />;
+}
+
 const styles = StyleSheet.create({
   wave: { position: 'absolute', left: 0, top: 0, overflow: 'hidden' },
+  reading: { position: 'absolute', right: 0, top: 7, bottom: 7, borderRadius: 4, backgroundColor: '#7fe0a41f' },
   beat: { position: 'absolute', bottom: 2, width: 5, height: 5, borderRadius: 2.5, backgroundColor: color.warn },
 });
