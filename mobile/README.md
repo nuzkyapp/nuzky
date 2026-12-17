@@ -2,7 +2,7 @@
 
 Nuzky's own engine on the phone: the preview, editing, captions and export run on the phone, with no computer or server. The design is `docs/mobile/SPEC.md` and its screens on the `docs/mobile-design` branch; this app builds it screen by screen. It is not released anywhere yet.
 
-The shell is Expo with `expo-router` and `@expo/ui`, so the tab bar, bars, the dock, panels and sheets are the system's Liquid Glass on iOS 26 and later, and solid elsewhere. The engine is `crates/mobile`, a static library behind three C functions (`nz_call`, `nz_listen`, `nz_free`, in `modules/nuzky-engine/ios/nuzky.h`) that the Expo module `modules/nuzky-engine` calls. It opens projects through the same `ProjectSession` and `Host` as the desktop, so autosave, undo, crash recovery and the agents' tools are the desktop's, and the preview is the desktop's player (`crates/preview`), drawn into a native layer; JavaScript never touches pixels.
+The shell is Expo with `expo-router` and `@expo/ui`, so the tab bar, bars, the dock, panels and sheets are the system's Liquid Glass on iOS 26 and later, and solid elsewhere (see Shared parts). The engine is `crates/mobile`, a static library behind three C functions (`nz_call`, `nz_listen`, `nz_free`, in `modules/nuzky-engine/ios/nuzky.h`) that the Expo module `modules/nuzky-engine` calls. It opens projects through the same `ProjectSession` and `Host` as the desktop, so autosave, undo, crash recovery and the agents' tools are the desktop's, and the preview is the desktop's player (`crates/preview`), drawn into a native layer; JavaScript never touches pixels.
 
 On iOS, plugins are compiled out (QuickJS does not build there), and the app starts no MCP server, command-line agents, yt-dlp, updates or Edit from your phone. FFmpeg for iOS is LGPL only, without x264 or x265; export encodes with VideoToolbox.
 
@@ -29,7 +29,23 @@ The phone edits as the desktop does, through the same `EditCmd`s, each gesture o
 - `src/reels.ts`, `src/style.ts`: Reels from a long video (transcribe, ChatGPT finds moments with `propose_reels`, the engine makes each reel a project beside the video) and Your style (`nuzky_mcp::style`, the EDIT.md agents read with `get_style`; an export teaches it as on the desktop).
 - `src/engine.ts`: the calls into the engine and the store its events fill.
 - `src/editor/`: the editor's parts. `state.ts` holds the open panel and the selected clip, `tools.tsx` the dock's tools and each selected item's tools, `panels/` their panels. A new tool is one entry there and one panel file.
-- `src/ui.tsx`, `src/components/`: shared parts (rows, toggles, segmented controls, buttons, the error notice).
+- `src/theme.ts`, `src/Glass.tsx`, `src/ui.tsx`, `src/components/`: the tokens, the glass and the shared parts (buttons, the nav bar, the sheet header, rows, toggles, segmented controls, the error notice).
+
+## Shared parts
+
+The look is the cinematic mockups in `docs/design/cinematic/mobile/`; the frame "Nuzky mobile — kit" in `nuzky-cinematic.pen` holds the parts below. The tokens in `src/theme.ts` equal DESIGN.md's: `bg`, `stage`, `panel`, `well`, `raised`, `fg`, `muted`, `subtle`, `accent`, `accentStrong`, `ok`, `danger`, `warn` and the clip colours `video`, `image`, `sound`, `text` and `captions`. Two more are the phone's: `hairline` (white 8 %) divides rows inside a card, and `rim` (white 14 %) is the edge of glass and of a solid bar, panel or sheet. Text is Inter. Timecodes, ruler labels and measured values (a length, a count, a change such as "4.8 s → 3.2 s") are JetBrains Mono, whose figures line up by themselves: `type.timecode`, `type.ruler` and `type.measure`, and `timecode()` writes "00:06.12" or "00:42" as the desktop does.
+
+- Glass (`Glass`): on iOS 26 and later the system's clear Liquid Glass tinted with `#26262a` at 60 %, so it reads as dark glass over the video and as `#1d1d1f` over `bg`, as drawn. On Android and on iOS before 26 it is solid `panel`. Either way a 1 pt `rim` lies inside its edge, and as glass always floats, it has a soft shadow (black 40 %, 8 pt down, 24 pt blur) unless a screen sets its own.
+- Status bar: the system's, in white.
+- Glass button (`GlassButton`): a 44 pt glass circle with a 22 pt `fg` icon, for Back, Close and the actions at the top of a screen; 56 pt with a 24 pt icon over a video.
+- Primary button (`Button`): an `accentStrong` capsule 52 pt tall (48 for the floating New project) with an 18 pt icon and a 16 semibold white label, a white 19 % top edge and a soft `accentStrong` shadow (25 %, 6 pt down, 18 pt blur), the only coloured shadow in the app. Pressed, it darkens by 10 %. Disabled, it is a quiet white 8 % capsule with its label at half strength, as on the desktop. The secondary button is the same capsule in `raised` with an `fg` label.
+- Tab bar: a glass capsule 62 pt tall, 16 pt from the sides, standing on the home indicator's safe area, with Projects, Reels, Style and Settings, and a round 62 pt glass search button 10 pt beside it. The tab shown is an `accent` icon and label on an `accent` 15 % capsule; the others are `fg`. Nuzky draws it on every platform, since the system's tab bar cannot colour the tab shown. Content runs under it, so each tab's screen leaves room below its last row. On Android it hides while the keyboard is up.
+- Sheet header (`SheetHeader`): a grabber (36 × 5 pt, white 25 %), the title in 17 semibold at the left and a round 30 pt close button with a `muted` ×. In a system sheet the system's grabber takes the drawn one's place (`grabber={false}` keeps the room for it). System sheets are glass on iOS 26; elsewhere they are `panel` with 34 pt top corners and a `rim` along the top.
+- Nav bar (`NavBar`): 52 pt tall, a glass button at each side and the title in 17 semibold in the middle, with an optional 12 medium `muted` line under it.
+- Rows (`Group`, `Row`): a `panel` card with 20 pt corners and rows 52 pt tall, the label in 15 medium, divided by full-width 1 pt `hairline`s.
+- Segmented control (`Segmented`): a `well` track with 3 pt padding and concentric corners; the chosen segment is a `raised` plate with a white 12 % rim and its label in `fg` semibold, the others `muted`.
+- Toggle: 44 × 26 pt, on in `ok`; 51 × 31 pt where a screen sets a choice before it starts, as First cut by AI.
+- A control that cannot act while the AI edits stays dimmed but pressable, and pressing it says why in the editor's notice (`reason` on `Button` and `GlassButton`).
 
 ## Build
 
