@@ -1,6 +1,6 @@
 import { Image } from 'expo-image';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { Check, Folder, Images, Layers, Plus, Replace, X, type LucideIcon } from 'lucide-react-native';
+import { Check, Folder, Images, Layers, Plus, Replace, type LucideIcon } from 'lucide-react-native';
 import { useEffect, useEffectEvent, useState } from 'react';
 import { ActivityIndicator, FlatList, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -18,11 +18,14 @@ import {
   type Asset,
 } from '../src/editor/panels/Media';
 import { clipKind, select, useEditor, useLock } from '../src/editor/state';
-import { color, font, gallery, time } from '../src/theme';
+import { color, font, gallery, timecode } from '../src/theme';
+import { Button, SheetHeader } from '../src/ui';
 
 export default function AddMedia() {
   const router = useRouter();
-  const asOverlay = useLocalSearchParams<{ as?: string }>().as === 'overlay';
+  const as = useLocalSearchParams<{ as?: string }>().as;
+  const asOverlay = as === 'overlay';
+  const asReplace = as === 'replace';
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
   const project = useEngine((s) => s.snapshot?.project);
@@ -74,10 +77,7 @@ export default function AddMedia() {
   return (
     <View collapsable={false} style={[styles.sheet, { paddingBottom: insets.bottom + 16 }]}>
       <View style={styles.header}>
-        <Text style={styles.title}>Add media</Text>
-        <Pressable accessibilityRole="button" accessibilityLabel="Close" onPress={() => router.back()} style={styles.close}>
-          <X size={16} color={color.muted} />
-        </Pressable>
+        <SheetHeader title={asReplace && canReplace ? 'Replace clip' : 'Add media'} grabber={false} onClose={() => router.back()} />
       </View>
       <View style={styles.sources}>
         <Source Icon={Images} label={gallery} disabled={busy} onPress={() => fromSource(pickPhotos)} />
@@ -112,7 +112,7 @@ export default function AddMedia() {
           <Action
             Icon={Plus}
             label="Add"
-            prominent={!asOverlay}
+            prominent={!asOverlay && !(asReplace && canReplace)}
             disabled={busy || !!lock}
             onPress={() => place(() => addAtPlayhead(project, chosenAssets, playhead()), false)}
           />
@@ -127,6 +127,7 @@ export default function AddMedia() {
             <Action
               Icon={Replace}
               label="Replace"
+              prominent={asReplace}
               disabled={busy || !!lock || !replaceable}
               onPress={() => place(() => replaceClip(project, selection!, chosenAssets[0]), false)}
             />
@@ -169,7 +170,7 @@ function Tile({ asset, size, chosen, onPress }: { asset: Asset; size: number; ch
       <View style={[styles.check, chosen && styles.checkOn]}>{chosen && <Check size={14} color="#fff" strokeWidth={3} />}</View>
       {asset.kind !== 'image' && (
         <View style={styles.pill}>
-          <Text style={styles.pillLabel}>{time(asset.durationUs)}</Text>
+          <Text style={styles.pillLabel}>{timecode(asset.durationUs, false)}</Text>
         </View>
       )}
     </Pressable>
@@ -189,28 +190,25 @@ function Action({
   disabled: boolean;
   onPress: () => void;
 }) {
-  const fg = prominent ? '#fff' : color.fg;
   return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityState={{ disabled }}
+    <Button
+      Icon={Icon}
+      label={label}
+      kind={prominent ? 'prominent' : 'raised'}
+      height={48}
       disabled={disabled}
       onPress={onPress}
-      style={[styles.action, prominent && styles.prominent, disabled && styles.disabled]}>
-      <Icon size={16} color={fg} />
-      <Text style={[styles.actionLabel, { color: fg }]}>{label}</Text>
-    </Pressable>
+      style={styles.action}
+    />
   );
 }
 
 const styles = StyleSheet.create({
-  sheet: { flex: 1, paddingTop: 22, paddingHorizontal: 16, gap: 14, backgroundColor: color.panel },
-  header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  title: { color: color.fg, fontFamily: font.semibold, fontSize: 17 },
-  close: { width: 30, height: 30, borderRadius: 15, backgroundColor: color.raised, alignItems: 'center', justifyContent: 'center' },
+  sheet: { flex: 1, paddingHorizontal: 16, gap: 14, backgroundColor: color.panel },
+  header: { marginHorizontal: -16, marginBottom: -14 },
   sources: { flexDirection: 'row', gap: 8 },
-  source: { flex: 1, borderRadius: 14, backgroundColor: color.raised, alignItems: 'center', gap: 6, paddingVertical: 14 },
-  sourceLabel: { color: color.fg, fontFamily: font.medium, fontSize: 12 },
+  source: { flex: 1, borderRadius: 20, backgroundColor: color.raised, alignItems: 'center', gap: 6, paddingVertical: 14 },
+  sourceLabel: { color: color.fg, fontFamily: font.medium, fontSize: 13 },
   mediaHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   mediaTitle: { color: color.fg, fontFamily: font.semibold, fontSize: 13 },
   count: { color: color.muted, fontFamily: font.regular, fontSize: 12 },
@@ -218,7 +216,7 @@ const styles = StyleSheet.create({
   gridRow: { gap: 8 },
   tile: {
     height: 118,
-    borderRadius: 10,
+    borderRadius: 12,
     overflow: 'hidden',
     backgroundColor: color.raised,
     padding: 6,
@@ -246,7 +244,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 6,
     paddingVertical: 2,
   },
-  pillLabel: { color: color.fg, fontFamily: font.medium, fontSize: 11 },
+  pillLabel: { color: color.fg, fontFamily: font.monoMedium, fontSize: 11 },
   lock: { color: color.muted, fontFamily: font.regular, fontSize: 13 },
   hint: {
     height: 44,
@@ -258,17 +256,5 @@ const styles = StyleSheet.create({
     fontSize: 13,
   },
   actions: { flexDirection: 'row', gap: 8 },
-  action: {
-    flex: 1,
-    height: 44,
-    borderRadius: 12,
-    backgroundColor: color.raised,
-    flexDirection: 'row',
-    gap: 6,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  prominent: { backgroundColor: color.accentStrong },
-  actionLabel: { fontFamily: font.semibold, fontSize: 13 },
-  disabled: { opacity: 0.4 },
+  action: { flex: 1, paddingHorizontal: 12 },
 });
