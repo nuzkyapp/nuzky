@@ -1,4 +1,4 @@
-import fcntl, json, subprocess, time
+import fcntl, json, time
 
 from e2e.harness import AI_EDITING, FIXTURES, Bridge, flow, press, wait
 from e2e.screens_tools import ROWS, SIZES, resize
@@ -13,13 +13,6 @@ window.__zoomRecorder?.();
 window.__zoomRecorder = window.__nuzky.store.subscribe((s) => {{
   for (const j of Object.values(s.jobs)) if (j.kind === 'zooms') window.__zoomProgress.push([j.id, j.status, j.progress]);
 }});"""
-
-
-def zoom_job_setup(r):
-    zooms_setup(r)
-    subprocess.run(['ffmpeg', '-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=540x960:r=30:d=3', '-f', 'lavfi', '-i',
-                    'sine=f=330:d=3', '-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest',
-                    str(r.work / 'hum.mp4')], check=True)
 
 
 def rows(r):
@@ -39,12 +32,20 @@ def running(r):
     return next((j for j in zoom_jobs(r) if j['status'] == 'running'), None)
 
 
+def zooms_state(r, field):
+    return json.loads(r.s.call(f"{ZOOMS}.then((m) => JSON.stringify(m.useZooms.getState().{field}))")['value'])
+
+
 def finding(r):
-    return r.s.call(f"{ZOOMS}.then((m) => m.useZooms.getState().finding)")['value']
+    return zooms_state(r, 'finding')
 
 
 def found(r):
-    return r.s.call(f"{ZOOMS}.then((m) => m.useZooms.getState().found)")['value']
+    return zooms_state(r, 'found')
+
+
+def suggest_directly(r):
+    return r.s.call(f"{ZOOMS}.then((m) => m.suggestZooms()).then(String)")['value']
 
 
 def sound_of(r, asset_id):
@@ -98,7 +99,7 @@ def waiting(r):
 
 @flow('zoom-job', 'Suggest zooms as a job: Finding moments with the real percentage while a take\'s sound is prepared, Stop '
       'that ends it at once and leaves the project as it was, also under the AI lock, the project epoch on start and when '
-      'another project opens, and a failure that says what failed', before=zoom_job_setup, reuse_transcripts=True)
+      'another project opens, and a failure that says what failed', before=zooms_setup, reuse_transcripts=True)
 def zoom_job(r):
     r.import_media(*takes(r))
     for take in takes(r):
@@ -116,8 +117,8 @@ def zoom_job(r):
         wait(lambda: r.s.run(f'return {ST}.lockShown'), 10)
         locked = r.s.run("const b = document.querySelector('[data-tool=zooms] [data-tool-action]'); return [b.getAttribute('aria-disabled'), b.title]")
         r.check('Suggest zooms waits while the AI edits, saying why', locked == ['true', AI_EDITING], locked)
-        started = r.s.call(f"{ZOOMS}.then((m) => m.suggestZooms())")['value']
-        r.check('nothing is suggested while the AI edits', started is False and not zoom_jobs(r), [started, zoom_jobs(r)])
+        started = suggest_directly(r)
+        r.check('nothing is suggested while the AI edits', started == 'false' and not zoom_jobs(r) and not finding(r), [started, zoom_jobs(r)])
         bridge.call('end_run', {'run_id': run, 'action': 'keep'})
         wait(lambda: not r.state()['aiRun'], 10)
     finally:
@@ -228,13 +229,21 @@ def zoom_job(r):
     r.check('the job marks the sentences analyze(emphasis) suggests', marked and marked == suggested, {'marked': marked, 'analysis': suggested})
     shots(r, 'found')
 
-    r.s.run("window.__nuzky.store.setState({panelTab: 'tools'})")
-    r.import_media(r.work / 'hum.mp4')
-    r.add_clip('hum.mp4')
     r.s.call(f"{ZOOMS}.then((m) => m.dismissZooms())")
-    started = r.s.call(f"{ZOOMS}.then((m) => m.suggestZooms())")['value']
-    failure = wait(lambda: next((t for t in r.errors() if t.startswith('Suggest zooms failed')), None), 20)
-    r.check('a failure says what failed', started is False and failure and 'Transcribe' in failure, {'toasts': r.errors(), 'jobs': zoom_jobs(r)})
-    r.shot('failed')
+    tools(r)
+    r.check('dismissed, Tools offers Suggest zooms', wait(lambda: rows(r)['zooms']['action'] == 'Suggest' and not rows(r)['zooms']['disabled'], 10), rows(r))
+    take = takes(r)[2]
+    moved = take.with_suffix('.moved')
+    take.rename(moved)
+    try:
+        suggest_from_tools(r)
+        failure = wait(lambda: next((t for t in r.errors() if t.startswith('Suggest zooms failed')), None), 20)
+        r.check('a failure says what failed', failure == f'Suggest zooms failed: {take.name} is missing. Relink it in Media, then try again.',
+                {'toasts': r.errors(), 'jobs': zoom_jobs(r)})
+        r.check('and the row offers Suggest again', wait(lambda: rows(r)['zooms']['action'] == 'Suggest', 5), rows(r))
+        time.sleep(1)
+        r.shot('failed')
+    finally:
+        moved.rename(take)
     r.check('no other error toast', [t for t in r.errors() if not t.startswith('Suggest zooms failed')] == [], r.errors())
     (r.work / 'zoom-jobs.json').write_text(json.dumps({'progress': seen, 'jobs': zoom_jobs(r)}, indent=2))
