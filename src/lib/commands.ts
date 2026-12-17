@@ -76,7 +76,7 @@ import { ANIMATIONS, DEFAULT_ANIMATION_US, FORMATS, TRANSITIONS } from "./preset
 import { usePreview } from "./preview";
 import { openReelsToFind, useReels } from "./reels";
 import { chooseDeliverable, deliverableBlocker } from "./deliverable";
-import { TOOLS, type ToolId } from "./tools";
+import { TOOLS, withPeriod, type ToolId } from "./tools";
 import { openSharing } from "./remote";
 import { useSource } from "./source";
 import { openSettings } from "./settings";
@@ -151,7 +151,7 @@ export const TOOL_COMMANDS: Command[] = TOOLS.map((t) => ({
   terms: TOOL_TERMS[t.id],
   why: () => {
     const why = t.why();
-    return why && (/[.!?…]$/.test(why) ? why : `${why}.`);
+    return why && withPeriod(why);
   },
   run: t.run,
 }));
@@ -444,7 +444,7 @@ const COMMANDS: Command[] = [
   { id: "keys", label: "Keyboard shortcuts", section: "App", detail: "Settings", icon: Keyboard, terms: "keys hotkeys klávesové zkratky klávesy", home: true, why: () => null, run: () => openSettings("keyboard") },
   {
     id: "whatsNew",
-    label: "What's new",
+    label: "What’s new",
     section: "App",
     detail: "Settings",
     home: true,

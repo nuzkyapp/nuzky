@@ -66,7 +66,9 @@ def launcher_actions(r):
     first = wait(lambda: (c := r.s.run(CHOSEN)) and 'Split at the playhead' in c and c, 5)
     r.check('typing "splt" finds Split first, despite the typo', first, r.s.run(ROWS))
     rows = r.s.run(ROWS)
-    r.check('the row says where Split lives and shows its key, S', rows and rows[0]['text'] == 'Split at the playheadTimelineS', rows)
+    r.check('the row says where Split lives and, chosen, shows only ↵ with its key S kept for screen readers',
+            rows and rows[0]['text'] == 'Split at the playheadTimelineS↵'
+            and r.s.run("return document.querySelector('#launcher-list [role=option][aria-selected=true] .sr-only')?.textContent") == 'S', rows)
     r.check('Split comes first under Timeline, and Ask the AI is the last row', (r.s.run(GROUPS) or [None])[0] == 'Timeline' and r.s.run(GROUPS)[-1] == 'Ask', r.s.run(GROUPS))
     time.sleep(0.3)
     r.shot('typo')
@@ -80,7 +82,9 @@ def launcher_actions(r):
     r.check('Cmd+K opens it too', r.s.run(OPEN))
     r.check('"rozdelit" finds Split', 'Split at the playhead' in (search(r, 'rozdelit') or ''), r.s.run(ROWS))
     r.check('"přiblížit časovou osu" finds Zoom the timeline in', 'Zoom the timeline in' in (search(r, 'přiblížit časovou osu') or ''), r.s.run(ROWS))
-    r.check('"titul" finds Add captions', 'Add captions' in (search(r, 'titul') or ''), r.s.run(ROWS))
+    search(r, 'titul')
+    r.check('"titul" finds Captions in Tools first, then Add captions', (r.s.run(GROUPS) or [None])[0] == 'Tools'
+            and any('Add captions' in row['text'] for row in r.s.run(ROWS)), r.s.run(ROWS))
     chosen = search(r, 'přidat titulky')
     r.check('"přidat titulky" finds Add captions first', chosen and 'Add captions' in chosen, r.s.run(ROWS))
     r.check('nothing was said, so only the action shows, then Ask', r.s.run(GROUPS) == ['Add', 'Ask'] and 'Said in your videos' not in r.s.run(
@@ -99,10 +103,17 @@ def launcher_actions(r):
     open_launcher(r)
     search(r, 'zoom')
     rows = r.s.run(ROWS)
-    r.check('"zoom" lists Zoom the timeline in and out with their keys', rows and 'Zoom the timeline in' in rows[0]['text'] and rows[0]['text'].endswith('+')
+    r.check('"zoom" lists Suggest zooms in Tools first, then Zoom the timeline in and out with their keys',
+            rows and 'Suggest zooms' in rows[0]['text'] and (r.s.run(GROUPS) or [None])[0] == 'Tools'
+            and any('Zoom the timeline in' in row['text'] and row['text'].endswith('+') for row in rows)
             and any('Zoom the timeline out' in row['text'] and row['text'].endswith('-') for row in rows), rows)
-    r.check('and the zoom animations and transitions under their own sections',
-            {'Selected clip', 'Add'} <= set(r.s.run(GROUPS) or []), r.s.run(GROUPS))
+    r.check('and the zoom animations and transitions under their own sections, Add before Timeline',
+            {'Selected clip', 'Add'} <= set(groups := r.s.run(GROUPS) or []) and groups.index('Add') < groups.index('Timeline'), r.s.run(GROUPS))
+    for _ in range(len(rows)):
+        if 'Zoom the timeline in' in (r.s.run(CHOSEN) or ''):
+            break
+        press('Down')
+    r.check('↓ reaches Zoom the timeline in', 'Zoom the timeline in' in (r.s.run(CHOSEN) or ''), r.s.run(CHOSEN))
     press('Down')
     r.check('↓ moves to Zoom the timeline out', 'Zoom the timeline out' in (r.s.run(CHOSEN) or ''), r.s.run(CHOSEN))
     press('Up')
