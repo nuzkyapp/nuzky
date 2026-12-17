@@ -1,16 +1,22 @@
 //! Suggested zooms in the Transcript panel: punch-ins on the sentences said with emphasis, planned
 //! and applied exactly as for agents (`analyze(kind: "emphasis")`, `apply_zooms`).
 
-use anyhow::Result;
-use nuzky_engine::edit::EditCmd;
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+
+use anyhow::{Result, anyhow, ensure};
+use nuzky_engine::Project;
+use nuzky_engine::edit::{EditCmd, new_id};
 use nuzky_mcp::{
     transcript,
     zooms::{self, WordZoom},
 };
-use nuzky_session::{Expect, host::Host};
+use nuzky_session::{Expect, host::Host, transcripts::TranscriptStore};
 use serde::Serialize;
 use tauri::{AppHandle, Manager};
 
+use crate::jobs::{Reporter, check_cancelled, crashed, register, unregister};
 use crate::{AppState, CmdResult, Snapshot};
 
 /// A sentence said with emphasis, proposed for a punch-in.
@@ -35,6 +41,7 @@ pub struct ZoomSuggestions {
     /// The transcript key the word numbers belong to; applying is refused once it changed.
     key: String,
     zooms: Vec<SuggestedZoom>,
+    session_epoch: String,
 }
 
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -48,10 +55,22 @@ pub struct ZoomsApplied {
     skipped: usize,
 }
 
-fn suggest(host: &Host) -> Result<ZoomSuggestions> {
-    let project = host.session.state()?.project;
-    let derived = transcript::derive(&project, &host.transcripts)?;
-    let zooms = zooms::suggest(&project, &derived, &host.cache_dir)?
+const FINDING: &str = "Finding moments";
+
+fn suggest(
+    project: &Project,
+    transcripts: &TranscriptStore,
+    cache: &Path,
+    session_epoch: String,
+    cancelled: impl Fn() -> bool,
+    progress: impl FnMut(f32),
+) -> Result<ZoomSuggestions> {
+    let heard = transcript::heard_assets(project);
+    for asset in project.assets.iter().filter(|a| heard.contains(&a.id)) {
+        ensure!(Path::new(&asset.path).is_file(), "MEDIA_MISSING: {}", asset.name);
+    }
+    let derived = transcript::derive(project, transcripts)?;
+    let zooms = zooms::suggest_cancellable(project, &derived, cache, cancelled, progress)?
         .into_iter()
         .map(|z| SuggestedZoom {
             from: z.from,
@@ -63,7 +82,7 @@ fn suggest(host: &Host) -> Result<ZoomSuggestions> {
             scale: z.scale,
         })
         .collect();
-    Ok(ZoomSuggestions { key: transcript::word_key(&project, &derived.words), zooms })
+    Ok(ZoomSuggestions { key: transcript::word_key(project, &derived.words), zooms, session_epoch })
 }
 
 /// Applies the zooms as one user edit. Returns whether the project changed and how many clips with
@@ -92,13 +111,53 @@ fn explain(error: anyhow::Error) -> String {
 }
 
 #[tauri::command]
-pub async fn suggest_zooms(app: AppHandle) -> CmdResult<ZoomSuggestions> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let host = app.state::<AppState>().session.lock().unwrap().host.clone();
-        suggest(&host).map_err(explain)
-    })
-    .await
-    .map_err(crate::err)?
+pub fn start_zoom_suggestions(app: AppHandle, expected_epoch: Option<String>) -> CmdResult<String> {
+    let state = app.state::<AppState>();
+    let (host, project, epoch, transcripts, cache) = {
+        let current = crate::lock_session(&state.session, expected_epoch.as_deref())?;
+        let view = current.host.session.state().map_err(crate::err)?;
+        (
+            Arc::downgrade(&current.host),
+            view.project,
+            view.stamp.session_epoch,
+            current.host.transcripts.clone(),
+            current.host.cache_dir.clone(),
+        )
+    };
+    let id = format!("zooms:{}", new_id());
+    let cancel = register(&app, &id).ok_or("Moments to zoom on are already being found")?;
+    let (worker, job) = (app.clone(), id.clone());
+    let spawned = std::thread::Builder::new().name("zooms".into()).spawn(move || {
+        let mut rep = Reporter::new(&worker, &job, "zooms", "Finding moments to zoom on".into());
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            rep.progress(0.0, Some(FINDING));
+            let found = suggest(
+                &project,
+                &transcripts,
+                &cache,
+                epoch,
+                || cancel.load(Ordering::Relaxed),
+                |p| rep.progress(p, Some(FINDING)),
+            )
+            .map_err(|error| anyhow!(explain(error)))?;
+            check_cancelled(&cancel)?;
+            let state = worker.state::<AppState>();
+            let current = state.session.lock().unwrap();
+            ensure!(
+                host.ptr_eq(&Arc::downgrade(&current.host)),
+                "Another project was opened, so the moments found are not shown."
+            );
+            Ok(Some(serde_json::to_string(&found)?))
+        }))
+        .unwrap_or_else(|p| Err(crashed(&p)));
+        rep.finish(result, cancel.load(Ordering::Relaxed));
+        unregister(&worker, &job);
+    });
+    if let Err(error) = spawned {
+        unregister(&app, &id);
+        return Err(format!("Starting to find moments: {error}"));
+    }
+    Ok(id)
 }
 
 #[tauri::command]
@@ -199,7 +258,15 @@ mod tests {
     fn suggested_zooms_apply_as_one_undo_step_and_refuse_stale_words() {
         let (dir, host) = fixture();
         let before = host.session.state().unwrap().project;
-        let found = suggest(&host).unwrap();
+        let epoch = host.session.stamp().session_epoch;
+        let find = |cancelled: bool, progress: &mut dyn FnMut(f32)| {
+            suggest(&before, &host.transcripts, &host.cache_dir, epoch.clone(), || cancelled, progress)
+        };
+        let stopped = find(true, &mut |_| {}).err().map(|e| e.to_string()).unwrap_or_default();
+        assert!(stopped.starts_with("CANCELLED"), "{stopped}");
+        let mut reached = 0.0;
+        let found = find(false, &mut |p| reached = p).unwrap();
+        assert_eq!((reached, found.session_epoch.as_str()), (1.0, epoch.as_str()));
         // The hook and the loud fourth sentence; 30 s allows three, but the rest says nothing louder.
         let picked: Vec<_> = found.zooms.iter().map(|z| (z.from, z.to, z.scale)).collect();
         assert_eq!(picked, [(0, 3, 1.17), (12, 15, 1.24)]);

@@ -8,7 +8,7 @@ import { undoAction, useEditor } from "../../lib/store";
 import { TOOLS, TOOL_STATE, musicOf, type ToolId, type ToolInputs, type ToolState } from "../../lib/tools";
 import type { RecapInfo } from "../../lib/types";
 import { useVisionModels } from "../../lib/visionModels";
-import { useSuggestedZooms, useZooms } from "../../lib/zooms";
+import { useFindingZooms, useSuggestedZooms } from "../../lib/zooms";
 import { AiLock, Button, LockReason, ProgressBar, useLockReason } from "../ui";
 
 const ACTION = "h-7 w-[76px] shrink-0 px-2 text-[12px]";
@@ -44,7 +44,7 @@ function useToolInputs(): ToolInputs {
   const pauseUs = useSpeech((s) => s.pauseUs);
   const speechMissingMb = useSpeechSetupMissing();
   const found = useSuggestedZooms(view?.key);
-  const suggesting = useZooms((s) => s.pending === "suggesting");
+  const findingZooms = useFindingZooms();
   const music = useMemo(() => musicOf(project), [project]);
   const plans = useBeats((s) => (music ? s.plans[music.clipId] : undefined));
   const beatError = useBeats((s) => (music ? s.errors[music.clipId] : undefined));
@@ -65,7 +65,7 @@ function useToolInputs(): ToolInputs {
     pauseUs,
     speechMissingMb,
     zoomsFound: found?.length ?? null,
-    suggesting,
+    findingZooms,
     beats: { plans, error: beatError },
     reframe: { job: reframeJob, done: done && undoAction(done.snap).valid?.() ? done.text : null },
     faceModels,

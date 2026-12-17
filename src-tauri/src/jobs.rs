@@ -35,7 +35,7 @@ pub struct JobEvent {
     #[cfg_attr(
         test,
         ts(
-            type = r#""audio" | "proxy" | "matte" | "eyes" | "export" | "captions" | "transcript" | "style" | "vision-models" | "scene-model" | "cover" | "reframe" | "follow" | "faces" | "reels" | "speech-model" | "agent" | "beats""#
+            type = r#""audio" | "proxy" | "matte" | "eyes" | "export" | "captions" | "transcript" | "style" | "vision-models" | "scene-model" | "cover" | "reframe" | "follow" | "faces" | "reels" | "speech-model" | "agent" | "beats" | "zooms""#
         )
     )]
     pub kind: &'static str,
@@ -138,7 +138,7 @@ fn busy(jobs: &HashMap<String, Arc<AtomicBool>>, id: &str) -> bool {
             "export" => running == "export",
             "captions" | "transcript" | "style" => matches!(running, "captions" | "transcript" | "style") && !stopping,
             "vision-models" | "scene-model" | "cover-pick" | "cover-mask" | "cover-export" | "reframe" | "follow"
-            | "faces" | "reels" => running == kind && !stopping,
+            | "faces" | "reels" | "zooms" => running == kind && !stopping,
             // Each one decodes a whole video; the next file waits, so the preview keeps some of the machine.
             "proxy" => running == "proxy",
             "matte" => running == "matte",
@@ -154,9 +154,10 @@ pub(crate) fn unregister(app: &AppHandle, id: &str) {
 }
 
 /// Work on the open project whose result only that project can take: recognition (files recognised by then keep their
-/// transcript), Reframe, following, the face check, picking the cover and finding its person, and making reels.
-const PROJECT_WORK: [&str; 8] =
-    ["captions", "transcript", "reframe", "follow", "faces", "reels", "cover-pick", "cover-mask"];
+/// transcript), Reframe, following, the face check, picking the cover and finding its person, making reels and finding
+/// moments to zoom on.
+const PROJECT_WORK: [&str; 9] =
+    ["captions", "transcript", "reframe", "follow", "faces", "reels", "cover-pick", "cover-mask", "zooms"];
 
 /// Opening `next` stops the project work of the one open before, so `next` shows none of it, and preparing the sound or
 /// finding the beat of files `next` does not have; `prepare_media` stops what else no clip of `next` needs. Exports,

@@ -7,7 +7,7 @@ import { useReframe, reframe, whyNotReframe } from "./reframe";
 import { captionLook, cleanupSummary, knownTranscriptView, speechBlocker, startSpeech, useSpeech } from "./speech";
 import { AI_EDITING, isCaptionTrack, mainClips, openRecap, undoAction, useEditor, type PanelTab } from "./store";
 import type { BeatPlans, Clip, JobEvent, Project, RecapInfo, TranscriptView, VisionModels } from "./types";
-import { suggestZooms, useZooms } from "./zooms";
+import { stopFindingZooms, suggestZooms, useZooms } from "./zooms";
 
 export type ToolId = "cleanup" | "captions" | "zooms" | "beat" | "reframe" | "recap";
 
@@ -109,7 +109,7 @@ export interface ToolInputs {
   /** MB recognition still has to download. */
   speechMissingMb: number | null;
   zoomsFound: number | null;
-  suggesting: boolean;
+  findingZooms: { progress: number } | null;
   beats: { plans: BeatPlans | undefined; error: string | undefined };
   reframe: { job: string | null; done: string | null };
   faceModels: (VisionModels & { downloading: number | null; job: string | null }) | null;
@@ -180,7 +180,8 @@ function zooms(x: ToolInputs): ToolState {
     why,
     run: () => void suggestZooms().then((found) => found && openPlace("transcript", "[data-zoom-apply]")),
   });
-  if (x.suggesting) return { line: null, job: { text: "Finding sentences", progress: 0, stop: null }, action: suggest("Finding sentences to zoom on…") };
+  if (x.findingZooms)
+    return { line: null, job: { text: "Finding moments", progress: x.findingZooms.progress, stop: { label: "Stop finding moments", run: stopFindingZooms } }, action: suggest("Finding moments to zoom on…") };
   if (x.zoomsFound)
     return {
       line: muted(`${count(x.zoomsFound, "sentence")} marked`),
@@ -264,7 +265,7 @@ function inputsNow(): ToolInputs | null {
   if (!snap) return null;
   const view = knownTranscriptView();
   const music = musicOf(snap.project);
-  const { found, pending } = useZooms.getState();
+  const { found, finding } = useZooms.getState();
   const { job, done } = useReframe.getState();
   const beats = useBeats.getState();
   return {
@@ -275,7 +276,7 @@ function inputsNow(): ToolInputs | null {
     pauseUs: useSpeech.getState().pauseUs,
     speechMissingMb: null,
     zoomsFound: found && view && found.key === view.key ? found.zooms.length : null,
-    suggesting: pending === "suggesting",
+    findingZooms: finding ? { progress: (finding.job && jobs[finding.job]?.progress) || 0 } : null,
     beats: { plans: music ? beats.plans[music.clipId] : undefined, error: music ? beats.errors[music.clipId] : undefined },
     reframe: { job, done: done && undoAction(done.snap).valid?.() ? done.text : null },
     faceModels: null,

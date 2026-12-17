@@ -48,6 +48,7 @@ import { answerNextFolder, answerNextSave, foldersAsked, savesAsked } from "./li
 import { candidateOf, closeReels, onReelsJob, openReelsToFind, playEnding, toggleReelPlay, useReels } from "./lib/reels";
 import { useChapters } from "./lib/chapters";
 import { onBeatsFound } from "./lib/beats";
+import { onZoomsJob } from "./lib/zooms";
 import { closeSource, useSource } from "./lib/source";
 import { appWindow, toggleFullPreview, usePreview } from "./lib/preview";
 import { titleWindow } from "./lib/window";
@@ -195,6 +196,7 @@ function onJob(job: JobEvent) {
   if (job.kind === "follow") onFollowJob(job);
   if (job.kind === "faces") onFacesJob(job);
   if (job.kind === "reels") onReelsJob(job);
+  if (job.kind === "zooms") onZoomsJob(job);
   if (job.kind === "beats" && job.status === "done") onBeatsFound(job.id.slice("beats:".length));
   if (job.kind === "beats" && job.status === "failed") toast({ kind: "error", text: `The beat could not be found: ${plainError(job.message ?? "")}` });
   if (job.kind === "captions" && job.status === "done") toast({ kind: "success", text: `Added ${job.output ?? "captions"}` });

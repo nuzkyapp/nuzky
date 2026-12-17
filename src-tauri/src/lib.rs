@@ -1683,7 +1683,7 @@ pub fn run() {
             transcripts::cut_words,
             transcripts::remove_pauses,
             transcripts::remove_retakes,
-            zooms::suggest_zooms,
+            zooms::start_zoom_suggestions,
             zooms::apply_zooms,
             beats::find_beats,
             beats::beat_plans,
