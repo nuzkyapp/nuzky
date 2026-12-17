@@ -86,22 +86,20 @@ fn from_style(text: &str) -> Option<u8> {
             .and_then(|(_, value)| value.trim().parse::<i64>().ok())
             .filter(|value| (0..=max).contains(value))
     };
-    let wanted: [(Option<i64>, fn(&Tightness) -> i64); 3] = [
-        (row("edit_transcript shorten_pauses_us", 10_000_000), |t| t.pause_us),
-        (row("edit_transcript keep_before_word_us", 1_000_000), |t| t.before_word_us),
-        (row("edit_transcript keep_after_word_us", 1_000_000), |t| t.after_word_us),
-    ];
-    if wanted.iter().all(|(value, _)| value.is_none()) {
+    let pause = row("edit_transcript shorten_pauses_us", 10_000_000);
+    let before = row("edit_transcript keep_before_word_us", 1_000_000);
+    let after = row("edit_transcript keep_after_word_us", 1_000_000);
+    if pause.is_none() && before.is_none() && after.is_none() {
         return None;
     }
-    let (natural, aggressive) = (&CUT_LEVELS[0], &CUT_LEVELS[CUT_LEVELS.len() - 1]);
-    let distance = |step: &Tightness| -> f64 {
-        wanted
-            .iter()
-            .filter_map(|(value, of)| {
-                value.map(|v| (v - of(step)).abs() as f64 / (of(natural) - of(aggressive)) as f64)
-            })
-            .sum()
+    let [natural, .., aggressive] = CUT_LEVELS;
+    let off = |wanted: Option<i64>, at: i64, from: i64, to: i64| {
+        wanted.map_or(0.0, |value| (value - at).abs() as f64 / (from - to) as f64)
+    };
+    let distance = |step: &Tightness| {
+        off(pause, step.pause_us, natural.pause_us, aggressive.pause_us)
+            + off(before, step.before_word_us, natural.before_word_us, aggressive.before_word_us)
+            + off(after, step.after_word_us, natural.after_word_us, aggressive.after_word_us)
     };
     (1..=CUT_LEVELS.len() as u8).min_by(|&a, &b| {
         distance(&CUT_LEVELS[usize::from(a - 1)]).total_cmp(&distance(&CUT_LEVELS[usize::from(b - 1)]))
