@@ -1265,6 +1265,32 @@ fn relink_media_finds_the_rest_of_a_renamed_folder_over_stdio() {
     c.finish();
 }
 
+/// An agent saves the cut for Final Cut Pro: a new file naming the original picture, never written over, and a
+/// file Nuzky does not write for another editor is refused.
+#[test]
+fn export_timeline_writes_the_cut_for_another_editor_over_stdio() {
+    let mut c = Client::new(true);
+    let picture = c.dir.join("shot.ppm");
+    std::fs::write(&picture, [b"P6\n2 2\n255\n".as_slice(), &[200; 12]].concat()).unwrap();
+    let run = c.call("begin_run", json!({"label":"timeline"}));
+    let ids = c.call("import_media", json!({"run_id":run["run_id"],"paths":[picture]}))["asset_ids"].clone();
+    let add = json!({"run_id":run["run_id"],"request_id":"a","edits":[{"type":"addClip","assetId":ids[0]}]});
+    c.call("apply_edits", add);
+    c.call("end_run", json!({"run_id":run["run_id"],"action":"keep"}));
+    let written = c.call("export_timeline", json!({"path":"cut.fcpxml"}));
+    assert_eq!(
+        (written["editor"].as_str(), written["left_out"].as_array().map(Vec::len)),
+        (Some("Final Cut Pro XML"), Some(0))
+    );
+    let text = std::fs::read_to_string(c.dir.join("cut.fcpxml")).unwrap();
+    assert!(text.contains("<fcpxml version=\"1.10\">") && text.contains("/shot.ppm\""), "{text}");
+    assert!(
+        c.error("export_timeline", json!({"path":"cut.fcpxml"})).contains("OUTPUT_EXISTS: cut.fcpxml already exists")
+    );
+    assert!(c.error("export_timeline", json!({"path":"cut.edl"})).contains("INVALID_ARGUMENTS"));
+    c.finish();
+}
+
 /// An agent shows a picture only inside a rectangle that slides from its left half to its right half, and
 /// `nuzky frame` draws the picture there at the start and at the end.
 #[test]
