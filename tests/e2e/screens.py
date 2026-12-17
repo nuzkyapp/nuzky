@@ -111,7 +111,7 @@ def screens(r):
         if text:
             step(r, f'{tag}-title', lambda: (r.s.run(f'{st}.select([arguments[0]])', text), time.sleep(0.8)))
         step(r, f'{tag}-video-clip', lambda: (r.s.run(f'{st}.select([arguments[0]])', main[0]['id']), time.sleep(0.8)))
-        step(r, f'{tag}-speed-menu', lambda: (r.s.run("document.querySelector('[data-speed]').click()"), time.sleep(0.8)))
+        step(r, f'{tag}-speed-menu', lambda: (r.s.run("document.querySelector('[data-speed]').dispatchEvent(new MouseEvent('click', {bubbles: true, detail: 1}))"), time.sleep(0.8)))
         r.check(f'{tag}: the speed menu lists 0.25× to 2× with Normal at 1×, Slower and Faster',
                 r.s.run("const m = document.querySelector('[role=menu][aria-label=\"Playback speed\"]'); return m && m.textContent")
                 == 'Playback speed0.25×0.5×1×Normal1.5×2×Slower⇧<Faster⇧>', r.s.run("return document.querySelector('[role=menu]')?.textContent"))

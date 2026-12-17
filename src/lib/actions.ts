@@ -61,7 +61,7 @@ export function stepSpeed(direction: -1 | 1) {
 }
 
 useEditor.subscribe((s, prev) => {
-  if (!prev.playing || s.playing || !s.snap || !usePreview.getState().loop || recordingVoiceover()) return;
+  if (!prev.playing || s.playing || !s.snap || s.snap.sessionEpoch !== prev.snap?.sessionEpoch || s.view !== "editor" || !usePreview.getState().loop || recordingVoiceover()) return;
   const { rate } = usePreview.getState();
   if (rate > 0 ? s.timeUs >= projectDuration(s.snap.project) : s.timeUs <= 0) void api.playAt(rate);
 });
