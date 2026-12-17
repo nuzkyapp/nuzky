@@ -87,10 +87,10 @@ export default function Settings() {
 
   return (
     <SafeAreaView edges={['top']} style={styles.screen}>
-      <ScrollView
-        contentInsetAdjustmentBehavior="never"
-        contentContainerStyle={[styles.content, { paddingTop: 8, paddingBottom: insets.bottom + 96 }]}>
-        <ScreenTitle>Settings</ScreenTitle>
+      <ScrollView contentInsetAdjustmentBehavior="never" contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 96 }]}>
+        <View style={styles.titleRow}>
+          <ScreenTitle large>Settings</ScreenTitle>
+        </View>
         {!online && (
           <View style={styles.offline}>
             <WifiOff size={18} color={color.muted} />
@@ -145,7 +145,8 @@ export default function Settings() {
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: color.bg },
-  content: { paddingHorizontal: 16, gap: 20 },
-  offline: { flexDirection: 'row', gap: 12, alignItems: 'center', backgroundColor: color.panel, borderRadius: 14, padding: 14 },
+  content: { paddingTop: 4, paddingHorizontal: 16, gap: 20 },
+  titleRow: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 4 },
+  offline: { flexDirection: 'row', gap: 12, alignItems: 'center', backgroundColor: color.well, borderRadius: 20, padding: 16 },
   offlineText: { flex: 1, color: color.muted, fontFamily: font.regular, fontSize: 13, lineHeight: 18 },
 });

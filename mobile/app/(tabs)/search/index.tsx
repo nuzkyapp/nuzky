@@ -38,7 +38,7 @@ export default function Search() {
         keyExtractor={(p) => p.path}
         ListEmptyComponent={<Text style={styles.empty}>{projects.length ? 'No project has that name.' : 'No projects yet.'}</Text>}
         renderItem={({ item }) => (
-          <Pressable accessibilityRole="button" onPress={() => open(item.path)} style={styles.row}>
+          <Pressable accessibilityRole="button" accessibilityLabel={`Open ${item.name}`} onPress={() => open(item.path)} style={styles.row}>
             <Text numberOfLines={1} style={styles.name}>
               {item.name}
             </Text>
@@ -53,9 +53,9 @@ export default function Search() {
 
 const styles = StyleSheet.create({
   list: { flex: 1, backgroundColor: color.bg },
-  row: { height: 52, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 16 },
-  name: { flex: 1, color: color.fg, fontFamily: font.regular, fontSize: 16 },
-  detail: { color: color.muted, fontFamily: font.regular, fontSize: 14 },
-  divider: { height: StyleSheet.hairlineWidth, backgroundColor: '#ffffff17', marginLeft: 16 },
+  row: { height: 52, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12, paddingHorizontal: 20 },
+  name: { flex: 1, color: color.fg, fontFamily: font.medium, fontSize: 15 },
+  detail: { color: color.muted, fontFamily: font.regular, fontSize: 15, fontVariant: ['tabular-nums'] },
+  divider: { height: 1, backgroundColor: color.hairline, marginLeft: 20 },
   empty: { color: color.muted, fontFamily: font.regular, fontSize: 15, textAlign: 'center', marginTop: 40 },
 });

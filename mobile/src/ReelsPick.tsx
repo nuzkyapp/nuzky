@@ -11,9 +11,8 @@ import { aspect } from '../app/(tabs)/index';
 import { cancelFinding, chooseSource, findMoments, openSource, transcribe, useReels } from './reels';
 import { useOnline, useSettings } from './settings';
 import { color, font, time } from './theme';
-import { Button, Progress, ScreenTitle, Segmented, Toggle, megabytes } from './ui';
+import { Button, GlassButton, Group, NavBar, Progress, Row, ScreenTitle, Segmented, megabytes } from './ui';
 
-/** Reels from a video: the long video, its analysis and the reel settings, from the Reels tab or from Home. */
 export function ReelsPick({ bottom, onBack }: { bottom: number; onBack?: () => void }) {
   const router = useRouter();
   const { online } = useOnline();
@@ -94,14 +93,13 @@ export function ReelsPick({ bottom, onBack }: { bottom: number; onBack?: () => v
   const percent = transcribing?.progress ?? 0;
   return (
     <SafeAreaView edges={['top']} style={styles.screen}>
-      <View style={styles.header}>
-        {onBack && (
-          <Pressable accessibilityRole="button" accessibilityLabel="Back" onPress={onBack} style={styles.round}>
-            <ChevronLeft size={20} color={color.fg} />
-          </Pressable>
-        )}
-        {onBack ? <Text style={styles.title}>Reels from a video</Text> : <ScreenTitle>Reels</ScreenTitle>}
-      </View>
+      {onBack ? (
+        <NavBar left={<GlassButton Icon={ChevronLeft} label="Back" onPress={onBack} />} title="Reels from a video" />
+      ) : (
+        <View style={styles.titleRow}>
+          <ScreenTitle large>Reels</ScreenTitle>
+        </View>
+      )}
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
         <View style={styles.block}>
           <Pressable
@@ -119,7 +117,7 @@ export function ReelsPick({ bottom, onBack }: { bottom: number; onBack?: () => v
                   <Text style={styles.pillLabel}>{time(source.durationUs)}</Text>
                 </View>
                 <View style={styles.pill}>
-                  <Replace size={13} color={color.fg} />
+                  <Replace size={13} color="#fff" />
                   <Text style={styles.pillLabel}>Change</Text>
                 </View>
               </View>
@@ -161,39 +159,48 @@ export function ReelsPick({ bottom, onBack }: { bottom: number; onBack?: () => v
           )}
         </View>
         <View style={styles.settings}>
-          <View style={styles.settingRow}>
-            <Text style={styles.settingLabel}>Reels</Text>
-            <Segmented
+          <Group>
+            <Row
               label="Reels"
-              value={count}
-              options={[3, 4, 5, 6].map((n) => ({ value: n, label: String(n) }))}
-              onChange={(n) => useReels.setState({ count: n })}
+              style={styles.choiceRow}
+              right={
+                <Segmented
+                  label="Reels"
+                  value={count}
+                  options={[3, 4, 5, 6].map((n) => ({ value: n, label: String(n) }))}
+                  onChange={(n) => useReels.setState({ count: n })}
+                />
+              }
             />
-          </View>
-          <View style={styles.settingRow}>
-            <Text style={styles.settingLabel}>Length</Text>
-            <Segmented
+            <Row
               label="Length"
-              value={lengthS}
-              options={[15, 30, 60].map((s) => ({ value: s, label: `${s} s` }))}
-              onChange={(s) => useReels.setState({ lengthS: s })}
+              style={styles.choiceRow}
+              right={
+                <Segmented
+                  label="Length"
+                  value={lengthS}
+                  options={[15, 30, 60].map((s) => ({ value: s, label: `${s} s` }))}
+                  onChange={(s) => useReels.setState({ lengthS: s })}
+                />
+              }
             />
-          </View>
-          <View style={styles.toggles}>
+          </Group>
+          <Group>
             {(
               [
                 ['clean', 'Remove pauses', Scissors],
                 ['captions', 'Captions', Captions],
                 ['zooms', 'Auto zoom on face', ScanFace],
               ] as const
-            ).map(([key, label, Icon], i) => (
-              <View key={key} style={[styles.toggleRow, i < 2 && styles.line]}>
-                <Icon size={18} color={color.muted} />
-                <Text style={styles.toggleLabel}>{label}</Text>
-                <Toggle label={label} value={finish[key]} onChange={(on) => useReels.setState({ finish: { ...finish, [key]: on } })} />
-              </View>
+            ).map(([key, label, Icon]) => (
+              <Row
+                key={key}
+                Icon={Icon}
+                label={label}
+                toggle={{ value: finish[key], onChange: (on) => useReels.setState({ finish: { ...finish, [key]: on } }) }}
+              />
             ))}
-          </View>
+          </Group>
           <View style={styles.topic}>
             <Sparkles size={16} color={color.muted} />
             <TextInput
@@ -234,57 +241,48 @@ export function ReelsPick({ bottom, onBack }: { bottom: number; onBack?: () => v
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: color.bg },
   flex: { flex: 1 },
-  header: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingTop: 4, paddingHorizontal: 16, paddingBottom: 8, minHeight: 48 },
-  round: { width: 36, height: 36, borderRadius: 18, backgroundColor: color.panel, alignItems: 'center', justifyContent: 'center' },
-  title: { color: color.fg, fontFamily: font.semibold, fontSize: 17 },
-  content: { gap: 20, paddingTop: 8, paddingHorizontal: 16, paddingBottom: 12 },
+  titleRow: { minHeight: 44, justifyContent: 'center', paddingTop: 4, paddingHorizontal: 20 },
+  content: { gap: 16, paddingTop: 16, paddingHorizontal: 16, paddingBottom: 12 },
   block: { gap: 12 },
-  thumb: { height: 160, borderRadius: 16, overflow: 'hidden', backgroundColor: color.panel, justifyContent: 'flex-end', padding: 10 },
+  thumb: { height: 160, borderRadius: 20, overflow: 'hidden', backgroundColor: color.panel, justifyContent: 'flex-end', padding: 10 },
   center: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, alignItems: 'center', justifyContent: 'center', gap: 8 },
   chooseLabel: { color: color.fg, fontFamily: font.semibold, fontSize: 15 },
   thumbRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   pill: {
-    height: 26,
-    borderRadius: 13,
+    height: 28,
+    borderRadius: 14,
     paddingHorizontal: 10,
     gap: 6,
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#1c1c20b8',
+    backgroundColor: '#000000a0',
     borderWidth: 1,
-    borderColor: '#ffffff1f',
+    borderColor: color.rim,
   },
-  pillLabel: { color: color.fg, fontFamily: font.medium, fontSize: 12 },
-  meta: { gap: 2 },
+  pillLabel: { color: '#fff', fontFamily: font.semibold, fontSize: 12, fontVariant: ['tabular-nums'] },
+  meta: { gap: 2, paddingHorizontal: 4 },
   sourceTitle: { color: color.fg, fontFamily: font.semibold, fontSize: 15 },
-  sourceInfo: { color: color.muted, fontFamily: font.regular, fontSize: 12 },
-  job: { backgroundColor: color.panel, borderRadius: 12, paddingVertical: 12, paddingHorizontal: 14, gap: 10 },
+  sourceInfo: { color: color.muted, fontFamily: font.regular, fontSize: 13, fontVariant: ['tabular-nums'] },
+  job: { backgroundColor: color.panel, borderRadius: 20, paddingVertical: 14, paddingHorizontal: 16, gap: 10 },
   jobRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
-  jobLabel: { flex: 1, color: color.fg, fontFamily: font.medium, fontSize: 13 },
-  percent: { color: color.accent, fontFamily: font.semibold, fontSize: 13 },
+  jobLabel: { flex: 1, color: color.fg, fontFamily: font.medium, fontSize: 15 },
+  percent: { color: color.accent, fontFamily: font.semibold, fontSize: 13, fontVariant: ['tabular-nums'] },
   cancel: { color: color.muted, fontFamily: font.medium, fontSize: 13 },
-  settings: { gap: 12 },
-  settingRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  settingLabel: { color: color.fg, fontFamily: font.regular, fontSize: 14 },
-  toggles: { backgroundColor: color.panel, borderRadius: 12, paddingHorizontal: 14 },
-  toggleRow: { height: 46, flexDirection: 'row', alignItems: 'center', gap: 12 },
-  line: { borderBottomWidth: 1, borderBottomColor: '#ffffff12' },
-  toggleLabel: { flex: 1, color: color.fg, fontFamily: font.regular, fontSize: 14 },
+  settings: { gap: 16 },
+  choiceRow: { paddingRight: 8 },
   topic: {
-    height: 48,
-    borderRadius: 12,
-    backgroundColor: color.well,
-    borderWidth: 1,
-    borderColor: '#ffffff14',
+    height: 52,
+    borderRadius: 20,
+    backgroundColor: color.panel,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
-    paddingHorizontal: 14,
+    gap: 12,
+    paddingHorizontal: 16,
   },
-  topicInput: { flex: 1, color: color.fg, fontFamily: font.regular, fontSize: 14 },
+  topicInput: { flex: 1, color: color.fg, fontFamily: font.regular, fontSize: 15 },
   footer: { paddingTop: 8, paddingHorizontal: 16, gap: 12 },
   half: { opacity: 0.5 },
-  offline: { flexDirection: 'row', gap: 12, alignItems: 'center', backgroundColor: color.well, borderRadius: 12, padding: 12 },
+  offline: { flexDirection: 'row', gap: 12, alignItems: 'center', backgroundColor: color.well, borderRadius: 14, padding: 12 },
   offlineText: { flex: 1, color: color.muted, fontFamily: font.regular, fontSize: 13, lineHeight: 18 },
-  signInText: { color: color.fg, fontFamily: font.regular, fontSize: 14, lineHeight: 20 },
+  signInText: { color: color.fg, fontFamily: font.regular, fontSize: 14, lineHeight: 20, paddingHorizontal: 4 },
 });
