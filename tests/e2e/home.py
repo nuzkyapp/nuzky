@@ -32,9 +32,12 @@ const c = document.createElement('canvas'); c.width = img.naturalWidth; c.height
 const g = c.getContext('2d'); g.drawImage(img, 0, 0);
 const d = g.getImageData(0, 0, c.width, c.height).data; const [red, green, blue] = arguments[1]; let n = 0;
 for (let i = 0; i < d.length; i += 4) if (Math.abs(d[i] - red) < 40 && Math.abs(d[i + 1] - green) < 40 && Math.abs(d[i + 2] - blue) < 40) n++;
-const frame = img.parentElement.getBoundingClientRect();
-return {share: n / (d.length / 4), image: img.naturalWidth / img.naturalHeight, frame: frame.width / frame.height, src: img.src,
+const frame = img.parentElement.getBoundingClientRect(), shown = img.getBoundingClientRect(), style = getComputedStyle(img);
+const fills = style.objectFit === 'cover' && style.objectPosition === '50% 50%'
+  && ['left', 'top', 'width', 'height'].every((k) => Math.abs(shown[k] - frame[k]) < 1);
+return {share: n / (d.length / 4), image: img.naturalWidth / img.naturalHeight, frame: frame.width / frame.height, fills, src: img.src,
         png: arguments[2] ? c.toDataURL('image/png') : null};"""
+CARD_BOX = 267 / 250
 MAGENTA, CYAN, YELLOW, ORANGE = (255, 0, 255), (0, 255, 255), (255, 255, 0), (255, 128, 0)
 # What the poster worker logs each time it draws a cover before the person is cut out of it.
 DRAFT_DRAWN = 'shows its cover without the person cut out until their mask is made'
@@ -226,28 +229,28 @@ def home(r):
     talk = card(r, 'Talk to camera')['path']
     colours = wait(lambda: r.s.run(POSTER_COLOURS, talk) > 40 and r.s.run(POSTER_COLOURS, talk), 40)
     r.check('a project without a cover shows a frame, rendered like the export', colours, colours)
-    upright = lambda p: abs(p['image'] - 9 / 16) < 0.02 and abs(p['frame'] - 9 / 16) < 0.02
-    wide = lambda p: abs(p['image'] - 16 / 9) < 0.02 and abs(p['frame'] - 16 / 9) < 0.02
+    fills = lambda p: p['fills'] and abs(p['frame'] - CARD_BOX) < 0.02
+    upright = lambda p: abs(p['image'] - 9 / 16) < 0.02 and fills(p)
+    wide = lambda p: abs(p['image'] - 16 / 9) < 0.02 and fills(p)
     reel = card(r, 'Morning reel')['path']
     # The test pattern has a magenta bar too, so the frame is told apart by its many colours and less magenta.
     is_frame = lambda: r.s.run(POSTER_COLOURS, reel) > 40 and (p := r.s.run(PICTURE, reel, MAGENTA)) and p['share'] < 0.5 and p
     frame = wait(is_frame, 40)
     r.check('a cover whose logo file is gone leaves the card its frame, kept like any poster', frame and wide(frame)
             and poster_cached(r, reel), {'frame': frame, 'cached': poster_cached(r, reel)})
-    # The logo is back but does not open, so the cover cannot be drawn, as its export cannot: the card keeps its frame, in
-    # the frame's shape, though the list expected the cover's.
     logo = r.work / 'logo.png'
     logo.write_bytes(b'not a picture')
     r.s.call('window.__nuzky.refreshLibrary()')
     again = wait(lambda: (p := is_frame()) and p['src'] != frame['src'] and p, 20)
-    r.check('a cover whose logo does not open leaves the card its frame, not cut to the shape of the cover', again
+    r.check('a cover whose logo does not open leaves the card its frame, as the cover cannot be drawn for its export either', again
             and wide(again), again or r.s.run(PICTURE, reel, MAGENTA))
     # The logo that opens is back in its place: the next list shows the cover, with the logo where its export has it.
     (r.work / 'logo-away.png').replace(logo)
     r.s.call('window.__nuzky.refreshLibrary()')
     cover = lambda: (p := r.s.run(PICTURE, reel, MAGENTA)) and p['share'] > 0.85 and upright(p) and p
     shown = wait(cover, 20)
-    r.check('once its logo opens, a reel with a cover made from a generated image shows that cover in its 9:16 shape',
+    r.check('once its logo opens, a reel with a cover made from a generated image shows that cover, drawn in its 9:16 shape and '
+            'cut from its middle to fill the card',
             shown, r.s.run(PICTURE, reel, MAGENTA))
     exported = r.work / 'reel-cover.png'
     made = subprocess.run([str(CLI), 'thumbnail', str(projects_dir(r) / 'reel.nuzky'), 'cover_9x16', str(exported)], env=r.env,
@@ -294,8 +297,8 @@ def home(r):
     croatia = card(r, 'Croatia day 2')['path']
     cover = lambda: (p := r.s.run(PICTURE, croatia, CYAN)) and p['share'] > 0.5 and upright(p) and p
     shown = wait(cover, 40)
-    r.check('a landscape video with only a 9:16 cover shows it in that shape, as the cover editor draws it until the '
-            'person is cut out', shown and r.s.run(POSTER_COLOURS, croatia) > 40,
+    r.check('a landscape video with only a 9:16 cover shows it, drawn in that shape and cut from its middle to fill the card, '
+            'as the cover editor draws it until the person is cut out', shown and r.s.run(POSTER_COLOURS, croatia) > 40,
             {'cyan': r.s.run(PICTURE, croatia, CYAN), 'colours': r.s.run(POSTER_COLOURS, croatia)})
     r.check('a cover drawn before the person is cut out is not kept', poster_cached(r, reel) and poster_cached(r, talk)
             and not poster_cached(r, croatia))

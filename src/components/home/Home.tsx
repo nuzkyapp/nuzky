@@ -414,7 +414,7 @@ export function Home() {
   const buttonsInBar = useWindowButtons((s) => s.inBar);
   return (
     <div className="flex h-full flex-col bg-bg" aria-label="Projects">
-      <header data-tauri-drag-region="deep" className={`flex h-[60px] shrink-0 items-center gap-2 pr-2 ${buttonsInBar ? "pl-[78px]" : "pl-2"}`}>
+      <header data-tauri-drag-region="deep" className={`flex h-[60px] shrink-0 items-center gap-2 pr-2 ${buttonsInBar ? "pl-[92px]" : "pl-2"}`}>
         <button
           type="button"
           title="Back to the editor (Esc)"
