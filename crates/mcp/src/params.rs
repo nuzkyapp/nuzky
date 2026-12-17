@@ -135,6 +135,12 @@ pub struct ChangeStyle {
 }
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct SetCutLevel {
+    /// 1 (Natural) to 5 (Aggressive); 3 is Nuzky's default.
+    pub level: u8,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ListPlugins {
     /// Also return the guide to writing plugins (nuzky://plugin-guide).
     pub guide: Option<bool>,

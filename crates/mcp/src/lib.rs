@@ -5,6 +5,7 @@ pub mod bridge;
 pub mod broll;
 pub mod caption_styles;
 pub mod chapters;
+pub mod cut_level;
 mod cuts;
 pub mod editors;
 mod fonts;
@@ -377,6 +378,10 @@ fn catalog() -> Result<Vec<Tool>> {
         tool::<params::ChangeStyle>(
             "change_style",
             "Change the creator's editing style, which every agent follows in all their videos, once the creator agreed to that exact change. action.type: setOwn {text} keeps an instruction in the creator's own words as their rule, the way to keep anything they tell you about how to edit; with index it changes their rule there, and empty text removes it. accept {titles} or reject {title} a suggestion from get_style; remove {title} or revert {title} a learned rule; learnAgain {title} lets learning suggest it again; setText {text, baseVersion} replaces the whole EDIT.md, so keep everything you do not mean to change (STYLE_CHANGED when the style changed since get_style; read it again); restore {index} brings back a version. The app shows each change at once as a version starting with AI: that the creator can undo; going back to the default style is theirs to do in the app. Needs --allow-write; no run, and no project changes. Returns the style as get_style does.",
+        )?,
+        tool::<params::SetCutLevel>(
+            "set_cut_level",
+            "Move the Transcript panel's slider from Natural to Aggressive, when the user asks for cuts that feel more natural or tighter. It sets how its Remove pauses and Remove retakes and pauses cut, and what Delete keeps around the words, in every project on this computer: level 1 (Natural) shortens pauses over 800 ms, keeps up to 1.2 s after a sentence and 150 ms before and 250 ms after a word next to a cut; 2: 600 ms, 900 ms, 110 and 180 ms; 3, Nuzky's default: 500 ms everywhere, 80 and 120 ms; 4: 300 ms, 60 and 90 ms; 5 (Aggressive): 200 ms, 40 and 60 ms. get_transcript's cut_level says the level in use, what it cuts (tightness) and its source: chosen by the user, style when it is the level closest to the pauses and margins in EDIT.md Settings, or default. It changes nothing in the project and not edit_transcript, which keeps its own defaults; to cut as the panel does, pass edit_transcript shorten_pauses_us, keep_before_word_us and keep_after_word_us from tightness. The slider moves at once in the open app. Needs --allow-write; no run. Returns cut_level as get_transcript does.",
         )?,
         tool::<params::ListPlugins>(
             "list_plugins",

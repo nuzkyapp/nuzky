@@ -129,6 +129,8 @@ pub(crate) const TOOLS: &[Rules] = &[
     // Lists the built-in text and caption styles and My styles; nothing is changed.
     rules("text_styles", Always, false, true, false),
     rules("change_style", Never, false, false, false),
+    // A setting of Nuzky's Transcript panel, not the project; setting the same level again changes nothing.
+    rules("set_cut_level", Never, false, true, false),
     // Plugins live in Nuzky's data, not the project; saving keeps the files it replaces.
     rules("list_plugins", Always, false, true, false),
     rules("save_plugin", Never, false, false, false),
@@ -238,6 +240,7 @@ mod tests {
                 "undo_to",
                 "relink_media",
                 "get_style",
+                "set_cut_level",
                 "text_styles",
                 "search_sounds",
                 "list_plugins",

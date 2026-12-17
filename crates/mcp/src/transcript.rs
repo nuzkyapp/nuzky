@@ -104,23 +104,77 @@ pub const DEFAULT_PAUSE_US: i64 = 300_000;
 pub const MIN_PAUSE_CUT_US: i64 = 250_000;
 
 /// Pauses longer than `keep_us` lose their middle down to it, except a pause between two words of
-/// one clip that would lose less than `min_cut_us`.
+/// one clip that would lose less than `min_cut_us`. A pause after a word that ends a sentence keeps
+/// up to `sentence_us`, when that is longer.
 #[derive(Clone, Copy, Debug)]
 pub struct PauseCut {
     pub keep_us: i64,
     pub min_cut_us: i64,
+    pub sentence_us: i64,
 }
 
 impl PauseCut {
     /// Every pause longer than `keep_us`, as the transcript tab shortens them.
     pub fn every(keep_us: i64) -> Self {
-        Self { keep_us, min_cut_us: 0 }
+        Self { keep_us, min_cut_us: 0, sentence_us: keep_us }
     }
 
     /// The pauses worth a jump cut, as agents and reels shorten them.
     pub fn worth_a_cut(keep_us: i64) -> Self {
-        Self { keep_us, min_cut_us: MIN_PAUSE_CUT_US }
+        Self { keep_us, min_cut_us: MIN_PAUSE_CUT_US, sentence_us: keep_us }
     }
+}
+
+/// How tight the Transcript panel cuts, as its slider from Natural to Aggressive sets it: the pause length, the
+/// silence a pause after a sentence keeps, and the silence kept before and after a word next to a cut.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Tightness {
+    pub pause_us: i64,
+    pub sentence_pause_us: i64,
+    pub before_word_us: i64,
+    pub after_word_us: i64,
+}
+
+impl Tightness {
+    /// Pauses shortened to `pause_us` with the margins every cut keeps by default.
+    pub const fn pauses(pause_us: i64) -> Self {
+        Self { pause_us, sentence_pause_us: pause_us, before_word_us: BEFORE_WORD_US, after_word_us: AFTER_WORD_US }
+    }
+
+    pub fn pause_cut(&self) -> PauseCut {
+        PauseCut { sentence_us: self.sentence_pause_us, ..PauseCut::every(self.pause_us) }
+    }
+
+    pub fn margins(&self) -> [i64; 2] {
+        [self.before_word_us, self.after_word_us]
+    }
+}
+
+/// The slider's steps, Natural first. The middle one cuts as the panel always did; the ones before it keep breaths and
+/// a longer pause after each sentence, the ones after it cut closer to the words.
+pub const CUT_LEVELS: [Tightness; 5] = [
+    Tightness { pause_us: 800_000, sentence_pause_us: 1_200_000, before_word_us: 150_000, after_word_us: 250_000 },
+    Tightness { pause_us: 600_000, sentence_pause_us: 900_000, before_word_us: 110_000, after_word_us: 180_000 },
+    Tightness::pauses(500_000),
+    Tightness { pause_us: 300_000, sentence_pause_us: 300_000, before_word_us: 60_000, after_word_us: 90_000 },
+    Tightness { pause_us: 200_000, sentence_pause_us: 200_000, before_word_us: 40_000, after_word_us: 60_000 },
+];
+pub const DEFAULT_CUT_LEVEL: u8 = 3;
+
+/// Step `level` of the slider, 1 (Natural) to 5 (Aggressive).
+pub fn cut_level(level: u8) -> Result<Tightness> {
+    level
+        .checked_sub(1)
+        .and_then(|i| CUT_LEVELS.get(usize::from(i)))
+        .copied()
+        .context("INVALID_CUT_LEVEL: level is 1 (natural) to 5 (aggressive)")
+}
+
+/// The word closes a sentence: it ends in . ! ? or …, perhaps inside quotes or brackets.
+fn ends_sentence(text: &str) -> bool {
+    text.trim_end().trim_end_matches(['"', '”', '»', ')']).ends_with(['.', '!', '?', '…'])
 }
 
 pub fn models(model: &str) -> Result<(PathBuf, PathBuf)> {
@@ -736,10 +790,28 @@ pub fn edit_ranges(
     pause: Option<i64>,
     hesitations: &[Hesitation],
 ) -> Result<Vec<TimeRange>> {
-    Ok(speech_cut(project, derived, delete, keep, pause.map(PauseCut::every), hesitations, [None, None])?.0)
+    Ok(speech_cut(project, derived, delete, keep, pause.map(PauseCut::every), hesitations, [None, None], MARGINS)?.0)
 }
 
+/// What the Transcript panel cuts at `tightness`: the inclusive word ranges `delete` and the `hesitations`, and with
+/// `shorten_pauses` every pause longer than its pause length, keeping its margins next to the words.
+pub fn tight_ranges(
+    project: &Project,
+    derived: &Derived,
+    delete: Option<&[[usize; 2]]>,
+    tightness: Tightness,
+    shorten_pauses: bool,
+    hesitations: &[Hesitation],
+) -> Result<Vec<TimeRange>> {
+    let pause = shorten_pauses.then(|| tightness.pause_cut());
+    Ok(speech_cut(project, derived, delete, None, pause, hesitations, [None, None], tightness.margins())?.0)
+}
+
+/// Silence kept before and after a word next to a cut, unless the cut asks for other margins.
+pub(crate) const MARGINS: [i64; 2] = [BEFORE_WORD_US, AFTER_WORD_US];
+
 /// The ranges of `edit_ranges` and where speech is.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn speech_cut(
     project: &Project,
     derived: &Derived,
@@ -748,11 +820,13 @@ pub(crate) fn speech_cut(
     pause: Option<PauseCut>,
     hesitations: &[Hesitation],
     padding: [Option<i64>; 2],
+    margins: [i64; 2],
 ) -> Result<(Vec<TimeRange>, Vec<TimeRange>)> {
     let (bounds, unnumbered, speech) = editing_bounds(project, derived);
     let hesitations: Vec<_> =
         hesitations.iter().map(|h| TimeRange { start_us: h.start_us, end_us: h.end_us }).collect();
-    let mut ranges = deletion_ranges_with_padding(&bounds, &speech, delete, keep, pause, &hesitations, padding)?;
+    let mut ranges =
+        deletion_ranges_with_padding(&bounds, &speech, delete, keep, pause, &hesitations, padding, margins)?;
     // A surviving fragment whose midpoint was cut away has no selectable index. Keep it audible.
     for &protected in &unnumbered {
         ranges = ranges
@@ -861,8 +935,13 @@ pub struct Pause {
 
 /// What shortening every pause to `pause_us` cuts, in timeline order.
 pub fn pauses(project: &Project, derived: &Derived, pause_us: i64) -> Result<Vec<Pause>> {
+    tight_pauses(project, derived, Tightness::pauses(pause_us))
+}
+
+/// What the Transcript panel's Remove pauses cuts at `tightness`, in timeline order.
+pub fn tight_pauses(project: &Project, derived: &Derived, tightness: Tightness) -> Result<Vec<Pause>> {
     let (ranges, speech) =
-        speech_cut(project, derived, None, None, Some(PauseCut::every(pause_us)), &[], [None, None])?;
+        speech_cut(project, derived, None, None, Some(tightness.pause_cut()), &[], [None, None], tightness.margins())?;
     Ok(ranges
         .into_iter()
         .map(|r| {
@@ -959,9 +1038,19 @@ pub fn deletion_ranges(
     pause: Option<i64>,
     hesitations: &[TimeRange],
 ) -> Result<Vec<TimeRange>> {
-    deletion_ranges_with_padding(words, speech, delete, keep, pause.map(PauseCut::every), hesitations, [None, None])
+    deletion_ranges_with_padding(
+        words,
+        speech,
+        delete,
+        keep,
+        pause.map(PauseCut::every),
+        hesitations,
+        [None, None],
+        MARGINS,
+    )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn deletion_ranges_with_padding(
     words: &[TimelineWord],
     speech: &[TimeRange],
@@ -970,11 +1059,13 @@ fn deletion_ranges_with_padding(
     pause_cut: Option<PauseCut>,
     hesitations: &[TimeRange],
     [keep_before, keep_after]: [Option<i64>; 2],
+    [margin_before, margin_after]: [i64; 2],
 ) -> Result<Vec<TimeRange>> {
-    let before = keep_before.unwrap_or(BEFORE_WORD_US);
-    let after = keep_after.unwrap_or(AFTER_WORD_US);
+    let before = keep_before.unwrap_or(margin_before);
+    let after = keep_after.unwrap_or(margin_after);
     let pause = pause_cut.map(|p| p.keep_us);
     let min_cut = pause_cut.map_or(0, |p| p.min_cut_us);
+    let sentence_pause = pause_cut.map_or(0, |p| p.sentence_us);
     ensure!(delete.is_none() || keep.is_none(), "INVALID_SELECTION: use delete OR keep");
     ensure!(pause.is_none_or(|p| p >= 0), "INVALID_PAUSE: shorten_pauses_us must be nonnegative");
     let (Some(first_span), Some(last_span)) = (speech.first(), speech.last()) else {
@@ -1021,7 +1112,7 @@ fn deletion_ranges_with_padding(
             let after = after.min((gone_start - gap_start).max(0) / 2);
             let before = before.min((gap_end - gone_end).max(0) / 2);
             add(gap_start + after, gap_end - before);
-        } else if let Some(pause) = pause
+        } else if let Some(pause) = pause.map(|p| if ends_sentence(&words[a].text) { p.max(sentence_pause) } else { p })
             && gap_end - gap_start > pause
         {
             let from = gap_start + (pause / 2).min(keep_after.unwrap_or(pause));
@@ -1777,6 +1868,41 @@ pub(crate) mod tests {
         assert_eq!(pauses(&project, &derived, 600_000).unwrap().len(), 1);
     }
 
+    /// A natural step shortens pauses less after a sentence and keeps more silence next to the words a cut meets; the
+    /// pauses of word2. and word5., which end sentences, stay whole.
+    #[test]
+    fn a_natural_step_keeps_pauses_after_sentences_and_more_silence_around_words() {
+        let (project, sources) = fixture();
+        let derived = Derived::new(&project, sources, vec![]);
+        let natural = Tightness {
+            pause_us: 300_000,
+            sentence_pause_us: 800_000,
+            before_word_us: 150_000,
+            after_word_us: 250_000,
+        };
+        let found = tight_pauses(&project, &derived, natural).unwrap();
+        let spans: Vec<_> = found.iter().map(|p| (p.start_us, p.end_us)).collect();
+        assert_eq!(
+            spans,
+            [
+                (0, 350_000),
+                (1_050_000, 1_350_000),
+                (2_050_000, 2_350_000),
+                (4_050_000, 4_350_000),
+                (5_050_000, 5_350_000),
+                (7_050_000, 7_350_000),
+                (8_150_000, 10_000_000)
+            ]
+        );
+        assert_eq!(pauses(&project, &derived, 300_000).unwrap().len(), 9, "the default cuts after sentences too");
+        assert_eq!(
+            tight_ranges(&project, &derived, Some(&[[3, 4]]), natural, false, &[]).unwrap(),
+            [TimeRange { start_us: 3_150_000, end_us: 5_350_000 }]
+        );
+        assert_eq!(cut_level(DEFAULT_CUT_LEVEL).unwrap(), Tightness::pauses(500_000), "the middle cuts as before");
+        assert!(cut_level(0).is_err() && cut_level(6).is_err());
+    }
+
     #[test]
     fn pauses_and_cuts_never_touch_clips_without_words() {
         let (mut project, mut sources) = fixture();
@@ -1997,7 +2123,8 @@ pub(crate) mod tests {
         sources.get_mut("talk").unwrap()[1].start_us = 1_250_000;
         let cut = |project: &Project, pauses: PauseCut| {
             let derived = Derived::new(project, sources.clone(), vec![]);
-            let (ranges, _) = speech_cut(project, &derived, None, None, Some(pauses), &[], [None, None]).unwrap();
+            let (ranges, _) =
+                speech_cut(project, &derived, None, None, Some(pauses), &[], [None, None], MARGINS).unwrap();
             ranges.into_iter().filter(|r| r.start_us > 900_000 && r.end_us < 2_500_000).collect::<Vec<_>>()
         };
         // 350 ms would lose 50 ms and stays; 600 ms loses 300 ms.

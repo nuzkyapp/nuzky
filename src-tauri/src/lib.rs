@@ -1682,6 +1682,8 @@ pub fn run() {
             transcripts::cut_words,
             transcripts::remove_pauses,
             transcripts::remove_retakes,
+            transcripts::cut_level,
+            transcripts::set_cut_level,
             zooms::suggest_zooms,
             zooms::apply_zooms,
             beats::find_beats,

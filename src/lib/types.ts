@@ -741,6 +741,20 @@ export type CutEdge = {
 export type CutKind = "pause" | "hesitation" | "filler" | "retake" | "manual";
 
 /**
+ * The step in use, 1 (Natural) to 5 (Aggressive), and what it cuts.
+ */
+export type CutLevel = {
+  level: number,
+  source: CutLevelSource,
+  tightness: Tightness,
+};
+
+/**
+ * Where the step in use comes from.
+ */
+export type CutLevelSource = "chosen" | "style" | "default";
+
+/**
  * What a transcript cut took out of one track.
  */
 export type CutTrack = {
@@ -2804,6 +2818,17 @@ export type ThumbnailText = {
 };
 
 /**
+ * How tight the Transcript panel cuts, as its slider from Natural to Aggressive sets it: the pause length, the
+ * silence a pause after a sentence keeps, and the silence kept before and after a word next to a cut.
+ */
+export type Tightness = {
+  pauseUs: number,
+  sentencePauseUs: number,
+  beforeWordUs: number,
+  afterWordUs: number,
+};
+
+/**
  * A tile's picture: a JPEG data URL, at `at_us` of the project it shows, as the export draws that frame. Pointed at,
  * `frames` pictures side by side, `fps` a second.
  */
@@ -2998,6 +3023,16 @@ export type TranscriptView = {
    * What cuts made from the transcript took out, where they lie now, in timeline order.
    */
   cuts: Array<TranscriptCutView>,
+  /**
+   * The slider's step the pauses and the cuts below are for, and how tight it cuts; a cut sends the step back.
+   */
+  level: number,
+  tightness: Tightness,
+  /**
+   * What Remove retakes and pauses would cut: how many cuts and how long they are in all.
+   */
+  roughCuts: number,
+  roughCutUs: number,
 };
 
 /**

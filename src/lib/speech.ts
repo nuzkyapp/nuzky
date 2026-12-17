@@ -8,7 +8,7 @@ import { aiLocked, currentEpoch, enqueue, undoAction, useEditor, whenIdle } from
 import { CAPTION_STYLES } from "./presets";
 import { MAX_NAMES, MAX_NAME_CHARS, isSaved, loadNames, nameOf, rememberName, useNames } from "./names";
 import { formatDuration } from "./time";
-import type { Animation, Asset, CutKind, Project, SpeechSetup, TextStyle, TranscriptCut, TranscriptCutView, TranscriptView, WordsCorrected } from "./types";
+import type { Animation, Asset, CutKind, CutLevelSource, Project, SpeechSetup, TextStyle, TranscriptCut, TranscriptCutView, TranscriptView, WordsCorrected } from "./types";
 
 /** Characters per caption when captions show 1–3 words, like reels. */
 export const SHORT_CAPTION_CHARS = 15;
@@ -119,8 +119,9 @@ interface SpeechState {
   captionWords: number;
   /** Look of new captions while none are on the timeline, font included. */
   captionLook: CaptionLook;
-  /** Pauses longer than this are shown in the transcript and can be removed. */
-  pauseUs: number;
+  /** The step of the slider from Natural (1) to Aggressive (5) the transcript's pauses and cuts follow; null until read. */
+  cutLevel: number | null;
+  cutLevelSource: CutLevelSource | null;
   /** Counts changes to the stored transcripts and prepared sound, so the transcript is fetched again. */
   stored: number;
   /** Generate captions the whole video although clips are selected, until the selection changes. */
@@ -142,7 +143,8 @@ export const useSpeech = create<SpeechState>(() => ({
   language: initialLanguage(),
   captionWords: 2,
   captionLook: { style: { ...CAPTION_STYLES[0].style, fontFamily: null }, animIn: null, animOut: null },
-  pauseUs: 500_000,
+  cutLevel: null,
+  cutLevelSource: null,
   stored: 0,
   captionsWhole: false,
   showCuts: localStorage.getItem(SHOW_CUTS_KEY) !== "0",
@@ -180,27 +182,62 @@ export function speechBlocker(project: Project): string | null {
 
 const sameView = (a: TranscriptView, b: TranscriptView) =>
   a.key === b.key &&
-  JSON.stringify([a.pauses, a.hesitations, a.untranscribed, a.cuts]) === JSON.stringify([b.pauses, b.hesitations, b.untranscribed, b.cuts]);
+  a.level === b.level &&
+  JSON.stringify([a.pauses, a.hesitations, a.untranscribed, a.cuts, a.roughCuts, a.roughCutUs]) ===
+    JSON.stringify([b.pauses, b.hesitations, b.untranscribed, b.cuts, b.roughCuts, b.roughCutUs]);
+
+/** Moves of the slider so far and those still being saved: a step read before or during a move is older than it. */
+let moves = 0;
+let saving = 0;
+
+/** Reads the slider's step: the creator's choice, else the one their style is closest to, else the middle. */
+export async function loadCutLevel() {
+  const at = moves;
+  const level = await api.cutLevel().catch(() => null);
+  if (at !== moves || saving > 0) return;
+  if (level) useSpeech.setState({ cutLevel: level.level, cutLevelSource: level.source });
+  else if (useSpeech.getState().cutLevel === null) useSpeech.setState({ cutLevel: DEFAULT_CUT_LEVEL, cutLevelSource: "default" });
+}
+
+/** Moves the slider and keeps the step for every project. */
+export async function setCutLevel(level: number) {
+  if (level === useSpeech.getState().cutLevel) return;
+  useSpeech.setState({ cutLevel: level, cutLevelSource: "chosen" });
+  moves++;
+  saving++;
+  try {
+    await api.setCutLevel(level);
+  } catch (e) {
+    useEditor.getState().toast({ kind: "error", text: `Couldn't keep how tight cuts are for next time: ${plainError(errorText(e))}` });
+  } finally {
+    saving--;
+  }
+}
+
+export const DEFAULT_CUT_LEVEL = 3;
+/** What each step of the slider is called, for the screen reader and its tooltip. */
+export const CUT_LEVEL_NAMES = ["Natural", "Relaxed", "Balanced", "Tight", "Aggressive"];
 
 // The Transcript tab and the inspector's project status ask at once; one request serves both. Only a request still
 // running is shared: a transcript can be written without an event (learning a style), so a later mount asks again.
 let fetching: { at: string; view: Promise<TranscriptView> } | null = null;
 
 /**
- * The timeline's speech as it is now, fetched again after every edit, recognition or change of the
- * pause length. An edit that leaves speech alone keeps the same view, so the selection survives it.
+ * The timeline's speech as it is now, fetched again after every edit, recognition or move of the
+ * slider. An edit that leaves speech alone keeps the same view, so the selection survives it.
  */
 export function useTranscriptView(): { view: TranscriptView | null; error: string | null } {
   const revision = useEditor((s) => s.snap?.revision);
   const epoch = useEditor((s) => s.snap?.sessionEpoch);
-  const pauseUs = useSpeech((s) => s.pauseUs);
+  const level = useSpeech((s) => s.cutLevel);
   const stored = useSpeech((s) => s.stored);
   const [state, setState] = useState<{ epoch?: string; view: TranscriptView | null; error: string | null }>({ view: null, error: null });
   useEffect(() => {
+    if (level === null) return;
     let live = true;
-    const at = `${epoch} ${revision} ${pauseUs} ${stored}`;
+    const at = `${epoch} ${revision} ${level} ${stored}`;
     if (fetching?.at !== at) {
-      const request = { at, view: api.transcriptView(pauseUs) };
+      const request = { at, view: api.transcriptView(level) };
       fetching = request;
       const done = () => {
         if (fetching === request) fetching = null;
@@ -214,7 +251,7 @@ export function useTranscriptView(): { view: TranscriptView | null; error: strin
     return () => {
       live = false;
     };
-  }, [revision, epoch, pauseUs, stored]);
+  }, [revision, epoch, level, stored]);
   // Another project's transcript never shows, not even until the new one arrives.
   return state.epoch === epoch ? state : { view: null, error: null };
 }
@@ -277,13 +314,14 @@ async function cut(run: (epoch: string | undefined) => Promise<TranscriptCut>, w
   return out.done;
 }
 
-export const cutWords = (key: string, ranges: [number, number][], hesitations: number[], what: (removedUs: number) => string) =>
-  cut((epoch) => api.cutWords(key, ranges, hesitations, epoch), what);
+/** The cuts below take the view's key and the slider's step it was made for, so they cut what it showed. */
+export const cutWords = (view: TranscriptView, ranges: [number, number][], hesitations: number[], what: (removedUs: number) => string) =>
+  cut((epoch) => api.cutWords(view.key, ranges, hesitations, view.level, epoch), what);
 
-export const removePauses = (key: string, pauseUs: number, only: number[] | null, hesitations: number[], what: (removedUs: number) => string) =>
-  cut((epoch) => api.removePauses(key, pauseUs, only, hesitations, epoch), what);
+export const removePauses = (view: TranscriptView, only: number[] | null, hesitations: number[], what: (removedUs: number) => string) =>
+  cut((epoch) => api.removePauses(view.key, view.level, only, hesitations, epoch), what);
 
-export const removeRetakes = (key: string, pauseUs: number, what: (removedUs: number) => string) => cut((epoch) => api.removeRetakes(key, pauseUs, epoch), what);
+export const removeRetakes = (view: TranscriptView, what: (removedUs: number) => string) => cut((epoch) => api.removeRetakes(view.key, view.level, epoch), what);
 
 /** What each kind of cut is called, one and several. */
 const CUT_NAMES: Record<CutKind, [string, string]> = {
