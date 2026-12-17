@@ -1,9 +1,12 @@
-import { useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { AlertTriangle, Check } from "lucide-react";
 import { api, errorText } from "../../lib/api";
 import { copyText } from "../../lib/clipboard";
 import { useEditor } from "../../lib/store";
 import type { AgentAccess, AgentConnection, AgentKind, AgentSetup } from "../../lib/types";
+import { CLAY } from "../../lib/agentCursor";
+import { AgentMark, KIND_AGENT } from "../ai/AgentMark";
+import { BrandIcon } from "../BrandIcons";
 import { AiLock, Button, Checkbox, Switch } from "../ui";
 
 const STATE_TEXT: Record<AgentConnection["state"], string> = {
@@ -13,10 +16,10 @@ const STATE_TEXT: Record<AgentConnection["state"], string> = {
   unreadable: "Its settings file could not be read",
 };
 
-const COPIES: { setup: AgentSetup; label: string; name: string }[] = [
-  { setup: "claude", label: "Claude Desktop", name: "Claude Desktop" },
-  { setup: "cursor", label: "Cursor", name: "Cursor" },
-  { setup: "opencode", label: "OpenCode", name: "OpenCode" },
+const COPIES: { setup: AgentSetup; label: string; name: string; mark?: ReactNode }[] = [
+  { setup: "claude", label: "Claude Desktop", name: "Claude Desktop", mark: <BrandIcon brand="claude" size={13} color={CLAY} /> },
+  { setup: "cursor", label: "Cursor", name: "Cursor", mark: <BrandIcon brand="cursor" size={13} /> },
+  { setup: "opencode", label: "OpenCode", name: "OpenCode", mark: <BrandIcon brand="opencode" size={13} /> },
   { setup: "other", label: "Other agent", name: "your agent" },
 ];
 
@@ -108,6 +111,7 @@ export function AgentsSection() {
         {rows === null && !error && <p className="border-t border-white/[.05] px-3.5 py-3 text-[12px] text-muted">Reading the agents' settings…</p>}
         {rows?.map((row) => (
           <div key={row.agent} role="group" aria-label={row.name} className="flex min-h-[60px] items-center gap-3 border-t border-white/[.05] px-3.5 py-2.5">
+            <AgentMark agent={KIND_AGENT[row.agent]} size={20} />
             <div className="flex min-w-0 flex-1 flex-col gap-0.5">
               <span className="text-[13px] font-semibold text-fg">{row.name}</span>
               <span className={`flex min-w-0 items-center gap-1 text-[12px] ${row.state === "connected" && access?.on ? "text-fg" : "text-muted"}`} title={row.problem ?? row.path}>
@@ -139,6 +143,7 @@ export function AgentsSection() {
         <div className="flex flex-wrap gap-2">
           {COPIES.map((c) => (
             <Button key={c.setup} pill disabled={!setups} disabledReason="Reading this app's location…" onClick={() => setups && void copy(c.name, setups[c.setup])}>
+              {c.mark}
               {c.label}
             </Button>
           ))}

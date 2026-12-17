@@ -311,6 +311,7 @@ function AgentMenu({ tab }: { tab?: { selected: boolean; onSelect: () => void } 
                 close();
               }}
             >
+              <AgentMark agent={a.id} />
               <span className="flex-1">{agentName(a.id, agents)}</span>
               <span className="text-[12px] text-muted">{a.path ? (a.version ?? "Installed") : "Not installed"}</span>
             </MenuItem>
@@ -326,6 +327,7 @@ function AgentMenu({ tab }: { tab?: { selected: boolean; onSelect: () => void } 
               if (!planReady(chatgpt)) openChatGpt();
             }}
           >
+            <AgentMark agent="chatgpt" />
             <span className="flex-1">ChatGPT</span>
             <span className="text-[12px] text-muted">{planReady(chatgpt) ? "Signed in" : chatgpt?.state === "signedIn" ? "Plan not allowed" : chatgpt ? "Not signed in" : ""}</span>
           </MenuItem>
@@ -764,8 +766,9 @@ function ChatGptSignIn() {
         <div className="mt-6 flex w-full flex-col">
           <p className="mb-1.5 text-[12px] leading-[18px] text-muted">Or use Claude Code, Codex, OpenCode or Gemini: install one, sign in from your terminal, then check again.</p>
           {agents.map((a) => (
-            <div key={a.id} className="flex h-9 items-center justify-between border-t border-white/[.07] text-[13px]">
-              {agentName(a.id, agents)}
+            <div key={a.id} className="flex h-9 items-center gap-2.5 border-t border-white/[.07] text-[13px]">
+              <AgentMark agent={a.id} />
+              <span className="flex-1">{agentName(a.id, agents)}</span>
               <Button variant="ghost" className="h-7 px-2 text-[12px] text-accent" onClick={() => openWebPage(INSTALL[a.id])}>
                 Install <ExternalLink size={12} />
               </Button>

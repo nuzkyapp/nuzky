@@ -1,7 +1,10 @@
-import { Asterisk, Sparkles } from "lucide-react";
 import type { AgentId } from "../../lib/agent";
-import { CLAY, GEMINI } from "../../lib/agentCursor";
+import type { AgentKind } from "../../lib/types";
+import { CLAY } from "../../lib/agentCursor";
+import { BrandIcon, brandColor } from "../BrandIcons";
 import { ChatGptLogo } from "../ChatGptLogo";
+
+export const KIND_AGENT: Record<AgentKind, AgentId> = { claudeCode: "claude", codex: "codex", antigravity: "antigravity" };
 
 export function AgentMark({ agent, size = 18 }: { agent: AgentId; size?: 18 | 20 }) {
   const radius = 5;
@@ -9,7 +12,7 @@ export function AgentMark({ agent, size = 18 }: { agent: AgentId; size?: 18 | 20
   if (agent === "claude")
     return (
       <span aria-hidden className="flex shrink-0 items-center justify-center" style={{ width: size, height: size, borderRadius: radius, background: CLAY }}>
-        <Asterisk size={glyph} strokeWidth={2.6} className="text-white" />
+        <BrandIcon brand="claude" size={glyph} className="text-white" />
       </span>
     );
   return (
@@ -17,11 +20,9 @@ export function AgentMark({ agent, size = 18 }: { agent: AgentId; size?: 18 | 20
       {agent === "codex" || agent === "chatgpt" ? (
         <ChatGptLogo size={glyph} className="text-fg" />
       ) : agent === "antigravity" ? (
-        <svg width={glyph} height={glyph} viewBox="0 0 24 24">
-          <path fill={GEMINI} d="M12 2c.6 5.4 4.6 9.4 10 10-5.4.6-9.4 4.6-10 10-.6-5.4-4.6-9.4-10-10 5.4-.6 9.4-4.6 10-10z" />
-        </svg>
+        <BrandIcon brand="gemini" size={glyph} color={brandColor("gemini")} />
       ) : (
-        <Sparkles size={glyph} className="text-fg" />
+        <BrandIcon brand="opencode" size={glyph} className="text-fg" />
       )}
     </span>
   );

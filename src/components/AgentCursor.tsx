@@ -1,6 +1,7 @@
 import { Sparkles } from "lucide-react";
 import { type ReactNode, useLayoutEffect, useRef } from "react";
-import { CLAY, GEMINI, type Glyph, attachCursor, useAgentCursor } from "../lib/agentCursor";
+import { CLAY, type Glyph, attachCursor, useAgentCursor } from "../lib/agentCursor";
+import { BrandIcon, brandColor } from "./BrandIcons";
 import { ChatGptLogo } from "./ChatGptLogo";
 
 const OUTLINE = "#0a0a0b";
@@ -39,21 +40,11 @@ function Pointer({ kind, color }: { kind: Glyph; color: string }) {
 }
 
 function Logo({ name }: { name: string }) {
-  if (name === "Claude Code") {
-    return (
-      <svg width="13" height="13" viewBox="0 0 24 24" className="shrink-0">
-        <path d="M12 3v18M3 12h18M5.6 5.6l12.8 12.8M18.4 5.6 5.6 18.4" stroke={CLAY} strokeWidth="2.6" strokeLinecap="round" />
-      </svg>
-    );
-  }
+  if (name.startsWith("Claude")) return <BrandIcon brand="claude" size={13} color={CLAY} />;
   if (name === "Codex" || name === "ChatGPT") return <ChatGptLogo size={13} className="text-fg" />;
-  if (name === "Gemini") {
-    return (
-      <svg width="13" height="13" viewBox="0 0 24 24" className="shrink-0">
-        <path fill={GEMINI} d="M12 2c.6 5.4 4.6 9.4 10 10-5.4.6-9.4 4.6-10 10-.6-5.4-4.6-9.4-10-10 5.4-.6 9.4-4.6 10-10z" />
-      </svg>
-    );
-  }
+  if (name === "Gemini") return <BrandIcon brand="gemini" size={13} color={brandColor("gemini")} />;
+  if (name === "OpenCode") return <BrandIcon brand="opencode" size={13} className="text-fg" />;
+  if (name === "Cursor") return <BrandIcon brand="cursor" size={13} className="text-fg" />;
   return <Sparkles size={13} className="shrink-0 text-muted" />;
 }
 
