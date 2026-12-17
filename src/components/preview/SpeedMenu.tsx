@@ -6,8 +6,7 @@ import { chose } from "../../lib/exit";
 import { SPEEDS, speedLabel, usePreview } from "../../lib/preview";
 import { useEditor } from "../../lib/store";
 import { useKeyLabels } from "../../lib/keys";
-
-const capsOf = (chord: string | undefined) => (!chord ? [] : chord === "<" || chord === ">" ? ["⇧", chord] : chord.split(/\+(?!$)/).map((part) => (part === "Shift" ? "⇧" : part)));
+import { KeyCaps } from "../ui";
 
 /** The preview's playback speed in the middle of the transport: what it plays at now, and a menu to choose the speed Play uses. */
 export function SpeedMenu({ disabled }: { disabled: boolean }) {
@@ -74,11 +73,7 @@ export function SpeedMenu({ disabled }: { disabled: boolean }) {
         className="flex h-[26px] w-full items-center gap-1 rounded-[7px] pr-2 pl-8 text-left hover:bg-white/[.08] focus-visible:bg-white/[.08] focus-visible:outline-offset-[-2px] aria-disabled:cursor-not-allowed aria-disabled:opacity-40 aria-disabled:hover:bg-transparent"
       >
         <span className="flex-1 text-[12px] text-muted">{label}</span>
-        {capsOf(key(direction > 0 ? "faster" : "slower")).map((cap, i) => (
-          <kbd key={i} className="flex h-[18px] min-w-[18px] items-center justify-center rounded-[5px] bg-white/[.08] px-[5px] font-sans text-[11px] font-medium text-muted shadow-[inset_0_-1px_0_rgb(255_255_255/.12)]">
-            {cap}
-          </kbd>
-        ))}
+        <KeyCaps chord={key(direction > 0 ? "faster" : "slower")} />
       </button>
     );
   };

@@ -31,13 +31,17 @@ function editedWhen(ms: number, now = Date.now()) {
   return (new Date(ms).getFullYear() === new Date(now).getFullYear() ? DATE : DATE_YEAR).format(ms);
 }
 
-/** The line under the name: when it was edited, its shape and its collection; or what keeps it from opening. */
-function meta(p: LibraryProject, open: boolean, collection: string | undefined, exportStartedMs?: number) {
-  if (p.state === "busy") return "In use elsewhere";
-  if (p.state === "broken") return "Damaged file";
-  if (exportStartedMs) return [`Started ${CLOCK.format(exportStartedMs)}`, p.width > 0 && p.height > 0 ? formatLabel(p.width, p.height) : null].filter(Boolean).join(" · ");
-  const edited = open ? "Open now" : `Edited ${editedWhen(p.modifiedMs)}`;
-  return [edited, p.width > 0 && p.height > 0 ? formatLabel(p.width, p.height) : null, collection].filter(Boolean).join(" · ");
+/** The line under the name: when it was edited, `short` on a narrow card, and its shape; or what keeps it from opening. */
+function meta(p: LibraryProject, open: boolean, exportStartedMs?: number): { when: string; short: string; ratio: string | null } {
+  const same = (when: string, ratio: string | null = null) => ({ when, short: when, ratio });
+  if (p.state === "busy") return same("In use elsewhere");
+  if (p.state === "broken") return same("Damaged file");
+  const ratio = p.width > 0 && p.height > 0 ? formatLabel(p.width, p.height) : null;
+  if (exportStartedMs) return same(`Started ${CLOCK.format(exportStartedMs)}`, ratio);
+  if (open) return same("Open now", ratio);
+  const when = editedWhen(p.modifiedMs);
+  const short = when.replace(/, .*$/, "");
+  return { when: `Edited ${when}`, short: short.charAt(0).toUpperCase() + short.slice(1), ratio };
 }
 
 export function ProjectCard({
@@ -66,11 +70,11 @@ export function ProjectCard({
 }) {
   const open = useEditor((s) => s.snap?.path === p.path);
   const ai = useEditor((s) => open && !!s.aiRun);
-  const collection = useLibrary((s) => s.collections.find((c) => c.id === p.collection)?.name);
   const renaming = useLibrary((s) => s.renaming === p.path);
   const reason = blocked(p);
   const exporting = useCardExport(p.path);
-  const line = meta(p, open, collection, exporting?.started.startedAtMs);
+  const detail = meta(p, open, exporting?.started.startedAtMs);
+  const line = [detail.when, detail.ratio].filter(Boolean).join(" · ");
 
   const onClick = (e: MouseEvent) => {
     if ((e.target as Element).closest("[data-card-button]")) return;
@@ -93,15 +97,15 @@ export function ProjectCard({
         e.preventDefault();
         onMenu({ x: e.clientX, y: e.clientY }, false);
       }}
-      className="group/card relative flex min-w-0 cursor-default flex-col outline-none"
+      className="group/card @container relative flex min-w-0 cursor-default flex-col outline-none"
     >
       <div
-        className={`relative w-full overflow-hidden rounded-[10px] bg-stage outline transition-[outline-color] duration-[120ms] ease-out ${
+        className={`relative isolate w-full overflow-hidden rounded-[10px] bg-stage outline-2 transition-[outline-color] duration-[120ms] ease-out after:pointer-events-none after:absolute after:inset-0 after:z-[2] after:rounded-[10px] after:shadow-[inset_0_0_0_1px_rgb(255_255_255/.07)] after:transition-shadow after:duration-[120ms] after:ease-out group-hover/card:after:shadow-[inset_0_0_0_1px_rgb(255_255_255/.35)] ${
           selected
-            ? "outline-2 outline-offset-0 outline-accent group-focus-visible/card:outline-offset-2"
+            ? "outline-offset-0 outline-accent group-focus-visible/card:outline-offset-2"
             : menuOpen
-              ? "outline-2 outline-offset-2 outline-accent"
-              : "outline-1 -outline-offset-1 outline-white/[.07] group-hover/card:outline-white/[.35] group-focus-visible/card:outline-2 group-focus-visible/card:outline-offset-2 group-focus-visible/card:outline-accent"
+              ? "outline-offset-2 outline-accent"
+              : "outline-offset-2 outline-transparent group-focus-visible/card:outline-accent"
         }`}
         style={{ aspectRatio: `${CARD_BOX}` }}
       >
@@ -132,8 +136,18 @@ export function ProjectCard({
               {p.name}
             </div>
           )}
-          <div data-meta className={`tabular truncate text-[12px] leading-[15px] ${p.state === "broken" ? "text-danger" : "text-muted"}`}>
-            {line}
+          <div data-meta className={`tabular flex min-w-0 text-[12px] leading-[15px] ${p.state === "broken" ? "text-danger" : "text-muted"}`}>
+            <span className="min-w-0 truncate">
+              {detail.short === detail.when ? (
+                detail.when
+              ) : (
+                <>
+                  <span className="@max-[200px]:hidden">{detail.when}</span>
+                  <span className="hidden @max-[200px]:inline">{detail.short}</span>
+                </>
+              )}
+            </span>
+            {detail.ratio && <span className="shrink-0 whitespace-pre">{` · ${detail.ratio}`}</span>}
           </div>
         </div>
         <button
@@ -162,7 +176,10 @@ function CardExport({ job, started }: NonNullable<ReturnType<typeof useCardExpor
   return (
     <div data-card-export className="@container absolute inset-0 flex flex-col justify-center gap-2.5 bg-black/65 px-4" role="status" title={`${what} · ${started.name}`}>
       <div className="flex items-baseline justify-between gap-2 text-[13px] leading-4 font-semibold text-white">
-        <span className="tabular truncate @max-[200px]:hidden">{what}</span>
+        <span className="tabular min-w-0 truncate">
+          <span className="@max-[200px]:hidden">{what}</span>
+          <span className="hidden @max-[200px]:inline">Exporting</span>
+        </span>
         <span className="timecode ml-auto shrink-0">{Math.round(job.progress * 100)}%</span>
       </div>
       <div role="progressbar" aria-label={`Exporting ${started.name}`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={job.progress > 0 ? Math.round(job.progress * 100) : undefined} className="h-1 overflow-hidden rounded-full bg-white/20">

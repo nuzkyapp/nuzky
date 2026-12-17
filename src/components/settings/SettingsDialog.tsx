@@ -205,7 +205,7 @@ function Dialog() {
               <X size={14} />
             </button>
           </div>
-          <div ref={body} tabIndex={-1} data-settings-body className="scroll-shown flex min-h-0 flex-1 flex-col overflow-y-auto pb-6 pl-7 pr-[18px] [scrollbar-gutter:stable] outline-none">
+          <div ref={body} tabIndex={-1} data-settings-body className="scroll-shown flex min-h-0 flex-1 flex-col overflow-y-scroll pb-6 pl-7 pr-[18px] outline-none">
             <Body key={pane} />
           </div>
         </div>

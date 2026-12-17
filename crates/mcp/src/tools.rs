@@ -1934,7 +1934,7 @@ impl Backend {
             &derived,
             args.delete.as_deref(),
             args.keep.as_deref(),
-            Some(pause),
+            Some(transcript::PauseCut::worth_a_cut(pause)),
             &hesitations,
             [keep_before, keep_after],
         )?;

@@ -74,7 +74,7 @@ def toolbar(r):
             and next_tip['titles'] == ['Split at playhead (S)', ''], next_tip)
     described = r.s.run(f"return [...document.querySelectorAll('{TOOLBAR} button')].find((b) => b.getAttribute('aria-label').startsWith('Freeze')).getAttribute('aria-description')")
     r.check("while its title is held, a screen reader still gets it as the button's description", described == 'Freeze frame (Shift+R)', described)
-    r.s.run("document.querySelector('aside[aria-label=Inspector] .overflow-y-auto')?.dispatchEvent(new Event('scroll'))")
+    r.s.run("document.querySelector('aside[aria-label=Inspector] .overflow-y-scroll')?.dispatchEvent(new Event('scroll'))")
     r.check('scrolling another part of the window, as the AI panel does while an agent writes, leaves the tooltip', r.s.run(TIP)['text'] == 'Freeze frame')
     r.s.run("document.querySelector('[data-tooltip]') && window.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true}))")
     pressed = r.s.run(TIP)

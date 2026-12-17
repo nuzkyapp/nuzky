@@ -105,7 +105,7 @@ def speed(r):
     press('space')
     r.check('Space turns Keep pitch off', wait(lambda: content().get('keepPitch', False) is False, 5), content())
     preset = ("[...document.querySelectorAll('aside[aria-label=Inspector] button')]"
-              ".find((b) => b.textContent === '1.5x')")
+              ".find((b) => b.textContent === '1.5×')")
     r.s.run(f'{preset}.click()')
     r.check('another speed leaves Keep pitch off', wait(lambda: content()['speed'] == 1.5, 5)
             and content().get('keepPitch', False) is False and checked() is False, content())

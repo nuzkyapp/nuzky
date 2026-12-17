@@ -1,11 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AlertCircle, AlertTriangle, Check, Loader2, type LucideIcon } from "lucide-react";
 import { api, errorText, plainError } from "../../lib/api";
 import { loadBeats, useBeats } from "../../lib/beats";
 import { useReframe } from "../../lib/reframe";
 import { useSpeech, useSpeechSetupMissing, useTranscriptView } from "../../lib/speech";
 import { undoAction, useEditor } from "../../lib/store";
-import { TOOLS, TOOL_STATE, musicOf, type ToolId, type ToolInputs, type ToolState } from "../../lib/tools";
+import { TOOLS, TOOL_STATE, musicOf, withPeriod, type ToolId, type ToolInputs, type ToolState } from "../../lib/tools";
 import type { RecapInfo } from "../../lib/types";
 import { useVisionModels } from "../../lib/visionModels";
 import { useSuggestedZooms, useZooms } from "../../lib/zooms";
@@ -73,7 +73,66 @@ function useToolInputs(): ToolInputs {
   };
 }
 
-function ToolRow({ id, icon: Icon, label, detail, state }: { id: ToolId; icon: LucideIcon; label: string; detail: string; state: ToolState }) {
+type Fit = "side" | "under" | "stacked";
+
+const NEXT: Record<Fit, Record<string, string>> = {
+  side: { name: "act", does: "act", state: "act", bar: "act" },
+  under: { name: "act", does: "does", state: "state", bar: "." },
+  stacked: { name: "name", does: "does", state: "state", bar: "bar" },
+};
+
+const areas = (fit: Fit, parts: string[]) =>
+  [...parts, ...(fit === "stacked" ? ["."] : [])].map((part) => `"tile ${part} ${part === "." ? "act" : NEXT[fit][part]}"`).join(" ");
+
+const natural = (el: HTMLElement | null) => {
+  if (!el) return 0;
+  const was = el.style.whiteSpace;
+  el.style.whiteSpace = "nowrap";
+  const width = Math.max(el.getBoundingClientRect().width, el.scrollWidth);
+  el.style.whiteSpace = was;
+  return width;
+};
+
+function useNeed(row: React.RefObject<HTMLLIElement | null>, content: string, onNeed: (fit: Fit) => void) {
+  const [width, setWidth] = useState(0);
+  useEffect(() => {
+    const el = row.current;
+    if (!el) return;
+    const seen = new ResizeObserver(() => setWidth(Math.round(el.clientWidth)));
+    seen.observe(el);
+    return () => seen.disconnect();
+  }, [row]);
+  useLayoutEffect(() => {
+    const el = row.current;
+    if (!el) return;
+    const part = (name: string) => el.querySelector<HTMLElement>(`[data-fit=${name}]`);
+    const action = part("act")?.getBoundingClientRect().width ?? 0;
+    const text = el.clientWidth - 16 - 32 - 24 - action;
+    const icon = part("state")?.parentElement?.previousElementSibling ? 18 : 0;
+    const lines = Math.max(natural(part("does")), natural(part("state")) + icon, part("phase") ? natural(part("phase")) + natural(part("percent")) + 18 : 0);
+    onNeed(Math.max(natural(part("name")), lines) <= text + 0.5 ? "side" : natural(part("name")) <= text + 0.5 ? "under" : "stacked");
+  }, [row, width, content, onNeed]);
+}
+
+function ToolRow({
+  id,
+  icon: Icon,
+  label,
+  detail,
+  state,
+  need,
+  list,
+  onNeed,
+}: {
+  id: ToolId;
+  icon: LucideIcon;
+  label: string;
+  detail: string;
+  state: ToolState;
+  need: Fit;
+  list: Fit;
+  onNeed: (fit: Fit) => void;
+}) {
   const row = useRef<HTMLLIElement>(null);
   const stopped = useRef(false);
   const { line, job, action } = state;
@@ -84,9 +143,10 @@ function ToolRow({ id, icon: Icon, label, detail, state }: { id: ToolId; icon: L
     stopped.current = false;
     row.current?.querySelector<HTMLElement>("[data-tool-action]")?.focus();
   }, [working]);
-  const percent = job && job.progress > 0 ? ` · ${Math.round(job.progress * 100)}%` : "";
   const lock = useLockReason();
   const stop = job?.stop;
+  useNeed(row, [label, detail, line?.text, job?.text, stop ? "Stop" : action?.label].join("|"), onNeed);
+  const fit = need === "stacked" ? "stacked" : list;
   const control = stop ? (
     <Button
       variant="plain"
@@ -103,60 +163,76 @@ function ToolRow({ id, icon: Icon, label, detail, state }: { id: ToolId; icon: L
     </Button>
   ) : (
     action && (
-      <Button variant="plain" pill className={ACTION} data-tool-action aria-label={action.name} title={action.title} disabled={!!action.why} disabledReason={action.why ?? undefined} onClick={action.run}>
+      <Button variant="plain" pill className={ACTION} data-tool-action aria-label={action.name} title={action.title} disabled={!!action.why} disabledReason={action.why ? withPeriod(action.why) : undefined} onClick={action.run}>
         {action.label}
       </Button>
     )
   );
   return (
-    <li ref={row} data-tool={id} className="flex gap-3 rounded-[9px] px-2 py-[7px] transition-colors duration-[120ms] ease-out hover:bg-white/[.04]">
-      <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-white/[.05] text-fg/[.94]" aria-hidden>
+    <li
+      ref={row}
+      data-tool={id}
+      className="grid grid-cols-[32px_minmax(0,1fr)_auto] gap-x-3 gap-y-0.5 rounded-[9px] px-2 py-[7px] transition-colors duration-[120ms] ease-out hover:bg-white/[.04]"
+      style={{ gridTemplateAreas: areas(fit, ["name", "does", ...(job || line ? ["state"] : []), ...(job ? ["bar"] : [])]) }}
+    >
+      <span className="flex size-8 items-center justify-center rounded-lg bg-white/[.05] text-fg/[.94] [grid-area:tile] self-start" aria-hidden>
         <Icon size={16} />
       </span>
-      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <span className="text-[13px] font-semibold text-fg">{label}</span>
-        <span className="text-[12px] leading-[1.4] text-muted">{detail}</span>
-        {job ? (
-          <>
-            <span className="tabular flex min-w-0 items-center gap-1.5 pt-0.5 text-[12px] leading-[15px] font-medium text-secondary">
-              <Loader2 size={12} className="shrink-0 animate-spin text-accent" aria-hidden />
-              <span className="truncate">
-                {job.text}
-                {percent || "…"}
+      <span className={`[grid-area:name] text-[13px] font-semibold text-fg ${fit === "under" ? "self-center" : ""}`}>
+        <span data-fit="name">{label}</span>
+      </span>
+      <span className="[grid-area:does] text-[12px] leading-[1.4] text-muted">
+        <span data-fit="does">{detail}</span>
+      </span>
+      {job ? (
+        <>
+          <span className="tabular flex min-w-0 items-center gap-1.5 pt-0.5 text-[12px] leading-[15px] font-medium text-secondary [grid-area:state]">
+            <Loader2 size={12} className="shrink-0 animate-spin text-accent" aria-hidden />
+            <span className="flex min-w-0">
+              <span data-fit="phase" className="min-w-0 truncate">
+                {job.progress > 0 ? job.text : `${job.text}…`}
               </span>
+              {job.progress > 0 && (
+                <span data-fit="percent" className="shrink-0 whitespace-pre">
+                  {` · ${Math.round(job.progress * 100)}%`}
+                </span>
+              )}
             </span>
-            <ProgressBar value={job.progress} label={`${label}: ${job.text}`} className="mt-1 h-1! bg-white/[.09]!" />
-          </>
-        ) : (
-          line && (
-            <span data-tool-state className={`flex min-w-0 items-start gap-1.5 pt-0.5 text-[12px] leading-[15px] font-medium ${line.tone === "muted" ? "text-tertiary" : "text-secondary"}`}>
-              {LINE_ICON[line.tone] && <span className="flex h-[15px] items-center">{LINE_ICON[line.tone]}</span>}
-              <span className="line-clamp-2 min-w-0">{line.text}</span>
+          </span>
+          <ProgressBar value={job.progress} label={`${label}: ${job.text}`} className="mt-1 h-1! bg-white/[.09]! [grid-area:bar]" />
+        </>
+      ) : (
+        line && (
+          <span data-tool-state className={`flex min-w-0 items-start gap-1.5 pt-0.5 text-[12px] leading-[15px] font-medium [grid-area:state] ${line.tone === "muted" ? "text-tertiary" : "text-secondary"}`}>
+            {LINE_ICON[line.tone] && <span className="flex h-[15px] items-center">{LINE_ICON[line.tone]}</span>}
+            <span className="min-w-0">
+              <span data-fit="state">{line.text}</span>
             </span>
-          )
-        )}
-      </div>
-      {/* Stop and an action that only opens a place change nothing in the video, so they work while the AI edits. */}
-      <span className="shrink-0 pt-[3px]">
+          </span>
+        )
+      )}
+      <span data-fit="act" className={`flex [grid-area:act] ${fit === "side" ? "self-start pt-[3px]" : fit === "under" ? "self-center" : "justify-self-end pt-1"}`}>
         <LockReason.Provider value={stop || action?.anytime ? null : lock}>{control}</LockReason.Provider>
       </span>
     </li>
   );
 }
 
-/**
- * Tools: the one-click edits of the whole video, each with what it found or did and one button. The library's slot or
- * the panel over the preview shows it; `titled` gives it its own heading where the place has none.
- */
-export function ToolsPanel({ titled = false }: { titled?: boolean }) {
+/** Tools: the one-click edits of the whole video, each with what it found or did and one button. */
+export function ToolsPanel() {
   const inputs = useToolInputs();
+  const [needs, setNeeds] = useState<Partial<Record<ToolId, Fit>>>({});
+  const list: Fit = Object.values(needs).some((n) => n !== "side") ? "under" : "side";
+  const report = useMemo(
+    () => Object.fromEntries(TOOLS.map((t) => [t.id, (fit: Fit) => setNeeds((n) => (n[t.id] === fit ? n : { ...n, [t.id]: fit }))])) as Record<ToolId, (fit: Fit) => void>,
+    [],
+  );
   return (
     <AiLock>
-      <div className="scroll-shown flex min-h-0 flex-1 flex-col overflow-y-auto px-2 py-1">
-        {titled && <h2 className="px-2 pt-2.5 pb-1.5 text-[15px] font-semibold text-fg">Tools</h2>}
+      <div className="scroll-shown flex min-h-0 flex-1 flex-col overflow-y-scroll py-1 pl-2">
         <ul aria-label="Tools" className="flex flex-col gap-0.5">
           {TOOLS.map((t) => (
-            <ToolRow key={t.id} id={t.id} icon={t.icon} label={t.label} detail={t.detail} state={TOOL_STATE[t.id](inputs)} />
+            <ToolRow key={t.id} id={t.id} icon={t.icon} label={t.label} detail={t.detail} state={TOOL_STATE[t.id](inputs)} need={needs[t.id] ?? "side"} list={list} onNeed={report[t.id]} />
           ))}
         </ul>
       </div>

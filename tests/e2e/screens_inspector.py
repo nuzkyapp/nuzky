@@ -8,6 +8,7 @@ TAB = """const t = document.querySelector(`[role=tablist][aria-label="Clip setti
 if (!t) return false; t.click(); return true"""
 TABS = "return [...document.querySelectorAll('[role=tablist][aria-label=\"Clip settings\"] [role=tab]')].map((t) => t.textContent.trim())"
 HEADER = "const h = document.querySelector('aside[aria-label=Inspector] > div:first-child'); return h ? h.innerText.split('\\n') : null"
+DETAIL = "return document.querySelector('aside[aria-label=Inspector] > div:first-child [title] + [title]')?.title ?? null"
 PROJECT = """const a = document.querySelector('aside[aria-label=Inspector]');
 return a && {ratio: a.querySelector('[role=group][aria-label="Aspect ratio"] [aria-pressed=true]')?.textContent ?? null,
   fps: a.querySelector('[role=group][aria-label="Frame rate"] [aria-pressed=true]')?.textContent ?? null,
@@ -89,8 +90,9 @@ def screens_inspector(r):
     select(r, talk['id'], 'video')
     r.check('a video with sound has Video, Audio, Speed and Color', r.s.run(TABS) == ['Video', 'Audio', 'Speed', 'Color'], r.s.run(TABS))
     header = r.s.run(HEADER)
-    r.check('its header says the kind, the length, the resolution, the frame rate and where it starts',
-            header and header[1].startswith('Video · 00:0') and ' fps · from 00:00.00 of ' in header[1], header)
+    r.check('its header says the kind, the length, the resolution and the frame rate, and its tooltip where it starts',
+            header and header[1].startswith('Video · 00:0') and header[1].endswith(' fps') and ' fps · from 00:00.00 of ' in (r.s.run(DETAIL) or ''),
+            [header, r.s.run(DETAIL)])
     r.check('Animation is a fold of the Video tab that says what is set', unfold(r, 'Animation'))
     r.s.run("const b = [...document.querySelectorAll('aside[aria-label=Inspector] section button[aria-expanded]')].find((b) => b.querySelector('h3')?.textContent === 'Animation'); b.click()")
     folded = r.s.run("return [...document.querySelectorAll('aside[aria-label=Inspector] section button[aria-expanded]')].find((b) => b.querySelector('h3')?.textContent === 'Animation')?.innerText.replace(/\\s+/g, ' ')")
@@ -103,7 +105,7 @@ def screens_inspector(r):
     select(r, image, 'video')
     r.check('an image has Image and Color', r.s.run(TABS) == ['Image', 'Color'], r.s.run(TABS))
     select(r, adjustment)
-    r.check('an adjustment layer has Color', r.s.run(TABS) == ['Color'], r.s.run(TABS))
+    r.check('an adjustment layer has no tabs, as Color is its only one', r.s.run(TABS) == [], r.s.run(TABS))
     select(r, still['id'])
     r.check('a freeze frame has Video and Color', r.s.run(TABS) == ['Video', 'Color'], r.s.run(TABS))
 

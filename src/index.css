@@ -42,10 +42,15 @@
   --color-playhead: #ff5837;
   --color-avatar: #3a4a63;
   /* "clip-text" would collide with Tailwind's bg-clip-text (background-clip: text). */
-  --color-clip-video: #245891;
+  --color-clip-video: #17243c;
   --color-clip-image: #43468e;
-  --color-clip-audio: #17603c;
-  --color-clip-title: #865316;
+  --color-clip-audio: #12302a;
+  --color-clip-audio-fg: #d6efe3;
+  --color-clip-audio-icon: #8fd9b4;
+  --color-clip-title: #2b3448;
+  --color-clip-title-selected: #36445f;
+  --color-clip-title-fg: #dce2ee;
+  --color-clip-title-icon: #a9b4ca;
   --color-clip-captions: #4b3a80;
   --color-clip-adjustment: #7a3566;
   --color-clip-shape: #1d6670;

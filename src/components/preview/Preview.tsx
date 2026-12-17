@@ -20,7 +20,7 @@ import { AiRunCapsule } from "../AiRunCapsule";
 import { CompareDivider } from "./CompareDivider";
 import { PlayButton, TimeFace } from "./Transport";
 import { IconButton, LockReason, RangeInput, trapTab } from "../ui";
-import { TRANSPORT, TRANSPORT_ICON } from "../../lib/layout";
+import { TRANSPORT, TRANSPORT_FG, TRANSPORT_ICON } from "../../lib/layout";
 import { KindIcon } from "../panel/assets";
 import { FollowPicker, FollowStatus } from "./FollowPicker";
 import { LayerOverlay } from "./LayerOverlay";
@@ -278,14 +278,14 @@ export function Preview() {
   const sourceBox = { w: box.w, h: Math.max(0, box.h - scrub) };
   const sourceFit = sourceBox.w / sourceBox.h > sourceAspect ? { h: sourceBox.h, w: sourceBox.h * sourceAspect } : { w: sourceBox.w, h: sourceBox.w / sourceAspect };
   const muteButton = (
-    <IconButton round label={withKey(muted ? "Unmute the preview" : "Mute the preview", "mute")} active={muted} onClick={toggleMuted}>
+    <IconButton round label={withKey(muted ? "Unmute the preview" : "Mute the preview", "mute")} active={muted} onClick={toggleMuted} className={TRANSPORT_FG}>
       {muted ? <VolumeX size={18} /> : <Volume2 size={18} />}
     </IconButton>
   );
   // The window only shows the video, so it opens while an agent edits too. A narrow preview leaves it to Shift+F.
   const windowButton = (hide: string) => (
     <LockReason.Provider value={null}>
-      <IconButton round label={withKey(windowOpen ? "Close the preview window" : "Open the preview window", "previewWindow")} active={windowOpen} onClick={() => void togglePreviewWindow()} className={hide} data-preview-window>
+      <IconButton round label={withKey(windowOpen ? "Close the preview window" : "Open the preview window", "previewWindow")} active={windowOpen} onClick={() => void togglePreviewWindow()} className={`${TRANSPORT_FG} ${hide}`} data-preview-window>
         <ScreenShare size={18} />
       </IconButton>
     </LockReason.Provider>
@@ -347,8 +347,8 @@ export function Preview() {
               {reels && crop && canvas && picture > 0 && <CropGuide width={canvas.width} height={canvas.height} picture={picture} />}
               {empty && !engineError && (
                 <div className="absolute inset-0 flex flex-col items-center justify-center gap-1 p-6 text-center">
-                  <p className="text-[13px] text-fg">Your video appears here</p>
-                  <p className="text-[12px] text-muted">Add media to the timeline to start editing.</p>
+                  <p className="text-[13px] text-balance text-fg">Your video appears here</p>
+                  <p className="text-[12px] text-balance text-muted">Add media to the timeline to start editing.</p>
                 </div>
               )}
               {!connected && !engineError && <div className="skeleton absolute inset-0 opacity-60" aria-label="Connecting to preview" />}
@@ -419,7 +419,7 @@ export function Preview() {
                   active={showSafe && !!area}
                   disabled={!area}
                   onClick={toggleSafe}
-                  className="@max-[620px]:hidden"
+                  className={`${TRANSPORT_FG} @max-[620px]:hidden`}
                   data-safe-zone
                 >
                   <SquareDashed size={18} />
@@ -433,7 +433,7 @@ export function Preview() {
                     active={compare !== null}
                     disabled={compare === null && !adjusted}
                     onClick={toggleCompare}
-                    className="@max-[680px]:hidden"
+                    className={`${TRANSPORT_FG} @max-[680px]:hidden`}
                     data-compare
                   >
                     <SquareSplitHorizontal size={18} />
