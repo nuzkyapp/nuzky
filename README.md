@@ -57,6 +57,12 @@ Download the installer for your system from [Releases](https://github.com/nuzkya
 
 On a Mac with Homebrew, `brew install nuzkyapp/tap/nuzky` installs the same app.
 
+Or paste this into Claude Code, Codex or another AI agent, and it installs the right file for your computer:
+
+```text
+Read https://nuzky.app/install.md and install Nuzky for me
+```
+
 The first transcription downloads any missing speech models for your language. You can turn off the daily update check in Update settings on the home screen. Choose Update to download and install a new version. Nuzky saves your project and restarts. If you keep working during the download, it waits until you click Restart to update. Updating a Linux .deb may require your password. If Nuzky cannot update itself, it offers a download from GitHub.
 
 ## Report a bug

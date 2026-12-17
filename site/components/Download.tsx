@@ -1,7 +1,7 @@
 import Image from "next/image";
 import { CircleMinus, RefreshCw } from "lucide-react";
 import { updateSteps } from "@/lib/content";
-import { DownloadRows } from "./GetNuzky";
+import { AgentInstall, DownloadRows } from "./GetNuzky";
 import { Waves } from "./Waves";
 import { type Release, bugReport, buildFromSource, license, releases } from "@/lib/site";
 
@@ -33,6 +33,8 @@ export function Download({ release }: { release: Release }) {
         <div className="w-full">
           <DownloadRows release={release} />
         </div>
+
+        <AgentInstall />
 
         <div className="flex flex-col items-center gap-2 text-center text-[14px] leading-[1.5] text-muted">
           <p>
