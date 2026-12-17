@@ -1,7 +1,20 @@
 import { Directory, File, Paths } from 'expo-file-system';
 import * as ImagePicker from 'expo-image-picker';
 import { useRouter } from 'expo-router';
-import { ChevronLeft, CircleAlert, FileX, HardDrive, Maximize2, Pause, Play, Redo2, Undo2, VideoOff, X } from 'lucide-react-native';
+import {
+  ArrowUpFromLine,
+  ChevronLeft,
+  CircleAlert,
+  FileX,
+  HardDrive,
+  Maximize2,
+  Pause,
+  Play,
+  Redo2,
+  Undo2,
+  VideoOff,
+  X,
+} from 'lucide-react-native';
 import { useEffect, useEffectEvent, useMemo, useState } from 'react';
 import {
   Alert,
@@ -19,7 +32,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { continueInBackground } from '../modules/nuzky-engine';
-import { AI_EDITING, EditorWidth } from '../src/editor/state';
+import { AI_EDITING, EditorWidth, useLock } from '../src/editor/state';
 import { Notice } from '../src/components/Notice';
 import { ExportDone, saveToPhotos, type Exported, type Target } from '../src/editor/ExportDone';
 import { ExportSheet, RESOLUTIONS, format } from '../src/editor/ExportSheet';
@@ -51,12 +64,19 @@ import {
 import { Glass } from '../src/Glass';
 import { refreshModels } from '../src/models';
 import { useSettings } from '../src/settings';
-import { color, font, gallery, liquidGlass, time } from '../src/theme';
+import { color, font, gallery, liquidGlass, time, timecode, type } from '../src/theme';
+import { GlassButton } from '../src/ui';
 
 const exportsDir = () => new Directory(Paths.cache, 'exports');
 
+const DOCK = 62;
 const DOCK_ROOM = 90;
-const TIMELINE_UNDER_TALL_VIDEO = 152;
+const TIMELINE_ROOM = 160;
+const PANEL_TIMELINE = 388;
+const ABOVE_PANEL = 126;
+const THUMBS_PER_SECOND = 2;
+const THUMBS_MIN = 40;
+const THUMBS_MAX = 60;
 /** How long a message that needs no answer, such as why a tool cannot act now, stays over the preview. */
 const ERROR_MS = 5000;
 
@@ -78,7 +98,7 @@ const filmstripKey = (project: Project) =>
 /** The playhead's time, which changes every frame, on its own so the editor around it does not redraw. */
 function Timecode() {
   const tUs = useEngine((s) => s.transport.tUs);
-  return <>{time(tUs, true)}</>;
+  return <>{timecode(tUs)}</>;
 }
 
 export default function Editor() {
@@ -121,6 +141,7 @@ export default function Editor() {
   const [skipped, setSkipped] = useState<string | null>(null);
   const [keyboard, setKeyboard] = useState(false);
   const typing = keyboard && panel === TEXT_EDIT;
+  const lock = useLock();
 
   const filmstrip = useMemo(() => (project ? filmstripKey(project) : ''), [project]);
 
@@ -128,14 +149,16 @@ export default function Editor() {
     refreshModels().catch(() => {});
   }, [snapshot?.sessionEpoch]);
 
+  const lengthUs = project ? projectDuration(project) : 0;
   useEffect(() => {
     if (!hasProject) return;
     const k = 160 / Math.max(canvasWidth, canvasHeight);
+    const count = Math.min(THUMBS_MAX, Math.max(THUMBS_MIN, Math.ceil((lengthUs / 1e6) * THUMBS_PER_SECOND)));
     const draw = () =>
-      startJob('thumbs', { count: 40, width: Math.round(canvasWidth * k) & ~1, height: Math.round(canvasHeight * k) & ~1 }).catch(() => {});
+      startJob('thumbs', { count, width: Math.round(canvasWidth * k) & ~1, height: Math.round(canvasHeight * k) & ~1 }).catch(() => {});
     const timer = setTimeout(draw, 400);
     return () => clearTimeout(timer);
-  }, [snapshot?.sessionEpoch, missing?.id, filmstrip, hasProject, canvasWidth, canvasHeight]);
+  }, [snapshot?.sessionEpoch, missing?.id, filmstrip, hasProject, canvasWidth, canvasHeight, lengthUs]);
 
   useEffect(() => {
     if (hasProject && box.width > 0 && !fullScreen) {
@@ -289,23 +312,72 @@ export default function Editor() {
     }
   }
 
-  const meta = `${time(durationUs)} · ${format(project)} · ${saveFailed ? 'Not saved' : saved ? 'Saved' : 'Saving…'}`;
+  const metaText = `${time(durationUs)} · ${format(project)}`;
+  const saveState = saveFailed ? 'Not saved' : saved ? 'Saved' : 'Saving…';
+  const meta = `${metaText} · ${saveState}`;
+  const metaRow = lock ? (
+    <View style={styles.meta} accessible accessibilityLabel="AI is editing">
+      <View style={styles.liveDot} />
+      <Text style={styles.metaLive}>AI is editing</Text>
+    </View>
+  ) : (
+    <View style={styles.meta} accessible accessibilityLabel={meta}>
+      <Text numberOfLines={1} style={styles.metaText}>
+        {metaText}
+      </Text>
+      <View style={[styles.saveDot, { backgroundColor: saveFailed ? color.danger : saved ? color.ok : color.subtle }]} />
+      <Text style={styles.metaText}>{saveState}</Text>
+    </View>
+  );
   const missingFrame = missing && missing.path === skipped && (
     <MissingFrame project={project} assets={lost} finding={finding} onFind={(asset) => !finding && findVideo(asset)} />
   );
 
   const back = (
-    <Pressable accessibilityRole="button" accessibilityLabel="Back to projects" onPress={leave} style={styles.round36}>
-      <ChevronLeft size={sideways ? 18 : 20} color={color.fg} />
+    <GlassButton
+      Icon={ChevronLeft}
+      label="Back to projects"
+      size={sideways ? 36 : 44}
+      iconSize={sideways ? 20 : 22}
+      reason={lock}
+      onPress={leave}
+    />
+  );
+  const exportButton = (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel="Export"
+      accessibilityHint={lock ?? undefined}
+      accessibilityState={{ disabled: !!lock }}
+      onPress={() => (lock ? useEngine.setState({ error: lock }) : askExport())}
+      style={({ pressed }) => [styles.exportButton, sideways && styles.sideExport, lock ? styles.dimmed : pressed && styles.pressed]}>
+      <View pointerEvents="none" style={[styles.exportEdge, sideways && styles.sideExportEdge]} />
+      <ArrowUpFromLine size={sideways ? 14 : 17} color="#fff" />
+      <Text style={[styles.exportLabel, sideways && styles.sideExportLabel]}>Export</Text>
     </Pressable>
   );
+  const step = (what: () => Promise<unknown>) => () => (lock ? useEngine.setState({ error: lock }) : what().catch(() => {}));
   const undoRedo = (
     <>
-      <Pressable accessibilityRole="button" accessibilityLabel="Undo" disabled={!snapshot.canUndo} onPress={() => undo().catch(() => {})}>
-        <Undo2 size={16} color={snapshot.canUndo ? color.fg : '#ffffff66'} />
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="Undo"
+        accessibilityHint={lock ?? undefined}
+        accessibilityState={{ disabled: !snapshot.canUndo || !!lock }}
+        disabled={!snapshot.canUndo && !lock}
+        hitSlop={9}
+        onPress={step(undo)}>
+        <Undo2 size={18} color={snapshot.canUndo ? color.fg : color.subtle} />
       </Pressable>
-      <Pressable accessibilityRole="button" accessibilityLabel="Redo" disabled={!snapshot.canRedo} onPress={() => redo().catch(() => {})}>
-        <Redo2 size={16} color={snapshot.canRedo ? color.fg : '#ffffff66'} />
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="Redo"
+        accessibilityHint={lock ?? undefined}
+        accessibilityState={{ disabled: !snapshot.canRedo || !!lock }}
+        disabled={!snapshot.canRedo && !lock}
+        hitSlop={9}
+        onPress={step(redo)}>
+        <Redo2 size={18} color={snapshot.canRedo ? color.fg : color.subtle} />
       </Pressable>
     </>
   );
@@ -315,9 +387,14 @@ export default function Editor() {
       accessibilityLabel={playing ? 'Pause' : 'Play'}
       onPress={() => call(playing ? 'pause' : 'play')}
       style={[styles.play, { width: size, height: size, borderRadius: size / 2 }]}>
-      {playing ? <Pause size={size * 0.45} color="#000" fill="#000" /> : <Play size={size * 0.45} color="#000" />}
+      {playing ? (
+        <Pause size={size * 0.42} color="#000" fill="#000" />
+      ) : (
+        <Play size={size * 0.42} color="#000" strokeWidth={2} style={styles.playGlyph} />
+      )}
     </Pressable>
   );
+  const compactPreview = !!panel && !wide;
   const timeline = (
     <Timeline
       project={project}
@@ -325,7 +402,7 @@ export default function Editor() {
       compact={sideways}
       missing={lost.map((a) => a.id)}
       onMissing={() => setSkipped(null)}
-      bottomInset={liquidGlass && !sideways ? covered || DOCK_ROOM + insets.bottom : 0}
+      bottomInset={liquidGlass && !sideways ? covered || dockBottom + DOCK : 0}
       onScrubbing={(on) => {
         useEngine.setState({ scrubbing: on });
         if (on && playing) call('pause');
@@ -387,7 +464,7 @@ export default function Editor() {
                 ) : (
                   <View style={styles.sidePlayback}>
                     <Text style={styles.sideTime}>
-                      <Timecode /> / {time(durationUs)}
+                      <Timecode /> / {timecode(durationUs, false)}
                     </Text>
                     {playButton(36)}
                     <View style={styles.sideActions}>
@@ -411,15 +488,9 @@ export default function Editor() {
                     <Text numberOfLines={1} style={styles.aiTitle}>
                       {project.name}
                     </Text>
-                    <Text numberOfLines={1} style={styles.projectMeta}>
-                      {meta}
-                    </Text>
+                    {metaRow}
                   </View>
-                  <Glass radius={15} tint={liquidGlass ? '#0071e3cc' : undefined} solid={color.accentStrong}>
-                    <Pressable accessibilityRole="button" onPress={askExport} style={styles.sideExport}>
-                      <Text style={styles.sideExportLabel}>Export</Text>
-                    </Pressable>
-                  </Glass>
+                  {exportButton}
                 </View>
               }
             />
@@ -437,34 +508,36 @@ export default function Editor() {
                     : typing && covered
                       ? window.height - covered
                       : panel && covered && !full
-                        ? Math.max(260, window.height - covered - TIMELINE_UNDER_TALL_VIDEO)
+                        ? Math.max(260, Math.min(window.height - PANEL_TIMELINE, window.height - covered - ABOVE_PANEL))
                         : panel || wide
                           ? (full ? 350 : panel ? 300 : 340) + insets.top - 62
-                          : window.height - insets.bottom - DOCK_ROOM - TIMELINE_UNDER_TALL_VIDEO,
+                          : window.height - (liquidGlass ? dockBottom : insets.bottom) - DOCK - TIMELINE_ROOM,
               },
             ]}>
             <Preview ambient style={StyleSheet.absoluteFill} />
+            <View pointerEvents="none" style={styles.ambientFade} />
             <View style={{ height: insets.top }} />
             <View style={styles.topBar}>
-              <Glass radius={18} solid="#26262c73">
-                {back}
-              </Glass>
+              {back}
               <View style={styles.titleGroup}>
                 <Text numberOfLines={1} style={styles.projectTitle}>
                   {project.name}
                 </Text>
-                <Text style={styles.projectMeta}>{meta}</Text>
+                {metaRow}
               </View>
-              <Glass radius={18} tint={liquidGlass ? '#0071e3cc' : undefined} solid={color.accentStrong}>
-                <Pressable accessibilityRole="button" onPress={askExport} style={styles.exportButton}>
-                  <Text style={styles.exportLabel}>Export</Text>
-                </Pressable>
-              </Glass>
+              {exportButton}
             </View>
             <View
-              style={[styles.videoWrap, wide && (!panel || panel === 'ai') && styles.videoWide]}
+              style={[styles.videoWrap, compactPreview && styles.videoWrapCompact, wide && (!panel || panel === 'ai') && styles.videoWide]}
               onLayout={(e) => setBox(e.nativeEvent.layout)}>
-              <Preview style={StyleSheet.absoluteFill} />
+              {video && (
+                <View
+                  pointerEvents="none"
+                  style={[styles.card, { top: video.top, left: video.left, width: video.width, height: video.height }]}>
+                  <Preview style={StyleSheet.absoluteFill} />
+                  <View style={styles.cardRim} />
+                </View>
+              )}
               <LayerGestures project={project} item={item} box={box} />
               {missingFrame}
               {!panel && video && (
@@ -474,7 +547,7 @@ export default function Editor() {
                   onPress={() => setFullScreen(true)}
                   style={[styles.fullScreenButton, styles.target44, { top: video.top, right: video.right }]}>
                   <View pointerEvents="none">
-                    <Glass radius={14} solid="#1c1c20b8">
+                    <Glass radius={14}>
                       <View style={styles.round28}>
                         <Maximize2 size={14} color={color.fg} />
                       </View>
@@ -483,20 +556,26 @@ export default function Editor() {
                 </Pressable>
               )}
             </View>
-            {snapshot.openRunLabel && <RunPill label={snapshot.openRunLabel} />}
-            <View style={[styles.playbackRow, snapshot.openRunLabel ? styles.gone : null]}>
-              <Glass radius={14} solid="#26262c73">
-                <View style={styles.pill}>
-                  <Text style={styles.timecode}>
-                    <Timecode /> / {time(durationUs)}
-                  </Text>
+            {lock && panel !== 'ai' ? (
+              <RunPill label={snapshot.openRunLabel ?? ''} />
+            ) : (
+              <View style={[styles.playbackRow, compactPreview && styles.playbackRowCompact]}>
+                <Glass radius={18}>
+                  <View style={styles.pill}>
+                    <Text style={type.timecode}>
+                      <Timecode />
+                    </Text>
+                    <Text style={styles.total}>/ {timecode(durationUs, false)}</Text>
+                  </View>
+                </Glass>
+                <View pointerEvents="box-none" style={styles.playSlot}>
+                  {playButton(48)}
                 </View>
-              </Glass>
-              {playButton(44)}
-              <Glass radius={14} solid="#26262c73">
-                <View style={[styles.pill, { gap: 14 }]}>{undoRedo}</View>
-              </Glass>
-            </View>
+                <Glass radius={18} style={lock ? styles.dimmed : undefined}>
+                  <View style={[styles.pill, styles.undoPill]}>{undoRedo}</View>
+                </Glass>
+              </View>
+            )}
           </View>
           {!full && !typing && timeline}
           {liquidGlass && <View style={[styles.underDock, { height: dockBottom }]} />}
@@ -653,7 +732,8 @@ function fitted(box: { width: number; height: number }, aspect: number) {
   if (!box.width || !box.height) return null;
   const width = Math.min(box.width, box.height * aspect);
   const height = width / aspect;
-  return { top: (box.height - height) / 2, right: (box.width - width) / 2 };
+  const left = (box.width - width) / 2;
+  return { top: (box.height - height) / 2, left, right: left, width, height };
 }
 
 const spaceText = (error?: string) => {
@@ -685,7 +765,7 @@ function Bottom({
         onLayout={coverBottom(liquidGlass ? dockBottom : 0)}
         style={liquidGlass ? [styles.floatingPanel, { bottom: dockBottom }] : { paddingBottom: safeBottom, backgroundColor: color.panel }}>
         {tool?.Panel && <tool.Panel project={project} item={item} />}
-        <Bar floating={liquidGlass}>
+        <Bar floating={liquidGlass} tint={TOOLBAR_TINT}>
           <ItemToolbar item={item} project={project} active={panel} />
         </Bar>
       </View>
@@ -721,20 +801,24 @@ function Bottom({
 }
 
 /** The dock's surface: a floating glass capsule on iOS 26, a solid bar elsewhere. */
-function Bar({ floating, children }: { floating: boolean; children: React.ReactNode }) {
+function Bar({ floating, tint = BAR_TINT, children }: { floating: boolean; tint?: string; children: React.ReactNode }) {
   if (!floating) return <View style={styles.solidDock}>{children}</View>;
   return (
-    <Glass radius={30} fill style={{ width: '100%' }}>
+    <Glass radius={31} tint={tint} shadow={BAR_SHADOW} fill style={{ width: '100%' }}>
       <View style={{ width: '100%' }}>{children}</View>
     </Glass>
   );
 }
 
+const BAR_TINT = '#1e1e22b3';
+const BAR_SHADOW = '0px 10px 28px #000000a0';
+const TOOLBAR_TINT = '#222226d9';
+
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: color.bg },
   previewArea: { overflow: 'hidden' },
-  topBar: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 16 },
-  round36: { width: 36, height: 36, alignItems: 'center', justifyContent: 'center' },
+  ambientFade: { ...StyleSheet.absoluteFill, backgroundImage: `linear-gradient(to bottom, ${color.bg}00 55%, ${color.bg} 100%)` },
+  topBar: { height: 44, marginTop: 2, flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 16 },
   round28: { width: 28, height: 28, alignItems: 'center', justifyContent: 'center' },
   target44: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   fullScreenButton: { position: 'absolute' },
@@ -745,7 +829,7 @@ const styles = StyleSheet.create({
     borderRightColor: '#ffffff12',
     alignItems: 'center',
   },
-  railBack: { borderRadius: 18, backgroundColor: color.raised, marginBottom: 6 },
+  railBack: { marginBottom: 6 },
   railTools: { gap: 2 },
   railTool: { width: 62, borderRadius: 10, alignItems: 'center', gap: 3, paddingVertical: 7 },
   railToolOn: { backgroundColor: '#2997ff1f' },
@@ -754,32 +838,62 @@ const styles = StyleSheet.create({
   sidePreview: { flex: 1, backgroundColor: '#000', gap: 8 },
   sideVideo: { flex: 1 },
   sidePlayback: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 14, paddingBottom: 8 },
-  sideTime: { color: color.muted, fontFamily: font.regular, fontSize: 12, fontVariant: ['tabular-nums'] },
+  sideTime: { color: color.muted, fontFamily: font.mono, fontSize: 12 },
   sideActions: { flexDirection: 'row', alignItems: 'center', gap: 16 },
   aiColumn: { backgroundColor: color.panel, borderLeftWidth: 1, borderLeftColor: '#ffffff12' },
   aiHeader: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 14, paddingBottom: 10 },
   aiTitleGroup: { flex: 1, gap: 1 },
   aiTitle: { color: color.fg, fontFamily: font.semibold, fontSize: 13 },
-  sideExport: { height: 30, paddingHorizontal: 12, justifyContent: 'center' },
-  sideExportLabel: { color: '#fff', fontFamily: font.semibold, fontSize: 12 },
+  sideExport: { height: 32, borderRadius: 16, paddingHorizontal: 12, gap: 5 },
+  sideExportEdge: { borderRadius: 16 },
+  sideExportLabel: { fontSize: 13 },
   titleGroup: { flex: 1, alignItems: 'center', gap: 1 },
   projectTitle: { color: color.fg, fontFamily: font.semibold, fontSize: 15 },
-  projectMeta: { color: '#ffffffb3', fontFamily: font.regular, fontSize: 11 },
-  exportButton: { height: 36, paddingHorizontal: 16, justifyContent: 'center' },
-  exportLabel: { color: '#fff', fontFamily: font.semibold, fontSize: 13 },
-  videoWrap: { flex: 1, marginVertical: 12 },
+  meta: { flexDirection: 'row', alignItems: 'center', gap: 5 },
+  metaText: { flexShrink: 1, color: color.muted, fontFamily: font.medium, fontSize: 12 },
+  metaLive: { color: color.accent, fontFamily: font.semibold, fontSize: 12 },
+  saveDot: { width: 5, height: 5, borderRadius: 2.5 },
+  liveDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: color.accent },
+  exportButton: {
+    height: 44,
+    borderRadius: 22,
+    paddingHorizontal: 16,
+    gap: 6,
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: color.accentStrong,
+  },
+  exportEdge: { ...StyleSheet.absoluteFill, borderRadius: 22, borderTopWidth: 1, borderColor: '#ffffff33' },
+  exportLabel: { color: '#fff', fontFamily: font.semibold, fontSize: 15 },
+  dimmed: { opacity: 0.4 },
+  pressed: { filter: [{ brightness: 0.9 }] },
+  videoWrap: { flex: 1, marginTop: 10, marginBottom: 8 },
+  videoWrapCompact: { marginTop: 4, marginBottom: 2 },
+  card: { position: 'absolute', borderRadius: 10, overflow: 'hidden' },
+  cardRim: { ...StyleSheet.absoluteFill, borderRadius: 10, borderWidth: 1, borderColor: '#ffffff1a' },
   videoWide: { marginHorizontal: 40 },
-  playbackRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 16, paddingBottom: 12 },
-  pill: { height: 28, paddingHorizontal: 10, flexDirection: 'row', alignItems: 'center' },
-  timecode: { color: color.fg, fontFamily: font.medium, fontSize: 12, fontVariant: ['tabular-nums'] },
-  play: { backgroundColor: color.fg, alignItems: 'center', justifyContent: 'center' },
+  playbackRow: {
+    height: 48,
+    marginBottom: 9,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingLeft: 16,
+    paddingRight: 26,
+  },
+  playbackRowCompact: { marginBottom: 0 },
+  pill: { height: 36, paddingHorizontal: 12, gap: 4, flexDirection: 'row', alignItems: 'center' },
+  undoPill: { paddingHorizontal: 14, gap: 18 },
+  total: { fontFamily: font.mono, fontSize: 13, color: color.muted },
+  playSlot: { position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, alignItems: 'center', justifyContent: 'center' },
+  play: { backgroundColor: '#ffffff', alignItems: 'center', justifyContent: 'center', boxShadow: '0px 4px 14px #00000080' },
+  playGlyph: { marginLeft: 2 },
   floatingPanel: { position: 'absolute', left: 12, right: 12, gap: 8 },
   solidDock: { backgroundColor: color.panel, borderTopWidth: 1, borderTopColor: color.hairline },
-  dockItems: { paddingVertical: 4, paddingHorizontal: 6 },
-  tool: { width: 56, alignItems: 'center', gap: 5, paddingVertical: 7 },
-  toolLabel: { color: color.muted, fontFamily: font.medium, fontSize: 11 },
+  dockItems: { height: 62, paddingHorizontal: 6, alignItems: 'center' },
+  tool: { width: 56, height: 50, alignItems: 'center', justifyContent: 'center', gap: 4 },
+  toolLabel: { color: color.fg, fontFamily: font.medium, fontSize: 11 },
   locked: { opacity: 0.35 },
-  gone: { display: 'none' },
   underDock: { position: 'absolute', left: 0, right: 0, bottom: 0, backgroundColor: color.well },
   error: {
     position: 'absolute',
