@@ -4,7 +4,7 @@ import { CheckCircle2, Film, FolderOpen, Loader2, Play } from "lucide-react";
 import { api, errorText, plainError } from "../lib/api";
 import { loadPoster, refreshLibrary, useLibrary } from "../lib/library";
 import { exportEta, runningExports, useEditor, type ExportStarted } from "../lib/store";
-import { formatLength, when } from "../lib/time";
+import { formatTime, when } from "../lib/time";
 import { useWindowSize } from "../lib/dock";
 import { folderLabel } from "../lib/exportFolder";
 import type { JobEvent } from "../lib/types";
@@ -83,7 +83,7 @@ function Finished({ now }: { now: number }) {
   if (!last) return null;
   const toast = (e: unknown) => useEditor.getState().toast({ kind: "error", text: plainError(errorText(e)) });
   const picture = last.w > 0 ? `${last.w} × ${last.h}` : null;
-  const parts = [`Exported ${ago(last.finishedAtMs, now)}`, picture, last.bytes !== null && formatBytes(last.bytes), last.durationUs > 0 && formatLength(last.durationUs)];
+  const parts = [`Exported ${ago(last.finishedAtMs, now)}`, picture, last.bytes !== null && formatBytes(last.bytes), last.durationUs > 0 && formatTime(last.durationUs, false)];
   return (
     <div className="flex flex-col gap-3 p-4" role="group" aria-label={`Exported ${last.name}`}>
       <div className="flex items-center gap-3">

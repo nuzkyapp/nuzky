@@ -313,17 +313,16 @@ function ProjectThumb({ project }: { project: Project }) {
 
 const EXPORT_RUNNING = "An export is running. Wait for it, or cancel it from Exporting in the top bar.";
 
-function Facts({ parts }: { parts: (string | false | null | undefined)[] }) {
-  return (
-    <span className="tabular truncate text-[12px] text-muted">
-      {parts.filter(Boolean).map((part, i) => (
-        <span key={i}>
-          {i > 0 && <span className="px-1.5">·</span>}
-          {part}
-        </span>
-      ))}
+const dotted = (parts: (string | false | null | undefined)[]) =>
+  parts.filter(Boolean).map((part, i) => (
+    <span key={i}>
+      {i > 0 && <span className="px-1.5">·</span>}
+      {part}
     </span>
-  );
+  ));
+
+function Facts({ parts }: { parts: (string | false | null | undefined)[] }) {
+  return <span className="tabular truncate text-[12px] text-muted">{dotted(parts)}</span>;
 }
 
 const SECONDARY = "h-[34px] px-4";
@@ -564,7 +563,8 @@ export function ExportDialog() {
     ...group(PRESETS.filter((p) => fits(p.id, project.canvas)).map(presetItem)),
     ...group(PRESETS.filter((p) => !fits(p.id, project.canvas)).map(presetItem)),
   ];
-  const formatName = (on: boolean) => (on ? "MP4 · HEVC HDR, AAC" : "MP4 · H.264, AAC");
+  const formatParts = (on: boolean) => ["MP4", on ? "HEVC HDR, AAC" : "H.264, AAC"];
+  const formatName = (on: boolean) => formatParts(on).join(" · ");
   const formatItems: MenuEntry[] = [
     { label: formatName(false), shortcut: "SDR", checked: !hdr, run: () => setOption({ hdr: false }) },
     {
@@ -760,7 +760,7 @@ export function ExportDialog() {
                     : what === "audio"
                       ? [...audioFormat.facts.split(" · "), formatTime(length)]
                       : what === "recap"
-                        ? ["MP4", "H.264 + AAC", "9:16"]
+                        ? [...formatParts(false), "9:16"]
                         : coverFacts.split(" · ")
                 }
               />
@@ -949,7 +949,7 @@ export function ExportDialog() {
                 }}
                 className={menuButton}
               >
-                <span className="min-w-0 flex-1 truncate">{formatName(hdr)}</span>
+                <span className="min-w-0 flex-1 truncate">{dotted(formatParts(hdr))}</span>
                 <ChevronDown size={14} className="shrink-0 text-muted" />
               </button>
               {formatMenu && (

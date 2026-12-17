@@ -105,7 +105,7 @@ function SyncRow() {
     );
   return (
     <Item icon={<Scissors size={15} />} title="Your style and caption styles" detail={state}>
-      <Button pill variant="ghost" onClick={() => openHistory()} className="text-fg/[.87]!">
+      <Button pill onClick={() => openHistory()}>
         History…
       </Button>
       <Button pill disabled={syncing} disabledReason="Syncing…" onClick={syncNow} className="gap-1.5">

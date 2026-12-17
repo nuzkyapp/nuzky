@@ -1211,7 +1211,7 @@ export function Segmented<T extends string | number>({
             {...disabledProps(off, () => onChange(o.id), why ? `${reasonId}-${i}` : undefined)}
             className={`tabular relative flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors duration-[120ms] ease-out disabled:cursor-not-allowed disabled:opacity-40 aria-disabled:cursor-not-allowed aria-disabled:opacity-40 ${bar ? "h-[30px]" : look ? "h-6" : "h-7"} ${
               bar ? "flex-none rounded-full px-3 text-[13px]" : `flex-1 ${look ? "rounded-md" : "rounded-[7px]"} ${compact ? "px-1" : "px-2"} text-[12px]`
-            } ${o.id === value ? `text-fg ${look ? "font-semibold" : "font-medium"}` : `font-medium text-muted ${off ? "" : "enabled:hover:text-fg"}`}`}
+            } ${o.id === value ? `text-fg ${bar ? "font-medium" : "font-semibold"}` : `font-medium text-muted ${off ? "" : "enabled:hover:text-fg"}`}`}
           >
             {o.label}
           </button>

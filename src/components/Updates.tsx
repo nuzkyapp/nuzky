@@ -93,7 +93,7 @@ export function VersionRow({ showMenu }: { showMenu: ShowMenu }) {
           </>
         ) : install ? (
           <>
-            <CircleArrowDown size={15} className={`shrink-0 ${blocked ? "text-muted" : "text-accent"}`} />
+            <CircleArrowDown size={15} className={`my-0.5 shrink-0 self-start ${blocked ? "text-muted" : "text-accent"}`} />
             <span className={`min-w-0 flex-1 font-semibold ${blocked ? "text-muted" : "text-fg"}`}>{blocked ? waitFor(blocked) : `Nuzky ${latest} is ready`}</span>
           </>
         ) : checking === "manual" ? (
@@ -103,7 +103,7 @@ export function VersionRow({ showMenu }: { showMenu: ShowMenu }) {
           </>
         ) : found ? (
           <>
-            <CircleArrowDown size={15} className="shrink-0 text-accent" />
+            <CircleArrowDown size={15} className="my-0.5 shrink-0 self-start text-accent" />
             <span className="min-w-0 flex-1 font-semibold text-fg">{`Nuzky ${latest} is available`}</span>
           </>
         ) : (
