@@ -21,11 +21,13 @@ pub struct Exported {
     pub left_out: Vec<String>,
 }
 
-/// What exporting the project as `format` to `path` would write, without writing or reading any media file.
+/// What exporting the project as `format` to `path` would write, without writing anything. Only for Premiere's XML
+/// does it read each file, for the channels of its sound.
 /// `folder` is the project's, which relative media paths start from; `speech` the language the captions'
 /// speech is in, which names their file when there are several.
 pub fn plan(project: &Project, folder: &Path, format: Format, path: &Path, speech: Option<&str>) -> Result<Exported> {
-    Ok(prepare(project, folder, format, path, speech, false)?.0)
+    // Premiere's XML leaves channels after the first two out, which only the files themselves say.
+    Ok(prepare(project, folder, format, path, speech, format == Format::Xmeml)?.0)
 }
 
 /// Writes the project as `format` to `path`, which must end in its extension, and its captions beside it. The file is

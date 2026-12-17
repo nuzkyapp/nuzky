@@ -128,7 +128,9 @@ impl Placed<'_> {
             return (self.source_in_us as f64, self.clip.speed);
         }
         let frame_us = 1e6 / self.media.and_then(|m| m.fps).filter(|f| *f > 0.0).unwrap_or(rate.fps());
-        let held = (self.source_in_us as f64 / frame_us + 1e-6).floor() * frame_us;
+        // Decoded frames carry times rounded to the microsecond, so a time that rounding put a hair before its frame
+        // still holds that frame, as the frame shown at a time is the last one starting by then.
+        let held = ((self.source_in_us as f64 + 1.0) / frame_us).floor() * frame_us;
         let length_us = self.duration() as f64 * 1e6 / rate.fps();
         (held + frame_us * 0.05, frame_us * 0.4 / length_us)
     }
@@ -140,8 +142,9 @@ impl Placed<'_> {
 }
 
 /// The clips of `track` that play a file, in timeline order, each on whole frames of `rate`: a clip shorter than
-/// half a frame is left out, and one that would start inside the one before starts where it ends. A clip asking
-/// for more of its file than there is starts earlier in it, so it never plays past the file's end.
+/// half a frame is left out, and one that would start inside the one before starts where it ends. Where it starts in
+/// its file stays as cut; only a clip asking for more than a frame past its file's end starts earlier in it, as
+/// landing on frames can lengthen a clip that ends with its file by part of one.
 pub(crate) fn placed<'a>(timeline: &'a ImportedTimeline, track: &'a Track, rate: rate::Rate) -> Vec<Placed<'a>> {
     let mut clips: Vec<&MediaClip> = track.clips.iter().filter(|c| c.path.is_some()).collect();
     clips.sort_by_key(|c| c.start_us);
@@ -158,8 +161,10 @@ pub(crate) fn placed<'a>(timeline: &'a ImportedTimeline, track: &'a Track, rate:
         let still = clip.still || media.is_some_and(|m| m.still);
         let mut source_in_us = if still { 0 } else { clip.source_in_us.max(0) };
         if !still {
-            let used = ((end - start) as f64 * 1e6 / rate.fps() * clip.speed.max(0.0)).ceil().max(1.0) as i64;
-            source_in_us = source_in_us.min(length - used).max(0);
+            let frame_us = 1e6 / rate.fps();
+            let used = ((end - start) as f64 * frame_us * clip.speed.max(0.0)).ceil().max(1.0) as i64;
+            let slack = (frame_us * clip.speed.max(0.0)).ceil() as i64;
+            source_in_us = source_in_us.min(length + slack - used).min(length - 1).max(0);
         }
         let timecode = media.map_or(0, |m| rate.frames(m.timecode_us.max(0)));
         out.push(Placed { clip, media, start, end, source_in_us, timecode, media_frames });
