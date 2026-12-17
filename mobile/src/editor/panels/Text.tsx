@@ -1,14 +1,13 @@
 import { Image } from 'expo-image';
-import { ChevronDown } from 'lucide-react-native';
 import { useEffect, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { create } from 'zustand';
 
 import { call, edit, message, useEngine } from '../../engine';
-import { color, font } from '../../theme';
+import { color, font, timecode } from '../../theme';
 import type { Project } from '../../types';
 import type { StickerCatalog, StickerItem } from '../../../../src/lib/types';
-import { LockNote, PanelFrame, PanelTabs } from '../parts';
+import { LockNote, PanelFrame, PanelHead, PanelTabs } from '../parts';
 import { TEXT_EDIT, openPanel, select } from '../state';
 import { canvasUnit, scaleStyle, useLock, usePresets, useSamples, type TextPreset } from '../styles';
 
@@ -76,12 +75,8 @@ export function TextTool({ project }: { project: Project }) {
   useEffect(loadCatalog, []);
   return (
     <PanelFrame>
-      <View style={styles.head}>
-        <PanelTabs tabs={TABS} value={tab} onChange={setTab} label="Add" style={{ flex: 1 }} />
-        <Pressable accessibilityRole="button" accessibilityLabel="Close" onPress={() => openPanel(null)} style={styles.close}>
-          <ChevronDown size={16} color={color.muted} />
-        </Pressable>
-      </View>
+      <TextHead />
+      <PanelTabs tabs={TABS} value={tab} onChange={setTab} label="Add" />
       <LockNote reason={lock} />
       <View pointerEvents={lock ? 'none' : 'auto'} style={[styles.body, lock && styles.off]}>
         {tab === 'text' && <TextStyles project={project} />}
@@ -90,6 +85,11 @@ export function TextTool({ project }: { project: Project }) {
       </View>
     </PanelFrame>
   );
+}
+
+function TextHead() {
+  const at = useEngine((s) => timecode(s.transport.tUs));
+  return <PanelHead title="Text" detail={`At ${at}`} mono />;
 }
 
 function TextStyles({ project }: { project: Project }) {
@@ -112,7 +112,12 @@ function TextStyles({ project }: { project: Project }) {
             accessibilityLabel={`Add ${preset.name} text`}
             onPress={() => addText(preset, project).catch(fail)}
             style={[styles.preset, { width: tile }]}>
-            {samples[i] && <Image source={{ uri: samples[i] }} cachePolicy="none" contentFit="contain" style={styles.sample} />}
+            <View style={styles.presetTile}>
+              {samples[i] && <Image source={{ uri: samples[i] }} cachePolicy="none" contentFit="contain" style={styles.sample} />}
+            </View>
+            <Text numberOfLines={1} style={styles.presetName}>
+              {preset.name}
+            </Text>
           </Pressable>
         ))}
       </ScrollView>
@@ -208,21 +213,24 @@ function Emoji({ item }: { item: StickerItem }) {
   );
 }
 
+const TILE = 60;
+
 const styles = StyleSheet.create({
-  head: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  close: { width: 32, height: 32, borderRadius: 16, backgroundColor: color.raised, alignItems: 'center', justifyContent: 'center' },
   body: { gap: 12 },
   off: { opacity: 0.4 },
-  presets: { maxHeight: 152 },
+  presets: { maxHeight: 2 * (TILE + 6 + 14) + 8 },
   grid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  preset: {
-    height: 72,
-    borderRadius: 10,
+  preset: { alignItems: 'center', gap: 6 },
+  presetTile: {
+    alignSelf: 'stretch',
+    height: TILE,
+    borderRadius: 12,
     backgroundColor: color.raised,
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: 6,
   },
+  presetName: { color: color.muted, fontFamily: font.medium, fontSize: 11, lineHeight: 14 },
   sample: { width: '100%', height: 30 },
   peek: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   peekTitle: { flex: 1, color: color.fg, fontFamily: font.semibold, fontSize: 13 },
