@@ -334,17 +334,7 @@ pub async fn speech_language(app: AppHandle) -> CmdResult<Option<String>> {
 
 /// The language most heard files of `project` were recognised in, which names the captions of the speech.
 pub(crate) fn heard_language(project: &Project, transcripts: &TranscriptStore) -> Result<Option<String>> {
-    let derived = transcript::derive(project, transcripts)?;
-    let mut counts: Vec<(String, usize)> = Vec::new();
-    for language in derived.languages.into_values().filter(|l| l != "auto") {
-        match counts.iter_mut().find(|(l, _)| *l == language) {
-            Some((_, n)) => *n += 1,
-            None => counts.push((language, 1)),
-        }
-    }
-    // The same language wins a tie every time.
-    counts.sort();
-    Ok(counts.into_iter().rev().max_by_key(|(_, n)| *n).map(|(l, _)| l))
+    transcript::heard_language(project, transcripts)
 }
 
 #[tauri::command]

@@ -993,7 +993,7 @@ fn initialize_list_state_edit_end_undo_over_stdio() {
     let mut c = Client::new(true);
     let list = c.rpc("tools/list", json!({}));
     let tools = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 56);
+    assert_eq!(tools.len(), 57);
     let styles = tools.iter().find(|t| t["name"] == "text_styles").unwrap();
     assert_eq!(styles["annotations"]["readOnlyHint"], true);
     let beats = tools.iter().find(|t| t["name"] == "cut_to_beats").unwrap();
@@ -1262,6 +1262,32 @@ fn relink_media_finds_the_rest_of_a_renamed_folder_over_stdio() {
     let refused = c.error("apply_edits", edits);
     assert!(refused.contains("relink missing media with relink_media"), "{refused}");
     c.call("end_run", json!({"run_id":run["run_id"],"action":"keep"}));
+    c.finish();
+}
+
+/// An agent saves the cut for Final Cut Pro: a new file naming the original picture, never written over, and a
+/// file Nuzky does not write for another editor is refused.
+#[test]
+fn export_timeline_writes_the_cut_for_another_editor_over_stdio() {
+    let mut c = Client::new(true);
+    let picture = c.dir.join("shot.ppm");
+    std::fs::write(&picture, [b"P6\n2 2\n255\n".as_slice(), &[200; 12]].concat()).unwrap();
+    let run = c.call("begin_run", json!({"label":"timeline"}));
+    let ids = c.call("import_media", json!({"run_id":run["run_id"],"paths":[picture]}))["asset_ids"].clone();
+    let add = json!({"run_id":run["run_id"],"request_id":"a","edits":[{"type":"addClip","assetId":ids[0]}]});
+    c.call("apply_edits", add);
+    c.call("end_run", json!({"run_id":run["run_id"],"action":"keep"}));
+    let written = c.call("export_timeline", json!({"path":"cut.fcpxml"}));
+    assert_eq!(
+        (written["editor"].as_str(), written["left_out"].as_array().map(Vec::len)),
+        (Some("Final Cut Pro XML"), Some(0))
+    );
+    let text = std::fs::read_to_string(c.dir.join("cut.fcpxml")).unwrap();
+    assert!(text.contains("<fcpxml version=\"1.10\">") && text.contains("/shot.ppm\""), "{text}");
+    assert!(
+        c.error("export_timeline", json!({"path":"cut.fcpxml"})).contains("OUTPUT_EXISTS: cut.fcpxml already exists")
+    );
+    assert!(c.error("export_timeline", json!({"path":"cut.edl"})).contains("INVALID_ARGUMENTS"));
     c.finish();
 }
 
@@ -1870,7 +1896,7 @@ fn a_creator_style_reaches_the_agent_and_without_one_nothing_changes() {
     let rules = plain.init["result"]["instructions"].as_str().unwrap().to_owned();
     assert!(rules.starts_with("# Edit with Nuzky\n") && rules.len() <= 4096 && !rules.contains("\n## "), "{rules}");
     assert!(rules.contains("`begin_run` once per request") && rules.contains("MODEL_DECLINED"), "{rules}");
-    assert!(rules.ends_with("read it with get_guide(topics), several in one call: cut, translate, capcut, footage, clips, cut-list, reframe, cover, reels, chapters, hooks, moment, zoom, titles, transitions, broll, shapes, layout, brand, music, beats, headless, voiceover, edits, plugins, style, ask, copy, sound, look, speed, fit-length, asides, speed-through-waits, cold-open, punch-in, choosing-transitions, clean-voice, music-under-speech, color-match, frame-screen, sponsor-segue, motion-graphics, visual-plan."), "{rules}");
+    assert!(rules.ends_with("read it with get_guide(topics), several in one call: cut, translate, capcut, footage, clips, cut-list, reframe, cover, reels, chapters, hooks, moment, editors, zoom, titles, transitions, broll, shapes, layout, brand, music, beats, headless, voiceover, edits, plugins, style, ask, copy, sound, look, speed, fit-length, asides, speed-through-waits, cold-open, punch-in, choosing-transitions, clean-voice, music-under-speech, color-match, frame-screen, sponsor-segue, motion-graphics, visual-plan."), "{rules}");
     assert_eq!(plain.rpc("resources/list", json!({}))["result"]["resources"].as_array().unwrap().len(), 3);
     assert_eq!(plain.rpc("resources/read", json!({"uri":"nuzky://guide"}))["result"]["contents"][0]["text"], guide);
     assert!(

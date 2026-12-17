@@ -6,6 +6,7 @@ pub mod broll;
 pub mod caption_styles;
 pub mod chapters;
 mod cuts;
+pub mod editors;
 mod fonts;
 pub mod glossary;
 mod guide;
@@ -360,6 +361,10 @@ fn catalog() -> Result<Vec<Tool>> {
         tool::<params::ExportThumbnail>(
             "export_thumbnail",
             "Write the thumbnail of format at its full size to a NEW .png, .jpg or .jpeg file as a job (phases rendering, and while the mask of the person is made waiting_for_other_mask, loading_model, segmenting); wait with job action wait until done. JPEG keeps the best quality under 2 MB, YouTube's limit, so use .jpg for youtube_16x9. Relative paths resolve beside the project; OUTPUT_EXISTS when the file is there. Result: path, width, height, bytes and texts with hidden as inspect_thumbnail. When the face and person models are missing, keep waiting while the open app asks the user (phase waiting_for_user); after MODEL_DECLINED carry on without tools that need them. Requires --allow-write.",
+        )?,
+        tool::<params::ExportTimeline>(
+            "export_timeline",
+            "Write the cut as a timeline another editor opens, to finish it there: a NEW .xml for Premiere Pro, .fcpxml for Final Cut Pro and DaVinci Resolve (FCPXML 1.10), or .otio for OpenTimelineIO (Resolve, Premiere Pro 26.5 and later, Kdenlive, and Nuzky itself with nuzky new --from). The extension picks the format. The clips name the original files where they are on this computer; nothing is copied or rendered, so the user opens it on this computer. It carries the main track, overlay and audio tracks with their cuts, speed, freeze frames, muted and hidden tracks, and in the XML formats volume and sound fades; captions go beside it as .srt files, one per language. Returns {path, editor, captions, left_out}: left_out lists, once per kind with how often, what the other editor does not get (titles, effects, colour, masks, framing and zooms, voice clean-up, transitions the format cannot hold) and media missing from this computer, which it shows offline; tell the user. Relative paths resolve beside the project; OUTPUT_EXISTS when the file or one of its .srt files is already there; NOTHING_TO_EXPORT without video, photo or sound clips.",
         )?,
         tool::<params::GetStyle>(
             "get_style",

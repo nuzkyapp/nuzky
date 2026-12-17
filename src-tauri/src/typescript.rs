@@ -138,6 +138,8 @@ fn generate() -> String {
     types.visit::<FontFamilies>();
     types.visit::<crate::jobs::JobEvent>();
     types.visit::<crate::jobs::ExportRequest>();
+    types.visit::<crate::editors::TimelineExport>();
+    types.visit::<crate::editors::TimelineFormat>();
     types.visit::<crate::recap::RecapInfo>();
     types.visit::<crate::jobs::SpeechModel>();
     types.visit::<crate::jobs::SpeechSetup>();

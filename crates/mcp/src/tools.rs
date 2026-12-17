@@ -416,6 +416,7 @@ impl Backend {
             "make_reels" => self.make_reels(parse(arguments)?, state),
             "export_video" => self.export(parse(arguments)?, state),
             "export_thumbnail" => self.export_thumbnail(parse(arguments)?, state),
+            "export_timeline" => self.export_timeline(parse(arguments)?, state),
             _ => anyhow::bail!("UNKNOWN_TOOL: {name}"),
         }
     }
@@ -2554,6 +2555,33 @@ impl Backend {
     }
 
     /// Renders the thumbnail at its full size into a new file as a job, making the mask first when needed.
+    fn export_timeline(&self, args: ExportTimeline, state: &SessionState) -> Result<Value> {
+        ensure!(!state.read_only, "READ_ONLY: --allow-write is required to write an export");
+        let out = self.resolve(&args.path);
+        let format = crate::editors::Format::of(&out).context(
+            "INVALID_ARGUMENTS: end path with .xml (Premiere Pro), .fcpxml (Final Cut Pro, DaVinci Resolve) or .otio (OpenTimelineIO)",
+        )?;
+        let parent = dunce::canonicalize(out.parent().context("Output has no parent")?)
+            .context("Export directory must exist")?;
+        let out = parent.join(out.file_name().context("Output needs a filename")?);
+        ensure!(
+            out != self.project_path
+                && !out.as_os_str().to_string_lossy().starts_with(&format!("{}.", self.project_path.display())),
+            "Export cannot overwrite the project or its sidecars"
+        );
+        // Unknown, as when a file moved, only leaves the language out of the captions' names.
+        let speech = transcript::heard_language(&state.project, &self.host.transcripts).ok().flatten();
+        let exported =
+            crate::editors::export(&state.project, &self.project_dir, format, &out, speech.as_deref(), false, false)?;
+        let text = |path: &std::path::Path| path.to_string_lossy().into_owned();
+        Ok(json!({
+            "path": text(&exported.path),
+            "editor": crate::editors::name(format),
+            "captions": exported.captions.iter().map(|p| text(p)).collect::<Vec<_>>(),
+            "left_out": exported.left_out,
+        }))
+    }
+
     fn export_thumbnail(&self, args: ExportThumbnail, state: &SessionState) -> Result<Value> {
         ensure!(!state.read_only, "READ_ONLY: --allow-write is required to write an export");
         let out = self.resolve(&args.path);
