@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ownTransform } from "../../lib/keyframes";
 import { create } from "zustand";
-import { AlignCenter, AlignLeft, AlignRight, ChevronDown, CircleSlash, RotateCcw } from "lucide-react";
+import { AlignCenter, AlignLeft, AlignRight, CircleSlash, RotateCcw } from "lucide-react";
 import { LIMITS } from "../../lib/limits";
 import { BOX_RADIUS, KEYWORD_COLOR, KEYWORD_PICKS, TEXT_GROUPS, TEXT_PRESETS, isLook, sameStyle, scaleStyle, weightOf } from "../../lib/presets";
 import { languageName } from "../../lib/speech";
@@ -168,7 +168,7 @@ export function TextSection({ clip, text, style, caption }: { clip: Clip; text: 
   );
 }
 
-const MORE_SUMMARY = "Outline, box, shadow, spacing, alignment";
+const MORE_SUMMARY = ["Outline", "box", "shadow", "spacing", "alignment"];
 
 function styleSummary(style: TextStyle) {
   return `${style.fontFamily || DEFAULT_FONT} ${WEIGHT_NAMES[weightOf(style)] ?? ""}`.trim();
@@ -209,7 +209,7 @@ function TitleLooks({ clip, style, unit }: { clip: Clip; style: TextStyle; unit:
       )}
       {/* It only changes what the list shows, so it stays open while an agent edits. */}
       <LockReason.Provider value={null}>
-        <Button variant="ghost" className="h-7 w-full text-[12px] text-accent! hover:text-accent!" aria-expanded={all} onClick={() => useStyleUi.setState({ allTitleStyles: !all })}>
+        <Button variant="ghost" className="h-7 w-full text-[12px]" aria-expanded={all} onClick={() => useStyleUi.setState({ allTitleStyles: !all })}>
           {all ? "Show fewer styles" : `Show all ${TEXT_PRESETS.length} styles`}
         </Button>
       </LockReason.Provider>
@@ -390,13 +390,20 @@ export function MainStyle({ style, styles, setStyle, unit = 1, scale = 1, scales
   const sizeMax = maxSize * unit * Math.min(...ks);
   const sizeMin = Math.min(12 * unit * Math.max(...ks), sizeMax);
   const setSize = (v: number) => setStyle(ks.every((k) => k === scale) ? { fontSize: v / scale } : (_, k) => ({ fontSize: v / k }), "size");
+  const fonts = differ((s) => s.fontFamily);
+  const own = useFontWeights(style.fontFamily);
   return (
     <>
       <FieldRow label="Font">
-        <div className="flex min-w-0 flex-1 gap-2">
-          <FontPicker value={style.fontFamily} weight={weightOf(style)} mixed={differ((s) => s.fontFamily)} onChange={(fontFamily) => setStyle({ fontFamily }, "font")} />
-          <WeightSelect style={style} mixed={differ(weightOf)} fonts={differ((s) => s.fontFamily)} onChange={(fontWeight) => setStyle({ fontWeight, bold: fontWeight >= 600 }, "weight")} />
-        </div>
+        <FontPicker
+          value={style.fontFamily}
+          weight={weightOf(style)}
+          weights={fonts ? ALL_WEIGHTS : own}
+          mixed={fonts}
+          mixedWeight={differ(weightOf)}
+          onChange={(fontFamily) => setStyle({ fontFamily }, "font")}
+          onWeight={(fontWeight) => setStyle({ fontWeight, bold: fontWeight >= 600 }, "weight")}
+        />
       </FieldRow>
       <Slider label="Size" stacked mixed={sizeMixed} value={style.fontSize * scale} min={sizeMin} max={sizeMax} step={1} format={(v) => String(Math.round(v))} onChange={setSize} />
       <ColorInput label="Color" mixed={differ((s) => s.color)} value={style.color} onChange={(v) => setStyle({ color: v }, "color")} />
@@ -412,59 +419,12 @@ export function MainStyle({ style, styles, setStyle, unit = 1, scale = 1, scales
   );
 }
 
-/**
- * The weights the text's font has, each named; the engine draws a weight the font lacks as its nearest one. Until
- * the project confirms a pick the menu shows the pick, so arrow keys pressed quickly each move one step on.
- */
-function WeightSelect({ style, mixed, fonts, onChange }: { style: TextStyle; mixed: boolean; /** The texts have different fonts. */ fonts: boolean; onChange: (weight: number) => void }) {
-  const lock = useLockReason();
-  const own = useFontWeights(style.fontFamily);
-  // Each text draws the weight nearest the pick that its own font has.
-  const list = fonts ? ALL_WEIGHTS : own;
-  const [draft, setDraft] = useState<number | null>(null);
-  const confirmed = weightOf(style);
-  if (draft !== null && draft === confirmed && !mixed) setDraft(null);
-  const wanted = draft ?? confirmed;
-  const shown = list?.length ? list.reduce((a, b) => (Math.abs(b - wanted) <= Math.abs(a - wanted) ? b : a)) : wanted;
-  const single = list?.length === 1 ? `${style.fontFamily || DEFAULT_FONT} has only one weight` : null;
-  return (
-    <div className="w-[104px] shrink-0">
-      <span className="relative flex has-[:disabled]:opacity-40">
-        <select
-          aria-label="Weight"
-          disabled={!!lock || !list || !!single}
-          title={lock ?? single ?? undefined}
-          value={mixed && draft === null ? "" : shown}
-          onChange={(e) => {
-            setDraft(Number(e.target.value));
-            onChange(Number(e.target.value));
-          }}
-          onBlur={() => setDraft(null)}
-          className="h-7 min-w-0 flex-1 appearance-none rounded-lg bg-white/[.05] pr-7 pl-2.5 text-[13px] text-fg transition-colors duration-[120ms] ease-out enabled:hover:bg-white/[.08] disabled:cursor-not-allowed"
-        >
-          {mixed && draft === null && (
-            <option value="" disabled>
-              —
-            </option>
-          )}
-          {(list ?? [shown]).map((w) => (
-            <option key={w} value={w}>
-              {WEIGHT_NAMES[w] ?? w}
-            </option>
-          ))}
-        </select>
-        <ChevronDown size={14} aria-hidden className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 text-muted" />
-      </span>
-    </div>
-  );
-}
-
 /** A caption's karaoke: the word being said in its own colour. */
 export function HighlightRows({ style, styles, setStyle }: StyleProps) {
   const { differ, all, on } = across(style, styles);
   return (
     <>
-      <Checkbox label="Highlight spoken word" {...on((s) => !!s.highlight)} onChange={(v) => setStyle((s) => ({ highlight: v ? (s.highlight ?? "#ffe14d") : null }), "highlight")} />
+      <Checkbox toggle label="Highlight spoken word" {...on((s) => !!s.highlight)} onChange={(v) => setStyle((s) => ({ highlight: v ? (s.highlight ?? "#ffe14d") : null }), "highlight")} />
       {all((s) => !!s.highlight) && <ColorInput label="Highlight color" mixed={differ((s) => s.highlight)} value={style.highlight ?? "#ffe14d"} onChange={(highlight) => setStyle({ highlight }, "highlightColor")} />}
     </>
   );
@@ -584,7 +544,7 @@ export function MoreStyle({ style, styles, setStyle, unit = 1 }: StyleProps) {
       </FieldRow>
       <Slider label="Outline" mixed={differ((s) => s.strokeWidth)} value={style.strokeWidth} min={0} max={20 * unit} step={0.5} format={(v) => v.toFixed(1)} onChange={(v) => setStyle({ strokeWidth: v }, "stroke")} />
       {all((s) => s.strokeWidth > 0) && <ColorInput label="Outline color" mixed={differ((s) => s.strokeColor)} value={style.strokeColor} onChange={(v) => setStyle({ strokeColor: v }, "strokeColor")} />}
-      <Checkbox label="Background box" {...on((s) => s.background !== null)} onChange={(v) => setStyle((s) => ({ background: v ? (s.background ?? BOX) : null }), "bg")} />
+      <Checkbox toggle label="Background box" {...on((s) => s.background !== null)} onChange={(v) => setStyle((s) => ({ background: v ? (s.background ?? BOX) : null }), "bg")} />
       {box && (
         <>
           <ColorInput label="Box color" mixed={differ((s) => s.background?.slice(0, 7))} value={box} onChange={(v) => setStyle((s) => ({ background: v.slice(0, 7) + (s.background ?? "").slice(7) }), "bgColor")} />
@@ -598,7 +558,7 @@ export function MoreStyle({ style, styles, setStyle, unit = 1 }: StyleProps) {
           </div>
         </>
       )}
-      <Checkbox label="Shadow" {...on((s) => !!s.shadow)} onChange={(v) => setStyle((s) => ({ shadow: v ? (s.shadow ?? SHADOW) : null }), "shadow")} />
+      <Checkbox toggle label="Shadow" {...on((s) => !!s.shadow)} onChange={(v) => setStyle((s) => ({ shadow: v ? (s.shadow ?? SHADOW) : null }), "shadow")} />
       {shadow && (
         <>
           <ColorInput label="Color" name="Shadow color" mixed={shadowDiffers("color")} value={shadow.color} onChange={(color) => setShadow({ color }, "shadowColor")} />

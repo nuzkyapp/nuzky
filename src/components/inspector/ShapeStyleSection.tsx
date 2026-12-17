@@ -64,6 +64,7 @@ export function ShapeStyleSection({ clip, content }: { clip: Clip; content: Draw
             {/* A new fill takes the outline's colour, so the shape reads as one solid piece until it is changed. Without a
                 fill a shape always keeps an outline, so it never disappears from the video. */}
             <Checkbox
+              toggle
               label="Fill"
               checked={!!style.fill}
               onChange={(on) => set((s) => (on ? { fill: s.fill ?? s.strokeColor } : { fill: null, strokeWidth: s.strokeWidth || NEW_OUTLINE * unit }), "fill")}

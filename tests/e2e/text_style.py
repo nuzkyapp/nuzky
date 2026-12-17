@@ -6,7 +6,7 @@ three texts selected, as with every caption, one shadow goes on all of them at o
 import json, subprocess, time
 
 from e2e.adjust import select_all
-from e2e.harness import AI_EDITING, CLI, MACOS, Bridge, changed_share, export, flow, preview_crop, preview_rect, press, wait, webdriver
+from e2e.harness import AI_EDITING, CLI, Bridge, changed_share, export, flow, preview_crop, preview_rect, press, wait, webdriver
 
 SECTION = 'aside[aria-label=Inspector]'
 STYLE = """const p = window.__nuzky.store.getState().snap.project;
@@ -367,7 +367,9 @@ def text_emoji(r):
     r.check('no error toast', not r.errors(), r.errors())
 
 
-WEIGHT = f"document.querySelector('{SECTION} select[aria-label=Weight]')"
+FONT = f"document.querySelector('{SECTION} button[aria-label^=\"Font:\"]')"
+SHADES = """return [...document.querySelectorAll('[role=listbox][aria-label=Fonts] [role=group][aria-label=Weight] [role=option]')]
+  .map((o) => ({name: o.textContent, chosen: o.getAttribute('aria-selected') === 'true', why: o.title || null}))"""
 WEIGHT_TEXT = """window.__nuzky.store.getState().edit({type: 'addText', startUs: 0, text: 'Váha 😀',
   style: {fontSize: 200, color: '#ffffff', bold: false, strokeWidth: 0, strokeColor: '#000000', background: null}})"""
 RESTYLE = """window.__nuzky.store.getState().edit((p) => {
@@ -384,17 +386,25 @@ def white(image):
     return sum(min(px) > 230 for px in pixels) / len(pixels)
 
 
+def open_font(r):
+    """Opens the Font menu with Enter on it, as a person does, and gives its weights once they show."""
+    wait(lambda: r.s.run(f"const b = {FONT}; if (!b || b.getAttribute('aria-disabled')) return false; b.focus(); return document.activeElement === b"), 10)
+    press('Return')
+    wait(lambda: r.s.run("return document.activeElement?.getAttribute('aria-label') === 'Search fonts and weights'"), 5)
+    return wait(lambda: r.s.run(SHADES), 10)
+
+
+def close_font(r):
+    press('Escape')
+    wait(lambda: not r.s.run("return !!document.querySelector('[role=listbox][aria-label=Fonts]')"), 5)
+
+
 def pick_weight(r, keys, weight):
-    """Moves the focused Weight menu with real arrow keys, as a person does, until the text has `weight`."""
-    # Disabled, and so unfocusable, until it knows the font's weights.
-    wait(lambda: r.s.run(f"const s = {WEIGHT}; if (!s || s.disabled) return false; s.focus(); return document.activeElement === s"), 10)
-    if MACOS:
-        # An arrow on a macOS select opens its native menu, which a window off every screen cannot drive; picking
-        # from that menu sets the value and sends `change`, as here.
-        r.s.run(f"const s = {WEIGHT}; Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(s, arguments[0]);"
-                "s.dispatchEvent(new Event('change', {bubbles: true}))", str(weight))
-    for key in [] if MACOS else keys:
+    """Moves through the Font menu's weights with real arrow keys from the one the text has, then Enter."""
+    open_font(r)
+    for key in keys:
         press(key)
+    press('Return')
     return wait(lambda: r.s.run(STYLE)['style'].get('fontWeight') == weight, 5)
 
 
@@ -407,22 +417,27 @@ def drawn(r, name):
     return frame(r.work / f'preview-{name}.png', rect), engine_frame(r, f'engine-{name}')
 
 
-@flow('text-weight', 'The Weight menu beside the font lists the weights the font has; a weight picked by keyboard draws '
+@flow('text-weight', 'The Font menu names the family and weight and lists the weights the font has; a weight picked by keyboard draws '
       'thinner or heavier text in the preview, the frame and the export with emoji in colour, a font with one weight '
-      'disables the menu and draws itself whatever weight the text asks for, and an AI run locks it', before=grey)
+      'offers only it and draws itself whatever weight the text asks for, and an AI run locks it', before=grey)
 def text_weight(r):
     r.import_media(r.grey)
     r.add_clip('grey.png')
     r.check('a regular white text with an emoji is added in the default font', r.s.call(WEIGHT_TEXT)['ok'])
     text = wait(lambda: r.s.run(STYLE), 5)
     r.focus_clip(text['id'])
-    menu = wait(lambda: r.s.run(f"const s = {WEIGHT}; return s && !s.disabled ? {{options: [...s.options].map((o) => o.textContent), "
-                                f"value: s.value}} : null"), 10)
-    r.check('the Weight menu lists every weight of Inter, on Regular', menu == {'options': WEIGHTS, 'value': '400'}, menu)
+    font = wait(lambda: r.s.run(f"return {FONT}?.textContent"), 10)
+    r.check('one Font menu names the family and the weight', font == 'Inter Regular', font)
+    shades = open_font(r)
+    r.check('the Font menu lists every weight of Inter first, on Regular',
+            [s['name'] for s in shades or []] == WEIGHTS and [s['name'] for s in shades if s['chosen']] == ['Regular'], shades)
+    time.sleep(0.5)
+    r.shot('inspector-font-menu')
+    close_font(r)
     for width, height, suffix in ((1024, 640, '-1024'), (1440, 900, '')):
         webdriver('POST', r.s.path + '/window/rect', {'width': width, 'height': height})
         wait(lambda: r.s.run('return window.innerWidth') == width, 5)
-        r.s.run(f'{WEIGHT}.scrollIntoView({{block: "center"}})')
+        r.s.run(f'{FONT}.scrollIntoView({{block: "center"}})')
         time.sleep(1)
         r.shot(f'inspector-weight{suffix}')
     r.check('Up picks Light', pick_weight(r, ['Up'], 300), r.s.run(STYLE)['style'])
@@ -448,11 +463,12 @@ def text_weight(r):
 
     r.check('the text changes to Anton, which has one weight', r.s.call(RESTYLE, text['id'], {'fontFamily': 'Anton'})['ok'])
     r.focus_clip(text['id'])
-    single = wait(lambda: r.s.run(f"const s = {WEIGHT}; return s && s.disabled && s.title ? {{why: s.title, "
-                                  f"shown: s.selectedOptions[0]?.textContent}} : null"), 10)
-    r.check('the Weight menu is disabled, says why and shows the weight Anton draws',
-            single == {'why': 'Anton has only one weight', 'shown': 'Regular'}, single)
+    shown = wait(lambda: (t := r.s.run(f"return {FONT}?.textContent")) == 'Anton Regular' and t, 10) or r.s.run(f"return {FONT}?.textContent")
+    single = open_font(r)
+    r.check('the Font menu names the weight Anton draws and offers only it, saying why',
+            shown == 'Anton Regular' and single == [{'name': 'Regular', 'chosen': True, 'why': 'Anton has only one weight'}], [shown, single])
     r.shot('inspector-anton')
+    close_font(r)
     _, anton_black = drawn(r, 'anton-black')
     r.check('the text asks for Regular', r.s.call(RESTYLE, text['id'], {'fontWeight': 400, 'bold': False})['ok'])
     _, anton_regular = drawn(r, 'anton-regular')
@@ -463,15 +479,16 @@ def text_weight(r):
     r.check('a second text in Anton is added', r.s.call(WEIGHT_TEXT.replace("bold: false", "bold: false, fontFamily: 'Anton'"))['ok'])
     ids = [c['id'] for c in r.s.run(TEXTS)]
     r.s.run('window.__nuzky.store.getState().select(arguments[0])', ids)
-    both = wait(lambda: r.s.run(f"const s = {WEIGHT}; return s && !s.disabled ? [...s.options].filter((o) => !o.disabled).map((o) => o.textContent) : null"), 10)
-    r.check('with Inter and Anton selected the Weight menu offers every weight', both == WEIGHTS, both)
+    both = [s['name'] for s in open_font(r) or []]
+    r.check('with Inter and Anton selected the Font menu offers every weight', both == WEIGHTS, both)
+    close_font(r)
     r.focus_clip(text['id'])
     bridge = Bridge(r, r.saved_project())
     try:
         run = bridge.call('begin_run', {'label': 'Restyle text'})
         r.check('the UI knows an agent is editing', wait(lambda: r.state()['aiRun'], 10))
-        locked = wait(lambda: r.s.run(f"const s = {WEIGHT}; return s && s.disabled ? s.title : null"), 5)
-        r.check('the Weight menu is locked and says why', locked == AI_EDITING, locked)
+        locked = wait(lambda: r.s.run(f"const b = {FONT}; return b?.getAttribute('aria-disabled') ? b.title : null"), 5)
+        r.check('the Font menu is locked and says why', locked == AI_EDITING, locked)
         bridge.call('end_run', {'run_id': run['run_id'], 'action': 'keep'})
         r.check('the lock ends with the run', wait(lambda: not r.state()['aiRun'], 10))
     finally:

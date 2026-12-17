@@ -289,7 +289,7 @@ function SpeedRows({ found, coalesce }: { found: Found[]; coalesce: string }) {
         label="Speed presets"
         value={s.mixed ? null : (SPEED_PRESETS.find((p) => Math.abs(p - s.value) < 0.005) ?? null)}
         onChange={(p) => set(p, `speed-preset:${Date.now()}`)}
-        options={SPEED_PRESETS.map((p) => ({ id: p, label: `${p}x` }))}
+        options={SPEED_PRESETS.map((p) => ({ id: p, label: `${p}×` }))}
       />
       <Slider label="Speed" mixed={s.mixed} value={Math.log10(s.value)} {...speedSlider} onChange={(v) => set(10 ** v, "speed")} />
     </Section>

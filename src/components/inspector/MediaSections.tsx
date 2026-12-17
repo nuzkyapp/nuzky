@@ -155,7 +155,7 @@ export const speedSlider = {
   min: Math.log10(LIMITS.minSpeed),
   max: Math.log10(LIMITS.maxSpeed),
   step: 0.01,
-  unit: "x",
+  unit: "×",
   format: (v: number) => (10 ** v).toFixed(2),
   parse: (s: string) => Math.log10(Number(s.replace(",", ".").replace(/[^\d.]/g, ""))),
 };
@@ -209,7 +209,7 @@ export function SpeedSection({ clip, content, asset }: { clip: Clip; content: Me
         ]}
       />
       {/* Right under the mode, so it stays in the same place in both and in view in a small window. */}
-      <Checkbox label="Play backwards" checked={reverse} onChange={(v) => edit({ type: "updateClip", clipId: clip.id, reverse: v })} />
+      <Checkbox toggle label="Play backwards" checked={reverse} onChange={(v) => edit({ type: "updateClip", clipId: clip.id, reverse: v })} />
       {ramp.length ? (
         <>
           <div className="grid grid-cols-3 gap-x-2 gap-y-3" role="group" aria-label="Ramp shapes">
@@ -245,9 +245,9 @@ export function SpeedSection({ clip, content, asset }: { clip: Clip; content: Me
             label="Speed presets"
             value={SPEED_PRESETS.find((p) => Math.abs(p - speed) < 0.005) ?? null}
             onChange={(p) => set(p, `speed-preset:${Date.now()}`)}
-            options={SPEED_PRESETS.map((p) => ({ id: p, label: `${p}x` }))}
+            options={SPEED_PRESETS.map((p) => ({ id: p, label: `${p}×` }))}
           />
-          {/* Logarithmic so 0.1x–1x gets as much travel as 1x–10x. */}
+          {/* Logarithmic so 0.1×–1× gets as much travel as 1×–10×. */}
           <Slider label="Speed" value={Math.log10(speed)} {...speedSlider} onChange={(v) => set(10 ** v)} />
         </>
       )}
@@ -260,10 +260,11 @@ export function SpeedSection({ clip, content, asset }: { clip: Clip; content: Me
       {asset?.hasAudio && !ramp.length && speed !== 1 && (
         // Keep pitch stretches sound at one speed forwards; backwards it plays as a tape would.
         <Checkbox
+          toggle
           label="Keep pitch"
           checked={(content.keepPitch ?? false) && !reverse}
           disabled={reverse}
-          title={reverse ? "Keep pitch works when the clip plays forwards" : "The voice sounds as high as at 1x. Off, it gets higher when faster and lower when slower."}
+          title={reverse ? "Keep pitch works when the clip plays forwards." : "The voice sounds as high as at 1×. Off, it gets higher when faster and lower when slower."}
           onChange={(v) => edit({ type: "updateClip", clipId: clip.id, keepPitch: v })}
         />
       )}
@@ -342,7 +343,7 @@ function StrengthRow({ clips, field, label, by, title, start, coalesce }: { clip
     editClips(ids, (c) => (c.content.type !== "media" || (v && (c.content[field] ?? 0) > 0) ? null : { type: "updateClip", clipId: c.id, ...change(v ? start : 0) }));
   return (
     <>
-      <Checkbox label={label} checked={all} mixed={!all && on.length > 0} title={title} onChange={turn} />
+      <Checkbox toggle label={label} checked={all} mixed={!all && on.length > 0} title={title} onChange={turn} />
       {all && (
         <Slider
           label={by}
@@ -378,6 +379,7 @@ export function VoiceSection({ clips, coalesce }: { clips: Clip[]; coalesce: str
   return (
     <Section title="Voice">
       <Checkbox
+        toggle
         label="Clean voice"
         checked={clean.every(Boolean)}
         mixed={!clean.every(Boolean) && clean.some(Boolean)}
@@ -389,6 +391,7 @@ export function VoiceSection({ clips, coalesce }: { clips: Clip[]; coalesce: str
       <JobRow kind="dereverb" assetIds={files((m) => (m.dereverb ?? 0) > 0)} doing="Reducing echo" failed="The echo could not be taken out" meanwhile="It plays as recorded; turn Reduce echo off to export." />
       <StrengthRow clips={clips} field="leveler" label="Even out volume" by="Even out by" title="Brings quiet and loud passages of speech closer together" start={LEVELER} coalesce={coalesce} />
       <Checkbox
+        toggle
         label="Match loudness"
         checked={normalize.every(Boolean)}
         mixed={!normalize.every(Boolean) && normalize.some(Boolean)}
@@ -425,6 +428,7 @@ export function DuckingRow({ clips, coalesce }: { clips: Clip[]; coalesce: strin
   return (
     <>
       <Checkbox
+        toggle
         label="Lower under speech"
         tour="duck"
         checked={all}
@@ -488,6 +492,7 @@ export function MonoRow({ clips }: { clips: Clip[] }) {
   return (
     <>
       <Checkbox
+        toggle
         label="Mono"
         checked={all}
         mixed={!all && on.length > 0}
