@@ -1,12 +1,30 @@
 import { useMemo, useState } from "react";
-import { AlertCircle, AlertTriangle, Check, ChevronDown, Clock, Copy, Download, FileText, GalleryVerticalEnd, RefreshCw, ScrollText, Scissors } from "lucide-react";
-import { copyTranscript, correctWord, cutWords, removePauses, removeRetakes, saveTranscript, speechBlocker, startSpeech, tokenCounts, tokenize, useSpeech, useTranscriptView, type Token } from "../../lib/speech";
+import { AlertCircle, AlertTriangle, Check, ChevronDown, Clock, Copy, Download, FileText, GalleryVerticalEnd, RefreshCw, RotateCcw, ScrollText, Scissors } from "lucide-react";
+import {
+  CUT_KINDS,
+  copyTranscript,
+  correctWord,
+  cutCount,
+  cutWords,
+  removePauses,
+  removeRetakes,
+  restoreCuts,
+  saveTranscript,
+  setShowCuts,
+  speechBlocker,
+  startSpeech,
+  tokenCounts,
+  tokenize,
+  useSpeech,
+  useTranscriptView,
+  type Token,
+} from "../../lib/speech";
 import { captionWordsIn } from "../../lib/keywords";
 import { offersReels, openReels } from "../../lib/reels";
 import { useEditor } from "../../lib/store";
 import { US, formatDuration } from "../../lib/time";
-import type { Clip, Project, TranscriptView } from "../../lib/types";
-import { Button, Checkbox, IconButton, Menu, NumberInput } from "../ui";
+import type { Clip, Project, TranscriptCutView, TranscriptView } from "../../lib/types";
+import { Button, Checkbox, IconButton, Menu, NumberInput, type MenuEntry } from "../ui";
 import { JobError, SpeechFields, SpeechJobCard, useSpeechJobs } from "./SpeechControls";
 import { TranscriptText } from "./TranscriptText";
 import { SuggestZoomsButton, ZoomBar, useZoomSuggestions } from "./TranscriptZooms";
@@ -113,6 +131,51 @@ function SaveTranscriptButton() {
   );
 }
 
+/** "3 retakes (5.1 s)": how many cuts and the time they bring back. */
+const cutsText = (cuts: TranscriptCutView[], kind: TranscriptCutView["kind"] | null) =>
+  `${cutCount(cuts.length, kind)} (${formatDuration(cuts.reduce((s, c) => s + c.durationUs, 0))})`;
+
+/** The cuts made from the transcript: whether their words show struck through, and Restore by kind. */
+function CutsRow({ cuts }: { cuts: TranscriptCutView[] }) {
+  const show = useSpeech((s) => s.showCuts);
+  const [menu, setMenu] = useState<{ at: { x: number; y: number; align: "end" }; keyboard: boolean; back: HTMLElement } | null>(null);
+  if (cuts.length === 0) return null;
+  const kinds = CUT_KINDS.map((kind) => [kind, cuts.filter((c) => c.kind === kind)] as const).filter(([, of]) => of.length > 0);
+  const items: MenuEntry[] = kinds.map(([kind, of]) => ({ label: cutsText(of, kind), run: () => void restoreCuts(of.map((c) => c.id), cutsText(of, kind)) }));
+  if (kinds.length > 1) items.push("separator", { label: `All ${cutsText(cuts, null)}`, run: () => void restoreCuts(cuts.map((c) => c.id), cutsText(cuts, null)) });
+  return (
+    <div className="flex items-center gap-2">
+      <Checkbox label={`Show ${cutCount(cuts.length, null)}`} checked={show} title="Cut words stay in the text, struck through, where they were" onChange={setShowCuts} />
+      <Button
+        className="ml-auto h-7 gap-1 px-2 text-[12px]"
+        aria-haspopup="menu"
+        aria-expanded={!!menu}
+        title="Bring cuts of one kind back onto the timeline"
+        onClick={(e) => {
+          const box = e.currentTarget.getBoundingClientRect();
+          setMenu(menu ? null : { at: { x: box.right, y: box.bottom + 4, align: "end" }, keyboard: e.detail === 0, back: e.currentTarget });
+        }}
+      >
+        <RotateCcw size={13} /> Restore <ChevronDown size={12} className="text-muted" />
+      </Button>
+      {menu && (
+        <Menu
+          label="Restore cuts"
+          at={menu.at}
+          keyboard={menu.keyboard}
+          minWidth={220}
+          items={items}
+          onClose={(chose) => {
+            const back = menu.back;
+            setMenu(null);
+            if (!chose) back.focus();
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
 /** Text-based editing: the timeline's speech as text; deleting words cuts the video. */
 export function TranscriptTab() {
   const project = useEditor((s) => s.snap!.project);
@@ -120,7 +183,8 @@ export function TranscriptTab() {
   const { view, error } = useTranscriptView();
   const { running, last } = useSpeechJobs("transcript");
   const blocker = speechBlocker(project);
-  const tokens = useMemo(() => (view ? tokenize(view) : []), [view]);
+  const showCuts = useSpeech((s) => s.showCuts);
+  const tokens = useMemo(() => (view ? tokenize(view, showCuts) : []), [view, showCuts]);
   const tracks = project.tracks;
   const captions = useMemo(() => captionWordsIn(tracks, tokens.map((t) => (t.kind === "word" ? t : { startUs: 0, endUs: 0 }))), [tracks, tokens]);
   const pauses = tokens.filter((t) => t.kind === "pause");
@@ -158,7 +222,7 @@ export function TranscriptTab() {
 
   // Fetching takes a moment; showing nothing until then keeps the intro from flashing.
   if (!view && !error) return null;
-  if (!view || view.words.length === 0)
+  if (!view || (view.words.length === 0 && view.cuts.length === 0))
     return (
       <div className="flex min-h-0 flex-1 flex-col">
         <div className="flex flex-col gap-3.5 overflow-y-auto p-3.5">
@@ -245,6 +309,7 @@ export function TranscriptTab() {
             <Scissors size={15} /> Remove retakes and pauses
           </Button>
         )}
+        <CutsRow cuts={view.cuts} />
         <KeepTracks project={project} />
         {!running && <JobError job={last} />}
         {errorNote}

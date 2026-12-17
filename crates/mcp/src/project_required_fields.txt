@@ -12,6 +12,9 @@ ClipContent: assetId kind scene sceneUs sourceInUs style text type
 Credit: author id license licenseUrl licenseVersion source title
 Crop:
 Cue: name
+CutEdge: assetId sourceUs
+CutKind:
+CutTrack: index joins track
 Ease:
 Effect: effect name plugin
 EffectValue:
@@ -34,6 +37,7 @@ ReelStatus:
 Shape:
 ShapeKind:
 ShapeStyle: strokeColor strokeWidth width
+SpeechCut: durationUs id kind tracks
 SpeedPoint: at speed
 TextAlign:
 TextShadow: angle blur color distance opacity

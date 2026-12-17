@@ -54,11 +54,14 @@ pub fn cut(
     let state = host.session.state()?;
     let derived = transcript::derive(&state.project, &host.transcripts)?;
     transcript::check_key(&state.project, &derived, key)?;
+    let mut kinds = Vec::new();
+    let mut hesitations = Vec::new();
     let ranges = match (delete, pause_us) {
         (None, Some(pause_us)) if retakes => {
             ensure!(derived.untranscribed.is_empty(), "TRANSCRIPT_MISSING: transcribe every heard clip first");
             let delete = nuzky_analysis::retakes(&derived.words, &derived.languages).suggested_delete;
-            let hesitations = transcript::hesitations(&state.project, &derived, &host.cache_dir);
+            hesitations = transcript::hesitations(&state.project, &derived, &host.cache_dir);
+            kinds = transcript::word_kinds(&derived);
             transcript::edit_ranges(
                 &state.project,
                 &derived,
@@ -85,7 +88,8 @@ pub fn cut(
         (None, None) => anyhow::bail!("Nothing to cut"),
     };
     ensure!(!ranges.is_empty(), "Nothing to cut");
-    let plan = transcript::plan_cut(&state.project, &derived, ranges)?;
+    let cuts = transcript::cut_kinds(&derived, ranges, &hesitations, &kinds);
+    let plan = transcript::plan_speech_cut(&state.project, &derived, cuts)?;
     host.session.edit(
         vec![plan.edit],
         None,

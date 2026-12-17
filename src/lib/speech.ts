@@ -7,7 +7,8 @@ import { askExportPath } from "./exportFolder";
 import { aiLocked, currentEpoch, enqueue, undoAction, useEditor, whenIdle } from "./store";
 import { CAPTION_STYLES } from "./presets";
 import { MAX_NAMES, MAX_NAME_CHARS, isSaved, loadNames, nameOf, rememberName, useNames } from "./names";
-import type { Animation, Asset, Project, SpeechSetup, TextStyle, TranscriptCut, TranscriptView, WordsCorrected } from "./types";
+import { formatDuration } from "./time";
+import type { Animation, Asset, CutKind, Project, SpeechSetup, TextStyle, TranscriptCut, TranscriptCutView, TranscriptView, WordsCorrected } from "./types";
 
 /** Characters per caption when captions show 1–3 words, like reels. */
 export const SHORT_CAPTION_CHARS = 15;
@@ -124,6 +125,16 @@ interface SpeechState {
   stored: number;
   /** Generate captions the whole video although clips are selected, until the selection changes. */
   captionsWhole: boolean;
+  /** Cut words stay in the transcript, struck through. */
+  showCuts: boolean;
+}
+
+const SHOW_CUTS_KEY = "nuzky.showCuts";
+
+/** Shows or hides the cut words in the transcript and remembers it for next time. */
+export function setShowCuts(show: boolean) {
+  localStorage.setItem(SHOW_CUTS_KEY, show ? "1" : "0");
+  useSpeech.setState({ showCuts: show });
 }
 
 export const useSpeech = create<SpeechState>(() => ({
@@ -134,6 +145,7 @@ export const useSpeech = create<SpeechState>(() => ({
   pauseUs: 500_000,
   stored: 0,
   captionsWhole: false,
+  showCuts: localStorage.getItem(SHOW_CUTS_KEY) !== "0",
 }));
 
 useEditor.subscribe((s, before) => {
@@ -167,7 +179,8 @@ export function speechBlocker(project: Project): string | null {
 }
 
 const sameView = (a: TranscriptView, b: TranscriptView) =>
-  a.key === b.key && JSON.stringify([a.pauses, a.hesitations, a.untranscribed]) === JSON.stringify([b.pauses, b.hesitations, b.untranscribed]);
+  a.key === b.key &&
+  JSON.stringify([a.pauses, a.hesitations, a.untranscribed, a.cuts]) === JSON.stringify([b.pauses, b.hesitations, b.untranscribed, b.cuts]);
 
 // The Transcript tab and the inspector's project status ask at once; one request serves both. Only a request still
 // running is shared: a transcript can be written without an event (learning a style), so a later mount asks again.
@@ -272,6 +285,40 @@ export const removePauses = (key: string, pauseUs: number, only: number[] | null
 
 export const removeRetakes = (key: string, pauseUs: number, what: (removedUs: number) => string) => cut((epoch) => api.removeRetakes(key, pauseUs, epoch), what);
 
+/** What each kind of cut is called, one and several. */
+const CUT_NAMES: Record<CutKind, [string, string]> = {
+  retake: ["retake", "retakes"],
+  filler: ["filler word", "filler words"],
+  hesitation: ["hesitation", "hesitations"],
+  pause: ["pause", "pauses"],
+  manual: ["deleted passage", "deleted passages"],
+};
+
+/** The kinds in the order Restore lists them: what the AI judged first, the user's own deletions last. */
+export const CUT_KINDS: CutKind[] = ["retake", "filler", "hesitation", "pause", "manual"];
+
+/** "3 retakes", or "1 cut" for cuts of several kinds. */
+export function cutCount(n: number, kind: CutKind | null): string {
+  const [one, many] = kind ? CUT_NAMES[kind] : ["cut", "cuts"];
+  return `${n} ${n === 1 ? one : many}`;
+}
+
+/** What a cut took out, for its tooltip and the screen reader: "Retake: “Dneska vám ukážu”, 1.2 s". */
+export function cutLabel(cut: Pick<TranscriptCutView, "kind" | "words" | "durationUs">): string {
+  const name = CUT_NAMES[cut.kind][0];
+  const said = cut.words.length > 0 ? `: “${cut.words.join(" ")}”` : "";
+  return `Cut ${name}${said}, ${formatDuration(cut.durationUs)}`;
+}
+
+/** Brings back the cuts `ids` as one undo step and offers Undo; `what` names them. Resolves to whether they came back. */
+export async function restoreCuts(ids: string[], what: string): Promise<boolean> {
+  if (ids.length === 0 || aiLocked()) return false;
+  const snap = await useEditor.getState().edit({ type: "restoreSpeechCuts", ids });
+  if (!snap) return false;
+  useEditor.getState().toast({ kind: "info", text: `Restored ${what}`, action: undoAction(snap) });
+  return true;
+}
+
 /**
  * Corrects how a word reads, in the transcript and in the captions that show it, after the edits
  * queued before it, as one undo step, and offers Undo. Resolves to whether it was corrected.
@@ -337,7 +384,9 @@ export type Token =
   /** The part of a pause that removing it cuts; `i` is its place in the view's pauses. */
   | { kind: "pause"; i: number; startUs: number; endUs: number; gapUs: number }
   /** Voice between words that recognition did not write; `i` is the word before it. */
-  | { kind: "hesitation"; i: number; startUs: number; endUs: number };
+  | { kind: "hesitation"; i: number; startUs: number; endUs: number }
+  /** What a cut took out, struck through where it lies now, taking no time on the timeline. */
+  | { kind: "cut"; i: number; startUs: number; endUs: number; cut: TranscriptCutView };
 
 /** "3 words, 1 hesitation", or "1 pause, 1 hesitation"; pause chips count only without words, which take their gaps anyway. */
 export function tokenCounts(tokens: Token[]): string {
@@ -348,12 +397,14 @@ export function tokenCounts(tokens: Token[]): string {
   return [count("word"), count("word") ? null : count("pause"), count("hesitation")].filter((p) => p !== null).join(", ");
 }
 
-/** Words, pauses and hesitations in timeline order. */
-export function tokenize(view: TranscriptView): Token[] {
+/** Words, pauses and hesitations in timeline order, with the cuts where they lie when `cuts`. */
+export function tokenize(view: TranscriptView, cuts = false): Token[] {
   const words = view.words.map((w): Token => ({ kind: "word", i: w.i, startUs: w.startUs, endUs: w.endUs, text: w.text, original: w.original }));
   const pauses = view.pauses.map((p, i): Token => ({ kind: "pause", i, ...p }));
   const hesitations = view.hesitations.map((h): Token => ({ kind: "hesitation", i: h.afterWord, startUs: h.startUs, endUs: h.endUs }));
-  return [...words, ...pauses, ...hesitations].sort((a, b) => a.startUs - b.startUs);
+  const struck = cuts ? view.cuts.map((c, i): Token => ({ kind: "cut", i, startUs: c.atUs, endUs: c.atUs, cut: c })) : [];
+  // A cut comes before what starts where it lies, which played after it.
+  return [...words, ...pauses, ...hesitations, ...struck].sort((a, b) => a.startUs - b.startUs || Number(b.kind === "cut") - Number(a.kind === "cut"));
 }
 
 /**
@@ -412,7 +463,11 @@ export function tokenAt(tokens: Token[], t: number): number {
       lo = mid + 1;
     } else hi = mid - 1;
   }
+  // A cut takes no time, so what plays is around it.
+  while (found >= 0 && tokens[found].kind === "cut") found--;
   if (found < 0) return -1;
-  const next = tokens[found + 1];
+  let after = found + 1;
+  while (tokens[after]?.kind === "cut") after++;
+  const next = tokens[after];
   return t < tokens[found].endUs || (tokens[found].kind === "word" && next?.kind === "word") ? found : -1;
 }

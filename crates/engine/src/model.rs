@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 /// The newest project format this Nuzky reads and writes. A project's file says the oldest format that holds it
 /// (`Project::format`), so Nuzky 0.1.15, which reads format 1 only, still opens every project that needs nothing newer.
-pub const PROJECT_VERSION: u32 = 3;
+pub const PROJECT_VERSION: u32 = 4;
 pub const SAMPLE_RATE: u32 = 48_000;
 pub const CHANNELS: usize = 2;
 
@@ -47,7 +47,90 @@ pub struct Project {
     /// picture (`LinkTracks`). Left out while false, so a project that never unlinked saves as before.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unlinked: bool,
+    /// What cuts made from the transcript took out, oldest first, so the transcript shows it struck through and it
+    /// can come back (`EditCmd::RestoreSpeechCuts`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub speech_cuts: Vec<SpeechCut>,
 }
+
+/// Why a transcript cut took its part out, so cuts of one kind can come back together.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[serde(rename_all = "camelCase")]
+pub enum CutKind {
+    /// Silence between words, shortened.
+    Pause,
+    /// A sound such as "eee" that recognition did not write.
+    Hesitation,
+    /// Filler words such as "ehm" or "jakoby".
+    Filler,
+    /// An earlier attempt at a sentence said again.
+    Retake,
+    /// Words the user, or an agent, chose to delete.
+    Manual,
+}
+
+/// The moment of a media file that plays right next to a cut, which finds the cut again after later edits.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct CutEdge {
+    pub asset_id: String,
+    pub source_us: i64,
+    /// The clip that played it beside the cut, which tells copies of one take apart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub clip_id: Option<String>,
+}
+
+/// What a transcript cut took out of one track.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct CutTrack {
+    /// The track as it was, holding what the cut took out of it as its clips, timed from the cut's start; each keeps
+    /// the id of the clip it was part of.
+    pub track: Track,
+    /// The track's place in the stack, for a track the cut left empty.
+    pub index: usize,
+    /// For each clip, the piece of the same clip the cut left right after it, which it joins again.
+    pub joins: Vec<Option<String>>,
+    /// How far before the cut's start its clips reach, from where their times count: a clip the cut took away whole,
+    /// such as a caption whose words were all cut, is kept whole, with the silence around its words.
+    #[serde(default, skip_serializing_if = "is_zero_us")]
+    pub lead_us: i64,
+}
+
+/// A part of the timeline a transcript cut took out (`EditCmd::CutSpeech`), kept until it is restored.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SpeechCut {
+    pub id: String,
+    pub kind: CutKind,
+    /// How long it was on the timeline.
+    pub duration_us: i64,
+    /// What played right before it and right after it; either finds where it lies now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub before: Option<CutEdge>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub after: Option<CutEdge>,
+    /// Every track it cut, also the ones it took nothing from, which open again when it comes back.
+    pub tracks: Vec<CutTrack>,
+    /// The tracks it left in place, such as music, which stay so when it comes back; tracks made since open as
+    /// tracks that follow the picture do.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kept: Vec<String>,
+}
+
+/// The most cuts a project keeps; past it, the oldest go.
+pub const MAX_SPEECH_CUTS: usize = 2000;
 
 /// The longest voiceover script, in characters: about an hour of speech.
 pub const MAX_SCRIPT_CHARS: usize = 60_000;
@@ -1697,13 +1780,16 @@ impl Project {
             imported: None,
             script: String::new(),
             unlinked: false,
+            speech_cuts: Vec::new(),
         }
     }
 
-    /// The oldest format that holds the project: 3 while a clip is a layer copy, else 2 once its tracks are
-    /// unlinked, else 1.
+    /// The oldest format that holds the project: 4 while it keeps transcript cuts, else 3 while a clip is a layer
+    /// copy, else 2 once its tracks are unlinked, else 1.
     pub fn format(&self) -> u32 {
-        if self.tracks.iter().any(|t| t.clips.iter().any(|c| c.layer)) {
+        if !self.speech_cuts.is_empty() {
+            4
+        } else if self.tracks.iter().any(|t| t.clips.iter().any(|c| c.layer)) {
             3
         } else if self.unlinked {
             2

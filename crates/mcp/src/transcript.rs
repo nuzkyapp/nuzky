@@ -9,9 +9,9 @@ use nuzky_analysis::{AudioSource, CaptionGrouping, HESITATION_US, group_words};
 use nuzky_engine::{
     Project,
     audio::prepared_peaks,
-    edit::{CaptionPreset, EditCmd, TimeRange, TransformPatch, merge_ranges, stays_in_place},
+    edit::{CaptionPreset, EditCmd, SpeechCutRange, TimeRange, TransformPatch, merge_ranges, stays_in_place},
     effects::source_time,
-    model::{Asset, Clip, ClipContent, MAX_CORRECTION_CHARS, Track, WordCorrection},
+    model::{Asset, Clip, ClipContent, CutKind, MAX_CORRECTION_CHARS, SpeechCut, Track, WordCorrection},
     retime::Retime,
     speech::{TimelineWord, Word, is_heard, map_words},
 };
@@ -456,16 +456,142 @@ pub fn derive(project: &Project, store: &TranscriptStore) -> Result<Derived> {
     let mut languages = HashMap::new();
     let mut untranscribed = Vec::new();
     let heard = heard_assets(project);
-    for asset in project.assets.iter().filter(|a| heard.contains(&a.id)) {
-        match store.get(asset)? {
+    // A cut may have taken every clip of a file; the words it took still read struck through.
+    let cut = cut_assets(project);
+    for asset in project.assets.iter().filter(|a| heard.contains(&a.id) || cut.contains(&a.id)) {
+        // Media only a cut holds just names the words it took; a file gone from the disk leaves them out.
+        let record = match store.get(asset) {
+            Err(_) if !heard.contains(&asset.id) => None,
+            record => record?,
+        };
+        match record {
             Some(record) => {
+                if heard.contains(&asset.id) {
+                    languages.insert(asset.id.clone(), record.language);
+                }
                 sources.insert(asset.id.clone(), record.words);
-                languages.insert(asset.id.clone(), record.language);
             }
-            None => untranscribed.push(asset.id.clone()),
+            None if heard.contains(&asset.id) => untranscribed.push(asset.id.clone()),
+            None => {}
         }
     }
     Ok(Derived { languages, ..Derived::new(project, sources, untranscribed) })
+}
+
+/// The heard media clips transcript cuts took out, with the track each was on.
+fn cut_clips(cut: &SpeechCut) -> impl Iterator<Item = (&Track, &Clip)> {
+    cut.tracks.iter().flat_map(|t| t.track.clips.iter().map(move |c| (&t.track, c)))
+}
+
+fn cut_assets(project: &Project) -> HashSet<String> {
+    project
+        .speech_cuts
+        .iter()
+        .flat_map(cut_clips)
+        .filter(|(track, clip)| is_heard(project, track, clip))
+        .filter_map(|(_, clip)| match &clip.content {
+            ClipContent::Media { asset_id, .. } => Some(asset_id.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A transcript cut as the transcript shows it: where it lies now, why it was made, how long it was and the words it
+/// took, as the project's corrections read them.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(rename = "TranscriptCutView"))]
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CutView {
+    pub id: String,
+    pub kind: CutKind,
+    pub at_us: i64,
+    pub duration_us: i64,
+    pub words: Vec<String>,
+}
+
+/// The cuts that can come back, in timeline order; one whose surroundings were cut away or moved is left out.
+pub fn cut_views(project: &Project, derived: &Derived) -> Vec<CutView> {
+    let places = project.speech_cut_places();
+    let mut views: Vec<CutView> = project
+        .speech_cuts
+        .iter()
+        .zip(places)
+        .filter_map(|(cut, at_us)| {
+            let at_us = at_us?;
+            let mut said: Vec<(&str, i64, &str)> = Vec::new();
+            for (_, clip) in cut_clips(cut).filter(|(track, clip)| is_heard(project, track, clip)) {
+                let ClipContent::Media { asset_id, .. } = &clip.content else { continue };
+                let (Some(words), Some(map)) = (derived.sources.get(asset_id), Retime::of(clip)) else { continue };
+                let (a, b) = (map.source_at(0.0), map.source_at(clip.duration_us as f64));
+                let (from, to) = (a.min(b), a.max(b));
+                for word in words {
+                    let middle = (word.start_us + word.end_us) as f64 / 2.0;
+                    let seen = said.iter().any(|&(asset, start, _)| asset == asset_id && start == word.start_us);
+                    if from <= middle && middle < to && !seen {
+                        said.push((asset_id, word.start_us, word.text.trim()));
+                    }
+                }
+            }
+            Some(CutView {
+                id: cut.id.clone(),
+                kind: cut.kind,
+                at_us,
+                duration_us: cut.duration_us,
+                words: said.into_iter().map(|(_, _, text)| text.to_owned()).collect(),
+            })
+        })
+        .collect();
+    views.sort_by_key(|v| v.at_us);
+    views
+}
+
+/// What the retake analysis says each word is when deleted: an earlier attempt, a filler word, or neither.
+pub fn word_kinds(derived: &Derived) -> Vec<Option<CutKind>> {
+    let found = nuzky_analysis::retakes(&derived.words, &derived.languages);
+    let mut kinds = vec![None; derived.words.len()];
+    let mut mark = |[from, to]: [usize; 2], kind| kinds[from..=to.min(derived.words.len() - 1)].fill(Some(kind));
+    for filler in &found.fillers {
+        mark([filler.from, filler.to], CutKind::Filler);
+    }
+    for range in found
+        .groups
+        .iter()
+        .flat_map(|g| g.delete.iter().copied())
+        .chain(found.unfinished.iter().map(|u| [u.from, u.to]))
+    {
+        mark(range, CutKind::Retake);
+    }
+    kinds
+}
+
+/// Each range with why it is cut: the kind of the words deleted in it (`kinds`, by word; `Manual` where it says
+/// none), else a hesitation in it, else a pause shortened.
+pub fn cut_kinds(
+    derived: &Derived,
+    ranges: Vec<TimeRange>,
+    hesitations: &[Hesitation],
+    kinds: &[Option<CutKind>],
+) -> Vec<SpeechCutRange> {
+    ranges
+        .into_iter()
+        .map(|r| {
+            let inside = |start: i64, end: i64| r.start_us <= start && end <= r.end_us;
+            let words = derived.words.iter().enumerate().filter(|(_, w)| inside(w.start_us, w.end_us));
+            let kind = words
+                .map(|(i, _)| kinds.get(i).copied().flatten().unwrap_or(CutKind::Manual))
+                .max_by_key(|&k| match k {
+                    CutKind::Manual => 2,
+                    CutKind::Retake => 1,
+                    _ => 0,
+                })
+                .unwrap_or_else(|| match hesitations.iter().any(|h| inside(h.start_us, h.end_us)) {
+                    true => CutKind::Hesitation,
+                    false => CutKind::Pause,
+                });
+            SpeechCutRange { start_us: r.start_us, end_us: r.end_us, kind }
+        })
+        .collect()
 }
 
 /// Word indices also change on re-recognition, even when the timeline layout stays put.
@@ -1277,14 +1403,28 @@ pub struct Cut {
 /// One ripple edit removing `ranges`, checked to remove exactly the words they cover. A track kept in place that
 /// plays words, such as a voice-over, is cut too, so its words go and it stays with the picture.
 pub fn plan_cut(project: &Project, derived: &Derived, ranges: Vec<TimeRange>) -> Result<Cut> {
+    let kept = kept_tracks(project, derived);
+    planned_cut(project, derived, ranges.clone(), EditCmd::RippleDeleteRanges { ranges, keep_track_ids: Some(kept) })
+}
+
+/// As `plan_cut`, keeping what each range takes out with its kind, so the transcript shows it struck through and it
+/// can come back (`EditCmd::CutSpeech`).
+pub fn plan_speech_cut(project: &Project, derived: &Derived, cuts: Vec<SpeechCutRange>) -> Result<Cut> {
+    let ranges: Vec<TimeRange> = cuts.iter().map(|c| TimeRange { start_us: c.start_us, end_us: c.end_us }).collect();
+    planned_cut(project, derived, ranges, EditCmd::CutSpeech { cuts, keep_track_ids: kept_tracks(project, derived) })
+}
+
+fn kept_tracks(project: &Project, derived: &Derived) -> Vec<String> {
     let speaking: HashSet<&str> = derived.words.iter().map(|w| w.clip_id.as_str()).collect();
-    let kept = project
+    project
         .tracks
         .iter()
         .filter(|t| stays_in_place(t) && !t.clips.iter().any(|c| speaking.contains(c.id.as_str())))
         .map(|t| t.id.clone())
-        .collect();
-    let edit = EditCmd::RippleDeleteRanges { ranges: ranges.clone(), keep_track_ids: Some(kept) };
+        .collect()
+}
+
+fn planned_cut(project: &Project, derived: &Derived, ranges: Vec<TimeRange>, edit: EditCmd) -> Result<Cut> {
     let mut preview = project.clone();
     preview.apply(edit.clone()).context("EDIT_REJECTED: preview failed")?;
     nuzky_session::validate(&preview)?;
@@ -1544,6 +1684,56 @@ pub(crate) mod tests {
 
     fn whole(project: &Project) -> [TimeRange; 1] {
         [TimeRange { start_us: 0, end_us: project.duration_us() }]
+    }
+
+    /// A cut from the transcript keeps its kind and lists the words it took where it lies, also after a later cut moved
+    /// it, with the project's corrections; once back, the words read live again and the cut is gone.
+    #[test]
+    fn a_speech_cut_lists_its_words_where_it_lies_and_comes_back() {
+        let (mut project, sources) = fixture();
+        project.word_corrections.push(WordCorrection {
+            asset_id: "talk".into(),
+            source_start_us: 3_500_000,
+            original: "word3".into(),
+            text: "Fixed".into(),
+        });
+        let derived = Derived::new(&project, sources.clone(), Vec::new());
+        let ranges = edit_ranges(&project, &derived, Some(&[[3, 4]]), None, None, &[]).unwrap();
+        let kinds = vec![None, None, None, Some(CutKind::Filler), Some(CutKind::Filler), None, None, None];
+        let cuts = cut_kinds(&derived, ranges, &[], &kinds);
+        assert_eq!(cuts.iter().map(|c| c.kind).collect::<Vec<_>>(), [CutKind::Filler]);
+        let plan = plan_speech_cut(&project, &derived, cuts).unwrap();
+        project.apply(plan.edit).unwrap();
+        let derived = Derived::new(&project, sources.clone(), Vec::new());
+        let views = cut_views(&project, &derived);
+        let at = derived.words[2].end_us + AFTER_WORD_US;
+        assert_eq!(
+            views.iter().map(|v| (v.kind, v.at_us, v.words.clone())).collect::<Vec<_>>(),
+            [(CutKind::Filler, at, vec!["Fixed".to_owned(), "word4".to_owned()])]
+        );
+
+        // A later cut before it moves it with the words around it; a pause shortened is a pause.
+        let ranges = edit_ranges(&project, &derived, Some(&[[0, 0]]), None, None, &[]).unwrap();
+        let cuts = cut_kinds(&derived, ranges, &[], &[]);
+        assert_eq!(cuts.iter().map(|c| c.kind).collect::<Vec<_>>(), [CutKind::Manual]);
+        project.apply(plan_speech_cut(&project, &derived, cuts).unwrap().edit).unwrap();
+        let derived = Derived::new(&project, sources.clone(), Vec::new());
+        let views = cut_views(&project, &derived);
+        assert_eq!(views.len(), 2);
+        assert_eq!(views[1].at_us, derived.words[1].end_us + AFTER_WORD_US, "the first cut moved with its words");
+        assert_eq!(views[0].words, ["word0"]);
+        let shorter = cut_kinds(&derived, vec![TimeRange { start_us: 0, end_us: 100_000 }], &[], &[]);
+        assert_eq!(shorter[0].kind, CutKind::Pause);
+
+        let ids = views.iter().map(|v| v.id.clone()).collect();
+        project.apply(EditCmd::RestoreSpeechCuts { ids }).unwrap();
+        let derived = Derived::new(&project, sources, Vec::new());
+        assert!(cut_views(&project, &derived).is_empty() && project.speech_cuts.is_empty());
+        assert_eq!(
+            derived.words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>()[..5],
+            ["word0", "word1", "word2.", "Fixed", "word4"]
+        );
+        assert_eq!(project.duration_us(), 10_000_000);
     }
 
     #[test]
