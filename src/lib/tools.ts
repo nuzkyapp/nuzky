@@ -143,7 +143,7 @@ function cleanup(x: ToolInputs): ToolState {
   const view = x.view;
   if (!view) return { line: muted("Checking…"), job: null, action: review };
   if (view.untranscribed.length > 0) {
-    const download = x.speechMissingMb ? ` · downloads ${x.speechMissingMb}\u00a0MB first` : "";
+    const download = x.speechMissingMb ? ` · needs ${x.speechMissingMb}\u00a0MB` : "";
     return { line: muted((view.words.length ? "Partly transcribed" : "Not transcribed") + download), job: null, action: transcribe(job ? BUSY : null, view) };
   }
   if (view.words.length === 0) return { line: muted("No words recognised"), job: null, action: transcribe(job ? BUSY : null, view) };
