@@ -2,13 +2,13 @@ import { useMemo } from "react";
 import { Film } from "lucide-react";
 import { FORMATS, canvasSize, sameRatio } from "../../lib/presets";
 import { useSounds } from "../../lib/sounds";
-import { openLibrary, projectDuration, useEditor } from "../../lib/store";
+import { openLibrary, projectDuration, useAiLocked, useEditor } from "../../lib/store";
 import { formatLength } from "../../lib/time";
 import { isRecordedVoiceover } from "../../lib/voiceover";
 import type { Project } from "../../lib/types";
 import { FRAME_RATES } from "../ExportDialog";
 import { AiLock, Button, ColorInput, Section, Segmented, Slider, tabIds } from "../ui";
-import { InspectorHeader } from "./Header";
+import { BODY, InspectorHeader } from "./Header";
 
 const DEFAULT_BLUR = 0.5;
 
@@ -138,10 +138,11 @@ function MusicSection({ project }: { project: Project }) {
 export function ProjectSection() {
   const project = useEditor((s) => s.snap!.project);
   const { fps } = project.canvas;
+  const locked = useAiLocked();
   return (
     <>
       <InspectorHeader icon={Film} title="Project" detail={`${formatLength(projectDuration(project))} · ${fps} fps`} />
-      <div className="scroll-shown min-h-0 flex-1 overflow-y-auto">
+      <div data-ai-dim={locked || undefined} className={BODY}>
         <AiLock>
           <ProjectSettings />
         </AiLock>

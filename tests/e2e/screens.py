@@ -1,5 +1,6 @@
 import subprocess, time
 
+from e2e.ai_panel import agent, click, idle, send
 from e2e.harness import CLI, FIXTURES, Bridge, flow, wait, webdriver
 
 SIZES = [(1440, 900), (1512, 945), (1024, 640)]
@@ -139,3 +140,29 @@ def screens(r):
         step(r, f'{tag}-home', lambda: (r.s.run("window.__nuzky.store.setState({view: 'home'})"), time.sleep(1.2)))
         r.s.run("window.__nuzky.store.setState({view: 'editor'})")
         time.sleep(0.5)
+    conversation(r, text)
+
+
+def conversation(r, text):
+    """A conversation with the fake agent at 1512 x 945, beside a selected title: choices, a run's card, and a run at work
+    with the inspector locked."""
+    st = 'window.__nuzky.store.getState()'
+    resize(r, 1512, 945)
+    close_all(r)
+    set_ai(r, True)
+    if text:
+        r.s.run(f'{st}.select([arguments[0]]); {st}.seek(1500000)', text)
+    send(r, 'What options do I have?')
+    r.check('the fake agent offers two choices', wait(lambda: r.s.run("return document.querySelectorAll('aside[aria-label=AI] [role=group] button').length") == 2 and agent(r)['status'] == 'idle', 20))
+    click(r, 'The last take')
+    idle(r)
+    send(r, 'slow edit please')
+    if r.check('a slow edit locks the editor', wait(lambda: r.state()['aiRun'] and r.s.run(f'return {st}.lockShown'), 20)):
+        if text:
+            r.s.run(f'{st}.select([arguments[0]])', text)
+        step(r, '1512x945-ai-working', lambda: time.sleep(2.5))
+    click(r, 'Stop')
+    idle(r)
+    send(r, 'cut the pause at the start')
+    r.check('the fake agent ends its cut with a run card', wait(lambda: agent(r)['status'] == 'idle' and 'run' in agent(r)['kinds'], 30), agent(r))
+    step(r, '1512x945-ai-conversation', lambda: time.sleep(0.8))
