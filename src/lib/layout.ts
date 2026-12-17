@@ -22,7 +22,7 @@ export const TRANSPORT_ICON = "h-9 w-9";
 export const TOP_ICON = "h-[34px] w-[34px] text-muted! hover:text-fg! aria-disabled:hover:text-muted!";
 /** How much of the preview a library opened over it leaves in view. */
 const PREVIEW_PEEK = 80;
-const FOLDED_LIBRARY = 360;
+const FOLDED_LIBRARY = 372;
 
 const load = (pane: Pane) => {
   const v = Number(localStorage.getItem(KEYS[pane]));
