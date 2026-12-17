@@ -13,9 +13,10 @@ ROWS = """return Object.fromEntries([...document.querySelectorAll('[data-tool]')
 FAKE_JOBS = """const s = window.__nuzky.store;
 const job = (id, kind, label, progress, phase) => ({id, kind, label, status: 'running', progress, phase, message: null, output: null});
 s.setState({jobs: {...s.getState().jobs, 'transcript:fake': job('transcript:fake', 'transcript', 'Transcript', 0.42, 'Recognising speech'),
-  'vision-models:fake': job('vision-models:fake', 'vision-models', 'Face model', 0.3, 'Downloading the face model')}});"""
+  'vision-models:fake': job('vision-models:fake', 'vision-models', 'Face model', 0.3, 'Downloading the face model'),
+  'zooms:fake': job('zooms:fake', 'zooms', 'Finding moments to zoom on', 0.64, 'Finding moments')}});"""
 NO_FAKE_JOBS = """const s = window.__nuzky.store; const jobs = {...s.getState().jobs};
-delete jobs['transcript:fake']; delete jobs['vision-models:fake']; s.setState({jobs});"""
+delete jobs['transcript:fake']; delete jobs['vision-models:fake']; delete jobs['zooms:fake']; s.setState({jobs});"""
 
 
 def resize(r, width, height):
@@ -70,11 +71,11 @@ def screens_tools(r):
         bridge.close()
 
     r.s.run(FAKE_JOBS)
-    r.s.call("import('/src/lib/zooms.ts').then((m) => m.useZooms.setState({pending: 'suggesting'}))")
+    r.s.call("import('/src/lib/zooms.ts').then((m) => m.useZooms.setState({finding: {job: 'zooms:fake'}}))")
     shots(r, 'running')
-    r.check('running work shows its progress', rows(r)['cleanup']['job'], rows(r))
+    r.check('running work shows its progress', rows(r)['cleanup']['job'] and 'Finding moments · 64%' in (rows(r)['zooms']['job'] or ''), rows(r))
     r.s.run(NO_FAKE_JOBS)
-    r.s.call("import('/src/lib/zooms.ts').then((m) => m.useZooms.setState({pending: null}))")
+    r.s.call("import('/src/lib/zooms.ts').then((m) => m.useZooms.setState({finding: null}))")
 
     show(r)
     r.s.run("document.querySelector('[data-tool=captions] [data-tool-action]').click()")
