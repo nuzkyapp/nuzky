@@ -22,6 +22,7 @@ export interface Drag {
   clip: Clip;
   trackId: string;
   mode: Mode;
+  atCut: boolean;
   startX: number;
   startY: number;
   /** The lanes' scroll when the press began, so the timeline scrolling under a drag moves it with the pointer. */
@@ -334,6 +335,7 @@ export function useTimelineGestures({
   const finish = (d: Drag) => {
     const { select, edit } = useEditor.getState();
     if (!d.moved) {
+      if (d.atCut) return;
       const sel = useEditor.getState().selection;
       if (d.toggle) select(sel.includes(d.clip.id) ? sel.filter((id) => id !== d.clip.id) : [...sel, d.clip.id]);
       else select([d.clip.id]);
@@ -381,7 +383,7 @@ export function useTimelineGestures({
   finishRef.current = finish;
 
   const startClipDrag = useCallback(
-    (e: PointerEvent, clip: Clip, track: Track) => {
+    (e: PointerEvent, clip: Clip, track: Track, atCut?: "trimL" | "trimR") => {
       const { project } = live.current;
       if (track.locked) return boxSelect.current(e);
       if (e.button !== 0 || !project) return;
@@ -392,7 +394,7 @@ export function useTimelineGestures({
       const edge = trimZone(rect.width);
       // The fade handles sit over the top of the trim zones.
       const fade = (e.target as HTMLElement).closest<HTMLElement>("[data-fade]")?.dataset.fade;
-      const mode: Mode = fade === "in" ? "fadeIn" : fade === "out" ? "fadeOut" : x <= edge ? "trimL" : x >= rect.width - edge ? "trimR" : "move";
+      const mode: Mode = atCut ?? (fade === "in" ? "fadeIn" : fade === "out" ? "fadeOut" : x <= edge ? "trimL" : x >= rect.width - edge ? "trimR" : "move");
       const asset = clipAsset(project, clip);
       const media = clip.content.type === "media" ? clip.content : null;
       const timed = media && asset && asset.kind !== "image" && media.speed !== 0 ? media : null;
@@ -420,7 +422,7 @@ export function useTimelineGestures({
       const locked = !!useEditor.getState().aiRun;
       const el = scroller.current;
       const maxLeft = el ? el.scrollWidth - el.clientWidth : 0;
-      let d: Drag = { clip, trackId: track.id, mode, startX: e.clientX, startY: e.clientY, startScroll: el?.scrollLeft ?? 0, moved: false, toggle: e.shiftKey || (MAC ? e.metaKey : e.ctrlKey), dxUs: 0, target: undefined, snapUs: null, candidates, maxDurUs, minLeftUs, floorUs, ceilUs, sourceInUs, speed: media?.speed ?? 1, fadeUs: (mode === "fadeIn" ? media?.fadeInUs : media?.fadeOutUs) ?? 0, maxFadeUs: maxFadeUs(clip.durationUs), group, block };
+      let d: Drag = { clip, trackId: track.id, mode, atCut: !!atCut, startX: e.clientX, startY: e.clientY, startScroll: el?.scrollLeft ?? 0, moved: false, toggle: e.shiftKey || (MAC ? e.metaKey : e.ctrlKey), dxUs: 0, target: undefined, snapUs: null, candidates, maxDurUs, minLeftUs, floorUs, ceilUs, sourceInUs, speed: media?.speed ?? 1, fadeUs: (mode === "fadeIn" ? media?.fadeInUs : media?.fadeOutUs) ?? 0, maxFadeUs: maxFadeUs(clip.durationUs), group, block };
       setDrag(d);
 
       // Pointer moves are handled once per display frame: a fast mouse sends several per frame, and each

@@ -8,6 +8,8 @@ SET_NAME = """const i = document.getElementById('export-file-name');
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, arguments[0]);
     i.dispatchEvent(new Event('input', {bubbles: true}));"""
 DIALOG = '[role=dialog][aria-labelledby=export-title]'
+HOVER_EXPORT = f"""const b = [...document.querySelectorAll('{DIALOG} [data-tips-end] button')].find((b) => b.textContent.trim() === 'Export');
+b.dispatchEvent(new PointerEvent(arguments[0] ? 'pointerover' : 'pointerout', {{bubbles: true, pointerType: 'mouse'}}));"""
 
 
 def setup(r):
@@ -91,6 +93,8 @@ def screens_topbar_export(r):
         set_ai(r, False)
         step(r, f'{tag}-export', lambda: open_dialog(r))
         step(r, f'{tag}-export-replace', lambda: (r.s.run(SET_NAME, 'First'), time.sleep(0.8)))
+        step(r, f'{tag}-export-replace-reason', lambda: (r.s.run(HOVER_EXPORT, True), time.sleep(0.9)))
+        r.s.run(HOVER_EXPORT, False)
         step(r, f'{tag}-export-replace-allowed', lambda: (r.s.run(f"document.querySelector('{DIALOG} [role=alert] input[type=checkbox], {DIALOG} [role=alert] [role=checkbox]').click()"), time.sleep(0.4)))
         step(r, f'{tag}-export-bad-name', lambda: (r.s.run(SET_NAME, 'Morning: run?'), time.sleep(0.4)))
         step(r, f'{tag}-export-audio', lambda: open_dialog(r, 'audio'))

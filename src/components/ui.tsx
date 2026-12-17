@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type ComponentProps, type CSSProperties, type KeyboardEvent, type ReactNode, type Ref } from "react";
 import { createPortal } from "react-dom";
-import { AlertTriangle, Check, ChevronDown, ChevronRight, ImageOff, Minus, Search, X } from "lucide-react";
+import { AlertTriangle, Check, ChevronDown, ChevronRight, ImageOff, Lock, Minus, Search, X } from "lucide-react";
 import { followPointer } from "../lib/drag";
 import { chose } from "../lib/exit";
 import { fontCss } from "../lib/fonts";
@@ -31,6 +31,9 @@ const idle = (classes: string) => classes.split(" ").filter((c) => !c.startsWith
 /** Why the controls inside cannot change anything now, or null. */
 export const LockReason = createContext<string | null>(null);
 export const useLockReason = () => useContext(LockReason);
+
+export const InspectorLook = createContext(false);
+export const ROW_LABEL = "w-[var(--label-w,62px)] shrink-0 text-[13px] leading-4";
 
 /** For a plain button inside an `AiLock`: focusable, inert to clicks, the reason as its tooltip. */
 export const lockedProps = (reason: string | null) => (reason ? { "aria-disabled": true as const, title: reason, onClick: undefined } : {});
@@ -94,8 +97,9 @@ export function IconButton({
   children,
   disabled,
   onClick,
+  quiet = false,
   ...rest
-}: ComponentProps<"button"> & { label: string; active?: boolean; /** Round, for icons grouped in a toolbar capsule. */ round?: boolean }) {
+}: ComponentProps<"button"> & { label: string; active?: boolean; /** Round, for icons grouped in a toolbar capsule. */ round?: boolean; quiet?: boolean }) {
   const lock = useLockReason();
   disabled = disabled || !!lock;
   return (
@@ -107,7 +111,7 @@ export function IconButton({
       {...disabledProps(disabled, onClick)}
       className={`icon-btn ${round ? "icon-btn-round" : ""} transition-colors duration-[120ms] ease-out disabled:cursor-not-allowed disabled:opacity-40 ${
         disabled ? "cursor-not-allowed opacity-40" : "active:brightness-75"
-      } ${active ? "bg-accent/[.18] text-accent" : disabled ? "text-muted" : "text-fg/80 hover:bg-white/[.08] hover:text-fg"} ${className}`}
+      } ${active ? "bg-accent/[.18] text-accent" : disabled ? "text-muted" : quiet ? "text-muted hover:bg-white/[.08] hover:text-fg" : "text-fg/80 hover:bg-white/[.08] hover:text-fg"} ${className}`}
       {...rest}
     >
       {children}
@@ -127,7 +131,8 @@ export function DisabledHint() {
     if (!el || !text || !keyboard.current) return setHint(null);
     const r = el.getBoundingClientRect();
     const above = r.bottom + 40 > window.innerHeight;
-    setHint({ text, x: Math.max(138, Math.min(window.innerWidth - 138, r.left + r.width / 2)), y: above ? r.top - 6 : r.bottom + 6, above });
+    const half = text === AI_EDITING ? 155 : 138;
+    setHint({ text, x: Math.max(half, Math.min(window.innerWidth - half, r.left + r.width / 2)), y: above ? r.top - 6 : r.bottom + 6, above });
   };
   // A run that starts or ends locks or unlocks the focused control, so its hint follows.
   const locked = useAiLocked();
@@ -167,9 +172,12 @@ export function DisabledHint() {
   return (
     <div
       aria-hidden
-      className={`overlay pointer-events-none fixed z-[130] max-w-[260px] -translate-x-1/2 rounded-lg px-2.5 py-1.5 text-[12px] text-fg ${hint.above ? "-translate-y-full" : ""}`}
+      className={`overlay pointer-events-none fixed z-[130] -translate-x-1/2 text-fg ${hint.above ? "-translate-y-full" : ""} ${
+        hint.text === AI_EDITING ? "flex max-w-[340px] items-center gap-2.5 rounded-xl px-3 py-[9px] text-[13px] leading-4 font-medium" : "max-w-[260px] rounded-lg px-2.5 py-1.5 text-[12px]"
+      }`}
       style={{ left: hint.x, top: hint.y }}
     >
+      {hint.text === AI_EDITING && <Lock size={14} className="shrink-0 text-muted" />}
       {hint.text}
     </div>
   );
@@ -191,7 +199,7 @@ const TIP_WARM_MS = 800;
  * top layer over a modal dialog too. Mount once.
  */
 export function Tooltip() {
-  const [tip, setTip] = useState<{ text: string; key: string | null; x: number; y: number; above: boolean; instant: boolean } | null>(null);
+  const [tip, setTip] = useState<{ text: string; key: string | null; x: number; start: number; y: number; above: boolean; end: boolean; instant: boolean; lock: boolean } | null>(null);
   const box = useRef<HTMLDivElement>(null);
   // Centred under its control, but inside the window by its real width.
   useLayoutEffect(() => {
@@ -199,8 +207,14 @@ export function Tooltip() {
     if (!el || !tip) return;
     // A webview without popovers, where `:popover-open` would throw, shows it as a plain fixed box instead.
     if ("showPopover" in el && !el.matches(":popover-open")) el.showPopover();
+    if (tip.lock) {
+      const left = Math.max(8, Math.min(window.innerWidth - el.offsetWidth - 8, tip.start));
+      el.style.left = `${left}px`;
+      el.style.setProperty("--notch", `${tip.x - left}px`);
+      return;
+    }
     const half = el.offsetWidth / 2 + 8;
-    el.style.left = `${Math.max(half, Math.min(window.innerWidth - half, tip.x))}px`;
+    el.style.left = tip.end ? `${Math.max(el.offsetWidth + 8, Math.min(window.innerWidth - 8, tip.x))}px` : `${Math.max(half, Math.min(window.innerWidth - half, tip.x))}px`;
   }, [tip]);
   useEffect(() => {
     let target: HTMLElement | null = null;
@@ -223,9 +237,12 @@ export function Tooltip() {
       if (!target?.isConnected || !title || quiet || (target.matches(":focus-visible") && target.getAttribute("aria-disabled") === "true")) return;
       const r = target.getBoundingClientRect();
       const m = SHORTCUT.exec(title);
-      // Over controls whose tooltip would cover what they act on, such as the timeline's tools over the ruler and playhead.
-      const above = !!target.closest("[data-tips-above]") || r.bottom + 40 > window.innerHeight;
-      setTip({ text: m ? m[1] : title, key: m ? m[2] : null, x: r.left + r.width / 2, y: above ? r.top - 6 : r.bottom + 6, above, instant });
+      const footer = target.closest<HTMLElement>("[data-tips-end]");
+      const above = !!footer || r.bottom + 40 > window.innerHeight;
+      const lock = title === AI_EDITING;
+      const gap = lock ? 8 : 6;
+      const y = footer ? footer.getBoundingClientRect().top - 1 : above ? r.top - gap : r.bottom + gap;
+      setTip({ text: m ? m[1] : title, key: m ? m[2] : null, x: footer ? r.right : r.left + r.width / 2, start: r.left - 6, y, above, end: !!footer, instant, lock });
       shown = true;
       window.clearTimeout(cooling);
       // An element that goes away under the pointer, as a button an edit removes, takes its tooltip with it.
@@ -330,9 +347,21 @@ export function Tooltip() {
       data-tooltip
       aria-hidden
       popover="manual"
-      className={`overlay pointer-events-none fixed inset-auto z-[150] m-0 flex max-w-[280px] -translate-x-1/2 items-center gap-2 overflow-visible rounded-lg border-0 px-2 py-[5px] text-[12px] leading-4 text-fg ${tip.above ? "-translate-y-full" : ""} ${tip.instant ? "" : "tip-in"}`}
-      style={{ left: tip.x, top: tip.y }}
+      className={`overlay pointer-events-none fixed inset-auto z-[150] m-0 flex items-center overflow-visible border-0 leading-4 text-fg ${
+        tip.lock
+          ? "max-w-[340px] gap-2.5 rounded-xl px-3 py-[9px] text-[13px] font-medium"
+          : tip.end
+            ? "max-w-[280px] -translate-x-full gap-2 rounded-lg px-2.5 py-1.5 text-[12px] font-medium"
+            : "max-w-[280px] -translate-x-1/2 gap-2 rounded-lg px-2 py-[5px] text-[12px]"
+      } ${tip.above ? "-translate-y-full" : ""} ${tip.instant ? "" : "tip-in"}`}
+      style={{ left: tip.lock ? tip.start : tip.x, top: tip.y }}
     >
+      {tip.lock && <Lock size={14} className="shrink-0 text-muted" />}
+      {tip.lock && (
+        <svg aria-hidden width="14" height="7" viewBox="0 0 14 7" className={`absolute left-[var(--notch)] -translate-x-1/2 fill-[rgb(36_36_41/.98)] ${tip.above ? "-bottom-[5px] rotate-180" : "-top-[5px]"}`}>
+          <path d="M0 7L7 0L14 7Z" />
+        </svg>
+      )}
       <span className="min-w-0">{tip.text}</span>
       {tip.key && <kbd className="tabular shrink-0 rounded-[4px] bg-white/[.08] px-[5px] font-sans text-[11px] leading-4 font-medium text-muted shadow-[inset_0_0_0_1px_rgb(255_255_255/.1)]">{tip.key}</kbd>}
     </div>,
@@ -427,7 +456,9 @@ export function NumberInput({
   disabled,
   mixed = false,
   className = "w-14",
+  bare = false,
 }: {
+  bare?: boolean;
   label: string;
   value: number;
   min: number;
@@ -444,6 +475,7 @@ export function NumberInput({
   const cancel = useRef(false);
   const typed = useRef(false);
   const lock = useLockReason();
+  const look = useContext(InspectorLook);
   disabled = disabled || !!lock;
   const clamp = (v: number) => Math.max(min, Math.min(max, v));
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
@@ -465,9 +497,13 @@ export function NumberInput({
       aria-label={label}
       inputMode="decimal"
       disabled={disabled}
-      className={`tabular h-6 rounded-md border px-1.5 text-right text-[12px] outline-offset-0 focus:border-accent ${
-        lock ? "border-transparent bg-transparent text-fg/80" : "border-white/[.08] bg-white/[.055] text-fg disabled:opacity-40"
-      } ${className}`}
+      className={
+        bare
+          ? `tabular h-full min-w-0 flex-1 bg-transparent text-right text-fg outline-none ${className}`
+          : `tabular rounded-md border text-right text-[12px] outline-offset-0 focus:border-accent ${look ? "h-[26px] px-2 font-medium" : "h-6 px-1.5"} ${
+              lock && !look ? "border-transparent bg-transparent text-fg/80" : "border-white/[.08] bg-white/[.055] text-fg disabled:opacity-40"
+            } ${className}`
+      }
       value={draft ?? (mixed ? "—" : format(value))}
       onFocus={(e) => {
         setDraft(mixed ? "" : format(value));
@@ -488,6 +524,20 @@ export function NumberInput({
       }}
       onKeyDown={onKeyDown}
     />
+  );
+}
+
+export function PropertyField({ className = "", lead, unit, children }: { className?: string; lead?: ReactNode; unit?: string; children: ReactNode }) {
+  return (
+    <span className={`flex h-[26px] shrink-0 cursor-text items-center gap-1.5 rounded-md border border-white/[.08] bg-white/[.055] px-2 text-[12px] font-medium text-fg focus-within:border-accent ${className}`}>
+      {lead}
+      {children}
+      {unit && (
+        <span aria-hidden className="-ml-1.5">
+          {unit}
+        </span>
+      )}
+    </span>
   );
 }
 
@@ -525,6 +575,7 @@ export function RangeInput({
   className?: string;
 }) {
   const lock = useLockReason();
+  const look = useContext(InspectorLook);
   disabled = disabled || !!lock;
   const frac = (v: number) => (max > min ? Math.max(0, Math.min(1, (v - min) / (max - min))) : 0);
   const twoSided = min < 0 && max > 0;
@@ -545,7 +596,7 @@ export function RangeInput({
         aria-valuetext={valueText}
         disabled={disabled}
         onChange={(e) => onChange(Number(e.target.value))}
-        className={`range relative w-full ${lock ? "range-locked" : ""} ${tint ? "range-tint" : ""}`}
+        className={`range relative w-full ${lock ? (look ? "range-dim" : "range-locked") : ""} ${tint ? "range-tint" : ""}`}
         style={{ "--fill-from": twoSided ? at(lo) : "0px", "--fill-to": at(hi), ...(tint ? { "--tint": tint } : {}) } as CSSProperties}
       />
     </span>
@@ -571,10 +622,12 @@ export function Slider({
   mixed,
   title,
   narrow = false,
+  stacked = false,
   neutral,
   tint,
 }: {
   label: string;
+  stacked?: boolean;
   /** The value that changes nothing; the label is `fg` while the value differs from it, so a glance shows what was changed. */
   neutral?: number;
   /** As RangeInput's. */
@@ -597,12 +650,18 @@ export function Slider({
   title?: string;
 }) {
   const lock = useLockReason();
+  const look = useContext(InspectorLook);
   disabled = disabled || !!lock;
-  const inline = !narrow && label.length <= INLINE_LABEL;
+  const inline = !narrow && !stacked && label.length <= INLINE_LABEL;
   const changed = !disabled && neutral !== undefined && (mixed || format(value) !== format(neutral));
   return (
-    <div data-peek-row className={inline ? "flex min-h-7 items-center gap-2" : "flex flex-col gap-0.5"} title={lock ?? title}>
-      <span className={`truncate text-[12px] leading-4 ${inline ? "w-20 shrink-0" : ""} ${disabled && !lock ? "text-subtle" : changed ? "text-fg" : "text-muted"}`}>{label}</span>
+    <div data-peek-row className={inline ? `flex items-center gap-2 ${look ? "min-h-[26px]" : "min-h-7"}` : `flex flex-col ${look ? "gap-1.5" : "gap-0.5"}`} title={lock ?? title}>
+      <span
+        data-row-label={(look && inline) || undefined}
+        className={`truncate ${look ? (inline ? ROW_LABEL : "text-[12px] leading-4 font-medium") : `text-[12px] leading-4 ${inline ? "w-20 shrink-0" : ""}`} ${disabled && !lock ? "text-subtle" : changed ? "text-fg" : "text-muted"}`}
+      >
+        {label}
+      </span>
       <div className={`flex items-center gap-2 ${inline ? "min-w-0 flex-1" : ""}`}>
         <RangeInput
           label={name}
@@ -616,11 +675,16 @@ export function Slider({
           tint={tint}
           className="min-w-0 flex-1"
         />
-        {/* The unit sits inside the field, after the number, so the column of fields ends on one edge. */}
-        <span className="relative flex shrink-0 items-center">
-          <NumberInput label={`${name} value`} value={value} min={min} max={max} step={step} onChange={onChange} format={format} parse={parse} disabled={disabled} mixed={mixed} className={`${narrow ? "w-12" : "w-16"} ${unit ? "pr-[18px]" : ""}`} />
-          {unit && <span aria-hidden className="pointer-events-none absolute right-1.5 text-[11px] text-muted">{unit}</span>}
-        </span>
+        {look ? (
+          <PropertyField className={narrow ? "w-14" : "w-16"} unit={unit}>
+            <NumberInput bare label={`${name} value`} value={value} min={min} max={max} step={step} onChange={onChange} format={format} parse={parse} disabled={disabled} mixed={mixed} />
+          </PropertyField>
+        ) : (
+          <span className="relative flex shrink-0 items-center">
+            <NumberInput label={`${name} value`} value={value} min={min} max={max} step={step} onChange={onChange} format={format} parse={parse} disabled={disabled} mixed={mixed} className={`${narrow ? "w-12" : "w-16"} ${unit ? "pr-[18px]" : ""}`} />
+            {unit && <span aria-hidden className="pointer-events-none absolute right-1.5 text-[11px] text-muted">{unit}</span>}
+          </span>
+        )}
       </div>
     </div>
   );
@@ -659,6 +723,8 @@ export function Section({
   fold?: Fold;
 }) {
   const closed = fold && !fold.open;
+  const look = useContext(InspectorLook);
+  if (look) return <BoxSection {...{ title, tag, actions, ref, fold }}>{children}</BoxSection>;
   return (
     <section
       ref={ref}
@@ -694,14 +760,82 @@ export function Section({
   );
 }
 
-const NOTICES = { warn: { box: "bg-warn/10", icon: <AlertTriangle size={16} className="mt-px shrink-0 text-warn" /> } };
+function BoxSection({ title, tag, children, actions, ref, fold }: { title?: string; tag?: string; children: ReactNode; actions?: ReactNode; ref?: Ref<HTMLElement>; fold?: Fold }) {
+  const closed = fold && !fold.open;
+  const box = useRef<HTMLElement | null>(null);
+  const fitted = useRef("");
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    const labels = () => [...el.querySelectorAll<HTMLElement>("[data-row-label]")];
+    const fit = () => {
+      el.style.removeProperty("--label-w");
+      const widest = Math.max(62, ...labels().map((l) => Math.ceil(l.scrollWidth) + 1));
+      el.style.setProperty("--label-w", `${widest}px`);
+    };
+    const said = labels()
+      .map((l) => l.textContent)
+      .join("|");
+    if (said === fitted.current) return;
+    fitted.current = said;
+    fit();
+    void document.fonts.ready.then(fit);
+  });
+  const setRef = (el: HTMLElement | null) => {
+    box.current = el;
+    if (typeof ref === "function") ref(el);
+    else if (ref) (ref as { current: HTMLElement | null }).current = el;
+  };
+  const chevron = fold && (fold.open ? <ChevronDown size={14} className="shrink-0 text-muted" /> : <ChevronRight size={14} className="shrink-0 text-muted" />);
+  return (
+    <section ref={setRef} className={`flex flex-col gap-3 rounded-[10px] border border-white/[.04] bg-white/[.025] px-3 ${title ? (closed ? "py-2.5" : "pt-2.5 pb-3") : "py-3"}`}>
+      {title && (
+        <div className="flex min-h-4 items-center gap-2">
+          {fold ? (
+            <button
+              type="button"
+              aria-expanded={fold.open}
+              onClick={fold.onToggle}
+              className="-mx-1.5 -my-1.5 flex min-h-7 min-w-0 flex-1 items-center gap-1.5 rounded-md px-1.5 text-left transition-colors duration-[120ms] ease-out hover:bg-white/[.04]"
+            >
+              <h3 className="shrink-0 text-[13px] font-semibold text-fg">{title}</h3>
+              {tag && <span className="shrink-0 text-[11px] text-muted">{tag}</span>}
+              {closed && <span className={`tabular min-w-0 truncate text-[12px] ${fold.set ? "text-fg" : "text-muted"}`}>{fold.summary}</span>}
+              {(closed || !actions) && <span className="ml-auto flex">{chevron}</span>}
+            </button>
+          ) : (
+            <div className="flex min-w-0 flex-1 items-baseline gap-1.5">
+              <h3 className="text-[13px] font-semibold text-fg">{title}</h3>
+              {tag && <span className="text-[11px] text-muted">{tag}</span>}
+            </div>
+          )}
+          {actions && !closed && (
+            <div className="-my-1.5 -mr-1 flex items-center gap-0.5">
+              {actions}
+              {fold && (
+                <span aria-hidden onClick={fold.onToggle} className="flex size-6 cursor-pointer items-center justify-center">
+                  {chevron}
+                </span>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+      {!closed && <div className="flex flex-col gap-3">{children}</div>}
+    </section>
+  );
+}
 
-/** A tinted box with an icon for what a dialog reports, such as what an export was drawn without. `className` is for the text. */
+const NOTICES = { warn: { box: "border-warn/[.28] bg-warn/10 text-warn-fg", icon: <AlertTriangle size={16} className="-my-px shrink-0 text-warn" /> } };
+
 export function Notice({ kind, children, className = "" }: { kind: keyof typeof NOTICES; children: ReactNode; className?: string }) {
   return (
-    <div className={`flex items-start gap-2 rounded-xl p-3 text-[13px] text-fg ${NOTICES[kind].box}`} role="alert">
+    <div
+      className={`flex items-start gap-2 rounded-[10px] border p-3 text-[12px] leading-[15px] font-medium [&_input:not(:checked)+span]:border-[1.5px] [&_input:not(:checked)+span]:border-white/30 [&_input:not(:checked)+span]:bg-transparent ${NOTICES[kind].box}`}
+      role="alert"
+    >
       {NOTICES[kind].icon}
-      <span className={className}>{children}</span>
+      <div className={`flex min-w-0 flex-col gap-2.5 ${className}`}>{children}</div>
     </div>
   );
 }
@@ -711,6 +845,13 @@ export function Notice({ kind, children, className = "" }: { kind: keyof typeof 
  * the section's own padding and line, for a fold inside a padded column such as the library's.
  */
 export function Disclosure({ title, summary, open, onToggle, flush = false, children }: { title: string; summary: string; open: boolean; onToggle: () => void; flush?: boolean; children: ReactNode }) {
+  const look = useContext(InspectorLook);
+  if (look && !flush)
+    return (
+      <BoxSection title={title} fold={{ open, onToggle, summary, set: false }}>
+        {children}
+      </BoxSection>
+    );
   return (
     <section className={`flex flex-col ${flush ? "gap-3" : "gap-2 px-4 pt-2.5 pb-3 [section+&]:border-t [section+&]:border-white/[.06] last:pb-7"}`}>
       <button
@@ -731,6 +872,29 @@ export function Disclosure({ title, summary, open, onToggle, flush = false, chil
 /** `mixed`: several clips with different colours; it shows a dash until one is picked for all of them. */
 export function ColorInput({ label, name = label, value, onChange, mixed = false }: { label: string; /** As Slider's. */ name?: string; value: string; onChange: (v: string) => void; mixed?: boolean }) {
   const lock = useLockReason();
+  const look = useContext(InspectorLook);
+  if (look)
+    return (
+      <label className="flex min-h-[26px] items-center gap-2 has-[:disabled]:opacity-40" title={lock ?? undefined}>
+        <span data-row-label className={`${ROW_LABEL} text-muted`}>
+          {label}
+        </span>
+        {/* The swatch, the hex and the chevron are one button over a see-through colour well, as WebKitGTK draws the well like a switch. */}
+        <span className="relative ml-auto flex h-6 items-center gap-2 rounded-lg pr-1 pl-1 has-[:enabled:hover]:bg-white/[.05] has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-1 has-[:focus-visible]:outline-accent">
+          <span className="h-5 w-8 rounded-[5px] shadow-[inset_0_0_0_1px_rgb(255_255_255/.18)]" style={{ background: mixed ? "transparent" : value.slice(0, 7) }} />
+          <span className="tabular text-[12px] font-medium text-muted">{mixed ? "—" : value.slice(0, 7).toUpperCase()}</span>
+          <ChevronDown size={14} className="text-muted" />
+          <input
+            type="color"
+            aria-label={name}
+            disabled={!!lock}
+            value={value.slice(0, 7)}
+            onChange={(e) => onChange(e.target.value + value.slice(7))}
+            className="absolute inset-0 h-full w-full cursor-pointer opacity-0 disabled:cursor-not-allowed"
+          />
+        </span>
+      </label>
+    );
   return (
     <label className="flex items-center justify-between gap-2 has-[:disabled]:opacity-40" title={lock ?? undefined}>
       <span className="text-[12px] text-muted">{label}</span>
@@ -959,6 +1123,7 @@ export function TabBar<T extends string>({
   onChange,
   label,
   className = "mx-3 mb-1",
+  large = false,
 }: {
   group: string;
   tabs: { id: T; label: string }[];
@@ -967,6 +1132,7 @@ export function TabBar<T extends string>({
   label: string;
   /** Its margins; the inspector's by default. */
   className?: string;
+  large?: boolean;
 }) {
   const onKeyDown = tabListKeys(
     tabs.map((t) => t.id),
@@ -988,8 +1154,8 @@ export function TabBar<T extends string>({
           aria-controls={t.id === value ? tabIds(group, t.id).panel : undefined}
           tabIndex={t.id === value ? 0 : -1}
           onClick={() => onChange(t.id)}
-          className={`relative h-7 min-w-0 flex-auto truncate rounded-[7px] px-1 text-[12px] font-medium whitespace-nowrap transition-colors duration-[120ms] ease-out ${
-            t.id === value ? "text-fg" : "text-muted hover:text-fg"
+          className={`relative min-w-0 flex-auto truncate rounded-[7px] px-1 whitespace-nowrap transition-colors duration-[120ms] ease-out ${large ? "h-[30px] text-[13px]" : "h-7 text-[12px] font-medium"} ${
+            t.id === value ? `text-fg ${large ? "font-semibold" : ""}` : `text-muted hover:text-fg ${large ? "font-medium" : ""}`
           }`}
         >
           {t.label}
@@ -1024,12 +1190,13 @@ export function Segmented<T extends string | number>({
 }) {
   const reasonId = useId();
   const lock = useLockReason();
+  const look = useContext(InspectorLook) && variant === "track";
   disabled = disabled || !!lock;
   const reason = lock ?? (disabled ? disabledReason : undefined);
   const bar = variant === "bar";
   return (
-    <div role="group" aria-label={label} className={bar ? "bar relative flex h-8 items-center gap-0.5 rounded-full p-0.5" : "seg-track relative flex gap-0.5 rounded-[9px] p-0.5"}>
-      <SegThumb value={value} className={`${bar ? "rounded-full" : "rounded-[7px]"} ${disabled ? "opacity-40" : ""}`} />
+    <div role="group" aria-label={label} className={bar ? "bar relative flex h-[34px] items-center gap-0.5 rounded-full p-0.5" : `seg-track relative flex gap-0.5 p-0.5 ${look ? "rounded-lg" : "rounded-[9px]"}`}>
+      <SegThumb value={value} className={`${bar ? "rounded-full" : look ? "rounded-md" : "rounded-[7px]"} ${disabled ? "opacity-40" : ""}`} />
       {options.map((o, i) => {
         const off = disabled || !!o.disabled;
         const why = disabled ? reason : (o.disabled ?? undefined);
@@ -1042,9 +1209,9 @@ export function Segmented<T extends string | number>({
             aria-label={o.name}
             title={off ? why : (o.title ?? o.name)}
             {...disabledProps(off, () => onChange(o.id), why ? `${reasonId}-${i}` : undefined)}
-            className={`tabular relative flex h-7 items-center justify-center gap-1.5 font-medium whitespace-nowrap transition-colors duration-[120ms] ease-out disabled:cursor-not-allowed disabled:opacity-40 aria-disabled:cursor-not-allowed aria-disabled:opacity-40 ${
-              bar ? "flex-none rounded-full px-3 text-[13px]" : `flex-1 rounded-[7px] ${compact ? "px-1" : "px-2"} text-[12px]`
-            } ${o.id === value ? "text-fg" : `text-muted ${off ? "" : "enabled:hover:text-fg"}`}`}
+            className={`tabular relative flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors duration-[120ms] ease-out disabled:cursor-not-allowed disabled:opacity-40 aria-disabled:cursor-not-allowed aria-disabled:opacity-40 ${bar ? "h-[30px]" : look ? "h-6" : "h-7"} ${
+              bar ? "flex-none rounded-full px-3 text-[13px]" : `flex-1 ${look ? "rounded-md" : "rounded-[7px]"} ${compact ? "px-1" : "px-2"} text-[12px]`
+            } ${o.id === value ? `text-fg ${look ? "font-semibold" : "font-medium"}` : `font-medium text-muted ${off ? "" : "enabled:hover:text-fg"}`}`}
           >
             {o.label}
           </button>

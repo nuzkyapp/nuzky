@@ -5,7 +5,7 @@ import { BrowserFailed, openWebPage } from "../WebPage";
 import { ChatGptLogo } from "../ChatGptLogo";
 import { Button } from "../ui";
 
-const CARD = "rounded-xl bg-white/[.055] shadow-[inset_0_0_0_1px_rgb(255_255_255/.06)]";
+const CARD = "rounded-[10px] border border-white/[.05] bg-white/[.024]";
 
 /** OpenAI's approved Continue with ChatGPT button, in its white format. */
 export function ContinueButton({ anotherAccount = false, onClick }: { anotherAccount?: boolean; onClick?: () => void }) {
@@ -73,7 +73,7 @@ function SignedIn({ email, plan, openUsage }: { email: string | null; plan: bool
           <ChatGptLogo size={20} />
         </span>
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <span className="truncate text-[13px] font-medium text-fg" title={email ?? undefined}>
+          <span className="truncate text-[13px] font-semibold text-fg" title={email ?? undefined}>
             {email ?? "ChatGPT account"}
           </span>
           {plan ? (

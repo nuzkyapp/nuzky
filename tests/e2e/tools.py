@@ -1,5 +1,5 @@
 """Tools, from the rail's Tools item: the one-click edits of the whole video, each with what it found or did and one
-button of one width. A button that only opens a place works while the AI edits, the ones that change the video wait
+capsule as wide as its word, their right edges on one line. A button that only opens a place works while the AI edits, the ones that change the video wait
 for it, and Stop and Download never wait."""
 import time
 
@@ -65,8 +65,8 @@ def tools(r):
     r.check('Suggest zooms waits for a transcript and points to Clean up speech',
             zooms['state'] == 'Needs a transcript' and zooms['disabled'] and zooms['title'] == 'Transcribe in Clean up speech first', zooms)
     r.check('Captions offers Generate', row(r, 'captions')['action'] == 'Generate' and not row(r, 'captions')['disabled'], rows(r))
-    widths = r.s.run("return [...document.querySelectorAll('ul[aria-label=Tools] button')].map((b) => b.getBoundingClientRect().width)")
-    r.check('every action has one width', len(set(round(w) for w in widths)) == 1, widths)
+    rights = r.s.run("return [...document.querySelectorAll('ul[aria-label=Tools] button')].map((b) => b.getBoundingClientRect().right)")
+    r.check('the actions end on one edge', len(set(round(x) for x in rights)) == 1, rights)
     names = r.s.run("return [...document.querySelectorAll('ul[aria-label=Tools] button')].map((b) => b.getAttribute('aria-label'))")
     r.check('every action names its object', all(names) and 'Transcribe the timeline' in names and 'Generate captions' in names, names)
 
@@ -107,8 +107,8 @@ def tools(r):
     r.check('Generate makes captions of the whole video', job and job['status'] == 'done', job)
     open_tools(r)
     captions = sum(len(t['clips']) for t in r.state()['tracks'] if t['kind'] == 'text')
-    r.check('Captions counts the captions and names their style',
-            wait(lambda: row(r, 'captions')['state'] == f'Done · {captions} caption{"" if captions == 1 else "s"} · Reel', 10), row(r, 'captions'))
+    r.check('Captions counts the caption lines',
+            wait(lambda: row(r, 'captions')['state'] == f'Done · {captions} line{"" if captions == 1 else "s"}', 10), row(r, 'captions'))
     bridge = Bridge(r, r.s.run(f'return {ST}.snap.path'))
     try:
         run = bridge.call('begin_run', {'label': 'Tools under the lock'})
@@ -149,7 +149,7 @@ def tools(r):
 
     reframe = row(r, 'reframe')
     r.check('Reframe for vertical names the face model it needs, or why it cannot run',
-            (reframe['state'] or '').startswith('Needs the face model · ') and reframe['action'] == 'Download' and not reframe['disabled']
+            reframe['state'] == 'Needs the face model' and reframe['action'] == 'Download' and not reframe['disabled']
             or reframe['disabled'], reframe)
 
     r.s.call(f"window.__nuzky.api.soundAdd('nuzky:dancing', 0, {ST}.snap.sessionEpoch).then((s) => {ST}.setSnap(s))")

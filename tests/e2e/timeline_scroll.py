@@ -3,16 +3,16 @@ import time as clock
 from e2e.harness import FIXTURES, MACOS, flow, swipe, wait
 from e2e.timeline_select import PRESS, RECT, RELEASE
 
-HEADER_W = 176
+HEADER_W = 142
 # The scroller and its lanes, the track headers' left edges and the ruler labels' left edges on screen.
 VIEW = """const ruler = document.querySelector('[data-ruler]'); const el = ruler.closest('.overflow-auto'); const r = el.getBoundingClientRect();
 return {left: r.left, right: r.left + el.clientWidth, scrollLeft: el.scrollLeft, scrollWidth: el.scrollWidth, content: ruler.parentElement.parentElement.offsetWidth,
   headers: [...el.querySelectorAll('[role=listbox]')].map((l) => l.previousElementSibling.getBoundingClientRect().left),
-  labels: [...ruler.querySelectorAll('span.tabular')].map((s) => s.getBoundingClientRect().left),
+  labels: [...ruler.querySelectorAll('span.timecode')].map((s) => s.getBoundingClientRect().left),
   clipEnd: el.querySelector('[data-clip-id]').getBoundingClientRect().right};"""
 # Ctrl + one wheel notch out, with the pointer arguments[0] px into the lanes; returns where the scroll and zoom ended up.
 ZOOM_OUT = """const el = document.querySelector('[data-ruler]').closest('.overflow-auto'); const r = el.getBoundingClientRect();
-el.dispatchEvent(new WheelEvent('wheel', {bubbles: true, cancelable: true, ctrlKey: true, deltaY: 100, deltaMode: 0, clientX: r.left + 176 + arguments[0], clientY: r.top + 60}));"""
+el.dispatchEvent(new WheelEvent('wheel', {bubbles: true, cancelable: true, ctrlKey: true, deltaY: 100, deltaMode: 0, clientX: r.left + 142 + arguments[0], clientY: r.top + 60}));"""
 SCROLL_ZOOM = "return [document.querySelector('[data-ruler]').closest('.overflow-auto').scrollLeft, window.__nuzky.store.getState().zoom]"
 SCROLL_TO = "document.querySelector('[data-ruler]').closest('.overflow-auto').scrollLeft = arguments[0]"
 TO_END = "const el = document.querySelector('[data-ruler]').closest('.overflow-auto'); el.scrollLeft = el.scrollWidth"
@@ -23,7 +23,7 @@ const frame = () => { window.__frames.push([el.scrollLeft, header()]); if (windo
 requestAnimationFrame(frame);"""
 # 200 px into the lanes, level with the first clip.
 LANE_POINT = """const el = document.querySelector('[data-ruler]').closest('.overflow-auto'); const r = el.getBoundingClientRect();
-const c = el.querySelector('[data-clip-id]').getBoundingClientRect(); return [r.left + 176 + 200, (c.top + c.bottom) / 2];"""
+const c = el.querySelector('[data-clip-id]').getBoundingClientRect(); return [r.left + 142 + 200, (c.top + c.bottom) / 2];"""
 
 
 @flow('timeline_scroll', 'Scrolling the timeline to its end again and again stops where the lanes end: the ruler does not '
@@ -44,7 +44,7 @@ def timeline_scroll(r):
     r.check('the timeline scrolls only as far as its lanes go', set(widths) == {v['content']}, (widths, v['content']))
     r.check('it reached the end', v['scrollLeft'] + v['right'] - v['left'] >= v['scrollWidth'] - 1, v)
     middle = v['left'] + HEADER_W + (v['right'] - v['left'] - HEADER_W) / 2
-    r.check('the last clip ends in the middle of the lanes', abs(v['clipEnd'] + 1 - middle) < 2, (v['clipEnd'], middle))
+    r.check('the last clip ends in the middle of the lanes', abs(v['clipEnd'] + 1.5 - middle) < 2, (v['clipEnd'], middle))
     r.check('the track headers stay at the left edge', all(abs(h - v['left']) < 1 for h in v['headers']), (v['headers'], v['left']))
     # Ticks every 2 s at 60 px per second: one label within the last 120 px before the right edge.
     r.check('the ruler has its times up to the right edge', any(v['right'] - 130 <= x < v['right'] for x in v['labels']), (v['labels'], v['right']))

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { AlertCircle, AlertTriangle, Check, Loader2, Square, type LucideIcon } from "lucide-react";
+import { AlertCircle, AlertTriangle, Check, Loader2, type LucideIcon } from "lucide-react";
 import { api, errorText, plainError } from "../../lib/api";
 import { loadBeats, useBeats } from "../../lib/beats";
 import { useReframe } from "../../lib/reframe";
@@ -11,8 +11,8 @@ import { useVisionModels } from "../../lib/visionModels";
 import { useSuggestedZooms, useZooms } from "../../lib/zooms";
 import { AiLock, Button, LockReason, ProgressBar, useLockReason } from "../ui";
 
-const ACTION = "h-7 w-[76px] shrink-0 px-2 text-[12px]";
-const LINE_ICON = { ok: <Check size={13} className="shrink-0 text-ok" aria-hidden />, warn: <AlertTriangle size={13} className="shrink-0 text-warn" aria-hidden />, danger: <AlertCircle size={13} className="shrink-0 text-danger" aria-hidden />, muted: null };
+const ACTION = "h-[26px] shrink-0 bg-white/[.08]! px-[11px]! text-[12px] font-semibold text-white hover:bg-white/[.13]! aria-disabled:hover:bg-white/[.08]!";
+const LINE_ICON = { ok: <Check size={12} className="shrink-0 text-ok" aria-hidden />, warn: <AlertTriangle size={12} className="shrink-0 text-warn" aria-hidden />, danger: <AlertCircle size={12} className="shrink-0 text-danger" aria-hidden />, muted: null };
 
 /** How the open project was cut since the import, for Recap; asked again a moment after each change. */
 function useRecapInfo(): ToolInputs["recap"] {
@@ -90,6 +90,7 @@ function ToolRow({ id, icon: Icon, label, detail, state }: { id: ToolId; icon: L
   const control = stop ? (
     <Button
       variant="plain"
+      pill
       className={ACTION}
       aria-label={stop.label}
       title={stop.label}
@@ -98,46 +99,47 @@ function ToolRow({ id, icon: Icon, label, detail, state }: { id: ToolId; icon: L
         stop.run();
       }}
     >
-      <Square size={10} fill="currentColor" aria-hidden /> Stop
+      Stop
     </Button>
   ) : (
     action && (
-      <Button variant="plain" className={ACTION} data-tool-action aria-label={action.name} title={action.title} disabled={!!action.why} disabledReason={action.why ?? undefined} onClick={action.run}>
+      <Button variant="plain" pill className={ACTION} data-tool-action aria-label={action.name} title={action.title} disabled={!!action.why} disabledReason={action.why ?? undefined} onClick={action.run}>
         {action.label}
       </Button>
     )
   );
   return (
-    <li ref={row} data-tool={id} className="grid grid-cols-[32px_minmax(0,1fr)_auto] gap-x-2.5 rounded-[10px] px-2.5 py-2.5 transition-colors duration-[120ms] ease-out hover:bg-white/[.035]">
-      <span className="row-span-3 flex size-8 items-center justify-center rounded-lg bg-white/[.06] text-fg/85" aria-hidden>
+    <li ref={row} data-tool={id} className="flex gap-3 rounded-[9px] px-2 py-[7px] transition-colors duration-[120ms] ease-out hover:bg-white/[.04]">
+      <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-white/[.05] text-fg/[.94]" aria-hidden>
         <Icon size={16} />
       </span>
-      {/* The name shares its line with the button; what the tool does and its state then take the whole width. */}
-      <span className="self-center text-[13px] leading-[17px] font-medium text-fg">{label}</span>
+      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <span className="text-[13px] font-semibold text-fg">{label}</span>
+        <span className="text-[12px] leading-[1.4] text-muted">{detail}</span>
+        {job ? (
+          <>
+            <span className="tabular flex min-w-0 items-center gap-1.5 pt-0.5 text-[12px] leading-[15px] font-medium text-secondary">
+              <Loader2 size={12} className="shrink-0 animate-spin text-accent" aria-hidden />
+              <span className="truncate">
+                {job.text}
+                {percent || "…"}
+              </span>
+            </span>
+            <ProgressBar value={job.progress} label={`${label}: ${job.text}`} className="mt-1 h-1! bg-white/[.09]!" />
+          </>
+        ) : (
+          line && (
+            <span data-tool-state className={`flex min-w-0 items-start gap-1.5 pt-0.5 text-[12px] leading-[15px] font-medium ${line.tone === "muted" ? "text-tertiary" : "text-secondary"}`}>
+              {LINE_ICON[line.tone] && <span className="flex h-[15px] items-center">{LINE_ICON[line.tone]}</span>}
+              <span className="line-clamp-2 min-w-0">{line.text}</span>
+            </span>
+          )
+        )}
+      </div>
       {/* Stop and an action that only opens a place change nothing in the video, so they work while the AI edits. */}
-      <span className="col-start-3 row-start-1 self-center">
+      <span className="shrink-0 pt-[3px]">
         <LockReason.Provider value={stop || action?.anytime ? null : lock}>{control}</LockReason.Provider>
       </span>
-      <span className="col-span-2 col-start-2 text-[12px] leading-[17px] text-muted">{detail}</span>
-      {job ? (
-        <div className="col-span-2 col-start-2 mt-1.5 flex flex-col gap-1.5">
-          <span className="tabular flex min-w-0 items-center gap-1.5 text-[12px] leading-[17px] text-fg">
-            <Loader2 size={13} className="shrink-0 animate-spin text-accent" aria-hidden />
-            <span className="truncate">
-              {job.text}
-              {percent || "…"}
-            </span>
-          </span>
-          <ProgressBar value={job.progress} label={`${label}: ${job.text}`} />
-        </div>
-      ) : (
-        line && (
-          <span data-tool-state className="col-span-2 col-start-2 mt-1 flex min-w-0 items-start gap-1.5 text-[12px] leading-[17px] text-muted">
-            {LINE_ICON[line.tone] && <span className="flex h-[17px] items-center">{LINE_ICON[line.tone]}</span>}
-            <span className="line-clamp-2 min-w-0">{line.text}</span>
-          </span>
-        )
-      )}
     </li>
   );
 }
@@ -150,8 +152,8 @@ export function ToolsPanel({ titled = false }: { titled?: boolean }) {
   const inputs = useToolInputs();
   return (
     <AiLock>
-      <div className="scroll-shown flex min-h-0 flex-1 flex-col overflow-y-auto p-1.5">
-        {titled && <h2 className="px-2.5 pt-2 pb-1.5 text-[15px] font-semibold text-fg">Tools</h2>}
+      <div className="scroll-shown flex min-h-0 flex-1 flex-col overflow-y-auto px-2 py-1">
+        {titled && <h2 className="px-2 pt-2.5 pb-1.5 text-[15px] font-semibold text-fg">Tools</h2>}
         <ul aria-label="Tools" className="flex flex-col gap-0.5">
           {TOOLS.map((t) => (
             <ToolRow key={t.id} id={t.id} icon={t.icon} label={t.label} detail={t.detail} state={TOOL_STATE[t.id](inputs)} />

@@ -1,7 +1,7 @@
-import { memo, type ReactNode } from "react";
-import { AudioLines, Captions, Eye, EyeOff, Film, Lock, LockOpen, Shapes, SlidersHorizontal, Type, Volume2, VolumeX } from "lucide-react";
+import { memo, useMemo, type ReactNode } from "react";
+import { AudioLines, Captions, Eye, EyeOff, Image as ImageIcon, Layers2, Lock, LockOpen, Music2, Shapes, SlidersHorizontal, Type, Volume2, VolumeX } from "lucide-react";
 import { languageName } from "../../lib/speech";
-import { MAIN_TRACK, isCaptionTrack, pictureAssets, useEditor } from "../../lib/store";
+import { AI_EDITING, MAIN_TRACK, isCaptionTrack, useEditor } from "../../lib/store";
 import { CoverTile } from "../cover/CoverTile";
 import type { Track } from "../../lib/types";
 
@@ -11,12 +11,12 @@ function TrackToggle({ off, label, onIcon, offIcon, onClick, locked }: { off: bo
     <button
       type="button"
       aria-label={locked ? `${label}: the AI is editing` : label}
-      title={locked ? `${label}: the AI is editing` : label}
+      title={locked ? AI_EDITING : label}
       aria-pressed={off}
       // Focusable while locked, so the keyboard reaches it and its reason.
       aria-disabled={locked || undefined}
       onClick={locked ? undefined : onClick}
-      className={`inline-flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-md transition-colors duration-[120ms] ease-out aria-disabled:cursor-not-allowed aria-disabled:opacity-40 ${off ? "bg-raised text-fg" : locked ? "text-muted" : "text-muted hover:bg-white/[.08] hover:text-fg"}`}
+      className={`inline-flex size-5 shrink-0 items-center justify-center rounded-[5px] transition-colors duration-[120ms] ease-out aria-disabled:cursor-not-allowed aria-disabled:opacity-40 ${off ? "bg-raised text-fg" : locked ? "text-subtle" : "text-subtle hover:bg-white/[.08] hover:text-fg"}`}
     >
       {off ? offIcon : onIcon}
     </button>
@@ -30,74 +30,88 @@ function TrackToggle({ off, label, onIcon, offIcon, onClick, locked }: { off: bo
  */
 export const TrackHeader = memo(function TrackHeader({ track, width, locked }: { track: Track; width: number; locked: boolean }) {
   const { edit, select } = useEditor.getState();
-  // A video track holding only adjustment layers says so, in their colour.
   const only = (type: "adjustment" | "shape") => track.kind === "video" && track.clips.length > 0 && track.clips.every((c) => c.content.type === type);
   const [adjusting, shaped] = [only("adjustment"), only("shape")];
-  const KindIcon = track.kind === "audio" ? AudioLines : track.kind === "text" ? (isCaptionTrack(track) ? Captions : Type) : adjusting ? SlidersHorizontal : shaped ? Shapes : Film;
-  // The colour of the track's clips: a video track holding only pictures takes the pictures' colour.
-  const pictures = useEditor((s) => {
-    const ids = s.snap && track.kind === "video" && track.clips.length > 0 ? pictureAssets(s.snap.project) : null;
-    return !!ids && track.clips.every((c) => c.content.type === "media" && ids.has(c.content.assetId));
-  });
+  const assets = useEditor((s) => s.snap?.project.assets);
+  const sources = useMemo(() => {
+    if (!assets || track.clips.length === 0 || track.kind === "text") return null;
+    const kindOf = new Map(assets.map((a) => [a.id, a.kind]));
+    const kinds = track.clips.map((c) => (c.content.type === "media" ? kindOf.get(c.content.assetId) : undefined));
+    if (track.kind === "video" && kinds.every((k) => k === "image")) return "image";
+    return track.kind === "audio" && kinds.every((k) => k === "video") ? "detached" : null;
+  }, [assets, track]);
   // Translated captions go by their language, so the two caption tracks read apart.
   const name = track.translation ? languageName(track.translation) : track.name || track.kind;
-  const tone =
-    track.kind === "audio" ? "bg-clip-audio" : track.kind === "text" ? (isCaptionTrack(track) ? "bg-clip-captions" : "bg-clip-title") : adjusting ? "bg-clip-adjustment" : shaped ? "bg-clip-shape" : pictures ? "bg-clip-image" : "bg-clip-video";
+  const kind = track.kind === "audio" ? (sources === "detached" ? "sound" : "music") : track.kind === "text" ? (isCaptionTrack(track) ? "captions" : "text") : adjusting ? "adjustment" : shaped ? "shape" : sources === "image" ? "image" : "video";
+  const KindIcon = { sound: AudioLines, music: Music2, captions: Captions, text: Type, adjustment: SlidersHorizontal, shape: Shapes, image: ImageIcon, video: Layers2 }[kind];
+  const main = track.id === MAIN_TRACK;
+  const hide = track.kind !== "audio" && (
+    <TrackToggle
+      off={track.hidden}
+      label={track.hidden ? `Show ${name}` : `Hide ${name}`}
+      onIcon={<Eye size={16} />}
+      offIcon={<EyeOff size={16} />}
+      onClick={() => edit({ type: "updateTrack", trackId: track.id, hidden: !track.hidden })}
+      locked={locked}
+    />
+  );
+  const mute = track.kind !== "text" && !adjusting && (
+    <TrackToggle
+      off={track.muted}
+      label={track.muted ? `Unmute ${track.name}` : `Mute ${track.name}`}
+      onIcon={<Volume2 size={16} />}
+      offIcon={<VolumeX size={16} />}
+      onClick={() => edit({ type: "updateTrack", trackId: track.id, muted: !track.muted })}
+      locked={locked}
+    />
+  );
+  const padlock = (
+    <TrackToggle
+      off={!!track.locked}
+      label={track.locked ? `Unlock ${name}` : `Lock ${name}`}
+      onIcon={<LockOpen size={14} />}
+      offIcon={<Lock size={14} />}
+      onClick={() => edit({ type: "updateTrack", trackId: track.id, locked: !track.locked })}
+      locked={locked}
+    />
+  );
+  const selectAll = track.locked ? `Select all on ${name}: unlock the track first` : `Select all on ${name}`;
   return (
-    <div className="sticky left-0 z-[47] flex shrink-0 items-center gap-0.5 border-r border-white/[.07] bg-panel pl-2 pr-1" style={{ width }}>
-      {/* The main track starts with the Cover tile, where CapCut has it; the toggles keep their columns. */}
-      {track.id === MAIN_TRACK ? (
-        // The Cover tile where CapCut has it, then the track's name, so every header reads the same way.
-        <span className="flex min-w-0 flex-1 items-center gap-2">
+    <div className="sticky left-0 z-[47] flex shrink-0 items-center gap-1 bg-well pr-[7px] pl-[9px]" style={{ width }}>
+      {main ? (
+        <span className="flex min-w-0 flex-1 items-center gap-1.5">
           <CoverTile />
-          <span className="min-w-0 truncate text-[12px] font-medium text-fg">{track.name || "Video"}</span>
+          <span className="flex min-w-0 flex-1 flex-col gap-1">
+            <span className="min-w-0 truncate text-[13px] font-medium text-fg/95">{track.name || "Video"}</span>
+            <span className="-ml-[3px] flex gap-0.5">
+              {padlock}
+              {hide}
+              {mute}
+            </span>
+          </span>
         </span>
       ) : (
         <>
           <button
             type="button"
             data-track-tile={track.id}
-            aria-label={track.locked ? `Select all on ${name}: unlock the track first` : `Select all on ${name}`}
-            title={track.locked ? `Select all on ${name}: unlock the track first` : `Select all on ${name}`}
+            data-kind={kind}
+            aria-label={selectAll}
+            title={selectAll}
             onClick={() => select(track.clips.map((c) => c.id))}
-            className={`mr-1.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-[7px] text-fg shadow-[inset_0_1px_0_rgb(255_255_255/.18)] transition-[filter] duration-[120ms] ease-out hover:brightness-125 ${tone}`}
+            className="group/tile flex min-w-0 flex-1 items-center gap-1.5 self-stretch text-left"
           >
-            <KindIcon size={13} />
+            <KindIcon size={16} className="shrink-0 text-fg/75 transition-colors duration-[120ms] ease-out group-hover/tile:text-fg" />
+            <span className="min-w-0 truncate text-[13px] font-medium text-fg/95 transition-colors duration-[120ms] ease-out group-hover/tile:text-fg">{name}</span>
           </button>
-          <span className="min-w-0 flex-1 truncate text-[12px] font-medium text-fg">{name}</span>
+          <span className="flex shrink-0 items-center gap-0.5">
+            {padlock}
+            <span className={`flex ${hide && mute ? "flex-col" : ""}`}>
+              {hide}
+              {mute}
+            </span>
+          </span>
         </>
-      )}
-      <TrackToggle
-        off={!!track.locked}
-        label={track.locked ? `Unlock ${name}` : `Lock ${name}`}
-        onIcon={<LockOpen size={14} />}
-        offIcon={<Lock size={14} />}
-        onClick={() => edit({ type: "updateTrack", trackId: track.id, locked: !track.locked })}
-        locked={locked}
-      />
-      {track.kind !== "audio" ? (
-        <TrackToggle
-          off={track.hidden}
-          label={track.hidden ? `Show ${name}` : `Hide ${name}`}
-          onIcon={<Eye size={14} />}
-          offIcon={<EyeOff size={14} />}
-          onClick={() => edit({ type: "updateTrack", trackId: track.id, hidden: !track.hidden })}
-          locked={locked}
-        />
-      ) : (
-        <span className="w-[22px] shrink-0" aria-hidden />
-      )}
-      {track.kind !== "text" && !adjusting ? (
-        <TrackToggle
-          off={track.muted}
-          label={track.muted ? `Unmute ${track.name}` : `Mute ${track.name}`}
-          onIcon={<Volume2 size={14} />}
-          offIcon={<VolumeX size={14} />}
-          onClick={() => edit({ type: "updateTrack", trackId: track.id, muted: !track.muted })}
-          locked={locked}
-        />
-      ) : (
-        <span className="w-[22px] shrink-0" aria-hidden />
       )}
     </div>
   );

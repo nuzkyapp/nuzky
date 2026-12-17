@@ -18,7 +18,7 @@ export function GeneralPane() {
   const preset = useKeys((s) => PRESETS[s.preset].name);
 
   return (
-    <div className="flex flex-col gap-6">
+    <div className="flex flex-col gap-4">
       <Group title="Updates" id="updates">
         <Item
           title={`Nuzky ${version}`}
@@ -54,7 +54,7 @@ export function GeneralPane() {
           </Item>
         )}
         {(hasNotes(version) || (enabled && latest)) && (
-          <div className="flex gap-4 border-t border-white/[.06] px-3.5 py-2">
+          <div className="flex gap-4 border-t border-white/[.05] px-3.5 py-2">
             {hasNotes(version) && (
               <button
                 type="button"

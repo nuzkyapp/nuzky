@@ -221,7 +221,7 @@ def updates(r):
                 row(r).get('text') == f'Nuzky {version}' and server.requests == 0, (row(r), server.requests))
 
         r.check('about 10 s after start it finds the newer version and says so in the sidebar',
-                wait(lambda: row(r).get('text') == 'Update available99.0.0', 20) and server.requests == 1, (row(r), server.requests))
+                wait(lambda: row(r).get('text') == 'Nuzky 99.0.0 is available', 20) and server.requests == 1, (row(r), server.requests))
         r.check('the automatic check shows no toast', toasts(r) == [], toasts(r))
         r.shot('update-available')
 
@@ -282,8 +282,8 @@ def updates(r):
 
         server.serve('99.1.0-alpha.12')
         manual_check(r)
-        r.check('a long pre-release version shows whole under Update available',
-                wait(lambda: r.s.run(ROW_LINES), 5) == [{'text': 'Update available', 'cut': False}, {'text': '99.1.0-alpha.12', 'cut': False}],
+        r.check('a long pre-release version shows whole in the card',
+                wait(lambda: r.s.run(ROW_LINES), 5) == [{'text': 'Nuzky 99.1.0-alpha.12 is available', 'cut': False}],
                 r.s.run(ROW_LINES))
         r.shot('update-available-long')
 
@@ -350,7 +350,7 @@ def updates(r):
         r.s.run("document.querySelector('[data-setting=auto-update] [role=switch]').click()")
         r.key('Escape')
         r.check('turned on again a day after the last check, it asks at once and finds the newer version',
-                wait(lambda: row(r).get('text') == 'Update available99.0.0', 15) and server.requests == asked + 1 and toasts(r) == [],
+                wait(lambda: row(r).get('text') == 'Nuzky 99.0.0 is available', 15) and server.requests == asked + 1 and toasts(r) == [],
                 (row(r), server.requests, toasts(r)))
         # Another day passes, on a slow connection; Check for updates is chosen while the automatic check runs.
         asked, server.delay = server.requests, 3
@@ -458,7 +458,7 @@ def install(r, server, version):
     answer = choices_after(r, lambda: from_row(r, 'Update'))
     r.check("a download whose signature doesn't match is not installed; the toast says the copy is unchanged and offers a bug report, not GitHub",
             answer == {'kind': 'error', 'text': "The update's signature doesn't match, so Nuzky didn't install it. Your copy is unchanged.",
-                       'choices': ['Report a bug…']} and row(r).get('text') == 'Update available99.0.0', (answer, row(r)))
+                       'choices': ['Report a bug…']} and row(r).get('text') == 'Nuzky 99.0.0 is available', (answer, row(r)))
     r.shot('update-bad-signature')
     r.s.run(TOAST_BUTTON, 'Report a bug…')
     r.check('its Report a bug… opens the bug report', wait(lambda: r.s.run(BUG_TEXT) is not None, 5) and opened(r) == [RELEASE_PAGE], opened(r))
@@ -523,7 +523,7 @@ def install(r, server, version):
     r.s.run("document.querySelector('[data-version]').focus()")
     r.shot('update-downloading')
     r.s.run("document.querySelector('[data-version]').parentElement.querySelector('button:not([data-version])').click()")
-    r.check('and stops the download', wait(lambda: r.s.run(INSTALL) is None and row(r).get('text') == 'Update available99.0.0', 5), row(r))
+    r.check('and stops the download', wait(lambda: r.s.run(INSTALL) is None and row(r).get('text') == 'Nuzky 99.0.0 is available', 5), row(r))
 
     # A download that fails, and Try again while an agent edits: the package is kept for when the AI is done.
     server.pace = 0
@@ -757,7 +757,7 @@ def install(r, server, version):
     button = wait(lambda: r.s.run(EDITOR_BUTTON), 5)
     r.check('once the export stops, the top bar offers Restart to update again', button and button['label'] == 'Restart to update' and not button['disabled'], button)
     home(r)
-    r.check('and so does the sidebar foot', wait(lambda: row(r).get('text') == 'Restart to update99.0.0', 3), row(r))
+    r.check('and so does the sidebar foot', wait(lambda: row(r).get('text') == 'Nuzky 99.0.0 is ready', 3), row(r))
     editor(r)
 
     # Restart to update, with the AI panel's draft and the editor to come back to.

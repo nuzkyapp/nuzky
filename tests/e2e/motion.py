@@ -6,7 +6,7 @@ already moves alone."""
 import json, subprocess, time
 from collections import Counter
 
-from e2e.harness import AI_EDITING, CLI, FIXTURES, Bridge, flow, link_models, preview_crop, preview_rect, unfold, wait
+from e2e.harness import AI_EDITING, CLI, FIXTURES, Bridge, flow, link_models, open_more, preview_crop, preview_rect, unfold, wait
 from e2e.home import resize
 from e2e.zooms import GRID, SQUARE, poll
 
@@ -112,6 +112,7 @@ def presets(r, bridge):
     clip = r.s.run(CLIP)
     duration = clip['durationUs']
     r.focus_clip(clip['id'])
+    open_more(r)
     r.check('Motion is folded and says None', wait(lambda: r.s.run(f"""{MOTION} return s?.querySelector('button[aria-expanded=false]')?.innerText.replace(/\\s+/g, ' ').trim()""") == 'Motion None', 10))
     unfold(r, 'Motion')
     r.check('the Video tab offers Motion with None marked',
