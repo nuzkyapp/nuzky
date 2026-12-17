@@ -10,7 +10,7 @@ import {
 import { Stack, type NativeStackNavigationOptions } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect } from 'react';
-import { AppState, Text, View } from 'react-native';
+import { AppState, Platform, Text, View } from 'react-native';
 
 import { ActionSheetHost } from '../src/ActionSheet';
 import { call, message, startEngine, useEngine } from '../src/engine';
@@ -54,7 +54,7 @@ export default function Root() {
         <Stack.Screen name="new" options={{ presentation: 'fullScreenModal' }} />
         <Stack.Screen name="setup" options={{ gestureEnabled: false }} />
         <Stack.Screen name="add-media" options={sheet(0.72)} />
-        <Stack.Screen name="sounds" options={sheet(740 / 844)} />
+        <Stack.Screen name="sounds" options={sheet(SOUNDS_HEIGHT)} />
         <Stack.Screen name="reels-review" options={{ gestureEnabled: false }} />
         <Stack.Screen name="ai-picker" options={fitted} />
         <Stack.Screen name="claude-key" options={fitted} />
@@ -65,6 +65,7 @@ export default function Root() {
 }
 
 const SHEET_RADIUS = 34;
+const SOUNDS_HEIGHT = Platform.OS === 'ios' ? 0.96 : 740 / 844;
 
 const sheetSurface: NativeStackNavigationOptions = {
   presentation: 'formSheet',
