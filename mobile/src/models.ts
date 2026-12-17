@@ -40,10 +40,10 @@ export function missingBytes(speech: SpeechModels | null, model: string, exactTi
   );
 }
 
-/** The whole size of the chosen captions model, installed or not. */
+/** The whole size of the chosen captions model and what it needs, installed or not. */
 export function choiceBytes(speech: SpeechModels | null, model: string, exactTiming: boolean) {
   if (!speech) return 0;
-  return (speech.models.find((m) => m.id === model)?.bytes ?? 0) + (exactTiming ? speech.wordTiming.bytes : 0);
+  return (speech.models.find((m) => m.id === model)?.bytes ?? 0) + speech.voiceDetector.bytes + (exactTiming ? speech.wordTiming.bytes : 0);
 }
 
 export const modelReady = (speech: SpeechModels | null, model: string, exactTiming: boolean) =>
