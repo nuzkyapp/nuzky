@@ -223,7 +223,7 @@ function filling(widths: (number | undefined)[], room: number) {
   if (!room || widths.some((w) => w === undefined)) return { count: 0, extra: 0 };
   let count = 0;
   let sum = 0;
-  while (count < widths.length && sum + widths[count]! <= room) sum += widths[count++]!;
+  while (count < widths.length && sum + widths[count]! <= room + 1) sum += widths[count++]!;
   if (count === 0 || count === widths.length) return { count: 0, extra: 0 };
   return { count, extra: (room - sum) / count };
 }
