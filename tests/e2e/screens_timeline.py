@@ -21,6 +21,34 @@ def fits(r, name):
     r.check(f'{name}: every tool fits in the toolbar ({r.s.run(WIDTH)} px)', r.s.run(FITS), r.s.run(LABELS))
 
 
+STOP = f"""const bar = document.querySelector('{TOOLS}'); const pane = bar.closest('section').getBoundingClientRect();
+const run = bar.querySelector('[data-tour=run-bar]'); const stop = run?.querySelector('button');
+if (!stop) return null;
+const c = run.getBoundingClientRect(), s = stop.getBoundingClientRect(), tools = bar.querySelector('[data-timeline-tools]').getBoundingClientRect();
+return {{words: run.querySelector('[data-run-label]').textContent, inset: Math.round(pane.right - c.right), stop: Math.round(s.width),
+        inside: s.left >= c.left && s.right <= c.right, clear: tools.right <= c.left}};"""
+
+
+def stop_whole(r, name, words):
+    shown = r.s.run(STOP)
+    r.check(f'{name}: Stop shows whole inside the pane, 12 px or more from its edge, beside the edit tools, saying "{words}"',
+            shown and shown['inside'] and shown['clear'] and shown['stop'] >= 50 and shown['inset'] >= 12 and shown['words'] == words, shown)
+
+
+def agent_run(r, tag, client, words):
+    bridge = Bridge(r, r.s.run(f'return {ST}.snap.path'), client=client)
+    try:
+        run = bridge.call('begin_run', {'label': 'Tighten the opener'})
+        wait(lambda: r.s.run(f'return {ST}.lockShown'), 10)
+        time.sleep(0.8)
+        step(r, f'{tag}-ai-editing-docked-{client}', lambda: time.sleep(0.3))
+        stop_whole(r, f'{tag} {client}, docked', words)
+        bridge.call('end_run', {'run_id': run['run_id'], 'action': 'discard'})
+        wait(lambda: not r.s.run(f'return {ST}.aiRun'), 10)
+    finally:
+        bridge.close()
+
+
 LEFT = "document.querySelector('[data-timeline]').scrollLeft = 0"
 PARTS = f"""const bar = document.querySelector('{TOOLS}');
 return [bar.getBoundingClientRect().width, ...[...bar.children].map((c) => Math.round(c.getBoundingClientRect().width))];"""
@@ -105,17 +133,22 @@ def screens_timeline(r):
             time.sleep(2.5)
             step(r, f'{tag}-ai-editing-docked', lambda: time.sleep(0.3))
             fits(r, f'{tag} AI editing, docked')
+            stop_whole(r, f'{tag} Claude, docked', 'Claude is editing')
             r.check(f'{tag}: the capsule names the agent and has Stop',
                     r.s.run("const c = document.querySelector('section[aria-label=Timeline] [data-tour=run-bar]'); return c?.textContent") == 'Claude is editingStop')
             r.check(f'{tag}: the top bar has no run capsule while the timeline shows', not r.s.run("return !!document.querySelector('header [data-tour=run-bar]')"))
             set_ai(r, False)
             step(r, f'{tag}-ai-editing', lambda: time.sleep(0.8))
             fits(r, f'{tag} AI editing')
+            stop_whole(r, f'{tag} Claude', 'Claude is editing')
             bridge.call('end_run', {'run_id': run['run_id'], 'action': 'keep'})
             wait(lambda: not r.s.run(f'return {ST}.aiRun'), 10)
             r.check(f'{tag}: the dashed mark goes with the run', wait(lambda: not r.s.run("return !!document.querySelector('[data-agent-mark]')"), 5))
         finally:
             bridge.close()
+        set_ai(r, True)
+        agent_run(r, tag, 'repro', 'AI agent is editing')
+        set_ai(r, False)
         close_all(r)
         r.s.run(f"{ST}.select([]); window.__nuzky.store.setState({{aiRun: 'Plugin: Auto zoom', lockShown: true}})")
         step(r, f'{tag}-plugin-running', lambda: time.sleep(0.8))

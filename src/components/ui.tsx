@@ -1195,8 +1195,16 @@ export function Segmented<T extends string | number>({
   const reason = lock ?? (disabled ? disabledReason : undefined);
   const bar = variant === "bar";
   return (
-    <div role="group" aria-label={label} className={bar ? "bar relative flex h-[34px] items-center gap-0.5 rounded-full p-0.5" : `seg-track relative flex gap-0.5 p-0.5 ${look ? "rounded-lg" : "rounded-[9px]"}`}>
-      <SegThumb value={value} className={`${bar ? "rounded-full" : look ? "rounded-md" : "rounded-[7px]"} ${disabled ? "opacity-40" : ""}`} />
+    <div
+      role="group"
+      aria-label={label}
+      className={
+        bar
+          ? "relative flex h-[34px] items-center gap-0.5 rounded-full bg-white/[.043] p-0.5 shadow-[inset_0_0_0_1px_rgb(255_255_255/.07)] contrast-more:shadow-[inset_0_0_0_1px_rgb(255_255_255/.35)]"
+          : `seg-track relative flex gap-0.5 p-0.5 ${look ? "rounded-lg" : "rounded-[9px]"}`
+      }
+    >
+      <SegThumb value={value} className={`${bar ? "rounded-full shadow-none" : look ? "rounded-md" : "rounded-[7px]"} ${disabled ? "opacity-40" : ""}`} />
       {options.map((o, i) => {
         const off = disabled || !!o.disabled;
         const why = disabled ? reason : (o.disabled ?? undefined);
@@ -1210,8 +1218,8 @@ export function Segmented<T extends string | number>({
             title={off ? why : (o.title ?? o.name)}
             {...disabledProps(off, () => onChange(o.id), why ? `${reasonId}-${i}` : undefined)}
             className={`tabular relative flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors duration-[120ms] ease-out disabled:cursor-not-allowed disabled:opacity-40 aria-disabled:cursor-not-allowed aria-disabled:opacity-40 ${bar ? "h-[30px]" : look ? "h-6" : "h-7"} ${
-              bar ? "flex-none rounded-full px-3 text-[13px]" : `flex-1 ${look ? "rounded-md" : "rounded-[7px]"} ${compact ? "px-1" : "px-2"} text-[12px]`
-            } ${o.id === value ? `text-fg ${look ? "font-semibold" : "font-medium"}` : `font-medium text-muted ${off ? "" : "enabled:hover:text-fg"}`}`}
+              bar ? "flex-none rounded-full px-3.5 text-[13px]" : `flex-1 ${look ? "rounded-md" : "rounded-[7px]"} ${compact ? "px-1" : "px-2"} text-[12px]`
+            } ${o.id === value ? `text-fg ${look || bar ? "font-semibold" : "font-medium"}` : `font-medium text-muted ${off ? "" : "enabled:hover:text-fg"}`}`}
           >
             {o.label}
           </button>
@@ -1660,12 +1668,27 @@ export function trapTab(e: KeyboardEvent<HTMLElement>) {
   }
 }
 
+export function KeyCaps({ chord, className = "" }: { chord: string | undefined; className?: string }) {
+  if (!chord) return null;
+  const caps = chord === "<" || chord === ">" ? ["⇧", chord] : chord.split(/\+(?!$)/).map((part) => (part === "Shift" ? "⇧" : part));
+  return (
+    <span className={`flex shrink-0 items-center gap-1 ${className}`}>
+      {caps.map((cap, i) => (
+        <kbd key={i} className="flex h-[18px] min-w-[18px] items-center justify-center rounded-[5px] bg-white/[.08] px-[5px] font-sans text-[11px] font-medium text-muted shadow-[inset_0_-1px_0_rgb(255_255_255/.12)]">
+          {cap}
+        </kbd>
+      ))}
+    </span>
+  );
+}
+
 export type MenuEntry =
   | {
       label: string;
       icon?: ReactNode;
       /** Shown on the right, e.g. "F2". */
       shortcut?: string;
+      keys?: string;
       run?: () => void;
       /** Why it cannot be chosen now; it stays reachable and says so. */
       disabled?: string | null;
@@ -1838,6 +1861,7 @@ export function Menu({
               </span>
               <span className="min-w-0 flex-1 truncate whitespace-nowrap">{item.label}</span>
               {item.shortcut && <span className="min-w-0 truncate pl-4 text-[12px] text-muted">{item.shortcut}</span>}
+              {item.keys && <KeyCaps chord={item.keys} className="pl-4" />}
               {item.submenu && <ChevronRight size={14} className="shrink-0 text-muted" />}
             </div>
           ),

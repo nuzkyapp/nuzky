@@ -1,5 +1,5 @@
 import { useDockLayout } from "../lib/dock";
-import { PANE_MIN, paneLayout, setPane } from "../lib/layout";
+import { GAP, MARGIN, PANE_MIN, paneLayout, setPane } from "../lib/layout";
 import { usePreview } from "../lib/preview";
 import { useReels } from "../lib/reels";
 import { useEditor } from "../lib/store";
@@ -33,6 +33,10 @@ export default function Editor({ panes, dock }: { panes: ReturnType<typeof paneL
   // Choosing reels: the candidates in the timeline's place, the preview wide without the inspector.
   const reels = useReels((s) => s.open);
   const full = usePreview((s) => s.full);
+  const sides = {
+    paddingLeft: dock.open && dock.mode === "left" ? GAP : MARGIN,
+    paddingRight: dock.open && (dock.mode === "right" || dock.mode === "inspector") ? GAP : MARGIN,
+  };
   return (
     <div className="flex h-full flex-col" inert={recovery || home || launcherOpen} aria-hidden={home || undefined}>
       <TopBar />
@@ -40,7 +44,7 @@ export default function Editor({ panes, dock }: { panes: ReturnType<typeof paneL
         {dock.open && dock.mode === "left" && <DockedAiPanel side="left" width={dock.width} />}
         <div className="flex min-w-0 flex-1 flex-col">
           {/* The 6 px gaps between the panes are their resize handles. */}
-          <div className="flex min-h-0 flex-1 px-1.5">
+          <div className="flex min-h-0 flex-1" style={sides}>
             <LeftPanel
               width={panes.library}
               max={panes.max.library}
@@ -90,7 +94,7 @@ export default function Editor({ panes, dock }: { panes: ReturnType<typeof paneL
             onReset={() => setPane("timeline", null)}
             className="relative -my-0.5"
           />
-          <div className="shrink-0 px-1.5 pb-1.5">
+          <div className="shrink-0 pb-2" style={sides}>
             {reels ? <ReelList height={panes.timeline} /> : <Timeline height={panes.timeline} />}
           </div>
         </div>

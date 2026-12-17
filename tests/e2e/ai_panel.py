@@ -1169,7 +1169,7 @@ def ai_panel(r):
     r.key('j', ctrlKey=True)
     p = wait(lambda: panel(r), 5)
     r.check('Ctrl+J opens it as a column at the right edge, under the top bar to the bottom, beside the inspector',
-            p and p['right'] == 6 and p['top'] == 48 and p['bottom'] == 6 and p['width'] == 360 and p['slot'] is None and p['inspector'], p)
+            p and p['right'] == 8 and p['top'] == 60 and p['bottom'] == 8 and p['width'] == 336 and p['slot'] is None and p['inspector'], p)
     r.check('beside it the library folds into its rail',
             r.s.run("return !!document.querySelector('[role=tablist][aria-label=Library][data-folded]') && !document.querySelector('[data-library-pane]')"))
     r.check('the field takes focus', wait(lambda: r.s.run('return document.activeElement?.tagName') == 'TEXTAREA', 3))
@@ -1431,22 +1431,22 @@ def ai_panel(r):
     r.check('the panel itself follows the pointer while it is dragged', r.s.run(GRIP_AT, 30, 200), panel(r))
     r.shot('dock-preview')
     r.s.run("window.dispatchEvent(new PointerEvent('pointerup', {clientX: 30, clientY: 200, pointerId: 1}))")
-    r.check('dropped there, it docks as a column at the left edge', wait(lambda: panel(r)['left'] == 6 and panel(r)['width'] == 360, 3), panel(r))
+    r.check('dropped there, it docks as a column at the left edge', wait(lambda: panel(r)['left'] == 8 and panel(r)['width'] == 336, 3), panel(r))
     r.s.run("document.querySelector('[role=separator][aria-label=\"Resize AI panel\"]').focus()")
     r.key('ArrowRight')
-    r.check('the gap beside it resizes it from the keyboard', wait(lambda: panel(r)['width'] == 384, 3), panel(r))
+    r.check('the gap beside it resizes it from the keyboard', wait(lambda: panel(r)['width'] == 360, 3), panel(r))
     r.shot('docked-left')
     r.s.run('window.__oldPage = true; location.reload()')
     # Nuzky starts on the home screen; the panel is in the editor behind it.
     wait(lambda: r.s.run("const c = window.__nuzky; if (window.__oldPage || !c?.store.getState().snap) return false; "
                          "c.store.setState({view: 'editor'}); return true", retries=3), 30)
-    r.check('after a restart it opens where it was, as wide as it was', wait(lambda: (panel(r) or {}).get('left') == 6 and panel(r)['width'] == 384, 10), panel(r))
+    r.check('after a restart it opens where it was, as wide as it was', wait(lambda: (panel(r) or {}).get('left') == 8 and panel(r)['width'] == 360, 10), panel(r))
     inspector = r.s.run("const b = document.querySelector('aside[aria-label=Inspector]').getBoundingClientRect(); return [b.left + b.width / 2, b.top + b.height / 2]")
     r.s.run(DRAG, inspector[0], inspector[1], True)
-    # As wide as the inspector, which with the column gone from the left edge takes 22 % of the window again.
+    # As wide as the inspector, which with the column gone from the left edge is 324 px again.
     r.check("dropped on the inspector it shares the inspector's column at its width, running down beside the timeline, showing the conversation",
-            wait(lambda: panel(r)['slot'] == 'inspector' and not panel(r)['inspector'] and panel(r)['width'] == round(panel(r)['windowWidth'] * 0.22)
-                 and panel(r)['bottom'] == 6, 3), panel(r))
+            wait(lambda: panel(r)['slot'] == 'inspector' and not panel(r)['inspector'] and panel(r)['width'] == 324
+                 and panel(r)['bottom'] == 8, 3), panel(r))
     r.shot('in-inspector-place')
     switch = "[role=tablist][aria-label=Column]"
     r.s.run(f"document.querySelector('{switch} [data-tab=inspector]').click()")
@@ -1502,14 +1502,14 @@ def ai_panel(r):
     # The smallest window has no room for a column beside the editor: it shares the inspector's column.
     r.s.run("document.querySelector('aside[aria-label=AI] button[aria-label=\"Move panel\"]').dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true}))")
     wait(lambda: click(r, 'Dock right') is not None, 3)
-    r.check('docked right again from the menu', wait(lambda: panel(r)['right'] == 6 and panel(r)['inspector'], 3), panel(r))
+    r.check('docked right again from the menu', wait(lambda: panel(r)['right'] == 8 and panel(r)['inspector'], 3), panel(r))
     webdriver('POST', r.s.path + '/window/rect', {'width': 1024, 'height': 640})
     small = wait(lambda: panel(r)['windowWidth'] <= 1030, 5)
     r.check("in a 1024 x 640 window it shares the inspector's column, and goes back once there is room",
             small and wait(lambda: panel(r)['slot'] == 'inspector', 3), panel(r))
     r.shot('small-window')
     webdriver('POST', r.s.path + '/window/rect', {'width': 1440, 'height': 900})
-    r.check('back in a wide window it is a column at the right edge again', wait(lambda: panel(r)['right'] == 6 and panel(r)['inspector'], 5), panel(r))
+    r.check('back in a wide window it is a column at the right edge again', wait(lambda: panel(r)['right'] == 8 and panel(r)['inspector'], 5), panel(r))
 
 
 LINKS = """const p = [...document.querySelectorAll('aside[aria-label=AI] p')].find((p) => p.textContent.startsWith('Na náhledu'));
