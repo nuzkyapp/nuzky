@@ -186,9 +186,10 @@ export function ExportDone({ result, title, cover, recap, onBack, onKeepEditing 
     </Pressable>
   );
 
-  const card = box && fit(done?.aspect ?? result.aspect, Math.min(box.width - 40, 358), Math.min(box.height - 4, 398));
+  const below = sideways ? Math.max(insets.bottom, 16) : 0;
+  const card = box && fit(done?.aspect ?? result.aspect, Math.min(box.width - 40, 358), Math.min(box.height - 4 - below, 398));
   const hero = (
-    <View style={styles.hero} onLayout={(e) => setBox(e.nativeEvent.layout)}>
+    <View style={[styles.hero, { paddingBottom: below }]} onLayout={(e) => setBox(e.nativeEvent.layout)}>
       {card && done && tab === 'cover' && (
         <View style={[styles.card, card]}>
           <Image resizeMode="cover" source={{ uri: `file://${done.path}` }} style={styles.cardInside} />
