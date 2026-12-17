@@ -729,6 +729,10 @@ export type CurrentCut = {
 export type CutEdge = {
   assetId: string,
   sourceUs: number,
+  /**
+   * The clip that played it beside the cut, which tells copies of one take apart.
+   */
+  clipId?: string | null,
 };
 
 /**
@@ -2141,6 +2145,11 @@ export type SpeechCut = {
    * Every track it cut, also the ones it took nothing from, which open again when it comes back.
    */
   tracks: Array<CutTrack>,
+  /**
+   * The tracks it left in place, such as music, which stay so when it comes back; tracks made since open as
+   * tracks that follow the picture do.
+   */
+  kept?: Array<string>,
 };
 
 /**

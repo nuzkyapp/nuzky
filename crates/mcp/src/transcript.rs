@@ -459,7 +459,12 @@ pub fn derive(project: &Project, store: &TranscriptStore) -> Result<Derived> {
     // A cut may have taken every clip of a file; the words it took still read struck through.
     let cut = cut_assets(project);
     for asset in project.assets.iter().filter(|a| heard.contains(&a.id) || cut.contains(&a.id)) {
-        match store.get(asset)? {
+        // Media only a cut holds just names the words it took; a file gone from the disk leaves them out.
+        let record = match store.get(asset) {
+            Err(_) if !heard.contains(&asset.id) => None,
+            record => record?,
+        };
+        match record {
             Some(record) => {
                 if heard.contains(&asset.id) {
                     languages.insert(asset.id.clone(), record.language);

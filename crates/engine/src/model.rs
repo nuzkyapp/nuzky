@@ -79,6 +79,10 @@ pub enum CutKind {
 pub struct CutEdge {
     pub asset_id: String,
     pub source_us: i64,
+    /// The clip that played it beside the cut, which tells copies of one take apart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub clip_id: Option<String>,
 }
 
 /// What a transcript cut took out of one track.
@@ -119,6 +123,10 @@ pub struct SpeechCut {
     pub after: Option<CutEdge>,
     /// Every track it cut, also the ones it took nothing from, which open again when it comes back.
     pub tracks: Vec<CutTrack>,
+    /// The tracks it left in place, such as music, which stay so when it comes back; tracks made since open as
+    /// tracks that follow the picture do.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kept: Vec<String>,
 }
 
 /// The most cuts a project keeps; past it, the oldest go.

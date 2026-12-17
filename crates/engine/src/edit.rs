@@ -1698,10 +1698,12 @@ impl Project {
         );
         if file.kind != AssetKind::Image {
             let frame = self.frame_duration_us().ceil();
+            let kept = self.speech_cuts.iter().flat_map(|c| &c.tracks).flat_map(|t| &t.track.clips);
             let needed = self
                 .tracks
                 .iter()
                 .flat_map(|t| &t.clips)
+                .chain(kept)
                 .filter_map(|c| match &c.content {
                     ClipContent::Media { asset_id, source_in_us, speed, .. } if *asset_id == file.id => {
                         Some(if c.is_freeze() {
@@ -2783,7 +2785,9 @@ impl Project {
                 let k = self.canvas.unit() / before;
                 if k != 1.0 {
                     let canvas = self.canvas.clone();
-                    for clip in self.tracks.iter_mut().flat_map(|t| &mut t.clips) {
+                    // What transcript cuts keep comes back at the new size too.
+                    let kept = self.speech_cuts.iter_mut().flat_map(|c| &mut c.tracks).flat_map(|t| &mut t.track.clips);
+                    for clip in self.tracks.iter_mut().flat_map(|t| &mut t.clips).chain(kept) {
                         match &mut clip.content {
                             ClipContent::Text { style, .. } => style.scale_pixels(k),
                             ClipContent::Shape { kind, style, .. } => {

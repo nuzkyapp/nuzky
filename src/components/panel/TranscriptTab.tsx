@@ -222,7 +222,7 @@ export function TranscriptTab() {
 
   // Fetching takes a moment; showing nothing until then keeps the intro from flashing.
   if (!view && !error) return null;
-  if (!view || view.words.length === 0)
+  if (!view || (view.words.length === 0 && view.cuts.length === 0))
     return (
       <div className="flex min-h-0 flex-1 flex-col">
         <div className="flex flex-col gap-3.5 overflow-y-auto p-3.5">
