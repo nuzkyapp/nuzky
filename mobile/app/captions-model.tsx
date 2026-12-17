@@ -1,5 +1,5 @@
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { Check } from 'lucide-react-native';
+import { Check, ChevronLeft } from 'lucide-react-native';
 import { useEffect } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -8,7 +8,7 @@ import { DownloadProgress, DownloadStopped, useSpeechDownload } from '../src/com
 import { SPEECH_CHOICES, choiceBytes, chooseSpeech, downloadSpeech, missingBytes, refreshModels, useModels } from '../src/models';
 import { useOnline, useSettings } from '../src/settings';
 import { color, font } from '../src/theme';
-import { BackLink, Button, Group, Row, ScreenTitle, megabytes } from '../src/ui';
+import { Button, GlassButton, Group, NavBar, Row, megabytes } from '../src/ui';
 
 export default function CaptionsModel() {
   const insets = useSafeAreaInsets();
@@ -25,11 +25,13 @@ export default function CaptionsModel() {
   }, []);
 
   return (
-    <View style={styles.screen}>
-      <ScrollView contentContainerStyle={[styles.content, { paddingTop: insets.top + 8, paddingBottom: insets.bottom + 120 }]}>
-        <BackLink label={from ?? 'Settings'} onPress={() => router.back()} />
-        <ScreenTitle>Captions model</ScreenTitle>
-        <Group title="Model" dividers={false}>
+    <View style={[styles.screen, { paddingTop: insets.top }]}>
+      <NavBar
+        left={<GlassButton Icon={ChevronLeft} label={`Back to ${from ?? 'Settings'}`} onPress={() => router.back()} />}
+        title="Captions model"
+      />
+      <ScrollView contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 120 }]}>
+        <Group title="Model">
           {SPEECH_CHOICES.map((choice) => {
             const model = speech?.models.find((m) => m.id === choice.id);
             const on = choice.id === speechModel;
@@ -85,8 +87,8 @@ export default function CaptionsModel() {
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: color.bg },
-  content: { paddingHorizontal: 16, gap: 20 },
-  choice: { minHeight: 56, flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, paddingVertical: 8 },
+  content: { paddingTop: 8, paddingHorizontal: 16, gap: 20 },
+  choice: { minHeight: 60, flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 16, paddingVertical: 8 },
   radio: {
     width: 22,
     height: 22,
@@ -98,10 +100,10 @@ const styles = StyleSheet.create({
   },
   radioOn: { borderColor: color.accent },
   choiceText: { flex: 1, gap: 2 },
-  choiceLabel: { color: color.fg, fontFamily: font.semibold, fontSize: 15 },
+  choiceLabel: { color: color.fg, fontFamily: font.medium, fontSize: 15 },
   choiceDetail: { color: color.muted, fontFamily: font.regular, fontSize: 12 },
-  size: { color: color.muted, fontFamily: font.regular, fontSize: 13 },
-  download: { backgroundColor: color.panel, borderRadius: 14, padding: 14, gap: 12 },
+  size: { color: color.muted, fontFamily: font.regular, fontSize: 13, fontVariant: ['tabular-nums'] },
+  download: { backgroundColor: color.panel, borderRadius: 20, padding: 16, gap: 12 },
   downloadHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   downloadTitle: { color: color.fg, fontFamily: font.semibold, fontSize: 15 },
 });

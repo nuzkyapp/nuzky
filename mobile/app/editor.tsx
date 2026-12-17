@@ -34,8 +34,8 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { continueInBackground } from '../modules/nuzky-engine';
 import { AI_EDITING, EditorWidth, useLock } from '../src/editor/state';
 import { Notice } from '../src/components/Notice';
-import { ExportDone, saveToPhotos, type Exported, type Target } from '../src/editor/ExportDone';
-import { ExportSheet, RESOLUTIONS, format } from '../src/editor/ExportSheet';
+import { ExportDone, exportFacts, saveToPhotos, type Exported } from '../src/editor/ExportDone';
+import { ExportSheet, format, outputSize } from '../src/editor/ExportSheet';
 import { FullScreen } from '../src/editor/FullScreen';
 import { AiPanel, RunPill, useAiPanelHeight } from '../src/editor/panels/Ai';
 import { useCaptionsAfterDownload } from '../src/editor/panels/Captions';
@@ -121,7 +121,6 @@ export default function Editor() {
   const [saving, setSaving] = useState(false);
   const [side, setSide] = useState(settings.exportResolution);
   const [fps, setFps] = useState(30);
-  const [postTo, setPostTo] = useState<Target | undefined>();
   const [exported, setExported] = useState<Exported | null>(null);
   const [extras, setExtras] = useState<{ cover: ThumbnailFormat | null; recap: boolean }>({ cover: null, recap: false });
   const [stopped, setStopped] = useState<'failed' | 'space' | 'photos' | null>(null);
@@ -213,10 +212,9 @@ export default function Editor() {
   const dockBottom = liquidGlass ? Math.max(insets.bottom - 8, 12) : 0;
   const video = fitted(box, project.canvas.width / project.canvas.height);
 
-  async function startExport(post?: Target) {
+  async function startExport() {
     setSaving(true);
     setStopped(null);
-    setPostTo(post);
     try {
       const dir = exportsDir();
       if (!dir.exists) dir.create({ intermediates: true });
@@ -240,14 +238,8 @@ export default function Editor() {
     const { width, height } = project!.canvas;
     setExtras(await call<typeof extras>('exportExtras').catch(() => ({ cover: null, recap: false })));
     setExporting(false);
-    const label = RESOLUTIONS.find((r) => r.side === side)?.label ?? `${side}p`;
-    setExported({
-      path,
-      photo,
-      post: postTo,
-      meta: `${label} · ${fps} fps · ${time(durationUs)} · ${Math.round(bytes / 1_048_576)} MB`,
-      aspect: width / height,
-    });
+    const [w, h] = outputSize(project!, side);
+    setExported({ path, photo, meta: exportFacts(w, h, durationUs, fps, bytes), aspect: width / height, durationUs });
   }
 
   const closeExported = (files: string[]) => {
@@ -593,10 +585,9 @@ export default function Editor() {
           fps={fps}
           job={saving && !exportJob?.done ? { id: '', kind: 'export', phase: 'Starting', ...exportJob } : exportJob}
           saving={saving && !!exportJob?.done}
-          bottom={liquidGlass ? 24 : insets.bottom + 16}
           onSide={setSide}
           onFps={setFps}
-          onExport={startExport}
+          onExport={() => startExport()}
           onCancel={() => exportJob && call('cancel', { id: exportJob.id })}
           onClose={() => setExporting(false)}
         />
@@ -604,15 +595,14 @@ export default function Editor() {
       {exported && (
         <ExportDone
           result={exported}
+          title={project.name}
           cover={extras.cover}
           recap={extras.recap}
-          top={insets.top}
-          bottom={insets.bottom}
-          onKeepEditing={closeExported}
-          onDone={(files) => {
+          onBack={(files) => {
             closeExported(files);
-            leave();
+            setExporting(true);
           }}
+          onKeepEditing={closeExported}
         />
       )}
       <PhotosNotice />
