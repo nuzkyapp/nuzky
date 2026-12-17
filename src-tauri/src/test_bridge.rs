@@ -240,7 +240,9 @@ fn handle(app: &tauri::AppHandle, method: &str, path: &str, body: &Value) -> Res
             let window = app.get_webview_window(label).with_context(|| format!("no window {label}"))?;
             // A window just opened runs scripts in its blank first page, which its own page then replaces with their answers.
             let deadline = Instant::now() + Duration::from_secs(60);
-            while evaluate(&window, "location.href !== 'about:blank' && document.readyState === 'complete'", deadline)? != "true" {
+            while evaluate(&window, "location.href !== 'about:blank' && document.readyState === 'complete'", deadline)?
+                != "true"
+            {
                 ensure!(Instant::now() < deadline, "the {label} window did not load its page");
                 std::thread::sleep(Duration::from_millis(50));
             }
