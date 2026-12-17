@@ -124,9 +124,9 @@ def launcher_actions(r):
     open_launcher(r)
     search(r, 'split')
     groups = r.s.run(GROUPS) or []
-    edits = [g for g in ('Selected clip', 'Timeline') if g in groups]
+    edits = [groups.index(g) for g in ('Selected clip', 'Timeline') if g in groups]
     r.check('"split" lists the Split edit before the Split transition',
-            bool(edits) and ('Add' not in groups or groups.index(edits[0]) < groups.index('Add')), groups)
+            bool(edits) and ('Add' not in groups or min(edits) < groups.index('Add')), groups)
     press('Escape')
 
     # Export with a swapped pair of letters opens the Export dialog.

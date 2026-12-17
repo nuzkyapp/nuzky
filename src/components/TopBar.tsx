@@ -21,7 +21,7 @@ import { QualityChip } from "./QualityChip";
 import { useWindowButtons } from "../lib/window";
 import { useKeyLabels } from "../lib/keys";
 import { openSettings } from "../lib/settings";
-import { GAP, RAIL, TOP_CAPSULE, TOP_ICON } from "../lib/layout";
+import { TOP_CAPSULE, TOP_ICON } from "../lib/layout";
 
 function SaveStatus() {
   const saveState = useEditor((s) => s.saveState);
@@ -365,7 +365,7 @@ export function TopBar() {
     // The middle column centres the name on the window; the side columns are equal until one side needs more room, and
     // only then does the name move away from it.
     <header data-tauri-drag-region="deep" className="grid h-[60px] shrink-0 grid-cols-[1fr_minmax(0,auto)_1fr] items-center gap-x-5 px-2">
-      <div className="flex items-center gap-1.5" style={{ paddingLeft: buttonsInBar ? RAIL + GAP : undefined }}>
+      <div className={`flex items-center gap-1.5 ${buttonsInBar ? "pl-[84px]" : ""}`}>
         <ProjectsButton />
         <div className="flex items-center gap-1">
           <FeedbackButton />
