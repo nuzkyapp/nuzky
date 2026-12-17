@@ -15,6 +15,7 @@ RATE, PER_SECOND = 48_000, 50
 PITCH, RANGE_DB = 3, 42
 BUCKET = RATE // PER_SECOND
 HEADER_W = 142
+CLIP_INSET = 1.5
 # The first screen (about 20 s of sound) decodes in a few milliseconds, and the timeline asks again every 250 ms
 # while what it shows is still being decoded. 1 s leaves room for a slow machine; the whole hour takes 1.5 to 3 s.
 FIRST_WAVEFORM_S = 1.0
@@ -177,8 +178,7 @@ def visible_bars(r, clip_id):
 
 def check_against_reference(r, name, seen, clip, start_s):
     zoom = r.s.run('return window.__nuzky.store.getState().zoom')
-    # The clip's width as ClipView gives it to the waveform, not its laid-out box, which rounds.
-    seen = dict(seen, width=max(2, clip['durationUs'] / 1e6 * zoom - 2))
+    seen = dict(seen, width=max(2, clip['durationUs'] / 1e6 * zoom - 2 * CLIP_INSET))
     seconds = int(seen['lane'] / zoom) + 4
     peaks_from, peaks = reference(start_s, seconds)
     wrong, worst = compare(seen, clip, peaks_from, peaks)
