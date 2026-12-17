@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { Check, ChevronDown, RectangleHorizontal } from "lucide-react";
+import { Check, ChevronDown } from "lucide-react";
 import { chose } from "../../lib/exit";
 import { FORMATS, canvasSize, formatLabel, sameRatio } from "../../lib/presets";
 import { useFollow } from "../../lib/follow";
@@ -107,20 +107,19 @@ export function RatioMenu() {
         data-ratio
         aria-haspopup="menu"
         aria-expanded={open}
+        aria-label={`Ratio: ${formatLabel(canvas.width, canvas.height)}`}
         title={locked ? AI_EDITING : "Canvas ratio"}
         disabled={locked}
         onClick={() => setOpen(!open)}
-        className={`flex h-8 items-center gap-1.5 rounded-full px-3 text-[12px] font-medium transition-colors duration-[120ms] ease-out disabled:cursor-not-allowed disabled:opacity-40 ${
-          open ? "bg-white/[.14] text-fg" : "text-fg enabled:hover:bg-white/[.08]"
+        className={`flex h-9 items-center gap-[3px] rounded-full pr-[7px] pl-2.5 text-[13px] font-medium text-fg transition-colors duration-[120ms] ease-out disabled:cursor-not-allowed disabled:opacity-40 @max-[460px]:pr-2.5 ${
+          open ? "bg-white/[.14]" : "enabled:hover:bg-white/[.08]"
         }`}
       >
-        <RectangleHorizontal size={14} className="text-muted @max-[640px]:hidden" />
-        <span className="@max-[640px]:hidden">Ratio</span>
-        <span className="tabular font-normal whitespace-nowrap text-muted">{formatLabel(canvas.width, canvas.height)}</span>
-        <ChevronDown size={13} className="text-muted" />
+        <span className="tabular max-w-[88px] truncate">{formatLabel(canvas.width, canvas.height)}</span>
+        <ChevronDown size={14} className="shrink-0 text-muted @max-[460px]:hidden" />
       </button>
       {open && (
-        <div data-exit role="menu" aria-label="Canvas ratio" onKeyDown={onMenuKey} className="overlay menu-in absolute bottom-11 right-0 z-50 w-[19rem] origin-bottom-right rounded-xl p-1">
+        <div data-exit role="menu" aria-label="Canvas ratio" onKeyDown={onMenuKey} className="overlay menu-in absolute bottom-[48px] right-0 z-50 w-[19rem] origin-bottom-right rounded-xl p-1">
           {FORMATS.map((f) => {
             const on = sameRatio(f, canvas);
             const size = canvasSize(f, short);

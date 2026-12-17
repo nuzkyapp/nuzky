@@ -37,10 +37,10 @@ def set_ai(r, on):
         time.sleep(0.5)
 
 
-TRANSPORT = """const bar = [...document.querySelectorAll('section[aria-label=Preview] .bar')].find((b) => b.querySelector('button[aria-label^=Play], button[aria-label^=Pause]'));
+TRANSPORT = """const bar = document.querySelector('section[aria-label=Preview] [data-transport]');
 if (!bar) return null;
 const b = bar.getBoundingClientRect(), play = bar.querySelector('button[aria-label^=Play], button[aria-label^=Pause]').getBoundingClientRect();
-const time = bar.querySelector('.tabular');
+const time = bar.querySelector('.timecode');
 const sides = [...bar.children].filter((c) => !c.contains(bar.querySelector('button[aria-label^=Play], button[aria-label^=Pause]')));
 return {offset: Math.round(Math.abs((b.left + b.right) / 2 - (play.left + play.right) / 2)),
         time: time ? time.textContent : null, timeWhole: time ? time.scrollWidth <= time.clientWidth + 1 && time.getBoundingClientRect().left >= b.left : false,
@@ -51,6 +51,31 @@ def transport_ok(r, tag):
     t = r.s.run(TRANSPORT)
     r.check(f'{tag}: Play sits in the middle of the transport and the current time shows whole',
             t and t['offset'] <= 2 and t['timeWhole'] and not t['overflow'] and ':' in (t['time'] or ''), t)
+
+
+def loop_and_speed_keys(r, tag):
+    st = 'window.__nuzky.store.getState()'
+    pill = lambda: r.s.run("return document.querySelector('[data-speed]').textContent")
+    looping = lambda: r.s.run("return document.querySelector('[data-loop]').getAttribute('aria-pressed')") == 'true'
+    r.s.run('document.activeElement?.blur()')
+    r.key('>')
+    r.check(f'{tag}: > plays the preview one speed faster', wait(lambda: pill() == '1.5×', 3), pill())
+    r.key('<')
+    r.check(f'{tag}: < plays it one speed slower again', wait(lambda: pill() == '1×', 3), pill())
+    r.key('L', shiftKey=True)
+    r.check(f'{tag}: Shift+L turns Loop on', wait(looping, 3))
+    end = r.s.run(f'return {st}.snap.project.tracks.flatMap((t) => t.clips).reduce((e, c) => Math.max(e, c.startUs + c.durationUs), 0)')
+    r.s.run(f'{st}.seek(arguments[0])', end - 600000)
+    time.sleep(0.3)
+    r.s.run(f'{st}.togglePlay()')
+    wrapped = wait(lambda: r.s.run(f'const s = {st}; return s.playing && s.timeUs < 1500000'), 8)
+    r.check(f'{tag}: with Loop on, playing past the end goes on from the start', wrapped, r.s.run(f'const s = {st}; return [s.playing, s.timeUs]'))
+    r.shot(f'{tag}-loop')
+    r.s.run(f'if ({st}.playing) {st}.togglePlay()')
+    r.key('L', shiftKey=True)
+    r.check(f'{tag}: Shift+L turns Loop off again', wait(lambda: not looping(), 3))
+    r.s.run(f'{st}.seek(1500000)')
+    time.sleep(0.3)
 
 
 def step(r, name, fn):
@@ -81,9 +106,17 @@ def screens(r):
         r.s.run(f'{st}.select([]); {st}.seek(1500000)')
         step(r, f'{tag}-editor', lambda: time.sleep(0.8))
         transport_ok(r, f'{tag} editor')
+        if width == 1440:
+            loop_and_speed_keys(r, tag)
         if text:
             step(r, f'{tag}-title', lambda: (r.s.run(f'{st}.select([arguments[0]])', text), time.sleep(0.8)))
         step(r, f'{tag}-video-clip', lambda: (r.s.run(f'{st}.select([arguments[0]])', main[0]['id']), time.sleep(0.8)))
+        step(r, f'{tag}-speed-menu', lambda: (r.s.run("document.querySelector('[data-speed]').dispatchEvent(new MouseEvent('click', {bubbles: true, detail: 1}))"), time.sleep(0.8)))
+        r.check(f'{tag}: the speed menu lists 0.25× to 2× with Normal at 1×, Slower and Faster',
+                r.s.run("const m = document.querySelector('[role=menu][aria-label=\"Playback speed\"]'); return m && m.textContent")
+                == 'Playback speed0.25×0.5×1×Normal1.5×2×Slower⇧<Faster⇧>', r.s.run("return document.querySelector('[role=menu]')?.textContent"))
+        r.key('Escape')
+        time.sleep(0.3)
         r.s.run(f'{st}.select([])')
         step(r, f'{tag}-ai', lambda: set_ai(r, True))
         transport_ok(r, f'{tag} AI docked')

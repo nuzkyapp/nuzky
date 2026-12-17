@@ -174,7 +174,7 @@ export function ExportCapsule({ home = false }: { home?: boolean }) {
           keyboard.current = ev.detail === 0;
           useEditor.setState({ exportPopover: !open });
         }}
-        className="flex h-8 items-center gap-1.5 rounded-full bg-accent/[.16] px-3.5 text-[13px] font-semibold text-fg shadow-[inset_0_0_0_1px_rgb(41_151_255/.45)] transition-colors duration-[120ms] ease-out hover:bg-accent/[.22]"
+        className="flex h-[34px] items-center gap-1.5 rounded-full bg-accent/[.16] px-3.5 text-[13px] font-semibold text-fg shadow-[inset_0_0_0_1px_rgb(41_151_255/.45)] transition-colors duration-[120ms] ease-out hover:bg-accent/[.22]"
       >
         {job ? <Loader2 size={15} className="shrink-0 animate-spin text-accent" /> : <CheckCircle2 size={15} className="shrink-0 text-ok" />}
         <span className="tabular whitespace-nowrap" role="status">
@@ -197,7 +197,7 @@ export function ExportCapsule({ home = false }: { home?: boolean }) {
           aria-label="Export"
           tabIndex={-1}
           onKeyDown={(ev) => ev.stopPropagation()}
-          className="overlay overlay-solid menu-in outline-none absolute right-0 top-10 z-50 flex w-[25rem] origin-top-right flex-col rounded-xl"
+          className="overlay overlay-solid menu-in outline-none absolute right-0 top-[42px] z-50 flex w-[25rem] origin-top-right flex-col rounded-xl"
         >
           {running.map((j) => (
             <Running key={j.id} job={j} now={now} />

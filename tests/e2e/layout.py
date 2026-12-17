@@ -184,7 +184,7 @@ def layout(r):
         small = sizes(r)
         r.check('in the smallest window the library goes down to its narrowest and the preview keeps at least 340 px',
                 small['preview'] >= 340 and small['library'] == 280, small)
-        r.check('the timeline leaves 300 px above it for the preview', small['timeline'] == 640 - 48 - 300 - 12, small)
+        r.check('the timeline leaves 300 px above it for the preview', small['timeline'] == 640 - 60 - 300 - 12, small)
         tabs = r.s.run("return [...document.querySelectorAll('[role=tablist][aria-label=Library] [role=tab]')].map((t) => { const s = t.querySelector('span');"
                        " const b = t.getBoundingClientRect(), l = s.getBoundingClientRect(), list = t.parentElement.getBoundingClientRect();"
                        " return {height: Math.round(b.height), inside: b.bottom <= list.bottom + 1, whole: l.left >= list.left && l.right <= list.right}; })")

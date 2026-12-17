@@ -199,7 +199,7 @@ export function UpdateButton() {
   if (!latest) return null;
   if (install?.stage === "downloading" || install?.stage === "installing")
     return (
-      <span data-update-progress className={`bar flex h-8 shrink-0 items-center gap-1.5 rounded-full pr-1 text-[12px] font-medium text-fg ${compact ? "pl-2.5" : "pl-3"}`} role="status">
+      <span data-update-progress className={`bar flex h-[34px] shrink-0 items-center gap-1.5 rounded-full pr-1 text-[12px] font-medium text-fg ${compact ? "pl-2.5" : "pl-3"}`} role="status">
         <Loader2 size={14} className="shrink-0 animate-spin text-accent" />
         {install.stage === "downloading" ? (
           <>
@@ -221,7 +221,7 @@ export function UpdateButton() {
         data-update-waiting
         role="status"
         title={`Nuzky ${latest} is ready. ${waitFor(blocked)}.`}
-        className={`bar flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-full text-[12px] font-medium text-muted ${compact ? "w-8" : "px-3.5"}`}
+        className={`bar flex h-[34px] shrink-0 items-center justify-center gap-1.5 rounded-full text-[12px] font-medium text-muted ${compact ? "w-[34px]" : "px-3.5"}`}
       >
         <RotateCw size={14} className="shrink-0" />
         <span className={compact ? "sr-only" : ""}>{waitFor(blocked)}</span>
@@ -230,12 +230,12 @@ export function UpdateButton() {
   if (install)
     return compact ? (
       <div className="bar flex rounded-full">
-        <IconButton round data-update-button label={`Restart to update to Nuzky ${latest}`} onClick={() => void restartToUpdate()}>
+        <IconButton round data-update-button label={`Restart to update to Nuzky ${latest}`} onClick={() => void restartToUpdate()} className="h-[34px] w-[34px]">
           <RotateCw size={16} className="text-accent" />
         </IconButton>
       </div>
     ) : (
-      <Button variant="bar" pill data-update-button title={`Restart to update to Nuzky ${latest}`} onClick={() => void restartToUpdate()} className="text-[12px]">
+      <Button variant="bar" pill data-update-button title={`Restart to update to Nuzky ${latest}`} onClick={() => void restartToUpdate()} className="h-[34px] text-[12px]">
         <RotateCw size={14} className="text-accent" /> Restart to update
       </Button>
     );
@@ -249,7 +249,7 @@ export function UpdateButton() {
         aria-expanded={!!menu}
         aria-label={`Update available: Nuzky ${latest}`}
         title={`Nuzky ${latest} is available. You have ${version}.`}
-        className={`shrink-0 text-[12px] ${compact ? "px-3" : ""}`}
+        className={`h-[34px] shrink-0 text-[12px] ${compact ? "px-3" : ""}`}
         onClick={(e) => {
           const r = e.currentTarget.getBoundingClientRect();
           setMenu({ at: { x: r.left, y: r.bottom + 6 }, keyboard: e.detail === 0, back: e.currentTarget });
