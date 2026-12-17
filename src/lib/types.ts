@@ -986,6 +986,7 @@ export type EditCmd = {
   muted?: boolean | null,
   hidden?: boolean | null,
   keepInPlace?: boolean | null,
+  locked?: boolean | null,
 } | {
   "type": "linkTracks",
   linked: boolean,
@@ -2808,6 +2809,7 @@ export type Track = {
    * made for audio files, off for everything else, including sound detached from a video.
    */
   keepInPlace: boolean,
+  locked?: boolean,
   clips: Array<Clip>,
   /**
    * A captions track holding the speech captions translated into this language, an ISO 639-1 code such as

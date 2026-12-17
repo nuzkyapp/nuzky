@@ -206,7 +206,7 @@ export const ClipView = memo(function ClipView({
         backgroundSize: "auto 100%",
         backgroundRepeat: "repeat-x",
       }}
-      aria-label={`${label}, ${formatDuration(durationUs)}${missing ? ", file missing" : ""}`}
+      aria-label={`${label}, ${formatDuration(durationUs)}${missing ? ", file missing" : ""}${track.locked ? ", locked" : ""}`}
     >
       {strip && c.type === "media" && <FilmstripTiles strip={strip} timing={{ ...c, sourceInUs }} durationUs={durationUs} zoom={zoom} width={width} height={innerH} visible={local} />}
       {sound && asset && c.type === "media" && (

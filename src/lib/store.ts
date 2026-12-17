@@ -522,6 +522,7 @@ export const useEditor = create<EditorState>((set, get) => ({
     // A late reply from the project open before must not switch the editor back to it.
     if (previous && previous.sessionEpoch !== snap.sessionEpoch && !opened) return;
     const ids = new Set(allClips(snap.project).map((c) => c.id));
+    const fixed = lockedClips(snap.project);
     const kept = keepSelection ? get().selection.filter((id) => ids.has(id)) : [];
     const { cut, snap: prev } = get();
     // Opening loads a durable project. Only a new revision waits for a saved event.
@@ -539,7 +540,7 @@ export const useEditor = create<EditorState>((set, get) => ({
     for (const job of Object.values(get().jobs)) if (stops(job) && job.status === "running") stopping.add(job.id);
     set({
       snap,
-      selection: snap.select.length > 0 ? snap.select : kept,
+      selection: (snap.select.length > 0 ? snap.select : kept).filter((id) => !fixed.has(id)),
       cut: snap.select.length === 0 && keepSelection && cut && mainCuts(snap.project).some((c) => c.clipId === cut) ? cut : null,
       saveState: switched ? "saved" : changed ? "saving" : get().saveState,
       timeUs: Math.min(get().timeUs, projectDuration(snap.project)),
@@ -578,7 +579,11 @@ export const useEditor = create<EditorState>((set, get) => ({
     if (!aiLocked()) await enqueue(async (epoch) => (get().snap?.canRedo ? api.redo(epoch) : null));
   },
 
-  select: (ids) => set({ selection: ids, cut: null }),
+  select: (ids) => {
+    const project = get().snap?.project;
+    const fixed = project ? lockedClips(project) : null;
+    set({ selection: fixed?.size ? ids.filter((id) => !fixed.has(id)) : ids, cut: null });
+  },
 
   selectCut: (clipId) => set({ cut: clipId, selection: [] }),
 
@@ -720,6 +725,11 @@ function perProject<T>(derive: (project: Project) => T): (project: Project) => T
 }
 
 export const allClips: (project: Project) => Clip[] = perProject((project) => project.tracks.flatMap((t) => t.clips));
+
+export const lockedClips: (project: Project) => Set<string> = perProject((project) => new Set(project.tracks.flatMap((t) => (t.locked ? t.clips.map((c) => c.id) : []))));
+
+const lockedMain = (project: Project) => project.tracks.find((t) => t.id === MAIN_TRACK && t.locked);
+
 /** The pictures a graphic's scene shows in its image nodes, in both of its layouts. */
 export function sceneImages(scene: unknown): string[] {
   const found: string[] = [];
@@ -1005,12 +1015,15 @@ export function canSplitClip(clip: Clip, timeUs: number, fps: number) {
 export function splitTargets(project: Project, selection: string[], timeUs: number): Clip[] {
   const touched = allClips(project).filter((c) => selection.includes(c.id) && timeUs >= c.startUs && timeUs <= c.startUs + c.durationUs);
   const under = (c: Clip) => canSplitClip(c, timeUs, project.canvas.fps);
-  return (touched.length > 0 ? touched : mainClips(project)).filter(under);
+  return (touched.length > 0 ? touched : lockedMain(project) ? [] : mainClips(project)).filter(under);
 }
 
 /** Why `S`, `Q` and `W` have no clip to act on, as what to do next; null when they have one. */
 export function splitBlocker(project: Project, selection: string[], timeUs: number): string | null {
   if (splitTargets(project, selection, timeUs).length > 0) return null;
+  const main = lockedMain(project);
+  const touched = allClips(project).some((c) => selection.includes(c.id) && timeUs >= c.startUs && timeUs <= c.startUs + c.durationUs);
+  if (main && !touched && main.clips.some((c) => canSplitClip(c, timeUs, project.canvas.fps))) return `unlock the ${main.name || "Video"} track`;
   const candidates = [...allClips(project).filter((c) => selection.includes(c.id)), ...mainClips(project)];
   const atEdge = candidates.some((c) => timeUs >= c.startUs && timeUs <= c.startUs + c.durationUs);
   return atEdge ? "move the playhead at least a frame away from the clip's edge" : "move the playhead over a clip";
@@ -1051,7 +1064,9 @@ function freezeTarget(project: Project, selection: string[], timeUs: number): Cl
 
 /** Why Freeze has no frame of `clip` (by default the one under the playhead) to hold, as what to do next; null when it has one. */
 export function freezeBlocker(project: Project, selection: string[], timeUs: number, clip = freezeTarget(project, selection, timeUs)): string | null {
-  if (!clip || clip.content.type !== "media" || findClip(project, clip.id)?.track.kind !== "video") return "move the playhead over a video clip to freeze its frame";
+  const track = clip && findClip(project, clip.id)?.track;
+  if (!clip || clip.content.type !== "media" || track?.kind !== "video") return "move the playhead over a video clip to freeze its frame";
+  if (track.locked) return `unlock the ${track.name || "Video"} track to freeze its frame`;
   const { assetId } = clip.content;
   if (isFreeze(clip)) return "this clip is already a freeze frame";
   if (project.assets.find((a) => a.id === assetId)?.kind !== "video") return "an image is already still; move the playhead over a video clip";

@@ -1,5 +1,5 @@
 import { memo, type ReactNode } from "react";
-import { AudioLines, Captions, Eye, EyeOff, Film, Shapes, SlidersHorizontal, Type, Volume2, VolumeX } from "lucide-react";
+import { AudioLines, Captions, Eye, EyeOff, Film, Lock, LockOpen, Shapes, SlidersHorizontal, Type, Volume2, VolumeX } from "lucide-react";
 import { languageName } from "../../lib/speech";
 import { MAIN_TRACK, isCaptionTrack, pictureAssets, useEditor } from "../../lib/store";
 import { CoverTile } from "../cover/CoverTile";
@@ -24,7 +24,7 @@ function TrackToggle({ off, label, onIcon, offIcon, onClick, locked }: { off: bo
 }
 
 /**
- * Kind icon, name, and the hide and mute toggles of a track, pinned left while the lanes scroll.
+ * Kind icon, name, and the lock, hide and mute toggles of a track, pinned left while the lanes scroll.
  * It fills its whole row, gap included, and sits above the playhead (z 45), so the header column
  * stays unbroken and nothing scrolled under it shows through.
  */
@@ -44,7 +44,6 @@ export const TrackHeader = memo(function TrackHeader({ track, width, locked }: {
   const tone =
     track.kind === "audio" ? "bg-clip-audio" : track.kind === "text" ? (isCaptionTrack(track) ? "bg-clip-captions" : "bg-clip-title") : adjusting ? "bg-clip-adjustment" : shaped ? "bg-clip-shape" : pictures ? "bg-clip-image" : "bg-clip-video";
   return (
-    // 22 px toggles and the 24 px tile leave the name about 50 px, enough for "Captions" and "Overlay".
     <div className="sticky left-0 z-[47] flex shrink-0 items-center gap-0.5 border-r border-white/[.07] bg-panel pl-2 pr-1" style={{ width }}>
       {/* The main track starts with the Cover tile, where CapCut has it; the toggles keep their columns. */}
       {track.id === MAIN_TRACK ? (
@@ -58,8 +57,8 @@ export const TrackHeader = memo(function TrackHeader({ track, width, locked }: {
           <button
             type="button"
             data-track-tile={track.id}
-            aria-label={`Select all on ${name}`}
-            title={`Select all on ${name}`}
+            aria-label={track.locked ? `Select all on ${name}: unlock the track first` : `Select all on ${name}`}
+            title={track.locked ? `Select all on ${name}: unlock the track first` : `Select all on ${name}`}
             onClick={() => select(track.clips.map((c) => c.id))}
             className={`mr-1.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-[7px] text-fg shadow-[inset_0_1px_0_rgb(255_255_255/.18)] transition-[filter] duration-[120ms] ease-out hover:brightness-125 ${tone}`}
           >
@@ -68,7 +67,14 @@ export const TrackHeader = memo(function TrackHeader({ track, width, locked }: {
           <span className="min-w-0 flex-1 truncate text-[12px] font-medium text-fg">{name}</span>
         </>
       )}
-      {/* Fixed columns: eye, then speaker; a spacer keeps the column when a toggle does not apply. */}
+      <TrackToggle
+        off={!!track.locked}
+        label={track.locked ? `Unlock ${name}` : `Lock ${name}`}
+        onIcon={<LockOpen size={14} />}
+        offIcon={<Lock size={14} />}
+        onClick={() => edit({ type: "updateTrack", trackId: track.id, locked: !track.locked })}
+        locked={locked}
+      />
       {track.kind !== "audio" ? (
         <TrackToggle
           off={track.hidden}
