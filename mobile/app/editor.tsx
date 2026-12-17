@@ -561,7 +561,7 @@ export default function Editor() {
             ) : (
               <View style={[styles.playbackRow, compactPreview && styles.playbackRowCompact]}>
                 <Glass radius={18}>
-                  <View style={styles.pill} accessible accessibilityLabel="Time">
+                  <View style={styles.pill}>
                     <Text style={type.timecode}>
                       <Timecode />
                     </Text>
