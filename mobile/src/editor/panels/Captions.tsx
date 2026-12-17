@@ -1,7 +1,7 @@
 import { Image } from 'expo-image';
 import { useRouter } from 'expo-router';
 import { ChevronRight, Type } from 'lucide-react-native';
-import { useEffect, useEffectEvent, useState, type ReactNode } from 'react';
+import { useEffect, useEffectEvent, useState } from 'react';
 import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 import { create } from 'zustand';
 
@@ -10,7 +10,7 @@ import { DownloadProgress, useSpeechDownload } from '../../components/SpeechDown
 import { call, edit, latestJob, message, startJob, useEngine } from '../../engine';
 import { choiceLabel, downloadSpeech, refreshModels, useModels } from '../../models';
 import { useOnline, useSettings } from '../../settings';
-import { color, font } from '../../theme';
+import { color, font, liquidGlass } from '../../theme';
 import type { Clip, Project, Track } from '../../types';
 import { Button, Progress, megabytes } from '../../ui';
 import { Chip, ChipRow, LockNote, PanelFrame, PanelHead, PanelTabs, SideRow, SliderRow } from '../parts';
@@ -65,6 +65,7 @@ const HIGHLIGHTS = ['#ffffff', '#ffd60a', '#30d158', '#ff6482', '#64d2ff'];
 
 const SAMPLE = 'the takeoff';
 const TILE_GAP = 8;
+const PANEL_PAD = 14;
 const NEAR = 120;
 
 function ordered(presets: CaptionPreset[]) {
@@ -297,11 +298,7 @@ export function CaptionsTool({ project }: { project: Project }) {
           <>
             <StyleTiles project={project} captionY={captionY} presets={presets} current={current} onPick={pick} />
             {track && style && <Highlight value={style.highlight ?? null} onPick={(c) => restyle({ highlight: c })} />}
-            {!track && (
-              <View style={styles.options}>
-                <Option label="Recognition" value={modelValue} onPress={chooseModel} last />
-              </View>
-            )}
+            {!track && <Option label="Recognition" value={modelValue} onPress={chooseModel} />}
             {!track && <ChipRow label="Words" items={PER_CAPTION} current={perCaption} onPick={setPerCaption} />}
           </>
         )}
@@ -407,9 +404,9 @@ function StyleTiles({
   const tiles = presets ? ordered(presets) : [];
   const samples = useSamples(tiles.length ? tiles.map(({ preset }) => [SAMPLE, preset.style]) : null, 42, 1);
   const frame = useFrame(project);
-  const tile = Math.floor((width - 24 - 2 * 14 - 3 * TILE_GAP) / 4);
+  const tile = (width - (liquidGlass ? 24 : 0) - 2 * PANEL_PAD - 3 * TILE_GAP) / 4;
   return (
-    <SideRow inset={14}>
+    <SideRow inset={PANEL_PAD} fade>
       {(reveal) =>
         tiles.map(({ preset, label }, i) => {
           const on = preset.name === current;
@@ -509,37 +506,15 @@ function Highlight({ value, onPick }: { value: string | null; onPick: (color: st
   );
 }
 
-function Option({
-  label,
-  value,
-  onPress,
-  children,
-  last,
-}: {
-  label: string;
-  value?: string;
-  onPress?: () => void;
-  children?: ReactNode;
-  last?: boolean;
-}) {
-  const body = (
-    <View style={[styles.option, !last && styles.optionLine]}>
+function Option({ label, value, onPress }: { label: string; value: string; onPress: () => void }) {
+  return (
+    <Pressable accessibilityRole="button" accessibilityLabel={`${label}, ${value}`} onPress={onPress} style={styles.option}>
       <Text style={styles.optionLabel}>{label}</Text>
-      {children}
-      {value !== undefined && (
-        <View style={styles.value}>
-          <Text style={styles.valueLabel}>{value}</Text>
-          <ChevronRight size={14} color={color.muted} />
-        </View>
-      )}
-    </View>
-  );
-  return onPress ? (
-    <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={onPress}>
-      {body}
+      <View style={styles.value}>
+        <Text style={styles.valueLabel}>{value}</Text>
+        <ChevronRight size={14} color={color.muted} />
+      </View>
     </Pressable>
-  ) : (
-    body
   );
 }
 
@@ -620,12 +595,10 @@ const styles = StyleSheet.create({
   ringOn: { borderColor: '#ffffff' },
   dot: { width: 22, height: 22, borderRadius: 11 },
   dotOn: { width: 18, height: 18, borderRadius: 9 },
-  options: { backgroundColor: color.well, borderRadius: 12 },
-  option: { height: 44, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  optionLine: { borderBottomWidth: 1, borderBottomColor: '#ffffff0d' },
-  optionLabel: { color: color.fg, fontFamily: font.regular, fontSize: 13 },
+  option: { height: 44, paddingHorizontal: 2, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  optionLabel: { color: color.fg, fontFamily: font.regular, fontSize: 14 },
   value: { flexDirection: 'row', alignItems: 'center', gap: 4 },
-  valueLabel: { color: color.muted, fontFamily: font.regular, fontSize: 13 },
+  valueLabel: { color: color.muted, fontFamily: font.regular, fontSize: 14 },
   running: { flexDirection: 'row', alignItems: 'center', gap: 10, height: 44 },
   phase: { color: color.muted, fontFamily: font.regular, fontSize: 13 },
   error: { color: color.danger, fontFamily: font.regular, fontSize: 12 },
