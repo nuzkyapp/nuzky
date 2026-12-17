@@ -80,7 +80,7 @@ export function CoverExport({ close, onFacts }: { close: () => void; onFacts: (f
 
   return (
     <>
-      <div className="flex min-h-0 flex-col gap-3.5 overflow-y-auto border-t border-white/[.07] p-5">
+      <div className="flex min-h-0 flex-col gap-3.5 overflow-y-scroll border-t border-white/[.07] py-5 pr-2.5 pl-5">
         <div className={FORM}>
           {cover && <ExportFileRows file={file} ext={kind} onEnter={() => void start()} />}
           <span className={EXPORT_LABEL}>Format</span>
