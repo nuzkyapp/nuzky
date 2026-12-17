@@ -47,11 +47,11 @@ def view(r, level):
     return json.loads(answer['value']) if answer.get('ok') else None
 
 
-def move(r, key, level, shown):
-    """A real key on the focused slider, then the buttons once they show that step."""
+def move(r, key, level, over):
+    """A real key on the focused slider, then the buttons once they show that step's pause length and cuts."""
     r.s.run(f'{SLIDER}.focus()')
     press(key)
-    return wait(lambda: (s := r.s.run(SHOWN))['level'] == level and s['rough'] != shown['rough'] and s, 5) or r.s.run(SHOWN)
+    return wait(lambda: (s := r.s.run(SHOWN))['level'] == level and s['over'] == over and ' s' in (s['rough'] or '') and s, 5) or r.s.run(SHOWN)
 
 
 @flow('cut-level', 'One slider from Natural to Aggressive starts from the style, shows live in the buttons what the cuts '
@@ -74,12 +74,12 @@ def cut_level(r):
             styled['level'] == 4 and 'Set from your style' in (styled['title'] or '') and styled['over'] == 'Pauses over 0.3 s', styled)
     r.shot('from-style')
 
-    natural = move(r, 'Home', 1, styled)
+    natural = move(r, 'Home', 1, 'Pauses over 0.8 s')
     r.check('Natural shows longer pauses and a shorter cut in both buttons at once',
             natural['level'] == 1 and natural['over'] == 'Pauses over 0.8 s' and seconds(natural['rough']) < seconds(styled['rough']),
             {'style': styled, 'natural': natural})
     r.shot('natural')
-    aggressive = move(r, 'End', 5, natural)
+    aggressive = move(r, 'End', 5, 'Pauses over 0.2 s')
     r.check('Aggressive cuts more pauses and more time than Natural',
             aggressive['over'] == 'Pauses over 0.2 s' and seconds(aggressive['rough']) > seconds(natural['rough'])
             and seconds(aggressive['pauses']) > seconds(natural['pauses']), {'natural': natural, 'aggressive': aggressive})
@@ -122,7 +122,7 @@ def cut_level(r):
     finally:
         bridge.close()
 
-    before = move(r, 'End', 5, r.s.run(SHOWN))
+    before = move(r, 'End', 5, 'Pauses over 0.2 s')
     clips = lambda: len(r.state()['tracks'][0]['clips'])
     shown_clips = clips()
     r.s.run(f'{SLIDER}.focus()')

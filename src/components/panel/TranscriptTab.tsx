@@ -238,8 +238,8 @@ export function TranscriptTab() {
 
   const removeAll = () => view && removePauses(view, null, [], describe(pauses));
   const retakes = view ? retakeParts(view, pauses.length) : null;
-  const rough = view && view.roughCuts > 0 ? view : null;
-  const removeAllRetakes = () => rough && removeRetakes(rough, (removedUs) => `${retakes ?? count(rough.roughCuts, "cut")} (${formatDuration(removedUs)})`);
+  const rough = view && view.roughCutUs > 0 ? view : null;
+  const removeAllRetakes = () => rough && removeRetakes(rough, (removedUs) => `${retakes ?? "pauses"} (${formatDuration(removedUs)})`);
   const deleteRange = async (lo: number, hi: number) => {
     if (!view) return false;
     const picked = tokens.slice(lo, hi + 1);
@@ -349,7 +349,7 @@ export function TranscriptTab() {
             <span className="inline-flex items-center gap-1.5">
               <Scissors size={15} /> Remove retakes and pauses
             </span>{" "}
-            {rough && !retakesBlocker && <span className="tabular font-normal opacity-80">{`${count(rough.roughCuts, "cut")} · ${formatDuration(rough.roughCutUs)}`}</span>}
+            {rough && !retakesBlocker && <span className="tabular font-normal opacity-80">{[count(rough.roughCuts, "cut"), formatDuration(rough.roughCutUs)].filter(Boolean).join(" · ")}</span>}
           </Button>
         )}
         <CutsRow cuts={view.cuts} />
