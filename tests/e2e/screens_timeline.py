@@ -39,7 +39,7 @@ def mockups(r, main):
         r.s.run(f"{ST}.setZoom(105); {ST}.select([]); {ST}.seek(6000000)")
         time.sleep(0.5)
         r.s.run(LEFT)
-        step(r, f'{tag}-mockup-clip-selected', lambda: (r.s.run(f'{ST}.select([arguments[0]]); document.activeElement?.blur()', main[1]['id']), time.sleep(0.5), r.s.run(LEFT), time.sleep(0.4)))
+        step(r, f'{tag}-mockup-clip-selected', lambda: (r.s.run(f'{ST}.select([arguments[0]]); document.activeElement?.blur()', main[0]['id']), time.sleep(0.5), r.s.run(LEFT), time.sleep(0.4)))
         r.check(f'{tag}: the toolbar parts', True, r.s.run(PARTS))
         step(r, f'{tag}-mockup-title-selected', lambda: (r.s.run(f'{ST}.select([arguments[0]]); document.activeElement?.blur()', title), time.sleep(0.5), r.s.run(LEFT), time.sleep(0.4)))
         r.s.run(f'{ST}.select([])')
