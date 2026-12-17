@@ -512,11 +512,13 @@ pub struct CutView {
 
 /// The cuts that can come back, in timeline order; one whose surroundings were cut away or moved is left out.
 pub fn cut_views(project: &Project, derived: &Derived) -> Vec<CutView> {
+    let places = project.speech_cut_places();
     let mut views: Vec<CutView> = project
         .speech_cuts
         .iter()
-        .filter_map(|cut| {
-            let at_us = project.locate_speech_cut(cut)?;
+        .zip(places)
+        .filter_map(|(cut, at_us)| {
+            let at_us = at_us?;
             let mut said: Vec<(&str, i64, &str)> = Vec::new();
             for (_, clip) in cut_clips(cut).filter(|(track, clip)| is_heard(project, track, clip)) {
                 let ClipContent::Media { asset_id, .. } = &clip.content else { continue };
