@@ -22,6 +22,7 @@ import {
   choose,
   followProject,
   aiReady,
+  isClaude,
   loadModels,
   loadStatus,
   providerName,
@@ -32,6 +33,7 @@ import {
   type ChatItem,
   type Step,
 } from '../../ai';
+import { ChatGptMark, ClaudeMark } from '../../components/AiMarks';
 import { message, useEngine } from '../../engine';
 import { Glass } from '../../Glass';
 import { useOnline, useSettings } from '../../settings';
@@ -168,6 +170,9 @@ export function AiPanel({ about = 'project', onClose, header }: { about?: AiAbou
               hitSlop={8}
               onPress={() => router.push('/ai-picker')}
               style={[styles.picker, !online && styles.dim]}>
+              <View style={[styles.agentMark, { backgroundColor: isClaude(model) ? '#d97757' : '#10a37f' }]}>
+                {isClaude(model) ? <ClaudeMark size={14} /> : <ChatGptMark size={15} />}
+              </View>
               <Text style={styles.pickerLabel}>{providerName(model)}</Text>
               <ChevronDown size={16} color={color.muted} />
             </Pressable>
@@ -524,6 +529,7 @@ const styles = StyleSheet.create({
   grabber: { width: 36, height: 5, borderRadius: 3, backgroundColor: '#ffffff40' },
   head: { flexDirection: 'row', alignItems: 'center', minHeight: 30, paddingLeft: 20, paddingRight: 16 },
   picker: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  agentMark: { width: 24, height: 24, borderRadius: 7, alignItems: 'center', justifyContent: 'center', marginRight: 4 },
   pickerLabel: { color: color.fg, fontFamily: font.semibold, fontSize: 17 },
   offline: {
     flexDirection: 'row',

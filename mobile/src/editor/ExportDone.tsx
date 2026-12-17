@@ -2,7 +2,7 @@ import { useEvent } from 'expo';
 import { Directory, File, Paths } from 'expo-file-system';
 import { Asset, requestPermissionsAsync } from 'expo-media-library/next';
 import { useVideoPlayer, VideoView } from 'expo-video';
-import { ChevronLeft, CircleCheck, Play, Scissors, Share as ShareIcon } from 'lucide-react-native';
+import { ChevronLeft, CircleCheck, Folder, Play, Scissors, Share as ShareIcon } from 'lucide-react-native';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   ActivityIndicator,
@@ -244,8 +244,8 @@ export function ExportDone({ result, title, cover, recap, onBack, onKeepEditing 
       <View style={styles.targets}>
         {target('tiktok', 'TikTok', BRAND.tiktok, <BrandIcon name="tiktok" />, (f) => post('tiktok', f).catch(() => {}))}
         {target('instagram', 'Instagram', BRAND.instagram, <BrandIcon name="instagram" />, (f) => post('instagram', f).catch(() => {}))}
-        {target('shorts', 'YouTube Shorts', BRAND.youtube, <BrandIcon name="youtube" />, (f) => post('shorts', f).catch(() => {}))}
-        {target('files', 'Save to Files', color.raised, <BrandIcon name="folder" />, toFiles)}
+        {target('shorts', 'YouTube Shorts', BRAND.youtube, <BrandIcon name="youtubeShorts" />, (f) => post('shorts', f).catch(() => {}))}
+        {target('files', 'Save to Files', color.raised, <Folder size={28} color="#fff" strokeWidth={1.75} />, toFiles)}
       </View>
       <Button label="Back to editing" kind="raised" Icon={Scissors} onPress={() => onKeepEditing(files.current)} />
     </View>
