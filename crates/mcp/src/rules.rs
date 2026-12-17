@@ -97,6 +97,8 @@ pub(crate) const TOOLS: &[Rules] = &[
     rules("cut_to_beats", When(|args| args["dry_run"] == true), true, false, true),
     // Leaves clips that already move alone, so the same call again changes nothing.
     rules("apply_motion", Never, false, true, false),
+    // A dry run only reads the recording's pointer; applying replaces the clip's keyframes, the same ones again.
+    rules("zoom_on_clicks", When(|args| args["dry_run"] == true), true, true, false),
     // Only reads the stored words and times the chapters on the timeline.
     rules("get_chapters", Always, false, true, false),
     // Replaces the chapters of the project.
@@ -215,7 +217,8 @@ mod tests {
                 "reframe",
                 "follow_object",
                 "resolve_recovery",
-                "run_plugin"
+                "run_plugin",
+                "zoom_on_clicks"
             ])
         );
         assert_eq!(
@@ -249,7 +252,8 @@ mod tests {
                 "quiet_point",
                 "audio_spectrum",
                 "describe_clip",
-                "track_object"
+                "track_object",
+                "zoom_on_clicks"
             ])
         );
         assert_eq!(

@@ -1,5 +1,5 @@
 //! Reframe: the canvas in a new shape, with the picture of each video and image clip placed to keep the
-//! speaker's face in it. The face is looked for twice a second in the clip as recorded; the picture holds still
+//! speaker's face in it, or in a screen recording the pointer. The face is looked for twice a second in the clip as recorded; the picture holds still
 //! while the face stays near where it was put and catches up on a smooth curve once it leaves. The result is
 //! plain keyframes, so a cut jumps to the next clip's framing and everything stays editable.
 use std::path::Path;
@@ -11,8 +11,10 @@ use nuzky_engine::{
     edit::EditCmd,
     layout::{self, base, covering, fitted},
     model::{Asset, AssetKind, Background, Canvas, Clip, ClipContent, Crop, Ease, Keyframe, Transform},
+    pointer::Pointer,
 };
 
+use crate::clicks;
 use crate::frame::Frame;
 use crate::models;
 use crate::nets::Yunet;
@@ -24,14 +26,14 @@ const MAX_LOOKS: usize = 1_200;
 /// Long side of a look; YuNet finds faces down to about 10 px there.
 const LOOK_SIDE: u32 = 512;
 /// How far the face may move, as a share of the canvas across and down, before the picture follows it.
-const DEAD_ZONE: [f32; 2] = [0.08, 0.06];
+pub(crate) const DEAD_ZONE: [f32; 2] = [0.08, 0.06];
 /// How long the picture takes to catch up with the face.
 const PAN_US: i64 = 600_000;
 
 /// What a reframe changes, as one edit: the canvas, and the transform and keyframes of each clip.
 pub struct Reframe {
     pub commands: Vec<EditCmd>,
-    /// Clips placed to follow a face.
+    /// Clips placed to follow a face, or a screen recording's pointer.
     pub followed: Vec<String>,
     /// Clips without a face anywhere, centred.
     pub centred: Vec<String>,
@@ -67,9 +69,12 @@ pub fn reframe(
     let total: i64 = clips.iter().map(|(clip, _)| clip.duration_us).sum();
     let every = LOOK_EVERY_US.max(total / MAX_LOOKS as i64);
     let solos: Vec<_> = clips.iter().map(|(clip, asset)| solo(project, clip, asset, LOOK_SIDE)).collect();
+    // A screen recording follows the pointer it kept, not a face.
+    let pointers: Vec<Option<Pointer>> = clips.iter().map(|(_, asset)| Pointer::of(asset)).collect();
     let looks: Vec<(usize, i64)> = clips
         .iter()
         .enumerate()
+        .filter(|(i, _)| pointers[*i].is_none())
         .flat_map(|(i, (clip, asset))| times(clip, asset, every).into_iter().map(move |u| (i, u)))
         .collect();
     let found = in_parallel(
@@ -103,7 +108,11 @@ pub fn reframe(
         centred: Vec::new(),
     };
     for (i, (clip, asset)) in clips.iter().enumerate() {
-        let base = base(clip);
+        // A recording's zooms on clicks are keyframes around its framing, which its transform keeps.
+        let base = match (&pointers[i], &clip.content) {
+            (Some(_), ClipContent::Media { transform, .. }) => *transform,
+            _ => base(clip),
+        };
         let placement = Placement::new(&project.canvas, &canvas, asset, &base);
         // Only the faces the clip's crop leaves can be followed.
         let [left, top, right, bottom] = placement.visible;
@@ -114,6 +123,15 @@ pub fn reframe(
             .filter(|((c, _), _)| *c == i)
             .map(|((_, u), f)| (*u, f.iter().filter(shown).copied().collect()))
             .unzip();
+        if let Some(pointer) = &pointers[i] {
+            // A screen recording fills the frame, follows the pointer and zooms in on its clicks.
+            let [x, y] = placement.centred();
+            let framed = Transform { x, y, scale: placement.scale, rotation: 0.0, ..base };
+            let plan = clicks::plan_for(&canvas, clip, asset, pointer, &framed, None, None)?;
+            out.commands.extend(plan.commands);
+            out.followed.push(clip.id.clone());
+            continue;
+        }
         let track = smooth(&follow(&faces));
         let positions: Vec<[f32; 2]> = match &track {
             Some(track) => track.iter().map(|&face| placement.position(face, placement.aim)).collect(),
@@ -124,7 +142,7 @@ pub fn reframe(
         out.commands.push(update(&clip.id, at(positions[0])));
         out.commands.push(EditCmd::SetKeyframes {
             clip_id: clip.id.clone(),
-            keyframes: keys(&times, &positions)
+            keyframes: keys(&times, &positions, DEAD_ZONE)
                 .into_iter()
                 .map(|(t_us, p)| Keyframe { t_us, transform: at(p), ease: Ease::Smooth })
                 .collect(),
@@ -280,15 +298,15 @@ pub(crate) fn smooth(track: &[Option<[f32; 2]>]) -> Option<Vec<[f32; 2]>> {
     )
 }
 
-/// Keyframes, in clip time, that hold the picture while the face stays within the dead zone around where it was
-/// put and move it on one smooth curve once it leaves: over `PAN_US` up to the look that found it gone, and on to
-/// the last look of those that find it still going. None when it never moves.
-pub(crate) fn keys(times: &[i64], positions: &[[f32; 2]]) -> Vec<(i64, [f32; 2])> {
+/// Keyframes, in clip time, that hold the picture while the face stays within `dead_zone` around where it was put
+/// and move it on one smooth curve once it leaves: over `PAN_US` up to the look that found it gone, and on to the
+/// last look of those that find it still going. None when it never moves.
+pub(crate) fn keys(times: &[i64], positions: &[[f32; 2]], dead_zone: [f32; 2]) -> Vec<(i64, [f32; 2])> {
     let mut held = positions[0];
     let mut keys: Vec<(i64, [f32; 2])> = Vec::new();
     let mut previous = None;
     for (&t, &at) in times.iter().zip(positions) {
-        if (at[0] - held[0]).abs() > DEAD_ZONE[0] || (at[1] - held[1]).abs() > DEAD_ZONE[1] {
+        if (at[0] - held[0]).abs() > dead_zone[0] || (at[1] - held[1]).abs() > dead_zone[1] {
             if keys.last().is_some_and(|k| Some(k.0) == previous) {
                 // It went on since the last look: the same move goes on to here, instead of stopping on the way.
                 keys.pop();
@@ -408,17 +426,20 @@ mod tests {
         let smoothed = smooth(&track).unwrap();
         assert!(smoothed[..6].iter().all(|p| (p[0] - 0.33).abs() < 0.03), "{smoothed:?}");
         let positions: Vec<[f32; 2]> = smoothed.iter().map(|p| [0.5 - p[0], 0.0]).collect();
-        let keys = keys(&times, &positions);
+        let keys = keys(&times, &positions, DEAD_ZONE);
         // One move, from where it held to the new place, arriving with the look that saw the face gone.
         assert_eq!(keys.len(), 2, "{keys:?}");
         assert_eq!(keys[1].0 - keys[0].0, PAN_US);
         assert!((keys[0].1[0] - positions[0][0]).abs() < 1e-6 && (keys[1].1[0] - (0.5 - 0.66)).abs() < 0.02);
         // Without any face nothing is followed; a still face never moves.
         assert!(smooth(&[None, None]).is_none());
-        assert!(super::keys(&times[..3], &[[0.1, 0.0]; 3]).is_empty());
+        assert!(super::keys(&times[..3], &[[0.1, 0.0]; 3], DEAD_ZONE).is_empty());
         // A face that keeps going is followed in one move, not one that stops at every look.
         let walking = [[0.0, 0.0], [0.0, 0.0], [0.1, 0.0], [0.2, 0.0], [0.3, 0.0], [0.3, 0.0]];
-        assert_eq!(super::keys(&times[..6], &walking), [(times[2] - PAN_US, [0.0, 0.0]), (times[4], [0.3, 0.0])]);
+        assert_eq!(
+            super::keys(&times[..6], &walking, DEAD_ZONE),
+            [(times[2] - PAN_US, [0.0, 0.0]), (times[4], [0.3, 0.0])]
+        );
     }
 
     /// The interview filmed wide, her face crossing from a third to two thirds of the way at 5 s, cut at 7 s

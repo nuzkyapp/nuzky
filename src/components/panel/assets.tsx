@@ -1,6 +1,7 @@
 import { open } from "@tauri-apps/plugin-dialog";
 import { AudioLines, Film, Image as ImageIcon, Plus, X } from "lucide-react";
 import { api, errorText } from "../../lib/api";
+import { zoomPlaced } from "../../lib/clicks";
 import { followPointer } from "../../lib/drag";
 import { runAutomatically } from "../../lib/plugins";
 import { MAIN_TRACK, aiLocked, allClips, currentEpoch, findClip, sceneImages, soundStartUs, undoAction, useEditor } from "../../lib/store";
@@ -64,13 +65,14 @@ export async function importPaths(paths: string[], place?: DropTarget | { replac
     toastImport(res);
     // Placing waits for the import; another project may have opened meanwhile.
     if (place && "replaceId" in place && place.replaceId) {
-      if (currentEpoch() === epoch && res.added[0]) await edit({ type: "replaceClip", clipId: place.replaceId, assetId: res.added[0] });
+      if (currentEpoch() === epoch && res.added[0]) zoomPlaced(await edit({ type: "replaceClip", clipId: place.replaceId, assetId: res.added[0] }));
     } else if (place && "startUs" in place && currentEpoch() === epoch) {
       let startUs = place.startUs;
       for (const id of res.added) {
         if (currentEpoch() !== epoch) break;
         const kind = useEditor.getState().snap?.project.assets.find((a) => a.id === id)?.kind;
         const snap = await edit(dropEdit(id, kind, { ...place, startUs }));
+        zoomPlaced(snap);
         const added = snap && findClip(snap.project, snap.select[0]);
         if (added) startUs = added.clip.startUs + added.clip.durationUs;
       }
@@ -223,6 +225,7 @@ export async function addAtPlayhead(assetId: string) {
   const { edit, seek, snap: before, timeUs } = useEditor.getState();
   const sound = before?.project.assets.find((a) => a.id === assetId)?.kind === "audio";
   const snap = await edit({ type: "addClip", assetId, startUs: sound ? soundStartUs() : timeUs, trackId: null });
+  zoomPlaced(snap);
   // Like CapCut, the playhead jumps past a clip added to the main track, so repeated adds append in order.
   const added = snap && findClip(snap.project, snap.select[0]);
   if (added && added.track.id === MAIN_TRACK) seek(added.clip.startUs + added.clip.durationUs);
@@ -235,9 +238,11 @@ export function addPictureInPicture(assetId: string) {
 }
 
 /** Puts a video or image over the whole picture, from the playhead, above the main track. */
-export function addOverlay(assetId: string) {
+export async function addOverlay(assetId: string) {
   const { edit, timeUs } = useEditor.getState();
-  return edit({ type: "addOverlay", assetId, startUs: Math.round(timeUs), durationUs: null });
+  const snap = await edit({ type: "addOverlay", assetId, startUs: Math.round(timeUs), durationUs: null });
+  zoomPlaced(snap);
+  return snap;
 }
 
 /** Where media dropped at a point lands: on a track at a time, over the video, or in the clip it replaces. */
@@ -298,7 +303,7 @@ export function assetDragHandler(assetId: string) {
       if (!dragging || !drag) return;
       const asset = useEditor.getState().snap?.project.assets.find((a) => a.id === assetId);
       const target = resolveDrop(ev.clientX, ev.clientY, asset ?? null);
-      if (target) useEditor.getState().edit(dropEdit(assetId, asset?.kind, target));
+      if (target) void useEditor.getState().edit(dropEdit(assetId, asset?.kind, target)).then(zoomPlaced);
     };
     // A cancelled drag drops nothing.
     followPointer({ move, up, cancel: () => useEditor.setState({ assetDrag: null }) });
