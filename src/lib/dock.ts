@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { create } from "zustand";
-import { GAP, PANE_MIN, PREVIEW_MIN, RAIL, TOP_BAR } from "./layout";
+import { GAP, MARGIN, PANE_MIN, PREVIEW_MIN, RAIL, TOP_BAR } from "./layout";
 
 /** Where the AI panel sits: a full-height column at either edge, sharing the inspector's column, or floating. */
 export type DockMode = "right" | "left" | "inspector" | "float";
@@ -8,17 +8,17 @@ export type DockMode = "right" | "left" | "inspector" | "float";
 export type Column = "ai" | "inspector";
 export type Rect = { x: number; y: number; w: number; h: number };
 
-export const DOCK_DEFAULT = 360;
+export const DOCK_DEFAULT = 336;
 export const DOCK_MIN = 300;
 const DOCK_MAX = 640;
 const FLOAT_MIN_W = 300;
 const FLOAT_MIN_H = 320;
 /**
- * The editor beside a docked panel: the rail, a 300 px inspector, the narrowest preview, and the gaps; the library opens
- * over the preview. The cover editor, reels and the voiceover keep the library's pane beside the rail, so the editor needs
- * that much more while one of them shows.
+ * The editor beside a docked panel: the window's margin, the rail, a 300 px inspector, the narrowest preview, and the gaps,
+ * the last one before the panel; the library opens over the preview. The cover editor, reels and the voiceover keep the
+ * library's pane beside the rail, so the editor needs that much more while one of them shows.
  */
-const EDITOR_MIN = RAIL + PANE_MIN.inspector + PREVIEW_MIN + 4 * GAP;
+const EDITOR_MIN = MARGIN + RAIL + PANE_MIN.inspector + PREVIEW_MIN + 3 * GAP;
 const LIBRARY_INLINE = PANE_MIN.library + GAP;
 
 type Saved = { open: boolean; mode: DockMode; width: number; float: Rect };
@@ -28,7 +28,7 @@ const KEY = "nuzky.aiPanel";
 /** Saved places from before the right column became the default say so, so the inspector's place moves to it once. */
 const PLACES = 2;
 
-const defaultFloat = (): Rect => ({ x: window.innerWidth - GAP - 380, y: TOP_BAR + GAP, w: 380, h: Math.min(600, window.innerHeight - TOP_BAR - 2 * GAP) });
+const defaultFloat = (): Rect => ({ x: window.innerWidth - MARGIN - 380, y: TOP_BAR + GAP, w: 380, h: Math.min(600, window.innerHeight - TOP_BAR - GAP - MARGIN) });
 
 function load(): Saved {
   const fallback: Saved = { open: false, mode: "right", width: DOCK_DEFAULT, float: defaultFloat() };
@@ -71,7 +71,7 @@ export function togglePanel() {
 
 /** The widest a docked column can be in this window, or null when a column does not fit at all. */
 export function dockMax(windowW: number): number | null {
-  const room = windowW - EDITOR_MIN - (useDock.getState().libraryInline ? LIBRARY_INLINE : 0) - GAP;
+  const room = windowW - EDITOR_MIN - (useDock.getState().libraryInline ? LIBRARY_INLINE : 0) - MARGIN;
   return room < DOCK_MIN ? null : Math.min(DOCK_MAX, room);
 }
 

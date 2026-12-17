@@ -5,10 +5,11 @@ export type Pane = "library" | "inspector" | "timeline";
 
 const KEYS: Record<Pane, string> = { library: "nuzky.libraryWidth", inspector: "nuzky.inspectorWidth", timeline: "nuzky.timelineHeight" };
 export const PANE_MIN: Record<Pane, number> = { library: 280, inspector: 300, timeline: 160 };
-/** The share of the window a pane takes until someone resizes it, close to CapCut's. */
-const SHARE: Record<Pane, number> = { library: 0.22, inspector: 0.22, timeline: 0.34 };
+/** The share of the window the library and the timeline take until someone resizes them, close to CapCut's. */
+const SHARE: Record<"library" | "timeline", number> = { library: 0.22, timeline: 0.38 };
+const INSPECTOR_DEFAULT = 324;
 /** The library's rail of icons at the editor's left edge, always shown. */
-export const RAIL = 60;
+export const RAIL = 58;
 /** The timeline's default height never goes under this, so a small window still shows two tracks whole. */
 const TIMELINE_DEFAULT_MIN = 200;
 /** The narrowest preview whose transport still shows the current time in full; it keeps 300 px of height. */
@@ -16,9 +17,11 @@ export const PREVIEW_MIN = 340;
 const PREVIEW_MIN_H = 300;
 export const TOP_BAR = 60;
 export const GAP = 6;
+export const MARGIN = 8;
 export const TOP_CAPSULE = "h-[34px] shadow-[inset_0_1px_0_rgb(255_255_255/.05),inset_0_0_0_1px_rgb(255_255_255/.09)] contrast-more:shadow-[inset_0_0_0_1px_rgb(255_255_255/.35)]";
 export const TRANSPORT = "bar grid h-11 w-full max-w-[744px] grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center rounded-full shadow-[inset_0_1px_0_rgb(255_255_255/.05),inset_0_0_0_1px_rgb(255_255_255/.06)] contrast-more:shadow-[inset_0_0_0_1px_rgb(255_255_255/.35)]";
-export const TRANSPORT_ICON = "h-9 w-9";
+export const TRANSPORT_FG = "not-aria-pressed:not-aria-disabled:text-fg";
+export const TRANSPORT_ICON = `h-9 w-9 ${TRANSPORT_FG}`;
 export const TOP_ICON = "h-[34px] w-[34px] text-muted! hover:text-fg! aria-disabled:hover:text-muted!";
 /** How much of the preview a library opened over it leaves in view. */
 const PREVIEW_PEEK = 80;
@@ -44,12 +47,13 @@ export function setPane(pane: Pane, size: number | null) {
  * window `h` high, and the most each may take now. When the preview would get under 340 px, the
  * inspector gives up space first, then the library; each gets its size back when there is room.
  * `folded`: the library is not beside the rail but opens over the preview, so `library` is the width
- * it opens at there and the inspector alone shares the room with the preview.
+ * it opens at there and the inspector alone shares the room with the preview. `docked`: an AI column sits beside the
+ * editor, so a gap rather than the window's margin separates them.
  */
-export function paneLayout(saved: Record<Pane, number | null>, editorW: number, h: number, folded = false) {
-  const room = editorW - RAIL - (folded ? 4 : 5) * GAP - PREVIEW_MIN;
-  const wanted = (pane: "library" | "inspector") => Math.max(PANE_MIN[pane], saved[pane] ?? Math.round(editorW * SHARE[pane]));
-  const timelineMax = Math.max(PANE_MIN.timeline, h - TOP_BAR - PREVIEW_MIN_H - 2 * GAP);
+export function paneLayout(saved: Record<Pane, number | null>, editorW: number, h: number, folded = false, docked = false) {
+  const room = editorW - RAIL - MARGIN - (docked ? GAP : MARGIN) - (folded ? 2 : 3) * GAP - PREVIEW_MIN;
+  const wanted = (pane: "library" | "inspector") => Math.max(PANE_MIN[pane], saved[pane] ?? (pane === "library" ? Math.round(editorW * SHARE.library) : INSPECTOR_DEFAULT));
+  const timelineMax = Math.max(PANE_MIN.timeline, h - TOP_BAR - PREVIEW_MIN_H - GAP - MARGIN);
   const timeline = Math.min(timelineMax, Math.max(PANE_MIN.timeline, saved.timeline ?? Math.max(TIMELINE_DEFAULT_MIN, Math.round(h * SHARE.timeline))));
   if (folded) {
     const inspector = Math.max(PANE_MIN.inspector, Math.min(wanted("inspector"), room));
