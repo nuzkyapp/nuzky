@@ -152,7 +152,7 @@ function Dialog() {
             openPalette();
           } else trapTab(e);
         }}
-        className="dialog-in relative flex h-[600px] max-h-[calc(100vh-48px)] w-[880px] max-w-[calc(100vw-48px)] overflow-hidden rounded-[14px] bg-panel text-fg shadow-[0_1px_3px_rgb(0_0_0/.4),0_24px_64px_rgb(0_0_0/.5)] outline-none after:pointer-events-none after:absolute after:inset-0 after:rounded-[14px] after:border after:border-white/[.12] [&_:focus-visible]:outline-offset-0"
+        className="dialog-in relative mb-[clamp(0px,calc(100vh-648px),40px)] flex h-[600px] max-h-[calc(100vh-48px)] w-[880px] max-w-[calc(100vw-48px)] overflow-hidden rounded-[14px] bg-panel text-fg shadow-[0_1px_3px_rgb(0_0_0/.4),0_24px_64px_rgb(0_0_0/.5)] outline-none after:pointer-events-none after:absolute after:inset-0 after:rounded-[14px] after:border after:border-white/[.12] [&_:focus-visible]:outline-offset-0"
       >
         <div className="flex w-[214px] shrink-0 flex-col border-r border-white/[.05] bg-well px-2 py-3.5">
           <div role="tablist" aria-orientation="vertical" aria-label="Settings" onKeyDown={railKeys} className="-mx-1 -my-1 flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-1 py-1">

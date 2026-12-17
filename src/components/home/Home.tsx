@@ -108,7 +108,7 @@ const byName = new Intl.Collator("en", { numeric: true, sensitivity: "base" });
 const CAPSULE =
   "flex h-[34px] items-center gap-[7px] rounded-full bg-white/[.08] text-[13px] font-medium whitespace-nowrap text-fg shadow-[inset_0_0_0_1px_rgb(255_255_255/.09)] transition-colors duration-[120ms] ease-out hover:bg-white/[.12] active:brightness-90";
 
-const GRID = "grid grid-cols-[repeat(auto-fill,minmax(240px,1fr))] gap-5 [@media(max-height:720px)]:grid-cols-[repeat(auto-fill,minmax(160px,196px))]";
+const GRID = "grid grid-cols-[repeat(auto-fill,minmax(240px,1fr))] gap-5 [@media(max-height:720px)]:grid-cols-[repeat(auto-fill,minmax(150px,196px))]";
 
 /** The AI panel works on the open project, so the projects have no AI of their own; on Your style it opens beside the style. */
 function toggleStyleChat() {
