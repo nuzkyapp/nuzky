@@ -23,7 +23,7 @@ The nineteenth alpha of Nuzky, a free, open-source video editor for your compute
 
 - **macOS 15 or newer on Apple Silicon**: the `.dmg`. Open it and drag Nuzky to Applications.
 - **Windows 10 or 11, x64**: the `-setup.exe`. The installer downloads Microsoft WebView2 if it's missing.
-- **Linux, x86_64**: the `.deb` for Ubuntu 24.04 or newer (`sudo apt install ./Nuzky_*.deb`), or the `.AppImage` for other distributions with glibc 2.39 or newer. Make the AppImage executable with `chmod +x` and run it.
+- **Linux, x86_64**: the `.deb` for Ubuntu 24.04 (`sudo apt install ./Nuzky_*.deb`), or the `.AppImage` for newer Ubuntu releases and other distributions with glibc 2.39 or newer. Make the AppImage executable with `chmod +x` and run it.
 
 ## Opening an unsigned build
 

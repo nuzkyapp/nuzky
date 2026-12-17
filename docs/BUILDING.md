@@ -309,7 +309,7 @@ The version draft carries these six files. Their names change only with the vers
 | `Nuzky_<version>_aarch64.app.tar.gz` | the notarized app the macOS updater installs |
 | `Nuzky_<version>_x64-setup.exe` | Windows x64 installer |
 | `Nuzky_<version>_amd64.AppImage` | Linux x86_64 |
-| `Nuzky_<version>_amd64.deb` | Ubuntu 24.04 or newer |
+| `Nuzky_<version>_amd64.deb` | Ubuntu 24.04; it needs that release's FFmpeg libraries, such as `libavcodec60`, which Ubuntu 26.04 doesn't have |
 | `latest.json` | the version and update packages with their signatures |
 
 GitHub shows each file's SHA-256 on the release page and provides Nuzky's own source as the tag's Source code archives. The separate source draft carries `build-info-darwin.txt`, `build-info-linux.txt` and `build-info-win32.txt`.

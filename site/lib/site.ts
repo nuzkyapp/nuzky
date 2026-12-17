@@ -78,8 +78,8 @@ export const systems: {
     name: "Linux",
     requirement: "64-bit Intel or AMD PC (x86_64) with glibc 2.39 or newer",
     files: [
-      { id: "deb", label: "Download .deb", what: "For Ubuntu 24.04 or newer", phone: "A .deb for Ubuntu 24.04 or newer" },
-      { id: "appimage", label: "Download AppImage", what: "For other distributions", phone: "An AppImage for other distributions" },
+      { id: "deb", label: "Download .deb", what: "For Ubuntu 24.04", phone: "A .deb for Ubuntu 24.04" },
+      { id: "appimage", label: "Download AppImage", what: "For newer Ubuntu and other distributions", phone: "An AppImage for newer Ubuntu and other distributions" },
     ],
   },
   {
