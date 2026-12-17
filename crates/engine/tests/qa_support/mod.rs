@@ -108,6 +108,8 @@ pub fn clip(id: &str, asset: &str, start: i64, duration: i64) -> Clip {
             mono: Default::default(),
             background: Default::default(),
             eye_contact: false,
+            flip_horizontal: false,
+            flip_vertical: false,
             log: Default::default(),
             lut: Default::default(),
             reverse: false,

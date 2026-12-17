@@ -281,6 +281,8 @@ mod tests {
             log: None,
             lut: None,
             shape_style: None,
+            flip_horizontal: None,
+            flip_vertical: None,
         })
         .unwrap();
         assert_eq!(speech_layout_key(&p), key);

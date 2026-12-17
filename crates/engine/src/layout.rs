@@ -65,7 +65,7 @@ pub fn targets<'a>(project: &'a Project, clip_ids: Option<&[String]>) -> Result<
                 let track = &project.tracks[ti];
                 !c.layer
                     && (track.id == MAIN_TRACK
-                        || (!track.hidden && pictured(c).is_some_and(|a| fills(&project.canvas, a, &base(c)))))
+                        || (!track.hidden && pictured(c).is_some_and(|a| fills(&project.canvas, a, &boxed(c)))))
             })
             .map(|&(ti, c)| original(&video, ti, c))
             .collect(),
@@ -151,6 +151,12 @@ pub fn base(clip: &Clip) -> Transform {
         ) => *transform,
         (ClipContent::Adjustment { .. }, None) => Transform::default(),
     }
+}
+
+/// `base`, with the crop where the clip's box shows it once its picture is flipped (`Crop::flipped`).
+pub fn boxed(clip: &Clip) -> Transform {
+    let t = base(clip);
+    Transform { crop: t.crop.map(|c| c.flipped(clip.flips())), ..t }
 }
 
 /// The picture's size on the canvas at scale 1, which fits it inside.

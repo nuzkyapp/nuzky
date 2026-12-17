@@ -430,6 +430,12 @@ pub enum EditCmd {
         lut: Option<Lut>,
         /// Shape clips: their size, fill, outline and corners, all at once.
         shape_style: Option<ShapeStyle>,
+        /// Video and image clips: mirror the picture left to right inside the clip's box, before its rotation, as for
+        /// a selfie whose text reads backwards; `false` shows it as recorded. The crop and the mask stay on the same
+        /// part of the picture, and keyframes leave it alone.
+        flip_horizontal: Option<bool>,
+        /// Video and image clips: mirror the picture top to bottom, as `flip_horizontal` does left to right.
+        flip_vertical: Option<bool>,
     },
     SetAnimation {
         clip_id: String,
@@ -478,7 +484,7 @@ pub enum EditCmd {
         clips: Vec<Clip>,
     },
     /// Gives clips of the source's kind its look. Text: style, font, transform, keyframes and animations, never
-    /// the text; a caption keeps its wrap width. Video and images: log profile, LUT, Adjust, effects, background, crop and shape, mask, motion
+    /// the text; a caption keeps its wrap width. Video and images: log profile, LUT, Adjust, effects, background, crop and shape, mask, flip, motion
     /// (keyframes, moving each clip from its own framing) and animations. Sound: volume, fades, Voice and
     /// ducking. Graphics: transform and keyframes, never the scene. Keyframes stretch to each clip's length, and what
     /// the source lacks the clips lose. Clips of
@@ -930,6 +936,8 @@ pub fn media(asset: &Asset, transform: Transform, shape: Option<Shape>) -> ClipC
         lut: Default::default(),
         reverse: false,
         ramp: Vec::new(),
+        flip_horizontal: false,
+        flip_vertical: false,
     }
 }
 
@@ -1899,9 +1907,20 @@ impl Project {
                     bail!("This clip has no sound to detach");
                 }
                 let mut sound = Clip::new(new_id(), clip.start_us, clip.duration_us, clip.content.clone());
-                if let ClipContent::Media { transform, adjust, shape, background, eye_contact, log, lut, .. } =
-                    &mut sound.content
+                if let ClipContent::Media {
+                    transform,
+                    adjust,
+                    shape,
+                    background,
+                    eye_contact,
+                    log,
+                    lut,
+                    flip_horizontal,
+                    flip_vertical,
+                    ..
+                } = &mut sound.content
                 {
+                    (*flip_horizontal, *flip_vertical) = (false, false);
                     *eye_contact = false;
                     *transform = Transform::default();
                     *adjust = Adjust::default();
@@ -2375,6 +2394,8 @@ impl Project {
                 log,
                 lut,
                 shape_style,
+                flip_horizontal,
+                flip_vertical,
             } => {
                 let (ti, ci) = self.find_clip(&clip_id).ok_or_else(|| anyhow!("Unknown clip"))?;
                 ensure!(
@@ -2416,6 +2437,10 @@ impl Project {
                 ensure!(
                     picture || log.is_none_or(|l| l.is_none()),
                     "Only video and image clips have colour to convert from a log profile"
+                );
+                ensure!(
+                    picture || (flip_horizontal != Some(true) && flip_vertical != Some(true)),
+                    "Only video and image clips have a picture to flip"
                 );
                 ensure!(
                     picture || adjustment || lut.as_ref().is_none_or(Lut::is_none),
@@ -2506,10 +2531,18 @@ impl Project {
                         eye_contact: ec,
                         log: lg,
                         lut: lt,
+                        flip_horizontal: fh,
+                        flip_vertical: fv,
                         ..
                     } => {
                         if let Some(x) = transform {
                             *tr = x;
+                        }
+                        if let Some(x) = flip_horizontal {
+                            *fh = x;
+                        }
+                        if let Some(x) = flip_vertical {
+                            *fv = x;
                         }
                         if let Some(x) = log {
                             *lg = x;
@@ -3328,10 +3361,31 @@ impl Project {
                     clip.keyframes = from.keyframes.iter().map(|k| Keyframe { t_us: stretch(k.t_us), ..*k }).collect();
                 }
                 (
-                    ClipContent::Media { adjust, background, shape, transform, log, lut, .. },
-                    ClipContent::Media { adjust: a, background: b, shape: sh, transform: t, log: lg, lut: lt, .. },
+                    ClipContent::Media {
+                        adjust,
+                        background,
+                        shape,
+                        transform,
+                        log,
+                        lut,
+                        flip_horizontal,
+                        flip_vertical,
+                        ..
+                    },
+                    ClipContent::Media {
+                        adjust: a,
+                        background: b,
+                        shape: sh,
+                        transform: t,
+                        log: lg,
+                        lut: lt,
+                        flip_horizontal: fh,
+                        flip_vertical: fv,
+                        ..
+                    },
                 ) if kind == TrackKind::Video => {
                     *a = *adjust;
+                    (*fh, *fv) = (*flip_horizontal, *flip_vertical);
                     (*lg, *lt) = (*log, lut.clone());
                     *b = background.clone();
                     *sh = shape.clone();
@@ -5812,6 +5866,8 @@ mod tests {
             log: None,
             lut: None,
             shape_style: None,
+            flip_horizontal: None,
+            flip_vertical: None,
         }
     }
 
@@ -5955,6 +6011,8 @@ mod tests {
             log: None,
             lut: None,
             shape_style: None,
+            flip_horizontal: None,
+            flip_vertical: None,
         })
         .unwrap();
         assert_eq!(main_layout(&p), vec![(0, 2500)]);
@@ -6113,6 +6171,8 @@ mod tests {
             log: None,
             lut: None,
             shape_style: None,
+            flip_horizontal: None,
+            flip_vertical: None,
         };
         assert!(e.apply(slower, None).is_err());
         assert_eq!(e.project, before);
@@ -6153,6 +6213,8 @@ mod tests {
             log: None,
             lut: None,
             shape_style: None,
+            flip_horizontal: None,
+            flip_vertical: None,
         })
         .unwrap();
         p.apply(EditCmd::TrimClip { clip_id: id, start_us: 0, duration_us: 33_334, source_in_us: Some(4_966_666) })
@@ -6332,6 +6394,8 @@ mod tests {
                     log: None,
                     lut: None,
                     shape_style: None,
+                    flip_horizontal: None,
+                    flip_vertical: None,
                 },
                 "split_left" => EditCmd::SplitClip { clip_id, at_us: 5_500_000 },
                 "split_right" => EditCmd::SplitClip { clip_id, at_us: 9_500_000 },
@@ -7504,5 +7568,47 @@ mod tests {
         let ClipContent::Text { text, style: s, .. } = &p.tracks[ti].clips[ci].content else { panic!() };
         assert_eq!((text.as_str(), s), ("small", &style(120.0)));
         assert!(p.apply(EditCmd::PasteAttributes { source: copied(&p, &big), clip_ids: vec![music] }).is_err());
+    }
+
+    /// A flip belongs to the picture: only videos and images take it, a split, a duplicate and Paste attributes carry it,
+    /// and the sound that Detach audio takes off has none.
+    #[test]
+    fn a_flip_is_set_on_pictures_and_travels_with_their_look() {
+        let mut p = project();
+        let add = |p: &mut Project, cmd| p.apply(cmd).unwrap().select[0].clone();
+        let take = add(&mut p, EditCmd::AddClip { asset_id: "a".into(), start_us: None, track_id: None });
+        let other = add(&mut p, EditCmd::AddClip { asset_id: "b".into(), start_us: None, track_id: None });
+        let music = add(&mut p, EditCmd::AddClip { asset_id: "m".into(), start_us: Some(0), track_id: None });
+        let style: TextStyle =
+            serde_json::from_value(serde_json::json!({"fontSize": 60.0, "color": "#ffffff"})).unwrap();
+        let title = add(&mut p, EditCmd::AddText { start_us: 0, text: "Hi".into(), style });
+        let flip = |id: &str, axis: &str, on: bool| -> EditCmd {
+            serde_json::from_value(serde_json::json!({"type": "updateClip", "clipId": id, axis: on})).unwrap()
+        };
+        let flips = |p: &Project, id: &str| p.find_clip(id).map(|(ti, ci)| p.tracks[ti].clips[ci].flips()).unwrap();
+
+        p.apply(flip(&take, "flipHorizontal", true)).unwrap();
+        p.apply(flip(&take, "flipVertical", true)).unwrap();
+        assert_eq!(flips(&p, &take), [true, true]);
+        p.apply(flip(&take, "flipVertical", false)).unwrap();
+        assert_eq!(flips(&p, &take), [true, false]);
+        for id in [&title, &music] {
+            assert!(p.apply(flip(id, "flipHorizontal", true)).is_err(), "{id} has no picture to flip");
+            p.apply(flip(id, "flipHorizontal", false)).unwrap();
+        }
+
+        p.apply(EditCmd::SplitClip { clip_id: take.clone(), at_us: 2_000_000 }).unwrap();
+        assert!(p.tracks[0].clips[..2].iter().all(|c| c.flips() == [true, false]), "both halves stay flipped");
+        p.apply(EditCmd::PasteAttributes { source: copied(&p, &take), clip_ids: vec![other.clone()] }).unwrap();
+        assert_eq!(flips(&p, &other), [true, false]);
+        let sound = add(&mut p, EditCmd::DetachAudio { clip_id: take.clone() });
+        assert_eq!((flips(&p, &sound), flips(&p, &take)), ([false, false], [true, false]));
+
+        let mut saved = serde_json::to_value(&p.tracks[0].clips[0]).unwrap();
+        assert_eq!(saved["content"]["flipHorizontal"], true);
+        assert!(saved["content"].get("flipVertical").is_none(), "an unflipped axis is left out of the file");
+        saved["content"].as_object_mut().unwrap().remove("flipHorizontal");
+        let old: Clip = serde_json::from_value(saved).unwrap();
+        assert_eq!(old.flips(), [false, false], "a clip saved before flips opens as recorded");
     }
 }

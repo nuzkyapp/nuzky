@@ -104,7 +104,7 @@ pub fn reframe(
     };
     for (i, (clip, asset)) in clips.iter().enumerate() {
         let base = base(clip);
-        let placement = Placement::new(&project.canvas, &canvas, asset, &base);
+        let placement = Placement::new(&project.canvas, &canvas, asset, &layout::boxed(clip));
         // Only the faces the clip's crop leaves can be followed.
         let [left, top, right, bottom] = placement.visible;
         let shown = |f: &&Face| (left..=right).contains(&f.at[0]) && (top..=bottom).contains(&f.at[1]);
@@ -332,6 +332,8 @@ pub(crate) fn update(clip_id: &str, transform: Transform) -> EditCmd {
         log: None,
         lut: None,
         shape_style: None,
+        flip_horizontal: None,
+        flip_vertical: None,
     }
 }
 

@@ -310,3 +310,49 @@ fn fade_and_stack_lay_a_wide_video_out_on_a_vertical_canvas_as_the_export_does()
     let error = mae(&frame_at(&mut renderer, &p, t), &fade);
     assert!(error < 1.0, "Fade after Stack differs from Fade: MAE {error}");
 }
+
+/// A phone video turned by its display matrix and flipped both ways shows the picture FFmpeg turns and flips, its crop
+/// staying on the same part of the picture, and the export shows what the preview does.
+#[test]
+fn a_flipped_phone_video_is_mirrored_as_ffmpeg_mirrors_it_with_its_crop() {
+    if !available() {
+        return;
+    }
+    let d = dir("layout-flip");
+    let mut p = project(&phone(&d), LENGTH_US);
+    (p.canvas.width, p.canvas.height, p.canvas.fps) = (64, 96, FPS as u32);
+    p.canvas.background = "#000000".into();
+    let t = 120_000;
+    let index = (t * FPS / 1_000_000) as usize;
+    let size = 64 * 96 * 4;
+    let mut renderer = Renderer::new().unwrap();
+    let update = |p: &mut Project, change: serde_json::Value| {
+        let mut cmd = serde_json::json!({"type": "updateClip", "clipId": "qa-clip"});
+        cmd.as_object_mut().unwrap().extend(change.as_object().unwrap().clone());
+        p.apply(serde_json::from_value(cmd).unwrap()).unwrap();
+    };
+
+    update(&mut p, serde_json::json!({"flipHorizontal": true}));
+    let reference = raw(&d.join("phone.mp4"), &["-vf", "hflip"]);
+    let error = mae(&frame_at(&mut renderer, &p, t), &reference[index * size..(index + 1) * size]);
+    assert!(error < 6.0, "the flipped picture differs from FFmpeg's hflip: MAE {error}");
+
+    // A quarter of the picture's left side cut off shows as the right quarter of the box cut off once it is flipped.
+    update(
+        &mut p,
+        serde_json::json!({"flipVertical": true, "transform": {"x": 0, "y": 0, "scale": 1, "rotation": 0, "opacity": 1, "crop": {"left": 0.25}}}),
+    );
+    let shown = frame_at(&mut renderer, &p, t);
+    let reference = raw(&d.join("phone.mp4"), &["-vf", "hflip,vflip"]);
+    let reference = &reference[index * size..(index + 1) * size];
+    let columns = |rgba: &[u8], from: usize, to: usize| -> Vec<u8> {
+        rgba.chunks(64 * 4).flat_map(|row| row[from * 4..to * 4].to_vec()).collect()
+    };
+    let error = mae(&columns(&shown, 0, 46), &columns(reference, 0, 46));
+    assert!(error < 6.0, "the part the crop leaves differs from FFmpeg's flipped picture: MAE {error}");
+    let cut = columns(&shown, 49, 64);
+    assert!(cut.chunks(4).all(|px| px[..3].iter().all(|&c| c < 8)), "the cut quarter shows at the right, in black");
+
+    let error = mae(&exported(&p, &d, t), &shown);
+    assert!(error < 4.0, "the flipped export differs from the preview: MAE {error}");
+}
