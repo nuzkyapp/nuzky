@@ -23,6 +23,13 @@ The phone edits as the desktop does, through the same `EditCmd`s, each gesture o
 - Fonts: a project from the computer may use fonts the phone lacks. The text and caption font lists end with Add font, which takes an OTF or TTF file from Files into `fonts/` in the data folder; the engine draws it from then on, and a missing family is named above the list.
 - Missing media: a project whose file is gone shows Media missing on its card and the missing clips in the editor, with Find video; Not now keeps editing, and export asks first.
 
+## Home, New project and Reels
+
+- Home: the project edited last is the Continue card, its first frame filling a 232 pt box with corners of 24 and a dark gradient under its name and "length · format · when". Make reels from a long video follows, then Recent with the number of projects and the others in three columns, each picture filling a 9:16 box with corners of 14 whatever the project's shape, with its length in a black chip. New project floats above the tab bar, 22 pt over it, and the cards scroll under it. Unlike a project card on the computer, the phone's crops the picture from its middle. The `…` button drawn beside Projects is left out until there is something to put behind it.
+- New project: All, Videos, Photos and Favorites filter the library, which shows four squares to a row. Picked items carry their order, a 3 pt `accent` edge and a dark veil, and the panel under the grid lists them in that order with their total length (a photo counts 3 s, as the engine adds it) and count. Format offers 9:16, 16:9, 1:1 and Original. The panel is solid `panel` on every phone.
+- Moments: each moment shows its reason, its start and length, and its score out of 100. The sort button lists them by time in the video or by score, best first, for as long as the screen is open. The strip of the whole video marks each moment from its start, at least 11 pt wide, and the line over Make reels counts the chosen ones, their total length and the finishes that are on.
+- The phone sets the third line of a list row and the end labels of an overview strip, which repeat what the row or the strip already shows, in `subtle`, and the length chip on a moment's thumbnail in 10 pt semibold. Every number that changes uses tabular figures.
+
 ## Layout
 
 - `app/`: the screens, one file per route. `(tabs)` holds Projects, Reels, Style, Settings and search; `editor`, `new`, `setup`, `captions-model`, the reels screens and `style-chat` are pushed over them.
