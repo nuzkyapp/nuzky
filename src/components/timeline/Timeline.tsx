@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type RefObject } from "react";
-import { ArrowDownToLine, Copy, Layers, Link2, Link2Off, ListVideo, Magnet, Maximize2, Mic, Music2, PanelLeftClose, PanelRightClose, RotateCw, Scissors, Snowflake, Trash2, ZoomIn, ZoomOut } from "lucide-react";
+import { ArrowDownToLine, Copy, Layers, Link2, Link2Off, ListVideo, Magnet, Mic, Music2, PanelLeftClose, PanelRightClose, RotateCw, Scissors, Snowflake, Trash2, UnfoldHorizontal, ZoomIn, ZoomOut } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import {
   MAIN_TRACK,
@@ -47,6 +47,7 @@ import { OverlayButton } from "./OverlayButton";
 import { TrackHeader } from "./TrackHeader";
 import { SNAP_PX, blockFloor, blockLength, blockSpan, blockStart, dragFade, dragResult, isFade, keepSelection, mainInsertIndex, mainSlot, packs, snap, useTimelineGestures, type Drag } from "./useTimelineGestures";
 import { useKeyLabels } from "../../lib/keys";
+import { labelWidth } from "../../lib/textWidth";
 import { closeVoiceover, openVoiceover, useMicLevel, useVoiceover } from "../../lib/voiceover";
 
 const HEADER_COL = 135;
@@ -59,14 +60,21 @@ const ROW_GAP = 6;
 const REPLACE_END = 24;
 const OVERLAY_LANE_H = 20;
 const END_TIP = "The video ends here. Sound after this point is not exported.";
-const LABEL = "@max-[1015px]:hidden group-data-[running]/tools:@max-[1095px]:hidden";
+const LABEL = "@max-[680px]/edit:hidden";
 const TOOL = "h-7 w-[35px] aria-disabled:hover:bg-white/20";
 const HISTORY = "h-7 w-8 aria-disabled:hover:bg-white/20";
 const QUIET = "text-muted! not-aria-disabled:hover:text-fg!";
-const LABELLED = `group/tool h-7 w-auto gap-[7px] pr-2.5 pl-2.5 font-medium aria-disabled:hover:bg-white/20 @max-[1015px]:w-[35px] @max-[1015px]:p-0 group-data-[running]/tools:@max-[1095px]:w-[35px] group-data-[running]/tools:@max-[1095px]:p-0`;
+const ON = "inset-ring inset-ring-accent/35 [&>svg]:text-accent-light";
+const LABELLED = "group/tool h-7 w-auto gap-[7px] pr-2.5 pl-2.5 font-medium aria-disabled:hover:bg-white/20 @max-[680px]/edit:w-[35px] @max-[680px]/edit:p-0";
 const TOOL_LABEL = `${LABEL} text-fg/90 group-hover/tool:text-fg`;
 const DIVIDER = "mx-1 h-[18px] w-px shrink-0 bg-white/[.08]";
+const EDITS = "@max-[342px]/edit:hidden";
+const CLIP_TOOLS = "@max-[472px]/edit:hidden";
+const SNAP = "@max-[134px]/edit:hidden";
+const TOOLS_MIN = 80;
+const GAP_X = 6;
 const SLIDER = "@max-[740px]:hidden group-data-[running]/tools:@max-[960px]:hidden";
+const ZOOM = "@max-[700px]:hidden";
 const SIDE_TOOLS = "group-data-[running]/tools:@max-[1200px]:hidden";
 const RIGHT = "group-data-[running]/tools:@max-[800px]:hidden";
 
@@ -256,7 +264,8 @@ function tickStep(zoom: number): number {
 
 const VISIBLE_STEP = 400;
 
-const overlayLaneShownFor = (drawn: Project, cover: unknown, peeking: boolean) => !cover && !peeking && !drawn.tracks.some((t) => t.kind === "video" && t.id !== MAIN_TRACK);
+const overlayLaneShownFor = (drawn: Project, cover: unknown, peeking: boolean) =>
+  !cover && !peeking && allClips(drawn).length > 0 && !drawn.tracks.some((t) => t.kind === "video" && t.id !== MAIN_TRACK);
 const MINOR_TICKS = [1, 2, 3, 4, 6, 7, 8, 9];
 
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
@@ -301,10 +310,45 @@ function useCutMotion(lanes: RefObject<HTMLElement | null>, project: Project | u
   });
 }
 
+function useShortRun(bar: RefObject<HTMLDivElement | null>, right: RefObject<HTMLDivElement | null>, running: boolean) {
+  const [short, setShort] = useState(false);
+  useLayoutEffect(() => {
+    const el = bar.current;
+    if (!el || !running) return setShort(false);
+    const fit = () => {
+      const run = el.querySelector<HTMLElement>("[data-tour=run-bar]");
+      const label = run?.querySelector<HTMLElement>("[data-run-label]");
+      if (!run || !label) return;
+      const full = run.offsetWidth - label.offsetWidth + Number(label.dataset.full);
+      const side = right.current?.offsetWidth ? right.current.offsetWidth + GAP_X : 0;
+      const pad = parseFloat(getComputedStyle(el).paddingLeft) + parseFloat(getComputedStyle(el).paddingRight);
+      setShort(full > el.clientWidth - pad - TOOLS_MIN - GAP_X - side);
+    };
+    fit();
+    const ro = new ResizeObserver(fit);
+    ro.observe(el);
+    const run = el.querySelector("[data-tour=run-bar]");
+    if (run) ro.observe(run);
+    if (right.current) ro.observe(right.current);
+    return () => ro.disconnect();
+  }, [bar, right, running]);
+  return short;
+}
+
 const keepHeadIn = (head: HTMLElement, x: number) => {
   const over = x < 60 ? head.offsetWidth / 2 - LANE_PAD - x : 0;
   const translate = over > 0 ? `${over}px 0` : "";
   if (head.style.translate !== translate) head.style.translate = translate;
+};
+
+const coverLabels = (root: HTMLElement | null, x: number, w: number) => {
+  const over = x < 60 ? w / 2 - LANE_PAD - x : 0;
+  const l = x - w / 2 + Math.max(0, over) - 3;
+  const r = l + w + 6;
+  for (const label of root?.querySelector("[data-ruler]")?.querySelectorAll<HTMLElement>("[data-tick-label]") ?? []) {
+    const covered = Number(label.dataset.r) > l && Number(label.dataset.l) < r;
+    if (covered !== label.hasAttribute("data-covered")) label.toggleAttribute("data-covered", covered);
+  }
 };
 
 /**
@@ -316,12 +360,15 @@ function Playhead({ zoom, scroller, follow, atUs, fraction, height }: { zoom: nu
   const playing = useEditor((s) => s.playing);
   const line = useRef<HTMLDivElement>(null);
   const time = useRef<HTMLSpanElement>(null);
+  const head = useRef({ x: 0, w: 0 });
   useLayoutEffect(() => {
     if (!playing && time.current) {
       time.current.textContent = formatTime(timeUs, fraction);
-      keepHeadIn(time.current, (timeUs / US) * zoom);
+      head.current = { x: (timeUs / US) * zoom, w: time.current.offsetWidth };
+      keepHeadIn(time.current, head.current.x);
     }
   }, [playing, timeUs, fraction, zoom]);
+  useLayoutEffect(() => coverLabels(scroller.current, head.current.x, head.current.w));
   // While playing, the time arrives with each frame the engine draws, 30 times a second for most phone videos, so the
   // line would move in steps of 2 px at the default zoom and 20 px at the closest. It moves on every display frame
   // instead, by the time passed since the last frame arrived, and never more than 100 ms past it, so it waits for a
@@ -340,12 +387,17 @@ function Playhead({ zoom, scroller, follow, atUs, fraction, height }: { zoom: nu
     let label = "";
     const move = (now: number) => {
       const us = (drawn = Math.max(drawn, last.us + Math.min(Math.max(0, now - last.at), 100) * 1000));
-      if (line.current) line.current.style.transform = `translateX(${(us / US) * zoom}px)`;
+      const x = (us / US) * zoom;
+      if (line.current) line.current.style.transform = `translateX(${x}px)`;
       const text = formatTime(us, fraction);
       if (text !== label && time.current) {
+        const resized = text.length !== label.length;
         time.current.textContent = label = text;
-        keepHeadIn(time.current, (us / US) * zoom);
+        if (resized) head.current.w = time.current.offsetWidth;
+        keepHeadIn(time.current, x);
       }
+      head.current.x = x;
+      coverLabels(scroller.current, x, head.current.w);
       frame = requestAnimationFrame(move);
     };
     move(performance.now());
@@ -353,7 +405,7 @@ function Playhead({ zoom, scroller, follow, atUs, fraction, height }: { zoom: nu
       cancelAnimationFrame(frame);
       arrived();
     };
-  }, [playing, zoom, fraction]);
+  }, [playing, zoom, fraction, scroller]);
   useEffect(() => {
     const el = scroller.current;
     if (!el || !playing || !follow) return;
@@ -423,6 +475,9 @@ export function Timeline({ height }: { height: number }) {
   const candidates = useCandidates();
   const { select, setZoom } = useEditor.getState();
   const scroller = useRef<HTMLDivElement>(null);
+  const toolbar = useRef<HTMLDivElement>(null);
+  const rightTools = useRef<HTMLDivElement>(null);
+  const shortRun = useShortRun(toolbar, rightTools, running);
   const rows = useRef(new Map<string, HTMLDivElement>());
   /** The empty lane above the main track that puts dropped media over the video. */
   const overlayLane = useRef<HTMLDivElement>(null);
@@ -469,6 +524,7 @@ export function Timeline({ height }: { height: number }) {
   // A shorter preview never narrows the lanes, so the scroll position survives it. Nor does anything narrow them
   // under what is on screen: zooming out at the end keeps its anchor, and a clip dragged past the end has the ruler above it.
   const lanesShown = view.width - HEADER_W;
+  const laneEnd = view.left + lanesShown;
   const laneWidth = Math.max(view.left + lanesShown, (Math.max(duration, project ? contentEnd(project) : 0) / US) * zoom + lanesShown / 2);
   // Clips get the window they draw filmstrip tiles in. It moves in steps, with at least 200 px of margin on
   // each side, so scrolling re-renders the clips once per step instead of on every scroll event.
@@ -729,7 +785,7 @@ export function Timeline({ height }: { height: number }) {
   const laneRow = overlayLaneShown && (
     <div key="overlay-lane" data-lane className="relative flex shrink-0" style={{ height: OVERLAY_LANE_H + ROW_GAP }}>
       <div className="sticky left-0 z-[47] flex shrink-0 items-center bg-well pl-[5px]" style={{ width: HEADER_COL }}>
-        {!emptyTimeline && <OverlayButton locked={locked} />}
+        <OverlayButton locked={locked} />
       </div>
       <div ref={overlayLane} data-lane data-testid="overlay-lane" className="relative flex-1" style={{ marginBlock: ROW_GAP / 2, marginLeft: LANE_PAD }}>
         {laneOffered && (
@@ -840,119 +896,121 @@ export function Timeline({ height }: { height: number }) {
   return (
     <section className="pane flex shrink-0 flex-col overflow-hidden bg-well" style={{ height }} aria-label="Timeline">
       <div
+        ref={toolbar}
         data-timeline-toolbar
         data-running={running || undefined}
         className="group/tools @container flex h-14 shrink-0 items-center gap-1.5 border-b border-white/[.09] px-3 pt-px [@media(max-height:720px)]:h-11"
       >
-        {cover ? (
-          <p className="min-w-0 truncate pl-1.5 text-[12px] text-muted">
-            {coverFromImage ? "Moving the playhead keeps the image; Use frame takes this frame." : "Click or drag on the timeline to choose the cover's frame."}
-          </p>
-        ) : (
-          <LockReason.Provider value={locked ? AI_EDITING : null}>
-            <div
-              data-timeline-tools
-              data-locked={locked || undefined}
-              className="flex h-9 shrink-0 items-center gap-1 rounded-full bg-white/[.045] pr-1 pl-2 shadow-[inset_0_0_0_1px_rgb(255_255_255/.07)] data-locked:bg-white/[.016] data-locked:shadow-[inset_0_0_0_1px_rgb(255_255_255/.025)]"
-            >
-              <HistoryButton redo={false} locked={locked} lines={peekShown && !peekShown.redo ? peekLines : null} onPeek={setPeek} className={HISTORY} />
-              <HistoryButton redo locked={locked} lines={peekShown?.redo ? peekLines : null} onPeek={setPeek} className={HISTORY} />
-              <span aria-hidden className={DIVIDER} />
-              <IconButton
-                round
-                label={locked ? lockedLabel("Split") : splitBlocked ? `Split: ${splitBlocked}` : withKey("Split at playhead", "split")}
-                disabled={!!splitBlocked}
-                onClick={splitAtPlayhead}
-                className={LABELLED}
+        <div className={`@container/edit flex flex-1 basis-0 items-center ${cover ? "min-w-0" : ""}`} style={cover ? undefined : { minWidth: TOOLS_MIN }}>
+          {cover ? (
+            <p className="min-w-0 truncate pl-1.5 text-[12px] text-muted">
+              {coverFromImage ? "Moving the playhead keeps the image; Use frame takes this frame." : "Click or drag on the timeline to choose the cover's frame."}
+            </p>
+          ) : (
+            <LockReason.Provider value={locked ? AI_EDITING : null}>
+              <div
+                data-timeline-tools
+                data-locked={locked || undefined}
+                className="flex h-9 shrink-0 items-center gap-1 rounded-full bg-white/[.045] pr-1 pl-2 shadow-[inset_0_0_0_1px_rgb(255_255_255/.07)] data-locked:bg-white/[.016] data-locked:shadow-[inset_0_0_0_1px_rgb(255_255_255/.025)]"
               >
-                <Scissors size={16} className="shrink-0" />
-                <span className={TOOL_LABEL}>Split</span>
-              </IconButton>
-              <IconButton
-                round
-                label={locked ? lockedLabel("Trim left") : splitBlocked ? `Trim left: ${splitBlocked}` : withKey("Trim left of playhead", "deleteLeft")}
-                disabled={!!splitBlocked}
-                onClick={() => deleteSide("left")}
-                className={LABELLED}
-              >
-                <PanelLeftClose size={16} className="shrink-0" />
-                <span className={TOOL_LABEL}>Trim left</span>
-              </IconButton>
-              <IconButton
-                round
-                label={locked ? lockedLabel("Trim right") : splitBlocked ? `Trim right: ${splitBlocked}` : withKey("Trim right of playhead", "deleteRight")}
-                disabled={!!splitBlocked}
-                onClick={() => deleteSide("right")}
-                className={LABELLED}
-              >
-                <PanelRightClose size={16} className="shrink-0" />
-                <span className={TOOL_LABEL}>Trim right</span>
-              </IconButton>
-              <IconButton
-                round
-                label={locked ? lockedLabel("Freeze frame") : freezeBlocked ? `Freeze frame: ${freezeBlocked}` : withKey("Freeze frame", "freeze")}
-                disabled={!!freezeBlocked}
-                onClick={() => void freezeAtPlayhead()}
-                className={`${TOOL} ${QUIET}`}
-              >
-                <Snowflake size={16} />
-              </IconButton>
-              <IconButton round label={locked ? lockedLabel("Delete") : deleteLabel} disabled={selection.length === 0 && !cut} onClick={deleteSelection} className={`${TOOL} ${QUIET}`}>
-                <Trash2 size={16} />
-              </IconButton>
-              <span aria-hidden className={DIVIDER} />
-              <IconButton
-                round
-                label={locked ? lockedLabel("Duplicate") : selection.length ? withKey("Duplicate", "duplicate") : "Duplicate: select a clip first"}
-                disabled={selection.length === 0}
-                onClick={duplicateSelection}
-                className={`${TOOL} ${QUIET}`}
-              >
-                <Copy size={16} />
-              </IconButton>
-              <IconButton
-                round
-                label={locked ? lockedLabel("Detach audio") : detachLabel}
-                disabled={detachable.length === 0}
-                onClick={() => void detachAudio(detachable)}
-                className={`${TOOL} ${QUIET}`}
-                data-detach-audio
-              >
-                <Music2 size={16} />
-              </IconButton>
-              <IconButton
-                round
-                label={locked ? lockedLabel("Replace media") : replaceBlocked ? `Replace media: ${replaceBlocked.toLowerCase()}` : "Replace media…"}
-                disabled={!!replaceBlocked}
-                onClick={() => toReplace && void pickAndReplace(toReplace.clip.id, toReplace.track.kind === "audio")}
-                className={`${TOOL} ${QUIET}`}
-                data-replace-media
-              >
-                <RotateCw size={16} />
-              </IconButton>
-              <span aria-hidden className={DIVIDER} />
-              <IconButton
-                round
-                label={snapping ? "Snapping on" : "Snapping off"}
-                active={snapping}
-                onClick={() => setSnapping(!snapping)}
-                className={`${LABELLED} ${snapping ? "inset-ring inset-ring-accent/35" : ""}`}
-              >
-                <Magnet size={16} className={`shrink-0 ${snapping ? "text-[#64b5ff]" : ""}`} />
-                <span className={TOOL_LABEL}>Snap</span>
-              </IconButton>
-            </div>
-          </LockReason.Provider>
-        )}
-        <div className="flex-1" />
-        <AiRunCapsule className="h-9" />
-        <div className={`flex shrink-0 items-center gap-1 ${RIGHT}`}>
+                <HistoryButton redo={false} locked={locked} lines={peekShown && !peekShown.redo ? peekLines : null} onPeek={setPeek} className={HISTORY} />
+                <HistoryButton redo locked={locked} lines={peekShown?.redo ? peekLines : null} onPeek={setPeek} className={HISTORY} />
+                <span aria-hidden className={`${DIVIDER} ${EDITS}`} />
+                <IconButton
+                  round
+                  label={locked ? lockedLabel("Split") : splitBlocked ? `Split: ${splitBlocked}` : withKey("Split at playhead", "split")}
+                  disabled={!!splitBlocked}
+                  onClick={splitAtPlayhead}
+                  className={`${LABELLED} ${EDITS}`}
+                >
+                  <Scissors size={16} className="shrink-0" />
+                  <span className={TOOL_LABEL}>Split</span>
+                </IconButton>
+                <IconButton
+                  round
+                  label={locked ? lockedLabel("Trim left") : splitBlocked ? `Trim left: ${splitBlocked}` : withKey("Trim left of playhead", "deleteLeft")}
+                  disabled={!!splitBlocked}
+                  onClick={() => deleteSide("left")}
+                  className={`${LABELLED} ${EDITS}`}
+                >
+                  <PanelLeftClose size={16} className="shrink-0" />
+                  <span className={TOOL_LABEL}>Trim left</span>
+                </IconButton>
+                <IconButton
+                  round
+                  label={locked ? lockedLabel("Trim right") : splitBlocked ? `Trim right: ${splitBlocked}` : withKey("Trim right of playhead", "deleteRight")}
+                  disabled={!!splitBlocked}
+                  onClick={() => deleteSide("right")}
+                  className={`${LABELLED} ${EDITS}`}
+                >
+                  <PanelRightClose size={16} className="shrink-0" />
+                  <span className={TOOL_LABEL}>Trim right</span>
+                </IconButton>
+                <IconButton
+                  round
+                  label={locked ? lockedLabel("Freeze frame") : freezeBlocked ? `Freeze frame: ${freezeBlocked}` : withKey("Freeze frame", "freeze")}
+                  disabled={!!freezeBlocked}
+                  onClick={() => void freezeAtPlayhead()}
+                  className={`${TOOL} ${QUIET} ${EDITS}`}
+                >
+                  <Snowflake size={16} />
+                </IconButton>
+                <IconButton round label={locked ? lockedLabel("Delete") : deleteLabel} disabled={selection.length === 0 && !cut} onClick={deleteSelection} className={`${TOOL} ${QUIET} ${EDITS}`}>
+                  <Trash2 size={16} />
+                </IconButton>
+                <span aria-hidden className={`${DIVIDER} ${CLIP_TOOLS}`} />
+                <IconButton
+                  round
+                  label={locked ? lockedLabel("Duplicate") : selection.length ? withKey("Duplicate", "duplicate") : "Duplicate: select a clip first"}
+                  disabled={selection.length === 0}
+                  onClick={duplicateSelection}
+                  className={`${TOOL} ${QUIET} ${CLIP_TOOLS}`}
+                >
+                  <Copy size={16} />
+                </IconButton>
+                <IconButton
+                  round
+                  label={locked ? lockedLabel("Detach audio") : detachLabel}
+                  disabled={detachable.length === 0}
+                  onClick={() => void detachAudio(detachable)}
+                  className={`${TOOL} ${QUIET} ${CLIP_TOOLS}`}
+                  data-detach-audio
+                >
+                  <Music2 size={16} />
+                </IconButton>
+                <IconButton
+                  round
+                  label={locked ? lockedLabel("Replace media") : replaceBlocked ? `Replace media: ${replaceBlocked.toLowerCase()}` : "Replace media…"}
+                  disabled={!!replaceBlocked}
+                  onClick={() => toReplace && void pickAndReplace(toReplace.clip.id, toReplace.track.kind === "audio")}
+                  className={`${TOOL} ${QUIET} ${CLIP_TOOLS}`}
+                  data-replace-media
+                >
+                  <RotateCw size={16} />
+                </IconButton>
+                <span aria-hidden className={`${DIVIDER} ${SNAP}`} />
+                <IconButton
+                  round
+                  label={snapping ? "Snapping on" : "Snapping off"}
+                  active={snapping}
+                  onClick={() => setSnapping(!snapping)}
+                  className={`${LABELLED} ${SNAP} ${snapping ? ON : ""}`}
+                >
+                  <Magnet size={16} className="shrink-0" />
+                  <span className={TOOL_LABEL}>Snap</span>
+                </IconButton>
+              </div>
+            </LockReason.Provider>
+          )}
+        </div>
+        <AiRunCapsule className="h-9" short={shortRun} />
+        <div ref={rightTools} className={`flex shrink-0 items-center gap-1 ${RIGHT}`}>
           {!cover && (
             <IconButton
               round
               className={`${SIDE_TOOLS} ${QUIET}`}
               label={locked ? lockedLabel(linked ? "Unlink tracks" : "Link tracks") : linked ? "Tracks linked: main-track trims and deletes move the other tracks too" : "Tracks unlinked: main-track trims and deletes leave the other tracks in place"}
-              active={linked}
+              aria-pressed={linked}
               disabled={locked}
               onClick={() => void toggleTrackLink()}
               data-track-link
@@ -963,7 +1021,7 @@ export function Timeline({ height }: { height: number }) {
           {!cover && (
             <IconButton
               round
-              className={`${SIDE_TOOLS} ${QUIET}`}
+              className={`${SIDE_TOOLS} ${chaptersShown && !voiceoverOpen ? ON : QUIET}`}
               label={voiceoverBusy ? `Chapters for YouTube: ${chaptersBlocked() ?? ""}` : "Chapters for YouTube"}
               active={chaptersShown && !voiceoverOpen}
               disabled={voiceoverBusy}
@@ -976,7 +1034,7 @@ export function Timeline({ height }: { height: number }) {
           {!cover && (
             <IconButton
               round
-              className={`${SIDE_TOOLS} ${QUIET}`}
+              className={`${SIDE_TOOLS} ${voiceoverOpen ? ON : QUIET}`}
               label={voiceoverOpen ? "Close voiceover" : locked ? lockedLabel("Record voiceover") : "Record voiceover"}
               active={voiceoverOpen}
               disabled={voiceoverOpen ? voiceoverBusy : locked}
@@ -986,7 +1044,7 @@ export function Timeline({ height }: { height: number }) {
               <Mic size={16} />
             </IconButton>
           )}
-          <IconButton round label={withKey("Zoom out", "zoomOut")} onClick={() => setZoom(zoom / 1.3)} className={`h-7 w-7 ${QUIET}`}>
+          <IconButton round label={withKey("Zoom out", "zoomOut")} onClick={() => setZoom(zoom / 1.3)} className={`h-7 w-7 ${QUIET} ${ZOOM}`}>
             <ZoomOut size={17} />
           </IconButton>
           <RangeInput
@@ -999,7 +1057,7 @@ export function Timeline({ height }: { height: number }) {
             onChange={(v) => setZoom(MIN_ZOOM * Math.exp(v))}
             className={`range-zoom mx-0.5 w-[119px] ${SLIDER}`}
           />
-          <IconButton round label={withKey("Zoom in", "zoomIn")} onClick={() => setZoom(zoom * 1.3)} className={`h-7 w-7 ${QUIET}`}>
+          <IconButton round label={withKey("Zoom in", "zoomIn")} onClick={() => setZoom(zoom * 1.3)} className={`h-7 w-7 ${QUIET} ${ZOOM}`}>
             <ZoomIn size={17} />
           </IconButton>
           <IconButton
@@ -1017,7 +1075,7 @@ export function Timeline({ height }: { height: number }) {
               }
             }}
           >
-            <Maximize2 size={15} />
+            <UnfoldHorizontal size={16} />
           </IconButton>
         </div>
       </div>
@@ -1041,21 +1099,32 @@ export function Timeline({ height }: { height: number }) {
             <div className="shrink-0" style={{ width: HEADER_COL }} />
             <div data-ruler className="relative flex-1 cursor-pointer overflow-x-clip" onPointerDown={startScrub}>
               <div className="absolute inset-y-0 right-0" style={{ left: LANE_PAD }}>
-                {ticks.map((t) => (
-                  <div key={t} className="absolute inset-y-0" style={{ left: t * zoom }}>
-                    <span
-                      className="timecode absolute top-[5px] text-[11px] leading-[13px] font-medium whitespace-nowrap text-muted"
-                      style={t === 0 ? { left: -LANE_PAD } : { left: 0, transform: "translateX(-50%)" }}
-                    >
-                      {formatTime(t * US, step < 1)}
-                    </span>
-                    <div className="absolute h-2.5 w-px bg-white/30" style={{ bottom: TICKS_BOTTOM }} />
-                    <div className="absolute h-1.5 w-px bg-white/30" style={{ bottom: TICKS_BOTTOM, left: (step * zoom) / 2 }} />
-                    {MINOR_TICKS.map((i) => (
-                      <div key={i} className="absolute h-[3px] w-px bg-white/[.12]" style={{ bottom: TICKS_BOTTOM, left: (i * step * zoom) / 10 }} />
-                    ))}
-                  </div>
-                ))}
+                {ticks.map((t) => {
+                  const text = formatTime(t * US, step < 1);
+                  const w = labelWidth(text, 500, 11, "Geist Mono UI");
+                  const l = t === 0 ? -LANE_PAD : t * zoom - w / 2;
+                  const whole = l >= view.left - LANE_PAD && l + w <= view.left + view.width - HEADER_W;
+                  return (
+                    <div key={t} className="absolute inset-y-0" style={{ left: t * zoom }}>
+                      {whole && (
+                        <span
+                          data-tick-label
+                          data-l={l}
+                          data-r={l + w}
+                          className="timecode absolute top-[5px] text-[11px] leading-[13px] font-medium whitespace-nowrap text-muted data-covered:invisible"
+                          style={t === 0 ? { left: -LANE_PAD } : { left: 0, transform: "translateX(-50%)" }}
+                        >
+                          {text}
+                        </span>
+                      )}
+                      <div className="absolute h-2.5 w-px bg-white/30" style={{ bottom: TICKS_BOTTOM }} />
+                      <div className="absolute h-1.5 w-px bg-white/30" style={{ bottom: TICKS_BOTTOM, left: (step * zoom) / 2 }} />
+                      {MINOR_TICKS.map((i) => (
+                        <div key={i} className="absolute h-[3px] w-px bg-white/[.12]" style={{ bottom: TICKS_BOTTOM, left: (i * step * zoom) / 10 }} />
+                      ))}
+                    </div>
+                  );
+                })}
                 {pastEnd && (
                   <div className="absolute inset-y-0 w-2 -translate-x-1/2" style={{ left: endX }} title={END_TIP}>
                     <div className="mx-auto h-full w-0 border-l border-dashed border-muted" />
@@ -1116,6 +1185,9 @@ export function Timeline({ height }: { height: number }) {
                       </div>
                     )}
                     {track.clips.map((clip) => {
+                      const timing = isMain ? layout?.timing.get(clip.id) : undefined;
+                      const left = ((timing ?? clip).startUs / US) * zoom + CLIP_INSET;
+                      const end = laneEnd - left;
                       if (drag?.moved && (drag.clip.id === clip.id || groupIds.has(clip.id) || blockIds.has(clip.id))) {
                         // Where the main track's layout places the clip, its old spot goes; otherwise it stays outlined.
                         if (isMain && layout) return null;
@@ -1143,7 +1215,8 @@ export function Timeline({ height }: { height: number }) {
                           replacing={clip.id === replacing?.clipId ? (replacing.short ? "short" : "replace") : undefined}
                           dimmed={!!peekShown && !described?.marks.has(clip.id)}
                           tabbable={!cover && clip.id === tabStop}
-                          timing={isMain ? layout?.timing.get(clip.id) : undefined}
+                          timing={timing}
+                          laneEnd={end > 0 && end < ((timing ?? clip).durationUs / US) * zoom ? Math.round(end) : undefined}
                           fades={fading?.clip.id === clip.id ? fades : undefined}
                           onPointerDown={peekShown ? undefined : startClipDrag}
                           onContextMenu={peekShown ? undefined : openMenu}
@@ -1160,7 +1233,7 @@ export function Timeline({ height }: { height: number }) {
                         <div className="pointer-events-none absolute -top-0.5 -bottom-0.5 z-20 w-0.5 -translate-x-1/2 rounded-full bg-accent" style={{ left: (layout.slotUs / US) * zoom }} />
                       </>
                     )}
-                    {isMain && !drag?.moved && !peekShown && <CutMarkers project={drawn} zoom={zoom} locked={locked} onTrim={trimAtCut} />}
+                    {isMain && !drag?.moved && !peekShown && <CutMarkers project={drawn} zoom={zoom} locked={locked} selection={selection} onTrim={trimAtCut} />}
                     {drag?.moved && ghostTrackId === track.id && !block && carried(track, h)}
                     {isMain &&
                       ghostTiming &&

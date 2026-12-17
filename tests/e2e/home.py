@@ -13,6 +13,8 @@ CARDS = """return [...document.querySelectorAll('[role=listbox][aria-label=Proje
   path: c.dataset.path, name: c.querySelector('[data-name]')?.textContent ?? c.querySelector('input')?.value,
   meta: c.querySelector('[data-meta]').textContent, selected: c.getAttribute('aria-selected') === 'true',
   disabled: c.getAttribute('aria-disabled') === 'true'}));"""
+COLLECTION_OF = """const l = window.__nuzky.library.getState(); const p = (l.projects ?? []).find((p) => p.path === arguments[0]);
+return l.collections.find((c) => c.id === p?.collection)?.name ?? null;"""
 SECTIONS = "return [...document.querySelectorAll('[role=listbox][aria-label=Projects] section > h2')].map((h) => h.textContent);"
 # A poster that shows the test pattern has many colours; an empty or black frame has a few.
 POSTER_COLOURS = """const img = document.querySelector(`[data-path="${CSS.escape(arguments[0])}"] img`);
@@ -358,7 +360,7 @@ def home(r):
     library = r.work / 'data/nuzky/library.json'
     r.check('the project is in the collection, saved in library.json',
             wait(lambda: library.exists() and croatia in json.loads(library.read_text())['members'], 5)
-            and wait(lambda: 'Client work' in card(r, 'Croatia day 2')['meta'], 5), card(r, 'Croatia day 2'))
+            and wait(lambda: r.s.run(COLLECTION_OF, croatia) == 'Client work', 5), r.s.run(COLLECTION_OF, croatia))
     count = r.s.run("return [...document.querySelectorAll('nav[aria-label=Collections] [data-drop]')].map((b) => b.textContent)")
     r.check('the sidebar counts it', count == ['Client work1'], count)
 
@@ -374,7 +376,7 @@ def home(r):
     focus_card(r, 'Croatia day two')
     r.key('d', ctrlKey=True)
     copy = wait(lambda: card(r, 'Croatia day two copy'), 5)
-    r.check('Ctrl+D duplicates into the same collection and focuses the copy', copy and 'Client work' in copy['meta']
+    r.check('Ctrl+D duplicates into the same collection and focuses the copy', copy and r.s.run(COLLECTION_OF, copy['path']) == 'Client work'
             and wait(lambda: r.s.run('return document.activeElement?.dataset.path') == copy['path'], 3), copy)
 
     # The Trash, with Undo; after a while the file really goes to the system Trash, the videos stay.

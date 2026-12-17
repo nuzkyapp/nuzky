@@ -596,9 +596,8 @@ export function LayerBox({ width, height, bleed, source }: { width: number; heig
     Math.max(-bleed.x + pad, Math.min(width + bleed.x - pad, p[0])),
     Math.max(-bleed.y + pad, Math.min(height + bleed.y - pad, p[1])),
   ];
-  // Rotation handle sits above the middle of the top edge, along the box's own "up". When that
-  // would leave the visible area (a layer filling the canvas), it moves just inside the edge
-  // instead, and as a last resort it is pinned to the edge like the corner handles.
+  // Rotation handle sits above the middle of the top edge, along the box's own "up", only where the
+  // preview area has room for it there; a layer filling the canvas turns in the inspector.
   const top = screen && ([(screen[0][0] + screen[1][0]) / 2, (screen[0][1] + screen[1][1]) / 2] as Pt);
   const c = screen && centreOf(screen);
   const up =
@@ -606,19 +605,14 @@ export function LayerBox({ width, height, bleed, source }: { width: number; heig
     c &&
     (() => {
       const len = Math.hypot(top[0] - c[0], top[1] - c[1]) || 1;
-      const dir: Pt = [(top[0] - c[0]) / len, (top[1] - c[1]) / len];
-      const out: Pt = [top[0] + dir[0] * ROTATE_GAP, top[1] + dir[1] * ROTATE_GAP];
-      if (visible(out)) return out;
-      // Inside a small box the handle would cover the picture and catch the press meant to move it.
-      if (2 * len < 3 * ROTATE_GAP) return pin(out);
-      const inside: Pt = [top[0] - dir[0] * ROTATE_GAP, top[1] - dir[1] * ROTATE_GAP];
-      return visible(inside) ? inside : pin(inside);
+      const out: Pt = [top[0] + ((top[0] - c[0]) / len) * ROTATE_GAP, top[1] + ((top[1] - c[1]) / len) * ROTATE_GAP];
+      return visible(out) ? out : null;
     })();
   const guide = "pointer-events-none absolute bg-warn shadow-[0_0_0_1px_rgba(0,0,0,0.55)]";
 
   return (
     <div ref={ref} className="absolute inset-0" style={{ cursor: selected && !locked ? "move" : "default" }} onPointerDown={onPointerDown} data-testid="layer-overlay">
-      {screen && selected && !source.hidden && top && up && (
+      {screen && selected && !source.hidden && top && (
         <>
           <svg className="pointer-events-none absolute inset-0 overflow-visible" width={width} height={height}>
             {live?.frame && (
@@ -637,7 +631,7 @@ export function LayerBox({ width, height, bleed, source }: { width: number; heig
               </>
             )}
             <polygon points={screen.map((p) => p.join(",")).join(" ")} fill="none" stroke="var(--color-fg)" strokeOpacity={0.9} strokeWidth={1} />
-            <line x1={top[0]} y1={top[1]} x2={up[0]} y2={up[1]} stroke="var(--color-fg)" strokeOpacity={0.72} strokeWidth={1} />
+            {up && <line x1={top[0]} y1={top[1]} x2={up[0]} y2={up[1]} stroke="var(--color-fg)" strokeOpacity={0.72} strokeWidth={1} />}
           </svg>
           {/* Over the box's outline, which would hide a guide on the frame's edge. */}
           {live?.guides.x.map((x) => <div key={`x${x}`} data-guide="x" className={`${guide} inset-y-0 w-px`} style={{ left: Math.min(width - 1, Math.max(0, x * k - 0.5)) }} />)}
@@ -678,7 +672,7 @@ export function LayerBox({ width, height, bleed, source }: { width: number; heig
                 />
               );
             })}
-          {!locked && <div
+          {!locked && up && <div
             role="presentation"
             title="Rotate (Shift snaps to 15°)"
             data-handle="rotate"

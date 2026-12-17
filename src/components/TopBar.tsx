@@ -362,7 +362,7 @@ export function TopBar() {
   return (
     // The middle column centres the name on the window; the side columns are equal until one side needs more room, and
     // only then does the name move away from it.
-    <header data-tauri-drag-region="deep" className="grid h-[60px] shrink-0 grid-cols-[1fr_minmax(0,auto)_1fr] items-center gap-x-5 px-1.5">
+    <header data-tauri-drag-region="deep" className="grid h-[60px] shrink-0 grid-cols-[1fr_minmax(0,auto)_1fr] items-center gap-x-5 px-2">
       <div className="flex items-center gap-1.5" style={{ paddingLeft: buttonsInBar ? RAIL + GAP : undefined }}>
         <ProjectsButton />
         <div className="flex items-center gap-1">

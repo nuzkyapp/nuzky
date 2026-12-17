@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { ChevronDown, ChevronLeft, ChevronRight, Diamond, RotateCcw } from "lucide-react";
+import { ChevronDown, ChevronLeft, ChevronRight, Diamond } from "lucide-react";
 import { clipOffset, cropAndMask, curveIndex, keyframeIndexAt, keyframeTolerance, ownTransform, transformAt, upsertKeyframe } from "../../lib/keyframes";
 import { LIMITS } from "../../lib/limits";
 import { DEFAULT_TRANSFORM } from "../../lib/presets";
@@ -32,11 +32,14 @@ function KeyframeControls({ clip, at }: { clip: Clip; at: AtPlayhead }) {
       return rest.length > 0 ? remove : [{ type: "updateClip", clipId: c.id, transform: c.keyframes[i].transform }, remove];
     });
 
+  const keyed = clip.keyframes.length > 0;
   return (
     <>
-      <IconButton label="Previous keyframe" className={QUIET} disabled={prevUs === null} onClick={() => prevUs !== null && seek(clip.startUs + prevUs)}>
-        <ChevronLeft size={14} />
-      </IconButton>
+      {keyed && (
+        <IconButton label="Previous keyframe" className={QUIET} disabled={prevUs === null} onClick={() => prevUs !== null && seek(clip.startUs + prevUs)}>
+          <ChevronLeft size={14} />
+        </IconButton>
+      )}
       <IconButton
         label={!inside ? "Move the playhead over this clip to add a keyframe" : has ? "Remove keyframe at playhead" : "Add keyframe at playhead"}
         className={QUIET}
@@ -46,9 +49,11 @@ function KeyframeControls({ clip, at }: { clip: Clip; at: AtPlayhead }) {
       >
         <Diamond size={13} fill={has ? "currentColor" : "none"} />
       </IconButton>
-      <IconButton label="Next keyframe" className={QUIET} disabled={nextUs === null} onClick={() => nextUs !== null && seek(clip.startUs + nextUs)}>
-        <ChevronRight size={14} />
-      </IconButton>
+      {keyed && (
+        <IconButton label="Next keyframe" className={QUIET} disabled={nextUs === null} onClick={() => nextUs !== null && seek(clip.startUs + nextUs)}>
+          <ChevronRight size={14} />
+        </IconButton>
+      )}
     </>
   );
 }
@@ -147,6 +152,17 @@ function atPlayhead(clip: Clip, timeUs: number, fps: number): AtPlayhead {
   };
 }
 
+export const resetTransform = (clipId: string) =>
+  editClip(clipId, (c, track) => [
+    {
+      type: "updateClip",
+      clipId: c.id,
+      transform: { ...DEFAULT_TRANSFORM, y: isCaptionTrack(track) ? LIMITS.captionY : 0, ...cropAndMask(transformAtPlayhead(c, useEditor.getState().timeUs)) },
+      ...(c.content.type === "media" && { flipHorizontal: false, flipVertical: false }),
+    },
+    { type: "setKeyframes", clipId: c.id, keyframes: [] },
+  ]);
+
 /** What the folded Transform says is set: "Scale 116 % · moved · flipped · 2 keyframes". */
 function summary(t: Moves, keyframes: number, flipped: boolean) {
   const parts = [
@@ -197,34 +213,9 @@ export function TransformSection({
   const said = summary(transform, clip.keyframes.length, flipsOf(clip).some(Boolean));
   const folding = useFold("transform", said, said !== "None");
 
-  // New text is centred; captions sit low in the frame, where the engine puts them.
-  // The crop at the playhead stays: it has its own section and reset.
-  const reset = () =>
-    editClip(clip.id, (c, track) => [
-      {
-        type: "updateClip",
-        clipId: c.id,
-        transform: { ...DEFAULT_TRANSFORM, y: isCaptionTrack(track) ? LIMITS.captionY : 0, ...cropAndMask(transformAtPlayhead(c, useEditor.getState().timeUs)) },
-        ...(c.content.type === "media" && { flipHorizontal: false, flipVertical: false }),
-      },
-      { type: "setKeyframes", clipId: c.id, keyframes: [] },
-    ]);
-
   return (
     <>
-      <Section
-        title="Transform"
-        fold={fold ? folding : undefined}
-        actions={
-          <>
-            <KeyframeControls clip={clip} at={at} />
-            <span aria-hidden className="mx-1 h-3.5 w-px bg-white/[.08]" />
-            <IconButton label={keyed ? "Reset transform and remove keyframes" : "Reset transform"} className={QUIET} onClick={reset}>
-              <RotateCcw size={14} />
-            </IconButton>
-          </>
-        }
-      >
+      <Section title="Transform" fold={fold ? folding : undefined} actions={<KeyframeControls clip={clip} at={at} />}>
         {caption && <p className="-mt-1 text-[12px] text-muted">Moves this caption only. Position of all captions, in the Text tab, moves every caption.</p>}
         {keyed && (
           <div className="-mt-1 flex min-h-6 items-center justify-between gap-2">

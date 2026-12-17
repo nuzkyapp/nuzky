@@ -60,7 +60,7 @@ def every(r, test):
 
 def reveal(selector):
     """Scrolls the panel that holds the element so it is in view, without moving the window as scrollIntoView can."""
-    return (f"const el = {selector}; const pane = el.parentElement.closest('.overflow-y-auto');"
+    return (f"const el = {selector}; const pane = el.parentElement.closest('.overflow-y-auto, .overflow-y-scroll');"
             "pane.scrollTop += el.getBoundingClientRect().top - pane.getBoundingClientRect().top - 12;")
 
 
@@ -270,7 +270,7 @@ def caption_text(r):
         "return !!document.activeElement?.closest('aside[aria-label=Inspector] section') && document.activeElement.getAttribute('aria-label')?.startsWith('Font:')"), 5),
         r.s.run("return document.activeElement?.getAttribute('aria-label')"))
     style_top = lambda: r.s.run(f"""const h = [...document.querySelectorAll('{SECTION} section h3')].find((h) => h.textContent === 'Style');
-        const pane = h?.closest('.overflow-y-auto'); return pane ? Math.round(h.getBoundingClientRect().top - pane.getBoundingClientRect().top) : null""")
+        const pane = h?.closest('.overflow-y-auto, .overflow-y-scroll'); return pane ? Math.round(h.getBoundingClientRect().top - pane.getBoundingClientRect().top) : null""")
     on_font = lambda: r.s.run("return document.activeElement?.getAttribute('aria-label')?.startsWith('Font:') ?? false")
     r.check('with the Style section at the top of the inspector, Font and Size above the tiles', (top := style_top()) is not None and 0 <= top <= 24, top)
     views(r, 'inspector-edit-style', 'document.activeElement?.blur()')

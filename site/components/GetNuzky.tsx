@@ -3,7 +3,7 @@
 import { Fragment, useRef, useState } from "react";
 import { ArrowDown, ArrowDownToLine, Check, CircleMinus, Copy, Link2, Monitor, Share, Smartphone, TriangleAlert } from "lucide-react";
 import { GitHubLogo, systemLogo } from "./Logos";
-import { type FileId, type Release, type SystemId, homebrew, repo, systems, url } from "@/lib/site";
+import { type FileId, type Release, type SystemId, agentInstall, homebrew, repo, systems, url } from "@/lib/site";
 
 // The visitor's system goes on <html> as `data-os` while the page is still parsing, so the first paint already shows
 // the right download and nothing jumps. Elements with `data-show` show only for the systems they list (globals.css);
@@ -128,7 +128,7 @@ const copyIcons = [
   { state: "failed", Icon: TriangleAlert, tone: "text-warn" },
 ] as const;
 
-function CommandPill({ command, className = "" }: { command: string; className?: string }) {
+function CommandPill({ command, prompt = "$", className = "" }: { command: string; prompt?: string; className?: string }) {
   const { copy, copied } = useCopy(command);
   const code = useRef<HTMLElement>(null);
   const onCopy = () =>
@@ -141,9 +141,11 @@ function CommandPill({ command, className = "" }: { command: string; className?:
         onClick={onCopy}
         className="glass group flex min-h-10 w-fit max-w-full cursor-pointer items-center gap-2.5 rounded-[20px] py-1.5 pl-4 pr-1.5 font-mono text-[13px] transition-colors hover:bg-white/10"
       >
-        <span aria-hidden className="select-none text-muted">
-          $
-        </span>
+        {prompt && (
+          <span aria-hidden className="select-none text-muted">
+            {prompt}
+          </span>
+        )}
         <code ref={code} className="min-w-0 text-fg [overflow-wrap:anywhere]">
           {command}
         </code>
@@ -162,6 +164,16 @@ function CommandPill({ command, className = "" }: { command: string; className?:
       <p aria-live="polite" className={copied === "failed" ? "text-[13px] leading-[1.5] text-muted" : "sr-only"}>
         {copied === "done" ? "Copied" : copied === "failed" ? "Couldn't copy. Press ⌘C to copy the selected command." : ""}
       </p>
+    </div>
+  );
+}
+
+/** The line a visitor pastes into their AI agent, which then installs Nuzky by /install.md. */
+export function AgentInstall() {
+  return (
+    <div data-show={desktop} className="flex flex-col items-center gap-2.5 text-center">
+      <p className="text-[14px] leading-[1.5] text-muted">Or paste this into Claude Code, Codex or another AI agent:</p>
+      <CommandPill command={agentInstall} prompt="" className="items-center" />
     </div>
   );
 }
@@ -272,7 +284,7 @@ export function HeroDownload({ release, base = "" }: { release: Release; base?: 
               <span className="text-muted">For 64-bit Intel or AMD PCs</span>
             </Status>
             <Note>
-              The .deb is for Ubuntu 24.04 or newer, the AppImage for other distributions with glibc 2.39 or newer.
+              The .deb is for Ubuntu 24.04, the AppImage for newer Ubuntu and other distributions with glibc 2.39 or newer.
               <br />
               Also for {also("mac")} and {also("windows")}. {version}
             </Note>

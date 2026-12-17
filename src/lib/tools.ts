@@ -12,8 +12,10 @@ import { suggestZooms, useZooms } from "./zooms";
 export type ToolId = "cleanup" | "captions" | "zooms" | "beat" | "reframe" | "recap";
 
 export const count = (n: number, what: string) => `${n} ${what}${n === 1 ? "" : "s"}`;
+export const withPeriod = (why: string) => (/[.!?…]$/.test(why) ? why : `${why}.`);
 
 const BUSY = "Wait for speech recognition to finish";
+const NEEDS_SOUND = "Needs a video with sound";
 
 /** The captions on the timeline and the name of their style when every one has the same built-in one. */
 export function captionsOf(project: Project) {
@@ -132,7 +134,7 @@ function cleanup(x: ToolInputs): ToolState {
     why,
     run: () => void startSpeech(null, view?.untranscribed.length === 0),
   });
-  if (blocker) return { line: muted(blocker), job: null, action: transcribe(blocker, null) };
+  if (blocker) return { line: muted(NEEDS_SOUND), job: null, action: transcribe(blocker, null) };
   const model = running(x.jobs, (j) => j.id === "speech-model:setup");
   if (model) return { line: null, job: jobOf(model, "Downloading the speech model", "Stop downloading the speech model"), action: transcribe("Wait for the speech model to download", x.view) };
   const job = speechJob(x.jobs);
@@ -141,7 +143,7 @@ function cleanup(x: ToolInputs): ToolState {
   const view = x.view;
   if (!view) return { line: muted("Checking…"), job: null, action: review };
   if (view.untranscribed.length > 0) {
-    const download = x.speechMissingMb ? ` · downloads ${x.speechMissingMb}\u00a0MB first` : "";
+    const download = x.speechMissingMb ? ` · needs ${x.speechMissingMb}\u00a0MB` : "";
     return { line: muted((view.words.length ? "Partly transcribed" : "Not transcribed") + download), job: null, action: transcribe(job ? BUSY : null, view) };
   }
   if (view.words.length === 0) return { line: muted("No words recognised"), job: null, action: transcribe(job ? BUSY : null, view) };
@@ -163,7 +165,7 @@ function captions(x: ToolInputs): ToolState {
   const why = blocker ?? (job ? BUSY : null);
   const unit = canvasUnit(x.project.canvas);
   return {
-    line: muted(blocker ?? "No captions yet"),
+    line: muted(blocker ? NEEDS_SOUND : "No captions yet"),
     job: null,
     action: { label: "Generate", name: "Generate captions", title: "Caption the whole video in the style picked in Captions", why, run: () => void startSpeech(captionLook(null, unit), false, null) },
   };
@@ -189,7 +191,7 @@ function zooms(x: ToolInputs): ToolState {
     };
   const view = x.view;
   const blocker = speechBlocker(x.project);
-  if (blocker) return { line: muted(blocker), job: null, action: suggest(blocker) };
+  if (blocker) return { line: muted(NEEDS_SOUND), job: null, action: suggest(blocker) };
   if (view && (view.untranscribed.length > 0 || view.words.length === 0))
     return { line: muted("Needs a transcript"), job: null, action: suggest("Transcribe in Clean up speech first") };
   if (speechJob(x.jobs)) return { line: muted("No zooms yet"), job: null, action: suggest(BUSY) };
@@ -321,10 +323,10 @@ const tool = (id: ToolId, label: string, detail: string, icon: LucideIcon): Tool
 
 /** The one-click tools for the whole video, in the order the Tools panel lists them. */
 export const TOOLS: Tool[] = [
-  tool("cleanup", "Clean up speech", "Retakes, long pauses and filler words.", AudioWaveform),
+  tool("cleanup", "Clean up speech", "Retakes, pauses and filler words.", AudioWaveform),
   tool("captions", "Captions", "Transcribed, in your caption style.", Captions),
   tool("zooms", "Suggest zooms", "Punch in where you make a point.", ZoomIn),
   tool("beat", "Cut to beat", "Cuts land on the beat of the song.", AudioLines),
   tool("reframe", "Reframe for vertical", "Keeps the face in frame at 9:16.", ScanFace),
-  tool("recap", "Recap", "How the video was cut, as a short video.", Clapperboard),
+  tool("recap", "Recap", "What was cut, as a short video.", Clapperboard),
 ];

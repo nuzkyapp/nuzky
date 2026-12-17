@@ -1,6 +1,6 @@
 import { useRef } from "react";
 import { useDock } from "../../lib/dock";
-import { GAP, PANE_MIN, setPane } from "../../lib/layout";
+import { MARGIN, PANE_MIN, setPane } from "../../lib/layout";
 import { useReels } from "../../lib/reels";
 import { Inspector } from "../inspector/Inspector";
 import { Splitter } from "../ui";
@@ -15,8 +15,8 @@ export function SharedColumn({ width, max }: { width: number; max: number }) {
   const column = useDock((s) => s.column);
   const reels = useReels((s) => s.open);
   return (
-    <div data-dock-slot="inspector" className="relative flex shrink-0 flex-col pr-1.5 pb-1.5" style={{ width: width + GAP }}>
-      <div aria-hidden className="pane absolute top-0 right-1.5 bottom-1.5 left-0" />
+    <div data-dock-slot="inspector" className="relative flex shrink-0 flex-col pr-2 pb-2" style={{ width: width + MARGIN }}>
+      <div aria-hidden className="pane absolute top-0 right-2 bottom-2 left-0" />
       {column === "inspector" && !reels ? (
         <section ref={panel} className="pane relative flex min-h-0 flex-1 flex-col overflow-hidden">
           <SharedColumnHeader panel={panel} />
@@ -36,7 +36,7 @@ export function SharedColumn({ width, max }: { width: number; max: number }) {
         max={max}
         onResize={(w) => setPane("inspector", w)}
         onReset={() => setPane("inspector", null)}
-        className="absolute top-0 bottom-1.5 -left-2"
+        className="absolute top-0 bottom-2 -left-2"
       />
     </div>
   );

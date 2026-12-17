@@ -99,6 +99,29 @@ pub const AFTER_WORD_US: i64 = 120_000;
 pub(crate) const SENTENCE_GAP_US: i64 = 600_000;
 const PAUSE_GAP_US: i64 = 300_000;
 pub const DEFAULT_PAUSE_US: i64 = 300_000;
+/// Shortening a pause between two words of one clip makes the picture jump, so agents and reels
+/// shorten one only when that takes out at least this much silence.
+pub const MIN_PAUSE_CUT_US: i64 = 250_000;
+
+/// Pauses longer than `keep_us` lose their middle down to it, except a pause between two words of
+/// one clip that would lose less than `min_cut_us`.
+#[derive(Clone, Copy, Debug)]
+pub struct PauseCut {
+    pub keep_us: i64,
+    pub min_cut_us: i64,
+}
+
+impl PauseCut {
+    /// Every pause longer than `keep_us`, as the transcript tab shortens them.
+    pub fn every(keep_us: i64) -> Self {
+        Self { keep_us, min_cut_us: 0 }
+    }
+
+    /// The pauses worth a jump cut, as agents and reels shorten them.
+    pub fn worth_a_cut(keep_us: i64) -> Self {
+        Self { keep_us, min_cut_us: MIN_PAUSE_CUT_US }
+    }
+}
 
 pub fn models(model: &str) -> Result<(PathBuf, PathBuf)> {
     let direct = PathBuf::from(model);
@@ -587,7 +610,7 @@ pub fn edit_ranges(
     pause: Option<i64>,
     hesitations: &[Hesitation],
 ) -> Result<Vec<TimeRange>> {
-    Ok(speech_cut(project, derived, delete, keep, pause, hesitations, [None, None])?.0)
+    Ok(speech_cut(project, derived, delete, keep, pause.map(PauseCut::every), hesitations, [None, None])?.0)
 }
 
 /// The ranges of `edit_ranges` and where speech is.
@@ -596,7 +619,7 @@ pub(crate) fn speech_cut(
     derived: &Derived,
     delete: Option<&[[usize; 2]]>,
     keep: Option<&[[usize; 2]]>,
-    pause: Option<i64>,
+    pause: Option<PauseCut>,
     hesitations: &[Hesitation],
     padding: [Option<i64>; 2],
 ) -> Result<(Vec<TimeRange>, Vec<TimeRange>)> {
@@ -712,7 +735,8 @@ pub struct Pause {
 
 /// What shortening every pause to `pause_us` cuts, in timeline order.
 pub fn pauses(project: &Project, derived: &Derived, pause_us: i64) -> Result<Vec<Pause>> {
-    let (ranges, speech) = speech_cut(project, derived, None, None, Some(pause_us), &[], [None, None])?;
+    let (ranges, speech) =
+        speech_cut(project, derived, None, None, Some(PauseCut::every(pause_us)), &[], [None, None])?;
     Ok(ranges
         .into_iter()
         .map(|r| {
@@ -809,7 +833,7 @@ pub fn deletion_ranges(
     pause: Option<i64>,
     hesitations: &[TimeRange],
 ) -> Result<Vec<TimeRange>> {
-    deletion_ranges_with_padding(words, speech, delete, keep, pause, hesitations, [None, None])
+    deletion_ranges_with_padding(words, speech, delete, keep, pause.map(PauseCut::every), hesitations, [None, None])
 }
 
 fn deletion_ranges_with_padding(
@@ -817,12 +841,14 @@ fn deletion_ranges_with_padding(
     speech: &[TimeRange],
     delete: Option<&[[usize; 2]]>,
     keep: Option<&[[usize; 2]]>,
-    pause: Option<i64>,
+    pause_cut: Option<PauseCut>,
     hesitations: &[TimeRange],
     [keep_before, keep_after]: [Option<i64>; 2],
 ) -> Result<Vec<TimeRange>> {
     let before = keep_before.unwrap_or(BEFORE_WORD_US);
     let after = keep_after.unwrap_or(AFTER_WORD_US);
+    let pause = pause_cut.map(|p| p.keep_us);
+    let min_cut = pause_cut.map_or(0, |p| p.min_cut_us);
     ensure!(delete.is_none() || keep.is_none(), "INVALID_SELECTION: use delete OR keep");
     ensure!(pause.is_none_or(|p| p >= 0), "INVALID_PAUSE: shorten_pauses_us must be nonnegative");
     let (Some(first_span), Some(last_span)) = (speech.first(), speech.last()) else {
@@ -872,10 +898,11 @@ fn deletion_ranges_with_padding(
         } else if let Some(pause) = pause
             && gap_end - gap_start > pause
         {
-            add(
-                gap_start + (pause / 2).min(keep_after.unwrap_or(pause)),
-                gap_end - (pause - pause / 2).min(keep_before.unwrap_or(pause)),
-            );
+            let from = gap_start + (pause / 2).min(keep_after.unwrap_or(pause));
+            let to = gap_end - (pause - pause / 2).min(keep_before.unwrap_or(pause));
+            if to - from >= min_cut || words[a].clip_id != words[b].clip_id {
+                add(from, to);
+            }
         }
     }
     if last + 1 < words.len() {
@@ -1759,6 +1786,31 @@ pub(crate) mod tests {
         assert_eq!(words[0].start_us, BEFORE_WORD_US);
         assert!(words.windows(2).all(|p| p[1].start_us - p[0].end_us == 300_000));
         assert_eq!(project.duration_us() - words.last().unwrap().end_us, AFTER_WORD_US);
+    }
+
+    #[test]
+    fn a_pause_inside_a_clip_stays_whole_when_shortening_it_would_barely_cut() {
+        let (mut project, mut sources) = fixture();
+        sources.get_mut("talk").unwrap()[1].start_us = 1_250_000;
+        let cut = |project: &Project, pauses: PauseCut| {
+            let derived = Derived::new(project, sources.clone(), vec![]);
+            let (ranges, _) = speech_cut(project, &derived, None, None, Some(pauses), &[], [None, None]).unwrap();
+            ranges.into_iter().filter(|r| r.start_us > 900_000 && r.end_us < 2_500_000).collect::<Vec<_>>()
+        };
+        // 350 ms would lose 50 ms and stays; 600 ms loses 300 ms.
+        assert_eq!(
+            cut(&project, PauseCut::worth_a_cut(300_000)),
+            [TimeRange { start_us: 2_050_000, end_us: 2_350_000 }]
+        );
+        assert_eq!(cut(&project, PauseCut::every(300_000)).len(), 2);
+        // Where a cut already parts the two words, shortening the pause makes no new jump.
+        project
+            .apply(EditCmd::RippleDeleteRanges {
+                ranges: vec![TimeRange { start_us: 1_000_000, end_us: 1_010_000 }],
+                keep_track_ids: None,
+            })
+            .unwrap();
+        assert_eq!(cut(&project, PauseCut::worth_a_cut(300_000))[0].start_us, 1_000_000);
     }
 
     #[test]

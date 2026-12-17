@@ -313,17 +313,16 @@ function ProjectThumb({ project }: { project: Project }) {
 
 const EXPORT_RUNNING = "An export is running. Wait for it, or cancel it from Exporting in the top bar.";
 
-function Facts({ parts }: { parts: (string | false | null | undefined)[] }) {
-  return (
-    <span className="tabular truncate text-[12px] text-muted">
-      {parts.filter(Boolean).map((part, i) => (
-        <span key={i}>
-          {i > 0 && <span className="px-1.5">·</span>}
-          {part}
-        </span>
-      ))}
+const dotted = (parts: (string | false | null | undefined)[]) =>
+  parts.filter(Boolean).map((part, i) => (
+    <span key={i}>
+      {i > 0 && <span className="px-1.5">·</span>}
+      {part}
     </span>
-  );
+  ));
+
+function Facts({ parts }: { parts: (string | false | null | undefined)[] }) {
+  return <span className="tabular truncate text-[12px] text-muted">{dotted(parts)}</span>;
 }
 
 const SECONDARY = "h-[34px] px-4";
@@ -564,7 +563,8 @@ export function ExportDialog() {
     ...group(PRESETS.filter((p) => fits(p.id, project.canvas)).map(presetItem)),
     ...group(PRESETS.filter((p) => !fits(p.id, project.canvas)).map(presetItem)),
   ];
-  const formatName = (on: boolean) => (on ? "MP4 · HEVC HDR, AAC" : "MP4 · H.264, AAC");
+  const formatParts = (on: boolean) => ["MP4", on ? "HEVC HDR, AAC" : "H.264, AAC"];
+  const formatName = (on: boolean) => formatParts(on).join(" · ");
   const formatItems: MenuEntry[] = [
     { label: formatName(false), shortcut: "SDR", checked: !hdr, run: () => setOption({ hdr: false }) },
     {
@@ -728,7 +728,7 @@ export function ExportDialog() {
   return (
     <div
       data-scrim
-      data-exit className="fixed inset-0 z-[100] flex items-center justify-center scrim-in bg-black/65"
+      data-exit className="fixed inset-0 z-[100] flex items-start justify-center scrim-in bg-black/65 pt-[clamp(16px,calc(50vh-290px),160px)] pb-4"
       onPointerDown={(e) => e.target === e.currentTarget && close()}
     >
       <div
@@ -738,7 +738,7 @@ export function ExportDialog() {
         aria-labelledby="export-title"
         tabIndex={-1}
         onKeyDown={trapTab}
-        className="overlay overlay-solid flex max-h-[calc(100vh-32px)] w-[600px] max-w-[calc(100vw-32px)] flex-col rounded-[16px] shadow-[inset_0_0_0_1px_rgb(255_255_255/.12),0_1px_3px_rgb(0_0_0/.4),0_24px_64px_rgb(0_0_0/.5)] outline-none dialog-in"
+        className="overlay overlay-solid flex max-h-full w-[600px] max-w-[calc(100vw-32px)] flex-col rounded-[16px] shadow-[inset_0_0_0_1px_rgb(255_255_255/.12),0_1px_3px_rgb(0_0_0/.4),0_24px_64px_rgb(0_0_0/.5)] outline-none origin-top dialog-in"
       >
         <div className="shrink-0 pb-4">
           <div className="flex items-center justify-between gap-3 pt-4 pr-4 pb-3 pl-5">
@@ -760,7 +760,7 @@ export function ExportDialog() {
                     : what === "audio"
                       ? [...audioFormat.facts.split(" · "), formatTime(length)]
                       : what === "recap"
-                        ? ["MP4", "H.264 + AAC", "9:16"]
+                        ? [...formatParts(false), "9:16"]
                         : coverFacts.split(" · ")
                 }
               />
@@ -786,7 +786,7 @@ export function ExportDialog() {
           <CoverExport close={close} onFacts={setCoverFacts} />
         ) : (
         <>
-        <div className="flex min-h-0 flex-col gap-3.5 overflow-y-auto border-t border-white/[.07] p-5">
+        <div className="flex min-h-0 flex-col gap-3.5 overflow-y-scroll border-t border-white/[.07] py-5 pr-2.5 pl-5">
           {what === "audio" ? (
             <fieldset disabled={settingsLocked} className="min-w-0 disabled:opacity-50">
               <div className={FORM}>
@@ -949,7 +949,7 @@ export function ExportDialog() {
                 }}
                 className={menuButton}
               >
-                <span className="min-w-0 flex-1 truncate">{formatName(hdr)}</span>
+                <span className="min-w-0 flex-1 truncate">{dotted(formatParts(hdr))}</span>
                 <ChevronDown size={14} className="shrink-0 text-muted" />
               </button>
               {formatMenu && (

@@ -83,7 +83,7 @@ export function MaskSection({ clip, asset }: { clip: Clip; asset: Asset }) {
           )}
           <Slider label="Rotation" name="Mask rotation" value={mask.rotation} min={-180} max={180} step={1} unit="°" format={pct} onChange={(v) => set("rotation", v)} />
           <Slider label="Feather" name="Mask feather" value={mask.feather * 100} min={0} max={100} step={1} unit="%" format={pct} onChange={(v) => set("feather", v / 100)} />
-          <Checkbox label="Invert" checked={!!mask.invert} title="Show the picture outside the shape and hide it inside" onChange={setInvert} />
+          <Checkbox toggle label="Invert" checked={!!mask.invert} title="Show the picture outside the shape and hide it inside" onChange={setInvert} />
         </>
       )}
     </Section>

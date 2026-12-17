@@ -22,9 +22,11 @@ SLIDERS = """const inspector = document.querySelector('aside[aria-label=Inspecto
 return [...inspector.querySelectorAll('input[type=range]')].map((range) => {
   const label = range.parentElement.parentElement.parentElement.firstElementChild;
   const l = label.getBoundingClientRect(), t = range.getBoundingClientRect();
+  const track = range.parentElement.getBoundingClientRect(), field = range.parentElement.nextElementSibling.getBoundingClientRect();
   return {label: label.textContent, above: l.bottom <= t.top && Math.abs(l.left - t.left) < 2,
           beside: l.right <= t.left && Math.abs((l.top + l.bottom) / 2 - (t.top + t.bottom) / 2) < 3,
-          whole: label.scrollWidth <= label.clientWidth, share: Math.round(t.width / full * 100) / 100};
+          whole: label.scrollWidth <= label.clientWidth, share: Math.round(t.width / full * 100) / 100,
+          fills: Math.round(track.left - l.right) <= 8 && Math.round(field.left - track.right) === 8};
 });"""
 
 
@@ -74,6 +76,16 @@ return {tile: {left: tile.left + 2, top: tile.top + 2, width: 4, height: 4, view
 
 COLUMNS = """const tile = [...document.querySelectorAll('[data-library-pane] [role=tabpanel] *')].find((e) => e.textContent === 'talk.mp4');
 return getComputedStyle(tile.closest('.grid')).gridTemplateColumns.split(' ').length;"""
+
+
+EDGES = """const box = (q) => { const e = document.querySelector(q); return e ? e.getBoundingClientRect() : null; };
+const rail = document.querySelector('[role=tablist][aria-label=Library]')?.parentElement.getBoundingClientRect();
+const inspector = box('aside[aria-label=Inspector]'), ai = box('aside[aria-label=AI]'), timeline = box('section[aria-label=Timeline]'), preview = box('section[aria-label=Preview]');
+const right = ai ?? inspector;
+return {rail: rail && [Math.round(rail.left), Math.round(rail.width)], railGap: rail && Math.round(preview.left - rail.right),
+        inspector: inspector && Math.round(inspector.width), ai: ai && Math.round(ai.width), gap: ai && inspector && Math.round(ai.left - inspector.right),
+        right: Math.round(innerWidth - right.right), bottom: Math.round(innerHeight - timeline.bottom), timeline: Math.round(timeline.height),
+        under: Math.round(timeline.top - preview.bottom)};"""
 
 
 def setup(r):
@@ -127,8 +139,8 @@ def layout(r):
     first = sizes(r)
     columns = r.s.run(COLUMNS)
     w, h = first['window']
-    r.check("by default the library beside its 60 px rail takes 22 % and the inspector 22 % of the window's width and the timeline 34 % of its height, at least 200 px",
-            first['rail'] == 60 and first['library'] == round(w * 0.22) and first['inspector'] == round(w * 0.22) and first['timeline'] == max(200, round(h * 0.34)), first)
+    r.check("by default the library beside its 58 px rail takes 22 % of the window's width, the inspector 324 px and the timeline 38 % of its height, at least 200 px",
+            first['rail'] == 58 and first['library'] == round(w * 0.22) and first['inspector'] == 324 and first['timeline'] == max(200, round(h * 0.38)), first)
     r.shot('default')
     look = r.s.run(LOOK)
     stage = preview_crop(r.work / 'default.png', look['stage']).getpixel((1, 1))
@@ -145,8 +157,8 @@ def layout(r):
         return {left: b.left, top: b.top, width: b.width, height: b.height, viewport: window.innerWidth};""")
     track = preview_crop(r.work / 'default.png', zoom)
     start = track.getpixel((1, track.height // 2))
-    r.check('the timeline zoom slider fills with accent from the very left end of its track',
-            start[2] > 200 and start[0] < 100, start)
+    r.check('the timeline zoom slider, a view setting, fills in a light grey rather than accent from the very left end of its track',
+            min(start) > 160 and max(start) - min(start) < 12, start)
 
     drag(r, 'library', 100)
     s = sizes(r)
@@ -166,7 +178,7 @@ def layout(r):
     wide = sizes(r)
     r.check('the library stops where the preview has 340 px left, and the inspector keeps its width',
             wide['preview'] == 340 and wide['inspector'] == first['inspector'] + 24, wide)
-    r.check('the rail keeps its width beside the wider library', wide['rail'] == 60, wide)
+    r.check('the rail keeps its width beside the wider library', wide['rail'] == 58, wide)
     r.check('the wider library shows more media in a row instead of larger tiles', columns == 2 and r.s.run(COLUMNS) >= 5, [columns, r.s.run(COLUMNS)])
     r.shot('resized')
 
@@ -184,13 +196,15 @@ def layout(r):
         small = sizes(r)
         r.check('in the smallest window the library goes down to its narrowest and the preview keeps at least 340 px',
                 small['preview'] >= 340 and small['library'] == 280, small)
-        r.check('the timeline leaves 300 px above it for the preview', small['timeline'] == 640 - 60 - 300 - 12, small)
+        r.check('the timeline leaves 300 px above it for the preview', small['timeline'] == 640 - 60 - 300 - 6 - 8, small)
         tabs = r.s.run("return [...document.querySelectorAll('[role=tablist][aria-label=Library] [role=tab]')].map((t) => { const s = t.querySelector('span');"
                        " const b = t.getBoundingClientRect(), l = s.getBoundingClientRect(), list = t.parentElement.getBoundingClientRect();"
                        " return {height: Math.round(b.height), inside: b.bottom <= list.bottom + 1, whole: l.left >= list.left && l.right <= list.right}; })")
         r.check('under the tallest timeline the rail still shows its nine items, each at least 31 px tall with its label whole',
                 len(tabs) == 9 and all(t['height'] >= 31 and t['inside'] and t['whole'] for t in tabs), tabs)
-        r.check('in the smallest window the name and Saved still sit in the middle', title_centred(r), title_place(r))
+        place = title_place(r)
+        r.check('in the smallest window the name and Saved sit in the middle, or move away from it only as far as the capsules at the right need',
+                title_centred(r) or (place['off'] is not None and place['room'] == 20), place)
         r.shot('small-window')
         resize(r, w, h)
         r.check('back in the large window the inspector and the timeline are as the user left them',
@@ -211,12 +225,11 @@ def layout(r):
     sliders = wait(lambda: (lambda s: s if len(s) == 10 else None)(r.s.run(SLIDERS)), 5) or r.s.run(SLIDERS)
     r.check('every Adjust slider has its short name on its own row, beside it, in full, as in CapCut',
             len(sliders) == 10 and all(s['beside'] and s['whole'] for s in sliders), sliders)
-    r.check('the sliders take the room the name and the value leave', all(s['share'] >= 0.4 for s in sliders), [s['share'] for s in sliders])
+    r.check('the sliders take the room the name and the value leave', all(s['fills'] for s in sliders), sliders)
     r.shot('adjust')
     header = r.s.run(HEADER)
     tile = preview_crop(r.work / 'adjust.png', header['tile']).getpixel((1, 1))
-    r.check("the inspector's header shows the clip's kind on a tile in the video clips' blue",
-            all(abs(a - b) <= 6 for a, b in zip(tile, (0x24, 0x58, 0x91))), tile)
+    r.check("the inspector's header shows the clip's own picture, the video's red first bar", tile[0] > 200 and tile[1] < 80 and tile[2] < 80, tile)
     r.check("the Adjust sliders sit straight on the inspector, without a box around them", header['group'] in ('rgba(0, 0, 0, 0)', 'transparent'), header)
 
     moved = slide(r, LIBRARY_TABS, 'Text')
@@ -225,8 +238,8 @@ def layout(r):
     font = wait(lambda: r.s.run("""const l = [...document.querySelectorAll('aside[aria-label=Inspector] span')].find((s) => s.textContent === 'Font');
         if (!l) return null; const a = l.getBoundingClientRect(), b = l.nextElementSibling.getBoundingClientRect();
         return {above: a.bottom <= b.top, left: Math.round(b.left - a.left), height: Math.round(b.height)};"""), 5)
-    r.check('the font picker has its label above it, at its full 32 px height',
-            font and font['above'] and font['left'] == 0 and font['height'] == 32, font)
+    r.check('the font picker has its label above it, at its full 28 px height',
+            font and font['above'] and font['left'] == 0 and font['height'] == 28, font)
     # The inspector settles on the new clip first, then shows the Style section for the proof.
     time.sleep(1)
     r.s.run("[...document.querySelectorAll('aside[aria-label=Inspector] h3')].find((h) => h.textContent === 'Style').scrollIntoView()")
@@ -250,4 +263,17 @@ def layout(r):
         r.s.run("window.__nuzky.store.setState({view: 'home'})")
         r.check('on the home screen it is titled Nuzky', wait(lambda: 'Nuzky' in window_names(), 5), window_names())
         r.s.run("window.__nuzky.store.setState({view: 'editor'})")
+    for gap in ('inspector', 'timeline'):
+        r.s.run(GAP + ".dispatchEvent(new MouseEvent('dblclick', {bubbles: true}))", gap)
+    if r.check('the window gets to 1512 x 945', resize(r, 1512, 945)):
+        r.s.run('document.activeElement?.blur()')
+        r.key('j', ctrlKey=True)
+        wait(lambda: r.s.run("return !!document.querySelector('aside[aria-label=AI]')"), 5)
+        time.sleep(0.8)
+        edges = r.s.run(EDGES)
+        r.check('with the AI docked at 1512 x 945, as the pictures draw it: the rail 58 px at 8 px from the window, the inspector 324 px, '
+                'the AI column 336 px, 6 px between the panes, 8 px to the window\'s right and bottom edges and a timeline 38 % of the height',
+                edges == {'rail': [8, 58], 'railGap': 6, 'inspector': 324, 'ai': 336, 'gap': 6, 'right': 8, 'bottom': 8, 'timeline': round(945 * 0.38), 'under': 6}, edges)
+        r.shot('docked-1512')
+        r.key('j', ctrlKey=True)
     r.check('no error toast', not r.errors(), r.errors())

@@ -1,12 +1,27 @@
 import type { LucideIcon } from "lucide-react";
+import type { ReactNode } from "react";
 import { FadeImg } from "../ui";
 
 /** The quiet 24 px icon buttons of a section header: keyframes and reset. */
 export const QUIET = "size-6 rounded-md";
 
-export const BODY = "scroll-shown flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto px-2.5 pt-2.5 pb-2.5";
+export const BODY = "scroll-shown flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-scroll pt-2.5 pb-2.5 pl-2.5";
 
-export function InspectorHeader({ icon: Icon, title, detail, picture }: { icon: LucideIcon; title: string; detail: string; picture?: string | null }) {
+export function InspectorHeader({
+  icon: Icon,
+  title,
+  detail,
+  more = detail,
+  picture,
+  actions,
+}: {
+  icon: LucideIcon;
+  title: string;
+  detail: string;
+  more?: string;
+  picture?: string | null;
+  actions?: ReactNode;
+}) {
   const pictured = picture !== undefined;
   return (
     <div className={`mt-2.5 flex h-9 shrink-0 items-center px-2.5 ${pictured ? "gap-2" : "gap-2.5"}`}>
@@ -19,14 +34,15 @@ export function InspectorHeader({ icon: Icon, title, detail, picture }: { icon: 
           <Icon size={16} />
         </span>
       )}
-      <div className="min-w-0">
+      <div className="min-w-0 flex-1">
         <div className={`truncate font-semibold tracking-[-0.015em] text-fg ${pictured ? "text-[14px] leading-[18px]" : "text-[15px] leading-5"}`} title={title}>
           {title}
         </div>
-        <div className="tabular mt-0.5 truncate text-[12px] leading-4 text-muted" title={detail}>
+        <div className="tabular mt-0.5 truncate text-[12px] leading-4 text-muted" title={more}>
           {detail}
         </div>
       </div>
+      {actions && <div className="-mr-1 flex shrink-0 items-center gap-0.5">{actions}</div>}
     </div>
   );
 }

@@ -2,7 +2,7 @@ import { useRef } from "react";
 import { create } from "zustand";
 import { followPointer } from "../../lib/drag";
 import { DOCK_DEFAULT, DOCK_LABELS, DOCK_MIN, clampFloat, clampWidth, dockMax, useDock, type DockMode, type Rect } from "../../lib/dock";
-import { GAP, TOP_BAR } from "../../lib/layout";
+import { MARGIN, TOP_BAR } from "../../lib/layout";
 import { Splitter } from "../ui";
 import { AiPanel } from "./AiPanel";
 
@@ -18,8 +18,8 @@ function targetAt(x: number, y: number, float: Rect, slot: DOMRect | undefined):
   const h = window.innerHeight;
   if (dockMax(w) !== null && y > TOP_BAR) {
     const width = clampWidth(useDock.getState().width, w);
-    if (x < EDGE) return { target: "left", zone: { x: GAP, y: TOP_BAR, w: width, h: h - TOP_BAR - GAP } };
-    if (x > w - EDGE) return { target: "right", zone: { x: w - GAP - width, y: TOP_BAR, w: width, h: h - TOP_BAR - GAP } };
+    if (x < EDGE) return { target: "left", zone: { x: MARGIN, y: TOP_BAR, w: width, h: h - TOP_BAR - MARGIN } };
+    if (x > w - EDGE) return { target: "right", zone: { x: w - MARGIN - width, y: TOP_BAR, w: width, h: h - TOP_BAR - MARGIN } };
   }
   if (slot && x >= slot.left && x <= slot.right && y >= slot.top && y <= slot.bottom) return { target: "inspector", zone: { x: slot.left, y: slot.top, w: slot.width, h: slot.height } };
   return { target: "float", zone: float };
@@ -121,9 +121,9 @@ export function DockDragLayer() {
 export function DockedAiPanel({ side, width }: { side: "left" | "right"; width: number }) {
   const panel = useRef<HTMLElement>(null);
   return (
-    <div className={`relative flex shrink-0 flex-col pb-1.5 ${side === "right" ? "pr-1.5" : "pl-1.5"}`} style={{ width: width + GAP }}>
+    <div className={`relative flex shrink-0 flex-col pb-2 ${side === "right" ? "pr-2" : "pl-2"}`} style={{ width: width + MARGIN }}>
       {/* Shows the column's place while the panel is lifted out of it. */}
-      <div aria-hidden className={`pane absolute top-0 bottom-1.5 ${side === "right" ? "left-0 right-1.5" : "left-1.5 right-0"}`} />
+      <div aria-hidden className={`pane absolute top-0 bottom-2 ${side === "right" ? "left-0 right-2" : "left-2 right-0"}`} />
       <AiPanel panelRef={panel} className="relative min-h-0 flex-1" />
       {/* The 6 px gap between the editor and the column; the panel grows towards the editor. */}
       <Splitter
@@ -135,7 +135,7 @@ export function DockedAiPanel({ side, width }: { side: "left" | "right"; width: 
         max={dockMax(window.innerWidth) ?? DOCK_MIN}
         onResize={(w) => useDock.setState({ width: w })}
         onReset={() => useDock.setState({ width: DOCK_DEFAULT })}
-        className={`absolute bottom-1.5 top-0 ${side === "right" ? "-left-2" : "-right-2"}`}
+        className={`absolute bottom-2 top-0 ${side === "right" ? "-left-2" : "-right-2"}`}
       />
     </div>
   );
