@@ -58,13 +58,14 @@ pub fn heard_media(timeline: &ImportedTimeline) -> Vec<&Path> {
     out
 }
 
-/// The clips that play a recording's sound, in timeline order: on the audio tracks that have it, as
+/// The clips that play a recording's sound, in timeline order: on the audio tracks that play it, as
 /// editors put a camera's sound beside its picture, or else on the lowest video track. A clip that
 /// only repeats another, such as the recording's second channel on a track of its own, is left out.
 pub fn speech_clips<'t>(timeline: &'t ImportedTimeline, path: &Path) -> Vec<&'t MediaClip> {
     let of = |kind| {
         let tracks = timeline.tracks.iter().filter(move |t| t.kind == kind);
-        tracks.flat_map(|t| t.clips.iter().filter(|c| c.path.as_deref() == Some(path) && c.speed > 0.0))
+        let plays = move |c: &&MediaClip| c.path.as_deref() == Some(path) && c.speed > 0.0 && c.volume != Some(0.0);
+        tracks.flat_map(move |t| t.clips.iter().filter(plays))
     };
     let mut clips: Vec<&MediaClip> = of(TrackKind::Audio).collect();
     if clips.is_empty() {
