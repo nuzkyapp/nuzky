@@ -6,25 +6,10 @@ import { shapeName } from "../../lib/shapes";
 import { MAIN_TRACK, isCaptionTrack, useEditor } from "../../lib/store";
 import { US, formatDuration, formatTime } from "../../lib/time";
 import { PEEK_WORDS, type PeekMark } from "../../lib/peek";
+import { labelWidth } from "../../lib/textWidth";
 import type { Asset, Clip, Filmstrip, Project, Track } from "../../lib/types";
 import { BeatTicks } from "./BeatTicks";
 import { Waveform } from "./Waveform";
-
-const measured = new Map<string, number>();
-let pen: CanvasRenderingContext2D | null = null;
-function labelWidth(text: string, weight: number, size = 11) {
-  const key = `${weight} ${size} ${text}`;
-  let w = measured.get(key);
-  if (w === undefined) {
-    pen ??= document.createElement("canvas").getContext("2d");
-    if (!pen) return text.length * size * 0.6;
-    pen.font = `${weight} ${size}px "Inter UI"`;
-    w = Math.ceil(pen.measureText(text).width);
-    if (measured.size > 4000) measured.clear();
-    measured.set(key, w);
-  }
-  return w;
-}
 
 /** The leading words of `text` that fit whole in `room` px; null when not even the first does. */
 function fitWords(text: string, room: number) {
@@ -114,6 +99,7 @@ export const ClipView = memo(function ClipView({
   agentMark,
   replacing,
   dimmed,
+  laneEnd,
   onPointerDown,
   onContextMenu,
 }: {
@@ -142,6 +128,7 @@ export const ClipView = memo(function ClipView({
   replacing?: "replace" | "short";
   /** While Undo or Redo is hovered: the clip stays as it is, so it steps back for the ones that change. */
   dimmed?: boolean;
+  laneEnd?: number;
   onPointerDown?: (e: React.PointerEvent, clip: Clip, track: Track) => void;
   onContextMenu?: (e: React.MouseEvent, clip: Clip) => void;
 }) {
@@ -164,14 +151,16 @@ export const ClipView = memo(function ClipView({
   const width = Math.max(2, (durationUs / US) * zoom - 2 * CLIP_INSET);
   const innerH = height;
   const isCaption = c.type === "text" && isCaptionTrack(track);
-  const tone = c.type === "adjustment" ? "bg-clip-adjustment" : c.type === "shape" ? "bg-clip-shape" : c.type === "graphic" ? "bg-clip-graphic" : c.type === "text" ? (isCaption ? "bg-clip-captions" : "bg-clip-title") : sound ? "bg-clip-audio" : asset?.kind === "image" ? "bg-clip-image" : "bg-clip-video";
+  const title = c.type === "text" && !isCaption;
+  const tone = c.type === "adjustment" ? "bg-clip-adjustment" : c.type === "shape" ? "bg-clip-shape" : c.type === "graphic" ? "bg-clip-graphic" : c.type === "text" ? (isCaption ? "bg-clip-captions" : selected ? "bg-clip-title-selected" : "bg-clip-title") : sound ? "bg-clip-audio" : asset?.kind === "image" ? "bg-clip-image" : "bg-clip-video";
   const bg = isCaption && !selected ? "bg-clip-captions/55 caption-edge" : tone;
   const speed = c.type === "media" ? c.speed : 1;
   const Icon = c.type === "adjustment" ? SlidersHorizontal : c.type === "shape" ? Shapes : c.type === "graphic" ? Layers : c.type === "text" ? Type : sound ? (asset?.kind === "audio" ? Music2 : AudioLines) : asset?.kind === "image" ? ImageIcon : speed === 0 ? Snowflake : Film;
   const label = c.type === "text" ? c.text : c.type === "adjustment" ? "Adjustment" : c.type === "shape" ? shapeName(c.kind) : c.type === "graphic" ? graphicName(c.scene) : (asset?.name ?? "Missing media");
   // A caption shows the words that fit whole, else a small dot, never a cut word; every caption keeps the same fill and top
   // edge, so the row reads as one band whatever room a block has for its text.
-  const captionText = isCaption ? (fitWords(label, width - 8) ?? "") : "";
+  const shown = laneEnd === undefined ? width : Math.max(0, Math.min(width, laneEnd));
+  const captionText = isCaption ? (fitWords(label, shown - 8) ?? "") : "";
   const continues =
     c.type === "media" && !selected && track.clips.some((o) => o !== clip && o.content.type === "media" && o.content.assetId === c.assetId && Math.abs(o.startUs + o.durationUs - startUs) < 1000);
   const sourceInUs = timing?.sourceInUs ?? (c.type === "media" ? c.sourceInUs : 0);
@@ -215,7 +204,7 @@ export const ClipView = memo(function ClipView({
       aria-label={`${label}, ${formatDuration(durationUs)}${missing ? ", file missing" : ""}`}
     >
       {strip && c.type === "media" && <FilmstripTiles strip={strip} timing={{ ...c, sourceInUs }} durationUs={durationUs} zoom={zoom} width={width} height={innerH} visible={local} />}
-      {selected && !isCaption && c.type !== "media" && <span aria-hidden className="pointer-events-none absolute inset-0 bg-white/[.08]" />}
+      {selected && !title && !isCaption && c.type !== "media" && <span aria-hidden className="pointer-events-none absolute inset-0 bg-white/[.08]" />}
       {sound && asset && c.type === "media" && (
         <div className="pointer-events-none absolute inset-x-0" style={{ top: WAVE_TOP, height: waveH }}>
           <Waveform assetId={asset.id} sourceInUs={sourceInUs} durationUs={durationUs} speed={speed} reverse={c.reverse} ramp={c.ramp} gain={c.volume} width={width} visible={local} color="#4cc38a" className="absolute top-0 h-full" />
@@ -242,22 +231,22 @@ export const ClipView = memo(function ClipView({
         </div>
       ) : c.type !== "media" ? (
         <div
-          className={`pointer-events-none absolute inset-0 flex items-center gap-1.5 text-[13px] ${selected ? "font-semibold text-fg" : "font-medium text-fg/90"}`}
-          style={{ paddingLeft: handle + 10, paddingRight: handle + 10 }}
+          className={`pointer-events-none absolute inset-0 flex items-center gap-1.5 text-[13px] ${selected ? "font-semibold text-fg" : `font-medium ${title ? "text-clip-title-fg" : "text-fg/90"}`}`}
+          style={{ paddingLeft: handle + 10, paddingRight: Math.max(handle + 10, width - shown + 6) }}
         >
-          <Icon size={14} className={`shrink-0 ${selected ? "" : "text-fg/70"}`} />
+          <Icon size={14} className={`shrink-0 ${selected ? "" : title ? "text-clip-title-icon" : "text-fg/70"}`} />
           <span className="truncate">{label}</span>
-          {selected && width - 2 * (handle + 10) >= labelWidth(label, 600, 13) + 92 && <span className="timecode ml-auto shrink-0 pr-1.5 pl-2 text-[12px] font-medium text-fg/80">{formatTime(durationUs)}</span>}
+          {selected && shown - 2 * (handle + 10) >= labelWidth(label, 600, 13) + 92 && <span className="timecode ml-auto shrink-0 pr-1.5 pl-2 text-[12px] font-medium text-fg/80">{formatTime(durationUs)}</span>}
         </div>
       ) : sound ? (
-        <div className="pointer-events-none absolute top-[3px] flex h-[15px] items-center gap-1.5 text-[12px] font-medium text-fg/90" style={{ left: Math.max(nameLeft, handle + 4), right: handle + 8 }}>
-          <Icon size={13} className="shrink-0 text-fg/70" />
+        <div className="pointer-events-none absolute top-[3px] flex h-[15px] items-center gap-1.5 text-[12px] font-medium text-clip-audio-fg" style={{ left: Math.max(nameLeft, handle + 4), right: Math.max(handle + 8, width - shown + 6) }}>
+          <Icon size={13} className="shrink-0 text-clip-audio-icon" />
           <span className="truncate">{label}</span>
           {speedChip}
         </div>
       ) : (
-        <div className="pointer-events-none absolute inset-x-0 top-[5px] flex items-center gap-1 text-[12px] font-semibold text-white" style={{ paddingLeft: handle + 5, paddingRight: handle + 5 }}>
-          {!continues && width >= 40 && (
+        <div className="pointer-events-none absolute inset-x-0 top-[5px] flex items-center gap-1 text-[12px] font-semibold text-white" style={{ paddingLeft: handle + 5, paddingRight: Math.max(handle + 5, width - shown + 5) }}>
+          {!continues && shown >= 40 && (
             <span className="flex h-5 min-w-0 items-center rounded-[5px] bg-black/65 px-1.5">
               <span className="truncate">{label}</span>
             </span>
@@ -282,7 +271,11 @@ export const ClipView = memo(function ClipView({
         }`}
       />
 
-      {agentMark && <span data-agent-mark aria-hidden className="pointer-events-none absolute inset-0 rounded-[7px] border-[1.5px] border-dashed" style={{ borderColor: agentMark }} />}
+      {agentMark && (
+        <span data-agent-mark aria-hidden className="pointer-events-none absolute inset-0 rounded-[7px] border-[1.5px] border-black/60">
+          <span className="absolute -inset-[1.5px] rounded-[7px] border-[1.5px] border-dashed" style={{ borderColor: agentMark }} />
+        </span>
+      )}
 
       {(mark || replacing) && width > 56 && (
         <span

@@ -14,11 +14,13 @@ export const CutMarkers = memo(function CutMarkers({
   project,
   zoom,
   locked,
+  selection,
   onTrim,
 }: {
   project: Project;
   zoom: number;
   locked: boolean;
+  selection: string[];
   onTrim: (e: React.PointerEvent, clipId: string, edge: "trimL" | "trimR") => void;
 }) {
   const cut = useEditor((s) => s.cut);
@@ -62,15 +64,16 @@ export const CutMarkers = memo(function CutMarkers({
         const roomy = (Math.min(before.durationUs, after.durationUs) / US) * zoom >= MARKER_ROOM_PX;
         const t = c.transition;
         const shown = near === c.clipId && !t && !locked;
-        const quiet = !t && !roomy;
+        const on = cut === c.clipId;
+        const handles = !on && (selection.includes(before.id) || selection.includes(after.id));
+        const quiet = (!t && !roomy) || (handles && near !== c.clipId);
         const Icon = t ? TRANSITION_ICONS[t.kind] : shown ? Plus : ChevronsLeftRight;
         const name = t ? TRANSITIONS.find((k) => k.kind === t.kind)?.label : null;
-        const on = cut === c.clipId;
         return (
           <div key={c.clipId}>
             {t && (
               <div
-                className={`pointer-events-none absolute inset-y-0 z-[15] rounded-[7px] bg-black/45 ${on ? "border-2 border-accent" : "border border-white/40"}`}
+                className={`pointer-events-none absolute inset-y-0 rounded-[7px] bg-black/45 ${handles ? "z-[5]" : "z-[15]"} ${on ? "border-2 border-accent" : "border border-white/40"}`}
                 style={{ left: x - ((t.durationUs / US) * zoom) / 2, width: (t.durationUs / US) * zoom }}
               />
             )}
@@ -92,12 +95,8 @@ export const CutMarkers = memo(function CutMarkers({
                 else if (!locked) void addTransition(c.clipId);
               }}
               className={`absolute top-1/2 z-20 flex size-4 -translate-x-1/2 -translate-y-1/2 cursor-ew-resize items-center justify-center rounded-[5px] border transition-[background-color,border-color,opacity] duration-[120ms] ease-out ${
-                t
-                  ? on
-                    ? "border-accent bg-accent text-black"
-                    : "border-black/40 bg-fg text-black hover:bg-white"
-                  : `bg-panel/95 text-fg ${shown ? "border-white/60" : "border-white/30"} ${quiet ? "pointer-events-none opacity-0 focus-visible:opacity-100" : ""}`
-              }`}
+                t ? (on ? "border-accent bg-accent text-black" : "border-black/40 bg-fg text-black hover:bg-white") : `bg-panel/95 text-fg ${shown ? "border-white/60" : "border-white/30"}`
+              } ${quiet ? "pointer-events-none opacity-0 focus-visible:opacity-100" : ""}`}
               style={{ left: x }}
             >
               <Icon size={10} />
