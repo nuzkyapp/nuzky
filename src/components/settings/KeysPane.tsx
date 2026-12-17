@@ -123,14 +123,14 @@ export function KeysPane() {
           if (rows.length === 0) return null;
           return (
             <section key={group} className="mt-6 first:mt-1">
-              <h3 className="mb-1.5 text-[13px] font-semibold">{group}</h3>
-              <div className="rounded-xl bg-white/[.055] px-3.5 shadow-[inset_0_0_0_1px_rgb(255_255_255/.06)]">
+              <h3 className="mb-2 text-[12px] font-semibold text-muted">{group}</h3>
+              <div className="rounded-[10px] border border-white/[.05] bg-white/[.024] px-3.5">
                 {rows.map(({ id, label }) => {
                   const keys = keysOf(id, s);
                   const own = !!s.changed[id];
                   return (
                     <Fragment key={id}>
-                      <div className="flex min-h-[38px] items-center gap-2 border-t border-white/[.06] first:border-t-0" data-action={id}>
+                      <div className="flex min-h-[38px] items-center gap-2 border-t border-white/[.05] first:border-t-0" data-action={id}>
                         <span className="min-w-0 flex-1 truncate text-[13px]">{label}</span>
                         <button
                           type="button"

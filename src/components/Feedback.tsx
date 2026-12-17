@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { AtSign, Bug, ClipboardCopy, FolderOpen, Lightbulb, Megaphone } from "lucide-react";
+import { AtSign, Bug, ClipboardCopy, FolderOpen, Lightbulb, MessageSquareHeart } from "lucide-react";
 import { api, errorText, type FeedbackKind } from "../lib/api";
 import { copyDiagnostics, openLogs, reportBug } from "../lib/diagnostics";
 import { useEditor } from "../lib/store";
@@ -40,7 +40,7 @@ export function FeedbackButton() {
         }}
         className={menu ? "bg-white/[.13]" : ""}
       >
-        <Megaphone size={16} />
+        <MessageSquareHeart size={17} />
       </IconButton>
       {menu && (
         <Menu

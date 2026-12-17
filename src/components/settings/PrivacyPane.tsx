@@ -13,8 +13,8 @@ import { Button, Switch } from "../ui";
 
 type Row = { title: string; detail: string; state: string; on?: boolean; pane?: Pane; target?: string };
 
-const GROUP = "flex flex-col rounded-xl bg-white/[.055] shadow-[inset_0_0_0_1px_rgb(255_255_255/.06)]";
-const ROW = "flex min-h-[44px] items-center gap-3 border-t border-white/[.06] px-3.5 py-2.5 first:border-t-0";
+const GROUP = "flex flex-col rounded-[10px] border border-white/[.05] bg-white/[.024] [&_.btn]:h-7 [&_.btn]:px-3 [&_.btn]:text-[12px] [&_.btn]:font-semibold [&_.btn:not(.btn-prominent)]:shadow-none";
+const ROW = "flex min-h-[60px] items-center gap-3 border-t border-white/[.05] px-3.5 py-2.5 first:border-t-0";
 
 /** Help improve Nuzky: the two switches, what was sent, and deleting it from the server. */
 function Improve() {
@@ -49,12 +49,12 @@ function Improve() {
   const nothing = status.sent === 0 ? "Nothing was sent yet" : undefined;
   return (
     <div ref={group} data-setting="improve" className="flex flex-col gap-2">
-      <h3 className="text-[13px] font-semibold text-fg">Help improve Nuzky</h3>
+      <h3 className="text-[12px] font-semibold text-muted">Help improve Nuzky</h3>
       <div role="group" aria-label="Help improve Nuzky" className={GROUP}>
         {rows.map((r, i) => (
           <div key={r.title} className={ROW}>
             <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-              <span className="text-[13px] font-medium text-fg">{r.title}</span>
+              <span className="text-[13px] font-semibold text-fg">{r.title}</span>
               <span id={`improve-row-${i}`} className="text-[12px] text-muted">
                 {r.detail}
               </span>
@@ -148,7 +148,7 @@ export function PrivacyPane() {
   ];
 
   return (
-    <div data-setting="privacy" className="flex flex-col gap-6">
+    <div data-setting="privacy" className="flex flex-col gap-4">
       <p className="text-[12px] text-muted">
         {account?.state === "signedIn"
           ? "Captions, faces and every edit stay on this computer. Your style and caption styles sync with your Nuzky account."
@@ -156,11 +156,11 @@ export function PrivacyPane() {
       </p>
       <Improve />
       <div className="flex flex-col gap-2">
-        <h3 className="text-[13px] font-semibold text-fg">Goes online</h3>
+        <h3 className="text-[12px] font-semibold text-muted">Goes online</h3>
         <Rows rows={online} label="Goes online" />
       </div>
       <div className="flex flex-col gap-2">
-        <h3 className="text-[13px] font-semibold text-fg">On this computer</h3>
+        <h3 className="text-[12px] font-semibold text-muted">On this computer</h3>
         <Rows rows={local} label="On this computer" />
       </div>
     </div>
@@ -169,21 +169,21 @@ export function PrivacyPane() {
 
 function Rows({ rows, label }: { rows: Row[]; label: string }) {
   return (
-    <ul aria-label={label} className="flex flex-col rounded-xl bg-white/[.055] shadow-[inset_0_0_0_1px_rgb(255_255_255/.06)]">
+    <ul aria-label={label} className="flex flex-col rounded-[10px] border border-white/[.05] bg-white/[.024] [&_.btn]:h-7 [&_.btn]:px-3 [&_.btn]:text-[12px] [&_.btn]:font-semibold [&_.btn:not(.btn-prominent)]:shadow-none">
       {rows.map((r) => {
         const body = (
           <>
             <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-              <span className="text-[13px] font-medium text-fg">{r.title}</span>
+              <span className="text-[13px] font-semibold text-fg">{r.title}</span>
               <span className="text-[12px] text-muted">{r.detail}</span>
             </span>
             <span className={`shrink-0 text-[12px] ${r.on ? "text-fg" : "text-muted"}`}>{r.state}</span>
             <span className="flex w-4 shrink-0 justify-center">{r.pane && <ChevronRight size={15} className="text-muted" />}</span>
           </>
         );
-        const row = "flex min-h-[44px] w-full items-center gap-3 px-3.5 py-2.5 text-left";
+        const row = "flex min-h-[60px] w-full items-center gap-3 px-3.5 py-2.5 text-left";
         return (
-          <li key={r.title} className="border-t border-white/[.06] first:border-t-0 first:[&>button]:rounded-t-xl last:[&>button]:rounded-b-xl">
+          <li key={r.title} className="border-t border-white/[.05] first:border-t-0 first:[&>button]:rounded-t-[10px] last:[&>button]:rounded-b-[10px]">
             {r.pane ? (
               <button
                 type="button"
