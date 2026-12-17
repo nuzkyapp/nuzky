@@ -950,11 +950,12 @@ fn hardware_hevc_encoder() -> Option<ff::Codec> {
     ["hevc_videotoolbox", "hevc_mediacodec"].into_iter().find_map(ff::encoder::find_by_name)
 }
 
+type HevcOpens = Vec<((u32, u32, u32), bool)>;
+static HEVC_OPENS: std::sync::Mutex<HevcOpens> = std::sync::Mutex::new(Vec::new());
+
 /// Whether the phone's hardware HEVC encoder, VideoToolbox or MediaCodec, opens for `w` × `h` at `fps`.
 pub fn hardware_hevc((w, h, fps): (u32, u32, u32)) -> bool {
-    type Opens = Vec<((u32, u32, u32), bool)>;
-    static OPENS: std::sync::Mutex<Opens> = std::sync::Mutex::new(Vec::new());
-    let mut known = OPENS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut known = HEVC_OPENS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(&(_, opens)) = known.iter().find(|(size, _)| *size == (w, h, fps)) {
         return opens;
     }
@@ -965,6 +966,14 @@ pub fn hardware_hevc((w, h, fps): (u32, u32, u32)) -> bool {
     });
     known.push(((w, h, fps), opens));
     opens
+}
+
+/// Takes HEVC off for `w` × `h` at `fps` after an encoder that opened failed partway, so later exports and
+/// estimates there use H.264.
+pub fn hardware_hevc_failed(size: (u32, u32, u32)) {
+    let mut known = HEVC_OPENS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    known.retain(|(at, _)| *at != size);
+    known.push((size, false));
 }
 
 fn open_video(
