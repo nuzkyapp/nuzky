@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerE
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import {
   AlertCircle,
-  ArrowUpDown,
+  ArrowDownWideNarrow,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -72,7 +72,7 @@ import { AiRunCapsule } from "../AiRunCapsule";
 import { ExportCapsule } from "../ExportCapsule";
 import { ShareButton } from "../ShareDialog";
 import { Button, IconButton, Menu, type MenuEntry } from "../ui";
-import { ProjectCard } from "./ProjectCard";
+import { CARD_BOX, ProjectCard } from "./ProjectCard";
 import { DraftsSection } from "./Drafts";
 import { Poster } from "./Poster";
 import { VersionRow } from "../Updates";
@@ -82,7 +82,7 @@ import { openSettings } from "../../lib/settings";
 import { openPalette } from "../../lib/palette";
 import { actionOf, chordsOf, keysOf, useKeys } from "../../lib/keys";
 import { initial, useAccount } from "../../lib/account";
-import { Keycap } from "../settings/KeysPane";
+import { keyLabel } from "../settings/KeysPane";
 import { useSyncedLabel } from "../settings/AccountPane";
 
 type MenuState = { items: MenuEntry[]; at: { x: number; y: number; align?: "start" | "end"; above?: boolean }; label: string; keyboard: boolean; back: HTMLElement | null; /** The card it acts on. */ target?: string };
@@ -104,6 +104,13 @@ function newProjectItems(): MenuEntry[] {
 }
 
 const byName = new Intl.Collator("en", { numeric: true, sensitivity: "base" });
+
+/** The home screen's capsules on `bg`: the back button, the sort, Open…. */
+const CAPSULE =
+  "flex h-[34px] items-center gap-[7px] rounded-full bg-white/[.08] text-[13px] font-medium whitespace-nowrap text-fg shadow-[inset_0_0_0_1px_rgb(255_255_255/.09)] transition-colors duration-[120ms] ease-out hover:bg-white/[.12] active:brightness-90";
+
+/** Four columns at 1440 px; in a low window narrower cards, so two whole rows show. */
+const GRID = "grid grid-cols-[repeat(auto-fill,minmax(240px,1fr))] gap-5 [@media(max-height:720px)]:grid-cols-[repeat(auto-fill,minmax(160px,196px))]";
 
 /** The AI panel works on the open project, so the projects have no AI of their own; on Your style it opens beside the style. */
 function toggleStyleChat() {
@@ -258,7 +265,7 @@ export function Home() {
     ];
   };
 
-  const openCardMenu = (p: LibraryProject, at: { x: number; y: number }, keyboard: boolean) => {
+  const openCardMenu = (p: LibraryProject, at: MenuState["at"], keyboard: boolean) => {
     if (!selection.includes(p.path)) select([]);
     setFocusPath(p.path);
     showMenu(cardMenu(p), at, p.name, keyboard, p.path);
@@ -409,13 +416,17 @@ export function Home() {
   const buttonsInBar = useWindowButtons((s) => s.inBar);
   return (
     <div className="flex h-full flex-col bg-bg" aria-label="Projects">
-      <header data-tauri-drag-region="deep" className={`flex h-12 shrink-0 items-center gap-2 px-1.5 ${buttonsInBar ? "pl-[92px]" : ""}`}>
-        <Button variant="bar" pill title="Back to the editor (Esc)" onClick={() => showEditor()} className="max-w-[340px] min-w-0">
+      <header data-tauri-drag-region="deep" className={`flex h-[60px] shrink-0 items-center gap-2 pr-2 ${buttonsInBar ? "pl-[78px]" : "pl-2"}`}>
+        <button
+          type="button"
+          title="Back to the editor (Esc)"
+          onClick={() => showEditor()}
+          className={`${CAPSULE} max-w-[340px] min-w-0 pr-3.5 pl-2.5 shadow-[inset_0_1px_0_rgb(255_255_255/.05),inset_0_0_0_1px_rgb(255_255_255/.09)]`}
+        >
           <ChevronLeft size={15} className="shrink-0" />
           <span className="truncate">{current?.project.name ?? "Editor"}</span>
-        </Button>
-        {/* Sharing works on the open project, so a phone can start one from here too. */}
-        <div className="bar flex items-center rounded-full">
+        </button>
+        <div className="-ml-1 flex items-center [&_.icon-btn]:text-muted [&_.icon-btn:hover]:text-fg">
           <FeedbackButton />
           <ShareButton />
         </div>
@@ -425,17 +436,17 @@ export function Home() {
         <ExportCapsule home />
         {page === "style" && <AiButton />}
       </header>
-      <div className="flex min-h-0 flex-1 gap-1.5 px-1.5 pb-1.5">
+      <div className="flex min-h-0 flex-1 gap-1.5 pb-2 pl-2">
         <Sidebar drag={drag} creating={creating} setCreating={setCreating} showMenu={showMenu} paletteKey={keyOnHome} />
-        <main className="pane relative flex min-w-0 flex-1 flex-col" aria-label={page === "style" ? "Your style" : page === "drafts" ? "CapCut drafts" : searching ? title : place}>
+        <main className="relative flex min-w-0 flex-1 flex-col" aria-label={page === "style" ? "Your style" : page === "drafts" ? "CapCut drafts" : searching ? title : place}>
           {page === "style" ? (
             <StylePage />
           ) : (
             <>
-          <div className="flex shrink-0 items-start gap-2 pt-5 pr-5 pb-4 pl-6">
-            <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <div className="flex shrink-0 items-center gap-2.5 pt-6 pr-10 pb-5 pl-8">
+            <div className="flex min-w-0 flex-1 flex-col gap-1">
               <div className="flex min-w-0 items-center gap-1.5">
-                <h1 className="truncate text-[22px] leading-7 font-semibold tracking-[-0.02em] text-fg">{page === "drafts" ? "CapCut drafts" : title}</h1>
+                <h1 className="truncate text-[26px] leading-[31px] font-bold tracking-[-0.5px] text-fg">{page === "drafts" ? "CapCut drafts" : title}</h1>
                 {searching && page === "projects" && (
                   <IconButton round label="Clear search (Esc)" onClick={() => setQuery("")} className="h-7 w-7 shrink-0">
                     <X size={15} />
@@ -448,15 +459,15 @@ export function Home() {
             </div>
             {page === "drafts" ? (
               draftCount > 0 && (
-                <Button pill onClick={() => void addDraftFolder()} className="mt-0.5 shrink-0">
-                  <FolderPlus size={15} /> Add a draft folder…
-                </Button>
+                <button type="button" onClick={() => void addDraftFolder()} className={`${CAPSULE} shrink-0 px-3.5`}>
+                  <FolderPlus size={15} className="text-muted" /> Add a draft folder…
+                </button>
               )
             ) : (
               <>
                 {!firstRun && (
-                  <Button
-                    pill
+                  <button
+                    type="button"
                     aria-haspopup="menu"
                     title="Sort projects"
                     onClick={(e) => {
@@ -471,14 +482,14 @@ export function Home() {
                         e.detail === 0,
                       );
                     }}
-                    className="mt-0.5 shrink-0"
+                    className={`${CAPSULE} shrink-0 px-3.5`}
                   >
-                    <ArrowUpDown size={14} /> {sort === "name" ? "Name" : "Last edited"} <ChevronDown size={13} className="text-muted" />
-                  </Button>
+                    <ArrowDownWideNarrow size={15} className="text-muted" /> {sort === "name" ? "Name" : "Last edited"} <ChevronDown size={13} className="text-muted" />
+                  </button>
                 )}
-                <Button pill title="Open a project file (Ctrl+O)" onClick={() => void openProjectFile()} className="mt-0.5 shrink-0">
-                  <FolderOpen size={15} /> Open…
-                </Button>
+                <button type="button" title="Open a project file (Ctrl+O)" onClick={() => void openProjectFile()} className={`${CAPSULE} shrink-0 px-3.5`}>
+                  <FolderOpen size={15} className="text-muted" /> Open…
+                </button>
                 <Button
                   variant="primary"
                   pill
@@ -489,14 +500,14 @@ export function Home() {
                     const r = e.currentTarget.getBoundingClientRect();
                     showMenu(newProjectItems(), { x: r.right, y: r.bottom + 6, align: "end" }, "New project", e.detail === 0);
                   }}
-                  className="mt-0.5 shrink-0"
+                  className="h-[34px] shrink-0 gap-[7px] shadow-[inset_0_1px_0_rgb(255_255_255/.12),inset_0_0_0_1px_rgb(255_255_255/.1)]"
                 >
                   <Plus size={15} /> New project
                 </Button>
               </>
             )}
           </div>
-          <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-24">
+          <div className="min-h-0 flex-1 overflow-y-auto pr-10 pb-24 pl-8">
             {page === "drafts" ? (
               <DraftsPage />
             ) : firstRun ? (
@@ -518,11 +529,11 @@ export function Home() {
             ) : (
               <>
                 {found.length > 0 && (
-                  <div ref={grid} role="listbox" aria-label="Projects" aria-multiselectable onKeyDown={onGridKey} className="flex flex-col gap-7 pt-1">
+                  <div ref={grid} role="listbox" aria-label="Projects" aria-multiselectable onKeyDown={onGridKey} className="flex flex-col gap-7">
                     {sections.map((section) => (
                       <section key={section.title ?? "all"} role="group" aria-label={section.title ?? undefined}>
                         {(section.title ?? (searching ? "Projects" : null)) && <h2 className="mb-3 text-[13px] font-semibold text-fg">{section.title ?? "Projects"}</h2>}
-                        <div className="grid grid-cols-[repeat(auto-fill,minmax(200px,1fr))] [@media(max-height:720px)]:grid-cols-[repeat(auto-fill,minmax(140px,156px))] gap-x-4 gap-y-5">
+                        <div className={GRID}>
                           {section.items.map((p) => (
                             <ProjectCard
                               key={p.path}
@@ -566,7 +577,7 @@ export function Home() {
           )}
           {selection.length > 0 && page === "projects" && <SelectionBar showMenu={showMenu} newCollection={setCreating} />}
           {fileDrag && (
-            <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-[12px] bg-black/45">
+            <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center bg-black/45">
               <div className="overlay overlay-solid flex w-[320px] flex-col items-center gap-2 rounded-[20px] px-6 py-7 text-center">
                 <Upload size={28} className="text-accent" />
                 <div className="text-[15px] font-semibold text-fg">Drop to start a new project</div>
@@ -693,12 +704,12 @@ export function Quote({ hit }: { hit: Said["hits"][number] }) {
 /** The shapes of cards while the list loads, so nothing jumps when it arrives. */
 function Skeleton() {
   return (
-    <div aria-busy aria-label="Loading projects" className="grid grid-cols-[repeat(auto-fill,minmax(200px,1fr))] [@media(max-height:720px)]:grid-cols-[repeat(auto-fill,minmax(140px,156px))] gap-x-4 gap-y-5 pt-1">
+    <div aria-busy aria-label="Loading projects" className={GRID}>
       {Array.from({ length: 6 }, (_, i) => (
         <div key={i}>
-          <div className="w-full rounded-[10px] bg-white/[.04]" style={{ aspectRatio: "4 / 5" }} />
-          <div className="mt-2.5 h-3 w-3/5 rounded bg-white/[.05]" />
-          <div className="mt-2 h-2.5 w-2/5 rounded bg-white/[.04]" />
+          <div className="w-full rounded-[10px] bg-white/[.04]" style={{ aspectRatio: CARD_BOX }} />
+          <div className="mt-3.5 h-3 w-3/5 rounded bg-white/[.05]" />
+          <div className="mt-2.5 h-2.5 w-2/5 rounded bg-white/[.04]" />
         </div>
       ))}
     </div>
@@ -851,25 +862,23 @@ function Sidebar({
     );
 
   return (
-    <div className="pane flex w-[232px] shrink-0 flex-col">
-      <div className="shrink-0 p-2 pb-1">
+    <div className="pane flex w-[226px] shrink-0 flex-col outline-white/[.05]">
+      <div className="shrink-0 px-2 pt-2.5">
         <button
           type="button"
           data-search
           aria-haspopup="dialog"
           aria-label="Search projects, actions and settings"
           onClick={() => openPalette()}
-          className="flex h-8 w-full items-center gap-2 rounded-lg border border-white/[.08] bg-white/[.055] pr-1 pl-2.5 text-left text-[13px] text-muted transition-colors duration-[120ms] ease-out hover:bg-white/[.08]"
+          className="flex h-8 w-full items-center gap-2 rounded-lg border border-white/[.07] bg-white/[.043] pr-2 pl-2.5 text-left text-[13px] transition-colors duration-[120ms] ease-out hover:bg-white/[.07]"
         >
-          <Search size={14} className="shrink-0" />
-          <span className="flex-1">Search</span>
-          <span className="flex shrink-0 scale-90">
-            <Keycap chord={paletteKey} changed={false} or={false} />
-          </span>
+          <Search size={14} className="shrink-0 text-muted" />
+          <span className="flex-1 text-subtle">Search</span>
+          <kbd className="flex h-[18px] shrink-0 items-center rounded-[4px] bg-white/[.07] px-[5px] font-sans text-[11px] font-medium text-muted">{keyLabel(paletteKey)}</kbd>
         </button>
       </div>
       <nav aria-label="Collections" className="flex min-h-0 flex-1 flex-col">
-        <div data-sidebar-list className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto p-2 pt-1">
+        <div data-sidebar-list className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-2 pt-3 pb-2">
           <Row icon={<LayoutGrid size={16} />} label="All projects" count={empty ? 0 : projects?.length} on={page === "projects" && filter === "all"} onClick={() => pick("all")} onKeyDown={rowKeys} />
           <Row
             icon={<Scissors size={16} />}
@@ -881,11 +890,17 @@ function Sidebar({
             onKeyDown={rowKeys}
           />
           <Row icon={<Film size={16} />} label="CapCut drafts" count={drafts || undefined} on={page === "drafts"} onClick={() => useLibrary.setState({ page: "drafts", selection: [] })} onKeyDown={rowKeys} />
-          <div className="mt-4 mb-0.5 flex h-7 items-center justify-between pl-2.5">
+          <div className="flex h-[30px] shrink-0 items-center justify-between pt-3 pr-[5px] pl-2.5">
             <h2 className="text-[12px] font-semibold text-muted">Collections</h2>
-            <IconButton label="New collection" onClick={() => setCreating([])} className="h-7 w-7">
-              <Plus size={15} />
-            </IconButton>
+            <button
+              type="button"
+              aria-label="New collection"
+              title="New collection"
+              onClick={() => setCreating([])}
+              className="-my-[3px] flex h-6 w-6 items-center justify-center rounded-md text-muted transition-colors duration-[120ms] ease-out hover:bg-white/[.08] hover:text-fg"
+            >
+              <Plus size={14} />
+            </button>
           </div>
           {collections.map((c) =>
             renaming === c.id ? (
@@ -944,20 +959,20 @@ function Sidebar({
                 data-row
                 onKeyDown={rowKeys}
                 onClick={() => setCreating([])}
-                className="flex h-8 items-center gap-2.5 rounded-lg px-2.5 text-left text-[13px] text-muted transition-colors duration-[120ms] hover:bg-white/[.05] hover:text-fg"
+                className="flex h-8 items-center gap-2.5 rounded-lg px-2.5 text-left text-[13px] font-medium text-muted transition-colors duration-[120ms] hover:bg-white/[.05] hover:text-fg"
               >
                 <FolderPlus size={16} /> New collection
               </button>
             )
           )}
         </div>
-        <div className="flex shrink-0 flex-col gap-0.5 p-2 pt-1">
+        <div className="flex shrink-0 flex-col gap-0.5 px-2 pb-2.5">
           <VersionRow showMenu={showMenu} />
-          <div aria-hidden className="mx-1 my-1.5 h-px bg-white/[.06]" />
+          <div aria-hidden className="h-px shrink-0 bg-white/[.06]" />
           <Row
             icon={<ListChecks size={16} />}
             label="Get set up"
-            end={left > 0 ? <span className="tabular text-[12px] text-muted" aria-label={left === 1 ? "1 step left" : `${left} steps left`}>{`${done} of ${SETUP_STEPS.length}`}</span> : undefined}
+            end={left > 0 ? <span className="tabular shrink-0 text-[12px] font-medium text-muted" aria-label={left === 1 ? "1 step left" : `${left} steps left`}>{`${done} of ${SETUP_STEPS.length}`}</span> : undefined}
             on={false}
             onClick={() => useSetup.getState().openSetup()}
             onKeyDown={rowKeys}
@@ -966,11 +981,7 @@ function Sidebar({
           <Row
             icon={<Settings size={16} />}
             label="Settings"
-            end={
-              <span className="flex scale-90">
-                <Keycap chord="Ctrl+," changed={false} or={false} />
-              </span>
-            }
+            end={<span className="shrink-0 text-[12px] font-medium text-muted">{keyLabel("Ctrl+,")}</span>}
             on={false}
             onClick={() => openSettings()}
             onKeyDown={rowKeys}
@@ -997,13 +1008,13 @@ function AccountRow({ onKeyDown }: { onKeyDown: (e: KeyboardEvent<HTMLButtonElem
       data-account
       onClick={() => openSettings("account")}
       onKeyDown={onKeyDown}
-      className="mt-1 flex h-11 shrink-0 items-center gap-2.5 rounded-[10px] bg-white/[.04] pr-2 pl-1.5 text-left transition-colors duration-[120ms] ease-out hover:bg-white/[.07]"
+      className="flex h-11 shrink-0 items-center gap-2.5 rounded-lg bg-white/[.025] px-2.5 text-left transition-colors duration-[120ms] ease-out hover:bg-white/[.06]"
     >
-      <span aria-hidden className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[12px] font-semibold ${signedIn ? "bg-white/[.14] text-fg" : "bg-white/[.1] text-muted"}`}>
-        {signedIn ? initial(signedIn) : <UserRound size={15} />}
+      <span aria-hidden className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold ${signedIn ? "bg-avatar text-white" : "bg-white/[.1] text-muted"}`}>
+        {signedIn ? initial(signedIn) : <UserRound size={14} />}
       </span>
       <span className="flex min-w-0 flex-1 flex-col">
-        <span className="truncate text-[12px] leading-4 font-medium text-fg" title={signedIn?.email}>
+        <span className="truncate text-[12px] leading-[15px] font-medium text-fg" title={signedIn?.email}>
           {signedIn ? signedIn.email : "Sign in"}
         </span>
         <span className="truncate text-[11px] leading-[14px] text-muted">{line}</span>
@@ -1058,10 +1069,10 @@ function Row({
         })
       }
       className={`flex h-8 shrink-0 items-center gap-2.5 rounded-lg px-2.5 text-left text-[13px] transition-colors duration-[120ms] ease-out ${
-        over ? "bg-accent/20 text-fg outline outline-1 -outline-offset-1 outline-accent" : on ? "bg-white/[.08] font-medium text-fg" : dropping ? "text-fg hover:bg-white/[.05]" : "text-fg/90 hover:bg-white/[.05]"
+        over ? "bg-accent/20 font-medium text-fg outline outline-1 -outline-offset-1 outline-accent" : on ? "bg-white/[.1] font-semibold text-fg" : dropping ? "font-medium text-fg hover:bg-white/[.05]" : "font-medium text-fg/[.87] hover:bg-white/[.05]"
       }`}
     >
-      <span className={`shrink-0 ${on || over ? "text-accent" : "text-muted"}`}>{icon}</span>
+      <span className={`shrink-0 ${over ? "text-accent" : on ? "text-fg" : "text-fg/80"}`}>{icon}</span>
       <span className="min-w-0 flex-1 truncate">{label}</span>
       {end}
       {count !== undefined &&
@@ -1070,7 +1081,7 @@ function Row({
             {count}
           </span>
         ) : (
-          <span className="tabular shrink-0 text-[12px] text-muted">{count}</span>
+          <span className="tabular shrink-0 text-[12px] font-medium text-muted">{count}</span>
         ))}
     </button>
   );
@@ -1087,7 +1098,7 @@ function NameField({ initial, label, onDone }: { initial: string; label: string;
   };
   return (
     <div className="flex h-8 shrink-0 items-center gap-2.5 rounded-lg bg-white/[.05] px-2.5">
-      <Folder size={16} className="shrink-0 text-accent" />
+      <Folder size={16} className="shrink-0 text-fg" />
       <input
         autoFocus
         aria-label={label}

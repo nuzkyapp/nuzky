@@ -4,12 +4,11 @@ import { blocked, renameProject, useLibrary, whenLabel } from "../../lib/library
 import { formatLabel } from "../../lib/presets";
 import { api } from "../../lib/api";
 import { exportEta, runningExports, useEditor } from "../../lib/store";
-import { ProgressBar } from "../ui";
 import type { LibraryProject } from "../../lib/types";
 import { Poster } from "./Poster";
 
-/** Width over height of a card's picture box; the picture keeps its own shape inside it, on the stage's black. */
-const CARD_BOX = 4 / 5;
+/** Width over height of a card's picture box, which the picture fills. */
+export const CARD_BOX = 267 / 250;
 
 /** The export of this project that runs now, wherever the editor is. */
 function useCardExport(path: string) {
@@ -19,15 +18,27 @@ function useCardExport(path: string) {
   return job && started ? { job, started } : null;
 }
 
-const clock = (ms: number) => new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+const CLOCK = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit" });
+const WEEKDAY = new Intl.DateTimeFormat("en-GB", { weekday: "short", day: "numeric", month: "short" });
+const DATE = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short" });
+const DATE_YEAR = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric" });
+const startOfDay = (ms: number) => new Date(ms).setHours(0, 0, 0, 0);
+
+/** "4 min ago" today, "yesterday, 18:42", "Mon 9 Dec" within the week, then "28 Nov". */
+function editedWhen(ms: number, now = Date.now()) {
+  const days = Math.round((startOfDay(now) - startOfDay(ms)) / 86_400_000);
+  if (days <= 0) return whenLabel(ms, now).replace(/^Just now$/, "just now");
+  if (days === 1) return `yesterday, ${CLOCK.format(ms)}`;
+  if (days < 7) return WEEKDAY.format(ms).replace(",", "");
+  return (new Date(ms).getFullYear() === new Date(now).getFullYear() ? DATE : DATE_YEAR).format(ms);
+}
 
 /** The line under the name: when it was edited, its shape and its collection; or what keeps it from opening. */
 function meta(p: LibraryProject, open: boolean, collection: string | undefined, exportStartedMs?: number) {
   if (p.state === "busy") return "In use elsewhere";
   if (p.state === "broken") return "Damaged file";
-  if (exportStartedMs) return [`Started ${clock(exportStartedMs)}`, p.width > 0 && p.height > 0 ? formatLabel(p.width, p.height) : null].filter(Boolean).join(" · ");
-  const when = whenLabel(p.modifiedMs);
-  const edited = open ? "Open now" : `Edited ${/^(Just now|Yesterday)$/.test(when) ? when.toLowerCase() : when}`;
+  if (exportStartedMs) return [`Started ${CLOCK.format(exportStartedMs)}`, p.width > 0 && p.height > 0 ? formatLabel(p.width, p.height) : null].filter(Boolean).join(" · ");
+  const edited = open ? "Open now" : `Edited ${editedWhen(p.modifiedMs)}`;
   return [edited, p.width > 0 && p.height > 0 ? formatLabel(p.width, p.height) : null, collection].filter(Boolean).join(" · ");
 }
 
@@ -52,7 +63,7 @@ export function ProjectCard({
   selecting: boolean;
   onOpen: () => void;
   onToggle: (e: { shiftKey: boolean }) => void;
-  onMenu: (at: { x: number; y: number }, keyboard: boolean) => void;
+  onMenu: (at: { x: number; y: number; align?: "start" | "end" }, keyboard: boolean) => void;
   onDragStart: (e: PointerEvent<HTMLDivElement>) => void;
 }) {
   const open = useEditor((s) => s.snap?.path === p.path);
@@ -92,11 +103,11 @@ export function ProjectCard({
             ? "outline-2 outline-offset-0 outline-accent group-focus-visible/card:outline-offset-2"
             : menuOpen
               ? "outline-2 outline-offset-2 outline-accent"
-              : "outline-1 -outline-offset-1 outline-white/[.06] group-hover/card:outline-white/[.16] group-focus-visible/card:outline-2 group-focus-visible/card:outline-offset-2 group-focus-visible/card:outline-accent"
+              : "outline-1 -outline-offset-1 outline-white/[.07] group-hover/card:outline-white/[.35] group-focus-visible/card:outline-2 group-focus-visible/card:outline-offset-2 group-focus-visible/card:outline-accent"
         }`}
         style={{ aspectRatio: `${CARD_BOX}` }}
       >
-        <Poster p={p} box={CARD_BOX} ai={ai} />
+        <Poster p={p} box={CARD_BOX} ai={ai} exporting={!!exporting} />
         {exporting && <CardExport {...exporting} />}
         <button
           type="button"
@@ -113,6 +124,20 @@ export function ProjectCard({
         >
           <Check size={12} strokeWidth={3} />
         </button>
+      </div>
+      <div className="mt-2.5 flex min-w-0 items-center gap-2">
+        <div className="flex min-w-0 flex-1 flex-col gap-[3px]">
+          {renaming ? (
+            <RenameField p={p} />
+          ) : (
+            <div data-name className="truncate text-[14px] leading-[17px] font-semibold text-fg">
+              {p.name}
+            </div>
+          )}
+          <div data-meta className={`tabular truncate text-[12px] leading-[15px] ${p.state === "broken" ? "text-danger" : "text-muted"}`}>
+            {line}
+          </div>
+        </div>
         <button
           type="button"
           tabIndex={-1}
@@ -121,22 +146,12 @@ export function ProjectCard({
           title="More"
           onClick={(e) => {
             const r = e.currentTarget.getBoundingClientRect();
-            onMenu({ x: r.left, y: r.bottom + 4 }, false);
+            onMenu({ x: r.right, y: r.bottom + 4, align: "end" }, false);
           }}
-          className={`absolute right-1.5 top-1.5 flex h-6 w-6 items-center justify-center rounded-full bg-black/55 text-fg transition-opacity duration-[120ms] hover:bg-black/75 group-hover/card:opacity-100 group-focus-visible/card:opacity-100 ${menuOpen ? "opacity-100" : "opacity-0"}`}
+          className={`-mr-1 flex h-6 w-6 shrink-0 items-center justify-center rounded-full transition-colors duration-[120ms] ease-out hover:bg-white/[.08] hover:text-fg ${menuOpen ? "bg-white/[.08] text-fg" : "text-muted"}`}
         >
-          <Ellipsis size={14} />
+          <Ellipsis size={16} />
         </button>
-      </div>
-      {renaming ? (
-        <RenameField p={p} />
-      ) : (
-        <div data-name className="mt-2 truncate text-[13px] font-medium text-fg">
-          {p.name}
-        </div>
-      )}
-      <div data-meta className={`tabular mt-0.5 truncate text-[12px] ${p.state === "broken" ? "text-danger" : "text-muted"}`}>
-        {line}
       </div>
     </div>
   );
@@ -147,19 +162,25 @@ function CardExport({ job, started }: NonNullable<ReturnType<typeof useCardExpor
   const left = exportEta(job.progress, started.startedAtMs);
   const what = started.w > 0 ? `Exporting ${started.w} × ${started.h}` : "Exporting sound";
   return (
-    <div data-card-export className="@container absolute inset-0 flex flex-col justify-center gap-2 bg-black/75 px-3.5" role="status" title={`${what} · ${started.name}`}>
-      <div className="flex items-baseline justify-between gap-2 text-[12px] font-medium text-fg">
+    <div data-card-export className="@container absolute inset-0 flex flex-col justify-center gap-2.5 bg-black/65 px-4" role="status" title={`${what} · ${started.name}`}>
+      <div className="flex items-baseline justify-between gap-2 text-[13px] leading-4 font-semibold text-white">
         <span className="tabular truncate @max-[200px]:hidden">{what}</span>
-        <span className="tabular ml-auto shrink-0">{Math.round(job.progress * 100)}%</span>
+        <span className="timecode ml-auto shrink-0">{Math.round(job.progress * 100)}%</span>
       </div>
-      <ProgressBar value={job.progress} label={`Exporting ${started.name}`} />
-      <div className="flex items-center justify-between gap-2 text-[12px] text-muted">
-        <span className="tabular truncate">{left ? <><span className="@max-[200px]:hidden">About </span>{left}</> : job.phase || "Starting…"}</span>
+      <div role="progressbar" aria-label={`Exporting ${started.name}`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={job.progress > 0 ? Math.round(job.progress * 100) : undefined} className="h-1 overflow-hidden rounded-full bg-white/20">
+        {job.progress > 0 ? (
+          <div className="h-full origin-left rounded-full bg-white transition-transform duration-200" style={{ transform: `scaleX(${Math.max(0.02, job.progress)})` }} />
+        ) : (
+          <div className="indeterminate h-full w-1/3 rounded-full bg-white" />
+        )}
+      </div>
+      <div className="flex items-center justify-between gap-2 text-[12px] leading-[15px]">
+        <span className="tabular truncate text-fg/[.87]">{left ? <><span className="@max-[200px]:hidden">About </span>{left}</> : job.phase || "Starting…"}</span>
         <button
           type="button"
           data-card-button
           onClick={() => void api.cancelJob(job.id)}
-          className="shrink-0 rounded-md px-1.5 py-0.5 font-medium text-fg hover:bg-white/10 focus-visible:outline-2 focus-visible:outline-accent"
+          className="-mx-1.5 -my-0.5 shrink-0 rounded-md px-1.5 py-0.5 font-semibold text-white hover:bg-white/10 focus-visible:outline-2 focus-visible:outline-accent"
         >
           Cancel
         </button>
@@ -198,7 +219,7 @@ function RenameField({ p }: { p: LibraryProject }) {
         if (e.key === "Enter") finish(true);
         if (e.key === "Escape") finish(false);
       }}
-      className="mt-1.5 h-6 w-full rounded-md border border-accent bg-white/[.06] px-1.5 text-[13px] font-medium text-fg outline-none"
+      className="-mx-1.5 h-[22px] rounded-md border border-accent bg-white/[.06] px-1.5 text-[14px] font-semibold text-fg outline-none"
     />
   );
 }

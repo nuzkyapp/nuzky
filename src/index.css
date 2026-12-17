@@ -35,6 +35,7 @@
   --color-warn: #ff9f0a;
   --color-ok: #30d158;
   --color-playhead: #ff5837;
+  --color-avatar: #3a4a63;
   /* "clip-text" would collide with Tailwind's bg-clip-text (background-clip: text). */
   --color-clip-video: #245891;
   --color-clip-image: #43468e;
