@@ -110,7 +110,7 @@ import { hasNotes, openWhatsNew, useWhatsNew } from "./whatsNew";
 import { openYoutube } from "./youtube";
 
 /** Where a command lives, as the palette groups them: the one home each feature has, then Nuzky itself. */
-export const SECTIONS = ["Tools", "Selected clip", "Add", "Timeline", "Preview", "Deliver", "App"] as const;
+export const SECTIONS = ["Tools", "Selected clip", "Timeline", "Add", "Preview", "Deliver", "App"] as const;
 export type Section = (typeof SECTIONS)[number];
 
 /** Something the palette finds by name: it runs, or the keyboard goes to the control that does it. */

@@ -7,7 +7,7 @@ from e2e.harness import FIXTURES, Bridge, flow, press, wait
 from e2e.home import TYPE, resize
 
 OPEN = 'return window.__nuzky.store.getState().launcherOpen'
-SECTIONS = ['Tools', 'Selected clip', 'Add', 'Timeline', 'Preview', 'Deliver', 'App']
+SECTIONS = ['Tools', 'Selected clip', 'Timeline', 'Add', 'Preview', 'Deliver', 'App']
 ROWS = """return [...document.querySelectorAll('#launcher-list [role=group]')].filter((g) => """ + repr(SECTIONS) + """.includes(g.getAttribute('aria-label')))
   .flatMap((g) => [...g.querySelectorAll('[role=option]')]).map((o) => ({
   text: o.textContent, chosen: o.getAttribute('aria-selected') === 'true', disabled: o.getAttribute('aria-disabled') === 'true'}))"""
@@ -107,8 +107,8 @@ def launcher_actions(r):
             rows and 'Suggest zooms' in rows[0]['text'] and (r.s.run(GROUPS) or [None])[0] == 'Tools'
             and any('Zoom the timeline in' in row['text'] and row['text'].endswith('+') for row in rows)
             and any('Zoom the timeline out' in row['text'] and row['text'].endswith('−') for row in rows), rows)
-    r.check('and the zoom animations and transitions under their own sections, Add before Timeline',
-            {'Selected clip', 'Add'} <= set(groups := r.s.run(GROUPS) or []) and groups.index('Add') < groups.index('Timeline'), r.s.run(GROUPS))
+    r.check('and the zoom animations and transitions under their own sections, Timeline before Add',
+            {'Selected clip', 'Add'} <= set(groups := r.s.run(GROUPS) or []) and groups.index('Timeline') < groups.index('Add'), r.s.run(GROUPS))
     for _ in range(len(rows)):
         if 'Zoom the timeline in' in (r.s.run(CHOSEN) or ''):
             break
@@ -119,6 +119,15 @@ def launcher_actions(r):
     press('Up')
     press('Return')
     r.check('Enter zooms the timeline in', wait(lambda: r.s.run('return window.__nuzky.store.getState().zoom') > zoom, 5))
+
+    # A name an edit and a transition share runs the edit first.
+    open_launcher(r)
+    search(r, 'split')
+    groups = r.s.run(GROUPS) or []
+    edits = [g for g in ('Selected clip', 'Timeline') if g in groups]
+    r.check('"split" lists the Split edit before the Split transition',
+            bool(edits) and ('Add' not in groups or groups.index(edits[0]) < groups.index('Add')), groups)
+    press('Escape')
 
     # Export with a swapped pair of letters opens the Export dialog.
     open_launcher(r)
