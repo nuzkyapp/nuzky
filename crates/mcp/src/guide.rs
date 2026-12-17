@@ -38,7 +38,7 @@ pub(crate) const TOPICS: &[Topic] = &[
     topic("beats", "Beat cuts", "cutting to the beat"),
     topic("headless", "Without the app", "no app open, AGENT_ACCESS_OFF, APP_NOT_RUNNING, APP_CLOSED"),
     topic("voiceover", "A script for a voiceover", "a script to read over the video"),
-    topic("edits", "Runs and low-level edits", "apply_edits, transforms, track order, undo and history, fonts"),
+    topic("edits", "Runs and low-level edits", "apply_edits, transforms, flips, track order, undo and history, fonts"),
     topic("plugins", "Plugins", "the user's plugins and effects"),
     topic("style", "The creator's style", "reading or changing how the creator edits"),
     topic("ask", "A decision that is the user's", "offering the user choices"),
