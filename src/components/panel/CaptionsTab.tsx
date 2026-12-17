@@ -243,7 +243,7 @@ function editStyle(track: Track) {
   window.setTimeout(() => {
     // The Style section from its heading, with the keyboard on Font right under it, so both stay in view.
     const section = document.querySelector("aside[aria-label=Inspector] [data-style-tile]")?.closest("section");
-    const pane = section?.parentElement?.closest<HTMLElement>(".overflow-y-auto");
+    const pane = section?.parentElement?.closest<HTMLElement>(".overflow-y-scroll");
     if (section && pane) pane.scrollTop += section.getBoundingClientRect().top - pane.getBoundingClientRect().top;
     section?.querySelector<HTMLElement>('button[aria-label^="Font:"]')?.focus({ preventScroll: true });
   }, 0);

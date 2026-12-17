@@ -178,7 +178,7 @@ def caption_style_tiles(r):
     opened = time.time()
     for _ in range(6):
         time.sleep(0.1)
-        r.s.run("document.querySelector(arguments[0] + ' .overflow-y-auto')?.scrollBy(0, 120)", INSPECTOR)
+        r.s.run("document.querySelector(arguments[0] + ' .overflow-y-scroll')?.scrollBy(0, 120)", INSPECTOR)
     drawn = wait(lambda: all_drawn(r, INSPECTOR, 28), 30, 0.1)
     print(f'  inspector: 28 tiles drawn {time.time() - opened:.2f} s after the caption was selected', flush=True)
     r.check('a caption\'s inspector shows every style over its video', drawn, r.s.run(DRAWN, INSPECTOR))
