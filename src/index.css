@@ -89,9 +89,7 @@ select {
     outline-offset: 1px;
   }
 
-  /* On timeline clips the accent ring means selected, so keyboard focus is an `fg` outline just outside it. */
   [data-clip-id]:focus-visible {
-    outline-color: var(--color-fg);
     outline-offset: 2px;
   }
 }
@@ -174,38 +172,16 @@ select {
     }
   }
 
-  /*
-   * A timeline clip's 1 px top and bottom edges: the inside of a 16 px border whose inner edge is the clip, 4 px radius
-   * and all, moved down (top edge) or up (bottom edge) by 1 px; the clip's own rounded corners cut the rest away. These
-   * are the pixels of `inset 0 ±1px 0` shadows, which WebKit draws through a shadow layer of their own on a rounded box,
-   * a cost every clip paid on every frame of a zoom. `clip-bevel` is a layer under the clip's hairline that rounds its
-   * own corners too, as the shadows it replaces were cut by the hairline's corners and the clip's; `caption-edge` the top edge of a
-   * caption under its text.
-   */
-  .clip-bevel::before,
-  .clip-bevel::after,
   .caption-edge::before {
     content: "";
     position: absolute;
     left: -16px;
     right: -16px;
-    border: 16px solid;
-    border-radius: 20px;
-    pointer-events: none;
-  }
-  .clip-bevel::before {
-    top: -17px;
-    bottom: -15px;
-    border-color: rgb(0 0 0 / 0.35);
-  }
-  .clip-bevel::after,
-  .caption-edge::before {
     top: -15px;
     bottom: -17px;
-    border-color: rgb(255 255 255 / 0.2);
-  }
-  .caption-edge::before {
-    border-color: var(--color-clip-captions);
+    border: 16px solid var(--color-clip-captions);
+    border-radius: 23px;
+    pointer-events: none;
   }
 
   /* Segmented controls and tab tracks: a recessed track, the chosen segment lifted out of it. */
@@ -380,6 +356,20 @@ input[type="range"].range:disabled {
 }
 .range.range-locked:disabled::-webkit-slider-thumb {
   background: #8e8e93;
+}
+.range-zoom .range::-webkit-slider-runnable-track {
+  background: linear-gradient(to right, rgb(242 242 245 / 0.8) var(--fill-to), rgb(255 255 255 / 0.12) var(--fill-to));
+}
+.range-zoom .range::-webkit-slider-thumb {
+  width: 14px;
+  height: 14px;
+  margin-top: -5px;
+  border-radius: 7px;
+  background: #f6f8ff;
+  box-shadow: none;
+}
+.range-zoom .range:enabled:hover::-webkit-slider-thumb {
+  background: #fff;
 }
 /* A slider that draws what it changes (Saturation, Temperature, Tint): the colour from min to max, full from 0 to the thumb and half under the panel elsewhere. */
 .range.range-tint::-webkit-slider-runnable-track {
