@@ -96,7 +96,7 @@ fn view_at(host: &Host, tightness: Tightness) -> Result<TranscriptView> {
     // Without words, or with voices overlapping so that no pause can be cut, there are none to show.
     let pauses = transcript::tight_pauses(&project, &derived, tightness).unwrap_or_default();
     let hesitations = transcript::hesitations(&project, &derived, &host.cache_dir);
-    let rough = match derived.untranscribed.is_empty() {
+    let rough = match derived.untranscribed.is_empty() && !derived.words.is_empty() {
         false => Ok((0, 0)),
         true => retake_ranges(&project, &derived, tightness, &hesitations).and_then(|ranges| match ranges.is_empty() {
             true => Ok((0, 0)),
@@ -207,8 +207,8 @@ fn cut(host: &Host, key: &str, target: Target, tightness: Tightness) -> Result<(
     Ok((edited.outcome.select, plan.ranges[0].start_us, removed_us))
 }
 
-/// The transcript cut of `ranges` as the engine makes it, with how many cuts it keeps and the time they take, which is
-/// what the panel promises and the toast reports.
+/// The transcript cut of `ranges` as the engine makes it, with how many of its cuts the transcript shows struck through
+/// and the time all of them take, which is what the panel promises and the toast reports.
 fn planned(
     project: &Project,
     derived: &Derived,
@@ -219,9 +219,10 @@ fn planned(
     ensure!(!ranges.is_empty(), "Nothing to cut");
     let plan =
         transcript::plan_speech_cut(project, derived, transcript::cut_kinds(derived, ranges, hesitations, kinds))?;
-    let made: Vec<_> =
-        plan.preview.speech_cuts.iter().filter(|c| !project.speech_cuts.iter().any(|old| old.id == c.id)).collect();
-    Ok((made.len(), made.iter().map(|c| c.duration_us).sum(), plan))
+    let new = |id: &str| !project.speech_cuts.iter().any(|old| old.id == id);
+    let removed_us = plan.preview.speech_cuts.iter().filter(|c| new(&c.id)).map(|c| c.duration_us).sum();
+    let shown = transcript::cut_views(&plan.preview, derived).iter().filter(|c| new(&c.id)).count();
+    Ok((shown, removed_us, plan))
 }
 
 /// Corrects words as one user edit, with the captions that show them. Returns how many

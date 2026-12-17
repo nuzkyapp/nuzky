@@ -110,16 +110,8 @@ fn cut(
     hesitations: &[transcript::Hesitation],
     shots: Option<&dyn Fn() -> bool>,
 ) -> Result<transcript::Cut> {
-    let (ranges, _) = transcript::speech_cut(
-        project,
-        derived,
-        None,
-        Some(keep),
-        Some(pauses),
-        hesitations,
-        [None, None],
-        transcript::MARGINS,
-    )?;
+    let (ranges, _) =
+        transcript::speech_cut(project, derived, None, Some(keep), Some(pauses), hesitations, [None, None])?;
     let cut = transcript::plan_cut(project, derived, ranges)?;
     let preview = &cut.preview;
     // A clip playing any part of a word, so a word split across two clips keeps both pieces.

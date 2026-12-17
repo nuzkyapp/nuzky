@@ -150,6 +150,12 @@ impl Tightness {
     pub fn margins(&self) -> [i64; 2] {
         [self.before_word_us, self.after_word_us]
     }
+
+    /// A shortened pause keeps half of itself on each side of its cut, so a kept half counts as a sliver too.
+    fn sliver_us(&self) -> i64 {
+        let longest = self.pause_us.max(self.sentence_pause_us);
+        SLIVER_US.max(longest - longest / 2 + 1)
+    }
 }
 
 /// The slider's steps, Natural first. The middle one cuts as the panel always did; the ones before it keep breaths and
@@ -790,7 +796,7 @@ pub fn edit_ranges(
     pause: Option<i64>,
     hesitations: &[Hesitation],
 ) -> Result<Vec<TimeRange>> {
-    Ok(speech_cut(project, derived, delete, keep, pause.map(PauseCut::every), hesitations, [None, None], MARGINS)?.0)
+    Ok(speech_cut(project, derived, delete, keep, pause.map(PauseCut::every), hesitations, [None, None])?.0)
 }
 
 /// What the Transcript panel cuts at `tightness`: the inclusive word ranges `delete` and the `hesitations`, and with
@@ -804,14 +810,20 @@ pub fn tight_ranges(
     hesitations: &[Hesitation],
 ) -> Result<Vec<TimeRange>> {
     let pause = shorten_pauses.then(|| tightness.pause_cut());
-    Ok(speech_cut(project, derived, delete, None, pause, hesitations, [None, None], tightness.margins())?.0)
+    let shape = Shape { margins: tightness.margins(), sliver_us: tightness.sliver_us() };
+    Ok(shaped_cut(project, derived, delete, None, pause, hesitations, [None, None], shape)?.0)
 }
 
-/// Silence kept before and after a word next to a cut, unless the cut asks for other margins.
-pub(crate) const MARGINS: [i64; 2] = [BEFORE_WORD_US, AFTER_WORD_US];
+/// The silence a cut keeps next to a word, and how short a kept stretch before a join is a sliver.
+#[derive(Clone, Copy)]
+struct Shape {
+    margins: [i64; 2],
+    sliver_us: i64,
+}
+
+const SHAPE: Shape = Shape { margins: [BEFORE_WORD_US, AFTER_WORD_US], sliver_us: SLIVER_US };
 
 /// The ranges of `edit_ranges` and where speech is.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn speech_cut(
     project: &Project,
     derived: &Derived,
@@ -820,13 +832,26 @@ pub(crate) fn speech_cut(
     pause: Option<PauseCut>,
     hesitations: &[Hesitation],
     padding: [Option<i64>; 2],
-    margins: [i64; 2],
+) -> Result<(Vec<TimeRange>, Vec<TimeRange>)> {
+    shaped_cut(project, derived, delete, keep, pause, hesitations, padding, SHAPE)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn shaped_cut(
+    project: &Project,
+    derived: &Derived,
+    delete: Option<&[[usize; 2]]>,
+    keep: Option<&[[usize; 2]]>,
+    pause: Option<PauseCut>,
+    hesitations: &[Hesitation],
+    padding: [Option<i64>; 2],
+    shape: Shape,
 ) -> Result<(Vec<TimeRange>, Vec<TimeRange>)> {
     let (bounds, unnumbered, speech) = editing_bounds(project, derived);
     let hesitations: Vec<_> =
         hesitations.iter().map(|h| TimeRange { start_us: h.start_us, end_us: h.end_us }).collect();
     let mut ranges =
-        deletion_ranges_with_padding(&bounds, &speech, delete, keep, pause, &hesitations, padding, margins)?;
+        deletion_ranges_with_padding(&bounds, &speech, delete, keep, pause, &hesitations, padding, shape.margins)?;
     // A surviving fragment whose midpoint was cut away has no selectable index. Keep it audible.
     for &protected in &unnumbered {
         ranges = ranges
@@ -846,11 +871,7 @@ pub(crate) fn speech_cut(
             })
             .collect();
     }
-    let sliver = pause.map_or(SLIVER_US, |p| {
-        let longest = p.keep_us.max(p.sentence_us);
-        SLIVER_US.max(longest - longest / 2 + 1)
-    });
-    Ok((without_slivers(project, &bounds, &unnumbered, ranges, padding, sliver), speech))
+    Ok((without_slivers(project, &bounds, &unnumbered, ranges, padding, shape.sliver_us), speech))
 }
 
 /// Where the first heard piece of a word starts on the timeline and where the last one ends.
@@ -940,13 +961,17 @@ pub struct Pause {
 
 /// What shortening every pause to `pause_us` cuts, in timeline order.
 pub fn pauses(project: &Project, derived: &Derived, pause_us: i64) -> Result<Vec<Pause>> {
-    tight_pauses(project, derived, Tightness::pauses(pause_us))
+    pauses_shaped(project, derived, PauseCut::every(pause_us), SHAPE)
 }
 
 /// What the Transcript panel's Remove pauses cuts at `tightness`, in timeline order.
 pub fn tight_pauses(project: &Project, derived: &Derived, tightness: Tightness) -> Result<Vec<Pause>> {
-    let (ranges, speech) =
-        speech_cut(project, derived, None, None, Some(tightness.pause_cut()), &[], [None, None], tightness.margins())?;
+    let shape = Shape { margins: tightness.margins(), sliver_us: tightness.sliver_us() };
+    pauses_shaped(project, derived, tightness.pause_cut(), shape)
+}
+
+fn pauses_shaped(project: &Project, derived: &Derived, pause: PauseCut, shape: Shape) -> Result<Vec<Pause>> {
+    let (ranges, speech) = shaped_cut(project, derived, None, None, Some(pause), &[], [None, None], shape)?;
     Ok(ranges
         .into_iter()
         .map(|r| {
@@ -1051,7 +1076,7 @@ pub fn deletion_ranges(
         pause.map(PauseCut::every),
         hesitations,
         [None, None],
-        MARGINS,
+        SHAPE.margins,
     )
 }
 
@@ -2134,8 +2159,7 @@ pub(crate) mod tests {
         sources.get_mut("talk").unwrap()[1].start_us = 1_250_000;
         let cut = |project: &Project, pauses: PauseCut| {
             let derived = Derived::new(project, sources.clone(), vec![]);
-            let (ranges, _) =
-                speech_cut(project, &derived, None, None, Some(pauses), &[], [None, None], MARGINS).unwrap();
+            let (ranges, _) = speech_cut(project, &derived, None, None, Some(pauses), &[], [None, None]).unwrap();
             ranges.into_iter().filter(|r| r.start_us > 900_000 && r.end_us < 2_500_000).collect::<Vec<_>>()
         };
         // 350 ms would lose 50 ms and stays; 600 ms loses 300 ms.

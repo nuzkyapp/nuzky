@@ -1956,7 +1956,6 @@ impl Backend {
             Some(transcript::PauseCut::worth_a_cut(pause)),
             &hesitations,
             [keep_before, keep_after],
-            transcript::MARGINS,
         )?;
         // Each cut says why it was made, as the retake analysis reads its words, so it can come back by kind.
         let cuts = transcript::cut_kinds(&derived, ranges, &hesitations, &transcript::word_kinds(&derived));
