@@ -2,16 +2,20 @@
 //! Clip.2, Gap.1, Transition.1, RationalTime.1, TimeRange.1, ExternalReference.1, Marker.1 and
 //! Marker.2, and the time warps LinearTimeWarp.1 and FreezeFrame.1. OTIO has no standard for framing,
 //! volume or titles; a clip from a GeneratorReference with a `text` parameter is the only text read.
+//! Nuzky writes the same objects, and keeps what OTIO has no standard for under `metadata.nuzky`, which
+//! it reads back: the frame size, volume, sound fades, framing, its own transitions and muted tracks.
 
 use std::collections::BTreeMap;
 use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
-use serde::Deserialize;
-use serde_json::Value;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 
+use crate::rate::Rate;
 use crate::{
-    ImportedTimeline, Marker, MediaClip, Read, TextClip, Track, TrackKind, Transition, TransitionKind, local_path,
+    ImportedTimeline, Keyframe, Marker, MediaClip, Placed, Read, Tally, TextClip, Track, TrackKind, Transform,
+    Transition, TransitionKind, Written, local_path, placed,
 };
 
 /// Times further from zero than this, eleven days, are no timeline's.
@@ -59,6 +63,8 @@ struct Timeline {
     tracks: Value,
     #[serde(default)]
     global_start_time: Option<RationalTime>,
+    #[serde(default)]
+    metadata: Value,
 }
 
 /// A Stack or a Track: what both hold.
@@ -78,6 +84,8 @@ struct Composition {
     markers: Vec<Value>,
     #[serde(default)]
     effects: Vec<Value>,
+    #[serde(default)]
+    metadata: Value,
 }
 
 #[derive(Deserialize)]
@@ -100,6 +108,8 @@ struct Clip {
     markers: Vec<Value>,
     #[serde(default = "on")]
     enabled: bool,
+    #[serde(default)]
+    metadata: Value,
 }
 
 #[derive(Deserialize)]
@@ -128,6 +138,8 @@ struct OtioTransition {
     transition_type: Option<String>,
     in_offset: RationalTime,
     out_offset: RationalTime,
+    #[serde(default)]
+    metadata: Value,
 }
 
 #[derive(Deserialize)]
@@ -151,6 +163,77 @@ struct Effect {
 
 fn on() -> bool {
     true
+}
+
+/// What Nuzky keeps under `metadata.nuzky` of an object, where OTIO has no standard for it.
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+struct Kept {
+    /// The timeline's frame size.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    width: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    height: Option<u32>,
+    /// A video track whose clips play no sound; its sound's own track is turned off.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    muted: bool,
+    /// A clip's linear gain.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    volume: Option<f32>,
+    #[serde(skip_serializing_if = "is_zero")]
+    fade_in_us: i64,
+    #[serde(skip_serializing_if = "is_zero")]
+    fade_out_us: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    transform: Option<KeptTransform>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    keyframes: Vec<KeptKeyframe>,
+    /// A transition as Nuzky names it, such as fadeWhite.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kind: Option<String>,
+}
+
+fn is_zero(us: &i64) -> bool {
+    *us == 0
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+struct KeptTransform {
+    scale: f32,
+    x: f32,
+    y: f32,
+    rotation: f32,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct KeptKeyframe {
+    at_us: i64,
+    #[serde(flatten)]
+    transform: KeptTransform,
+}
+
+impl From<KeptTransform> for Transform {
+    fn from(t: KeptTransform) -> Self {
+        Transform { scale: t.scale, x: t.x, y: t.y, rotation: t.rotation }
+    }
+}
+
+impl From<Transform> for KeptTransform {
+    fn from(t: Transform) -> Self {
+        KeptTransform { scale: t.scale, x: t.x, y: t.y, rotation: t.rotation }
+    }
+}
+
+fn kept(metadata: &Value) -> Kept {
+    metadata.get("nuzky").and_then(|v| Kept::deserialize(v).ok()).unwrap_or_default()
+}
+
+fn keep(kept: Kept) -> Value {
+    match serde_json::to_value(kept) {
+        Ok(Value::Object(map)) if !map.is_empty() => json!({"nuzky": map}),
+        _ => json!({}),
+    }
 }
 
 /// The schema of an OTIO object without its version: "Clip" for "Clip.2".
@@ -185,9 +268,11 @@ pub fn read(bytes: &[u8], folder: &Path) -> Result<Read> {
     let timeline: Timeline = parse(&root).context("Its timeline is broken")?;
     let stack: Composition = parse(&timeline.tracks).context("Its tracks are broken")?;
     let mut unread = Unread::default();
+    let size = kept(&timeline.metadata);
     let mut out = ImportedTimeline {
         name: timeline.name.unwrap_or_default(),
         fps: timeline.global_start_time.map(|t| t.rate).filter(|r| r.is_finite() && *r > 0.0),
+        size: size.width.zip(size.height),
         ..ImportedTimeline::default()
     };
     if stack.source_range.is_some() {
@@ -237,20 +322,18 @@ fn track(value: &Value, folder: &Path, out: &mut ImportedTimeline, unread: &mut 
             return Ok(());
         }
     };
-    // A track turned off is not in the cut.
-    if !track.enabled {
-        return Ok(());
-    }
     if track.source_range.is_some() {
         unread.add("A track's own in and out points");
     }
     effects(&track.effects, unread);
     markers(&track.markers, 0, 0, 1.0, &mut out.markers, unread);
+    // A track turned off is not in the cut: its picture is not seen, its sound not heard.
+    let off = !track.enabled;
     let mut read = Track {
         name: track.name.unwrap_or_default(),
         kind,
-        hidden: false,
-        muted: false,
+        hidden: off && kind == TrackKind::Video,
+        muted: (off && kind == TrackKind::Audio) || kept(&track.metadata).muted,
         clips: Vec::new(),
         texts: Vec::new(),
     };
@@ -281,9 +364,14 @@ fn track(value: &Value, folder: &Path, out: &mut ImportedTimeline, unread: &mut 
             // A transition takes no time: it overlaps the items on either side of the cut.
             "Transition" => {
                 let t: OtioTransition = parse(child)?;
-                let name = t.transition_type.unwrap_or_default();
+                // Nuzky names its own transitions, which OTIO has no standard for.
+                let name = kept(&t.metadata).kind.or(t.transition_type).unwrap_or_default();
                 transition = Some(Transition {
-                    kind: if name == "SMPTE_Dissolve" { TransitionKind::Dissolve } else { TransitionKind::Other },
+                    kind: match name.as_str() {
+                        "SMPTE_Dissolve" | "dissolve" => TransitionKind::Dissolve,
+                        "fadeBlack" => TransitionKind::FadeBlack,
+                        _ => TransitionKind::Other,
+                    },
                     name,
                     before_us: t.in_offset.us()?,
                     after_us: t.out_offset.us()?,
@@ -330,6 +418,7 @@ fn clip_item(
     unread: &mut Unread,
 ) -> Result<i64> {
     let name = clip.name.unwrap_or_default();
+    let kept = kept(&clip.metadata);
     let key = clip.active_media_reference_key.as_deref().unwrap_or("DEFAULT_MEDIA");
     let reference = clip.media_reference.as_ref().or_else(|| clip.media_references.get(key)).filter(|r| !r.is_null());
     let parsed: Option<Reference> = reference.map(parse).transpose()?;
@@ -406,14 +495,14 @@ fn clip_item(
         start_us,
         duration_us,
         speed,
-        volume: None,
-        transform: None,
-        keyframes: Vec::new(),
+        volume: kept.volume,
+        transform: kept.transform.map(Transform::from),
+        keyframes: kept.keyframes.into_iter().map(|k| Keyframe { at_us: k.at_us, transform: k.transform.into() }).collect(),
         transition_in: None,
         still: false,
         media_size: None,
-        fade_in_us: 0,
-        fade_out_us: 0,
+        fade_in_us: kept.fade_in_us.max(0),
+        fade_out_us: kept.fade_out_us.max(0),
     });
     Ok(duration_us)
 }
@@ -445,6 +534,170 @@ fn markers(values: &[Value], start_us: i64, item_start: i64, speed: f64, out: &m
             Err(_) => unread.add("A marker"),
         }
     }
+}
+
+
+/// The timeline as OpenTimelineIO's JSON, on its frames. Picture and sound go on tracks of their own, as
+/// editors split them: the sound of a video track's clips is an audio track of the same clips, which a muted
+/// track turns off. Volume, sound fades and framing have no standard in OTIO, so only Nuzky reads them back;
+/// a transition other than a dissolve is a custom one, a dissolve to other editors.
+pub fn write(timeline: &ImportedTimeline) -> Result<Written> {
+    let rate = Rate::of(timeline.fps.unwrap_or(30.0));
+    let fps = rate.fps();
+    let time = |frames: i64| json!({"OTIO_SCHEMA": "RationalTime.1", "rate": fps, "value": frames as f64});
+    let range =
+        |start: i64, duration: i64| json!({"OTIO_SCHEMA": "TimeRange.1", "start_time": time(start), "duration": time(duration)});
+    let gap = |frames: i64| {
+        json!({"OTIO_SCHEMA": "Gap.1", "metadata": {}, "name": "", "source_range": range(0, frames), "effects": [], "markers": [], "enabled": true})
+    };
+    let mut unwritten = Tally::default();
+    let clip = |p: &Placed, metadata: Value| {
+        let media = p.media;
+        let name = media.map_or_else(|| p.clip.name.clone(), |m| m.name.clone());
+        let path = p.clip.path.as_deref().expect("a placed clip plays a file");
+        let available = match media {
+            Some(_) if !p.still() => range(p.timecode, p.media_frames.max(p.source_in + 1)),
+            _ => Value::Null,
+        };
+        let warp = match p.clip.speed {
+            s if p.still() || s == 1.0 => Value::Null,
+            s if s == 0.0 => {
+                json!({"OTIO_SCHEMA": "FreezeFrame.1", "metadata": {}, "name": "", "effect_name": "FreezeFrame", "time_scalar": 0.0})
+            }
+            s => {
+                json!({"OTIO_SCHEMA": "LinearTimeWarp.1", "metadata": {}, "name": "", "effect_name": "LinearTimeWarp", "time_scalar": s})
+            }
+        };
+        json!({
+            "OTIO_SCHEMA": "Clip.2",
+            "metadata": metadata,
+            "name": if p.clip.name.is_empty() { name.clone() } else { p.clip.name.clone() },
+            "source_range": range(p.timecode + p.source_in, p.duration()),
+            "effects": if warp.is_null() { json!([]) } else { json!([warp]) },
+            "markers": [],
+            "enabled": true,
+            "media_references": {"DEFAULT_MEDIA": {
+                "OTIO_SCHEMA": "ExternalReference.1",
+                "metadata": {},
+                "name": name,
+                "available_range": available,
+                "available_image_bounds": null,
+                "target_url": crate::xml::file_url(path),
+            }},
+            "active_media_reference_key": "DEFAULT_MEDIA",
+        })
+    };
+    let track = |name: &str, kind: &str, enabled: bool, metadata: Value, children: Vec<Value>| {
+        json!({
+            "OTIO_SCHEMA": "Track.1",
+            "metadata": metadata,
+            "name": name,
+            "source_range": null,
+            "effects": [],
+            "markers": [],
+            "enabled": enabled,
+            "children": children,
+            "kind": kind,
+        })
+    };
+    let mut video = Vec::new();
+    let mut audio = Vec::new();
+    for t in &timeline.tracks {
+        if !t.texts.is_empty() {
+            unwritten.add("Texts");
+        }
+        let clips = placed(timeline, t, rate);
+        if clips.is_empty() {
+            continue;
+        }
+        let (mut picture, mut sound, mut end, mut heard) = (Vec::new(), Vec::new(), 0, false);
+        for p in &clips {
+            if p.start > end {
+                picture.push(gap(p.start - end));
+                sound.push(gap(p.start - end));
+            }
+            end = p.end;
+            let fades = Kept {
+                volume: Some(p.clip.volume.filter(|v| v.is_finite()).unwrap_or(1.0).max(0.0)),
+                fade_in_us: p.clip.fade_in_us.max(0),
+                fade_out_us: p.clip.fade_out_us.max(0),
+                ..Kept::default()
+            };
+            if t.kind == TrackKind::Audio {
+                picture.push(clip(p, keep(fades)));
+                continue;
+            }
+            if let Some(into) = p.clip.transition_in.as_ref().filter(|_| picture.last().is_some_and(|c| schema(c) == "Clip"))
+            {
+                // The whole transition lands on frames, so its length stays when its halves round.
+                let before = rate.frames(into.before_us.max(0));
+                let after = (rate.frames(into.before_us.max(0) + into.after_us.max(0)) - before).max(0);
+                let transition_type = if into.kind == TransitionKind::Dissolve {
+                    "SMPTE_Dissolve"
+                } else {
+                    unwritten.add("Transitions other than a dissolve");
+                    "Custom_Transition"
+                };
+                let kind = Kept { kind: Some(into.name.clone()).filter(|n| !n.is_empty()), ..Kept::default() };
+                picture.push(json!({
+                    "OTIO_SCHEMA": "Transition.1",
+                    "metadata": keep(kind),
+                    "name": into.name,
+                    "transition_type": transition_type,
+                    "in_offset": time(before),
+                    "out_offset": time(after),
+                }));
+            }
+            let framing = Kept {
+                transform: p.clip.transform.map(KeptTransform::from),
+                keyframes: p
+                    .clip
+                    .keyframes
+                    .iter()
+                    .map(|k| KeptKeyframe { at_us: k.at_us, transform: k.transform.into() })
+                    .collect(),
+                ..Kept::default()
+            };
+            picture.push(clip(p, keep(framing)));
+            if p.sounds() {
+                heard = true;
+                sound.push(clip(p, keep(fades)));
+            } else {
+                sound.push(gap(p.duration()));
+            }
+        }
+        let muted = Kept { muted: t.muted, ..Kept::default() };
+        if t.kind == TrackKind::Audio {
+            audio.push(track(&t.name, "Audio", !t.muted, keep(muted), picture));
+            continue;
+        }
+        video.push(track(&t.name, "Video", !t.hidden, keep(muted), picture));
+        if heard {
+            audio.push(track(&t.name, "Audio", !t.muted, json!({}), sound));
+        }
+    }
+    let size = Kept {
+        width: timeline.size.map(|(w, _)| w),
+        height: timeline.size.map(|(_, h)| h),
+        ..Kept::default()
+    };
+    let root = json!({
+        "OTIO_SCHEMA": "Timeline.1",
+        "metadata": keep(size),
+        "name": timeline.name,
+        "global_start_time": time(0),
+        "tracks": {
+            "OTIO_SCHEMA": "Stack.1",
+            "metadata": {},
+            "name": "",
+            "source_range": null,
+            "effects": [],
+            "markers": [],
+            "enabled": true,
+            "children": video.into_iter().chain(audio).collect::<Vec<_>>(),
+        },
+    });
+    Ok(Written { text: serde_json::to_string_pretty(&root)? + "\n", unwritten: unwritten.lines() })
 }
 
 #[cfg(test)]
@@ -686,4 +939,54 @@ mod tests {
             read.timeline.markers.iter().map(|m| (m.name.as_str(), m.start_us, m.comment.as_str())).collect();
         assert_eq!(at, [("end", 3_000_000, ""), ("hook", 1_500_000, "best line")]);
     }
+    #[test]
+    fn nuzky_reads_back_the_cut_it_wrote() {
+        let written = write(&crate::sample()).unwrap();
+        assert_eq!(written.unwritten, Vec::<String>::new());
+        let read = read(written.text.as_bytes(), Path::new("/elsewhere")).unwrap();
+        assert!(read.unread.is_empty(), "{:?}", read.unread);
+        let t = &read.timeline;
+        assert_eq!((t.name.as_str(), t.fps, t.size), ("Talk & <music>", Some(30.0), Some((1080, 1920))));
+        let kinds: Vec<_> = t.tracks.iter().map(|t| (t.name.as_str(), t.kind, t.clips.len())).collect();
+        assert_eq!(
+            kinds,
+            [
+                ("Main", TrackKind::Video, 3),
+                ("Overlay", TrackKind::Video, 2),
+                ("Main", TrackKind::Audio, 2),
+                ("Music", TrackKind::Audio, 1)
+            ],
+            "the sound of the main track's clips is a track of its own; the frozen frame has none"
+        );
+        let main: Vec<_> =
+            t.tracks[0].clips.iter().map(|c| (c.start_us, c.duration_us, c.source_in_us, c.speed)).collect();
+        assert_eq!(
+            main,
+            [(0, 2_000_000, 10_000_000, 1.0), (2_000_000, 1_000_000, 20_000_000, 2.0), (3_000_000, 1_000_000, 30_000_000, 0.0)]
+        );
+        let dissolve = t.tracks[0].clips[1].transition_in.as_ref().map(|t| (t.kind, t.before_us + t.after_us));
+        assert_eq!(dissolve, Some((TransitionKind::Dissolve, 500_000)));
+        assert_eq!(t.tracks[0].clips[0].path.as_deref(), Some(Path::new("/m/talk.mov")));
+        let sound = &t.tracks[2].clips[0];
+        assert_eq!((sound.volume, sound.fade_in_us, sound.start_us), (Some(0.5), 500_000, 0));
+        let song = &t.tracks[3].clips[0];
+        assert_eq!((song.volume, song.fade_out_us, song.source_in_us), (Some(0.25), 1_000_000, 5_000_000));
+        assert_eq!(t.tracks[1].clips[1].start_us, 2_500_000);
+    }
+
+    #[test]
+    fn muted_and_hidden_tracks_are_turned_off() {
+        let mut timeline = crate::sample();
+        timeline.tracks[0].muted = true;
+        timeline.tracks[1].hidden = true;
+        let written = write(&timeline).unwrap();
+        let root: Value = serde_json::from_str(&written.text).unwrap();
+        let tracks = root["tracks"]["children"].as_array().unwrap();
+        let on: Vec<_> = tracks.iter().map(|t| (t["kind"].as_str().unwrap(), t["enabled"].as_bool().unwrap())).collect();
+        assert_eq!(on, [("Video", true), ("Video", false), ("Audio", false), ("Audio", true)]);
+        let read = read(written.text.as_bytes(), Path::new("/")).unwrap().timeline;
+        let flags: Vec<_> = read.tracks.iter().map(|t| (t.hidden, t.muted)).collect();
+        assert_eq!(flags, [(false, true), (true, false), (false, true), (false, false)]);
+    }
+
 }

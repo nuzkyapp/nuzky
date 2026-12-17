@@ -37,6 +37,20 @@ pub fn capcut_draft(draft: &Path, fonts: &[String]) -> Result<Project> {
     project(read, "CapCut", folder, modified_ms, fonts)
 }
 
+/// A timeline cut in another editor as a project: an OpenTimelineIO file, with each video's sound joined back to
+/// it, or a CapCut draft, its folder or its timeline file.
+pub fn timeline_file(path: &Path, fonts: &[String]) -> Result<Project> {
+    if timeline::Format::of(path) != Some(timeline::Format::Otio) {
+        return capcut_draft(path, fonts);
+    }
+    let read = timeline::read(path)?.sound_joined();
+    let modified = std::fs::metadata(path).and_then(|m| m.modified()).ok();
+    let modified_ms = modified
+        .and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(0));
+    project(read, "OpenTimelineIO", path, modified_ms, fonts)
+}
+
 /// The project the timeline `read` from `from` makes, not saved yet. `fonts` are the families this
 /// computer draws text in; a text in another one is drawn in Nuzky's own until it is installed.
 pub fn project(read: Read, editor: &str, from: &Path, modified_ms: i64, fonts: &[String]) -> Result<Project> {
@@ -285,10 +299,14 @@ fn media(clip: &MediaClip, track: TrackKind, assets: &Assets, project: &Project,
             timeline::TransitionKind::WhipLeft => TransitionKind::WhipLeft,
             timeline::TransitionKind::WhipRight => TransitionKind::WhipRight,
             timeline::TransitionKind::Glitch => TransitionKind::Glitch,
-            timeline::TransitionKind::Other => {
-                left.add(format!("Transition: {}", if t.name.is_empty() { "without a name" } else { &t.name }));
-                return None;
-            }
+            // Nuzky's own transitions come back by their name.
+            timeline::TransitionKind::Other => match serde_json::from_value(serde_json::Value::String(t.name.clone())) {
+                Ok(kind) => kind,
+                Err(_) => {
+                    left.add(format!("Transition: {}", if t.name.is_empty() { "without a name" } else { &t.name }));
+                    return None;
+                }
+            },
         };
         Some(Transition { kind, duration_us: (t.before_us + t.after_us).clamp(0, MAX_TRANSITION_US) })
     });

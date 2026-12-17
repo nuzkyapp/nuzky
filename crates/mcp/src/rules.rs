@@ -120,6 +120,8 @@ pub(crate) const TOOLS: &[Rules] = &[
     rules("describe_clip", Always, false, true, true),
     rules("track_object", Always, false, true, true),
     rules("export_thumbnail", Never, false, false, true),
+    // Writes a new timeline file and its captions beside the project's media; the project is not touched.
+    rules("export_timeline", Never, false, false, false),
     // Only shows choices to the user; the project is not touched.
     rules("suggest_options", Always, false, true, false),
     // The creator's style, not the project: every change is a version they can restore.

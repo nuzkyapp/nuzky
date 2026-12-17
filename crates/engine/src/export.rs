@@ -450,8 +450,8 @@ pub fn heard_clips(project: &Project) -> impl Iterator<Item = &Clip> {
     )
 }
 
-/// Through a temporary file beside it, like the video.
-pub(crate) fn write_text(text: &str, out: &Path, replace_existing: bool) -> Result<()> {
+/// Writes `text` to `out` through a temporary file beside it, replacing a file there only with `replace_existing`.
+pub fn write_text(text: &str, out: &Path, replace_existing: bool) -> Result<()> {
     let tmp = out.with_file_name(format!(".nuzky-part-{}.txt", uuid::Uuid::new_v4()));
     std::fs::write(&tmp, text).with_context(|| format!("Cannot write {}", tmp.display()))?;
     let result = publish(&tmp, out, replace_existing, &AtomicBool::new(false));

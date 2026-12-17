@@ -780,6 +780,13 @@ pub struct InspectThumbnail {
 }
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct ExportTimeline {
+    /// A new file; its extension picks the editor: .xml for Premiere Pro, .fcpxml for Final Cut Pro and DaVinci
+    /// Resolve, .otio for OpenTimelineIO. Relative paths resolve beside the project.
+    pub path: String,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ExportThumbnail {
     pub format: ThumbnailFormat,
     /// A new .png, .jpg or .jpeg file; relative paths resolve beside the project.

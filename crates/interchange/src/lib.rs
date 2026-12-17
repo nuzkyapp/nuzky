@@ -1,17 +1,168 @@
-//! Timelines cut in other editors, read into one neutral model, whichever editor made them. Each
-//! format reads its files into an `ImportedTimeline` and says in plain words what it did not read.
+//! Timelines cut in other editors, read into one neutral model, whichever editor made them, and that
+//! model written for other editors to open. Each format reads its files into an `ImportedTimeline`
+//! and says in plain words what it did not read; writing says what the format has no place for.
 //! A timeline file comes from anyone: reading opens only that file and what lies beside it, never
 //! the media it names nor the network, and a broken file is an error, never a crash.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail, ensure};
 
 pub mod capcut;
+pub mod fcpxml;
 pub mod otio;
+mod rate;
+pub mod xmeml;
+mod xml;
 
 /// A larger file is not a timeline.
 const MAX_FILE: u64 = 64 << 20;
+
+/// The files other editors read a timeline from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Format {
+    /// OpenTimelineIO's own JSON (.otio): DaVinci Resolve, Premiere Pro 26.5 and later, Kdenlive, and Nuzky.
+    Otio,
+    /// Final Cut Pro XML 1.10 (.fcpxml): Final Cut Pro and DaVinci Resolve.
+    Fcpxml,
+    /// Final Cut Pro 7 XML (.xml), which Premiere Pro reads in every version.
+    Xmeml,
+}
+
+impl Format {
+    pub fn extension(self) -> &'static str {
+        match self {
+            Format::Otio => "otio",
+            Format::Fcpxml => "fcpxml",
+            Format::Xmeml => "xml",
+        }
+    }
+
+    /// The format a file of this name is written in.
+    pub fn of(path: &Path) -> Option<Format> {
+        match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+            "otio" => Some(Format::Otio),
+            "fcpxml" => Some(Format::Fcpxml),
+            "xml" => Some(Format::Xmeml),
+            _ => None,
+        }
+    }
+}
+
+/// A timeline written for another editor, and one line for each kind of thing in it the format has no place for.
+#[derive(Clone, Debug)]
+pub struct Written {
+    pub text: String,
+    pub unwritten: Vec<String>,
+}
+
+/// `timeline` as `format` holds it. Its times land on its frames, as editors keep them.
+pub fn write(timeline: &ImportedTimeline, format: Format) -> Result<Written> {
+    ensure!(timeline.fps.is_some_and(|f| f.is_finite() && f > 0.0), "A timeline is written at a frame rate");
+    match format {
+        Format::Otio => otio::write(timeline),
+        Format::Fcpxml => Ok(fcpxml::write(timeline)),
+        Format::Xmeml => Ok(xmeml::write(timeline)),
+    }
+}
+
+/// A media file a timeline plays, as an editor needs to know it to find and place the file. Only written:
+/// reading a timeline leaves `ImportedTimeline::media` empty.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Media {
+    /// Absolute, as clips name it in `MediaClip::path`.
+    pub path: PathBuf,
+    pub name: String,
+    /// 0 for a still picture.
+    pub duration_us: i64,
+    /// Frames per second of its picture, when it moves.
+    pub fps: Option<f64>,
+    /// Width and height of its picture as it shows, turned upright; none for sound alone.
+    pub size: Option<(u32, u32)>,
+    pub still: bool,
+    /// Channels of its sound; 0 for none.
+    pub channels: u16,
+    /// Where its timecode starts, from which editors count its time; 0 without one.
+    pub timecode_us: i64,
+}
+
+/// A media clip placed on whole frames of the timeline, as writing it needs.
+pub(crate) struct Placed<'a> {
+    pub clip: &'a MediaClip,
+    pub media: Option<&'a Media>,
+    /// Frames on the timeline, `end` after the last.
+    pub start: i64,
+    pub end: i64,
+    /// Where it starts in its file, in frames of the timeline's rate from the file's first.
+    pub source_in: i64,
+    /// Where the file's timecode starts, in frames of the timeline's rate.
+    pub timecode: i64,
+    /// How long the file is, in whole frames of the timeline's rate, one more for a part of one.
+    pub media_frames: i64,
+}
+
+impl Placed<'_> {
+    pub fn duration(&self) -> i64 {
+        self.end - self.start
+    }
+
+    /// Whether its file has sound it plays: a still or a frozen frame has none.
+    pub fn sounds(&self) -> bool {
+        self.media.is_some_and(|m| m.channels > 0 && !m.still) && self.clip.speed != 0.0 && !self.clip.still
+    }
+
+    pub fn still(&self) -> bool {
+        self.clip.still || self.media.is_some_and(|m| m.still)
+    }
+
+    /// Its linear gain: 0 on a muted track.
+    pub fn gain(&self, track: &Track) -> f32 {
+        if track.muted { 0.0 } else { self.clip.volume.filter(|v| v.is_finite()).unwrap_or(1.0).max(0.0) }
+    }
+}
+
+/// The clips of `track` that play a file, in timeline order, each on whole frames of `rate`: a clip shorter than
+/// half a frame is left out, and one that would start inside the one before starts where it ends. A clip asking
+/// for more of its file than there is starts earlier in it, so it never plays past the file's end.
+pub(crate) fn placed<'a>(timeline: &'a ImportedTimeline, track: &'a Track, rate: rate::Rate) -> Vec<Placed<'a>> {
+    let mut clips: Vec<&MediaClip> = track.clips.iter().filter(|c| c.path.is_some()).collect();
+    clips.sort_by_key(|c| c.start_us);
+    let mut out: Vec<Placed> = Vec::new();
+    for clip in clips {
+        let start = rate.frames(clip.start_us).max(out.last().map_or(0, |p| p.end));
+        let end = rate.frames(clip.end_us());
+        if end <= start {
+            continue;
+        }
+        let media = timeline.media_of(clip);
+        let length = media.map_or(clip.source_out_us, |m| m.duration_us);
+        let media_frames = (length as f64 * rate.fps() / 1e6 - 1e-6).ceil().max(0.0) as i64;
+        let still = clip.still || media.is_some_and(|m| m.still);
+        let mut source_in = if still { 0 } else { rate.frames(clip.source_in_us.max(0)) };
+        if !still {
+            let used = ((end - start) as f64 * clip.speed.max(0.0)).ceil().max(1.0) as i64;
+            source_in = source_in.min(media_frames - used).max(0);
+        }
+        let timecode = media.map_or(0, |m| rate.frames(m.timecode_us.max(0)));
+        out.push(Placed { clip, media, start, end, source_in, timecode, media_frames });
+    }
+    out
+}
+
+/// Lines of what was left out, counted by kind.
+#[derive(Default)]
+pub(crate) struct Tally(BTreeMap<String, usize>);
+
+impl Tally {
+    pub fn add(&mut self, what: impl Into<String>) {
+        *self.0.entry(what.into()).or_default() += 1;
+    }
+
+    pub fn lines(self) -> Vec<String> {
+        self.0.into_iter().map(|(what, n)| if n == 1 { what } else { format!("{what} ({n} times)") }).collect()
+    }
+}
 
 /// A timeline as another editor cut it. Times are microseconds from the timeline's start.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -24,9 +175,16 @@ pub struct ImportedTimeline {
     /// Bottom to top: the lowest video track is the main one, those above lie over it.
     pub tracks: Vec<Track>,
     pub markers: Vec<Marker>,
+    /// The files its clips play, for writing it; empty when read.
+    pub media: Vec<Media>,
 }
 
 impl ImportedTimeline {
+    pub fn media_of(&self, clip: &MediaClip) -> Option<&Media> {
+        let path = clip.path.as_deref()?;
+        self.media.iter().find(|m| m.path == path)
+    }
+
     pub fn duration_us(&self) -> i64 {
         let ends = self.tracks.iter().flat_map(|t| {
             t.clips.iter().map(MediaClip::end_us).chain(t.texts.iter().map(|c| c.start_us + c.duration_us))
@@ -223,6 +381,47 @@ impl Read {
     }
 }
 
+impl Read {
+    /// A video clip with its sound again, where the editor split them, as editors write picture and sound on tracks
+    /// of their own: the clip on an audio track playing the same part of the same file at the same time is its sound.
+    /// That clip goes, and its volume, fades and a muted track come to the video clip. A video clip whose sound has
+    /// no clip of its own plays none, once the timeline has an audio track at all.
+    pub fn sound_joined(mut self) -> Self {
+        const SAME_US: i64 = 1_000;
+        let any_audio = self.timeline.tracks.iter().any(|t| t.kind == TrackKind::Audio);
+        let (video, audio): (Vec<usize>, Vec<usize>) =
+            (0..self.timeline.tracks.len()).partition(|&i| self.timeline.tracks[i].kind == TrackKind::Video);
+        for v in video {
+            for c in 0..self.timeline.tracks[v].clips.len() {
+                let clip = &self.timeline.tracks[v].clips[c];
+                let same = |other: &MediaClip| {
+                    other.path == clip.path
+                        && (other.start_us - clip.start_us).abs() < SAME_US
+                        && (other.duration_us - clip.duration_us).abs() < SAME_US
+                        && (other.source_in_us - clip.source_in_us).abs() < SAME_US
+                        && other.speed == clip.speed
+                };
+                let found = audio.iter().find_map(|&a| {
+                    let at = self.timeline.tracks[a].clips.iter().position(same)?;
+                    Some((a, at))
+                });
+                let sound = found.map(|(a, at)| (self.timeline.tracks[a].muted, self.timeline.tracks[a].clips.remove(at)));
+                let clip = &mut self.timeline.tracks[v].clips[c];
+                match sound {
+                    Some((muted, sound)) => {
+                        clip.volume = if muted { Some(0.0) } else { sound.volume };
+                        (clip.fade_in_us, clip.fade_out_us) = (sound.fade_in_us, sound.fade_out_us);
+                    }
+                    None if any_audio => clip.volume = Some(0.0),
+                    None => {}
+                }
+            }
+        }
+        self.timeline.tracks.retain(|t| t.kind == TrackKind::Video || !t.clips.is_empty() || !t.texts.is_empty());
+        self
+    }
+}
+
 /// Reads the timeline file at `path`, by its extension, or the CapCut draft in the folder `path`.
 pub fn read(path: &Path) -> Result<Read> {
     let meta = std::fs::metadata(path).with_context(|| format!("Cannot find {}", path.display()))?;
@@ -282,6 +481,67 @@ pub fn local_path(target: &str, folder: &Path) -> Option<PathBuf> {
     Some(if path.is_absolute() { path } else { folder.join(path) })
 }
 
+/// A cut as Nuzky exports it, for the writers' tests: a talk on the main track at 30 frames per second with a
+/// quieter start that fades in, a sped up part a dissolve leads into and a frozen frame; B-roll and a photo
+/// above it, and music under it that fades out.
+#[cfg(test)]
+pub(crate) fn sample() -> ImportedTimeline {
+    let media = |path: &str, duration_us, fps, size, still, channels, timecode_us| Media {
+        path: path.into(),
+        name: Path::new(path).file_name().unwrap().to_string_lossy().into_owned(),
+        duration_us,
+        fps,
+        size,
+        still,
+        channels,
+        timecode_us,
+    };
+    let clip = |path: &str, start_us, duration_us, source_in_us, speed: f64| MediaClip {
+        name: Path::new(path).file_name().unwrap().to_string_lossy().into_owned(),
+        media: path.into(),
+        path: Some(path.into()),
+        source_in_us,
+        source_out_us: source_in_us + (duration_us as f64 * speed) as i64,
+        start_us,
+        duration_us,
+        speed,
+        volume: None,
+        transform: None,
+        keyframes: Vec::new(),
+        transition_in: None,
+        still: false,
+        media_size: None,
+        fade_in_us: 0,
+        fade_out_us: 0,
+    };
+    let track = |name: &str, kind, clips| Track { name: name.into(), kind, hidden: false, muted: false, clips, texts: Vec::new() };
+    let mut quiet = clip("/m/talk.mov", 0, 2_000_000, 10_000_000, 1.0);
+    (quiet.volume, quiet.fade_in_us) = (Some(0.5), 500_000);
+    let mut fast = clip("/m/talk.mov", 2_000_000, 1_000_000, 20_000_000, 2.0);
+    fast.transition_in = Some(Transition { name: "dissolve".into(), kind: TransitionKind::Dissolve, before_us: 250_000, after_us: 250_000 });
+    let frozen = clip("/m/talk.mov", 3_000_000, 1_000_000, 30_000_000, 0.0);
+    let photo = MediaClip { still: true, ..clip("/m/photo.jpg", 2_500_000, 1_000_000, 0, 1.0) };
+    let mut song = clip("/m/song.mp3", 0, 4_000_000, 5_000_000, 1.0);
+    (song.volume, song.fade_out_us) = (Some(0.25), 1_000_000);
+    ImportedTimeline {
+        name: "Talk & <music>".into(),
+        fps: Some(30.0),
+        size: Some((1080, 1920)),
+        tracks: vec![
+            track("Main", TrackKind::Video, vec![quiet, fast, frozen]),
+            track("Overlay", TrackKind::Video, vec![clip("/m/broll.mov", 1_000_000, 1_000_000, 0, 1.0), photo]),
+            track("Music", TrackKind::Audio, vec![song]),
+        ],
+        markers: Vec::new(),
+        media: vec![
+            media("/m/talk.mov", 60_000_000, Some(29.97), Some((1920, 1080)), false, 2, 0),
+            media("/m/broll.mov", 10_000_000, Some(30.0), Some((1080, 1920)), false, 0, 0),
+            media("/m/photo.jpg", 0, None, Some((4032, 3024)), true, 0, 0),
+            media("/m/song.mp3", 120_000_000, None, None, false, 2, 0),
+        ],
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -312,4 +572,34 @@ mod tests {
             assert_eq!(local_path(foreign, folder), None, "{foreign}");
         }
     }
+    #[test]
+    #[ignore = "writes the sample timeline into NUZKY_TIMELINE_OUT to validate it outside the tests"]
+    fn write_the_sample_for_validation() {
+        let dir = PathBuf::from(std::env::var("NUZKY_TIMELINE_OUT").unwrap());
+        let mut timeline = sample();
+        // Media where the validation keeps real files of the sample's shape.
+        if let Ok(media) = std::env::var("NUZKY_TIMELINE_MEDIA") {
+            let moved = |path: &Path| Path::new(&media).join(path.file_name().unwrap());
+            timeline.media.iter_mut().for_each(|m| m.path = moved(&m.path));
+            for clip in timeline.tracks.iter_mut().flat_map(|t| &mut t.clips) {
+                clip.path = clip.path.as_deref().map(moved);
+            }
+        }
+        for format in [Format::Otio, Format::Fcpxml, Format::Xmeml] {
+            let written = write(&timeline, format).unwrap();
+            std::fs::write(dir.join(format!("sample.{}", format.extension())), written.text).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_video_gets_its_sound_back_from_the_track_an_editor_split_it_onto() {
+        let written = write(&sample(), Format::Otio).unwrap();
+        let read = otio::read(written.text.as_bytes(), Path::new("/")).unwrap().sound_joined();
+        let tracks: Vec<_> = read.timeline.tracks.iter().map(|t| (t.name.as_str(), t.kind, t.clips.len())).collect();
+        assert_eq!(tracks, [("Main", TrackKind::Video, 3), ("Overlay", TrackKind::Video, 2), ("Music", TrackKind::Audio, 1)]);
+        let main: Vec<_> = read.timeline.tracks[0].clips.iter().map(|c| (c.volume, c.fade_in_us)).collect();
+        assert_eq!(main, [(Some(0.5), 500_000), (Some(1.0), 0), (Some(0.0), 0)], "the frozen frame has no sound");
+        assert_eq!(read.timeline.tracks[1].clips[0].volume, Some(0.0), "the B-roll's sound was never on the timeline");
+    }
+
 }

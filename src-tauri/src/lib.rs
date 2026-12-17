@@ -14,6 +14,7 @@ mod connect;
 mod cover;
 mod crash;
 mod diagnostics;
+mod editors;
 mod engine;
 #[cfg(target_os = "macos")]
 mod file_dialogs;
@@ -1645,6 +1646,8 @@ pub fn run() {
             start_export,
             export_captions,
             caption_files,
+            editors::timeline_export_plan,
+            editors::export_timeline,
             export_hdr_unavailable,
             recap::recap_info,
             recap::start_recap,

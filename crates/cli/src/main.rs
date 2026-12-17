@@ -18,8 +18,11 @@ const USAGE: &str = "Usage:
   nuzky mcp (--project <path> | --current) [--allow-write] [--cache <dir>]
   nuzky probe <media>
   nuzky new <project.json> [<media>...]   empty project, or main-track project from media files
-  nuzky new <project.json> --from <CapCut draft folder>
-      the draft as a project; the draft stays as it was, and what did not come over is listed
+  nuzky new <project.json> --from <CapCut draft folder | timeline.otio>
+      the draft or OpenTimelineIO timeline as a project; it stays as it was, and what did not come over is listed
+  nuzky timeline <project.json> <out.otio | out.fcpxml | out.xml>
+      the cut for another editor, its clips naming the original media: .otio is OpenTimelineIO, .fcpxml Final Cut
+      Pro and DaVinci Resolve, .xml Premiere Pro; captions go beside it as .srt, and what does not come over is listed
   nuzky frame <project.json> <seconds> <out.png> [width]
   nuzky bench <project.json> [width] [seconds] [--proxy]
       plays and scrubs the preview; --proxy first makes the preview proxies of heavy video and plays from them
@@ -289,9 +292,25 @@ fn main() -> Result<()> {
             }
             let draft = dunce::canonicalize(draft).with_context(|| format!("Cannot find {draft}"))?;
             let fonts = nuzky_engine::text::TextRenderer::new().font_families();
-            let project = nuzky_mcp::import::capcut_draft(&draft, &fonts)?;
+            let project = nuzky_mcp::import::timeline_file(&draft, &fonts)?;
             nuzky_session::publish_new(out, &project)?;
             for line in project.imported.iter().flat_map(|i| &i.left_out) {
+                eprintln!("Not brought over: {line}");
+            }
+        }
+        ["timeline", project, out] => {
+            let (project_path, out) = (Path::new(project), Path::new(out));
+            let format = nuzky_mcp::editors::Format::of(out)
+                .context("The timeline is a .otio, .fcpxml (Final Cut Pro, DaVinci Resolve) or .xml (Premiere Pro) file")?;
+            check_render_output(project_path, out)?;
+            let project = load(project)?;
+            let folder = dunce::canonicalize(project_path)?.parent().map(Path::to_path_buf).unwrap_or_default();
+            let exported = nuzky_mcp::editors::export(&project, &folder, format, out, None, false)?;
+            eprintln!("Wrote {} for {}", out.display(), nuzky_mcp::editors::name(format));
+            for captions in &exported.captions {
+                eprintln!("Captions: {}", captions.display());
+            }
+            for line in &exported.left_out {
                 eprintln!("Not brought over: {line}");
             }
         }

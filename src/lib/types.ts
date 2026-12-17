@@ -2860,6 +2860,26 @@ export type TimeRange = {
 };
 
 /**
+ * What a timeline export wrote, or would write.
+ */
+export type TimelineExport = {
+  path: string,
+  /**
+   * The captions beside it, one `.srt` per language.
+   */
+  captions: Array<string>,
+  /**
+   * What the other editor does not get, once per kind; media missing from this computer first.
+   */
+  leftOut: Array<string>,
+};
+
+/**
+ * The editor the timeline is for, by the file it reads.
+ */
+export type TimelineFormat = "xml" | "fcpxml" | "otio";
+
+/**
  * What an imported timeline offers to learn from, read at once: the recordings it hears and what
  * is missing or not read. Recognising their speech is left to learning.
  */
