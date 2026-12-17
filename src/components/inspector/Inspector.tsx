@@ -163,6 +163,7 @@ function ClipInspector({ clip, kind, asset, music, chosen, onChoose }: { clip: C
 
 function CutInspector({ clipId }: { clipId: string }) {
   const cut = useEditor(useShallow((s) => (s.snap ? mainCuts(s.snap.project).find((c) => c.clipId === clipId) : undefined)));
+  const locked = useAiLocked();
   if (!cut) return null;
   const t = cut.transition;
   return (
@@ -173,7 +174,7 @@ function CutInspector({ clipId }: { clipId: string }) {
         title={t ? (TRANSITIONS.find((k) => k.kind === t.kind)?.label ?? "Transition") : "Cut"}
         detail={`${t ? "Transition · " : ""}cut at ${formatTime(cut.atUs)}`}
       />
-      <div className={BODY}>
+      <div data-ai-dim={locked || undefined} className={BODY}>
         <AiLock>
           <TransitionSettings cut={cut} />
         </AiLock>

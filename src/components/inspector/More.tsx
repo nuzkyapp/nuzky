@@ -8,7 +8,7 @@ export const openMore = (id: string) => useMoreOpen.setState({ [id]: true });
 export function MoreFold({ title, summary, open, onToggle, children }: { title: string; summary: string; open: boolean; onToggle: () => void; children: ReactNode }) {
   return (
     <>
-      <div className={`shrink-0 ${open ? "" : "sticky bottom-0 -mb-2.5 mt-auto bg-panel pb-2.5"}`}>
+      <div className={`shrink-0 ${open ? "" : "sticky -bottom-2.5 -mb-2.5 mt-auto bg-panel pb-2.5"}`}>
         <div className="border-t border-white/[.07] pt-px">
           <button
             type="button"

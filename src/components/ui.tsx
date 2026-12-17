@@ -745,7 +745,7 @@ function BoxSection({ title, tag, children, actions, ref, fold }: { title?: stri
     const labels = () => [...el.querySelectorAll<HTMLElement>("[data-row-label]")];
     const fit = () => {
       el.style.removeProperty("--label-w");
-      const widest = Math.max(62, ...labels().map((l) => Math.ceil(l.scrollWidth)));
+      const widest = Math.max(62, ...labels().map((l) => Math.ceil(l.scrollWidth) + 1));
       el.style.setProperty("--label-w", `${widest}px`);
     };
     const said = labels()
@@ -853,7 +853,7 @@ export function ColorInput({ label, name = label, value, onChange, mixed = false
           {label}
         </span>
         {/* The swatch, the hex and the chevron are one button over a see-through colour well, as WebKitGTK draws the well like a switch. */}
-        <span className="relative ml-auto flex h-6 items-center gap-2 rounded-lg pr-1 pl-1 shadow-[inset_0_0_0_1px_rgb(255_255_255/.07)] has-[:enabled:hover]:bg-white/[.04] has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-1 has-[:focus-visible]:outline-accent">
+        <span className="relative ml-auto flex h-6 items-center gap-2 rounded-lg pr-1 pl-1 has-[:enabled:hover]:bg-white/[.05] has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-1 has-[:focus-visible]:outline-accent">
           <span className="h-5 w-8 rounded-[5px] shadow-[inset_0_0_0_1px_rgb(255_255_255/.18)]" style={{ background: mixed ? "transparent" : value.slice(0, 7) }} />
           <span className="tabular text-[12px] font-medium text-muted">{mixed ? "—" : value.slice(0, 7).toUpperCase()}</span>
           <ChevronDown size={14} className="text-muted" />

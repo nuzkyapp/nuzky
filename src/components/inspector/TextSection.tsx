@@ -440,7 +440,7 @@ function WeightSelect({ style, mixed, fonts, onChange }: { style: TextStyle; mix
             onChange(Number(e.target.value));
           }}
           onBlur={() => setDraft(null)}
-          className="h-7 min-w-0 flex-1 appearance-none rounded-lg bg-white/[.05] pr-7 pl-2.5 text-[13px] text-fg shadow-[inset_0_0_0_1px_rgb(255_255_255/.07)] transition-colors duration-[120ms] ease-out enabled:hover:bg-white/[.08] disabled:cursor-not-allowed"
+          className="h-7 min-w-0 flex-1 appearance-none rounded-lg bg-white/[.05] pr-7 pl-2.5 text-[13px] text-fg transition-colors duration-[120ms] ease-out enabled:hover:bg-white/[.08] disabled:cursor-not-allowed"
         >
           {mixed && draft === null && (
             <option value="" disabled>

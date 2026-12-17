@@ -3,7 +3,7 @@ import { Copy, Layers, Repeat2, RotateCcw, Trash2 } from "lucide-react";
 import { cropAndMask, ownTransform } from "../../lib/keyframes";
 import { LIMITS } from "../../lib/limits";
 import { ADJUST_ROWS, DEFAULT_TRANSFORM, NO_ADJUST, SPEED_PRESETS, SPLIT_LAYOUTS, pipBox, sameAdjust } from "../../lib/presets";
-import { deleteSelection, duplicateSelection, editClips, findClip, isCaptionTrack, patched, readoutTime, textScale, transformAtPlayhead, useCanvasUnit, useEditor, useTextScales, type StylePatch } from "../../lib/store";
+import { deleteSelection, duplicateSelection, editClips, findClip, isCaptionTrack, patched, readoutTime, textScale, transformAtPlayhead, useAiLocked, useCanvasUnit, useEditor, useTextScales, type StylePatch } from "../../lib/store";
 import type { Adjust, Canvas, Clip, EditCmd, Project, Track, Transform } from "../../lib/types";
 import { Button, IconButton, PresetTile, Section, Segmented, Slider } from "../ui";
 import { BODY, InspectorHeader, QUIET } from "./Header";
@@ -343,11 +343,12 @@ export function MultiInspector({ ids }: { ids: string[] }) {
   const detail = [...counts].map(([kind, n]) => plural(n, KIND_NOUNS[kind] ?? kind)).join(" · ");
   // Scoped to this selection, so a drag is one undo step and never merges with another selection's.
   const coalesce = `multi:${ids.join(",")}`;
+  const locked = useAiLocked();
   return (
     <>
       <InspectorHeader icon={Layers} title={`${found.length} clips selected`} detail={detail} />
-      <div className={BODY}>
-        <div className="grid grid-cols-2 gap-2 border-b border-white/[.07] px-4 pb-4 pt-1">
+      <div data-ai-dim={locked || undefined} className={BODY}>
+        <div className="grid shrink-0 grid-cols-2 gap-2">
           <Button onClick={duplicateSelection} title={withKey("Duplicate", "duplicate")}>
             <Copy size={14} /> Duplicate
           </Button>

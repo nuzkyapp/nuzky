@@ -123,11 +123,13 @@ def conversation(r, text):
     r.check('the fake agent offers two choices', wait(lambda: r.s.run("return document.querySelectorAll('aside[aria-label=AI] [role=group] button').length") == 2 and agent(r)['status'] == 'idle', 20))
     click(r, 'The last take')
     idle(r)
-    send(r, 'cut the pause at the start')
-    r.check('the fake agent ends its cut with a run card', wait(lambda: agent(r)['status'] == 'idle' and 'run' in agent(r)['kinds'], 30), agent(r))
-    step(r, '1512x945-ai-conversation', lambda: time.sleep(0.8))
     send(r, 'slow edit please')
     if r.check('a slow edit locks the editor', wait(lambda: r.state()['aiRun'] and r.s.run(f'return {st}.lockShown'), 20)):
+        if text:
+            r.s.run(f'{st}.select([arguments[0]])', text)
         step(r, '1512x945-ai-working', lambda: time.sleep(2.5))
     click(r, 'Stop')
     idle(r)
+    send(r, 'cut the pause at the start')
+    r.check('the fake agent ends its cut with a run card', wait(lambda: agent(r)['status'] == 'idle' and 'run' in agent(r)['kinds'], 30), agent(r))
+    step(r, '1512x945-ai-conversation', lambda: time.sleep(0.8))
