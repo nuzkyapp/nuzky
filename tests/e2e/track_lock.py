@@ -3,6 +3,7 @@ import json, subprocess, time
 from PIL import Image, ImageChops
 
 from e2e.harness import CLI, FIXTURES, Bridge, flow, wait
+from e2e.screens import resize
 
 PRESS = """const el = document.querySelector(`[data-clip-id='${arguments[0]}']`);
 const b = el.getBoundingClientRect();
@@ -26,6 +27,8 @@ HEADERS = """const rows = [...document.querySelectorAll('[aria-label^="Lock "], 
 return {dpr: window.devicePixelRatio, left: Math.min(...rows.map((r) => r.left)), top: Math.min(...rows.map((r) => r.top)),
   right: Math.max(...rows.map((r) => r.right)), bottom: Math.max(...rows.map((r) => r.bottom))}"""
 FIT = "document.querySelector('[aria-label=\"Fit timeline to view\"]').click()"
+CUT_NAMES = """return [...document.querySelectorAll('[aria-label^="Lock "], [aria-label^="Unlock "]')].map((b) => b.closest('.sticky').querySelector('.truncate'))
+  .filter((s) => s.scrollWidth > s.clientWidth).map((s) => s.textContent)"""
 
 
 def tracks(r):
@@ -71,6 +74,12 @@ def track_lock(r):
     time.sleep(0.5)
     r.shot('locked')
     (r.work / 'headers.json').write_text(json.dumps(r.s.run(HEADERS)))
+    r.check('every track name shows whole beside its padlock', r.s.run(CUT_NAMES) == [], r.s.run(CUT_NAMES))
+    size = r.s.run('return [window.innerWidth, window.innerHeight]')
+    resize(r, 1024, 640)
+    r.check('at 1024 x 640 too, the main track\'s name included', r.s.run(CUT_NAMES) == [], r.s.run(CUT_NAMES))
+    r.shot('locked-1024x640')
+    resize(r, *size)
     kept = clip(r, title)
 
     r.s.run(PRESS, pip, 0.5, 0)
