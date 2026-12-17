@@ -8,7 +8,7 @@ import { editClip, isCaptionTrack, readoutTime, setClipTransform, transformAtPla
 import type { Asset, Clip, Ease, EditCmd, Transform } from "../../lib/types";
 import { Button, IconButton, Menu, NumberInput, Section, Segmented, Slider, useLockReason } from "../ui";
 import { flipsOf } from "../../lib/flip";
-import { FlipButtons } from "./FlipButtons";
+import { RotationRow } from "./FlipButtons";
 import { FollowButton } from "./FollowButton";
 import { summaryOf, useFold } from "./folds";
 import { QUIET } from "./Header";
@@ -220,12 +220,11 @@ export function TransformSection({ clip, asset, caption = false, fold = false, f
       )}
       <Slider label="Scale" neutral={100} value={transform.scale * 100} min={10} max={400} step={1} unit="%" format={(v) => String(Math.round(v))} onChange={(v) => set({ scale: v / 100 }, "scale")} />
       <PositionRow x={transform.x} y={transform.y} onChange={(axis, v) => set({ [axis]: v }, axis)} />
-      <div className="flex items-center gap-2">
-        <div className="min-w-0 flex-1">
-          <Slider label="Rotation" neutral={0} value={transform.rotation} min={-180} max={180} step={1} unit="°" format={(v) => String(Math.round(v))} onChange={(v) => set({ rotation: v }, "rot")} />
-        </div>
-        {asset && asset.kind !== "audio" && <FlipButtons clip={clip} />}
-      </div>
+      {asset && asset.kind !== "audio" ? (
+        <RotationRow clip={clip} rotation={transform.rotation} onChange={(v) => set({ rotation: v }, "rot")} />
+      ) : (
+        <Slider label="Rotation" neutral={0} value={transform.rotation} min={-180} max={180} step={1} unit="°" format={(v) => String(Math.round(v))} onChange={(v) => set({ rotation: v }, "rot")} />
+      )}
       <Slider label="Opacity" neutral={100} value={transform.opacity * 100} min={0} max={100} step={1} unit="%" format={(v) => String(Math.round(v))} onChange={(v) => set({ opacity: v / 100 }, "opacity")} />
       {asset && asset.kind !== "audio" && (
         <div className="flex min-h-7 items-center gap-2">

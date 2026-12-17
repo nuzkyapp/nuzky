@@ -18,8 +18,6 @@ import {
   Folder,
   FolderInput,
   FolderOpen,
-  FlipHorizontal2,
-  FlipVertical2,
   Clapperboard,
   GalleryVerticalEnd,
   History,
@@ -57,6 +55,8 @@ import {
   Smartphone,
   SquareSplitHorizontal,
   Trash2,
+  TrianglesCenterlineDashedHorizontal,
+  TrianglesCenterlineDashedVertical,
   Type,
   Undo2,
   Unlink,
@@ -376,8 +376,8 @@ const COMMANDS: Command[] = [
   },
   ...(
     [
-      ["horizontal", "Flip horizontally", FlipHorizontal2, "mirror left right zrcadlit převrátit vodorovně zrcadlově"],
-      ["vertical", "Flip vertically", FlipVertical2, "mirror upside down zrcadlit převrátit svisle vzhůru nohama"],
+      ["horizontal", "Flip horizontally", TrianglesCenterlineDashedVertical, "mirror left right zrcadlit převrátit vodorovně zrcadlově"],
+      ["vertical", "Flip vertically", TrianglesCenterlineDashedHorizontal, "mirror upside down zrcadlit převrátit svisle vzhůru nohama"],
     ] as const
   ).map(
     ([axis, label, icon, terms]): Command => ({

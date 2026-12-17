@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { Blend, ChevronRight, ClipboardCopy, ClipboardPaste, Copy, FlipHorizontal2, FlipVertical2, FolderSearch, Layers2, LayoutGrid, ListChecks, Paintbrush, Replace, RotateCwSquare, Scissors, ScissorsLineDashed, Snowflake, Trash2, Unlink } from "lucide-react";
+import { Blend, ChevronRight, ClipboardCopy, ClipboardPaste, Copy, FolderSearch, Layers2, LayoutGrid, ListChecks, Paintbrush, Replace, RotateCwSquare, Scissors, ScissorsLineDashed, Snowflake, Trash2, TrianglesCenterlineDashedHorizontal, TrianglesCenterlineDashedVertical, Unlink } from "lucide-react";
 import { chose } from "../../lib/exit";
 import { pickAndRelink, pickAndReplace } from "../panel/assets";
 import { AI_EDITING, MAIN_TRACK, addTransition, kindsInUse, mainCuts, openCut, transitionName, nothingCopied, attributeTargets, canSplitClip, copySelection, cutSelection, deleteSelection, detachAudio, detachBlocker, duplicateAsLayer, duplicateSelection, findClip, flipBlocker, flipSelection, freezeAtPlayhead, freezeBlocker, onVideoTrack, pasteAttributes, pasteAttributesBlocker, pasteClips, replaceBlocker, rotateBlocker, rotateSelection, selectTrack, splitAtPlayhead, useAiLocked, useEditor } from "../../lib/store";
@@ -246,8 +246,8 @@ export function ClipMenu({ at, onClose }: { at: MenuAt; onClose: () => void }) {
         onSelect={run(() => detachAudio(detachable.map((c) => c.id)))}
       />
       <Item icon={<RotateCwSquare size={14} />} label="Rotate 90°" disabled={locked || !!rotateReason} reason={locked ? AI_EDITING : rotateReason} onSelect={run(rotateSelection)} />
-      <Item icon={<FlipHorizontal2 size={14} />} label="Flip horizontally" disabled={locked || !!flipReason} reason={locked ? AI_EDITING : flipReason} onSelect={run(() => flipSelection("horizontal"))} />
-      <Item icon={<FlipVertical2 size={14} />} label="Flip vertically" disabled={locked || !!flipReason} reason={locked ? AI_EDITING : flipReason} onSelect={run(() => flipSelection("vertical"))} />
+      <Item icon={<TrianglesCenterlineDashedVertical size={14} />} label="Flip horizontally" disabled={locked || !!flipReason} reason={locked ? AI_EDITING : flipReason} onSelect={run(() => flipSelection("horizontal"))} />
+      <Item icon={<TrianglesCenterlineDashedHorizontal size={14} />} label="Flip vertically" disabled={locked || !!flipReason} reason={locked ? AI_EDITING : flipReason} onSelect={run(() => flipSelection("vertical"))} />
       {gone && <Item icon={<FolderSearch size={14} />} label="Relink media…" disabled={locked} reason={AI_EDITING} onSelect={run(() => pickAndRelink(gone))} />}
       <Item
         icon={<Replace size={14} />}
