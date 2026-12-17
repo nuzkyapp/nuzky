@@ -16,6 +16,7 @@ import {
 import { router } from 'expo-router';
 import { create } from 'zustand';
 
+import { showActionSheet } from '../ActionSheet';
 import { call, edit, message, useEngine } from '../engine';
 import type { Clip, EditCmd, Project, Track } from '../types';
 import { TRANSITIONS } from './panels/Transition';
@@ -109,6 +110,18 @@ type Move = {
 
 const useMove = create<{ move: Move | null }>(() => ({ move: null }));
 
+function offerUnlock(track: Track) {
+  const name = isCaptionTrack(track) ? 'Captions' : track.name || 'This track';
+  showActionSheet(
+    { title: `${name} is locked, so its clips stay as they are.`, options: ['Unlock track', 'Cancel'], cancelButtonIndex: 1, userInterfaceStyle: 'dark' },
+    (i) => {
+      if (i !== 0) return;
+      if (useEngine.getState().snapshot?.openRunLabel) return useEngine.setState({ error: AI_EDITING });
+      edit([{ type: 'updateTrack', trackId: track.id, locked: false }]).catch((e) => useEngine.setState({ error: message(e) }));
+    },
+  );
+}
+
 export function Timeline({ project, thumbs, bottomInset, compact, missing, onMissing, onSeek, onScrubbing }: Props) {
   const width = useEditorWidth();
   const half = width / 2;
@@ -136,6 +149,10 @@ export function Timeline({ project, thumbs, bottomInset, compact, missing, onMis
   const lift = (clip: Clip, track: Track, y: number) => {
     if (useEngine.getState().snapshot?.openRunLabel) {
       useEngine.setState({ error: AI_EDITING });
+      return false;
+    }
+    if (track.locked) {
+      offerUnlock(track);
       return false;
     }
     const row = rows.current.get(track.id);
@@ -206,7 +223,7 @@ export function Timeline({ project, thumbs, bottomInset, compact, missing, onMis
         if (!(alone && (upper.track.id === m.track.id || lower.track.id === m.track.id))) return { below: upper.track.id };
       }
     const hit = placed.find((p) => y >= p.top && y < p.bottom);
-    if (hit && fits(hit.track)) return hit.track.id === m.track.id ? undefined : hit.track.id;
+    if (hit && fits(hit.track) && !hit.track.locked) return hit.track.id === m.track.id ? undefined : hit.track.id;
     const own = placed.filter((p) => fits(p.track));
     if (m.track.kind !== 'audio' && own.length && y < own[0].top) return null;
     if (m.track.kind === 'audio' && own.length && y >= own[own.length - 1].bottom) return null;
@@ -487,6 +504,7 @@ function Lane({
   };
   const lost = (clip: Clip) => clip.content.type === 'media' && missing.includes(clip.content.assetId);
   const press = (clip: Clip) => {
+    if (track.locked) return offerUnlock(track);
     if (picked === null) {
       if (lost(clip)) onMissing();
       select({ trackId: track.id, clipId: clip.id });
