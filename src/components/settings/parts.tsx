@@ -1,6 +1,5 @@
 import type { ReactNode } from "react";
 
-/** A titled group of settings: rows on white 2.4 % with a white 5 % line, their actions as small capsules. */
 export function Group({ title, id, children, note }: { title?: string; id?: string; children: ReactNode; note?: ReactNode }) {
   return (
     <section data-setting={id} aria-label={title} className="flex flex-col gap-2 rounded-[14px]">
@@ -13,7 +12,6 @@ export function Group({ title, id, children, note }: { title?: string; id?: stri
   );
 }
 
-/** A row of a group, divided from the one above by a white 5 % line. */
 export const ROW = "flex min-h-[60px] items-center gap-3 border-t border-white/[.05] px-3.5 py-2.5 first:border-t-0";
 
 /** One setting: its name over what it does or how it is now, and its control at the right; `icon` leads it in a small square. */

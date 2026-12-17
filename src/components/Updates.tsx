@@ -30,13 +30,6 @@ function updateMenu(): MenuEntry[] {
   return [...update, ...notes, { label: "Check for updates", disabled: busy, run: () => void checkForUpdates(true) }, { label: "Update settings…", run: () => openSettings("general", "auto-update") }];
 }
 
-/**
- * The foot of the home sidebar: this version, with What's new beside it until its notes were read, or a quiet card for
- * the newer one: its row says Nuzky <version> is available, then the download's progress beside its Stop, then that it
- * is ready, or why it waits; under it, the one thing to do next. The row's menu updates, stops
- * the download, restarts, shows what's new, checks for updates and opens the update settings.
- * Nuzky starts on the home screen, so a new version is seen at the next launch.
- */
 export function VersionRow({ showMenu }: { showMenu: ShowMenu }) {
   const { version, enabled, latest, checking, install, canInstall } = useUpdates();
   const blocked = useRestartBlocker();

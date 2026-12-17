@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
-import { AlertCircle, AlertTriangle, AudioLines, CheckCircle2, ChevronDown, Sun, Upload, X } from "lucide-react";
+import { AlertCircle, AlertTriangle, ArrowUpFromLine, AudioLines, CheckCircle2, ChevronDown, Sun, X } from "lucide-react";
 import { api, errorText, plainError } from "../lib/api";
 import { formatLabel } from "../lib/presets";
 import { closeExport, useCover } from "../lib/cover";
@@ -10,7 +10,7 @@ import { useLibrary } from "../lib/library";
 import { cancelExport, copyError, failedText, ranText, runBeforeExport, skippedText, usePlugins, type PassReport } from "../lib/plugins";
 import { currentEpoch, isCaptionTrack, projectDuration, runningExports, stopAiRun, useEditor, type ExportStarted } from "../lib/store";
 import { CoverExport } from "./cover/CoverExport";
-import { ExportFileRows, REPLACE_FIRST, fileOf, folderOf, useExportFile } from "./ExportFile";
+import { EXPORT_LABEL, ExportFileRows, FIELD, FORM, REPLACE_FIRST, fileOf, folderOf, useExportFile } from "./ExportFile";
 import { LogsButton } from "./Feedback";
 import { FormatShape } from "./home/Home";
 import { US, clock, formatTime, lengthText, parseClock } from "../lib/time";
@@ -305,13 +305,29 @@ function ProjectThumb({ project }: { project: Project }) {
   const thumb = useEditor((s) => (assetId ? s.thumbs[assetId] : null));
   const url = poster ?? thumb;
   return (
-    <span className="flex h-[58px] w-[104px] shrink-0 items-center justify-center overflow-hidden rounded-lg bg-stage text-muted shadow-[inset_0_0_0_1px_rgb(255_255_255/.08)]">
+    <span className="relative flex h-[63px] w-[112px] shrink-0 items-center justify-center overflow-hidden rounded-lg bg-stage text-muted after:absolute after:inset-0 after:rounded-lg after:border after:border-white/[.08]">
       {url ? <img src={url} alt="" className="h-full w-full object-cover" /> : <FormatShape width={project.canvas.width} height={project.canvas.height} size={26} />}
     </span>
   );
 }
 
 const EXPORT_RUNNING = "An export is running. Wait for it, or cancel it from Exporting in the top bar.";
+
+function Facts({ parts }: { parts: (string | false | null | undefined)[] }) {
+  return (
+    <span className="tabular truncate text-[12px] text-muted">
+      {parts.filter(Boolean).map((part, i) => (
+        <span key={i}>
+          {i > 0 && <span className="px-1.5">·</span>}
+          {part}
+        </span>
+      ))}
+    </span>
+  );
+}
+
+const SECONDARY = "h-[34px] px-4";
+const PROMINENT = "h-[34px] gap-[7px] px-[18px] shadow-[inset_0_1px_0_rgb(255_255_255/.12)]";
 
 export function ExportDialog() {
   const open = useEditor((s) => s.exportOpen);
@@ -676,8 +692,8 @@ export function ExportDialog() {
     { label: "Everything cut since import", checked: recapRun === null, run: () => setRecapRun(null) },
     ...group(runs.map((r) => ({ label: runLabel(r), checked: recapRun === r.runId, run: () => setRecapRun(r.runId) }))),
   ];
-  const label = "text-right text-[13px] text-muted";
-  const menuButton = "flex h-8 min-w-0 items-center gap-2 rounded-lg bg-white/[.09] px-2.5 text-left text-[13px] text-fg shadow-[inset_0_0_0_1px_rgb(255_255_255/.06),inset_0_1px_0_rgb(255_255_255/.06)] transition-colors duration-[120ms] ease-out enabled:hover:bg-white/[.13]";
+  const label = EXPORT_LABEL;
+  const menuButton = `${FIELD} gap-2 text-left transition-colors duration-[120ms] ease-out enabled:hover:bg-white/[.08]`;
   const fileRows = <ExportFileRows file={file} ext={ext} onEnter={start} disabled={settingsLocked} />;
 
   const rangeRows = (
@@ -712,7 +728,7 @@ export function ExportDialog() {
   return (
     <div
       data-scrim
-      data-exit className="fixed inset-0 z-[100] flex items-center justify-center scrim-in bg-black/55"
+      data-exit className="fixed inset-0 z-[100] flex items-center justify-center scrim-in bg-black/65"
       onPointerDown={(e) => e.target === e.currentTarget && close()}
     >
       <div
@@ -722,34 +738,36 @@ export function ExportDialog() {
         aria-labelledby="export-title"
         tabIndex={-1}
         onKeyDown={trapTab}
-        className="overlay overlay-solid flex max-h-[calc(100vh-32px)] w-[560px] flex-col rounded-[20px] outline-none dialog-in"
+        className="overlay overlay-solid flex max-h-[calc(100vh-32px)] w-[600px] max-w-[calc(100vw-32px)] flex-col rounded-[16px] shadow-[inset_0_0_0_1px_rgb(255_255_255/.12),0_1px_3px_rgb(0_0_0/.4),0_24px_64px_rgb(0_0_0/.5)] outline-none dialog-in"
       >
-        <div className="shrink-0 px-6 pt-5">
-          <div className="flex items-center justify-between gap-3">
-            <h2 id="export-title" className="text-[17px] font-semibold leading-[22px] tracking-[-0.025em]">
+        <div className="shrink-0 pb-4">
+          <div className="flex items-center justify-between gap-3 pt-4 pr-4 pb-3 pl-5">
+            <h2 id="export-title" className="text-[15px] leading-5 font-semibold">
               {what === "video" ? "Export video" : what === "audio" ? "Export audio" : what === "recap" ? "Export recap" : "Export cover"}
             </h2>
-            <IconButton label={before ? "Hide (export keeps running)" : "Close"} round className="-mr-2" onClick={close}>
+            <IconButton label={before ? "Hide (export keeps running)" : "Close"} round className="h-7 w-7 text-muted" onClick={close}>
               <X size={16} />
             </IconButton>
           </div>
-          <div className="mt-3 flex min-w-0 items-center gap-3.5">
+          <div className="flex min-w-0 items-center gap-3.5 px-5">
             <ProjectThumb project={project} />
-            <div className="flex min-w-0 flex-col gap-0.5">
-              <span className="truncate text-[15px] font-semibold text-fg">{project.name}</span>
-              <span className="tabular truncate text-[12px] text-muted">
-                {what === "video"
-                  ? [formatTime(duration), formatLabel(project.canvas.width, project.canvas.height), holds(project)].filter(Boolean).join(" · ")
-                  : what === "audio"
-                    ? `${audioFormat.facts} · ${formatTime(length)}`
-                    : what === "recap"
-                      ? "MP4 · H.264 + AAC · 9:16"
-                      : coverFacts}
-              </span>
+            <div className="flex min-w-0 flex-col gap-1">
+              <span className="truncate text-[14px] leading-[17px] font-semibold text-fg">{project.name}</span>
+              <Facts
+                parts={
+                  what === "video"
+                    ? [formatTime(duration), formatLabel(project.canvas.width, project.canvas.height), holds(project)]
+                    : what === "audio"
+                      ? [...audioFormat.facts.split(" · "), formatTime(length)]
+                      : what === "recap"
+                        ? ["MP4", "H.264 + AAC", "9:16"]
+                        : coverFacts.split(" · ")
+                }
+              />
             </div>
           </div>
           {/* What to export switches the whole dialog, so it spans it above the settings of the choice. */}
-          <div className="mt-4">
+          <div className="mt-4 px-5">
             <Segmented
               label="What to export"
               value={what}
@@ -768,10 +786,10 @@ export function ExportDialog() {
           <CoverExport close={close} onFacts={setCoverFacts} />
         ) : (
         <>
-        <div className="mt-4 flex min-h-0 flex-col gap-4 overflow-y-auto border-t border-white/[.08] px-6 pt-4 pb-5">
+        <div className="flex min-h-0 flex-col gap-3.5 overflow-y-auto border-t border-white/[.07] p-5">
           {what === "audio" ? (
             <fieldset disabled={settingsLocked} className="min-w-0 disabled:opacity-50">
-              <div className="grid grid-cols-[96px_minmax(0,1fr)] items-center gap-x-3.5 gap-y-3">
+              <div className={FORM}>
                 {fileRows}
                 {rangeRows}
                 <span className={label}>Format</span>
@@ -788,7 +806,7 @@ export function ExportDialog() {
             </fieldset>
           ) : what === "recap" ? (
             <fieldset disabled={settingsLocked} className="min-w-0 disabled:opacity-50">
-              <div className="grid grid-cols-[96px_minmax(0,1fr)] items-center gap-x-3.5 gap-y-3">
+              <div className={FORM}>
                 {fileRows}
                 <span className={label}>Shows</span>
                 <button
@@ -861,7 +879,7 @@ export function ExportDialog() {
             </fieldset>
           ) : (
           <fieldset disabled={settingsLocked} className="min-w-0 disabled:opacity-50">
-            <div className="grid grid-cols-[96px_minmax(0,1fr)] items-center gap-x-3.5 gap-y-3">
+            <div className={FORM}>
               {fileRows}
               {rangeRows}
               <span className={label}>Preset</span>
@@ -1011,7 +1029,7 @@ export function ExportDialog() {
           )}
           {report?.cancelled && !before && !job && (what === "video" || what === "audio") && <p className="text-[12px] text-muted">Export cancelled. No file was written.</p>}
           {savedCaptions && (
-            <div className="flex items-start gap-2 rounded-xl bg-ok/10 p-3 text-[13px] text-fg" role="status">
+            <div className="flex items-start gap-2 rounded-[10px] border border-ok/25 bg-ok/10 p-3 text-[12px] font-medium text-fg" role="status">
               <CheckCircle2 size={16} className="mt-px shrink-0 text-ok" />
               {savedCaptions.length === 1 ? (
                 <span className="break-all">Saved to {savedCaptions[0]}</span>
@@ -1029,7 +1047,7 @@ export function ExportDialog() {
             </Notice>
           )}
           {failed && (
-            <div className="flex items-start gap-2 rounded-xl bg-danger/10 p-3 text-[13px] text-danger" role="alert">
+            <div className="flex items-start gap-2 rounded-[10px] border border-danger/30 bg-danger/10 p-3 text-[12px] font-medium text-danger" role="alert">
               <AlertCircle size={16} className="mt-px shrink-0" />
               <div className="flex min-w-0 flex-1 flex-col items-start gap-1">
                 <span>Export failed: {plainError(failed)}</span>
@@ -1039,56 +1057,53 @@ export function ExportDialog() {
           )}
         </div>
 
-        <div className="flex shrink-0 items-center justify-between gap-3 border-t border-white/[.08] px-6 py-4">
+        <div data-tips-end className="flex shrink-0 items-center justify-between gap-3 border-t border-white/[.07] py-3.5 pr-4 pl-5">
           {what === "recap" ? (
-            <span className={`tabular min-w-0 text-[13px] text-muted ${settingsLocked ? "opacity-50" : ""}`}>
+            <span className={`tabular flex min-w-0 flex-col gap-0.5 ${settingsLocked ? "opacity-50" : ""}`}>
               {info && (
                 <>
-                  <span className="font-semibold text-fg">{(info.durationUs / US).toFixed(1)} s</span> · 1080 × 1920
+                  <span className="text-[13px] font-semibold text-fg">{(info.durationUs / US).toFixed(1)} s</span>
+                  <Facts parts={["1080 × 1920"]} />
                 </>
               )}
             </span>
           ) : what === "audio" ? (
-            <span className={`tabular flex min-w-0 flex-col text-[13px] text-muted ${before ? "invisible" : settingsLocked ? "opacity-50" : ""}`}>
-              <span>
+            <span className={`tabular flex min-w-0 flex-col gap-0.5 ${before ? "invisible" : settingsLocked ? "opacity-50" : ""}`}>
+              <span className="text-[13px] font-semibold text-fg">
                 {audioFormat.exact ? "" : "About "}
-                <span className="font-semibold text-fg">{formatBytes((audioFormat.bytesPerSecond * length) / US)}</span>
+                {formatBytes((audioFormat.bytesPerSecond * length) / US)}
               </span>
-              <span className="truncate text-[12px]">
-                {audioFormat.label} · {lengthText(length)}
-              </span>
+              <Facts parts={[audioFormat.label, lengthText(length)]} />
             </span>
           ) : (
-            <span className={`tabular flex min-w-0 flex-col text-[13px] text-muted ${before ? "invisible" : settingsLocked ? "opacity-50" : ""}`}>
-              <span title="Estimate; scenes with a lot of motion come out larger">
-                About <span className="font-semibold text-fg">{formatBytes(estimateBytes(size.w, size.h, options.fps, options.quality, length, hdr))}</span>
+            <span className={`tabular flex min-w-0 flex-col gap-0.5 ${before ? "invisible" : settingsLocked ? "opacity-50" : ""}`}>
+              <span className="text-[13px] font-semibold text-fg" title="Estimate; scenes with a lot of motion come out larger">
+                About {formatBytes(estimateBytes(size.w, size.h, options.fps, options.quality, length, hdr))}
               </span>
-              <span className="truncate text-[12px]">
-                {size.w} × {size.h} · {lengthText(length)} video
-              </span>
+              <Facts parts={[`${size.w} × ${size.h}`, `${lengthText(length)} video`]} />
             </span>
           )}
-          <div className="flex shrink-0 gap-2.5">
+          <div className="flex shrink-0 gap-2">
             {before ? (
               <>
-                <Button pill onClick={cancelExport}>
+                <Button pill onClick={cancelExport} className={SECONDARY}>
                   Cancel export
                 </Button>
                 {before.name && (
-                  <Button pill className="max-w-[170px]" title="The export goes on without its changes." onClick={() => void stopAiRun()}>
+                  <Button pill className={`max-w-[170px] ${SECONDARY}`} title="The export goes on without its changes." onClick={() => void stopAiRun()}>
                     <span className="truncate">Skip {before.name}</span>
                   </Button>
                 )}
-                <Button pill variant="primary" data-ask onClick={close}>
+                <Button pill variant="primary" data-ask onClick={close} className={PROMINENT}>
                   Hide
                 </Button>
               </>
             ) : savedCaptions ? (
               <>
-                <Button pill onClick={() => revealItemInDir(savedCaptions[0])}>
+                <Button pill onClick={() => revealItemInDir(savedCaptions[0])} className={SECONDARY}>
                   Show in folder
                 </Button>
-                <Button pill variant="primary" data-ask onClick={close}>
+                <Button pill variant="primary" data-ask onClick={close} className={PROMINENT}>
                   Done
                 </Button>
               </>
@@ -1097,6 +1112,7 @@ export function ExportDialog() {
                 <Button
                   pill
                   data-ask
+                  className={SECONDARY}
                   onClick={() => {
                     reset();
                     if (last.current?.srt) void pickAndSaveCaptions();
@@ -1108,6 +1124,7 @@ export function ExportDialog() {
                 <Button
                   pill
                   variant="danger"
+                  className="h-[34px] px-4"
                   onClick={() => {
                     const l = last.current!;
                     if (creditsExist) void run(l.path, l.replace, true, l.replaceCaptions, l.replaceChapters, undefined, l.what);
@@ -1120,16 +1137,16 @@ export function ExportDialog() {
               </>
             ) : (
               <>
-                <Button pill onClick={close}>
+                <Button pill onClick={close} className={SECONDARY}>
                   Cancel
                 </Button>
                 {failed && last.current?.srt ? (
-                  <Button pill variant="primary" onClick={() => saveCaptions(last.current!.path, last.current!.replace)}>
+                  <Button pill variant="primary" onClick={() => saveCaptions(last.current!.path, last.current!.replace)} className={PROMINENT}>
                     Retry
                   </Button>
                 ) : (
-                  <Button pill variant="primary" disabled={!!exportBlocked} disabledReason={exportBlocked ?? undefined} onClick={start}>
-                    <Upload size={15} /> {failed && last.current ? "Retry" : "Export"}
+                  <Button pill variant="primary" disabled={!!exportBlocked} disabledReason={exportBlocked ?? undefined} onClick={start} className={PROMINENT}>
+                    <ArrowUpFromLine size={16} /> {failed && last.current ? "Retry" : "Export"}
                   </Button>
                 )}
               </>

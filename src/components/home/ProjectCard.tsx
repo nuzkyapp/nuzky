@@ -7,7 +7,6 @@ import { exportEta, runningExports, useEditor } from "../../lib/store";
 import type { LibraryProject } from "../../lib/types";
 import { Poster } from "./Poster";
 
-/** Width over height of a card's picture box, which the picture fills. */
 export const CARD_BOX = 267 / 250;
 
 /** The export of this project that runs now, wherever the editor is. */
@@ -24,7 +23,6 @@ const DATE = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short" }
 const DATE_YEAR = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric" });
 const startOfDay = (ms: number) => new Date(ms).setHours(0, 0, 0, 0);
 
-/** "4 min ago" today, "yesterday, 18:42", "Mon 9 Dec" within the week, then "28 Nov". */
 function editedWhen(ms: number, now = Date.now()) {
   const days = Math.round((startOfDay(now) - startOfDay(ms)) / 86_400_000);
   if (days <= 0) return whenLabel(ms, now).replace(/^Just now$/, "just now");

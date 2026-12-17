@@ -27,7 +27,6 @@ export function FeedbackButton() {
   const [menu, setMenu] = useState<{ at: { x: number; y: number }; keyboard: boolean; back: HTMLElement } | null>(null);
   return (
     <>
-      {/* An icon in the top bar's capsule beside Edit from your phone, in the editor and on the home screen. */}
       <IconButton
         round
         label="Send feedback"

@@ -6,6 +6,10 @@ import { chooseExportFolder, exportFolder, folderLabel, nameProblem, stemOf, wat
 import { formatBytes } from "./ExportDialog";
 import { Button, Checkbox, Notice } from "./ui";
 
+export const FORM = "grid grid-cols-[96px_minmax(0,1fr)] items-center gap-x-4 gap-y-3.5";
+export const EXPORT_LABEL = "text-[12px] font-medium text-muted";
+export const FIELD = "flex h-8 min-w-0 items-center rounded-lg border border-white/[.08] bg-white/[.05] px-2.5 text-[13px] font-medium text-fg";
+
 export const fileOf = (path: string) => path.split(/[\\/]/).pop() || path;
 export const folderOf = (path: string) => path.replace(/[\\/][^\\/]*$/, "");
 
@@ -75,11 +79,13 @@ export function ExportFileRows({ file, ext, onEnter, disabled = false }: { file:
   const at = file.existing;
   return (
     <>
-      <label htmlFor="export-file-name" className="text-right text-[13px] text-muted">
+      <label htmlFor="export-file-name" className={EXPORT_LABEL}>
         File name
       </label>
       <div
-        className="flex h-8 min-w-0 cursor-text items-center rounded-lg bg-white/[.06] px-2.5 text-[13px] shadow-[inset_0_0_0_1px_rgb(255_255_255/.08)] focus-within:shadow-[inset_0_0_0_1.5px_var(--color-accent)]"
+        className={`${FIELD} cursor-text gap-0.5 ${
+          file.problem && file.folder ? "border-danger" : at && file.path && !file.replace ? "border-warn" : "focus-within:border-accent focus-within:shadow-[0_0_0_0.5px_var(--color-accent)]"
+        }`}
         onPointerDown={(e) => {
           if (e.target === e.currentTarget) {
             e.preventDefault();
@@ -111,7 +117,7 @@ export function ExportFileRows({ file, ext, onEnter, disabled = false }: { file:
             }}
             aria-invalid={!!file.problem && !!file.folder}
             aria-describedby={file.problem && file.folder ? "export-file-problem" : undefined}
-            className="col-start-1 row-start-1 w-0 min-w-full bg-transparent text-fg outline-none"
+            className="col-start-1 row-start-1 w-0 min-w-full bg-transparent font-medium text-fg outline-none"
           />
         </span>
         <span className="shrink-0 text-muted" aria-hidden>
@@ -123,26 +129,26 @@ export function ExportFileRows({ file, ext, onEnter, disabled = false }: { file:
           {file.problem}
         </p>
       )}
-      <span className="text-right text-[13px] text-muted">Save to</span>
-      <div className="flex min-w-0 items-center gap-2">
-        <div className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-lg bg-white/[.06] px-2.5 text-[13px] shadow-[inset_0_0_0_1px_rgb(255_255_255/.08)]" title={file.folder ?? undefined}>
-          <Folder size={14} className="shrink-0 text-muted" />
+      <span className={EXPORT_LABEL}>Save to</span>
+      <div className="flex min-w-0 items-center gap-4">
+        <div className={`${FIELD} flex-1 gap-2`} title={file.folder ?? undefined}>
+          <Folder size={15} className="shrink-0 text-muted" />
           {where ? (
             <>
-              <span className="shrink-0 text-fg">{where.name}</span>
-              <span className="tabular min-w-0 truncate text-[12px] text-muted">{where.path}</span>
+              <span className="shrink-0">{where.name}</span>
+              <span className="timecode min-w-0 truncate text-[12px] font-medium text-muted">{where.path}</span>
             </>
           ) : (
             <span className="text-muted">No folder chosen</span>
           )}
         </div>
-        <Button className="shrink-0" disabled={disabled} onClick={() => void file.chooseFolder()}>
+        <Button variant="plain" className="shrink-0 border border-white/[.08] px-3" disabled={disabled} onClick={() => void file.chooseFolder()}>
           Change…
         </Button>
       </div>
       {at && file.path && (
         <div className="col-span-2">
-          <Notice kind="warn" className="flex min-w-0 flex-col gap-2">
+          <Notice kind="warn">
             <span className="break-words">
               {name} is already in {where?.name}. Rename it, or allow replacing.
             </span>
@@ -159,8 +165,10 @@ export function ExportFileRows({ file, ext, onEnter, disabled = false }: { file:
   );
 }
 
+const DAY_MONTH = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short" });
+
 function savedOn(ms: number) {
-  return `saved ${new Date(ms).toLocaleDateString([], { day: "numeric", month: "short" })}`;
+  return `saved ${DAY_MONTH.format(ms)}`;
 }
 
-export const REPLACE_FIRST = "Rename it, or allow replacing.";
+export const REPLACE_FIRST = "Rename the file or allow replacing";

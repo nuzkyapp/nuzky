@@ -6,7 +6,6 @@ import { formatTime } from "../../lib/time";
 import type { LibraryProject } from "../../lib/types";
 import { FadeImg } from "../ui";
 
-/** An empty project's frame inside a box of `box` width over height, in the canvas's shape. */
 function frameStyle(p: LibraryProject, box: number) {
   const ratio = p.width > 0 && p.height > 0 ? p.width / p.height : 9 / 16;
   return ratio < box ? { height: "100%", aspectRatio: `${ratio}` } : { width: "100%", aspectRatio: `${ratio}` };
@@ -14,11 +13,7 @@ function frameStyle(p: LibraryProject, box: number) {
 
 const chip = "flex h-[22px] items-center gap-1 rounded-[6px] bg-black/65 px-[7px] text-[11px] font-semibold whitespace-nowrap text-white";
 
-/**
- * The project's picture, its cover or else a frame, filling the box from its middle: rendered by the same renderer as the
- * export. While it loads, the box shows empty; `exporting` leaves only the length over the export's dim.
- */
-export function Poster({ p, box, ai = false, compact = false, exporting = false }: { p: LibraryProject; /** Width over height of the box. */ box: number; ai?: boolean; compact?: boolean; exporting?: boolean }) {
+export function Poster({ p, box, ai = false, compact = false, exporting = false }: { p: LibraryProject; box: number; ai?: boolean; compact?: boolean; exporting?: boolean }) {
   const poster = useLibrary((s) => s.posters[p.path]);
   useEffect(() => loadPoster(p), [p]);
 

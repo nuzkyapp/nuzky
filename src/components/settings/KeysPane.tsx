@@ -243,7 +243,6 @@ export function KeysPane() {
 const MAC = navigator.userAgent.includes("Mac");
 const MAC_KEYS: Record<string, string> = { Ctrl: "⌘", Cmd: "⌘", Shift: "⇧", Alt: "⌥", Option: "⌥" };
 
-/** A shortcut as the system writes it: "⌘K" and "⇧⌘Z" on macOS, where Ctrl means Cmd, "Ctrl+K" elsewhere. */
 export function keyLabel(chord: string) {
   if (!MAC) return chord;
   const parts = chord.split(/\+(?!$)/);
