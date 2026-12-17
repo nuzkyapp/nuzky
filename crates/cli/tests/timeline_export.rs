@@ -107,6 +107,14 @@ fn project(dir: &Path) -> Project {
         json!({"type": "setTransition", "clipId": second, "transition": {"kind": "dissolve", "durationUs": 500_000}}),
     );
     edit(&mut project, json!({"type": "freezeFrame", "clipId": second, "atUs": 5_000_000, "durationUs": 1_000_000}));
+    // The last clip runs to the end of its recording, between frames, as a take's last words often do.
+    edit(&mut project, json!({"type": "addClip", "assetId": id(0)}));
+    let last = main(&project).pop().unwrap();
+    let (length, at) = (assets[0].duration_us, project.tracks[0].clips.last().unwrap().start_us);
+    edit(
+        &mut project,
+        json!({"type": "trimClip", "clipId": last, "startUs": at, "durationUs": 1_234_567, "sourceInUs": length - 1_234_567}),
+    );
     edit(&mut project, json!({"type": "addOverlay", "assetId": id(1), "startUs": 1_000_000, "durationUs": 1_500_000}));
     edit(&mut project, json!({"type": "addOverlay", "assetId": id(2), "startUs": 3_000_000, "durationUs": 1_000_000}));
     edit(&mut project, json!({"type": "addClip", "assetId": id(3), "startUs": 0}));

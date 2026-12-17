@@ -36,6 +36,19 @@ impl Rate {
         rounded as i64
     }
 
+    /// The frame a decoder shows at `us` of a file of this rate whose first frame is at 0: the last one whose time,
+    /// rounded to the microsecond as decoded frames carry it, is not after `us`.
+    pub fn frame_at(self, us: i64) -> i64 {
+        let n = (2 * i128::from(us.max(0)) + 1) * i128::from(self.num);
+        ((n - 1) / (2_000_000 * i128::from(self.den))) as i64
+    }
+
+    /// How far past its file's end a clip on this timeline may play, in microseconds of the file, as a project allows
+    /// it (validate.rs): one frame rounded up to the microsecond, at the clip's speed.
+    pub fn past_end_us(self, speed: f64) -> f64 {
+        (1e6 / self.fps()).ceil() * speed.max(0.0)
+    }
+
     /// `frames` as FCPXML writes a time: "1001/30000s", "2s" or "0s".
     pub fn time(self, frames: i64) -> String {
         self.at(frames).to_string()
@@ -137,5 +150,19 @@ mod tests {
             "a timecode at 29.97 and half a second at 30"
         );
         assert_eq!(r30.timecode(108_000 + 31), "01:00:01:01");
+    }
+
+    #[test]
+    fn the_frame_at_a_time_is_the_one_a_decoder_shows() {
+        for fps in [24.0, 25.0, 30.0, 60.0, 24000.0 / 1001.0, 30000.0 / 1001.0, 60000.0 / 1001.0] {
+            let rate = Rate::of(fps);
+            for k in 1..5000 {
+                // A decoded frame's time, rounded to the microsecond as the engine converts its pts.
+                let t = (k as f64 * 1e6 * rate.den as f64 / rate.num as f64).round() as i64;
+                assert_eq!((rate.frame_at(t), rate.frame_at(t - 1)), (k, k - 1), "{fps} fps frame {k}");
+            }
+        }
+        let r60 = Rate::of(60.0);
+        assert_eq!((r60.frame_at(266_666), r60.frame_at(266_667), r60.frame_at(33_333)), (15, 16, 2));
     }
 }

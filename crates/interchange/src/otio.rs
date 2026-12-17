@@ -483,8 +483,14 @@ fn clip_item(
     let source_in_us = source_start - available.map(|r| r.start_time.us()).transpose()?.unwrap_or(0);
     ensure!(source_in_us >= 0, "it starts before its media");
     let source_out_us = source_in_us + (duration_us as f64 * speed).round() as i64;
+    // A clip landing on frames may end up to a frame past its media, as a project allows (`Rate::past_end_us`).
     if let Some((_, length)) = available.map(TimeRange::us).transpose()? {
-        ensure!(source_out_us <= length + 1_000, "it plays past the end of its media");
+        let rate = clip.source_range.map_or(0.0, |r| r.duration.rate);
+        let frame_us = if rate > 0.0 { (1e6 / rate).ceil() } else { 0.0 };
+        ensure!(
+            source_out_us as f64 <= length as f64 + frame_us * speed.max(0.0) + 1_000.0,
+            "it plays past the end of its media"
+        );
     }
     track.clips.push(MediaClip {
         name,
