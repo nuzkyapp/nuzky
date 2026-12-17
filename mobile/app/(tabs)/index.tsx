@@ -1,13 +1,14 @@
+import { File } from 'expo-file-system';
 import { Redirect, useFocusEffect, useRouter } from 'expo-router';
 import { ChevronRight, FileX, Play, Plus, Scissors } from 'lucide-react-native';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Image, PixelRatio, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { call, loadProjects, message, openProject, useEngine } from '../../src/engine';
 import { Glass } from '../../src/Glass';
 import { useSettings } from '../../src/settings';
-import type { ProjectSummary } from '../../src/types';
+import type { Project, ProjectSummary } from '../../src/types';
 import { color, font, time } from '../../src/theme';
 import { Button, ScreenTitle } from '../../src/ui';
 
@@ -39,34 +40,77 @@ const GAP = 10;
 const RESUME_HEIGHT = 232;
 const TAB_BAR = 62;
 const NEW_PROJECT = 48;
-const LONGEST = 1280;
+const LONGEST = 1920;
 
-const pictures = new Map<string, string>();
+type Area = { x: number; y: number; width: number; height: number };
+type Box = { width: number; height: number };
 
-function usePicture(project: HomeProject | undefined, box: { width: number; height: number }) {
-  const fill = project ? Math.max(box.width / project.width, box.height / project.height) * PixelRatio.get() : 0;
-  const scale = project ? Math.min(fill, LONGEST / Math.max(project.width, project.height)) : 0;
+const WHOLE: Area = { x: 0, y: 0, width: 1, height: 1 };
+
+async function pictured(path: string): Promise<Area> {
+  const project = JSON.parse(await new File(`file://${path}`).text()) as Project;
+  const { width: cw, height: ch } = project.canvas;
+  const clip = project.tracks.find((t) => t.id === 'main')?.clips.find((c) => c.startUs <= 0 && c.startUs + c.durationUs > 0);
+  if (clip?.content.type !== 'media') return WHOLE;
+  const content = clip.content;
+  const asset = project.assets.find((a) => a.id === content.assetId);
+  const t = clip.keyframes[0]?.transform ?? content.transform;
+  if (!asset?.width || !asset.height || t.rotation % 360 !== 0) return WHOLE;
+  const fit = Math.min(cw / asset.width, ch / asset.height) * t.scale;
+  const [w, h] = [asset.width * fit, asset.height * fit];
+  const [left, top] = [cw * (0.5 + t.x) - w / 2, ch * (0.5 + t.y) - h / 2];
+  const crop = t.crop ?? { left: 0, top: 0, right: 0, bottom: 0 };
+  const [x0, y0] = [Math.max(0, left + crop.left * w), Math.max(0, top + crop.top * h)];
+  const [x1, y1] = [Math.min(cw, left + (1 - crop.right) * w), Math.min(ch, top + (1 - crop.bottom) * h)];
+  if (x1 - x0 < 1 || y1 - y0 < 1) return WHOLE;
+  return { x: x0 / cw, y: y0 / ch, width: (x1 - x0) / cw, height: (y1 - y0) / ch };
+}
+
+function covering(area: Area, ratio: number, box: Box) {
+  const width = Math.max(box.width / area.width, (box.height / area.height) * ratio);
+  const height = width / ratio;
+  return {
+    width,
+    height,
+    left: box.width / 2 - (area.x + area.width / 2) * width,
+    top: box.height / 2 - (area.y + area.height / 2) * height,
+  };
+}
+
+const pictures = new Map<string, { area: Area; uri?: string }>();
+
+function usePicture(project: HomeProject | undefined, box: Box) {
   const path = project?.path;
-  const width = project ? Math.round(project.width * scale) & ~1 : 0;
-  const height = project ? Math.round(project.height * scale) & ~1 : 0;
-  const key = `${path}:${project?.modifiedMs}:${width}x${height}`;
+  const [pw, ph] = [project?.width ?? 0, project?.height ?? 0];
+  const key = `${path}:${project?.modifiedMs}:${box.width}x${box.height}`;
   const wanted = !!project && !project.missing && project.durationUs > 0;
   const [, redraw] = useState(0);
   useEffect(() => {
-    if (!wanted || pictures.has(key)) return;
+    if (!wanted || !path || pictures.has(key)) return;
     let live = true;
-    call<string>('projectFrame', { path, tUs: 0, width, height })
-      .then((frame) => {
-        pictures.set(key, `file://${frame}`);
-        if (live) redraw((n) => n + 1);
-      })
-      .catch(() => {});
+    (async () => {
+      const area = await pictured(path).catch(() => WHOLE);
+      pictures.set(key, { area });
+      if (live) redraw((n) => n + 1);
+      const shown = covering(area, pw / ph, box);
+      const scale = Math.min((shown.width / pw) * PixelRatio.get(), LONGEST / Math.max(pw, ph));
+      const frame = await call<string>('projectFrame', {
+        path,
+        tUs: 0,
+        width: Math.round(pw * scale) & ~1,
+        height: Math.round(ph * scale) & ~1,
+      });
+      pictures.set(key, { area, uri: `file://${frame}` });
+      if (live) redraw((n) => n + 1);
+    })().catch(() => {});
     return () => {
       live = false;
     };
-  }, [key, wanted, path, width, height]);
-  if (!wanted) return null;
-  return pictures.get(key) ?? (project.poster ? `file://${project.poster}` : null);
+  }, [key, wanted, path, pw, ph, box]);
+  const picture = pictures.get(key);
+  if (!wanted || !picture) return null;
+  const uri = picture.uri ?? (project.poster ? `file://${project.poster}` : null);
+  return uri ? { uri, style: covering(picture.area, pw / ph, box) } : null;
 }
 
 export default function Home() {
@@ -76,7 +120,8 @@ export default function Home() {
   const projects = useEngine((s) => s.projects) as HomeProject[] | null;
   const setUp = useSettings((s) => s.setUp);
   const [last, ...others] = projects ?? [];
-  const resume = usePicture(last, { width: window.width - 2 * EDGE, height: RESUME_HEIGHT });
+  const resumeBox = useMemo(() => ({ width: window.width - 2 * EDGE, height: RESUME_HEIGHT }), [window.width]);
+  const resume = usePicture(last, resumeBox);
   const tile = (window.width - 2 * EDGE - (COLUMNS - 1) * GAP) / COLUMNS;
   const tabTop = Math.max(insets.bottom, 16) + TAB_BAR;
 
@@ -114,7 +159,7 @@ export default function Home() {
             accessibilityLabel={`Continue ${last.name}`}
             onPress={() => open(last.path)}
             style={styles.resume}>
-            {resume && <Image source={{ uri: resume }} style={StyleSheet.absoluteFill} resizeMode="cover" />}
+            {resume && <Image source={{ uri: resume.uri }} style={[styles.picture, resume.style]} />}
             {last.missing && <Missing />}
             <View pointerEvents="none" style={styles.scrim} />
             <View style={styles.resumeInfo}>
@@ -213,6 +258,7 @@ const styles = StyleSheet.create({
   content: { paddingTop: 4, paddingHorizontal: EDGE, gap: 16 },
   titleRow: { minHeight: 44, flexDirection: 'row', alignItems: 'center' },
   resume: { height: RESUME_HEIGHT, borderRadius: 24, overflow: 'hidden', backgroundColor: color.raised },
+  picture: { position: 'absolute' },
   scrim: {
     position: 'absolute',
     left: 0,
