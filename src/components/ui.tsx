@@ -828,11 +828,11 @@ function BoxSection({ title, tag, children, actions, ref, fold }: { title?: stri
 
 const NOTICES = { warn: { box: "border-warn/[.28] bg-warn/10 text-warn-fg", icon: <AlertTriangle size={16} className="-my-px shrink-0 text-warn" /> } };
 
-export function Notice({ kind, children, className = "" }: { kind: keyof typeof NOTICES; children: ReactNode; className?: string }) {
+export function Notice({ kind, children, className = "", role = "alert" }: { kind: keyof typeof NOTICES; children: ReactNode; className?: string; role?: "alert" | "status" }) {
   return (
     <div
       className={`flex items-start gap-2 rounded-[10px] border p-3 text-[12px] leading-[15px] font-medium [&_input:not(:checked)+span]:border-[1.5px] [&_input:not(:checked)+span]:border-white/30 [&_input:not(:checked)+span]:bg-transparent ${NOTICES[kind].box}`}
-      role="alert"
+      role={role}
     >
       {NOTICES[kind].icon}
       <div className={`flex min-w-0 flex-col gap-2.5 ${className}`}>{children}</div>

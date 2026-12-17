@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { AlertCircle, AlertTriangle, ArrowUpFromLine } from "lucide-react";
+import { AlertCircle, ArrowUpFromLine } from "lucide-react";
 import { api, errorText, plainError } from "../../lib/api";
 import { COVER_FORMATS, coverFormat, openCover, thumbnailOf, useCover } from "../../lib/cover";
 import { keepExportFolder, safeName } from "../../lib/exportFolder";
@@ -7,7 +7,7 @@ import { currentEpoch, runningExports, useEditor } from "../../lib/store";
 import { formatTime } from "../../lib/time";
 import type { ThumbnailFormat } from "../../lib/types";
 import { EXPORT_LABEL, ExportFileRows, FORM, REPLACE_FIRST, fileOf, folderOf, useExportFile } from "../ExportFile";
-import { Button, Segmented } from "../ui";
+import { Button, Notice, Segmented } from "../ui";
 
 type Kind = "png" | "jpg";
 const KIND_KEY = "nuzky.coverExport";
@@ -52,7 +52,7 @@ export function CoverExport({ close, onFacts }: { close: () => void; onFacts: (f
   // The line under the project's name: what the file will be.
   const time = cover?.timeUs;
   useEffect(() => {
-    onFacts(`${kind === "png" ? "PNG" : "JPEG under 2 MB"} · ${f.width}×${f.height}${time === undefined ? "" : ` · Frame ${formatTime(time)}`}`);
+    onFacts(`${kind === "png" ? "PNG" : "JPEG under 2 MB"} · ${f.width} × ${f.height}${time === undefined ? "" : ` · Frame ${formatTime(time)}`}`);
   }, [kind, f.width, f.height, time, onFacts]);
 
 
@@ -84,22 +84,15 @@ export function CoverExport({ close, onFacts }: { close: () => void; onFacts: (f
         <div className={FORM}>
           {cover && <ExportFileRows file={file} ext={kind} onEnter={() => void start()} />}
           <span className={EXPORT_LABEL}>Format</span>
-          <div className="flex min-w-0 items-center gap-3">
-            <div className="min-w-0 flex-1">
-              <Segmented
-                label="Cover format"
-                value={format}
-                onChange={(id) => {
-                  setFormat(id);
-                  setKind(loadKind(id));
-                }}
-                options={COVER_FORMATS.map((c) => ({ id: c.id, label: c.label }))}
-              />
-            </div>
-            <span className="tabular shrink-0 text-[12px] text-muted">
-              {f.width}×{f.height}
-            </span>
-          </div>
+          <Segmented
+            label="Cover format"
+            value={format}
+            onChange={(id) => {
+              setFormat(id);
+              setKind(loadKind(id));
+            }}
+            options={COVER_FORMATS.map((c) => ({ id: c.id, label: c.label, title: `${c.width} × ${c.height}` }))}
+          />
           <span className={EXPORT_LABEL}>File</span>
           <Segmented
             label="File type"
@@ -115,10 +108,9 @@ export function CoverExport({ close, onFacts }: { close: () => void; onFacts: (f
           />
         </div>
         {!cover && (
-          <p className="flex items-start gap-1.5 text-[12px] text-fg" role="status">
-            <AlertTriangle size={14} className="mt-px shrink-0 text-warn" />
+          <Notice kind="warn" role="status">
             There is no {f.noun} yet. Make it in the cover editor first.
-          </p>
+          </Notice>
         )}
         {failed && (
           <div className="flex items-start gap-2 rounded-[10px] border border-danger/30 bg-danger/10 p-3 text-[12px] font-medium text-danger" role="alert">
