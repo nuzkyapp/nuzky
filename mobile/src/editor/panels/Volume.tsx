@@ -67,5 +67,5 @@ export function VolumePanel({ item }: { project: Project; item: Item }) {
 
 const styles = StyleSheet.create({
   row: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  label: { color: color.fg, fontFamily: font.regular, fontSize: 13 },
+  label: { color: color.fg, fontFamily: font.regular, fontSize: 14 },
 });
