@@ -1,34 +1,105 @@
-import { NativeTabs } from 'expo-router/native-tabs';
+import { Tabs, type BottomTabBarProps } from 'expo-router/js-tabs';
+import { Clapperboard, FolderOpen, Search, Settings, SwatchBook } from 'lucide-react-native';
+import { useEffect, useState } from 'react';
+import { Keyboard, Platform, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { Glass } from '../../src/Glass';
 import { color, font } from '../../src/theme';
+import { GlassButton } from '../../src/ui';
 
-export default function Tabs() {
+const TABS = [
+  { name: 'index', label: 'Projects', Icon: FolderOpen },
+  { name: 'reels', label: 'Reels', Icon: Clapperboard },
+  { name: 'style', label: 'Style', Icon: SwatchBook },
+  { name: 'settings', label: 'Settings', Icon: Settings },
+] as const;
+
+export default function TabsLayout() {
   return (
-    <NativeTabs
-      tintColor={color.accent}
-      iconColor={{ default: color.muted, selected: color.accent }}
-      labelStyle={{ default: { fontFamily: font.medium, fontSize: 10, color: color.muted }, selected: { color: color.accent } }}
-      backgroundColor={color.panel}>
-      <NativeTabs.Trigger name="index">
-        <NativeTabs.Trigger.Icon sf="folder" drawable="ic_folder" />
-        <NativeTabs.Trigger.Label>Projects</NativeTabs.Trigger.Label>
-      </NativeTabs.Trigger>
-      <NativeTabs.Trigger name="reels">
-        <NativeTabs.Trigger.Icon sf="movieclapper" drawable="ic_movie" />
-        <NativeTabs.Trigger.Label>Reels</NativeTabs.Trigger.Label>
-      </NativeTabs.Trigger>
-      <NativeTabs.Trigger name="style">
-        <NativeTabs.Trigger.Icon sf="wand.and.sparkles" drawable="ic_auto_fix" />
-        <NativeTabs.Trigger.Label>Style</NativeTabs.Trigger.Label>
-      </NativeTabs.Trigger>
-      <NativeTabs.Trigger name="settings">
-        <NativeTabs.Trigger.Icon sf="gearshape" drawable="ic_settings" />
-        <NativeTabs.Trigger.Label>Settings</NativeTabs.Trigger.Label>
-      </NativeTabs.Trigger>
-      <NativeTabs.Trigger name="search" role="search">
-        <NativeTabs.Trigger.Icon drawable="ic_search" />
-        <NativeTabs.Trigger.Label>Search</NativeTabs.Trigger.Label>
-      </NativeTabs.Trigger>
-    </NativeTabs>
+    <Tabs tabBar={(props) => <TabBar {...props} />} screenOptions={{ headerShown: false, sceneStyle: { backgroundColor: color.bg } }}>
+      {TABS.map((tab) => (
+        <Tabs.Screen key={tab.name} name={tab.name} options={{ title: tab.label }} />
+      ))}
+      <Tabs.Screen name="search" options={{ title: 'Search' }} />
+    </Tabs>
   );
 }
+
+function TabBar({ state, emitter, navigateToTab }: BottomTabBarProps) {
+  const insets = useSafeAreaInsets();
+  const typing = useKeyboardShown();
+  const window = useWindowDimensions();
+  const tabWidth = (window.width - 2 * EDGE - SEARCH - GAP - 2 * INSET - (TABS.length - 1) * 2) / TABS.length;
+  const current = state.routes[state.index]?.name;
+
+  const go = (name: string) => {
+    const route = state.routes.find((r) => r.name === name);
+    if (!route) return;
+    const event = emitter.emit({ type: 'tabPress', target: route.key, canPreventDefault: true });
+    if (current !== name && !event.defaultPrevented) navigateToTab(route.key);
+  };
+
+  if (typing) return null;
+  return (
+    <View pointerEvents="box-none" style={[styles.bar, { bottom: Math.max(insets.bottom, 16) }]}>
+      <Glass radius={31} fill style={styles.capsule}>
+        <View accessibilityRole="tablist" style={styles.tabs}>
+          {TABS.map(({ name, label, Icon }) => {
+            const on = current === name;
+            return (
+              <Pressable
+                key={name}
+                accessibilityRole="tab"
+                accessibilityLabel={label}
+                accessibilityState={{ selected: on }}
+                onPress={() => go(name)}
+                style={[styles.tab, { width: tabWidth }, on && styles.tabOn]}>
+                <Icon size={21} color={on ? color.accent : color.fg} />
+                <Text numberOfLines={1} style={[styles.label, on && styles.labelOn]}>
+                  {label}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+      </Glass>
+      <GlassButton
+        Icon={Search}
+        label="Search projects"
+        size={SEARCH}
+        iconColor={current === 'search' ? color.accent : color.fg}
+        onPress={() => go('search')}
+      />
+    </View>
+  );
+}
+
+function useKeyboardShown() {
+  const [shown, setShown] = useState(false);
+  useEffect(() => {
+    if (Platform.OS !== 'android') return;
+    const show = Keyboard.addListener('keyboardDidShow', () => setShown(true));
+    const hide = Keyboard.addListener('keyboardDidHide', () => setShown(false));
+    return () => {
+      show.remove();
+      hide.remove();
+    };
+  }, []);
+  return shown;
+}
+
+const EDGE = 16;
+const SEARCH = 62;
+const GAP = 10;
+const INSET = 5;
+
+const styles = StyleSheet.create({
+  bar: { position: 'absolute', left: EDGE, right: EDGE, flexDirection: 'row', alignItems: 'center', gap: GAP },
+  capsule: { flex: 1 },
+  tabs: { height: SEARCH, padding: INSET, gap: 2, flexDirection: 'row' },
+  tab: { borderRadius: SEARCH / 2 - INSET, gap: 3, alignItems: 'center', justifyContent: 'center' },
+  tabOn: { backgroundColor: '#2997ff26' },
+  label: { color: color.fg, fontFamily: font.medium, fontSize: 10 },
+  labelOn: { color: color.accent, fontFamily: font.semibold },
+});

@@ -1,12 +1,14 @@
 import { Stack, useRouter } from 'expo-router';
 import { useState } from 'react';
 import { FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { message, openProject, useEngine } from '../../../src/engine';
 import { color, font, time } from '../../../src/theme';
 
 export default function Search() {
   const router = useRouter();
+  const insets = useSafeAreaInsets();
   const projects = useEngine((s) => s.projects) ?? [];
   const [text, setText] = useState('');
   const found = projects.filter((p) => p.name.toLowerCase().includes(text.trim().toLowerCase()));
@@ -20,12 +22,18 @@ export default function Search() {
     <>
       <Stack.Screen
         options={{
-          headerSearchBarOptions: { placeholder: 'Projects', onChangeText: (e) => setText(e.nativeEvent.text), hideWhenScrolling: false },
+          headerSearchBarOptions: {
+            placeholder: 'Projects',
+            placement: 'stacked',
+            onChangeText: (e) => setText(e.nativeEvent.text),
+            hideWhenScrolling: false,
+          },
         }}
       />
       <FlatList
         contentInsetAdjustmentBehavior="automatic"
         style={styles.list}
+        contentContainerStyle={{ paddingBottom: insets.bottom + 96 }}
         data={found}
         keyExtractor={(p) => p.path}
         ListEmptyComponent={<Text style={styles.empty}>{projects.length ? 'No project has that name.' : 'No projects yet.'}</Text>}
