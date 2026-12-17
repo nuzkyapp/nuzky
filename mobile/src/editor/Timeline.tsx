@@ -265,8 +265,9 @@ export function Timeline({ project, thumbs, bottomInset, compact, missing, onMis
     const row = chosen ? rows.current.get(chosen) : undefined;
     if (!visible.current) return;
     if (row) return reveal(row, main);
-    if (!main || centeredFor.current === layout) return;
-    centeredFor.current = layout;
+    const key = `${layout} ${visible.current}`;
+    if (!main || centeredFor.current === key) return;
+    centeredFor.current = key;
     const fits = main.y + main.height - laneGap + REVEAL_MARGIN <= room();
     lanes.current?.scrollTo({ y: fits ? 0 : Math.max(0, main.y + main.height / 2 - room() / 2), animated: false });
   };
