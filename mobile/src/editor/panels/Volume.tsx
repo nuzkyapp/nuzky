@@ -31,7 +31,7 @@ export function VolumePanel({ item }: { project: Project; item: Item }) {
   const fail = (e: unknown) => useEngine.setState({ error: message(e) });
   const sound = item.kind === 'audio';
   return (
-    <ToolPanel title="Volume" detail={sound ? decibels(volume) : `${Math.round(volume * 100)}%`}>
+    <ToolPanel title="Volume" mono detail={sound ? decibels(volume) : `${Math.round(volume * 100)}%`}>
       <Slider
         label="Volume"
         value={volume / MAX}
