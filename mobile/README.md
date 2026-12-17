@@ -4,7 +4,7 @@ Nuzky's own engine on the phone: the preview, editing, captions and export run o
 
 The shell is Expo with `expo-router` and `@expo/ui`, so the tab bar, bars, the dock, panels and sheets are the system's Liquid Glass on iOS 26 and later, and solid elsewhere. The engine is `crates/mobile`, a static library behind three C functions (`nz_call`, `nz_listen`, `nz_free`, in `modules/nuzky-engine/ios/nuzky.h`) that the Expo module `modules/nuzky-engine` calls. It opens projects through the same `ProjectSession` and `Host` as the desktop, so autosave, undo, crash recovery and the agents' tools are the desktop's, and the preview is the desktop's player (`crates/preview`), drawn into a native layer; JavaScript never touches pixels.
 
-On iOS, plugins are compiled out (QuickJS does not build there), and the app starts no MCP server, command-line agents, yt-dlp, updates or Edit from your phone. FFmpeg for iOS is LGPL only, without x264 or x265; export encodes with VideoToolbox.
+On iOS, plugins are compiled out (QuickJS does not build there), and the app starts no MCP server, command-line agents, yt-dlp, updates or Edit from your phone. FFmpeg for iOS is LGPL only, without x264 or x265; export encodes with VideoToolbox (see Export).
 
 AI is Claude on the user's own Anthropic API key or ChatGPT on the user's plan. Claude runs in the engine as `crates/agent/src/anthropic.rs` (the Messages API with Nuzky's tools, Anthropic's web search and prompt caching); the key goes from the Claude sheet to the engine once, is checked against the model list and kept in the keychain (on Android, a file only the app reads, left out of backups). ChatGPT works as in the desktop's AI panel: `crates/mobile/src/ai.rs` signs in with `crates/chatgpt` and runs the turn in the engine with Nuzky's tools, minus plugins and YouTube. OpenAI's sign-in page opens inside the app (`SignIn` in `NuzkyEngineModule.swift`), so the engine's listener on 127.0.0.1 gets the redirect; the tokens stay in the iOS Keychain and never reach JavaScript.
 
@@ -22,6 +22,10 @@ The phone edits as the desktop does, through the same `EditCmd`s, each gesture o
 - Transcript: a long press on a word corrects it, in the captions that show it too; Remove retakes and pauses cuts both in one step. Captions set their words per caption, font, colours, outline, box and highlight, and one caption's words can be edited.
 - Fonts: a project from the computer may use fonts the phone lacks. The text and caption font lists end with Add font, which takes an OTF or TTF file from Files into `fonts/` in the data folder; the engine draws it from then on, and a missing family is named above the list.
 - Missing media: a project whose file is gone shows Media missing on its card and the missing clips in the editor, with Find video; Not now keeps editing, and export asks first.
+
+## Export
+
+Export writes HEVC tagged `hvc1`, which Photos and other apps play, and AAC at 192 kb/s with the phone's hardware encoder: VideoToolbox on iOS, MediaCodec on Android. Where that encoder does not open at the chosen resolution and frame rate, as on an Android phone without HEVC, it writes H.264, and the size line under the settings says so before the export starts; the done screen names the codec the file has. Hardware encoders take a bit rate instead of the desktop's CRF, so Smaller, Balanced and Best, the desktop's three export qualities at CRF 26, 21 and 17, take the bits per pixel `hardware_bits_per_pixel` in `crates/engine/src/export.rs` gives: 0.056, 0.11 and 0.19 for HEVC, 0.085, 0.15 and 0.26 for H.264. On four 1080p clips, three of people talking and one of a slow screen, VideoToolbox on a Mac kept at least the picture quality (VMAF) x264 keeps at each CRF; for people talking the file is 1 to 2 times the desktop's, and a still screen takes its whole bit rate too. The size estimate and the free space check before the export use the same bit rates.
 
 ## Layout
 
