@@ -1,4 +1,4 @@
-import { Box, HardDrive, Keyboard, Music, Puzzle, Shield, SlidersHorizontal, Sparkles, UserRound, type LucideIcon } from "lucide-react";
+import { Box, HardDrive, Keyboard, Music2, Puzzle, Settings2, Shield, Sparkles, UserRound, type LucideIcon } from "lucide-react";
 import { ACTIONS, keysOf } from "./keys";
 import { fold } from "./library";
 import { PANE_TITLES, type Pane } from "./settings";
@@ -6,10 +6,10 @@ import { useUpdates } from "./updates";
 
 export const PANE_ICONS: Record<Pane, LucideIcon> = {
   account: UserRound,
-  general: SlidersHorizontal,
+  general: Settings2,
   ai: Sparkles,
   models: Box,
-  sounds: Music,
+  sounds: Music2,
   plugins: Puzzle,
   keyboard: Keyboard,
   storage: HardDrive,

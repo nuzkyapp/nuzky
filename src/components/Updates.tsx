@@ -30,13 +30,6 @@ function updateMenu(): MenuEntry[] {
   return [...update, ...notes, { label: "Check for updates", disabled: busy, run: () => void checkForUpdates(true) }, { label: "Update settings…", run: () => openSettings("general", "auto-update") }];
 }
 
-/**
- * The foot of the home sidebar: this version, with What's new beside it until its notes were read, or a card on an
- * accent tint for the newer one: its row says Update available with the version, then the download's progress beside
- * its Stop, then Restart to update, or why it waits; under it, the one thing to do next. The row's menu updates, stops
- * the download, restarts, shows what's new, checks for updates and opens the update settings.
- * Nuzky starts on the home screen, so a new version is seen at the next launch.
- */
 export function VersionRow({ showMenu }: { showMenu: ShowMenu }) {
   const { version, enabled, latest, checking, install, canInstall } = useUpdates();
   const blocked = useRestartBlocker();
@@ -50,12 +43,12 @@ export function VersionRow({ showMenu }: { showMenu: ShowMenu }) {
       </div>
     );
 
-  const card = "rounded-[10px] bg-accent/[.12] shadow-[inset_0_0_0_1px_rgb(41_151_255/.35)]";
+  const card = "rounded-[10px] border border-white/[.06] bg-white/[.03]";
   // Installing takes a moment and offers nothing to choose.
   if (install?.stage === "installing")
     return (
-      <p data-version role="status" className={`flex h-10 items-center gap-2.5 px-2.5 text-[13px] font-semibold text-fg ${card}`}>
-        <Loader2 size={16} className="shrink-0 animate-spin text-accent" /> Installing update…
+      <p data-version role="status" className={`flex items-center gap-2 p-3 text-[13px] font-semibold text-fg ${card}`}>
+        <Loader2 size={15} className="shrink-0 animate-spin text-accent" /> Installing update…
       </p>
     );
 
@@ -71,7 +64,7 @@ export function VersionRow({ showMenu }: { showMenu: ShowMenu }) {
     : install
       ? blocked
         ? null
-        : { line: "Restarts once no export or AI run is going.", label: "Restart now", run: () => void restartToUpdate() }
+        : { line: "Restarts once no export or AI run is going.", label: "Restart to update", run: () => void restartToUpdate() }
       : found
         ? canInstall
           ? { line: `You have ${version}.`, label: "Update", run: () => void installUpdate() }
@@ -79,20 +72,20 @@ export function VersionRow({ showMenu }: { showMenu: ShowMenu }) {
         : null;
 
   return (
-    <div className={`relative ${found ? `${card} p-1` : ""}`}>
+    <div className={`relative ${found ? `${card} flex flex-col items-start gap-2 p-3` : ""}`}>
       <button
         type="button"
         data-version
         aria-haspopup="menu"
         title={install ? `Nuzky ${latest}` : latest ? `Nuzky ${latest} is available. You have ${version}.` : "Updates"}
         onClick={open}
-        className={`flex w-full shrink-0 items-center gap-2.5 rounded-lg pl-2.5 text-left text-[13px] transition-colors duration-[120ms] ease-out ${
-          found ? "min-h-9 py-1.5 pl-1.5 hover:bg-accent/[.14]" : "h-8 hover:bg-white/[.05]"
-        } ${downloading ? "pr-14" : plain && news ? "pr-[88px]" : "pr-2.5"}`}
+        className={`flex w-full shrink-0 items-center text-left text-[13px] transition-colors duration-[120ms] ease-out ${
+          found ? "-m-1 w-[calc(100%+8px)] gap-2 rounded-md p-1 hover:bg-white/[.05]" : "h-8 gap-2.5 rounded-lg pl-2.5 hover:bg-white/[.05]"
+        } ${downloading ? "pr-14" : plain && news ? "pr-[88px]" : found ? "" : "pr-2.5"}`}
       >
         {downloading ? (
           <>
-            <Loader2 size={16} className="shrink-0 animate-spin text-accent" />
+            <Loader2 size={15} className="shrink-0 animate-spin text-accent" />
             <span className="min-w-0 flex-1 truncate font-semibold text-fg" role="status">
               Downloading
               {downloading.percent !== null && <span className="tabular ml-1.5 text-[12px] font-medium text-accent">{downloading.percent}%</span>}
@@ -100,8 +93,8 @@ export function VersionRow({ showMenu }: { showMenu: ShowMenu }) {
           </>
         ) : install ? (
           <>
-            <RotateCw size={16} className={`shrink-0 ${blocked ? "text-muted" : "text-accent"}`} />
-            {blocked ? <span className="min-w-0 flex-1 font-semibold text-muted">{waitFor(blocked)}</span> : <VersionLabel label="Restart to update" version={latest} />}
+            <CircleArrowDown size={15} className={`shrink-0 ${blocked ? "text-muted" : "text-accent"}`} />
+            <span className={`min-w-0 flex-1 font-semibold ${blocked ? "text-muted" : "text-fg"}`}>{blocked ? waitFor(blocked) : `Nuzky ${latest} is ready`}</span>
           </>
         ) : checking === "manual" ? (
           <>
@@ -110,25 +103,29 @@ export function VersionRow({ showMenu }: { showMenu: ShowMenu }) {
           </>
         ) : found ? (
           <>
-            <CircleArrowDown size={16} className="shrink-0 text-accent" />
-            <VersionLabel label="Update available" version={latest} />
+            <CircleArrowDown size={15} className="shrink-0 text-accent" />
+            <span className="min-w-0 flex-1 font-semibold text-fg">{`Nuzky ${latest} is available`}</span>
           </>
         ) : (
           <span className="min-w-0 flex-1 truncate text-[12px] text-muted">Nuzky {version}</span>
         )}
       </button>
       {downloading && (
-        <Button pill title="Stop downloading the update" onClick={cancelUpdate} className="absolute top-1/2 right-2.5 h-6 -translate-y-1/2 px-2.5 text-[12px]">
+        <Button pill title="Stop downloading the update" onClick={cancelUpdate} className="absolute top-1/2 right-3 h-[26px] -translate-y-1/2 px-[11px] text-[12px] font-semibold">
           Stop
         </Button>
       )}
       {next && (
-        <div className="flex flex-col items-start gap-2 px-1.5 pt-0.5 pb-1.5">
-          <p className="text-[12px] leading-4 text-muted">{next.line}</p>
-          <Button pill onClick={next.run} className="h-7 px-3 text-[12px]">
+        <>
+          <p className="text-[12px] leading-[1.4] text-muted">{next.line}</p>
+          <button
+            type="button"
+            onClick={next.run}
+            className="flex h-[26px] items-center rounded-full bg-white/[.09] px-[11px] text-[12px] font-semibold whitespace-nowrap text-fg transition-colors duration-[120ms] ease-out hover:bg-white/[.14] active:brightness-90"
+          >
             {next.label}
-          </Button>
-        </div>
+          </button>
+        </>
       )}
       {plain && news && <WhatsNewButton />}
     </div>
@@ -174,15 +171,6 @@ export function UpdateNuzkyButton({ className = "" }: { className?: string }) {
   );
 }
 
-/** The version goes under the label: beside it, one like 0.1.1-alpha leaves the label no room in the sidebar. */
-function VersionLabel({ label, version }: { label: string; version: string | null }) {
-  return (
-    <span className="flex min-w-0 flex-1 flex-col">
-      <span className="truncate font-semibold leading-[17px] text-fg">{label}</span>
-      <span className="tabular truncate text-[12px] font-medium leading-4 text-accent">{version}</span>
-    </span>
-  );
-}
 
 /**
  * In the editor's top bar, only while a newer version is out: an accent capsule, Update available, with the same menu;

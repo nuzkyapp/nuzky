@@ -75,7 +75,7 @@ export function StoragePane() {
   return (
     <div data-setting="storage" className="flex flex-col gap-4">
       <p className="tabular text-[13px] text-fg">{formatBytes(total)} on this computer</p>
-      <div className="flex flex-col rounded-xl bg-white/[.055] shadow-[inset_0_0_0_1px_rgb(255_255_255/.06)]">
+      <div className="flex flex-col rounded-[10px] border border-white/[.05] bg-white/[.024] [&_.btn]:h-7 [&_.btn]:px-3 [&_.btn]:text-[12px] [&_.btn]:font-semibold [&_.btn:not(.btn-prominent)]:shadow-none">
         {shown.map((g) => (
           <Row key={g.id} group={g} clearing={clearing} cleared={cleared[g.id as Clearable]} onClear={clear} />
         ))}
@@ -103,10 +103,10 @@ function Row({ group: g, clearing, cleared, onClear }: { group: StorageGroup; cl
         data-storage={g.id}
         aria-label={`${title}, ${formatBytes(g.bytes)}. Show in Models`}
         onClick={() => useSettings.setState({ pane: "models", target: "speech" })}
-        className="flex min-h-[44px] w-full items-center gap-3 border-t border-white/[.06] px-3.5 py-2.5 text-left transition-colors duration-[120ms] ease-out first:border-t-0 hover:bg-white/[.04]"
+        className="flex min-h-[60px] w-full items-center gap-3 border-t border-white/[.05] px-3.5 py-2.5 text-left transition-colors duration-[120ms] ease-out first:border-t-0 hover:bg-white/[.04]"
       >
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <span className="text-[13px] font-medium text-fg">{title}</span>
+          <span className="text-[13px] font-semibold text-fg">{title}</span>
           <span className="text-[12px] text-muted">{detail}</span>
         </span>
         {size}
@@ -116,9 +116,9 @@ function Row({ group: g, clearing, cleared, onClear }: { group: StorageGroup; cl
       </button>
     );
   return (
-    <div data-storage={g.id} className="flex min-h-[44px] items-center gap-3 border-t border-white/[.06] px-3.5 py-2.5 first:border-t-0">
+    <div data-storage={g.id} className="flex min-h-[60px] items-center gap-3 border-t border-white/[.05] px-3.5 py-2.5 first:border-t-0">
       <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <span className="text-[13px] font-medium text-fg">{title}</span>
+        <span className="text-[13px] font-semibold text-fg">{title}</span>
         <span className="tabular text-[12px] text-muted">
           {cleared !== undefined ? (
             <span className="text-fg">

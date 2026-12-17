@@ -36,7 +36,7 @@ function ago(ms: number, now: number) {
 function Thumb({ projectPath }: { projectPath: string | null }) {
   const url = useLibrary((s) => (projectPath ? s.posters[projectPath]?.url : null));
   return (
-    <span className="flex h-9 w-16 shrink-0 items-center justify-center overflow-hidden rounded-md bg-stage text-muted shadow-[inset_0_0_0_1px_rgb(255_255_255/.08)]">
+    <span className="relative flex h-9 w-16 shrink-0 items-center justify-center overflow-hidden rounded-md bg-stage text-muted after:absolute after:inset-0 after:rounded-md after:border after:border-white/[.08]">
       {url ? <img src={url} alt="" className="h-full w-full object-cover" /> : <Film size={15} />}
     </span>
   );
@@ -48,23 +48,23 @@ function Running({ job, now }: { job: JobEvent; now: number }) {
   const pct = Math.round(job.progress * 100);
   const eta = exportEta(job.progress, e.startedAtMs, now);
   return (
-    <div className="flex flex-col gap-2 p-3" role="group" aria-label={`Exporting ${e.name}`}>
+    <div className="flex flex-col gap-2.5 p-4" role="group" aria-label={`Exporting ${e.name}`}>
       <div className="flex items-center gap-3">
         <Thumb projectPath={e.projectPath} />
-        <div className="flex min-w-0 flex-1 flex-col">
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span className="truncate text-[13px] font-semibold text-fg" title={e.path || undefined}>
             {e.name}
           </span>
           <span className="tabular truncate text-[12px] text-muted">{facts(e)}</span>
         </div>
-        <Button pill className="h-7 shrink-0 px-3 text-[12px]" title={`Stop exporting ${e.name}. The partial file is removed.`} onClick={() => void api.cancelJob(job.id)}>
+        <Button pill className="h-7 shrink-0 px-3 text-[12px] shadow-none" title={`Stop exporting ${e.name}. The partial file is removed.`} onClick={() => void api.cancelJob(job.id)}>
           Cancel
         </Button>
       </div>
-      <ProgressBar value={job.progress} label={job.label} />
-      <span className="tabular flex justify-between gap-3 text-[12px] text-muted" role="status">
+      <ProgressBar value={job.progress} label={job.label} className="h-1!" />
+      <span className="timecode flex justify-between gap-3 text-[11px] font-medium text-muted" role="status">
         <span className="truncate">{job.phase ?? "Rendering"}</span>
-        <span className="shrink-0">
+        <span className="shrink-0 text-fg/80">
           {pct}%{eta && ` · ${eta}`}
         </span>
       </span>
@@ -79,10 +79,10 @@ function Finished({ now }: { now: number }) {
   const picture = last.w > 0 ? `${last.w} × ${last.h}` : null;
   const parts = [`Exported ${ago(last.finishedAtMs, now)}`, picture, last.bytes !== null && formatBytes(last.bytes), last.durationUs > 0 && formatLength(last.durationUs)];
   return (
-    <div className="flex flex-col gap-2.5 p-3" role="group" aria-label={`Exported ${last.name}`}>
+    <div className="flex flex-col gap-3 p-4" role="group" aria-label={`Exported ${last.name}`}>
       <div className="flex items-center gap-3">
         <Thumb projectPath={last.projectPath} />
-        <div className="flex min-w-0 flex-1 flex-col">
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span className="flex min-w-0 items-center gap-1.5 text-[13px] font-semibold text-fg" title={last.path}>
             <CheckCircle2 size={14} className="shrink-0 text-ok" />
             <span className="truncate">{last.name}</span>
@@ -91,10 +91,10 @@ function Finished({ now }: { now: number }) {
         </div>
       </div>
       <div className="grid grid-cols-2 gap-2">
-        <Button className="h-7 text-[12px]" onClick={() => revealItemInDir(last.path).catch(toast)}>
+        <Button variant="plain" className="text-[12px] border border-white/[.07] [&_svg]:text-fg/[.87]" onClick={() => revealItemInDir(last.path).catch(toast)}>
           <FolderOpen size={14} /> Show in folder
         </Button>
-        <Button className="h-7 text-[12px]" title={`Open ${last.name} in the app your system plays it with`} onClick={() => api.openExport(last.path).catch(toast)}>
+        <Button variant="plain" className="text-[12px] border border-white/[.07] [&_svg]:text-fg/[.87]" title={`Open ${last.name} in the app your system plays it with`} onClick={() => api.openExport(last.path).catch(toast)}>
           <Play size={14} /> Open
         </Button>
       </div>
@@ -197,7 +197,7 @@ export function ExportCapsule({ home = false }: { home?: boolean }) {
           aria-label="Export"
           tabIndex={-1}
           onKeyDown={(ev) => ev.stopPropagation()}
-          className="overlay overlay-solid menu-in outline-none absolute right-0 top-[42px] z-50 flex w-[25rem] origin-top-right flex-col rounded-xl"
+          className="overlay overlay-solid menu-in outline-none absolute right-0 top-[42px] z-50 flex w-[25rem] origin-top-right flex-col rounded-[14px] shadow-[inset_0_0_0_1px_rgb(255_255_255/.12),0_16px_40px_rgb(0_0_0/.6)]"
         >
           {running.map((j) => (
             <Running key={j.id} job={j} now={now} />
@@ -212,5 +212,5 @@ export function ExportCapsule({ home = false }: { home?: boolean }) {
 
 function FinishedSeparator() {
   const last = useEditor((s) => s.lastExport);
-  return last ? <div className="mx-3 border-t border-white/[.08]" /> : null;
+  return last ? <div className="border-t border-white/[.07]" /> : null;
 }

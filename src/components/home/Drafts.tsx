@@ -2,28 +2,26 @@ import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from
 import { CopyPlus, Film, FolderOpen, FolderPlus, Loader2 } from "lucide-react";
 import { addDraftFolder, findDrafts, loadCover, openDraft, projectOf, useCapCut } from "../../lib/capcut";
 import { openProject, useLibrary, whenLabel } from "../../lib/library";
-import { formatLength } from "../../lib/time";
+import { formatTime } from "../../lib/time";
 import type { CapCutDraft, LibraryProject } from "../../lib/types";
 import { Button, FadeImg, IconButton, Menu, type MenuEntry } from "../ui";
+import { CARD_BOX } from "./ProjectCard";
 
-/** Width over height of a card's picture box, as a project card's. */
-const CARD_BOX = 152 / 180;
-const CARD_MIN = 148;
-const GAP = 16;
-const chip = "flex items-center gap-1 rounded-[5px] bg-black/60 px-1.5 py-[3px] text-[11px] font-medium leading-none text-fg";
+const GAP = 20;
+const chip = "flex h-[22px] items-center gap-1 rounded-[6px] bg-black/65 px-[7px] text-[11px] font-semibold whitespace-nowrap text-white";
 
-function useColumns() {
+function useColumns(min: number) {
   const grid = useRef<HTMLDivElement>(null);
   const [columns, setColumns] = useState(4);
   useLayoutEffect(() => {
     const el = grid.current;
     if (!el) return;
-    const measure = () => setColumns(Math.max(1, Math.floor((el.clientWidth + GAP) / (CARD_MIN + GAP))));
+    const measure = () => setColumns(Math.max(1, Math.floor((el.clientWidth + GAP) / (min + GAP))));
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(el);
     return () => observer.disconnect();
-  }, []);
+  }, [min]);
   return [grid, columns] as const;
 }
 
@@ -32,7 +30,7 @@ export function DraftsSection({ title, page = false, className = "" }: { title?:
   const drafts = useCapCut((s) => s.drafts);
   const showAll = useCapCut((s) => s.showAll) || page;
   const projects = useLibrary((s) => s.projects);
-  const [grid, columns] = useColumns();
+  const [grid, columns] = useColumns(page ? 240 : 160);
   const [focused, setFocused] = useState<string | null>(null);
   const [menu, setMenu] = useState<{ items: MenuEntry[]; at: { x: number; y: number }; label: string; keyboard: boolean; back: HTMLElement } | null>(null);
 
@@ -92,7 +90,7 @@ export function DraftsSection({ title, page = false, className = "" }: { title?:
           )}
         </div>
       )}
-      <div ref={grid} role="group" aria-label="CapCut drafts, newest first" onKeyDown={onKey} className="grid grid-cols-[repeat(auto-fill,minmax(148px,168px))] gap-x-4 gap-y-5">
+      <div ref={grid} role="group" aria-label="CapCut drafts, newest first" onKeyDown={onKey} className={`grid gap-5 ${page ? "grid-cols-[repeat(auto-fill,minmax(240px,1fr))] [@media(max-height:720px)]:grid-cols-[repeat(auto-fill,160px)]" : "grid-cols-[repeat(auto-fill,minmax(160px,1fr))]"}`}>
         {shown.map((d) => (
           <DraftCard
             key={d.path}
@@ -137,14 +135,12 @@ function DraftCard({
 }) {
   const cover = useCapCut((s) => s.covers[draft.path]);
   const opening = useCapCut((s) => s.opening === draft.path);
-  const [ratio, setRatio] = useState(9 / 16);
   useEffect(() => loadCover(draft), [draft]);
 
   const when = whenLabel(draft.modifiedMs);
   // Saved in CapCut after it was opened: opening it again as a new project brings that over.
   const changed = !!made && draft.modifiedMs > (made.draftModifiedMs ?? 0);
   const meta = made ? `${changed ? "Changed since" : "In Nuzky"} · ${when}` : when;
-  const frame = ratio < CARD_BOX ? { height: "100%", aspectRatio: `${ratio}` } : { width: "100%", aspectRatio: `${ratio}` };
   return (
     <button
       type="button"
@@ -166,12 +162,12 @@ function DraftCard({
       className="group/card flex min-w-0 flex-col text-left outline-none"
     >
       <div
-        className="relative flex w-full items-center justify-center overflow-hidden rounded-[10px] bg-stage outline outline-1 -outline-offset-1 outline-white/[.06] transition-[outline-color] duration-[120ms] ease-out group-hover/card:outline-white/[.16] group-focus-visible/card:outline-2 group-focus-visible/card:outline-offset-2 group-focus-visible/card:outline-accent"
+        className="relative w-full overflow-hidden rounded-[10px] bg-stage outline outline-1 -outline-offset-1 outline-white/[.07] transition-[outline-color] duration-[120ms] ease-out group-hover/card:outline-white/[.35] group-focus-visible/card:outline-2 group-focus-visible/card:outline-offset-2 group-focus-visible/card:outline-accent"
         style={{ aspectRatio: `${CARD_BOX}` }}
       >
-        <div className="relative overflow-hidden bg-white/[.04]" style={frame}>
+        <div className="absolute inset-0 bg-white/[.04]">
           {cover?.url ? (
-            <FadeImg src={cover.url} alt="" draggable={false} onLoad={(e) => setRatio(e.currentTarget.naturalWidth / Math.max(1, e.currentTarget.naturalHeight))} className="h-full w-full object-cover" />
+            <FadeImg src={cover.url} alt="" draggable={false} className="h-full w-full object-cover" />
           ) : (
             cover && (
               <div className="flex h-full w-full items-center justify-center text-subtle">
@@ -179,18 +175,18 @@ function DraftCard({
               </div>
             )
           )}
-          {draft.durationUs !== null && <span className={`tabular absolute bottom-1.5 right-1.5 ${chip}`}>{formatLength(draft.durationUs)}</span>}
         </div>
+        {draft.durationUs !== null && <span className={`timecode absolute right-2.5 bottom-2.5 min-w-[50px] justify-center ${chip}`}>{formatTime(draft.durationUs, false)}</span>}
         {opening && (
           <span className={`absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 whitespace-nowrap ${chip}`}>
             <Loader2 size={11} className="animate-spin" /> Opening…
           </span>
         )}
       </div>
-      <span data-name className="mt-2 truncate text-[13px] font-medium text-fg">
+      <span data-name className="mt-2.5 truncate text-[14px] leading-[17px] font-semibold text-fg">
         {draft.name}
       </span>
-      <span data-meta className="tabular mt-0.5 truncate text-[12px] text-muted">
+      <span data-meta className="tabular mt-[3px] truncate text-[12px] leading-[15px] text-muted">
         {meta}
       </span>
     </button>

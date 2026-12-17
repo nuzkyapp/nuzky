@@ -199,7 +199,7 @@ const TIP_WARM_MS = 800;
  * top layer over a modal dialog too. Mount once.
  */
 export function Tooltip() {
-  const [tip, setTip] = useState<{ text: string; key: string | null; x: number; start: number; y: number; above: boolean; instant: boolean; lock: boolean } | null>(null);
+  const [tip, setTip] = useState<{ text: string; key: string | null; x: number; start: number; y: number; above: boolean; end: boolean; instant: boolean; lock: boolean } | null>(null);
   const box = useRef<HTMLDivElement>(null);
   // Centred under its control, but inside the window by its real width.
   useLayoutEffect(() => {
@@ -214,7 +214,7 @@ export function Tooltip() {
       return;
     }
     const half = el.offsetWidth / 2 + 8;
-    el.style.left = `${Math.max(half, Math.min(window.innerWidth - half, tip.x))}px`;
+    el.style.left = tip.end ? `${Math.max(el.offsetWidth + 8, Math.min(window.innerWidth - 8, tip.x))}px` : `${Math.max(half, Math.min(window.innerWidth - half, tip.x))}px`;
   }, [tip]);
   useEffect(() => {
     let target: HTMLElement | null = null;
@@ -237,10 +237,12 @@ export function Tooltip() {
       if (!target?.isConnected || !title || quiet || (target.matches(":focus-visible") && target.getAttribute("aria-disabled") === "true")) return;
       const r = target.getBoundingClientRect();
       const m = SHORTCUT.exec(title);
-      const above = r.bottom + 40 > window.innerHeight;
+      const footer = target.closest<HTMLElement>("[data-tips-end]");
+      const above = !!footer || r.bottom + 40 > window.innerHeight;
       const lock = title === AI_EDITING;
       const gap = lock ? 8 : 6;
-      setTip({ text: m ? m[1] : title, key: m ? m[2] : null, x: r.left + r.width / 2, start: r.left - 6, y: above ? r.top - gap : r.bottom + gap, above, instant, lock });
+      const y = footer ? footer.getBoundingClientRect().top - 1 : above ? r.top - gap : r.bottom + gap;
+      setTip({ text: m ? m[1] : title, key: m ? m[2] : null, x: footer ? r.right : r.left + r.width / 2, start: r.left - 6, y, above, end: !!footer, instant, lock });
       shown = true;
       window.clearTimeout(cooling);
       // An element that goes away under the pointer, as a button an edit removes, takes its tooltip with it.
@@ -346,7 +348,11 @@ export function Tooltip() {
       aria-hidden
       popover="manual"
       className={`overlay pointer-events-none fixed inset-auto z-[150] m-0 flex items-center overflow-visible border-0 leading-4 text-fg ${
-        tip.lock ? "max-w-[340px] gap-2.5 rounded-xl px-3 py-[9px] text-[13px] font-medium" : "max-w-[280px] -translate-x-1/2 gap-2 rounded-lg px-2 py-[5px] text-[12px]"
+        tip.lock
+          ? "max-w-[340px] gap-2.5 rounded-xl px-3 py-[9px] text-[13px] font-medium"
+          : tip.end
+            ? "max-w-[280px] -translate-x-full gap-2 rounded-lg px-2.5 py-1.5 text-[12px] font-medium"
+            : "max-w-[280px] -translate-x-1/2 gap-2 rounded-lg px-2 py-[5px] text-[12px]"
       } ${tip.above ? "-translate-y-full" : ""} ${tip.instant ? "" : "tip-in"}`}
       style={{ left: tip.lock ? tip.start : tip.x, top: tip.y }}
     >
@@ -820,14 +826,16 @@ function BoxSection({ title, tag, children, actions, ref, fold }: { title?: stri
   );
 }
 
-const NOTICES = { warn: { box: "bg-warn/10", icon: <AlertTriangle size={16} className="mt-px shrink-0 text-warn" /> } };
+const NOTICES = { warn: { box: "border-warn/[.28] bg-warn/10 text-warn-fg", icon: <AlertTriangle size={16} className="-my-px shrink-0 text-warn" /> } };
 
-/** A tinted box with an icon for what a dialog reports, such as what an export was drawn without. `className` is for the text. */
 export function Notice({ kind, children, className = "" }: { kind: keyof typeof NOTICES; children: ReactNode; className?: string }) {
   return (
-    <div className={`flex items-start gap-2 rounded-xl p-3 text-[13px] text-fg ${NOTICES[kind].box}`} role="alert">
+    <div
+      className={`flex items-start gap-2 rounded-[10px] border p-3 text-[12px] leading-[15px] font-medium [&_input:not(:checked)+span]:border-[1.5px] [&_input:not(:checked)+span]:border-white/30 [&_input:not(:checked)+span]:bg-transparent ${NOTICES[kind].box}`}
+      role="alert"
+    >
       {NOTICES[kind].icon}
-      <span className={className}>{children}</span>
+      <div className={`flex min-w-0 flex-col gap-2.5 ${className}`}>{children}</div>
     </div>
   );
 }

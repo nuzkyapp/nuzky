@@ -308,7 +308,7 @@ def export_audio(r):
     wait(lambda: 'Export audio' in r.s.run(DIALOG), 5)
     save_as(r, taken)
     asked = wait(lambda: 'taken.mp3 is already in' in r.s.run(DIALOG), 5)
-    held = r.s.run(f"return {EXPORT}.getAttribute('aria-disabled') === 'true' && {EXPORT}.title") == 'Rename it, or allow replacing.'
+    held = r.s.run(f"return {EXPORT}.getAttribute('aria-disabled') === 'true' && {EXPORT}.title") == 'Rename the file or allow replacing'
     r.s.run("document.querySelector('[role=dialog] [aria-label=Format] [data-seg=wav]').click()")
     fresh = wait(lambda: 'already in' not in (d := r.s.run(DIALOG)) and 'WAV · 24-bit' in d
                  and r.s.run(f"return {EXPORT}.getAttribute('aria-disabled') !== 'true'"), 5)
