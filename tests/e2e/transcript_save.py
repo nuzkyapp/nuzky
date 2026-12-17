@@ -21,7 +21,7 @@ APPLY = '(done) => window.__nuzky.store.getState().setSnap(done.snapshot)'
 
 
 def view(r):
-    return json.loads(r.s.call('window.__nuzky.api.transcriptView(500000).then(JSON.stringify)')['value'])
+    return json.loads(r.s.call('window.__nuzky.api.transcriptView(3).then(JSON.stringify)')['value'])
 
 
 def paragraphs(r):
@@ -71,7 +71,7 @@ def transcript_save(r):
                      [{'i': 1, 'text': 'Opraveno', 'expected': word['text']}], epoch)
     r.check(f'the user corrects "{word["text"].strip()}" to "Opraveno"', fixed['ok'], fixed)
     corrected = view(r)
-    cut = r.s.call(f'window.__nuzky.api.cutWords(arguments[0], [[3, 4]], [], arguments[1]).then({APPLY})', corrected['key'], epoch)
+    cut = r.s.call(f'window.__nuzky.api.cutWords(arguments[0], [[3, 4]], [], 3, arguments[1]).then({APPLY})', corrected['key'], epoch)
     r.check('and cuts two words', cut['ok'], cut)
     shown = wait(lambda: (lambda p: p if 'Opraveno' in p[0]['words'] and sum(len(x['words']) for x in p) == len(first['words']) - 2
                           else None)(paragraphs(r)), 10)

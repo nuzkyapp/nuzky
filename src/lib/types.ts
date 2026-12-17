@@ -3029,10 +3029,14 @@ export type TranscriptView = {
   level: number,
   tightness: Tightness,
   /**
-   * What Remove retakes and pauses would cut: how many cuts and how long they are in all.
+   * What Remove retakes and pauses would cut: how many cuts and how long they are in all, as the cut reports them.
    */
   roughCuts: number,
   roughCutUs: number,
+  /**
+   * Why it cannot cut, such as speech overlapping other speech.
+   */
+  roughCutError?: string,
 };
 
 /**

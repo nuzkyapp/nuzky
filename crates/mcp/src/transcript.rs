@@ -846,7 +846,11 @@ pub(crate) fn speech_cut(
             })
             .collect();
     }
-    Ok((without_slivers(project, &bounds, &unnumbered, ranges, padding), speech))
+    let sliver = pause.map_or(SLIVER_US, |p| {
+        let longest = p.keep_us.max(p.sentence_us);
+        SLIVER_US.max(longest - longest / 2 + 1)
+    });
+    Ok((without_slivers(project, &bounds, &unnumbered, ranges, padding, sliver), speech))
 }
 
 /// Where the first heard piece of a word starts on the timeline and where the last one ends.
@@ -874,6 +878,7 @@ fn without_slivers(
     fragments: &[TimeRange],
     mut ranges: Vec<TimeRange>,
     padding: [Option<i64>; 2],
+    sliver_us: i64,
 ) -> Vec<TimeRange> {
     let joins: Vec<i64> = project
         .tracks
@@ -899,7 +904,7 @@ fn without_slivers(
         // A sliver after the cut, before a join.
         if let Some(&join) = joins.iter().filter(|&&t| t > range.end_us && t <= next).min() {
             let kept = join - range.end_us;
-            if kept < SLIVER_US && silent(range.end_us, join) {
+            if kept < sliver_us && silent(range.end_us, join) {
                 if padding[1].is_none() && silent(range.start_us, range.start_us + kept) {
                     range.start_us += kept;
                 }
@@ -910,7 +915,7 @@ fn without_slivers(
         // A sliver before the cut, after a join.
         if let Some(&join) = joins.iter().filter(|&&t| t < range.start_us && t >= previous).max() {
             let kept = range.start_us - join;
-            if kept < SLIVER_US && silent(join, range.start_us) {
+            if kept < sliver_us && silent(join, range.start_us) {
                 if padding[0].is_none() && silent(range.end_us - kept, range.end_us) {
                     range.end_us -= kept;
                 }
@@ -1997,6 +2002,12 @@ pub(crate) mod tests {
                 if delete.is_none() { 300_000 } else { AFTER_WORD_US + BEFORE_WORD_US }
             );
         }
+        let ranges = tight_ranges(&project, &derived, None, cut_level(1).unwrap(), true, &[]).unwrap();
+        let cut = plan_cut(&project, &derived, ranges).unwrap();
+        let words = map_words(&cut.preview, &derived.sources);
+        let at = |text: &str| words.iter().find(|w| w.text == text).unwrap().start_us;
+        assert_eq!(cut.preview.tracks[0].clips.len(), 2, "{:?}", cut.preview.tracks[0].clips);
+        assert_eq!(at("next0") - (at("word7") + 400_000), 800_000);
     }
 
     /// The kept start of a word whose middle lies past the end of its clip is speech too: moving

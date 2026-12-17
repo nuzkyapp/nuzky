@@ -123,6 +123,13 @@ def cut_level(r):
         bridge.close()
 
     before = move(r, 'End', 5, r.s.run(SHOWN))
+    clips = lambda: len(r.state()['tracks'][0]['clips'])
+    shown_clips = clips()
+    r.s.run(f'{SLIDER}.focus()')
+    press('Delete')
+    press('BackSpace')
+    r.check('Delete and Backspace on the focused slider leave the selected clip alone',
+            not wait(lambda: clips() != shown_clips, 2) and r.s.run(f'return document.activeElement === {SLIDER}'), clips())
     said = {'cuts': cuts(before['rough']), 'seconds': seconds(before['rough'])}
     r.s.run("document.querySelector('[data-remove-retakes]').click()")
     toast = wait(lambda: r.s.run(TOAST), 10) or []

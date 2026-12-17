@@ -27,6 +27,7 @@ CHIP = """const chip = [...document.querySelectorAll(arguments[0])][arguments[1]
 MARKER = (40, 40, 200, 200)
 SETUP = "window.__nuzky.api.speechSetup(arguments[0]).then((s) => JSON.stringify(s))"
 FIND = "[...document.querySelectorAll('button')].find((b) => b.textContent.trim() === arguments[0])"
+RETAKES = "document.querySelector('[data-remove-retakes]')"
 CHOOSE = """const select = [...document.querySelectorAll('select')].find((s) => [...s.options].some((o) => o.value === arguments[0]));
     Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(select, arguments[0]);
     select.dispatchEvent(new Event('change', {bubbles: true}));"""
@@ -78,7 +79,7 @@ def upright(box, tolerance):
 
 
 def transcript_view(r):
-    return json.loads(r.s.call('window.__nuzky.api.transcriptView(500000).then(JSON.stringify)')['value'])
+    return json.loads(r.s.call('window.__nuzky.api.transcriptView(3).then(JSON.stringify)')['value'])
 
 
 def inside(truths):
@@ -228,12 +229,12 @@ def first_reel(r):
     # Retakes, filler words and pauses go in one step, from the keyboard.
     tab(r, 'transcript')
     r.check('Remove retakes and pauses is ready once the video is transcribed',
-            wait(lambda: enabled(r, 'Remove retakes and pauses'), 30))
+            wait(lambda: r.s.run(f"const b = {RETAKES}; return !!b && b.getAttribute('aria-disabled') !== 'true'"), 30))
     if resize(r, 1024, 640):
         time.sleep(0.5)
         r.shot('remove-retakes-small')
-        whole = r.s.run(f'const b = {FIND}; const box = b.getBoundingClientRect();'
-                        'return box.right <= innerWidth && box.bottom <= innerHeight && b.scrollWidth <= b.clientWidth', 'Remove retakes and pauses')
+        whole = r.s.run(f'const b = {RETAKES}; const box = b.getBoundingClientRect();'
+                        'return box.right <= innerWidth && box.bottom <= innerHeight && b.scrollWidth <= b.clientWidth')
         r.check('in the smallest window, 1024 x 640, the button shows whole', whole)
         pauses = r.s.run("""const b = [...document.querySelectorAll('button')].find((b) => /^Remove \\d+ pauses?/.test(b.textContent.trim()));
             const pane = b?.closest('.pane')?.getBoundingClientRect(); const box = b?.getBoundingClientRect();
@@ -245,7 +246,7 @@ def first_reel(r):
     asset = project(r)['assets'][0]['id']
     check_hesitation_chip(r, transcript_view(r), truths, asset)
     before = project(r)
-    r.s.run(f'{FIND}.focus()', 'Remove retakes and pauses')
+    r.s.run(f'{RETAKES}.focus()')
     r.shot('remove-retakes')
     press('Return')
     r.check('Enter on the focused button cuts the video', wait(lambda: len(main_clips(project(r))) > 1, 15))

@@ -8,7 +8,7 @@ use nuzky_engine::{
     Project,
     chapters::ChapterList,
     edit::{TimeRange, merge_ranges},
-    model::MAX_CORRECTION_CHARS,
+    model::{CutKind, MAX_CORRECTION_CHARS},
 };
 use nuzky_mcp::cut_level::CutLevel;
 use nuzky_mcp::transcript::{self, CutView, Derived, Hesitation, Pause, Tightness};
@@ -57,9 +57,13 @@ pub struct TranscriptView {
     /// The slider's step the pauses and the cuts below are for, and how tight it cuts; a cut sends the step back.
     level: u8,
     tightness: Tightness,
-    /// What Remove retakes and pauses would cut: how many cuts and how long they are in all.
+    /// What Remove retakes and pauses would cut: how many cuts and how long they are in all, as the cut reports them.
     rough_cuts: usize,
     rough_cut_us: i64,
+    /// Why it cannot cut, such as speech overlapping other speech.
+    #[cfg_attr(test, ts(optional))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rough_cut_error: Option<String>,
 }
 
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -92,7 +96,14 @@ fn view_at(host: &Host, tightness: Tightness) -> Result<TranscriptView> {
     // Without words, or with voices overlapping so that no pause can be cut, there are none to show.
     let pauses = transcript::tight_pauses(&project, &derived, tightness).unwrap_or_default();
     let hesitations = transcript::hesitations(&project, &derived, &host.cache_dir);
-    let rough = retake_ranges(&project, &derived, tightness, &hesitations).unwrap_or_default();
+    let rough = match derived.untranscribed.is_empty() {
+        false => Ok((0, 0)),
+        true => retake_ranges(&project, &derived, tightness, &hesitations).and_then(|ranges| match ranges.is_empty() {
+            true => Ok((0, 0)),
+            false => planned(&project, &derived, ranges, &hesitations, &transcript::word_kinds(&derived))
+                .map(|(cuts, removed_us, _)| (cuts, removed_us)),
+        }),
+    };
     let found = nuzky_analysis::retakes(&derived.words, &derived.languages);
     let deleted: Vec<[usize; 2]> = found.groups.iter().flat_map(|g| g.delete.iter().copied()).collect();
     let attempts: Vec<[usize; 2]> =
@@ -117,8 +128,9 @@ fn view_at(host: &Host, tightness: Tightness) -> Result<TranscriptView> {
         cuts: transcript::cut_views(&project, &derived),
         level: 0,
         tightness,
-        rough_cuts: rough.len(),
-        rough_cut_us: rough.iter().map(|r| r.end_us - r.start_us).sum(),
+        rough_cuts: rough.as_ref().map_or(0, |r| r.0),
+        rough_cut_us: rough.as_ref().map_or(0, |r| r.1),
+        rough_cut_error: rough.err().map(explain),
         untranscribed: derived.untranscribed,
         retakes: attempts.len(),
         // Words; a filler in an attempt that goes anyway is not counted twice.
@@ -186,15 +198,30 @@ fn cut(host: &Host, key: &str, target: Target, tightness: Tightness) -> Result<(
         }
         Target::Retakes => retake_ranges(&state.project, &derived, tightness, &sounds)?,
     };
-    ensure!(!ranges.is_empty(), "Nothing to cut");
-    let cuts = transcript::cut_kinds(&derived, ranges, &sounds, &kinds);
-    let plan = transcript::plan_speech_cut(&state.project, &derived, cuts)?;
+    let (_, removed_us, plan) = planned(&state.project, &derived, ranges, &sounds, &kinds)?;
     let edited = host.session.edit(
         vec![plan.edit],
         None,
         Expect { revision: None, speech_layout_key: Some(state.speech_layout_key) },
     )?;
-    Ok((edited.outcome.select, plan.ranges[0].start_us, state.project.duration_us() - plan.preview.duration_us()))
+    Ok((edited.outcome.select, plan.ranges[0].start_us, removed_us))
+}
+
+/// The transcript cut of `ranges` as the engine makes it, with how many cuts it keeps and the time they take, which is
+/// what the panel promises and the toast reports.
+fn planned(
+    project: &Project,
+    derived: &Derived,
+    ranges: Vec<TimeRange>,
+    hesitations: &[Hesitation],
+    kinds: &[Option<CutKind>],
+) -> Result<(usize, i64, transcript::Cut)> {
+    ensure!(!ranges.is_empty(), "Nothing to cut");
+    let plan =
+        transcript::plan_speech_cut(project, derived, transcript::cut_kinds(derived, ranges, hesitations, kinds))?;
+    let made: Vec<_> =
+        plan.preview.speech_cuts.iter().filter(|c| !project.speech_cuts.iter().any(|old| old.id == c.id)).collect();
+    Ok((made.len(), made.iter().map(|c| c.duration_us).sum(), plan))
 }
 
 /// Corrects words as one user edit, with the captions that show them. Returns how many

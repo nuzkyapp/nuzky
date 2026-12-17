@@ -98,7 +98,11 @@ function CutLevelSlider({ view }: { view: TranscriptView }) {
   const name = CUT_LEVEL_NAMES[level - 1];
   const why = source === "style" ? ". Set from your style" : "";
   return (
-    <div className="flex items-center gap-2" title={`${name}: ${tightnessText(view.tightness)}${why}`}>
+    <div
+      className="flex items-center gap-2"
+      title={`${name}: ${tightnessText(view.tightness)}${why}`}
+      onKeyDown={(e) => (e.key === "Delete" || e.key === "Backspace") && e.stopPropagation()}
+    >
       <span className="text-[12px] text-muted">Natural</span>
       <RangeInput
         label="How tight cuts are"
@@ -223,9 +227,11 @@ export function TranscriptTab() {
   const pauses = tokens.filter((t) => t.kind === "pause");
   const missing = view ? missingClips(project, view.untranscribed) : 0;
   const cutBlocker = missing > 0 ? "Transcribe the remaining clips first" : null;
+  const level = useSpeech((s) => s.cutLevel);
+  const tightBlocker = cutBlocker ?? (view && level !== null && view.level !== level ? "Wait until the cuts of this step are counted" : null);
   // Hesitations are heard in the sound; cutting before it is prepared would leave them in.
   const preparing = useEditor((s) => Object.entries(s.jobs).some(([id, j]) => id.startsWith("audio:") && j.status === "running"));
-  const retakesBlocker = cutBlocker ?? (preparing ? "Wait until the sound is prepared" : null);
+  const retakesBlocker = tightBlocker ?? (preparing ? "Wait until the sound is prepared" : view?.roughCutError) ?? null;
   const busy = !!running;
   const zooms = useZoomSuggestions(view);
   const broll = useBrollSuggestions(view);
@@ -317,8 +323,8 @@ export function TranscriptTab() {
           <span className="tabular whitespace-nowrap text-[12px] text-muted">Pauses over {formatDuration(view.tightness.pauseUs)}</span>
           <Button
             className="ml-auto h-7 px-2 text-[12px]"
-            disabled={pauses.length === 0 || !!cutBlocker}
-            disabledReason={cutBlocker ?? `No pauses longer than ${formatDuration(view.tightness.pauseUs)}`}
+            disabled={pauses.length === 0 || !!tightBlocker}
+            disabledReason={tightBlocker ?? `No pauses longer than ${formatDuration(view.tightness.pauseUs)}`}
             title={`Shorten every pause to ${formatDuration(view.tightness.pauseUs)}`}
             onClick={removeAll}
           >
@@ -356,7 +362,7 @@ export function TranscriptTab() {
       <ChaptersBar />
       <TranscriptText
         tokens={tokens}
-        blocker={cutBlocker}
+        blocker={tightBlocker}
         onDelete={deleteRange}
         marks={zooms.zooms}
         captions={captions}
