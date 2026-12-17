@@ -2057,4 +2057,35 @@ mod tests {
             assert_eq!(timecode_us(bad, 30.0), None, "{bad}");
         }
     }
+
+    #[test]
+    #[ignore = "requires the local tmp-test media fixtures"]
+    fn editor_facts_read_channels_and_timecode_as_ffprobe_does() {
+        let ffprobe = |path: &Path, entry: &str| {
+            let out = std::process::Command::new("ffprobe")
+                .args(["-v", "error", "-show_entries", entry, "-of", "default=nw=1:nk=1"])
+                .arg(path)
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&out.stdout).lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim().to_owned()
+        };
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tmp-test");
+        for name in ["phone_hevc_vfr.mov", "talk.mp4", "music.mp3"] {
+            let path = root.join(name);
+            let channels: u16 = ffprobe(&path, "stream=channels").parse().unwrap();
+            assert_eq!(editor_facts(&path).unwrap(), (channels, 0), "{name}: no timecode");
+        }
+        // A camera file at 29.97 with a drop-frame timecode, as FFmpeg writes it into a QuickTime tmcd track.
+        let camera = std::env::temp_dir().join(format!("nuzky-timecode-{}.mov", std::process::id()));
+        let made = std::process::Command::new("ffmpeg")
+            .args(["-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=30000/1001:duration=1"])
+            .args(["-f", "lavfi", "-i", "sine=duration=1", "-ac", "2", "-timecode", "01:00:00;00", "-c:v", "libx264"])
+            .arg(&camera)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        assert_eq!(ffprobe(&camera, "stream_tags=timecode"), "01:00:00;00");
+        assert_eq!(editor_facts(&camera).unwrap(), (2, 3_599_996_400));
+        std::fs::remove_file(&camera).ok();
+    }
 }

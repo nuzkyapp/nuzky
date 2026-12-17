@@ -2572,7 +2572,7 @@ impl Backend {
         // Unknown, as when a file moved, only leaves the language out of the captions' names.
         let speech = transcript::heard_language(&state.project, &self.host.transcripts).ok().flatten();
         let exported =
-            crate::editors::export(&state.project, &self.project_dir, format, &out, speech.as_deref(), false)?;
+            crate::editors::export(&state.project, &self.project_dir, format, &out, speech.as_deref(), false, false)?;
         let text = |path: &std::path::Path| path.to_string_lossy().into_owned();
         Ok(json!({
             "path": text(&exported.path),

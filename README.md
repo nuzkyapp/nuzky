@@ -34,6 +34,7 @@ Cut a talking video by deleting words from its transcript, caption it with speec
 - **Phone footage just works.** Rotated, mirrored and variable-frame-rate HEVC or H.264 clips cut on the exact frame. Start with the first video's shape or choose 9:16, 16:9, 1:1 or 4:5.
 - **Edit the way you know from CapCut.** A magnetic main track with overlay video, audio and text tracks. Move, trim, split and delete with snapping, undo and redo; Nuzky saves after every edit. Text takes an outline, a background box, size, colour, position, rotation and opacity.
 - **Export video or audio.** Choose the whole timeline or set a start and end under Range. MP4 uses H.264 for SDR or 10-bit HEVC for HDR export, with AAC audio. HDR export requires HDR footage and an HEVC encoder. The preview shows SDR. Presets for Reels & TikTok, YouTube Shorts, YouTube 1080p and 4K, the Instagram feed and square posts target −14 LUFS with true peak at most −1 dBTP. Choose Audio to save just the sound as WAV, FLAC, M4A or MP3.
+- **Finish the cut in another editor.** Choose Timeline in Export to save the cut for Premiere Pro (.xml), Final Cut Pro and DaVinci Resolve (.fcpxml) or as OpenTimelineIO (.otio): the main, overlay and audio tracks with their cuts, speed, freeze frames, volume and sound fades, pointing at your original files. Captions go beside it as .srt. Before you save, the dialog lists what stays in Nuzky, such as titles, effects, colour and masks. An .otio file opens in Nuzky again as the same cut.
 - **Let an AI agent edit.** Sign in with ChatGPT in the AI panel or use Claude Code, Codex, OpenCode or Gemini (Antigravity CLI). Connect Claude Code, Codex or Gemini in Settings. Other MCP clients can edit the open project too when Agent access is on. Each run undoes as one step.
 - **Learn a creator's style.** From raw recordings and their finished cuts, or from timelines cut in another editor: CapCut drafts as they are, or exported as OpenTimelineIO (.otio), on Your style in the app or with `nuzky style learn`. Nuzky writes an `EDIT.md` that agents follow, takes the creator's own rules in plain words, and lets them talk the style through with the AI.
 
@@ -43,6 +44,7 @@ Editing, transcription and export run on your computer. Nuzky goes online for mo
 
 - Nuzky requires macOS 15 or newer on Apple silicon. It doesn't support Intel Macs or ARM versions of Linux and Windows.
 - MP4 is the only video export format.
+- A timeline for another editor carries only video, photo and sound clips. Titles, effects, colour, masks, framing and most transitions stay in Nuzky.
 - There is no template library or standalone phone app. You can control the desktop editor from a browser on the same network with Edit from your phone.
 
 ## Install
@@ -99,11 +101,15 @@ cargo run -p nuzky-cli -- frame project.nuzky 2.5 frame.png 540
 cargo run -p nuzky-cli -- render project.nuzky out.mp4
 cargo run -p nuzky-cli -- render project.nuzky reel.mp4 --preset reels
 cargo run -p nuzky-cli -- render project.nuzky video.mp4 --preset youtube_1080p
+cargo run -p nuzky-cli -- timeline project.nuzky cut.xml
+cargo run -p nuzky-cli -- new back.nuzky --from cut.otio
 cargo run -p nuzky-cli -- style learn raw.mov reel.mp4 raw2.mov reel2.mp4
 cargo run -p nuzky-cli -- style learn --from reel.otio --from reel2.otio
 cargo run -p nuzky-cli -- style learn --from "$HOME/Movies/CapCut/User Data/Projects/com.lveditor.draft/0928"
 cargo run -p nuzky-cli -- style compare raw.mov reel.mp4 project.nuzky
 ```
+
+`timeline` writes the cut for another editor, its format chosen by the extension: `.xml` for Premiere Pro, `.fcpxml` for Final Cut Pro and DaVinci Resolve, `.otio` for OpenTimelineIO. It prints the captions it saved beside it and what stays in Nuzky. `new --from` opens an `.otio` timeline or a CapCut draft as a project.
 
 Projects are JSON files. The app and CLI use the same renderer. To render on another machine, make sure it can access the project's media, fonts and effects.
 

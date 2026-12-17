@@ -55,15 +55,34 @@ fn project(dir: &Path) -> Project {
         (media.join("talk.mov"), media.join("b roll.mov"), media.join("photo.png"), media.join("song.m4a"));
     ffmpeg(
         &[
-            "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=30000/1001:duration=20",
-            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=20",
-            "-ac", "2", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=320x180:rate=30000/1001:duration=20",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=48000:duration=20",
+            "-ac",
+            "2",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-shortest",
         ],
         &talk,
     );
     ffmpeg(&["-f", "lavfi", "-i", "smptebars=size=180x320:rate=30:duration=5", "-pix_fmt", "yuv420p"], &broll);
     ffmpeg(&["-f", "lavfi", "-i", "color=c=green:size=400x300", "-frames:v", "1"], &photo);
-    ffmpeg(&["-f", "lavfi", "-i", "sine=frequency=220:sample_rate=48000:duration=30", "-ac", "2", "-c:a", "aac"], &song);
+    ffmpeg(
+        &["-f", "lavfi", "-i", "sine=frequency=220:sample_rate=48000:duration=30", "-ac", "2", "-c:a", "aac"],
+        &song,
+    );
     let mut project = Project::new("Talk");
     edit(&mut project, json!({"type": "setCanvas", "width": 1080, "height": 1920, "fps": 30}));
     let assets: Vec<_> = [&talk, &broll, &photo, &song].iter().map(|p| probe(p, new_id()).unwrap()).collect();
@@ -73,17 +92,29 @@ fn project(dir: &Path) -> Project {
     edit(&mut project, json!({"type": "addClip", "assetId": id(0)}));
     let main = |project: &Project| project.tracks[0].clips.iter().map(|c| c.id.clone()).collect::<Vec<_>>();
     let [first, second] = main(&project).try_into().unwrap();
-    edit(&mut project, json!({"type": "trimClip", "clipId": first, "startUs": 0, "durationUs": 4_000_000, "sourceInUs": 2_000_000}));
+    edit(
+        &mut project,
+        json!({"type": "trimClip", "clipId": first, "startUs": 0, "durationUs": 4_000_000, "sourceInUs": 2_000_000}),
+    );
     edit(&mut project, json!({"type": "updateClip", "clipId": first, "volume": 0.5, "fadeInUs": 500_000}));
-    edit(&mut project, json!({"type": "trimClip", "clipId": second, "startUs": 4_000_000, "durationUs": 4_000_000, "sourceInUs": 10_000_000}));
+    edit(
+        &mut project,
+        json!({"type": "trimClip", "clipId": second, "startUs": 4_000_000, "durationUs": 4_000_000, "sourceInUs": 10_000_000}),
+    );
     edit(&mut project, json!({"type": "updateClip", "clipId": second, "speed": 2.0}));
-    edit(&mut project, json!({"type": "setTransition", "clipId": second, "transition": {"kind": "dissolve", "durationUs": 500_000}}));
+    edit(
+        &mut project,
+        json!({"type": "setTransition", "clipId": second, "transition": {"kind": "dissolve", "durationUs": 500_000}}),
+    );
     edit(&mut project, json!({"type": "freezeFrame", "clipId": second, "atUs": 5_000_000, "durationUs": 1_000_000}));
     edit(&mut project, json!({"type": "addOverlay", "assetId": id(1), "startUs": 1_000_000, "durationUs": 1_500_000}));
     edit(&mut project, json!({"type": "addOverlay", "assetId": id(2), "startUs": 3_000_000, "durationUs": 1_000_000}));
     edit(&mut project, json!({"type": "addClip", "assetId": id(3), "startUs": 0}));
     let music = project.tracks.iter().find(|t| t.kind == TrackKind::Audio).unwrap().clips[0].id.clone();
-    edit(&mut project, json!({"type": "trimClip", "clipId": music, "startUs": 0, "durationUs": 6_000_000, "sourceInUs": 5_000_000}));
+    edit(
+        &mut project,
+        json!({"type": "trimClip", "clipId": music, "startUs": 0, "durationUs": 6_000_000, "sourceInUs": 5_000_000}),
+    );
     edit(&mut project, json!({"type": "updateClip", "clipId": music, "volume": 0.25, "fadeOutUs": 1_000_000}));
     let style = nuzky_engine::edit::caption_presets()[0].style.clone();
     let segments = json!([{"startUs": 0, "endUs": 1_500_000, "text": "Hello there"}, {"startUs": 1_500_000, "endUs": 3_000_000, "text": "and welcome"}]);
@@ -97,7 +128,8 @@ fn cut(project: &Project) -> Vec<String> {
     let mut out = Vec::new();
     for track in project.tracks.iter().filter(|t| t.kind != TrackKind::Text) {
         for clip in &track.clips {
-            let ClipContent::Media { asset_id, source_in_us, volume, speed, fade_in_us, fade_out_us, .. } = &clip.content
+            let ClipContent::Media { asset_id, source_in_us, volume, speed, fade_in_us, fade_out_us, .. } =
+                &clip.content
             else {
                 continue;
             };

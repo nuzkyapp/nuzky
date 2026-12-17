@@ -405,7 +405,8 @@ impl Read {
                     let at = self.timeline.tracks[a].clips.iter().position(same)?;
                     Some((a, at))
                 });
-                let sound = found.map(|(a, at)| (self.timeline.tracks[a].muted, self.timeline.tracks[a].clips.remove(at)));
+                let sound =
+                    found.map(|(a, at)| (self.timeline.tracks[a].muted, self.timeline.tracks[a].clips.remove(at)));
                 let clip = &mut self.timeline.tracks[v].clips[c];
                 match sound {
                     Some((muted, sound)) => {
@@ -514,11 +515,23 @@ pub(crate) fn sample() -> ImportedTimeline {
         fade_in_us: 0,
         fade_out_us: 0,
     };
-    let track = |name: &str, kind, clips| Track { name: name.into(), kind, hidden: false, muted: false, clips, texts: Vec::new() };
+    let track = |name: &str, kind, clips| Track {
+        name: name.into(),
+        kind,
+        hidden: false,
+        muted: false,
+        clips,
+        texts: Vec::new(),
+    };
     let mut quiet = clip("/m/talk.mov", 0, 2_000_000, 10_000_000, 1.0);
     (quiet.volume, quiet.fade_in_us) = (Some(0.5), 500_000);
     let mut fast = clip("/m/talk.mov", 2_000_000, 1_000_000, 20_000_000, 2.0);
-    fast.transition_in = Some(Transition { name: "dissolve".into(), kind: TransitionKind::Dissolve, before_us: 250_000, after_us: 250_000 });
+    fast.transition_in = Some(Transition {
+        name: "dissolve".into(),
+        kind: TransitionKind::Dissolve,
+        before_us: 250_000,
+        after_us: 250_000,
+    });
     let frozen = clip("/m/talk.mov", 3_000_000, 1_000_000, 30_000_000, 0.0);
     let photo = MediaClip { still: true, ..clip("/m/photo.jpg", 2_500_000, 1_000_000, 0, 1.0) };
     let mut song = clip("/m/song.mp3", 0, 4_000_000, 5_000_000, 1.0);
@@ -596,10 +609,12 @@ mod tests {
         let written = write(&sample(), Format::Otio).unwrap();
         let read = otio::read(written.text.as_bytes(), Path::new("/")).unwrap().sound_joined();
         let tracks: Vec<_> = read.timeline.tracks.iter().map(|t| (t.name.as_str(), t.kind, t.clips.len())).collect();
-        assert_eq!(tracks, [("Main", TrackKind::Video, 3), ("Overlay", TrackKind::Video, 2), ("Music", TrackKind::Audio, 1)]);
+        assert_eq!(
+            tracks,
+            [("Main", TrackKind::Video, 3), ("Overlay", TrackKind::Video, 2), ("Music", TrackKind::Audio, 1)]
+        );
         let main: Vec<_> = read.timeline.tracks[0].clips.iter().map(|c| (c.volume, c.fade_in_us)).collect();
         assert_eq!(main, [(Some(0.5), 500_000), (Some(1.0), 0), (Some(0.0), 0)], "the frozen frame has no sound");
         assert_eq!(read.timeline.tracks[1].clips[0].volume, Some(0.0), "the B-roll's sound was never on the timeline");
     }
-
 }

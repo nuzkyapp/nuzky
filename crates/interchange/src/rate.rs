@@ -113,14 +113,24 @@ mod tests {
         assert_eq!(Rate::of(23.976), Rate { num: 24000, den: 1001 });
         assert_eq!(Rate::of(f64::NAN), Rate { num: 30, den: 1 });
         let r30 = Rate::of(30.0);
-        assert_eq!((r30.frames(1_000_000), r30.frames(16_666), r30.frames(16_667), r30.frames(-16_667)), (30, 0, 1, -1));
-        assert_eq!((r30.time(0), r30.time(30), r30.time(45), r30.time(1)), ("0s".into(), "1s".into(), "3/2s".into(), "1/30s".into()));
+        assert_eq!(
+            (r30.frames(1_000_000), r30.frames(16_666), r30.frames(16_667), r30.frames(-16_667)),
+            (30, 0, 1, -1)
+        );
+        assert_eq!(
+            (r30.time(0), r30.time(30), r30.time(45), r30.time(1)),
+            ("0s".into(), "1s".into(), "3/2s".into(), "1/30s".into())
+        );
         let ntsc = Rate::of(29.97);
         assert_eq!(ntsc.time(1), "1001/30000s");
         assert_eq!(ntsc.timebase(), (30, true));
         assert_eq!(ntsc.frames(1_001_000), 30);
         assert_eq!(r30.between(1.5).to_string(), "1/20s");
-        assert_eq!((ntsc.at(107_892) + r30.at(15)).to_string(), "9001241/2500s", "a timecode at 29.97 and half a second at 30");
+        assert_eq!(
+            (ntsc.at(107_892) + r30.at(15)).to_string(),
+            "9001241/2500s",
+            "a timecode at 29.97 and half a second at 30"
+        );
         assert_eq!(r30.timecode(108_000 + 31), "01:00:01:01");
     }
 }

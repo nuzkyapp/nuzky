@@ -300,12 +300,13 @@ fn main() -> Result<()> {
         }
         ["timeline", project, out] => {
             let (project_path, out) = (Path::new(project), Path::new(out));
-            let format = nuzky_mcp::editors::Format::of(out)
-                .context("The timeline is a .otio, .fcpxml (Final Cut Pro, DaVinci Resolve) or .xml (Premiere Pro) file")?;
+            let format = nuzky_mcp::editors::Format::of(out).context(
+                "The timeline is a .otio, .fcpxml (Final Cut Pro, DaVinci Resolve) or .xml (Premiere Pro) file",
+            )?;
             check_render_output(project_path, out)?;
             let project = load(project)?;
             let folder = dunce::canonicalize(project_path)?.parent().map(Path::to_path_buf).unwrap_or_default();
-            let exported = nuzky_mcp::editors::export(&project, &folder, format, out, None, false)?;
+            let exported = nuzky_mcp::editors::export(&project, &folder, format, out, None, false, false)?;
             eprintln!("Wrote {} for {}", out.display(), nuzky_mcp::editors::name(format));
             for captions in &exported.captions {
                 eprintln!("Captions: {}", captions.display());

@@ -57,7 +57,7 @@ export function TimelineExport({ close, onFacts }: { close: () => void; onFacts:
   /** The files already there ("Talk.xml and Talk.srt"); Replace writes over them. */
   const [exists, setExists] = useState<{ names: string; many: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
-  const last = useRef<{ path: string; format: TimelineFormat } | null>(null);
+  const last = useRef<{ path: string; format: TimelineFormat; replaceTimeline: boolean } | null>(null);
   const root = useRef<HTMLDivElement>(null);
   const f = FORMATS.find((x) => x.id === format)!;
   const duration = project ? projectDuration(project) : 0;
@@ -91,21 +91,20 @@ export function TimelineExport({ close, onFacts }: { close: () => void; onFacts:
   const captions = shown?.result?.captions.map(fileName) ?? [];
 
   /**
-   * `confirmed`: the save dialog already agreed to replace `path`, so it alone being there is replaced; captions files
-   * beside it that are there too are asked about, all together.
+   * `replaceTimeline`: replacing the file was agreed, as the save dialog asks about the name it returns; `replaceCaptions`:
+   * replacing the captions files beside it was, which is asked here on its own.
    */
-  const run = async (path: string, replace: boolean, chosen = format, asked = currentEpoch(), confirmed = false): Promise<void> => {
+  const run = async (path: string, replaceTimeline: boolean, replaceCaptions: boolean, chosen = format, asked = currentEpoch()) => {
     setError(null);
     setExists(null);
     setBusy(true);
-    last.current = { path, format: chosen };
+    last.current = { path, format: chosen, replaceTimeline };
     try {
-      const result = await api.exportTimeline(chosen, path, replace, asked);
+      const result = await api.exportTimeline(chosen, path, replaceTimeline, replaceCaptions, asked);
       if (asked === currentEpoch()) setSaved(result);
     } catch (e) {
       const text = errorText(e);
       const named = /^OUTPUT_EXISTS: (.+) already exist(s?)/.exec(text);
-      if (named && confirmed && named[1] === fileName(path)) return await run(path, true, chosen, asked);
       if (named) setExists({ names: named[1], many: named[2] === "" });
       else setError(text);
     } finally {
@@ -119,7 +118,7 @@ export function TimelineExport({ close, onFacts }: { close: () => void; onFacts:
     if (!picked) return;
     const path = picked.toLowerCase().endsWith(`.${format}`) ? picked : `${picked}.${format}`;
     // The save dialog asked before replacing the name it returned, not one with the extension added.
-    await run(path, false, format, asked, path === picked);
+    await run(path, path === picked, false, format, asked);
   };
 
   const blocked = empty ?? (shown?.error ? plainError(shown.error) : null);
@@ -198,7 +197,7 @@ export function TimelineExport({ close, onFacts }: { close: () => void; onFacts:
             <Button pill data-autofocus onClick={() => (setExists(null), pickAndRun())}>
               Choose another name…
             </Button>
-            <Button pill variant="danger" onClick={() => last.current && run(last.current.path, true, last.current.format)}>
+            <Button pill variant="danger" onClick={() => last.current && run(last.current.path, true, true, last.current.format)}>
               Replace
             </Button>
           </>
@@ -208,7 +207,7 @@ export function TimelineExport({ close, onFacts }: { close: () => void; onFacts:
               Close
             </Button>
             {error && last.current ? (
-              <Button pill variant="primary" data-autofocus disabled={busy} onClick={() => run(last.current!.path, false, last.current!.format)}>
+              <Button pill variant="primary" data-autofocus disabled={busy} onClick={() => run(last.current!.path, last.current!.replaceTimeline, false, last.current!.format)}>
                 Retry
               </Button>
             ) : (

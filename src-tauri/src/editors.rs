@@ -56,26 +56,31 @@ impl From<editors::Exported> for TimelineExport {
 #[tauri::command]
 pub async fn timeline_export_plan(app: AppHandle, format: TimelineFormat, path: String) -> CmdResult<TimelineExport> {
     tauri::async_runtime::spawn_blocking(move || {
-        run(&app, None, |project, folder, speech| editors::plan(project, folder, format.into(), Path::new(&path), speech))
+        run(&app, None, |project, folder, speech| {
+            editors::plan(project, folder, format.into(), Path::new(&path), speech)
+        })
     })
     .await
     .map_err(crate::err)?
 }
 
-/// Writes the open project for `format` to `path`, with its captions beside it as `.srt`. Files already there are
-/// replaced only with `replace_existing`; otherwise OUTPUT_EXISTS names them.
+/// Writes the open project for `format` to `path`, with its captions beside it as `.srt`. The file is replaced only
+/// with `replace_timeline`, as when the save dialog asked, and the captions files only with `replace_captions`;
+/// otherwise OUTPUT_EXISTS names the files there.
 #[tauri::command]
 pub async fn export_timeline(
     app: AppHandle,
     format: TimelineFormat,
     path: String,
-    replace_existing: bool,
+    replace_timeline: bool,
+    replace_captions: bool,
     expected_epoch: Option<String>,
 ) -> CmdResult<TimelineExport> {
     log::info!(target: "action", "export timeline");
     tauri::async_runtime::spawn_blocking(move || {
         run(&app, expected_epoch.as_deref(), |project, folder, speech| {
-            editors::export(project, folder, format.into(), Path::new(&path), speech, replace_existing)
+            let path = Path::new(&path);
+            editors::export(project, folder, format.into(), path, speech, replace_timeline, replace_captions)
         })
     })
     .await

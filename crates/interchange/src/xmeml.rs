@@ -31,6 +31,9 @@ struct Link {
     clip: usize,
 }
 
+/// A clip whose sound is written, and the group of linked clips of its video, if it has one.
+type Sound<'a> = (&'a Placed<'a>, Option<usize>);
+
 struct AudioTrack<'a> {
     items: Vec<Item<'a>>,
     /// Which side of a stereo file it plays: 0 left, 1 right; None for a mono file.
@@ -74,7 +77,8 @@ pub fn write(timeline: &ImportedTimeline) -> Written {
 
     // Sound: the sound of each video track's clips, then each audio track, stereo and mono files apart.
     let mut audio: Vec<AudioTrack> = Vec::new();
-    let mut layers: Vec<(&Track, Vec<(&Placed, Option<usize>)>)> = Vec::new();
+    // Each track's clips with sound, each with the clips it is linked to when it is a video's sound.
+    let mut layers: Vec<(&Track, Vec<Sound>)> = Vec::new();
     for (track, items) in &video {
         layers.push((track, items.iter().filter(|i| i.p.sounds()).map(|i| (i.p, Some(i.group))).collect()));
     }
@@ -158,7 +162,11 @@ pub fn write(timeline: &ImportedTimeline) -> Written {
                 ("totalExplodedTrackCount", "2"),
                 ("premiereTrackType", "Stereo"),
             ],
-            None => vec![("currentExplodedTrackIndex", "0"), ("totalExplodedTrackCount", "1"), ("premiereTrackType", "Mono")],
+            None => vec![
+                ("currentExplodedTrackIndex", "0"),
+                ("totalExplodedTrackCount", "1"),
+                ("premiereTrackType", "Mono"),
+            ],
         };
         xml.open("track", &attrs);
         for item in &track.items {
@@ -202,7 +210,9 @@ fn clipitem<'a>(
     let Some(path) = p.clip.path.as_deref() else { return };
     let name = if p.clip.name.is_empty() { p.media.map_or("", |m| m.name.as_str()) } else { p.clip.name.as_str() };
     let s = speed(p);
-    let (first, last) = if p.still() { (0, p.duration()) } else {
+    let (first, last) = if p.still() {
+        (0, p.duration())
+    } else {
         let first = (p.source_in as f64 / s).round() as i64;
         (first, first + p.duration())
     };
@@ -215,7 +225,6 @@ fn clipitem<'a>(
     xml.open("clipitem", &attrs);
     xml.text("name", name);
     xml.text("enabled", "TRUE");
-    xml.text("duration", if p.still() { p.duration() } else { p.media_frames });
     rate_element(xml, rate);
     xml.text("start", p.start);
     xml.text("end", p.end);

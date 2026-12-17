@@ -1,8 +1,9 @@
 //! Final Cut Pro XML 1.10 (.fcpxml), which Final Cut Pro 10.6 and later and DaVinci Resolve 18 and later read.
 //! The lowest video track is the primary storyline, its holes gaps; every other clip is connected to the part of
 //! the storyline playing where it starts, video above it and sound alone below it. A clip plays its file's
-//! picture and sound together; a photo is a clip of its picture. Speed is a time map, which both editors read; a frozen frame plays so slowly that
-//! it stays on its frame, as Resolve reads no hold from a time map. Transitions are not written.
+//! picture and sound together; a photo is a clip of its picture. Speed is a time map, which both editors read; a
+//! frozen frame plays so slowly that it stays on its frame, as Resolve reads no hold from a time map. Transitions
+//! are not written.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -103,7 +104,12 @@ pub fn write(timeline: &ImportedTimeline) -> Written {
             let (w, h) = (w.to_string(), h.to_string());
             xml.empty(
                 "format",
-                &[("id", format.as_str()), ("frameDuration", frame.as_str()), ("width", w.as_str()), ("height", h.as_str())],
+                &[
+                    ("id", format.as_str()),
+                    ("frameDuration", frame.as_str()),
+                    ("width", w.as_str()),
+                    ("height", h.as_str()),
+                ],
             );
         }
         let (start, duration) = if m.still {
@@ -114,7 +120,8 @@ pub fn write(timeline: &ImportedTimeline) -> Written {
         };
         let sound = m.channels > 0 && !m.still;
         let channels = m.channels.to_string();
-        let mut attrs = vec![("id", asset.as_str()), ("name", m.name.as_str()), ("start", &start), ("duration", &duration)];
+        let mut attrs =
+            vec![("id", asset.as_str()), ("name", m.name.as_str()), ("start", &start), ("duration", &duration)];
         if m.size.is_some() {
             attrs.extend([("hasVideo", "1"), ("format", format.as_str()), ("videoSources", "1")]);
         }

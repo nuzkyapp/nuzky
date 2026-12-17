@@ -217,9 +217,12 @@ export const api = {
   captionFiles: (path: string) => invoke<string[]>("caption_files", { path }),
   /** What exporting the timeline for another editor to `path` would write and leave out, without writing it. */
   timelineExportPlan: (format: TimelineFormat, path: string) => invoke<TimelineExport>("timeline_export_plan", { format, path }),
-  /** The timeline for another editor, with its captions beside it as `.srt`; existing files fail with OUTPUT_EXISTS unless replaced. */
-  exportTimeline: (format: TimelineFormat, path: string, replaceExisting: boolean, epoch: Epoch) =>
-    invoke<TimelineExport>("export_timeline", { format, path, replaceExisting, expectedEpoch: epoch }),
+  /**
+   * The timeline for another editor, with its captions beside it as `.srt`. The file is replaced only with `replaceTimeline`
+   * and the captions files only with `replaceCaptions`; otherwise OUTPUT_EXISTS names the files there.
+   */
+  exportTimeline: (format: TimelineFormat, path: string, replaceTimeline: boolean, replaceCaptions: boolean, epoch: Epoch) =>
+    invoke<TimelineExport>("export_timeline", { format, path, replaceTimeline, replaceCaptions, expectedEpoch: epoch }),
   /** Why the project cannot export in HDR, as a sentence; null when it can. */
   exportHdrUnavailable: () => invoke<string | null>("export_hdr_unavailable"),
   filmstrip: (assetId: string) => invoke<Filmstrip | null>("filmstrip", { assetId }),

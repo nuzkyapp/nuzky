@@ -497,7 +497,11 @@ fn clip_item(
         speed,
         volume: kept.volume,
         transform: kept.transform.map(Transform::from),
-        keyframes: kept.keyframes.into_iter().map(|k| Keyframe { at_us: k.at_us, transform: k.transform.into() }).collect(),
+        keyframes: kept
+            .keyframes
+            .into_iter()
+            .map(|k| Keyframe { at_us: k.at_us, transform: k.transform.into() })
+            .collect(),
         transition_in: None,
         still: false,
         media_size: None,
@@ -536,7 +540,6 @@ fn markers(values: &[Value], start_us: i64, item_start: i64, speed: f64, out: &m
     }
 }
 
-
 /// The timeline as OpenTimelineIO's JSON, on its frames. Picture and sound go on tracks of their own, as
 /// editors split them: the sound of a video track's clips is an audio track of the same clips, which a muted
 /// track turns off. Volume, sound fades and framing have no standard in OTIO, so only Nuzky reads them back;
@@ -545,11 +548,8 @@ pub fn write(timeline: &ImportedTimeline) -> Result<Written> {
     let rate = Rate::of(timeline.fps.unwrap_or(30.0));
     let fps = rate.fps();
     let time = |frames: i64| json!({"OTIO_SCHEMA": "RationalTime.1", "rate": fps, "value": frames as f64});
-    let range =
-        |start: i64, duration: i64| json!({"OTIO_SCHEMA": "TimeRange.1", "start_time": time(start), "duration": time(duration)});
-    let gap = |frames: i64| {
-        json!({"OTIO_SCHEMA": "Gap.1", "metadata": {}, "name": "", "source_range": range(0, frames), "effects": [], "markers": [], "enabled": true})
-    };
+    let range = |start: i64, duration: i64| json!({"OTIO_SCHEMA": "TimeRange.1", "start_time": time(start), "duration": time(duration)});
+    let gap = |frames: i64| json!({"OTIO_SCHEMA": "Gap.1", "metadata": {}, "name": "", "source_range": range(0, frames), "effects": [], "markers": [], "enabled": true});
     let mut unwritten = Tally::default();
     let clip = |p: &Placed, metadata: Value| {
         let media = p.media;
@@ -561,7 +561,7 @@ pub fn write(timeline: &ImportedTimeline) -> Result<Written> {
         };
         let warp = match p.clip.speed {
             s if p.still() || s == 1.0 => Value::Null,
-            s if s == 0.0 => {
+            0.0 => {
                 json!({"OTIO_SCHEMA": "FreezeFrame.1", "metadata": {}, "name": "", "effect_name": "FreezeFrame", "time_scalar": 0.0})
             }
             s => {
@@ -627,7 +627,8 @@ pub fn write(timeline: &ImportedTimeline) -> Result<Written> {
                 picture.push(clip(p, keep(fades)));
                 continue;
             }
-            if let Some(into) = p.clip.transition_in.as_ref().filter(|_| picture.last().is_some_and(|c| schema(c) == "Clip"))
+            if let Some(into) =
+                p.clip.transition_in.as_ref().filter(|_| picture.last().is_some_and(|c| schema(c) == "Clip"))
             {
                 // The whole transition lands on frames, so its length stays when its halves round.
                 let before = rate.frames(into.before_us.max(0));
@@ -676,11 +677,7 @@ pub fn write(timeline: &ImportedTimeline) -> Result<Written> {
             audio.push(track(&t.name, "Audio", !t.muted, json!({}), sound));
         }
     }
-    let size = Kept {
-        width: timeline.size.map(|(w, _)| w),
-        height: timeline.size.map(|(_, h)| h),
-        ..Kept::default()
-    };
+    let size = Kept { width: timeline.size.map(|(w, _)| w), height: timeline.size.map(|(_, h)| h), ..Kept::default() };
     let root = json!({
         "OTIO_SCHEMA": "Timeline.1",
         "metadata": keep(size),
@@ -962,7 +959,11 @@ mod tests {
             t.tracks[0].clips.iter().map(|c| (c.start_us, c.duration_us, c.source_in_us, c.speed)).collect();
         assert_eq!(
             main,
-            [(0, 2_000_000, 10_000_000, 1.0), (2_000_000, 1_000_000, 20_000_000, 2.0), (3_000_000, 1_000_000, 30_000_000, 0.0)]
+            [
+                (0, 2_000_000, 10_000_000, 1.0),
+                (2_000_000, 1_000_000, 20_000_000, 2.0),
+                (3_000_000, 1_000_000, 30_000_000, 0.0)
+            ]
         );
         let dissolve = t.tracks[0].clips[1].transition_in.as_ref().map(|t| (t.kind, t.before_us + t.after_us));
         assert_eq!(dissolve, Some((TransitionKind::Dissolve, 500_000)));
@@ -982,11 +983,11 @@ mod tests {
         let written = write(&timeline).unwrap();
         let root: Value = serde_json::from_str(&written.text).unwrap();
         let tracks = root["tracks"]["children"].as_array().unwrap();
-        let on: Vec<_> = tracks.iter().map(|t| (t["kind"].as_str().unwrap(), t["enabled"].as_bool().unwrap())).collect();
+        let on: Vec<_> =
+            tracks.iter().map(|t| (t["kind"].as_str().unwrap(), t["enabled"].as_bool().unwrap())).collect();
         assert_eq!(on, [("Video", true), ("Video", false), ("Audio", false), ("Audio", true)]);
         let read = read(written.text.as_bytes(), Path::new("/")).unwrap().timeline;
         let flags: Vec<_> = read.tracks.iter().map(|t| (t.hidden, t.muted)).collect();
         assert_eq!(flags, [(false, true), (true, false), (false, true), (false, false)]);
     }
-
 }

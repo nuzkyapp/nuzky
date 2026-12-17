@@ -300,13 +300,15 @@ fn media(clip: &MediaClip, track: TrackKind, assets: &Assets, project: &Project,
             timeline::TransitionKind::WhipRight => TransitionKind::WhipRight,
             timeline::TransitionKind::Glitch => TransitionKind::Glitch,
             // Nuzky's own transitions come back by their name.
-            timeline::TransitionKind::Other => match serde_json::from_value(serde_json::Value::String(t.name.clone())) {
-                Ok(kind) => kind,
-                Err(_) => {
-                    left.add(format!("Transition: {}", if t.name.is_empty() { "without a name" } else { &t.name }));
-                    return None;
+            timeline::TransitionKind::Other => {
+                match serde_json::from_value(serde_json::Value::String(t.name.clone())) {
+                    Ok(kind) => kind,
+                    Err(_) => {
+                        left.add(format!("Transition: {}", if t.name.is_empty() { "without a name" } else { &t.name }));
+                        return None;
+                    }
                 }
-            },
+            }
         };
         Some(Transition { kind, duration_us: (t.before_us + t.after_us).clamp(0, MAX_TRANSITION_US) })
     });

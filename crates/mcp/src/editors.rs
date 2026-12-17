@@ -28,32 +28,33 @@ pub fn plan(project: &Project, folder: &Path, format: Format, path: &Path, speec
     Ok(prepare(project, folder, format, path, speech, false)?.0)
 }
 
-/// Writes the project as `format` to `path`, which must end in its extension, and its captions beside it. A file
-/// already there is replaced only with `replace_existing`; otherwise OUTPUT_EXISTS names them all.
+/// Writes the project as `format` to `path`, which must end in its extension, and its captions beside it. The file is
+/// replaced only with `replace_timeline` and the captions files only with `replace_captions`, as the user agrees to
+/// each; otherwise OUTPUT_EXISTS names the files that are there.
 pub fn export(
     project: &Project,
     folder: &Path,
     format: Format,
     path: &Path,
     speech: Option<&str>,
-    replace_existing: bool,
+    replace_timeline: bool,
+    replace_captions: bool,
 ) -> Result<Exported> {
     let (exported, text, captions) = prepare(project, folder, format, path, speech, true)?;
-    if !replace_existing {
-        let existing: Vec<String> = std::iter::once(path)
-            .chain(captions.iter().map(|(p, _)| p.as_path()))
-            .filter(|p| p.symlink_metadata().is_ok())
-            .map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
-            .collect();
-        match existing.len() {
-            0 => {}
-            1 => anyhow::bail!("OUTPUT_EXISTS: {} already exists", existing[0]),
-            _ => anyhow::bail!("OUTPUT_EXISTS: {} already exist", existing.join(" and ")),
-        }
+    let asked = (!replace_timeline).then_some(path).into_iter();
+    let existing: Vec<String> = asked
+        .chain(captions.iter().map(|(p, _)| p.as_path()).filter(|_| !replace_captions))
+        .filter(|p| p.symlink_metadata().is_ok())
+        .map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
+        .collect();
+    match existing.len() {
+        0 => {}
+        1 => anyhow::bail!("OUTPUT_EXISTS: {} already exists", existing[0]),
+        _ => anyhow::bail!("OUTPUT_EXISTS: {} already exist", existing.join(" and ")),
     }
-    nuzky_engine::export::write_text(&text, path, replace_existing)
+    nuzky_engine::export::write_text(&text, path, replace_timeline)
         .with_context(|| format!("Cannot write {}", path.display()))?;
-    nuzky_engine::subtitles::write(&captions, replace_existing)?;
+    nuzky_engine::subtitles::write(&captions, replace_captions)?;
     Ok(exported)
 }
 
@@ -86,11 +87,8 @@ fn prepare(
     rest.extend(written.unwritten);
     rest.sort();
     left_out.extend(rest);
-    let exported = Exported {
-        path: path.to_path_buf(),
-        captions: captions.iter().map(|(p, _)| p.clone()).collect(),
-        left_out,
-    };
+    let exported =
+        Exported { path: path.to_path_buf(), captions: captions.iter().map(|(p, _)| p.clone()).collect(), left_out };
     Ok((exported, written.text, captions))
 }
 
@@ -231,13 +229,19 @@ fn neutral(project: &Project, folder: &Path, format: Format, probe: bool, left: 
             let path = resolve(folder, &asset.path);
             let speed = if freeze { 0.0 } else { f64::from(*speed) };
             let transition_in = (index == 0).then_some(clip.transition_in).flatten().map(|t| {
-                let name = serde_json::to_value(t.kind).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
+                let name =
+                    serde_json::to_value(t.kind).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
                 let kind = match t.kind {
                     nuzky_engine::model::TransitionKind::Dissolve => timeline::TransitionKind::Dissolve,
                     nuzky_engine::model::TransitionKind::FadeBlack => timeline::TransitionKind::FadeBlack,
                     _ => timeline::TransitionKind::Other,
                 };
-                timeline::Transition { name, kind, before_us: t.duration_us / 2, after_us: t.duration_us - t.duration_us / 2 }
+                timeline::Transition {
+                    name,
+                    kind,
+                    before_us: t.duration_us / 2,
+                    after_us: t.duration_us - t.duration_us / 2,
+                }
             });
             clips.push(MediaClip {
                 name: asset.name.clone(),
