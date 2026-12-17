@@ -106,7 +106,7 @@ def launcher_actions(r):
     r.check('"zoom" lists Suggest zooms in Tools first, then Zoom the timeline in and out with their keys',
             rows and 'Suggest zooms' in rows[0]['text'] and (r.s.run(GROUPS) or [None])[0] == 'Tools'
             and any('Zoom the timeline in' in row['text'] and row['text'].endswith('+') for row in rows)
-            and any('Zoom the timeline out' in row['text'] and row['text'].endswith('-') for row in rows), rows)
+            and any('Zoom the timeline out' in row['text'] and row['text'].endswith('−') for row in rows), rows)
     r.check('and the zoom animations and transitions under their own sections, Add before Timeline',
             {'Selected clip', 'Add'} <= set(groups := r.s.run(GROUPS) or []) and groups.index('Add') < groups.index('Timeline'), r.s.run(GROUPS))
     for _ in range(len(rows)):
@@ -221,7 +221,8 @@ def launcher_actions(r):
     r.check("and Ctrl+O, the launcher's key there, opens it", wait(lambda: r.s.run(OPEN), 5))
     search(r, 'split')
     rows = r.s.run(ROWS)
-    r.check("Split's row names Premiere's key, Ctrl+K", rows and rows[0]['text'].endswith('CtrlK'), rows)
+    split = next((row['text'] for row in rows or [] if row['text'].startswith('Split at the playhead')), '')
+    r.check("Split's row names Premiere's key, Ctrl+K", split.rstrip('↵').endswith(('⌘ K', 'Ctrl K')), rows)
     time.sleep(0.3)
     r.shot('premiere')
     if resize(r, 1024, 640):

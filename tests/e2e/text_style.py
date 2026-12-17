@@ -118,7 +118,7 @@ def look(r, name):
             r.shot(f'{name}-{part}{suffix}')
 
 
-SHADOW_VIEW = f"{MORE}.closest('section').querySelector('input[aria-label=\"Shadow angle value\"]').scrollIntoView({{block: 'end'}})"
+SHADOW_VIEW = f"document.querySelector('{SECTION}').querySelector('input[aria-label=\"Shadow angle value\"]').scrollIntoView({{block: 'end'}})"
 TEXTS = """return window.__nuzky.store.getState().snap.project.tracks.flatMap((t) => t.clips)
   .filter((c) => c.content.type === 'text').map((c) => ({id: c.id, shadow: c.content.style.shadow ?? null}));"""
 PLACE = """window.__nuzky.store.getState().edit((p) => {
@@ -198,7 +198,7 @@ def text_style(r):
     r.check('Space turns the shadow on as CapCut starts one: black at 90 %, Blur 15 %, Distance 5, -45°',
             wait(lambda: same(shadow(r), SHADOW_ON), 5), shadow(r))
     r.check('its rows read Opacity, Blur, Distance and Angle, and screen readers hear Shadow before each',
-            r.s.run(f"""const s = {MORE}.closest('section');
+            r.s.run(f"""const s = document.querySelector('{SECTION}');
                 return ['Opacity', 'Blur', 'Distance', 'Angle'].every((l, i) => [...s.querySelectorAll('span')].some((e) => e.textContent === l)
                   && s.querySelector(`input[type=range][aria-label="Shadow ${{l.toLowerCase()}}"]`))"""))
     r.s.run(QUICK)
@@ -263,7 +263,7 @@ def text_style(r):
         run = bridge.call('begin_run', {'label': 'Restyle captions'})
         r.check('the UI knows an agent is editing', wait(lambda: r.state()['aiRun'], 10))
         locked = r.s.run(f"""const b = {CASE}.querySelector('button');
-            const s = {MORE}.closest('section');
+            const s = document.querySelector('{SECTION}');
             const box = [...s.querySelectorAll('label')].find((l) => l.textContent.trim() === 'Shadow');
             return {{caseLocked: b.getAttribute('aria-disabled') === 'true' || b.disabled, why: b.title,
                      shadowLocked: box.querySelector('input').disabled,

@@ -76,7 +76,7 @@ def tools(r):
     press('Tab')
     first = r.s.run(FOCUSED)
     press('Tab')
-    second = r.s.run(FOCUSED)
+    second = wait(lambda: (f := r.s.run(FOCUSED))['tool'] != first['tool'] and f, 3) or r.s.run(FOCUSED)
     r.check('Tab from the rail item reaches Clean up speech, then Captions', (first['tool'], second['tool']) == ('cleanup', 'captions'), [first, second])
     r.shot('tools-new')
 
