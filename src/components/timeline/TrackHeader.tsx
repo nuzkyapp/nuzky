@@ -86,7 +86,7 @@ export const TrackHeader = memo(function TrackHeader({ track, width, locked }: {
           <span className="min-w-0 truncate text-[13px] font-medium text-fg/95 transition-colors duration-[120ms] ease-out group-hover/tile:text-fg">{name}</span>
         </button>
       )}
-      <span className={`flex shrink-0 items-center gap-1 ${main ? "flex-col" : ""}`}>
+      <span className={`flex shrink-0 items-center ${main ? "flex-col gap-1" : "gap-0.5"}`}>
         {hide}
         {mute}
       </span>
