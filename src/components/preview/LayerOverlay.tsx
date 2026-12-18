@@ -4,7 +4,7 @@ import { followPointer } from "../../lib/drag";
 import { NO_CROP } from "../../lib/presets";
 import { LIMITS } from "../../lib/limits";
 import { isLine } from "../../lib/shapes";
-import { editClip, findClip, isCaptionTrack, placeCaptions, setClipTransform, transformAtPlayhead, transformEdit, useAiLocked, useEditor } from "../../lib/store";
+import { editClip, findClip, isCaptionTrack, lockedClips, placeCaptions, setClipTransform, transformAtPlayhead, transformEdit, useAiLocked, useEditor } from "../../lib/store";
 import type { Crop, LayerBounds, Mask, Project, ShapeKind, Transform } from "../../lib/types";
 import { withEdge } from "../inspector/ShapeSection";
 import { useStyleUi } from "../inspector/TextSection";
@@ -277,6 +277,11 @@ export function LayerOverlay({ width, height, bleed }: { width: number; height: 
   // The box hides while playing, so the playhead only matters once paused.
   const timeUs = useEditor((s) => (s.playing ? null : s.timeUs));
   const [bounds, setBounds] = useState<LayerBounds[]>([]);
+  const project = () => useEditor.getState().snap!.project;
+  const free = (all: LayerBounds[]) => {
+    const fixed = lockedClips(project());
+    return fixed.size ? all.filter((b) => !fixed.has(b.clipId)) : all;
+  };
   // Re-rendered with the clip's content, so only the boolean is watched.
   const media = useEditor((s) => (selection.length === 1 ? findClip(s.snap!.project, selection[0])?.clip.content.type === "media" : false));
 
@@ -285,19 +290,18 @@ export function LayerOverlay({ width, height, bleed }: { width: number; height: 
     let alive = true;
     api
       .layerBounds(timeUs)
-      .then((b) => alive && setBounds(b))
+      .then((b) => alive && setBounds(free(b)))
       .catch(() => alive && setBounds([]));
     return () => {
       alive = false;
     };
   }, [timeUs, revision]);
 
-  const project = () => useEditor.getState().snap!.project;
   const source: LayerSource = {
     canvas,
     bounds,
-    current: () => api.layerBounds(useEditor.getState().timeUs),
-    settled: (last) => last.then(() => api.layerBounds(useEditor.getState().timeUs)),
+    current: () => api.layerBounds(useEditor.getState().timeUs).then(free),
+    settled: (last) => last.then(() => api.layerBounds(useEditor.getState().timeUs)).then(free),
     onBounds: setBounds,
     selected: selection.length === 1 ? selection[0] : null,
     isOnlySelected: (id) => {

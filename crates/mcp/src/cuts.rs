@@ -128,6 +128,7 @@ mod tests {
                 muted: false,
                 hidden,
                 keep_in_place: false,
+                locked: false,
                 clips: vec![Clip::new(format!("{track}-clip"), 3_000_000, 2_000_000, content)],
                 translation: None,
             });

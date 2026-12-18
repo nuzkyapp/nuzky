@@ -175,6 +175,7 @@ fn an_adjustment_layer_grades_every_clip_below_it_and_nothing_above_it_or_after_
             muted: false,
             hidden: false,
             keep_in_place: false,
+            locked: false,
             clips: vec![title(0, LENGTH_US)],
             translation: None,
         });

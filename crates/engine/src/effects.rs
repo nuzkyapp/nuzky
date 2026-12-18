@@ -311,6 +311,7 @@ mod tests {
             muted: false,
             hidden: false,
             keep_in_place: false,
+            locked: false,
             clips: vec![clip(), b],
             translation: None,
         };

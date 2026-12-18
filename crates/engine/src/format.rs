@@ -29,8 +29,8 @@ pub struct Migration {
 pub const MIGRATIONS: &[Migration] = &[];
 
 /// Formats that only add what files of the format before leave out, so those files read as they are: 2 adds unlinked
-/// tracks (`Project::unlinked`), 3 layer copies (`Clip::layer`).
-const ADDS_ONLY: &[u32] = &[2, 3];
+/// tracks (`Project::unlinked`), 3 layer copies (`Clip::layer`), 4 locked tracks (`Track::locked`).
+const ADDS_ONLY: &[u32] = &[2, 3, 4];
 
 /// The formats from `version` on that a step brings a file up from.
 fn steps(version: u32) -> impl Iterator<Item = u32> {
@@ -276,6 +276,26 @@ mod tests {
         assert_eq!((opened.version, opened.project.unlinked), (2, true));
         assert!(!opened.migrated() && !opened.newer());
         project.apply(crate::edit::EditCmd::LinkTracks { linked: true }).unwrap();
+        assert_eq!(serde_json::to_value(Saved::new(&project)).unwrap(), today());
+    }
+
+    #[test]
+    fn locked_tracks_save_in_format_4_and_a_file_without_the_lock_opens_unlocked() {
+        let mut project = read(OLD.as_bytes()).unwrap().project;
+        assert!(project.tracks.iter().all(|t| !t.locked));
+        let lock = |on: bool| crate::edit::EditCmd::UpdateTrack {
+            track_id: "t".into(),
+            muted: None,
+            hidden: None,
+            keep_in_place: None,
+            locked: Some(on),
+        };
+        project.apply(lock(true)).unwrap();
+        let saved = serde_json::to_value(Saved::new(&project)).unwrap();
+        assert_eq!((saved["version"].clone(), saved["tracks"][1]["locked"].clone()), (4.into(), true.into()));
+        let opened = read(&serde_json::to_vec(&saved).unwrap()).unwrap();
+        assert!(opened.project.tracks[1].locked && !opened.migrated() && !opened.newer());
+        project.apply(lock(false)).unwrap();
         assert_eq!(serde_json::to_value(Saved::new(&project)).unwrap(), today());
     }
 

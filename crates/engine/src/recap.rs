@@ -1068,6 +1068,7 @@ impl Sound {
             muted: false,
             hidden: false,
             keep_in_place: true,
+            locked: false,
             clips,
             translation: None,
         };

@@ -289,7 +289,7 @@ export function useTimelineGestures({
           target = { below: above };
         } else if (hit) {
           const t = project.tracks.find((tr) => tr.id === hit[0]);
-          if (t && t.kind === kind && t.id !== d.trackId && !(d.block && t.id === MAIN_TRACK)) target = t.id;
+          if (t && t.kind === kind && t.id !== d.trackId && !t.locked && !(d.block && t.id === MAIN_TRACK)) target = t.id;
         } else if (rects.length > 0) {
           const top = Math.min(...rects.map(([, r]) => r.top));
           const bottom = Math.max(...rects.map(([, r]) => r.bottom));
@@ -385,6 +385,7 @@ export function useTimelineGestures({
   const startClipDrag = useCallback(
     (e: PointerEvent, clip: Clip, track: Track, atCut?: "trimL" | "trimR") => {
       const { project } = live.current;
+      if (track.locked) return boxSelect.current(e);
       if (e.button !== 0 || !project) return;
       e.stopPropagation();
       stopDrag.current?.();
@@ -605,6 +606,9 @@ export function useTimelineGestures({
     },
     [scroller, lanesAt, playheadAt],
   );
+
+  const boxSelect = useRef(startBoxSelect);
+  boxSelect.current = startBoxSelect;
 
   return { drag, box, startClipDrag, startScrub, startBoxSelect };
 }

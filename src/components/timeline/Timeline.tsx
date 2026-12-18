@@ -543,7 +543,7 @@ export function Timeline({ height }: { height: number }) {
       const end = Math.min(r.width / 4, REPLACE_END);
       const found = findClip(project, el.dataset.clipId!);
       const c = found?.clip.content;
-      if (!found || c?.type !== "media" || c.speed === 0 || x < r.left + end || x > r.right - end) return null;
+      if (!found || found.track.locked || c?.type !== "media" || c.speed === 0 || x < r.left + end || x > r.right - end) return null;
       const fits = found.track.kind === "video" ? media.kind !== "audio" : found.track.kind === "audio" && media.kind !== "image" && media.hasAudio !== false;
       // The engine's tolerance: one frame of the clip's source.
       const short = media.kind !== "image" && media.durationUs !== undefined && media.durationUs + minUs * c.speed < found.clip.durationUs * c.speed;
@@ -704,6 +704,7 @@ export function Timeline({ height }: { height: number }) {
 
   const openMenu = useCallback((e: React.MouseEvent, clip: Clip) => {
     e.preventDefault();
+    if (findClip(useEditor.getState().snap!.project, clip.id)?.track.locked) return;
     if (!useEditor.getState().selection.includes(clip.id)) useEditor.getState().select([clip.id]);
     setMenu({ clipId: clip.id, x: e.clientX, y: e.clientY });
   }, []);
@@ -825,6 +826,7 @@ export function Timeline({ height }: { height: number }) {
     if ((e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey)) && !e.ctrlKey && !e.altKey) {
       e.preventDefault();
       e.stopPropagation();
+      if (track.locked) return;
       if (!useEditor.getState().selection.includes(clip.id)) select([clip.id]);
       const r = (e.target as HTMLElement).getBoundingClientRect();
       setMenu({ clipId: clip.id, x: r.left + 8, y: r.bottom - 4 });
@@ -1209,7 +1211,7 @@ export function Timeline({ height }: { height: number }) {
                           height={h}
                           visible={visible}
                           selected={!peekShown && selection.includes(clip.id)}
-                          locked={locked || !!peekShown}
+                          locked={locked || !!peekShown || !!track.locked}
                           mark={described?.marks.get(clip.id) ?? pluginMarks?.get(clip.id)}
                           agentMark={recent?.ids.has(clip.id) ? recent.color : undefined}
                           replacing={clip.id === replacing?.clipId ? (replacing.short ? "short" : "replace") : undefined}

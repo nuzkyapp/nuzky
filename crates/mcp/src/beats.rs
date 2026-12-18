@@ -367,6 +367,7 @@ pub fn plan(project: &Project, beats: &Beats, options: &Options) -> Result<Plan>
             muted: None,
             hidden: None,
             keep_in_place: Some(true),
+            locked: None,
         });
     }
     edits.push(EditCmd::ReplaceMainClips { clips });

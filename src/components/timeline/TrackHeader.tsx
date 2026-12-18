@@ -1,5 +1,5 @@
 import { memo, useMemo, type ReactNode } from "react";
-import { AudioLines, Captions, Eye, EyeOff, Image as ImageIcon, Layers2, Music2, Shapes, SlidersHorizontal, Type, Volume2, VolumeX } from "lucide-react";
+import { AudioLines, Captions, Eye, EyeOff, Image as ImageIcon, Layers2, Lock, LockOpen, Music2, Shapes, SlidersHorizontal, Type, Volume2, VolumeX } from "lucide-react";
 import { languageName } from "../../lib/speech";
 import { AI_EDITING, MAIN_TRACK, isCaptionTrack, useEditor } from "../../lib/store";
 import { CoverTile } from "../cover/CoverTile";
@@ -24,7 +24,7 @@ function TrackToggle({ off, label, onIcon, offIcon, onClick, locked }: { off: bo
 }
 
 /**
- * Kind icon, name, and the hide and mute toggles of a track, pinned left while the lanes scroll.
+ * Kind icon, name, and the lock, hide and mute toggles of a track, pinned left while the lanes scroll.
  * It fills its whole row, gap included, and sits above the playhead (z 45), so the header column
  * stays unbroken and nothing scrolled under it shows through.
  */
@@ -65,31 +65,54 @@ export const TrackHeader = memo(function TrackHeader({ track, width, locked }: {
       locked={locked}
     />
   );
+  const padlock = (
+    <TrackToggle
+      off={!!track.locked}
+      label={track.locked ? `Unlock ${name}` : `Lock ${name}`}
+      onIcon={<LockOpen size={14} />}
+      offIcon={<Lock size={14} />}
+      onClick={() => edit({ type: "updateTrack", trackId: track.id, locked: !track.locked })}
+      locked={locked}
+    />
+  );
+  const selectAll = track.locked ? `Select all on ${name}: unlock the track first` : `Select all on ${name}`;
   return (
-    <div className="sticky left-0 z-[47] flex shrink-0 items-center gap-1.5 bg-well pr-[7px] pl-[9px]" style={{ width }}>
+    <div className="sticky left-0 z-[47] flex shrink-0 items-center gap-1 bg-well pr-[7px] pl-[9px]" style={{ width }}>
       {main ? (
         <span className="flex min-w-0 flex-1 items-center gap-1.5">
           <CoverTile />
-          <span className="min-w-0 truncate text-[13px] font-medium text-fg/95">{track.name || "Video"}</span>
+          <span className="flex min-w-0 flex-1 flex-col gap-1">
+            <span className="min-w-0 truncate text-[13px] font-medium text-fg/95">{track.name || "Video"}</span>
+            <span className="-ml-[3px] flex gap-0.5">
+              {padlock}
+              {hide}
+              {mute}
+            </span>
+          </span>
         </span>
       ) : (
-        <button
-          type="button"
-          data-track-tile={track.id}
-          data-kind={kind}
-          aria-label={`Select all on ${name}`}
-          title={`Select all on ${name}`}
-          onClick={() => select(track.clips.map((c) => c.id))}
-          className="group/tile flex min-w-0 flex-1 items-center gap-1.5 self-stretch text-left"
-        >
-          <KindIcon size={16} className="shrink-0 text-fg/75 transition-colors duration-[120ms] ease-out group-hover/tile:text-fg" />
-          <span className="min-w-0 truncate text-[13px] font-medium text-fg/95 transition-colors duration-[120ms] ease-out group-hover/tile:text-fg">{name}</span>
-        </button>
+        <>
+          <button
+            type="button"
+            data-track-tile={track.id}
+            data-kind={kind}
+            aria-label={selectAll}
+            title={selectAll}
+            onClick={() => select(track.clips.map((c) => c.id))}
+            className="group/tile flex min-w-0 flex-1 items-center gap-1.5 self-stretch text-left"
+          >
+            <KindIcon size={16} className="shrink-0 text-fg/75 transition-colors duration-[120ms] ease-out group-hover/tile:text-fg" />
+            <span className="min-w-0 truncate text-[13px] font-medium text-fg/95 transition-colors duration-[120ms] ease-out group-hover/tile:text-fg">{name}</span>
+          </button>
+          <span className="flex shrink-0 items-center gap-0.5">
+            {padlock}
+            <span className={`flex ${hide && mute ? "flex-col" : ""}`}>
+              {hide}
+              {mute}
+            </span>
+          </span>
+        </>
       )}
-      <span className={`flex shrink-0 items-center ${main ? "flex-col gap-1" : "gap-0.5"}`}>
-        {hide}
-        {mute}
-      </span>
     </div>
   );
 });

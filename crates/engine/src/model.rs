@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 /// The newest project format this Nuzky reads and writes. A project's file says the oldest format that holds it
 /// (`Project::format`), so Nuzky 0.1.15, which reads format 1 only, still opens every project that needs nothing newer.
-pub const PROJECT_VERSION: u32 = 3;
+pub const PROJECT_VERSION: u32 = 4;
 pub const SAMPLE_RATE: u32 = 48_000;
 pub const CHANNELS: usize = 2;
 
@@ -481,6 +481,8 @@ pub struct Track {
     /// made for audio files, off for everything else, including sound detached from a video.
     #[serde(default)]
     pub keep_in_place: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub locked: bool,
     pub clips: Vec<Clip>,
     /// A captions track holding the speech captions translated into this language, an ISO 639-1 code such as
     /// "en". Its captions have no spoken words, so nothing made from the transcript writes into it. `None` on the
@@ -1687,6 +1689,7 @@ impl Project {
                 muted: false,
                 hidden: false,
                 keep_in_place: false,
+                locked: false,
                 clips: Vec::new(),
                 translation: None,
             }],
@@ -1700,10 +1703,12 @@ impl Project {
         }
     }
 
-    /// The oldest format that holds the project: 3 while a clip is a layer copy, else 2 once its tracks are
-    /// unlinked, else 1.
+    /// The oldest format that holds the project: 4 while a track is locked, else 3 while a clip is a layer copy, else 2
+    /// once its tracks are unlinked, else 1.
     pub fn format(&self) -> u32 {
-        if self.tracks.iter().any(|t| t.clips.iter().any(|c| c.layer)) {
+        if self.tracks.iter().any(|t| t.locked) {
+            4
+        } else if self.tracks.iter().any(|t| t.clips.iter().any(|c| c.layer)) {
             3
         } else if self.unlinked {
             2
