@@ -634,31 +634,58 @@ pub(crate) fn held_cuts(project: &Project, derived: &Derived) -> Vec<(CutView, V
         })
         .collect();
     held.sort_by_key(|(view, ..)| view.at_us);
-    // Cuts made one after another lie at one place. In one file the one said first starts earlier in it.
+    // Cuts made one after another lie at one place; each comes after every cut that was said before it.
     let mut from = 0;
     while from < held.len() {
         let to = from + held[from..].iter().take_while(|(view, ..)| view.at_us == held[from].0.at_us).count();
-        let starts: Vec<Option<(&str, f64)>> = held[from..to].iter().map(|(.., cut)| said_from(project, cut)).collect();
-        let file = starts[0].map(|(asset, _)| asset);
-        if to - from > 1 && file.is_some() && starts.iter().all(|s| s.map(|(asset, _)| asset) == file) {
-            let moment = |cut: &SpeechCut| said_from(project, cut).map_or(0.0, |(_, at)| at);
-            held[from..to].sort_by(|a, b| moment(a.2).total_cmp(&moment(b.2)));
+        let mut run: Vec<_> = held.drain(from..to).collect();
+        let mut ordered = Vec::with_capacity(run.len());
+        while !run.is_empty() {
+            let next = (0..run.len())
+                .find(|&k| !run.iter().enumerate().any(|(o, other)| o != k && said_before(project, other.2, run[k].2)))
+                .unwrap_or(0);
+            ordered.push(run.remove(next));
         }
+        held.splice(from..from, ordered);
         from = to;
     }
     held.into_iter().map(|(view, said, _)| (view, said)).collect()
 }
 
-/// The file and the moment in it where what `cut` took starts: its first heard media piece.
-fn said_from<'a>(project: &Project, cut: &'a SpeechCut) -> Option<(&'a str, f64)> {
-    cut.tracks
+/// Whether what cut `x` took was said before what cut `y` took, both lying at one place: in one file it starts earlier;
+/// across files, `y` was cut right after where `x` ends, or `x` right before where `y` starts.
+fn said_before(project: &Project, x: &SpeechCut, y: &SpeechCut) -> bool {
+    const SAME_MOMENT_US: f64 = 1_000.0;
+    let (px, py) = (heard_pieces(project, x), heard_pieces(project, y));
+    let near = |a: f64, b: i64| (a - b as f64).abs() <= SAME_MOMENT_US;
+    match (px.first(), py.first()) {
+        (Some(a), Some(b)) if a.0 == b.0 => a.1 < b.1,
+        _ => {
+            y.before
+                .as_ref()
+                .is_some_and(|e| px.iter().any(|(asset, _, end)| *asset == e.asset_id && near(*end, e.source_us)))
+                || x.after.as_ref().is_some_and(|e| {
+                    py.iter().any(|(asset, start, _)| *asset == e.asset_id && near(*start, e.source_us))
+                })
+        }
+    }
+}
+
+/// The heard media pieces `cut` took, in timeline order: the file and where each starts and ends in it.
+fn heard_pieces<'a>(project: &Project, cut: &'a SpeechCut) -> Vec<(&'a str, f64, f64)> {
+    let mut pieces: Vec<(i64, &str, f64, f64)> = cut
+        .tracks
         .iter()
         .flat_map(|taken| taken.track.clips.iter().filter(|clip| is_heard(project, &taken.track, clip)))
-        .min_by_key(|clip| clip.start_us)
-        .and_then(|clip| match &clip.content {
-            ClipContent::Media { asset_id, .. } => Retime::of(clip).map(|map| (asset_id.as_str(), map.source_at(0.0))),
+        .filter_map(|clip| match &clip.content {
+            ClipContent::Media { asset_id, .. } => Retime::of(clip).map(|map| {
+                (clip.start_us, asset_id.as_str(), map.source_at(0.0), map.source_at(clip.duration_us as f64))
+            }),
             _ => None,
         })
+        .collect();
+    pieces.sort_by_key(|p| p.0);
+    pieces.into_iter().map(|(_, asset, start, end)| (asset, start, end)).collect()
 }
 
 /// What the retake analysis says each word is when deleted: an earlier attempt, a filler word, or neither.
@@ -716,8 +743,10 @@ pub fn word_key(project: &Project, words: &[TimelineWord]) -> String {
     for word in words {
         (&word.asset_id, word.source_start_us, word.start_us, word.end_us, &word.text).hash(&mut hash);
     }
+    // What a cut is, not its id: planning a cut and making it give the same.
+    let edge = |e: &Option<nuzky_engine::model::CutEdge>| e.as_ref().map(|e| (e.asset_id.clone(), e.source_us));
     for cut in &project.speech_cuts {
-        cut.id.hash(&mut hash);
+        (cut.kind, cut.duration_us, edge(&cut.before), edge(&cut.after)).hash(&mut hash);
     }
     format!("{}:{:016x}", nuzky_engine::speech::speech_layout_key(project), hash.finish())
 }
