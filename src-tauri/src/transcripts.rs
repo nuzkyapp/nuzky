@@ -11,6 +11,7 @@ use nuzky_engine::{
     model::{CutKind, MAX_CORRECTION_CHARS},
 };
 use nuzky_mcp::cut_level::CutLevel;
+use nuzky_mcp::takes::{self, TakeGroup};
 use nuzky_mcp::transcript::{self, CutView, Derived, Hesitation, Pause, SpedPause, Tightness};
 use nuzky_session::{Expect, host::Host, transcripts::TranscriptStore};
 use serde::{Deserialize, Serialize};
@@ -56,6 +57,8 @@ pub struct TranscriptView {
     fillers: usize,
     /// What cuts made from the transcript took out, where they lie now, in timeline order.
     cuts: Vec<CutView>,
+    /// Sentences said more than once, with every take, the cut ones too, and the one Remove retakes and pauses keeps.
+    takes: Vec<TakeGroup>,
     /// The slider's step the pauses and the cuts below are for, and how tight it cuts; a cut sends the step back.
     level: u8,
     tightness: Tightness,
@@ -139,6 +142,7 @@ fn view_at(host: &Host, tightness: Tightness, speed: PauseSpeed) -> Result<Trans
         sped: transcript::sped_pauses(&project, &derived),
         hesitations,
         cuts: transcript::cut_views(&project, &derived),
+        takes: takes::takes(&project, &derived),
         level: 0,
         tightness,
         pause_speed: speed,
@@ -170,6 +174,29 @@ pub(crate) fn retake_ranges(
     ensure!(derived.untranscribed.is_empty(), "TRANSCRIPT_MISSING: transcribe every heard clip first");
     let delete = nuzky_analysis::retakes(&derived.words, &derived.languages).suggested_delete;
     transcript::tight_ranges(project, derived, Some(delete.as_slice()), tightness, true, hesitations)
+}
+
+/// Keeps take `take` of group `group` and cuts the others at `tightness`, as one user edit; while pauses are sped up
+/// (`speed`) instead of cut, the pauses that come back stay for Remove pauses. Returns the clips to select, where the
+/// take starts and how much came back and went.
+fn choose(
+    host: &Host,
+    key: &str,
+    group: usize,
+    take: usize,
+    tightness: Tightness,
+    speed: PauseSpeed,
+) -> Result<(Vec<String>, i64, i64, i64)> {
+    let state = host.session.state()?;
+    let derived = transcript::derive(&state.project, &host.transcripts)?;
+    transcript::check_key(&state.project, &derived, key)?;
+    let choice = takes::choose(&state.project, &derived, &host.cache_dir, group, take, tightness, speed.is_none())?;
+    let edited = host.session.edit(
+        choice.edits,
+        None,
+        Expect { revision: None, speech_layout_key: Some(state.speech_layout_key) },
+    )?;
+    Ok((edited.outcome.select, choice.start_us, choice.restored_us, choice.removed_us))
 }
 
 const NOTHING: &str = "Nothing to cut";
@@ -334,10 +361,11 @@ fn explain(error: anyhow::Error) -> String {
         Some("INVALID_CORRECTION") => {
             format!("A word must be one line of 1 to {MAX_CORRECTION_CHARS} characters.")
         }
-        Some("SPEECH_CHANGED" | "INVALID_HESITATION" | "WORD_MISMATCH") => {
+        Some("SPEECH_CHANGED" | "INVALID_HESITATION" | "WORD_MISMATCH" | "INVALID_TAKE") => {
             "The transcript changed in the meantime. Check the words and try again.".into()
         }
         Some("TRANSCRIPT_MISSING") => "Transcribe the remaining clips first.".into(),
+        Some("TAKE_KEPT") => "This take stays already.".into(),
         Some("OVERLAPPING_SPEECH" | "UNSAFE_CUT") => {
             "These words overlap other speech, so they cannot be cut on their own.".into()
         }
@@ -516,6 +544,40 @@ pub fn cut_level() -> CmdResult<CutLevel> {
 #[tauri::command]
 pub fn set_cut_level(level: u8) -> CmdResult<CutLevel> {
     nuzky_mcp::cut_level::set(level).map_err(crate::err)
+}
+
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TakeChosen {
+    snapshot: Snapshot,
+    /// Where the chosen take starts now.
+    start_us: i64,
+    /// How long what came back and what went are.
+    restored_us: i64,
+    removed_us: i64,
+}
+
+#[tauri::command]
+pub async fn choose_take(
+    app: AppHandle,
+    key: String,
+    group: usize,
+    take: usize,
+    level: u8,
+    speed: PauseSpeed,
+    expected_epoch: Option<String>,
+) -> CmdResult<TakeChosen> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let current = crate::lock_session(&state.session, expected_epoch.as_deref())?;
+        let tightness = transcript::cut_level(level).map_err(explain)?;
+        let (select, start_us, restored_us, removed_us) =
+            choose(&current.host, &key, group, take, tightness, speed).map_err(explain)?;
+        Ok(TakeChosen { snapshot: current.snapshot(select)?, start_us, restored_us, removed_us })
+    })
+    .await
+    .map_err(crate::err)?
 }
 
 #[derive(Deserialize)]

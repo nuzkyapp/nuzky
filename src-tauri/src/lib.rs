@@ -1686,6 +1686,7 @@ pub fn run() {
             transcripts::cut_words,
             transcripts::remove_pauses,
             transcripts::remove_retakes,
+            transcripts::choose_take,
             transcripts::cut_level,
             transcripts::set_cut_level,
             clicks::recorded_clicks,

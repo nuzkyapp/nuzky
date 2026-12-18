@@ -1,0 +1,447 @@
+//! Takes: the attempts at a sentence the speaker said more than once, as the recording has them, so the ones transcript
+//! cuts took are among them, and choosing which one stays. Choosing brings back the cuts holding the chosen take and
+//! cuts the other takes, as one edit, so one Undo takes it back.
+
+use std::collections::HashSet;
+use std::path::Path;
+
+use anyhow::{Context, Result, bail, ensure};
+use nuzky_engine::{
+    Project,
+    edit::{EditCmd, TimeRange},
+    model::CutKind,
+    speech::{TimelineWord, map_words},
+};
+use serde::Serialize;
+
+use crate::transcript::{self, CutView, Derived, Tightness};
+
+/// Where the words of a take are now: live on the timeline, numbered as the transcript numbers them, or in a
+/// transcript cut, by its place among the words that cut took (`CutView::words`). Both inclusive.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(rename = "TakePart"))]
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", tag = "type")]
+pub enum Part {
+    Live {
+        from: usize,
+        to: usize,
+    },
+    #[serde(rename_all = "camelCase")]
+    Cut {
+        cut_id: String,
+        from: usize,
+        to: usize,
+    },
+}
+
+/// One attempt at a sentence said more than once.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Take {
+    pub text: String,
+    /// Where it starts on the timeline now; for words a cut took, where that cut lies.
+    pub at_us: i64,
+    /// How long it was said, from its first word to its last.
+    pub said_us: i64,
+    pub parts: Vec<Part>,
+    /// No other take goes on past where it stops.
+    pub complete: bool,
+    pub fillers: usize,
+    pub stutters: usize,
+    pub pauses: usize,
+}
+
+/// The takes of one sentence, in the order they were said.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TakeGroup {
+    pub takes: Vec<Take>,
+    /// The take Remove retakes and pauses keeps, and why in a few words (`nuzky_analysis::best`).
+    pub best: usize,
+    pub why: String,
+    /// The take that stays: the only one on the timeline, while transcript cuts took all the others.
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub kept: Option<usize>,
+}
+
+/// Where a word of the recording is now.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Origin {
+    Live(usize),
+    /// The cut, by its place among the held cuts, and the word among those it took.
+    Cut(usize, usize),
+}
+
+/// The recording's words as they were before its transcript cuts, each with where it is now: the live words, and the
+/// words of every cut that can come back where it lies, every later word moved by the length of the cuts before it.
+struct Recording {
+    words: Vec<TimelineWord>,
+    origins: Vec<Origin>,
+    cuts: Vec<CutView>,
+}
+
+fn recording(project: &Project, derived: &Derived) -> Recording {
+    let held = transcript::held_cuts(project, derived);
+    // How far each cut, and each word after where it lies, moves once the cuts before it are back.
+    let mut before = Vec::with_capacity(held.len());
+    let mut moved = 0;
+    for (view, _) in &held {
+        before.push(moved);
+        moved += view.duration_us;
+    }
+    let shift = |t: i64| {
+        held.iter()
+            .zip(&before)
+            .take_while(|((v, _), _)| v.at_us <= t)
+            .last()
+            .map_or(0, |((v, _), m)| m + v.duration_us)
+    };
+    let mut words: Vec<(TimelineWord, Origin)> = derived
+        .words
+        .iter()
+        .enumerate()
+        .map(|(i, w)| {
+            let by = shift(w.start_us);
+            (TimelineWord { start_us: w.start_us + by, end_us: w.end_us + by, ..w.clone() }, Origin::Live(i))
+        })
+        .collect();
+    for (c, ((view, said), moved)) in held.iter().zip(&before).enumerate() {
+        let at = view.at_us + moved;
+        for (k, w) in said.iter().enumerate() {
+            let word = TimelineWord {
+                start_us: at + w.start_us,
+                end_us: at + w.end_us,
+                text: w.text.clone(),
+                probability: w.probability,
+                clip_id: w.clip_id.clone(),
+                asset_id: w.asset_id.clone(),
+                source_start_us: w.source_start_us,
+            };
+            words.push((word, Origin::Cut(c, k)));
+        }
+    }
+    // Stable, so the words of a cut keep the order they were said in.
+    words.sort_by_key(|(w, _)| w.start_us);
+    let (words, origins) = words.into_iter().unzip();
+    Recording { words, origins, cuts: held.into_iter().map(|(view, _)| view).collect() }
+}
+
+/// The parts of the recording's words `from..=to`, grouped by where they are now.
+fn parts(recording: &Recording, from: usize, to: usize) -> Vec<Part> {
+    let mut parts: Vec<Part> = Vec::new();
+    for &origin in &recording.origins[from..=to] {
+        match (parts.last_mut(), origin) {
+            (Some(Part::Live { to, .. }), Origin::Live(i)) if *to + 1 == i => *to = i,
+            (Some(Part::Cut { cut_id, to, .. }), Origin::Cut(c, k))
+                if *cut_id == recording.cuts[c].id && *to + 1 == k =>
+            {
+                *to = k
+            }
+            (_, Origin::Live(i)) => parts.push(Part::Live { from: i, to: i }),
+            (_, Origin::Cut(c, k)) => parts.push(Part::Cut { cut_id: recording.cuts[c].id.clone(), from: k, to: k }),
+        }
+    }
+    parts
+}
+
+fn groups(recording: &Recording, derived: &Derived) -> Vec<(TakeGroup, Vec<[usize; 2]>)> {
+    nuzky_analysis::retakes(&recording.words, &derived.languages)
+        .groups
+        .into_iter()
+        .map(|group| {
+            let takes: Vec<Take> = group
+                .sentences
+                .iter()
+                .map(|a| {
+                    let parts = parts(recording, a.from, a.to);
+                    let at_us = match &parts[0] {
+                        Part::Live { from, .. } => derived.words[*from].start_us,
+                        Part::Cut { cut_id, .. } => {
+                            recording.cuts.iter().find(|c| c.id == *cut_id).map_or(0, |c| c.at_us)
+                        }
+                    };
+                    Take {
+                        text: a.text.clone(),
+                        at_us,
+                        said_us: a.end_us - a.start_us,
+                        parts,
+                        complete: a.complete,
+                        fillers: a.fillers,
+                        stutters: a.stutters,
+                        pauses: a.pauses,
+                    }
+                })
+                .collect();
+            let live = |t: &Take| t.parts.iter().any(|p| matches!(p, Part::Live { .. }));
+            let cut = |t: &Take| t.parts.iter().any(|p| matches!(p, Part::Cut { .. }));
+            let kept = takes
+                .iter()
+                .position(|t| !cut(t))
+                .filter(|&k| takes.iter().enumerate().all(|(j, t)| j == k || !live(t)));
+            let spans = group.sentences.iter().map(|a| [a.from, a.to]).collect();
+            (TakeGroup { takes, best: group.keep, why: group.why, kept }, spans)
+        })
+        .collect()
+}
+
+/// Every sentence said more than once, with its takes: the live ones and those transcript cuts took.
+pub fn takes(project: &Project, derived: &Derived) -> Vec<TakeGroup> {
+    groups(&recording(project, derived), derived).into_iter().map(|(group, _)| group).collect()
+}
+
+/// Choosing take `take` of group `group`.
+pub struct Choice {
+    /// Bringing back the cuts that hold the take, then cutting the other takes: one undo step.
+    pub edits: Vec<EditCmd>,
+    pub restored_us: i64,
+    pub removed_us: i64,
+    /// Where the chosen take starts once chosen.
+    pub start_us: i64,
+    pub preview: Project,
+}
+
+/// Keeps take `take` of group `group` and cuts the others at `tightness`, as Remove retakes and pauses would have with
+/// that take chosen. What comes back with the take, such as another take or a filler word the same cut took, is cut
+/// again with the kind it had; the hesitations that come back are cut and, with `shorten_pauses`, the pauses shortened.
+pub fn choose(
+    project: &Project,
+    derived: &Derived,
+    cache_dir: &Path,
+    group: usize,
+    take: usize,
+    tightness: Tightness,
+    shorten_pauses: bool,
+) -> Result<Choice> {
+    let before = recording(project, derived);
+    let found = groups(&before, derived);
+    let (chosen, spans) = found.get(group).context("INVALID_TAKE: no such group of takes")?;
+    let &[from, to] = spans.get(take).context("INVALID_TAKE: no such take")?;
+    let restore: Vec<usize> = {
+        let mut cuts: Vec<usize> = before.origins[from..=to]
+            .iter()
+            .filter_map(|o| match o {
+                Origin::Cut(c, _) => Some(*c),
+                Origin::Live(_) => None,
+            })
+            .collect();
+        cuts.dedup();
+        cuts
+    };
+    ensure!(chosen.kept != Some(take), "TAKE_KEPT: this take is the one that stays already");
+    let mut restored = project.clone();
+    if !restore.is_empty() {
+        let ids = restore.iter().map(|&c| before.cuts[c].id.clone()).collect();
+        let outcome = restored.apply(EditCmd::RestoreSpeechCuts { ids })?;
+        ensure!(
+            outcome.skipped.is_empty(),
+            "The video around this take was cut away or moved, so it cannot come back. Use Undo instead."
+        );
+    }
+    let derived_after = Derived {
+        words: map_words(&restored, &derived.sources),
+        sources: derived.sources.clone(),
+        untranscribed: derived.untranscribed.clone(),
+        originals: derived.originals.clone(),
+        languages: derived.languages.clone(),
+    };
+    let after = recording(&restored, &derived_after);
+    let identity = |w: &TimelineWord| (w.asset_id.clone(), w.source_start_us, w.text.clone());
+    ensure!(
+        before.words.iter().map(identity).eq(after.words.iter().map(identity)),
+        "SPEECH_CHANGED: the takes read differently once the cut came back; check the transcript and try again"
+    );
+    let live = |v: usize| match after.origins[v] {
+        Origin::Live(i) => Some(i),
+        Origin::Cut(..) => None,
+    };
+    // The other takes go as retakes; what came back with the chosen take goes again as what its cut was.
+    let mut kinds: Vec<Option<CutKind>> = vec![None; derived_after.words.len()];
+    for &[a, b] in spans.iter().enumerate().filter(|&(k, _)| k != take).map(|(_, span)| span) {
+        for i in (a..=b).filter_map(live) {
+            kinds[i] = Some(CutKind::Retake);
+        }
+    }
+    let mut back: Vec<usize> = Vec::new();
+    for (v, origin) in before.origins.iter().enumerate() {
+        if let (Origin::Cut(c, _), Some(i)) = (origin, live(v))
+            && restore.contains(c)
+        {
+            back.push(i);
+            if !(from..=to).contains(&v) && kinds[i].is_none() {
+                kinds[i] = Some(before.cuts[*c].kind);
+            }
+        }
+    }
+    let delete = runs(kinds.iter().enumerate().filter(|(_, k)| k.is_some()).map(|(i, _)| i));
+    // Between the words around what came back, its silence was cut too.
+    let words = &derived_after.words;
+    let regions: Vec<TimeRange> = runs(back.iter().copied())
+        .into_iter()
+        .map(|[a, b]| TimeRange {
+            start_us: a.checked_sub(1).map_or(0, |p| words[p].end_us),
+            end_us: words.get(b + 1).map_or(i64::MAX, |n| n.start_us),
+        })
+        .collect();
+    let inside = |r: &TimeRange| regions.iter().any(|g| g.start_us <= r.start_us && r.end_us <= g.end_us);
+    let hesitations: Vec<_> = transcript::hesitations(&restored, &derived_after, cache_dir)
+        .into_iter()
+        .filter(|h| inside(&TimeRange { start_us: h.start_us, end_us: h.end_us }))
+        .collect();
+    let gone: Vec<TimeRange> =
+        delete.iter().map(|&[a, b]| TimeRange { start_us: words[a].start_us, end_us: words[b].end_us }).collect();
+    let ranges: Vec<TimeRange> =
+        transcript::tight_ranges(&restored, &derived_after, Some(&delete), tightness, shorten_pauses, &hesitations)?
+            .into_iter()
+            .filter(|r| inside(r) || gone.iter().any(|g| r.start_us < g.end_us && g.start_us < r.end_us))
+            .collect();
+    let restored_us = restore.iter().map(|&c| before.cuts[c].duration_us).sum();
+    let mut edits: Vec<EditCmd> = Vec::new();
+    if !restore.is_empty() {
+        edits.push(EditCmd::RestoreSpeechCuts { ids: restore.iter().map(|&c| before.cuts[c].id.clone()).collect() });
+    }
+    let first = live(from).context("SPEECH_CHANGED: the chosen take is not on the timeline once its cuts came back")?;
+    if ranges.is_empty() {
+        if edits.is_empty() {
+            bail!("TAKE_KEPT: the other takes are cut already");
+        }
+        let start_us = words[first].start_us;
+        return Ok(Choice { edits, restored_us, removed_us: 0, start_us, preview: restored });
+    }
+    let cuts = transcript::cut_kinds(&derived_after, ranges, &hesitations, &kinds);
+    let plan = transcript::plan_speech_cut(&restored, &derived_after, cuts)?;
+    let new = |id: &str| !restored.speech_cuts.iter().any(|old| old.id == id);
+    let removed_us = plan.preview.speech_cuts.iter().filter(|c| new(&c.id)).map(|c| c.duration_us).sum();
+    let gone_before = kinds[..first].iter().filter(|k| k.is_some()).count();
+    let start_us = plan
+        .words
+        .get(first - gone_before)
+        .filter(|w| identity(w) == identity(&words[first]))
+        .or_else(|| plan.words.iter().find(|w| identity(w) == identity(&words[first])))
+        .map_or(plan.ranges[0].start_us, |w| w.start_us);
+    edits.push(plan.edit);
+    Ok(Choice { edits, restored_us, removed_us, start_us, preview: plan.preview })
+}
+
+/// Inclusive runs of consecutive numbers, in order.
+fn runs(numbers: impl Iterator<Item = usize>) -> Vec<[usize; 2]> {
+    let mut sorted: Vec<usize> = numbers.collect::<HashSet<_>>().into_iter().collect();
+    sorted.sort_unstable();
+    let mut out: Vec<[usize; 2]> = Vec::new();
+    for n in sorted {
+        match out.last_mut() {
+            Some(run) if run[1] + 1 == n => run[1] = n,
+            _ => out.push([n, n]),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use nuzky_engine::model::{Asset, AssetKind};
+    use nuzky_engine::speech::Word;
+
+    use super::*;
+
+    /// A talk said as "Kamera musí stát." "Kamera musí stát pevně na stativu." "Celé to zabere deset minut.": words of
+    /// 0.3 s, 0.1 s apart, sentences 0.9 s apart.
+    fn talk() -> (Project, HashMap<String, Vec<Word>>) {
+        let mut project = Project::new("takes");
+        let asset = Asset {
+            id: "talk".into(),
+            name: "talk".into(),
+            path: std::env::temp_dir().join("takes-talk.mov").to_string_lossy().into(),
+            kind: AssetKind::Video,
+            duration_us: 12_000_000,
+            width: 1080,
+            height: 1920,
+            fps: 30.0,
+            has_audio: true,
+            rotation: 0,
+            mirror: false,
+            credit: None,
+            part: None,
+        };
+        project.apply(EditCmd::AddAssets { assets: vec![asset] }).unwrap();
+        project.apply(EditCmd::AddClip { asset_id: "talk".into(), start_us: None, track_id: None }).unwrap();
+        let mut words = Vec::new();
+        let mut t = 500_000;
+        for sentence in ["Kamera musí stát.", "Kamera musí stát pevně na stativu.", "Celé to zabere deset minut."]
+        {
+            for text in sentence.split(' ') {
+                words.push(Word { start_us: t, end_us: t + 300_000, text: text.into(), probability: 0.9 });
+                t += 400_000;
+            }
+            t += 800_000;
+        }
+        (project, HashMap::from([("talk".into(), words)]))
+    }
+
+    fn derive(project: &Project, sources: &HashMap<String, Vec<Word>>) -> Derived {
+        Derived::new(project, sources.clone(), Vec::new())
+    }
+
+    fn texts(derived: &Derived) -> String {
+        derived.words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ")
+    }
+
+    const NOWHERE: &str = "/nonexistent-takes-cache";
+
+    /// Both takes show, the cut one too; choosing the take cut short cuts the whole one, choosing the whole one again
+    /// brings it back and cuts the short one, each as one edit, and the take that stays cannot be chosen again.
+    #[test]
+    fn choosing_a_take_keeps_it_and_cuts_the_others_before_and_after_a_cut() {
+        let (project, sources) = talk();
+        let tightness = transcript::cut_level(3).unwrap();
+        let found = takes(&project, &derive(&project, &sources));
+        assert_eq!(found.len(), 1, "{found:#?}");
+        let group = &found[0];
+        assert_eq!((group.best, group.why.as_str(), group.kept), (1, "only whole take", None));
+        assert_eq!(group.takes[0].parts, [Part::Live { from: 0, to: 2 }]);
+        assert!(!group.takes[0].complete && group.takes[1].complete);
+
+        let choice = choose(&project, &derive(&project, &sources), Path::new(NOWHERE), 0, 0, tightness, true).unwrap();
+        assert!(matches!(choice.edits.as_slice(), [EditCmd::CutSpeech { .. }]), "nothing to bring back yet");
+        let mut short = project.clone();
+        for edit in choice.edits {
+            short.apply(edit).unwrap();
+        }
+        let derived = derive(&short, &sources);
+        assert_eq!(texts(&derived), "Kamera musí stát. Celé to zabere deset minut.");
+        assert_eq!(choice.start_us, derived.words[0].start_us);
+        let found = takes(&short, &derived);
+        assert_eq!(found[0].kept, Some(0), "{found:#?}");
+        assert!(matches!(&found[0].takes[1].parts[..], [Part::Cut { from: 0, to: 5, .. }]), "{found:#?}");
+        assert!(found[0].takes[1].at_us > derived.words[2].end_us);
+        assert_eq!(short.speech_cuts.iter().map(|c| c.kind).collect::<Vec<_>>(), [CutKind::Retake]);
+        let kept = choose(&short, &derived, Path::new(NOWHERE), 0, 0, tightness, true).err().unwrap();
+        assert!(format!("{kept:#}").starts_with("TAKE_KEPT"), "{kept:#}");
+
+        let choice = choose(&short, &derived, Path::new(NOWHERE), 0, 1, tightness, true).unwrap();
+        assert!(
+            matches!(choice.edits.as_slice(), [EditCmd::RestoreSpeechCuts { .. }, EditCmd::CutSpeech { .. }]),
+            "the whole take comes back and the short one goes, as one edit"
+        );
+        let mut whole = short.clone();
+        for edit in choice.edits {
+            whole.apply(edit).unwrap();
+        }
+        let derived = derive(&whole, &sources);
+        assert_eq!(texts(&derived), "Kamera musí stát pevně na stativu. Celé to zabere deset minut.");
+        assert_eq!(choice.start_us, derived.words[0].start_us);
+        assert_eq!(takes(&whole, &derived)[0].kept, Some(1));
+        // As long as the best take kept from the start: the pause that came back with it is shortened again.
+        let mut best = project.clone();
+        let first = choose(&project, &derive(&project, &sources), Path::new(NOWHERE), 0, 1, tightness, true).unwrap();
+        for edit in first.edits {
+            best.apply(edit).unwrap();
+        }
+        assert_eq!(whole.duration_us(), best.duration_us());
+        assert_eq!(choice.removed_us - choice.restored_us, short.duration_us() - whole.duration_us());
+    }
+}

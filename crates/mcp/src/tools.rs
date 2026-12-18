@@ -393,6 +393,7 @@ impl Backend {
             "find_broll" => self.find_broll(parse(arguments)?, state),
             "edit_transcript" => self.edit_transcript(parse(arguments)?, state),
             "correct_words" => self.correct_words(parse(arguments)?, state),
+            "choose_take" => self.choose_take(parse(arguments)?, state),
             "job" => {
                 let a: Job = parse(arguments)?;
                 if matches!(a.action, JobAction::Wait) {
@@ -1230,6 +1231,7 @@ impl Backend {
                 derived.untranscribed.join(", ")
             );
             let mut result = serde_json::to_value(nuzky_analysis::retakes(&derived.words, &derived.languages))?;
+            result["takes"] = takes_json(&crate::takes::takes(&state.project, &derived));
             result["time_basis"] = json!("timeline");
             result["transcript_key"] = json!(transcript::word_key(&state.project, &derived.words));
             return Ok(result);
@@ -2128,6 +2130,45 @@ impl Backend {
             response: from.note(response),
             edits,
         })
+    }
+
+    fn choose_take(&self, args: ChooseTake, state: &SessionState) -> Result<Value> {
+        owns_run(state, &args.run_id)?;
+        let request_id = args.request_id.clone().unwrap_or_else(new_id);
+        let key = (args.run_id.clone(), request_id.clone());
+        let arguments = json!({"choose_take": args});
+        let mut requests = self.transcript_requests.lock().unwrap();
+        requests.retain(|(run, _), _| run == &args.run_id);
+        // A retry after a failed save applies what was chosen then: the key no longer matches.
+        if let Some(prepared) = requests.get(&key) {
+            ensure!(
+                prepared.arguments == arguments,
+                "REQUEST_CONFLICT: request_id was used with different transcript arguments"
+            );
+            return self.apply_transcript_edit(&args.run_id, &request_id, prepared);
+        }
+        let project = self.media_project(&state.project);
+        let derived = transcript::derive(&project, &self.host.transcripts)?;
+        transcript::check_key(&state.project, &derived, &args.transcript_key)?;
+        let tightness = transcript::cut_level(crate::cut_level::current()?.level)?;
+        let choice =
+            crate::takes::choose(&project, &derived, &self.host.cache_dir, args.group, args.take, tightness, true)?;
+        nuzky_session::validate(&choice.preview)?;
+        let after = transcript::derive(&choice.preview, &self.host.transcripts)?;
+        let prepared = PreparedTranscriptEdit {
+            arguments,
+            expect: Expect {
+                revision: Some(state.stamp.revision),
+                speech_layout_key: Some(state.speech_layout_key.clone()),
+            },
+            response: json!({"restored_us": choice.restored_us, "removed_us": choice.removed_us,
+                "start_us": choice.start_us,
+                "duration_us": {"before": state.project.duration_us(), "after": choice.preview.duration_us()},
+                "transcript_key": transcript::word_key(&choice.preview, &after.words)}),
+            edits: choice.edits,
+        };
+        let prepared = requests.entry(key).or_insert(prepared);
+        self.apply_transcript_edit(&args.run_id, &request_id, prepared)
     }
 
     fn correct_words(&self, args: CorrectWords, state: &SessionState) -> Result<Value> {
@@ -3254,6 +3295,44 @@ fn with_warnings(mut value: Value, warnings: Vec<String>) -> Value {
         value["warnings"] = json!(warnings);
     }
     value
+}
+
+/// The takes of analyze retakes, as agents read them.
+fn takes_json(groups: &[crate::takes::TakeGroup]) -> Value {
+    use crate::takes::Part;
+    let takes = |group: &crate::takes::TakeGroup| -> Vec<Value> {
+        group
+            .takes
+            .iter()
+            .map(|t| {
+                let words: Vec<[usize; 2]> = t
+                    .parts
+                    .iter()
+                    .filter_map(|p| match p {
+                        Part::Live { from, to } => Some([*from, *to]),
+                        Part::Cut { .. } => None,
+                    })
+                    .collect();
+                let mut cut_ids: Vec<&str> = t
+                    .parts
+                    .iter()
+                    .filter_map(|p| match p {
+                        Part::Cut { cut_id, .. } => Some(cut_id.as_str()),
+                        Part::Live { .. } => None,
+                    })
+                    .collect();
+                cut_ids.dedup();
+                json!({"text": t.text, "at_us": t.at_us, "said_us": t.said_us, "words": words, "cut_ids": cut_ids,
+                    "complete": t.complete, "fillers": t.fillers, "stutters": t.stutters, "pauses": t.pauses})
+            })
+            .collect()
+    };
+    json!(
+        groups
+            .iter()
+            .map(|g| json!({"takes": takes(g), "best": g.best, "why": g.why, "kept": g.kept}))
+            .collect::<Vec<_>>()
+    )
 }
 
 fn parse<T: DeserializeOwned>(value: Value) -> Result<T> {

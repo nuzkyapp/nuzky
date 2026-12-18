@@ -106,7 +106,7 @@ export const guides: Guide[] = [
       },
       {
         title: "Remove retakes and pauses",
-        text: "One button keeps the last complete take, cuts filler words and hesitations, and shortens long pauses to the length you set.",
+        text: "One button keeps the best take of each sentence you said again, cuts filler words and hesitations, and shortens long pauses to the length you set.",
       },
       {
         title: "Delete what else should go",
@@ -118,7 +118,7 @@ export const guides: Guide[] = [
       },
     ],
     details: [
-      "Cuts the earlier attempts of a sentence you said again, and keeps the last complete one",
+      "Keeps the best take of a sentence you said again: whole, without stumbles, then the latest. One click keeps another",
       "Finds filler words in English and Czech, and hesitations like “eee” that the transcript didn't write, in any language",
       "Long pauses shrink to the length you set, 0.5 s by default",
       "Two sentences that differ in a number or a “not” both stay",

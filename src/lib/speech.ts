@@ -8,7 +8,7 @@ import { aiLocked, currentEpoch, enqueue, undoAction, useEditor, whenIdle } from
 import { CAPTION_STYLES } from "./presets";
 import { MAX_NAMES, MAX_NAME_CHARS, isSaved, loadNames, nameOf, rememberName, useNames } from "./names";
 import { formatDuration } from "./time";
-import type { Animation, Asset, CutKind, CutLevelSource, Project, SpeechSetup, TextStyle, TranscriptCut, TranscriptCutView, TranscriptView, WordsCorrected } from "./types";
+import type { Animation, Asset, CutKind, CutLevelSource, Project, SpeechSetup, TakeChosen, TextStyle, TranscriptCut, TranscriptCutView, TranscriptView, WordsCorrected } from "./types";
 
 /** Characters per caption when captions show 1–3 words, like reels. */
 export const SHORT_CAPTION_CHARS = 15;
@@ -201,8 +201,8 @@ const sameView = (a: TranscriptView, b: TranscriptView) =>
   a.key === b.key &&
   a.level === b.level &&
   a.pauseSpeed === b.pauseSpeed &&
-  JSON.stringify([a.pauses, a.sped, a.hesitations, a.untranscribed, a.cuts, a.roughCuts, a.roughPauses, a.roughCutUs]) ===
-    JSON.stringify([b.pauses, b.sped, b.hesitations, b.untranscribed, b.cuts, b.roughCuts, b.roughPauses, b.roughCutUs]);
+  JSON.stringify([a.pauses, a.sped, a.hesitations, a.untranscribed, a.cuts, a.takes, a.roughCuts, a.roughPauses, a.roughCutUs]) ===
+    JSON.stringify([b.pauses, b.sped, b.hesitations, b.untranscribed, b.cuts, b.takes, b.roughCuts, b.roughPauses, b.roughCutUs]);
 
 /** Moves of the slider so far and those still being saved: a step read before or during a move is older than it. */
 let moves = 0;
@@ -354,6 +354,25 @@ export const speedUpPauses = (view: TranscriptView, speed: number, count: number
 export const removeRetakes = (view: TranscriptView, told: (removedUs: number) => string) =>
   cut((epoch) => api.removeRetakes(view.key, view.level, view.pauseSpeed ?? null, epoch), told);
 
+/**
+ * Keeps take `take` of the view's take group `group` and cuts the other takes, as one undo step, offers Undo and moves
+ * the playhead to the take. Resolves to whether it changed anything.
+ */
+export async function chooseTake(view: TranscriptView, group: number, take: number): Promise<boolean> {
+  if (aiLocked()) return false;
+  const takes = view.takes[group]?.takes;
+  if (!takes?.[take]) return false;
+  const out: { done?: TakeChosen } = {};
+  await enqueue(async (epoch) => (out.done = await api.chooseTake(view.key, group, take, view.level, view.pauseSpeed ?? null, epoch)).snapshot);
+  if (!out.done) return false;
+  const others = takes.length - 1;
+  const gone = out.done.removedUs - out.done.restoredUs;
+  const change = gone >= 0 ? `${formatDuration(gone)} shorter` : `${formatDuration(-gone)} longer`;
+  useEditor.getState().toast({ kind: "info", text: `Kept take ${take + 1} of ${takes.length}, cut the other${others === 1 ? "" : "s"} (${change})`, action: undoAction(out.done.snapshot) });
+  useEditor.getState().seek(out.done.startUs);
+  return true;
+}
+
 /** What each kind of cut is called, one and several. */
 const CUT_NAMES: Record<CutKind, [string, string]> = {
   retake: ["retake", "retakes"],
@@ -447,17 +466,23 @@ export async function saveTranscript(timed: boolean) {
   }
 }
 
+/** Which take of which group of the view's takes a token is part of. */
+export type TakeRef = { g: number; k: number };
+
 export type Token =
   /** `original` is what recognition wrote, when the word was corrected. */
-  | { kind: "word"; i: number; startUs: number; endUs: number; text: string; original?: string }
+  | { kind: "word"; i: number; startUs: number; endUs: number; text: string; original?: string; take?: TakeRef }
   /** The part of a pause that removing it cuts; `i` is its place in the view's pauses. */
   | { kind: "pause"; i: number; startUs: number; endUs: number; gapUs: number }
   /** Voice between words that recognition did not write; `i` is the word before it. */
   | { kind: "hesitation"; i: number; startUs: number; endUs: number }
   /** A pause that plays `speed` times faster instead of being cut; `i` is its place in the view's sped pauses. */
   | { kind: "sped"; i: number; startUs: number; endUs: number; speed: number; wasUs: number }
-  /** What a cut took out, struck through where it lies now, taking no time on the timeline. */
-  | { kind: "cut"; i: number; startUs: number; endUs: number; cut: TranscriptCutView };
+  /**
+   * What a cut took out, struck through where it lies now, taking no time on the timeline. A cut holding words of a take
+   * is split where the take starts and ends, so each piece carries the words it shows in `cut.words`.
+   */
+  | { kind: "cut"; i: number; startUs: number; endUs: number; cut: TranscriptCutView; take?: TakeRef };
 
 const TOKEN_NAMES: Record<Token["kind"], string> = { word: "word", pause: "pause", hesitation: "hesitation", sped: "sped-up pause", cut: "cut" };
 
@@ -473,14 +498,42 @@ export function tokenCounts(tokens: Token[]): string {
 
 /** Words, pauses and hesitations in timeline order, with the cuts where they lie when `cuts`. */
 export function tokenize(view: TranscriptView, cuts = false): Token[] {
-  const words = view.words.map((w): Token => ({ kind: "word", i: w.i, startUs: w.startUs, endUs: w.endUs, text: w.text, original: w.original }));
+  const wordTake = new Map<number, TakeRef>();
+  const cutTakes = new Map<string, { from: number; to: number; take: TakeRef }[]>();
+  view.takes.forEach((group, g) =>
+    group.takes.forEach((take, k) =>
+      take.parts.forEach((p) => {
+        if (p.type === "live") for (let i = p.from; i <= p.to; i++) wordTake.set(i, { g, k });
+        else cutTakes.set(p.cutId, [...(cutTakes.get(p.cutId) ?? []), { from: p.from, to: p.to, take: { g, k } }]);
+      }),
+    ),
+  );
+  const words = view.words.map((w): Token => ({ kind: "word", i: w.i, startUs: w.startUs, endUs: w.endUs, text: w.text, original: w.original, take: wordTake.get(w.i) }));
   const pauses = view.pauses.map((p, i): Token => ({ kind: "pause", i, ...p }));
   const hesitations = view.hesitations.map((h): Token => ({ kind: "hesitation", i: h.afterWord, startUs: h.startUs, endUs: h.endUs }));
   const sped = view.sped.map((p, i): Token => ({ kind: "sped", i, ...p }));
-  const struck = cuts ? view.cuts.map((c, i): Token => ({ kind: "cut", i, startUs: c.atUs, endUs: c.atUs, cut: c })) : [];
-  // A cut comes before what starts where it lies, which played after it.
+  const piece = (c: TranscriptCutView, i: number, from: number, to: number, take?: TakeRef): Token => ({ kind: "cut", i, startUs: c.atUs, endUs: c.atUs, cut: { ...c, words: c.words.slice(from, to + 1) }, take });
+  const struck = cuts
+    ? view.cuts.flatMap((c, i): Token[] => {
+        const parts = (cutTakes.get(c.id) ?? []).sort((a, b) => a.from - b.from);
+        if (parts.length === 0) return [{ kind: "cut", i, startUs: c.atUs, endUs: c.atUs, cut: c }];
+        const out: Token[] = [];
+        let at = 0;
+        for (const p of parts) {
+          if (p.from > at) out.push(piece(c, i, at, p.from - 1));
+          out.push(piece(c, i, p.from, p.to, p.take));
+          at = p.to + 1;
+        }
+        if (at < c.words.length) out.push(piece(c, i, at, c.words.length - 1));
+        return out;
+      })
+    : [];
+  // A cut comes before what starts where it lies, which played after it; the pieces of one cut keep their order.
   return [...words, ...pauses, ...hesitations, ...sped, ...struck].sort((a, b) => a.startUs - b.startUs || Number(b.kind === "cut") - Number(a.kind === "cut"));
 }
+
+/** The cut tokens once each: the pieces of one cut are one cut to count and bring back. */
+export const distinctCuts = <T extends { cut: TranscriptCutView }>(tokens: T[]): T[] => tokens.filter((t, n) => tokens.findIndex((o) => o.cut.id === t.cut.id) === n);
 
 /**
  * Token index ranges [from, to) of paragraphs, split where speech pauses for a second or more, and after a sentence once a

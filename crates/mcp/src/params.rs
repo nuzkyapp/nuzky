@@ -494,6 +494,18 @@ pub struct EditTranscript {
 }
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct ChooseTake {
+    pub run_id: String,
+    /// Reuse this id with identical arguments to retry a failed save without choosing twice.
+    pub request_id: Option<String>,
+    pub transcript_key: String,
+    /// Index into analyze retakes' takes.
+    pub group: usize,
+    /// Index into that group's takes.
+    pub take: usize,
+}
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct CorrectWords {
     pub run_id: String,
     /// Reuse this id with identical arguments to retry a failed save without correcting twice.

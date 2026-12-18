@@ -11,7 +11,7 @@ use nuzky_engine::{
     audio::prepared_peaks,
     edit::{CaptionPreset, EditCmd, SpeechCutRange, TimeRange, TransformPatch, merge_ranges, stays_in_place},
     effects::source_time,
-    model::{Asset, Clip, ClipContent, CutKind, MAX_CORRECTION_CHARS, SpeechCut, Track, WordCorrection},
+    model::{Asset, Clip, ClipContent, CutEdge, CutKind, MAX_CORRECTION_CHARS, SpeechCut, Track, WordCorrection},
     retime::Retime,
     speech::{TimelineWord, Word, is_heard, map_words},
 };
@@ -572,38 +572,89 @@ pub struct CutView {
 
 /// The cuts that can come back, in timeline order; one whose surroundings were cut away or moved is left out.
 pub fn cut_views(project: &Project, derived: &Derived) -> Vec<CutView> {
+    held_cuts(project, derived).into_iter().map(|(view, _)| view).collect()
+}
+
+/// A word a transcript cut took, timed on the timeline from where the cut starts, as a played word would be.
+pub(crate) struct CutWord {
+    pub start_us: i64,
+    pub end_us: i64,
+    pub text: String,
+    pub probability: f32,
+    pub asset_id: String,
+    pub clip_id: String,
+    pub source_start_us: i64,
+}
+
+/// The cuts that can come back, in timeline order, each with the words it took in the order they were said, once each.
+pub(crate) fn held_cuts(project: &Project, derived: &Derived) -> Vec<(CutView, Vec<CutWord>)> {
     let places = project.speech_cut_places();
-    let mut views: Vec<CutView> = project
+    let mut held: Vec<(CutView, Vec<CutWord>, &SpeechCut)> = project
         .speech_cuts
         .iter()
         .zip(places)
         .filter_map(|(cut, at_us)| {
             let at_us = at_us?;
-            let mut said: Vec<(&str, i64, &str)> = Vec::new();
-            for (_, clip) in cut_clips(cut).filter(|(track, clip)| is_heard(project, track, clip)) {
-                let ClipContent::Media { asset_id, .. } = &clip.content else { continue };
-                let (Some(words), Some(map)) = (derived.sources.get(asset_id), Retime::of(clip)) else { continue };
-                let (a, b) = (map.source_at(0.0), map.source_at(clip.duration_us as f64));
-                let (from, to) = (a.min(b), a.max(b));
-                for word in words {
-                    let middle = (word.start_us + word.end_us) as f64 / 2.0;
-                    let seen = said.iter().any(|&(asset, start, _)| asset == asset_id && start == word.start_us);
-                    if from <= middle && middle < to && !seen {
-                        said.push((asset_id, word.start_us, word.text.trim()));
+            let mut said: Vec<CutWord> = Vec::new();
+            for taken in &cut.tracks {
+                for clip in taken.track.clips.iter().filter(|clip| is_heard(project, &taken.track, clip)) {
+                    let ClipContent::Media { asset_id, .. } = &clip.content else { continue };
+                    let (Some(words), Some(map)) = (derived.sources.get(asset_id), Retime::of(clip)) else { continue };
+                    let (a, b) = (map.source_at(0.0), map.source_at(clip.duration_us as f64));
+                    let (from, to) = (a.min(b), a.max(b));
+                    let place =
+                        |source: i64| clip.start_us - taken.lead_us + map.offset_of(source as f64).round() as i64;
+                    for word in words {
+                        let middle = (word.start_us + word.end_us) as f64 / 2.0;
+                        let seen = said.iter().any(|w| w.asset_id == *asset_id && w.source_start_us == word.start_us);
+                        if from <= middle && middle < to && !seen {
+                            let (start, end) = (place(word.start_us), place(word.end_us));
+                            said.push(CutWord {
+                                start_us: start.min(end),
+                                end_us: start.max(end),
+                                text: word.text.trim().to_owned(),
+                                probability: word.probability,
+                                asset_id: asset_id.clone(),
+                                clip_id: clip.id.clone(),
+                                source_start_us: word.start_us,
+                            });
+                        }
                     }
                 }
             }
-            Some(CutView {
+            said.sort_by_key(|w| w.start_us);
+            let view = CutView {
                 id: cut.id.clone(),
                 kind: cut.kind,
                 at_us,
                 duration_us: cut.duration_us,
-                words: said.into_iter().map(|(_, _, text)| text.to_owned()).collect(),
-            })
+                words: said.iter().map(|w| w.text.clone()).collect(),
+            };
+            Some((view, said, cut))
         })
         .collect();
-    views.sort_by_key(|v| v.at_us);
-    views
+    held.sort_by_key(|(view, ..)| view.at_us);
+    // Cuts made one after another lie at one place. In one file the one said first starts earlier in it, or, where it
+    // was cut after the other, from the same moment that the other was cut from, and ends earlier.
+    let mut from = 0;
+    while from < held.len() {
+        let to = from + held[from..].iter().take_while(|(view, ..)| view.at_us == held[from].0.at_us).count();
+        let file = edges(held[from].2).map(|(before, after)| (before.asset_id.clone(), after.asset_id.clone()));
+        let one_file = held[from..to].iter().all(|(.., cut)| {
+            edges(cut).map(|(before, after)| (before.asset_id.clone(), after.asset_id.clone())) == file
+        });
+        if to - from > 1 && file.is_some() && one_file {
+            held[from..to]
+                .sort_by_key(|(.., cut)| edges(cut).map(|(before, after)| (before.source_us, after.source_us)));
+        }
+        from = to;
+    }
+    held.into_iter().map(|(view, said, _)| (view, said)).collect()
+}
+
+/// What played right before and right after a cut when it was made.
+fn edges(cut: &SpeechCut) -> Option<(&CutEdge, &CutEdge)> {
+    cut.before.as_ref().zip(cut.after.as_ref())
 }
 
 /// What the retake analysis says each word is when deleted: an earlier attempt, a filler word, or neither.

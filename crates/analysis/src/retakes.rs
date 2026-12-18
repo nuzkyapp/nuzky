@@ -2,12 +2,13 @@
 //!
 //! A creator restarts sentences ("Dneska vám ukážu, jak natočit." "Dneska vám ukážu, jak natočit
 //! video za deset minut.") and fills them ("Jakoby, potom řešíte světlo.", "Kamera stojí, ehm,
-//! pevně."). This groups the attempts at one sentence, recommends keeping the last complete one and
-//! proposes deleting the others and the fillers. A sentence that says again the last clause of the
+//! pevně."). This groups the attempts at one sentence, recommends keeping the best one (`best`) and proposes deleting
+//! the others and the fillers. A sentence that says again the last clause of the
 //! one before it is only for review: words alone cannot tell a retake of that clause from a repetition
 //! the speaker meant. It only reads words: the same words always give the same result, with fixed
 //! thresholds and no ordering taken from maps or sets.
 
+use std::cmp::Reverse;
 use std::collections::HashMap;
 
 use nuzky_engine::speech::TimelineWord;
@@ -33,6 +34,8 @@ const TAIL_WORDS: usize = 4;
 const CONTENT_LETTERS: usize = 4;
 /// Two attempts share at least two words with this many letters: "Tak jo." is too little.
 const MIN_SHARED_LETTERS: usize = 6;
+/// Silence this long between two words of an attempt, where no comma or dash parts them, is a pause that breaks it up.
+const MID_PAUSE_US: i64 = 300_000;
 
 /// Hesitation sounds, Czech and English, without diacritics.
 const SOUNDS: &[&str] = &["ehm", "hm", "hmm", "hmmm", "eh", "ee", "eee", "em", "mmm", "um", "umm", "uh", "uhm", "erm"];
@@ -121,16 +124,82 @@ pub struct Attempt {
     pub text: String,
     /// No later attempt goes on past where this one stops, and no earlier one is clearly longer.
     pub complete: bool,
+    /// Filler words inside it, after its first word that is not one: those that open it go cleanly before it.
+    pub fillers: usize,
+    /// Words said twice in a row ("ukážu ukážu") or broken off ("nato-").
+    pub stutters: usize,
+    /// Silences of MID_PAUSE_US or more between its words where no comma or dash parts them.
+    pub pauses: usize,
+}
+
+impl Attempt {
+    fn new(words: &[TimelineWord], filler: &[bool], from: usize, to: usize, complete: bool) -> Self {
+        let first = (from..=to).find(|&k| !filler[k]).unwrap_or(to);
+        let tokens: Vec<String> = words[from..=to].iter().map(|w| token(&w.text)).collect();
+        let stutters = (from..=to)
+            .filter(|&k| !filler[k])
+            .filter(|&k| {
+                let said = &tokens[k - from];
+                let broken = words[k].text.trim_end().ends_with('-') && k < to;
+                broken || (k < to && said.chars().count() >= 2 && *said == tokens[k + 1 - from])
+            })
+            .count();
+        let pauses = (from..to)
+            .filter(|&k| !filler[k] && !filler[k + 1])
+            .filter(|&k| !words[k].text.trim_end().ends_with([',', ';', ':', '-', '–', '—', '…']))
+            .filter(|&k| words[k + 1].start_us - words[k].end_us >= MID_PAUSE_US)
+            .count();
+        Attempt {
+            from,
+            to,
+            start_us: words[from].start_us,
+            end_us: words[to].end_us,
+            text: text(words, from, to),
+            complete,
+            fillers: (first..=to).filter(|&k| filler[k]).count(),
+            stutters,
+            pauses,
+        }
+    }
+
+    /// Better is greater: whole, then fewer filler words and stutters, then fewer pauses, then later (`k`).
+    fn rank(&self, k: usize) -> (bool, Reverse<usize>, Reverse<usize>, usize) {
+        (self.complete, Reverse(self.fillers + self.stutters), Reverse(self.pauses), k)
+    }
 }
 
 /// Attempts at one sentence, in timeline order.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct RetakeGroup {
     pub sentences: Vec<Attempt>,
-    /// Index into `sentences` of the attempt to keep: the last complete one.
+    /// Index into `sentences` of the attempt to keep: the best one (`best`).
     pub keep: usize,
+    /// Why it is the best, in a few words: "only whole take", "no filler words or stutters", "fewest pauses
+    /// mid-sentence", "latest of equal takes"...
+    pub why: String,
     /// Inclusive word ranges of every other attempt.
     pub delete: Vec<[usize; 2]>,
+}
+
+/// The attempt to keep and why: the whole one with the fewest filler words and stutters, then the fewest pauses, then
+/// the latest, as a creator most often says a sentence again to say it better.
+pub fn best(attempts: &[Attempt]) -> (usize, String) {
+    let order = |k: &usize| attempts[*k].rank(*k);
+    let keep = (0..attempts.len()).max_by_key(order).unwrap_or(0);
+    let Some(next) = (0..attempts.len()).filter(|&k| k != keep).max_by_key(order) else {
+        return (keep, String::new());
+    };
+    let (a, b) = (&attempts[keep], &attempts[next]);
+    let why = if a.complete != b.complete {
+        "only whole take"
+    } else if a.fillers + a.stutters != b.fillers + b.stutters {
+        if a.fillers + a.stutters == 0 { "no filler words or stutters" } else { "fewest filler words and stutters" }
+    } else if a.pauses != b.pauses {
+        if a.pauses == 0 { "no pauses mid-sentence" } else { "fewest pauses mid-sentence" }
+    } else {
+        "latest of equal takes"
+    };
+    (keep, why.to_owned())
 }
 
 /// Filler words, never the meaningful rest of a sentence.
@@ -186,6 +255,12 @@ impl Sentence {
 pub fn retakes(words: &[TimelineWord], languages: &HashMap<String, String>) -> Retakes {
     let mut sentences = sentences(words, languages);
     let said = sentences.len();
+    let mut filler = vec![false; words.len()];
+    for s in &sentences {
+        for [from, to] in s.filler_to.map(|to| [s.from, to]).into_iter().chain(s.inner.iter().copied()) {
+            filler[from..=to].fill(true);
+        }
+    }
     let mut group_of: Vec<Option<usize>> = vec![None; said];
     let mut groups: Vec<Vec<usize>> = Vec::new();
     let mut pairs: Vec<(usize, usize, String)> = Vec::new();
@@ -236,11 +311,11 @@ pub fn retakes(words: &[TimelineWord], languages: &HashMap<String, String>) -> R
     let mut groups: Vec<RetakeGroup> = groups
         .iter()
         .map(|members| {
-            let sentences = attempts(members, &sentences, words);
-            let keep = sentences.iter().rposition(|a| a.complete).unwrap_or(sentences.len() - 1);
+            let sentences = attempts(members, &sentences, words, &filler);
+            let (keep, why) = best(&sentences);
             let delete =
                 sentences.iter().enumerate().filter(|(k, _)| *k != keep).map(|(_, a)| [a.from, a.to]).collect();
-            RetakeGroup { sentences, keep, delete }
+            RetakeGroup { sentences, keep, why, delete }
         })
         .collect();
     // Restarts inside a sentence, where recognition put no full stop between the attempts. A
@@ -248,14 +323,14 @@ pub fn retakes(words: &[TimelineWord], languages: &HashMap<String, String>) -> R
     let deleted: Vec<[usize; 2]> = groups.iter().flat_map(|g| g.delete.iter().copied()).collect();
     let mut reviews_within = Vec::new();
     for sentence in sentences[..said].iter().filter(|s| !deleted.contains(&[s.from, s.to])) {
-        let (found, review) = restarts_within(sentence, words);
+        let (found, review) = restarts_within(sentence, words, &filler);
         groups.extend(found);
         reviews_within.extend(review);
     }
     groups.sort_by_key(|g| g.sentences[0].from);
     let mut review: Vec<Review> = pairs
         .into_iter()
-        .map(|(p, s, reason)| Review { sentences: attempts(&[p, s], &sentences, words), reason })
+        .map(|(p, s, reason)| Review { sentences: attempts(&[p, s], &sentences, words, &filler), reason })
         .collect();
     review.extend(reviews_within);
     review.sort_by_key(|r| r.sentences[0].from);
@@ -344,7 +419,7 @@ fn trailing_off(words: &[TimelineWord]) -> Vec<[usize; 2]> {
 /// Restarts inside one sentence: the same opening of at least RESTART_WORDS words said again
 /// within RESTART_SPAN words, as in "Co mi třeba přijde je, co mi třeba přijde je, že…" Each such
 /// chain of attempts is a group that keeps the last one, which runs to the end of the sentence.
-fn restarts_within(sentence: &Sentence, words: &[TimelineWord]) -> (Vec<RetakeGroup>, Vec<Review>) {
+fn restarts_within(sentence: &Sentence, words: &[TimelineWord], filler: &[bool]) -> (Vec<RetakeGroup>, Vec<Review>) {
     let tokens = sentence.tokens();
     let n = tokens.len();
     let opens_alike = |i: usize, j: usize| {
@@ -355,14 +430,7 @@ fn restarts_within(sentence: &Sentence, words: &[TimelineWord]) -> (Vec<RetakeGr
         (i + RESTART_WORDS..=(i + RESTART_SPAN).min(n.saturating_sub(RESTART_WORDS))).find(|&j| opens_alike(i, j))
     };
     let word = |k: usize| sentence.words[k].0;
-    let attempt = |from: usize, to: usize, complete: bool| Attempt {
-        from,
-        to,
-        start_us: words[from].start_us,
-        end_us: words[to].end_us,
-        text: text(words, from, to),
-        complete,
-    };
+    let attempt = |from: usize, to: usize, complete: bool| Attempt::new(words, filler, from, to, complete);
     let (mut found, mut review) = (Vec::new(), Vec::new());
     let mut i = 0;
     while i + 2 * RESTART_WORDS <= n {
@@ -400,8 +468,9 @@ fn restarts_within(sentence: &Sentence, words: &[TimelineWord]) -> (Vec<RetakeGr
             let mut attempts: Vec<Attempt> =
                 (0..kept).map(|m| attempt(word(starts[m]), word(starts[m + 1]) - 1, false)).collect();
             attempts.push(attempt(word(starts[kept]), end, true));
-            let delete = attempts[..kept].iter().map(|a| [a.from, a.to]).collect();
-            found.push(RetakeGroup { keep: kept, sentences: attempts, delete });
+            let (keep, why) = best(&attempts);
+            let delete = attempts.iter().enumerate().filter(|(k, _)| *k != keep).map(|(_, a)| [a.from, a.to]).collect();
+            found.push(RetakeGroup { keep, why, sentences: attempts, delete });
         }
         i = starts[starts.len() - 2] + RESTART_WORDS;
     }
@@ -704,7 +773,7 @@ fn distance(a: &str, b: &str) -> usize {
     row[b.len()]
 }
 
-fn attempts(members: &[usize], sentences: &[Sentence], words: &[TimelineWord]) -> Vec<Attempt> {
+fn attempts(members: &[usize], sentences: &[Sentence], words: &[TimelineWord], filler: &[bool]) -> Vec<Attempt> {
     members
         .iter()
         .enumerate()
@@ -715,14 +784,7 @@ fn attempts(members: &[usize], sentences: &[Sentence], words: &[TimelineWord]) -
                 let found = prefix_match(&s.tokens(), &sentences[j].tokens());
                 l != k && found.accepted() && sentences[j].words.len() - found.end >= if l > k { 1 } else { 2 }
             });
-            Attempt {
-                from: s.from,
-                to: s.to,
-                start_us: words[s.from].start_us,
-                end_us: words[s.to].end_us,
-                text: text(words, s.from, s.to),
-                complete: !short,
-            }
+            Attempt::new(words, filler, s.from, s.to, !short)
         })
         .collect()
 }
@@ -864,6 +926,40 @@ mod tests {
         assert_eq!(found.groups.len(), 1);
         assert_eq!(texts(&found.groups[0]).iter().map(|t| t.1).collect::<Vec<_>>(), [true, true]);
         assert_eq!((found.groups[0].keep, &found.groups[0].delete), (1, &vec![[0, 5]]));
+    }
+
+    /// The best take stays, not the last: a whole one, then the one without stumbles, then without pauses
+    /// mid-sentence; between equal takes the latest.
+    #[test]
+    fn the_best_take_is_kept_and_says_why() {
+        let kept = |found: &Retakes| found.groups.iter().map(|g| (g.keep, g.why.clone())).collect::<Vec<_>>();
+        let clean = "Kamera musí stát pevně na stativu.";
+        let found = one(&[(clean, 900_000), ("Kamera musí stát stát pevně na stativu.", 900_000)]);
+        assert_eq!(kept(&found), [(0, "no filler words or stutters".to_owned())], "{found:#?}");
+        assert_eq!(found.groups[0].sentences.iter().map(|a| a.stutters).collect::<Vec<_>>(), [0, 1]);
+        assert_eq!(found.suggested_delete, [[6, 12]]);
+        let found = one(&[(clean, 900_000), ("Kamera musí, ehm, stát pevně na stativu.", 900_000)]);
+        assert_eq!(kept(&found), [(0, "no filler words or stutters".to_owned())], "{found:#?}");
+        assert_eq!(found.groups[0].sentences[1].fillers, 1);
+        // A filler that opens a take goes cleanly before it, so it does not count against the take.
+        let found = one(&[(clean, 900_000), ("Ehm, kamera musí stát pevně na stativu.", 900_000)]);
+        assert_eq!(kept(&found), [(1, "latest of equal takes".to_owned())], "{found:#?}");
+        // A whole take is better than a clean one that stops early.
+        let found = one(&[("Kamera musí stát.", 900_000), ("Kamera musí stát stát pevně na stativu.", 900_000)]);
+        assert_eq!(kept(&found), [(1, "only whole take".to_owned())], "{found:#?}");
+        // A pause mid-sentence breaks a take up; one after a comma does not.
+        let paused = |after: usize, text: &str| {
+            let mut words = timeline(&[&[(clean, 900_000), (text, 900_000)]]);
+            for w in &mut words[6 + after + 1..] {
+                w.start_us += 350_000;
+                w.end_us += 350_000;
+            }
+            retakes(&words, &HashMap::new())
+        };
+        let found = paused(2, clean);
+        assert_eq!(kept(&found), [(0, "no pauses mid-sentence".to_owned())], "{found:#?}");
+        assert_eq!(found.groups[0].sentences.iter().map(|a| a.pauses).collect::<Vec<_>>(), [0, 1]);
+        assert_eq!(kept(&paused(2, "Kamera musí stát, pevně na stativu.")), [(1, "latest of equal takes".to_owned())]);
     }
 
     #[test]

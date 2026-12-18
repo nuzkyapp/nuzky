@@ -79,6 +79,8 @@ pub(crate) const TOOLS: &[Rules] = &[
     // Only reads the stored words and the names of the project's silent videos.
     rules("find_broll", Always, false, true, false),
     rules("edit_transcript", When(|args| args["dry_run"] == true), true, false, false),
+    // Brings back the cuts holding the take and cuts the other takes.
+    rules("choose_take", Never, true, false, false),
     // Changes how words read, never what is heard; the recognised text stays in the project.
     rules("correct_words", Never, false, false, false),
     // Cancelling touches only the caller's own job, so a read-only client can stop what it started.
@@ -211,6 +213,7 @@ mod tests {
             set(&[
                 "apply_edits",
                 "edit_transcript",
+                "choose_take",
                 "end_run",
                 "undo_run",
                 "undo_to",
