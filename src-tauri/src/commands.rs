@@ -36,6 +36,7 @@ pub const COMMANDS: &[&str] = &[
     "caption_files",
     "caption_styles",
     "chapter_list",
+    "choose_take",
     "chatgpt_cancel_sign_in",
     "chatgpt_sign_in",
     "chatgpt_sign_out",

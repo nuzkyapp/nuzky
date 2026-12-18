@@ -155,6 +155,7 @@ fn generate() -> String {
     types.visit::<nuzky_mcp::cut_level::CutLevel>();
     types.visit::<nuzky_engine::chapters::ChapterList>();
     types.visit::<crate::transcripts::TranscriptCut>();
+    types.visit::<crate::transcripts::TakeChosen>();
     types.visit::<crate::transcripts::WordsCorrected>();
     types.visit::<crate::sample::SampleRun>();
     types.visit::<crate::tiles::TileRequest>();

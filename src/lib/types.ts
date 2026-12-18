@@ -2601,6 +2601,73 @@ export type SyncStatus = {
 };
 
 /**
+ * One attempt at a sentence said more than once.
+ */
+export type Take = {
+  text: string,
+  /**
+   * Where it starts on the timeline now; for words a cut took, where that cut lies.
+   */
+  atUs: number,
+  /**
+   * How long it was said, from its first word to its last.
+   */
+  saidUs: number,
+  parts: Array<TakePart>,
+  /**
+   * No other take goes on past where it stops.
+   */
+  complete: boolean,
+  fillers: number,
+  stutters: number,
+  pauses: number,
+};
+
+export type TakeChosen = {
+  snapshot: Snapshot,
+  /**
+   * Where the chosen take starts now.
+   */
+  startUs: number,
+  /**
+   * How long what came back and what went are.
+   */
+  restoredUs: number,
+  removedUs: number,
+};
+
+/**
+ * The takes of one sentence, in the order they were said.
+ */
+export type TakeGroup = {
+  takes: Array<Take>,
+  /**
+   * The take Remove retakes and pauses keeps, and why in a few words (`nuzky_analysis::best`).
+   */
+  best: number,
+  why: string,
+  /**
+   * The take that stays: the only one on the timeline, while transcript cuts took all the others.
+   */
+  kept?: number | null,
+};
+
+/**
+ * Where the words of a take are now: live on the timeline, numbered as the transcript numbers them, or in a
+ * transcript cut, by its place among the words that cut took (`CutView::words`). Both inclusive.
+ */
+export type TakePart = {
+  "type": "live",
+  from: number,
+  to: number,
+} | {
+  "type": "cut",
+  cutId: string,
+  from: number,
+  to: number,
+};
+
+/**
  * What Settings › Privacy and the question after an update show.
  */
 export type TelemetryStatus = {
@@ -3128,6 +3195,14 @@ export type TranscriptView = {
    * What cuts made from the transcript took out, where they lie now, in timeline order.
    */
   cuts: Array<TranscriptCutView>,
+  /**
+   * Sentences said more than once, with every take, the cut ones too, and the one Remove retakes and pauses keeps.
+   */
+  takes: Array<TakeGroup>,
+  /**
+   * Sent back with a choice of take, which is refused once the takes changed.
+   */
+  takesKey: string,
   /**
    * The slider's step the pauses and the cuts below are for, and how tight it cuts; a cut sends the step back.
    */

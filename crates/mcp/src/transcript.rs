@@ -572,38 +572,79 @@ pub struct CutView {
 
 /// The cuts that can come back, in timeline order; one whose surroundings were cut away or moved is left out.
 pub fn cut_views(project: &Project, derived: &Derived) -> Vec<CutView> {
+    held_cuts(project, derived).into_iter().map(|(view, _)| view).collect()
+}
+
+/// A word a transcript cut took, timed on the timeline from where the cut starts, as a played word would be.
+pub(crate) struct CutWord {
+    pub start_us: i64,
+    pub end_us: i64,
+    pub text: String,
+    pub probability: f32,
+    pub asset_id: String,
+    pub clip_id: String,
+    pub source_start_us: i64,
+}
+
+/// The cuts that can come back, in timeline order, each with the words it took in the order they were said, once each.
+pub(crate) fn held_cuts(project: &Project, derived: &Derived) -> Vec<(CutView, Vec<CutWord>)> {
     let places = project.speech_cut_places();
-    let mut views: Vec<CutView> = project
+    let mut held: Vec<(CutView, Vec<CutWord>)> = project
         .speech_cuts
         .iter()
         .zip(places)
         .filter_map(|(cut, at_us)| {
             let at_us = at_us?;
-            let mut said: Vec<(&str, i64, &str)> = Vec::new();
-            for (_, clip) in cut_clips(cut).filter(|(track, clip)| is_heard(project, track, clip)) {
-                let ClipContent::Media { asset_id, .. } = &clip.content else { continue };
-                let (Some(words), Some(map)) = (derived.sources.get(asset_id), Retime::of(clip)) else { continue };
-                let (a, b) = (map.source_at(0.0), map.source_at(clip.duration_us as f64));
-                let (from, to) = (a.min(b), a.max(b));
-                for word in words {
-                    let middle = (word.start_us + word.end_us) as f64 / 2.0;
-                    let seen = said.iter().any(|&(asset, start, _)| asset == asset_id && start == word.start_us);
-                    if from <= middle && middle < to && !seen {
-                        said.push((asset_id, word.start_us, word.text.trim()));
+            let mut said: Vec<CutWord> = Vec::new();
+            for taken in &cut.tracks {
+                for clip in taken.track.clips.iter().filter(|clip| is_heard(project, &taken.track, clip)) {
+                    let ClipContent::Media { asset_id, .. } = &clip.content else { continue };
+                    let (Some(words), Some(map)) = (derived.sources.get(asset_id), Retime::of(clip)) else { continue };
+                    let (a, b) = (map.source_at(0.0), map.source_at(clip.duration_us as f64));
+                    let (from, to) = (a.min(b), a.max(b));
+                    let place =
+                        |source: i64| clip.start_us - taken.lead_us + map.offset_of(source as f64).round() as i64;
+                    for word in words {
+                        let middle = (word.start_us + word.end_us) as f64 / 2.0;
+                        let seen = said.iter().any(|w| w.asset_id == *asset_id && w.source_start_us == word.start_us);
+                        if from <= middle && middle < to && !seen {
+                            let (start, end) = (place(word.start_us), place(word.end_us));
+                            said.push(CutWord {
+                                start_us: start.min(end),
+                                end_us: start.max(end),
+                                text: word.text.trim().to_owned(),
+                                probability: word.probability,
+                                asset_id: asset_id.clone(),
+                                clip_id: clip.id.clone(),
+                                source_start_us: word.start_us,
+                            });
+                        }
                     }
                 }
             }
-            Some(CutView {
+            said.sort_by_key(|w| w.start_us);
+            let view = CutView {
                 id: cut.id.clone(),
                 kind: cut.kind,
                 at_us,
                 duration_us: cut.duration_us,
-                words: said.into_iter().map(|(_, _, text)| text.to_owned()).collect(),
-            })
+                words: said.iter().map(|w| w.text.clone()).collect(),
+            };
+            Some((view, said))
         })
         .collect();
-    views.sort_by_key(|v| v.at_us);
-    views
+    held.sort_by_key(|(view, _)| view.at_us);
+    // Cuts made one after another lie at one place, in the order bringing them back together puts them.
+    let at = |k: usize| held.get(k).map(|(view, _)| view.at_us);
+    let shared: Vec<String> = (0..held.len())
+        .filter(|&k| k.checked_sub(1).and_then(at) == at(k) || at(k + 1) == at(k))
+        .map(|k| held[k].0.id.clone())
+        .collect();
+    if !shared.is_empty() {
+        let starts = project.restored_starts(&shared);
+        held.sort_by_key(|(view, _)| (view.at_us, starts.get(&view.id).copied().unwrap_or(i64::MAX)));
+    }
+    held
 }
 
 /// What the retake analysis says each word is when deleted: an earlier attempt, a filler word, or neither.

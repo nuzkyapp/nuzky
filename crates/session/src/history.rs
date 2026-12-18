@@ -246,6 +246,10 @@ pub(crate) fn label(cmds: &[EditCmd]) -> &'static str {
     if cmds.iter().any(|c| matches!(c, EditCmd::ReplaceMainClips { .. })) {
         return "Cut to beat";
     }
+    // Choosing a take brings back the cuts holding it and cuts the other takes.
+    if matches!(cmd, EditCmd::RestoreSpeechCuts { .. }) && cmds.iter().any(|c| matches!(c, EditCmd::CutSpeech { .. })) {
+        return "Choose take";
+    }
     // Selected main-track clips dragged together go in one at a time, and their transitions are set again after.
     if cmds.len() > 1 && matches!(cmd, EditCmd::MoveClip { .. }) {
         return "Move clips";

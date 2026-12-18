@@ -1,10 +1,11 @@
-import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent } from "react";
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode } from "react";
 import { Gauge, RotateCcw, Trash2, ZoomIn } from "lucide-react";
 import { keyAsText, keyLine, markKeyWords, onKey, type CaptionWordRef } from "../../lib/keywords";
 import { followPointer } from "../../lib/drag";
-import { MAX_WORD_CHARS, cutCount, cutLabel, paragraphs, restoreCuts, sentenceAt, tokenAt, tokenCounts, useWordPick, type Token } from "../../lib/speech";
+import { MAX_WORD_CHARS, cutCount, cutLabel, distinctCuts, paragraphs, restoreCuts, sentenceAt, tokenAt, tokenCounts, useWordPick, type Token } from "../../lib/speech";
 import { aiLocked, useEditor } from "../../lib/store";
 import { formatDuration, formatTime } from "../../lib/time";
+import type { TakeGroup } from "../../lib/types";
 import { Button, useLockReason } from "../ui";
 import { zoomLabel } from "./TranscriptZooms";
 
@@ -105,6 +106,74 @@ const speedText = (speed: number) => `${Number(speed.toFixed(1))}x`;
 /** Words, and cut passages of words, break lines between them; a chip never starts a line on its own. */
 const wraps = (t: Token) => t.kind === "word" || (t.kind === "cut" && t.cut.words.length > 0);
 
+/** Tokens `from..to`, inclusive. */
+type Run = { from: number; to: number };
+/** A sentence said more than once, one row per take the text shows: take `k` of group `g` and its tokens. */
+type TakeRows = { g: number; rows: (Run & { k: number })[] };
+/** What a paragraph shows, in order: text that flows, and sentences said more than once as rows of takes. */
+type Block = Run | TakeRows;
+
+const takeOf = (t: Token) => (t.kind === "word" || t.kind === "cut" ? t.take : undefined);
+
+/**
+ * The rows of every group of takes of which the text shows at least two: each take from its first token to the token
+ * before the next take, the last one to its own last token. A group whose takes interleave flows as text.
+ */
+function takeRows(tokens: Token[]): TakeRows[] {
+  const spans = new Map<number, Map<number, Run>>();
+  tokens.forEach((t, i) => {
+    const take = takeOf(t);
+    if (!take) return;
+    const group = spans.get(take.g) ?? spans.set(take.g, new Map()).get(take.g)!;
+    const span = group.get(take.k);
+    group.set(take.k, span ? { from: span.from, to: i } : { from: i, to: i });
+  });
+  const out: TakeRows[] = [];
+  for (const [g, takes] of spans) {
+    const rows = [...takes].map(([k, span]) => ({ k, ...span })).sort((a, b) => a.from - b.from);
+    if (rows.length < 2 || rows.some((r, n) => n > 0 && rows[n - 1].to >= r.from)) continue;
+    // The last take keeps the pause or hesitation right after it on its row, as the takes before it do.
+    const last = rows[rows.length - 1];
+    while (last.to + 1 < tokens.length && (["pause", "sped", "hesitation"].includes(tokens[last.to + 1].kind))) last.to++;
+    out.push({ g, rows: rows.map((r, n) => (n + 1 < rows.length ? { ...r, to: rows[n + 1].from - 1 } : r)) });
+  }
+  return out.sort((a, b) => a.rows[0].from - b.rows[0].from);
+}
+
+/** The paragraphs, joined where one would split a group of takes, each as its blocks. */
+function layout(tokens: Token[], groups: TakeRows[]): { from: number; to: number; blocks: Block[] }[] {
+  const paras: [number, number][] = [];
+  for (const [from, to] of paragraphs(tokens)) {
+    const last = paras[paras.length - 1];
+    const splits = last && groups.some((g) => g.rows[0].from < from && g.rows[g.rows.length - 1].to >= from);
+    if (splits) last[1] = to;
+    else paras.push([from, to]);
+  }
+  return paras.map(([from, to]) => {
+    const blocks: Block[] = [];
+    let i = from;
+    while (i < to) {
+      const group = groups.find((g) => g.rows[0].from === i);
+      if (group) {
+        blocks.push(group);
+        i = group.rows[group.rows.length - 1].to + 1;
+        continue;
+      }
+      const next = groups.map((g) => g.rows[0].from).filter((f) => f > i && f < to);
+      const end = next.length ? Math.min(...next) : to;
+      blocks.push({ from: i, to: end - 1 });
+      i = end;
+    }
+    return { from, to, blocks };
+  });
+}
+
+/** What keeps a take from being the best: "cut short · 1 stutter"; empty when nothing does. */
+function takeIssues(take: TakeGroup["takes"][number]): string {
+  const n = (count: number, what: string) => (count > 0 ? `${count} ${what}${count === 1 ? "" : "s"}` : null);
+  return [take.complete ? null : "cut short", n(take.fillers, "filler word"), n(take.stutters, "stutter"), n(take.pauses, "pause")].filter(Boolean).join(" · ");
+}
+
 /** What a cut took out, struck through and quiet: its words, or for a pause or hesitation its length as a chip. */
 function CutToken({ t, id, index, selected, rounded }: { t: Extract<Token, { kind: "cut" }>; id: string; index: number; selected: boolean; rounded: string }) {
   const { cut } = t;
@@ -124,11 +193,11 @@ function CutToken({ t, id, index, selected, rounded }: { t: Extract<Token, { kin
   );
 }
 
-/** One paragraph; re-renders only when the current word, the selection, the word being corrected, the zooms or the key words change. */
+/** One paragraph; re-renders only when the current word, the selection, the word being corrected, the zooms, the key words or the takes change. */
 const Paragraph = memo(function Paragraph({
   tokens,
   from,
-  to,
+  blocks,
   active,
   lo,
   hi,
@@ -137,10 +206,13 @@ const Paragraph = memo(function Paragraph({
   zoomOf,
   marks,
   keyed,
+  takes,
+  onChoose,
+  chooseBlocker,
 }: {
   tokens: Token[];
   from: number;
-  to: number;
+  blocks: Block[];
   active: number;
   lo: number;
   hi: number;
@@ -151,99 +223,174 @@ const Paragraph = memo(function Paragraph({
   /** The key word colour of each token from `from` that a caption shows as a key word, else empty, joined by spaces:
    * a string, so an edit that changes no key word does not draw the paragraph again. */
   keyed: string;
+  takes: TakeGroup[];
+  onChoose: (g: number, k: number) => void;
+  /** Why no take can be chosen now, or null. */
+  chooseBlocker: string | null;
 }) {
   const keys = keyed.split(" ");
-  const items = [];
-  for (let i = from; i < to; i++) {
-    const t = tokens[i];
-    const selected = i >= lo && i <= hi;
-    const playing = i === active;
-    const mark = zoomOf[i] >= 0 ? marks[zoomOf[i]] : null;
-    const key = keys[i - from];
-    // The token before belongs to the same suggested zoom.
-    const joined = !!mark && i > from && zoomOf[i - 1] === zoomOf[i];
-    const spaceSelected = i > lo && i <= hi;
-    // Accent text on the accent selection is hard to read, so there the word playing is black on accent.
-    const look = selected ? (playing ? "bg-accent text-black" : "bg-accent/30 text-fg") : playing ? "text-accent" : "";
-    items.push(
-      <Fragment key={i}>
-        {/* The space between two selected tokens is filled too, so the selection reads as one band. Before a
-            chip it does not break, so a chip never starts a line on its own. */}
-        {i > from && (spaceSelected || joined ? <span className={`${spaceSelected ? "bg-accent/30" : ""} ${joined ? MARK : ""}`}>{wraps(t) ? " " : "\u00a0"}</span> : wraps(t) ? " " : "\u00a0")}
-        {mark && !joined && (
-          <span aria-hidden title={`Suggested zoom, ${zoomLabel(mark.scale)}`} className="tabular mr-1 inline-flex items-center gap-0.5 text-[11px] text-accent">
-            <ZoomIn size={11} />
-            {zoomLabel(mark.scale)}
-          </span>
-        )}
-        {t.kind === "cut" ? (
-          <CutToken t={t} id={optionId(i)} index={i} selected={selected} rounded={`${i === lo ? "rounded-l-sm" : ""} ${i === hi ? "rounded-r-sm" : ""}`} />
-        ) : t.kind === "word" && i === editing ? (
-          <WordField word={t.text} onDone={onEdited} />
-        ) : t.kind === "word" ? (
-          <span
-            id={optionId(i)}
-            data-t={i}
-            data-zoom={mark ? zoomOf[i] : undefined}
-            role="option"
-            aria-selected={selected}
-            title={t.original ? `Recognised as “${t.original}”` : undefined}
-            aria-description={[mark && `Suggested zoom ${zoomLabel(mark.scale)}`, key && "Key word"].filter(Boolean).join(", ") || undefined}
-            style={key ? keyLook(key, selected, playing) : undefined}
-            className={`cursor-text ${selected ? `${i === lo ? "rounded-l-sm" : ""} ${i === hi ? "rounded-r-sm" : ""}` : "rounded-sm hover:bg-raised"} ${mark ? MARK : t.original ? "underline decoration-muted decoration-dotted underline-offset-3" : ""} ${look}`}
-          >
-            {t.text}
-          </span>
-        ) : t.kind === "sped" ? (
-          <span
-            id={optionId(i)}
-            data-t={i}
-            role="option"
-            aria-selected={selected}
-            aria-label={`Pause sped up ${speedText(t.speed)}, ${formatDuration(t.wasUs)}`}
-            title={`Pause sped up ${speedText(t.speed)}: ${formatDuration(t.wasUs)} now plays in ${formatDuration(t.endUs - t.startUs)}. Delete cuts it.`}
-            className={`tabular cursor-pointer whitespace-nowrap rounded px-1 py-px text-[11px] ${selected ? look : `bg-raised hover:bg-line ${playing ? "text-accent" : "text-muted"}`}`}
-          >
-            {/* Inline, so the chip stays on the line of the word before it as a pause's does. */}
-            <Gauge size={11} aria-hidden className="mr-0.5 inline align-[-1px]" />
-            {speedText(t.speed)}
-          </span>
-        ) : t.kind === "pause" ? (
-          <span
-            id={optionId(i)}
-            data-t={i}
-            role="option"
-            aria-selected={selected}
-            aria-label={`Pause, ${formatDuration(t.gapUs)}`}
-            title={`Pause of ${formatDuration(t.gapUs)}`}
-            className={`tabular cursor-pointer whitespace-nowrap rounded px-1 py-px text-[11px] ${selected ? look : `bg-raised hover:bg-line ${playing ? "text-accent" : "text-muted"}`}`}
-          >
-            {formatDuration(t.gapUs)}
-          </span>
-        ) : (
-          <span
-            id={optionId(i)}
-            data-t={i}
-            role="option"
-            aria-selected={selected}
-            aria-label={`Hesitation, ${formatDuration(t.endUs - t.startUs)}`}
-            title={`Hesitation of ${formatDuration(t.endUs - t.startUs)}, a sound such as “um” or “eee” that is not in the text`}
-            className={`tabular cursor-pointer whitespace-nowrap rounded border border-dashed px-1 text-[11px] ${selected ? `border-transparent ${look}` : `border-white/25 hover:bg-raised ${playing ? "text-accent" : "text-muted"}`}`}
-          >
-            Hesitation {formatDuration(t.endUs - t.startUs)}
-          </span>
-        )}
-      </Fragment>,
-    );
-  }
+  /** The tokens of `run`, with the spaces between them. */
+  const tokensOf = ({ from: first, to: last }: Run) => {
+    const items = [];
+    for (let i = first; i <= last; i++) {
+      const t = tokens[i];
+      const selected = i >= lo && i <= hi;
+      const playing = i === active;
+      const mark = zoomOf[i] >= 0 ? marks[zoomOf[i]] : null;
+      const key = keys[i - from];
+      // The token before belongs to the same suggested zoom.
+      const joined = !!mark && i > first && zoomOf[i - 1] === zoomOf[i];
+      const spaceSelected = i > lo && i <= hi;
+      // Accent text on the accent selection is hard to read, so there the word playing is black on accent.
+      const look = selected ? (playing ? "bg-accent text-black" : "bg-accent/30 text-fg") : playing ? "text-accent" : "";
+      items.push(
+        <Fragment key={i}>
+          {/* The space between two selected tokens is filled too, so the selection reads as one band. Before a
+              chip it does not break, so a chip never starts a line on its own. */}
+          {i > first && (spaceSelected || joined ? <span className={`${spaceSelected ? "bg-accent/30" : ""} ${joined ? MARK : ""}`}>{wraps(t) ? " " : "\u00a0"}</span> : wraps(t) ? " " : "\u00a0")}
+          {mark && !joined && (
+            <span aria-hidden title={`Suggested zoom, ${zoomLabel(mark.scale)}`} className="tabular mr-1 inline-flex items-center gap-0.5 text-[11px] text-accent">
+              <ZoomIn size={11} />
+              {zoomLabel(mark.scale)}
+            </span>
+          )}
+          {t.kind === "cut" ? (
+            <CutToken t={t} id={optionId(i)} index={i} selected={selected} rounded={`${i === lo ? "rounded-l-sm" : ""} ${i === hi ? "rounded-r-sm" : ""}`} />
+          ) : t.kind === "word" && i === editing ? (
+            <WordField word={t.text} onDone={onEdited} />
+          ) : t.kind === "word" ? (
+            <span
+              id={optionId(i)}
+              data-t={i}
+              data-zoom={mark ? zoomOf[i] : undefined}
+              role="option"
+              aria-selected={selected}
+              title={t.original ? `Recognised as “${t.original}”` : undefined}
+              aria-description={[mark && `Suggested zoom ${zoomLabel(mark.scale)}`, key && "Key word"].filter(Boolean).join(", ") || undefined}
+              style={key ? keyLook(key, selected, playing) : undefined}
+              className={`cursor-text ${selected ? `${i === lo ? "rounded-l-sm" : ""} ${i === hi ? "rounded-r-sm" : ""}` : "rounded-sm hover:bg-raised"} ${mark ? MARK : t.original ? "underline decoration-muted decoration-dotted underline-offset-3" : ""} ${look}`}
+            >
+              {t.text}
+            </span>
+          ) : t.kind === "sped" ? (
+            <span
+              id={optionId(i)}
+              data-t={i}
+              role="option"
+              aria-selected={selected}
+              aria-label={`Pause sped up ${speedText(t.speed)}, ${formatDuration(t.wasUs)}`}
+              title={`Pause sped up ${speedText(t.speed)}: ${formatDuration(t.wasUs)} now plays in ${formatDuration(t.endUs - t.startUs)}. Delete cuts it.`}
+              className={`tabular cursor-pointer whitespace-nowrap rounded px-1 py-px text-[11px] ${selected ? look : `bg-raised hover:bg-line ${playing ? "text-accent" : "text-muted"}`}`}
+            >
+              {/* Inline, so the chip stays on the line of the word before it as a pause's does. */}
+              <Gauge size={11} aria-hidden className="mr-0.5 inline align-[-1px]" />
+              {speedText(t.speed)}
+            </span>
+          ) : t.kind === "pause" ? (
+            <span
+              id={optionId(i)}
+              data-t={i}
+              role="option"
+              aria-selected={selected}
+              aria-label={`Pause, ${formatDuration(t.gapUs)}`}
+              title={`Pause of ${formatDuration(t.gapUs)}`}
+              className={`tabular cursor-pointer whitespace-nowrap rounded px-1 py-px text-[11px] ${selected ? look : `bg-raised hover:bg-line ${playing ? "text-accent" : "text-muted"}`}`}
+            >
+              {formatDuration(t.gapUs)}
+            </span>
+          ) : (
+            <span
+              id={optionId(i)}
+              data-t={i}
+              role="option"
+              aria-selected={selected}
+              aria-label={`Hesitation, ${formatDuration(t.endUs - t.startUs)}`}
+              title={`Hesitation of ${formatDuration(t.endUs - t.startUs)}, a sound such as “um” or “eee” that is not in the text`}
+              className={`tabular cursor-pointer whitespace-nowrap rounded border border-dashed px-1 text-[11px] ${selected ? `border-transparent ${look}` : `border-white/25 hover:bg-raised ${playing ? "text-accent" : "text-muted"}`}`}
+            >
+              Hesitation {formatDuration(t.endUs - t.startUs)}
+            </span>
+          )}
+        </Fragment>,
+      );
+    }
+    return items;
+  };
   return (
     // The timecode has its own column, so wrapped lines start under the text rather than under the time.
-    <p className="mb-3 grid grid-cols-[40px_1fr] text-[13px] leading-[22px] text-fg/90">
+    <div className="mb-3 grid grid-cols-[40px_1fr] text-[13px] leading-[22px] text-fg/90">
       <span className="tabular text-[11px] text-muted">{formatTime(tokens[from].startUs, false)}</span>
-      <span>{items}</span>
-    </p>
+      <div>
+        {blocks.map((block) =>
+          "g" in block ? (
+            <TakeChoice key={`g${block.rows[0].from}`} block={block} group={takes[block.g]} tokensOf={tokensOf} onChoose={onChoose} blocker={chooseBlocker} />
+          ) : (
+            <span key={block.from}>{tokensOf(block)}</span>
+          ),
+        )}
+      </div>
+    </div>
   );
 });
+
+/**
+ * A sentence said more than once: a row per take with a radio button that keeps it and cuts the others. The take that
+ * stays is checked, or until the others are cut the best one, which says why; the others say what keeps them from it.
+ */
+function TakeChoice({
+  block,
+  group,
+  tokensOf,
+  onChoose,
+  blocker,
+}: {
+  block: TakeRows;
+  group: TakeGroup | undefined;
+  tokensOf: (run: Run) => ReactNode[];
+  onChoose: (g: number, k: number) => void;
+  blocker: string | null;
+}) {
+  const lock = useLockReason();
+  if (!group) return null;
+  const chosen = group.kept ?? group.best;
+  const why = lock ?? blocker;
+  return (
+    <div role="radiogroup" aria-label={`Takes of “${group.takes[group.best].text}”`} className="my-1 flex flex-col">
+      {block.rows.map((row) => {
+        const take = group.takes[row.k];
+        const best = row.k === group.best;
+        const checked = row.k === chosen;
+        const stays = row.k === group.kept;
+        const issues = takeIssues(take);
+        const title = why ?? (stays ? "This take stays" : `Keep take ${row.k + 1} of ${group.takes.length} and cut the others`);
+        return (
+          <div key={row.k} className="flex items-start gap-2">
+            <button
+              type="button"
+              role="radio"
+              aria-checked={checked}
+              aria-label={`Take ${row.k + 1} of ${group.takes.length}${best ? `, best: ${group.why}` : issues ? `, ${issues}` : ""}`}
+              title={title}
+              aria-disabled={why ? true : undefined}
+              onKeyDown={(e) => {
+                // Space and Enter choose here; the transcript's own keys, such as Space to play, stay out of it.
+                if (e.key !== "Tab") e.stopPropagation();
+              }}
+              onClick={why || stays ? undefined : () => onChoose(block.g, row.k)}
+              className={`mt-[4px] grid size-3.5 shrink-0 place-items-center rounded-full ${checked ? "border-[4px] border-accent" : "border-[1.5px] border-subtle hover:border-muted"} ${why ? "cursor-not-allowed opacity-40" : "cursor-pointer"}`}
+            />
+            <span className="min-w-0">
+              {tokensOf(row)}
+              {(best || issues) && (
+                <span className={`tabular ml-1.5 whitespace-nowrap text-[11px] ${best ? "text-accent" : "text-muted"}`}>{best ? `Best · ${group.why}` : issues}</span>
+              )}
+            </span>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
 
 /** Same tokens at the same places: only the text of a word changed, so indices still hold. */
 const sameShape = (a: Token[], b: Token[]) => a.length === b.length && a.every((t, n) => t.kind === b[n].kind && t.startUs === b[n].startUs);
@@ -261,10 +408,16 @@ export function TranscriptText({
   onCorrect,
   marks,
   captions,
+  takes,
+  onChoose,
 }: {
   tokens: Token[];
   blocker: string | null;
   onDelete: (lo: number, hi: number) => Promise<boolean>;
+  /** The view's sentences said more than once, which `tokens` mark (`Token.take`). */
+  takes: TakeGroup[];
+  /** Keeps take `k` of group `g` and cuts the others. */
+  onChoose: (g: number, k: number) => Promise<unknown>;
   /** `i` is the word's index in the view. */
   onCorrect: (i: number, text: string, shown: string) => Promise<boolean>;
   marks?: ZoomMark[] | null;
@@ -287,7 +440,20 @@ export function TranscriptText({
   // Re-renders when the word playing changes, not on every frame.
   const active = useEditor((s) => tokenAt(tokens, s.timeUs));
   const playing = useEditor((s) => s.playing);
-  const paras = useMemo(() => paragraphs(tokens), [tokens]);
+  const paras = useMemo(() => layout(tokens, takeRows(tokens)), [tokens]);
+  const choose = useRef(onChoose);
+  choose.current = onChoose;
+  // A take asked for: a second click before the text shows it chosen asks for nothing.
+  const choosing = useRef(false);
+  const onChooseTake = useCallback(async (g: number, k: number) => {
+    if (choosing.current) return;
+    choosing.current = true;
+    try {
+      await choose.current(g, k);
+    } finally {
+      choosing.current = false;
+    }
+  }, []);
   const zooms = marks ?? NO_MARKS;
   // The suggested zoom each token lies in, or -1.
   const zoomOf = useMemo(() => tokens.map((t) => zooms.findIndex((z) => t.startUs >= z.startUs && t.endUs <= z.endUs)), [tokens, zooms]);
@@ -437,7 +603,7 @@ export function TranscriptText({
       aiLocked();
       return;
     }
-    const asked = cuts.filter((t) => !restoring.current.has(t.cut.id));
+    const asked = distinctCuts(cuts).filter((t) => !restoring.current.has(t.cut.id));
     if (asked.length === 0) return;
     asked.forEach((t) => restoring.current.add(t.cut.id));
     const kinds = new Set(asked.map((t) => t.cut.kind));
@@ -511,7 +677,7 @@ export function TranscriptText({
     if (under.length === 0) useEditor.getState().toast({ kind: "info", text: "No caption shows these words. Generate captions first." });
     else markKeyWords(under, !allKey);
   }
-  const struck = picked.filter((t): t is Extract<Token, { kind: "cut" }> => t.kind === "cut");
+  const struck = distinctCuts(picked.filter((t): t is Extract<Token, { kind: "cut" }> => t.kind === "cut"));
   const uncut = picked.filter((t) => t.kind !== "cut");
   const struckUs = struck.reduce((s, t) => s + t.cut.durationUs, 0);
   const lengthUs = uncut.length > 0 ? uncut[uncut.length - 1].endUs - uncut[0].startUs : struckUs;
@@ -542,12 +708,15 @@ export function TranscriptText({
         onKeyDown={onKeyDown}
         className="scroll-shown min-h-0 flex-1 overflow-y-auto px-3.5 pt-3 pb-6 focus-visible:-outline-offset-2!"
       >
-        {paras.map(([from, to]) => (
+        {paras.map(({ from, to, blocks }) => (
           <Paragraph
             key={from}
             tokens={tokens}
             from={from}
-            to={to}
+            blocks={blocks}
+            takes={takes}
+            onChoose={onChooseTake}
+            chooseBlocker={blocker}
             active={active >= from && active < to ? active : -1}
             lo={hi >= from && lo < to ? lo : -1}
             hi={hi >= from && lo < to ? hi : -1}

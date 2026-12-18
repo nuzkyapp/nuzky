@@ -4,6 +4,7 @@ import {
   CUT_KINDS,
   CUT_LEVEL_NAMES,
   PAUSE_SPEEDS,
+  chooseTake,
   copyTranscript,
   correctWord,
   cutCount,
@@ -404,6 +405,8 @@ export function TranscriptTab() {
         onDelete={deleteRange}
         marks={zooms.zooms}
         captions={captions}
+        takes={view.takes}
+        onChoose={(g, k) => chooseTake(view, g, k)}
         onCorrect={(i, text, shown) => (view ? correctWord(view.key, i, text, shown) : Promise.resolve(false))}
       />
     </div>

@@ -993,7 +993,7 @@ fn initialize_list_state_edit_end_undo_over_stdio() {
     let mut c = Client::new(true);
     let list = c.rpc("tools/list", json!({}));
     let tools = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 61);
+    assert_eq!(tools.len(), 62);
     let styles = tools.iter().find(|t| t["name"] == "text_styles").unwrap();
     assert_eq!(styles["annotations"]["readOnlyHint"], true);
     let beats = tools.iter().find(|t| t["name"] == "cut_to_beats").unwrap();
@@ -6824,4 +6824,97 @@ fn an_agent_reads_a_project_a_newer_nuzky_saved_and_never_saves_it() {
     let said = String::from_utf8_lossy(&frame.stderr);
     assert!(said.contains("was saved by Nuzky 9.0.0 with what this Nuzky"), "{said}");
     assert_eq!(std::fs::read(&project).unwrap(), bytes);
+}
+
+/// An agent sees the takes of a sentence said twice, the cut one too, and keeps another with choose_take: first the
+/// take cut short, cutting the whole one, then the whole one again, which comes back while the short one goes.
+#[test]
+fn choose_take_keeps_another_take_over_stdio() {
+    use nuzky_session::transcripts::{Record, TranscriptStore, VERSION};
+    let mut c = Client::start(true, None, Some(None));
+    let video = c.dir.join("talk.mp4");
+    let status = Command::new("ffmpeg")
+        .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=360x640:r=30:d=10"])
+        .args(["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-t", "10"])
+        .args(["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest"])
+        .arg(&video)
+        .status()
+        .expect("ffmpeg makes the test video");
+    assert!(status.success());
+    let run = c.call("begin_run", json!({"label":"place"}))["run_id"].clone();
+    let asset_id = c.call("import_media", json!({"run_id":run,"paths":[video]}))["asset_ids"][0].clone();
+    c.call("apply_edits", json!({"run_id":run,"request_id":"place","edits":[{"type":"addClip","assetId":asset_id}]}));
+    c.call("end_run", json!({"run_id":run,"action":"keep"}));
+    let asset: nuzky_engine::model::Asset =
+        serde_json::from_value(c.call("get_state", json!({}))["assets"][0].clone()).unwrap();
+    let mut words = Vec::new();
+    let mut t = 500_000;
+    for sentence in ["Kamera musí stát.", "Kamera musí stát pevně na stativu.", "Celé to zabere deset minut."] {
+        for text in sentence.split(' ') {
+            words.push(json!({"start_us":t,"end_us":t + 300_000,"text":format!(" {text}"),"probability":0.9}));
+            t += 400_000;
+        }
+        t += 800_000;
+    }
+    let store = TranscriptStore::at(c.dir.join("data/nuzky/transcripts")).unwrap();
+    store
+        .put(
+            &asset,
+            &Record {
+                version: VERSION,
+                fingerprint: store.fingerprint(&asset).unwrap(),
+                duration_us: asset.duration_us,
+                model: "fixture".into(),
+                language: "cs".into(),
+                words: serde_json::from_value(json!(words)).unwrap(),
+                segments: vec![],
+                alignment: None,
+            },
+        )
+        .unwrap();
+    let said = |c: &mut Client| {
+        let transcript = c.call("get_transcript", json!({}));
+        let words: Vec<String> = transcript["words"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|w| w["text"].as_str().unwrap().trim().to_owned())
+            .collect();
+        words.join(" ")
+    };
+
+    let retakes = c.call("analyze", json!({"kind":"retakes"}));
+    let group = &retakes["takes"][0];
+    assert_eq!(
+        (&group["best"], &group["why"], &group["kept"]),
+        (&json!(1), &json!("only whole take"), &Value::Null),
+        "{retakes}"
+    );
+    assert_eq!(group["takes"][0]["words"], json!([[0, 2]]), "{retakes}");
+    assert_eq!(group["takes"][0]["complete"], false);
+    assert_eq!(retakes["groups"][0]["why"], "only whole take");
+
+    let run = c.call("begin_run", json!({"label":"keep the short take"}))["run_id"].clone();
+    let stale = retakes["takes_key"].clone();
+    let short = c.call("choose_take", json!({"run_id":run,"takes_key":retakes["takes_key"],"group":0,"take":0}));
+    assert_eq!(short["restored_us"], 0, "{short}");
+    assert!(short["removed_us"].as_i64().unwrap() > 0, "{short}");
+    assert_eq!(said(&mut c), "Kamera musí stát. Celé to zabere deset minut.");
+    let again = c.error("choose_take", json!({"run_id":run,"takes_key":stale,"group":0,"take":1}));
+    assert!(again.contains("INVALID_TAKE"), "the takes changed, so the old key is refused: {again}");
+    let retakes = c.call("analyze", json!({"kind":"retakes"}));
+    assert_eq!(retakes["transcript_key"], short["transcript_key"]);
+    let group = &retakes["takes"][0];
+    assert_eq!(group["kept"], 0, "{retakes}");
+    assert_eq!((&group["takes"][1]["words"], group["takes"][1]["cut_ids"].as_array().unwrap().len()), (&json!([]), 1));
+
+    let whole = c.call("choose_take", json!({"run_id":run,"takes_key":retakes["takes_key"],"group":0,"take":1}));
+    assert!(whole["restored_us"].as_i64().unwrap() > 0, "{whole}");
+    assert_eq!(said(&mut c), "Kamera musí stát pevně na stativu. Celé to zabere deset minut.");
+    let retakes = c.call("analyze", json!({"kind":"retakes"}));
+    assert_eq!(retakes["takes"][0]["kept"], 1, "{retakes}");
+    let kept = c.error("choose_take", json!({"run_id":run,"takes_key":retakes["takes_key"],"group":0,"take":1}));
+    assert!(kept.contains("TAKE_KEPT"), "{kept}");
+    c.call("end_run", json!({"run_id":run,"action":"keep"}));
+    c.finish();
 }
