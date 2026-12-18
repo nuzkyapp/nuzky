@@ -310,15 +310,15 @@ fn recognise_with(
         Vec::new()
     });
     let early = nuzky_analysis::Heard::default();
-    let recognising = AtomicBool::new(true);
+    let recognised_all = AtomicBool::new(false);
     let (recognised, early_model) = std::thread::scope(|scope| {
         let (send, receive) = std::sync::mpsc::channel();
-        let (early, recognising) = (&early, &recognising);
+        let (early, recognised_all) = (&early, &recognised_all);
         let hearer = hear_early.then(|| {
             scope.spawn(move || {
-                // Once recognition ends, measuring hears what is left on all cores.
-                let stop = || cancel.load(Ordering::Relaxed) || !recognising.load(Ordering::Relaxed);
-                let load = |model| installed_aligner(model, cancel);
+                // Once recognition ends, measuring hears what is left on all cores; a stop ends recognition first.
+                let stop = || cancel.load(Ordering::Relaxed) || recognised_all.load(Ordering::Relaxed);
+                let load = |model| installed_aligner(model, recognised_all);
                 nuzky_analysis::hear_while_recognising(receive, asset, cache, &load, early, &stop)
             })
         });
@@ -332,7 +332,7 @@ fn recognise_with(
             |part| stage(Stage::Recognising(part)),
             |so_far| drop(send.send(so_far.clone())),
         );
-        recognising.store(false, Ordering::Relaxed);
+        recognised_all.store(true, Ordering::Relaxed);
         drop(send);
         (recognised, hearer.and_then(|hearer| hearer.join().ok()).flatten())
     });
@@ -375,10 +375,11 @@ fn recognise_with(
 }
 
 /// The word timing `model` when it is installed and intact already, as `aligner` checks it, without downloading it.
-fn installed_aligner(model: &nuzky_analysis::AlignModel, cancel: &AtomicBool) -> Option<nuzky_analysis::Aligner> {
+/// Checking it stops once `stop` is set.
+fn installed_aligner(model: &nuzky_analysis::AlignModel, stop: &AtomicBool) -> Option<nuzky_analysis::Aligner> {
     let path = nuzky_analysis::models_dir().join(model.file);
     let integrity = Integrity { size: model.size, sha256: model.sha256 };
-    if !model_download::installed(&path, integrity, cancel).unwrap_or(false) {
+    if !model_download::installed(&path, integrity, stop).unwrap_or(false) {
         return None;
     }
     std::panic::catch_unwind(|| nuzky_analysis::Aligner::load(&path)).ok()?.ok()

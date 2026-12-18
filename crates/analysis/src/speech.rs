@@ -140,8 +140,8 @@ pub fn transcribe_with_regions(
     transcribe_by_region(source, model_path, vad_model_path, language, names, cancelled, progress, |_| {})
 }
 
-/// [`transcribe_with_regions`] that hands `recognised` the transcript so far after each region, as the word timing
-/// model hears it while Whisper recognises the next (`Aligner::hear_closed`).
+/// [`transcribe_with_regions`] that hands `recognised` the transcript so far after each region but the last, as the
+/// word timing model hears it while Whisper recognises the next (`Aligner::hear_closed`).
 #[allow(clippy::too_many_arguments)]
 pub fn transcribe_by_region(
     source: AudioSource<'_>,
@@ -217,7 +217,7 @@ pub fn transcribe_by_region(
     // Independent decoding prevents tokens from drifting across compacted pauses.
     let total: usize = regions.iter().map(|(start, end)| end - start).sum();
     let mut done = 0;
-    for &region in &regions {
+    for (index, &region) in regions.iter().enumerate() {
         check()?;
         let (compact, mapping) = compact_audio(audio, &[region]);
         // A long region without a pause would otherwise report nothing until it is done.
@@ -245,7 +245,10 @@ pub fn transcribe_by_region(
         transcript.language =
             whisper_rs::get_lang_str(state.full_lang_id_from_state()).context("Missing detected language")?.into();
         append_segments(&state, context.token_eot(), &mapping, &mut transcript, &cancelled)?;
-        recognised(&transcript);
+        // After the last region nothing goes on beside it.
+        if index + 1 < regions.len() {
+            recognised(&transcript);
+        }
         done += length;
         progress(done as f32 / total as f32);
     }
