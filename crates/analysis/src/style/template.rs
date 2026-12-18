@@ -179,7 +179,7 @@ pub fn template(
     words: &[Word],
     cache: &Path,
     progress: &mut dyn FnMut(f32),
-    cancelled: &dyn Fn() -> bool,
+    cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Result<Template> {
     ensure!(asset.kind == AssetKind::Video, "NO_PICTURE: {} has no picture: choose a finished video", asset.name);
     let measured_us = asset.duration_us.min(MAX_CUT_US);
@@ -301,7 +301,11 @@ fn kind_of(fit: Fit) -> Kind {
     }
 }
 
-fn measure_picture(frames: &CutFrames, measured_us: i64, cancelled: &dyn Fn() -> bool) -> Result<PictureFacts> {
+fn measure_picture(
+    frames: &CutFrames,
+    measured_us: i64,
+    cancelled: &(dyn Fn() -> bool + Sync),
+) -> Result<PictureFacts> {
     let stop = || -> Result<()> {
         ensure!(!cancelled(), "CANCELLED: measuring the video stopped");
         Ok(())
@@ -359,8 +363,14 @@ fn measure_picture(frames: &CutFrames, measured_us: i64, cancelled: &dyn Fn() ->
     }
     let keep_rows_sync = |row: usize| keep_rows(row);
     stop()?;
-    let kinds: Vec<Kind> =
-        cuts.par_iter().map(|&f| kind_of(fit(&grey(frames, f - 1), &grey(frames, f), &keep_rows_sync))).collect();
+    let kinds: Vec<Kind> = cuts
+        .par_iter()
+        .map(|&f| {
+            // Stopped, the rest is skipped, and the result goes unused.
+            if cancelled() { Kind::Cut } else { kind_of(fit(&grey(frames, f - 1), &grey(frames, f), &keep_rows_sync)) }
+        })
+        .collect();
+    stop()?;
     let mut changes: Vec<Change> =
         cuts.iter().zip(kinds).map(|(&f, kind)| Change { time_us: frames.times[f], kind }).collect();
 
@@ -483,7 +493,7 @@ fn measure_picture(frames: &CutFrames, measured_us: i64, cancelled: &dyn Fn() ->
     // Slow zooms: a shot of the main picture that ends larger or smaller than it starts, without a cut.
     let slow_zooms: Vec<(i64, f32)> = main_shots
         .par_iter()
-        .filter(|&&shot| shots[shot] >= SLOW_SHOT_US)
+        .filter(|&&shot| shots[shot] >= SLOW_SHOT_US && !cancelled())
         .filter_map(|&shot| {
             let (from, to) = (frame_at(bounds[shot] + 250_000), frame_at(bounds[shot + 1] - 250_000));
             match kind_of(fit(&grey(frames, from), &grey(frames, to), &keep_rows_sync)) {

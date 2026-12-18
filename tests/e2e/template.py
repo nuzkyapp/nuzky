@@ -153,3 +153,11 @@ def template(r):
     r.check('a file without a picture says so and keeps the choice open',
             failed and 'has no picture' in r.s.run(TEXT, LEARN) and 'Choose a video…' in r.s.run(TEXT, LEARN), failed and failed['error'])
     shot(r, 'error')
+
+    # Measured from the editor and nothing chosen yet, the style's tab still starts with the video's length off.
+    r.s.run("window.__nuzky.measureTemplate({path: arguments[0]}, 'project')", str(r.template))
+    wait(lambda: r.s.run(STATE)['view'], 300, 0.5)
+    rows = f"""return Object.fromEntries([...document.querySelectorAll('{LEARN} input[type=checkbox]')].map((c) => [c.getAttribute('aria-label'), c.checked]))"""
+    shown = wait(lambda: (x := r.s.run(rows)) and 'Format and length' in x and x, 10) or {}
+    r.check('Your style\'s tab starts with Format and length off, the rest on',
+            shown.get('Format and length') is False and all(v for k, v in shown.items() if k != 'Format and length'), shown)

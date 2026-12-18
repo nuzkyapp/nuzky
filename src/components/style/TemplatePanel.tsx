@@ -1,15 +1,18 @@
 import { useEffect, useRef, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { open } from "@tauri-apps/plugin-dialog";
 import { AlertTriangle, Film, Link2, MinusCircle } from "lucide-react";
 import { api, plainError } from "../../lib/api";
 import { formatLength } from "../../lib/time";
 import { useEditor } from "../../lib/store";
+import { useStyle } from "../../lib/style";
 import {
   type TemplateMode,
   addToStyle,
   answerRights,
   chooseAnother,
   installYtdlp,
+  leftOut,
   measure,
   previewStyle,
   toggleRule,
@@ -148,9 +151,10 @@ function Measuring({ jobId }: { jobId: string }) {
 /** What the video taught, each thing with a checkbox, and what it could not measure. */
 function Measured({ mode }: { mode: TemplateMode }) {
   const view = useTemplate((s) => s.view)!;
-  const leaveOut = useTemplate((s) => s.leaveOut);
+  const leaveOut = useTemplate(useShallow((s) => leftOut(s, mode)));
   const busy = useTemplate((s) => s.busy);
-  const added = useTemplate((s) => s.added);
+  // Said only while the style is still the version adding made: Undo or any later change takes it back.
+  const added = useTemplate((s) => s.added) === useStyle((s) => s.view?.version ?? null);
   const current = useEditor((s) => s.snap?.project.template?.name ?? null);
   const kept = view.rules.filter((r) => !leaveOut.includes(r.title)).length;
   const none = kept === 0 ? "Turn on at least one thing" : undefined;
@@ -175,7 +179,7 @@ function Measured({ mode }: { mode: TemplateMode }) {
           const on = !leaveOut.includes(rule.title);
           return (
             <li key={rule.title} className="border-b border-white/[.06] py-2 last:border-b-0">
-              <Checkbox label={rule.title} checked={on} onChange={(v) => toggleRule(rule.title, v)}>
+              <Checkbox label={rule.title} checked={on} onChange={(v) => toggleRule(rule.title, v, mode)}>
                 <span className="flex min-w-0 flex-col">
                   <span className={`text-[13px] font-medium ${on ? "text-fg" : "text-muted"}`}>{rule.title}</span>
                   <span className="text-[12px] text-muted">{rule.summary}</span>
@@ -198,7 +202,7 @@ function Measured({ mode }: { mode: TemplateMode }) {
         <AiLock>
           {mode === "project" ? (
             <>
-              <Button pill disabled={busy || !!none} disabledReason={none} onClick={() => void previewStyle()}>
+              <Button pill disabled={busy || !!none} disabledReason={none} onClick={() => void previewStyle(mode)}>
                 Add to my style…
               </Button>
               <Button pill variant="primary" data-autofocus disabled={busy || !!none} disabledReason={none} onClick={() => void cutProjectLikeIt()}>
@@ -206,7 +210,7 @@ function Measured({ mode }: { mode: TemplateMode }) {
               </Button>
             </>
           ) : (
-            <Button pill variant={added ? "secondary" : "primary"} data-autofocus disabled={busy || !!none} disabledReason={none} onClick={() => void previewStyle()}>
+            <Button pill variant={added ? "secondary" : "primary"} data-autofocus disabled={busy || !!none} disabledReason={none} onClick={() => void previewStyle(mode)}>
               Add to my style…
             </Button>
           )}
@@ -217,10 +221,10 @@ function Measured({ mode }: { mode: TemplateMode }) {
 }
 
 /** The style as adding would make it, and what changes, before it is added. */
-function Preview() {
+function Preview({ mode }: { mode: TemplateMode }) {
   const preview = useTemplate((s) => s.preview)!;
   const view = useTemplate((s) => s.view)!;
-  const leaveOut = useTemplate((s) => s.leaveOut);
+  const leaveOut = useTemplate(useShallow((s) => leftOut(s, mode)));
   const busy = useTemplate((s) => s.busy);
   const kept = view.rules.map((r) => r.title).filter((t) => !leaveOut.includes(t));
   const named = (titles: string[]) => listed(titles.map((t) => t.toLowerCase()));
@@ -243,7 +247,7 @@ function Preview() {
           Back
         </Button>
         <AiLock>
-          <Button pill variant="primary" data-autofocus disabled={busy} onClick={() => void addToStyle()}>
+          <Button pill variant="primary" data-autofocus disabled={busy} onClick={() => void addToStyle(mode)}>
             Add to my style
           </Button>
         </AiLock>
@@ -267,7 +271,7 @@ export function TemplatePanel({ mode }: { mode: TemplateMode }) {
   }, [step]);
   return (
     <div ref={panel} className="flex min-h-0 flex-1 flex-col">
-      {step === "measuring" && jobId ? <Measuring jobId={jobId} /> : step === "preview" ? <Preview /> : step === "measured" ? <Measured mode={mode} /> : <Choose mode={mode} />}
+      {step === "measuring" && jobId ? <Measuring jobId={jobId} /> : step === "preview" ? <Preview mode={mode} /> : step === "measured" ? <Measured mode={mode} /> : <Choose mode={mode} />}
     </div>
   );
 }
