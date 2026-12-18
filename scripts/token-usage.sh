@@ -9,6 +9,9 @@
 #   scripts/token-usage.sh claude <Messages API base, e.g. https://api.anthropic.com/v1> [model] [effort]
 #
 # The key comes from NUZKY_TOKENS_KEY. Models default to gpt-6.3-astra and claude-opus-5-5, effort to high.
+# A video of your own instead of the sample: NUZKY_TOKENS_VIDEO=<file> with NUZKY_TOKENS_TRANSCRIPT=<its record from
+# Nuzky's transcripts folder>, and NUZKY_TOKENS_PROMPT=<a text file with the message>; the report then also holds what
+# the cut says and how long it is, and the sample's restarted-sentence check is left out.
 # Run scripts/fixtures.sh once first: reframing needs the face models in tmp-test.
 set -euo pipefail
 cd "$(dirname "$0")/.."

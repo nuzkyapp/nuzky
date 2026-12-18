@@ -1,6 +1,7 @@
 //! What one AI message costs: the AI panel's own ChatGPT or Claude turn cuts, captions and exports the sample video
 //! with the real tools, every request's usage is counted, and the result is checked as docs/AI-ARCHITECTURE.md (What a
-//! request costs) checks it. It needs a model API, so it is ignored by default: run it with scripts/token-usage.sh.
+//! request costs) checks it. It needs a model API, so it is ignored by default: run it with scripts/token-usage.sh,
+//! which can also take a video of your own with its transcript and your own message.
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
@@ -96,11 +97,17 @@ impl Setting {
     }
 }
 
-/// A project of the sample video on the main track, with the transcript the app stores for it.
-fn sample_project(dir: &Path) -> PathBuf {
+/// A project of the video on the main track: the sample, or `NUZKY_TOKENS_VIDEO`, used where it lies.
+fn project_of(dir: &Path, video: Option<&Path>) -> PathBuf {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let video = dir.join("spotlight-effect.mp4");
-    std::fs::copy(root.join("assets/sample/spotlight-effect.mp4"), &video).unwrap();
+    let video = match video {
+        Some(video) => std::fs::canonicalize(video).unwrap(),
+        None => {
+            let copy = dir.join("spotlight-effect.mp4");
+            std::fs::copy(root.join("assets/sample/spotlight-effect.mp4"), &copy).unwrap();
+            copy
+        }
+    };
     let project = dir.join("Sample.nuzky");
     let made =
         std::process::Command::new(env!("CARGO_BIN_EXE_nuzky")).arg("new").arg(&project).arg(&video).output().unwrap();
@@ -130,9 +137,9 @@ fn words_of(text: &str) -> String {
         .join(" ")
 }
 
-/// What the docs check after a rough cut: no word cut through, the restarted sentence cut, captions over all the speech,
-/// a 9:16 picture and an export whose check found nothing.
-fn quality(backend: &Backend, export: Option<&Value>) -> Vec<String> {
+/// What the docs check after a rough cut: no word cut through, the restarted sentence cut (the sample's only), captions
+/// over all the speech, a 9:16 picture and an export whose check found nothing.
+fn quality(backend: &Backend, export: Option<&Value>, sample: bool) -> Vec<String> {
     let mut problems = Vec::new();
     let state = backend.host.session.state().unwrap();
     let canvas = &state.project.canvas;
@@ -155,7 +162,7 @@ fn quality(backend: &Backend, export: Option<&Value>) -> Vec<String> {
     let transcript = structured(backend, "get_transcript", json!({}));
     let words = transcript["words"].as_array().cloned().unwrap_or_default();
     let text = words_of(&words.iter().filter_map(|w| w["text"].as_str()).collect::<Vec<_>>().join(" "));
-    if text.contains(RETAKE) {
+    if sample && text.contains(RETAKE) {
         problems.push("the restarted sentence is still there".into());
     }
     let captions: Vec<(i64, i64)> = state
@@ -248,11 +255,19 @@ fn a_rough_cut_of_the_sample_costs_this_many_tokens() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tmp-test/token-usage");
     let dir = root.join(format!("{}-{}", setting.agent, new_id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let project = sample_project(&dir);
+    let video = std::env::var_os("NUZKY_TOKENS_VIDEO").map(PathBuf::from);
+    let project = project_of(&dir, video.as_deref());
     let backend = Backend::open(&project, true, dir.join("cache")).unwrap().answering_jobs();
     let host = backend.host.clone();
     let asset = host.session.state().unwrap().project.assets[0].clone();
-    host.transcripts.put(&asset, &nuzky_mcp::sample::transcript()).unwrap();
+    let transcript = match std::env::var_os("NUZKY_TOKENS_TRANSCRIPT") {
+        Some(path) => serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap(),
+        None => nuzky_mcp::sample::transcript(),
+    };
+    host.transcripts.put(&asset, &transcript).unwrap();
+    let prompt = std::env::var_os("NUZKY_TOKENS_PROMPT")
+        .map(|path| std::fs::read_to_string(path).unwrap())
+        .unwrap_or_else(|| PROMPT.to_owned());
     let tools =
         Arc::new(Recorded { backend, calls: Mutex::default(), log: Mutex::default(), export: Mutex::default() });
     let run: Arc<dyn Tools> = tools.clone();
@@ -274,7 +289,7 @@ fn a_rough_cut_of_the_sample_costs_this_many_tokens() {
                 effort: setting.effort.clone(),
                 guide: nuzky_mcp::instructions(),
                 tools: catalog,
-                prompt: Message::from(PROMPT),
+                prompt: Message::from(prompt.as_str()),
                 history,
                 token: Arc::new(move |_| Ok(key.clone())),
                 run,
@@ -290,7 +305,7 @@ fn a_rough_cut_of_the_sample_costs_this_many_tokens() {
                 effort: setting.effort.clone(),
                 guide: nuzky_mcp::instructions(),
                 tools: catalog,
-                prompt: Message::from(PROMPT),
+                prompt: Message::from(prompt.as_str()),
                 history,
                 run,
             },
@@ -298,11 +313,13 @@ fn a_rough_cut_of_the_sample_costs_this_many_tokens() {
         )
     }
     .unwrap();
-    let end = rx.recv_timeout(Duration::from_secs(30 * 60)).expect("the turn did not end within 30 minutes");
+    let end = rx.recv_timeout(Duration::from_secs(60 * 60)).expect("the turn did not end within an hour");
     let seconds = started.elapsed().as_secs();
     let answers = answers(&USAGE.lock().unwrap());
     let checker = Backend::shared(host.clone(), &project, Client { id: new_id(), access: Access::ReadOnly }).unwrap();
-    let problems = quality(&checker, tools.export.lock().unwrap().as_ref());
+    let problems = quality(&checker, tools.export.lock().unwrap().as_ref(), video.is_none());
+    let sentences = structured(&checker, "get_transcript", json!({"detail": "sentences"}))["sentences"].clone();
+    let said: Vec<&str> = sentences.as_array().into_iter().flatten().filter_map(|s| s["text"].as_str()).collect();
     let calls = tools.calls.lock().unwrap().clone();
     let input: u64 = answers.iter().map(|a| a.0).sum();
     let cached: u64 = answers.iter().map(|a| a.1).sum();
@@ -328,6 +345,8 @@ fn a_rough_cut_of_the_sample_costs_this_many_tokens() {
         "per_request_input_tokens": answers.iter().map(|a| a.0).collect::<Vec<_>>(),
         "tool_calls": by_tool.iter().map(|(name, count, text, images)| json!({"tool": name, "calls": count, "text_chars": text, "images": images})).collect::<Vec<_>>(),
         "problems": problems,
+        "duration_us": host.session.state().unwrap().project.duration_us(),
+        "text": said.join(" "),
         "calls": tools.log.lock().unwrap().clone(),
     });
     std::fs::write(dir.join("report.json"), serde_json::to_string_pretty(&report).unwrap()).unwrap();
