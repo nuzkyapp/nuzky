@@ -478,7 +478,8 @@ pub enum UnavailableKind {
     Missing,
     /// The file or its stored transcript is there but cannot be read.
     Unreadable,
-    /// The project corrected words of the file, but no transcript matches the file as it is now.
+    /// The project corrected words of the file, but no transcript on this computer matches the file as it is now:
+    /// it changed since it was transcribed, or the project comes from another computer.
     Changed,
 }
 
@@ -514,7 +515,10 @@ impl UnavailableTranscript {
         Self {
             asset_id: asset.id.clone(),
             kind: UnavailableKind::Changed,
-            reason: format!("{} changed since it was transcribed, so its words and {corrected} don't show.", asset.name),
+            reason: format!(
+                "No transcript on this computer matches {} as it is now, so its words and {corrected} don't show.",
+                asset.name
+            ),
         }
     }
 }

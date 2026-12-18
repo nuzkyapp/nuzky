@@ -1623,6 +1623,7 @@ impl Backend {
     fn transcribe(&self, args: Transcribe, state: &SessionState) -> Result<Value> {
         let project = self.media_project(&state.project);
         let mut assets = Vec::new();
+        let mut skipped = Vec::new();
         if let Some(ids) = args.asset_ids {
             for id in ids {
                 let asset = project.asset(&id).with_context(|| format!("UNKNOWN_ASSET: {id}"))?;
@@ -1633,8 +1634,10 @@ impl Backend {
         } else {
             let heard = transcript::heard_assets(&project);
             for asset in project.assets.iter().filter(|a| heard.contains(&a.id)) {
-                if self.host.transcripts.get(asset).is_ok_and(|stored| stored.is_none()) {
-                    assets.push(asset.clone());
+                match self.host.transcripts.get(asset) {
+                    Ok(Some(_)) => {}
+                    Ok(None) => assets.push(asset.clone()),
+                    Err(error) => skipped.push(json!({"asset_id": asset.id, "error": format!("{error:#}")})),
                 }
             }
         }
@@ -1711,7 +1714,7 @@ impl Backend {
                         "word_times": if record.alignment.is_some() { "measured" } else { "estimated" },
                     }));
                 }
-                Ok(json!({"assets":recognised}))
+                Ok(json!({"assets":recognised,"skipped":skipped}))
             },
         )
     }

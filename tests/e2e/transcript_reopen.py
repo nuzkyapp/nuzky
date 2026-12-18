@@ -111,7 +111,9 @@ def transcript_reopen(r):
         unavailable = bridge.call('get_transcript', {}).get('unavailable')
         r.check('an agent reads that the voice-over is missing', [u['kind'] for u in unavailable or []] == ['missing'], unavailable)
         job = poll(bridge, bridge.call('transcribe', {'language': 'cs', 'model': MODEL}), 600)
-        r.check("an agent's transcribe leaves the missing file out instead of failing", job['status'] == 'done', job)
+        skipped = (job.get('result') or {}).get('skipped') or []
+        r.check("an agent's transcribe leaves the missing file out instead of failing, and says so",
+                job['status'] == 'done' and [s['error'].split(':')[0] for s in skipped] == ['MEDIA_MISSING'], job)
     finally:
         bridge.close()
     jobs = lambda: [j for j in r.state()['jobs'] if j['kind'] == 'transcript']

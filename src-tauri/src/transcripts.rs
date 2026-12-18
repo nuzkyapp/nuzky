@@ -1078,7 +1078,6 @@ pub(crate) mod tests {
     #[test]
     fn a_file_gone_or_changed_hides_only_its_own_words_and_says_why() {
         let (dir, host) = fixture();
-        // The user's own voice-over after the talk, transcribed too.
         let voice = file(&dir, "voice.m4a", AssetKind::Audio);
         let path = voice.path.clone();
         store_words(&host.transcripts, &voice);
@@ -1100,7 +1099,6 @@ pub(crate) mod tests {
         let all = texts(&view_at(&host, PAUSES, None).unwrap());
         assert_eq!((all[1].as_str(), all[9].as_str()), ("jedna", "dva"));
 
-        // Gone from its folder: the talk keeps its words and its correction, and the panel says what to do.
         std::fs::remove_file(&path).unwrap();
         let gone = view_at(&host, PAUSES, None).unwrap();
         assert_eq!(texts(&gone), all[..8]);
@@ -1114,19 +1112,17 @@ pub(crate) mod tests {
             }]
         );
 
-        // Back, as relinking does: its words and its correction come back with it.
         std::fs::write(&path, "voice.m4a").unwrap();
         let back = view_at(&host, PAUSES, None).unwrap();
         assert_eq!((texts(&back), back.unavailable.len()), (all, 0));
 
-        // Saved over with other content: no transcript is its, and the panel says the corrected file changed.
         std::fs::write(&path, "voice.m4a, exported again").unwrap();
         let changed = view_at(&host, PAUSES, None).unwrap();
         assert_eq!((changed.words.len(), changed.untranscribed.as_slice()), (8, ["voice.m4a".to_owned()].as_slice()));
         assert_eq!(changed.unavailable[0].kind, transcript::UnavailableKind::Changed);
         assert_eq!(
             changed.unavailable[0].reason,
-            "voice.m4a changed since it was transcribed, so its words and 1 corrected word don't show."
+            "No transcript on this computer matches voice.m4a as it is now, so its words and 1 corrected word don't show."
         );
         drop(host);
         std::fs::remove_dir_all(dir).unwrap();
