@@ -1511,7 +1511,9 @@ fn run_speech_job(
         (view, derived)
     };
     if derived.words.is_empty() {
-        anyhow::bail!(derived.unavailable.first().map_or("No speech was recognised.", |u| u.reason.as_str()).to_owned());
+        anyhow::bail!(
+            derived.unavailable.first().map_or("No speech was recognised.", |u| u.reason.as_str()).to_owned()
+        );
     }
     let Some(captions) = &request.captions else {
         let reasons: Vec<&str> = derived.unavailable.iter().map(|u| u.reason.as_str()).collect();

@@ -501,17 +501,24 @@ impl UnavailableTranscript {
         let gone = std::fs::metadata(&asset.path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
         let why = error.root_cause();
         let (kind, reason) = if gone {
-            (UnavailableKind::Missing, format!("{name} is missing, so its words don't show. Relink it to bring them back."))
+            (
+                UnavailableKind::Missing,
+                format!("{name} is missing, so its words don't show. Relink it to bring them back."),
+            )
         } else if error.to_string().starts_with("MEDIA_") {
             (UnavailableKind::Unreadable, format!("Nuzky can't read {name}, so its words don't show: {why}"))
         } else {
-            (UnavailableKind::Unreadable, format!("The transcript of {name} can't be read, so its words don't show: {why}"))
+            (
+                UnavailableKind::Unreadable,
+                format!("The transcript of {name} can't be read, so its words don't show: {why}"),
+            )
         };
         Self { asset_id: asset.id.clone(), kind, reason }
     }
 
     fn changed(asset: &Asset, corrections: usize) -> Self {
-        let corrected = if corrections == 1 { "1 corrected word".into() } else { format!("{corrections} corrected words") };
+        let corrected =
+            if corrections == 1 { "1 corrected word".into() } else { format!("{corrections} corrected words") };
         Self {
             asset_id: asset.id.clone(),
             kind: UnavailableKind::Changed,
@@ -824,7 +831,9 @@ pub fn summary(derived: &Derived, range: Option<[i64; 2]>) -> Result<Value> {
         .iter()
         .map(|u| json!({"asset_id": u.asset_id, "kind": u.kind, "reason": u.reason}))
         .collect();
-    Ok(json!({"words":numbered,"sentences":sentences,"pauses":pauses,"untranscribed":derived.untranscribed,"unavailable":unavailable}))
+    Ok(
+        json!({"words":numbered,"sentences":sentences,"pauses":pauses,"untranscribed":derived.untranscribed,"unavailable":unavailable}),
+    )
 }
 
 struct WordFragment {
