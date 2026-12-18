@@ -762,6 +762,26 @@ impl Clip {
     pub fn is_freeze(&self) -> bool {
         matches!(self.content, ClipContent::Media { speed, .. } if speed == 0.0)
     }
+
+    /// Whether the picture is mirrored left to right and top to bottom; only video and image clips can be.
+    pub fn flips(&self) -> Flips {
+        match self.content {
+            ClipContent::Media { flip_horizontal, flip_vertical, .. } => [flip_horizontal, flip_vertical],
+            ClipContent::Text { .. }
+            | ClipContent::Adjustment { .. }
+            | ClipContent::Shape { .. }
+            | ClipContent::Graphic { .. } => [false; 2],
+        }
+    }
+}
+
+/// A clip's picture mirrored left to right, then top to bottom, inside its box (`Clip::flips`).
+pub type Flips = [bool; 2];
+
+/// The clockwise quarter turns and mirroring an image is drawn with in its box (`gpu::texture_uv`) once its picture is
+/// also flipped: a left-right mirror is one more mirror, a top-bottom one a mirror and a half turn.
+pub fn flipped_orientation((rotation, mirror): (u32, bool), [horizontal, vertical]: Flips) -> (u32, bool) {
+    (if vertical { (rotation + 180) % 360 } else { rotation }, mirror ^ horizontal ^ vertical)
 }
 
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -847,6 +867,13 @@ pub enum ClipContent {
         /// the adjustments.
         #[serde(default, skip_serializing_if = "Lut::is_none")]
         lut: Lut,
+        /// Mirrors the picture left to right (video and image clips), inside the clip's box before its rotation; the
+        /// crop and the mask stay on the same part of the picture. Keyframes leave it as it is.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        flip_horizontal: bool,
+        /// Mirrors the picture top to bottom (video and image clips), as `flip_horizontal` does left to right.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        flip_vertical: bool,
     },
     #[serde(rename_all = "camelCase")]
     Text {
@@ -1276,6 +1303,42 @@ impl Crop {
     pub fn visible(crop: Option<Crop>) -> [f32; 4] {
         let c = crop.unwrap_or_default();
         [c.left, c.top, 1.0 - c.right, 1.0 - c.bottom]
+    }
+
+    /// The part left visible of a picture flipped by `flips`, in its box: the crop stays on the same part of the
+    /// picture, so a left-right flip moves the cut left edge to the right.
+    pub fn shown(crop: Option<Crop>, flips: Flips) -> [f32; 4] {
+        Crop::visible(crop.map(|c| c.flipped(flips)))
+    }
+
+    /// The same crop on the picture mirrored by `flips`; flipping twice gives it back.
+    pub fn flipped(self, [horizontal, vertical]: Flips) -> Crop {
+        let (left, right) = if horizontal { (self.right, self.left) } else { (self.left, self.right) };
+        let (top, bottom) = if vertical { (self.bottom, self.top) } else { (self.top, self.bottom) };
+        Crop { left, top, right, bottom }
+    }
+}
+
+impl Mask {
+    /// The same mask on the picture mirrored by `flips`: it stays on the same part of the picture and turns the other
+    /// way. A linear mask keeps the side it shows, so a top-bottom flip also turns it half round. Flipped twice, it shows
+    /// as before.
+    pub fn flipped(self, [horizontal, vertical]: Flips) -> Mask {
+        let linear = self.kind == MaskKind::Linear;
+        let rotation = match (horizontal, vertical) {
+            (false, false) => self.rotation,
+            (true, false) => -self.rotation,
+            (false, true) if linear => 180.0 - self.rotation,
+            (false, true) => -self.rotation,
+            (true, true) if linear => self.rotation + 180.0,
+            (true, true) => self.rotation,
+        };
+        Mask {
+            x: if horizontal { -self.x } else { self.x },
+            y: if vertical { -self.y } else { self.y },
+            rotation,
+            ..self
+        }
     }
 }
 

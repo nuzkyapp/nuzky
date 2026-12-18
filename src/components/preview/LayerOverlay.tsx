@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "../../lib/api";
 import { followPointer } from "../../lib/drag";
+import { NO_FLIPS, flipCrop, flipMask, flipsOf, type Flips } from "../../lib/flip";
 import { NO_CROP } from "../../lib/presets";
 import { LIMITS } from "../../lib/limits";
 import { isLine } from "../../lib/shapes";
@@ -201,6 +202,8 @@ interface Gesture {
   shape: ShapeSize | null;
   clipId: string;
   base: Transform;
+  /** How the layer's picture is mirrored in its box, which its crop follows. */
+  flips: Flips;
   corners: Pt[];
   /** The whole layer before its crop. */
   frame: Pt[];
@@ -240,6 +243,8 @@ export interface LayerSource {
   select: (id: string | null) => void;
   /** The layer's transform as the edit will change it, at the playhead for clips. */
   transform: (id: string) => Transform | null;
+  /** A video or image mirrored in its box: its crop and mask stay on the same part of the picture. */
+  flips?: (id: string) => Flips;
   change: (id: string, patch: Partial<Transform>, key: string) => Promise<unknown>;
   /** Videos and images crop; text does not. */
   croppable: (id: string) => boolean;
@@ -313,6 +318,10 @@ export function LayerOverlay({ width, height, bleed }: { width: number; height: 
       const found = findClip(project(), id);
       return found ? transformAtPlayhead(found.clip, useEditor.getState().timeUs) : null;
     },
+    flips: (id) => {
+      const found = findClip(project(), id);
+      return found ? flipsOf(found.clip) : NO_FLIPS;
+    },
     // The store builds the edit from the latest confirmed clip, so a keyframe written earlier
     // in this gesture is updated, not duplicated, and other fields are never reverted.
     // On All captions a caption takes every caption of its track with it, as Position does; one with keyframes moves alone.
@@ -343,6 +352,12 @@ export function LayerOverlay({ width, height, bleed }: { width: number; height: 
     hidden: playing,
   };
   return <LayerBox width={width} height={height} bleed={bleed} source={source} />;
+}
+
+/** The layer's mask where its box shows it, after the picture's flip. */
+function shownMask(source: LayerSource, id: string) {
+  const mask = source.transform(id)?.mask;
+  return mask && flipMask(mask, source.flips?.(id) ?? NO_FLIPS);
 }
 
 /** The selection box and its gestures over any picture of layers; see `LayerOverlay`. */
@@ -436,7 +451,7 @@ export function LayerBox({ width, height, bleed, source }: { width: number; heig
       // The dragged edge moves as far as the pointer, which may have grabbed a bar pinned to the edge of
       // the preview area; the picture itself stays put.
       const [[u, v], [u0, v0]] = [alongQuad(g.frame, p), alongQuad(g.frame, g.start)];
-      const crop = g.base.crop ?? NO_CROP;
+      const crop = flipCrop(g.base.crop ?? NO_CROP, g.flips);
       const at = { left: crop.left + u - u0, right: crop.right - u + u0, top: crop.top + v - v0, bottom: crop.bottom - v + v0 }[g.mode];
       const { from, to } = EDGE_CORNERS.find((e) => e.edge === g.mode)!;
       const [a, b] = g.mode === "left" || g.mode === "right" ? [g.frame[0], g.frame[1]] : [g.frame[0], g.frame[3]];
@@ -444,8 +459,9 @@ export function LayerBox({ width, height, bleed, source }: { width: number; heig
       vel = g.corners.map((_, i): Pt => (i === from || i === to ? [sign * (b[0] - a[0]), sign * (b[1] - a[1])] : [0, 0]));
       const by = snapBy(cropQuad(g.frame, { ...crop, [g.mode]: at }), vel, size, tol, false);
       // A snapped edge keeps its exact place; otherwise the crop stays a tidy number.
-      t.crop = withEdge(crop, g.mode, by ? at + by : Math.round(at * 1000) / 1000);
-      corners = cropQuad(g.frame, t.crop);
+      const shown = withEdge(crop, g.mode, by ? at + by : Math.round(at * 1000) / 1000);
+      t.crop = flipCrop(shown, g.flips);
+      corners = cropQuad(g.frame, shown);
     }
     const patch = g.mode === "move" ? { x: t.x, y: t.y } : g.mode === "scale" ? { scale: t.scale } : g.mode === "rotate" ? { rotation: t.rotation } : { crop: t.crop };
     return { patch, corners, guides: guidesOf(corners, vel, size, g.mode === "move") };
@@ -506,7 +522,8 @@ export function LayerBox({ width, height, bleed, source }: { width: number; heig
     const base = src.current.transform(b.clipId);
     if (!base) return null;
     const shape = mode in NO_CROP ? (src.current.shape?.(b.clipId) ?? null) : null;
-    return { mode, shape, clipId: b.clipId, corners: b.corners as Pt[], frame: b.frame as Pt[], base, start: toCanvas(e.clientX, e.clientY), key: `preview:${b.clipId}:${Date.now()}` };
+    const flips = src.current.flips?.(b.clipId) ?? NO_FLIPS;
+    return { mode, shape, clipId: b.clipId, corners: b.corners as Pt[], frame: b.frame as Pt[], base, flips, start: toCanvas(e.clientX, e.clientY), key: `preview:${b.clipId}:${Date.now()}` };
   };
 
   // Moves that arrive while the bounds request is in flight are replayed once it resolves.
@@ -545,7 +562,7 @@ export function LayerBox({ width, height, bleed, source }: { width: number; heig
         return (
           inQuad(p, box) &&
           inRounded(p, b.corners as Pt[], at.radius(b.clipId)) &&
-          inMask(p, b.frame as Pt[], at.transform(b.clipId)?.mask) &&
+          inMask(p, b.frame as Pt[], shownMask(at, b.clipId)) &&
           inShape(p, b.frame as Pt[], shape)
         );
       });
@@ -573,7 +590,7 @@ export function LayerBox({ width, height, bleed, source }: { width: number; heig
   const croppable = !!selected && source.croppable(selected.clipId);
   const shape = selected && selected.clipId === source.selected ? (source.shape?.(selected.clipId) ?? null) : null;
   // The mask's edge, dashed, while the box shows the layer where the engine put it.
-  const mask = selected && !live ? source.transform(selected.clipId)?.mask : null;
+  const mask = selected && !live ? shownMask(source, selected.clipId) : null;
   const maskEdge = mask && selected ? maskOutline(selected.frame as Pt[], mask).map(([x, y]) => `${x * k},${y * k}`).join(" ") : null;
   const frameClip = selected ? (selected.frame as Pt[]).map(([x, y]) => `${x * k},${y * k}`).join(" ") : "";
   // Visible preview area in overlay coordinates; the preview clips everything outside it.

@@ -7,6 +7,8 @@ import { DEFAULT_TRANSFORM } from "../../lib/presets";
 import { editClip, isCaptionTrack, readoutTime, setClipTransform, transformAtPlayhead, useEditor } from "../../lib/store";
 import type { Asset, Clip, Ease, EditCmd, Transform } from "../../lib/types";
 import { Button, IconButton, Menu, NumberInput, PropertyField, ROW_LABEL, Section, Segmented, Slider, useLockReason } from "../ui";
+import { flipsOf } from "../../lib/flip";
+import { FlipButtons } from "./FlipButtons";
 import { FollowButton } from "./FollowButton";
 import { summaryOf, useFold } from "./folds";
 import { QUIET } from "./Header";
@@ -156,16 +158,18 @@ export const resetTransform = (clipId: string) =>
       type: "updateClip",
       clipId: c.id,
       transform: { ...DEFAULT_TRANSFORM, y: isCaptionTrack(track) ? LIMITS.captionY : 0, ...cropAndMask(transformAtPlayhead(c, useEditor.getState().timeUs)) },
+      ...(c.content.type === "media" && { flipHorizontal: false, flipVertical: false }),
     },
     { type: "setKeyframes", clipId: c.id, keyframes: [] },
   ]);
 
-/** What the folded Transform says is set: "Scale 116 % · moved · 2 keyframes". */
-function summary(t: Moves, keyframes: number) {
+/** What the folded Transform says is set: "Scale 116 % · moved · flipped · 2 keyframes". */
+function summary(t: Moves, keyframes: number, flipped: boolean) {
   const parts = [
     Math.abs(t.scale - 1) > 1e-4 && `scale ${Math.round(t.scale * 100)} %`,
     (Math.abs(t.x) > 1e-4 || Math.abs(t.y) > 1e-4) && "moved",
     Math.abs(t.rotation) > 1e-4 && `rotated ${Math.round(t.rotation)}°`,
+    flipped && "flipped",
     keyframes > 0 && `${keyframes} keyframe${keyframes === 1 ? "" : "s"}`,
   ].filter((p): p is string => !!p);
   return summaryOf(parts).replace(/, /g, " · ");
@@ -206,7 +210,7 @@ export function TransformSection({
   // Which of the two the clip shows now, so the segmented control marks it; any other framing marks neither.
   const centred = Math.abs(transform.x) < 1e-4 && Math.abs(transform.y) < 1e-4;
   const framing = !centred ? null : Math.abs(transform.scale - 1) < 1e-4 ? "fit" : Math.abs(transform.scale - fillScale) < 1e-4 ? "fill" : null;
-  const said = summary(transform, clip.keyframes.length);
+  const said = summary(transform, clip.keyframes.length, flipsOf(clip).some(Boolean));
   const folding = useFold("transform", said, said !== "None");
 
   return (
@@ -221,7 +225,7 @@ export function TransformSection({
         )}
         <Slider label="Scale" neutral={100} value={transform.scale * 100} min={10} max={400} step={1} unit="%" format={(v) => String(Math.round(v))} onChange={(v) => set({ scale: v / 100 }, "scale")} />
         <PositionRow x={transform.x} y={transform.y} onChange={(axis, v) => set({ [axis]: v }, axis)} />
-        <RotateRow value={transform.rotation} onChange={(v) => set({ rotation: v }, "rot")} />
+        <RotateRow value={transform.rotation} onChange={(v) => set({ rotation: v }, "rot")} flip={asset && asset.kind !== "audio" ? clip : undefined} />
         {asset && asset.kind !== "audio" && (
           <div className="flex min-h-[26px] items-center gap-2">
             <span data-row-label className={`${ROW_LABEL} text-muted`}>
@@ -250,7 +254,7 @@ export function TransformSection({
   );
 }
 
-function RotateRow({ value, onChange }: { value: number; onChange: (v: number) => void }) {
+function RotateRow({ value, onChange, flip }: { value: number; onChange: (v: number) => void; flip?: Clip }) {
   const lock = useLockReason();
   const turned = !lock && Math.abs(value) > 1e-4;
   return (
@@ -261,6 +265,12 @@ function RotateRow({ value, onChange }: { value: number; onChange: (v: number) =
       <PropertyField className="w-16" unit="°">
         <NumberInput bare label="Rotation value" value={value} min={-180} max={180} step={1} format={(v) => String(Math.round(v))} onChange={onChange} />
       </PropertyField>
+      {flip && (
+        <>
+          <span className="min-w-0 flex-1" />
+          <FlipButtons clip={flip} />
+        </>
+      )}
     </div>
   );
 }

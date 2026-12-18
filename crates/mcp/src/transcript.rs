@@ -1069,6 +1069,8 @@ pub fn plan_correction(
         log: None,
         lut: None,
         shape_style: None,
+        flip_horizontal: None,
+        flip_vertical: None,
     }));
     Ok(Correction { edits, words, captions: changed, captions_kept })
 }

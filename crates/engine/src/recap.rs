@@ -1054,6 +1054,8 @@ impl Sound {
                 mono: Default::default(),
                 background: Background::None,
                 eye_contact: false,
+                flip_horizontal: false,
+                flip_vertical: false,
                 log: Default::default(),
                 lut: Default::default(),
                 reverse: false,

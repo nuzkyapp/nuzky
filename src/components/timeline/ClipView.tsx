@@ -6,6 +6,7 @@ import { shapeName } from "../../lib/shapes";
 import { MAIN_TRACK, isCaptionTrack, useEditor } from "../../lib/store";
 import { US, formatDuration, formatTime } from "../../lib/time";
 import { PEEK_WORDS, type PeekMark } from "../../lib/peek";
+import { flipsOf } from "../../lib/flip";
 import { labelWidth } from "../../lib/textWidth";
 import type { Asset, Clip, Filmstrip, Project, Track } from "../../lib/types";
 import { BeatTicks } from "./BeatTicks";
@@ -46,8 +47,11 @@ function FilmstripTiles({
   width,
   height,
   visible,
+  mirror,
 }: {
   strip: Filmstrip;
+  /** A CSS transform that mirrors each frame as the clip's flip mirrors its picture. */
+  mirror?: string;
   /** Where the clip plays its file, ramp and direction included. */
   timing: Timing;
   durationUs: number;
@@ -74,6 +78,7 @@ function FilmstripTiles({
           backgroundImage: `url(${strip.url})`,
           backgroundSize: `${strip.count * tileW}px ${height}px`,
           backgroundPosition: `${-frame * tileW}px 0`,
+          transform: mirror,
         }}
       />,
     );
@@ -171,6 +176,9 @@ export const ClipView = memo(function ClipView({
   const fadeOut = fade ? Math.min(width, (fade.outUs / US) * zoom) : 0;
   const fadeDots = !!fade && !ghost && width >= 3 * FADE_HANDLE;
   const waveH = innerH - WAVE_TOP - 3;
+  const [flipX, flipY] = flipsOf(clip);
+  const mirror = flipX || flipY ? `scale(${flipX ? -1 : 1}, ${flipY ? -1 : 1})` : undefined;
+  const still = visual && !strip && thumb ? `url(${thumb})` : undefined;
   const handle = selected ? EDGE : 0;
   const nameLeft = fadeIn > 0 && fadeIn + 12 < width - 64 ? fadeIn + 12 : 9;
   const retimed = c.type === "media" && (speed !== 1 || c.reverse || !!c.ramp?.length) && speed !== 0 && width > 40;
@@ -197,13 +205,14 @@ export const ClipView = memo(function ClipView({
       style={{
         left,
         width,
-        backgroundImage: visual && !strip && thumb ? `url(${thumb})` : undefined,
+        backgroundImage: mirror ? undefined : still,
         backgroundSize: "auto 100%",
         backgroundRepeat: "repeat-x",
       }}
       aria-label={`${label}, ${formatDuration(durationUs)}${missing ? ", file missing" : ""}${track.locked ? ", locked" : ""}`}
     >
-      {strip && c.type === "media" && <FilmstripTiles strip={strip} timing={{ ...c, sourceInUs }} durationUs={durationUs} zoom={zoom} width={width} height={innerH} visible={local} />}
+      {mirror && still && <div className="pointer-events-none absolute inset-0" style={{ backgroundImage: still, backgroundSize: "auto 100%", backgroundRepeat: "repeat-x", transform: mirror }} />}
+      {strip && c.type === "media" && <FilmstripTiles strip={strip} timing={{ ...c, sourceInUs }} durationUs={durationUs} zoom={zoom} width={width} height={innerH} visible={local} mirror={mirror} />}
       {selected && !title && !isCaption && c.type !== "media" && <span aria-hidden className="pointer-events-none absolute inset-0 bg-white/[.08]" />}
       {sound && asset && c.type === "media" && (
         <div className="pointer-events-none absolute inset-x-0" style={{ top: WAVE_TOP, height: waveH }}>

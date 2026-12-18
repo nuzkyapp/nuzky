@@ -57,6 +57,8 @@ import {
   SquareDashed,
   SquareSplitHorizontal,
   Trash2,
+  TrianglesCenterlineDashedHorizontal,
+  TrianglesCenterlineDashedVertical,
   Turtle,
   Type,
   Undo2,
@@ -89,6 +91,8 @@ import {
   READ_ONLY,
   addTransition,
   findClip,
+  flipBlocker,
+  flipSelection,
   freezeBlocker,
   mainCuts,
   nothingCopied,
@@ -375,6 +379,33 @@ const COMMANDS: Command[] = [
     },
     run: () => void rotateSelection(),
   },
+  ...(
+    [
+      ["horizontal", "Flip horizontally", TrianglesCenterlineDashedVertical, "mirror left right zrcadlit převrátit vodorovně zrcadlově"],
+      ["vertical", "Flip vertically", TrianglesCenterlineDashedHorizontal, "mirror upside down zrcadlit převrátit svisle vzhůru nohama"],
+    ] as const
+  ).map(
+    ([axis, label, icon, terms]): Command => ({
+      id: `flip-${axis}`,
+      label,
+      section: "Selected clip",
+      detail: "Inspector",
+      icon,
+      terms,
+      why: () => {
+        const s = useEditor.getState();
+        if (!s.snap) return "Open a project first.";
+        if (useCover.getState().open) return "Close the cover editor first.";
+        if (useReels.getState().open) return "Leave reels first.";
+        if (usePreview.getState().full) return FULL;
+        if (s.snap.readOnly) return READ_ONLY;
+        if (locked()) return AI_EDITING;
+        const blocker = flipBlocker(s.snap.project, s.selection);
+        return blocker && sentence(blocker);
+      },
+      run: () => void flipSelection(axis),
+    }),
+  ),
   {
     ...button("voiceover", "Record voiceover", "Add", "Timeline", Mic, "microphone narration nahrát komentář mikrofon hlas", "[data-voiceover-button]"),
     // Its button closes the voiceover while it is open.

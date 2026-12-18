@@ -543,6 +543,15 @@ export type ClipContent = {
    * the adjustments.
    */
   lut?: Lut,
+  /**
+   * Mirrors the picture left to right (video and image clips), inside the clip's box before its rotation; the
+   * crop and the mask stay on the same part of the picture. Keyframes leave it as it is.
+   */
+  flipHorizontal?: boolean,
+  /**
+   * Mirrors the picture top to bottom (video and image clips), as `flip_horizontal` does left to right.
+   */
+  flipVertical?: boolean,
 } | {
   "type": "text",
   text: string,
@@ -936,6 +945,16 @@ export type EditCmd = {
    * Shape clips: their size, fill, outline and corners, all at once.
    */
   shapeStyle?: ShapeStyle | null,
+  /**
+   * Video and image clips: mirror the picture left to right inside the clip's box, before its rotation, as for
+   * a selfie whose text reads backwards; `false` shows it as recorded. The crop and the mask stay on the same
+   * part of the picture, and keyframes leave it alone.
+   */
+  flipHorizontal?: boolean | null,
+  /**
+   * Video and image clips: mirror the picture top to bottom, as `flip_horizontal` does left to right.
+   */
+  flipVertical?: boolean | null,
 } | {
   "type": "setAnimation",
   clipId: string,
