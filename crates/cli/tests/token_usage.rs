@@ -101,7 +101,7 @@ impl Setting {
 fn project_of(dir: &Path, video: Option<&Path>) -> PathBuf {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let video = match video {
-        Some(video) => std::fs::canonicalize(video).unwrap(),
+        Some(video) => dunce::canonicalize(video).unwrap(),
         None => {
             let copy = dir.join("spotlight-effect.mp4");
             std::fs::copy(root.join("assets/sample/spotlight-effect.mp4"), &copy).unwrap();
