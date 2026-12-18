@@ -1,6 +1,6 @@
 //! The sound of a stretch of the timeline as one picture, with what each cut threw away shaded in
 //! place, so an agent sees a syllable it cut off or a breath it kept.
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use anyhow::{Context, Result};
@@ -9,7 +9,7 @@ use nuzky_engine::{
     audio::{Mixer, Pcm, pcm_path, samples_to_us, us_to_samples},
     gpu::Image,
     model::{Asset, BOX_RADIUS, CHANNELS, Clip, ClipContent, TextAlign, TextStyle},
-    speech::{Word, is_heard},
+    speech::{TimelineWord, Word, is_heard},
     text::TextRenderer,
 };
 use serde_json::{Value, json};
@@ -372,12 +372,23 @@ fn place_words<'a>(
     placed
 }
 
-/// Every cut of the timeline, `{t_us, split_words}`, measured as `draw` measures them, without drawing.
-pub fn split_words(project: &Project, words: &HashMap<String, Vec<Word>>) -> Vec<Value> {
+/// Every cut of the timeline, `{t_us, split_words, kept_words}`, measured as `draw` measures them, without drawing.
+/// `kept_words` are the split words of `listed`, the timeline's words, which keep the side that holds their middle.
+pub fn split_words(project: &Project, words: &HashMap<String, Vec<Word>>, listed: &[TimelineWord]) -> Vec<Value> {
     let speech = heard(project);
     let (parts, cuts) = parts(&speech, 0, project.duration_us());
     let placed = place_words(&speech, words, &parts, &starts_of(&parts), MEASURED_US_PER_PX);
-    split_at(&cuts, &placed)
+    let listed: HashSet<(&str, i64)> = listed.iter().map(|w| (w.asset_id.as_str(), w.source_start_us)).collect();
+    let mut cuts = split_at(&cuts, &placed);
+    for (i, cut) in cuts.iter_mut().enumerate() {
+        let kept: Vec<&str> = placed
+            .iter()
+            .filter(|s| s.split(Some(i)) && listed.contains(&(s.asset, s.start)))
+            .map(|s| s.text.trim())
+            .collect();
+        cut["kept_words"] = json!(kept);
+    }
+    cuts
 }
 
 fn starts_of(parts: &[Part]) -> Vec<f64> {

@@ -2389,14 +2389,14 @@ impl Backend {
         let Ok(state) = self.host.session.state() else { return Vec::new() };
         let project = self.media_project(&state.project);
         let Ok(derived) = transcript::derive(&project, &self.host.transcripts) else { return Vec::new() };
-        let mut cuts = waveform::split_words(&project, &derived.sources);
+        let mut cuts = waveform::split_words(&project, &derived.sources, &derived.words);
         cuts.retain(|cut| cut["split_words"].as_array().is_some_and(|words| !words.is_empty()));
         cuts
     }
 
     fn split_cuts(&self, project: &Project) -> Result<Vec<Value>> {
         let derived = transcript::derive(project, &self.host.transcripts)?;
-        let mut cuts = waveform::split_words(project, &derived.sources);
+        let mut cuts = waveform::split_words(project, &derived.sources, &derived.words);
         for cut in &mut cuts {
             let t = cut["t_us"].as_i64().unwrap_or_default();
             let inside = t.min(project.duration_us() - 20_000).max(0);
@@ -3932,7 +3932,26 @@ mod transcript_tests {
             .session
             .apply_edits(&run.run_id, &new_id(), vec![trim], Expect { revision: None, speech_layout_key: None })
             .unwrap();
-        assert_eq!(end(&run.run_id)["cuts_through_words"], json!([{"t_us": 4_700_000, "split_words": ["word4"]}]));
+        assert_eq!(
+            end(&run.run_id)["cuts_through_words"],
+            json!([{"t_us": 4_700_000, "split_words": ["word4"], "kept_words": []}])
+        );
+        let longer = backend.host.session.begin_run("longer".into()).unwrap();
+        let trim = EditCmd::TrimClip {
+            clip_id: project.tracks[0].clips[0].id.clone(),
+            start_us: 0,
+            duration_us: 4_750_000,
+            source_in_us: None,
+        };
+        backend
+            .host
+            .session
+            .apply_edits(&longer.run_id, &new_id(), vec![trim], Expect { revision: None, speech_layout_key: None })
+            .unwrap();
+        assert_eq!(
+            end(&longer.run_id)["cuts_through_words"],
+            json!([{"t_us": 4_750_000, "split_words": ["word4"], "kept_words": ["word4"]}])
+        );
         drop(backend);
         std::fs::remove_dir_all(dir).unwrap();
     }
