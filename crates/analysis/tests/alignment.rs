@@ -73,7 +73,8 @@ fn connected_czech_speech_is_timed_to_its_word_boundaries() -> Result<()> {
         send.send(so_far)?;
     }
     drop(send);
-    let model = hear_while_recognising(receive, &asset, &cache, &models, &heard, &|| false);
+    let load = |model: &'static nuzky_analysis::AlignModel| Aligner::load(&models.join(model.file)).ok();
+    let model = hear_while_recognising(receive, &asset, &cache, &load, &heard, &|| false);
     assert_eq!(model.map(|m| m.id), align_model("cs").map(|m| m.id));
     let mut early = recognised.clone();
     align_transcript(

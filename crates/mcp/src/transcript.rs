@@ -318,14 +318,8 @@ fn recognise_with(
             scope.spawn(move || {
                 // Once recognition ends, measuring hears what is left on all cores.
                 let stop = || cancel.load(Ordering::Relaxed) || !recognising.load(Ordering::Relaxed);
-                nuzky_analysis::hear_while_recognising(
-                    receive,
-                    asset,
-                    cache,
-                    &nuzky_analysis::models_dir(),
-                    early,
-                    &stop,
-                )
+                let load = |model| installed_aligner(model, cancel);
+                nuzky_analysis::hear_while_recognising(receive, asset, cache, &load, early, &stop)
             })
         });
         let recognised = nuzky_analysis::transcribe_by_region(
@@ -378,6 +372,16 @@ fn recognise_with(
     };
     store.put(asset, &record)?;
     Ok(record)
+}
+
+/// The word timing `model` when it is installed and intact already, as `aligner` checks it, without downloading it.
+fn installed_aligner(model: &nuzky_analysis::AlignModel, cancel: &AtomicBool) -> Option<nuzky_analysis::Aligner> {
+    let path = nuzky_analysis::models_dir().join(model.file);
+    let integrity = Integrity { size: model.size, sha256: model.sha256 };
+    if !model_download::installed(&path, integrity, cancel).unwrap_or(false) {
+        return None;
+    }
+    std::panic::catch_unwind(|| nuzky_analysis::Aligner::load(&path)).ok()?.ok()
 }
 
 /// The word timing `model` in `dir`, downloaded if it is missing. None when it cannot be had:

@@ -44,9 +44,11 @@ const MIN_WORD_PROBABILITY: f32 = 0.1;
 const MIN_SHARE_US: i64 = 100_000;
 /// Further than this from Whisper's estimate, the path found some other sound.
 const MAX_SHIFT_US: i64 = 1_500_000;
-/// Spans the model hears at once, each on all cores: one alone left most cores waiting between its matrix products. A
-/// phone keeps one, as each span holds its own working memory of about 100 MB with the Czech model.
-const HEARD_AT_ONCE: usize = if cfg!(target_os = "ios") { 1 } else { 4 };
+/// Spans the model hears at once, each on all cores: one alone left most cores waiting between its matrix products.
+const HEARD_AT_ONCE: usize = 4;
+/// Phones hear one span after another as they are placed: each span heard at once holds its own working memory, about
+/// 100 MB with the Czech model.
+const HEAR_AHEAD: bool = !cfg!(any(target_os = "ios", target_os = "android"));
 
 /// A word timing model for one language, downloaded on first use.
 pub struct AlignModel {
@@ -131,7 +133,7 @@ impl Aligner {
     pub fn hear_closed(&self, words: &[Word], audio: &[f32], heard: &Heard, stop: &dyn Fn() -> bool) {
         let duration = sample_us(audio.len());
         let spans = spans(words);
-        for span in &spans[..spans.len().saturating_sub(1)] {
+        for span in spans[..spans.len().saturating_sub(1)].iter().filter(|span| after_pause(words, span)) {
             let (first, last) = sound_of(words, span, duration, audio.len());
             if last <= first + RECEPTIVE || heard.has((first, last)) {
                 continue;
@@ -163,9 +165,13 @@ impl Aligner {
         let total = lengths.iter().sum::<i64>() as f32;
         // The model hears the spans ahead, several at once, in the sound Whisper's times give them. Placing a span
         // can move where the next one's sound starts; that span is heard again.
+        // A span that follows the one before without a pause starts where that one's placing ends: it is heard once
+        // that is placed.
         let sounds: Vec<_> = spans.iter().map(|span| sound_of(words, span, duration, audio.len())).collect();
+        let ahead_of_time: Vec<bool> = spans.iter().map(|span| HEAR_AHEAD && after_pause(words, span)).collect();
         let mut ahead: Vec<_> = sounds.iter().map(|&sound| early.and_then(|heard| heard.take(sound)).map(Ok)).collect();
-        self.hear_ahead(audio, &sounds, &mut ahead, &lengths, total, cancelled, progress)?;
+        let mut done =
+            self.hear_ahead(audio, &sounds, &ahead_of_time, &mut ahead, &lengths, total, cancelled, progress)?;
         for (k, span) in spans.into_iter().enumerate() {
             if cancelled() {
                 anyhow::bail!("CANCELLED: transcription cancelled");
@@ -178,6 +184,10 @@ impl Aligner {
                 Some(early) if sounds[k] == (first, last) => early?,
                 _ => self.emissions(&audio[first..last], cancelled)?,
             };
+            if !ahead_of_time[k] {
+                done += lengths[k];
+                progress(done as f32 / total);
+            }
             if let Some(heard) = heard.as_deref_mut() {
                 heard.extend(self.greedy(&emissions, sample_us(first)));
             }
@@ -197,21 +207,23 @@ impl Aligner {
         Ok(placed)
     }
 
-    /// The emissions of each span's sound not in `heard` yet, `HEARD_AT_ONCE` spans at a time, each on all cores,
-    /// with `progress` as they finish. A span too short to hear stays without.
+    /// The emissions of each span's sound `wanted` and not in `heard` yet, `HEARD_AT_ONCE` spans at a time, each on
+    /// all cores, with `progress` as they finish. A span too short to hear stays without. Returns the length of the
+    /// spans heard so far, as `progress` counts.
     #[allow(clippy::too_many_arguments)]
     fn hear_ahead(
         &self,
         audio: &[f32],
         sounds: &[(usize, usize)],
+        wanted: &[bool],
         heard: &mut [Option<Result<Emissions>>],
         lengths: &[i64],
         total: f32,
         cancelled: &dyn Fn() -> bool,
         progress: &mut dyn FnMut(f32),
-    ) -> Result<()> {
-        let missing: Vec<usize> = (0..sounds.len()).filter(|&k| heard[k].is_none()).collect();
-        let mut done: i64 = (0..sounds.len()).filter(|&k| heard[k].is_some()).map(|k| lengths[k]).sum();
+    ) -> Result<i64> {
+        let missing: Vec<usize> = (0..sounds.len()).filter(|&k| wanted[k] && heard[k].is_none()).collect();
+        let mut done: i64 = (0..sounds.len()).filter(|&k| wanted[k] && heard[k].is_some()).map(|k| lengths[k]).sum();
         progress(done as f32 / total);
         let (next, stop) = (AtomicUsize::new(0), AtomicBool::new(false));
         let (send, receive) = mpsc::channel();
@@ -250,7 +262,7 @@ impl Aligner {
             }
         });
         anyhow::ensure!(!cancelled(), "CANCELLED: transcription cancelled");
-        Ok(())
+        Ok(done)
     }
 
     fn greedy(&self, emissions: &Emissions, origin: i64) -> Vec<Word> {
@@ -349,6 +361,12 @@ impl Aligner {
         }
         times
     }
+}
+
+/// Whether a span starts after a pause, not where a long span was split: then where it is heard does not depend on
+/// placing the span before.
+fn after_pause(words: &[Word], span: &Range<usize>) -> bool {
+    span.start == 0 || words[span.start].start_us - words[span.start - 1].end_us >= SPAN_GAP_US
 }
 
 /// The samples a span is heard in: its words with `SPAN_PAD_US` around them, but not past halfway to the words beside it.

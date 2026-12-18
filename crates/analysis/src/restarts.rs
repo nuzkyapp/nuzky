@@ -124,23 +124,19 @@ pub fn align_transcript(
 }
 
 /// Hears each transcript sent on `transcripts`, the words so far as recognition goes on, with the word timing model
-/// of its language once that model is in `models` already, so `align_transcript` finds their spans heard. Hears
-/// until the sender is dropped or `stop` says so, and returns the model it heard with.
+/// of its language that `load` gives, so `align_transcript` finds their spans heard. Hears until the sender is
+/// dropped or `stop` says so, and returns the model it heard with.
 pub fn hear_while_recognising(
     transcripts: Receiver<Transcript>,
     asset: &Asset,
     cache: &Path,
-    models: &Path,
+    load: &dyn Fn(&'static AlignModel) -> Option<Aligner>,
     heard: &Heard,
     stop: &dyn Fn() -> bool,
 ) -> Option<&'static AlignModel> {
     let mut latest = transcripts.recv().ok()?;
     let model = crate::align_model(&latest.language)?;
-    let path = models.join(model.file);
-    if !path.is_file() {
-        return None;
-    }
-    let aligner = std::panic::catch_unwind(|| Aligner::load(&path)).ok()?.ok()?;
+    let aligner = load(model)?;
     let pcm = open_pcm(asset, cache, stop).ok()?;
     let audio = speech_rate(pcm.samples());
     loop {
