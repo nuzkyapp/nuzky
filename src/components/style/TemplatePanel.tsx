@@ -154,9 +154,10 @@ function Measured({ mode }: { mode: TemplateMode }) {
   const leaveOut = useTemplate(useShallow((s) => leftOut(s, mode)));
   const busy = useTemplate((s) => s.busy);
   // Said only while the style is still the version adding made: Undo or any later change takes it back.
+  // Said only in the panel whose rules were added, while the style is still the version adding made.
   const addedAt = useTemplate((s) => s.added);
   const styleVersion = useStyle((s) => s.view?.version ?? null);
-  const added = addedAt !== null && addedAt === styleVersion;
+  const added = addedAt !== null && addedAt.mode === mode && addedAt.version === styleVersion;
   const current = useEditor((s) => s.snap?.project.template?.name ?? null);
   const kept = view.rules.filter((r) => !leaveOut.includes(r.title)).length;
   const none = kept === 0 ? "Turn on at least one thing" : undefined;

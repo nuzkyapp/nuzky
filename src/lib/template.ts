@@ -30,8 +30,8 @@ type TemplateState = {
   /** yt-dlp downloading, 0 to 1, before a link is measured. */
   installing: number | null;
   busy: boolean;
-  /** The style's version adding the rules left on made, while those rules and that version stand. */
-  added: number | null;
+  /** The style's version adding made, and the panel whose rules it added, while those rules and that version stand. */
+  added: { version: number; mode: TemplateMode } | null;
 };
 
 export const useTemplate = create<TemplateState>(() => ({
@@ -185,7 +185,7 @@ export async function addToStyle(): Promise<boolean> {
   try {
     const style = await api.templateAddToStyle(jobId, leaveOut, preview.version);
     useStyle.setState({ view: style, error: null });
-    useTemplate.setState((s) => ({ preview: null, added: style.version, leaveOut: { ...s.leaveOut, [mode]: leaveOut } }));
+    useTemplate.setState((s) => ({ preview: null, added: { version: style.version, mode }, leaveOut: { ...s.leaveOut, [mode]: leaveOut } }));
     toast({
       kind: "success",
       text: `Added what ${view.name} teaches to your style`,
