@@ -65,7 +65,6 @@ pub const COMMANDS: &[&str] = &[
     "export_hdr_unavailable",
     "export_models",
     "export_timeline",
-    "eyes_missing",
     "filmstrip",
     "find_beats",
     "font_weights",
@@ -85,6 +84,7 @@ pub const COMMANDS: &[&str] = &[
     "log_ui_error",
     "match_gain",
     "mattes_missing",
+    "eyes_missing",
     "maximize_window",
     "missing_media",
     "new_project",
@@ -108,7 +108,6 @@ pub const COMMANDS: &[&str] = &[
     "preview_window_boot",
     "project_poster",
     "recap_info",
-    "recorded_clicks",
     "redo",
     "reel_bounds",
     "relink_media",
@@ -252,6 +251,7 @@ pub const COMMANDS: &[&str] = &[
     "youtube_video_link",
     "youtube_video_stop_add",
     "ytdlp_downloaded",
+    "recorded_clicks",
     "zoom_on_clicks",
 ];
 
