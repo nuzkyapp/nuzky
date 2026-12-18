@@ -105,11 +105,13 @@ def style_capcut(r):
     r.check('Your style opens from the sidebar', wait(lambda: r.s.run(f"return !!document.querySelector('{PAGE}')"), 10))
     r.s.run(CLICK_TEXT, 'Learn my style', PAGE)
     r.check('Learn my style opens its dialog', wait(lambda: r.s.run(f"return !!document.querySelector('{DIALOG}')"), 5))
-    # The keyboard moves to the last tab.
+    # The keyboard moves to the last tab, then the one before it.
     r.s.run(f"document.querySelector('{DIALOG} [role=tab][aria-selected=true]').focus()")
     r.s.run(f"document.querySelector('{DIALOG} [role=tablist]').dispatchEvent(new KeyboardEvent('keydown', {{key: 'End', bubbles: true}}))")
     tab = f"return document.querySelector('{DIALOG} [role=tab][aria-selected=true]')?.textContent"
-    r.check('End opens the CapCut tab', wait(lambda: r.s.run(tab) == 'CapCut', 5), r.s.run(tab))
+    r.check('End opens the last tab, A video you like', wait(lambda: r.s.run(tab) == 'A video you like', 5), r.s.run(tab))
+    r.s.run(f"document.querySelector('{DIALOG} [role=tablist]').dispatchEvent(new KeyboardEvent('keydown', {{key: 'ArrowLeft', bubbles: true}}))")
+    r.check('and the left arrow the CapCut tab before it', wait(lambda: r.s.run(tab) == 'CapCut', 5), r.s.run(tab))
 
     found = wait(lambda: (s := r.s.run(STATE)) and s['drafts'] is not None and s['drafts'], 10)
     names = [d['name'] for d in found or []]

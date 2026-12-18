@@ -1799,6 +1799,89 @@ fn learn_timelines(
     Ok(preview)
 }
 
+/// Measures a finished video as a template, the way `nuzky style template` does: a file on this computer, or a YouTube
+/// link downloaded into the cache and deleted once measured. Nothing of the style or the project changes until the
+/// creator uses what it measured.
+pub fn start_template_learning(app: &AppHandle, path: Option<String>, link: Option<String>) -> Result<String, String> {
+    if path.is_some() == link.is_some() {
+        return Err("Choose a finished video or paste a link.".into());
+    }
+    let id = format!("style:{}", new_id());
+    let cancel = register(app, &id).ok_or("Speech is already being recognised. Try again when it is done.")?;
+    let (app, cache, job_id) = (app.clone(), app.state::<AppState>().cache_dir.clone(), id.clone());
+    let label = match &path {
+        Some(path) => format!("Measuring {}", Path::new(path).file_name().unwrap_or_default().to_string_lossy()),
+        None => "Measuring the linked video".to_owned(),
+    };
+    std::thread::Builder::new()
+        .name("template".into())
+        .spawn(move || {
+            let mut rep = Reporter::new(&app, &job_id, "style", label);
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                measure_template(&app, &job_id, path, link, &cache, &cancel, &mut rep)
+            }))
+            .unwrap_or_else(|p| Err(crashed(&p)));
+            let cancelled = cancel.load(Ordering::Relaxed);
+            rep.finish(result.map(|()| None), cancelled);
+            unregister(&app, &job_id);
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(id)
+}
+
+fn measure_template(
+    app: &AppHandle,
+    job_id: &str,
+    path: Option<String>,
+    link: Option<String>,
+    cache: &Path,
+    cancel: &AtomicBool,
+    rep: &mut Reporter,
+) -> anyhow::Result<()> {
+    use nuzky_mcp::style;
+    download_speech(transcript::best_model(), cancel, |value, phase| rep.progress(value * 0.05, Some(phase)))?;
+    let (path, name, fetched) = match (path, link) {
+        (Some(path), _) => (PathBuf::from(path), None, false),
+        (None, Some(link)) => {
+            rep.progress(0.05, Some("Downloading from YouTube"));
+            let (path, title) = style::fetch_link(&link, cache, cancel, |part| {
+                rep.progress(0.05 + part * 0.25, Some("Downloading from YouTube"))
+            })?;
+            (path, Some(title), true)
+        }
+        (None, None) => anyhow::bail!("Choose a finished video or paste a link."),
+    };
+    let start = if fetched { 0.3 } else { 0.05 };
+    let measured = {
+        let (rep_cell, at) = (std::cell::RefCell::new(&mut *rep), start);
+        style::measure(
+            &path,
+            name.as_deref(),
+            cache,
+            cancel,
+            |stage| {
+                let mut rep = rep_cell.borrow_mut();
+                match stage {
+                    transcript::Stage::Waiting => rep.progress(at, Some("Waiting for another transcription")),
+                    transcript::Stage::Recognising(part) | transcript::Stage::Aligning(part) => {
+                        rep.progress(at + part * (0.4 - at), Some("Recognising speech"))
+                    }
+                    transcript::Stage::DownloadingAligner(_) => rep.progress(at, Some("Downloading word timing model")),
+                }
+            },
+            &mut |part| rep_cell.borrow_mut().progress(0.4 + part * 0.55, Some("Reading the picture")),
+        )
+    };
+    if fetched {
+        std::fs::remove_file(&path).ok();
+    }
+    let template = measured?;
+    check_cancelled(cancel)?;
+    rep.progress(1.0, Some("Done"));
+    *app.state::<AppState>().template.lock().unwrap() = Some((job_id.to_owned(), template));
+    Ok(())
+}
+
 fn count_label(count: usize, singular: &str, plural: &str) -> String {
     format!("{count} {}", if count == 1 { singular } else { plural })
 }

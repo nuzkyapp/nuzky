@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail, ensure};
@@ -17,7 +17,7 @@ use nuzky_analysis::Word;
 use nuzky_analysis::style::doc::{self, Doc, OVERVIEW, RARE};
 use nuzky_analysis::style::{
     self as learning, Alignment, Caption, CaptionLook, Choice, Correction, Framing, Learned, Picture, Piece, Place,
-    Rule, Source, ZoomChange,
+    Rule, Source, Template, ZoomChange,
 };
 use nuzky_engine::effects::transform_at;
 use nuzky_engine::model::{Asset, AssetKind, ClipContent, Project, TextStyle, unit_of};
@@ -57,6 +57,9 @@ struct Accepted {
     summary: String,
     #[serde(deserialize_with = "choices")]
     choices: Vec<Choice>,
+    /// The finished video it was measured from, for a rule taken from a template.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    template: Option<String>,
 }
 
 /// Spelling once held every word in one "Corrections" choice; read as a choice per word, a
@@ -191,6 +194,8 @@ pub struct ActiveRule {
     /// How well the videos learned from now back it; none when they no longer make its choices.
     pub confidence: Option<Confidence>,
     pub state: RuleState,
+    /// The finished video it was taken from, for a rule added from a template.
+    pub template: Option<String>,
 }
 
 /// What learning finds now for a rule of the style.
@@ -208,6 +213,8 @@ pub enum RuleState {
     Kept,
     /// Nothing of it.
     NotSeen,
+    /// Taken from a template, which the creator's own videos have not shown yet.
+    FromTemplate,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -297,6 +304,80 @@ pub struct LearnedFrom {
     pub kind: EvidenceKind,
     pub at_ms: u64,
     pub matched: Option<f32>,
+}
+
+/// What adding a template would make the style.
+#[derive(Clone, Debug, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct TemplatePreview {
+    /// EDIT.md as it would be.
+    pub text: String,
+    /// The version it would go over; adding checks it is still the newest.
+    pub version: u64,
+    /// The template's rules that replace one the style has, by title.
+    pub replaces: Vec<String>,
+}
+
+/// A template as the app shows it: what it teaches, each in a line, and what it could not measure.
+#[derive(Clone, Debug, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct TemplateView {
+    pub name: String,
+    pub duration_us: i64,
+    pub measured_us: i64,
+    pub width: u32,
+    pub height: u32,
+    pub rules: Vec<TemplateLesson>,
+    pub unmeasured: Vec<TemplateGap>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct TemplateLesson {
+    pub title: String,
+    pub summary: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct TemplateGap {
+    pub title: String,
+    pub why: String,
+}
+
+impl TemplateView {
+    pub fn of(template: &Template) -> Self {
+        Self {
+            name: template.name.clone(),
+            duration_us: template.duration_us,
+            measured_us: template.measured_us,
+            width: template.width,
+            height: template.height,
+            rules: template
+                .rules
+                .iter()
+                .map(|r| TemplateLesson { title: r.title.clone(), summary: r.summary.clone() })
+                .collect(),
+            unmeasured: template
+                .unmeasured
+                .iter()
+                .map(|u| TemplateGap { title: u.title.clone(), why: u.why.clone() })
+                .collect(),
+        }
+    }
+}
+
+/// The template's kept rules as a project keeps them.
+pub fn project_template(template: &Template, leave_out: &[String]) -> Result<nuzky_engine::model::ProjectTemplate> {
+    let summaries: Vec<String> = template.kept(leave_out).map(|r| r.summary.clone()).collect();
+    ensure!(!summaries.is_empty(), "NOTHING_KEPT: keep at least one thing the template teaches");
+    Ok(nuzky_engine::model::ProjectTemplate {
+        name: template.name.clone(),
+        summaries,
+        text: template.project_text(leave_out),
+    })
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -524,6 +605,37 @@ impl Store {
         let _lock = self.lock()?;
         let current = self.synced()?.last().cloned().unwrap_or_default();
         Ok((replacing(&current, learned), current.index))
+    }
+
+    /// Puts the rules of `template`, but those in `leave_out`, into the style as a version, in place of the same
+    /// rules there and keeping everything else. With `seen`, only over that version: the one the creator saw.
+    /// `by` starts the version's label, "AI: " for an agent.
+    pub fn add_template(
+        &self,
+        template: &Template,
+        leave_out: &[String],
+        by: &str,
+        seen: Option<u64>,
+    ) -> Result<StyleView> {
+        let _lock = self.lock()?;
+        let versions = self.synced()?;
+        let current = versions.last().cloned().unwrap_or_default();
+        ensure!(
+            seen.is_none_or(|v| v == current.index),
+            "STYLE_CHANGED: your style changed meanwhile; look at what the template adds again"
+        );
+        let (text, accepted, frozen, _) = adding(&current, template, leave_out)?;
+        self.commit(&versions, &format!("{by}Learned from {}", template.name), Some(text), accepted, frozen)?;
+        self.show(&self.read_versions()?)
+    }
+
+    /// What `add_template` would make the style now: EDIT.md, the version it would go over, and which of the
+    /// template's rules replace one the style has.
+    pub fn adding_template(&self, template: &Template, leave_out: &[String]) -> Result<TemplatePreview> {
+        let _lock = self.lock()?;
+        let current = self.synced()?.last().cloned().unwrap_or_default();
+        let (text, _, _, replaces) = adding(&current, template, leave_out)?;
+        Ok(TemplatePreview { text, version: current.index, replaces })
     }
 
     pub fn act(&self, action: StyleAction) -> Result<StyleView> {
@@ -886,18 +998,21 @@ impl Store {
                 let now = rules_now(title);
                 // Learning that now makes other choices backs a different rule, not this one.
                 let backed = now.filter(|r| accepted.is_some_and(|a| Rule::same(&a.choices, &r.choices)));
+                let template = accepted.and_then(|a| a.template.clone());
                 ActiveRule {
                     title: title.to_owned(),
                     summary: accepted.map(|a| a.summary.clone()).unwrap_or_default(),
                     by_you,
                     confidence: backed.map(confidence),
                     state: match (now, backed) {
+                        (None, _) if template.is_some() => RuleState::FromTemplate,
                         (None, _) => RuleState::NotSeen,
                         (_, Some(_)) => RuleState::Backed,
                         // Learning leaves a frozen rule alone, so it suggests no change to it.
                         _ if current.frozen.contains_key(title) => RuleState::Kept,
                         _ => RuleState::ChangeSuggested,
                     },
+                    template,
                 }
             })
             .collect();
@@ -971,23 +1086,49 @@ pub fn for_agent(view: &StyleView) -> Result<serde_json::Value> {
 }
 
 /// The rows of EDIT.md's Settings that stand in for tool arguments an agent leaves out, read anew
-/// on every call. A row that does not hold a value the tool takes is skipped with a warning, so
-/// the style never stops an edit; so is an EDIT.md that exists but cannot be read.
+/// on every call, after those of the project's template, which win in its project. A row that does not hold a
+/// value the tool takes is skipped with a warning, so the style never stops an edit; so is an EDIT.md that
+/// exists but cannot be read.
 #[derive(Default)]
 pub struct Defaults {
     rows: Vec<(String, String)>,
+    template: Vec<(String, String)>,
     unreadable: Option<String>,
     used: serde_json::Map<String, serde_json::Value>,
+    from_template: serde_json::Map<String, serde_json::Value>,
     warnings: Vec<String>,
 }
 
 impl Defaults {
-    pub fn read() -> Self {
+    /// The style's rows after the rows of `template`, the project's.
+    pub fn read(template: Option<&nuzky_engine::model::ProjectTemplate>) -> Self {
+        let template = template.map(|t| Doc::parse(&t.text).settings()).unwrap_or_default();
         match fs::read_to_string(learning::style_path()) {
-            Ok(text) => Self { rows: Doc::parse(&text).settings(), ..Self::default() },
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self::default(),
-            Err(e) => Self { unreadable: Some(e.to_string()), ..Self::default() },
+            Ok(text) => Self { rows: Doc::parse(&text).settings(), template, ..Self::default() },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self { template, ..Self::default() },
+            Err(e) => Self { unreadable: Some(e.to_string()), template, ..Self::default() },
         }
+    }
+
+    /// Where new captions sit: their middle's offset from the frame's middle, a share of its height.
+    pub fn caption_y(&mut self) -> Option<f32> {
+        self.take("build_captions y", "transform_y", "a number from -0.45 to 0.45", |v| {
+            v.trim().parse::<f32>().ok().filter(|y| (-0.45..=0.45).contains(y))
+        })
+    }
+
+    /// How often and how far to punch in: "1.20x, 8.0 per minute", or "none" for never.
+    pub fn punch_in(&mut self) -> Option<nuzky_analysis::Punch> {
+        self.take("Punch in", "punch_in", "\"none\" or a scale and a rate, such as 1.20x, 8.0 per minute", |v| {
+            if v.trim() == "none" {
+                return Some(nuzky_analysis::Punch { per_minute: 0.0, scale: 1.0 });
+            }
+            let (scale, rate) = v.split_once(',')?;
+            let scale: f64 = scale.trim().strip_suffix('x')?.trim().parse().ok()?;
+            let per_minute: f64 = rate.trim().strip_suffix("per minute")?.trim().parse().ok()?;
+            ((1.0..=3.0).contains(&scale) && (0.0..=60.0).contains(&per_minute))
+                .then_some(nuzky_analysis::Punch { per_minute, scale })
+        })
     }
 
     pub fn pause_us(&mut self) -> Option<i64> {
@@ -1046,10 +1187,21 @@ impl Defaults {
         row: &str,
         argument: &str,
         expected: &str,
-        parse: impl FnOnce(&str) -> Option<T>,
+        parse: impl Fn(&str) -> Option<T>,
     ) -> Option<T> {
         if let Some(error) = self.unreadable.take() {
             self.warnings.push(format!("EDIT.md could not be read ({error}), so the defaults apply instead"));
+        }
+        if let Some((_, value)) = self.template.iter().find(|(name, _)| name == row) {
+            match parse(value) {
+                Some(parsed) => {
+                    self.from_template.insert(argument.to_owned(), serde_json::to_value(&parsed).unwrap_or_default());
+                    return Some(parsed);
+                }
+                None => self.warnings.push(format!(
+                    "The template's Settings row \"{row}\" is not {expected}, so the style or the default applies instead"
+                )),
+            }
         }
         let (_, value) = self.rows.iter().find(|(name, _)| name == row)?;
         let parsed = parse(value);
@@ -1062,10 +1214,14 @@ impl Defaults {
         parsed
     }
 
-    /// `response` with `from_style`, the values taken from the style, and `style_warnings`.
+    /// `response` with `from_style` and `from_template`, the values taken from the style and from the project's
+    /// template, and `style_warnings`.
     pub fn note(self, mut response: serde_json::Value) -> serde_json::Value {
         if !self.used.is_empty() {
             response["from_style"] = self.used.into();
+        }
+        if !self.from_template.is_empty() {
+            response["from_template"] = self.from_template.into();
         }
         if !self.warnings.is_empty() {
             response["style_warnings"] = self.warnings.into();
@@ -1075,7 +1231,33 @@ impl Defaults {
 }
 
 fn accept(rule: &Rule) -> Accepted {
-    Accepted { summary: rule.summary.clone(), choices: rule.choices.clone() }
+    Accepted { summary: rule.summary.clone(), choices: rule.choices.clone(), template: None }
+}
+
+/// The style `current` with the template's kept rules in it: EDIT.md, what learning knows of its rules, and the
+/// titles of the rules it replaces. A rule the creator kept out of learning comes back, as they chose it now.
+#[allow(clippy::type_complexity)]
+fn adding(
+    current: &Version,
+    template: &Template,
+    leave_out: &[String],
+) -> Result<(String, BTreeMap<String, Accepted>, BTreeMap<String, Frozen>, Vec<String>)> {
+    let rules = template.style_rules(leave_out);
+    ensure!(!rules.is_empty(), "NOTHING_KEPT: keep at least one thing the template teaches");
+    let mut doc = Doc::parse(current.text.as_deref().unwrap_or(""));
+    let (mut accepted, mut frozen) = (current.accepted.clone(), current.frozen.clone());
+    let replaces: Vec<String> =
+        rules.iter().filter(|r| doc.rules().contains(&r.title)).map(|r| r.title.to_owned()).collect();
+    for rule in &rules {
+        doc.set(doc::rule_heading(rule.title).expect("template rules have headings"), rule.text.clone());
+        doc.rebuild_settings(Some((rule.title, &rule.settings)));
+        accepted.insert(rule.title.to_owned(), Accepted { template: Some(template.name.clone()), ..accept(rule) });
+        frozen.remove(rule.title);
+    }
+    if doc.preamble().trim().is_empty() {
+        doc.set_preamble(doc::PREAMBLE.to_owned());
+    }
+    Ok((doc.text(), accepted, frozen, replaces))
 }
 
 /// A learned style with the creator's own rules from `current`.
@@ -1223,6 +1405,60 @@ pub fn video(
     let model = best_model();
     let record = recognise(store, &asset, cache, model, &models(model)?, language, cancel, stage)?;
     Ok(Video { asset, record })
+}
+
+/// Measures the finished video at `path` for a template, all on this computer: its words with the best installed
+/// speech model when it has sound (`stage` as `video` reports it), then its picture (`progress`, 0 to 1) and sound.
+/// `name` is what the template is called, the file's name without it. Its words and sound are worked on in a folder
+/// of their own in `cache`, which goes when measuring ends however it ends, so nothing of the video stays.
+pub fn measure(
+    path: &Path,
+    name: Option<&str>,
+    cache: &Path,
+    cancel: &AtomicBool,
+    stage: impl FnMut(Stage),
+    progress: &mut dyn FnMut(f32),
+) -> Result<Template> {
+    let asset = nuzky_engine::media::probe(path, stable_id(path)?)
+        .with_context(|| format!("UNREADABLE: {} is not a video Nuzky can read", file_name(path)))?;
+    ensure!(asset.kind == AssetKind::Video, "NO_PICTURE: {} has no picture: choose a finished video", file_name(path));
+    let scratch = cache.join(format!("template-{}", nuzky_engine::edit::new_id()));
+    let measured = (|| {
+        let words = if nuzky_engine::audio::has_audio(&asset) {
+            let store = TranscriptStore::at(scratch.join("transcripts"))?;
+            video(path, "auto", &store, &scratch, cancel, stage)?.record.words
+        } else {
+            Vec::new()
+        };
+        learning::template(&asset, &words, &scratch, progress, &|| cancel.load(Ordering::Relaxed))
+    })();
+    let _ = fs::remove_dir_all(&scratch);
+    let mut template = measured?;
+    template.name = name.map_or_else(|| file_name(path), str::to_owned);
+    Ok(template)
+}
+
+/// Downloads the video a YouTube link points at into the cache, joined into one file, for `measure`: its path and
+/// title. The picture and sound downloaded go at once; the caller deletes the joined file once measured. The user must have agreed to YouTube's terms first, as for any
+/// video from a link.
+pub fn fetch_link(
+    link: &str,
+    cache: &Path,
+    cancel: &AtomicBool,
+    progress: impl FnMut(f32),
+) -> Result<(PathBuf, String)> {
+    let video = crate::videos::link(link, cancel)?;
+    let download = crate::videos::fetch(&video.id, cache, cancel, progress)?;
+    let path = cache.join("youtube").join(format!("template-{}-{}.mp4", video.id, nuzky_engine::edit::new_id()));
+    let joined = nuzky_engine::join::join(&download.picture, Some(&download.sound), &path, None, cancel);
+    // Only the joined file is measured, and it goes once measured; nothing of the video stays in the cache.
+    let _ = fs::remove_file(&download.picture);
+    let _ = fs::remove_file(&download.sound);
+    if let Err(error) = joined {
+        let _ = fs::remove_file(&path);
+        return Err(error);
+    }
+    Ok((path, video.title))
 }
 
 /// The same file gets the same id, so its sound is extracted once into the shared cache.
@@ -1882,6 +2118,90 @@ mod tests {
         assert!(pauses.confidence.is_none() && pauses.state == RuleState::Kept, "{pauses:?}");
         assert_eq!(file(&dir).unwrap(), cli);
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn template() -> Template {
+        let rule = |title: &str, summary: &str, settings: &[(&str, &str)]| nuzky_analysis::style::TemplateRule {
+            title: title.into(),
+            summary: summary.into(),
+            text: format!("{}\n\n{summary}.\n\n", doc::rule_heading(title).unwrap()),
+            settings: settings.iter().map(|(n, v)| ((*n).to_owned(), (*v).to_owned())).collect(),
+            choices: vec![Choice { name: title.into(), value: summary.into(), number: None }],
+        };
+        Template {
+            name: "reel.mp4".into(),
+            duration_us: 30_000_000,
+            measured_us: 30_000_000,
+            width: 1080,
+            height: 1920,
+            numbers: Default::default(),
+            rules: vec![
+                rule("Pauses", "Pauses at most 250 ms", &[("edit_transcript shorten_pauses_us", "250000")]),
+                rule("Zoom", "Punches in to 1.20x 8.0 times a minute", &[("Punch in", "1.20x, 8.0 per minute")]),
+                rule("Music under the voice", "No music", &[]),
+            ],
+            unmeasured: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_template_adds_its_rules_over_the_same_ones_and_keeps_the_rest() {
+        let (store, dir) = store();
+        let view = add(&store, evidence("talk", 120_000));
+        store.act(StyleAction::Accept { titles: titles(&view), seen: Vec::new() }).unwrap();
+        store.act(StyleAction::SetOwn { index: None, text: "Never cut my sign-off.".into(), was: None }).unwrap();
+        let leave_out = vec!["Music under the voice".to_owned()];
+        let preview = store.adding_template(&template(), &leave_out).unwrap();
+        assert_eq!(preview.replaces, ["Pauses"]);
+        assert!(preview.text.contains("| Punch in | 1.20x, 8.0 per minute |"), "{}", preview.text);
+        assert!(preview.text.contains("| edit_transcript shorten_pauses_us | 250000 |"), "{}", preview.text);
+        assert!(preview.text.contains("- Never cut my sign-off.") && preview.text.contains("### Restarted sentences"));
+        assert!(!preview.text.contains("## Music under the voice"), "{}", preview.text);
+        assert_ne!(file(&dir).unwrap(), preview.text, "a preview writes nothing");
+
+        let stale = store.add_template(&template(), &leave_out, "", Some(preview.version - 1)).unwrap_err();
+        assert!(stale.to_string().starts_with("STYLE_CHANGED"), "{stale}");
+        let view = store.add_template(&template(), &leave_out, "", Some(preview.version)).unwrap();
+        assert_eq!(file(&dir).unwrap(), preview.text);
+        assert_eq!(view.versions[0].label, "Learned from reel.mp4");
+        let rule = |title: &str| view.rules.iter().find(|r| r.title == title).unwrap();
+        assert!(rule("Zoom").state == RuleState::FromTemplate && rule("Zoom").template.as_deref() == Some("reel.mp4"));
+        // The creator's own video still finds 120 ms pauses, so learning suggests going back to them.
+        assert_eq!(rule("Pauses").state, RuleState::ChangeSuggested);
+        assert_eq!(rule("Restarted sentences").state, RuleState::Backed);
+        assert!(view.own == ["Never cut my sign-off."]);
+
+        let nothing =
+            store.adding_template(&template(), &["Pauses".into(), "Zoom".into(), "Music under the voice".into()]);
+        assert!(nothing.unwrap_err().to_string().starts_with("NOTHING_KEPT"));
+        // Undo is a version like any other.
+        let view = store.act(StyleAction::Restore { index: preview.version }).unwrap();
+        assert!(!file(&dir).unwrap().contains("Punch in") && view.versions[0].label.starts_with("Restored: "));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_projects_template_wins_over_the_style_and_says_so() {
+        let row = |n: &str, v: &str| (n.to_owned(), v.to_owned());
+        let mut from = Defaults {
+            rows: vec![row("edit_transcript shorten_pauses_us", "400000"), row("build_captions max_words", "4")],
+            template: vec![
+                row("edit_transcript shorten_pauses_us", "150000"),
+                row("Punch in", "1.25x, 6.0 per minute"),
+                row("build_captions max_words", "lots"),
+            ],
+            ..Defaults::default()
+        };
+        assert_eq!(from.pause_us(), Some(150_000));
+        assert_eq!(from.punch_in(), Some(nuzky_analysis::Punch { per_minute: 6.0, scale: 1.25 }));
+        assert_eq!(from.max_words(), Some(4), "a row the template gets wrong falls back to the style");
+        let note = from.note(serde_json::json!({}));
+        assert_eq!(note["from_template"]["shorten_pauses_us"], 150_000);
+        assert_eq!(note["from_template"]["punch_in"]["scale"], 1.25);
+        assert_eq!(note["from_style"]["max_words"], 4);
+        assert!(note["style_warnings"][0].as_str().unwrap().starts_with("The template's Settings row"), "{note}");
+        let mut never = Defaults { template: vec![row("Punch in", "none")], ..Defaults::default() };
+        assert_eq!(never.punch_in().map(|p| p.per_minute), Some(0.0));
     }
 
     #[test]

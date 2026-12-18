@@ -993,7 +993,7 @@ fn initialize_list_state_edit_end_undo_over_stdio() {
     let mut c = Client::new(true);
     let list = c.rpc("tools/list", json!({}));
     let tools = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 59);
+    assert_eq!(tools.len(), 61);
     let styles = tools.iter().find(|t| t["name"] == "text_styles").unwrap();
     assert_eq!(styles["annotations"]["readOnlyHint"], true);
     let beats = tools.iter().find(|t| t["name"] == "cut_to_beats").unwrap();
@@ -1925,6 +1925,100 @@ fn an_agent_reads_the_style_and_keeps_what_the_creator_agreed_to() {
     reader.finish();
 }
 
+/// An agent measures a finished video as a template, uses it for this project as one edit of its run, then puts it
+/// into the creator's style as a version; a client that cannot write can measure but not use it.
+#[test]
+fn an_agent_measures_a_template_and_uses_it_for_the_project_and_the_style() {
+    let mut c = Client::start(true, None, Some(None));
+    // A silent reel: a pattern, a cut to colour bars for a second, and back to the pattern.
+    let video = ffmpeg_media(
+        &c,
+        "template.mp4",
+        &["testsrc2=s=360x640:r=30:d=3", "smptebars=s=360x640:r=30:d=1", "testsrc2=s=360x640:r=30:d=3"],
+        &["-filter_complex", "[0:v][1:v][2:v]concat=n=3:v=1:a=0", "-c:v", "libx264", "-preset", "ultrafast"],
+    );
+    assert!(c.error("measure_template", json!({})).contains("give one of path, asset_id or link"));
+    let mut measured = c.call("measure_template", json!({"path": video}));
+    if measured.get("template").is_none() {
+        let id = measured["job_id"].clone();
+        measured = wait_job(&mut c, &measured, Duration::from_secs(60), |_| false)["result"].clone();
+        measured["job_id"] = id;
+    }
+    let template = &measured["template"];
+    let titles: Vec<&str> =
+        template["rules"].as_array().unwrap().iter().map(|r| r["title"].as_str().unwrap()).collect();
+    assert!(
+        titles.contains(&"Cuts") && titles.contains(&"Zoom") && titles.contains(&"Format and length"),
+        "{titles:?}"
+    );
+    assert_eq!(template["numbers"]["hardCuts"], 2, "{template}");
+    assert_eq!(template["numbers"]["cutaways"], 1, "{template}");
+    let unmeasured: Vec<&str> =
+        template["unmeasured"].as_array().unwrap().iter().map(|u| u["title"].as_str().unwrap()).collect();
+    assert!(unmeasured.contains(&"Pauses") && unmeasured.contains(&"Music under the voice"), "{unmeasured:?}");
+    let job = measured["job_id"].as_str().expect("an answer at once still names its job").to_owned();
+
+    assert!(c.error("use_template", json!({"job_id": job, "target": "project"})).contains("needs run_id"));
+    let run = c.call("begin_run", json!({"label": "template"}))["run_id"].clone();
+    let unknown =
+        c.error("use_template", json!({"job_id": job, "target": "project", "run_id": run, "leave_out": ["Spelling"]}));
+    assert!(unknown.contains("has no rule Spelling"), "{unknown}");
+    let used =
+        c.call("use_template", json!({"job_id": job, "target": "project", "run_id": run, "leave_out": ["Zoom"]}));
+    assert_eq!(used["template"]["name"], "template.mp4");
+    c.call("end_run", json!({"run_id": run, "action": "keep"}));
+    let state = c.call("get_state", json!({}));
+    let kept = state["template"]["text"].as_str().unwrap();
+    assert!(
+        kept.starts_with("# Template: template.mp4\n") && kept.contains("## Cuts") && !kept.contains("## Zoom"),
+        "{kept}"
+    );
+    assert!(state["template"]["note"].as_str().unwrap().contains("instead of the creator's style"));
+
+    let style = c.call("use_template", json!({"job_id": job, "target": "style"}));
+    assert_eq!(style["versions"][0]["label"], "AI: Learned from template.mp4");
+    let file = std::fs::read_to_string(c.dir.join("data/nuzky/EDIT.md")).unwrap();
+    assert!(file.contains("## Cuts") && file.contains("| Punch in | none |"), "{file}");
+    let rule = style["rules"].as_array().unwrap().iter().find(|r| r["title"] == "Zoom").unwrap();
+    assert_eq!((rule["state"].as_str(), rule["template"].as_str()), (Some("fromTemplate"), Some("template.mp4")));
+
+    let run = c.call("begin_run", json!({"label": "no template"}))["run_id"].clone();
+    c.call(
+        "apply_edits",
+        json!({"run_id": run, "request_id": "off", "edits": [{"type": "setTemplate", "template": null}]}),
+    );
+    c.call("end_run", json!({"run_id": run, "action": "keep"}));
+    assert!(c.call("get_state", json!({}))["template"].is_null());
+
+    // A phone stores a standing video lying down with a rotation; the template is upright, as the video plays.
+    let lying =
+        ffmpeg_media(&c, "lying.mp4", &["testsrc2=s=640x360:r=30:d=2"], &["-c:v", "libx264", "-preset", "ultrafast"]);
+    let standing = c.dir.join("standing.mov");
+    let rotated = Command::new("ffmpeg")
+        .args(["-hide_banner", "-loglevel", "error", "-y", "-display_rotation:v:0", "-90", "-i"])
+        .arg(&lying)
+        .args(["-c", "copy"])
+        .arg(&standing)
+        .status()
+        .unwrap();
+    assert!(rotated.success());
+    let mut upright = c.call("measure_template", json!({"path": standing}));
+    if upright.get("template").is_none() {
+        upright = wait_job(&mut c, &upright, Duration::from_secs(60), |_| false)["result"].clone();
+    }
+    assert_eq!((upright["template"]["width"].as_u64(), upright["template"]["height"].as_u64()), (Some(360), Some(640)));
+    let shape =
+        upright["template"]["rules"].as_array().unwrap().iter().find(|r| r["title"] == "Format and length").unwrap();
+    assert!(shape["summary"].as_str().unwrap().starts_with("9:16"), "{shape}");
+    c.finish();
+
+    let mut reader = Client::spawn(c.dir.clone(), false, Some(None));
+    let read = reader.call("measure_template", json!({"path": video}));
+    let job = read["job_id"].as_str().map(str::to_owned).unwrap_or_default();
+    assert!(reader.error("use_template", json!({"job_id": job, "target": "style"})).contains("READ_ONLY"));
+    reader.finish();
+}
+
 /// The Transcript slider's step starts from the style's pauses, an agent reads it with the transcript and moves it for
 /// every project, and a client that cannot write cannot move it.
 #[test]
@@ -1957,7 +2051,7 @@ fn a_creator_style_reaches_the_agent_and_without_one_nothing_changes() {
     let rules = plain.init["result"]["instructions"].as_str().unwrap().to_owned();
     assert!(rules.starts_with("# Edit with Nuzky\n") && rules.len() <= 4096 && !rules.contains("\n## "), "{rules}");
     assert!(rules.contains("`begin_run` once per request") && rules.contains("MODEL_DECLINED"), "{rules}");
-    assert!(rules.ends_with("read it with get_guide(topics), several in one call: cut, translate, capcut, footage, clips, cut-list, reframe, cover, reels, chapters, hooks, moment, editors, zoom, titles, transitions, broll, shapes, layout, brand, music, beats, headless, voiceover, edits, plugins, style, ask, copy, sound, look, speed, fit-length, asides, speed-through-waits, cold-open, punch-in, choosing-transitions, clean-voice, music-under-speech, color-match, frame-screen, sponsor-segue, motion-graphics, visual-plan."), "{rules}");
+    assert!(rules.ends_with("read it with get_guide(topics), several in one call: cut, translate, capcut, footage, clips, cut-list, reframe, cover, reels, chapters, hooks, moment, editors, zoom, titles, transitions, broll, shapes, layout, brand, music, beats, headless, voiceover, edits, plugins, style, template, ask, copy, sound, look, speed, fit-length, asides, speed-through-waits, cold-open, punch-in, choosing-transitions, clean-voice, music-under-speech, color-match, frame-screen, sponsor-segue, motion-graphics, visual-plan."), "{rules}");
     assert_eq!(plain.rpc("resources/list", json!({}))["result"]["resources"].as_array().unwrap().len(), 3);
     assert_eq!(plain.rpc("resources/read", json!({"uri":"nuzky://guide"}))["result"]["contents"][0]["text"], guide);
     assert!(

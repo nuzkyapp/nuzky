@@ -282,7 +282,9 @@ function LearnedRules({ view, changed }: { view: StyleView; changed: Set<string>
             key={rule.title}
             className={`grid min-h-10 grid-cols-[148px_minmax(0,1fr)_auto_auto] items-center gap-3 rounded-lg px-3 py-1.5 hover:bg-white/[.04] ${changed.has(`rule:${rule.title}`) ? "changed" : ""}`}
           >
-            <span className="truncate text-[13px] font-medium text-fg">{rule.title}</span>
+            <span className="truncate text-[13px] font-medium text-fg" title={rule.title}>
+              {rule.title}
+            </span>
             <span className="flex min-w-0 items-center gap-2 text-[13px] text-fg/85">
               <span className="truncate">{rule.summary || "As written in your style"}</span>
               {rule.byYou && (
@@ -295,6 +297,10 @@ function LearnedRules({ view, changed }: { view: StyleView; changed: Set<string>
               <Confidence c={rule.confidence} />
             ) : rule.byYou || rule.state === "backed" ? (
               <span />
+            ) : rule.state === "fromTemplate" ? (
+              <span className="max-w-[180px] truncate text-[12px] text-muted" title={`Taken from ${rule.template}, a video you like. Learning from your own videos can suggest changing it.`}>
+                From {rule.template}
+              </span>
             ) : (
               <span className="text-[12px] text-muted" title={RULE_STATE[rule.state][1]}>
                 {RULE_STATE[rule.state][0]}

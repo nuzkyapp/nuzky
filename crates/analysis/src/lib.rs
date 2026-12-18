@@ -24,7 +24,7 @@ pub use audio::{
 pub use beats::{BeatDrop, Beats, Section, beats_cancellable, beats_in};
 pub use boundaries::{align_to_sound, align_words};
 pub use captions::{CaptionGrouping, group_words};
-pub use emphasis::{Energy, Zoom, emphasis, key_words, prepared_word_energy, word_energy};
+pub use emphasis::{Energy, Punch, Zoom, emphasis, emphasis_paced, key_words, prepared_word_energy, word_energy};
 pub use fillers::{HESITATION_US, filler_words, hesitations};
 pub use ggml::{check_language, on_abort};
 pub use restarts::align_transcript;

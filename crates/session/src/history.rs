@@ -297,6 +297,8 @@ pub(crate) fn label(cmds: &[EditCmd]) -> &'static str {
         EditCmd::SpeedUpRanges { .. } => "Speed up",
         EditCmd::RenameProject { .. } => "Rename project",
         EditCmd::SetScript { .. } => "Voiceover script",
+        EditCmd::SetTemplate { template: Some(_) } => "Cut like a template",
+        EditCmd::SetTemplate { template: None } => "Stop using the template",
         EditCmd::LinkTracks { linked: true } => "Link tracks",
         EditCmd::LinkTracks { linked: false } => "Unlink tracks",
         EditCmd::CorrectWords { .. } => "Correct words",

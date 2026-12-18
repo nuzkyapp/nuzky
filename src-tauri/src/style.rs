@@ -4,8 +4,12 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use nuzky_analysis::style as learning;
+use nuzky_engine::model::ProjectTemplate;
 use nuzky_interchange::capcut;
-use nuzky_mcp::style::{Evidence, Moment, Store, StyleAction, StyleSettings, StyleView, TimelinePlan, moment, plan};
+use nuzky_mcp::style::{
+    Evidence, Moment, Store, StyleAction, StyleSettings, StyleView, TemplatePreview, TemplateView, TimelinePlan,
+    moment, plan,
+};
 use nuzky_session::host::Host;
 use nuzky_session::transcripts::TranscriptStore;
 use serde::Serialize;
@@ -138,6 +142,55 @@ pub async fn style_use_learned(app: AppHandle, job_id: String) -> CmdResult<Styl
     .await
     .map_err(err)?
     .map_err(err)
+}
+
+/// Measures a finished video, a file on this computer or a YouTube link, as a template, as a job.
+#[tauri::command]
+pub fn start_template_learning(app: AppHandle, path: Option<String>, link: Option<String>) -> CmdResult<String> {
+    jobs::start_template_learning(&app, path, link)
+}
+
+/// What the template job `job_id` measured, once it is done.
+#[tauri::command]
+pub fn template_view(app: AppHandle, job_id: String) -> Option<TemplateView> {
+    let kept = app.state::<AppState>().template.lock().unwrap().clone();
+    kept.filter(|(id, _)| *id == job_id).map(|(_, template)| TemplateView::of(&template))
+}
+
+fn measured(app: &AppHandle, job_id: &str) -> CmdResult<nuzky_analysis::style::Template> {
+    let kept = app.state::<AppState>().template.lock().unwrap().clone();
+    kept.filter(|(id, _)| id == job_id).map(|(_, t)| t).ok_or_else(|| "NOT_MEASURED: measure the video again".into())
+}
+
+/// EDIT.md as adding the template, without `leave_out`, would make it now.
+#[tauri::command]
+pub async fn template_preview(app: AppHandle, job_id: String, leave_out: Vec<String>) -> CmdResult<TemplatePreview> {
+    let template = measured(&app, &job_id)?;
+    tauri::async_runtime::spawn_blocking(move || Store::default().adding_template(&template, &leave_out))
+        .await
+        .map_err(err)?
+        .map_err(err)
+}
+
+/// Puts the template's rules, without `leave_out`, into the style, only over the version `seen` the preview showed.
+#[tauri::command]
+pub async fn template_add_to_style(
+    app: AppHandle,
+    job_id: String,
+    leave_out: Vec<String>,
+    seen: u64,
+) -> CmdResult<StyleView> {
+    let template = measured(&app, &job_id)?;
+    tauri::async_runtime::spawn_blocking(move || Store::default().add_template(&template, &leave_out, "", Some(seen)))
+        .await
+        .map_err(err)?
+        .map_err(err)
+}
+
+/// The template's rules, without `leave_out`, as the open project keeps them; the UI sets it as an edit.
+#[tauri::command]
+pub fn template_for_project(app: AppHandle, job_id: String, leave_out: Vec<String>) -> CmdResult<ProjectTemplate> {
+    nuzky_mcp::style::project_template(&measured(&app, &job_id)?, &leave_out).map_err(err)
 }
 
 /// Tells the UI whenever the style changes, whoever changes it: the AI panel's agent and other

@@ -135,6 +135,40 @@ pub struct ChangeStyle {
 }
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct MeasureTemplate {
+    /// Absolute path of a finished video on this computer.
+    pub path: Option<String>,
+    /// A video already in the project, such as one add_youtube_video added.
+    pub asset_id: Option<String>,
+    /// A YouTube or YouTube Music link: Nuzky downloads the video into its cache, measures it and deletes it.
+    pub link: Option<String>,
+    /// The user agreed, after you asked them, that they have the rights to the linked video and follow YouTube's
+    /// terms. Only when RIGHTS_UNCONFIRMED asked for it.
+    pub rights_confirmed: Option<bool>,
+}
+#[derive(Clone, Copy, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum TemplateTarget {
+    /// Only this project, as one edit of your run.
+    Project,
+    /// The creator's style, for every video, once they agreed.
+    Style,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UseTemplate {
+    /// The measure_template job that measured it.
+    pub job_id: String,
+    /// Titles of its rules not to use, as measure_template names them.
+    #[serde(default)]
+    pub leave_out: Vec<String>,
+    pub target: TemplateTarget,
+    /// Needed for target project.
+    pub run_id: Option<String>,
+    pub request_id: Option<String>,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct SetCutLevel {
     /// 1 (Natural) to 5 (Aggressive); 3 is Nuzky's default.
     pub level: u8,

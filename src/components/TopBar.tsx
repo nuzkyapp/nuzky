@@ -7,6 +7,7 @@ import { closeCover, exportCover, openCover, useCover } from "../lib/cover";
 import { useReels } from "../lib/reels";
 import { stopRecording, useScreen, watchScreenRecording } from "../lib/screen";
 import { useStyle } from "../lib/style";
+import { openTemplate, useTemplate } from "../lib/template";
 import { formatLength, when } from "../lib/time";
 import { editCopy } from "../lib/library";
 import { AI_EDITING, PLUGIN_RUN, READ_ONLY, openExport, projectDuration, restoreVersion, stopAiRun, useAiLocked, useEditor, whenIdle } from "../lib/store";
@@ -175,14 +176,18 @@ export function JobIndicator() {
   return (
     <button
       type="button"
-      title={j.kind === "export" || coverExport ? "Show export progress" : cover ? "Show the cover" : j.kind === "transcript" ? "Show transcript" : j.kind === "style" ? "Show learning" : "Show captions"}
+      title={j.kind === "export" || coverExport ? "Show export progress" : cover ? "Show the cover" : j.kind === "transcript" ? "Show transcript" : j.kind === "style" ? (useTemplate.getState().jobId === j.id ? "Show the video being measured" : "Show learning") : "Show captions"}
       onClick={() =>
         j.kind === "export" || coverExport
           ? useEditor.setState({ view: "editor", exportOpen: true })
           : cover
             ? (useEditor.setState({ view: "editor" }), useCover.getState().open || openCover())
-            : j.kind === "style"
-              ? useStyle.setState(({ projectsLearning }) => ({ learnOpen: true, learnTab: projectsLearning?.jobId === j.id ? projectsLearning.tab : "videos" }))
+            : j.kind === "style" && useTemplate.getState().jobId === j.id
+              ? useTemplate.getState().mode === "project"
+                ? openTemplate()
+                : useStyle.setState({ learnOpen: true, learnTab: "liked" })
+              : j.kind === "style"
+                ? useStyle.setState(({ projectsLearning }) => ({ learnOpen: true, learnTab: projectsLearning?.jobId === j.id ? projectsLearning.tab : "videos" }))
               : useEditor.setState({ view: "editor", panelTab: j.kind === "transcript" ? "transcript" : "captions" })
       }
       className="bar flex h-8 items-center rounded-full px-3 text-[12px] font-medium text-fg transition-colors duration-[120ms] hover:bg-white/[.13]"
