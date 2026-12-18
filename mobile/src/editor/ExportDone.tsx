@@ -53,8 +53,8 @@ const BRAND = { tiktok: '#000000', instagram: '#d62976', youtube: '#ff0033' };
 const DOT = '  ·  ';
 const NOTE_MS = 3000;
 
-export const exportFacts = (width: number, height: number, durationUs: number, fps: number, bytes: number) =>
-  [`${width} × ${height}`, time(durationUs), `${fps} fps`, 'H.264', fileSize(bytes, 1)].join(DOT);
+export const exportFacts = (width: number, height: number, durationUs: number, fps: number, codec: string, bytes: number) =>
+  [`${width} × ${height}`, time(durationUs), `${fps} fps`, codec, fileSize(bytes, 1)].join(DOT);
 
 /** Saves a finished file to Photos when the settings say so, and answers its Photos item. */
 export async function saveToPhotos(path: string): Promise<string | undefined> {

@@ -9,6 +9,7 @@ import { Glass } from '../Glass';
 import { useSettings } from '../settings';
 import type { Job, Project } from '../types';
 import { Button, GlassButton, Group, NavBar, Row, Segmented } from '../ui';
+import { QUALITIES, useExportEstimate, type Quality } from './exportQuality';
 import { mainClips } from './state';
 import { color, font, gallery, time } from '../theme';
 
@@ -19,19 +20,18 @@ export const RESOLUTIONS = [
 ];
 export const FRAME_RATES = [24, 30, 60];
 
-const BITS_PER_PIXEL = 0.15;
-const SOUND_BYTES_PER_SECOND = 24_000;
-
 type Props = {
   project: Project;
   durationUs: number;
   thumb?: string;
   side: number;
   fps: number;
+  quality: Quality;
   job: Job | null;
   saving: boolean;
   onSide: (side: number) => void;
   onFps: (fps: number) => void;
+  onQuality: (quality: Quality) => void;
   onExport: () => void;
   onCancel: () => void;
   onClose: () => void;
@@ -76,9 +76,8 @@ export function ExportSheet(p: Props) {
   const [box, setBox] = useState<{ width: number; height: number } | null>(null);
   const [frame, setFrame] = useState<string | null>(null);
   const [free] = useState(freeSpace);
-  const [w, h] = outputSize(p.project, p.side);
   const aspect = p.project.canvas.width / p.project.canvas.height;
-  const estimate = ((w * h * p.fps * BITS_PER_PIXEL) / 8 + SOUND_BYTES_PER_SECOND) * (p.durationUs / 1e6);
+  const estimate = useExportEstimate(p.side, p.fps, p.durationUs);
   const running = (p.job && !p.job.done) || p.saving ? (p.job ?? { id: '', kind: 'export' }) : null;
   const percent = p.saving ? 100 : Math.round((running?.progress ?? 0) * 100);
   const left = useTimeLeft(running?.id ?? null, running?.progress ?? 0);
@@ -155,11 +154,16 @@ export function ExportSheet(p: Props) {
             />
           }
         />
+        <Row
+          label="Quality"
+          style={styles.setting}
+          right={<Segmented label="Quality" options={QUALITIES} value={p.quality} onChange={p.onQuality} disabled={!!running} />}
+        />
       </Group>
       <View style={[styles.estimate, running && styles.dimmed]}>
         <View style={styles.size}>
-          <Text style={styles.sizeLabel}>About {fileSize(estimate)}</Text>
-          <Text style={styles.codec}>H.264 · AAC</Text>
+          <Text style={styles.sizeLabel}>{estimate ? `About ${fileSize(estimate.bytes[p.quality])}` : ' '}</Text>
+          {estimate && <Text style={styles.codec}>{estimate.codec} · AAC</Text>}
         </View>
         {free !== null && <Text style={styles.free}>{fileSize(free)} free</Text>}
       </View>
