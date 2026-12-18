@@ -3885,7 +3885,12 @@ mod project_surface_tests {
         // the transcript cuts in get_transcript's cuts.
         let elsewhere = ["version", "word_corrections", "chapters", "speech_cuts"];
         let schema = schemars::schema_for!(Project).to_value();
-        let project = Project { script: "Say hi".into(), ..Project::new("Shown") };
+        let template = nuzky_engine::model::ProjectTemplate {
+            name: "reel.mp4".into(),
+            summaries: vec!["The picture changes every 1.6 s".into()],
+            text: "# Template: reel.mp4\n".into(),
+        };
+        let project = Project { script: "Say hi".into(), template: Some(template), ..Project::new("Shown") };
         let state = SessionState {
             project,
             speech_layout_key: String::new(),
