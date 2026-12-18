@@ -33,6 +33,7 @@ const HEIGHT: u32 = WORDS + WORD_ROWS as u32 * WORD_ROW;
 const FLOOR_DB: f32 = -60.0;
 /// A word is split when at least this much of it is heard and this much thrown away.
 const SPLIT_US: i64 = 20_000;
+const MEASURED_US_PER_PX: f64 = 5_000.0;
 
 const PANEL: [u8; 3] = [0x1c, 0x1c, 0x1f];
 const SHADE: [u8; 3] = [0x0c, 0x0c, 0x0e];
@@ -105,11 +106,7 @@ pub fn draw(
     let speech = heard(project);
     let (parts, cuts) = parts(&speech, start, end);
     let per_px = parts.iter().map(Part::length).sum::<f64>() / f64::from(width);
-    let mut starts = Vec::with_capacity(parts.len());
-    parts.iter().fold(0.0, |at, part| {
-        starts.push(at);
-        at + part.length()
-    });
+    let starts = starts_of(&parts);
     let x_of = |k: usize| ((starts[k] / per_px).round() as u32).min(width - 1);
 
     let first = us_to_samples(start);
@@ -223,14 +220,7 @@ pub fn draw(
         blend(&mut pixels, width, x0 as u32, WORDS + row as u32 * WORD_ROW, &image);
     }
 
-    let cuts = cuts
-        .iter()
-        .enumerate()
-        .map(|(i, t)| {
-            let split: Vec<&str> = placed.iter().filter(|s| s.split(Some(i))).map(|s| s.text.trim()).collect();
-            json!({"t_us": t, "split_words": split})
-        })
-        .collect();
+    let cuts = split_at(&cuts, &placed);
     let mut png = Vec::new();
     let mut encoder = png::Encoder::new(&mut png, width, HEIGHT);
     encoder.set_color(png::ColorType::Rgba);
@@ -380,6 +370,33 @@ fn place_words<'a>(
     }
     placed.sort_by(|a, b| a.x0.total_cmp(&b.x0));
     placed
+}
+
+/// Every cut of the timeline, `{t_us, split_words}`, measured as `draw` measures them, without drawing.
+pub fn split_words(project: &Project, words: &HashMap<String, Vec<Word>>) -> Vec<Value> {
+    let speech = heard(project);
+    let (parts, cuts) = parts(&speech, 0, project.duration_us());
+    let placed = place_words(&speech, words, &parts, &starts_of(&parts), MEASURED_US_PER_PX);
+    split_at(&cuts, &placed)
+}
+
+fn starts_of(parts: &[Part]) -> Vec<f64> {
+    let mut starts = Vec::with_capacity(parts.len());
+    parts.iter().fold(0.0, |at, part| {
+        starts.push(at);
+        at + part.length()
+    });
+    starts
+}
+
+fn split_at(cuts: &[i64], placed: &[Span]) -> Vec<Value> {
+    cuts.iter()
+        .enumerate()
+        .map(|(i, t)| {
+            let split: Vec<&str> = placed.iter().filter(|s| s.split(Some(i))).map(|s| s.text.trim()).collect();
+            json!({"t_us": t, "split_words": split})
+        })
+        .collect()
 }
 
 fn seconds(t: i64) -> String {

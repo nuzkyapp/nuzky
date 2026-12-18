@@ -317,11 +317,16 @@ impl Backend {
             }
             "end_run" => {
                 let a: End = parse(arguments)?;
-                let action = match a.action {
-                    EndAction::Keep => nuzky_session::EndAction::Keep,
-                    EndAction::Discard => nuzky_session::EndAction::Discard,
+                let (action, keep) = match a.action {
+                    EndAction::Keep => (nuzky_session::EndAction::Keep, true),
+                    EndAction::Discard => (nuzky_session::EndAction::Discard, false),
                 };
-                Ok(serde_json::to_value(self.host.session.end_run(&a.run_id, action)?)?)
+                let mut result = serde_json::to_value(self.host.session.end_run(&a.run_id, action)?)?;
+                let through = if keep { self.cuts_through_words() } else { Vec::new() };
+                if !through.is_empty() {
+                    result["cuts_through_words"] = json!(through);
+                }
+                Ok(result)
             }
             "undo_run" => {
                 let a: Undo = parse(arguments)?;
@@ -2380,23 +2385,28 @@ impl Backend {
     /// Every cut of the timeline with the words it takes part of, as get_waveform(each_cut) gives them, and whether the
     /// sound right at it is 20 dB under the speech around it, as quiet_point measures it: a syllable that recognition left
     /// out of a word's time and the cut took shows as a cut that is not quiet.
+    fn cuts_through_words(&self) -> Vec<Value> {
+        let Ok(state) = self.host.session.state() else { return Vec::new() };
+        let project = self.media_project(&state.project);
+        let Ok(derived) = transcript::derive(&project, &self.host.transcripts) else { return Vec::new() };
+        let mut cuts = waveform::split_words(&project, &derived.sources);
+        cuts.retain(|cut| cut["split_words"].as_array().is_some_and(|words| !words.is_empty()));
+        cuts
+    }
+
     fn split_cuts(&self, project: &Project) -> Result<Vec<Value>> {
         let derived = transcript::derive(project, &self.host.transcripts)?;
-        let mut cuts = Vec::new();
-        for t in waveform::cuts(project, (0, project.duration_us())) {
-            let around =
-                ((t - waveform::AROUND_CUT_US).max(0), (t + waveform::AROUND_CUT_US).min(project.duration_us()));
-            let (_, near) = waveform::draw(project, &derived.sources, &self.host.cache_dir, around, 400)?;
-            let split =
-                near.into_iter().find(|cut| cut["t_us"] == t).map_or(json!([]), |cut| cut["split_words"].clone());
-            // The cut that ends the timeline is measured just inside it; one too short to measure counts as not quiet.
-            let at = t.min(project.duration_us() - 20_000).max(0);
-            let level = inputs::quiet_point(project, &self.host.cache_dir, at, 300_000).unwrap_or_default();
-            let quiet = level["at_time_db"]
-                .as_f64()
-                .zip(level["loudest_db"].as_f64())
-                .is_some_and(|(at, loud)| at <= loud - 20.0);
-            cuts.push(json!({"t_us": t, "split_words": split, "quiet": quiet}));
+        let mut cuts = waveform::split_words(project, &derived.sources);
+        for cut in &mut cuts {
+            let t = cut["t_us"].as_i64().unwrap_or_default();
+            let inside = t.min(project.duration_us() - 20_000).max(0);
+            let level = inputs::quiet_point(project, &self.host.cache_dir, inside, 300_000).unwrap_or_default();
+            cut["quiet"] = json!(
+                level["at_time_db"]
+                    .as_f64()
+                    .zip(level["loudest_db"].as_f64())
+                    .is_some_and(|(at, loud)| at <= loud - 20.0)
+            );
         }
         Ok(cuts)
     }
@@ -3899,6 +3909,32 @@ mod transcript_tests {
             answer_within: None,
         };
         (dir, backend, project)
+    }
+
+    #[test]
+    fn a_kept_run_names_the_cuts_that_take_part_of_a_word() {
+        let (dir, backend, project) = fixture();
+        let end = |run: &str| {
+            let state = backend.host.session.state().unwrap();
+            backend.dispatch("end_run", json!({"run_id": run, "action": "keep"}), &state).unwrap()
+        };
+        let clean = backend.host.session.begin_run("look".into()).unwrap();
+        assert!(end(&clean.run_id).get("cuts_through_words").is_none());
+        let run = backend.host.session.begin_run("trim".into()).unwrap();
+        let trim = EditCmd::TrimClip {
+            clip_id: project.tracks[0].clips[0].id.clone(),
+            start_us: 0,
+            duration_us: 4_700_000,
+            source_in_us: None,
+        };
+        backend
+            .host
+            .session
+            .apply_edits(&run.run_id, &new_id(), vec![trim], Expect { revision: None, speech_layout_key: None })
+            .unwrap();
+        assert_eq!(end(&run.run_id)["cuts_through_words"], json!([{"t_us": 4_700_000, "split_words": ["word4"]}]));
+        drop(backend);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

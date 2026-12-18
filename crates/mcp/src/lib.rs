@@ -226,7 +226,7 @@ fn catalog() -> Result<Vec<Tool>> {
         )?,
         tool::<params::End>(
             "end_run",
-            "End the owning run: keep saves all its edits as ONE undo entry; discard drops the run entry and saves its previous state without a redo entry. The run id is then revoked. A clean disconnect keeps changes too. Keep leaves revision unchanged; discard increments it only if the project changes.",
+            "End the owning run: keep saves all its edits as ONE undo entry; discard drops the run entry and saves its previous state without a redo entry. The run id is then revoked. A clean disconnect keeps changes too. Keep leaves revision unchanged; discard increments it only if the project changes. Keep also lists cuts_through_words [{t_us, split_words}] when a cut of the timeline takes part of a word: hear it with get_waveform and fix it in a new run before you export.",
         )?,
         tool::<params::Undo>(
             "undo_run",
