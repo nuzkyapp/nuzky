@@ -3182,9 +3182,13 @@ export type TranscriptView = {
    */
   hesitations: Array<TranscriptHesitation>,
   /**
-   * Heard media without a transcript yet.
+   * Heard media without a transcript yet, those of `unavailable` included.
    */
   untranscribed: Array<string>,
+  /**
+   * Heard media whose words cannot show now, with why.
+   */
+  unavailable: Array<UnavailableTranscript>,
   /**
    * Earlier attempts of restarted sentences, unfinished ones included, and filler words: what
    * removing retakes cuts besides the pauses and hesitations.
@@ -3307,6 +3311,24 @@ export type Transport = {
    * Counts the changes of playing and position; frames carry it, so a frame drawn before a change can be told.
    */
   generation: number,
+};
+
+/**
+ * Why the words of a heard file do not show.
+ */
+export type UnavailableKind = "missing" | "unreadable" | "changed";
+
+/**
+ * A heard file whose words do not show. Its stored transcript and the project's corrections of it stay, and show
+ * again once the file reads as it did when it was transcribed.
+ */
+export type UnavailableTranscript = {
+  assetId: string,
+  kind: UnavailableKind,
+  /**
+   * What happened, in one sentence for the person.
+   */
+  reason: string,
 };
 
 export type VideoPreview = {

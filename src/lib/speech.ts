@@ -201,8 +201,8 @@ const sameView = (a: TranscriptView, b: TranscriptView) =>
   a.key === b.key &&
   a.level === b.level &&
   a.pauseSpeed === b.pauseSpeed &&
-  JSON.stringify([a.pauses, a.sped, a.hesitations, a.untranscribed, a.cuts, a.takes, a.roughCuts, a.roughPauses, a.roughCutUs]) ===
-    JSON.stringify([b.pauses, b.sped, b.hesitations, b.untranscribed, b.cuts, b.takes, b.roughCuts, b.roughPauses, b.roughCutUs]);
+  JSON.stringify([a.pauses, a.sped, a.hesitations, a.untranscribed, a.unavailable, a.cuts, a.takes, a.roughCuts, a.roughPauses, a.roughCutUs]) ===
+    JSON.stringify([b.pauses, b.sped, b.hesitations, b.untranscribed, b.unavailable, b.cuts, b.takes, b.roughCuts, b.roughPauses, b.roughCutUs]);
 
 /** Moves of the slider so far and those still being saved: a step read before or during a move is older than it. */
 let moves = 0;
@@ -250,11 +250,12 @@ export function useTranscriptView(): { view: TranscriptView | null; error: strin
   const level = useSpeech((s) => s.cutLevel);
   const speed = useSpeech((s) => s.pauseSpeed);
   const stored = useSpeech((s) => s.stored);
+  const missing = useEditor((s) => s.snap?.missing.join("\n"));
   const [state, setState] = useState<{ epoch?: string; view: TranscriptView | null; error: string | null }>({ view: null, error: null });
   useEffect(() => {
     if (level === null) return;
     let live = true;
-    const at = `${epoch} ${revision} ${level} ${speed} ${stored}`;
+    const at = `${epoch} ${revision} ${level} ${speed} ${stored} ${missing}`;
     if (fetching?.at !== at) {
       const request = { at, view: api.transcriptView(level, speed) };
       fetching = request;
@@ -270,7 +271,7 @@ export function useTranscriptView(): { view: TranscriptView | null; error: strin
     return () => {
       live = false;
     };
-  }, [revision, epoch, level, speed, stored]);
+  }, [revision, epoch, level, speed, stored, missing]);
   // Another project's transcript never shows, not even until the new one arrives.
   return state.epoch === epoch ? state : { view: null, error: null };
 }

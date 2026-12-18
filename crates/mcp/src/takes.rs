@@ -285,6 +285,7 @@ pub fn choose(
         words: map_words(&restored, &derived.sources),
         sources: derived.sources.clone(),
         untranscribed: derived.untranscribed.clone(),
+        unavailable: derived.unavailable.clone(),
         originals: derived.originals.clone(),
         languages: derived.languages.clone(),
     };

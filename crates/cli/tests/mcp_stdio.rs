@@ -4794,6 +4794,7 @@ fn transcript_sentences_and_pages_preserve_long_talk_over_stdio() {
             "sentences",
             "session_epoch",
             "transcript_key",
+            "unavailable",
             "untranscribed",
             "words"
         ]

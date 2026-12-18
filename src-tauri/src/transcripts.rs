@@ -49,8 +49,10 @@ pub struct TranscriptView {
     sped: Vec<SpedPause>,
     /// Voice between words that recognition did not write, such as an "eee".
     hesitations: Vec<Hesitation>,
-    /// Heard media without a transcript yet.
+    /// Heard media without a transcript yet, those of `unavailable` included.
     untranscribed: Vec<String>,
+    /// Heard media whose words cannot show now, with why.
+    unavailable: Vec<transcript::UnavailableTranscript>,
     /// Earlier attempts of restarted sentences, unfinished ones included, and filler words: what
     /// removing retakes cuts besides the pauses and hesitations.
     retakes: usize,
@@ -155,6 +157,7 @@ fn view_at(host: &Host, tightness: Tightness, speed: PauseSpeed) -> Result<Trans
         rough_cut_us: rough.as_ref().map_or(0, |r| r.removed_us),
         rough_cut_error: rough.err().map(explain),
         untranscribed: derived.untranscribed,
+        unavailable: derived.unavailable,
         retakes: attempts.len(),
         // Words; a filler in an attempt that goes anyway is not counted twice.
         fillers: found
@@ -1068,6 +1071,59 @@ pub(crate) mod tests {
         host.session.undo().unwrap();
         assert_eq!(view_at(&host, PAUSES, None).unwrap().words[3].text, "w3");
         assert_eq!(caption(&host), "w2 w3");
+        drop(host);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_file_gone_or_changed_hides_only_its_own_words_and_says_why() {
+        let (dir, host) = fixture();
+        let voice = file(&dir, "voice.m4a", AssetKind::Audio);
+        let path = voice.path.clone();
+        store_words(&host.transcripts, &voice);
+        host.session
+            .edit(
+                vec![
+                    EditCmd::AddAssets { assets: vec![voice] },
+                    EditCmd::AddClip { asset_id: "voice.m4a".into(), start_us: Some(10_000_000), track_id: None },
+                ],
+                None,
+                Expect::default(),
+            )
+            .unwrap();
+        let first = view_at(&host, PAUSES, None).unwrap();
+        assert_eq!(first.words.len(), 16);
+        correct(&host, &first.key, &[(1, "jedna".into(), Some("w1".into())), (9, "dva".into(), Some("w1".into()))])
+            .unwrap();
+        let texts = |view: &TranscriptView| view.words.iter().map(|w| w.text.clone()).collect::<Vec<_>>();
+        let all = texts(&view_at(&host, PAUSES, None).unwrap());
+        assert_eq!((all[1].as_str(), all[9].as_str()), ("jedna", "dva"));
+
+        std::fs::remove_file(&path).unwrap();
+        let gone = view_at(&host, PAUSES, None).unwrap();
+        assert_eq!(texts(&gone), all[..8]);
+        assert_eq!(gone.untranscribed, ["voice.m4a"]);
+        assert_eq!(
+            gone.unavailable,
+            [transcript::UnavailableTranscript {
+                asset_id: "voice.m4a".into(),
+                kind: transcript::UnavailableKind::Missing,
+                reason: "voice.m4a is missing, so its words don't show. Relink it to bring them back.".into(),
+            }]
+        );
+
+        std::fs::write(&path, "voice.m4a").unwrap();
+        let back = view_at(&host, PAUSES, None).unwrap();
+        assert_eq!((texts(&back), back.unavailable.len()), (all, 0));
+
+        std::fs::write(&path, "voice.m4a, exported again").unwrap();
+        let changed = view_at(&host, PAUSES, None).unwrap();
+        assert_eq!((changed.words.len(), changed.untranscribed.as_slice()), (8, ["voice.m4a".to_owned()].as_slice()));
+        assert_eq!(changed.unavailable[0].kind, transcript::UnavailableKind::Changed);
+        assert_eq!(
+            changed.unavailable[0].reason,
+            "No transcript on this computer matches voice.m4a as it is now, so its words and 1 corrected word don't show."
+        );
         drop(host);
         std::fs::remove_dir_all(dir).unwrap();
     }

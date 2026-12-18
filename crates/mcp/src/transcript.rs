@@ -469,12 +469,75 @@ pub fn heard_assets(project: &Project) -> HashSet<String> {
         .collect()
 }
 
+/// Why the words of a heard file do not show.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum UnavailableKind {
+    /// The file is gone from where the project has it; relinking it brings its words back.
+    Missing,
+    /// The file or its stored transcript is there but cannot be read.
+    Unreadable,
+    /// The project corrected words of the file, but no transcript on this computer matches the file as it is now:
+    /// it changed since it was transcribed, or the project comes from another computer.
+    Changed,
+}
+
+/// A heard file whose words do not show. Its stored transcript and the project's corrections of it stay, and show
+/// again once the file reads as it did when it was transcribed.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnavailableTranscript {
+    pub asset_id: String,
+    pub kind: UnavailableKind,
+    /// What happened, in one sentence for the person.
+    pub reason: String,
+}
+
+impl UnavailableTranscript {
+    fn unreadable(asset: &Asset, error: &anyhow::Error) -> Self {
+        let name = &asset.name;
+        let gone = std::fs::metadata(&asset.path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+        let why = error.root_cause();
+        let (kind, reason) = if gone {
+            (
+                UnavailableKind::Missing,
+                format!("{name} is missing, so its words don't show. Relink it to bring them back."),
+            )
+        } else if error.to_string().starts_with("MEDIA_") {
+            (UnavailableKind::Unreadable, format!("Nuzky can't read {name}, so its words don't show: {why}"))
+        } else {
+            (
+                UnavailableKind::Unreadable,
+                format!("The transcript of {name} can't be read, so its words don't show: {why}"),
+            )
+        };
+        Self { asset_id: asset.id.clone(), kind, reason }
+    }
+
+    fn changed(asset: &Asset, corrections: usize) -> Self {
+        let corrected =
+            if corrections == 1 { "1 corrected word".into() } else { format!("{corrections} corrected words") };
+        Self {
+            asset_id: asset.id.clone(),
+            kind: UnavailableKind::Changed,
+            reason: format!(
+                "No transcript on this computer matches {} as it is now, so its words and {corrected} don't show.",
+                asset.name
+            ),
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Derived {
     /// The words of each heard file, as the project's corrections read them.
     pub sources: HashMap<String, Vec<Word>>,
     pub words: Vec<TimelineWord>,
+    /// Heard files without words, those of `unavailable` included.
     pub untranscribed: Vec<String>,
+    pub unavailable: Vec<UnavailableTranscript>,
     /// What corrected words were recognised as, by asset, start in the file and corrected text.
     pub originals: HashMap<(String, i64, String), String>,
     /// The language recognised in each heard file.
@@ -502,7 +565,14 @@ impl Derived {
                 }
             }
         }
-        Self { words: map_words(project, &sources), sources, untranscribed, originals, languages: HashMap::new() }
+        Self {
+            words: map_words(project, &sources),
+            sources,
+            untranscribed,
+            unavailable: Vec::new(),
+            originals,
+            languages: HashMap::new(),
+        }
     }
 
     /// What `word` was recognised as, when the user corrected it.
@@ -515,27 +585,36 @@ pub fn derive(project: &Project, store: &TranscriptStore) -> Result<Derived> {
     let mut sources = HashMap::new();
     let mut languages = HashMap::new();
     let mut untranscribed = Vec::new();
+    let mut unavailable = Vec::new();
     let heard = heard_assets(project);
     // A cut may have taken every clip of a file; the words it took still read struck through.
     let cut = cut_assets(project);
     for asset in project.assets.iter().filter(|a| heard.contains(&a.id) || cut.contains(&a.id)) {
-        // Media only a cut holds just names the words it took; a file gone from the disk leaves them out.
-        let record = match store.get(asset) {
-            Err(_) if !heard.contains(&asset.id) => None,
-            record => record?,
-        };
+        let plays = heard.contains(&asset.id);
+        let record = store.get(asset).unwrap_or_else(|error| {
+            if plays {
+                unavailable.push(UnavailableTranscript::unreadable(asset, &error));
+            }
+            None
+        });
         match record {
             Some(record) => {
-                if heard.contains(&asset.id) {
+                if plays {
                     languages.insert(asset.id.clone(), record.language);
                 }
                 sources.insert(asset.id.clone(), record.words);
             }
-            None if heard.contains(&asset.id) => untranscribed.push(asset.id.clone()),
+            None if plays => {
+                let corrections = project.word_corrections.iter().filter(|c| c.asset_id == asset.id).count();
+                if corrections > 0 && !unavailable.iter().any(|u| u.asset_id == asset.id) {
+                    unavailable.push(UnavailableTranscript::changed(asset, corrections));
+                }
+                untranscribed.push(asset.id.clone());
+            }
             None => {}
         }
     }
-    Ok(Derived { languages, ..Derived::new(project, sources, untranscribed) })
+    Ok(Derived { languages, unavailable, ..Derived::new(project, sources, untranscribed) })
 }
 
 /// The heard media clips transcript cuts took out, with the track each was on.
@@ -747,7 +826,14 @@ pub fn summary(derived: &Derived, range: Option<[i64; 2]>) -> Result<Value> {
                 .then(|| json!({"after_word":i,"gap_us":gap}))
         })
         .collect();
-    Ok(json!({"words":numbered,"sentences":sentences,"pauses":pauses,"untranscribed":derived.untranscribed}))
+    let unavailable: Vec<_> = derived
+        .unavailable
+        .iter()
+        .map(|u| json!({"asset_id": u.asset_id, "kind": u.kind, "reason": u.reason}))
+        .collect();
+    Ok(
+        json!({"words":numbered,"sentences":sentences,"pauses":pauses,"untranscribed":derived.untranscribed,"unavailable":unavailable}),
+    )
 }
 
 struct WordFragment {
