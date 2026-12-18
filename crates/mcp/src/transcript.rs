@@ -261,7 +261,10 @@ pub fn recognise(
         let Some(model) = nuzky_analysis::align_model(language) else { return Ok(None) };
         Ok(aligner(model, &nuzky_analysis::models_dir(), cancel, stage)?.map(|aligner| (aligner, model)))
     };
-    recognise_with(store, asset, cache, model, (model_path, vad), language, cancel, stage, &source)
+    // Measured on a Mac, where Whisper waits for the GPU and leaves the cores idle; elsewhere recognition may run on the
+    // CPU, and a phone would hold a second word timing model in memory.
+    let hear_early = cfg!(target_os = "macos") && nuzky_analysis::use_gpu();
+    recognise_with(store, asset, cache, model, (model_path, vad), language, cancel, stage, &source, hear_early)
 }
 
 /// [`recognise`] keeping Whisper's own word times, without the word timing model.
@@ -276,13 +279,14 @@ pub fn recognise_estimated(
     cancel: &AtomicBool,
     stage: impl FnMut(Stage),
 ) -> Result<Record> {
-    recognise_with(store, asset, cache, model, (model_path, vad), language, cancel, stage, &|_, _| Ok(None))
+    recognise_with(store, asset, cache, model, (model_path, vad), language, cancel, stage, &|_, _| Ok(None), false)
 }
 
 type AlignerSource<'a> = dyn Fn(&str, &mut dyn FnMut(Stage)) -> Result<Option<(nuzky_analysis::Aligner, &'static nuzky_analysis::AlignModel)>>
     + 'a;
 
-/// [`recognise`] with the word timing model for the recognised language from `aligner`.
+/// [`recognise`] with the word timing model for the recognised language from `aligner`. With `hear_early`, the word
+/// timing model, when it is here already, hears each region's words while Whisper recognises the next on the GPU.
 #[allow(clippy::too_many_arguments)]
 fn recognise_with(
     store: &TranscriptStore,
@@ -294,6 +298,7 @@ fn recognise_with(
     cancel: &AtomicBool,
     mut stage: impl FnMut(Stage),
     aligner: &AlignerSource<'_>,
+    hear_early: bool,
 ) -> Result<Record> {
     let _slot = recognition_slot(&nuzky_analysis::models_dir().join(".recognition.lock"), cancel, |waiting| {
         stage(if waiting { Stage::Waiting } else { Stage::Recognising(0.0) })
@@ -304,17 +309,38 @@ fn recognise_with(
         log::warn!("Recognising without your names: {error:#}");
         Vec::new()
     });
-    let (mut result, regions) = nuzky_analysis::transcribe_with_regions(
-        AudioSource::Asset { asset, cache },
-        model_path,
-        vad,
-        language,
-        &names,
-        || cancel.load(Ordering::Relaxed),
-        |part| stage(Stage::Recognising(part)),
-    )?;
+    let early = nuzky_analysis::Heard::default();
+    let recognised_all = AtomicBool::new(false);
+    let (recognised, early_model) = std::thread::scope(|scope| {
+        let (send, receive) = std::sync::mpsc::channel();
+        let (early, recognised_all) = (&early, &recognised_all);
+        let hearer = hear_early.then(|| {
+            scope.spawn(move || {
+                // Once recognition ends, measuring hears what is left on all cores; a stop ends recognition first.
+                let stop = || cancel.load(Ordering::Relaxed) || recognised_all.load(Ordering::Relaxed);
+                let load = |model| installed_aligner(model, recognised_all);
+                nuzky_analysis::hear_while_recognising(receive, asset, cache, &load, early, &stop)
+            })
+        });
+        let recognised = nuzky_analysis::transcribe_by_region(
+            AudioSource::Asset { asset, cache },
+            model_path,
+            vad,
+            language,
+            &names,
+            || cancel.load(Ordering::Relaxed),
+            |part| stage(Stage::Recognising(part)),
+            |so_far| drop(send.send(so_far.clone())),
+        );
+        recognised_all.store(true, Ordering::Relaxed);
+        drop(send);
+        (recognised, hearer.and_then(|hearer| hearer.join().ok()).flatten())
+    });
+    let (mut result, regions) = recognised?;
     check_cancel(cancel)?;
     let aligner = aligner(&result.language, &mut stage)?;
+    let early =
+        early_model.filter(|heard| aligner.as_ref().is_some_and(|(_, model)| model.id == heard.id)).map(|_| &early);
     stage(Stage::Aligning(0.0));
     let measured = measure(
         &mut result,
@@ -322,6 +348,7 @@ fn recognise_with(
         asset,
         cache,
         aligner.as_ref().map(|(a, _)| a),
+        early,
         model_path,
         &names,
         cancel,
@@ -345,6 +372,17 @@ fn recognise_with(
     };
     store.put(asset, &record)?;
     Ok(record)
+}
+
+/// The word timing `model` when it is installed and intact already, as `aligner` checks it, without downloading it.
+/// Checking it stops once `stop` is set.
+fn installed_aligner(model: &nuzky_analysis::AlignModel, stop: &AtomicBool) -> Option<nuzky_analysis::Aligner> {
+    let path = nuzky_analysis::models_dir().join(model.file);
+    let integrity = Integrity { size: model.size, sha256: model.sha256 };
+    if !model_download::installed(&path, integrity, stop).unwrap_or(false) {
+        return None;
+    }
+    std::panic::catch_unwind(|| nuzky_analysis::Aligner::load(&path)).ok()?.ok()
 }
 
 /// The word timing `model` in `dir`, downloaded if it is missing. None when it cannot be had:
@@ -383,6 +421,7 @@ fn measure(
     asset: &Asset,
     cache: &Path,
     aligner: Option<&nuzky_analysis::Aligner>,
+    early: Option<&nuzky_analysis::Heard>,
     model: &Path,
     names: &[String],
     cancel: &AtomicBool,
@@ -398,6 +437,7 @@ fn measure(
                 asset,
                 cache,
                 aligner,
+                early,
                 model,
                 names,
                 &cancelled,
@@ -3065,9 +3105,19 @@ pub(crate) mod tests {
         let asset = nuzky_engine::media::probe(&root.join("tmp-test/speech.wav"), "speech".into()).unwrap();
         let (whisper, vad) = (models.join("ggml-small.bin"), models.join(VAD_MODEL));
         let cancel = AtomicBool::new(false);
-        let record =
-            recognise_with(&store, &asset, &cache, "small", (&whisper, &vad), "en", &cancel, |_| {}, &|_, _| Ok(None))
-                .unwrap();
+        let record = recognise_with(
+            &store,
+            &asset,
+            &cache,
+            "small",
+            (&whisper, &vad),
+            "en",
+            &cancel,
+            |_| {},
+            &|_, _| Ok(None),
+            false,
+        )
+        .unwrap();
         // What recognition stored before word timing models: Whisper's words aligned to pauses.
         let mut before =
             nuzky_analysis::transcribe_words(AudioSource::Asset { asset: &asset, cache: &cache }, &whisper, &vad, "en")

@@ -1,17 +1,18 @@
-use std::{ops::Range, path::Path};
+use std::{ops::Range, path::Path, sync::mpsc::Receiver};
 
 use anyhow::Result;
 use nuzky_engine::model::Asset;
 use unicode_normalization::UnicodeNormalization;
 
 use crate::{
-    Aligner, Transcript, Word,
+    AlignModel, Aligner, Heard, Transcript, Word,
     audio::{open_pcm, speech_rate},
     boundaries::refine_words,
     speech,
 };
 
-/// Measures a fresh transcript, retrying only VAD regions with speech missing from Whisper's text.
+/// Measures a fresh transcript, retrying only VAD regions with speech missing from Whisper's text. `early` holds what
+/// the model heard of it while recognition went on (`Aligner::hear_closed`).
 #[allow(clippy::too_many_arguments)]
 pub fn align_transcript(
     transcript: &mut Transcript,
@@ -19,6 +20,7 @@ pub fn align_transcript(
     asset: &Asset,
     cache: &Path,
     aligner: &Aligner,
+    early: Option<&Heard>,
     model: &Path,
     names: &[String],
     cancelled: &dyn Fn() -> bool,
@@ -35,8 +37,14 @@ pub fn align_transcript(
         })
         .collect();
     let mut heard = Vec::new();
-    let placed =
-        aligner.align_heard(&mut transcript.words, &audio, cancelled, &mut |p| progress(p * 0.8), Some(&mut heard))?;
+    let placed = aligner.align_heard(
+        &mut transcript.words,
+        &audio,
+        early,
+        cancelled,
+        &mut |p| progress(p * 0.8),
+        Some(&mut heard),
+    )?;
     anyhow::ensure!(!cancelled(), "CANCELLED: transcription cancelled");
     refine_words(&mut transcript.words, pcm.samples(), &placed);
     let mut measured = placed.contains(&true);
@@ -113,6 +121,35 @@ pub fn align_transcript(
     }
     progress(1.0);
     Ok(measured)
+}
+
+/// Hears each transcript sent on `transcripts`, the words so far as recognition goes on, with the word timing model
+/// of its language that `load` gives, so `align_transcript` finds their spans heard. Hears until the sender is
+/// dropped or `stop` says so, and returns the model it heard with.
+pub fn hear_while_recognising(
+    transcripts: Receiver<Transcript>,
+    asset: &Asset,
+    cache: &Path,
+    load: &dyn Fn(&'static AlignModel) -> Option<Aligner>,
+    heard: &Heard,
+    stop: &dyn Fn() -> bool,
+) -> Option<&'static AlignModel> {
+    let mut latest = transcripts.recv().ok()?;
+    let model = crate::align_model(&latest.language)?;
+    let aligner = load(model)?;
+    let pcm = open_pcm(asset, cache, stop).ok()?;
+    let audio = speech_rate(pcm.samples());
+    loop {
+        latest = transcripts.try_iter().last().unwrap_or(latest);
+        aligner.hear_closed(&latest.words, &audio, heard, stop);
+        if stop() {
+            return Some(model);
+        }
+        match transcripts.recv() {
+            Ok(next) => latest = next,
+            Err(_) => return Some(model),
+        }
+    }
 }
 
 fn normalise(text: &str) -> String {

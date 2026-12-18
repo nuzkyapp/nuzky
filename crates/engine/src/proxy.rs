@@ -431,9 +431,10 @@ fn open_encoder(
     options.set("preset", "veryfast");
     options.set("tune", "fastdecode");
     options.set("crf", "20");
-    // Two threads, as many as the encoder had when the CPU decoded: with two parts at once on the GPU, a proxy
-    // takes about the cores the decoding took before, and leaves the others to the preview.
-    options.set("threads", "2");
+    // Four threads, eight cores for the two parts at once: 10 minutes of 1080p phone HEVC on an M4 Pro take 40 s
+    // instead of 58 s with two (docs/PERFORMANCE.md). Decoding the original for the preview meanwhile takes about a
+    // quarter of a core.
+    options.set("threads", "4");
     let enc = enc.open_with(options).context("Opening the H.264 encoder for the preview proxy failed")?;
     let mut scaler =
         scaling::Context::get(f.format(), f.width(), f.height(), Pixel::YUV420P, w, h, scaling::Flags::BICUBIC)?;
