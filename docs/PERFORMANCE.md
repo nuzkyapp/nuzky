@@ -39,21 +39,21 @@ MacBook Pro with an Apple M4 Pro (12 cores, 24 GB), macOS 27.2.1, December 2026,
 
 | What | Result |
 |---|---|
-| Preview copies of 10 min HEVC | 38.7 s |
-| Transcription of 10 min | 48.4 s: recognition 45.4 s, then word times 2.5 s |
-| Remove retakes and pauses; captions | 0.13 s; 0.12 s |
-| Open the project: clips drawn, first frame, filmstrips (median of 4) | 42, 58, 529 ms |
-| Seek: median, p95, worst of 24 | 40, 56, 56 ms; the longest display frame meanwhile 20 ms |
-| Scrub through 18 s of video in 3 s, through the preview copies (H.264) | Snapping is on, as by default, so the playhead stops at the edges of clips and captions: the drag seeks 60 times a second, to 21 to 23 different times a second. 84 to 89 % of those are painted, 19 to 20 frames a second, each 19 ms (median; p95 36 to 37 ms) after the drag first asked for it. After letting go the last one showed 0, 0 and 16 ms later |
-| Play 2 × 20 s | 599 and 600 frames, none skipped, one shown twice, no display frame missed |
-| Zoom from 4 px a second to 600 and back: median, p95, worst of 144 frames | 17, 20, 34 ms (a display frame is 17 ms) |
-| Delete a word in the transcript: project changed, drawn (median of 5) | 10, 36 ms |
-| Undo it: project changed, drawn (median of 5) | 7, 61 ms, with one display frame of 59 ms (65 ms at worst) |
-| Export 1080p of 8:56 | 100.2 s, 5.4 times faster than it plays |
+| Preview copies of 10 min HEVC | 39.1 s |
+| Transcription of 10 min | 53.4 s: recognition 50.3 s, then word times 2.6 s |
+| Remove retakes and pauses; captions | 0.13 s; 0.11 s |
+| Open the project: clips drawn, first frame, filmstrips (median of 4) | 47, 55, 508 ms |
+| Seek: median, p95, worst of 24 | 33, 50, 57 ms; the longest display frame meanwhile 19 ms |
+| Scrub through 18 s of video in 3 s, through the preview copies (H.264) | Snapping is on, as by default, so the playhead stops at the edges of clips and captions: the drag seeks 60 times a second, to 21 to 23 different times a second. 86 to 91 % of those are painted, 18 to 20 frames a second, each 18 to 20 ms (median; p95 34 to 35 ms) after the drag first asked for it. After letting go the last one showed 0, 37 and 14 ms later |
+| Play 2 × 20 s | 599 and 601 frames, none skipped, one shown twice, no display frame missed |
+| Zoom from 4 px a second to 600 and back: median, p95, worst of 144 frames | 17, 22, 32 ms (a display frame is 17 ms) |
+| Delete a word in the transcript: project changed, drawn (median of 5) | 12, 45 ms |
+| Undo it: project changed, drawn (median of 5) | 3, 56 ms, with one display frame of 55 ms (69 ms at worst) |
+| Export 1080p of 8:56 | 121.9 s, 4.4 times faster than it plays |
 
-The same flow before the changes on this page took 78.8 s to transcribe and 60.5 s for the preview copies; with flash attention alone, 66.7 to 77.2 s to transcribe. Export took 99 to 128 s in every run, as nothing on this page changes it.
+The same flow before the changes on this page took 78.8 s to transcribe and 60.5 s for the preview copies; with flash attention alone, 66.7 to 77.2 s to transcribe; with every change before the review fixes, 48.4 s and 38.7 s. Export took 99 to 128 s in every run, as nothing on this page changes it.
 
-What these runs show for the promises of Response time, on this computer and nothing slower: no frame was skipped while playing; zooming drew 95 % of its frames within 20 ms, about one refresh; seeks painted their frame within 56 ms in this run, 65 ms in the slowest earlier one, while no display frame took longer than 20 ms; scrubbing painted 84 to 94 % of the different times the drag asked for across runs, 18 to 19 ms after it asked (p95 37 ms), and the last frame within a refresh of letting go. Cutting a word shows in about 36 ms, two refreshes. Undo keeps the page busy for one display frame of 50 to 60 ms, three to four refreshes. The flow does not measure Play and Pause while the preview waits for a slow frame, nor anything on a slower computer. The pages ran React's development build; the built pages could not be measured, because their content security policy blocks the scripts the test bridge runs.
+What these runs show for the promises of Response time, on this computer and nothing slower: no frame was skipped while playing; zooming drew 95 % of its frames within 22 ms, about one refresh; seeks painted their frame within 57 ms in this run, 65 ms in the slowest earlier one, while no display frame took longer than 20 ms; scrubbing painted 84 to 94 % of the different times the drag asked for across runs, 18 to 20 ms after it asked (p95 37 ms), and the last frame within 37 ms of letting go. Cutting a word shows in 36 to 45 ms, two to three refreshes. Undo keeps the page busy for one display frame of 50 to 60 ms, three to four refreshes. The flow does not measure Play and Pause while the preview waits for a slow frame, nor anything on a slower computer. The pages ran React's development build; the built pages could not be measured, because their content security policy blocks the scripts the test bridge runs.
 
 ## Where the time goes
 
