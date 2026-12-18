@@ -115,7 +115,7 @@ export function toggleRule(title: string, on: boolean, mode: TemplateMode) {
     return {
       leaveOut: { ...s.leaveOut, [mode]: on ? off.filter((t) => t !== title) : [...off, title] },
       preview: s.preview?.mode === mode ? null : s.preview,
-      added: null,
+      added: s.added?.mode === mode ? null : s.added,
     };
   });
 }
