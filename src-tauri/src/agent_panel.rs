@@ -790,7 +790,7 @@ fn send(
             prompt: message(text, context, &project)?,
             history,
             token: Arc::new(|renew| chatgpt::chatgpt().access_token(renew)),
-            run: Arc::new(InApp(Backend::shared(host, &path, client).map_err(err)?)),
+            run: Arc::new(InApp(Backend::shared(host, &path, client).map_err(err)?.answering_jobs())),
         })
     } else {
         let info = nuzky_agent::find(agent);

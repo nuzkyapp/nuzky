@@ -168,9 +168,7 @@ class ChatGptPanelServer:
                 try:
                     body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
                     server.requests.append({'body': body, 'authorization': self.headers.get('Authorization')})
-                    if SEARCH_TOOL not in body.get('tools', []):
-                        server.errors.append(f"a request without OpenAI's web search: {body.get('tools')}")
-                    events, pause = server.answer(body['input'])
+                    events, pause = server.answer(body['input'], body.get('tools', []))
                     self.send_response(200)
                     self.send_header('Content-Type', 'text/event-stream')
                     self.send_header('Connection', 'close')
@@ -193,7 +191,7 @@ class ChatGptPanelServer:
         self.worker = threading.Thread(target=self.http.serve_forever, daemon=True)
         self.worker.start()
 
-    def answer(self, items):
+    def answer(self, items, tools):
         last = max(i for i, item in enumerate(items) if item.get('role') == 'user')
         message = ' '.join(part.get('text', '') for part in items[last]['content']).lower()
         if 'limit' in message:
@@ -213,10 +211,14 @@ class ChatGptPanelServer:
                 'type': 'invalid_request_error', 'code': 'context_length_exceeded', 'param': 'input',
                 'message': 'Your input exceeds the context window of this model. Please adjust your input and try again.'}}], 0
         if 'lose the connection' in message:
+            if not any(item['type'] == 'function_call' and item['name'] == 'use_web_search' for item in items[last + 1:]):
+                return self.turn_search_on(), 0
+            if SEARCH_TOOL not in tools:
+                raise ValueError(f"the search was turned on, but the request has no OpenAI web search: {tools}")
             # The stream breaks off while a search runs: it began, but neither it nor the answer completes.
             return [{'type': 'response.output_item.added', 'item': {'type': 'web_search_call', 'id': 'ws-lost', 'status': 'in_progress'}}], 0
         if 'search the web' in message:
-            return self.search(items[last + 1:])
+            return self.search(items[last + 1:], tools)
         if 'split' not in message:
             raise ValueError(f'unexpected user message: {message}')
         # The guide's topic comes back as text, every other tool's answer as JSON.
@@ -248,9 +250,20 @@ class ChatGptPanelServer:
         return events, 1 if count in (2, 3, 4) else 0
 
     @staticmethod
-    def search(after):
-        """Searches the web twice and reads the project, then answers once the searches came back as they went, with their ids."""
-        if not after:
+    def turn_search_on():
+        return [{'type': 'response.output_item.done', 'item': {'type': 'function_call', 'id': 'item-on', 'call_id': 'call-on',
+                                                               'namespace': 'nuzky', 'name': 'use_web_search', 'arguments': '{}'}},
+                {'type': 'response.completed', 'response': {'id': 'response-on'}}]
+
+    @staticmethod
+    def search(after, tools):
+        """Turns the web search on, searches the web twice and reads the project, then answers once the searches came back
+        as they went, with their ids."""
+        if not any(item['type'] == 'function_call' and item['name'] == 'use_web_search' for item in after):
+            return ChatGptPanelServer.turn_search_on(), 0
+        if SEARCH_TOOL not in tools:
+            raise ValueError(f"the search was turned on, but the request has no OpenAI web search: {tools}")
+        if not any(item['type'] == 'web_search_call' for item in after):
             events = []
             for n, query in enumerate(SEARCHES):
                 found = {'type': 'web_search_call', 'id': f'ws-{n}'}
@@ -433,16 +446,17 @@ def ai_panel_chatgpt(r):
         heading = next(line for line in guide.splitlines() if line.startswith('# '))
         requests = server.requests
         bodies = [request['body'] for request in requests]
-        check("all requests use the selected model, bearer token, preview fields, guide, namespaced Nuzky tools and only OpenAI's own web search",
+        check("all requests use the selected model, bearer token, preview fields, guide and namespaced Nuzky tools, apply_edits once the guide named it and no web search until ChatGPT turns it on",
               len(bodies) == 10 and not server.errors and all(
                   request['authorization'] == 'Bearer e2e-access' and body.get('model') == 'gpt-e2e-luna'
                   and body.get('reasoning') == {'effort': 'high'}
                   and body.get('store') is False and body.get('stream') is True and not unsupported.intersection(body)
                   and 'You are the AI panel inside Nuzky' in body.get('instructions', '') and heading in body['instructions']
-                  and len(body.get('tools', [])) == 2 and body['tools'][0].get('type') == 'namespace' and body['tools'][1] == SEARCH_TOOL
+                  and len(body.get('tools', [])) == 1 and body['tools'][0].get('type') == 'namespace'
                   and body['tools'][0].get('name') == 'nuzky' and all(t.get('type') == 'function' for t in body['tools'][0]['tools'])
-                  and {'get_guide', 'get_state', 'begin_run', 'apply_edits', 'end_run'} <= {t['name'] for t in body['tools'][0]['tools']}
-                  for request, body in zip(requests, bodies)), {'requests': len(bodies), 'server_errors': server.errors})
+                  and {'get_guide', 'get_state', 'begin_run', 'end_run', 'use_web_search'} <= {t['name'] for t in body['tools'][0]['tools']}
+                  and ('apply_edits' in {t['name'] for t in body['tools'][0]['tools']}) == (n > 0)
+                  for n, (request, body) in enumerate(zip(requests, bodies))), {'requests': len(bodies), 'server_errors': server.errors})
         # The instructions are short: that there is a style, the guide's rules and its topics, then the style; no section.
         note, topics, style = 'This creator has their own editing style', 'get_guide(topics)', STYLE.strip()
         styled = lambda text: (all(part in text for part in (note, heading, topics, style))
@@ -529,8 +543,9 @@ def ai_panel_web_search(r):
                 {'claude': claude['argv'], 'codex': codex['argv']})
         bodies = [request['body'] for request in server.requests]
         back = [i for i in bodies[-1]['input'] if i['type'] == 'web_search_call'] if bodies else []
-        r.check("ChatGPT offered OpenAI's web search without live pages, and its searches went back in the next request with their ids",
-                len(bodies) == 2 and not server.errors and all(SEARCH_TOOL in body['tools'] for body in bodies)
+        r.check("ChatGPT got OpenAI's web search without live pages once it turned it on, and its searches went back in the next request with their ids",
+                len(bodies) == 3 and not server.errors and SEARCH_TOOL not in bodies[0]['tools']
+                and all(SEARCH_TOOL in body['tools'] for body in bodies[1:])
                 and [i['action']['query'] for i in back] == SEARCHES and [i.get('id') for i in back] == ['ws-0', 'ws-1'],
                 {'requests': len(bodies), 'server_errors': server.errors, 'back': back})
 

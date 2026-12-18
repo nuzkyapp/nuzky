@@ -14,6 +14,7 @@ mod claude;
 mod codex;
 mod discover;
 mod event;
+mod offer;
 mod opencode;
 mod turn;
 
