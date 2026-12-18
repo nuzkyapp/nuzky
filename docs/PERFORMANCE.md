@@ -35,33 +35,33 @@ p95 is the smallest time that at least 95 % of the tries took no longer than. Th
 
 ## Results
 
-MacBook Pro with an Apple M4 Pro (12 cores, 24 GB), macOS 27.2.1, December 2026, the optimised build with flash attention (below). Other work kept the computer's CPU and GPU busy during every run (load average 2 to 35 of 12 cores), so the same step took up to twice as long in one run as in another: the preview copies 61 s in one run and 114 s in the one before it.
+MacBook Pro with an Apple M4 Pro (12 cores, 24 GB), macOS 27.2.1, December 2026, the optimised build with every change below. Other work kept the computer's CPU and GPU busy during every run (load average 2 to 35 of 12 cores), so the same step took up to twice as long in one run as in another: the preview copies, before the change to them, 61 s in one run and 114 s in the one before it.
 
 | What | Result |
 |---|---|
-| Preview copies of 10 min HEVC | 64.6 s |
-| Transcription of 10 min | 69.2 s: recognition 44.8 s, word times 23.9 s |
+| Preview copies of 10 min HEVC | 38.7 s |
+| Transcription of 10 min | 48.4 s: recognition 45.4 s, then word times 2.5 s |
 | Remove retakes and pauses; captions | 0.13 s; 0.12 s |
-| Open the project: clips drawn, first frame, filmstrips (median of 4) | 41, 56, 1015 ms |
-| Seek: median, p95, worst of 24 | 33, 48, 50 ms; the longest display frame meanwhile 36 ms |
-| Scrub through 18 s of video in 3 s, through the preview copies (H.264) | Snapping is on, as by default, so the playhead stops at the edges of clips and captions: the drag seeks 60 times a second, to 21 to 23 different times a second. 90 to 94 % of those are painted, 20 to 21 frames a second, each 18 to 19 ms (median; p95 34 to 35 ms) after the drag first asked for it. After letting go the last one showed 0, 0 and 14 ms later |
+| Open the project: clips drawn, first frame, filmstrips (median of 4) | 42, 58, 529 ms |
+| Seek: median, p95, worst of 24 | 40, 56, 56 ms; the longest display frame meanwhile 20 ms |
+| Scrub through 18 s of video in 3 s, through the preview copies (H.264) | Snapping is on, as by default, so the playhead stops at the edges of clips and captions: the drag seeks 60 times a second, to 21 to 23 different times a second. 84 to 89 % of those are painted, 19 to 20 frames a second, each 19 ms (median; p95 36 to 37 ms) after the drag first asked for it. After letting go the last one showed 0, 0 and 16 ms later |
 | Play 2 × 20 s | 599 and 600 frames, none skipped, one shown twice, no display frame missed |
-| Zoom from 4 px a second to 600 and back: median, p95, worst of 144 frames | 17, 21, 35 ms (a display frame is 16.5 ms) |
-| Delete a word in the transcript: project changed, drawn (median of 5) | 10, 38 ms |
-| Undo it: project changed, drawn (median of 5) | 3, 51 ms, with one display frame of 50 ms (67 ms at worst) |
-| Export 1080p of 8:56 | 127.5 s, 4.2 times faster than it plays |
+| Zoom from 4 px a second to 600 and back: median, p95, worst of 144 frames | 17, 20, 34 ms (a display frame is 17 ms) |
+| Delete a word in the transcript: project changed, drawn (median of 5) | 10, 36 ms |
+| Undo it: project changed, drawn (median of 5) | 7, 61 ms, with one display frame of 59 ms (65 ms at worst) |
+| Export 1080p of 8:56 | 100.2 s, 5.4 times faster than it plays |
 
-Four optimised runs of the same flow took 67 to 79 s to transcribe and 99 to 128 s to export; the debug build 251 s and 102 s.
+The same flow before the changes on this page took 78.8 s to transcribe and 60.5 s for the preview copies; with flash attention alone, 66.7 to 77.2 s to transcribe. Export took 99 to 128 s in every run, as nothing on this page changes it.
 
-What these runs show for the promises of Response time, on this computer and nothing slower: no frame was skipped while playing; zooming drew 95 % of its frames within 21 ms, about one refresh; seeks painted their frame within 50 ms in this run, while no display frame took longer than 36 ms (63 and 65 ms at worst in two earlier runs); scrubbing painted 90 to 94 % of the different times the drag asked for, 18 to 19 ms after it asked (p95 35 ms), and the last frame 0 to 14 ms after letting go. Cutting a word shows in 38 ms, two refreshes. Undo keeps the page busy for one display frame of about 50 ms, three refreshes. The flow does not measure Play and Pause while the preview waits for a slow frame, nor anything on a slower computer. The pages ran React's development build; the built pages could not be measured, because their content security policy blocks the scripts the test bridge runs.
+What these runs show for the promises of Response time, on this computer and nothing slower: no frame was skipped while playing; zooming drew 95 % of its frames within 20 ms, about one refresh; seeks painted their frame within 56 ms in this run, 65 ms in the slowest earlier one, while no display frame took longer than 20 ms; scrubbing painted 84 to 94 % of the different times the drag asked for across runs, 18 to 19 ms after it asked (p95 37 ms), and the last frame within a refresh of letting go. Cutting a word shows in about 36 ms, two refreshes. Undo keeps the page busy for one display frame of 50 to 60 ms, three to four refreshes. The flow does not measure Play and Pause while the preview waits for a slow frame, nor anything on a slower computer. The pages ran React's development build; the built pages could not be measured, because their content security policy blocks the scripts the test bridge runs.
 
 ## Where the time goes
 
 What people wait for on a long project is the work in the background: transcription, export and the preview copies. Profiles were taken with macOS `sample` for 12 s during each job.
 
-- **Transcription**: recognition is 2/3 of the job. 89 % of its samples wait for the GPU in Whisper's encoder (`whisper_encode_internal`), while the CPU is nearly idle. Nuzky recognises each stretch of speech the voice detector finds on its own, so the words of one stretch never drift into the next, and Whisper's encoder works on a full 30 s window each time: the talk has 68 stretches, many under a second, so the encoder runs more than three times as often as 10 minutes of speech would need. Measuring word times on the CPU is the other third.
-- **Export**: 59 % of the busy CPU samples are in the x264 encoder, 18 % converting colours in swscale and 14 % in libavcodec. Nuzky's own code takes under 1 %. Export is as fast as x264 at its quality setting, so it can only become faster with settings that change what the file looks like.
-- **Preview copies** decode on the GPU and encode with x264 at `veryfast`, two parts at once (#152); they were made 5 to 10 times faster than the video plays.
+- **Transcription**: recognition is 2/3 of the job. 89 % of its samples wait for the GPU in Whisper's encoder (`whisper_encode_internal`), while the CPU is nearly idle. Nuzky recognises each stretch of speech the voice detector finds on its own, so the words of one stretch never drift into the next, and Whisper's encoder works on a full 30 s window each time: the talk has 68 stretches, many under a second, so the encoder runs more than three times as often as 10 minutes of speech would need. Measuring word times with the wav2vec2 model on the CPU is the other third: its matrix products kept about 8 cores busy, with threads waiting between them.
+- **Export** keeps about 9.5 of the 12 cores busy. x264 at `medium` takes about half of that: alone it encodes this 1080×1920 video at about 300 frames a second, while the whole export makes about 160. Decoding the phone's HEVC in software takes about 15 % (31 s of CPU for 2 minutes of video; on the GPU 3 s), converting colours and rendering the rest. Nuzky's own code takes under 1 %.
+- **Preview copies** decode on the GPU and encode with x264 at `veryfast`, two parts at once (#152), each encoder on two threads before the change below.
 - The debug build took three times as long to transcribe: measure with `NUZKY_REPRO_RELEASE=1`.
 
 ## Changes
@@ -75,7 +75,26 @@ What people wait for on a long project is the work in the background: transcript
 
 Each run with flash attention was faster than the run next to it, 14 % at the median; the load of the computer changed during the runs, so the spread is wide. Each version gave the same 1656 words in all six of its runs. With flash attention 6 of them differ: five in a comma, a full stop or a capital letter, and "reals" became "Reels", as said. In the app, word times are then measured again for languages with a word timing model, so cuts land where the words are heard. Export and preview are untouched. The test take of `tests/e2e/names.py` now hears espeak's "Claude Code" right without the user's names, where it heard "Cloud Code" before; the flow now corrects "Nuzky", which recognition hears as "husky" with or without flash attention, and the user's saved "Nůžky" fixes in the next transcript.
 
+**Word times heard while recognising** (`crates/analysis/src/align.rs`, `restarts.rs`, `crates/mcp/src/transcript.rs`). The word timing model hears each span of words, with its own sound, independently of the others. While Whisper recognises a stretch on a Mac's GPU, the model now hears the spans Whisper has finished, and after recognition it hears the rest four spans at a time, each still on all cores. Other systems, where Whisper may run on the CPU, and phones, which would hold a second model in memory, keep measuring after recognition, and phones one span at a time. Measuring the finished transcript takes a span already heard only when its sound is exactly the same, so the words come out the same, byte for byte, in every run below. Measuring word times of the talk alone, nine runs each, alternating:
+
+| | Runs (s) | Median |
+|---|---|---|
+| One span at a time | 131.3, 49.3, 25.1, 22.4, 25.8, 24.8, 35.3, 25.2, 25.0 | 25.2 s |
+| Four at a time | 21.6, 20.9, 20.7, 21.7, 27.8, 46.1, 20.8, 20.1, 20.3 | 20.9 s |
+
+The whole transcription of the talk (`recognise`, as the app runs it), six runs each, alternating:
+
+| | Runs (s) | Median |
+|---|---|---|
+| Word times after recognition | 64.1, 71.8, 72.5, 63.8, 65.8, 71.1 | 68.5 s |
+| Heard while recognising | 47.2, 56.7, 64.2, 54.1, 60.9, 63.6 | 58.8 s |
+
+Measuring after recognition now takes 2 to 6 s instead of 20 to 24 s, but recognition itself takes 43 to 60 s instead of 42 to 48 s while the CPU works beside it; giving the model only half the cores did not change that (57.2, 62.4, 64.7 s). The heavy runs at the start of each table are other work on the computer.
+
+**Preview copies with four encoder threads** (`crates/engine/src/proxy.rs`). Each of the two parts' x264 encoders had two threads, to leave cores to the preview. With four, the copy of the talk took 36.9 and 43.2 s instead of 59.8 and 56.6 s (three: 44.0 and 43.0 s), measured with `nuzky bench --proxy`. Decoding the original for the preview meanwhile takes about a quarter of a core, and four cores stay free. The copies keep the same frames at the same times; only x264's own choices inside the file can differ.
+
 ## Not changed
 
-- Recognising several short stretches of speech in one encoder window would save most of the encoder's work, but it changes what Whisper hears together, which this page has no way to check for accuracy yet.
-- Converting colours for export on the GPU would take most of swscale's 18 %, at the cost of exported pixels that differ slightly from today's.
+- Recognising several short stretches of speech in one encoder window would save most of the encoder's work, but it changes what Whisper hears together, and so the transcript.
+- Export keeps its output exactly as it is. By the shares above, decoding phone video on the GPU for export would take about 15 % off, once its frames are laid out exactly as the software decoder's, so the exported pixels stay the same; x264 at `veryfast` would take about a third off but changes the file.
+- Seeking, scrubbing, playing and zooming already show their frame within one to four refreshes of the display.

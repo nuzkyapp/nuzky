@@ -4,7 +4,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use nuzky_analysis::{
-    Aligner, AudioSource, Word, align_model, align_to_sound, align_transcript, transcribe_with_regions,
+    Aligner, AudioSource, Heard, Word, align_model, align_to_sound, align_transcript, hear_while_recognising,
+    transcribe_with_regions,
 };
 use nuzky_engine::media::probe;
 
@@ -54,6 +55,7 @@ fn connected_czech_speech_is_timed_to_its_word_boundaries() -> Result<()> {
         &asset,
         &cache,
         &aligner,
+        None,
         &models.join("ggml-large-v3-turbo-q5_0.bin"),
         &[],
         &|| false,
@@ -61,6 +63,32 @@ fn connected_czech_speech_is_timed_to_its_word_boundaries() -> Result<()> {
     )?;
     assert_eq!(checked.words, words, "ordinary speech changed during restart detection");
     assert_eq!(checked.segments, recognised.segments);
+
+    // Heard region by region while recognition goes on, the words measure the same.
+    let heard = Heard::default();
+    let (send, receive) = std::sync::mpsc::channel();
+    for &(_, end) in &regions {
+        let mut so_far = recognised.clone();
+        so_far.words.retain(|w| (w.start_us + w.end_us) / 2 < end as i64 * 1_000_000 / 16_000);
+        send.send(so_far)?;
+    }
+    drop(send);
+    let model = hear_while_recognising(receive, &asset, &cache, &models, &heard, &|| false);
+    assert_eq!(model.map(|m| m.id), align_model("cs").map(|m| m.id));
+    let mut early = recognised.clone();
+    align_transcript(
+        &mut early,
+        &regions,
+        &asset,
+        &cache,
+        &aligner,
+        Some(&heard),
+        &models.join("ggml-large-v3-turbo-q5_0.bin"),
+        &[],
+        &|| false,
+        &mut |_| {},
+    )?;
+    assert_eq!(early, checked, "words heard while recognising measured otherwise");
 
     assert_eq!(
         words.iter().map(|w| &w.text).collect::<Vec<_>>(),

@@ -135,7 +135,23 @@ pub fn transcribe_with_regions(
     language: &str,
     names: &[String],
     cancelled: impl Fn() -> bool,
+    progress: impl FnMut(f32),
+) -> Result<(Transcript, Vec<(usize, usize)>)> {
+    transcribe_by_region(source, model_path, vad_model_path, language, names, cancelled, progress, |_| {})
+}
+
+/// [`transcribe_with_regions`] that hands `recognised` the transcript so far after each region, as the word timing
+/// model hears it while Whisper recognises the next (`Aligner::hear_closed`).
+#[allow(clippy::too_many_arguments)]
+pub fn transcribe_by_region(
+    source: AudioSource<'_>,
+    model_path: &Path,
+    vad_model_path: &Path,
+    language: &str,
+    names: &[String],
+    cancelled: impl Fn() -> bool,
     mut progress: impl FnMut(f32),
+    mut recognised: impl FnMut(&Transcript),
 ) -> Result<(Transcript, Vec<(usize, usize)>)> {
     let check = || {
         ensure!(!cancelled(), "CANCELLED: transcription cancelled");
@@ -229,6 +245,7 @@ pub fn transcribe_with_regions(
         transcript.language =
             whisper_rs::get_lang_str(state.full_lang_id_from_state()).context("Missing detected language")?.into();
         append_segments(&state, context.token_eot(), &mapping, &mut transcript, &cancelled)?;
+        recognised(&transcript);
         done += length;
         progress(done as f32 / total as f32);
     }
