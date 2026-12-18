@@ -225,6 +225,12 @@ fn prompt(text: &str, context: &PromptContext, project: &nuzky_engine::Project) 
             "[Nuzky] The user writes from the Your style page: this is about how you edit all their videos, not the open project. Read their style with get_style. Agree on the exact change with them first, then make it with change_style (their words as setOwn) and say in a sentence what changed; the page shows it at once.".to_owned(),
         );
     }
+    if let Some(template) = project.template.as_ref().filter(|_| !context.style) {
+        lines.push(format!(
+            "[Nuzky] This project is cut like {:?}, a finished video the user chose: follow get_state's template where it gives a rule or a number, over the creator's style, and take nothing of that video itself.",
+            template.name
+        ));
+    }
     if let Some(ids) = context.selection.as_ref().filter(|ids| !ids.is_empty()) {
         let clips: Vec<_> = project
             .tracks
@@ -1080,6 +1086,14 @@ mod tests {
             attachments: Vec::new(),
         };
         assert_eq!(prompt("Ahoj", &none, &project), "Ahoj");
+        let mut templated = project.clone();
+        templated.template = Some(nuzky_engine::model::ProjectTemplate {
+            name: "reel.mp4".into(),
+            summaries: vec!["A new shot every 1.6 s".into()],
+            text: "# Template: reel.mp4\n".into(),
+        });
+        let text = prompt("Sestříhej to", &none, &templated);
+        assert!(text.contains("cut like \"reel.mp4\"") && text.contains("get_state's template"), "{text}");
         use serde_json::{from_value, json};
         let mut selected = Project::new("selection");
         selected.assets = from_value(json!([{

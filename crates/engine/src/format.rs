@@ -29,8 +29,9 @@ pub struct Migration {
 pub const MIGRATIONS: &[Migration] = &[];
 
 /// Formats that only add what files of the format before leave out, so those files read as they are: 2 adds unlinked
-/// tracks (`Project::unlinked`), 3 layer copies (`Clip::layer`), 4 locked tracks (`Track::locked`).
-const ADDS_ONLY: &[u32] = &[2, 3, 4];
+/// tracks (`Project::unlinked`), 3 layer copies (`Clip::layer`), 4 transcript cuts kept to restore
+/// (`Project::speech_cuts`), 5 locked tracks (`Track::locked`).
+const ADDS_ONLY: &[u32] = &[2, 3, 4, 5];
 
 /// The formats from `version` on that a step brings a file up from.
 fn steps(version: u32) -> impl Iterator<Item = u32> {
@@ -277,6 +278,36 @@ mod tests {
         assert!(!opened.migrated() && !opened.newer());
         project.apply(crate::edit::EditCmd::LinkTracks { linked: true }).unwrap();
         assert_eq!(serde_json::to_value(Saved::new(&project)).unwrap(), today());
+    }
+
+    /// A project keeping transcript cuts says format 4 and reads back whole; once they all came back it is format 1
+    /// again, which older Nuzky opens. Files of formats 1 to 3 open as they were, with no cuts to show.
+    #[test]
+    fn transcript_cuts_save_in_format_4_and_older_files_open_without_them() {
+        use crate::edit::{EditCmd, SpeechCutRange};
+        let mut project = read(OLD.as_bytes()).unwrap().project;
+        let asset = serde_json::json!({"id": "v", "name": "v", "path": "/tmp/v.mp4", "kind": "video",
+            "durationUs": 4_000_000, "width": 1080, "height": 1920, "fps": 30.0, "hasAudio": true});
+        project.apply(EditCmd::AddAssets { assets: vec![serde_json::from_value(asset).unwrap()] }).unwrap();
+        project.apply(EditCmd::AddClip { asset_id: "v".into(), start_us: None, track_id: None }).unwrap();
+        let before = project.clone();
+        let cuts = vec![SpeechCutRange { start_us: 1_000_000, end_us: 1_500_000, kind: crate::model::CutKind::Filler }];
+        project.apply(EditCmd::CutSpeech { cuts, keep_track_ids: vec![] }).unwrap();
+        let saved = serde_json::to_vec(&Saved::new(&project)).unwrap();
+        let opened = read(&saved).unwrap();
+        assert_eq!((opened.version, opened.project.speech_cuts.len()), (4, 1));
+        assert!(opened.unknown.is_empty() && !opened.migrated() && !opened.newer());
+        assert_eq!(opened.project, project);
+        let id = project.speech_cuts[0].id.clone();
+        project.apply(EditCmd::RestoreSpeechCuts { ids: vec![id] }).unwrap();
+        assert_eq!((project.version, &project), (1, &before));
+
+        for version in 1..=3 {
+            let mut file = today();
+            file["version"] = version.into();
+            let opened = read(&serde_json::to_vec(&file).unwrap()).unwrap();
+            assert!(!opened.newer() && !opened.migrated() && opened.project.speech_cuts.is_empty());
+        }
     }
 
     #[test]

@@ -111,6 +111,7 @@ import { trySample } from "./tour";
 import type { AnimationKind, Clip, Project } from "./types";
 import { useVoiceover } from "./voiceover";
 import { hasNotes, openWhatsNew, useWhatsNew } from "./whatsNew";
+import { openTemplate } from "./template";
 import { openYoutube } from "./youtube";
 
 /** Where a command lives, as the palette groups them: the one home each feature has, then Nuzky itself. */
@@ -459,6 +460,16 @@ const COMMANDS: Command[] = [
     terms: "video timeline edit zpět střih",
     why: () => (useReels.getState().open || useCover.getState().open ? null : "The video is shown."),
     run: () => chooseDeliverable("video"),
+  },
+  {
+    id: "cutLike",
+    label: "Cut like a video…",
+    section: "App",
+    detail: "AI panel",
+    icon: Clapperboard,
+    terms: "template reel like similar copy style šablona jako podobně styl vzor",
+    why: () => (useEditor.getState().snap ? null : "Open a project first."),
+    run: openTemplate,
   },
   {
     id: "share",

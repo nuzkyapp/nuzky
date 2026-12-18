@@ -10,6 +10,7 @@ import { Button, IconButton, Menu, NumberInput, PropertyField, ROW_LABEL, Sectio
 import { flipsOf } from "../../lib/flip";
 import { FlipButtons } from "./FlipButtons";
 import { FollowButton } from "./FollowButton";
+import { ZoomOnClicksButton } from "./ZoomOnClicksButton";
 import { summaryOf, useFold } from "./folds";
 import { QUIET } from "./Header";
 
@@ -245,6 +246,7 @@ export function TransformSection({
             </div>
           </div>
         )}
+        {follow && asset && <ZoomOnClicksButton clip={clip} asset={asset} />}
         {follow && asset && <FollowButton clip={clip} asset={asset} />}
       </Section>
       <Section>

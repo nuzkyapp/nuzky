@@ -17,7 +17,7 @@ use nuzky_engine::{
 
 use crate::frame::Frame;
 use crate::nets::check_cancel;
-use crate::reframe::{LOOK_EVERY_US, Placement, keys, smooth, solo, update};
+use crate::reframe::{DEAD_ZONE, LOOK_EVERY_US, Placement, keys, smooth, solo, update};
 
 /// Ten looks a second, so the thing moves little between two; a long clip is looked at more sparsely.
 const STEP_US: i64 = 100_000;
@@ -118,7 +118,7 @@ pub fn follow(
     let at = smooth(&track).context("JOB_FAILED: the boxed thing was not found where it was boxed")?;
     let positions: Vec<[f32; 2]> = at.iter().map(|&p| placement.position(p, placement.aim)).collect();
     let transform = |[x, y]: [f32; 2]| Transform { x, y, scale: placement.scale, rotation: 0.0, ..base };
-    let keyframes: Vec<Keyframe> = keys(&times, &positions)
+    let keyframes: Vec<Keyframe> = keys(&times, &positions, DEAD_ZONE)
         .into_iter()
         .map(|(t_us, p)| Keyframe { t_us, transform: transform(p), ease: Ease::Smooth })
         .collect();

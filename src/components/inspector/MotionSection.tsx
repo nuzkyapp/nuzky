@@ -2,7 +2,7 @@ import { useEffect } from "react";
 import { Ban, MoveRight, ZoomIn, ZoomOut, type LucideIcon } from "lucide-react";
 import { api, errorText } from "../../lib/api";
 import { clipOffset, motionOf, ownTransform, transformAt } from "../../lib/keyframes";
-import { useSpeech } from "../../lib/speech";
+import { DEFAULT_CUT_LEVEL, useSpeech } from "../../lib/speech";
 import { editClip, undoAction, useEditor } from "../../lib/store";
 import { US } from "../../lib/time";
 import type { Clip, EditCmd, MotionKind, TimeRange } from "../../lib/types";
@@ -30,7 +30,7 @@ async function sentenceRange(clip: Clip): Promise<TimeRange | string> {
   if (timeUs < clip.startUs || timeUs > end - frame) return "Move the playhead over this clip first.";
   let view;
   try {
-    view = await api.transcriptView(useSpeech.getState().pauseUs);
+    view = await api.transcriptView(useSpeech.getState().cutLevel ?? DEFAULT_CUT_LEVEL);
   } catch (e) {
     return errorText(e);
   }

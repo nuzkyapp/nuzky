@@ -1,6 +1,8 @@
 //! Record screen in Media: the whole screen or one window, recorded by macOS's own `screencapture` into Nuzky's
 //! folder while the user works in another app, and added to the project's media when they stop. Only the user's
-//! click starts it, and macOS shows that the screen is being recorded. Nothing is recorded on other systems yet.
+//! click starts it, and macOS shows that the screen is being recorded. Where the pointer was and where it clicked is
+//! kept beside the recording (`nuzky_engine::pointer`), for zooms on the clicks. Nothing is recorded on other systems
+//! yet.
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::PathBuf;
@@ -11,6 +13,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use nuzky_engine::edit::{EditCmd, new_id};
 use nuzky_engine::model::Asset;
+use nuzky_engine::pointer::{self, Pointer};
 use nuzky_session::Expect;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -58,6 +61,8 @@ struct Recording {
     /// How often each window was in front, for naming a recording of the whole screen after what it showed.
     seen: Arc<Mutex<HashMap<(String, String), u32>>>,
     done: Arc<AtomicBool>,
+    /// Follows the pointer until `done`.
+    pointer: Option<std::thread::JoinHandle<Pointer>>,
 }
 
 /// A finished recording the project refused, kept until it is added or deleted.
@@ -80,11 +85,11 @@ impl ScreenRecorder {
     /// Stops the recording, as quitting does, and deletes it: it was never added to a project.
     pub fn quit(&self) {
         if let Some(recording) = self.current.lock().unwrap().take() {
-            let path = finish(recording);
+            let (path, _) = finish(recording);
             std::fs::remove_file(path).ok();
         }
         if let Some(unsaved) = self.unsaved.lock().unwrap().take() {
-            std::fs::remove_file(unsaved.asset.path).ok();
+            delete(&unsaved.asset);
         }
     }
 }
@@ -98,8 +103,17 @@ fn program() -> (PathBuf, bool) {
     (PathBuf::from("/usr/sbin/screencapture"), true)
 }
 
-const UNSUPPORTED: &str =
-    "SCREEN_UNSUPPORTED: Nuzky records the screen on macOS for now. Record it with another app and import the video.";
+/// The recording starts this long after `screencapture` does, as measured on macOS 27 on an M-series Mac.
+const FIRST_FRAME: Duration = Duration::from_millis(120);
+
+/// Deletes a recording and its pointer.
+fn delete(asset: &Asset) {
+    std::fs::remove_file(&asset.path).ok();
+    std::fs::remove_file(pointer::sidecar(std::path::Path::new(&asset.path))).ok();
+}
+
+const UNSUPPORTED: &str = "SCREEN_UNSUPPORTED: Nuzky records the screen, and its clicks for zooms, on macOS for now. \
+                           Record it with another app and import the video.";
 
 /// Whether Nuzky may record the screen; the first time, macOS asks the user.
 fn may_record() -> CmdResult<()> {
@@ -154,7 +168,8 @@ pub fn screen_record_start(app: AppHandle, window: Option<ScreenWindow>) -> CmdR
     let mut command = Command::new(&program);
     command.args(["-x", "-v"]);
     if let Some(window) = &window {
-        command.arg(format!("-l{}", window.id));
+        // Without its shadow, the picture is the window, so the pointer can be placed on it.
+        command.args(["-o", &format!("-l{}", window.id)]);
     }
     let mut child = command
         .arg(&path)
@@ -163,6 +178,7 @@ pub fn screen_record_start(app: AppHandle, window: Option<ScreenWindow>) -> CmdR
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("Nuzky could not start recording the screen ({e})"))?;
+    let first_frame = Instant::now() + FIRST_FRAME;
     // A refusal, such as a window that closed, comes at once.
     let deadline = Instant::now() + Duration::from_millis(600);
     while Instant::now() < deadline {
@@ -183,7 +199,19 @@ pub fn screen_record_start(app: AppHandle, window: Option<ScreenWindow>) -> CmdR
     let shown = ScreenRecording { started_ms, window, ended: false };
     let (seen, done) = (Arc::new(Mutex::new(HashMap::new())), Arc::new(AtomicBool::new(false)));
     let stdin = child.stdin.take();
-    *current = Some(Recording { child, stdin, path, shown: shown.clone(), seen: seen.clone(), done: done.clone() });
+    let pointer = {
+        let (app, done, window) = (app.clone(), done.clone(), shown.window.as_ref().map(|w| w.id));
+        std::thread::spawn(move || follow_pointer(&app, first_frame, window, &done))
+    };
+    *current = Some(Recording {
+        child,
+        stdin,
+        path,
+        shown: shown.clone(),
+        seen: seen.clone(),
+        done: done.clone(),
+        pointer: Some(pointer),
+    });
     drop(current);
     std::thread::spawn(move || watch(app, seen, done));
     Ok(shown)
@@ -208,9 +236,30 @@ fn watch(app: AppHandle, seen: Arc<Mutex<HashMap<(String, String), u32>>>, done:
     }
 }
 
-/// Ends `screencapture` so it finishes the file: a key on its input, then Ctrl+C, then it is killed.
-fn finish(mut recording: Recording) -> PathBuf {
+/// Where the pointer was and clicked until `done`, in the time of the recording that starts at `first_frame`, on the
+/// whole screen or on the window `window`. In debug builds `NUZKY_FAKE_POINTER` names a file that stands in for it.
+fn follow_pointer(app: &AppHandle, first_frame: Instant, window: Option<u32>, done: &AtomicBool) -> Pointer {
+    #[cfg(debug_assertions)]
+    if let Some(path) = std::env::var_os("NUZKY_FAKE_POINTER") {
+        while !done.load(Ordering::Acquire) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        return std::fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    }
+    #[cfg(target_os = "macos")]
+    return mac::follow_pointer(app, first_frame, window, done);
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (app, first_frame, window, done);
+        Pointer::default()
+    }
+}
+
+/// Ends `screencapture` so it finishes the file: a key on its input, then Ctrl+C, then it is killed. Returns the file
+/// and the pointer kept while it recorded.
+fn finish(mut recording: Recording) -> (PathBuf, Pointer) {
     recording.done.store(true, Ordering::Release);
+    let pointer = recording.pointer.take().and_then(|thread| thread.join().ok()).unwrap_or_default();
     if let Some(mut stdin) = recording.stdin.take() {
         stdin.write_all(b"q\n").ok();
     }
@@ -234,7 +283,7 @@ fn finish(mut recording: Recording) -> PathBuf {
             recording.child.wait().ok();
         }
     }
-    recording.path
+    (recording.path, pointer)
 }
 
 /// What the recording showed: the window recorded, else the window in front most of the time.
@@ -261,10 +310,14 @@ fn name(shown: &ScreenRecording, seen: &HashMap<(String, String), u32>) -> Strin
 /// The recorded file as an asset named after what it showed, or None when nothing was recorded.
 fn recorded(recording: Recording) -> Option<Unsaved> {
     let (shown, seen) = (recording.shown.clone(), recording.seen.clone());
-    let path = finish(recording);
+    let (path, pointer) = finish(recording);
     match nuzky_engine::media::probe(&path, new_id()) {
         Ok(mut asset) if asset.kind == nuzky_engine::model::AssetKind::Video => {
             asset.name = name(&shown, &seen.lock().unwrap());
+            if !pointer.moves.is_empty() && pointer.save(&path).is_err() {
+                // Without its pointer the recording is still a recording, only without zooms on its clicks.
+                std::fs::remove_file(pointer::sidecar(&path)).ok();
+            }
             Some(Unsaved { asset, shown: ScreenRecording { ended: true, ..shown } })
         }
         _ => {
@@ -298,7 +351,7 @@ pub async fn screen_record_stop(
             };
         };
         if !keep {
-            std::fs::remove_file(&unsaved.asset.path).ok();
+            delete(&unsaved.asset);
             return Ok(None);
         }
         let add = vec![EditCmd::AddAssets { assets: vec![unsaved.asset.clone()] }];
@@ -319,15 +372,27 @@ pub async fn screen_record_stop(
 
 #[cfg(target_os = "macos")]
 mod mac {
+    use block2::RcBlock;
     use objc2::rc::Retained;
     use objc2::runtime::AnyObject;
-    use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSString, ns_string};
+    use objc2_app_kit::{NSEvent, NSEventMask};
+    use objc2_foundation::{
+        NSActivityOptions, NSArray, NSDictionary, NSNumber, NSProcessInfo, NSRect, NSString, ns_string,
+    };
+    use std::cell::RefCell;
     use std::ffi::c_void;
+    use std::ptr::NonNull;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    use nuzky_engine::pointer::{Pointer, VERSION};
+    use tauri::AppHandle;
 
     use super::ScreenWindow;
 
     #[repr(C)]
-    #[derive(Default)]
+    #[derive(Clone, Copy, Default)]
     struct Rect {
         x: f64,
         y: f64,
@@ -335,17 +400,150 @@ mod mac {
         height: f64,
     }
 
+    impl Rect {
+        /// Where `at` is on it, in fractions from its top-left.
+        fn share(&self, at: Point) -> [f32; 2] {
+            [((at.x - self.x) / self.width.max(1.0)) as f32, ((at.y - self.y) / self.height.max(1.0)) as f32]
+        }
+    }
+
     #[link(name = "CoreGraphics", kind = "framework")]
     unsafe extern "C" {
-        fn CGWindowListCopyWindowInfo(option: u32, relative_to: u32)
-        -> *mut NSArray<NSDictionary<NSString, AnyObject>>;
         fn CGRectMakeWithDictionaryRepresentation(dict: *const c_void, rect: *mut Rect) -> bool;
         fn CGPreflightScreenCaptureAccess() -> bool;
         fn CGRequestScreenCaptureAccess() -> bool;
     }
 
+    #[derive(Clone, Copy)]
+    struct Point {
+        x: f64,
+        y: f64,
+    }
+
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGMainDisplayID() -> u32;
+        fn CGDisplayBounds(display: u32) -> NSRect;
+        fn CGWindowListCopyWindowInfo(option: u32, relative_to: u32)
+        -> *mut NSArray<NSDictionary<NSString, AnyObject>>;
+    }
+
     const ON_SCREEN_ONLY: u32 = 1 << 0;
+    const INCLUDING_WINDOW: u32 = 1 << 3;
     const EXCLUDE_DESKTOP: u32 = 1 << 4;
+    /// The pointer is looked at sixty times a second; clicks come from AppKit as they happen.
+    const EVERY: Duration = Duration::from_millis(16);
+
+    fn main_display() -> Rect {
+        let r = unsafe { CGDisplayBounds(CGMainDisplayID()) };
+        Rect { x: r.origin.x, y: r.origin.y, width: r.size.width, height: r.size.height }
+    }
+
+    /// The pointer in screen points from the top-left of the main display, as windows' bounds are given.
+    fn location() -> Point {
+        let at = NSEvent::mouseLocation();
+        Point { x: at.x, y: main_display().height - at.y }
+    }
+
+    fn bounds(info: &NSDictionary<NSString, AnyObject>) -> Option<Rect> {
+        let bounds = info.objectForKey(ns_string!("kCGWindowBounds"))?;
+        let mut rect = Rect::default();
+        unsafe { CGRectMakeWithDictionaryRepresentation(Retained::as_ptr(&bounds).cast(), &mut rect) }.then_some(rect)
+    }
+
+    /// What is recorded, in screen points: the window `window` where it is now, or the main display.
+    fn area(window: Option<u32>) -> Option<Rect> {
+        let Some(id) = window else { return Some(main_display()) };
+        let list = unsafe { Retained::from_raw(CGWindowListCopyWindowInfo(INCLUDING_WINDOW, id)) }?;
+        (list.count() > 0).then(|| bounds(&list.objectAtIndex(0))).flatten()
+    }
+
+    thread_local! {
+        /// The click monitor of the recording, on the main thread, where AppKit gives the clicks.
+        static MONITOR: RefCell<Option<Retained<AnyObject>>> = const { RefCell::new(None) };
+    }
+
+    /// Mouse buttons going down in other apps, as AppKit sees them: when, in seconds since the computer started, and
+    /// where on the screen, from the bottom-left of the main display. AppKit gives an app the clicks of other apps
+    /// without any permission, and never its own, so coming back to Nuzky to stop leaves no click. Main thread only.
+    fn watch_clicks(into: Arc<Mutex<Vec<(f64, f64, f64)>>>) {
+        let block = RcBlock::new(move |event: NonNull<NSEvent>| {
+            // SAFETY: AppKit hands the handler a live event.
+            let event = unsafe { event.as_ref() };
+            let at = event.locationInWindow();
+            into.lock().unwrap().push((event.timestamp(), at.x, at.y));
+        });
+        let mask = NSEventMask::LeftMouseDown | NSEventMask::RightMouseDown | NSEventMask::OtherMouseDown;
+        let monitor = NSEvent::addGlobalMonitorForEventsMatchingMask_handler(mask, &block);
+        MONITOR.with(|m| *m.borrow_mut() = monitor);
+    }
+
+    fn stop_watching_clicks() {
+        if let Some(monitor) = MONITOR.with(|m| m.borrow_mut().take()) {
+            // SAFETY: the monitor AppKit returned when it was added.
+            unsafe { NSEvent::removeMonitor(&monitor) };
+        }
+    }
+
+    /// Where the pointer was and clicked until `done`, in microseconds from `first_frame` and fractions of the
+    /// recorded area. Needs no permission beyond recording the screen.
+    pub fn follow_pointer(app: &AppHandle, first_frame: Instant, window: Option<u32>, done: &AtomicBool) -> Pointer {
+        // Nuzky is in the background while the user works in another app; App Nap would look at the pointer seldom.
+        let process = NSProcessInfo::processInfo();
+        let activity = process.beginActivityWithOptions_reason(
+            NSActivityOptions::UserInitiated | NSActivityOptions::LatencyCritical,
+            ns_string!("Following the pointer while recording the screen"),
+        );
+        let (started, uptime) = (Instant::now(), process.systemUptime());
+        let clicks = Arc::new(Mutex::new(Vec::new()));
+        let watched = clicks.clone();
+        app.run_on_main_thread(move || watch_clicks(watched)).ok();
+        let time = |at: Instant| {
+            at.saturating_duration_since(first_frame).as_micros() as i64
+                - first_frame.saturating_duration_since(at).as_micros() as i64
+        };
+        let mut pointer = Pointer { version: VERSION, ..Pointer::default() };
+        let mut recorded = area(window);
+        let mut looked = Instant::now();
+        let height = main_display().height;
+        let since = time(started);
+        // The last look, kept when the pointer starts to move after resting, so it is not read as moving all along.
+        let mut last: Option<(i64, f32, f32)> = None;
+        let mut follow = |recorded: Option<Rect>, pointer: &mut Pointer, now: Instant| {
+            let Some(area) = recorded else { return };
+            // Each click on the window where it was then.
+            for (at, x, y) in std::mem::take(&mut *clicks.lock().unwrap()) {
+                let [x, y] = area.share(Point { x, y: height - y });
+                pointer.clicks.push((since + ((at - uptime) * 1e6) as i64, x, y));
+            }
+            let [x, y] = area.share(location());
+            let t = time(now);
+            if pointer.moves.last().is_none_or(|&(_, px, py)| (px - x).abs() > 1e-4 || (py - y).abs() > 1e-4) {
+                if let Some(rest) = last.filter(|rest| pointer.moves.last().is_some_and(|m| m.0 < rest.0)) {
+                    pointer.moves.push(rest);
+                }
+                pointer.moves.push((t, x, y));
+            }
+            last = Some((t, x, y));
+        };
+        while !done.load(Ordering::Acquire) {
+            std::thread::sleep(EVERY);
+            let now = Instant::now();
+            // A window may be moved while it is recorded; a click is placed on it as it is when clicked.
+            let clicked = !clicks.lock().unwrap().is_empty();
+            if window.is_some() && (clicked || now - looked >= Duration::from_millis(250)) {
+                recorded = area(window).or(recorded);
+                looked = now;
+            }
+            follow(recorded, &mut pointer, now);
+        }
+        app.run_on_main_thread(stop_watching_clicks).ok();
+        // SAFETY: the activity begun above, ended once.
+        unsafe { process.endActivity(&activity) };
+        follow(recorded, &mut pointer, Instant::now());
+        pointer.clicks.sort_by_key(|c| c.0);
+        pointer
+    }
 
     /// Whether Nuzky may record the screen; the first time, macOS asks the user, and later the settings open.
     pub fn may_record() -> bool {
@@ -383,12 +581,9 @@ mod mac {
                 let layer = number(&info, ns_string!("kCGWindowLayer"))?;
                 let pid = number(&info, ns_string!("kCGWindowOwnerPID"))?;
                 let id = number(&info, ns_string!("kCGWindowNumber"))?;
-                let bounds = info.objectForKey(ns_string!("kCGWindowBounds"))?;
-                let mut rect = Rect::default();
-                let sized =
-                    unsafe { CGRectMakeWithDictionaryRepresentation(Retained::as_ptr(&bounds).cast(), &mut rect) };
+                let rect = bounds(&info)?;
                 let app = text(&info, ns_string!("kCGWindowOwnerName"));
-                (layer == 0 && pid != own && sized && rect.width >= 100.0 && rect.height >= 100.0 && !app.is_empty())
+                (layer == 0 && pid != own && rect.width >= 100.0 && rect.height >= 100.0 && !app.is_empty())
                     .then(|| ScreenWindow { id: id as u32, app, title: text(&info, ns_string!("kCGWindowName")) })
             })
             .collect()

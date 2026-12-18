@@ -213,7 +213,7 @@ function RecordTile({ compact = false, className = "" }: { compact?: boolean; cl
   const lock = useLockReason();
   const recording = useScreen((s) => s.recording);
   const [menu, setMenu] = useState<{ x: number; y: number; keyboard: boolean; windows: ScreenWindow[]; opener: HTMLElement } | null>(null);
-  const reason = !MAC ? "Nuzky records the screen on macOS for now" : (lock ?? (recording ? "Stop the recording in the top bar first" : null));
+  const reason = !MAC ? "Nuzky records the screen, and its clicks for zooms, on macOS for now" : (lock ?? (recording ? "Stop the recording in the top bar first" : null));
   const open = async (opener: HTMLElement, keyboard: boolean) => {
     let windows: ScreenWindow[] = [];
     try {

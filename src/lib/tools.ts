@@ -4,7 +4,7 @@ import { RHYTHMS, musicClipOf, useBeats } from "./beats";
 import { showInspector } from "./dock";
 import { CAPTION_STYLES, FORMATS, canvasSize, canvasUnit, formatLabel, isLook } from "./presets";
 import { useReframe, reframe, whyNotReframe } from "./reframe";
-import { captionLook, cleanupSummary, knownTranscriptView, speechBlocker, startSpeech, useSpeech } from "./speech";
+import { captionLook, cleanupSummary, knownTranscriptView, speechBlocker, startSpeech } from "./speech";
 import { AI_EDITING, isCaptionTrack, mainClips, openRecap, undoAction, useEditor, type PanelTab } from "./store";
 import type { BeatPlans, Clip, JobEvent, Project, RecapInfo, TranscriptView, VisionModels } from "./types";
 import { stopFindingZooms, suggestZooms, useZooms } from "./zooms";
@@ -107,7 +107,6 @@ export interface ToolInputs {
   jobs: Record<string, JobEvent>;
   view: TranscriptView | null;
   viewError: string | null;
-  pauseUs: number;
   /** MB recognition still has to download. */
   speechMissingMb: number | null;
   zoomsFound: number | null;
@@ -142,12 +141,13 @@ function cleanup(x: ToolInputs): ToolState {
   if (x.viewError) return { line: { text: x.viewError, tone: "danger" }, job: null, action: review };
   const view = x.view;
   if (!view) return { line: muted("Checking…"), job: null, action: review };
+  if (view.unavailable.length > 0) return { line: muted(view.unavailable[0].reason), job: null, action: { label: "Open", name: "Open Transcript", title: "Open Transcript", why: null, anytime: true, run: () => openPlace("transcript") } };
   if (view.untranscribed.length > 0) {
     const download = x.speechMissingMb ? ` · needs ${x.speechMissingMb}\u00a0MB` : "";
     return { line: muted((view.words.length ? "Partly transcribed" : "Not transcribed") + download), job: null, action: transcribe(job ? BUSY : null, view) };
   }
   if (view.words.length === 0) return { line: muted("No words recognised"), job: null, action: transcribe(job ? BUSY : null, view) };
-  const found = cleanupSummary(view, view.pauses.length, x.pauseUs);
+  const found = cleanupSummary(view, view.pauses.length);
   return found ? { line: muted(`${found[0].toUpperCase()}${found.slice(1)} found`), job: null, action: review } : { line: { text: "Nothing left to cut", tone: "ok" }, job: null, action: review };
 }
 
@@ -275,7 +275,6 @@ function inputsNow(): ToolInputs | null {
     jobs,
     view,
     viewError: null,
-    pauseUs: useSpeech.getState().pauseUs,
     speechMissingMb: null,
     zoomsFound: found && view && found.key === view.key ? found.zooms.length : null,
     findingZooms: finding ? { progress: (finding.job && jobs[finding.job]?.progress) || 0 } : null,

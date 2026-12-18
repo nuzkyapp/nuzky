@@ -8,7 +8,7 @@ import { setLimits } from "./lib/limits";
 import { onFacesJob } from "./lib/faces";
 import { onReframeJob } from "./lib/reframe";
 import { onFollowJob } from "./lib/follow";
-import { canRetrySpeech, followDefaultModel, retrySpeech, useSpeech } from "./lib/speech";
+import { canRetrySpeech, followDefaultModel, loadCutLevel, retrySpeech, useSpeech } from "./lib/speech";
 import { useNames } from "./lib/names";
 import { reportBug } from "./lib/diagnostics";
 import { CRASHED, sendReport, startTelemetry, useTelemetry } from "./lib/telemetry";
@@ -43,6 +43,7 @@ import { useGallery } from "./lib/gallery";
 import { listenEffects, listenPlugins, runPlugin, usePlugins, warnExported } from "./lib/plugins";
 import { exportVideo } from "./components/ExportDialog";
 import { addProjects, findDrafts, listenStyle, loadStyle, useStyle } from "./lib/style";
+import { listenTemplate, measure, useTemplate } from "./lib/template";
 import { closeCover, closeExport, deleteOverlay, deleteText, loadModels as loadVisionModels, onCoverJob, selectedOverlay, useCover } from "./lib/cover";
 import { answerNextFolder, answerNextSave, foldersAsked, savesAsked } from "./lib/exportFolder";
 import { candidateOf, closeReels, onReelsJob, openReelsToFind, playEnding, toggleReelPlay, useReels } from "./lib/reels";
@@ -313,8 +314,11 @@ function useBackendEvents() {
     // Whether Get set up still offers the face and person models.
     void loadVisionModels();
     const offStyle = listenStyle();
+    const offTemplate = listenTemplate();
     void loadStyle();
     offs.push(listen("transcripts-changed", () => useSpeech.setState((s) => ({ stored: s.stored + 1 }))));
+    offs.push(listen("cut-level-changed", () => void loadCutLevel()));
+    void loadCutLevel();
     offs.push(listenPlugins());
     offs.push(listenEffects());
     offs.push(
@@ -434,6 +438,7 @@ function useBackendEvents() {
     return () => {
       unwatch();
       offStyle();
+      offTemplate();
       offs.forEach((p) => p.then((off) => off()));
     };
   }, []);
@@ -524,7 +529,7 @@ window.addEventListener("focus", () => {
 // Test hook for WebDriver runs; native file dialogs cannot be automated.
 if (import.meta.env.DEV)
   Object.assign(window, {
-    __nuzky: { importPaths, importLutPaths, luts: useLuts, exportVideo, plugins: usePlugins, runPlugin, gallery: useGallery, store: useEditor, cover: useCover, reels: useReels, chapters: useChapters, openReelsToFind, speech: useSpeech, names: useNames, api, agent: useAgent, account: useAccount, agentCursor: useAgentCursor, dock: useDock, setup: useSetup, library: useLibrary, style: useStyle, addProjects, findDrafts, newProjectFromMedia, capcut: useCapCut, openDraft, openDraftFolder, openProject, refreshLibrary, trashProjects, updates: useUpdates, checkForUpdates, sounds: useSounds, stickers: useStickers, tour: useTour, youtube: useYoutube, previewWindow: appWindow, separateWindow: usePreviewWindow, remote: useRemote, source: useSource, keys: useKeys, keysQuestion: useKeysQuestion, telemetry: useTelemetry, settings: useSettings, openSettings, voiceover: useVoiceover, micLevel: useMicLevel, answerNextSave, savesAsked, answerNextFolder, foldersAsked },
+    __nuzky: { importPaths, importLutPaths, luts: useLuts, exportVideo, plugins: usePlugins, runPlugin, gallery: useGallery, store: useEditor, cover: useCover, reels: useReels, chapters: useChapters, openReelsToFind, speech: useSpeech, names: useNames, api, agent: useAgent, account: useAccount, agentCursor: useAgentCursor, dock: useDock, setup: useSetup, library: useLibrary, style: useStyle, template: useTemplate, measureTemplate: measure, addProjects, findDrafts, newProjectFromMedia, capcut: useCapCut, openDraft, openDraftFolder, openProject, refreshLibrary, trashProjects, updates: useUpdates, checkForUpdates, sounds: useSounds, stickers: useStickers, tour: useTour, youtube: useYoutube, previewWindow: appWindow, separateWindow: usePreviewWindow, remote: useRemote, source: useSource, keys: useKeys, keysQuestion: useKeysQuestion, telemetry: useTelemetry, settings: useSettings, openSettings, voiceover: useVoiceover, micLevel: useMicLevel, answerNextSave, savesAsked, answerNextFolder, foldersAsked },
   });
 
 async function startEditor() {

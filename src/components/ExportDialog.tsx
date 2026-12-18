@@ -11,6 +11,7 @@ import { cancelExport, copyError, failedText, ranText, runBeforeExport, skippedT
 import { currentEpoch, isCaptionTrack, projectDuration, runningExports, stopAiRun, useEditor, type ExportStarted } from "../lib/store";
 import { CoverExport } from "./cover/CoverExport";
 import { EXPORT_LABEL, ExportFileRows, FIELD, FORM, LINE, REPLACE_FIRST, fileOf, folderOf, useExportFile } from "./ExportFile";
+import { TimelineExport } from "./TimelineExport";
 import { LogsButton } from "./Feedback";
 import { FormatShape } from "./home/Home";
 import { US, clock, formatTime, lengthText, parseClock } from "../lib/time";
@@ -337,8 +338,8 @@ export function ExportDialog() {
   const job = useEditor((s) => (s.exportJobId ? s.jobs[s.exportJobId] : undefined));
   const otherRunning = useEditor((s) => runningExports(s.jobs).some((j) => j.kind === "export"));
   const [options, setOptions] = useState<ExportRequest | null>(null);
-  /** The video, its sound alone, the cover or a recap: in the cover editor the dialog opens on the cover. */
-  const [what, setWhat] = useState<"video" | "audio" | "cover" | "recap">("video");
+  /** The video, its sound alone, the cut for another editor, the cover or a recap: in the cover editor the dialog opens on the cover. */
+  const [what, setWhat] = useState<"video" | "audio" | "timeline" | "cover" | "recap">("video");
   const [audio, setAudio] = useState(savedAudio);
   /** The whole timeline, or only `part` of it, goes into the video or the sound alone. */
   const [range, setRange] = useState<"whole" | "part">("whole");
@@ -360,6 +361,8 @@ export function ExportDialog() {
   const runButton = useRef<HTMLButtonElement>(null);
   /** What the Cover side would write, for the line under the project's name. */
   const [coverFacts, setCoverFacts] = useState("");
+  /** What the Timeline side would write, for the line under the title. */
+  const [timelineFacts, setTimelineFacts] = useState("");
   const [error, setError] = useState<string | null>(null);
   /** The credits file the video's CC BY sounds and footage bring is already there; Replace writes over it. */
   const [creditsExist, setCreditsExist] = useState<string | null>(null);
@@ -513,7 +516,7 @@ export function ExportDialog() {
       const typingTime = e.target instanceof HTMLInputElement && e.target.type === "text" && e.target.dataset.fileName === undefined;
       if (e.key !== "Escape" || presetMenu || runMenu || formatMenu || typingTime) return;
       e.stopPropagation();
-      if (!before || what === "cover") close();
+      if (!before || what === "cover" || what === "timeline") close();
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
@@ -607,7 +610,7 @@ export function ExportDialog() {
    */
   const run = async (path: string, replace: boolean, credits = false, replaceCaptions = false, replaceChapters = false, epoch = currentEpoch(), kind = what) => {
     reset();
-    if (kind === "cover") return;
+    if (kind === "cover" || kind === "timeline") return;
     setWhat(kind);
     const srt = kind === "video" && !span && options.srt && captionNames.length > 0;
     const chapters = kind === "video" && !span && options.chapters && !noChapters;
@@ -743,7 +746,7 @@ export function ExportDialog() {
         <div className="shrink-0 pb-4">
           <div className="flex items-center justify-between gap-3 pt-4 pr-4 pb-3 pl-5">
             <h2 id="export-title" className="text-[15px] leading-5 font-semibold">
-              {what === "video" ? "Export video" : what === "audio" ? "Export audio" : what === "recap" ? "Export recap" : "Export cover"}
+              {what === "video" ? "Export video" : what === "audio" ? "Export audio" : what === "timeline" ? "Export timeline" : what === "recap" ? "Export recap" : "Export cover"}
             </h2>
             <IconButton label={before ? "Hide (export keeps running)" : "Close"} round className="h-7 w-7 text-muted" onClick={close}>
               <X size={16} />
@@ -759,9 +762,11 @@ export function ExportDialog() {
                     ? [formatTime(duration), formatLabel(project.canvas.width, project.canvas.height), holds(project)]
                     : what === "audio"
                       ? [...audioFormat.facts.split(" · "), formatTime(length)]
-                      : what === "recap"
-                        ? [...formatParts(false), "9:16"]
-                        : coverFacts.split(" · ")
+                      : what === "timeline"
+                        ? timelineFacts.split(" · ")
+                        : what === "recap"
+                          ? [...formatParts(false), "9:16"]
+                          : coverFacts.split(" · ")
                 }
               />
             </div>
@@ -775,6 +780,7 @@ export function ExportDialog() {
               options={[
                 { id: "video", label: "Video" },
                 { id: "audio", label: "Audio", title: "The sound alone, as a WAV file" },
+                { id: "timeline", label: "Timeline", title: "The cut for Premiere Pro, Final Cut Pro or DaVinci Resolve, to finish it there" },
                 { id: "cover", label: "Cover" },
                 { id: "recap", label: "Recap", title: "A short vertical video of how the video was cut" },
               ]}
@@ -784,6 +790,8 @@ export function ExportDialog() {
 
         {what === "cover" ? (
           <CoverExport close={close} onFacts={setCoverFacts} />
+        ) : what === "timeline" ? (
+          <TimelineExport close={close} onFacts={setTimelineFacts} />
         ) : (
         <>
         <div className="flex min-h-0 flex-col gap-3.5 overflow-y-scroll border-t border-white/[.07] py-5 pr-2.5 pl-5">

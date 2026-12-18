@@ -7,6 +7,7 @@ import { exportCover, openCover, useCover } from "../lib/cover";
 import { chooseDeliverable, deliverableBlocker, useDeliverable } from "../lib/deliverable";
 import { stopRecording, useScreen, watchScreenRecording } from "../lib/screen";
 import { useStyle } from "../lib/style";
+import { openTemplate, useTemplate } from "../lib/template";
 import { formatLength, when } from "../lib/time";
 import { editCopy } from "../lib/library";
 import { AI_EDITING, READ_ONLY, openExport, openLibrary, projectDuration, restoreVersion, useAiLocked, useEditor, whenIdle } from "../lib/store";
@@ -189,13 +190,17 @@ export function JobIndicator() {
   return (
     <button
       type="button"
-      title={cover ? "Show the cover" : j.kind === "transcript" ? "Show transcript" : j.kind === "style" ? "Show learning" : "Show captions"}
+      title={cover ? "Show the cover" : j.kind === "transcript" ? "Show transcript" : j.kind === "style" ? (useTemplate.getState().jobId === j.id ? "Show the video being measured" : "Show learning") : "Show captions"}
       onClick={() =>
         cover
           ? (useEditor.setState({ view: "editor" }), useCover.getState().open || openCover())
-          : j.kind === "style"
-            ? useStyle.setState(({ projectsLearning }) => ({ learnOpen: true, learnTab: projectsLearning?.jobId === j.id ? projectsLearning.tab : "videos" }))
-            : (useEditor.setState({ view: "editor" }), openLibrary(j.kind === "transcript" ? "transcript" : "captions"))
+          : j.kind === "style" && useTemplate.getState().jobId === j.id
+            ? useTemplate.getState().mode === "project"
+              ? openTemplate()
+              : useStyle.setState({ learnOpen: true, learnTab: "liked" })
+            : j.kind === "style"
+              ? useStyle.setState(({ projectsLearning }) => ({ learnOpen: true, learnTab: projectsLearning?.jobId === j.id ? projectsLearning.tab : "videos" }))
+              : (useEditor.setState({ view: "editor" }), openLibrary(j.kind === "transcript" ? "transcript" : "captions"))
       }
       className="bar flex h-[34px] items-center rounded-full px-3 text-[12px] font-medium text-fg transition-colors duration-[120ms] hover:bg-white/[.13]"
     >

@@ -7,7 +7,7 @@ import { newSampleProject, pickVideosForNewProject } from "./library";
 import { toggleFullPreview, usePreview } from "./preview";
 import { useSetup } from "./setup";
 import { useSounds } from "./sounds";
-import { useSpeech, useWordPick } from "./speech";
+import { DEFAULT_CUT_LEVEL, useSpeech, useWordPick } from "./speech";
 import { allClips, isCaptionTrack, openLibrary, projectDuration, useEditor } from "./store";
 import type { Project, Snapshot } from "./types";
 import { keysOf } from "./keys";
@@ -182,7 +182,7 @@ function show(step: TourStep) {
 /** Selects the transcript's first word, so Delete cuts it, and names it on the card. */
 function pickFirstWord() {
   const { epoch } = useTour.getState();
-  api.transcriptView(useSpeech.getState().pauseUs).then(
+  api.transcriptView(useSpeech.getState().cutLevel ?? DEFAULT_CUT_LEVEL).then(
     ({ words: [first] }) => {
       const t = useTour.getState();
       if (!first || t.step !== "transcript" || t.epoch !== epoch) return;

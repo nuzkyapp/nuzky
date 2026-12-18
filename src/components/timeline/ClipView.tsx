@@ -263,6 +263,12 @@ export const ClipView = memo(function ClipView({
           {speedChip && <span className="ml-auto flex shrink-0">{speedChip}</span>}
         </div>
       )}
+      {/* A piece too narrow for the speed, such as a pause sped up, keeps the gauge alone. */}
+      {c.type === "media" && speed !== 1 && speed !== 0 && !c.ramp?.length && width > 14 && width <= 40 && (
+        <span className="pointer-events-none absolute top-1 left-1/2 flex h-[17px] -translate-x-1/2 items-center rounded-[3px] bg-black/60 px-px text-fg">
+          <Gauge size={11} aria-label={`Plays at ${Number(speed.toFixed(2))}x`} />
+        </span>
+      )}
 
       <span
         className={`pointer-events-none absolute inset-0 rounded-[7px] ${

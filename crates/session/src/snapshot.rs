@@ -34,6 +34,10 @@ pub fn snapshot_project<S: serde::Serializer>(project: &Project, serializer: S) 
     let mut value = serde_json::to_value(project).map_err(serde::ser::Error::custom)?;
     value["canvas"]["safeArea"] =
         serde_json::to_value(project.canvas.safe_area()).map_err(serde::ser::Error::custom)?;
+    // The clips transcript cuts keep would grow every snapshot; the Transcript reads the cuts from its view.
+    if let Some(object) = value.as_object_mut() {
+        object.remove("speechCuts");
+    }
     value.serialize(serializer)
 }
 

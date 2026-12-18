@@ -3,7 +3,7 @@ import { AlertCircle, AlertTriangle, Check, Loader2, type LucideIcon } from "luc
 import { api, errorText, plainError } from "../../lib/api";
 import { loadBeats, useBeats } from "../../lib/beats";
 import { useReframe } from "../../lib/reframe";
-import { useSpeech, useSpeechSetupMissing, useTranscriptView } from "../../lib/speech";
+import { useSpeechSetupMissing, useTranscriptView } from "../../lib/speech";
 import { undoAction, useEditor } from "../../lib/store";
 import { TOOLS, TOOL_STATE, musicOf, withPeriod, type ToolId, type ToolInputs, type ToolState } from "../../lib/tools";
 import type { RecapInfo } from "../../lib/types";
@@ -41,7 +41,6 @@ function useToolInputs(): ToolInputs {
   const revision = useEditor((s) => s.snap!.revision);
   const jobs = useEditor((s) => s.jobs);
   const { view, error } = useTranscriptView();
-  const pauseUs = useSpeech((s) => s.pauseUs);
   const speechMissingMb = useSpeechSetupMissing();
   const found = useSuggestedZooms(view?.key);
   const findingZooms = useFindingZooms();
@@ -62,7 +61,6 @@ function useToolInputs(): ToolInputs {
     jobs,
     view,
     viewError: error,
-    pauseUs,
     speechMissingMb,
     zoomsFound: found?.length ?? null,
     findingZooms,

@@ -79,8 +79,31 @@ pub fn emphasis(
     sources: &HashMap<String, Vec<Word>>,
     cache: &Path,
 ) -> Result<Vec<Zoom>> {
+    emphasis_paced(project, words, sources, cache, None)
+}
+
+/// How often and how far a style or template punches in: `per_minute` zooms a minute of timeline, each to `scale`.
+/// None per minute means no punch-ins.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct Punch {
+    pub per_minute: f64,
+    pub scale: f64,
+}
+
+/// Like `emphasis`, as often and as far as `punch` says when it is given. Asked for more punch-ins than stand out,
+/// it takes the louder sentences too, still apart and as long as a viewer can take in.
+pub fn emphasis_paced(
+    project: &Project,
+    words: &[TimelineWord],
+    sources: &HashMap<String, Vec<Word>>,
+    cache: &Path,
+    punch: Option<Punch>,
+) -> Result<Vec<Zoom>> {
+    if punch.is_some_and(|p| p.per_minute <= 0.0) {
+        return Ok(Vec::new());
+    }
     let energy = word_energy(project, words, sources, cache)?;
-    Ok(select(words, &energy, project.duration_us()))
+    Ok(select_paced(words, &energy, project.duration_us(), punch))
 }
 
 pub fn emphasis_cancellable(
@@ -92,7 +115,7 @@ pub fn emphasis_cancellable(
     mut progress: impl FnMut(f32),
 ) -> Result<Vec<Zoom>> {
     let energy = measure(project, words, sources, cache, Unprepared::Prepare(&cancelled), &mut progress)?;
-    Ok(select(words, &energy, project.duration_us()))
+    Ok(select_paced(words, &energy, project.duration_us(), None))
 }
 
 /// The sound of every word over its own source time, in its file.
@@ -192,9 +215,26 @@ fn measure(
     Ok(out)
 }
 
-/// Picks the punch-ins from the words, the sound of each and the timeline's length.
-pub fn select(words: &[TimelineWord], energy: &[Energy], timeline_us: i64) -> Vec<Zoom> {
-    let sentences = sentences(words);
+#[cfg(test)]
+fn select(words: &[TimelineWord], energy: &[Energy], timeline_us: i64) -> Vec<Zoom> {
+    select_paced(words, energy, timeline_us, None)
+}
+
+/// Picks the punch-ins from the words, the sound of each and the timeline's length, as often and as far as `punch`
+/// says when it is given.
+fn select_paced(words: &[TimelineWord], energy: &[Energy], timeline_us: i64, punch: Option<Punch>) -> Vec<Zoom> {
+    let per_zoom_us = punch.map_or(TIMELINE_PER_ZOOM_US, |p| (60e6 / p.per_minute.max(0.1)) as i64);
+    let spacing_us = punch.map_or(MIN_SPACING_US, |_| MIN_SPACING_US.min(per_zoom_us / 2));
+    let min_score = if per_zoom_us < TIMELINE_PER_ZOOM_US { 0 } else { MIN_SCORE };
+    // Asked to punch in often, a sentence longer than a punch-in's share of the time is punched in phrase by phrase,
+    // as speech cut tight runs its sentences together.
+    let sentences: Vec<(usize, usize)> = match punch {
+        Some(_) => {
+            let longest = (per_zoom_us * 3 / 5).clamp(2 * MIN_SENTENCE_US, MAX_SENTENCE_US);
+            sentences(words).into_iter().flat_map(|s| phrases(words, s, longest)).collect()
+        }
+        None => sentences(words),
+    };
     let level = |&(from, to): &(usize, usize)| {
         let (sum, samples) = energy[from..=to].iter().fold((0.0, 0), |(s, n), e| (s + e.sum, n + e.samples));
         (samples > 0).then(|| 10.0 * (sum / samples as f64).max(1e-12).log10())
@@ -225,7 +265,10 @@ pub fn select(words: &[TimelineWord], energy: &[Energy], timeline_us: i64) -> Ve
                 + if hook == Some(index) { HOOK_WEIGHT } else { 0.0 };
             // In whole hundredths, so the result does not hang on the last bits of a float.
             let score = (score * 100.0).round() as i64;
-            let scale = (MIN_SCALE + (MAX_SCALE - MIN_SCALE) * score / 100 + 50) / 100;
+            let scale = match punch {
+                Some(p) => (p.scale.clamp(1.05, 1.6) * 100.0).round() as i64,
+                None => (MIN_SCALE + (MAX_SCALE - MIN_SCALE) * score / 100 + 50) / 100,
+            };
             Zoom {
                 from,
                 to,
@@ -236,19 +279,18 @@ pub fn select(words: &[TimelineWord], energy: &[Energy], timeline_us: i64) -> Ve
                 scale: scale as f64 / 100.0,
             }
         })
-        .filter(|zoom| (zoom.score * 100.0).round() as i64 >= MIN_SCORE)
+        .filter(|zoom| (zoom.score * 100.0).round() as i64 >= min_score)
         .collect();
     // The ones that stand out most first, the earlier of two equal ones.
     candidates.sort_by(|a, b| b.score.total_cmp(&a.score).then(a.start_us.cmp(&b.start_us)));
-    let most = ((timeline_us + TIMELINE_PER_ZOOM_US / 2) / TIMELINE_PER_ZOOM_US).max(1) as usize;
+    let most = ((timeline_us + per_zoom_us / 2) / per_zoom_us.max(1)).max(1) as usize;
     let mut picked: Vec<Zoom> = Vec::new();
     for zoom in candidates {
         if picked.len() == most {
             break;
         }
-        let apart = |other: &Zoom| {
-            zoom.start_us - other.end_us >= MIN_SPACING_US || other.start_us - zoom.end_us >= MIN_SPACING_US
-        };
+        let apart =
+            |other: &Zoom| zoom.start_us - other.end_us >= spacing_us || other.start_us - zoom.end_us >= spacing_us;
         if picked.iter().all(apart) {
             picked.push(zoom);
         }
@@ -324,6 +366,25 @@ fn sentences(words: &[TimelineWord]) -> Vec<(usize, usize)> {
     out
 }
 
+/// `sentence` in phrases no longer than `longest`, each ending at the widest gap between words in its second half.
+fn phrases(words: &[TimelineWord], (first, last): (usize, usize), longest: i64) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let mut from = first;
+    while from <= last {
+        let mut to = from;
+        while to < last && words[to + 1].end_us - words[from].start_us <= longest {
+            to += 1;
+        }
+        if to < last {
+            let gap = |k: &usize| words[k + 1].start_us - words[*k].end_us;
+            to = (from + (to - from) / 2..=to).max_by_key(|k| (gap(k), *k)).unwrap_or(to);
+        }
+        out.push((from, to));
+        from = to + 1;
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -395,6 +456,29 @@ mod tests {
         // The same input gives byte-identical output.
         let json = serde_json::to_string(&zooms).unwrap();
         assert_eq!(json, serde_json::to_string(&select(&words, &energy, duration)).unwrap());
+    }
+
+    #[test]
+    fn a_template_sets_how_often_and_how_far_to_punch_in() {
+        let calm: Vec<(&str, f64, i64)> = (0..12).map(|_| ("Tohle je klidná věta o světle.", CALM, 900_000)).collect();
+        let (words, energy) = timeline(&calm);
+        let duration = words.last().unwrap().end_us;
+        // Nothing stands out, so the defaults punch in on the opening alone.
+        assert_eq!(select(&words, &energy, duration).len(), 1);
+        let fast = select_paced(&words, &energy, duration, Some(Punch { per_minute: 8.0, scale: 1.25 }));
+        let minutes = duration as f64 / 60e6;
+        assert!(fast.len() as f64 >= 6.0 * minutes, "{} punch-ins in {minutes:.2} min: {fast:#?}", fast.len());
+        assert!(fast.iter().all(|z| z.scale == 1.25), "{fast:#?}");
+        let gap = (60e6 / 8.0) as i64 / 2;
+        assert!(fast.windows(2).all(|p| p[1].start_us - p[0].end_us >= gap.min(MIN_SPACING_US)), "{fast:#?}");
+
+        // Speech cut tight, recognised without full stops: one long run of words still gets its punch-ins.
+        let run = vec!["slovo"; 120].join(" ");
+        let (words, energy) = timeline(&[(&run, CALM, 0)]);
+        let duration = words.last().unwrap().end_us;
+        let fast = select_paced(&words, &energy, duration, Some(Punch { per_minute: 8.0, scale: 1.2 }));
+        assert!(fast.len() >= 5, "{} punch-ins in {} s: {fast:#?}", fast.len(), duration / 1_000_000);
+        assert!(fast.iter().all(|z| z.end_us - z.start_us <= MAX_SENTENCE_US));
     }
 
     #[test]

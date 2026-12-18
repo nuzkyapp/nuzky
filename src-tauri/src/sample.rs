@@ -191,7 +191,12 @@ fn edit(host: &Host, run_id: &str, samples: &[Asset], breath: Duration) -> Resul
     let state = host.session.state()?;
     let derived = transcript::derive(&state.project, &host.transcripts)?;
     let hesitations = transcript::hesitations(&state.project, &derived, &host.cache_dir);
-    let ranges = crate::transcripts::retake_ranges(&state.project, &derived, PAUSE_US, &hesitations)?;
+    let ranges = crate::transcripts::retake_ranges(
+        &state.project,
+        &derived,
+        transcript::Tightness::pauses(PAUSE_US),
+        &hesitations,
+    )?;
     if !ranges.is_empty() {
         let cut = transcript::plan_cut(&state.project, &derived, ranges)?;
         let expect = Expect { revision: Some(state.stamp.revision), speech_layout_key: Some(state.speech_layout_key) };

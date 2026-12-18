@@ -135,6 +135,46 @@ pub struct ChangeStyle {
 }
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct MeasureTemplate {
+    /// Absolute path of a finished video on this computer.
+    pub path: Option<String>,
+    /// A video already in the project, such as one add_youtube_video added.
+    pub asset_id: Option<String>,
+    /// A YouTube or YouTube Music link: Nuzky downloads the video into its cache, measures it and deletes it.
+    pub link: Option<String>,
+    /// The user agreed, after you asked them, that they have the rights to the linked video and follow YouTube's
+    /// terms. Only when RIGHTS_UNCONFIRMED asked for it.
+    pub rights_confirmed: Option<bool>,
+}
+#[derive(Clone, Copy, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum TemplateTarget {
+    /// Only this project, as one edit of your run.
+    Project,
+    /// The creator's style, for every video, once they agreed.
+    Style,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UseTemplate {
+    /// The measure_template job that measured it.
+    pub job_id: String,
+    /// Titles of its rules not to use, as measure_template names them.
+    #[serde(default)]
+    pub leave_out: Vec<String>,
+    pub target: TemplateTarget,
+    /// Needed for target project.
+    pub run_id: Option<String>,
+    pub request_id: Option<String>,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetCutLevel {
+    /// 1 (Natural) to 5 (Aggressive); 3 is Nuzky's default.
+    pub level: u8,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ListPlugins {
     /// Also return the guide to writing plugins (nuzky://plugin-guide).
     pub guide: Option<bool>,
@@ -441,12 +481,29 @@ pub struct EditTranscript {
     /// after_word of hesitations from analyze fillers, cut as deleted words would be.
     pub delete_hesitations: Option<Vec<usize>>,
     pub shorten_pauses_us: Option<i64>,
+    /// Speed pauses up this many times, more than 1 and up to 10, instead of cutting them: the silence over
+    /// shorten_pauses_us between kept words, and before the first and after the last, plays faster, so the picture
+    /// never jumps. 2 to 4 suits a speaker who moves or shows things with their hands. Deleted words are still cut.
+    pub speed_up_pauses: Option<f32>,
     /// Maximum silence before a kept word at a cut, 0-1000000 us; overrides EDIT.md Settings.
     pub keep_before_word_us: Option<i64>,
     /// Maximum silence after a kept word at a cut, 0-1000000 us; overrides EDIT.md Settings.
     pub keep_after_word_us: Option<i64>,
     #[serde(default)]
     pub dry_run: bool,
+}
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ChooseTake {
+    pub run_id: String,
+    /// Reuse this id with identical arguments to retry a failed save without choosing twice.
+    pub request_id: Option<String>,
+    /// takes_key of analyze retakes: refused once the takes changed.
+    pub takes_key: String,
+    /// Index into analyze retakes' takes.
+    pub group: usize,
+    /// Index into that group's takes.
+    pub take: usize,
 }
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -561,6 +618,22 @@ pub struct MakeReels {
     /// sentences said with emphasis. Left out, a reel gets none of them. A step that cannot run is left out of that
     /// reel and named in its `skipped`.
     pub finish: Option<crate::reels::Finish>,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ZoomOnClicks {
+    /// Required unless dry_run is true.
+    pub run_id: Option<String>,
+    /// Only plan: the clicks and zooms, without changing the clip.
+    #[serde(default)]
+    pub dry_run: bool,
+    /// A video clip of a screen recording made with Record screen; every such clip when left out.
+    pub clip_id: Option<String>,
+    /// How far each zoom goes, as a multiple of the clip's framing, 1 to 4; by default 1.8 on a picture that fits the
+    /// frame and at least 1.25 on one that fills it.
+    pub scale: Option<f32>,
+    /// Zoom only on the clicks at these timeline times, as dry_run lists them; every click when left out.
+    pub at_us: Option<Vec<i64>>,
 }
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -777,6 +850,13 @@ pub struct InspectThumbnail {
     /// duration badge on a YouTube thumbnail.
     #[serde(default)]
     pub safe_zones: bool,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ExportTimeline {
+    /// A new file; its extension picks the editor: .xml for Premiere Pro, .fcpxml for Final Cut Pro and DaVinci
+    /// Resolve, .otio for OpenTimelineIO. Relative paths resolve beside the project.
+    pub path: String,
 }
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

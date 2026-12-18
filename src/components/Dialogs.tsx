@@ -14,6 +14,8 @@ import { SettingsDialog } from "./settings/SettingsDialog";
 import { SetupDialog } from "./setup/SetupDialog";
 import { ShareDialog } from "./ShareDialog";
 import { LearnDialog } from "./style/LearnDialog";
+import { TemplateDialog } from "./TemplateDialog";
+import { useTemplate } from "../lib/template";
 import { WhatsNewDialog } from "./WhatsNewDialog";
 import { YoutubeDialog } from "./YoutubeDialog";
 
@@ -21,6 +23,7 @@ export default function Dialogs() {
   const launcher = useEditor((s) => s.launcherOpen);
   // Learning from videos opens from Your style, the top bar or a toast, anywhere.
   const learnOpen = useStyle((s) => s.learnOpen);
+  const templateOpen = useTemplate((s) => s.open);
   return (
     <>
       {launcher && <Launcher />}
@@ -28,6 +31,7 @@ export default function Dialogs() {
       <YoutubeDialog />
       <SetupDialog />
       {learnOpen && <LearnDialog />}
+      {templateOpen && <TemplateDialog />}
       <SwitchDialog />
       <NewerProjectDialog />
       <ModelQuestionDialog kind="speech" />

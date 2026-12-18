@@ -313,7 +313,7 @@ function Dialog() {
 }
 
 /** Asked once before the first link: the rights to a video are the user's to check. */
-function Rights({ onAnswer }: { onAnswer: (agree: boolean) => void }) {
+export function Rights({ onAnswer }: { onAnswer: (agree: boolean) => void }) {
   const card = useRef<HTMLDivElement>(null);
   useEffect(() => card.current?.querySelector<HTMLElement>("[data-agree]")?.focus(), []);
   return (

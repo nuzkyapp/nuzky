@@ -29,8 +29,18 @@ pub struct WordZoom {
 
 /// Sentences of the timeline to punch in on, from the stored words and the sound of the files.
 pub fn suggest(project: &Project, derived: &Derived, cache: &Path) -> Result<Vec<nuzky_analysis::Zoom>> {
+    suggest_paced(project, derived, cache, None)
+}
+
+/// Like `suggest`, as often and as far as a style or template punches in when `punch` says.
+pub fn suggest_paced(
+    project: &Project,
+    derived: &Derived,
+    cache: &Path,
+    punch: Option<nuzky_analysis::Punch>,
+) -> Result<Vec<nuzky_analysis::Zoom>> {
     transcribed(derived)?;
-    nuzky_analysis::emphasis(project, &derived.words, &derived.sources, cache)
+    nuzky_analysis::emphasis_paced(project, &derived.words, &derived.sources, cache, punch)
 }
 
 pub fn suggest_cancellable(
