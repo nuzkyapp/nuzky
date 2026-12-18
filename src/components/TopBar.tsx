@@ -131,7 +131,7 @@ export function JobIndicator() {
     running.find((x) => x.kind === "speech-model" || x.kind === "vision-models" || x.kind === "scene-model") ??
     running.find((x) => x.kind === "captions" || x.kind === "transcript") ??
     // Ahead of the audio prepared beside them, so their Stop is there.
-    running.find((x) => x.kind === "proxy" || x.kind === "agent" || x.kind === "beats") ??
+    running.find((x) => x.kind === "proxy" || x.kind === "agent" || x.kind === "beats" || x.kind === "zooms") ??
     running[0];
   // Finding the beat waits while the song's sound is prepared by its own job; that is most of the wait.
   const progress = j.kind === "beats" && j.progress === 0 ? (jobs[j.id.replace("beats:", "audio:")]?.progress ?? 0) * 0.95 : j.progress;
@@ -151,7 +151,7 @@ export function JobIndicator() {
         {body}
       </span>
     );
-  if (j.kind === "proxy" || j.kind === "agent" || j.kind === "beats")
+  if (j.kind === "proxy" || j.kind === "agent" || j.kind === "beats" || j.kind === "zooms")
     return (
       <span className="bar flex h-[34px] items-center gap-1.5 rounded-full pl-3 pr-1 text-[12px] font-medium text-fg" role="status" title={narrow ? (j.phase ?? j.label) : undefined}>
         {body}
@@ -163,7 +163,9 @@ export function JobIndicator() {
               ? `Stop ${j.label.toLowerCase()}. The AI sees that it was stopped.`
               : j.kind === "beats"
                 ? "Stop finding the beat. Nothing in the video changes."
-                : "Stop preparing the preview. It keeps playing the original file, which can stutter."
+                : j.kind === "zooms"
+                  ? "Stop finding moments to zoom on. Nothing in the video changes."
+                  : "Stop preparing the preview. It keeps playing the original file, which can stutter."
           }
           onClick={() => void api.cancelJob(j.id)}
         >

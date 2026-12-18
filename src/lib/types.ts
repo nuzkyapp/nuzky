@@ -1248,7 +1248,7 @@ export type ImportedKeys = {
 
 export type JobEvent = {
   id: string,
-  kind: "audio" | "proxy" | "matte" | "eyes" | "export" | "captions" | "transcript" | "style" | "vision-models" | "scene-model" | "cover" | "reframe" | "follow" | "faces" | "reels" | "speech-model" | "agent" | "beats",
+  kind: "audio" | "proxy" | "matte" | "eyes" | "export" | "captions" | "transcript" | "style" | "vision-models" | "scene-model" | "cover" | "reframe" | "follow" | "faces" | "reels" | "speech-model" | "agent" | "beats" | "zooms",
   label: string,
   status: "running" | "done" | "failed" | "cancelled",
   progress: number,
@@ -3067,6 +3067,7 @@ export type ZoomSuggestions = {
    */
   key: string,
   zooms: Array<SuggestedZoom>,
+  sessionEpoch: string,
 };
 
 export type ZoomsApplied = {

@@ -10,10 +10,10 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use anyhow::Result;
+use anyhow::{Context, Result, bail, ensure};
 use nuzky_engine::{
     Project,
-    audio::us_to_samples,
+    audio::{ensure_pcm, us_to_samples},
     model::CHANNELS,
     speech::{TimelineWord, Word},
 };
@@ -83,6 +83,18 @@ pub fn emphasis(
     Ok(select(words, &energy, project.duration_us()))
 }
 
+pub fn emphasis_cancellable(
+    project: &Project,
+    words: &[TimelineWord],
+    sources: &HashMap<String, Vec<Word>>,
+    cache: &Path,
+    cancelled: impl Fn() -> bool,
+    mut progress: impl FnMut(f32),
+) -> Result<Vec<Zoom>> {
+    let energy = measure(project, words, sources, cache, Unprepared::Prepare(&cancelled), &mut progress)?;
+    Ok(select(words, &energy, project.duration_us()))
+}
+
 /// The sound of every word over its own source time, in its file.
 pub fn word_energy(
     project: &Project,
@@ -90,7 +102,7 @@ pub fn word_energy(
     sources: &HashMap<String, Vec<Word>>,
     cache: &Path,
 ) -> Result<Vec<Energy>> {
-    measure(project, words, sources, cache, true)
+    measure(project, words, sources, cache, Unprepared::Refuse, &mut |_| {})
 }
 
 /// Like `word_energy`, for caption key words: the words of a file whose sound is not prepared (missing
@@ -101,39 +113,73 @@ pub fn prepared_word_energy(
     sources: &HashMap<String, Vec<Word>>,
     cache: &Path,
 ) -> Result<Vec<Energy>> {
-    measure(project, words, sources, cache, false)
+    measure(project, words, sources, cache, Unprepared::Skip, &mut |_| {})
 }
+
+#[derive(Clone, Copy)]
+enum Unprepared<'a> {
+    Refuse,
+    Skip,
+    Prepare(&'a dyn Fn() -> bool),
+}
+
+const PREPARING_SHARE: f32 = 0.95;
+const WORDS_BETWEEN_STOP_CHECKS: usize = 256;
 
 fn measure(
     project: &Project,
     words: &[TimelineWord],
     sources: &HashMap<String, Vec<Word>>,
     cache: &Path,
-    wait_for_sound: bool,
+    unprepared: Unprepared,
+    progress: &mut dyn FnMut(f32),
 ) -> Result<Vec<Energy>> {
     let mut out = vec![Energy::default(); words.len()];
     let mut assets: Vec<&str> = words.iter().map(|w| w.asset_id.as_str()).collect();
     assets.sort_unstable();
     assets.dedup();
+    let never = || false;
+    let cancelled: &dyn Fn() -> bool = match unprepared {
+        Unprepared::Prepare(cancelled) => cancelled,
+        Unprepared::Refuse | Unprepared::Skip => &never,
+    };
+    let total = words.len().max(1) as f32;
+    let mut measured = 0;
     for asset_id in assets {
+        let count = words.iter().filter(|w| w.asset_id == asset_id).count();
+        let before = measured as f32;
+        measured += count;
+        let mut reached = |share: f32| progress((before + count as f32 * share) / total);
         let Some(asset) = project.asset(asset_id) else { continue };
         let ends: HashMap<(i64, &str), i64> =
             sources.get(asset_id).into_iter().flatten().map(|w| ((w.start_us, w.text.as_str()), w.end_us)).collect();
-        // Reading a word's level must never start decoding a whole file nobody can stop: the app
-        // prepares sound in the background and recognition leaves it ready.
-        let prepared = nuzky_engine::audio::pcm_path(cache, asset).exists();
-        if !prepared && !wait_for_sound {
-            continue;
+        let mut measuring_from = 0.0;
+        if !nuzky_engine::audio::pcm_path(cache, asset).exists() {
+            match unprepared {
+                Unprepared::Skip => continue,
+                Unprepared::Refuse => {
+                    bail!("AUDIO_NOT_READY: the sound of {} is still being prepared; try again in a moment", asset.name)
+                }
+                Unprepared::Prepare(cancelled) => {
+                    ensure!(Path::new(&asset.path).is_file(), "MEDIA_MISSING: {}", asset.name);
+                    ensure_pcm(cache, asset, |p| {
+                        ensure!(!cancelled(), "CANCELLED: analysis cancelled");
+                        reached(p * PREPARING_SHARE);
+                        Ok(())
+                    })
+                    .with_context(|| format!("Preparing the sound of {}", asset.name))?;
+                    measuring_from = PREPARING_SHARE;
+                }
+            }
         }
-        anyhow::ensure!(
-            prepared,
-            "AUDIO_NOT_READY: the sound of {} is still being prepared; try again in a moment",
-            asset.name
-        );
-        let pcm = crate::audio::open_pcm(asset, cache, &|| false)?;
+        let pcm = crate::audio::open_pcm(asset, cache, cancelled)?;
         let samples = pcm.samples();
         let frames = samples.len() / CHANNELS;
-        for (word, energy) in words.iter().zip(&mut out).filter(|(w, _)| w.asset_id == asset_id) {
+        for (i, (word, energy)) in words.iter().zip(&mut out).filter(|(w, _)| w.asset_id == asset_id).enumerate() {
+            if i % WORDS_BETWEEN_STOP_CHECKS == 0 {
+                ensure!(!cancelled(), "CANCELLED: analysis cancelled");
+                reached(measuring_from + (1.0 - measuring_from) * i as f32 / count as f32);
+            }
             let Some(&end) = ends.get(&(word.source_start_us, word.text.as_str())) else { continue };
             let from = (us_to_samples(word.source_start_us).max(0) as usize).min(frames);
             let to = (us_to_samples(end).max(0) as usize).clamp(from, frames);
@@ -141,6 +187,7 @@ fn measure(
             *energy =
                 Energy { sum: span.iter().map(|&s| f64::from(s) * f64::from(s)).sum(), samples: span.len() as u64 };
         }
+        reached(1.0);
     }
     Ok(out)
 }
@@ -426,6 +473,72 @@ mod tests {
         let error = word_energy(&project, &words, &HashMap::new(), &cache).unwrap_err().to_string();
         assert!(error.starts_with("AUDIO_NOT_READY") && error.contains("take.mov"), "{error}");
         assert!(!cache.exists(), "nothing was decoded");
+    }
+
+    #[test]
+    fn suggesting_as_a_job_measures_the_same_reports_how_far_and_stops() {
+        let (words, _) = timeline(&[
+            ("Dneska vám ukážu jak natočit video.", CALM, 900_000),
+            ("Tohle je ta nejdůležitější věc vůbec.", CALM, 900_000),
+            ("Hotové video nahrajte na Instagram.", CALM, 900_000),
+        ]);
+        let dir = std::env::temp_dir().join(format!("nuzky-emphasis-job-{}", nuzky_engine::edit::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let media = dir.join("take.mov");
+        std::fs::write(&media, "take").unwrap();
+        let asset = nuzky_engine::model::Asset {
+            id: words[0].asset_id.clone(),
+            name: "take.mov".into(),
+            path: media.to_string_lossy().into(),
+            kind: nuzky_engine::model::AssetKind::Video,
+            duration_us: 12_000_000,
+            width: 2,
+            height: 2,
+            fps: 30.0,
+            has_audio: true,
+            rotation: 0,
+            mirror: false,
+            credit: None,
+            part: None,
+        };
+        let mut samples = vec![0.01f32; 12 * 48_000 * CHANNELS];
+        let loud = &words[6..12];
+        let from = us_to_samples(loud[0].source_start_us) as usize * CHANNELS;
+        let to = us_to_samples(loud[5].source_start_us + 300_000) as usize * CHANNELS;
+        samples[from..to].fill(0.05);
+        let cache = dir.join("cache");
+        let pcm = nuzky_engine::audio::pcm_path(&cache, &asset);
+        std::fs::create_dir_all(pcm.parent().unwrap()).unwrap();
+        std::fs::write(&pcm, samples.iter().flat_map(|s| s.to_ne_bytes()).collect::<Vec<u8>>()).unwrap();
+        let mut project = Project::new("emphasis");
+        project.apply(nuzky_engine::edit::EditCmd::AddAssets { assets: vec![asset.clone()] }).unwrap();
+        let sources = HashMap::from([(
+            asset.id.clone(),
+            words
+                .iter()
+                .map(|w| Word {
+                    start_us: w.source_start_us,
+                    end_us: w.source_start_us + 300_000,
+                    text: w.text.clone(),
+                    probability: w.probability,
+                })
+                .collect::<Vec<_>>(),
+        )]);
+
+        let mut reached = Vec::new();
+        let found = emphasis_cancellable(&project, &words, &sources, &cache, || false, |p| reached.push(p)).unwrap();
+        assert_eq!(found, emphasis(&project, &words, &sources, &cache).unwrap());
+        assert_eq!(texts(&found), ["Tohle je ta nejdůležitější věc vůbec."]);
+        assert!(reached.windows(2).all(|pair| pair[0] <= pair[1]) && reached.last() == Some(&1.0), "{reached:?}");
+
+        let stopped = emphasis_cancellable(&project, &words, &sources, &cache, || true, |_| {}).unwrap_err();
+        assert!(stopped.to_string().starts_with("CANCELLED"), "{stopped}");
+
+        std::fs::remove_file(&pcm).unwrap();
+        std::fs::remove_file(&media).unwrap();
+        let missing = emphasis_cancellable(&project, &words, &sources, &cache, || false, |_| {}).unwrap_err();
+        assert_eq!(missing.to_string(), "MEDIA_MISSING: take.mov");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     fn keys<'a>(words: &'a [TimelineWord], key: &[bool]) -> Vec<&'a str> {
