@@ -3,7 +3,7 @@ import type { GalleryPlugin, GalleryState } from "./gallery";
 import type { StorageUsage, StyleSettings, TelemetryStatus } from "./types";
 import type { EffectIssue, ListedPlugin, PluginRow, PluginValues } from "./plugins";
 import type { ColorLook, LutInfo } from "./color";
-import type { AccountProvider, AccountStatus, AgentAccess, ImportedKeys, AgentConnection, AgentKind, AgentSetup, AgentStatus, Animation, BeatCutDone, BeatPlans, Boot, BrollChoice, BrollSuggestions, CapCutDraft, CaptionPreset, ChapterList, ChatGptStatus, Collection, CoverView, CutLevel, DeletedCollection, SpeechModel, SpeechSetup, EditCmd, ExportModels, ExportRequest, Filmstrip, FontFamilies, HistoryPeek, LayerBounds, Library, Mono, Part, PreviewStarted, PreviewWindowBoot, Project, ProjectPoster, ProjectSummary, ProjectVersion, RecapInfo, ReelCandidate, RecordedClicks, ReelFinish, ReelFraming, Rhythm, Said, SampleRun, ScreenRecording, ScreenWindow, Snapshot, Sound, SoundKind, SoundPage, SoundSettings, StickerCatalog, StyleAction, StylePair, StyleView, SyncRevision, SyncStatus, RevisionView, TextStyle, Thumbnail, ThumbnailFormat, TileFrame, TileRequest, TimelineExport, TimelineFormat, TimelinePlan, TranscriptCut, TranscriptView, VideoPreview, VisionModels, WordsCorrected, YoutubeVideo, ZoomedOnClicks, ZoomSuggestions, ZoomsApplied, VoiceoverState } from "./types";
+import type { AccountProvider, AccountStatus, AgentAccess, ImportedKeys, AgentConnection, AgentKind, AgentSetup, AgentStatus, Animation, BeatCutDone, BeatPlans, Boot, BrollChoice, BrollSuggestions, CapCutDraft, CaptionPreset, ChapterList, ChatGptStatus, Collection, CoverView, CutLevel, DeletedCollection, SpeechModel, SpeechSetup, EditCmd, ExportModels, ExportRequest, Filmstrip, FontFamilies, HistoryPeek, LayerBounds, Library, Mono, Part, PreviewStarted, PreviewWindowBoot, Project, ProjectPoster, ProjectSummary, ProjectTemplate, ProjectVersion, RecapInfo, ReelCandidate, RecordedClicks, ReelFinish, ReelFraming, Rhythm, Said, SampleRun, ScreenRecording, ScreenWindow, Snapshot, Sound, SoundKind, SoundPage, SoundSettings, StickerCatalog, StyleAction, StylePair, StyleView, SyncRevision, SyncStatus, RevisionView, TemplatePreview, TemplateView, TextStyle, Thumbnail, ThumbnailFormat, TileFrame, TileRequest, TimelineExport, TimelineFormat, TimelinePlan, TranscriptCut, TranscriptView, VideoPreview, VisionModels, WordsCorrected, YoutubeVideo, ZoomedOnClicks, ZoomSuggestions, ZoomsApplied, VoiceoverState } from "./types";
 
 /**
  * The session a change was made for. Mutating commands carry it, so a change still in flight when
@@ -418,6 +418,12 @@ export const api = {
   startTimelineLearning: (paths: string[]) => invoke<string>("start_timeline_learning", { paths }),
   /** Makes what that job learned the style, as it showed it; STYLE_CHANGED when the style changed since. */
   styleUseLearned: (jobId: string) => invoke<StyleView>("style_use_learned", { jobId }),
+  /** Measures a finished video, a file or a YouTube link, as a template; its job is a `style` job. */
+  startTemplateLearning: (path: string | null, link: string | null) => invoke<string>("start_template_learning", { path, link }),
+  templateView: (jobId: string) => invoke<TemplateView | null>("template_view", { jobId }),
+  templatePreview: (jobId: string, leaveOut: string[]) => invoke<TemplatePreview>("template_preview", { jobId, leaveOut }),
+  templateAddToStyle: (jobId: string, leaveOut: string[], seen: number) => invoke<StyleView>("template_add_to_style", { jobId, leaveOut, seen }),
+  templateForProject: (jobId: string, leaveOut: string[]) => invoke<ProjectTemplate>("template_for_project", { jobId, leaveOut }),
   listPlugins: () => invoke<ListedPlugin[]>("list_plugins"),
   /** The plugin effects of the open project this computer draws without, and why. */
   effectIssues: () => invoke<EffectIssue[]>("effect_issues"),
@@ -553,6 +559,10 @@ const PLAIN: Record<string, string | ((detail: string) => string)> = {
   YTDLP_FAILED: "yt-dlp is installed but didn't start. Reinstall it, then try again.",
   YTDLP_OUTDATED: "The yt-dlp on this computer is out of date. Download Nuzky's own under the link field in the Music tab.",
   NOT_LEARNED: "What was learned is gone. Learn from the projects again.",
+  NOT_MEASURED: "What was measured is gone. Measure the video again.",
+  NOTHING_KEPT: "Turn on at least one thing the video teaches.",
+  NO_PICTURE: (detail) => detail,
+  UNREADABLE: (detail) => detail,
   SIGN_IN_DENIED: "Signing in was cancelled in the browser. Continue with ChatGPT to try again.",
   SIGN_IN_TIMEOUT: "Nuzky stopped waiting for the browser after 5 minutes. Continue with ChatGPT to try again.",
   SIGN_IN_FAILED: (detail) => sentence(detail.replace(/\.$/, "")) + ".",

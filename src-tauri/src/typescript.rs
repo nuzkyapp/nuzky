@@ -197,6 +197,8 @@ fn generate() -> String {
     types.visit::<crate::shortcuts::ImportedKeys>();
     types.visit::<crate::jobs::StyleTimelineResult>();
     types.visit::<nuzky_mcp::style::TimelinePlan>();
+    types.visit::<nuzky_mcp::style::TemplateView>();
+    types.visit::<nuzky_mcp::style::TemplatePreview>();
     types.visit::<crate::style::CapCutDraft>();
     types.visit::<nuzky_chatgpt::Status>();
     types.visit::<nuzky_chatgpt::Model>();

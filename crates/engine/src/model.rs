@@ -51,7 +51,32 @@ pub struct Project {
     /// can come back (`EditCmd::RestoreSpeechCuts`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub speech_cuts: Vec<SpeechCut>,
+    /// How another finished video is cut, which the AI follows in this project instead of the creator's style.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub template: Option<ProjectTemplate>,
 }
+
+/// A finished video the user chose to cut this project like, as rules an agent follows: only how it is edited,
+/// measured as numbers, never its picture, sound or words.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectTemplate {
+    /// The video's file name, without its folder.
+    pub name: String,
+    /// One line for each rule kept, as the app lists them.
+    #[serde(default)]
+    pub summaries: Vec<String>,
+    /// The rules as Markdown, with a Settings table whose rows stand in for tool arguments, as in EDIT.md.
+    pub text: String,
+}
+
+/// The longest template a project keeps, and the longest name of its video.
+pub const MAX_TEMPLATE_CHARS: usize = 20_000;
+pub const MAX_TEMPLATE_NAME_CHARS: usize = 255;
+pub const MAX_TEMPLATE_SUMMARIES: usize = 16;
 
 /// Why a transcript cut took its part out, so cuts of one kind can come back together.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -1781,6 +1806,7 @@ impl Project {
             script: String::new(),
             unlinked: false,
             speech_cuts: Vec::new(),
+            template: None,
         }
     }
 

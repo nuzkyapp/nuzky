@@ -89,6 +89,9 @@ pub fn validate(project: &Project) -> Result<()> {
         project.script.chars().count() <= MAX_SCRIPT_CHARS,
         "INVALID_PROJECT: the voiceover script has more than {MAX_SCRIPT_CHARS} characters"
     );
+    if let Some(template) = &project.template {
+        nuzky_engine::edit::check_template(template).context("INVALID_PROJECT: its template")?;
+    }
     word_corrections(project)?;
     thumbnails(project)?;
     imported(project)?;

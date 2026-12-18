@@ -8,9 +8,9 @@ use crate::layout::{DEFAULT_BACKGROUND_BLUR, Layout};
 use crate::model::{
     Adjust, Animation, Asset, AssetKind, Background, CAPTIONS_TRACK, Canvas, CaptionWord, Chapter, Clip, ClipContent,
     Crop, Cue, CutKind, Ease, Effect, GraphicValue, Keyframe, Keywords, LetterCase, LogProfile, Lut, MAX_CANVAS_SIDE,
-    MAX_CLIP_EFFECTS, MAX_FPS, MAX_SCRIPT_CHARS, Mono, Project, ReelCandidate, Shape, ShapeKind, ShapeStyle,
-    SpeedPoint, TextAlign, TextShadow, TextStyle, Thumbnail, ThumbnailFormat, Track, TrackKind, Transform, Transition,
-    WordCorrection, word_ranges,
+    MAX_CLIP_EFFECTS, MAX_FPS, MAX_SCRIPT_CHARS, Mono, Project, ProjectTemplate, ReelCandidate, Shape, ShapeKind,
+    ShapeStyle, SpeedPoint, TextAlign, TextShadow, TextStyle, Thumbnail, ThumbnailFormat, Track, TrackKind, Transform,
+    Transition, WordCorrection, word_ranges,
 };
 
 pub const MAIN_TRACK: &str = "main";
@@ -615,6 +615,11 @@ pub enum EditCmd {
     SetScript {
         text: String,
     },
+    /// Cuts this project like another finished video, or no longer with none: the rules an agent follows here
+    /// instead of the creator's style.
+    SetTemplate {
+        template: Option<ProjectTemplate>,
+    },
     /// Sets how recognised words read, each found by its media file, its start in the file and
     /// its recognised text. Setting a word back to its recognised text removes the correction.
     CorrectWords {
@@ -922,6 +927,27 @@ pub struct EditOutcome {
     /// Clips the edit left alone on purpose, such as clips with keyframes inside a zoom range.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub skipped: Vec<String>,
+}
+
+/// A template within what a project keeps: a name, up to 16 summaries of a line each and its text within the limit.
+pub fn check_template(template: &ProjectTemplate) -> Result<()> {
+    use crate::model::{MAX_TEMPLATE_CHARS, MAX_TEMPLATE_NAME_CHARS, MAX_TEMPLATE_SUMMARIES};
+    let name = template.name.chars().count();
+    ensure!(
+        name > 0 && name <= MAX_TEMPLATE_NAME_CHARS && !template.name.contains(['\n', '\r']),
+        "The template's name needs 1 to {MAX_TEMPLATE_NAME_CHARS} characters on one line"
+    );
+    ensure!(
+        template.summaries.len() <= MAX_TEMPLATE_SUMMARIES
+            && template.summaries.iter().all(|s| s.chars().count() <= 200 && !s.contains('\n')),
+        "A template keeps up to {MAX_TEMPLATE_SUMMARIES} summaries of a line each"
+    );
+    let chars = template.text.chars().count();
+    ensure!(
+        !template.text.trim().is_empty() && chars <= MAX_TEMPLATE_CHARS,
+        "The template has {chars} characters; it needs some and at most {MAX_TEMPLATE_CHARS}"
+    );
+    Ok(())
 }
 
 pub fn new_id() -> String {
@@ -1606,6 +1632,7 @@ impl Project {
             | EditCmd::SetCanvas { .. }
             | EditCmd::RenameProject { .. }
             | EditCmd::SetScript { .. }
+            | EditCmd::SetTemplate { .. }
             | EditCmd::LinkTracks { .. } => self.apply_tracks(cmd)?,
             EditCmd::AddCaptions { .. }
             | EditCmd::ReplaceCaptions { .. }
@@ -2835,6 +2862,12 @@ impl Project {
                     "The script has {chars} characters; keep it to {MAX_SCRIPT_CHARS} at most, about an hour of speech"
                 );
                 self.script = if text.trim().is_empty() { String::new() } else { text };
+            }
+            EditCmd::SetTemplate { template } => {
+                if let Some(template) = &template {
+                    check_template(template)?;
+                }
+                self.template = template;
             }
             EditCmd::LinkTracks { linked } => self.unlinked = !linked,
             _ => unreachable!("command dispatched to the wrong edit group"),
@@ -4562,6 +4595,31 @@ mod tests {
 
     fn main_layout(p: &Project) -> Vec<(i64, i64)> {
         p.tracks[0].clips.iter().map(|c| (c.start_us / 1000, c.duration_us / 1000)).collect()
+    }
+
+    #[test]
+    fn a_template_is_one_undo_step_and_stays_within_its_limits() {
+        let mut editor = Editor::new(Project::new("talk"));
+        let template = |name: &str, text: &str| ProjectTemplate {
+            name: name.into(),
+            summaries: vec!["A new shot every 1.6 s".into()],
+            text: text.into(),
+        };
+        let set = |t: Option<ProjectTemplate>| EditCmd::SetTemplate { template: t };
+        editor.apply(set(Some(template("reel.mp4", "# Template: reel.mp4\n"))), None).unwrap();
+        assert_eq!(editor.project.template.as_ref().map(|t| t.name.as_str()), Some("reel.mp4"));
+        editor.apply(set(None), None).unwrap();
+        assert!(editor.project.template.is_none());
+        editor.undo();
+        assert_eq!(editor.project.template.as_ref().map(|t| t.name.as_str()), Some("reel.mp4"));
+        let long = "a".repeat(crate::model::MAX_TEMPLATE_CHARS + 1);
+        assert!(editor.apply(set(Some(template("reel.mp4", &long))), None).is_err());
+        assert!(editor.apply(set(Some(template("", "# T\n"))), None).is_err());
+        assert!(editor.apply(set(Some(template("a\nb", "# T\n"))), None).is_err());
+        let json = serde_json::to_string(&editor.project).unwrap();
+        assert!(json.contains("\"template\":{\"name\":\"reel.mp4\""), "{json}");
+        let without = serde_json::to_string(&Project::new("talk")).unwrap();
+        assert!(!without.contains("template"), "a project without one saves as before: {without}");
     }
 
     #[test]

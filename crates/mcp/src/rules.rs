@@ -131,6 +131,11 @@ pub(crate) const TOOLS: &[Rules] = &[
     // Lists the built-in text and caption styles and My styles; nothing is changed.
     rules("text_styles", Always, false, true, false),
     rules("change_style", Never, false, false, false),
+    // Reads a finished video and keeps only numbers; with a link it downloads the video into the cache first.
+    rules("measure_template", When(|args| args["link"].is_null()), false, true, false),
+    // Sets the project's template, or puts its rules into the style as a version; the same call again changes
+    // nothing more.
+    rules("use_template", Never, false, true, false),
     // A setting of Nuzky's Transcript panel, not the project; setting the same level again changes nothing.
     rules("set_cut_level", Never, false, true, false),
     // Plugins live in Nuzky's data, not the project; saving keeps the files it replaces.
@@ -141,7 +146,8 @@ pub(crate) const TOOLS: &[Rules] = &[
 ];
 
 /// Tools that reach the internet.
-pub(crate) const ONLINE: &[&str] = &["search_sounds", "add_sound", "add_youtube_video", "import_web_image"];
+pub(crate) const ONLINE: &[&str] =
+    &["search_sounds", "add_sound", "add_youtube_video", "import_web_image", "measure_template"];
 
 pub(crate) fn find(name: &str) -> Option<&'static Rules> {
     TOOLS.iter().find(|rules| rules.name == name)
@@ -244,6 +250,8 @@ mod tests {
                 "relink_media",
                 "get_style",
                 "set_cut_level",
+                "measure_template",
+                "use_template",
                 "text_styles",
                 "search_sounds",
                 "list_plugins",

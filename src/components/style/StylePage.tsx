@@ -295,6 +295,10 @@ function LearnedRules({ view, changed }: { view: StyleView; changed: Set<string>
               <Confidence c={rule.confidence} />
             ) : rule.byYou || rule.state === "backed" ? (
               <span />
+            ) : rule.state === "fromTemplate" ? (
+              <span className="max-w-[180px] truncate text-[12px] text-muted" title={`Taken from ${rule.template}, a video you like. Learning from your own videos can suggest changing it.`}>
+                From {rule.template}
+              </span>
             ) : (
               <span className="text-[12px] text-muted" title={RULE_STATE[rule.state][1]}>
                 {RULE_STATE[rule.state][0]}

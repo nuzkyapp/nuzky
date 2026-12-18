@@ -65,6 +65,7 @@ import {
   type RunChange,
   type Step,
 } from "../../lib/agent";
+import { openTemplate, stopUsing } from "../../lib/template";
 import { demoBlocked, sendDemo, stopDemo } from "../../lib/demo";
 import { DOCK_LABELS, TOO_NARROW, useDock, useDockLayout, type DockMode } from "../../lib/dock";
 import { api, type WebPage } from "../../lib/api";
@@ -617,12 +618,15 @@ function Failure({ message, cmd }: { message: string; cmd?: ReactNode }) {
   );
 }
 
+const CUT_LIKE = "Cut like a video you like…";
 const STARTERS: [ReactNode, string][] = [
   [<Scissors size={14} />, "Cut retakes and long pauses"],
   [<Captions size={14} />, "Add captions"],
   [<Download size={14} />, "Make a reel and export it"],
   // Puts its chip in the field rather than its text: the agent then gets the MCP prompt `thumbnail`.
   [<ImageIcon size={14} />, "Make a thumbnail"],
+  // Opens Cut like a video, which measures a video the user likes and puts the request in the field.
+  [<Clapperboard size={14} />, CUT_LIKE],
 ];
 /** First for a project opened from a CapCut draft; it puts the whole request in the field. */
 const DRAFT_STARTER: [ReactNode, string] = [<Sparkles size={14} />, "Finish this draft in my style"];
@@ -698,6 +702,7 @@ function Empty() {
               ? undefined
               : (e) => {
                   if (text === "Make a thumbnail") makeThumbnail();
+                  else if (text === CUT_LIKE) return openTemplate();
                   else useAgent.setState({ draft: text === DRAFT_STARTER[1] ? FINISH_DRAFT : text });
                   // The field of this panel: the editor's stays mounted behind the home screen.
                   e.currentTarget.closest("aside")?.querySelector("textarea")?.focus();
@@ -1092,6 +1097,7 @@ function Composer() {
   const status = useAgent((s) => s.status);
   const frame = useAgent((s) => s.frame);
   const thumbnail = useAgent((s) => s.thumbnail && about === "project");
+  const template = useEditor((s) => (about === "project" ? (s.snap?.project.template ?? null) : null));
   const models = useCover((s) => s.models);
   const modelsJob = useEditor((s) => {
     const id = useCover.getState().modelsJob;
@@ -1195,7 +1201,7 @@ function Composer() {
             </span>
           </div>
         )}
-        {!demo && (attachments.length > 0 || attaching > 0 || (about === "project" && ((selected > 0 && !dropSelection) || !dropPlayhead || frame || thumbnail))) && (
+        {!demo && (attachments.length > 0 || attaching > 0 || (about === "project" && ((selected > 0 && !dropSelection) || !dropPlayhead || frame || thumbnail || template))) && (
           <div className="mb-2 flex max-h-[76px] flex-wrap gap-1.5 overflow-y-auto">
             {attachments.map((a) => (
               <Chip
@@ -1213,6 +1219,27 @@ function Composer() {
               <span className="flex h-[22px] items-center gap-1.5 rounded-md bg-white/[.08] px-2 text-[12px] text-muted" role="status">
                 <Loader2 size={12} className="animate-spin" />
                 Adding…
+              </span>
+            )}
+            {template && (
+              <span
+                className="flex h-[22px] min-w-0 items-center gap-1.5 whitespace-nowrap rounded-md bg-white/[.08] pl-1.5 text-[12px] text-fg/90 [&>svg]:text-muted"
+                title={`This project is cut like ${template.name}: ${template.summaries.join("; ")}`}
+              >
+                <Clapperboard size={12} />
+                <span className="max-w-[160px] truncate">Like {template.name}</span>
+                <button
+                  type="button"
+                  aria-label={`Stop cutting like ${template.name}`}
+                  title={`Stop cutting like ${template.name}`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void stopUsing();
+                  }}
+                  className="flex h-[22px] w-5 items-center justify-center rounded-r-md text-muted hover:bg-white/[.08] hover:text-fg"
+                >
+                  <X size={11} />
+                </button>
               </span>
             )}
             {about === "project" && thumbnail && (

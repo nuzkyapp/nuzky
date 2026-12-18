@@ -317,6 +317,8 @@ impl Backend {
                 let a: ChangeStyle = parse(arguments)?;
                 crate::style::for_agent(&crate::style::Store::default().act_for_agent(a.action)?)
             }
+            "measure_template" => self.measure_template(parse(arguments)?, state),
+            "use_template" => self.use_template(parse(arguments)?, state),
             "set_cut_level" => {
                 let a: SetCutLevel = parse(arguments)?;
                 Ok(json!({"cut_level": crate::cut_level::set(a.level)?}))
@@ -1240,9 +1242,10 @@ impl Backend {
             if derived.untranscribed.is_empty() {
                 self.prepare_sound(&project, state, "analyze")?;
             }
-            let zooms = crate::zooms::suggest(&project, &derived, &self.host.cache_dir)?;
-            return Ok(json!({"zooms": zooms, "time_basis": "timeline",
-                "transcript_key": transcript::word_key(&state.project, &derived.words)}));
+            let mut from = crate::style::Defaults::read(state.project.template.as_ref());
+            let zooms = crate::zooms::suggest_paced(&project, &derived, &self.host.cache_dir, from.punch_in())?;
+            return Ok(from.note(json!({"zooms": zooms, "time_basis": "timeline",
+                "transcript_key": transcript::word_key(&state.project, &derived.words)})));
         }
         if matches!(args.kind, AnalysisKind::Fillers) && args.asset_id.is_none() {
             // Stored words and the prepared sound of their files, so it answers at once too.
@@ -1709,6 +1712,111 @@ impl Backend {
         )
     }
 
+    /// Measures a finished video as a template, as a job: only numbers about how it is edited are kept.
+    fn measure_template(&self, args: MeasureTemplate, state: &SessionState) -> Result<Value> {
+        let given = [args.path.is_some(), args.asset_id.is_some(), args.link.is_some()];
+        ensure!(given.iter().filter(|g| **g).count() == 1, "INVALID_ARGUMENTS: give one of path, asset_id or link");
+        if args.rights_confirmed == Some(true) {
+            crate::sounds::confirm_youtube_rights()?;
+        }
+        let source = match (args.path, args.asset_id) {
+            (Some(path), _) => {
+                let path = PathBuf::from(path);
+                ensure!(path.is_absolute(), "INVALID_ARGUMENTS: path must be absolute");
+                Some((path, None))
+            }
+            (_, Some(id)) => {
+                let project = self.media_project(&state.project);
+                let asset = project.asset(&id).with_context(|| format!("UNKNOWN_ASSET: {id}"))?;
+                Some((PathBuf::from(&asset.path), Some(asset.name.clone())))
+            }
+            _ => None,
+        };
+        let link = args.link;
+        let (store, cache) = (self.host.transcripts.clone(), self.host.cache_dir.clone());
+        let job = self.host.start_job(&self.client.id, None, "template", state.stamp.clone(), move |cancel, progress| {
+            if let (Err(_), Some(ask)) = (transcript::models(transcript::best_model()), transcript::ask_for_model()) {
+                ask(&cancel, &progress)?;
+            }
+            let (path, name, fetched) = match (source, link) {
+                (Some((path, name)), _) => (path, name, false),
+                (None, Some(link)) => {
+                    progress.set("downloading", Some(0.0));
+                    let (path, title) = crate::style::fetch_link(&link, &cache, &cancel, |part| {
+                        progress.set("downloading", Some(part))
+                    })?;
+                    (path, Some(title), true)
+                }
+                (None, None) => anyhow::bail!("INVALID_ARGUMENTS: give one of path, asset_id or link"),
+            };
+            let measured = crate::style::measure(
+                &path,
+                name.as_deref(),
+                &store,
+                &cache,
+                &cancel,
+                |stage| match stage {
+                    transcript::Stage::Waiting => progress.set("waiting_for_other_transcription", None),
+                    _ => progress.set("recognising_speech", None),
+                },
+                &mut |part| progress.set("reading_the_picture", Some(part)),
+            );
+            if fetched {
+                std::fs::remove_file(&path).ok();
+            }
+            Ok(json!({"template": measured?, "next": "Show the user what it learned: each rule's summary and what was not measured. Then use_template with this job_id: target project to cut only this project like it, or target style to put it into the creator's style for every video once they agreed. leave_out names rules the user turned off."}))
+        })?;
+        // Answered at once, it still names its job, which use_template takes.
+        let mut answer = self.answer_job(&job)?;
+        if answer.get("template").is_some() {
+            answer["job_id"] = job["job_id"].clone();
+        }
+        Ok(answer)
+    }
+
+    /// Uses a measured template for this project, as one edit of the run, or puts it into the creator's style.
+    fn use_template(&self, args: UseTemplate, state: &SessionState) -> Result<Value> {
+        let job = self.host.jobs.get(&args.job_id, false)?;
+        ensure!(job["kind"] == "template", "INVALID_ARGUMENTS: job {} did not measure a template", args.job_id);
+        ensure!(
+            job["status"] == "done",
+            "TEMPLATE_NOT_READY: the template is {}; wait for the job with job action wait",
+            job["status"].as_str().unwrap_or("not measured")
+        );
+        let template: nuzky_analysis::style::Template = serde_json::from_value(job["result"]["template"].clone())
+            .context("TEMPLATE_NOT_READY: the job holds no template")?;
+        let unknown: Vec<&str> = args
+            .leave_out
+            .iter()
+            .filter(|title| !template.rules.iter().any(|r| &r.title == *title))
+            .map(String::as_str)
+            .collect();
+        ensure!(unknown.is_empty(), "INVALID_ARGUMENTS: the template has no rule {}", unknown.join(", "));
+        match args.target {
+            TemplateTarget::Project => {
+                let run_id = args.run_id.context("INVALID_ARGUMENTS: target project needs run_id")?;
+                owns_run(state, &run_id)?;
+                let kept = crate::style::project_template(&template, &args.leave_out)?;
+                let rules = kept.summaries.clone();
+                let request_id = args.request_id.unwrap_or_else(new_id);
+                let edit = EditCmd::SetTemplate { template: Some(kept) };
+                let mut result = serde_json::to_value(self.host.session.apply_edits(
+                    &run_id,
+                    &request_id,
+                    vec![edit],
+                    Expect::default(),
+                )?)?;
+                result["template"] = json!({"name": template.name, "rules": rules});
+                Ok(result)
+            }
+            TemplateTarget::Style => {
+                ensure!(args.run_id.is_none(), "INVALID_ARGUMENTS: the style needs no run_id");
+                let view = crate::style::Store::default().add_template(&template, &args.leave_out, "AI: ", None)?;
+                crate::style::for_agent(&view)
+            }
+        }
+    }
+
     fn find_broll(&self, args: FindBroll, state: &SessionState) -> Result<Value> {
         let derived = transcript::derive(&self.media_project(&state.project), &self.host.transcripts)?;
         if args.words.is_some() {
@@ -1949,7 +2057,7 @@ impl Backend {
             }
             _ => Vec::new(),
         };
-        let mut from = crate::style::Defaults::read();
+        let mut from = crate::style::Defaults::read(state.project.template.as_ref());
         let pause = args.shorten_pauses_us.or_else(|| from.pause_us()).unwrap_or(transcript::DEFAULT_PAUSE_US);
         let keep_before = args.keep_before_word_us.or_else(|| from.keep_before_word_us());
         let keep_after = args.keep_after_word_us.or_else(|| from.keep_after_word_us());
@@ -2361,7 +2469,7 @@ impl Backend {
         let made: Vec<_> =
             state.project.reel_candidates.iter().filter(|c| c.status == ReelStatus::Made).cloned().collect();
         let max = args.max_duration_us.unwrap_or(reels::DEFAULT_MAX_DURATION_US);
-        let mut from = crate::style::Defaults::read();
+        let mut from = crate::style::Defaults::read(state.project.template.as_ref());
         let pause = args.shorten_pauses_us.or_else(|| from.pause_us()).unwrap_or(transcript::DEFAULT_PAUSE_US);
         let proposed = reels::plan(&state.project, &derived, &args.candidates, max, pause)?;
         let prepared = requests.entry(key).or_insert(PreparedTranscriptEdit {
@@ -2827,7 +2935,7 @@ pub(crate) fn caption_plan(
         "TRANSCRIPT_MISSING: transcribe all heard assets before captions"
     );
     ensure!(!stopped(), "CANCELLED: job cancelled");
-    let mut from = crate::style::Defaults::read();
+    let mut from = crate::style::Defaults::read(project.template.as_ref());
     let grouping = args.grouping(&mut from);
     let look = args.look(&mut from, (project.canvas.width, project.canvas.height))?;
     let energy = nuzky_analysis::prepared_word_energy(media, &derived.words, &derived.sources, cache)?;
@@ -2836,7 +2944,9 @@ pub(crate) fn caption_plan(
     let (mut edit, _) = transcript::caption_edit_in(&derived.words, &keys, project, look, grouping, scope.as_deref())?;
     // Without a place of their own, captions made again stay where the ones they replace were.
     if let EditCmd::AddCaptions { transform, .. } | EditCmd::ReplaceCaptions { transform, .. } = &mut edit {
-        *transform = args.transform.or(*transform);
+        *transform = args.transform.or(*transform).or_else(|| {
+            from.caption_y().map(|y| nuzky_engine::edit::TransformPatch { y: Some(y), ..Default::default() })
+        });
     }
     Ok((edit, from))
 }
@@ -2896,6 +3006,13 @@ pub(crate) fn state_value(state: &SessionState, args: State) -> Result<Value> {
     object.insert("imported".into(), json!(project.imported));
     if !project.script.is_empty() {
         object.insert("script".into(), json!(project.script));
+    }
+    if let Some(template) = &project.template {
+        object.insert(
+            "template".into(),
+            json!({"name": template.name, "rules": template.summaries, "text": template.text,
+                "note": "This project is cut like this template: where it gives a rule or a number, follow it instead of the creator's style; the creator's own rules (Your rules) still win. Take only how it is edited, never anything of that video."}),
+        );
     }
     object.insert("unlinked".into(), json!(project.unlinked));
     object.insert("duration_us".into(), json!(state.project.duration_us()));

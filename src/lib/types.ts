@@ -1096,6 +1096,9 @@ export type EditCmd = {
   "type": "setScript",
   text: string,
 } | {
+  "type": "setTemplate",
+  template: ProjectTemplate | null,
+} | {
   "type": "correctWords",
   corrections: Array<WordCorrection>,
 } | {
@@ -1661,6 +1664,10 @@ export type Project = {
    * can come back (`EditCmd::RestoreSpeechCuts`).
    */
   speechCuts?: Array<SpeechCut>,
+  /**
+   * How another finished video is cut, which the AI follows in this project instead of the creator's style.
+   */
+  template?: ProjectTemplate | null,
 };
 
 /**
@@ -1686,6 +1693,25 @@ export type ProjectSummary = {
   name: string,
   modifiedMs: number,
   durationUs: number,
+};
+
+/**
+ * A finished video the user chose to cut this project like, as rules an agent follows: only how it is edited,
+ * measured as numbers, never its picture, sound or words.
+ */
+export type ProjectTemplate = {
+  /**
+   * The video's file name, without its folder.
+   */
+  name: string,
+  /**
+   * One line for each rule kept, as the app lists them.
+   */
+  summaries: Array<string>,
+  /**
+   * The rules as Markdown, with a Settings table whose rows stand in for tool arguments, as in EDIT.md.
+   */
+  text: string,
 };
 
 /**
@@ -2395,12 +2421,16 @@ export type StyleRule = {
    */
   confidence: StyleConfidence | null,
   state: StyleRuleState,
+  /**
+   * The finished video it was taken from, for a rule added from a template.
+   */
+  template: string | null,
 };
 
 /**
  * What learning finds now for a rule of the style.
  */
-export type StyleRuleState = "backed" | "changeSuggested" | "kept" | "notSeen";
+export type StyleRuleState = "backed" | "changeSuggested" | "kept" | "notSeen" | "fromTemplate";
 
 /**
  * Kept in `style/settings.json`, where the app, the CLI and agents' MCP servers all read it.
@@ -2584,6 +2614,47 @@ export type TelemetryStatus = {
    * Events sent from this install since it last deleted what it shared.
    */
   sent: number,
+};
+
+export type TemplateGap = {
+  title: string,
+  why: string,
+};
+
+export type TemplateLesson = {
+  title: string,
+  summary: string,
+};
+
+/**
+ * What adding a template would make the style.
+ */
+export type TemplatePreview = {
+  /**
+   * EDIT.md as it would be.
+   */
+  text: string,
+  /**
+   * The version it would go over; adding checks it is still the newest.
+   */
+  version: number,
+  /**
+   * The template's rules that replace one the style has, by title.
+   */
+  replaces: Array<string>,
+};
+
+/**
+ * A template as the app shows it: what it teaches, each in a line, and what it could not measure.
+ */
+export type TemplateView = {
+  name: string,
+  durationUs: number,
+  measuredUs: number,
+  width: number,
+  height: number,
+  rules: Array<TemplateLesson>,
+  unmeasured: Array<TemplateGap>,
 };
 
 /**

@@ -115,6 +115,8 @@ pub struct AppState {
     /// What the last learning from imported timelines learned, by job, until the creator uses it,
     /// with the version of the style its EDIT.md was shown over.
     timeline_lessons: Mutex<Option<(String, Vec<nuzky_mcp::style::Evidence>, u64)>>,
+    /// What the latest template measured, by the job that measured it.
+    template: Mutex<Option<(String, nuzky_analysis::style::Template)>>,
 }
 
 /// Per asset id: the source file its cached previews show, and a lock for decoding each kind of preview. Each kind
@@ -1503,6 +1505,7 @@ pub fn run() {
                 edit_preview: Mutex::default(),
                 gallery: Default::default(),
                 timeline_lessons: Mutex::new(None),
+                template: Mutex::new(None),
             };
             // Jobs look the state up from their threads, so it must be managed first.
             app.manage(state);
@@ -1740,6 +1743,11 @@ pub fn run() {
             style::capcut_draft_cover,
             style::start_timeline_learning,
             style::style_use_learned,
+            style::start_template_learning,
+            style::template_view,
+            style::template_preview,
+            style::template_add_to_style,
+            style::template_for_project,
             updates::check_for_update,
             updates::open_release_page,
             updates::download_update,

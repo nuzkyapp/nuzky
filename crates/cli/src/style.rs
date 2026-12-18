@@ -15,9 +15,15 @@ use nuzky_session::transcripts::TranscriptStore;
 use serde_json::json;
 
 pub const USAGE: &str = "  nuzky style learn [--out <EDIT.md>] [--replace] [--lang auto|cs|en] [--from <timeline.otio|CapCut draft folder>]... [<recording> <cut>]...
-  nuzky style compare [--lang auto|cs|en] <recording> <cut> <project.nuzky>";
+  nuzky style compare [--lang auto|cs|en] <recording> <cut> <project.nuzky>
+  nuzky style template [--json] [--leave-out <rule>]... [--add | --project <project.nuzky>] (<finished video> | --link <YouTube link> [--rights-confirmed])
+      how a finished video is edited, measured on this computer as numbers only; --add puts it into your style,
+      --project makes one project cut like it";
 
 pub fn run(args: &[String], cache: &Path) -> Result<()> {
+    if args.first().map(String::as_str) == Some("template") {
+        return template(&args[1..], cache);
+    }
     let mut language = "auto".to_owned();
     let mut out = None;
     let mut replace = false;
@@ -108,6 +114,101 @@ pub fn run(args: &[String], cache: &Path) -> Result<()> {
             eprintln!("Wrote {}", out.display());
         }
         _ => bail!("Usage:\n{USAGE}"),
+    }
+    Ok(())
+}
+
+/// `nuzky style template`: measures a finished video, says what it teaches and, when asked, puts it into the style
+/// or into one project.
+fn template(args: &[String], cache: &Path) -> Result<()> {
+    let (mut json, mut add, mut rights) = (false, false, false);
+    let (mut project, mut link, mut video) = (None, None, None);
+    let mut leave_out = Vec::new();
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        match arg.as_str() {
+            "--json" => json = true,
+            "--add" => add = true,
+            "--rights-confirmed" => rights = true,
+            "--project" => project = Some(PathBuf::from(rest.next().context("--project needs a project file")?)),
+            "--link" => link = Some(rest.next().context("--link needs a YouTube link")?.clone()),
+            "--leave-out" => leave_out.push(rest.next().context("--leave-out needs a rule's title")?.clone()),
+            _ if arg.starts_with("--") => bail!("Unknown option {arg}\n{USAGE}"),
+            _ if video.is_none() => video = Some(PathBuf::from(arg)),
+            _ => bail!("Give one finished video\n{USAGE}"),
+        }
+    }
+    ensure!(video.is_some() != link.is_some(), "Give a finished video or --link, one of them\n{USAGE}");
+    ensure!(!(add && project.is_some()), "Use --add or --project, not both");
+    if rights {
+        nuzky_mcp::sounds::confirm_youtube_rights()?;
+    }
+    let cancel = AtomicBool::new(false);
+    let store = TranscriptStore::open()?;
+    let (path, name, fetched) = match (video, link) {
+        (Some(video), _) => (video, None, false),
+        (None, Some(link)) => {
+            eprintln!("Downloading the video into Nuzky's cache");
+            let (path, title) = style::fetch_link(&link, cache, &cancel, |_| {})?;
+            (path, Some(title), true)
+        }
+        (None, None) => unreachable!("one of them was given"),
+    };
+    let mut told = false;
+    let measured = style::measure(
+        &path,
+        name.as_deref(),
+        &store,
+        cache,
+        &cancel,
+        |_| {
+            if !std::mem::replace(&mut told, true) {
+                eprintln!("Recognising speech in {} with {}", path.display(), best_model());
+            }
+        },
+        &mut |_| {},
+    );
+    if fetched {
+        std::fs::remove_file(&path).ok();
+    }
+    let template = measured?;
+    for title in &leave_out {
+        ensure!(template.rules.iter().any(|r| &r.title == title), "The template has no rule {title}");
+    }
+    if json {
+        println!("{}", serde_json::to_string_pretty(&template)?);
+    } else {
+        let shape = template.rules.iter().find(|r| r.title == "Format and length").map(|r| r.summary.as_str());
+        println!("{} ({})", template.name, shape.unwrap_or("measured"));
+        for rule in template.kept(&leave_out) {
+            println!("  {}: {}", rule.title, rule.summary);
+        }
+        if !template.unmeasured.is_empty() {
+            println!("Not measured:");
+            for gap in &template.unmeasured {
+                println!("  {}: {}", gap.title, gap.why);
+            }
+        }
+    }
+    if add {
+        let view = style::Store::default().add_template(&template, &leave_out, "", None)?;
+        eprintln!(
+            "Added to your style as \"{}\"; Versions in Your style bring the style before back",
+            view.versions[0].label
+        );
+    }
+    if let Some(project) = project {
+        let session = nuzky_session::ProjectSession::open(&project, nuzky_session::Mode::Write, None)
+            .with_context(|| format!("Cannot open {} for writing; close it in Nuzky first", project.display()))?;
+        let kept = style::project_template(&template, &leave_out)?;
+        session.edit(
+            vec![nuzky_engine::edit::EditCmd::SetTemplate { template: Some(kept) }],
+            None,
+            nuzky_session::Expect::default(),
+        )?;
+        session.flush()?;
+        session.disconnect()?;
+        eprintln!("{} is cut like {} now; Undo in Nuzky takes it back", project.display(), template.name);
     }
     Ok(())
 }
