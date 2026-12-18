@@ -8,6 +8,7 @@ mod beats;
 mod broll;
 mod caption_styles;
 mod chatgpt;
+mod clicks;
 #[cfg(test)]
 mod commands;
 mod connect;
@@ -1684,6 +1685,8 @@ pub fn run() {
             transcripts::remove_retakes,
             transcripts::cut_level,
             transcripts::set_cut_level,
+            clicks::recorded_clicks,
+            clicks::zoom_on_clicks,
             zooms::suggest_zooms,
             zooms::apply_zooms,
             beats::find_beats,

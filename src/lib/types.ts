@@ -1748,6 +1748,14 @@ export type RecapTotals = {
 };
 
 /**
+ * A video of the project recorded with its clicks.
+ */
+export type RecordedClicks = {
+  assetId: string,
+  clicks: number,
+};
+
+/**
  * A moment an agent proposed as a reel. It is the transcript's words `from` to `to`, inclusive, which played
  * from `start_us` to `end_us` when it was proposed; a reel is made of it only while they still do.
  */
@@ -3209,6 +3217,18 @@ export type ZoomSuggestions = {
    */
   key: string,
   zooms: Array<SuggestedZoom>,
+};
+
+export type ZoomedOnClicks = {
+  /**
+   * None when nothing changed, so there is nothing to undo.
+   */
+  snapshot: Snapshot | null,
+  /**
+   * Zooms the clips have now, and the clicks they show; with no snapshot, the zooms they already had.
+   */
+  zooms: number,
+  clicks: number,
 };
 
 export type ZoomsApplied = {

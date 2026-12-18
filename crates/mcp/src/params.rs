@@ -570,6 +570,22 @@ pub struct MakeReels {
 }
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct ZoomOnClicks {
+    /// Required unless dry_run is true.
+    pub run_id: Option<String>,
+    /// Only plan: the clicks and zooms, without changing the clip.
+    #[serde(default)]
+    pub dry_run: bool,
+    /// A video clip of a screen recording made with Record screen; every such clip when left out.
+    pub clip_id: Option<String>,
+    /// How far each zoom goes, as a multiple of the clip's framing, 1 to 4; by default 1.8 on a picture that fits the
+    /// frame and at least 1.25 on one that fills it.
+    pub scale: Option<f32>,
+    /// Zoom only on the clicks at these timeline times, as dry_run lists them; every click when left out.
+    pub at_us: Option<Vec<i64>>,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ApplyMotion {
     pub run_id: String,
     /// Reuse this id with identical arguments to retry a failed save without applying twice.

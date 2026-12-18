@@ -159,6 +159,8 @@ fn generate() -> String {
     types.visit::<crate::sample::SampleRun>();
     types.visit::<crate::tiles::TileRequest>();
     types.visit::<crate::tiles::TileFrame>();
+    types.visit::<crate::clicks::RecordedClicks>();
+    types.visit::<crate::clicks::ZoomedOnClicks>();
     types.visit::<crate::zooms::ZoomSuggestions>();
     types.visit::<crate::zooms::ZoomsApplied>();
     types.visit::<crate::broll::BrollSuggestions>();

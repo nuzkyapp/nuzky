@@ -993,7 +993,7 @@ fn initialize_list_state_edit_end_undo_over_stdio() {
     let mut c = Client::new(true);
     let list = c.rpc("tools/list", json!({}));
     let tools = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 58);
+    assert_eq!(tools.len(), 59);
     let styles = tools.iter().find(|t| t["name"] == "text_styles").unwrap();
     assert_eq!(styles["annotations"]["readOnlyHint"], true);
     let beats = tools.iter().find(|t| t["name"] == "cut_to_beats").unwrap();
@@ -1262,6 +1262,44 @@ fn relink_media_finds_the_rest_of_a_renamed_folder_over_stdio() {
     let refused = c.error("apply_edits", edits);
     assert!(refused.contains("relink missing media with relink_media"), "{refused}");
     c.call("end_run", json!({"run_id":run["run_id"],"action":"keep"}));
+    c.finish();
+}
+
+/// A screen recording made with Record screen keeps its pointer beside the file: an agent finds its clip, plans a zoom
+/// on its one click and applies it as keyframes of the run; a video without a pointer has nothing to zoom on.
+#[test]
+fn zoom_on_clicks_plans_and_applies_a_recordings_zooms_over_stdio() {
+    let mut c = Client::new(true);
+    let screen = c.dir.join("screen.mov");
+    let made = Command::new("ffmpeg")
+        .args(["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color=s=64x36:r=30:d=6", "-c:v", "libx264"])
+        .arg(&screen)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let pointer =
+        json!({"version": 1, "moves": [[0, 0.5, 0.5], [1_500_000, 0.8, 0.2]], "clicks": [[1_500_000, 0.8, 0.2]]});
+    std::fs::write(c.dir.join("screen.mov.pointer.json"), pointer.to_string()).unwrap();
+    let asset = nuzky_engine::media::probe(&screen, "screen".into()).unwrap();
+    let run = c.call("begin_run", json!({"label": "zoom"}));
+    let place = json!([{"type": "addAssets", "assets": [asset]}, {"type": "addClip", "assetId": "screen"}]);
+    c.call("apply_edits", json!({"run_id": run["run_id"], "request_id": "place", "edits": place}));
+
+    let planned = c.call("zoom_on_clicks", json!({"dry_run": true}));
+    let clip = &planned["clips"][0];
+    assert_eq!(
+        (clip["clicks"].as_array().unwrap().len(), clip["zooms"].as_array().unwrap().len()),
+        (1, 1),
+        "{planned}"
+    );
+    let applied = c.call("zoom_on_clicks", json!({"run_id": run["run_id"]}));
+    assert!(applied["revision"].is_u64(), "{applied}");
+    let state = c.call("get_state", json!({"clip_ids": [clip["clip_id"]]}));
+    let keys = &state["tracks"][0]["clips"][0]["keyframes"];
+    assert!(keys.as_array().is_some_and(|k| k.len() >= 3), "{state}");
+    std::fs::remove_file(c.dir.join("screen.mov.pointer.json")).unwrap();
+    assert!(c.error("zoom_on_clicks", json!({"dry_run": true})).contains("NO_POINTER"));
+    c.call("end_run", json!({"run_id": run["run_id"], "action": "keep"}));
     c.finish();
 }
 

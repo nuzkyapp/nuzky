@@ -246,6 +246,8 @@ pub const COMMANDS: &[&str] = &[
     "youtube_video_link",
     "youtube_video_stop_add",
     "ytdlp_downloaded",
+    "recorded_clicks",
+    "zoom_on_clicks",
 ];
 
 /// What the preview window's own page may call (capabilities/preview-window.json); every other command refuses it.
