@@ -93,6 +93,9 @@ pub struct Backend {
     vision_refused: vision_models::Refused,
     /// The scene model is asked for apart from the face and person models, so declining one keeps the other.
     scene_refused: vision_models::Refused,
+    /// How long a job this client's tool starts, or the sound it prepares, is waited for before the tool answers: the
+    /// panel's own agents, which have a Stop of their own; an MCP client gets the job at once, to cancel it if it wants.
+    answer_within: Option<std::time::Duration>,
 }
 
 /// The asset the sound became and the edits that add it.
@@ -136,6 +139,7 @@ impl Backend {
             model_refused: Arc::default(),
             vision_refused: Arc::default(),
             scene_refused: Arc::default(),
+            answer_within: None,
         })
     }
 
@@ -155,8 +159,38 @@ impl Backend {
         Ok(())
     }
 
+    /// Waits up to 20 s for a job one of this client's tools starts, so it answers with the job done when it finished by
+    /// then: for the panel's own agents, which spend a request of the whole conversation on every wait.
+    pub fn answering_jobs(mut self) -> Self {
+        self.answer_within = Some(std::time::Duration::from_secs(20));
+        self
+    }
+
     pub fn call(&self, name: &str, arguments: Value) -> Result<CallToolResult> {
-        self.call_inner(name, arguments).map(crate::limits::tool_result)
+        self.call_inner(name, arguments).map(|result| crate::limits::tool_result(self.answered(name, result)))
+    }
+
+    /// A job a tool starts is waited for here up to `answer_within`, so a job that finishes by then comes back done with
+    /// its result, as `job` gives it, and the agent spends no request of its own on waiting; a longer one comes back as it
+    /// runs then. Not recognition, which takes minutes and shows its progress, nor a plugin, which waits 10 s itself.
+    fn answered(&self, name: &str, result: CallToolResult) -> CallToolResult {
+        let Some(within) = self.answer_within else { return result };
+        let Some(started) = result.structured_content.as_ref().filter(|started| started["status"] == "running") else {
+            return result;
+        };
+        let Some(id) = started["job_id"].as_str().filter(|_| !matches!(name, "job" | "transcribe" | "run_plugin"))
+        else {
+            return result;
+        };
+        let Ok(mut job) = self.host.jobs.wait_for(&self.client.id, id, within, &self.closed) else {
+            return result;
+        };
+        if let (Some(job), Some(started)) = (job.as_object_mut(), started.as_object()) {
+            for (key, value) in started {
+                job.entry(key.clone()).or_insert_with(|| value.clone());
+            }
+        }
+        CallToolResult::structured(job)
     }
 
     /// The call as a client gets it: a failure, or a panic, is the tool's error result.
@@ -410,6 +444,7 @@ impl Backend {
                 }
             }
             "build_captions" => self.captions(parse(arguments)?, state),
+            "rough_cut" => self.rough_cut(parse(arguments)?, state),
             "translate_captions" => self.translate_captions(parse(arguments)?, state),
             "apply_zooms" => self.apply_zooms(parse(arguments)?, state),
             "cut_to_beats" => self.cut_to_beats(parse(arguments)?, state),
@@ -1614,9 +1649,14 @@ impl Backend {
                 Ok(json!({"prepared": missing.iter().map(|a| &a.id).collect::<Vec<_>>()}))
             },
         )?;
+        let id = job["job_id"].as_str().unwrap_or_default();
+        if let Some(within) = self.answer_within
+            && self.host.jobs.wait_for(&self.client.id, id, within, &self.closed)?["status"] == "done"
+        {
+            return Ok(());
+        }
         anyhow::bail!(
-            "AUDIO_NOT_READY: preparing the sound of {names} as job {}; wait with job action wait until done, then call {tool} again",
-            job["job_id"].as_str().unwrap_or_default()
+            "AUDIO_NOT_READY: preparing the sound of {names} as job {id}; wait with job action wait until done, then call {tool} again"
         )
     }
 
@@ -2226,6 +2266,139 @@ impl Backend {
         };
         let prepared = requests.entry(key).or_insert(prepared);
         self.apply_transcript_edit(&args.run_id, &request_id, prepared)
+    }
+
+    /// The rough cut of the cut topic in one call, in a run of its own, so one undo step takes it back: cuts what the agent
+    /// decided, reframes, captions and keeps the run, then exports. A step that fails discards the run.
+    fn rough_cut(&self, args: RoughCut, state: &SessionState) -> Result<Value> {
+        ensure!(!state.read_only, "READ_ONLY: restart with --allow-write");
+        ensure!(state.open_run.is_none(), "RUN_ACTIVE: end your run first; rough_cut makes a run of its own");
+        ensure!(args.path.is_some() == args.preset.is_some(), "INVALID_ARGUMENTS: give path and preset together");
+        ensure!(
+            args.path.as_ref().is_none_or(|path| !self.resolve(path).exists()),
+            "OUTPUT_EXISTS: choose a new export path"
+        );
+        // The cut's hesitations and the check of its cuts read the sound; prepared before the run, which would otherwise
+        // be kept on its own after two quiet minutes of a long file.
+        let project = self.media_project(&state.project);
+        let heard = transcript::heard_assets(&project);
+        for asset in project.assets.iter().filter(|a| heard.contains(&a.id) && nuzky_engine::audio::has_audio(a)) {
+            nuzky_engine::audio::ensure_pcm(&self.host.cache_dir, asset, |_| {
+                ensure!(!self.closed.load(Ordering::Acquire), "CANCELLED: the client went away");
+                Ok(())
+            })?;
+        }
+        self.going()?;
+        let run = self.host.session.begin_run_as("Rough cut".into(), None)?.run_id;
+        let made = self.rough_cut_in(&run, &args);
+        let end = if made.is_ok() { nuzky_session::EndAction::Keep } else { nuzky_session::EndAction::Discard };
+        let ended = self.host.session.end_run(&run, end);
+        let mut answer = made?;
+        ended?;
+        if let Some(path) = &args.path {
+            // The cut is kept by now, so a failed start of the export comes back beside it rather than instead of it.
+            match self.export(parse(json!({"path": path, "preset": args.preset}))?, &self.host.session.state()?) {
+                Ok(mut job) => {
+                    // The whole call waits anyway, so the export of a short video comes back done.
+                    if let (Some(within), Some(id)) = (self.answer_within, job["job_id"].as_str().map(str::to_owned)) {
+                        job = self.host.jobs.wait_for(&self.client.id, &id, within * 3, &self.closed)?;
+                    }
+                    answer["export"] = job;
+                }
+                Err(error) => answer["export_error"] = json!(format!("{error:#}")),
+            }
+        }
+        Ok(answer)
+    }
+
+    /// Fails once this client went away, as the panel's Stop closes it, so a long call writes nothing after.
+    fn going(&self) -> Result<()> {
+        ensure!(!self.closed.load(Ordering::Acquire), "CANCELLED: the client went away");
+        Ok(())
+    }
+
+    fn rough_cut_in(&self, run: &str, args: &RoughCut) -> Result<Value> {
+        let mut cut = json!({"run_id": run, "request_id": new_id(), "transcript_key": args.transcript_key});
+        if !args.delete.is_empty() {
+            cut["delete"] = json!(args.delete);
+        }
+        if !args.delete_hesitations.is_empty() {
+            cut["delete_hesitations"] = json!(args.delete_hesitations);
+        }
+        let cut = self.edit_transcript(parse(cut)?, &self.host.session.state()?)?;
+        let mut reframed = Value::Null;
+        if let Some(format) = &args.format {
+            self.going()?;
+            let state = self.host.session.state()?;
+            let job = self.reframe(parse(json!({"run_id": run, "format": format}))?, &state)?;
+            if let Some(id) = job["job_id"].as_str() {
+                let done = loop {
+                    let job = self.host.jobs.wait_for(
+                        &self.client.id,
+                        id,
+                        std::time::Duration::from_secs(20),
+                        &self.closed,
+                    )?;
+                    self.going()?;
+                    self.host.session.check_run(run)?;
+                    if job["status"] != "running" {
+                        break job;
+                    }
+                    ensure!(job["cancel_requested"] != true, "CANCELLED: the reframing was stopped");
+                    self.host.session.touch_run(None, |open| open == run)?;
+                };
+                ensure!(
+                    done["status"] == "done",
+                    "{}",
+                    done["error"].as_str().unwrap_or("REFRAME_FAILED: reframing did not finish")
+                );
+                reframed = done["result"].clone();
+            } else {
+                reframed = job;
+            }
+        }
+        self.going()?;
+        let captions = if args.captions.unwrap_or(true) {
+            let mut captions = json!({"run_id": run});
+            if let Some(name) = &args.project_name {
+                captions["project_name"] = json!(name);
+            }
+            self.captions(parse(captions)?, &self.host.session.state()?)?
+        } else {
+            Value::Null
+        };
+        let project = self.media_project(&self.host.session.state()?.project);
+        Ok(json!({
+            "cut": {"duration_us": cut["duration_us"], "removed_us": cut["removed_us"], "preview_text": cut["preview_text"],
+                    "from_style": cut["from_style"], "style_warnings": cut["style_warnings"]},
+            "reframe": reframed,
+            "captions": captions,
+            "cuts": self.split_cuts(&project)?,
+        }))
+    }
+
+    /// Every cut of the timeline with the words it takes part of, as get_waveform(each_cut) gives them, and whether the
+    /// sound right at it is 20 dB under the speech around it, as quiet_point measures it: a syllable that recognition left
+    /// out of a word's time and the cut took shows as a cut that is not quiet.
+    fn split_cuts(&self, project: &Project) -> Result<Vec<Value>> {
+        let derived = transcript::derive(project, &self.host.transcripts)?;
+        let mut cuts = Vec::new();
+        for t in waveform::cuts(project, (0, project.duration_us())) {
+            let around =
+                ((t - waveform::AROUND_CUT_US).max(0), (t + waveform::AROUND_CUT_US).min(project.duration_us()));
+            let (_, near) = waveform::draw(project, &derived.sources, &self.host.cache_dir, around, 400)?;
+            let split =
+                near.into_iter().find(|cut| cut["t_us"] == t).map_or(json!([]), |cut| cut["split_words"].clone());
+            // The cut that ends the timeline is measured just inside it; one too short to measure counts as not quiet.
+            let at = t.min(project.duration_us() - 20_000).max(0);
+            let level = inputs::quiet_point(project, &self.host.cache_dir, at, 300_000).unwrap_or_default();
+            let quiet = level["at_time_db"]
+                .as_f64()
+                .zip(level["loudest_db"].as_f64())
+                .is_some_and(|(at, loud)| at <= loud - 20.0);
+            cuts.push(json!({"t_us": t, "split_words": split, "quiet": quiet}));
+        }
+        Ok(cuts)
     }
 
     fn captions(&self, args: Captions, state: &SessionState) -> Result<Value> {
@@ -3008,7 +3181,14 @@ pub(crate) fn caption_plan(
 
 fn guide_text(arguments: Value) -> Result<CallToolResult> {
     let args: GetGuide = parse(arguments)?;
-    Ok(CallToolResult::success(vec![ContentBlock::text(crate::guide::read(&args.topics)?)]))
+    let mut parts = Vec::new();
+    if !args.topics.is_empty() || args.edits.is_empty() {
+        parts.push(crate::guide::read(&args.topics)?);
+    }
+    if !args.edits.is_empty() {
+        parts.push(crate::edit_types(&args.edits)?);
+    }
+    Ok(CallToolResult::success(vec![ContentBlock::text(parts.join("\n\n"))]))
 }
 
 /// The guide needs no project, so the server answers it itself, also while no app has one open.
@@ -3716,6 +3896,7 @@ mod transcript_tests {
             model_refused: Arc::default(),
             vision_refused: Arc::default(),
             scene_refused: Arc::default(),
+            answer_within: None,
         };
         (dir, backend, project)
     }

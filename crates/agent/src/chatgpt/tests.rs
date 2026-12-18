@@ -162,7 +162,7 @@ impl Fixture {
             effort: None,
             guide: "Our editing guide".into(),
             prompt: "Cut it".into(),
-            tools: json!([{ "name": "cut", "description": "Cut a clip", "inputSchema": {
+            tools: json!([{ "name": "cut", "description": "Cut a clip", "_meta": {"nuzky/always": true}, "inputSchema": {
                 "$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object",
                 "properties": {"at": {"type": "number"}}, "required": ["at"]
             }}]),
@@ -296,11 +296,18 @@ fn text_stream_and_request_contract() {
     assert_eq!(body["include"], json!(["reasoning.encrypted_content"]));
     assert!(body["instructions"].as_str().unwrap().contains("Our editing guide"));
     assert_eq!(body["input"], json!([user()]));
-    let tools = json!([{"type": "namespace", "name": "nuzky", "description": "Nuzky's tools for editing the project open in the app.", "tools": [{
-        "type": "function", "name": "cut", "description": "Cut a clip", "strict": false,
-        "parameters": {"type": "object", "properties": {"at": {"type": "number"}}, "required": ["at"]}
-    }]}, {"type": "web_search", "external_web_access": false}]);
-    assert_eq!(body["tools"], tools);
+    let tools = &body["tools"];
+    assert_eq!(tools.as_array().unwrap().len(), 1, "no web search before ChatGPT asks for it: {tools}");
+    assert_eq!(tools[0]["type"], "namespace");
+    assert_eq!(tools[0]["name"], "nuzky");
+    assert_eq!(
+        tools[0]["tools"][0],
+        json!({
+            "type": "function", "name": "cut", "description": "Cut a clip", "strict": false,
+            "parameters": {"type": "object", "properties": {"at": {"type": "number"}}, "required": ["at"]}
+        })
+    );
+    assert_eq!(tools[0]["tools"][1]["name"], "use_web_search");
     let unsupported = "background conversation max_output_tokens max_tool_calls metadata moderation multi_agent prompt \
         prompt_cache_retention safety_identifier temperature top_logprobs top_p truncation user previous_response_id";
     for field in unsupported.split_whitespace() {
@@ -345,6 +352,26 @@ fn tools_reasoning_images_and_failures_round_trip() {
         kept.push(message());
         assert_eq!(*f.history.lock().unwrap(), kept);
     }
+}
+
+#[test]
+fn the_web_search_comes_with_the_request_after_chatgpt_turns_it_on() {
+    let on = json!({"id": "item-1", "type": "function_call", "namespace": "nuzky", "name": "use_web_search", "call_id": "call-1", "arguments": "{}"});
+    let server = Server::new(vec![sse(vec![item(on), completed()]), answer()]);
+    let f = Fixture::start(&server, tool_reply(), None, None, vec![]);
+    assert_eq!(f.finish(), text_events());
+    assert_eq!(f.calls.try_iter().count(), 0, "no Nuzky tool runs for it");
+    let requests = server.requests.lock().unwrap();
+    let searches = |body: &Value| body["tools"].as_array().unwrap().iter().any(|tool| tool["type"] == "web_search");
+    assert!(!searches(&requests[0]) && searches(&requests[1]));
+    assert_eq!(requests[1]["tools"][1], json!({"type": "web_search", "external_web_access": false}));
+    drop(requests);
+    // The next message needs no web, so it goes without the search, its earlier calls and searches in the history.
+    let history = f.history.lock().unwrap().clone();
+    let next = Server::new(vec![answer()]);
+    let again = Fixture::start(&next, tool_reply(), None, None, history);
+    assert_eq!(again.finish(), text_events());
+    assert!(!searches(&next.requests.lock().unwrap()[0]));
 }
 
 #[test]

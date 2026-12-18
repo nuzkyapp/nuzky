@@ -3833,6 +3833,8 @@ dependencies = [
  "base64 0.23.1",
  "dirs 6.0.0",
  "dunce",
+ "log",
+ "nuzky-agent",
  "nuzky-analysis",
  "nuzky-engine",
  "nuzky-mcp",

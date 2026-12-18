@@ -212,7 +212,7 @@ pub fn send(host: &Arc<Host>, path: &Path, send: Send) -> Result<Value> {
     };
     let prompt =
         Message { text: prompt(&send.text, send.playhead_us, &send.selection, send.style), images: Vec::new() };
-    let run: Arc<dyn Tools> = Arc::new(InApp(Backend::shared(host.clone(), path, client)?));
+    let run: Arc<dyn Tools> = Arc::new(InApp(Backend::shared(host.clone(), path, client)?.answering_jobs()));
     if is_claude(&send.model) {
         let key = claude_key()?.context("NOT_SIGNED_IN: Add your Anthropic API key in Settings, AI for editing.")?;
         let request = ClaudeRequest {
