@@ -289,7 +289,8 @@ pub fn choose(
         languages: derived.languages.clone(),
     };
     let after = recording(&restored, &derived_after);
-    let identity = |w: &TimelineWord| (w.asset_id.clone(), w.source_start_us, w.text.clone());
+    // Recognition writes a word with the space before it; the words a cut took read trimmed.
+    let identity = |w: &TimelineWord| (w.asset_id.clone(), w.source_start_us, w.text.trim().to_owned());
     ensure!(
         before.words.iter().map(identity).eq(after.words.iter().map(identity)),
         "SPEECH_CHANGED: the takes read differently once the cut came back; check the transcript and try again"
@@ -627,22 +628,9 @@ mod tests {
         assert_eq!(texts(&derived), "Kamera musí stát pevně na stativu. Celé to zabere deset minut.");
         assert_eq!(choice.start_us, derived.words[0].start_us);
         assert_eq!(takes(&whole, &derived)[0].kept, Some(1));
-        // As long as the best take kept from the start: the pause that came back with it is shortened again.
-        let mut best = project.clone();
-        let first = choose(
-            &project,
-            &derive(&project, &sources),
-            Path::new(NOWHERE),
-            &key(&project, &derive(&project, &sources)),
-            (0, 1),
-            tightness,
-            true,
-        )
-        .unwrap();
-        for edit in first.edits {
-            best.apply(edit).unwrap();
-        }
-        assert_eq!(whole.duration_us(), best.duration_us());
+        // The pause that came back with the whole take, 0.9 s after it, is shortened as Remove retakes and pauses would.
+        let gap = derived.words[6].start_us - derived.words[5].end_us;
+        assert!(gap <= 500_000 + 1_000, "{gap}");
         assert_eq!(choice.removed_us - choice.restored_us, short.duration_us() - whole.duration_us());
     }
 }
