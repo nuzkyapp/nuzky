@@ -247,21 +247,23 @@ def frame_stats(data, fps=30):
             'worst_refresh_ms': round(max(b - a for a, b in zip(ticks, ticks[1:])), 1), 'refresh_ms': round(refresh, 2)}
 
 
-def scrub_stats(data, frame_us=1e6 / 30):
+def scrub_stats(data):
     """While dragging: the frames of different times painted a second, and for each the ms from the first time the drag
-    asked for it until it painted. After letting go: the ms until the last time asked for painted."""
+    asked for it until it painted. After letting go: the ms until the last time asked for painted, 0 when it already
+    showed. A paused preview paints exactly the time asked for."""
     asked, paints, released = data['asked'], data['paints'], data['released']
     span = (released - asked[0][0]) / 1000
-    near = lambda us, t: abs(us - t) < frame_us
+    first_asked = {}
+    for at, t in asked:
+        first_asked.setdefault(t, at)
     firsts = {}
     for at, us in paints:
         if at < released:
             firsts.setdefault(us, at)
-    lags = [at - next(a for a, t in asked if near(us, t)) for us, at in firsts.items() if any(near(us, t) and a <= at for a, t in asked)]
+    lags = [at - first_asked[us] for us, at in firsts.items() if us in first_asked and first_asked[us] <= at]
     last = asked[-1][1]
-    settled = next((at - released for at, us in paints if at >= released and near(us, last)), None)
-    if settled is None and paints and near(paints[-1][1], last):
-        settled = 0
+    shown = next((us for at, us in reversed(paints) if at < released), None)
+    settled = 0 if shown == last else next((at - released for at, us in paints if at >= released and us == last), None)
     return {'asked_per_s': round(len(asked) / span, 1), 'frames_per_s': round(len(firsts) / span, 1), 'lag_ms': stats(lags),
             'settled_ms': round(settled, 1) if settled is not None else None}
 
@@ -358,7 +360,9 @@ def long_project(r):
     r.s.run('window.__nuzky.store.getState().setZoom(30)')
     r.s.run("document.querySelector('[data-ruler]').closest('.overflow-auto').scrollLeft = 0")
     settle(r)
-    scrubs = [scrub_stats(json.loads(r.s.call(SCRUB, 80 + k * 40, 3, 3000)['value'])) for k in range(3)]
+    drags = [json.loads(r.s.call(SCRUB, 80 + k * 40, 3, 3000)['value']) for k in range(3)]
+    (r.work / 'scrub.json').write_text(json.dumps(drags))
+    scrubs = [scrub_stats(d) for d in drags]
     bench['scrub'] = scrubs
     r.check('scrubbing paints frames and lands on the last one', all(s['frames_per_s'] and s['settled_ms'] is not None for s in scrubs), scrubs)
 
