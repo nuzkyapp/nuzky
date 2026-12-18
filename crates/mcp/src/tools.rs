@@ -1633,7 +1633,7 @@ impl Backend {
         } else {
             let heard = transcript::heard_assets(&project);
             for asset in project.assets.iter().filter(|a| heard.contains(&a.id)) {
-                if self.host.transcripts.get(asset)?.is_none() {
+                if self.host.transcripts.get(asset).is_ok_and(|stored| stored.is_none()) {
                     assets.push(asset.clone());
                 }
             }

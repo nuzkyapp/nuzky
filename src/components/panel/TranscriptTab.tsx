@@ -29,8 +29,9 @@ import { captionWordsIn } from "../../lib/keywords";
 import { offersReels, openReels } from "../../lib/reels";
 import { useEditor } from "../../lib/store";
 import { formatDuration } from "../../lib/time";
-import type { Clip, Project, Tightness, TranscriptCutView, TranscriptView } from "../../lib/types";
+import type { Clip, Project, Tightness, TranscriptCutView, TranscriptView, UnavailableKind } from "../../lib/types";
 import { Button, Checkbox, IconButton, Menu, RangeInput, Segmented, type MenuEntry } from "../ui";
+import { pickAndRelink } from "./assets";
 import { JobError, SpeechFields, SpeechJobCard, useSpeechJobs } from "./SpeechControls";
 import { TranscriptText } from "./TranscriptText";
 import { SuggestZoomsButton, ZoomBar, useZoomSuggestions } from "./TranscriptZooms";
@@ -67,6 +68,34 @@ function missingClips(project: Project, untranscribed: string[]): number {
     .filter((t) => !t.muted)
     .flatMap((t) => t.clips)
     .filter((c) => c.content.type === "media" && c.content.volume > 0 && untranscribed.includes(c.content.assetId)).length;
+}
+
+const UNAVAILABLE: Record<UnavailableKind, string> = {
+  missing: "Relink the missing file first",
+  unreadable: "A file's words can't be read, see why above",
+  changed: "Transcribe the remaining clips first",
+};
+
+function UnavailableNotes({ view, project, busy }: { view: TranscriptView; project: Project; busy: boolean }) {
+  return view.unavailable.map((u) => {
+    const asset = project.assets.find((a) => a.id === u.assetId);
+    return (
+      <div key={u.assetId} className="flex items-start gap-1.5 text-[12px] text-fg" role="status">
+        <AlertTriangle size={14} className="mt-px shrink-0 text-warn" />
+        <span className="flex-1">{u.reason}</span>
+        {u.kind === "missing" && asset && (
+          <Button variant="primary" className="h-7 shrink-0 px-2.5" onClick={() => void pickAndRelink(asset)}>
+            Relink…
+          </Button>
+        )}
+        {u.kind === "changed" && (
+          <Button variant="primary" className="h-7 shrink-0 px-2.5" data-transcribe disabled={busy} disabledReason="Wait for speech recognition to finish" onClick={() => startSpeech(null)}>
+            Transcribe
+          </Button>
+        )}
+      </div>
+    );
+  });
 }
 
 const count = (n: number, what: string) => (n > 0 ? `${n} ${what}${n === 1 ? "" : "s"}` : null);
@@ -251,8 +280,11 @@ export function TranscriptTab() {
   const tracks = project.tracks;
   const captions = useMemo(() => captionWordsIn(tracks, tokens.map((t) => (t.kind === "word" ? t : { startUs: 0, endUs: 0 }))), [tracks, tokens]);
   const pauses = tokens.filter((t) => t.kind === "pause");
-  const missing = view ? missingClips(project, view.untranscribed) : 0;
-  const cutBlocker = missing > 0 ? "Transcribe the remaining clips first" : null;
+  const unavailable = view?.unavailable ?? [];
+  const missing = view ? missingClips(project, view.untranscribed.filter((id) => !unavailable.some((u) => u.assetId === id))) : 0;
+  const cutBlocker = unavailable.length ? UNAVAILABLE[unavailable[0].kind] : missing > 0 ? "Transcribe the remaining clips first" : null;
+  const unreadable = unavailable.filter((u) => u.kind !== "changed");
+  const stuck = view?.untranscribed.length && view.untranscribed.every((id) => unreadable.some((u) => u.assetId === id)) ? unreadable[0] : undefined;
   const level = useSpeech((s) => s.cutLevel);
   const speed = useSpeech((s) => s.pauseSpeed);
   const counting = view && ((level !== null && view.level !== level) || (view.pauseSpeed ?? null) !== speed);
@@ -304,12 +336,13 @@ export function TranscriptTab() {
           ) : (
             <span className="flex">
               {/* With every clip transcribed but no words, transcribing again may use another language. */}
-              <Button variant="primary" className="flex-1" data-transcribe disabled={!!blocker || !view} disabledReason={blocker ?? undefined} onClick={() => startSpeech(null, view?.untranscribed.length === 0)}>
+              <Button variant="primary" className="flex-1" data-transcribe disabled={!!blocker || !view || !!stuck} disabledReason={blocker ?? (stuck && UNAVAILABLE[stuck.kind])} onClick={() => startSpeech(null, view?.untranscribed.length === 0)}>
                 <ScrollText size={15} /> Transcribe timeline
               </Button>
             </span>
           )}
           {!running && <JobError job={last} />}
+          {view && <UnavailableNotes view={view} project={project} busy={busy} />}
           {errorNote}
           <div className="flex gap-2 self-start">
             <ReelsButton project={project} />
@@ -337,6 +370,7 @@ export function TranscriptTab() {
           <SuggestZoomsButton state={zooms} blocker={cutBlocker ?? (busy ? "Wait for speech recognition to finish" : null)} />
           <SuggestBrollButton state={broll} blocker={busy ? "Wait for speech recognition to finish" : null} />
         </div>
+        <UnavailableNotes view={view} project={project} busy={busy} />
         {missing > 0 && (
           <div className="flex items-center gap-1.5 text-[12px] text-fg" role="status">
             <AlertTriangle size={14} className="shrink-0 text-warn" />

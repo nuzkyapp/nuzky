@@ -74,6 +74,14 @@ function SpeechStep({ project, view, error }: { project: Project; view: Transcri
       </Step>
     );
   if (!view) return <Step icon={Scissors} title="Speech" detail="Checking…" />;
+  if (view.unavailable.length > 0)
+    return (
+      <Step icon={Scissors} title="Speech" detail={view.unavailable[0].reason}>
+        <Button variant="plain" className={STEP_BUTTON} aria-label="Open Transcript" onClick={() => reach("transcript")}>
+          Open
+        </Button>
+      </Step>
+    );
   if (view.untranscribed.length > 0)
     return (
       <Step icon={Scissors} title="Speech" detail={view.words.length ? "Partly transcribed" : "Not transcribed"}>

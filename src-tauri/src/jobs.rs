@@ -1493,7 +1493,7 @@ fn run_speech_job(
     };
     let mut missing = Vec::new();
     for asset in assets {
-        if request.refresh || store.get(&asset)?.is_none() {
+        if store.get(&asset).is_ok_and(|stored| request.refresh || stored.is_none()) {
             missing.push(asset);
         }
     }
@@ -1510,11 +1510,18 @@ fn run_speech_job(
         let derived = transcript::derive(&view.project, &current.host.transcripts)?;
         (view, derived)
     };
-    anyhow::ensure!(!derived.words.is_empty(), "No speech was recognised.");
+    if derived.words.is_empty() {
+        anyhow::bail!(derived.unavailable.first().map_or("No speech was recognised.", |u| u.reason.as_str()).to_owned());
+    }
     let Some(captions) = &request.captions else {
-        return Ok(Some(count_label(derived.words.len(), "word", "words") + note));
+        let reasons: Vec<&str> = derived.unavailable.iter().map(|u| u.reason.as_str()).collect();
+        let unavailable = if reasons.is_empty() { String::new() } else { format!(". {}", reasons.join(" ")) };
+        return Ok(Some(count_label(derived.words.len(), "word", "words") + note + &unavailable));
     };
     let scope = caption_scope(&view.project, captions.clip_ids.as_deref())?;
+    if let Some(unavailable) = derived.unavailable.iter().find(|u| scope.heard.contains(&u.asset_id)) {
+        anyhow::bail!(unavailable.reason.clone());
+    }
     anyhow::ensure!(scope.ready(&derived), "A clip was added during recognition. Generate the captions again.");
     rep.progress(1.0, Some("Grouping captions"));
     let look = CaptionPreset {
