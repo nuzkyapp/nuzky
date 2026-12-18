@@ -503,8 +503,12 @@ export function tokenize(view: TranscriptView, cuts = false): Token[] {
   view.takes.forEach((group, g) =>
     group.takes.forEach((take, k) =>
       take.parts.forEach((p) => {
-        if (p.type === "live") for (let i = p.from; i <= p.to; i++) wordTake.set(i, { g, k });
-        else cutTakes.set(p.cutId, [...(cutTakes.get(p.cutId) ?? []), { from: p.from, to: p.to, take: { g, k } }]);
+        // A restart inside a take is a group of its own; the takes of the whole sentence, which come first, keep its words.
+        if (p.type === "live") for (let i = p.from; i <= p.to; i++) wordTake.set(i, wordTake.get(i) ?? { g, k });
+        else {
+          const known = cutTakes.get(p.cutId) ?? [];
+          if (!known.some((o) => o.from <= p.to && p.from <= o.to)) cutTakes.set(p.cutId, [...known, { from: p.from, to: p.to, take: { g, k } }]);
+        }
       }),
     ),
   );

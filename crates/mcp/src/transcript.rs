@@ -11,7 +11,7 @@ use nuzky_engine::{
     audio::prepared_peaks,
     edit::{CaptionPreset, EditCmd, SpeechCutRange, TimeRange, TransformPatch, merge_ranges, stays_in_place},
     effects::source_time,
-    model::{Asset, Clip, ClipContent, CutEdge, CutKind, MAX_CORRECTION_CHARS, SpeechCut, Track, WordCorrection},
+    model::{Asset, Clip, ClipContent, CutKind, MAX_CORRECTION_CHARS, SpeechCut, Track, WordCorrection},
     retime::Retime,
     speech::{TimelineWord, Word, is_heard, map_words},
 };
@@ -634,27 +634,31 @@ pub(crate) fn held_cuts(project: &Project, derived: &Derived) -> Vec<(CutView, V
         })
         .collect();
     held.sort_by_key(|(view, ..)| view.at_us);
-    // Cuts made one after another lie at one place. In one file the one said first starts earlier in it, or, where it
-    // was cut after the other, from the same moment that the other was cut from, and ends earlier.
+    // Cuts made one after another lie at one place. In one file the one said first starts earlier in it.
     let mut from = 0;
     while from < held.len() {
         let to = from + held[from..].iter().take_while(|(view, ..)| view.at_us == held[from].0.at_us).count();
-        let file = edges(held[from].2).map(|(before, after)| (before.asset_id.clone(), after.asset_id.clone()));
-        let one_file = held[from..to].iter().all(|(.., cut)| {
-            edges(cut).map(|(before, after)| (before.asset_id.clone(), after.asset_id.clone())) == file
-        });
-        if to - from > 1 && file.is_some() && one_file {
-            held[from..to]
-                .sort_by_key(|(.., cut)| edges(cut).map(|(before, after)| (before.source_us, after.source_us)));
+        let starts: Vec<Option<(&str, f64)>> = held[from..to].iter().map(|(.., cut)| said_from(project, cut)).collect();
+        let file = starts[0].map(|(asset, _)| asset);
+        if to - from > 1 && file.is_some() && starts.iter().all(|s| s.map(|(asset, _)| asset) == file) {
+            let moment = |cut: &SpeechCut| said_from(project, cut).map_or(0.0, |(_, at)| at);
+            held[from..to].sort_by(|a, b| moment(a.2).total_cmp(&moment(b.2)));
         }
         from = to;
     }
     held.into_iter().map(|(view, said, _)| (view, said)).collect()
 }
 
-/// What played right before and right after a cut when it was made.
-fn edges(cut: &SpeechCut) -> Option<(&CutEdge, &CutEdge)> {
-    cut.before.as_ref().zip(cut.after.as_ref())
+/// The file and the moment in it where what `cut` took starts: its first heard media piece.
+fn said_from<'a>(project: &Project, cut: &'a SpeechCut) -> Option<(&'a str, f64)> {
+    cut.tracks
+        .iter()
+        .flat_map(|taken| taken.track.clips.iter().filter(|clip| is_heard(project, &taken.track, clip)))
+        .min_by_key(|clip| clip.start_us)
+        .and_then(|clip| match &clip.content {
+            ClipContent::Media { asset_id, .. } => Retime::of(clip).map(|map| (asset_id.as_str(), map.source_at(0.0))),
+            _ => None,
+        })
 }
 
 /// What the retake analysis says each word is when deleted: an earlier attempt, a filler word, or neither.
@@ -705,11 +709,15 @@ pub fn cut_kinds(
         .collect()
 }
 
-/// Word indices also change on re-recognition, even when the timeline layout stays put.
+/// Word indices also change on re-recognition, even when the timeline layout stays put. The transcript cuts count too:
+/// the takes they hold are numbered with the live ones, and removing a file only a cut holds moves no live word.
 pub fn word_key(project: &Project, words: &[TimelineWord]) -> String {
     let mut hash = DefaultHasher::new();
     for word in words {
         (&word.asset_id, word.source_start_us, word.start_us, word.end_us, &word.text).hash(&mut hash);
+    }
+    for cut in &project.speech_cuts {
+        cut.id.hash(&mut hash);
     }
     format!("{}:{:016x}", nuzky_engine::speech::speech_layout_key(project), hash.finish())
 }

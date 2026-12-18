@@ -128,7 +128,8 @@ pub struct Attempt {
     pub fillers: usize,
     /// Words said twice in a row ("ukážu ukážu") or broken off ("nato-").
     pub stutters: usize,
-    /// Silences of MID_PAUSE_US or more between its words where no comma or dash parts them.
+    /// Silences of MID_PAUSE_US or more between its words where no comma or dash parts them; one beside a filler word goes
+    /// with it when the filler is cut, so it does not count.
     pub pauses: usize,
 }
 

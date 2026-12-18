@@ -148,6 +148,7 @@ fn parts(recording: &Recording, from: usize, to: usize) -> Vec<Part> {
 }
 
 fn groups(recording: &Recording, derived: &Derived) -> Vec<(TakeGroup, Vec<[usize; 2]>)> {
+    let on_timeline = nuzky_analysis::retakes(&derived.words, &derived.languages).groups;
     nuzky_analysis::retakes(&recording.words, &derived.languages)
         .groups
         .into_iter()
@@ -181,8 +182,32 @@ fn groups(recording: &Recording, derived: &Derived) -> Vec<(TakeGroup, Vec<[usiz
                 .iter()
                 .position(|t| !cut(t))
                 .filter(|&k| takes.iter().enumerate().all(|(j, t)| j == k || !live(t)));
+            // While two takes or more are on the timeline, Remove retakes and pauses chooses from them alone, as the
+            // words there read; the best take is the one it keeps.
+            let live_spans: Vec<Option<[usize; 2]>> = takes
+                .iter()
+                .map(|t| {
+                    let live = t.parts.iter().filter_map(|p| match p {
+                        Part::Live { from, to } => Some([*from, *to]),
+                        Part::Cut { .. } => None,
+                    });
+                    live.reduce(|a, b| [a[0].min(b[0]), a[1].max(b[1])])
+                })
+                .collect();
+            let count = live_spans.iter().flatten().count();
+            let (mut best, mut why) = (group.keep, group.why);
+            if count >= 2
+                && let Some(live) = on_timeline.iter().find(|g| {
+                    g.sentences.len() == count && g.sentences.iter().all(|a| live_spans.contains(&Some([a.from, a.to])))
+                })
+                && let Some(k) = live_spans
+                    .iter()
+                    .position(|w| *w == Some([live.sentences[live.keep].from, live.sentences[live.keep].to]))
+            {
+                (best, why) = (k, live.why.clone());
+            }
             let spans = group.sentences.iter().map(|a| [a.from, a.to]).collect();
-            (TakeGroup { takes, best: group.keep, why: group.why, kept }, spans)
+            (TakeGroup { takes, best, why, kept }, spans)
         })
         .collect()
 }
@@ -220,15 +245,17 @@ pub fn choose(
     let (chosen, spans) = found.get(group).context("INVALID_TAKE: no such group of takes")?;
     let &[from, to] = spans.get(take).context("INVALID_TAKE: no such take")?;
     let restore: Vec<usize> = {
-        let mut cuts: Vec<usize> = before.origins[from..=to]
+        let holding: Vec<usize> = before.origins[from..=to]
             .iter()
             .filter_map(|o| match o {
                 Origin::Cut(c, _) => Some(*c),
                 Origin::Live(_) => None,
             })
             .collect();
-        cuts.dedup();
-        cuts
+        // Cuts lying at one place were made one after another, and one made later can name the other's edge; they come
+        // back together, so each finds its place, and what is not the chosen take goes again below.
+        let places: Vec<i64> = holding.iter().map(|&c| before.cuts[c].at_us).collect();
+        (0..before.cuts.len()).filter(|&c| holding.contains(&c) || places.contains(&before.cuts[c].at_us)).collect()
     };
     ensure!(chosen.kept != Some(take), "TAKE_KEPT: this take is the one that stays already");
     let mut restored = project.clone();
@@ -351,6 +378,11 @@ mod tests {
     /// A talk said as "Kamera musí stát." "Kamera musí stát pevně na stativu." "Celé to zabere deset minut.": words of
     /// 0.3 s, 0.1 s apart, sentences 0.9 s apart.
     fn talk() -> (Project, HashMap<String, Vec<Word>>) {
+        said(&["Kamera musí stát.", "Kamera musí stát pevně na stativu.", "Celé to zabere deset minut."])
+    }
+
+    /// `sentences` said one after another, as `talk` says them.
+    fn said(sentences: &[&str]) -> (Project, HashMap<String, Vec<Word>>) {
         let mut project = Project::new("takes");
         let asset = Asset {
             id: "talk".into(),
@@ -371,8 +403,7 @@ mod tests {
         project.apply(EditCmd::AddClip { asset_id: "talk".into(), start_us: None, track_id: None }).unwrap();
         let mut words = Vec::new();
         let mut t = 500_000;
-        for sentence in ["Kamera musí stát.", "Kamera musí stát pevně na stativu.", "Celé to zabere deset minut."]
-        {
+        for sentence in sentences {
             for text in sentence.split(' ') {
                 words.push(Word { start_us: t, end_us: t + 300_000, text: text.into(), probability: 0.9 });
                 t += 400_000;
@@ -391,6 +422,62 @@ mod tests {
     }
 
     const NOWHERE: &str = "/nonexistent-takes-cache";
+
+    /// Deletes the words `from..=to` as Delete in the Transcript panel does.
+    fn delete(project: &mut Project, sources: &HashMap<String, Vec<Word>>, from: usize, to: usize) {
+        let derived = derive(project, sources);
+        let tightness = transcript::cut_level(3).unwrap();
+        let ranges = transcript::tight_ranges(project, &derived, Some(&[[from, to]]), tightness, false, &[]).unwrap();
+        let plan =
+            transcript::plan_speech_cut(project, &derived, transcript::cut_kinds(&derived, ranges, &[], &[])).unwrap();
+        project.apply(plan.edit).unwrap();
+    }
+
+    fn apply(project: &Project, edits: Vec<EditCmd>) -> Project {
+        let mut done = project.clone();
+        for edit in edits {
+            done.apply(edit).unwrap();
+        }
+        done
+    }
+
+    /// Two takes deleted one after the other at the start lie at one place: they read in the order they were said, and
+    /// the later one can be kept, which brings both back and cuts the first again.
+    #[test]
+    fn takes_deleted_one_after_another_at_one_place_read_in_order_and_come_back() {
+        let (mut project, sources) = talk();
+        delete(&mut project, &sources, 3, 8);
+        delete(&mut project, &sources, 0, 2);
+        let derived = derive(&project, &sources);
+        assert_eq!(texts(&derived), "Celé to zabere deset minut.");
+        let views = transcript::cut_views(&project, &derived);
+        assert_eq!(views.iter().map(|v| v.words.len()).collect::<Vec<_>>(), [3, 6], "{views:#?}");
+        let found = takes(&project, &derived);
+        assert_eq!((found.len(), found[0].kept), (1, None), "{found:#?}");
+        let tightness = transcript::cut_level(3).unwrap();
+        let choice = choose(&project, &derived, Path::new(NOWHERE), 0, 1, tightness, true).unwrap();
+        let whole = apply(&project, choice.edits);
+        let derived = derive(&whole, &sources);
+        assert_eq!(texts(&derived), "Kamera musí stát pevně na stativu. Celé to zabere deset minut.");
+        let found = takes(&whole, &derived);
+        assert_eq!(found[0].kept, Some(1), "{found:#?}");
+    }
+
+    /// While both takes are on the timeline, the best one is the one Remove retakes and pauses keeps there: a filler
+    /// word deleted by hand no longer counts against its take.
+    #[test]
+    fn the_best_take_follows_the_timeline_while_both_takes_are_on_it() {
+        let (mut project, sources) = said(&["Kamera musí stát pevně.", "Kamera musí, ehm, stát pevně.", "Konec."]);
+        let found = takes(&project, &derive(&project, &sources));
+        assert_eq!((found[0].best, found[0].why.as_str()), (0, "no filler words or stutters"), "{found:#?}");
+        delete(&mut project, &sources, 6, 6);
+        let derived = derive(&project, &sources);
+        assert_eq!(texts(&derived), "Kamera musí stát pevně. Kamera musí, stát pevně. Konec.");
+        let found = takes(&project, &derived);
+        let live = nuzky_analysis::retakes(&derived.words, &derived.languages);
+        assert_eq!(found[0].best, live.groups[0].keep, "{found:#?}");
+        assert_eq!((found[0].best, found[0].why.as_str()), (1, "latest of equal takes"));
+    }
 
     /// Both takes show, the cut one too; choosing the take cut short cuts the whole one, choosing the whole one again
     /// brings it back and cuts the short one, each as one edit, and the take that stays cannot be chosen again.
