@@ -311,7 +311,7 @@ mod tests {
     }
 
     #[test]
-    fn locked_tracks_save_in_format_4_and_a_file_without_the_lock_opens_unlocked() {
+    fn locked_tracks_save_in_format_5_and_a_file_without_the_lock_opens_unlocked() {
         let mut project = read(OLD.as_bytes()).unwrap().project;
         assert!(project.tracks.iter().all(|t| !t.locked));
         let lock = |on: bool| crate::edit::EditCmd::UpdateTrack {
@@ -323,7 +323,7 @@ mod tests {
         };
         project.apply(lock(true)).unwrap();
         let saved = serde_json::to_value(Saved::new(&project)).unwrap();
-        assert_eq!((saved["version"].clone(), saved["tracks"][1]["locked"].clone()), (4.into(), true.into()));
+        assert_eq!((saved["version"].clone(), saved["tracks"][1]["locked"].clone()), (5.into(), true.into()));
         let opened = read(&serde_json::to_vec(&saved).unwrap()).unwrap();
         assert!(opened.project.tracks[1].locked && !opened.migrated() && !opened.newer());
         project.apply(lock(false)).unwrap();
