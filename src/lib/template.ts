@@ -19,10 +19,10 @@ type TemplateState = {
   source: { path: string | null; link: string | null; name: string } | null;
   jobId: string | null;
   view: TemplateView | null;
-  /** Titles of the rules the user turned off; null until they turn one on or off, so each panel starts from its own. */
-  leaveOut: string[] | null;
-  /** The style as adding would make it, while its preview shows. */
-  preview: TemplatePreview | null;
+  /** Titles of the rules turned off in each panel; null until the user turns one on or off there. */
+  leaveOut: Record<TemplateMode, string[] | null>;
+  /** The style as adding would make it, with the measuring, the panel and the rules left out it was made from. */
+  preview: (TemplatePreview & { jobId: string; mode: TemplateMode; leaveOut: string[] }) | null;
   /** Why measuring failed or could not start, as the backend said it. */
   error: string | null;
   /** A link waiting for the user to agree to the rights, as Video from YouTube asks once. */
@@ -40,7 +40,7 @@ export const useTemplate = create<TemplateState>(() => ({
   source: null,
   jobId: null,
   view: null,
-  leaveOut: null,
+  leaveOut: { project: null, style: null },
   preview: null,
   error: null,
   rights: null,
@@ -66,7 +66,7 @@ export async function measure(source: { path: string } | { link: string }, mode:
   try {
     if (link && !(await api.soundSettings()).youtubeRights) return useTemplate.setState({ rights: link });
     const jobId = await api.startTemplateLearning(path, link);
-    useTemplate.setState({ jobId, view: null, leaveOut: null, added: null, source: named });
+    useTemplate.setState({ jobId, view: null, leaveOut: { project: null, style: null }, added: null, source: named });
   } catch (e) {
     useTemplate.setState({ error: errorText(e), source: named });
   }
@@ -98,21 +98,25 @@ export async function installYtdlp() {
 }
 
 export function chooseAnother() {
-  useTemplate.setState({ jobId: null, view: null, source: null, error: null, preview: null, leaveOut: null, added: null });
+  useTemplate.setState({ jobId: null, view: null, source: null, error: null, preview: null, leaveOut: { project: null, style: null }, added: null });
 }
 
 /** One video's length is no rule for every video, so on Your style it starts turned off. */
 const FIRST_LEFT_OUT: Record<TemplateMode, string[]> = { project: [], style: ["Format and length"] };
 
-/** The rules turned off in the panel opened in `mode`: the user's choice, else where that panel starts. */
+/** The rules turned off in the panel opened in `mode`: the user's choice there, else where that panel starts. */
 export function leftOut(state: Pick<TemplateState, "leaveOut" | "view">, mode: TemplateMode): string[] {
-  return state.leaveOut ?? FIRST_LEFT_OUT[mode].filter((title) => state.view?.rules.some((r) => r.title === title));
+  return state.leaveOut[mode] ?? FIRST_LEFT_OUT[mode].filter((title) => state.view?.rules.some((r) => r.title === title));
 }
 
 export function toggleRule(title: string, on: boolean, mode: TemplateMode) {
   useTemplate.setState((s) => {
     const off = leftOut(s, mode);
-    return { leaveOut: on ? off.filter((t) => t !== title) : [...off, title], preview: null, added: null };
+    return {
+      leaveOut: { ...s.leaveOut, [mode]: on ? off.filter((t) => t !== title) : [...off, title] },
+      preview: s.preview?.mode === mode ? null : s.preview,
+      added: null,
+    };
   });
 }
 
@@ -163,7 +167,8 @@ export async function previewStyle(mode: TemplateMode) {
   if (!jobId) return;
   useTemplate.setState({ busy: true });
   try {
-    useTemplate.setState({ preview: await api.templatePreview(jobId, leaveOut) });
+    const preview = await api.templatePreview(jobId, leaveOut);
+    useTemplate.setState({ preview: { ...preview, jobId, mode, leaveOut } });
   } catch (e) {
     toast({ kind: "error", text: plainError(errorText(e)) });
   } finally {
@@ -171,16 +176,16 @@ export async function previewStyle(mode: TemplateMode) {
   }
 }
 
-/** Adds the rules left on to the style, only over the style the preview showed; true when it did. */
-export async function addToStyle(mode: TemplateMode): Promise<boolean> {
-  const { jobId, preview, view } = useTemplate.getState();
-  const leaveOut = leftOut(useTemplate.getState(), mode);
-  if (!jobId || !preview || !view) return false;
+/** Adds the rules the preview showed to the style, only over the style it showed; true when it did. */
+export async function addToStyle(): Promise<boolean> {
+  const { preview, view } = useTemplate.getState();
+  if (!preview || !view) return false;
+  const { jobId, mode, leaveOut } = preview;
   useTemplate.setState({ busy: true });
   try {
     const style = await api.templateAddToStyle(jobId, leaveOut, preview.version);
     useStyle.setState({ view: style, error: null });
-    useTemplate.setState({ preview: null, added: style.version, leaveOut });
+    useTemplate.setState((s) => ({ preview: null, added: style.version, leaveOut: { ...s.leaveOut, [mode]: leaveOut } }));
     toast({
       kind: "success",
       text: `Added what ${view.name} teaches to your style`,
@@ -213,7 +218,7 @@ export function listenTemplate() {
       if (job.status === "done") {
         const view = await api.templateView(job.id);
         if (useTemplate.getState().jobId !== job.id) return;
-        useTemplate.setState({ view, leaveOut: null, added: null, error: view ? null : "NOT_MEASURED: measure the video again" });
+        useTemplate.setState({ view, leaveOut: { project: null, style: null }, preview: null, added: null, error: view ? null : "NOT_MEASURED: measure the video again" });
         if (!shown && view) toast({ kind: "success", text: `Measured ${view.name}`, action: { label: "Review", run: reopen } });
       } else if (job.status === "failed") {
         useTemplate.setState({ error: job.message ?? "Measuring failed." });

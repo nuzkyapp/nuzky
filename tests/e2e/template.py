@@ -15,7 +15,7 @@ LEARN = '[role=dialog][aria-labelledby=learn-title]'
 PAGE = 'main[aria-label="Your style"]'
 AI = 'aside[aria-label=AI]'
 STATE = """const t = window.__nuzky.template.getState(); const j = t.jobId && window.__nuzky.store.getState().jobs[t.jobId];
-return {view: t.view, leaveOut: t.leaveOut, error: t.error, preview: t.preview, open: t.open, job: j && {status: j.status, phase: j.phase}};"""
+return {view: t.view, leaveOut: t.leaveOut.project, error: t.error, preview: t.preview, open: t.open, job: j && {status: j.status, phase: j.phase}};"""
 PROJECT = "return window.__nuzky.store.getState().snap.project.template ?? null"
 TEXT = "return document.querySelector(arguments[0])?.innerText ?? ''"
 TOASTS = "return window.__nuzky.store.getState().toasts.map((t) => ({text: t.text, action: t.action?.label ?? null}))"

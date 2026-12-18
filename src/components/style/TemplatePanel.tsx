@@ -154,7 +154,9 @@ function Measured({ mode }: { mode: TemplateMode }) {
   const leaveOut = useTemplate(useShallow((s) => leftOut(s, mode)));
   const busy = useTemplate((s) => s.busy);
   // Said only while the style is still the version adding made: Undo or any later change takes it back.
-  const added = useTemplate((s) => s.added) === useStyle((s) => s.view?.version ?? null);
+  const addedAt = useTemplate((s) => s.added);
+  const styleVersion = useStyle((s) => s.view?.version ?? null);
+  const added = addedAt !== null && addedAt === styleVersion;
   const current = useEditor((s) => s.snap?.project.template?.name ?? null);
   const kept = view.rules.filter((r) => !leaveOut.includes(r.title)).length;
   const none = kept === 0 ? "Turn on at least one thing" : undefined;
@@ -221,12 +223,11 @@ function Measured({ mode }: { mode: TemplateMode }) {
 }
 
 /** The style as adding would make it, and what changes, before it is added. */
-function Preview({ mode }: { mode: TemplateMode }) {
+function Preview() {
   const preview = useTemplate((s) => s.preview)!;
   const view = useTemplate((s) => s.view)!;
-  const leaveOut = useTemplate(useShallow((s) => leftOut(s, mode)));
   const busy = useTemplate((s) => s.busy);
-  const kept = view.rules.map((r) => r.title).filter((t) => !leaveOut.includes(t));
+  const kept = view.rules.map((r) => r.title).filter((t) => !preview.leaveOut.includes(t));
   const named = (titles: string[]) => listed(titles.map((t) => t.toLowerCase()));
   const added = kept.filter((t) => !preview.replaces.includes(t));
   const changes = [added.length > 0 && `Adds ${named(added)}`, preview.replaces.length > 0 && `replaces your ${named(preview.replaces)}`].filter(Boolean).join("; ");
@@ -247,7 +248,7 @@ function Preview({ mode }: { mode: TemplateMode }) {
           Back
         </Button>
         <AiLock>
-          <Button pill variant="primary" data-autofocus disabled={busy} onClick={() => void addToStyle(mode)}>
+          <Button pill variant="primary" data-autofocus disabled={busy} onClick={() => void addToStyle()}>
             Add to my style
           </Button>
         </AiLock>
@@ -261,7 +262,8 @@ export function TemplatePanel({ mode }: { mode: TemplateMode }) {
   const jobId = useTemplate((s) => s.jobId);
   const running = useEditor((s) => (jobId ? s.jobs[jobId]?.status === "running" : false));
   const view = useTemplate((s) => s.view);
-  const preview = useTemplate((s) => s.preview);
+  // A preview made in the other panel is not this panel's to confirm.
+  const preview = useTemplate((s) => (s.preview?.mode === mode ? s.preview : null));
   const error = useTemplate((s) => s.error);
   const panel = useRef<HTMLDivElement>(null);
   const step = running && jobId ? "measuring" : preview && view ? "preview" : view && !error ? "measured" : "choose";
@@ -271,7 +273,7 @@ export function TemplatePanel({ mode }: { mode: TemplateMode }) {
   }, [step]);
   return (
     <div ref={panel} className="flex min-h-0 flex-1 flex-col">
-      {step === "measuring" && jobId ? <Measuring jobId={jobId} /> : step === "preview" ? <Preview mode={mode} /> : step === "measured" ? <Measured mode={mode} /> : <Choose mode={mode} />}
+      {step === "measuring" && jobId ? <Measuring jobId={jobId} /> : step === "preview" ? <Preview /> : step === "measured" ? <Measured mode={mode} /> : <Choose mode={mode} />}
     </div>
   );
 }
