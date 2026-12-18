@@ -132,6 +132,29 @@ impl Project {
         CutTrack { track: taken, index: ti, joins, lead_us }
     }
 
+    /// Splits a clip at `at_us` as `split_one` does, keeping both pieces, and hands the kept cuts right after the clip,
+    /// whose moment before them it ends playing, to its second piece, which plays that end now. Returns its index.
+    pub(super) fn split_keeping_cuts(&mut self, ti: usize, ci: usize, at_us: i64) -> usize {
+        let parents = self.lineage(None);
+        let id = self.tracks[ti].clips[ci].id.clone();
+        let held: Vec<usize> = (0..self.speech_cuts.len())
+            .filter(|&i| {
+                self.speech_cuts[i].before.as_ref().is_some_and(|edge| {
+                    edge.clip_id.as_deref().is_some_and(|named| descends(&parents, &id, named))
+                        && self.moments(edge, true).iter().any(|(_, clip)| *clip == id)
+                })
+            })
+            .collect();
+        let second = self.split_one(ti, ci, at_us);
+        let piece = self.tracks[ti].clips[second].id.clone();
+        for i in held {
+            if let Some(edge) = &mut self.speech_cuts[i].before {
+                edge.clip_id = Some(piece.clone());
+            }
+        }
+        second
+    }
+
     /// Where each kept cut lies on the timeline now (`locate_speech_cut`), in their order.
     pub fn speech_cut_places(&self) -> Vec<Option<i64>> {
         let parents = self.lineage(None);
@@ -907,6 +930,28 @@ mod tests {
         p.apply(EditCmd::DeleteClips { clip_ids: first }).unwrap();
         let places: Vec<_> = p.speech_cuts.iter().map(|c| p.locate_speech_cut(c)).collect();
         assert_eq!(places, [None, Some(1_000_000)]);
+    }
+
+    /// Pauses sped up split the clips a kept cut lies after, also one a later cut split before, and the cut still comes
+    /// back where the clip's end plays now.
+    #[test]
+    fn a_cut_comes_back_after_pauses_before_it_were_sped_up() {
+        let (mut p, music) = talk();
+        let end = cut(&mut p, &music, 9000, 10000, CutKind::Retake);
+        cut(&mut p, &music, 4000, 5000, CutKind::Filler);
+        let speed = |p: &mut Project, from_ms: i64, to_ms: i64| {
+            let ranges = vec![TimeRange { start_us: from_ms * 1000, end_us: to_ms * 1000 }];
+            p.apply(EditCmd::SpeedUpRanges { ranges, speed: 4.0, keep_track_ids: Some(vec![music.clone()]) }).unwrap();
+        };
+        speed(&mut p, 6000, 7000);
+        speed(&mut p, 1000, 1500);
+        let at = p.tracks[0].clips.last().unwrap().end_us();
+        assert_eq!(
+            p.speech_cuts.iter().map(|c| p.locate_speech_cut(c)).collect::<Vec<_>>(),
+            [Some(at), Some(3_625_000)]
+        );
+        restore(&mut p, &[&end]).unwrap();
+        assert_eq!(p.tracks[0].clips.last().unwrap().end_us(), at + 1_000_000);
     }
 
     /// A cut whose surroundings went cannot come back and changes nothing; removing its media forgets it.

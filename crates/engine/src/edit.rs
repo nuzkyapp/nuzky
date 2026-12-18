@@ -595,6 +595,19 @@ pub enum EditCmd {
     RestoreSpeechCuts {
         ids: Vec<String>,
     },
+    /// Plays the timeline ranges `speed` times faster, more than 1 and up to 10, on every track except
+    /// `keep_track_ids` (by default the tracks kept in place), as a pause sped up instead of cut: video and sound are
+    /// split at the range edges and play faster there, the sound keeping its pitch, while text, pictures, keyframes and
+    /// graphics over a range get shorter by as much; what follows moves earlier by the time saved, so video, overlays,
+    /// audio and captions stay in sync. No clip plays faster than 10x, so a range over a clip already fast is sped up
+    /// less, and a range never gets shorter than a frame. Ranges must not overlap.
+    #[cfg_attr(feature = "ts", ts(optional_fields = nullable))]
+    SpeedUpRanges {
+        ranges: Vec<TimeRange>,
+        speed: f32,
+        #[serde(default)]
+        keep_track_ids: Option<Vec<String>>,
+    },
     RenameProject {
         name: String,
     },
@@ -1599,6 +1612,10 @@ impl Project {
             | EditCmd::RippleDeleteRanges { .. }
             | EditCmd::CutSpeech { .. } => self.apply_captions(cmd, &mut out)?,
             EditCmd::RestoreSpeechCuts { ids } => self.restore_speech_cuts(&ids, &mut out)?,
+            EditCmd::SpeedUpRanges { ranges, speed, keep_track_ids } => {
+                let kept = self.kept_tracks(keep_track_ids.as_deref())?;
+                self.speed_up_ranges(ranges, speed, &kept)?
+            }
             EditCmd::PasteClips { clips, at_us } => self.paste_clips(clips, at_us, &mut out)?,
             EditCmd::SplitScreen { clip_ids, layout } => self.split_screen(&clip_ids, layout)?,
             EditCmd::SetLayout { width, height, clip_ids, layout } => {
@@ -3028,6 +3045,130 @@ impl Project {
             }
         }
         Ok(())
+    }
+
+    /// Plays each range `speed` times faster on the tracks not `kept` (`EditCmd::SpeedUpRanges`).
+    fn speed_up_ranges(&mut self, mut ranges: Vec<TimeRange>, speed: f32, kept: &[bool]) -> Result<()> {
+        ensure!(!ranges.is_empty(), "Give at least one range to speed up");
+        ensure!(
+            speed.is_finite() && speed > 1.0 && speed <= MAX_SPEED,
+            "Speed up to more than 1x and at most {MAX_SPEED}x"
+        );
+        for r in &ranges {
+            ensure!(
+                r.start_us >= 0 && r.end_us > r.start_us,
+                "A range must start at 0 or later and end after it starts"
+            );
+        }
+        ranges.sort_by_key(|r| r.start_us);
+        ensure!(
+            ranges.windows(2).all(|pair| pair[0].end_us <= pair[1].start_us),
+            "Ranges to speed up must not overlap"
+        );
+        let min = min_duration(self);
+        // Later ranges first, so earlier coordinates stay valid.
+        for range in ranges.into_iter().rev() {
+            self.speed_up_range(range, f64::from(speed), kept, min);
+        }
+        Ok(())
+    }
+
+    fn speed_up_range(&mut self, range: TimeRange, speed: f64, kept: &[bool], min: i64) {
+        let (a, b) = (range.start_us, range.end_us);
+        let tracks: Vec<usize> = (0..self.tracks.len()).filter(|&ti| !kept[ti]).collect();
+        let fastest = tracks
+            .iter()
+            .flat_map(|&ti| &self.tracks[ti].clips)
+            .filter(|c| c.start_us < b && a < c.end_us() && self.source_limit(c).is_some())
+            .filter_map(|c| match &c.content {
+                ClipContent::Media { speed, ramp, .. } => Some(ramp.iter().map(|p| p.speed).fold(*speed, f32::max)),
+                _ => None,
+            })
+            .fold(1.0_f32, f32::max);
+        let speed = speed.min(f64::from(MAX_SPEED / fastest));
+        let length = b - a;
+        // A range keeps at least a frame, playing only as fast as fills it, so it never plays more of a file than it had.
+        let sped = (length as f64 / speed).round() as i64;
+        let (sped, speed) = if sped < min { (min, length as f64 / min as f64) } else { (sped, speed) };
+        if sped >= length {
+            return;
+        }
+        for &ti in &tracks {
+            for at in [b, a] {
+                let crosses = |p: &Project, c: &Clip| c.start_us < at && at < c.end_us() && p.source_limit(c).is_some();
+                if let Some(ci) = self.tracks[ti].clips.iter().position(|c| crosses(self, c)) {
+                    self.split_keeping_cuts(ti, ci, at);
+                }
+            }
+        }
+        let saved = length - sped;
+        let at = |t: i64| match t {
+            _ if t <= a => t,
+            _ if t >= b => t - saved,
+            _ => a + ((t - a) as f64 * sped as f64 / length as f64).round() as i64,
+        };
+        for thumbnail in &mut self.thumbnails {
+            thumbnail.time_us = at(thumbnail.time_us);
+        }
+        for &ti in &tracks {
+            for ci in 0..self.tracks[ti].clips.len() {
+                let timed = self.source_limit(&self.tracks[ti].clips[ci]).is_some();
+                let clip = &mut self.tracks[ti].clips[ci];
+                if clip.end_us() <= a {
+                    continue;
+                }
+                if clip.start_us >= b {
+                    clip.start_us -= saved;
+                    continue;
+                }
+                let (was_at, was_length) = (clip.start_us, clip.duration_us);
+                let from = at(was_at);
+                let duration = (at(clip.end_us()) - from).max(1);
+                for k in &mut clip.keyframes {
+                    k.t_us = at(was_at + k.t_us) - from;
+                }
+                clip.keyframes.dedup_by_key(|k| k.t_us);
+                match &mut clip.content {
+                    ClipContent::Text { words, .. } => {
+                        for w in words {
+                            (w.start_us, w.end_us) = (at(was_at + w.start_us) - from, at(was_at + w.end_us) - from);
+                        }
+                    }
+                    // Split at the range edges, a timed clip here lies inside the range and keeps its part of the file
+                    // to within the microseconds its length rounds to.
+                    ClipContent::Media { speed: sp, ramp: rp, keep_pitch: kp, .. } if timed => {
+                        if *sp == 1.0 && rp.is_empty() {
+                            *kp = true;
+                        }
+                        if rp.is_empty() {
+                            *sp = ((*sp as f64 * speed) as f32).min(MAX_SPEED);
+                        } else {
+                            let (scaled, mean) = crate::retime::scaled_ramp(rp, speed as f32);
+                            (*rp, *sp) = (scaled, mean);
+                        }
+                    }
+                    // Over the whole range, the scene loses the time saved as a cut would take it at the range's end,
+                    // so what it shows after the range stays over its picture.
+                    ClipContent::Graphic { scene, cues, scene_us, offset_us, .. }
+                        if was_at <= a && b <= was_at + was_length =>
+                    {
+                        crate::graphics::shift_scene(scene, cues, *offset_us + b - saved - was_at, -saved);
+                        *scene_us -= saved;
+                    }
+                    ClipContent::Graphic { scene_us, offset_us, .. } => {
+                        crate::graphics::retime_edges(
+                            scene_us,
+                            offset_us,
+                            (was_at, was_at + was_length),
+                            (from, from + duration),
+                        );
+                    }
+                    ClipContent::Media { .. } | ClipContent::Adjustment { .. } | ClipContent::Shape { .. } => {}
+                }
+                clip.start_us = from;
+                clip.duration_us = duration;
+            }
+        }
     }
 
     /// Two keyframes on each clip the motion reaches, at the ends of the range.
@@ -6551,6 +6692,88 @@ mod tests {
         .unwrap();
         let title = &p.tracks.iter().find(|t| t.id == titles).unwrap().clips[0].content;
         assert!(matches!(title, ClipContent::Text { text, .. } if text == "Title"));
+    }
+
+    /// A range sped up plays its video and sound faster, keeping the pitch, and every other track over it gets shorter
+    /// by as much: captions keep their words over the picture, music kept in place stays, and what follows moves.
+    #[test]
+    fn speeding_up_a_range_keeps_every_track_in_sync() {
+        let mut p = Project::new("t");
+        p.apply(EditCmd::AddAssets {
+            assets: vec![asset("v", AssetKind::Video, 10), asset("song", AssetKind::Audio, 20)],
+        })
+        .unwrap();
+        p.apply(EditCmd::AddClip { asset_id: "v".into(), start_us: None, track_id: None }).unwrap();
+        p.apply(EditCmd::AddClip { asset_id: "song".into(), start_us: Some(0), track_id: None }).unwrap();
+        let word = |text: &str, start_us: i64| CaptionWord {
+            text: text.into(),
+            start_us,
+            end_us: start_us + 400_000,
+            key: false,
+            marked: None,
+        };
+        let style: TextStyle =
+            serde_json::from_value(serde_json::json!({"fontSize": 60.0, "color": "#ffffff"})).unwrap();
+        p.apply(EditCmd::AddCaptions {
+            segments: vec![CaptionSegment {
+                start_us: 1_000_000,
+                end_us: 5_000_000,
+                text: "ahoj svete".into(),
+                words: vec![word("ahoj", 1_000_000), word("svete", 4_500_000)],
+            }],
+            style,
+            anim_in: None,
+            anim_out: None,
+            transform: None,
+            translation: None,
+        })
+        .unwrap();
+        let music = p.tracks.iter().find(|t| t.kind == TrackKind::Audio).unwrap().clone();
+        let range = TimeRange { start_us: 2_000_000, end_us: 4_000_000 };
+        p.apply(EditCmd::SpeedUpRanges { ranges: vec![range], speed: 4.0, keep_track_ids: None }).unwrap();
+        let main: Vec<_> = p.tracks[0]
+            .clips
+            .iter()
+            .map(|c| match &c.content {
+                ClipContent::Media { source_in_us, speed, keep_pitch, .. } => {
+                    (c.start_us, c.end_us(), *source_in_us, *speed, *keep_pitch)
+                }
+                _ => unreachable!(),
+            })
+            .collect();
+        assert_eq!(
+            main,
+            [
+                (0, 2_000_000, 0, 1.0, false),
+                (2_000_000, 2_500_000, 2_000_000, 4.0, true),
+                (2_500_000, 8_500_000, 4_000_000, 1.0, false)
+            ]
+        );
+        assert_eq!(p.tracks.iter().find(|t| t.id == music.id).unwrap(), &music);
+        let caption = &p.tracks.iter().find(|t| t.is_captions()).unwrap().clips[0];
+        let ClipContent::Text { words, .. } = &caption.content else { unreachable!() };
+        assert_eq!((caption.start_us, caption.end_us()), (1_000_000, 3_500_000));
+        assert_eq!(words.iter().map(|w| caption.start_us + w.start_us).collect::<Vec<_>>(), [1_000_000, 3_000_000]);
+        // A clip already playing fast is sped up no further than 10x: the range over it gets 2x faster.
+        let fast = p.tracks[0].clips[1].id.clone();
+        p.apply(serde_json::from_value(serde_json::json!({"type": "updateClip", "clipId": fast, "speed": 5})).unwrap())
+            .unwrap();
+        let before = p.duration_us();
+        let piece = p.tracks[0].clips[1].clone();
+        let range = TimeRange { start_us: piece.start_us, end_us: piece.end_us() };
+        p.apply(EditCmd::SpeedUpRanges { ranges: vec![range], speed: 8.0, keep_track_ids: None }).unwrap();
+        assert!(matches!(p.tracks[0].clips[1].content, ClipContent::Media { speed, .. } if speed == 10.0));
+        assert_eq!(before - p.duration_us(), piece.duration_us / 2);
+        // A range shorter than a frame at that speed keeps a frame and plays only as much of its file as it had.
+        let short = TimeRange { start_us: 1_000_000, end_us: 1_050_000 };
+        p.apply(EditCmd::SpeedUpRanges { ranges: vec![short], speed: 6.0, keep_track_ids: None }).unwrap();
+        let fast = &p.tracks[0].clips[1];
+        let ClipContent::Media { speed, .. } = fast.content else { unreachable!() };
+        assert_eq!(fast.duration_us, p.frame_duration_us().ceil() as i64);
+        assert!((fast.duration_us as f64 * f64::from(speed) - 50_000.0).abs() < 1.0, "{speed}");
+        for speed in [1.0, 0.5, 11.0, f32::NAN] {
+            assert!(p.apply(EditCmd::SpeedUpRanges { ranges: vec![range], speed, keep_track_ids: None }).is_err());
+        }
     }
 
     #[test]

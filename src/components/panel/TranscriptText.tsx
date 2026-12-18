@@ -1,5 +1,5 @@
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent } from "react";
-import { RotateCcw, Trash2, ZoomIn } from "lucide-react";
+import { Gauge, RotateCcw, Trash2, ZoomIn } from "lucide-react";
 import { keyAsText, keyLine, markKeyWords, onKey, type CaptionWordRef } from "../../lib/keywords";
 import { followPointer } from "../../lib/drag";
 import { MAX_WORD_CHARS, cutCount, cutLabel, paragraphs, restoreCuts, sentenceAt, tokenAt, tokenCounts, useWordPick, type Token } from "../../lib/speech";
@@ -99,6 +99,9 @@ function keyLook(key: string, selected: boolean, playing: boolean): CSSPropertie
   return keyAsText(key) ? { color: key } : { textDecorationLine: "underline", textDecorationColor: keyLine(key), textDecorationThickness: 2, textUnderlineOffset: 4 };
 }
 
+/** "4x", or "2.5x" for a pause sped up across two takes. */
+const speedText = (speed: number) => `${Number(speed.toFixed(1))}x`;
+
 /** Words, and cut passages of words, break lines between them; a chip never starts a line on its own. */
 const wraps = (t: Token) => t.kind === "word" || (t.kind === "cut" && t.cut.words.length > 0);
 
@@ -190,6 +193,20 @@ const Paragraph = memo(function Paragraph({
             className={`cursor-text ${selected ? `${i === lo ? "rounded-l-sm" : ""} ${i === hi ? "rounded-r-sm" : ""}` : "rounded-sm hover:bg-raised"} ${mark ? MARK : t.original ? "underline decoration-muted decoration-dotted underline-offset-3" : ""} ${look}`}
           >
             {t.text}
+          </span>
+        ) : t.kind === "sped" ? (
+          <span
+            id={optionId(i)}
+            data-t={i}
+            role="option"
+            aria-selected={selected}
+            aria-label={`Pause sped up ${speedText(t.speed)}, ${formatDuration(t.wasUs)}`}
+            title={`Pause sped up ${speedText(t.speed)}: ${formatDuration(t.wasUs)} now plays in ${formatDuration(t.endUs - t.startUs)}. Delete cuts it.`}
+            className={`tabular cursor-pointer whitespace-nowrap rounded px-1 py-px text-[11px] ${selected ? look : `bg-raised hover:bg-line ${playing ? "text-accent" : "text-muted"}`}`}
+          >
+            {/* Inline, so the chip stays on the line of the word before it as a pause's does. */}
+            <Gauge size={11} aria-hidden className="mr-0.5 inline align-[-1px]" />
+            {speedText(t.speed)}
           </span>
         ) : t.kind === "pause" ? (
           <span

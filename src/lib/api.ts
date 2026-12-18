@@ -292,8 +292,11 @@ export const api = {
   deleteName: (name: string) => invoke<string[]>("delete_name", { name }),
   /** Recognises the heard media without a transcript, or all of it with `refresh`. */
   startTranscript: (model: string, language: string, refresh: boolean, epoch: Epoch) => invoke<string>("start_transcript", { model, language, refresh, expectedEpoch: epoch }),
-  /** The timeline's speech, its pauses and what Remove retakes and pauses cuts at the slider's step `level`. */
-  transcriptView: (level: number) => invoke<TranscriptView>("transcript_view", { level }),
+  /**
+   * The timeline's speech, its pauses and what Remove retakes and pauses cuts at the slider's step `level`, with pauses
+   * `speed` times faster instead of cut unless it is null.
+   */
+  transcriptView: (level: number, speed: number | null = null) => invoke<TranscriptView>("transcript_view", { level, speed }),
   /** The slider's step from Natural (1) to Aggressive (5) and where it comes from. */
   cutLevel: () => invoke<CutLevel>("cut_level"),
   /** Keeps the slider's step for every project. */
@@ -310,11 +313,17 @@ export const api = {
   /** Inclusive word index ranges and the hesitations after these words, as one undo step. */
   cutWords: (key: string, ranges: [number, number][], hesitations: number[], level: number, epoch: Epoch) =>
     invoke<TranscriptCut>("cut_words", { key, delete: ranges, hesitations, level, expectedEpoch: epoch }),
-  /** The view's pauses at the slider's step `level`, by index, or all of them, and the hesitations after these words. */
-  removePauses: (key: string, level: number, only: number[] | null, hesitations: number[], epoch: Epoch) =>
-    invoke<TranscriptCut>("remove_pauses", { key, level, only, hesitations, expectedEpoch: epoch }),
-  /** What the retake analysis suggests deleting, every hesitation and every pause the slider's step `level` shortens, as one undo step. */
-  removeRetakes: (key: string, level: number, epoch: Epoch) => invoke<TranscriptCut>("remove_retakes", { key, level, expectedEpoch: epoch }),
+  /**
+   * The view's pauses at the slider's step `level`, by index, or all of them, and the hesitations after these words and
+   * the view's pauses sped up `sped`, by index; with `speed` the pauses play that many times faster instead.
+   */
+  removePauses: (key: string, level: number, only: number[] | null, hesitations: number[], sped: number[], speed: number | null, epoch: Epoch) =>
+    invoke<TranscriptCut>("remove_pauses", { key, level, only, hesitations, sped, speed, expectedEpoch: epoch }),
+  /**
+   * What the retake analysis suggests deleting, every hesitation and every pause the slider's step `level` shortens, as
+   * one undo step; with `speed` those pauses play that many times faster instead.
+   */
+  removeRetakes: (key: string, level: number, speed: number | null, epoch: Epoch) => invoke<TranscriptCut>("remove_retakes", { key, level, speed, expectedEpoch: epoch }),
   /** Words by view index, the text they should read and the text the view shows, with the captions that show them, as one undo step. */
   correctWords: (key: string, corrections: { i: number; text: string; expected: string }[], epoch: Epoch) =>
     invoke<WordsCorrected>("correct_words", { key, corrections, expectedEpoch: epoch }),

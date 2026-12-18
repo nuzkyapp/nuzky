@@ -814,6 +814,17 @@ pub fn tight_ranges(
     Ok(shaped_cut(project, derived, delete, None, pause, hesitations, [None, None], shape)?.0)
 }
 
+/// The pauses `pause` shortens, and the silence before the first and after the last word, with the silence a cut keeps
+/// next to a word at most `padding`; every word stays.
+pub fn pause_ranges(
+    project: &Project,
+    derived: &Derived,
+    pause: PauseCut,
+    padding: [Option<i64>; 2],
+) -> Result<Vec<TimeRange>> {
+    Ok(speech_cut(project, derived, None, None, Some(pause), &[], padding)?.0)
+}
+
 /// The silence a cut keeps next to a word, and how short a kept stretch before a join is a sliver.
 #[derive(Clone, Copy)]
 struct Shape {
@@ -850,8 +861,12 @@ fn shaped_cut(
     let (bounds, unnumbered, speech) = editing_bounds(project, derived);
     let hesitations: Vec<_> =
         hesitations.iter().map(|h| TimeRange { start_us: h.start_us, end_us: h.end_us }).collect();
-    let mut ranges =
-        deletion_ranges_with_padding(&bounds, &speech, delete, keep, pause, &hesitations, padding, shape.margins)?;
+    // A pause sped up lies between speech and goes with the words around it, but is not shortened again.
+    let sped: Vec<_> =
+        sped_pauses(project, derived).iter().map(|s| TimeRange { start_us: s.start_us, end_us: s.end_us }).collect();
+    let speech = merge_ranges(speech.into_iter().chain(sped.iter().copied()).collect());
+    let gaps = Gaps { hesitations: &hesitations, sped: &sped };
+    let mut ranges = deletion_ranges_with_padding(&bounds, &speech, delete, keep, pause, gaps, padding, shape.margins)?;
     // A surviving fragment whose midpoint was cut away has no selectable index. Keep it audible.
     for &protected in &unnumbered {
         ranges = ranges
@@ -984,6 +999,116 @@ fn pauses_shaped(project: &Project, derived: &Derived, pause: PauseCut, shape: S
         .collect())
 }
 
+/// A pause that plays faster instead of being cut (`EditCmd::SpeedUpRanges`): a heard clip without words that plays
+/// on from a clip with words right before or after it on its track, the same file at a higher speed.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(rename = "TranscriptSpedPause"))]
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpedPause {
+    pub start_us: i64,
+    pub end_us: i64,
+    /// How many times faster it plays than the speech it plays on from.
+    pub speed: f32,
+    /// How long it took before it was sped up.
+    pub was_us: i64,
+}
+
+/// The pauses sped up on the timeline, in timeline order.
+pub fn sped_pauses(project: &Project, derived: &Derived) -> Vec<SpedPause> {
+    let speaking: HashSet<&str> = derived.words.iter().map(|w| w.clip_id.as_str()).collect();
+    fn forwards(clip: &Clip) -> Option<(&str, Retime<'_>)> {
+        let ClipContent::Media { asset_id, .. } = &clip.content else { return None };
+        Retime::of(clip).filter(|m| !m.reverse()).map(|m| (asset_id.as_str(), m))
+    }
+    // How many times faster `second` plays than `first` where they meet, when it plays on from it: the same file, from
+    // the moment `first` stops.
+    let ratio = |first: &Clip, second: &Clip| {
+        let ((a, x), (b, y)) = (forwards(first)?, forwards(second)?);
+        let end = first.duration_us as f64;
+        let plays_on =
+            a == b && first.end_us() == second.start_us && (x.source_at(end) - y.source_at(0.0)).abs() <= 1_000.0;
+        plays_on.then(|| y.speed_at(0.0) / x.speed_at(end))
+    };
+    let mut found: Vec<SpedPause> = Vec::new();
+    for track in &project.tracks {
+        let heard: Vec<&Clip> = track.clips.iter().filter(|c| is_heard(project, track, c)).collect();
+        for (i, &clip) in heard.iter().enumerate() {
+            if speaking.contains(clip.id.as_str()) {
+                continue;
+            }
+            let before = i.checked_sub(1).map(|j| heard[j]).filter(|b| speaking.contains(b.id.as_str()));
+            let after = heard.get(i + 1).copied().filter(|a| speaking.contains(a.id.as_str()));
+            let Some(faster) =
+                before.and_then(|b| ratio(b, clip)).or_else(|| after.and_then(|a| ratio(clip, a)).map(|r| 1.0 / r))
+            else {
+                continue;
+            };
+            let faster = faster as f32;
+            let pause = SpedPause {
+                start_us: clip.start_us,
+                end_us: clip.end_us(),
+                speed: faster,
+                was_us: (clip.duration_us as f64 * f64::from(faster)).round() as i64,
+            };
+            if faster > 1.001 && !found.iter().any(|f| (f.start_us, f.end_us) == (pause.start_us, pause.end_us)) {
+                found.push(pause);
+            }
+        }
+    }
+    found.sort_by_key(|p| p.start_us);
+    // A pause sped up across the join of two takes plays as one.
+    let mut joined: Vec<SpedPause> = Vec::new();
+    for pause in found {
+        match joined.last_mut() {
+            Some(last) if last.end_us == pause.start_us => {
+                last.end_us = pause.end_us;
+                last.was_us += pause.was_us;
+                last.speed = (last.was_us as f64 / (last.end_us - last.start_us) as f64) as f32;
+            }
+            _ => joined.push(pause),
+        }
+    }
+    joined
+}
+
+/// Pauses sped up `speed` times instead of cut: one edit, checked to leave every word as it is heard.
+pub struct SpeedUp {
+    pub edit: EditCmd,
+    pub ranges: Vec<TimeRange>,
+    pub preview: Project,
+    /// How much shorter the tracks it changes play.
+    pub saved_us: i64,
+}
+
+/// Plays `ranges`, pauses between words, `speed` times faster on every track a transcript cut would cut.
+pub fn plan_speed_up(project: &Project, derived: &Derived, ranges: Vec<TimeRange>, speed: f32) -> Result<SpeedUp> {
+    ensure!(!ranges.is_empty(), "Nothing to speed up");
+    ensure!(
+        derived.words.iter().all(|w| ranges.iter().all(|r| w.end_us <= r.start_us || r.end_us <= w.start_us)),
+        "OVERLAPPING_SPEECH: a word lies in a pause to speed up"
+    );
+    let kept = kept_tracks(project, derived);
+    let edit = EditCmd::SpeedUpRanges { ranges: ranges.clone(), speed, keep_track_ids: Some(kept.clone()) };
+    let mut preview = project.clone();
+    preview.apply(edit.clone()).context("EDIT_REJECTED: preview failed")?;
+    nuzky_session::validate(&preview)?;
+    let identities = |words: &[TimelineWord]| {
+        let mut ids: Vec<_> = words.iter().map(|w| (w.asset_id.clone(), w.source_start_us, w.text.clone())).collect();
+        ids.sort();
+        ids
+    };
+    ensure!(
+        identities(&map_words(&preview, &derived.sources)) == identities(&derived.words),
+        "UNSAFE_CUT: speeding up would change the words heard"
+    );
+    let end = |p: &Project| {
+        p.tracks.iter().filter(|t| !kept.contains(&t.id)).flat_map(|t| &t.clips).map(Clip::end_us).max().unwrap_or(0)
+    };
+    let saved_us = end(project) - end(&preview);
+    Ok(SpeedUp { edit, ranges, preview, saved_us })
+}
+
 /// Voice between two words of one clip that recognition did not write, such as an "eee": after
 /// word `after_word`, at `start_us..end_us` on the timeline (`nuzky_analysis::hesitations`).
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -1068,16 +1193,25 @@ pub fn deletion_ranges(
     pause: Option<i64>,
     hesitations: &[TimeRange],
 ) -> Result<Vec<TimeRange>> {
+    let gaps = Gaps { hesitations, sped: &[] };
     deletion_ranges_with_padding(
         words,
         speech,
         delete,
         keep,
         pause.map(PauseCut::every),
-        hesitations,
+        gaps,
         [None, None],
         SHAPE.margins,
     )
+}
+
+/// What lies between words besides silence: hesitations, which go as deleted words would, and pauses already sped
+/// up, which are not shortened again.
+#[derive(Clone, Copy)]
+struct Gaps<'a> {
+    hesitations: &'a [TimeRange],
+    sped: &'a [TimeRange],
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1087,10 +1221,11 @@ fn deletion_ranges_with_padding(
     delete: Option<&[[usize; 2]]>,
     keep: Option<&[[usize; 2]]>,
     pause_cut: Option<PauseCut>,
-    hesitations: &[TimeRange],
+    Gaps { hesitations, sped }: Gaps,
     [keep_before, keep_after]: [Option<i64>; 2],
     [margin_before, margin_after]: [i64; 2],
 ) -> Result<Vec<TimeRange>> {
+    let sped_in = |from: i64, to: i64| sped.iter().any(|s| from <= s.start_us && s.end_us <= to);
     let before = keep_before.unwrap_or(margin_before);
     let after = keep_after.unwrap_or(margin_after);
     let pause = pause_cut.map(|p| p.keep_us);
@@ -1130,8 +1265,9 @@ fn deletion_ranges_with_padding(
     if first > 0 {
         let (_, gone_end) = gone(&words[..first], start, words[first].start_us).unwrap_or_default();
         add(start, words[first].start_us - before.min((words[first].start_us - gone_end).max(0) / 2));
-    } else if pause.is_some_and(|p| words[0].start_us - start > p)
-        || keep_before.is_some_and(|p| words[0].start_us - start > p)
+    } else if let Some(p) = pause
+        && (words[0].start_us - start > p || keep_before.is_some_and(|k| words[0].start_us - start > k))
+        && !sped_in(start, words[0].start_us)
     {
         add(start, words[0].start_us - before.min(pause.unwrap_or(before)));
     }
@@ -1144,6 +1280,7 @@ fn deletion_ranges_with_padding(
             add(gap_start + after, gap_end - before);
         } else if let Some(pause) = pause.map(|p| if ends_sentence(&words[a].text) { p.max(sentence_pause) } else { p })
             && gap_end - gap_start > pause
+            && !sped_in(gap_start, gap_end)
         {
             let from = gap_start + (pause / 2).min(keep_after.unwrap_or(pause));
             let to = gap_end - (pause - pause / 2).min(keep_before.unwrap_or(pause));
@@ -1155,8 +1292,9 @@ fn deletion_ranges_with_padding(
     if last + 1 < words.len() {
         let (gone_start, _) = gone(&words[last + 1..], words[last].end_us, end).unwrap_or_default();
         add(words[last].end_us + after.min((gone_start - words[last].end_us).max(0) / 2), end);
-    } else if pause.is_some_and(|p| end - words[last].end_us > p)
-        || keep_after.is_some_and(|p| end - words[last].end_us > p)
+    } else if let Some(p) = pause
+        && (end - words[last].end_us > p || keep_after.is_some_and(|k| end - words[last].end_us > k))
+        && !sped_in(words[last].end_us, end)
     {
         add(words[last].end_us + after.min(pause.unwrap_or(after)), end);
     }

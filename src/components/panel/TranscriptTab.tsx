@@ -1,8 +1,9 @@
 import { useMemo, useState } from "react";
-import { AlertCircle, AlertTriangle, Check, ChevronDown, Clock, Copy, Download, FileText, GalleryVerticalEnd, RefreshCw, RotateCcw, ScrollText, Scissors } from "lucide-react";
+import { AlertCircle, AlertTriangle, Check, ChevronDown, Clock, Copy, Download, FileText, GalleryVerticalEnd, Gauge, RefreshCw, RotateCcw, ScrollText, Scissors } from "lucide-react";
 import {
   CUT_KINDS,
   CUT_LEVEL_NAMES,
+  PAUSE_SPEEDS,
   copyTranscript,
   correctWord,
   cutCount,
@@ -12,8 +13,10 @@ import {
   restoreCuts,
   saveTranscript,
   setCutLevel,
+  setPauseSpeed,
   setShowCuts,
   speechBlocker,
+  speedUpPauses,
   startSpeech,
   tokenCounts,
   tokenize,
@@ -26,7 +29,7 @@ import { offersReels, openReels } from "../../lib/reels";
 import { useEditor } from "../../lib/store";
 import { formatDuration } from "../../lib/time";
 import type { Clip, Project, Tightness, TranscriptCutView, TranscriptView } from "../../lib/types";
-import { Button, Checkbox, IconButton, Menu, RangeInput, type MenuEntry } from "../ui";
+import { Button, Checkbox, IconButton, Menu, RangeInput, Segmented, type MenuEntry } from "../ui";
 import { JobError, SpeechFields, SpeechJobCard, useSpeechJobs } from "./SpeechControls";
 import { TranscriptText } from "./TranscriptText";
 import { SuggestZoomsButton, ZoomBar, useZoomSuggestions } from "./TranscriptZooms";
@@ -72,15 +75,37 @@ const describe = (tokens: Token[]) => (removedUs: number) => `${tokenCounts(toke
 
 const total = (tokens: Token[]) => tokens.reduce((s, t) => s + t.endUs - t.startUs, 0);
 
-/** What removing retakes cuts, "2 retakes, 3 filler words, 1 hesitation and pauses over 0.5 s", or null when nothing. */
+/** "a, b and c". */
+const listed = (parts: string[]) => parts.slice(0, -1).join(", ") + (parts.length > 1 ? " and " : "") + parts[parts.length - 1];
+
+/**
+ * What removing retakes does, "Removed 2 retakes, 3 filler words, 1 hesitation and pauses over 0.5 s", or with pauses
+ * sped up "Removed 2 retakes and sped up pauses over 0.5 s 4x"; null when nothing.
+ */
 function retakeParts(view: TranscriptView, pauses: number): string | null {
-  const parts = [
-    count(view.retakes, "retake"),
-    count(view.fillers, "filler word"),
-    count(view.hesitations.length, "hesitation"),
-    pauses > 0 ? `pauses over ${formatDuration(view.tightness.pauseUs)}` : null,
-  ].filter((p) => p !== null);
-  return parts.length ? parts.slice(0, -1).join(", ") + (parts.length > 1 ? " and " : "") + parts[parts.length - 1] : null;
+  const pause = pauses > 0 ? `pauses over ${formatDuration(view.tightness.pauseUs)}` : null;
+  const speed = view.pauseSpeed;
+  const parts = [count(view.retakes, "retake"), count(view.fillers, "filler word"), count(view.hesitations.length, "hesitation"), speed ? null : pause].filter((p) => p !== null);
+  const sped = speed && pause ? `sped up ${pause} ${speed}x` : null;
+  if (!parts.length) return sped && sped[0].toUpperCase() + sped.slice(1);
+  return sped ? `Removed ${parts.join(", ")} and ${sped}` : `Removed ${listed(parts)}`;
+}
+
+/** What happens to pauses: cut out, or played faster so the picture never jumps. Kept for every project. */
+function PauseSpeed() {
+  const speed = useSpeech((s) => s.pauseSpeed);
+  return (
+    <Segmented
+      label="Pauses"
+      compact
+      value={speed ?? 0}
+      onChange={(v) => setPauseSpeed(v || null)}
+      options={[
+        { id: 0, label: "Cut", title: "Cut the pauses out" },
+        ...PAUSE_SPEEDS.map((x) => ({ id: x, label: `${x}x`, title: `Play the pauses ${x}x faster instead, so the picture never jumps` })),
+      ]}
+    />
+  );
 }
 
 const ms = (us: number) => `${Math.round(us / 1000)} ms`;
@@ -228,7 +253,9 @@ export function TranscriptTab() {
   const missing = view ? missingClips(project, view.untranscribed) : 0;
   const cutBlocker = missing > 0 ? "Transcribe the remaining clips first" : null;
   const level = useSpeech((s) => s.cutLevel);
-  const tightBlocker = cutBlocker ?? (view && level !== null && view.level !== level ? "Wait until the cuts of this step are counted" : null);
+  const speed = useSpeech((s) => s.pauseSpeed);
+  const counting = view && ((level !== null && view.level !== level) || (view.pauseSpeed ?? null) !== speed);
+  const tightBlocker = cutBlocker ?? (counting ? "Wait until the cuts of this step are counted" : null);
   // Hesitations are heard in the sound; cutting before it is prepared would leave them in.
   const preparing = useEditor((s) => Object.entries(s.jobs).some(([id, j]) => id.startsWith("audio:") && j.status === "running"));
   const retakesBlocker = tightBlocker ?? (preparing ? "Wait until the sound is prepared" : view?.roughCutError) ?? null;
@@ -236,18 +263,21 @@ export function TranscriptTab() {
   const zooms = useZoomSuggestions(view);
   const broll = useBrollSuggestions(view);
 
-  const removeAll = () => view && removePauses(view, null, [], describe(pauses));
+  const removeAll = () => view && (speed ? speedUpPauses(view, speed, pauses.length) : removePauses(view, null, [], [], describe(pauses)));
   const retakes = view ? retakeParts(view, pauses.length) : null;
   const rough = view && view.roughCutUs > 0 ? view : null;
-  const removeAllRetakes = () => rough && removeRetakes(rough, (removedUs) => `${retakes ?? "pauses"} (${formatDuration(removedUs)})`);
+  const removeAllRetakes = () => rough && removeRetakes(rough, (removedUs) => `${retakes ?? "Removed pauses"} (${formatDuration(removedUs)})`);
+  const pauseUs = total(pauses);
+  const pauseText = view && (speed ? `Speed up ${count(pauses.length, "pause")} ${speed}x` : `Remove ${count(pauses.length, "pause")}`);
   const deleteRange = async (lo: number, hi: number) => {
     if (!view) return false;
     const picked = tokens.slice(lo, hi + 1);
     const words = picked.filter((t) => t.kind === "word");
     const hesitations = picked.filter((t) => t.kind === "hesitation").map((t) => t.i);
+    const of = (kind: "pause" | "sped") => picked.filter((t) => t.kind === kind).map((t) => t.i);
     const done = words.length
       ? await cutWords(view, [[words[0].i, words[words.length - 1].i]], hesitations, describe(picked))
-      : await removePauses(view, picked.filter((t) => t.kind === "pause").map((t) => t.i), hesitations, describe(picked));
+      : await removePauses(view, of("pause"), hesitations, of("sped"), describe(picked));
     // The playhead lands on the cut, where what followed the deleted words now starts.
     if (done) useEditor.getState().seek(done.startUs);
     return !!done;
@@ -319,16 +349,22 @@ export function TranscriptTab() {
         )}
         {running && <SpeechJobCard job={running} />}
         <CutLevelSlider view={view} />
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span className="tabular whitespace-nowrap text-[12px] text-muted">Pauses over {formatDuration(view.tightness.pauseUs)}</span>
+        <div className="flex flex-wrap items-center justify-end gap-x-2 gap-y-2">
+          <span className="tabular mr-auto whitespace-nowrap text-[12px] text-muted">Pauses over {formatDuration(view.tightness.pauseUs)}</span>
+          <PauseSpeed />
           <Button
-            className="ml-auto h-7 px-2 text-[12px]"
+            className="h-7 px-2 text-[12px]"
             disabled={pauses.length === 0 || !!tightBlocker}
             disabledReason={tightBlocker ?? `No pauses longer than ${formatDuration(view.tightness.pauseUs)}`}
-            title={`Shorten every pause to ${formatDuration(view.tightness.pauseUs)}`}
+            title={
+              speed
+                ? `Play every pause over ${formatDuration(view.tightness.pauseUs)} ${speed}x faster, keeping its pitch, so the picture never jumps`
+                : `Shorten every pause to ${formatDuration(view.tightness.pauseUs)}`
+            }
             onClick={removeAll}
           >
-            <Scissors size={14} /> {pauses.length > 0 ? `Remove ${pauses.length} pause${pauses.length === 1 ? "" : "s"} · ${formatDuration(total(pauses))}` : "Remove pauses"}
+            {speed ? <Gauge size={14} /> : <Scissors size={14} />}{" "}
+            {pauses.length > 0 ? `${pauseText} · ${formatDuration(speed ? pauseUs - pauseUs / speed : pauseUs)}` : speed ? "Speed up pauses" : "Remove pauses"}
           </Button>
         </div>
         {/* With nothing left to remove, a line says so in place of a full-width button that could do nothing. */}
@@ -343,13 +379,15 @@ export function TranscriptTab() {
             data-remove-retakes
             disabled={!rough || !!retakesBlocker}
             disabledReason={retakesBlocker ?? `No retakes, filler words, hesitations or pauses over ${formatDuration(view.tightness.pauseUs)}`}
-            title={`Cut ${retakes ?? "earlier attempts of repeated sentences, filler words, hesitations and pauses"}`}
+            title={retakes ?? `Cut earlier attempts of repeated sentences, filler words and hesitations, and ${speed ? `speed up pauses ${speed}x` : "cut pauses"}`}
             onClick={removeAllRetakes}
           >
             <span className="inline-flex items-center gap-1.5">
-              <Scissors size={15} /> Remove retakes and pauses
+              <Scissors size={15} /> {speed ? "Remove retakes, speed up pauses" : "Remove retakes and pauses"}
             </span>{" "}
-            {rough && !retakesBlocker && <span className="tabular font-normal opacity-80">{[count(rough.roughCuts, "cut"), formatDuration(rough.roughCutUs)].filter(Boolean).join(" · ")}</span>}
+            {rough && !retakesBlocker && (
+              <span className="tabular font-normal opacity-80">{[count(rough.roughCuts, "cut"), count(rough.roughPauses, "pause"), formatDuration(rough.roughCutUs)].filter(Boolean).join(" · ")}</span>
+            )}
           </Button>
         )}
         <CutsRow cuts={view.cuts} />

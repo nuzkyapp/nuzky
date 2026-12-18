@@ -128,9 +128,25 @@ interface SpeechState {
   captionsWhole: boolean;
   /** Cut words stay in the transcript, struck through. */
   showCuts: boolean;
+  /** Remove pauses and Remove retakes and pauses play pauses this many times faster instead of cutting them; null cuts. */
+  pauseSpeed: number | null;
 }
 
 const SHOW_CUTS_KEY = "nuzky.showCuts";
+const PAUSE_SPEED_KEY = "nuzky.pauseSpeed";
+/** How many times faster pauses can play instead of being cut. */
+export const PAUSE_SPEEDS = [2, 3, 4, 6];
+
+/** Cuts pauses (null) or speeds them up, for every project. */
+export function setPauseSpeed(speed: number | null) {
+  localStorage.setItem(PAUSE_SPEED_KEY, speed === null ? "cut" : String(speed));
+  useSpeech.setState({ pauseSpeed: speed });
+}
+
+function initialPauseSpeed(): number | null {
+  const saved = Number(localStorage.getItem(PAUSE_SPEED_KEY));
+  return PAUSE_SPEEDS.includes(saved) ? saved : null;
+}
 
 /** Shows or hides the cut words in the transcript and remembers it for next time. */
 export function setShowCuts(show: boolean) {
@@ -148,6 +164,7 @@ export const useSpeech = create<SpeechState>(() => ({
   stored: 0,
   captionsWhole: false,
   showCuts: localStorage.getItem(SHOW_CUTS_KEY) !== "0",
+  pauseSpeed: initialPauseSpeed(),
 }));
 
 useEditor.subscribe((s, before) => {
@@ -183,8 +200,9 @@ export function speechBlocker(project: Project): string | null {
 const sameView = (a: TranscriptView, b: TranscriptView) =>
   a.key === b.key &&
   a.level === b.level &&
-  JSON.stringify([a.pauses, a.hesitations, a.untranscribed, a.cuts, a.roughCuts, a.roughCutUs]) ===
-    JSON.stringify([b.pauses, b.hesitations, b.untranscribed, b.cuts, b.roughCuts, b.roughCutUs]);
+  a.pauseSpeed === b.pauseSpeed &&
+  JSON.stringify([a.pauses, a.sped, a.hesitations, a.untranscribed, a.cuts, a.roughCuts, a.roughPauses, a.roughCutUs]) ===
+    JSON.stringify([b.pauses, b.sped, b.hesitations, b.untranscribed, b.cuts, b.roughCuts, b.roughPauses, b.roughCutUs]);
 
 /** Moves of the slider so far and those still being saved: a step read before or during a move is older than it. */
 let moves = 0;
@@ -230,14 +248,15 @@ export function useTranscriptView(): { view: TranscriptView | null; error: strin
   const revision = useEditor((s) => s.snap?.revision);
   const epoch = useEditor((s) => s.snap?.sessionEpoch);
   const level = useSpeech((s) => s.cutLevel);
+  const speed = useSpeech((s) => s.pauseSpeed);
   const stored = useSpeech((s) => s.stored);
   const [state, setState] = useState<{ epoch?: string; view: TranscriptView | null; error: string | null }>({ view: null, error: null });
   useEffect(() => {
     if (level === null) return;
     let live = true;
-    const at = `${epoch} ${revision} ${level} ${stored}`;
+    const at = `${epoch} ${revision} ${level} ${speed} ${stored}`;
     if (fetching?.at !== at) {
-      const request = { at, view: api.transcriptView(level) };
+      const request = { at, view: api.transcriptView(level, speed) };
       fetching = request;
       const done = () => {
         if (fetching === request) fetching = null;
@@ -251,7 +270,7 @@ export function useTranscriptView(): { view: TranscriptView | null; error: strin
     return () => {
       live = false;
     };
-  }, [revision, epoch, level, stored]);
+  }, [revision, epoch, level, speed, stored]);
   // Another project's transcript never shows, not even until the new one arrives.
   return state.epoch === epoch ? state : { view: null, error: null };
 }
@@ -302,26 +321,38 @@ export function retrySpeech(job: string) {
 }
 
 /**
- * Runs a transcript cut after the edits queued before it, as one undo step, and offers Undo.
- * `what` describes it from the time removed. Resolves to null when nothing was cut.
+ * Runs a transcript cut after the edits queued before it, as one undo step, and offers Undo. `told` says what it did
+ * from the time the video lost. Resolves to null when nothing was cut.
  */
-async function cut(run: (epoch: string | undefined) => Promise<TranscriptCut>, what: (removedUs: number) => string): Promise<TranscriptCut | null> {
+async function cut(run: (epoch: string | undefined) => Promise<TranscriptCut>, told: (removedUs: number) => string): Promise<TranscriptCut | null> {
   if (aiLocked()) return null;
   const out: { done?: TranscriptCut } = {};
   await enqueue(async (epoch) => (out.done = await run(epoch)).snapshot);
   if (!out.done) return null;
-  useEditor.getState().toast({ kind: "info", text: `Removed ${what(out.done.removedUs)}`, action: undoAction(out.done.snapshot) });
+  useEditor.getState().toast({ kind: "info", text: told(out.done.removedUs), action: undoAction(out.done.snapshot) });
   return out.done;
 }
 
+const removed = (what: (removedUs: number) => string) => (removedUs: number) => `Removed ${what(removedUs)}`;
+
 /** The cuts below take the view's key and the slider's step it was made for, so they cut what it showed. */
 export const cutWords = (view: TranscriptView, ranges: [number, number][], hesitations: number[], what: (removedUs: number) => string) =>
-  cut((epoch) => api.cutWords(view.key, ranges, hesitations, view.level, epoch), what);
+  cut((epoch) => api.cutWords(view.key, ranges, hesitations, view.level, epoch), removed(what));
 
-export const removePauses = (view: TranscriptView, only: number[] | null, hesitations: number[], what: (removedUs: number) => string) =>
-  cut((epoch) => api.removePauses(view.key, view.level, only, hesitations, epoch), what);
+/** Cuts pauses, hesitations and pauses sped up already, by index in the view. */
+export const removePauses = (view: TranscriptView, only: number[] | null, hesitations: number[], sped: number[], what: (removedUs: number) => string) =>
+  cut((epoch) => api.removePauses(view.key, view.level, only, hesitations, sped, null, epoch), removed(what));
 
-export const removeRetakes = (view: TranscriptView, what: (removedUs: number) => string) => cut((epoch) => api.removeRetakes(view.key, view.level, epoch), what);
+/** Plays every pause of the view `speed` times faster; `count` of them. */
+export const speedUpPauses = (view: TranscriptView, speed: number, count: number) =>
+  cut(
+    (epoch) => api.removePauses(view.key, view.level, null, [], [], speed, epoch),
+    (removedUs) => `Sped up ${count} pause${count === 1 ? "" : "s"} ${speed}x (${formatDuration(removedUs)} shorter)`,
+  );
+
+/** Remove retakes and pauses, with the pauses `view.pauseSpeed` times faster instead of cut when it says so. */
+export const removeRetakes = (view: TranscriptView, told: (removedUs: number) => string) =>
+  cut((epoch) => api.removeRetakes(view.key, view.level, view.pauseSpeed ?? null, epoch), told);
 
 /** What each kind of cut is called, one and several. */
 const CUT_NAMES: Record<CutKind, [string, string]> = {
@@ -423,16 +454,21 @@ export type Token =
   | { kind: "pause"; i: number; startUs: number; endUs: number; gapUs: number }
   /** Voice between words that recognition did not write; `i` is the word before it. */
   | { kind: "hesitation"; i: number; startUs: number; endUs: number }
+  /** A pause that plays `speed` times faster instead of being cut; `i` is its place in the view's sped pauses. */
+  | { kind: "sped"; i: number; startUs: number; endUs: number; speed: number; wasUs: number }
   /** What a cut took out, struck through where it lies now, taking no time on the timeline. */
   | { kind: "cut"; i: number; startUs: number; endUs: number; cut: TranscriptCutView };
+
+const TOKEN_NAMES: Record<Token["kind"], string> = { word: "word", pause: "pause", hesitation: "hesitation", sped: "sped-up pause", cut: "cut" };
 
 /** "3 words, 1 hesitation", or "1 pause, 1 hesitation"; pause chips count only without words, which take their gaps anyway. */
 export function tokenCounts(tokens: Token[]): string {
   const count = (kind: Token["kind"]) => {
     const n = tokens.filter((t) => t.kind === kind).length;
-    return n > 0 ? `${n} ${kind}${n === 1 ? "" : "s"}` : null;
+    return n > 0 ? `${n} ${TOKEN_NAMES[kind]}${n === 1 ? "" : "s"}` : null;
   };
-  return [count("word"), count("word") ? null : count("pause"), count("hesitation")].filter((p) => p !== null).join(", ");
+  const words = count("word");
+  return [words, words ? null : count("pause"), words ? null : count("sped"), count("hesitation")].filter((p) => p !== null).join(", ");
 }
 
 /** Words, pauses and hesitations in timeline order, with the cuts where they lie when `cuts`. */
@@ -440,9 +476,10 @@ export function tokenize(view: TranscriptView, cuts = false): Token[] {
   const words = view.words.map((w): Token => ({ kind: "word", i: w.i, startUs: w.startUs, endUs: w.endUs, text: w.text, original: w.original }));
   const pauses = view.pauses.map((p, i): Token => ({ kind: "pause", i, ...p }));
   const hesitations = view.hesitations.map((h): Token => ({ kind: "hesitation", i: h.afterWord, startUs: h.startUs, endUs: h.endUs }));
+  const sped = view.sped.map((p, i): Token => ({ kind: "sped", i, ...p }));
   const struck = cuts ? view.cuts.map((c, i): Token => ({ kind: "cut", i, startUs: c.atUs, endUs: c.atUs, cut: c })) : [];
   // A cut comes before what starts where it lies, which played after it.
-  return [...words, ...pauses, ...hesitations, ...struck].sort((a, b) => a.startUs - b.startUs || Number(b.kind === "cut") - Number(a.kind === "cut"));
+  return [...words, ...pauses, ...hesitations, ...sped, ...struck].sort((a, b) => a.startUs - b.startUs || Number(b.kind === "cut") - Number(a.kind === "cut"));
 }
 
 /**
