@@ -1,6 +1,8 @@
 """A sentence said more than once shows its takes in rows: the best one is checked and says why, the others say what
 keeps them from it. Choosing another take keeps it and cuts the others as one undo step, before Remove retakes and
 pauses and after it, when the take to keep is struck through; with Show N cuts off a settled sentence reads as one line."""
+import time
+
 from e2e.harness import FIXTURES, MODELS, flow, link_models, wait
 
 TAKE = FIXTURES / 'reel-1.mp4'
@@ -14,6 +16,17 @@ LENGTH = "return window.__nuzky.store.getState().snap.project.tracks[0].clips.re
 TOAST = "return window.__nuzky.store.getState().toasts.map((t) => t.text).filter((t) => t.startsWith(arguments[0]))"
 UNDO_LABEL = 'window.__nuzky.api.peekHistory(window.__nuzky.store.getState().snap.sessionEpoch, false).then((p) => p?.label ?? null)'
 SHOW = "[...document.querySelectorAll('label')].find((l) => /^Show \\d+ cuts?$/.test(l.textContent.trim()))?.querySelector('input')"
+
+
+SETTLED = """const jobs = Object.values(window.__nuzky.store.getState().jobs);
+return jobs.some((j) => j.kind === 'transcript' && j.status === 'done') && !jobs.some((j) => j.status === 'running');"""
+
+
+def settle(r):
+    """Waits for recognition and sound preparing to end and closes the toasts, so a screenshot shows the text alone."""
+    wait(lambda: r.s.run(SETTLED), 120, 0.5)
+    r.s.run("const st = window.__nuzky.store.getState(); st.toasts.forEach((t) => st.dismissToast(t.id))")
+    time.sleep(0.6)
 
 
 def setup(r):
@@ -50,6 +63,7 @@ def transcript_takes(r):
     r.check('the best take says why and the others what keeps them from it',
             'Best · only whole take' in first[2]['text'] and all('cut short' in t['text'] for t in first[:2]), [t['text'] for t in first])
     original = r.s.run(LENGTH)
+    settle(r)
     r.shot('takes')
 
     choose(r, 0, 0)
@@ -66,6 +80,7 @@ def transcript_takes(r):
     r.check('Remove retakes and pauses keeps the best take and strikes the others in their rows',
             wait(lambda: checked(groups()[:1]) == [2] and all(t['struck'] for t in groups()[0][:2]) and groups()[0][2]['live'] > 0, 10), groups())
     rough = r.s.run(LENGTH)
+    settle(r)
     r.shot('after-rough-cut')
 
     choose(r, 0, 1)
