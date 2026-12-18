@@ -93,6 +93,11 @@ def main(args):
     if unknown:
         print(f'Unknown flow: {", ".join(unknown)}. Run python3 scripts/repro.py --list.', file=sys.stderr)
         return 2
+    # The optimised build has only the app, not the CLI the other flows run.
+    if RELEASE and any(not FLOWS[n][2].manual for n in names):
+        speed = ', '.join(n for n, (_, _, fn) in FLOWS.items() if fn.manual)
+        print(f'NUZKY_REPRO_RELEASE=1 runs only the flows that measure speed, named: {speed}.', file=sys.stderr)
+        return 2
     # A stop request (Ctrl+C in a terminal, SIGTERM from a timeout) unwinds through the cleanup below, so Vite,
     # WebKitWebDriver and the app do not keep running and holding their ports.
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))

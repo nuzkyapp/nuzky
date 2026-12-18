@@ -6,7 +6,7 @@ it to bench.json; docs/PERFORMANCE.md says how to read it and keeps the results.
 
 The checks hold on any computer: they say the measured work happened and the export is whole. Times are only
 reported, since they depend on the computer."""
-import hashlib, json, random, shutil, statistics, subprocess, time
+import hashlib, json, math, random, shutil, statistics, subprocess, time
 
 from e2e.harness import FIXTURES, MODELS, flow, link_models, press, wait
 from e2e.smooth_playback import RECORD, STOP
@@ -123,7 +123,8 @@ def stats(values):
     values = sorted(v for v in values if v is not None)
     if not values:
         return None
-    return {'n': len(values), 'median': round(statistics.median(values), 1), 'p95': round(values[int(0.95 * (len(values) - 1))], 1),
+    # p95: the smallest value that at least 95 % of them reach.
+    return {'n': len(values), 'median': round(statistics.median(values), 1), 'p95': round(values[math.ceil(0.95 * len(values)) - 1], 1),
             'worst': round(values[-1], 1)}
 
 
@@ -154,34 +155,32 @@ for (const t of arguments[0]) {
 return JSON.stringify(out); })()"""
 
 # Drags the playhead along the ruler from arguments[0] px, arguments[1] px further on each display frame for
-# arguments[2] ms, then lets go: what painted, the time the playhead asked for on each display frame and how long
-# the last frame took to show after letting go.
+# arguments[2] ms, then lets go: every time the drag asked for and when, every frame painted and when, and when it let go.
 SCRUB = """(async () => {
 const ruler = document.querySelector('[data-ruler]'), b = ruler.getBoundingClientRect(), st = window.__nuzky.store;
 const c = document.querySelector('canvas[data-preview-frame]');
 const paints = [], asked = [];
 const seen = new MutationObserver(() => paints.push([performance.now(), +c.dataset.us]));
 seen.observe(c, {attributes: true, attributeFilter: ['data-n']});
+const seek = st.getState().seek;
+st.setState({seek: (t) => { asked.push([performance.now(), t]); return seek(t); }});
 const at = (type, x) => new PointerEvent(type, {bubbles: true, button: 0, buttons: 1, pointerId: 1, isPrimary: true, clientX: x, clientY: b.top + b.height / 2});
 let x = b.left + arguments[0];
 ruler.dispatchEvent(at('pointerdown', x));
 const start = performance.now();
 while (performance.now() - start < arguments[2]) {
-  const f = await new Promise(requestAnimationFrame);
-  asked.push([f, st.getState().timeUs]);
+  await new Promise(requestAnimationFrame);
   x += arguments[1];
   window.dispatchEvent(at('pointermove', x));
 }
 await new Promise(requestAnimationFrame);
 window.dispatchEvent(at('pointerup', x));
-const target = st.getState().timeUs, released = performance.now();
-let settled = null;
-while (performance.now() - released < 15000) {
-  await new Promise(requestAnimationFrame);
-  if (+c.dataset.us === target) { settled = performance.now() - released; break; }
-}
+const released = performance.now();
+st.setState({seek});
+await new Promise((d) => setTimeout(d, 2000));
 seen.disconnect();
-return JSON.stringify({paints, asked, settled}); })()"""
+return JSON.stringify({paints, asked, released}); })()"""
+
 
 # Selects the word arguments[0] of the transcript and arms a watch on the next Delete key, or with arguments[1] on the
 # undo that follows: the ms from the key (or the undo) until the store has the new project and until the display frame
@@ -248,16 +247,23 @@ def frame_stats(data, fps=30):
             'worst_refresh_ms': round(max(b - a for a, b in zip(ticks, ticks[1:])), 1), 'refresh_ms': round(refresh, 2)}
 
 
-def scrub_stats(data):
-    asked, paints = data['asked'], data['paints']
-    first_asked = {}
-    for at, us in asked:
-        first_asked.setdefault(us, at)
-    lags = [p - first_asked[us] for p, us in paints if us in first_asked]
-    span = (asked[-1][0] - asked[0][0]) / 1000 if len(asked) > 1 else 0
-    return {'frames_per_s': round(len(paints) / span, 1) if span else None, 'asked_per_s': round(len(first_asked) / span, 1) if span else None,
-            'lag_ms': stats(lags), 'settled_ms': round(data['settled'], 1) if data['settled'] is not None else None,
-            'worst_refresh_ms': round(max(b[0] - a[0] for a, b in zip(asked, asked[1:])), 1)}
+def scrub_stats(data, frame_us=1e6 / 30):
+    """While dragging: the frames of different times painted a second, and for each the ms from the first time the drag
+    asked for it until it painted. After letting go: the ms until the last time asked for painted."""
+    asked, paints, released = data['asked'], data['paints'], data['released']
+    span = (released - asked[0][0]) / 1000
+    near = lambda us, t: abs(us - t) < frame_us
+    firsts = {}
+    for at, us in paints:
+        if at < released:
+            firsts.setdefault(us, at)
+    lags = [at - next(a for a, t in asked if near(us, t)) for us, at in firsts.items() if any(near(us, t) and a <= at for a, t in asked)]
+    last = asked[-1][1]
+    settled = next((at - released for at, us in paints if at >= released and near(us, last)), None)
+    if settled is None and paints and near(paints[-1][1], last):
+        settled = 0
+    return {'asked_per_s': round(len(asked) / span, 1), 'frames_per_s': round(len(firsts) / span, 1), 'lag_ms': stats(lags),
+            'settled_ms': round(settled, 1) if settled is not None else None}
 
 
 @flow('long_project', 'Measures a ten-minute phone project with captions, b-roll, pictures, titles and a song: import, '
@@ -374,7 +380,8 @@ def long_project(r):
     r.seek(0)
     settle(r)
     one = sweep(r, times=2)
-    bench['zoom'] = {k: v for k, v in one.items() if k != 'sweeps'}
+    frames = [t for sweep_ in one['sweeps'] for _, t in sweep_['frames_ms']]
+    bench['zoom'] = {'steps': one['steps'], 'refresh_ms': one['refresh_ms'], 'frame_ms': stats(frames), 'closest': one['closest'], 'widest': one['widest']}
     r.check('the zoom sweeps went from the widest zoom to the closest and back', one['closest'] == 600 and one['steps'] >= 60, bench['zoom'])
 
     r.s.run('window.__nuzky.store.getState().setZoom(60)')
