@@ -240,6 +240,9 @@ pub(crate) fn speech_context(model_path: &Path) -> Result<WhisperContext> {
     let mut params = WhisperContextParameters::default();
     let gpu = use_gpu();
     params.use_gpu(gpu);
+    // whisper-rs turns off the flash attention whisper.cpp uses by default; on a Mac's GPU it recognises 10 minutes of
+    // talk about 14 % faster (docs/PERFORMANCE.md). Other GPUs keep what they were checked with.
+    params.flash_attn(gpu && cfg!(target_os = "macos"));
     match WhisperContext::new_with_params(model_path, params) {
         Ok(context) => Ok(context),
         Err(error) if gpu => {

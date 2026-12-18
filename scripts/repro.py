@@ -4,7 +4,7 @@ and result.json under tmp-test/repro/<flow>/.
 
     python3 scripts/repro.py --list         flows and what they prove
     python3 scripts/repro.py edit export    run flows; exit code 1 when a check fails
-    python3 scripts/repro.py --all
+    python3 scripts/repro.py --all          every flow but those that only measure speed
 
 A new flow is a file in tests/e2e/ with a function decorated with @flow; this script finds it.
 Each flow gets fresh data, cache and runtime directories, so the app never opens the user's projects or
@@ -30,7 +30,7 @@ if sys.platform == 'win32' and not sys.flags.utf8_mode:
 sys.dont_write_bytecode = True
 TESTS = Path(__file__).resolve().parent.parent / 'tests'
 sys.path.insert(0, str(TESTS))
-from e2e.harness import DEBUG_PORT, DRIVER, DRIVER_PORT, FIXTURES, FLOWS, LINUX, MACOS, MODELS, OUT, ROOT, WINDOWS, port_busy, run_flow, start, started, stop  # noqa: E402
+from e2e.harness import DEBUG_PORT, DRIVER, DRIVER_PORT, FIXTURES, FLOWS, LINUX, MACOS, MODELS, OUT, RELEASE, ROOT, WINDOWS, port_busy, run_flow, start, started, stop  # noqa: E402
 
 for module in sorted(p.stem for p in (TESTS / 'e2e').glob('*.py') if p.stem != 'harness'):
     importlib.import_module(f'e2e.{module}')
@@ -88,7 +88,7 @@ def main(args):
         for name, (description, _, _) in FLOWS.items():
             print(f'  {name:<12} {description}')
         return 0
-    names = list(FLOWS) if args == ['--all'] else args
+    names = [n for n, (_, _, fn) in FLOWS.items() if not fn.manual] if args == ['--all'] else args
     unknown = [n for n in names if n not in FLOWS]
     if unknown:
         print(f'Unknown flow: {", ".join(unknown)}. Run python3 scripts/repro.py --list.', file=sys.stderr)
@@ -129,7 +129,12 @@ def main(args):
         subprocess.run(['bash', 'scripts/seed-target.sh'], cwd=ROOT, check=True)
     # nuzky-analyze recognises an exported file again; with the CLI in the same build it gets the GPU too. Every target
     # of the workspace resolves the features `cargo test` does, so this adds only the app's binary to its build.
-    subprocess.run(['cargo', 'build', '--locked', '--workspace', '--all-targets'], cwd=ROOT, check=True)
+    # NUZKY_REPRO_RELEASE=1 builds and runs the optimised app instead, for the flows that measure speed. Its app crate
+    # keeps a debug build's test hooks, which drive it, and the pages still come from Vite.
+    build = (['cargo', 'build', '--locked', '--release', '-p', 'nuzky-app', '--config',
+              'profile.release.package.nuzky-app.debug-assertions=true'] if RELEASE
+             else ['cargo', 'build', '--locked', '--workspace', '--all-targets'])
+    subprocess.run(build, cwd=ROOT, check=True)
     # The debug app opens ONNX Runtime from the build dependencies when covers run.
     subprocess.run(['node', 'scripts/fetch-onnxruntime.mjs'], cwd=ROOT, check=True, stdout=subprocess.DEVNULL)
     # The longest flows of the last run start first, so none of them is left running alone at the end.
