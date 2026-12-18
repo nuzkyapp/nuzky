@@ -1085,6 +1085,11 @@ export type EditCmd = {
   "type": "restoreSpeechCuts",
   ids: Array<string>,
 } | {
+  "type": "speedUpRanges",
+  ranges: Array<TimeRange>,
+  speed: number,
+  keepTrackIds?: Array<string> | null,
+} | {
   "type": "renameProject",
   name: string,
 } | {
@@ -3004,6 +3009,23 @@ export type TranscriptPause = {
 };
 
 /**
+ * A pause that plays faster instead of being cut (`EditCmd::SpeedUpRanges`): a heard clip without words that plays
+ * on from a clip with words right before or after it on its track, the same file at a higher speed.
+ */
+export type TranscriptSpedPause = {
+  startUs: number,
+  endUs: number,
+  /**
+   * How many times faster it plays than the speech it plays on from.
+   */
+  speed: number,
+  /**
+   * How long it took before it was sped up.
+   */
+  wasUs: number,
+};
+
+/**
  * The timeline's speech as it is now, from the transcripts of its media files.
  */
 export type TranscriptView = {
@@ -3013,6 +3035,10 @@ export type TranscriptView = {
   key: string,
   words: Array<TranscriptWord>,
   pauses: Array<TranscriptPause>,
+  /**
+   * Pauses that play faster instead of being cut.
+   */
+  sped: Array<TranscriptSpedPause>,
   /**
    * Voice between words that recognition did not write, such as an "eee".
    */
@@ -3037,9 +3063,15 @@ export type TranscriptView = {
   level: number,
   tightness: Tightness,
   /**
-   * What Remove retakes and pauses would cut: how many cuts and how long they are in all, as the cut reports them.
+   * How many times faster pauses play instead of being cut, which Remove retakes and pauses below is counted for.
+   */
+  pauseSpeed?: number,
+  /**
+   * What Remove retakes and pauses would do: how many cuts, how many pauses it speeds up instead with `speed`, and the
+   * time the video loses, as the edit reports them.
    */
   roughCuts: number,
+  roughPauses: number,
   roughCutUs: number,
   /**
    * Why it cannot cut, such as speech overlapping other speech.

@@ -294,6 +294,7 @@ pub(crate) fn label(cmds: &[EditCmd]) -> &'static str {
         EditCmd::RippleDeleteRanges { .. } | EditCmd::CutSpeech { .. } => "Cut",
         EditCmd::RestoreSpeechCuts { ids } if ids.len() == 1 => "Restore cut",
         EditCmd::RestoreSpeechCuts { .. } => "Restore cuts",
+        EditCmd::SpeedUpRanges { .. } => "Speed up",
         EditCmd::RenameProject { .. } => "Rename project",
         EditCmd::SetScript { .. } => "Voiceover script",
         EditCmd::LinkTracks { linked: true } => "Link tracks",

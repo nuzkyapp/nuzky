@@ -1744,6 +1744,14 @@ impl Backend {
         let derived = transcript::derive(&self.media_project(&state.project), &self.host.transcripts)?;
         let key = transcript::word_key(&state.project, &derived.words);
         let mut result = transcript::summary(&derived, args.range_us)?;
+        let sped = transcript::sped_pauses(&self.media_project(&state.project), &derived);
+        for pause in result["pauses"].as_array_mut().unwrap() {
+            let i = pause["after_word"].as_u64().unwrap() as usize;
+            let (from, to) = (derived.words[i].end_us, derived.words[i + 1].start_us);
+            if let Some(s) = sped.iter().find(|s| from <= s.start_us && s.end_us <= to) {
+                pause["sped_up"] = json!((f64::from(s.speed) * 100.0).round() / 100.0);
+            }
+        }
         let full = !matches!(args.detail, Some(TranscriptDetail::Sentences));
         for word in result["words"].as_array_mut().unwrap() {
             if let Some(p) = word["p"].as_f64() {
@@ -1949,31 +1957,65 @@ impl Backend {
             keep_before.into_iter().chain(keep_after).all(|us| (0..=1_000_000).contains(&us)),
             "INVALID_ARGUMENTS: keep_before_word_us and keep_after_word_us must be from 0 to 1000000"
         );
+        let speed = args.speed_up_pauses;
+        ensure!(
+            speed.is_none_or(|s| s.is_finite() && s > 1.0 && s <= 10.0),
+            "INVALID_ARGUMENTS: speed_up_pauses is more than 1 and at most 10"
+        );
+        // Pauses that speed up are left to the second edit; the jump a short cut makes does not apply to them.
         let (ranges, _) = transcript::speech_cut(
             &state.project,
             &derived,
             args.delete.as_deref(),
             args.keep.as_deref(),
-            Some(transcript::PauseCut::worth_a_cut(pause)),
+            speed.is_none().then(|| transcript::PauseCut::worth_a_cut(pause)),
             &hesitations,
             [keep_before, keep_after],
         )?;
-        // Each cut says why it was made, as the retake analysis reads its words, so it can come back by kind.
-        let cuts = transcript::cut_kinds(&derived, ranges, &hesitations, &transcript::word_kinds(&derived));
-        let cut = transcript::plan_speech_cut(&state.project, &derived, cuts)?;
-        let after = cut.preview.duration_us();
+        let mut edits = Vec::new();
+        let (mut project, mut words, mut cut_ranges) = (state.project.clone(), derived.words.clone(), Vec::new());
+        if !ranges.is_empty() || speed.is_none() {
+            // Each cut says why it was made, as the retake analysis reads its words, so it can come back by kind.
+            let cuts = transcript::cut_kinds(&derived, ranges, &hesitations, &transcript::word_kinds(&derived));
+            let cut = transcript::plan_speech_cut(&state.project, &derived, cuts)?;
+            edits.push(cut.edit);
+            (project, words, cut_ranges) = (cut.preview, cut.words, cut.ranges);
+        }
+        let mut sped_up = Value::Null;
+        if let Some(speed) = speed {
+            let derived = transcript::Derived::new(&project, derived.sources.clone(), Vec::new());
+            let pauses = transcript::pause_ranges(
+                &project,
+                &derived,
+                transcript::PauseCut::every(pause),
+                [keep_before, keep_after],
+            )?;
+            if !pauses.is_empty() {
+                let plan = transcript::plan_speed_up(&project, &derived, pauses, speed)?;
+                sped_up = json!({"ranges": plan.ranges, "speed": speed, "saved_us": plan.saved_us});
+                edits.push(plan.edit);
+                project = plan.preview;
+            }
+            ensure!(!edits.is_empty(), "NOTHING_TO_CUT: no deleted words and no pauses over shorten_pauses_us");
+        }
+        let after = project.duration_us();
         let preview_text: String =
-            cut.words.iter().map(|w| w.text.trim()).collect::<Vec<_>>().join(" ").chars().take(PREVIEW_CHARS).collect();
+            words.iter().map(|w| w.text.trim()).collect::<Vec<_>>().join(" ").chars().take(PREVIEW_CHARS).collect();
+        let mut response = json!({"duration_us":{"before":before,"after":after},
+            "removed_us":before-after,"ranges":cut_ranges,"preview_text":preview_text,
+            "transcript_key":transcript::word_key(&project, &nuzky_engine::speech::map_words(&project, &derived.sources)),
+            "revision":state.stamp.revision,"dry_run":args.dry_run});
+        if !sped_up.is_null() {
+            response["sped_up"] = sped_up;
+        }
         Ok(PreparedTranscriptEdit {
             arguments: serde_json::to_value(args)?,
             expect: Expect {
                 revision: Some(state.stamp.revision),
                 speech_layout_key: Some(state.speech_layout_key.clone()),
             },
-            response: from.note(json!({"duration_us":{"before":before,"after":after},
-                "removed_us":before-after,"ranges":cut.ranges,"preview_text":preview_text,
-                "transcript_key":transcript::word_key(&cut.preview, &cut.words),"revision":state.stamp.revision,"dry_run":args.dry_run})),
-            edits: vec![cut.edit],
+            response: from.note(response),
+            edits,
         })
     }
 

@@ -447,6 +447,10 @@ pub struct EditTranscript {
     /// after_word of hesitations from analyze fillers, cut as deleted words would be.
     pub delete_hesitations: Option<Vec<usize>>,
     pub shorten_pauses_us: Option<i64>,
+    /// Speed pauses up this many times, more than 1 and up to 10, instead of cutting them: the silence over
+    /// shorten_pauses_us between kept words, and before the first and after the last, plays faster, so the picture
+    /// never jumps. 2 to 4 suits a speaker who moves or shows things with their hands. Deleted words are still cut.
+    pub speed_up_pauses: Option<f32>,
     /// Maximum silence before a kept word at a cut, 0-1000000 us; overrides EDIT.md Settings.
     pub keep_before_word_us: Option<i64>,
     /// Maximum silence after a kept word at a cut, 0-1000000 us; overrides EDIT.md Settings.

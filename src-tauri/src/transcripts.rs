@@ -7,11 +7,11 @@ use anyhow::{Context, Result, ensure};
 use nuzky_engine::{
     Project,
     chapters::ChapterList,
-    edit::{TimeRange, merge_ranges},
+    edit::{EditCmd, TimeRange, merge_ranges},
     model::{CutKind, MAX_CORRECTION_CHARS},
 };
 use nuzky_mcp::cut_level::CutLevel;
-use nuzky_mcp::transcript::{self, CutView, Derived, Hesitation, Pause, Tightness};
+use nuzky_mcp::transcript::{self, CutView, Derived, Hesitation, Pause, SpedPause, Tightness};
 use nuzky_session::{Expect, host::Host, transcripts::TranscriptStore};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
@@ -44,6 +44,8 @@ pub struct TranscriptView {
     key: String,
     words: Vec<Word>,
     pauses: Vec<Pause>,
+    /// Pauses that play faster instead of being cut.
+    sped: Vec<SpedPause>,
     /// Voice between words that recognition did not write, such as an "eee".
     hesitations: Vec<Hesitation>,
     /// Heard media without a transcript yet.
@@ -57,8 +59,14 @@ pub struct TranscriptView {
     /// The slider's step the pauses and the cuts below are for, and how tight it cuts; a cut sends the step back.
     level: u8,
     tightness: Tightness,
-    /// What Remove retakes and pauses would cut: how many cuts and how long they are in all, as the cut reports them.
+    /// How many times faster pauses play instead of being cut, which Remove retakes and pauses below is counted for.
+    #[cfg_attr(test, ts(optional))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pause_speed: PauseSpeed,
+    /// What Remove retakes and pauses would do: how many cuts, how many pauses it speeds up instead with `speed`, and the
+    /// time the video loses, as the edit reports them.
     rough_cuts: usize,
+    rough_pauses: usize,
     rough_cut_us: i64,
     /// Why it cannot cut, such as speech overlapping other speech.
     #[cfg_attr(test, ts(optional))]
@@ -80,29 +88,33 @@ pub struct TranscriptCut {
 enum Target {
     /// Inclusive word index ranges.
     Words { delete: Vec<[usize; 2]>, hesitations: Vec<usize> },
-    /// The pauses of the view, by index, or all of them.
-    Pauses { only: Option<Vec<usize>>, hesitations: Vec<usize> },
+    /// The pauses of the view, by index, or all of them, and its sped up pauses by index.
+    Pauses { only: Option<Vec<usize>>, hesitations: Vec<usize>, sped: Vec<usize> },
     /// What the retake analysis suggests deleting, as for agents, every hesitation and every pause.
     Retakes,
 }
 
-fn view(host: &Host, level: u8) -> Result<TranscriptView> {
-    Ok(TranscriptView { level, ..view_at(host, transcript::cut_level(level)?)? })
+/// Pauses get faster by this much instead of being cut; `None` cuts them.
+type PauseSpeed = Option<f32>;
+
+fn view(host: &Host, level: u8, speed: PauseSpeed) -> Result<TranscriptView> {
+    Ok(TranscriptView { level, ..view_at(host, transcript::cut_level(level)?, speed)? })
 }
 
-fn view_at(host: &Host, tightness: Tightness) -> Result<TranscriptView> {
+fn view_at(host: &Host, tightness: Tightness, speed: PauseSpeed) -> Result<TranscriptView> {
     let project = host.session.state()?.project;
     let derived = transcript::derive(&project, &host.transcripts)?;
     // Without words, or with voices overlapping so that no pause can be cut, there are none to show.
     let pauses = transcript::tight_pauses(&project, &derived, tightness).unwrap_or_default();
     let hesitations = transcript::hesitations(&project, &derived, &host.cache_dir);
     let rough = match derived.untranscribed.is_empty() && !derived.words.is_empty() {
-        false => Ok((0, 0)),
-        true => retake_ranges(&project, &derived, tightness, &hesitations).and_then(|ranges| match ranges.is_empty() {
-            true => Ok((0, 0)),
-            false => planned(&project, &derived, ranges, &hesitations, &transcript::word_kinds(&derived))
-                .map(|(cuts, removed_us, _)| (cuts, removed_us)),
-        }),
+        false => Ok(Rough::default()),
+        true => {
+            rough_cut(&project, &derived, tightness, &hesitations, speed).or_else(|e| match e.to_string().as_str() {
+                NOTHING => Ok(Rough::default()),
+                _ => Err(e),
+            })
+        }
     };
     let found = nuzky_analysis::retakes(&derived.words, &derived.languages);
     let deleted: Vec<[usize; 2]> = found.groups.iter().flat_map(|g| g.delete.iter().copied()).collect();
@@ -124,12 +136,15 @@ fn view_at(host: &Host, tightness: Tightness) -> Result<TranscriptView> {
             })
             .collect(),
         pauses,
+        sped: transcript::sped_pauses(&project, &derived),
         hesitations,
         cuts: transcript::cut_views(&project, &derived),
         level: 0,
         tightness,
-        rough_cuts: rough.as_ref().map_or(0, |r| r.0),
-        rough_cut_us: rough.as_ref().map_or(0, |r| r.1),
+        pause_speed: speed,
+        rough_cuts: rough.as_ref().map_or(0, |r| r.cuts),
+        rough_pauses: rough.as_ref().map_or(0, |r| r.pauses),
+        rough_cut_us: rough.as_ref().map_or(0, |r| r.removed_us),
         rough_cut_error: rough.err().map(explain),
         untranscribed: derived.untranscribed,
         retakes: attempts.len(),
@@ -157,25 +172,94 @@ pub(crate) fn retake_ranges(
     transcript::tight_ranges(project, derived, Some(delete.as_slice()), tightness, true, hesitations)
 }
 
-/// Applies the cut as one user edit at `tightness`. Returns the clips to select, where the cut starts and how much it
-/// removed.
-fn cut(host: &Host, key: &str, target: Target, tightness: Tightness) -> Result<(Vec<String>, i64, i64)> {
+const NOTHING: &str = "Nothing to cut";
+
+/// What Remove retakes and pauses does at `tightness`: the edits, as one undo step, how many cuts the transcript shows
+/// struck through, how many pauses it speeds up `speed` times instead of cutting, where it starts and the time it
+/// takes out.
+#[derive(Default)]
+struct Rough {
+    edits: Vec<EditCmd>,
+    cuts: usize,
+    pauses: usize,
+    start_us: i64,
+    removed_us: i64,
+}
+
+fn rough_cut(
+    project: &Project,
+    derived: &Derived,
+    tightness: Tightness,
+    hesitations: &[Hesitation],
+    speed: PauseSpeed,
+) -> Result<Rough> {
+    let kinds = transcript::word_kinds(derived);
+    let Some(speed) = speed else {
+        let ranges = retake_ranges(project, derived, tightness, hesitations)?;
+        let (cuts, removed_us, plan) = planned(project, derived, ranges, hesitations, &kinds)?;
+        return Ok(Rough { start_us: plan.ranges[0].start_us, edits: vec![plan.edit], cuts, pauses: 0, removed_us });
+    };
+    // The words go first; the pauses left between the words that stay then play faster.
+    ensure!(derived.untranscribed.is_empty(), "TRANSCRIPT_MISSING: transcribe every heard clip first");
+    let delete = nuzky_analysis::retakes(&derived.words, &derived.languages).suggested_delete;
+    let ranges = transcript::tight_ranges(project, derived, Some(delete.as_slice()), tightness, false, hesitations)?;
+    let mut rough = Rough::default();
+    let mut after = (project.clone(), None);
+    if !ranges.is_empty() {
+        let (cuts, removed_us, plan) = planned(project, derived, ranges, hesitations, &kinds)?;
+        let derived = Derived::new(&plan.preview, derived.sources.clone(), Vec::new());
+        (rough.cuts, rough.removed_us, rough.start_us) = (cuts, removed_us, plan.ranges[0].start_us);
+        rough.edits.push(plan.edit);
+        after = (plan.preview, Some(derived));
+    }
+    let (cut, derived) = (&after.0, after.1.as_ref().unwrap_or(derived));
+    let pauses = transcript::tight_pauses(cut, derived, tightness)?;
+    if !pauses.is_empty() {
+        let ranges = pauses.iter().map(|p| TimeRange { start_us: p.start_us, end_us: p.end_us }).collect();
+        let sped = transcript::plan_speed_up(cut, derived, ranges, speed)?;
+        if rough.edits.is_empty() {
+            rough.start_us = sped.ranges[0].start_us;
+        }
+        (rough.pauses, rough.removed_us) = (pauses.len(), rough.removed_us + sped.saved_us);
+        rough.edits.push(sped.edit);
+    }
+    ensure!(!rough.edits.is_empty(), NOTHING);
+    Ok(rough)
+}
+
+/// Applies the cut as one user edit at `tightness`, speeding pauses up `speed` times instead of cutting them. Returns
+/// the clips to select, where the cut starts and how much it removed.
+fn cut(
+    host: &Host,
+    key: &str,
+    target: Target,
+    tightness: Tightness,
+    speed: PauseSpeed,
+) -> Result<(Vec<String>, i64, i64)> {
     let state = host.session.state()?;
     let derived = transcript::derive(&state.project, &host.transcripts)?;
     transcript::check_key(&state.project, &derived, key)?;
     let found = transcript::hesitations(&state.project, &derived, &host.cache_dir);
-    // Words the user deletes are their own cut; Remove retakes and pauses says what each word it cuts is.
-    let (kinds, sounds) = match &target {
-        Target::Retakes => (transcript::word_kinds(&derived), found.clone()),
-        Target::Words { hesitations, .. } | Target::Pauses { hesitations, .. } => {
-            (Vec::new(), transcript::pick_hesitations(&found, hesitations)?)
-        }
+    let apply = |edits: Vec<EditCmd>, start_us: i64, removed_us: i64| -> Result<(Vec<String>, i64, i64)> {
+        let edited = host.session.edit(
+            edits,
+            None,
+            Expect { revision: None, speech_layout_key: Some(state.speech_layout_key.clone()) },
+        )?;
+        Ok((edited.outcome.select, start_us, removed_us))
     };
+    if let Target::Retakes = target {
+        let rough = rough_cut(&state.project, &derived, tightness, &found, speed)?;
+        return apply(rough.edits, rough.start_us, rough.removed_us);
+    }
+    // Words the user deletes are their own cut.
+    let (Target::Words { hesitations, .. } | Target::Pauses { hesitations, .. }) = &target else { unreachable!() };
+    let sounds = transcript::pick_hesitations(&found, hesitations)?;
     let ranges = match target {
         Target::Words { delete, .. } => {
             transcript::tight_ranges(&state.project, &derived, Some(delete.as_slice()), tightness, false, &sounds)?
         }
-        Target::Pauses { only, .. } => {
+        Target::Pauses { only, sped, .. } => {
             let pauses = transcript::tight_pauses(&state.project, &derived, tightness)?;
             let picked = match only {
                 Some(only) => only
@@ -184,27 +268,28 @@ fn cut(host: &Host, key: &str, target: Target, tightness: Tightness) -> Result<(
                     .collect::<Result<Vec<_>>>()?,
                 None => pauses.iter().collect(),
             };
+            let picked = picked.into_iter().map(|p| TimeRange { start_us: p.start_us, end_us: p.end_us });
+            if let Some(speed) = speed {
+                ensure!(sounds.is_empty() && sped.is_empty(), "INVALID_PAUSE: only pauses speed up");
+                let plan = transcript::plan_speed_up(&state.project, &derived, picked.collect(), speed)?;
+                return apply(vec![plan.edit], plan.ranges[0].start_us, plan.saved_us);
+            }
+            let fast = transcript::sped_pauses(&state.project, &derived);
+            let sped = sped
+                .iter()
+                .map(|&i| fast.get(i).map(|p| TimeRange { start_us: p.start_us, end_us: p.end_us }))
+                .collect::<Option<Vec<_>>>()
+                .context("INVALID_PAUSE: no such sped up pause")?;
             let around = match sounds.is_empty() {
                 true => Vec::new(),
                 false => transcript::tight_ranges(&state.project, &derived, None, tightness, false, &sounds)?,
             };
-            merge_ranges(
-                picked
-                    .into_iter()
-                    .map(|p| TimeRange { start_us: p.start_us, end_us: p.end_us })
-                    .chain(around)
-                    .collect(),
-            )
+            merge_ranges(picked.chain(sped).chain(around).collect())
         }
-        Target::Retakes => retake_ranges(&state.project, &derived, tightness, &sounds)?,
+        Target::Retakes => unreachable!(),
     };
-    let (_, removed_us, plan) = planned(&state.project, &derived, ranges, &sounds, &kinds)?;
-    let edited = host.session.edit(
-        vec![plan.edit],
-        None,
-        Expect { revision: None, speech_layout_key: Some(state.speech_layout_key) },
-    )?;
-    Ok((edited.outcome.select, plan.ranges[0].start_us, removed_us))
+    let (_, removed_us, plan) = planned(&state.project, &derived, ranges, &sounds, &[])?;
+    apply(vec![plan.edit], plan.ranges[0].start_us, removed_us)
 }
 
 /// The transcript cut of `ranges` as the engine makes it, with how many of its cuts the transcript shows struck through
@@ -216,7 +301,7 @@ fn planned(
     hesitations: &[Hesitation],
     kinds: &[Option<CutKind>],
 ) -> Result<(usize, i64, transcript::Cut)> {
-    ensure!(!ranges.is_empty(), "Nothing to cut");
+    ensure!(!ranges.is_empty(), NOTHING);
     let plan =
         transcript::plan_speech_cut(project, derived, transcript::cut_kinds(derived, ranges, hesitations, kinds))?;
     let new = |id: &str| !project.speech_cuts.iter().any(|old| old.id == id);
@@ -261,10 +346,10 @@ fn explain(error: anyhow::Error) -> String {
 }
 
 #[tauri::command]
-pub async fn transcript_view(app: AppHandle, level: u8) -> CmdResult<TranscriptView> {
+pub async fn transcript_view(app: AppHandle, level: u8, speed: PauseSpeed) -> CmdResult<TranscriptView> {
     tauri::async_runtime::spawn_blocking(move || {
         let host = app.state::<AppState>().session.lock().unwrap().host.clone();
-        view(&host, level).map_err(explain)
+        view(&host, level, speed).map_err(explain)
     })
     .await
     .map_err(crate::err)?
@@ -391,9 +476,11 @@ pub async fn cut_words(
     level: u8,
     expected_epoch: Option<String>,
 ) -> CmdResult<TranscriptCut> {
-    apply_cut(app, key, Target::Words { delete, hesitations }, level, expected_epoch).await
+    apply_cut(app, key, Target::Words { delete, hesitations }, level, None, expected_epoch).await
 }
 
+/// Cuts pauses, or with `speed` plays them that many times faster; `sped` cuts pauses already sped up.
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn remove_pauses(
     app: AppHandle,
@@ -401,9 +488,11 @@ pub async fn remove_pauses(
     level: u8,
     only: Option<Vec<usize>>,
     hesitations: Vec<usize>,
+    sped: Vec<usize>,
+    speed: PauseSpeed,
     expected_epoch: Option<String>,
 ) -> CmdResult<TranscriptCut> {
-    apply_cut(app, key, Target::Pauses { only, hesitations }, level, expected_epoch).await
+    apply_cut(app, key, Target::Pauses { only, hesitations, sped }, level, speed, expected_epoch).await
 }
 
 #[tauri::command]
@@ -411,9 +500,10 @@ pub async fn remove_retakes(
     app: AppHandle,
     key: String,
     level: u8,
+    speed: PauseSpeed,
     expected_epoch: Option<String>,
 ) -> CmdResult<TranscriptCut> {
-    apply_cut(app, key, Target::Retakes, level, expected_epoch).await
+    apply_cut(app, key, Target::Retakes, level, speed, expected_epoch).await
 }
 
 /// The slider's step in use and where it comes from.
@@ -468,13 +558,14 @@ async fn apply_cut(
     key: String,
     target: Target,
     level: u8,
+    speed: PauseSpeed,
     expected_epoch: Option<String>,
 ) -> CmdResult<TranscriptCut> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
         let current = crate::lock_session(&state.session, expected_epoch.as_deref())?;
         let tightness = transcript::cut_level(level).map_err(explain)?;
-        let (select, start_us, removed_us) = cut(&current.host, &key, target, tightness).map_err(explain)?;
+        let (select, start_us, removed_us) = cut(&current.host, &key, target, tightness, speed).map_err(explain)?;
         Ok(TranscriptCut { snapshot: current.snapshot(select)?, start_us, removed_us })
     })
     .await
@@ -607,7 +698,7 @@ pub(crate) mod tests {
                     .sum::<i64>()
             })
         };
-        let first = view_at(&host, PAUSES).unwrap();
+        let first = view_at(&host, PAUSES, None).unwrap();
         assert_eq!(
             first.words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>(),
             ["w0", "w1", "w2", "w3", "w4", "w5", "w6", "w7"]
@@ -616,18 +707,65 @@ pub(crate) mod tests {
         assert_eq!(lengths(&host), [10_000_000; 3]);
 
         let (_, _, removed_us) =
-            cut(&host, &first.key, Target::Words { delete: vec![[2, 3]], hesitations: vec![] }, PAUSES).unwrap();
-        let cut_view = view_at(&host, PAUSES).unwrap();
+            cut(&host, &first.key, Target::Words { delete: vec![[2, 3]], hesitations: vec![] }, PAUSES, None).unwrap();
+        let cut_view = view_at(&host, PAUSES, None).unwrap();
         assert_eq!(cut_view.words.len(), 6);
         assert_eq!(lengths(&host), [10_000_000 - removed_us, 10_000_000 - removed_us, 10_000_000]);
 
         let before = lengths(&host);
-        cut(&host, &cut_view.key, Target::Pauses { only: None, hesitations: vec![] }, PAUSES).unwrap();
+        cut(&host, &cut_view.key, Target::Pauses { only: None, hesitations: vec![], sped: vec![] }, PAUSES, None)
+            .unwrap();
         let after = lengths(&host);
         let tightened = before[1] - after[1];
         assert!(tightened > 0);
         assert_eq!(after, [before[0] - tightened, before[1] - tightened, 10_000_000]);
-        assert!(view_at(&host, PAUSES).unwrap().pauses.is_empty());
+        assert!(view_at(&host, PAUSES, None).unwrap().pauses.is_empty());
+        drop(host);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Speeding pauses up keeps every word and the music, shows each pause sped up in place of its chip, never offers it
+    /// again, and Delete on it cuts it; Remove retakes and pauses speeds them up too and undoes in one step.
+    #[test]
+    fn pauses_sped_up_keep_the_words_and_show_in_the_transcript() {
+        let (dir, host) = fixture();
+        let first = view_at(&host, PAUSES, None).unwrap();
+        let length =
+            |host: &Host| host.session.state().unwrap().project.tracks[0].clips.iter().map(|c| c.duration_us).sum();
+        let texts = |v: &TranscriptView| v.words.iter().map(|w| w.text.clone()).collect::<Vec<_>>();
+        let all = || Target::Pauses { only: None, hesitations: vec![], sped: vec![] };
+        // The last word cut first: the clip ending at that cut is split by the speed-up, and the cut still comes back.
+        cut(&host, &first.key, Target::Words { delete: vec![[7, 7]], hesitations: vec![] }, PAUSES, None).unwrap();
+        let first = view_at(&host, PAUSES, None).unwrap();
+        let before: i64 = length(&host);
+        let pause_us: i64 = first.pauses.iter().map(|p| p.end_us - p.start_us).sum();
+        let (_, _, saved_us) = cut(&host, &first.key, all(), PAUSES, Some(4.0)).unwrap();
+        assert_eq!(before - length(&host), saved_us);
+        assert!((saved_us - pause_us * 3 / 4).abs() <= first.pauses.len() as i64, "{saved_us} of {pause_us}");
+        let sped = view_at(&host, PAUSES, Some(4.0)).unwrap();
+        assert_eq!(texts(&sped), texts(&first));
+        assert_eq!(sped.cuts.len(), 1);
+        assert!(sped.pauses.is_empty());
+        assert_eq!(sped.sped.len(), first.pauses.len());
+        assert!(sped.sped.iter().all(|s| (s.speed - 4.0).abs() < 0.01));
+        let project = host.session.state().unwrap().project;
+        assert_eq!(project.tracks.iter().find(|t| t.keep_in_place).unwrap().clips[0].duration_us, 10_000_000);
+        // Delete on a pause sped up cuts it.
+        let at = sped.sped[0].clone();
+        let pick = Target::Pauses { only: Some(vec![]), hesitations: vec![], sped: vec![0] };
+        let (_, start_us, removed_us) = cut(&host, &sped.key, pick, PAUSES, None).unwrap();
+        assert_eq!((start_us, removed_us), (at.start_us, at.end_us - at.start_us));
+        assert_eq!(view_at(&host, PAUSES, None).unwrap().sped.len(), first.pauses.len() - 1);
+        // Remove retakes and pauses speeds the pauses up and undoes as one step.
+        host.session.undo().unwrap();
+        host.session.undo().unwrap();
+        let fresh = view_at(&host, PAUSES, Some(2.0)).unwrap();
+        assert_eq!((fresh.rough_cuts, fresh.rough_pauses), (0, first.pauses.len()));
+        let (_, _, removed_us) = cut(&host, &fresh.key, Target::Retakes, PAUSES, Some(2.0)).unwrap();
+        assert_eq!(removed_us, fresh.rough_cut_us);
+        assert_eq!(view_at(&host, PAUSES, None).unwrap().sped.len(), first.pauses.len());
+        host.session.undo().unwrap();
+        assert_eq!(length(&host), before);
         drop(host);
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -635,14 +773,14 @@ pub(crate) mod tests {
     #[test]
     fn edits_and_undo_keep_the_transcript_and_word_cuts_leave_music_in_place() {
         let (dir, host) = fixture();
-        let placed = |host: &Host| view_at(host, PAUSES).unwrap();
+        let placed = |host: &Host| view_at(host, PAUSES, None).unwrap();
         let texts = |v: &TranscriptView| v.words.iter().map(|w| (w.text.clone(), w.start_us)).collect::<Vec<_>>();
         let first = placed(&host);
         assert_eq!(first.words.len(), 8);
         assert!(first.untranscribed.is_empty());
 
         let (_, start_us, removed_us) =
-            cut(&host, &first.key, Target::Words { delete: vec![[2, 3]], hesitations: vec![] }, PAUSES).unwrap();
+            cut(&host, &first.key, Target::Words { delete: vec![[2, 3]], hesitations: vec![] }, PAUSES, None).unwrap();
         let cut_view = placed(&host);
         assert_eq!(cut_view.words.len(), 6);
         // The cut keeps 0.12 s after w1; w4 now follows it.
@@ -653,7 +791,7 @@ pub(crate) mod tests {
         assert_eq!((music.start_us, music.duration_us), (0, 10_000_000));
         assert!(
             explain(
-                cut(&host, &first.key, Target::Words { delete: vec![[0, 0]], hesitations: vec![] }, PAUSES)
+                cut(&host, &first.key, Target::Words { delete: vec![[0, 0]], hesitations: vec![] }, PAUSES, None)
                     .unwrap_err()
             )
             .starts_with("The transcript changed")
@@ -695,7 +833,8 @@ pub(crate) mod tests {
 
         let current = placed(&host);
         assert!(!current.pauses.is_empty());
-        cut(&host, &current.key, Target::Pauses { only: None, hesitations: vec![] }, PAUSES).unwrap();
+        cut(&host, &current.key, Target::Pauses { only: None, hesitations: vec![], sped: vec![] }, PAUSES, None)
+            .unwrap();
         let tight = placed(&host);
         assert_eq!(texts(&tight).len(), current.words.len());
         assert!(tight.pauses.is_empty());
@@ -721,26 +860,33 @@ pub(crate) mod tests {
     #[test]
     fn a_hesitation_shows_where_it_is_heard_and_goes_like_a_deleted_word() {
         let (dir, host) = fixture();
-        assert!(view_at(&host, PAUSES).unwrap().hesitations.is_empty(), "the sound is not prepared yet");
+        assert!(view_at(&host, PAUSES, None).unwrap().hesitations.is_empty(), "the sound is not prepared yet");
         prepare_sound(&host);
-        let first = view_at(&host, PAUSES).unwrap();
+        let first = view_at(&host, PAUSES, None).unwrap();
         assert_eq!(first.hesitations, [Hesitation { after_word: 2, start_us: 3_100_000, end_us: 3_400_000 }]);
         // A split where nothing is cut away leaves it as it was.
         let clip = host.session.state().unwrap().project.tracks[0].clips[0].id.clone();
         host.session
             .edit(vec![EditCmd::SplitClip { clip_id: clip, at_us: 3_200_000 }], None, Expect::default())
             .unwrap();
-        assert_eq!(view_at(&host, PAUSES).unwrap().hesitations, first.hesitations);
+        assert_eq!(view_at(&host, PAUSES, None).unwrap().hesitations, first.hesitations);
         host.session.undo().unwrap();
         // As a deleted word: half the quiet on each side stays, at most 0.12 s after w2 and 0.08 s before w3.
-        let (_, start_us, removed_us) =
-            cut(&host, &first.key, Target::Pauses { only: Some(vec![]), hesitations: vec![2] }, PAUSES).unwrap();
+        let (_, start_us, removed_us) = cut(
+            &host,
+            &first.key,
+            Target::Pauses { only: Some(vec![]), hesitations: vec![2], sped: vec![] },
+            PAUSES,
+            None,
+        )
+        .unwrap();
         assert_eq!((start_us, removed_us), (3_000_000, 450_000));
-        assert!(view_at(&host, PAUSES).unwrap().hesitations.is_empty());
+        assert!(view_at(&host, PAUSES, None).unwrap().hesitations.is_empty());
         host.session.undo().unwrap();
         assert!(
             explain(
-                cut(&host, &first.key, Target::Words { delete: vec![], hesitations: vec![3] }, PAUSES).unwrap_err()
+                cut(&host, &first.key, Target::Words { delete: vec![], hesitations: vec![3] }, PAUSES, None)
+                    .unwrap_err()
             )
             .starts_with("The transcript changed")
         );
@@ -756,12 +902,12 @@ pub(crate) mod tests {
                 Expect::default(),
             )
             .unwrap();
-        let fast = view_at(&host, PAUSES).unwrap();
+        let fast = view_at(&host, PAUSES, None).unwrap();
         assert_eq!(fast.hesitations, [Hesitation { after_word: 2, start_us: 1_550_000, end_us: 1_700_000 }]);
         // Removing retakes and pauses takes it, though no pause does: its gap of 0.3 s is no longer than one.
         assert!(fast.pauses.iter().all(|p| p.end_us <= 1_550_000 || p.start_us >= 1_700_000));
-        cut(&host, &fast.key, Target::Retakes, PAUSES).unwrap();
-        assert!(view_at(&host, PAUSES).unwrap().hesitations.is_empty());
+        cut(&host, &fast.key, Target::Retakes, PAUSES, None).unwrap();
+        assert!(view_at(&host, PAUSES, None).unwrap().hesitations.is_empty());
         drop(host);
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -776,11 +922,11 @@ pub(crate) mod tests {
                 Expect::default(),
             )
             .unwrap();
-        let first = view_at(&host, PAUSES).unwrap();
+        let first = view_at(&host, PAUSES, None).unwrap();
         correct(&host, &first.key, &[(3, "tři.".into(), Some("w3".into()))]).unwrap();
-        let corrected = view_at(&host, PAUSES).unwrap();
-        cut(&host, &corrected.key, Target::Words { delete: vec![[5, 5]], hesitations: vec![] }, PAUSES).unwrap();
-        let shown = view_at(&host, PAUSES).unwrap();
+        let corrected = view_at(&host, PAUSES, None).unwrap();
+        cut(&host, &corrected.key, Target::Words { delete: vec![[5, 5]], hesitations: vec![] }, PAUSES, None).unwrap();
+        let shown = view_at(&host, PAUSES, None).unwrap();
         let texts: Vec<&str> = shown.words.iter().map(|w| w.text.as_str()).collect();
         assert_eq!(texts[..7], ["w0", "w1", "w2", "tři.", "w4", "w6", "w7"]);
         assert_eq!(texts[7..], ["w0", "w1", "w2", "tři.", "w4", "w5", "w6", "w7"]);
@@ -835,9 +981,9 @@ pub(crate) mod tests {
                 _ => unreachable!(),
             }
         };
-        let first = view_at(&host, PAUSES).unwrap();
+        let first = view_at(&host, PAUSES, None).unwrap();
         assert_eq!(correct(&host, &first.key, &[(3, "tři".into(), Some("w3".into()))]).unwrap(), 1);
-        let fixed = view_at(&host, PAUSES).unwrap();
+        let fixed = view_at(&host, PAUSES, None).unwrap();
         assert_eq!((fixed.words[3].text.as_str(), fixed.words[3].original.as_deref()), ("tři", Some("w3")));
         assert!(fixed.words.iter().filter(|w| w.i != 3).all(|w| w.original.is_none()));
         assert_eq!(caption(&host), "w2 tři");
@@ -854,7 +1000,7 @@ pub(crate) mod tests {
             explain(correct(&host, &fixed.key, &[(2, long, None)]).unwrap_err()).starts_with("A word must be one line")
         );
         host.session.undo().unwrap();
-        assert_eq!(view_at(&host, PAUSES).unwrap().words[3].text, "w3");
+        assert_eq!(view_at(&host, PAUSES, None).unwrap().words[3].text, "w3");
         assert_eq!(caption(&host), "w2 w3");
         drop(host);
         std::fs::remove_dir_all(dir).unwrap();
