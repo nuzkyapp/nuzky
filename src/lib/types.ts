@@ -3200,6 +3200,10 @@ export type TranscriptView = {
    */
   takes: Array<TakeGroup>,
   /**
+   * Sent back with a choice of take, which is refused once the takes changed.
+   */
+  takesKey: string,
+  /**
    * The slider's step the pauses and the cuts below are for, and how tight it cuts; a cut sends the step back.
    */
   level: number,

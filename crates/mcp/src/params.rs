@@ -498,7 +498,8 @@ pub struct ChooseTake {
     pub run_id: String,
     /// Reuse this id with identical arguments to retry a failed save without choosing twice.
     pub request_id: Option<String>,
-    pub transcript_key: String,
+    /// takes_key of analyze retakes: refused once the takes changed.
+    pub takes_key: String,
     /// Index into analyze retakes' takes.
     pub group: usize,
     /// Index into that group's takes.

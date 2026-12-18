@@ -6895,25 +6895,25 @@ fn choose_take_keeps_another_take_over_stdio() {
     assert_eq!(retakes["groups"][0]["why"], "only whole take");
 
     let run = c.call("begin_run", json!({"label":"keep the short take"}))["run_id"].clone();
-    let short =
-        c.call("choose_take", json!({"run_id":run,"transcript_key":retakes["transcript_key"],"group":0,"take":0}));
+    let stale = retakes["takes_key"].clone();
+    let short = c.call("choose_take", json!({"run_id":run,"takes_key":retakes["takes_key"],"group":0,"take":0}));
     assert_eq!(short["restored_us"], 0, "{short}");
     assert!(short["removed_us"].as_i64().unwrap() > 0, "{short}");
     assert_eq!(said(&mut c), "Kamera musí stát. Celé to zabere deset minut.");
+    let again = c.error("choose_take", json!({"run_id":run,"takes_key":stale,"group":0,"take":1}));
+    assert!(again.contains("INVALID_TAKE"), "the takes changed, so the old key is refused: {again}");
     let retakes = c.call("analyze", json!({"kind":"retakes"}));
     assert_eq!(retakes["transcript_key"], short["transcript_key"]);
     let group = &retakes["takes"][0];
     assert_eq!(group["kept"], 0, "{retakes}");
     assert_eq!((&group["takes"][1]["words"], group["takes"][1]["cut_ids"].as_array().unwrap().len()), (&json!([]), 1));
 
-    let whole =
-        c.call("choose_take", json!({"run_id":run,"transcript_key":retakes["transcript_key"],"group":0,"take":1}));
+    let whole = c.call("choose_take", json!({"run_id":run,"takes_key":retakes["takes_key"],"group":0,"take":1}));
     assert!(whole["restored_us"].as_i64().unwrap() > 0, "{whole}");
     assert_eq!(said(&mut c), "Kamera musí stát pevně na stativu. Celé to zabere deset minut.");
     let retakes = c.call("analyze", json!({"kind":"retakes"}));
     assert_eq!(retakes["takes"][0]["kept"], 1, "{retakes}");
-    let kept =
-        c.error("choose_take", json!({"run_id":run,"transcript_key":retakes["transcript_key"],"group":0,"take":1}));
+    let kept = c.error("choose_take", json!({"run_id":run,"takes_key":retakes["takes_key"],"group":0,"take":1}));
     assert!(kept.contains("TAKE_KEPT"), "{kept}");
     c.call("end_run", json!({"run_id":run,"action":"keep"}));
     c.finish();

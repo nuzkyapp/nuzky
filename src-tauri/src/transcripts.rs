@@ -59,6 +59,8 @@ pub struct TranscriptView {
     cuts: Vec<CutView>,
     /// Sentences said more than once, with every take, the cut ones too, and the one Remove retakes and pauses keeps.
     takes: Vec<TakeGroup>,
+    /// Sent back with a choice of take, which is refused once the takes changed.
+    takes_key: String,
     /// The slider's step the pauses and the cuts below are for, and how tight it cuts; a cut sends the step back.
     level: u8,
     tightness: Tightness,
@@ -119,6 +121,7 @@ fn view_at(host: &Host, tightness: Tightness, speed: PauseSpeed) -> Result<Trans
             })
         }
     };
+    let takes = takes::takes(&project, &derived);
     let found = nuzky_analysis::retakes(&derived.words, &derived.languages);
     let deleted: Vec<[usize; 2]> = found.groups.iter().flat_map(|g| g.delete.iter().copied()).collect();
     let attempts: Vec<[usize; 2]> =
@@ -142,7 +145,8 @@ fn view_at(host: &Host, tightness: Tightness, speed: PauseSpeed) -> Result<Trans
         sped: transcript::sped_pauses(&project, &derived),
         hesitations,
         cuts: transcript::cut_views(&project, &derived),
-        takes: takes::takes(&project, &derived),
+        takes_key: takes::takes_key(&project, &derived, &takes),
+        takes,
         level: 0,
         tightness,
         pause_speed: speed,
@@ -189,8 +193,8 @@ fn choose(
 ) -> Result<(Vec<String>, i64, i64, i64)> {
     let state = host.session.state()?;
     let derived = transcript::derive(&state.project, &host.transcripts)?;
-    transcript::check_key(&state.project, &derived, key)?;
-    let choice = takes::choose(&state.project, &derived, &host.cache_dir, group, take, tightness, speed.is_none())?;
+    let choice =
+        takes::choose(&state.project, &derived, &host.cache_dir, key, (group, take), tightness, speed.is_none())?;
     let edited = host.session.edit(
         choice.edits,
         None,

@@ -230,7 +230,19 @@ impl Project {
         if let Some(unknown) = ids.iter().find(|id| !self.speech_cuts.iter().any(|c| c.id == **id)) {
             bail!("Unknown cut {unknown}: it came back already or was never made");
         }
-        let mut restored = 0;
+        let restored = self.put_back_cuts(ids, out).len();
+        ensure!(
+            restored > 0,
+            "The video around {} was cut away or moved, so it cannot come back. Use Undo instead.",
+            if ids.len() == 1 { "this cut" } else { "these cuts" }
+        );
+        Ok(())
+    }
+
+    /// Puts back the cuts `ids`, newest first, and says where each starts once all of them are back; a cut that cannot
+    /// be found is left out and named in `out.skipped`.
+    fn put_back_cuts(&mut self, ids: &[String], out: &mut EditOutcome) -> Vec<(String, i64)> {
+        let mut placed: Vec<(String, i64)> = Vec::new();
         for index in (0..self.speech_cuts.len()).rev() {
             if !ids.contains(&self.speech_cuts[index].id) {
                 continue;
@@ -240,15 +252,20 @@ impl Project {
                 continue;
             };
             let cut = self.speech_cuts.remove(index);
+            // Opening its time moves what starts there on, as `open_track` moves the clips.
+            for (_, start) in placed.iter_mut().filter(|(_, start)| *start >= at) {
+                *start += cut.duration_us;
+            }
             self.put_back(&cut, at);
-            restored += 1;
+            placed.push((cut.id, at));
         }
-        ensure!(
-            restored > 0,
-            "The video around {} was cut away or moved, so it cannot come back. Use Undo instead.",
-            if ids.len() == 1 { "this cut" } else { "these cuts" }
-        );
-        Ok(())
+        placed
+    }
+
+    /// Where each of the cuts `ids` would start on the timeline if they all came back together, as
+    /// `RestoreSpeechCuts` brings them back.
+    pub fn restored_starts(&self, ids: &[String]) -> HashMap<String, i64> {
+        self.clone().put_back_cuts(ids, &mut EditOutcome::default()).into_iter().collect()
     }
 
     fn put_back(&mut self, cut: &SpeechCut, at: i64) {

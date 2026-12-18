@@ -3,6 +3,7 @@
 //! cuts the other takes, as one edit, so one Undo takes it back.
 
 use std::collections::HashSet;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -20,7 +21,7 @@ use crate::transcript::{self, CutView, Derived, Tightness};
 /// transcript cut, by its place among the words that cut took (`CutView::words`). Both inclusive.
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ts", ts(rename = "TakePart"))]
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Hash, Serialize)]
 #[serde(rename_all = "camelCase", tag = "type")]
 pub enum Part {
     Live {
@@ -37,7 +38,7 @@ pub enum Part {
 
 /// One attempt at a sentence said more than once.
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Hash, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Take {
     pub text: String,
@@ -55,7 +56,7 @@ pub struct Take {
 
 /// The takes of one sentence, in the order they were said.
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Hash, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TakeGroup {
     pub takes: Vec<Take>,
@@ -216,6 +217,14 @@ pub fn takes(project: &Project, derived: &Derived) -> Vec<TakeGroup> {
     groups(&recording(project, derived), derived).into_iter().map(|(group, _)| group).collect()
 }
 
+/// What a choice is asked against: the transcript key and the takes as listed, so an index into takes that changed
+/// since, such as when a file only a cut holds is removed, is refused.
+pub fn takes_key(project: &Project, derived: &Derived, groups: &[TakeGroup]) -> String {
+    let mut hash = DefaultHasher::new();
+    groups.hash(&mut hash);
+    format!("{}/{:016x}", transcript::word_key(project, &derived.words), hash.finish())
+}
+
 /// Choosing take `take` of group `group`.
 pub struct Choice {
     /// Bringing back the cuts that hold the take, then cutting the other takes: one undo step.
@@ -227,20 +236,26 @@ pub struct Choice {
     pub preview: Project,
 }
 
-/// Keeps take `take` of group `group` and cuts the others at `tightness`, as Remove retakes and pauses would have with
+/// Keeps take `take` of group `group`, both as listed under `key` (`takes_key`), and cuts the others at `tightness`, as Remove retakes and pauses would have with
 /// that take chosen. What comes back with the take, such as another take or a filler word the same cut took, is cut
 /// again with the kind it had; the hesitations that come back are cut and, with `shorten_pauses`, the pauses shortened.
 pub fn choose(
     project: &Project,
     derived: &Derived,
     cache_dir: &Path,
-    group: usize,
-    take: usize,
+    key: &str,
+    (group, take): (usize, usize),
     tightness: Tightness,
     shorten_pauses: bool,
 ) -> Result<Choice> {
+    ensure!(derived.untranscribed.is_empty(), "TRANSCRIPT_MISSING: transcribe all heard assets before cutting");
     let before = recording(project, derived);
     let found = groups(&before, derived);
+    let listed: Vec<TakeGroup> = found.iter().map(|(group, _)| group.clone()).collect();
+    ensure!(
+        takes_key(project, derived, &listed) == key,
+        "INVALID_TAKE: the takes changed since they were read; read them again"
+    );
     let (chosen, spans) = found.get(group).context("INVALID_TAKE: no such group of takes")?;
     let &[from, to] = spans.get(take).context("INVALID_TAKE: no such take")?;
     let restore: Vec<usize> = {
@@ -422,6 +437,10 @@ mod tests {
 
     const NOWHERE: &str = "/nonexistent-takes-cache";
 
+    fn key(project: &Project, derived: &Derived) -> String {
+        takes_key(project, derived, &takes(project, derived))
+    }
+
     /// Deletes the words `from..=to` as Delete in the Transcript panel does.
     fn delete(project: &mut Project, sources: &HashMap<String, Vec<Word>>, from: usize, to: usize) {
         let derived = derive(project, sources);
@@ -454,7 +473,8 @@ mod tests {
         let found = takes(&project, &derived);
         assert_eq!((found.len(), found[0].kept), (1, None), "{found:#?}");
         let tightness = transcript::cut_level(3).unwrap();
-        let choice = choose(&project, &derived, Path::new(NOWHERE), 0, 1, tightness, true).unwrap();
+        let choice =
+            choose(&project, &derived, Path::new(NOWHERE), &key(&project, &derived), (0, 1), tightness, true).unwrap();
         let whole = apply(&project, choice.edits);
         let derived = derive(&whole, &sources);
         assert_eq!(texts(&derived), "Kamera musí stát pevně na stativu. Celé to zabere deset minut.");
@@ -514,7 +534,9 @@ mod tests {
         assert_eq!(views.iter().map(|v| v.words.len()).collect::<Vec<_>>(), [3, 6], "{views:#?}");
         let tightness = transcript::cut_level(3).unwrap();
         for (take, said) in [(0, "Kamera musí stát."), (1, "Kamera musí stát pevně na stativu.")] {
-            let choice = choose(&project, &derived, Path::new(NOWHERE), 0, take, tightness, true).unwrap();
+            let choice =
+                choose(&project, &derived, Path::new(NOWHERE), &key(&project, &derived), (0, take), tightness, true)
+                    .unwrap();
             let kept = apply(&project, choice.edits);
             assert_eq!(texts(&derive(&kept, &sources)), format!("{said} Celé to zabere deset minut."));
         }
@@ -563,7 +585,16 @@ mod tests {
         assert_eq!(group.takes[0].parts, [Part::Live { from: 0, to: 2 }]);
         assert!(!group.takes[0].complete && group.takes[1].complete);
 
-        let choice = choose(&project, &derive(&project, &sources), Path::new(NOWHERE), 0, 0, tightness, true).unwrap();
+        let choice = choose(
+            &project,
+            &derive(&project, &sources),
+            Path::new(NOWHERE),
+            &key(&project, &derive(&project, &sources)),
+            (0, 0),
+            tightness,
+            true,
+        )
+        .unwrap();
         assert!(matches!(choice.edits.as_slice(), [EditCmd::CutSpeech { .. }]), "nothing to bring back yet");
         let mut short = project.clone();
         for edit in choice.edits {
@@ -577,10 +608,13 @@ mod tests {
         assert!(matches!(&found[0].takes[1].parts[..], [Part::Cut { from: 0, to: 5, .. }]), "{found:#?}");
         assert!(found[0].takes[1].at_us > derived.words[2].end_us);
         assert_eq!(short.speech_cuts.iter().map(|c| c.kind).collect::<Vec<_>>(), [CutKind::Retake]);
-        let kept = choose(&short, &derived, Path::new(NOWHERE), 0, 0, tightness, true).err().unwrap();
+        let kept = choose(&short, &derived, Path::new(NOWHERE), &key(&short, &derived), (0, 0), tightness, true)
+            .err()
+            .unwrap();
         assert!(format!("{kept:#}").starts_with("TAKE_KEPT"), "{kept:#}");
 
-        let choice = choose(&short, &derived, Path::new(NOWHERE), 0, 1, tightness, true).unwrap();
+        let choice =
+            choose(&short, &derived, Path::new(NOWHERE), &key(&short, &derived), (0, 1), tightness, true).unwrap();
         assert!(
             matches!(choice.edits.as_slice(), [EditCmd::RestoreSpeechCuts { .. }, EditCmd::CutSpeech { .. }]),
             "the whole take comes back and the short one goes, as one edit"
@@ -595,7 +629,16 @@ mod tests {
         assert_eq!(takes(&whole, &derived)[0].kept, Some(1));
         // As long as the best take kept from the start: the pause that came back with it is shortened again.
         let mut best = project.clone();
-        let first = choose(&project, &derive(&project, &sources), Path::new(NOWHERE), 0, 1, tightness, true).unwrap();
+        let first = choose(
+            &project,
+            &derive(&project, &sources),
+            Path::new(NOWHERE),
+            &key(&project, &derive(&project, &sources)),
+            (0, 1),
+            tightness,
+            true,
+        )
+        .unwrap();
         for edit in first.edits {
             best.apply(edit).unwrap();
         }

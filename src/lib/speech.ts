@@ -363,7 +363,7 @@ export async function chooseTake(view: TranscriptView, group: number, take: numb
   const takes = view.takes[group]?.takes;
   if (!takes?.[take]) return false;
   const out: { done?: TakeChosen } = {};
-  await enqueue(async (epoch) => (out.done = await api.chooseTake(view.key, group, take, view.level, view.pauseSpeed ?? null, epoch)).snapshot);
+  await enqueue(async (epoch) => (out.done = await api.chooseTake(view.takesKey, group, take, view.level, view.pauseSpeed ?? null, epoch)).snapshot);
   if (!out.done) return false;
   const others = takes.length - 1;
   const gone = out.done.removedUs - out.done.restoredUs;

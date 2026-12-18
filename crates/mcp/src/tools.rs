@@ -1231,7 +1231,9 @@ impl Backend {
                 derived.untranscribed.join(", ")
             );
             let mut result = serde_json::to_value(nuzky_analysis::retakes(&derived.words, &derived.languages))?;
-            result["takes"] = takes_json(&crate::takes::takes(&state.project, &derived));
+            let takes = crate::takes::takes(&state.project, &derived);
+            result["takes_key"] = json!(crate::takes::takes_key(&state.project, &derived, &takes));
+            result["takes"] = takes_json(&takes);
             result["time_basis"] = json!("timeline");
             result["transcript_key"] = json!(transcript::word_key(&state.project, &derived.words));
             return Ok(result);
@@ -2149,10 +2151,16 @@ impl Backend {
         }
         let project = self.media_project(&state.project);
         let derived = transcript::derive(&project, &self.host.transcripts)?;
-        transcript::check_key(&state.project, &derived, &args.transcript_key)?;
         let tightness = transcript::cut_level(crate::cut_level::current()?.level)?;
-        let choice =
-            crate::takes::choose(&project, &derived, &self.host.cache_dir, args.group, args.take, tightness, true)?;
+        let choice = crate::takes::choose(
+            &project,
+            &derived,
+            &self.host.cache_dir,
+            &args.takes_key,
+            (args.group, args.take),
+            tightness,
+            true,
+        )?;
         nuzky_session::validate(&choice.preview)?;
         let after = transcript::derive(&choice.preview, &self.host.transcripts)?;
         let prepared = PreparedTranscriptEdit {

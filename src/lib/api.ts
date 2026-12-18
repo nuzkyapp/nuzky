@@ -328,8 +328,8 @@ export const api = {
    * Keeps take `take` of the view's take group `group` and cuts the other takes at the slider's step `level`, as one undo
    * step; with `speed` the pauses that come back stay, to be sped up.
    */
-  chooseTake: (key: string, group: number, take: number, level: number, speed: number | null, epoch: Epoch) =>
-    invoke<TakeChosen>("choose_take", { key, group, take, level, speed, expectedEpoch: epoch }),
+  chooseTake: (takesKey: string, group: number, take: number, level: number, speed: number | null, epoch: Epoch) =>
+    invoke<TakeChosen>("choose_take", { key: takesKey, group, take, level, speed, expectedEpoch: epoch }),
   /** Words by view index, the text they should read and the text the view shows, with the captions that show them, as one undo step. */
   correctWords: (key: string, corrections: { i: number; text: string; expected: string }[], epoch: Epoch) =>
     invoke<WordsCorrected>("correct_words", { key, corrections, expectedEpoch: epoch }),
