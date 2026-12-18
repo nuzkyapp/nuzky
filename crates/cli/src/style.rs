@@ -144,7 +144,6 @@ fn template(args: &[String], cache: &Path) -> Result<()> {
         nuzky_mcp::sounds::confirm_youtube_rights()?;
     }
     let cancel = AtomicBool::new(false);
-    let store = TranscriptStore::open()?;
     let (path, name, fetched) = match (video, link) {
         (Some(video), _) => (video, None, false),
         (None, Some(link)) => {
@@ -158,7 +157,6 @@ fn template(args: &[String], cache: &Path) -> Result<()> {
     let measured = style::measure(
         &path,
         name.as_deref(),
-        &store,
         cache,
         &cancel,
         |_| {
@@ -208,7 +206,11 @@ fn template(args: &[String], cache: &Path) -> Result<()> {
         )?;
         session.flush()?;
         session.disconnect()?;
-        eprintln!("{} is cut like {} now; Undo in Nuzky takes it back", project.display(), template.name);
+        eprintln!(
+            "{} is cut like {} now; Versions in Nuzky bring back the project as it was",
+            project.display(),
+            template.name
+        );
     }
     Ok(())
 }

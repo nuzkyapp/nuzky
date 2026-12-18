@@ -21,7 +21,7 @@ pub(super) const MAX_CUT_US: i64 = 5 * 60 * 1_000_000;
 pub(super) const SAMPLE_US: i64 = 500_000;
 pub(super) const EDGE_US: i64 = 200_000;
 /// Below this match the framing of a moment is unknown, such as over B-roll.
-pub(super) const MIN_MATCH: f32 = 0.75;
+const MIN_MATCH: f32 = 0.75;
 /// Zoom steps smaller than this between samples are noise.
 const STEP: f32 = 0.012;
 /// A zoom change smaller than this in total is not a zoom.
@@ -495,7 +495,7 @@ fn zooms(
 }
 
 /// The frame between two times where the picture changes the most, outside the captions.
-pub(super) fn jump(frames: &CutFrames, from: i64, to: i64, keep_rows: &dyn Fn(usize) -> bool) -> i64 {
+fn jump(frames: &CutFrames, from: i64, to: i64, keep_rows: &dyn Fn(usize) -> bool) -> i64 {
     let rows: Vec<usize> = (0..frames.small_height).filter(|&r| keep_rows(r)).collect();
     (1..frames.times.len())
         .filter(|&f| frames.times[f] > from && frames.times[f] <= to)

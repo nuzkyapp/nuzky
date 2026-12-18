@@ -186,23 +186,25 @@ pub fn template(
     let frames = decode_cut(asset, measured_us, progress, cancelled)?;
     ensure!(!frames.times.is_empty(), "NO_PICTURE: no frame of {} could be read", asset.name);
     let words: Vec<Word> = words.iter().filter(|w| w.start_us < measured_us).cloned().collect();
+    // The sound of the part measured only; a tempo only when that is the whole video, as it is found over all of it.
     let sound = if nuzky_engine::audio::has_audio(asset) {
-        let levels = crate::loudness_cancellable(asset, cache, LOUDNESS_WINDOW_US, cancelled)?;
-        let beats = crate::beats_cancellable(asset, cache, cancelled).ok();
+        let mut levels = crate::loudness_cancellable(asset, cache, LOUDNESS_WINDOW_US, cancelled)?;
+        levels.truncate(((measured_us + LOUDNESS_WINDOW_US - 1) / LOUDNESS_WINDOW_US) as usize);
+        let whole = measured_us >= asset.duration_us;
+        let beats = whole.then(|| crate::beats_cancellable(asset, cache, cancelled).ok()).flatten();
         Some(Sound { levels, beats: beats.map(|b| (b.bpm, b.confidence)) })
     } else {
         None
     };
     ensure!(!cancelled(), "CANCELLED: measuring the video stopped");
-    let (width, height) =
-        if asset.rotation % 180 == 90 { (asset.height, asset.width) } else { (asset.width, asset.height) };
-    let picture = measure_picture(&frames, measured_us);
+    let picture = measure_picture(&frames, measured_us, cancelled)?;
     Ok(write(Facts {
         name: asset.name.clone(),
         duration_us: asset.duration_us,
         measured_us,
-        width,
-        height,
+        // A probed asset is upright already.
+        width: asset.width,
+        height: asset.height,
         picture,
         words: &words,
         sound,
@@ -299,7 +301,11 @@ fn kind_of(fit: Fit) -> Kind {
     }
 }
 
-fn measure_picture(frames: &CutFrames, measured_us: i64) -> PictureFacts {
+fn measure_picture(frames: &CutFrames, measured_us: i64, cancelled: &dyn Fn() -> bool) -> Result<PictureFacts> {
+    let stop = || -> Result<()> {
+        ensure!(!cancelled(), "CANCELLED: measuring the video stopped");
+        Ok(())
+    };
     let (captions, caption_band) = captions(frames);
     let keep_rows = |row: usize| {
         caption_band.is_none_or(|(top, bottom)| {
@@ -352,6 +358,7 @@ fn measure_picture(frames: &CutFrames, measured_us: i64) -> PictureFacts {
         }
     }
     let keep_rows_sync = |row: usize| keep_rows(row);
+    stop()?;
     let kinds: Vec<Kind> =
         cuts.par_iter().map(|&f| kind_of(fit(&grey(frames, f - 1), &grey(frames, f), &keep_rows_sync))).collect();
     let mut changes: Vec<Change> =
@@ -361,6 +368,9 @@ fn measure_picture(frames: &CutFrames, measured_us: i64) -> PictureFacts {
     let mut dissolve_frames: Vec<usize> = Vec::new();
     if n > 2 * DISSOLVE_FRAMES {
         for f in DISSOLVE_FRAMES..n - DISSOLVE_FRAMES {
+            if f % 300 == 0 {
+                stop()?;
+            }
             let (a, b) = (f - DISSOLVE_FRAMES, f + DISSOLVE_FRAMES);
             if cuts.iter().any(|&c| c > a && c <= b) {
                 continue;
@@ -426,6 +436,7 @@ fn measure_picture(frames: &CutFrames, measured_us: i64) -> PictureFacts {
     groups.sort_by(|a, b| b.1.cmp(&a.1).then(a.2[0].cmp(&b.2[0])));
     let mut merged: Vec<(usize, i64, Vec<usize>)> = Vec::new();
     for group in groups {
+        stop()?;
         let same = if merged.len() < COMPARED {
             merged
                 .iter()
@@ -468,6 +479,7 @@ fn measure_picture(frames: &CutFrames, measured_us: i64) -> PictureFacts {
         cutaway_share = Some(away as f64 / total as f64);
     }
 
+    stop()?;
     // Slow zooms: a shot of the main picture that ends larger or smaller than it starts, without a cut.
     let slow_zooms: Vec<(i64, f32)> = main_shots
         .par_iter()
@@ -483,7 +495,18 @@ fn measure_picture(frames: &CutFrames, measured_us: i64) -> PictureFacts {
     let mut slow_zooms = slow_zooms;
     slow_zooms.sort_by_key(|z| z.0);
 
-    PictureFacts { changes, shots, dissolve_us, slow_zooms, cutaways, cutaway_share, angles, captions, caption_band }
+    stop()?;
+    Ok(PictureFacts {
+        changes,
+        shots,
+        dissolve_us,
+        slow_zooms,
+        cutaways,
+        cutaway_share,
+        angles,
+        captions,
+        caption_band,
+    })
 }
 
 struct Facts<'a> {
@@ -510,20 +533,6 @@ fn rule(
 ) -> TemplateRule {
     let heading = doc::rule_heading(title).expect("a template's rules are rules of EDIT.md");
     TemplateRule { title: title.to_owned(), summary, text: format!("{heading}\n\n{text}\n\n"), settings, choices }
-}
-
-/// Up to four times of the video, spread over all of them, with what happened there.
-fn moments(at: &[(i64, String)]) -> String {
-    let shown: Vec<&(i64, String)> =
-        if at.len() <= 4 { at.iter().collect() } else { (0..4).map(|i| &at[i * (at.len() - 1) / 3]).collect() };
-    let mut out = String::new();
-    for (time, what) in shown {
-        let _ = write!(out, "\n- {} {what}", clock(*time));
-    }
-    if !out.is_empty() {
-        out.insert_str(0, "\n\nTimes in the template video:");
-    }
-    out
 }
 
 fn ratio(width: u32, height: u32) -> String {
@@ -574,22 +583,10 @@ fn write(facts: Facts) -> Template {
         1 => " It switches between its main picture and one other camera angle.".into(),
         n => format!(" It switches between its main picture and {n} other camera angles."),
     };
-    let at: Vec<(i64, String)> = changes
-        .iter()
-        .map(|c| {
-            let what = match c.kind {
-                Kind::Cut => "cut to another picture".to_owned(),
-                Kind::Jump => "jump cut".to_owned(),
-                Kind::Zoom(s) => format!("zoom to {s:.2}x"),
-                Kind::Dissolve => "dissolve".to_owned(),
-            };
-            (c.time_us, what)
-        })
-        .collect();
     let summary = if changes.is_empty() {
         "One shot, no cuts".to_owned()
     } else {
-        format!("A new shot every {}", seconds(numbers.median_shot_us))
+        format!("The picture changes every {}", seconds(numbers.median_shot_us))
     };
     let text = if changes.is_empty() {
         format!(
@@ -599,13 +596,12 @@ fn write(facts: Facts) -> Template {
         )
     } else {
         format!(
-            "The picture changes {} times{}, {per_min:.1} a minute: {}. A shot lasts a median of {} and {} on average.{angles} Cut the speech so the picture changes about as often: shorten pauses, cut restarts, and change the zoom or cut away between cuts.{}",
+            "The picture changes {} times{}, {per_min:.1} a minute: {}. A shot lasts a median of {} and {} on average.{angles} Cut the speech so the picture changes about as often: shorten pauses and cut restarts. Zoom changes and cutaways count only as this style's Zoom and Cutaways rules allow them.",
             changes.len(),
             measured(measured_us),
             kinds.join(", "),
             seconds(numbers.median_shot_us),
             seconds(numbers.mean_shot_us),
-            moments(&at)
         )
     };
     rules.push(rule(
@@ -667,7 +663,11 @@ fn write(facts: Facts) -> Template {
             let mut choices = Vec::new();
             if let Some(word) = word {
                 said.push(format!("Speech starts at {}", seconds(word)));
-                summary.push(format!("talks from {}", seconds(word)));
+                summary.push(if word <= 300_000 {
+                    "talks at once".to_owned()
+                } else {
+                    format!("talks from {}", seconds(word))
+                });
                 choices.push(Choice::number("Speech starts", seconds(word), word as f64 / 1e6, 0.3));
             }
             if let Some(change) = change {
@@ -814,24 +814,13 @@ fn write(facts: Facts) -> Template {
                 settings.push(("Punch in".into(), format!("{scale:.2}x, {rate:.1} per minute")));
                 choices.push(Choice::number("Punch in to", format!("{scale:.2}x"), scale, 0.03));
                 choices.push(Choice::number("Punch-ins per minute", format!("{rate:.1}"), rate, 0.5));
-                format!("Punches in to {scale:.2}x {rate:.1} times a minute")
+                format!("Punches in to {scale:.2}x, about {rate:.0} times a minute")
             }
             None => {
                 text.push('.');
-                format!("Zooms {:.1} times a minute", per_minute(zooms, measured_us))
+                format!("Zooms about {:.0} times a minute", per_minute(zooms, measured_us))
             }
         };
-        let at: Vec<(i64, String)> = changes
-            .iter()
-            .filter_map(|c| match c.kind {
-                Kind::Zoom(s) => Some((c.time_us, format!("instant zoom to {s:.2}x"))),
-                _ => None,
-            })
-            .chain(picture.slow_zooms.iter().map(|(t, s)| (*t, format!("slow zoom to {s:.2}x over the shot"))))
-            .collect();
-        let mut at = at;
-        at.sort_by_key(|m| m.0);
-        text.push_str(&moments(&at));
         rules.push(rule("Zoom", summary, text, settings, choices));
     }
 
@@ -854,17 +843,14 @@ fn write(facts: Facts) -> Template {
                 let length = percentile(&lengths, 0.5);
                 numbers.median_cutaway_us = Some(length);
                 let rate = per_minute(lengths.len(), measured_us);
-                let at: Vec<(i64, String)> =
-                    picture.cutaways.iter().map(|(t, l)| (*t, format!("away for {}", seconds(*l)))).collect();
                 rules.push(rule(
                     "Cutaways",
                     format!("Cuts away {:.0}% of the time, {} each", share * 100.0, seconds(length)),
                     format!(
-                        "The video cuts away from its main picture {} times, {rate:.1} a minute, for a median of {}: {:.0}% of the time. Cover the voice that often with the user's own B-roll or overlays (find_broll suggests them), never with anything from the template.{}",
+                        "The video cuts away from its main picture {} times, {rate:.1} a minute, for a median of {}: {:.0}% of the time. Cover the voice that often with the user's own B-roll or overlays (find_broll suggests them), never with anything from the template.",
                         lengths.len(),
                         seconds(length),
                         share * 100.0,
-                        moments(&at)
                     ),
                     Vec::new(),
                     vec![
@@ -1088,7 +1074,7 @@ mod tests {
         for i in 168..220 {
             pictures.push(frame(0, 1.0, 0.0, drift(i)));
         }
-        let facts = measure_picture(&frames(pictures), 220 * 33_333);
+        let facts = measure_picture(&frames(pictures), 220 * 33_333, &|| false).unwrap();
         let kinds: Vec<Kind> = facts.changes.iter().map(|c| c.kind).collect();
         assert_eq!(kinds.len(), 4, "{kinds:?}");
         assert_eq!(kinds[0], Kind::Jump, "{kinds:?}");
@@ -1104,7 +1090,7 @@ mod tests {
     #[test]
     fn a_steady_shot_with_motion_has_no_cuts() {
         let pictures = (0..120).map(|i| frame(1, 1.0, 0.0, i as f32 * 0.004)).collect();
-        let facts = measure_picture(&frames(pictures), 120 * 33_333);
+        let facts = measure_picture(&frames(pictures), 120 * 33_333, &|| false).unwrap();
         assert!(facts.changes.is_empty(), "{:?}", facts.changes);
         assert_eq!(facts.shots.len(), 1);
     }

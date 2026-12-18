@@ -150,12 +150,13 @@ function Measured({ mode }: { mode: TemplateMode }) {
   const view = useTemplate((s) => s.view)!;
   const leaveOut = useTemplate((s) => s.leaveOut);
   const busy = useTemplate((s) => s.busy);
+  const added = useTemplate((s) => s.added);
   const current = useEditor((s) => s.snap?.project.template?.name ?? null);
   const kept = view.rules.filter((r) => !leaveOut.includes(r.title)).length;
   const none = kept === 0 ? "Turn on at least one thing" : undefined;
   const shape = view.rules.find((r) => r.title === "Format and length")?.summary.split(",")[0];
   const length = view.measuredUs < view.durationUs ? `first ${formatLength(view.measuredUs)} of ${formatLength(view.durationUs)} measured` : formatLength(view.durationUs);
-  const note = mode === "project" && current && current !== view.name ? `Replaces ${current} as this project's template.` : "The AI follows these; nothing of the video goes into yours.";
+  const note = added ? "Added to your style." : mode === "project" && current && current !== view.name ? `Replaces ${current} as this project's template.` : undefined;
   return (
     <>
       <div className="mb-3 flex shrink-0 items-center gap-3">
@@ -169,25 +170,25 @@ function Measured({ mode }: { mode: TemplateMode }) {
           Choose another…
         </Button>
       </div>
-      <ul aria-label="What it teaches" className="flex min-h-0 flex-col overflow-y-auto">
+      <ul aria-label="What it teaches" className="scroll-shown flex min-h-0 flex-col overflow-y-auto">
         {view.rules.map((rule) => {
           const on = !leaveOut.includes(rule.title);
           return (
-            <li key={rule.title} className={`border-b border-white/[.06] py-2 last:border-b-0 ${on ? "" : "opacity-55"}`}>
+            <li key={rule.title} className="border-b border-white/[.06] py-2 last:border-b-0">
               <Checkbox label={rule.title} checked={on} onChange={(v) => toggleRule(rule.title, v)}>
                 <span className="flex min-w-0 flex-col">
-                  <span className="text-[13px] font-medium text-fg">{rule.title}</span>
+                  <span className={`text-[13px] font-medium ${on ? "text-fg" : "text-muted"}`}>{rule.title}</span>
                   <span className="text-[12px] text-muted">{rule.summary}</span>
                 </span>
               </Checkbox>
             </li>
           );
         })}
-        {view.unmeasured.map((gap) => (
-          <li key={gap.title} className="flex items-start gap-3 border-b border-white/[.06] py-2 text-[12px] last:border-b-0">
+        {view.unmeasured.map((gap, i) => (
+          <li key={gap.title} className={`flex items-start gap-3 py-2 text-[12px] ${i === 0 ? "mt-3" : ""}`}>
             <MinusCircle size={16} className="mt-px shrink-0 text-muted" aria-label="Not measured" />
             <span className="flex min-w-0 flex-col">
-              <span className="text-[13px] text-fg/85">{gap.title}</span>
+              <span className="text-[13px] text-muted">{gap.title}</span>
               <span className="text-muted">{gap.why}</span>
             </span>
           </li>
@@ -205,7 +206,7 @@ function Measured({ mode }: { mode: TemplateMode }) {
               </Button>
             </>
           ) : (
-            <Button pill variant="primary" data-autofocus disabled={busy || !!none} disabledReason={none} onClick={() => void previewStyle()}>
+            <Button pill variant={added ? "secondary" : "primary"} data-autofocus disabled={busy || !!none} disabledReason={none} onClick={() => void previewStyle()}>
               Add to my style…
             </Button>
           )}
@@ -222,8 +223,9 @@ function Preview() {
   const leaveOut = useTemplate((s) => s.leaveOut);
   const busy = useTemplate((s) => s.busy);
   const kept = view.rules.map((r) => r.title).filter((t) => !leaveOut.includes(t));
+  const named = (titles: string[]) => listed(titles.map((t) => t.toLowerCase()));
   const added = kept.filter((t) => !preview.replaces.includes(t));
-  const changes = [added.length > 0 && `Adds ${listed(added)}`, preview.replaces.length > 0 && `replaces your ${listed(preview.replaces)}`].filter(Boolean).join("; ");
+  const changes = [added.length > 0 && `Adds ${named(added)}`, preview.replaces.length > 0 && `replaces your ${named(preview.replaces)}`].filter(Boolean).join("; ");
   return (
     <>
       <p className="mb-3 shrink-0 text-[13px] text-fg">{changes.charAt(0).toUpperCase() + changes.slice(1)}.</p>
@@ -236,7 +238,7 @@ function Preview() {
           {preview.text}
         </pre>
       </section>
-      <Footer note="Versions in Your style bring the style before back.">
+      <Footer note="Versions on Your style can bring back the style as it was.">
         <Button pill onClick={() => useTemplate.setState({ preview: null })}>
           Back
         </Button>

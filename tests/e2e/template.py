@@ -113,14 +113,14 @@ def template(r):
     r.check('Use for this project sets the rules left on as the project\'s template',
             used and used['name'] == 'template.mp4' and len(used['summaries']) == len(rules) - 1 and 'Opening' not in used['text'], used)
     r.check('the dialog closes and a toast offers Undo',
-            wait(lambda: not r.s.run(STATE)['open'], 5) and {'text': 'This project is cut like template.mp4 now', 'action': 'Undo'} in r.s.run(TOASTS), r.s.run(TOASTS))
+            wait(lambda: not r.s.run(STATE)['open'], 5) and {'text': 'The AI will cut this project like template.mp4', 'action': 'Undo'} in r.s.run(TOASTS), r.s.run(TOASTS))
     draft = r.s.run("return window.__nuzky.agent.getState().draft")
     r.check('the AI panel has the request in its field, not sent', draft == 'Cut this video like template.mp4', draft)
-    chip = f"return document.querySelector('{AI} button[aria-label=\"Stop cutting like template.mp4\"]')?.parentElement?.innerText ?? null"
+    chip = f"return document.querySelector('{AI} button[aria-label=\"Stop cutting like template.mp4 in this project\"]')?.parentElement?.innerText ?? null"
     r.check('and its field shows the template as a chip', wait(lambda: r.s.run(chip) == 'Like template.mp4', 5), r.s.run(chip))
     shot(r, 'chip')
-    r.s.run(f"document.querySelector('{AI} button[aria-label=\"Stop cutting like template.mp4\"]').click()")
-    r.check('the chip\'s × stops using it, with Undo', wait(lambda: r.s.run(PROJECT) is None, 5) and r.s.run(TOAST_ACTION, 'Stopped cutting like'))
+    r.s.run(f"document.querySelector('{AI} button[aria-label=\"Stop cutting like template.mp4 in this project\"]').click()")
+    r.check('the chip\'s × stops using it, with Undo', wait(lambda: r.s.run(PROJECT) is None, 5) and r.s.run(TOAST_ACTION, 'The AI no longer cuts'))
     r.check('and Undo brings it back', wait(lambda: (r.s.run(PROJECT) or {}).get('name') == 'template.mp4', 5), r.s.run(PROJECT))
 
     r.s.run("window.__nuzky.template.setState({open: true})")

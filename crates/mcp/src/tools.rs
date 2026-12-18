@@ -1716,6 +1716,10 @@ impl Backend {
     fn measure_template(&self, args: MeasureTemplate, state: &SessionState) -> Result<Value> {
         let given = [args.path.is_some(), args.asset_id.is_some(), args.link.is_some()];
         ensure!(given.iter().filter(|g| **g).count() == 1, "INVALID_ARGUMENTS: give one of path, asset_id or link");
+        ensure!(
+            args.rights_confirmed.is_none() || args.link.is_some(),
+            "INVALID_ARGUMENTS: rights_confirmed goes only with a link"
+        );
         if args.rights_confirmed == Some(true) {
             crate::sounds::confirm_youtube_rights()?;
         }
@@ -1733,7 +1737,7 @@ impl Backend {
             _ => None,
         };
         let link = args.link;
-        let (store, cache) = (self.host.transcripts.clone(), self.host.cache_dir.clone());
+        let cache = self.host.cache_dir.clone();
         let job = self.host.start_job(&self.client.id, None, "template", state.stamp.clone(), move |cancel, progress| {
             if let (Err(_), Some(ask)) = (transcript::models(transcript::best_model()), transcript::ask_for_model()) {
                 ask(&cancel, &progress)?;
@@ -1752,7 +1756,6 @@ impl Backend {
             let measured = crate::style::measure(
                 &path,
                 name.as_deref(),
-                &store,
                 &cache,
                 &cancel,
                 |stage| match stage {

@@ -74,10 +74,10 @@ import { FINISH_DRAFT } from "../../lib/capcut";
 import { downloadModels, useCover } from "../../lib/cover";
 import { chose } from "../../lib/exit";
 import { openSettings } from "../../lib/settings";
-import { openRecap, undoAction, undoStep, useEditor } from "../../lib/store";
+import { AI_EDITING, openRecap, undoAction, undoStep, useAiLocked, useEditor } from "../../lib/store";
 import { formatLength, formatTime } from "../../lib/time";
 import { whenLabel } from "../../lib/library";
-import { Button, IconButton, LockReason, ProgressBar, Segmented } from "../ui";
+import { Button, IconButton, LockReason, ProgressBar, Segmented, lockedProps } from "../ui";
 import { MODEL_QUESTION, answerModelQuestion } from "../ModelQuestionDialog";
 import { Markdown } from "./Markdown";
 import { IMAGE_EXTENSIONS, VIDEO_EXTENSIONS } from "../panel/assets";
@@ -1098,6 +1098,7 @@ function Composer() {
   const frame = useAgent((s) => s.frame);
   const thumbnail = useAgent((s) => s.thumbnail && about === "project");
   const template = useEditor((s) => (about === "project" ? (s.snap?.project.template ?? null) : null));
+  const aiLocked = useAiLocked();
   const models = useCover((s) => s.models);
   const modelsJob = useEditor((s) => {
     const id = useCover.getState().modelsJob;
@@ -1224,19 +1225,20 @@ function Composer() {
             {template && (
               <span
                 className="flex h-[22px] min-w-0 items-center gap-1.5 whitespace-nowrap rounded-md bg-white/[.08] pl-1.5 text-[12px] text-fg/90 [&>svg]:text-muted"
-                title={`This project is cut like ${template.name}: ${template.summaries.join("; ")}`}
+                title={`The AI follows ${template.name} here: ${template.summaries.join("; ")}`}
               >
                 <Clapperboard size={12} />
                 <span className="max-w-[160px] truncate">Like {template.name}</span>
                 <button
                   type="button"
-                  aria-label={`Stop cutting like ${template.name}`}
-                  title={`Stop cutting like ${template.name}`}
+                  aria-label={`Stop cutting like ${template.name} in this project`}
+                  title={`Stop cutting like ${template.name} in this project`}
                   onClick={(e) => {
                     e.stopPropagation();
                     void stopUsing();
                   }}
-                  className="flex h-[22px] w-5 items-center justify-center rounded-r-md text-muted hover:bg-white/[.08] hover:text-fg"
+                  {...lockedProps(aiLocked ? AI_EDITING : null)}
+                  className="flex h-[22px] w-5 items-center justify-center rounded-r-md text-muted hover:bg-white/[.08] hover:text-fg aria-disabled:cursor-not-allowed aria-disabled:opacity-40"
                 >
                   <X size={11} />
                 </button>

@@ -1989,6 +1989,27 @@ fn an_agent_measures_a_template_and_uses_it_for_the_project_and_the_style() {
     );
     c.call("end_run", json!({"run_id": run, "action": "keep"}));
     assert!(c.call("get_state", json!({}))["template"].is_null());
+
+    // A phone stores a standing video lying down with a rotation; the template is upright, as the video plays.
+    let lying =
+        ffmpeg_media(&c, "lying.mp4", &["testsrc2=s=640x360:r=30:d=2"], &["-c:v", "libx264", "-preset", "ultrafast"]);
+    let standing = c.dir.join("standing.mov");
+    let rotated = Command::new("ffmpeg")
+        .args(["-hide_banner", "-loglevel", "error", "-y", "-display_rotation:v:0", "-90", "-i"])
+        .arg(&lying)
+        .args(["-c", "copy"])
+        .arg(&standing)
+        .status()
+        .unwrap();
+    assert!(rotated.success());
+    let mut upright = c.call("measure_template", json!({"path": standing}));
+    if upright.get("template").is_none() {
+        upright = wait_job(&mut c, &upright, Duration::from_secs(60), |_| false)["result"].clone();
+    }
+    assert_eq!((upright["template"]["width"].as_u64(), upright["template"]["height"].as_u64()), (Some(360), Some(640)));
+    let shape =
+        upright["template"]["rules"].as_array().unwrap().iter().find(|r| r["title"] == "Format and length").unwrap();
+    assert!(shape["summary"].as_str().unwrap().starts_with("9:16"), "{shape}");
     c.finish();
 
     let mut reader = Client::spawn(c.dir.clone(), false, Some(None));

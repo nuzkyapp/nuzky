@@ -1840,7 +1840,6 @@ fn measure_template(
 ) -> anyhow::Result<()> {
     use nuzky_mcp::style;
     download_speech(transcript::best_model(), cancel, |value, phase| rep.progress(value * 0.05, Some(phase)))?;
-    let transcripts = TranscriptStore::open()?;
     let (path, name, fetched) = match (path, link) {
         (Some(path), _) => (PathBuf::from(path), None, false),
         (None, Some(link)) => {
@@ -1858,7 +1857,6 @@ fn measure_template(
         style::measure(
             &path,
             name.as_deref(),
-            &transcripts,
             cache,
             cancel,
             |stage| {
@@ -1878,6 +1876,7 @@ fn measure_template(
         std::fs::remove_file(&path).ok();
     }
     let template = measured?;
+    check_cancelled(cancel)?;
     rep.progress(1.0, Some("Done"));
     *app.state::<AppState>().template.lock().unwrap() = Some((job_id.to_owned(), template));
     Ok(())

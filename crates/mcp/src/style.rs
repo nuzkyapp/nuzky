@@ -1409,11 +1409,11 @@ pub fn video(
 
 /// Measures the finished video at `path` for a template, all on this computer: its words with the best installed
 /// speech model when it has sound (`stage` as `video` reports it), then its picture (`progress`, 0 to 1) and sound.
-/// `name` is what the template is called, the file's name without it.
+/// `name` is what the template is called, the file's name without it. Its words and sound are worked on in a folder
+/// of their own in `cache`, which goes when measuring ends however it ends, so nothing of the video stays.
 pub fn measure(
     path: &Path,
     name: Option<&str>,
-    store: &TranscriptStore,
     cache: &Path,
     cancel: &AtomicBool,
     stage: impl FnMut(Stage),
@@ -1422,12 +1422,18 @@ pub fn measure(
     let asset = nuzky_engine::media::probe(path, stable_id(path)?)
         .with_context(|| format!("UNREADABLE: {} is not a video Nuzky can read", file_name(path)))?;
     ensure!(asset.kind == AssetKind::Video, "NO_PICTURE: {} has no picture: choose a finished video", file_name(path));
-    let words = if nuzky_engine::audio::has_audio(&asset) {
-        video(path, "auto", store, cache, cancel, stage)?.record.words
-    } else {
-        Vec::new()
-    };
-    let mut template = learning::template(&asset, &words, cache, progress, &|| cancel.load(Ordering::Relaxed))?;
+    let scratch = cache.join(format!("template-{}", nuzky_engine::edit::new_id()));
+    let measured = (|| {
+        let words = if nuzky_engine::audio::has_audio(&asset) {
+            let store = TranscriptStore::at(scratch.join("transcripts"))?;
+            video(path, "auto", &store, &scratch, cancel, stage)?.record.words
+        } else {
+            Vec::new()
+        };
+        learning::template(&asset, &words, &scratch, progress, &|| cancel.load(Ordering::Relaxed))
+    })();
+    let _ = fs::remove_dir_all(&scratch);
+    let mut template = measured?;
     template.name = name.map_or_else(|| file_name(path), str::to_owned);
     Ok(template)
 }
