@@ -98,6 +98,7 @@ def screens_topbar_export(r):
         step(r, f'{tag}-export-replace-allowed', lambda: (r.s.run(f"document.querySelector('{DIALOG} [role=alert] input[type=checkbox], {DIALOG} [role=alert] [role=checkbox]').click()"), time.sleep(0.4)))
         step(r, f'{tag}-export-bad-name', lambda: (r.s.run(SET_NAME, 'Morning: run?'), time.sleep(0.4)))
         step(r, f'{tag}-export-audio', lambda: open_dialog(r, 'audio'))
+        step(r, f'{tag}-export-timeline', lambda: (open_dialog(r, 'timeline'), time.sleep(0.8)))
         step(r, f'{tag}-export-recap', lambda: open_dialog(r, 'recap'))
         step(r, f'{tag}-export-cover', lambda: open_dialog(r, 'cover'))
         close_all(r)
