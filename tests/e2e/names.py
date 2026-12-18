@@ -75,11 +75,10 @@ def names(r):
     r.check('the first take is transcribed', job and job['status'] == 'done', job)
     words = wait(lambda: len(shown(r)) > 10 and shown(r), 30) or []
     texts = [w['text'] for w in words]
-    code = next((i for i, w in enumerate(texts) if plain(w) == ['code'] and i > 0), None)
-    if not r.check('without names, recognition misheard "Claude" before "Code"',
-                   code is not None and plain(texts[code - 1]) != ['claude'], texts):
+    at = next((i + 1 for i, w in enumerate(texts) if plain(w) == ['in'] and i + 1 < len(texts)), None)
+    if not r.check('without names, recognition misheard "Nuzky" after "in"', at is not None and plain(texts[at]) != ['nuzky'], texts):
         return
-    misheard, ordinary = words[code - 1], next(w for w in words if plain(w['text']) == ['helped'])
+    misheard, ordinary = words[at], next(w for w in words if plain(w['text']) == ['helped'])
     hands = Hands(r)
 
     # An ordinary correction, its toast left alone: nothing is saved.
@@ -95,12 +94,13 @@ def names(r):
 
     # The misheard name, saved from its toast.
     heard = misheard['text']
-    r.check(f'correcting "{heard}" to "Claude" changes the word', correct(r, hands, misheard, 'Claude'), shown(r))
-    r.check('the toast says what changed', toast_with(r, f'Corrected “{heard}” to “Claude”'), r.state()['toasts'])
+    fixed = 'Nuzky' + heard[len(heard.rstrip('.,')):]
+    r.check(f'correcting "{heard}" to "{fixed}" changes the word', correct(r, hands, misheard, fixed), shown(r))
+    r.check('the toast says what changed', toast_with(r, f'Corrected “{heard}” to “{fixed}”'), r.state()['toasts'])
     time.sleep(0.6)
     r.shot('save-as-name')
-    r.check('Save as a name in the toast saves it', r.s.run(TOAST_BUTTON, 'Save as a name') and wait(lambda: saved(r) == ['Claude'], 5), saved(r))
-    r.check('and says what that does', toast_with(r, 'Saved “Claude”. Transcripts made from now on'), r.state()['toasts'])
+    r.check('Save as a name in the toast saves it', r.s.run(TOAST_BUTTON, 'Save as a name') and wait(lambda: saved(r) == ['Nuzky'], 5), saved(r))
+    r.check('and says what that does', toast_with(r, 'Saved “Nuzky”. Transcripts made from now on'), r.state()['toasts'])
     r.check('Undo in that toast forgets the name again', r.s.run(TOAST_BUTTON, 'Undo') and wait(lambda: saved(r) == [], 5), saved(r))
     dismiss_toasts(r)
     before = [w['text'] for w in shown(r)]
@@ -163,8 +163,8 @@ def names(r):
     r.check('the first take reads as before, with its correction', after[:len(before)] == before, after)
     second = after[len(before):]
     pairs = [' '.join(plain(a) + plain(b)) for a, b in zip(second, second[1:])]
-    r.check('the second take spells "Claude Code" and "Codex" as saved',
-            'claude code' in pairs and any(w.strip('.,') == 'Codex' for w in second)
+    r.check('the second take spells "Nůžky", "Claude Code" and "Codex" as saved',
+            any(w.strip('.,') == 'Nůžky' for w in second) and 'claude code' in pairs and any(w.strip('.,') == 'Codex' for w in second)
             and any(w.startswith('Claude') for w in second), second)
     tab(r, 'transcript')
     time.sleep(0.5)

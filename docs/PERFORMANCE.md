@@ -73,7 +73,7 @@ What people wait for on a long project is the work in the background: transcript
 | Before | 56.6, 54.3, 54.7, 49.4, 61.0, 65.9 | 55.7 s |
 | Flash attention | 44.5, 52.1, 49.6, 44.6, 46.3, 52.4 | 48.0 s |
 
-Each run with flash attention was faster than the run next to it, 14 % at the median; the load of the computer changed during the runs, so the spread is wide. Each version gave the same 1656 words in all six of its runs. With flash attention 6 of them differ: five in a comma, a full stop or a capital letter, and "reals" became "Reels", as said. In the app, word times are then measured again for languages with a word timing model, so cuts land where the words are heard. Export and preview are untouched.
+Each run with flash attention was faster than the run next to it, 14 % at the median; the load of the computer changed during the runs, so the spread is wide. Each version gave the same 1656 words in all six of its runs. With flash attention 6 of them differ: five in a comma, a full stop or a capital letter, and "reals" became "Reels", as said. In the app, word times are then measured again for languages with a word timing model, so cuts land where the words are heard. Export and preview are untouched. The test take of `tests/e2e/names.py` now hears espeak's "Claude Code" right without the user's names, where it heard "Cloud Code" before; the flow now corrects "Nuzky", which recognition hears as "husky" with or without flash attention, and the user's saved "Nůžky" fixes in the next transcript.
 
 ## Not changed
 
