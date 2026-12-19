@@ -1,5 +1,6 @@
 import colorsys, subprocess, time
 
+from e2e.actions import ROWS, open_launcher, search
 from e2e.harness import export, flow, preview_crop, preview_rect, wait, webdriver
 
 WIDTH, HEIGHT = 360, 640
@@ -30,6 +31,7 @@ OFF_CENTRE = """const play = [...document.querySelectorAll('section[aria-label=P
 const p = play.getBoundingClientRect(), o = play.closest('.bar').getBoundingClientRect();
 return Math.round((p.left + p.width / 2) - (o.left + o.width / 2))"""
 # Whether the Compare button lies inside the transport capsule.
+HIDDEN = "const b = document.querySelector('section[aria-label=Preview] [data-compare]'); return !!b && b.getBoundingClientRect().width === 0"
 FITS = """const b = [...document.querySelectorAll('section[aria-label=Preview] button')].find((b) => b.querySelector('.lucide-square-split-horizontal'));
 const bar = b?.closest('.bar');
 if (!b || !bar) return false;
@@ -118,7 +120,16 @@ def compare(r):
         wait(lambda: r.s.run('return window.innerWidth') == width, 5)
         time.sleep(1)
         r.shot(f'compare-window{suffix}')
-        r.check(f'at {width} x {height} Compare fits in the transport', r.s.run(FITS), r.s.run(FITS))
+        if width >= 1440:
+            r.check(f'at {width} x {height} Compare fits in the transport', r.s.run(FITS), r.s.run(FITS))
+        else:
+            hidden = r.s.run(HIDDEN)
+            open_launcher(r)
+            search(r, 'compare before after')
+            offered = r.s.run(ROWS)
+            r.key('Escape')
+            r.check(f'at {width} x {height} Compare gives way in the transport and the palette still offers it',
+                    hidden and offered and offered[0]['text'].startswith('Compare before and after') and not offered[0]['disabled'], [hidden, offered])
         # The smallest window has no room for both sides of the transport to match; main leaves Play 10 px left there.
         if width == 1440:
             off = r.s.run(OFF_CENTRE)
