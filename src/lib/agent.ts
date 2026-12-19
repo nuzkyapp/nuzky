@@ -243,6 +243,7 @@ const TITLES: Record<string, string> = {
   transcribe: "Transcribing",
   apply_edits: "Editing",
   edit_transcript: "Cutting by the transcript",
+  rough_cut: "Making the rough cut",
   correct_words: "Correcting words",
   apply_zooms: "Adding zooms",
   apply_motion: "Adding motion",

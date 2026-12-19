@@ -92,6 +92,8 @@ pub(crate) const TOOLS: &[Rules] = &[
         false,
     ),
     rules("build_captions", Never, true, false, false),
+    // Cuts, reframes, captions and exports in a run of its own.
+    rules("rough_cut", Never, true, false, false),
     // Reading the sentences changes nothing; writing replaces the captions of that language made before.
     rules("translate_captions", When(|args| args["translations"].is_null()), true, false, false),
     rules("apply_zooms", Never, true, false, false),
@@ -214,6 +216,7 @@ mod tests {
                 "apply_edits",
                 "edit_transcript",
                 "choose_take",
+                "rough_cut",
                 "end_run",
                 "undo_run",
                 "undo_to",

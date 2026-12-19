@@ -12,6 +12,10 @@ pub struct GetGuide {
     /// Topic ids from the tool's description; left out, the list of topics.
     #[serde(default)]
     pub topics: Vec<String>,
+    /// Edits of apply_edits (such as "updateClip") or types they use (such as "TextStyle") to read in full: what
+    /// each field means, its bounds and its default.
+    #[serde(default)]
+    pub edits: Vec<String>,
 }
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -664,6 +668,30 @@ pub struct Job {
     pub action: JobAction,
     pub timeout_s: Option<u64>,
 }
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RoughCut {
+    /// get_transcript's transcript_key; read the transcript and both analyses before deciding what goes.
+    pub transcript_key: String,
+    /// INCLUSIVE word ranges to cut: the analysis's suggested_delete you kept and your own slips. Empty shortens the
+    /// pauses only.
+    #[serde(default)]
+    pub delete: Vec<[usize; 2]>,
+    /// after_word of each hesitation from analyze fillers to cut.
+    #[serde(default)]
+    pub delete_hesitations: Vec<usize>,
+    /// "9:16", "4:5" or "1:1": footage of another shape is reframed to it, following the speaker's face, before the
+    /// captions. Left out, the canvas stays.
+    pub format: Option<String>,
+    /// Captions over the speech as build_captions makes them without arguments. Default true.
+    pub captions: Option<bool>,
+    /// A short title of the video in its language, at most 80 characters, as build_captions takes it.
+    pub project_name: Option<String>,
+    /// A NEW file to export to once the run is kept, with preset; relative paths resolve beside the project.
+    pub path: Option<String>,
+    pub preset: Option<Delivery>,
+}
+
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Captions {

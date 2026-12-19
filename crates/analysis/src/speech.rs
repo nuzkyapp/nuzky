@@ -135,7 +135,23 @@ pub fn transcribe_with_regions(
     language: &str,
     names: &[String],
     cancelled: impl Fn() -> bool,
+    progress: impl FnMut(f32),
+) -> Result<(Transcript, Vec<(usize, usize)>)> {
+    transcribe_by_region(source, model_path, vad_model_path, language, names, cancelled, progress, |_| {})
+}
+
+/// [`transcribe_with_regions`] that hands `recognised` the transcript so far after each region but the last, as the
+/// word timing model hears it while Whisper recognises the next (`Aligner::hear_closed`).
+#[allow(clippy::too_many_arguments)]
+pub fn transcribe_by_region(
+    source: AudioSource<'_>,
+    model_path: &Path,
+    vad_model_path: &Path,
+    language: &str,
+    names: &[String],
+    cancelled: impl Fn() -> bool,
     mut progress: impl FnMut(f32),
+    mut recognised: impl FnMut(&Transcript),
 ) -> Result<(Transcript, Vec<(usize, usize)>)> {
     let check = || {
         ensure!(!cancelled(), "CANCELLED: transcription cancelled");
@@ -201,7 +217,7 @@ pub fn transcribe_with_regions(
     // Independent decoding prevents tokens from drifting across compacted pauses.
     let total: usize = regions.iter().map(|(start, end)| end - start).sum();
     let mut done = 0;
-    for &region in &regions {
+    for (index, &region) in regions.iter().enumerate() {
         check()?;
         let (compact, mapping) = compact_audio(audio, &[region]);
         // A long region without a pause would otherwise report nothing until it is done.
@@ -229,6 +245,10 @@ pub fn transcribe_with_regions(
         transcript.language =
             whisper_rs::get_lang_str(state.full_lang_id_from_state()).context("Missing detected language")?.into();
         append_segments(&state, context.token_eot(), &mapping, &mut transcript, &cancelled)?;
+        // After the last region nothing goes on beside it.
+        if index + 1 < regions.len() {
+            recognised(&transcript);
+        }
         done += length;
         progress(done as f32 / total as f32);
     }
@@ -240,6 +260,9 @@ pub(crate) fn speech_context(model_path: &Path) -> Result<WhisperContext> {
     let mut params = WhisperContextParameters::default();
     let gpu = use_gpu();
     params.use_gpu(gpu);
+    // whisper-rs turns off the flash attention whisper.cpp uses by default; on a Mac's GPU it recognises 10 minutes of
+    // talk about 14 % faster (docs/PERFORMANCE.md). Other GPUs keep what they were checked with.
+    params.flash_attn(gpu && cfg!(target_os = "macos"));
     match WhisperContext::new_with_params(model_path, params) {
         Ok(context) => Ok(context),
         Err(error) if gpu => {

@@ -1,6 +1,6 @@
 //! The sound of a stretch of the timeline as one picture, with what each cut threw away shaded in
 //! place, so an agent sees a syllable it cut off or a breath it kept.
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use anyhow::{Context, Result};
@@ -9,7 +9,7 @@ use nuzky_engine::{
     audio::{Mixer, Pcm, pcm_path, samples_to_us, us_to_samples},
     gpu::Image,
     model::{Asset, BOX_RADIUS, CHANNELS, Clip, ClipContent, TextAlign, TextStyle},
-    speech::{Word, is_heard},
+    speech::{TimelineWord, Word, is_heard},
     text::TextRenderer,
 };
 use serde_json::{Value, json};
@@ -33,6 +33,7 @@ const HEIGHT: u32 = WORDS + WORD_ROWS as u32 * WORD_ROW;
 const FLOOR_DB: f32 = -60.0;
 /// A word is split when at least this much of it is heard and this much thrown away.
 const SPLIT_US: i64 = 20_000;
+const MEASURED_US_PER_PX: f64 = 5_000.0;
 
 const PANEL: [u8; 3] = [0x1c, 0x1c, 0x1f];
 const SHADE: [u8; 3] = [0x0c, 0x0c, 0x0e];
@@ -105,11 +106,7 @@ pub fn draw(
     let speech = heard(project);
     let (parts, cuts) = parts(&speech, start, end);
     let per_px = parts.iter().map(Part::length).sum::<f64>() / f64::from(width);
-    let mut starts = Vec::with_capacity(parts.len());
-    parts.iter().fold(0.0, |at, part| {
-        starts.push(at);
-        at + part.length()
-    });
+    let starts = starts_of(&parts);
     let x_of = |k: usize| ((starts[k] / per_px).round() as u32).min(width - 1);
 
     let first = us_to_samples(start);
@@ -223,14 +220,7 @@ pub fn draw(
         blend(&mut pixels, width, x0 as u32, WORDS + row as u32 * WORD_ROW, &image);
     }
 
-    let cuts = cuts
-        .iter()
-        .enumerate()
-        .map(|(i, t)| {
-            let split: Vec<&str> = placed.iter().filter(|s| s.split(Some(i))).map(|s| s.text.trim()).collect();
-            json!({"t_us": t, "split_words": split})
-        })
-        .collect();
+    let cuts = split_at(&cuts, &placed);
     let mut png = Vec::new();
     let mut encoder = png::Encoder::new(&mut png, width, HEIGHT);
     encoder.set_color(png::ColorType::Rgba);
@@ -380,6 +370,44 @@ fn place_words<'a>(
     }
     placed.sort_by(|a, b| a.x0.total_cmp(&b.x0));
     placed
+}
+
+/// Every cut of the timeline, `{t_us, split_words, kept_words}`, measured as `draw` measures them, without drawing.
+/// `kept_words` are the split words of `listed`, the timeline's words, which keep the side that holds their middle.
+pub fn split_words(project: &Project, words: &HashMap<String, Vec<Word>>, listed: &[TimelineWord]) -> Vec<Value> {
+    let speech = heard(project);
+    let (parts, cuts) = parts(&speech, 0, project.duration_us());
+    let placed = place_words(&speech, words, &parts, &starts_of(&parts), MEASURED_US_PER_PX);
+    let listed: HashSet<(&str, i64)> = listed.iter().map(|w| (w.asset_id.as_str(), w.source_start_us)).collect();
+    let mut cuts = split_at(&cuts, &placed);
+    for (i, cut) in cuts.iter_mut().enumerate() {
+        let kept: Vec<&str> = placed
+            .iter()
+            .filter(|s| s.split(Some(i)) && listed.contains(&(s.asset, s.start)))
+            .map(|s| s.text.trim())
+            .collect();
+        cut["kept_words"] = json!(kept);
+    }
+    cuts
+}
+
+fn starts_of(parts: &[Part]) -> Vec<f64> {
+    let mut starts = Vec::with_capacity(parts.len());
+    parts.iter().fold(0.0, |at, part| {
+        starts.push(at);
+        at + part.length()
+    });
+    starts
+}
+
+fn split_at(cuts: &[i64], placed: &[Span]) -> Vec<Value> {
+    cuts.iter()
+        .enumerate()
+        .map(|(i, t)| {
+            let split: Vec<&str> = placed.iter().filter(|s| s.split(Some(i))).map(|s| s.text.trim()).collect();
+            json!({"t_us": t, "split_words": split})
+        })
+        .collect()
 }
 
 fn seconds(t: i64) -> String {

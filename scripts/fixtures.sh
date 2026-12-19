@@ -58,8 +58,8 @@ then we remove the pauses and add captions, so everyone can follow along without
 
 say() { espeak-ng -v en-us -s 150 -w "$1" "$speech"; }
 media speech.wav say
-# Names recognition gets wrong without the user's spellings (tests/e2e/names.py): it hears espeak's "Claude Code" as
-# "Cloud Code". Two recordings of the same words at two speeds, so the transcript store tells them apart.
+# Names recognition gets wrong without the user's spellings (tests/e2e/names.py): it hears espeak's "Nuzky" as "husky".
+# Two recordings of the same words at two speeds, so the transcript store tells them apart.
 names() {
   local dir
   dir=$(mktemp -d)

@@ -64,7 +64,7 @@ fn checksum(hash: Sha256) -> String {
     hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-fn installed(path: &Path, expected: Integrity<'_>, cancel: &AtomicBool) -> Result<bool> {
+pub(crate) fn installed(path: &Path, expected: Integrity<'_>, cancel: &AtomicBool) -> Result<bool> {
     let mut file = match File::open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
