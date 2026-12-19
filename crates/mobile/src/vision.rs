@@ -2,22 +2,19 @@
 //! best frames and the mask of its person, and the person's outline in clips with a background. Each is a job that
 //! downloads the models it lacks first, as on the desktop.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, bail, ensure};
 use nuzky_analysis::models_dir;
+use nuzky_core::cover::MaskOf;
 use nuzky_core::jobs::Open;
 use nuzky_engine::edit::new_id;
-use nuzky_engine::gpu::Image;
 use nuzky_engine::model::{Project, ThumbnailFormat};
-use nuzky_engine::render::{Renderer, Wait};
-use nuzky_engine::thumbnail::picture;
 use nuzky_mcp::transcript::download_failed;
 use nuzky_mcp::vision_models::download_models;
 use nuzky_session::host::Host;
-use nuzky_vision::mask::Phase;
 use nuzky_vision::models::{self, Model};
 use serde_json::{Value, json};
 
@@ -55,13 +52,6 @@ pub fn download(name: &str) -> Result<Value> {
     })
 }
 
-/// The mask of the person in a cover's `frame`, from the cache or made now.
-pub fn mask(frame: &Image, cache: &Path, cancel: &AtomicBool, report: Report) -> Result<Vec<u8>> {
-    get(models::MASK, cancel, report)?;
-    let size = (frame.width, frame.height);
-    Ok(nuzky_vision::subject_alpha(&frame.data, size, &models_dir(), cache, cancel, &mut finding(report))?.0)
-}
-
 /// The open project, as a job started for it reaches it: while it is still the open one.
 struct Opened(Arc<Host>);
 
@@ -91,78 +81,39 @@ pub fn reframe(host: Arc<Host>, width: u32, height: u32) -> Result<Value> {
     })
 }
 
-fn finding(report: Report<'_>) -> impl FnMut(Phase) + '_ {
-    |phase| report(0.0, if phase == Phase::Waiting { "Waiting for another mask" } else { "Finding the person" })
-}
-
 /// Cuts the person out of the timeline's frame at `time_us`, or of the project image `image` a cover is made from,
 /// into the cache, where `look::cover` finds the mask.
 pub fn cover_mask(project: Project, time_us: i64, image: Option<String>, cache: PathBuf) -> Result<Value> {
-    nuzky_vision::runtime::require()?;
-    if image.is_none() {
-        let past = "The cover's frame is past the end of the video. Choose its frame again.";
-        ensure!((0..project.duration_us()).contains(&time_us), past);
-    }
+    nuzky_core::cover::check_project(&project)?;
+    let of = match image {
+        Some(id) => MaskOf::Image(id),
+        None => MaskOf::Frame(time_us),
+    };
+    nuzky_core::cover::check_mask(&project, &of).map_err(anyhow::Error::msg)?;
     jobs::spawn("cover-mask", move |cancel, report| {
         get(models::MASK, cancel, report)?;
-        let dir = models_dir();
-        let mask = match image {
-            Some(id) => {
-                let still = Renderer::new().context("Starting the cover renderer")?.still(&project, &id)?;
-                let size = (still.width, still.height);
-                let rgba = Arc::unwrap_or_clone(still.data);
-                nuzky_vision::segment_picture(rgba, size, &dir, &cache, cancel, &mut finding(report))?
-            }
-            None => nuzky_vision::segment_subject(&project, time_us, &dir, &cache, cancel, &mut finding(report))?,
-        };
-        Ok(json!({ "person": mask.person, "found": mask.subject_box.is_some() }))
+        nuzky_core::cover::mask(&project, &of, &cache, cancel, &mut |p, phase| report(p, phase.unwrap_or_default()))
     })
-}
-
-/// About 240 pixels on the long side, in the canvas's shape.
-fn still_size(project: &Project) -> (u32, u32) {
-    let (w, h) = (project.canvas.width.max(1) as f32, project.canvas.height.max(1) as f32);
-    let k = 240.0 / w.max(h);
-    ((((w * k).round() as u32).max(16)) & !1, (((h * k).round() as u32).max(16)) & !1)
 }
 
 /// The frames of the whole timeline that suit a cover of `format` best, best first, each with a small picture in
 /// the cache.
 pub fn cover_pick(project: Project, format: ThumbnailFormat, cache: PathBuf) -> Result<Value> {
-    ensure!(project.duration_us() > 0, "Add a video to the timeline first.");
-    nuzky_vision::runtime::require()?;
+    nuzky_core::cover::check_project(&project)?;
+    if let Some(name) = nuzky_core::cover::missing(&project, None).first() {
+        bail!("MEDIA_MISSING: {name}");
+    }
     jobs::spawn("cover-pick", move |cancel, report| {
         get(models::FRAMES, cancel, report)?;
-        let vision = match format {
-            ThumbnailFormat::Cover9x16 => nuzky_vision::Format::Vertical,
-            ThumbnailFormat::Youtube16x9 => nuzky_vision::Format::Wide,
-        };
-        // Which frame suits a cover does not depend on what is behind the person.
-        let plain = nuzky_engine::matte::without_backgrounds(&project);
-        let found = nuzky_vision::thumbnail_frames(&plain, &models_dir(), Some(vision), cancel, &mut |phase, done| {
-            let label = match phase {
-                nuzky_vision::thumbnails::Phase::Looking => "Looking through the video",
-                nuzky_vision::thumbnails::Phase::Scoring => "Scoring frames",
-            };
-            report(done, label)
-        })?;
         let dir = cache.join("cover-picks");
         std::fs::remove_dir_all(&dir).ok();
         std::fs::create_dir_all(&dir)?;
-        let shown = picture(&project);
-        let mut renderer = crate::work::renderer(&cache)?;
-        let (w, h) = still_size(&project);
-        let mut candidates = Vec::with_capacity(found.len());
-        for candidate in &found {
-            let rgba = renderer.render_until(&shown, candidate.time_us, w, h, Wait::Exact, false, cancel)?;
-            jobs::check(cancel)?;
-            let still = dir.join(format!("{}.png", new_id()));
-            write_png(&still, w, h, &rgba)?;
-            candidates.push(json!({
-                "timeUs": candidate.time_us, "score": candidate.score, "face": !candidate.faces.is_empty(),
-                "still": still,
-            }));
-        }
-        Ok(json!({ "format": format, "candidates": candidates }))
+        let mut still = |w, h, rgba: Vec<u8>| {
+            let path = dir.join(format!("{}.png", new_id()));
+            write_png(&path, w, h, &rgba)?;
+            Ok(path.to_string_lossy().into_owned())
+        };
+        let report = &mut |p, phase: Option<&str>| report(p, phase.unwrap_or_default());
+        Ok(json!(nuzky_core::cover::pick(&project, format, &cache, cancel, report, &mut still)?))
     })
 }

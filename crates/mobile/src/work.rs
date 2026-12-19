@@ -2,25 +2,23 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 
 use anyhow::{Context, Result, bail, ensure};
 use nuzky_analysis::{CaptionGrouping, VAD_MODEL, align_model, models_dir};
 use nuzky_engine::edit::{CaptionPreset, EditCmd, caption_preset, new_id};
 use nuzky_engine::export::{ExportOptions, Quality, export_size, hardware_bits_per_pixel, hardware_hevc};
 use nuzky_engine::model::{Asset, Project, ThumbnailFormat};
-use nuzky_engine::recap::{Recap, RecapOptions};
+use nuzky_engine::recap::RecapOptions;
 use nuzky_engine::render::{Pending, Renderer, Wait};
-use nuzky_engine::thumbnail::{self, ImageKind};
 use nuzky_mcp::model_download::{self, Integrity, huggingface};
-use nuzky_mcp::{sample, transcript};
+use nuzky_mcp::transcript;
 use nuzky_session::host::Host;
 use nuzky_session::store;
 use nuzky_session::transcripts::TranscriptStore;
 use serde_json::{Value, json};
 
 use crate::jobs::{self, Report};
-use crate::vision;
 
 /// A renderer for pictures the editor shows. A clip whose person is not found yet shows as recorded, as in the
 /// preview.
@@ -32,8 +30,6 @@ pub fn renderer(cache: &Path) -> Result<Renderer> {
 
 /// The language whose word timing model the phone offers; recognition itself detects the language.
 const TIMING_LANGUAGE: &str = "cs";
-const SAMPLE: &[u8] = include_bytes!("../../../assets/sample/spotlight-effect.mp4");
-const SAMPLE_FILE: &str = "The spotlight effect.mp4";
 
 /// Points a project at Nuzky's folder where iOS keeps it now. iOS moves an app's folder when the app is updated or
 /// installed again, so the media Nuzky keeps there, which projects name by full path, would look deleted.
@@ -150,19 +146,8 @@ pub fn create(media: &[PathBuf], format: &str) -> Result<PathBuf> {
 
 /// A new project of the sample video, whose words are known, so captions work before any model is on the phone.
 pub fn sample_project() -> Result<PathBuf> {
-    let data = store::data_dir();
-    let video = data.join("samples").join(SAMPLE_FILE);
-    if std::fs::read(&video).map_or(true, |bytes| bytes != SAMPLE) {
-        std::fs::create_dir_all(video.parent().context("sample folder")?)?;
-        nuzky_mcp::sounds::publish(&video, |file| Ok(std::io::Write::write_all(file, SAMPLE)?))?;
-    }
-    let mut asset = nuzky_engine::media::probe(&video, new_id())?;
-    asset.credit = Some(sample::manifest().credit.clone());
-    let transcripts = TranscriptStore::open()?;
-    if transcripts.get(&asset)?.is_none() {
-        transcripts.put(&asset, &sample::transcript())?;
-    }
-    let project = store::project_from_media("Sample video", vec![asset])?;
+    let asset = nuzky_core::sample::install(&store::data_dir(), &TranscriptStore::open()?)?;
+    let project = store::project_from_media(nuzky_core::sample::PROJECT, vec![asset])?;
     let path = store::new_project_path();
     store::create(&path, &project)?;
     Ok(path)
@@ -376,32 +361,13 @@ pub fn transcribe(host: Arc<Host>, model: String, language: String, measure_word
     })
 }
 
-/// The project's cover in `format` as a JPEG at its full size, drawn as the desktop exports it.
+/// The project's cover in `format` as a JPEG at its full size, checked and drawn as the desktop exports it.
 pub fn export_cover(project: Project, format: ThumbnailFormat, out: PathBuf, cache: PathBuf) -> Result<Value> {
-    let thumbnail = project.thumbnail(format).cloned().context("Make the cover first.")?;
+    let export = nuzky_core::cover::CoverExport::prepare(project, format, out, false).map_err(anyhow::Error::msg)?;
     jobs::spawn("cover-export", move |cancel, report| {
-        if thumbnail.image.is_none() {
-            nuzky_core::vision::prepare_mattes(&project, &cache, cancel, &mut |p, phase| {
-                report(p, phase.unwrap_or_default())
-            })?;
-        }
-        report(0.0, "Rendering");
-        let mut renderer = Renderer::new()?;
-        renderer.use_mattes(cache.clone(), Pending::Fail);
-        let frame = renderer.thumbnail_frame_until(&project, &thumbnail, cancel)?;
-        let mask = if thumbnail.needs_mask() { Some(vision::mask(&frame, &cache, cancel, report)?) } else { None };
-        jobs::check(cancel)?;
-        let rendered = renderer.render_thumbnail(&project, &thumbnail, &frame, mask.as_deref(), format.size().0)?;
-        let bytes = thumbnail::encode(&rendered, ImageKind::Jpeg)?;
-        thumbnail::save(&out, &bytes, false, cancel)?;
-        Ok(json!({ "path": out, "bytes": bytes.len(), "width": rendered.width, "height": rendered.height }))
+        let (rendered, bytes) = export.run(&cache, cancel, &mut |p, phase| report(p, phase.unwrap_or_default()))?;
+        Ok(json!({ "path": export.out, "bytes": bytes, "width": rendered.width, "height": rendered.height }))
     })
-}
-
-fn recap(host: &Host) -> Result<Recap> {
-    let project = host.session.state()?.project;
-    let before = nuzky_mcp::recap::raw_import(&project, &host.session.kept_main_assets()?)?;
-    Ok(nuzky_mcp::recap::recap(before, project, &host.transcripts)?.0)
 }
 
 /// What the export's done screen offers besides the video: the project's cover, the one in the project's
@@ -411,23 +377,23 @@ pub fn export_extras(host: &Host) -> Result<Value> {
     let tall = project.canvas.height >= project.canvas.width;
     let mut covers: Vec<_> = project.thumbnails.iter().map(|t| t.format).collect();
     covers.sort_by_key(|f| (*f == ThumbnailFormat::Cover9x16) != tall);
-    let recap =
-        recap(host).ok().filter(|r| !r.cuts.is_empty() && nuzky_engine::matte::prepared(&host.cache_dir, &r.after));
+    let recap = nuzky_core::recap::build(host, None)
+        .ok()
+        .filter(|(r, _)| !r.cuts.is_empty() && nuzky_engine::matte::prepared(&host.cache_dir, &r.after));
     Ok(json!({ "cover": covers.first(), "recap": recap.is_some() }))
 }
 
-/// The recap of the cut with its end card, as the desktop's Recap export makes it.
+/// The recap of the cut with its end card, checked and made as the desktop's Recap export makes it.
 pub fn export_recap(host: Arc<Host>, cache: PathBuf, out: PathBuf) -> Result<Value> {
-    let mut recap = recap(&host)?;
+    nuzky_core::export::check_destination(&out, false).map_err(anyhow::Error::msg)?;
+    let (recap, _) = nuzky_core::recap::build(&host, None)?;
     ensure!(!recap.cuts.is_empty(), "Cut something first: a recap shows what the edit removed.");
+    nuzky_core::recap::check_sources(&recap, &host.session.state()?.project, &out)?;
+    let duration_us = nuzky_engine::recap::duration_us(&recap, true);
     jobs::spawn("recap", move |cancel, report| {
-        let sound = |id: &str| nuzky_mcp::sounds::asset(id, &cache, || cancel.load(Ordering::Relaxed), |_| {});
-        recap.swish = Some(sound("nuzky:swish-tiny")?);
-        recap.whoosh = Some(sound("nuzky:swish-short")?);
-        recap.land = Some(sound("nuzky:soft-hit")?);
         let options = RecapOptions { end_card: true, replace_existing: false };
-        nuzky_engine::recap::render(&recap, &cache, &out, &options, cancel, |p| report(p, "Rendering recap"))?;
-        let duration_us = nuzky_engine::recap::duration_us(&recap, true);
+        let report = &mut |p, phase: Option<&str>| report(p, phase.unwrap_or_default());
+        nuzky_core::recap::render(recap, &cache, &out, &options, cancel, report, &mut || {})?;
         Ok(json!({ "path": out, "bytes": std::fs::metadata(&out)?.len(), "durationUs": duration_us }))
     })
 }
