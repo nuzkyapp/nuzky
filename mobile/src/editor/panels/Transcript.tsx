@@ -152,8 +152,9 @@ export function TranscriptTool({ project }: { project: Project }) {
       },
       (i) => {
         if (i >= CUT_LEVEL_NAMES.length) return;
-        setLevel(i + 1);
-        setCutLevel(i + 1);
+        setCutLevel(i + 1)
+          .then(() => setLevel(i + 1))
+          .catch((e) => useEngine.setState({ error: message(e) }));
       },
     );
 
@@ -163,7 +164,7 @@ export function TranscriptTool({ project }: { project: Project }) {
   const isPicked = (i: number) => !!picked && 'from' in picked && picked.from <= i && i <= picked.to;
   const cut = () => {
     if (!view || !picked) return;
-    if ('from' in picked) return run(() => cutSpeech('cutWords', { key: view.key, delete: [[picked.from, picked.to]] }));
+    if ('from' in picked) return run(() => cutSpeech('cutWords', { key: view.key, level: view.level, delete: [[picked.from, picked.to]] }));
     return run(() => cutSpeech('removePauses', { key: view.key, level: view.level, only: [picked.pause] }));
   };
   const removePauses = async (view: Speech) => {
