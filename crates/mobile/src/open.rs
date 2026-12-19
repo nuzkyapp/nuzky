@@ -183,7 +183,7 @@ fn pump(rx: Receiver<SessionEvent>, host: Weak<Host>, engine: Arc<Engine>, share
                     if let Ok(state) = host.session.state() {
                         let project = Arc::new(state.project);
                         prepare_sound(&shared, &project, &cache);
-                        prepare_mattes(&shared, &engine, &project, &cache);
+                        mattes_of_open();
                         engine.send(Msg::Project(project));
                     }
                     if let Ok(snapshot) = snapshot(&host, &shared) {
@@ -258,7 +258,8 @@ fn prepare_sound(shared: &Arc<Shared>, project: &Project, cache: &Path) {
 fn prepare_mattes(shared: &Arc<Shared>, engine: &Arc<Engine>, project: &Project, cache: &Path) {
     let failed = shared.matte_failed.lock().unwrap().clone();
     for (asset, chunks) in People::Mattes.to_prepare(project, cache, &jobs::JOBS, &failed) {
-        let id = format!("{}:{}", People::Mattes.kind(), asset.path);
+        let key = format!("{}:{}", People::Mattes.kind(), asset.path);
+        let id = format!("{}:{}", People::Mattes.kind(), new_id());
         let (shared, engine, cache) = (shared.clone(), engine.clone(), cache.to_path_buf());
         let work = move |cancel: &AtomicBool, report: jobs::Report| {
             let mut drawn = Instant::now();
@@ -275,7 +276,7 @@ fn prepare_mattes(shared: &Arc<Shared>, engine: &Arc<Engine>, project: &Project,
             }
             result.map(|()| Value::Null)
         };
-        jobs::spawn_as(id, "matte", work, mattes_of_open).ok();
+        jobs::spawn_as(key, id, "matte", work, mattes_of_open).ok();
     }
 }
 

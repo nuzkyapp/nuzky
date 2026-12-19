@@ -35,19 +35,22 @@ pub fn spawn(
     kind: &'static str,
     work: impl FnOnce(&AtomicBool, Report) -> Result<Value> + Send + 'static,
 ) -> Result<Value> {
-    spawn_as(format!("{kind}:{}", new_id()), kind, work, || {})
+    let id = format!("{kind}:{}", new_id());
+    spawn_as(id.clone(), id, kind, work, || {})
 }
 
-/// `spawn` as job `id`, running `then` once the job has ended and let go of its slot, so work waiting for that slot
-/// can start.
+/// `spawn` holding the registry's slot `key`, running `then` once the job has ended and let go of it, so work waiting
+/// for that slot can start. Its events carry `id`, new for every run, so the shell never mixes a run with an earlier
+/// one of the same work.
 pub fn spawn_as(
+    key: String,
     id: String,
     kind: &'static str,
     work: impl FnOnce(&AtomicBool, Report) -> Result<Value> + Send + 'static,
     then: impl FnOnce() + Send + 'static,
 ) -> Result<Value> {
-    let cancel = JOBS.register(&id).ok_or_else(|| anyhow!(refused(kind)))?;
-    let job = id.clone();
+    let cancel = JOBS.register(&key).ok_or_else(|| anyhow!(refused(kind)))?;
+    let (job, slot) = (id.clone(), key.clone());
     log::info!("{id} started");
     let spawned = std::thread::Builder::new().name(kind.into()).spawn(move || {
         let started = Instant::now();
@@ -72,12 +75,12 @@ pub fn spawn_as(
             }
         };
         log::info!("{job} ended after {seconds:.1} s{}", end["error"].as_str().map(|e| format!(": {e}")).unwrap_or_default());
-        JOBS.unregister(&job);
+        JOBS.unregister(&slot);
         emit("job", &end, &[]);
         then();
     });
     if let Err(error) = spawned {
-        JOBS.unregister(&id);
+        JOBS.unregister(&key);
         return Err(error.into());
     }
     Ok(json!(id))
