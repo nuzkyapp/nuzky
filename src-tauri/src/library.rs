@@ -27,6 +27,7 @@ use unicode_normalization::UnicodeNormalization;
 use crate::store::sidecar;
 use crate::{AppState, CmdResult, err, store};
 
+pub use nuzky_core::library::key;
 pub use nuzky_engine::model::UNTITLED_PROJECT as UNTITLED;
 /// Undo in the toast brings a project back until it really goes to the Trash.
 const TRASH_DELAY: Duration = Duration::from_secs(30);
@@ -216,11 +217,6 @@ pub struct Library {
     failed_posters: Mutex<HashSet<String>>,
     /// The draft cover each project's card shows, by project path.
     drafts: Mutex<HashMap<String, Draft>>,
-}
-
-/// The path a project is known by: canonical where it exists, so every list and the editor agree.
-pub fn key(path: &Path) -> String {
-    dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()).to_string_lossy().into_owned()
 }
 
 fn index_path() -> PathBuf {

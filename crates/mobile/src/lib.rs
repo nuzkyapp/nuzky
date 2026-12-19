@@ -293,6 +293,7 @@ fn call(method: &str, args: &Value) -> Result<Value> {
                 "aiSend" => ai::send(
                     &open.host,
                     &open.path,
+                    &cache,
                     ai::Send {
                         turn: text("turn")?,
                         text: text("text")?,

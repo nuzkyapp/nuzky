@@ -14,12 +14,16 @@ nuzky-mcp.workspace = true
 nuzky-vision.workspace = true
 nuzky-agent.workspace = true
 nuzky-account.workspace = true
+nuzky-chatgpt.workspace = true
 anyhow.workspace = true
-base64 = "0.23"
 serde.workspace = true
 serde_json.workspace = true
 log.workspace = true
 libc = "0.2.190"
+base64 = "0.23.1"
+dunce = "1.0.5"
+png = "0.18.1"
+sha2 = "0.11.0"
 ts-rs = { workspace = true, optional = true }
 env_logger = "0.11"
 jiff = { version = "0.2.37", default-features = false, features = ["std"] }
@@ -37,6 +41,3 @@ ts = ["dep:ts-rs", "nuzky-engine/ts", "nuzky-session/ts", "nuzky-mcp/ts", "nuzky
 # The projects with transcripts the tests of this crate use, for the tests of the apps.
 fixtures = []
 
-[dev-dependencies]
-dunce = "1.0.5"
-sha2 = "0.11.0"

@@ -18,7 +18,7 @@ Nuzky is an open-source desktop video editor (GPL-3.0-or-later). The Rust worksp
 
 The UI, the engine, the MCP tools, the CLI and the export share one project, and the most common defect is a change that works only on the path you tried. Tests and lints catch the mechanical part; they do not catch:
 
-- A new model field or `EditCmd` without validation in `crates/session/src/validate.rs`, or one that looks different in the preview, thumbnails (`src-tauri/src/thumbs.rs`), the export or the CLI `frame`.
+- A new model field or `EditCmd` without validation in `crates/session/src/validate.rs`, or one that looks different in the preview, thumbnails (`crates/core/src/thumbs.rs`), the export or the CLI `frame`.
 - A new `EditCmd` that agents can send but `skills/nuzky-edit/SKILL.md` does not explain, or that the frontend (`src/lib/api.ts`, `src/lib/store.ts`) does not handle.
 - A new control that ignores the AI lock (`useLockReason`, `lockedProps` in `src/components/ui.tsx`), has no keyboard path or does not say why it is disabled.
 - An async operation tied to a project that does not carry the project epoch (`sessionEpoch` in the frontend, `expected_epoch` in Tauri commands and jobs) and check it before it writes and again before the frontend uses the answer; the same for an account switch.

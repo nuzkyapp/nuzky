@@ -6,10 +6,37 @@ use anyhow::Result;
 use base64::Engine as _;
 use nuzky_engine::media::{decode_size, orient};
 use nuzky_engine::model::{Asset, AssetKind};
+use serde::Serialize;
 
 const THUMB_HEIGHT: f32 = 120.0;
 const MAX_SPRITE_PIXELS: u64 = 4_000_000;
 
+/// Filmstrip for timeline clips: one horizontal sprite of evenly spaced frames.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct Filmstrip {
+    /// PNG or JPEG data URL of `count` frames side by side.
+    url: String,
+    frame_width: u32,
+    frame_height: u32,
+    /// Source time between consecutive frames.
+    interval_us: i64,
+    count: u32,
+}
+
+/// The RGBA picture as a PNG data URL.
+pub fn png_url(rgba: &[u8], width: u32, height: u32) -> Result<String> {
+    let mut bytes = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut bytes, width, height);
+        enc.set_color(png::ColorType::Rgba);
+        enc.write_header()?.write_image_data(rgba)?;
+    }
+    Ok(format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
+}
+
+/// A PNG of the asset's picture as the media panel and the timeline show it.
 pub fn thumbnail(cache_dir: &Path, asset: &Asset) -> Result<Option<String>> {
     picture(cache_dir, asset, THUMB_HEIGHT)
 }
@@ -17,13 +44,7 @@ pub fn thumbnail(cache_dir: &Path, asset: &Asset) -> Result<Option<String>> {
 /// A PNG of the asset's picture `height` pixels high, from a tenth of the way in for a video.
 pub fn picture(cache_dir: &Path, asset: &Asset, height: f32) -> Result<Option<String>> {
     let Some((rgba, w, h)) = frame(cache_dir, asset, height, u32::MAX)? else { return Ok(None) };
-    let mut png_bytes = Vec::new();
-    {
-        let mut enc = png::Encoder::new(&mut png_bytes, w, h);
-        enc.set_color(png::ColorType::Rgba);
-        enc.write_header()?.write_image_data(&rgba)?;
-    }
-    Ok(Some(format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(png_bytes))))
+    png_url(&rgba, w, h).map(Some)
 }
 
 /// The asset's picture as RGBA, `height` pixels high but no side over `max_side`, turned the way it is shown.
@@ -51,7 +72,8 @@ pub fn frame(cache_dir: &Path, asset: &Asset, height: f32, max_side: u32) -> Res
     Ok(Some(orient(&frame.data, frame.width, frame.height, asset)))
 }
 
-pub fn filmstrip(cache_dir: &Path, asset: &Asset) -> Result<Option<crate::Filmstrip>> {
+/// The video's filmstrip from its start, or `None` for a file without a picture.
+pub fn filmstrip(cache_dir: &Path, asset: &Asset) -> Result<Option<Filmstrip>> {
     if asset.kind == AssetKind::Audio || asset.width == 0 || asset.height == 0 {
         return Ok(None);
     }
@@ -61,13 +83,7 @@ pub fn filmstrip(cache_dir: &Path, asset: &Asset) -> Result<Option<crate::Filmst
 }
 
 /// `count` frames of a video `interval_us` apart from `from_us`, for a strip that shows only a stretch of it.
-pub fn filmstrip_of(
-    cache_dir: &Path,
-    asset: &Asset,
-    from_us: i64,
-    interval_us: i64,
-    count: u32,
-) -> Result<crate::Filmstrip> {
+pub fn filmstrip_of(cache_dir: &Path, asset: &Asset, from_us: i64, interval_us: i64, count: u32) -> Result<Filmstrip> {
     let (frame_width, frame_height, most) = filmstrip_size(asset)?;
     let count = count.clamp(1, most.max(1));
     strip(cache_dir, asset, from_us.max(0), interval_us.max(1), (frame_width, frame_height, count))
@@ -79,7 +95,7 @@ fn strip(
     from_us: i64,
     interval_us: i64,
     (frame_width, frame_height, count): (u32, u32, u32),
-) -> Result<crate::Filmstrip> {
+) -> Result<Filmstrip> {
     let (dw, dh) = if asset.rotation % 180 == 90 { (frame_height, frame_width) } else { (frame_width, frame_height) };
     let width = frame_width * count;
     let mut sprite = vec![0; (width * frame_height * 4) as usize];
@@ -103,14 +119,8 @@ fn strip(
             sprite[offset..offset + row].copy_from_slice(&rgba[y * row..(y + 1) * row]);
         }
     }
-    let mut bytes = Vec::new();
-    {
-        let mut enc = png::Encoder::new(&mut bytes, width, frame_height);
-        enc.set_color(png::ColorType::Rgba);
-        enc.write_header()?.write_image_data(&sprite)?;
-    }
-    let url = format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes));
-    Ok(crate::Filmstrip { url, frame_width, frame_height, interval_us, count })
+    let url = png_url(&sprite, width, frame_height)?;
+    Ok(Filmstrip { url, frame_width, frame_height, interval_us, count })
 }
 
 fn filmstrip_size(asset: &Asset) -> Result<(u32, u32, u32)> {
