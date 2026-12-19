@@ -53,10 +53,10 @@ type Box = { width: number; height: number };
 
 const WHOLE: Area = { x: 0, y: 0, width: 1, height: 1 };
 
-async function pictured(path: string, tUs: number): Promise<Area> {
+async function pictured(path: string): Promise<Area> {
   const project = JSON.parse(await new File(`file://${path}`).text()) as Project;
   const { width: cw, height: ch } = project.canvas;
-  const clip = project.tracks.find((t) => t.id === 'main')?.clips.find((c) => c.startUs <= tUs && c.startUs + c.durationUs > tUs);
+  const clip = project.tracks.find((t) => t.id === 'main')?.clips.find((c) => c.startUs <= 0 && c.startUs + c.durationUs > 0);
   if (clip?.content.type !== 'media') return WHOLE;
   const content = clip.content;
   const asset = project.assets.find((a) => a.id === content.assetId);
@@ -91,20 +91,19 @@ function usePicture(project: HomeProject | undefined, box: Box) {
   const key = `${path}:${project?.modifiedMs}:${box.width}x${box.height}`;
   const wanted = !!project && !project.missing && project.durationUs > 0;
   const cover = project?.cover && project.poster ? project.poster : null;
-  const tUs = Math.min(Math.floor((project?.durationUs ?? 0) / 10), 1_500_000);
   const [, redraw] = useState(0);
   useEffect(() => {
     if (!wanted || !path || cover || pictures.has(key)) return;
     let live = true;
     (async () => {
-      const area = await pictured(path, tUs).catch(() => WHOLE);
+      const area = await pictured(path).catch(() => WHOLE);
       pictures.set(key, { area });
       if (live) redraw((n) => n + 1);
       const shown = covering(area, pw / ph, box);
       const scale = Math.min((shown.width / pw) * PixelRatio.get(), LONGEST / Math.max(pw, ph));
       const frame = await call<string>('projectFrame', {
         path,
-        tUs,
+        tUs: 0,
         width: Math.round(pw * scale) & ~1,
         height: Math.round(ph * scale) & ~1,
       });
@@ -114,7 +113,7 @@ function usePicture(project: HomeProject | undefined, box: Box) {
     return () => {
       live = false;
     };
-  }, [key, wanted, cover, path, tUs, pw, ph, box]);
+  }, [key, wanted, cover, path, pw, ph, box]);
   if (wanted && cover) return { uri: `file://${cover}`, style: { left: 0, top: 0, width: box.width, height: box.height } };
   const picture = pictures.get(key);
   if (!wanted || !picture) return null;
