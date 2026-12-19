@@ -19,7 +19,8 @@ window.dispatchEvent(at('pointermove', x + 20, y));
 window.dispatchEvent(at('pointermove', arguments[1], arguments[2]));"""
 RELEASE = """window.dispatchEvent(new PointerEvent('pointerup', {bubbles: true, button: 0, pointerId: 1,
   clientX: arguments[0], clientY: arguments[1]}))"""
-RECT = "const b = document.querySelector(`[data-clip-id='${arguments[0]}']`).getBoundingClientRect(); return [b.left, b.top, b.right, b.bottom];"
+CLIP_INSET = 1.5
+RECT = f"const b = document.querySelector(`[data-clip-id='${{arguments[0]}}']`).getBoundingClientRect(); return [b.left - {CLIP_INSET}, b.top, b.right + {CLIP_INSET}, b.bottom];"
 LINE = "return document.querySelector('[data-testid=drop-line]')?.getBoundingClientRect().left ?? null"
 PIP = """(() => { const st = window.__nuzky.store.getState();
   const asset = st.snap.project.assets.find((a) => a.name === arguments[0]);

@@ -189,7 +189,7 @@ def capcut_open(r):
     names = [c['name'] for c in found]
     r.check('newest first, by name, without the empty one', names == ['Talking reel', 'From JianYing', 'Older reel'], names)
     first = found[0]['text'].split('\n') if found else []
-    r.check('a card shows its length, name and when it changed', '0:07' in first and 'Talking reel' in first and '1 h ago' in first, first)
+    r.check('a card shows its length, name and when it changed', '00:07' in first and 'Talking reel' in first and '1 h ago' in first, first)
     cover = "return document.querySelector('section[aria-label=\"CapCut drafts\"] button[data-draft] img')?.naturalWidth ?? 0"
     r.check('and the picture CapCut keeps of the draft', wait(lambda: r.s.run(cover) > 0, 10), r.s.run(cover))
     r.shot('drafts-first-start')

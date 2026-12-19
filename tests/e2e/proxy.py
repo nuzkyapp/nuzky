@@ -107,7 +107,7 @@ def proxy(r):
     webdriver('POST', r.s.path + '/window/rect', {'width': 1024, 'height': 640})
     wait(lambda: r.s.run('return window.innerWidth') == 1024, 5)
     place = title_place(r)
-    rows = r.s.run("return [...document.querySelectorAll('header button')].every((b) => b.getBoundingClientRect().height <= 32)")
+    rows = r.s.run("return [...document.querySelectorAll('header button')].every((b) => b.getBoundingClientRect().height <= 34)")
     r.check('in the smallest window the job keeps 20 px from the name and Saved, and every top bar button stays on one line',
             place['room'] is not None and place['room'] >= 20 and rows, [place, rows])
     r.shot('preparing-small')

@@ -109,7 +109,8 @@ def reveal(r, finding=False):
 
 def in_view(r, selector):
     """The element lies whole inside the inspector's scrolled area."""
-    return r.s.run(f"""const e = document.querySelector('{selector}'); const p = e?.closest('[role=tabpanel]');
+    return r.s.run(f"""const e = document.querySelector('{selector}');
+        let p = e?.parentElement; while (p && !/auto|scroll/.test(getComputedStyle(p).overflowY)) p = p.parentElement;
         if (!e || !p) return null; const a = e.getBoundingClientRect(), b = p.getBoundingClientRect();
         return a.top >= b.top && a.bottom <= b.bottom && a.left >= b.left && a.right <= b.right;""")
 

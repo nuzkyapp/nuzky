@@ -49,7 +49,7 @@ def export(r):
     r.check('quitting removes the unfinished export', gone, [p.name for p in r.work.glob('.nuzky-part-*')])
 
 
-DIALOG = "return document.querySelector('[role=dialog]')?.textContent ?? ''"
+DIALOG = "return (document.querySelector('[role=dialog]')?.textContent ?? '').replace(/\\s*·\\s*/g, ' · ')"
 PRESETS = """return [...document.querySelectorAll('[role=menu][aria-label=Preset] [role=menuitemradio]')]
   .map((i) => ({text: i.textContent, disabled: i.getAttribute('aria-disabled') === 'true', reason: i.title}))"""
 PICK = """[...document.querySelectorAll('[role=menu][aria-label=Preset] [role=menuitemradio]')]

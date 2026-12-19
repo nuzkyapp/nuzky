@@ -14,9 +14,9 @@ CLAUDE_CODE, CODEX = 'https://code.claude.com/docs/en/setup', 'https://learn.cha
 OPENCODE, ANTIGRAVITY = 'https://opencode.ai/docs', 'https://antigravity.google/docs/getting-started'
 PANEL_TEXT = "return document.querySelector('aside[aria-label=AI]')?.innerText ?? ''"
 INSTALLS = """return [...document.querySelectorAll('aside[aria-label=AI] button')].filter((b) => b.textContent.trim() === 'Install')
-  .map((b) => b.parentElement.firstChild.textContent.trim());"""
+  .map((b) => b.parentElement.textContent.replace(b.textContent, '').trim());"""
 CLICK_INSTALL = """const b = [...document.querySelectorAll('aside[aria-label=AI] button')]
-  .find((b) => b.textContent.trim() === 'Install' && b.parentElement.firstChild.textContent.trim() === arguments[0]);
+  .find((b) => b.textContent.trim() === 'Install' && b.parentElement.textContent.replace(b.textContent, '').trim() === arguments[0]);
 if (!b) return false; b.click(); return true;"""
 TOASTS = "return window.__nuzky.store.getState().toasts.map((t) => ({kind: t.kind, text: t.text, action: t.action?.label ?? null}));"
 MARK_COPY = """const b = [...document.querySelectorAll('[data-toast] button')].find((b) => b.textContent.trim() === 'Copy link');

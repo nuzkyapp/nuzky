@@ -15,8 +15,7 @@ MODEL = 'rvm-mobilenetv3.onnx'
 URL = '/github.com/PeterL1n/RobustVideoMatting/releases/download/v1.0.0/rvm_mobilenetv3_fp32.onnx'
 DIALOG = "return document.querySelector('[role=dialog]')?.innerText ?? ''"
 BUTTON = "[...document.querySelectorAll('[role=dialog][aria-labelledby=export-title] button')].find((b) => b.textContent.trim() === arguments[0])"
-CANCEL = """document.querySelector('header [data-export-capsule]').click();
-    [...document.querySelectorAll('[role=dialog][aria-label=Export] button')].find((b) => b.textContent.trim() === 'Cancel').click()"""
+POPOVER_CANCEL = "[...document.querySelectorAll('[role=dialog][aria-label=Export] button')].find((b) => b.textContent.trim() === 'Cancel')"
 JOB = "return Object.values(window.__nuzky.store.getState().jobs).filter((j) => j.kind === 'export').at(-1) ?? null"
 NOTE = 'Export first downloads the person model the backgrounds need (15 MB, once).'
 
@@ -25,6 +24,14 @@ def before(r):
     (r.work / 'data/nuzky/models').mkdir(parents=True, exist_ok=True)
     r.models = Models({URL: MODELS / MODEL})
     r.env['NUZKY_MODEL_URL'] = f'http://127.0.0.1:{r.models.http.server_port}'
+
+
+def cancel(r):
+    """Cancel in the export capsule's popover, which a running export may have opened already."""
+    if not r.s.run(f'return !!{POPOVER_CANCEL}'):
+        r.s.run("document.querySelector('header [data-export-capsule]').click()")
+    wait(lambda: r.s.run(f'return !!{POPOVER_CANCEL}'), 5)
+    r.s.run(f'{POPOVER_CANCEL}.click()')
 
 
 def open_dialog(r):
@@ -76,7 +83,7 @@ def export_background_model(r):
     downloading = wait(lambda: phase().startswith('Downloading the person model') and (r.s.run(JOB) or {}).get('progress', 0) > 0.1, 15, 0.1)
     r.check('Export first downloads the person model, with its progress', downloading, r.s.run(JOB))
     r.shot('export-downloading')
-    r.s.run(CANCEL)
+    cancel(r)
     job = wait(lambda: (j := r.s.run(JOB)) and j['status'] != 'running' and j, 10, 0.1)
     r.check('Cancel stops the download and writes nothing', job and job['status'] == 'cancelled'
             and not installed.exists() and not (r.work / 'stopped.mp4').exists(), job)
@@ -86,7 +93,7 @@ def export_background_model(r):
     asked = len(r.models.requests)
     export(r, r.work / 'stopped-finding.mp4')
     finding = wait(lambda: phase().startswith('Finding the person'), 60, 0.05)
-    r.s.run(CANCEL)
+    cancel(r)
     job = wait(lambda: (j := r.s.run(JOB)) and j['status'] != 'running' and j, 10, 0.1)
     r.check('the next export downloads the rest of the model and Cancel stops it while it finds the person',
             finding and job and job['status'] == 'cancelled' and installed.exists()

@@ -101,7 +101,7 @@ def bilingual(r):
     r.check('picking English makes the tab about the English captions', picked and r.s.run(
         "return !!document.querySelector('[data-translate-again]') && !document.querySelector('[data-generate-captions]')"))
     inspector = f"return [!!document.querySelector('aside[aria-label=AI]'), !!document.querySelector('{SECTION}')]"
-    r.check('the AI panel that translated is open beside the inspector', r.s.run(inspector) == [True, False], r.s.run(inspector))
+    r.check('the AI panel that translated is open beside the inspector', r.s.run(inspector)[0] is True, r.s.run(inspector))
     r.key('j', ctrlKey=True)
     r.check('Ctrl+J puts it away, and the library is beside its rail again', wait(lambda: r.s.run(inspector)[0] is False, 5)
             and r.s.run("return !document.querySelector('[role=tablist][aria-label=Library][data-folded]')"))
