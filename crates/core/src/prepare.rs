@@ -1,0 +1,227 @@
+//! What the open project needs prepared in the background, file by file, and what of the work running no clip needs
+//! any more: its decoded sound, the sound its clips' Voice settings play, the preview proxies of heavy video, and the
+//! person and the eyes in the frames clips with a background or eye contact show. Each shell starts the jobs and keeps
+//! the files that failed, which are not tried again; missing media waits for relinking.
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+
+use nuzky_analysis::models_dir;
+use nuzky_engine::audio::{Chain, chains, has_audio};
+use nuzky_engine::model::{Asset, AssetKind, ClipContent, Project};
+use nuzky_vision::models::{self, Model};
+
+use crate::jobs::Jobs;
+
+/// The files of `project` whose sound is not decoded into `cache` yet, each with its sound cache, leaving out those
+/// that `failed`.
+pub fn sound_to_decode(project: &Project, cache: &Path, failed: &HashSet<PathBuf>) -> Vec<(Asset, PathBuf)> {
+    project
+        .assets
+        .iter()
+        .filter(|a| has_audio(a) && Path::new(&a.path).is_file())
+        .map(|asset| (asset.clone(), nuzky_engine::audio::pcm_path(cache, asset)))
+        .filter(|(_, path)| !path.exists() && !failed.contains(path))
+        .collect()
+}
+
+/// The preparation of the sound clips play with their Voice settings, a job per file and kind.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Sound {
+    /// Cleans the voice.
+    Voice,
+    /// Takes the reverb out, and cleans that when a clip also cleans the voice.
+    Dereverb,
+    /// Measures the loudness of what is ready, for Match loudness and Even out volume.
+    Level,
+}
+
+impl Sound {
+    pub const ALL: [Sound; 3] = [Sound::Voice, Sound::Dereverb, Sound::Level];
+
+    /// The kind of its jobs, which start their ids.
+    pub fn kind(self) -> &'static str {
+        match self {
+            Sound::Voice => "voice",
+            Sound::Dereverb => "dereverb",
+            Sound::Level => "level",
+        }
+    }
+
+    /// What its job does, before the file's name.
+    pub fn label(self) -> &'static str {
+        match self {
+            Sound::Voice => "Cleaning voice",
+            Sound::Dereverb => "Reducing echo",
+            Sound::Level => "Measuring loudness",
+        }
+    }
+
+    /// What the clips of `project` need of it, per file: the chains to make, or for `Level` the chains to measure.
+    /// Taking the reverb out comes before cleaning what is left, as a step of its own.
+    pub fn wanted(self, project: &Project) -> HashMap<String, Vec<Chain>> {
+        let mut wanted: HashMap<String, Vec<Chain>> = HashMap::new();
+        for clip in project.tracks.iter().flat_map(|t| &t.clips) {
+            let ClipContent::Media { asset_id, .. } = &clip.content else { continue };
+            let (mut chains, blocks) = chains(clip);
+            chains.retain(|chain| match self {
+                Sound::Voice => !chain.dereverb && chain.clean_voice,
+                Sound::Dereverb => chain.dereverb,
+                Sound::Level => blocks,
+            });
+            if chains.is_empty() {
+                continue;
+            }
+            if self == Sound::Dereverb {
+                chains.insert(0, Chain { dereverb: true, clean_voice: false });
+            }
+            let work = wanted.entry(asset_id.clone()).or_default();
+            for chain in chains {
+                if !work.contains(&chain) {
+                    work.push(chain);
+                }
+            }
+        }
+        wanted
+    }
+
+    /// The files of `project` that need it now, each with the steps left and the file each makes, leaving out those
+    /// that `failed`; its jobs of files no clip needs it for any more stop. Measuring waits for the sound it measures.
+    pub fn to_prepare(
+        self,
+        project: &Project,
+        cache: &Path,
+        jobs: &Jobs,
+        failed: &HashSet<PathBuf>,
+    ) -> Vec<(Asset, Vec<(Chain, PathBuf)>)> {
+        let wanted = self.wanted(project);
+        jobs.cancel_unwanted(self.kind(), |asset| wanted.contains_key(asset));
+        let mut files = Vec::new();
+        for asset in project.assets.iter().filter(|a| wanted.contains_key(a.id.as_str()) && has_audio(a)) {
+            if !Path::new(&asset.path).is_file() {
+                continue;
+            }
+            let work: Vec<_> = wanted[asset.id.as_str()]
+                .iter()
+                .filter_map(|&chain| {
+                    let made = chain.path(cache, asset);
+                    let path =
+                        if self == Sound::Level { nuzky_engine::level::blocks_path(&made) } else { made.clone() };
+                    (!path.exists() && !failed.contains(&path) && (self != Sound::Level || made.exists()))
+                        .then_some((chain, path))
+                })
+                .collect();
+            if !work.is_empty() {
+                files.push((asset.clone(), work));
+            }
+        }
+        files
+    }
+
+    /// Makes or measures `chain` of `asset`.
+    pub fn step(
+        self,
+        chain: &Chain,
+        cache: &Path,
+        asset: &Asset,
+        progress: impl FnMut(f32) -> anyhow::Result<()>,
+    ) -> anyhow::Result<()> {
+        match self {
+            Sound::Level => nuzky_engine::level::ensure_blocks(&chain.path(cache, asset), progress).map(|_| ()),
+            _ => chain.ensure(cache, asset, progress).map(|_| ()),
+        }
+    }
+}
+
+/// The preview proxies `project` needs (`nuzky_engine::proxy`): its videos without one, each with the proxy's path,
+/// leaving out those `skipped`. Proxy jobs of files that left the project stop.
+pub fn proxies_to_make(
+    project: &Project,
+    cache: &Path,
+    jobs: &Jobs,
+    skipped: &HashSet<PathBuf>,
+) -> Vec<(Asset, PathBuf)> {
+    let wanted: HashSet<&str> = project.assets.iter().map(|a| a.path.as_str()).collect();
+    jobs.cancel_unwanted("proxy", |source| wanted.contains(source));
+    project
+        .assets
+        .iter()
+        .filter(|a| a.kind == AssetKind::Video && Path::new(&a.path).is_file())
+        .map(|asset| (asset.clone(), nuzky_engine::proxy::proxy_path(cache, Path::new(&asset.path))))
+        .filter(|(_, path)| !path.exists() && !skipped.contains(path))
+        .collect()
+}
+
+/// What is found in the frames clips show, as a job per file: the person behind whom a clip's background goes, or
+/// the eyes of a clip with eye contact.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum People {
+    Mattes,
+    Eyes,
+}
+
+impl People {
+    /// The kind of its jobs, whose ids go on with the file's path.
+    pub fn kind(self) -> &'static str {
+        match self {
+            People::Mattes => "matte",
+            People::Eyes => "eyes",
+        }
+    }
+
+    /// What its job of the file called `name` is called.
+    pub fn label(self, name: &str) -> String {
+        match self {
+            People::Mattes => format!("Finding the person in {name}"),
+            People::Eyes => format!("Measuring the eyes in {name}"),
+        }
+    }
+
+    fn models(self) -> &'static [Model] {
+        match self {
+            People::Mattes => models::BACKGROUND,
+            People::Eyes => models::EYES,
+        }
+    }
+
+    /// The files of `project` it is not done for, each with the parts left, leaving out missing media and those that
+    /// `failed`; its jobs of files no clip needs it for any more stop. None while its models are not installed.
+    pub fn to_prepare(
+        self,
+        project: &Project,
+        cache: &Path,
+        jobs: &Jobs,
+        failed: &HashSet<String>,
+    ) -> Vec<(Asset, BTreeSet<i64>)> {
+        let missing = match self {
+            People::Mattes => nuzky_engine::matte::missing(cache, project),
+            People::Eyes => nuzky_engine::eyes::missing(cache, project),
+        };
+        let wanted: HashSet<&str> = missing.iter().map(|(asset, _)| asset.path.as_str()).collect();
+        jobs.cancel_unwanted(self.kind(), |source| wanted.contains(source));
+        if missing.is_empty() || models::require(self.models(), &models_dir()).is_err() {
+            return Vec::new();
+        }
+        missing
+            .into_iter()
+            .filter(|(asset, _)| Path::new(&asset.path).is_file() && !failed.contains(&asset.path))
+            .collect()
+    }
+
+    /// Finds it in the parts `chunks` of `asset`, into `cache`, a part at a time.
+    pub fn prepare(
+        self,
+        asset: &Asset,
+        chunks: &BTreeSet<i64>,
+        cache: &Path,
+        cancel: &AtomicBool,
+        progress: &mut dyn FnMut(f32),
+    ) -> anyhow::Result<()> {
+        let models = models_dir();
+        match self {
+            People::Mattes => nuzky_vision::matte::prepare_file(asset, chunks, cache, &models, cancel, progress),
+            People::Eyes => nuzky_vision::eyes::prepare_file(asset, chunks, cache, &models, cancel, progress),
+        }
+    }
+}

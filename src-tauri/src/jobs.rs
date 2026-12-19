@@ -2,23 +2,22 @@
 //! learning the creator's style from their videos.
 //! Every job reports through `job` events.
 
-use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
-use nuzky_analysis::models_dir;
-use nuzky_engine::audio::{Chain, chains, ensure_pcm, has_audio};
+use nuzky_engine::audio::{Chain, ensure_pcm};
 use nuzky_engine::edit::new_id;
 use nuzky_engine::export::ExportOptions;
-use nuzky_engine::model::{Asset, AssetKind, ClipContent, Project};
+use nuzky_engine::model::{Asset, Project};
 use nuzky_engine::proxy;
 use nuzky_session::host::Host;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
 pub(crate) use nuzky_core::jobs::{catching, check_cancelled, crashed};
+use nuzky_core::prepare::{People, Sound};
 
 use crate::{AppState, CmdResult, err};
 
@@ -122,15 +121,11 @@ pub(crate) fn unregister(app: &AppHandle, id: &str) {
 /// captions, cleans the voice of files whose clips ask for it and makes the preview proxies of heavy video.
 pub fn prepare_media(state: &AppState, project: &Project) {
     let app = state.app.clone();
-    // Missing media waits for relinking, and a source that failed is not retried on every edit.
-    for asset in project.assets.iter().filter(|a| has_audio(a) && Path::new(&a.path).is_file()) {
-        let path = nuzky_engine::audio::pcm_path(&state.cache_dir, asset);
-        if path.exists() || state.audio_failed.lock().unwrap().contains(&path) {
-            continue;
-        }
+    let failed = state.audio_failed.lock().unwrap().clone();
+    for (asset, path) in nuzky_core::prepare::sound_to_decode(project, &state.cache_dir, &failed) {
         let id = format!("audio:{}", asset.id);
         let Some(flag) = register(&app, &id) else { continue };
-        let (app, asset, cache) = (app.clone(), asset.clone(), state.cache_dir.clone());
+        let (app, cache) = (app.clone(), state.cache_dir.clone());
         std::thread::spawn(move || {
             let mut rep = Reporter::new(&app, &id, "audio", format!("Preparing audio for {}", asset.name));
             let result = ensure_pcm(&cache, &asset, |p| {
@@ -176,31 +171,30 @@ pub fn prepare_media(state: &AppState, project: &Project) {
 /// any more stops (the background turned off, the clip deleted, another project opened); what is done stays. Nothing
 /// starts while the person model is missing, and a file that failed is not tried again until the app restarts.
 pub(crate) fn ensure_mattes(state: &AppState, project: &Project) {
-    ensure_eyes(state, project);
+    ensure_people(state, project, People::Eyes);
+    ensure_people(state, project, People::Mattes);
+}
+
+/// Finds the person or measures the eyes (`People`) in the frames clips show, as `ensure_mattes` says; the eyes the
+/// same way as the person, with the face models.
+fn ensure_people(state: &AppState, project: &Project, what: People) {
     let app = state.app.clone();
-    let missing = nuzky_engine::matte::missing(&state.cache_dir, project);
-    let wanted: HashSet<&str> = missing.iter().map(|(asset, _)| asset.path.as_str()).collect();
-    for (id, cancel) in state.jobs.lock().unwrap().iter() {
-        if id.strip_prefix("matte:").is_some_and(|source| !wanted.contains(source)) {
-            cancel.store(true, Ordering::Relaxed);
-        }
-    }
-    if missing.is_empty() || nuzky_vision::models::require(nuzky_vision::models::BACKGROUND, &models_dir()).is_err() {
-        return;
-    }
-    for (asset, chunks) in missing {
-        if !Path::new(&asset.path).is_file() || state.matte_failed.lock().unwrap().contains(&asset.path) {
-            continue;
-        }
-        let id = format!("matte:{}", asset.path);
+    let failed = match what {
+        People::Mattes => &state.matte_failed,
+        People::Eyes => &state.eyes_failed,
+    };
+    let failed = failed.lock().unwrap().clone();
+    for (asset, chunks) in what.to_prepare(project, &state.cache_dir, &state.jobs, &failed) {
+        let id = format!("{}:{}", what.kind(), asset.path);
         let Some(flag) = register(&app, &id) else { continue };
         let (worker, job, cache) = (app.clone(), id.clone(), state.cache_dir.clone());
-        let spawned = std::thread::Builder::new().name("person-matte".into()).spawn(move || {
+        let thread = if what == People::Mattes { "person-matte" } else { "eye-measure" };
+        let spawned = std::thread::Builder::new().name(thread.into()).spawn(move || {
             let (app, id) = (worker, job);
-            let mut rep = Reporter::new(&app, &id, "matte", format!("Finding the person in {}", asset.name));
+            let mut rep = Reporter::new(&app, &id, what.kind(), what.label(&asset.name));
             let mut drawn = Instant::now();
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                nuzky_vision::matte::prepare_file(&asset, &chunks, &cache, &models_dir(), &flag, &mut |p| {
+            let result = catching(|| {
+                what.prepare(&asset, &chunks, &cache, &flag, &mut |p| {
                     rep.progress(p, None);
                     // A paused preview shows each part as it gets done.
                     if drawn.elapsed() > Duration::from_secs(1) {
@@ -208,11 +202,12 @@ pub(crate) fn ensure_mattes(state: &AppState, project: &Project) {
                         app.state::<AppState>().engine.send(crate::engine::Msg::Redraw);
                     }
                 })
-            }))
-            .unwrap_or_else(|p| Err(crashed(&p)));
+            });
             let cancelled = flag.load(Ordering::Relaxed);
             if result.is_err() && !cancelled {
-                app.state::<AppState>().matte_failed.lock().unwrap().insert(asset.path.clone());
+                let state = app.state::<AppState>();
+                let failed = if what == People::Mattes { &state.matte_failed } else { &state.eyes_failed };
+                failed.lock().unwrap().insert(asset.path.clone());
             }
             rep.finish(result.map(|()| None), cancelled);
             unregister(&app, &id);
@@ -221,7 +216,10 @@ pub(crate) fn ensure_mattes(state: &AppState, project: &Project) {
             // The next file was waiting for this one, or the background came back meanwhile.
             let quitting = state.session.lock().unwrap().stopped.load(Ordering::Acquire);
             if !quitting && let Ok(open) = state.project() {
-                ensure_mattes(&state, &open);
+                match what {
+                    People::Mattes => ensure_mattes(&state, &open),
+                    People::Eyes => ensure_people(&state, &open, People::Eyes),
+                }
             }
         });
         if spawned.is_err() {
@@ -230,107 +228,30 @@ pub(crate) fn ensure_mattes(state: &AppState, project: &Project) {
     }
 }
 
-/// Measures the eyes in the frames that clips with eye contact show (`nuzky_engine::eyes`), as `ensure_mattes` finds
-/// the person: a job per file, the preview showing the clips as recorded until each part is done, work no clip needs
-/// any more stopped, nothing started while the face models are missing, and a failed file not tried again until the
-/// app restarts.
-fn ensure_eyes(state: &AppState, project: &Project) {
-    let app = state.app.clone();
-    let missing = nuzky_engine::eyes::missing(&state.cache_dir, project);
-    let wanted: HashSet<&str> = missing.iter().map(|(asset, _)| asset.path.as_str()).collect();
-    for (id, cancel) in state.jobs.lock().unwrap().iter() {
-        if id.strip_prefix("eyes:").is_some_and(|source| !wanted.contains(source)) {
-            cancel.store(true, Ordering::Relaxed);
-        }
-    }
-    if missing.is_empty() || nuzky_vision::models::require(nuzky_vision::models::EYES, &models_dir()).is_err() {
-        return;
-    }
-    for (asset, chunks) in missing {
-        if !Path::new(&asset.path).is_file() || state.eyes_failed.lock().unwrap().contains(&asset.path) {
-            continue;
-        }
-        let id = format!("eyes:{}", asset.path);
-        let Some(flag) = register(&app, &id) else { continue };
-        let (worker, job, cache) = (app.clone(), id.clone(), state.cache_dir.clone());
-        let spawned = std::thread::Builder::new().name("eye-measure".into()).spawn(move || {
-            let (app, id) = (worker, job);
-            let mut rep = Reporter::new(&app, &id, "eyes", format!("Measuring the eyes in {}", asset.name));
-            let mut drawn = Instant::now();
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                nuzky_vision::eyes::prepare_file(&asset, &chunks, &cache, &models_dir(), &flag, &mut |p| {
-                    rep.progress(p, None);
-                    if drawn.elapsed() > Duration::from_secs(1) {
-                        drawn = Instant::now();
-                        app.state::<AppState>().engine.send(crate::engine::Msg::Redraw);
-                    }
-                })
-            }))
-            .unwrap_or_else(|p| Err(crashed(&p)));
-            let cancelled = flag.load(Ordering::Relaxed);
-            if result.is_err() && !cancelled {
-                app.state::<AppState>().eyes_failed.lock().unwrap().insert(asset.path.clone());
-            }
-            rep.finish(result.map(|()| None), cancelled);
-            unregister(&app, &id);
-            let state = app.state::<AppState>();
-            state.engine.send(crate::engine::Msg::Redraw);
-            let quitting = state.session.lock().unwrap().stopped.load(Ordering::Acquire);
-            if !quitting && let Ok(open) = state.project() {
-                ensure_eyes(&state, &open);
-            }
-        });
-        if spawned.is_err() {
-            unregister(&app, &id);
-        }
-    }
-}
-
-/// Prepares the sound clips play with their Voice settings, once per file, as a job per file and kind: `voice:`
-/// cleans it, `dereverb:` takes the reverb out (and cleans that when a clip also cleans the voice), `level:` measures
-/// the loudness of what is ready for Match loudness and Even out volume. Playback switches to each as it is ready;
-/// after each job the open project is looked at again, so measuring follows the sound it measures. Work no clip needs
-/// any more (a setting turned off, the clip deleted, another project opened) stops.
+/// Prepares the sound clips play with their Voice settings, once per file, as a job per file and kind
+/// (`nuzky_core::prepare::Sound`). Playback switches to each as it is ready; after each job the open project is
+/// looked at again, so measuring follows the sound it measures. Work no clip needs any more (a setting turned off,
+/// the clip deleted, another project opened) stops.
 fn ensure_sound(state: &AppState, project: &Project) {
     let app = state.app.clone();
-    for (kind, label) in [("voice", "Cleaning voice"), ("dereverb", "Reducing echo"), ("level", "Measuring loudness")] {
-        let wanted = wanted_sound(project, kind);
-        for (id, cancel) in state.jobs.lock().unwrap().iter() {
-            if id.strip_prefix(&format!("{kind}:")).is_some_and(|asset| !wanted.contains_key(asset)) {
-                cancel.store(true, Ordering::Relaxed);
-            }
-        }
-        for asset in project.assets.iter().filter(|a| wanted.contains_key(a.id.as_str()) && has_audio(a)) {
-            if !Path::new(&asset.path).is_file() {
-                continue;
-            }
-            let failed = state.audio_failed.lock().unwrap();
-            let work: Vec<_> = wanted[asset.id.as_str()]
-                .iter()
-                .filter_map(|&chain| {
-                    let cache = chain.path(&state.cache_dir, asset);
-                    let path = if kind == "level" { nuzky_engine::level::blocks_path(&cache) } else { cache.clone() };
-                    (!path.exists() && !failed.contains(&path) && (kind != "level" || cache.exists()))
-                        .then_some((chain, path))
-                })
-                .collect();
-            drop(failed);
-            let Some((_, path)) = work.first() else { continue };
-            let mut path = path.clone();
-            let id = format!("{kind}:{}", asset.id);
+    for sound in Sound::ALL {
+        let failed = state.audio_failed.lock().unwrap().clone();
+        for (asset, work) in sound.to_prepare(project, &state.cache_dir, &state.jobs, &failed) {
+            let mut path = work[0].1.clone();
+            let id = format!("{}:{}", sound.kind(), asset.id);
             let Some(flag) = register(&app, &id) else { continue };
-            let (worker, job, asset, cache) = (app.clone(), id.clone(), asset.clone(), state.cache_dir.clone());
-            let spawned = std::thread::Builder::new().name(kind.into()).spawn(move || {
+            let (worker, job, cache) = (app.clone(), id.clone(), state.cache_dir.clone());
+            let spawned = std::thread::Builder::new().name(sound.kind().into()).spawn(move || {
                 let (app, id) = (worker, job);
-                let mut rep = Reporter::new(&app, &id, "audio", format!("{label} in {}", asset.name));
+                let mut rep = Reporter::new(&app, &id, "audio", format!("{} in {}", sound.label(), asset.name));
                 // A step no clip needs any more, as cleaning once Clean voice is off while Reduce echo stays, is
                 // left out, or stops as if cancelled; what is still needed starts again after the job.
                 let needed = |chain: &Chain| {
                     app.state::<AppState>().project().is_ok_and(|open| {
-                        wanted_sound(&open, kind).get(&asset.id).is_some_and(|chains| chains.contains(chain))
+                        sound.wanted(&open).get(&asset.id).is_some_and(|chains| chains.contains(chain))
                     })
                 };
-                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let result = catching(|| {
                     for (index, (chain, output)) in work.iter().enumerate() {
                         if !needed(chain) {
                             continue;
@@ -349,15 +270,10 @@ fn ensure_sound(state: &AppState, project: &Project) {
                             rep.progress((index as f32 + p) / work.len() as f32, None);
                             Ok(())
                         };
-                        if kind == "level" {
-                            nuzky_engine::level::ensure_blocks(&chain.path(&cache, &asset), progress)?;
-                        } else {
-                            chain.ensure(&cache, &asset, progress)?;
-                        }
+                        sound.step(chain, &cache, &asset, progress)?;
                     }
                     check_cancelled(&flag)
-                }))
-                .unwrap_or_else(|p| Err(crashed(&p)));
+                });
                 let cancelled = flag.load(Ordering::Relaxed);
                 if result.is_err() && !cancelled {
                     app.state::<AppState>().audio_failed.lock().unwrap().insert(path);
@@ -376,54 +292,17 @@ fn ensure_sound(state: &AppState, project: &Project) {
     }
 }
 
-/// What the clips of `project` need of the `kind` of preparation, per file: the chains to make, or for `level` the
-/// chains to measure. Taking the reverb out comes before cleaning what is left, as a step of its own.
-fn wanted_sound(project: &Project, kind: &str) -> HashMap<String, Vec<Chain>> {
-    let mut wanted: HashMap<String, Vec<Chain>> = HashMap::new();
-    for clip in project.tracks.iter().flat_map(|t| &t.clips) {
-        let ClipContent::Media { asset_id, .. } = &clip.content else { continue };
-        let (mut chains, blocks) = chains(clip);
-        chains.retain(|chain| match kind {
-            "voice" => !chain.dereverb && chain.clean_voice,
-            "dereverb" => chain.dereverb,
-            _ => blocks,
-        });
-        if chains.is_empty() {
-            continue;
-        }
-        if kind == "dereverb" {
-            chains.insert(0, Chain { dereverb: true, clean_voice: false });
-        }
-        let work = wanted.entry(asset_id.clone()).or_default();
-        for chain in chains {
-            if !work.contains(&chain) {
-                work.push(chain);
-            }
-        }
-    }
-    wanted
-}
-
 /// Makes the preview proxy of each video that decodes slowly (`nuzky_engine::proxy`), one file at a time; the
 /// preview switches to it once it is there. Jobs are per file. A file that leaves the project stops its proxy,
 /// and starts it again when it comes back. One that failed, or that the user stopped (`cancel_job`), is not
 /// tried again until the app restarts.
 fn ensure_proxies(state: &AppState, project: &Project) {
     let app = state.app.clone();
-    let wanted: HashSet<&str> = project.assets.iter().map(|a| a.path.as_str()).collect();
-    for (id, cancel) in state.jobs.lock().unwrap().iter() {
-        if id.strip_prefix("proxy:").is_some_and(|source| !wanted.contains(source)) {
-            cancel.store(true, Ordering::Relaxed);
-        }
-    }
-    for asset in project.assets.iter().filter(|a| a.kind == AssetKind::Video && Path::new(&a.path).is_file()) {
-        let path = proxy::proxy_path(&state.cache_dir, Path::new(&asset.path));
-        if path.exists() || state.proxy_skipped.lock().unwrap().contains(&path) {
-            continue;
-        }
+    let skipped = state.proxy_skipped.lock().unwrap().clone();
+    for (asset, path) in nuzky_core::prepare::proxies_to_make(project, &state.cache_dir, &state.jobs, &skipped) {
         let id = format!("proxy:{}", asset.path);
         let Some(flag) = register(&app, &id) else { continue };
-        let (worker, job, asset, cache) = (app.clone(), id.clone(), asset.clone(), state.cache_dir.clone());
+        let (worker, job, cache) = (app.clone(), id.clone(), state.cache_dir.clone());
         let spawned = std::thread::Builder::new().name("preview-proxy".into()).spawn(move || {
             let (app, id) = (worker, job);
             let source = PathBuf::from(&asset.path);
@@ -433,14 +312,13 @@ fn ensure_proxies(state: &AppState, project: &Project) {
                 skip(path);
             } else {
                 let mut rep = Reporter::new(&app, &id, "proxy", format!("Preparing preview of {}", asset.name));
-                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let result = catching(|| {
                     proxy::ensure_proxy(&cache, &source, |p| {
                         check_cancelled(&flag)?;
                         rep.progress(p, None);
                         Ok(())
                     })
-                }))
-                .unwrap_or_else(|p| Err(crashed(&p)));
+                });
                 let cancelled = flag.load(Ordering::Relaxed);
                 if result.is_err() && !cancelled {
                     skip(path);

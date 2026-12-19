@@ -5,6 +5,7 @@
 
 pub mod export;
 pub mod jobs;
+pub mod prepare;
 pub mod speech;
 pub mod style;
 pub mod transcript;
