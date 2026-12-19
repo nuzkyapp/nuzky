@@ -577,7 +577,7 @@ mod tests {
             .name("preview-engine".into())
             .spawn(|| {
                 // SAFETY: none; the C library reads through a null pointer, as a driver does when it crashes.
-                unsafe { strlen(std::hint::black_box(std::ptr::null())) };
+                std::hint::black_box(unsafe { strlen(std::hint::black_box(std::ptr::null())) });
             })
             .unwrap()
             .join()
