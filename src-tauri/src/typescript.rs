@@ -140,7 +140,7 @@ fn generate() -> String {
     types.visit::<nuzky_core::export::ExportRequest>();
     types.visit::<crate::editors::TimelineExport>();
     types.visit::<crate::editors::TimelineFormat>();
-    types.visit::<crate::recap::RecapInfo>();
+    types.visit::<nuzky_core::recap::RecapInfo>();
     types.visit::<nuzky_core::speech::SpeechModel>();
     types.visit::<nuzky_core::speech::SpeechSetup>();
     types.visit::<crate::model_question::ModelQuestion>();
@@ -157,7 +157,7 @@ fn generate() -> String {
     types.visit::<crate::transcripts::TranscriptCut>();
     types.visit::<crate::transcripts::TakeChosen>();
     types.visit::<crate::transcripts::WordsCorrected>();
-    types.visit::<crate::sample::SampleRun>();
+    types.visit::<nuzky_core::sample::SampleRun>();
     types.visit::<crate::tiles::TileRequest>();
     types.visit::<crate::tiles::TileFrame>();
     types.visit::<crate::clicks::RecordedClicks>();
@@ -168,8 +168,8 @@ fn generate() -> String {
     types.visit::<crate::broll::BrollChoice>();
     types.visit::<crate::screen::ScreenWindow>();
     types.visit::<crate::screen::ScreenRecording>();
-    types.visit::<crate::voiceover::MicLevel>();
-    types.visit::<crate::voiceover::VoiceoverState>();
+    types.visit::<nuzky_core::voiceover::MicLevel>();
+    types.visit::<nuzky_core::voiceover::VoiceoverState>();
     types.visit::<crate::beats::BeatPlans>();
     types.visit::<crate::beats::BeatCutDone>();
     types.visit::<nuzky_mcp::reels::MadeReel>();
@@ -186,15 +186,15 @@ fn generate() -> String {
     types.visit::<crate::storage::StorageUsage>();
     types.visit::<nuzky_core::style::StylePair>();
     types.visit::<nuzky_core::style::StylePairResult>();
-    types.visit::<crate::cover::CoverView>();
-    types.visit::<crate::cover::CoverPick>();
+    types.visit::<nuzky_core::cover::CoverView>();
+    types.visit::<nuzky_core::cover::CoverPick>();
     types.visit::<nuzky_mcp::sounds::Page>();
     types.visit::<nuzky_mcp::stickers::StickerCatalog>();
     types.visit::<crate::sounds::PreviewStarted>();
     types.visit::<nuzky_mcp::videos::Video>();
     types.visit::<crate::youtube_videos::VideoPreview>();
     types.visit::<crate::preview_window::PreviewWindowBoot>();
-    types.visit::<crate::sounds::SoundSettings>();
+    types.visit::<nuzky_core::sounds::SoundSettings>();
     types.visit::<crate::shortcuts::ImportedKeys>();
     types.visit::<nuzky_core::style::StyleTimelineResult>();
     types.visit::<nuzky_mcp::style::TimelinePlan>();
