@@ -195,6 +195,12 @@ pub fn send(host: &Arc<Host>, path: &Path, cache: &Path, send: Send) -> Result<V
 /// so the editor unlocks at once whatever the AI does, and the jobs it started stop.
 pub fn stop(host: &Arc<Host>, turn: Option<&str>) -> Result<Value> {
     PANEL.stop_turn(|| host.clone(), turn).map_err(anyhow::Error::msg)?;
+    if turn.is_none()
+        && let Err(error) = host.stop_run()
+        && !error.to_string().starts_with("INVALID_RUN")
+    {
+        return Err(error);
+    }
     Ok(Value::Null)
 }
 
