@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
+use nuzky_core::beats::{self, SongBeats};
 use nuzky_engine::audio::{ensure_pcm, waveform_peaks};
 use nuzky_engine::edit::{EditCmd, new_id};
 use nuzky_engine::model::{Asset, AssetKind, ClipContent, Project};
@@ -146,27 +147,24 @@ pub fn peaks(project: &Project, asset_id: &str, cache: &Path) -> Result<Value> {
     Ok(json!({ "peaks": peaks, "complete": complete, "perSecond": nuzky_engine::audio::PEAKS_PER_SECOND }))
 }
 
-/// Finds the beat of the sound under `clip_id` as a job: the start of each bar, in the file's own time.
+/// Finds the beat of the sound under `clip_id` as a job: the start of each bar, in the file's own time, as the
+/// desktop's beat cuts count them (`nuzky_core::beats`).
 pub fn beats(project: &Project, clip_id: &str, cache: PathBuf) -> Result<Value> {
     let clip = project.tracks.iter().flat_map(|t| &t.clips).find(|c| c.id == clip_id).context("Unknown clip")?;
     let ClipContent::Media { asset_id, .. } = &clip.content else { anyhow::bail!("This clip has no sound") };
     let asset = project.asset(asset_id).context("Unknown media")?.clone();
     ensure!(asset.has_audio, "This clip has no sound");
     jobs::spawn("beats", move |cancel, report| {
-        ensure_pcm(&cache, &asset, |p| {
-            report(p * 0.95, "Finding the beat");
-            jobs::check(cancel)
-        })?;
-        let beats = nuzky_analysis::beats_cancellable(&asset, &cache, || cancel.load(Ordering::Relaxed))?;
-        ensure!(beats.confidence >= nuzky_mcp::beats::MIN_CONFIDENCE, "This sound has no steady beat.");
-        let bars: Vec<i64> = beats
-            .beats_us
-            .iter()
-            .skip(beats.first_downbeat)
-            .step_by(4)
-            .copied()
-            .filter(|&us| us >= beats.steady_from_us)
-            .collect();
-        Ok(json!({ "path": asset.path, "barsUs": bars }))
+        let found = beats::find(
+            &cache,
+            &asset,
+            |p| {
+                report(p, "Finding the beat");
+                jobs::check(cancel)
+            },
+            || cancel.load(Ordering::Relaxed),
+        )?;
+        ensure!(beats::steady(&found), "This sound has no steady beat.");
+        Ok(json!({ "path": asset.path, "barsUs": SongBeats::of(&found).bars_us() }))
     })
 }
