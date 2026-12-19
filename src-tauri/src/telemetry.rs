@@ -220,28 +220,16 @@ pub(crate) fn forget(mut text: String) -> String {
     text
 }
 
-/// `text` without the names of the projects opened since starting and of their files, taken out before anything else
-/// changes the text around them; a file's name keeps the extension a path would keep.
-fn forget_whole(text: &str) -> String {
-    let mut text = text.to_owned();
-    for name in NAMES.lock().unwrap_or_else(PoisonError::into_inner).iter() {
-        if text.contains(name.as_str()) {
-            text = text.replace(name.as_str(), &format!("…{}", diagnostics::kept_extension(name)));
-        }
-    }
-    text
-}
-
 /// Text from an error, a panic or a report, without typed text, folders, secrets or the names of the projects and
 /// files.
-pub(crate) fn clean(text: &str) -> String {
-    forget(diagnostics::scrub(&forget_whole(text)))
+fn clean(text: &str) -> String {
+    forget(diagnostics::scrub(text))
 }
 
 /// What the person wrote or the agent answered, as it was but for paths, secrets and the names of the projects and
 /// files.
 fn clean_said(text: &str) -> String {
-    forget(diagnostics::hide_folders(&forget_whole(text)))
+    forget(diagnostics::hide_folders(text))
 }
 
 /// A tool's input with its keys and numbers, each text cleaned as what was said. A key that is no plain field name,
@@ -918,59 +906,25 @@ mod tests {
         assert_eq!(clean_input(&input), clean);
     }
 
-    /// A failed Suggest zooms job sends its error as every job does: the project's file names, folders and paths go.
+    /// A failed Suggest zooms job sends its error as every job does. Its errors name a file by its whole path, so no folder or
+    /// name is left, whatever the name holds.
     #[test]
     fn a_failed_zooms_job_sends_no_file_name_or_folder() {
-        let asset = |path: &str, name: &str| nuzky_engine::model::Asset {
-            id: name.into(),
-            name: name.into(),
-            path: path.into(),
-            kind: nuzky_engine::model::AssetKind::Video,
-            duration_us: 1_000_000,
-            width: 1080,
-            height: 1920,
-            fps: 30.0,
-            has_audio: true,
-            rotation: 0,
-            mirror: false,
-            credit: None,
-            part: None,
-        };
-        let mut project = Project::new("Svatba Novákovi");
-        project.assets = vec![
-            asset("/Users/jana/Videa/Svatba Novákovi/záběr 3.mov", "záběr 3.mov"),
-            asset(r"C:\Users\Jana\Videos\zoom take 2.mp4", "zoom take 2.mp4"),
-            asset("/home/jana/Klient Novák/Výlet 1.mp4", "Výlet 1.mp4"),
-            asset("/Volumes/Disk/Jana \"svatba\" Nováková.mp4", "Jana \"svatba\" Nováková.mp4"),
-            asset(
-                "/Volumes/Disk/Jana \"svatba\" 0123456789abcdef0123456789abcdef.mp4",
-                "Jana \"svatba\" 0123456789abcdef0123456789abcdef.mp4",
-            ),
-        ];
-        forget_names(&project);
         for (error, sent) in [
-            ("MEDIA_MISSING: záběr 3.mov", "MEDIA_MISSING: ….mov"),
-            ("MEDIA_MISSING: Jana \"svatba\" Nováková.mp4", "MEDIA_MISSING: ….mp4"),
-            ("MEDIA_MISSING: Jana \"svatba\" 0123456789abcdef0123456789abcdef.mp4", "MEDIA_MISSING: ….mp4"),
+            ("MEDIA_MISSING: /Users/jana/Videa/Svatba Novákovi/záběr 3.mov", "MEDIA_MISSING: ….mov"),
             (
-                "AUDIO_NOT_READY: the sound of zoom take 2.mp4 is still being prepared; try again in a moment",
-                "AUDIO_NOT_READY: the sound of ….mp4 is still being prepared; try again in a moment",
+                "MEDIA_MISSING: /Volumes/Disk/Jana \"svatba\" 0123456789abcdef0123456789abcdef.mp4",
+                "MEDIA_MISSING: ….mp4",
+            ),
+            (r"MEDIA_MISSING: C:\Users\Jana\Videos\zoom take 2.mp4", "MEDIA_MISSING: ….mp4"),
+            ("MEDIA_MISSING: /Users/jana/Jo.mov", "MEDIA_MISSING: ….mov"),
+            (
+                "Preparing the sound of /Users/jana/Videa/záběr 3.mov: Cannot open /Users/jana/Videa/záběr 3.mov: Invalid data found",
+                "Preparing the sound of ….mov: Invalid data found",
             ),
             (
-                "Preparing the sound of záběr 3.mov: /Users/jana/Videa/Svatba Novákovi/záběr 3.mov: Invalid data found",
-                "Preparing the sound of ….mov: ….mov: Invalid data found",
-            ),
-            (
-                r"Preparing the sound of zoom take 2.mp4: C:\Users\Jana\Videos\zoom take 2.mp4: Permission denied",
-                "Preparing the sound of ….mp4: ….mp4: Permission denied",
-            ),
-            (
-                "Preparing the sound of Výlet 1.mp4: '/home/jana/Klient Novák/Výlet 1.mp4': No such file",
-                "Preparing the sound of ….mp4: '….mp4': No such file",
-            ),
-            (
-                "Preparing the sound of Výlet 1.mp4: ~/Library/Caches/nuzky/audio/7f3a.wav: Broken pipe",
-                "Preparing the sound of ….mp4: ….wav: Broken pipe",
+                "Preparing the sound of /home/jana/Klient Novák/Výlet 1.mp4: ~/Library/Caches/nuzky/audio/7f3a.wav: Broken pipe",
+                "Preparing the sound of ….wav: Broken pipe",
             ),
         ] {
             assert_eq!(clean(error), sent);

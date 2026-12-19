@@ -184,13 +184,13 @@ fn measure(
                     bail!("AUDIO_NOT_READY: the sound of {} is still being prepared; try again in a moment", asset.name)
                 }
                 Unprepared::Prepare(cancelled) => {
-                    ensure!(Path::new(&asset.path).is_file(), "MEDIA_MISSING: {}", asset.name);
+                    ensure!(Path::new(&asset.path).is_file(), "MEDIA_MISSING: {}", asset.path);
                     ensure_pcm(cache, asset, |p| {
                         ensure!(!cancelled(), "CANCELLED: analysis cancelled");
                         reached(p * PREPARING_SHARE);
                         Ok(())
                     })
-                    .with_context(|| format!("Preparing the sound of {}", asset.name))?;
+                    .with_context(|| format!("Preparing the sound of {}", asset.path))?;
                     measuring_from = PREPARING_SHARE;
                 }
             }
@@ -621,7 +621,7 @@ mod tests {
         std::fs::remove_file(&pcm).unwrap();
         std::fs::remove_file(&media).unwrap();
         let missing = emphasis_cancellable(&project, &words, &sources, &cache, || false, |_| {}).unwrap_err();
-        assert_eq!(missing.to_string(), "MEDIA_MISSING: take.mov");
+        assert_eq!(missing.to_string(), format!("MEDIA_MISSING: {}", media.display()));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

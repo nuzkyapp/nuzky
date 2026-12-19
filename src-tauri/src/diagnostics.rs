@@ -97,7 +97,7 @@ impl Log for Logger {
 /// A record as the log file keeps it, cleaned of what it keeps of no one.
 fn log_line(level: Level, target: &str, text: &str) -> String {
     let now = jiff::Timestamp::now();
-    format!("{now:.0} {level} {target}: {}\n", crate::telemetry::clean(text))
+    format!("{now:.0} {level} {target}: {}\n", crate::telemetry::forget(scrub(text)))
 }
 
 /// Opened for each record, so a Nuzky in another window that moved the full log aside never leaves this one writing
@@ -707,12 +707,6 @@ fn extension(name: &[char]) -> Option<usize> {
     (ends && known.into_iter().any(|e| *e == ext)).then_some(dot)
 }
 
-/// The extension `name` keeps where a path would keep it, with its dot; empty when it keeps none.
-pub(crate) fn kept_extension(name: &str) -> String {
-    let chars: Vec<char> = name.chars().collect();
-    extension(&chars).map(|dot| chars[dot..].iter().collect()).unwrap_or_default()
-}
-
 fn is_separator(c: char) -> bool {
     c == '/' || c == '\\'
 }
@@ -989,7 +983,7 @@ mod tests {
 
         let full = report(&[], &[], &dir).full;
         assert!(full.contains(" ERROR ui: Cannot read ….MP4: Invalid data\n"), "{full}");
-        assert!(full.contains(" ERROR job: Transcribing ….mov failed: no speech\n"), "{full}");
+        assert!(full.contains(" ERROR job: Transcribing … failed: no speech\n"), "{full}");
         assert!(!full.contains("C0177") && !full.contains("C0179") && !full.contains("57bf68c32edb"), "{full}");
         assert_eq!(std::fs::read_to_string(dir.join("with-names.log")).unwrap(), older, "the older log stays aside");
         std::fs::remove_dir_all(dir).ok();

@@ -67,7 +67,7 @@ fn suggest(
 ) -> Result<ZoomSuggestions> {
     let heard = transcript::heard_assets(project);
     for asset in project.assets.iter().filter(|a| heard.contains(&a.id)) {
-        ensure!(Path::new(&asset.path).is_file(), "MEDIA_MISSING: {}", asset.name);
+        ensure!(Path::new(&asset.path).is_file(), "MEDIA_MISSING: {}", asset.path);
     }
     let derived = transcript::derive(project, transcripts)?;
     let zooms = zooms::suggest_cancellable(project, &derived, cache, cancelled, progress)?
