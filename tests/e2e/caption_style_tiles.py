@@ -149,7 +149,7 @@ def caption_style_tiles(r):
 
     # The playhead on the second word of the first two Generate puts in one caption: the tile shows that caption, not
     # one that starts at the playhead's word, which Generate would never make.
-    words = json.loads(r.s.call('window.__nuzky.api.transcriptView(500000).then((v) => JSON.stringify(v.words))')['value'])
+    words = json.loads(r.s.call('window.__nuzky.api.transcriptView(3).then((v) => JSON.stringify(v.words))')['value'])
     second = words[1]
     r.seek((second['startUs'] + second['endUs']) // 2)
     print(f"  playhead on \"{second['text']}\", after \"{words[0]['text']}\"", flush=True)

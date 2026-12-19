@@ -334,7 +334,7 @@ def caption_styles(r):
             [{k: c[k] for k in look} for c in again[:2]])
     r.check('regenerating marks the same words as key', any(map(any, keys)) and [[w.get('key', False) for w in c['words']] for c in again] == keys)
     # Correcting a key word keeps it key.
-    view = json.loads(r.s.call('window.__nuzky.api.transcriptView(500000).then(JSON.stringify)')['value'])
+    view = json.loads(r.s.call('window.__nuzky.api.transcriptView(3).then(JSON.stringify)')['value'])
     # By its time: a take may say the same word twice.
     word = next((w for w in view['words'] for at, text in keyed[:1] if w['text'].strip() == text and abs(w['startUs'] - at) < 50_000), None)
     if r.check('the transcript has the first key word', word, keyed):

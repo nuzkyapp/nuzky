@@ -8,6 +8,7 @@ import { editClip, isCaptionTrack, readoutTime, setClipTransform, transformAtPla
 import type { Asset, Clip, Ease, EditCmd, Transform } from "../../lib/types";
 import { Button, IconButton, Menu, Section, Segmented, Slider } from "../ui";
 import { FollowButton } from "./FollowButton";
+import { ZoomOnClicksButton } from "./ZoomOnClicksButton";
 import { summaryOf, useFold } from "./folds";
 import { QUIET } from "./Header";
 
@@ -230,6 +231,7 @@ export function TransformSection({ clip, asset, caption = false, fold = false, f
           ]}
         />
       )}
+      {follow && asset && <ZoomOnClicksButton clip={clip} asset={asset} />}
       {follow && asset && <FollowButton clip={clip} asset={asset} />}
     </Section>
   );

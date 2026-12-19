@@ -9,8 +9,8 @@ use nuzky_engine::{
         MAX_BORDER_WIDTH, MAX_CANVAS_SIDE, MAX_CHAPTER_TITLE_CHARS, MAX_CHAPTERS, MAX_CLIP_EFFECTS,
         MAX_CORRECTION_CHARS, MAX_FONT_HEIGHT_RATIO, MAX_LEFT_OUT, MAX_LEFT_OUT_CHARS, MAX_MASK_OFFSET, MAX_MASK_SIZE,
         MAX_REEL_HOOK_CHARS, MAX_REEL_TITLE_CHARS, MAX_REEL_WHY_CHARS, MAX_SCRIPT_CHARS, MAX_SHADOW, MAX_SHAPE_SIDE,
-        MAX_SHAPE_STROKE, MAX_TEXT_WIDTH_RATIO, ReelCandidate, ReelStatus, TextStyle, Thumbnail, TrackKind, Transform,
-        language_name, max_stroke_width, unit_of,
+        MAX_SHAPE_STROKE, MAX_SPEECH_CUTS, MAX_TEXT_WIDTH_RATIO, ReelCandidate, ReelStatus, TextStyle, Thumbnail,
+        TrackKind, Transform, language_name, max_stroke_width, unit_of,
     },
 };
 
@@ -89,11 +89,43 @@ pub fn validate(project: &Project) -> Result<()> {
         project.script.chars().count() <= MAX_SCRIPT_CHARS,
         "INVALID_PROJECT: the voiceover script has more than {MAX_SCRIPT_CHARS} characters"
     );
+    if let Some(template) = &project.template {
+        nuzky_engine::edit::check_template(template).context("INVALID_PROJECT: its template")?;
+    }
     word_corrections(project)?;
     thumbnails(project)?;
     imported(project)?;
     reel_candidates(project)?;
+    speech_cuts(project)?;
     chapters(project)
+}
+
+/// What transcript cuts keep is put back on the timeline as it is, so it holds what a timeline may hold.
+fn speech_cuts(project: &Project) -> Result<()> {
+    ensure!(
+        project.speech_cuts.len() <= MAX_SPEECH_CUTS,
+        "INVALID_PROJECT: more than {MAX_SPEECH_CUTS} transcript cuts"
+    );
+    unique(project.speech_cuts.iter().map(|c| c.id.as_str()), "transcript cut")?;
+    for cut in &project.speech_cuts {
+        ensure!(
+            cut.duration_us > 0 && cut.before.iter().chain(&cut.after).all(|e| e.source_us >= 0),
+            "INVALID_PROJECT: transcript cut {} has no length or lies before its file",
+            cut.id
+        );
+        for taken in &cut.tracks {
+            ensure!(
+                taken.joins.len() == taken.track.clips.len() && taken.lead_us >= 0,
+                "INVALID_PROJECT: transcript cut {} does not say what each clip it took joins",
+                cut.id
+            );
+            for clip in &taken.track.clips {
+                validate_clip(project, clip, taken.track.kind)
+                    .with_context(|| format!("INVALID_PROJECT: in transcript cut {}", cut.id))?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The app shows each title as it is and puts it on a line of the YouTube list, so it is one line.

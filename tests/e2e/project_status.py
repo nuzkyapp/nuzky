@@ -62,7 +62,7 @@ def project_status(r):
             wait(lambda: step(r, 'Captions') == f'{captions} caption{"" if captions == 1 else "s"} · Reel', 10),
             {'shown': step(r, 'Captions'), 'captions': captions})
     r.check('a finished step tells a screen reader it is done', r.s.run(f'return {STEP}.querySelector("span").textContent', 'Captions') == 'Captions, done')
-    view = json.loads(r.s.call('window.__nuzky.api.transcriptView(500000).then(JSON.stringify)')['value'])
+    view = json.loads(r.s.call('window.__nuzky.api.transcriptView(3).then(JSON.stringify)')['value'])
     shown = wait(lambda: (d := step(r, 'Speech')) not in ('Checking…', 'Not transcribed') and d, 10)
     expected = [f'{n} {w}{"" if n == 1 else "s"}' for n, w in ((view['retakes'], 'retake'), (view['fillers'], 'filler word'),
                 (len(view['hesitations']), 'hesitation'), (len(view['pauses']), 'pause')) if n]

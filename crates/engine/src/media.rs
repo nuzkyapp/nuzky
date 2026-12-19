@@ -540,6 +540,45 @@ pub fn probe(path: &Path, id: String) -> Result<Asset> {
     Ok(asset)
 }
 
+/// What another editor needs to know of a file besides its picture: the channels of its sound, 0 for none, and where
+/// its timecode starts in microseconds, as camera and recorder files carry one; 0 without a timecode.
+pub fn editor_facts(path: &Path) -> Result<(u16, i64)> {
+    let input = open_input(path)?;
+    let channels = audio_stream(&input)
+        .and_then(|s| ff::codec::context::Context::from_parameters(s.parameters()).ok())
+        .map_or(0, |c| unsafe { (*c.as_ptr()).ch_layout.nb_channels }.clamp(0, 64) as u16);
+    let video = video_stream(&input);
+    let fps = video.map(|s| {
+        let rate = s.avg_frame_rate();
+        let rate = if rate.denominator() == 0 || rate.numerator() == 0 { s.rate() } else { rate };
+        if rate.denominator() == 0 { 0.0 } else { f64::from(rate) }
+    });
+    let streams: Vec<_> = input.streams().collect();
+    let timecode = std::iter::once(input.metadata())
+        .chain(streams.iter().map(|s| s.metadata()))
+        .find_map(|m| m.get("timecode").map(str::to_owned));
+    let timecode_us = timecode.and_then(|tc| timecode_us(&tc, fps.filter(|f| *f > 0.0)?)).unwrap_or(0);
+    Ok((channels, timecode_us))
+}
+
+/// SMPTE timecode HH:MM:SS:FF, or HH:MM:SS;FF drop frame, at `fps` frames per second, as microseconds of the file.
+fn timecode_us(timecode: &str, fps: f64) -> Option<i64> {
+    let drop = timecode.contains([';', '.']);
+    let parts: Vec<i64> = timecode.split([':', ';', '.']).map(|p| p.trim().parse().ok()).collect::<Option<_>>()?;
+    let [h, m, s, f] = parts[..] else { return None };
+    let base = fps.round() as i64;
+    if !(1..=240).contains(&base) || [h, m, s, f].iter().any(|v| *v < 0) || m >= 60 || s >= 60 || f >= base {
+        return None;
+    }
+    let minutes = h * 60 + m;
+    let mut frames = (minutes * 60 + s) * base + f;
+    // Drop-frame timecode skips the first numbers of each minute but every tenth, two at 29.97, four at 59.94.
+    if drop && (fps - base as f64).abs() > 0.001 {
+        frames -= base / 15 * (minutes - minutes / 10);
+    }
+    Some((frames as f64 * 1e6 / fps).round() as i64)
+}
+
 /// The file opened as far as its header, without `avformat_find_stream_info`, which ffmpeg-next's
 /// `input_with_dictionary` runs and which decodes frames.
 fn header(path: &Path, formats: Option<&str>) -> Result<ff::format::context::Input> {
@@ -2004,5 +2043,49 @@ mod tests {
             assert!((peak - expected).abs() < 0.01, "{rate} Hz {layout} peak {peak}");
         }
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn timecodes_count_frames_at_their_rate() {
+        assert_eq!(timecode_us("01:00:00:00", 25.0), Some(3_600_000_000));
+        assert_eq!(timecode_us("00:00:01:12", 24.0), Some(1_500_000));
+        // 29.97 drop frame: 01:00:00;00 is 107892 frames, an hour less 3.6 ms.
+        assert_eq!(timecode_us("01:00:00;00", 30000.0 / 1001.0), Some(3_599_996_400));
+        // Non-drop at 29.97 counts every frame, so its hour runs 3.6 s long.
+        assert_eq!(timecode_us("01:00:00:00", 30000.0 / 1001.0), Some(3_603_600_000));
+        for bad in ["", "1:2:3", "00:00:00:30", "aa:00:00:00", "00:61:00:00"] {
+            assert_eq!(timecode_us(bad, 30.0), None, "{bad}");
+        }
+    }
+
+    #[test]
+    #[ignore = "requires the local tmp-test media fixtures"]
+    fn editor_facts_read_channels_and_timecode_as_ffprobe_does() {
+        let ffprobe = |path: &Path, entry: &str| {
+            let out = std::process::Command::new("ffprobe")
+                .args(["-v", "error", "-show_entries", entry, "-of", "default=nw=1:nk=1"])
+                .arg(path)
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&out.stdout).lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim().to_owned()
+        };
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tmp-test");
+        for name in ["phone_hevc_vfr.mov", "talk.mp4", "music.mp3"] {
+            let path = root.join(name);
+            let channels: u16 = ffprobe(&path, "stream=channels").parse().unwrap();
+            assert_eq!(editor_facts(&path).unwrap(), (channels, 0), "{name}: no timecode");
+        }
+        // A camera file at 29.97 with a drop-frame timecode, as FFmpeg writes it into a QuickTime tmcd track.
+        let camera = std::env::temp_dir().join(format!("nuzky-timecode-{}.mov", std::process::id()));
+        let made = std::process::Command::new("ffmpeg")
+            .args(["-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=30000/1001:duration=1"])
+            .args(["-f", "lavfi", "-i", "sine=duration=1", "-ac", "2", "-timecode", "01:00:00;00", "-c:v", "libx264"])
+            .arg(&camera)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        assert_eq!(ffprobe(&camera, "stream_tags=timecode"), "01:00:00;00");
+        assert_eq!(editor_facts(&camera).unwrap(), (2, 3_599_996_400));
+        std::fs::remove_file(&camera).ok();
     }
 }

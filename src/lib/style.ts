@@ -11,7 +11,8 @@ export type Learning = { jobId: string; pairs: StylePair[]; results: (StylePairR
 export type ProjectsTab = "projects" | "capcut";
 /** A job learning from projects cut in another editor, chosen on `tab`: what each was read as and how it ended. */
 export type ProjectsLearning = { jobId: string; tab: ProjectsTab; plans: TimelinePlan[]; results: (StyleTimelineResult | null)[] };
-export type LearnTab = "videos" | ProjectsTab;
+/** "liked": a finished video without its recording, measured as a template. */
+export type LearnTab = "videos" | ProjectsTab | "liked";
 
 type StyleState = {
   /** null until read. */

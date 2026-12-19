@@ -138,6 +138,8 @@ fn generate() -> String {
     types.visit::<FontFamilies>();
     types.visit::<crate::jobs::JobEvent>();
     types.visit::<crate::jobs::ExportRequest>();
+    types.visit::<crate::editors::TimelineExport>();
+    types.visit::<crate::editors::TimelineFormat>();
     types.visit::<crate::recap::RecapInfo>();
     types.visit::<crate::jobs::SpeechModel>();
     types.visit::<crate::jobs::SpeechSetup>();
@@ -150,12 +152,16 @@ fn generate() -> String {
     types.visit::<crate::library::Said>();
     types.visit::<crate::library::ProjectPoster>();
     types.visit::<crate::transcripts::TranscriptView>();
+    types.visit::<nuzky_mcp::cut_level::CutLevel>();
     types.visit::<nuzky_engine::chapters::ChapterList>();
     types.visit::<crate::transcripts::TranscriptCut>();
+    types.visit::<crate::transcripts::TakeChosen>();
     types.visit::<crate::transcripts::WordsCorrected>();
     types.visit::<crate::sample::SampleRun>();
     types.visit::<crate::tiles::TileRequest>();
     types.visit::<crate::tiles::TileFrame>();
+    types.visit::<crate::clicks::RecordedClicks>();
+    types.visit::<crate::clicks::ZoomedOnClicks>();
     types.visit::<crate::zooms::ZoomSuggestions>();
     types.visit::<crate::zooms::ZoomsApplied>();
     types.visit::<crate::broll::BrollSuggestions>();
@@ -192,6 +198,8 @@ fn generate() -> String {
     types.visit::<crate::shortcuts::ImportedKeys>();
     types.visit::<crate::jobs::StyleTimelineResult>();
     types.visit::<nuzky_mcp::style::TimelinePlan>();
+    types.visit::<nuzky_mcp::style::TemplateView>();
+    types.visit::<nuzky_mcp::style::TemplatePreview>();
     types.visit::<crate::style::CapCutDraft>();
     types.visit::<nuzky_chatgpt::Status>();
     types.visit::<nuzky_chatgpt::Model>();

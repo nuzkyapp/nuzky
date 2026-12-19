@@ -4,8 +4,12 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use nuzky_analysis::style as learning;
+use nuzky_engine::model::ProjectTemplate;
 use nuzky_interchange::capcut;
-use nuzky_mcp::style::{Evidence, Moment, Store, StyleAction, StyleSettings, StyleView, TimelinePlan, moment, plan};
+use nuzky_mcp::style::{
+    Evidence, Moment, Store, StyleAction, StyleSettings, StyleView, TemplatePreview, TemplateView, TimelinePlan,
+    moment, plan,
+};
 use nuzky_session::host::Host;
 use nuzky_session::transcripts::TranscriptStore;
 use serde::Serialize;
@@ -140,10 +144,61 @@ pub async fn style_use_learned(app: AppHandle, job_id: String) -> CmdResult<Styl
     .map_err(err)
 }
 
+/// Measures a finished video, a file on this computer or a YouTube link, as a template, as a job.
+#[tauri::command]
+pub fn start_template_learning(app: AppHandle, path: Option<String>, link: Option<String>) -> CmdResult<String> {
+    jobs::start_template_learning(&app, path, link)
+}
+
+/// What the template job `job_id` measured, once it is done.
+#[tauri::command]
+pub fn template_view(app: AppHandle, job_id: String) -> Option<TemplateView> {
+    let kept = app.state::<AppState>().template.lock().unwrap().clone();
+    kept.filter(|(id, _)| *id == job_id).map(|(_, template)| TemplateView::of(&template))
+}
+
+fn measured(app: &AppHandle, job_id: &str) -> CmdResult<nuzky_analysis::style::Template> {
+    let kept = app.state::<AppState>().template.lock().unwrap().clone();
+    kept.filter(|(id, _)| id == job_id).map(|(_, t)| t).ok_or_else(|| "NOT_MEASURED: measure the video again".into())
+}
+
+/// EDIT.md as adding the template, without `leave_out`, would make it now.
+#[tauri::command]
+pub async fn template_preview(app: AppHandle, job_id: String, leave_out: Vec<String>) -> CmdResult<TemplatePreview> {
+    let template = measured(&app, &job_id)?;
+    tauri::async_runtime::spawn_blocking(move || Store::default().adding_template(&template, &leave_out))
+        .await
+        .map_err(err)?
+        .map_err(err)
+}
+
+/// Puts the template's rules, without `leave_out`, into the style, only over the version `seen` the preview showed.
+#[tauri::command]
+pub async fn template_add_to_style(
+    app: AppHandle,
+    job_id: String,
+    leave_out: Vec<String>,
+    seen: u64,
+) -> CmdResult<StyleView> {
+    let template = measured(&app, &job_id)?;
+    tauri::async_runtime::spawn_blocking(move || Store::default().add_template(&template, &leave_out, "", Some(seen)))
+        .await
+        .map_err(err)?
+        .map_err(err)
+}
+
+/// The template's rules, without `leave_out`, as the open project keeps them; the UI sets it as an edit.
+#[tauri::command]
+pub fn template_for_project(app: AppHandle, job_id: String, leave_out: Vec<String>) -> CmdResult<ProjectTemplate> {
+    nuzky_mcp::style::project_template(&measured(&app, &job_id)?, &leave_out).map_err(err)
+}
+
 /// Tells the UI whenever the style changes, whoever changes it: the AI panel's agent and other
 /// agents (their own processes), learning, `nuzky style learn`, another window or a text editor.
 /// A change of the style or of My caption styles, whoever made it, also syncs them with the
-/// Nuzky account. It looks at their files twice a second, a few `stat`s each time.
+/// Nuzky account. A change of the style or of the Transcript slider's step, which an agent can set
+/// and the style can suggest, moves the slider. It looks at their files twice a second, a few
+/// `stat`s each time.
 pub fn watch(app: AppHandle) {
     fn stamp(paths: &[PathBuf]) -> Vec<Option<(SystemTime, u64)>> {
         paths.iter().map(|p| std::fs::metadata(p).ok().and_then(|m| Some((m.modified().ok()?, m.len())))).collect()
@@ -153,14 +208,23 @@ pub fn watch(app: AppHandle) {
         let [edit_md, versions, _] = Store::default().files();
         stamp(&[edit_md, versions, nuzky_mcp::caption_styles::path().unwrap_or_default()])
     };
+    let cut_level = || {
+        let [edit_md, ..] = Store::default().files();
+        stamp(&[edit_md, nuzky_mcp::cut_level::path().unwrap_or_default()])
+    };
     let spawned = std::thread::Builder::new().name("style-watch".into()).spawn(move || {
-        let (mut last, mut last_synced) = (style(), synced());
+        let (mut last, mut last_synced, mut last_level) = (style(), synced(), cut_level());
         loop {
             std::thread::sleep(Duration::from_millis(500));
             let now = style();
             if now != last {
                 last = now;
                 app.emit("style-changed", ()).ok();
+            }
+            let now = cut_level();
+            if now != last_level {
+                last_level = now;
+                app.emit("cut-level-changed", ()).ok();
             }
             let now = synced();
             if now != last_synced {

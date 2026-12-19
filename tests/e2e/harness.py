@@ -19,7 +19,9 @@ FIXTURES = ROOT / 'tmp-test'
 MODELS = FIXTURES / 'xdg/data/nuzky/models'
 OUT = ROOT / 'tmp-test/repro'
 TARGET = Path(os.environ.get('CARGO_TARGET_DIR', ROOT / 'target'))
-APP, CLI, ANALYZE = (TARGET / 'debug' / (name + ('.exe' if WINDOWS else '')) for name in ('nuzky-app', 'nuzky', 'nuzky-analyze'))
+# NUZKY_REPRO_RELEASE=1 runs the optimised app that users get, for measuring speed (tests/e2e/long_project.py).
+RELEASE = os.environ.get('NUZKY_REPRO_RELEASE') == '1'
+APP, CLI, ANALYZE = (TARGET / ('release' if RELEASE else 'debug') / (name + ('.exe' if WINDOWS else '')) for name in ('nuzky-app', 'nuzky', 'nuzky-analyze'))
 WEBKIT_DRIVER = shutil.which('WebKitWebDriver') or '/usr/bin/WebKitWebDriver'
 AI_EDITING = 'AI is editing. Stop it to edit yourself.'
 FLOWS = {}
@@ -50,15 +52,17 @@ DEBUG_PORT = 4445  # The webview's on Windows, which Edge WebDriver attaches to.
 DRIVER_PORT = int(os.environ.get('NUZKY_REPRO_DRIVER_PORT', '4444'))
 
 
-def flow(name, description, before=None, home=False, first_launch=False, reuse_transcripts=False, needs=None):
+def flow(name, description, before=None, home=False, first_launch=False, reuse_transcripts=False, needs=None, manual=False):
     """`home`: the flow starts on the home screen; others start in the editor of the restored project.
     `first_launch`: a fresh profile's first project asks which editor's keys to use; other flows start without it.
     `reuse_transcripts`: the flow only reads what was said, so it starts with what an earlier run recognised in the same
     media with the same model (`transcript_pool`); a flow that checks recognition itself must not set it.
     `needs`: what of this machine the flow needs, as a function that returns what is missing in plain words, or None;
-    scripts/repro.py asks before it builds anything."""
+    scripts/repro.py asks before it builds anything.
+    `manual`: only run when named, never by --all, as a flow that measures speed for many minutes."""
     def register(fn):
         fn.home = home
+        fn.manual = manual
         fn.first_launch = first_launch
         fn.reuse_transcripts = reuse_transcripts
         fn.needs = needs

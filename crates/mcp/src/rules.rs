@@ -79,6 +79,8 @@ pub(crate) const TOOLS: &[Rules] = &[
     // Only reads the stored words and the names of the project's silent videos.
     rules("find_broll", Always, false, true, false),
     rules("edit_transcript", When(|args| args["dry_run"] == true), true, false, false),
+    // Brings back the cuts holding the take and cuts the other takes.
+    rules("choose_take", Never, true, false, false),
     // Changes how words read, never what is heard; the recognised text stays in the project.
     rules("correct_words", Never, false, false, false),
     // Cancelling touches only the caller's own job, so a read-only client can stop what it started.
@@ -90,6 +92,8 @@ pub(crate) const TOOLS: &[Rules] = &[
         false,
     ),
     rules("build_captions", Never, true, false, false),
+    // Cuts, reframes, captions and exports in a run of its own.
+    rules("rough_cut", Never, true, false, false),
     // Reading the sentences changes nothing; writing replaces the captions of that language made before.
     rules("translate_captions", When(|args| args["translations"].is_null()), true, false, false),
     rules("apply_zooms", Never, true, false, false),
@@ -97,6 +101,8 @@ pub(crate) const TOOLS: &[Rules] = &[
     rules("cut_to_beats", When(|args| args["dry_run"] == true), true, false, true),
     // Leaves clips that already move alone, so the same call again changes nothing.
     rules("apply_motion", Never, false, true, false),
+    // A dry run only reads the recording's pointer; applying replaces the clip's keyframes, the same ones again.
+    rules("zoom_on_clicks", When(|args| args["dry_run"] == true), true, true, false),
     // Only reads the stored words and times the chapters on the timeline.
     rules("get_chapters", Always, false, true, false),
     // Replaces the chapters of the project.
@@ -120,6 +126,8 @@ pub(crate) const TOOLS: &[Rules] = &[
     rules("describe_clip", Always, false, true, true),
     rules("track_object", Always, false, true, true),
     rules("export_thumbnail", Never, false, false, true),
+    // Writes a new timeline file and its captions beside the project's media; the project is not touched.
+    rules("export_timeline", Never, false, false, false),
     // Only shows choices to the user; the project is not touched.
     rules("suggest_options", Always, false, true, false),
     // The creator's style, not the project: every change is a version they can restore.
@@ -127,6 +135,13 @@ pub(crate) const TOOLS: &[Rules] = &[
     // Lists the built-in text and caption styles and My styles; nothing is changed.
     rules("text_styles", Always, false, true, false),
     rules("change_style", Never, false, false, false),
+    // Reads a finished video and keeps only numbers; with a link it downloads the video into the cache first.
+    rules("measure_template", When(|args| args["link"].is_null()), false, true, false),
+    // Sets the project's template, or puts its rules into the style as a version; the same call again changes
+    // nothing more.
+    rules("use_template", Never, false, true, false),
+    // A setting of Nuzky's Transcript panel, not the project; setting the same level again changes nothing.
+    rules("set_cut_level", Never, false, true, false),
     // Plugins live in Nuzky's data, not the project; saving keeps the files it replaces.
     rules("list_plugins", Always, false, true, false),
     rules("save_plugin", Never, false, false, false),
@@ -135,7 +150,8 @@ pub(crate) const TOOLS: &[Rules] = &[
 ];
 
 /// Tools that reach the internet.
-pub(crate) const ONLINE: &[&str] = &["search_sounds", "add_sound", "add_youtube_video", "import_web_image"];
+pub(crate) const ONLINE: &[&str] =
+    &["search_sounds", "add_sound", "add_youtube_video", "import_web_image", "measure_template"];
 
 pub(crate) fn find(name: &str) -> Option<&'static Rules> {
     TOOLS.iter().find(|rules| rules.name == name)
@@ -199,6 +215,8 @@ mod tests {
             set(&[
                 "apply_edits",
                 "edit_transcript",
+                "choose_take",
+                "rough_cut",
                 "end_run",
                 "undo_run",
                 "undo_to",
@@ -211,7 +229,8 @@ mod tests {
                 "reframe",
                 "follow_object",
                 "resolve_recovery",
-                "run_plugin"
+                "run_plugin",
+                "zoom_on_clicks"
             ])
         );
         assert_eq!(
@@ -236,6 +255,9 @@ mod tests {
                 "undo_to",
                 "relink_media",
                 "get_style",
+                "set_cut_level",
+                "measure_template",
+                "use_template",
                 "text_styles",
                 "search_sounds",
                 "list_plugins",
@@ -244,7 +266,8 @@ mod tests {
                 "quiet_point",
                 "audio_spectrum",
                 "describe_clip",
-                "track_object"
+                "track_object",
+                "zoom_on_clicks"
             ])
         );
         assert_eq!(

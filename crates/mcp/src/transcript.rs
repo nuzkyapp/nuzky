@@ -9,9 +9,9 @@ use nuzky_analysis::{AudioSource, CaptionGrouping, HESITATION_US, group_words};
 use nuzky_engine::{
     Project,
     audio::prepared_peaks,
-    edit::{CaptionPreset, EditCmd, TimeRange, TransformPatch, merge_ranges, stays_in_place},
+    edit::{CaptionPreset, EditCmd, SpeechCutRange, TimeRange, TransformPatch, merge_ranges, stays_in_place},
     effects::source_time,
-    model::{Asset, Clip, ClipContent, MAX_CORRECTION_CHARS, Track, WordCorrection},
+    model::{Asset, Clip, ClipContent, CutKind, MAX_CORRECTION_CHARS, SpeechCut, Track, WordCorrection},
     retime::Retime,
     speech::{TimelineWord, Word, is_heard, map_words},
 };
@@ -99,6 +99,89 @@ pub const AFTER_WORD_US: i64 = 120_000;
 pub(crate) const SENTENCE_GAP_US: i64 = 600_000;
 const PAUSE_GAP_US: i64 = 300_000;
 pub const DEFAULT_PAUSE_US: i64 = 300_000;
+/// Shortening a pause between two words of one clip makes the picture jump, so agents and reels
+/// shorten one only when that takes out at least this much silence.
+pub const MIN_PAUSE_CUT_US: i64 = 250_000;
+
+/// Pauses longer than `keep_us` lose their middle down to it, except a pause between two words of
+/// one clip that would lose less than `min_cut_us`. A pause after a word that ends a sentence keeps
+/// up to `sentence_us`, when that is longer.
+#[derive(Clone, Copy, Debug)]
+pub struct PauseCut {
+    pub keep_us: i64,
+    pub min_cut_us: i64,
+    pub sentence_us: i64,
+}
+
+impl PauseCut {
+    /// Every pause longer than `keep_us`, as the transcript tab shortens them.
+    pub fn every(keep_us: i64) -> Self {
+        Self { keep_us, min_cut_us: 0, sentence_us: keep_us }
+    }
+
+    /// The pauses worth a jump cut, as agents and reels shorten them.
+    pub fn worth_a_cut(keep_us: i64) -> Self {
+        Self { keep_us, min_cut_us: MIN_PAUSE_CUT_US, sentence_us: keep_us }
+    }
+}
+
+/// How tight the Transcript panel cuts, as its slider from Natural to Aggressive sets it: the pause length, the
+/// silence a pause after a sentence keeps, and the silence kept before and after a word next to a cut.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Tightness {
+    pub pause_us: i64,
+    pub sentence_pause_us: i64,
+    pub before_word_us: i64,
+    pub after_word_us: i64,
+}
+
+impl Tightness {
+    /// Pauses shortened to `pause_us` with the margins every cut keeps by default.
+    pub const fn pauses(pause_us: i64) -> Self {
+        Self { pause_us, sentence_pause_us: pause_us, before_word_us: BEFORE_WORD_US, after_word_us: AFTER_WORD_US }
+    }
+
+    pub fn pause_cut(&self) -> PauseCut {
+        PauseCut { sentence_us: self.sentence_pause_us, ..PauseCut::every(self.pause_us) }
+    }
+
+    pub fn margins(&self) -> [i64; 2] {
+        [self.before_word_us, self.after_word_us]
+    }
+
+    /// A shortened pause keeps half of itself on each side of its cut, so a kept half counts as a sliver too.
+    fn sliver_us(&self) -> i64 {
+        let longest = self.pause_us.max(self.sentence_pause_us);
+        SLIVER_US.max(longest - longest / 2 + 1)
+    }
+}
+
+/// The slider's steps, Natural first. The middle one cuts as the panel always did; the ones before it keep breaths and
+/// a longer pause after each sentence, the ones after it cut closer to the words.
+pub const CUT_LEVELS: [Tightness; 5] = [
+    Tightness { pause_us: 800_000, sentence_pause_us: 1_200_000, before_word_us: 150_000, after_word_us: 250_000 },
+    Tightness { pause_us: 600_000, sentence_pause_us: 900_000, before_word_us: 110_000, after_word_us: 180_000 },
+    Tightness::pauses(500_000),
+    Tightness { pause_us: 300_000, sentence_pause_us: 300_000, before_word_us: 60_000, after_word_us: 90_000 },
+    Tightness { pause_us: 200_000, sentence_pause_us: 200_000, before_word_us: 40_000, after_word_us: 60_000 },
+];
+pub const DEFAULT_CUT_LEVEL: u8 = 3;
+
+/// Step `level` of the slider, 1 (Natural) to 5 (Aggressive).
+pub fn cut_level(level: u8) -> Result<Tightness> {
+    level
+        .checked_sub(1)
+        .and_then(|i| CUT_LEVELS.get(usize::from(i)))
+        .copied()
+        .context("INVALID_CUT_LEVEL: level is 1 (natural) to 5 (aggressive)")
+}
+
+/// The word closes a sentence: it ends in . ! ? or …, perhaps inside quotes or brackets.
+fn ends_sentence(text: &str) -> bool {
+    text.trim_end().trim_end_matches(['"', '”', '»', ')']).ends_with(['.', '!', '?', '…'])
+}
 
 pub fn models(model: &str) -> Result<(PathBuf, PathBuf)> {
     let direct = PathBuf::from(model);
@@ -178,7 +261,10 @@ pub fn recognise(
         let Some(model) = nuzky_analysis::align_model(language) else { return Ok(None) };
         Ok(aligner(model, &nuzky_analysis::models_dir(), cancel, stage)?.map(|aligner| (aligner, model)))
     };
-    recognise_with(store, asset, cache, model, (model_path, vad), language, cancel, stage, &source)
+    // Measured on a Mac, where Whisper waits for the GPU and leaves the cores idle; elsewhere recognition may run on the
+    // CPU, and a phone would hold a second word timing model in memory.
+    let hear_early = cfg!(target_os = "macos") && nuzky_analysis::use_gpu();
+    recognise_with(store, asset, cache, model, (model_path, vad), language, cancel, stage, &source, hear_early)
 }
 
 /// [`recognise`] keeping Whisper's own word times, without the word timing model.
@@ -193,13 +279,14 @@ pub fn recognise_estimated(
     cancel: &AtomicBool,
     stage: impl FnMut(Stage),
 ) -> Result<Record> {
-    recognise_with(store, asset, cache, model, (model_path, vad), language, cancel, stage, &|_, _| Ok(None))
+    recognise_with(store, asset, cache, model, (model_path, vad), language, cancel, stage, &|_, _| Ok(None), false)
 }
 
 type AlignerSource<'a> = dyn Fn(&str, &mut dyn FnMut(Stage)) -> Result<Option<(nuzky_analysis::Aligner, &'static nuzky_analysis::AlignModel)>>
     + 'a;
 
-/// [`recognise`] with the word timing model for the recognised language from `aligner`.
+/// [`recognise`] with the word timing model for the recognised language from `aligner`. With `hear_early`, the word
+/// timing model, when it is here already, hears each region's words while Whisper recognises the next on the GPU.
 #[allow(clippy::too_many_arguments)]
 fn recognise_with(
     store: &TranscriptStore,
@@ -211,6 +298,7 @@ fn recognise_with(
     cancel: &AtomicBool,
     mut stage: impl FnMut(Stage),
     aligner: &AlignerSource<'_>,
+    hear_early: bool,
 ) -> Result<Record> {
     let _slot = recognition_slot(&nuzky_analysis::models_dir().join(".recognition.lock"), cancel, |waiting| {
         stage(if waiting { Stage::Waiting } else { Stage::Recognising(0.0) })
@@ -221,17 +309,38 @@ fn recognise_with(
         log::warn!("Recognising without your names: {error:#}");
         Vec::new()
     });
-    let (mut result, regions) = nuzky_analysis::transcribe_with_regions(
-        AudioSource::Asset { asset, cache },
-        model_path,
-        vad,
-        language,
-        &names,
-        || cancel.load(Ordering::Relaxed),
-        |part| stage(Stage::Recognising(part)),
-    )?;
+    let early = nuzky_analysis::Heard::default();
+    let recognised_all = AtomicBool::new(false);
+    let (recognised, early_model) = std::thread::scope(|scope| {
+        let (send, receive) = std::sync::mpsc::channel();
+        let (early, recognised_all) = (&early, &recognised_all);
+        let hearer = hear_early.then(|| {
+            scope.spawn(move || {
+                // Once recognition ends, measuring hears what is left on all cores; a stop ends recognition first.
+                let stop = || cancel.load(Ordering::Relaxed) || recognised_all.load(Ordering::Relaxed);
+                let load = |model| installed_aligner(model, recognised_all);
+                nuzky_analysis::hear_while_recognising(receive, asset, cache, &load, early, &stop)
+            })
+        });
+        let recognised = nuzky_analysis::transcribe_by_region(
+            AudioSource::Asset { asset, cache },
+            model_path,
+            vad,
+            language,
+            &names,
+            || cancel.load(Ordering::Relaxed),
+            |part| stage(Stage::Recognising(part)),
+            |so_far| drop(send.send(so_far.clone())),
+        );
+        recognised_all.store(true, Ordering::Relaxed);
+        drop(send);
+        (recognised, hearer.and_then(|hearer| hearer.join().ok()).flatten())
+    });
+    let (mut result, regions) = recognised?;
     check_cancel(cancel)?;
     let aligner = aligner(&result.language, &mut stage)?;
+    let early =
+        early_model.filter(|heard| aligner.as_ref().is_some_and(|(_, model)| model.id == heard.id)).map(|_| &early);
     stage(Stage::Aligning(0.0));
     let measured = measure(
         &mut result,
@@ -239,6 +348,7 @@ fn recognise_with(
         asset,
         cache,
         aligner.as_ref().map(|(a, _)| a),
+        early,
         model_path,
         &names,
         cancel,
@@ -262,6 +372,17 @@ fn recognise_with(
     };
     store.put(asset, &record)?;
     Ok(record)
+}
+
+/// The word timing `model` when it is installed and intact already, as `aligner` checks it, without downloading it.
+/// Checking it stops once `stop` is set.
+fn installed_aligner(model: &nuzky_analysis::AlignModel, stop: &AtomicBool) -> Option<nuzky_analysis::Aligner> {
+    let path = nuzky_analysis::models_dir().join(model.file);
+    let integrity = Integrity { size: model.size, sha256: model.sha256 };
+    if !model_download::installed(&path, integrity, stop).unwrap_or(false) {
+        return None;
+    }
+    std::panic::catch_unwind(|| nuzky_analysis::Aligner::load(&path)).ok()?.ok()
 }
 
 /// The word timing `model` in `dir`, downloaded if it is missing. None when it cannot be had:
@@ -300,6 +421,7 @@ fn measure(
     asset: &Asset,
     cache: &Path,
     aligner: Option<&nuzky_analysis::Aligner>,
+    early: Option<&nuzky_analysis::Heard>,
     model: &Path,
     names: &[String],
     cancel: &AtomicBool,
@@ -315,6 +437,7 @@ fn measure(
                 asset,
                 cache,
                 aligner,
+                early,
                 model,
                 names,
                 &cancelled,
@@ -386,12 +509,75 @@ pub fn heard_assets(project: &Project) -> HashSet<String> {
         .collect()
 }
 
+/// Why the words of a heard file do not show.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum UnavailableKind {
+    /// The file is gone from where the project has it; relinking it brings its words back.
+    Missing,
+    /// The file or its stored transcript is there but cannot be read.
+    Unreadable,
+    /// The project corrected words of the file, but no transcript on this computer matches the file as it is now:
+    /// it changed since it was transcribed, or the project comes from another computer.
+    Changed,
+}
+
+/// A heard file whose words do not show. Its stored transcript and the project's corrections of it stay, and show
+/// again once the file reads as it did when it was transcribed.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnavailableTranscript {
+    pub asset_id: String,
+    pub kind: UnavailableKind,
+    /// What happened, in one sentence for the person.
+    pub reason: String,
+}
+
+impl UnavailableTranscript {
+    fn unreadable(asset: &Asset, error: &anyhow::Error) -> Self {
+        let name = &asset.name;
+        let gone = std::fs::metadata(&asset.path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+        let why = error.root_cause();
+        let (kind, reason) = if gone {
+            (
+                UnavailableKind::Missing,
+                format!("{name} is missing, so its words don't show. Relink it to bring them back."),
+            )
+        } else if error.to_string().starts_with("MEDIA_") {
+            (UnavailableKind::Unreadable, format!("Nuzky can't read {name}, so its words don't show: {why}"))
+        } else {
+            (
+                UnavailableKind::Unreadable,
+                format!("The transcript of {name} can't be read, so its words don't show: {why}"),
+            )
+        };
+        Self { asset_id: asset.id.clone(), kind, reason }
+    }
+
+    fn changed(asset: &Asset, corrections: usize) -> Self {
+        let corrected =
+            if corrections == 1 { "1 corrected word".into() } else { format!("{corrections} corrected words") };
+        Self {
+            asset_id: asset.id.clone(),
+            kind: UnavailableKind::Changed,
+            reason: format!(
+                "No transcript on this computer matches {} as it is now, so its words and {corrected} don't show.",
+                asset.name
+            ),
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Derived {
     /// The words of each heard file, as the project's corrections read them.
     pub sources: HashMap<String, Vec<Word>>,
     pub words: Vec<TimelineWord>,
+    /// Heard files without words, those of `unavailable` included.
     pub untranscribed: Vec<String>,
+    pub unavailable: Vec<UnavailableTranscript>,
     /// What corrected words were recognised as, by asset, start in the file and corrected text.
     pub originals: HashMap<(String, i64, String), String>,
     /// The language recognised in each heard file.
@@ -419,7 +605,14 @@ impl Derived {
                 }
             }
         }
-        Self { words: map_words(project, &sources), sources, untranscribed, originals, languages: HashMap::new() }
+        Self {
+            words: map_words(project, &sources),
+            sources,
+            untranscribed,
+            unavailable: Vec::new(),
+            originals,
+            languages: HashMap::new(),
+        }
     }
 
     /// What `word` was recognised as, when the user corrected it.
@@ -432,17 +625,193 @@ pub fn derive(project: &Project, store: &TranscriptStore) -> Result<Derived> {
     let mut sources = HashMap::new();
     let mut languages = HashMap::new();
     let mut untranscribed = Vec::new();
+    let mut unavailable = Vec::new();
     let heard = heard_assets(project);
-    for asset in project.assets.iter().filter(|a| heard.contains(&a.id)) {
-        match store.get(asset)? {
-            Some(record) => {
-                sources.insert(asset.id.clone(), record.words);
-                languages.insert(asset.id.clone(), record.language);
+    // A cut may have taken every clip of a file; the words it took still read struck through.
+    let cut = cut_assets(project);
+    for asset in project.assets.iter().filter(|a| heard.contains(&a.id) || cut.contains(&a.id)) {
+        let plays = heard.contains(&asset.id);
+        let record = store.get(asset).unwrap_or_else(|error| {
+            if plays {
+                unavailable.push(UnavailableTranscript::unreadable(asset, &error));
             }
-            None => untranscribed.push(asset.id.clone()),
+            None
+        });
+        match record {
+            Some(record) => {
+                if plays {
+                    languages.insert(asset.id.clone(), record.language);
+                }
+                sources.insert(asset.id.clone(), record.words);
+            }
+            None if plays => {
+                let corrections = project.word_corrections.iter().filter(|c| c.asset_id == asset.id).count();
+                if corrections > 0 && !unavailable.iter().any(|u| u.asset_id == asset.id) {
+                    unavailable.push(UnavailableTranscript::changed(asset, corrections));
+                }
+                untranscribed.push(asset.id.clone());
+            }
+            None => {}
         }
     }
-    Ok(Derived { languages, ..Derived::new(project, sources, untranscribed) })
+    Ok(Derived { languages, unavailable, ..Derived::new(project, sources, untranscribed) })
+}
+
+/// The heard media clips transcript cuts took out, with the track each was on.
+fn cut_clips(cut: &SpeechCut) -> impl Iterator<Item = (&Track, &Clip)> {
+    cut.tracks.iter().flat_map(|t| t.track.clips.iter().map(move |c| (&t.track, c)))
+}
+
+fn cut_assets(project: &Project) -> HashSet<String> {
+    project
+        .speech_cuts
+        .iter()
+        .flat_map(cut_clips)
+        .filter(|(track, clip)| is_heard(project, track, clip))
+        .filter_map(|(_, clip)| match &clip.content {
+            ClipContent::Media { asset_id, .. } => Some(asset_id.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A transcript cut as the transcript shows it: where it lies now, why it was made, how long it was and the words it
+/// took, as the project's corrections read them.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(rename = "TranscriptCutView"))]
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CutView {
+    pub id: String,
+    pub kind: CutKind,
+    pub at_us: i64,
+    pub duration_us: i64,
+    pub words: Vec<String>,
+}
+
+/// The cuts that can come back, in timeline order; one whose surroundings were cut away or moved is left out.
+pub fn cut_views(project: &Project, derived: &Derived) -> Vec<CutView> {
+    held_cuts(project, derived).into_iter().map(|(view, _)| view).collect()
+}
+
+/// A word a transcript cut took, timed on the timeline from where the cut starts, as a played word would be.
+pub(crate) struct CutWord {
+    pub start_us: i64,
+    pub end_us: i64,
+    pub text: String,
+    pub probability: f32,
+    pub asset_id: String,
+    pub clip_id: String,
+    pub source_start_us: i64,
+}
+
+/// The cuts that can come back, in timeline order, each with the words it took in the order they were said, once each.
+pub(crate) fn held_cuts(project: &Project, derived: &Derived) -> Vec<(CutView, Vec<CutWord>)> {
+    let places = project.speech_cut_places();
+    let mut held: Vec<(CutView, Vec<CutWord>)> = project
+        .speech_cuts
+        .iter()
+        .zip(places)
+        .filter_map(|(cut, at_us)| {
+            let at_us = at_us?;
+            let mut said: Vec<CutWord> = Vec::new();
+            for taken in &cut.tracks {
+                for clip in taken.track.clips.iter().filter(|clip| is_heard(project, &taken.track, clip)) {
+                    let ClipContent::Media { asset_id, .. } = &clip.content else { continue };
+                    let (Some(words), Some(map)) = (derived.sources.get(asset_id), Retime::of(clip)) else { continue };
+                    let (a, b) = (map.source_at(0.0), map.source_at(clip.duration_us as f64));
+                    let (from, to) = (a.min(b), a.max(b));
+                    let place =
+                        |source: i64| clip.start_us - taken.lead_us + map.offset_of(source as f64).round() as i64;
+                    for word in words {
+                        let middle = (word.start_us + word.end_us) as f64 / 2.0;
+                        let seen = said.iter().any(|w| w.asset_id == *asset_id && w.source_start_us == word.start_us);
+                        if from <= middle && middle < to && !seen {
+                            let (start, end) = (place(word.start_us), place(word.end_us));
+                            said.push(CutWord {
+                                start_us: start.min(end),
+                                end_us: start.max(end),
+                                text: word.text.trim().to_owned(),
+                                probability: word.probability,
+                                asset_id: asset_id.clone(),
+                                clip_id: clip.id.clone(),
+                                source_start_us: word.start_us,
+                            });
+                        }
+                    }
+                }
+            }
+            said.sort_by_key(|w| w.start_us);
+            let view = CutView {
+                id: cut.id.clone(),
+                kind: cut.kind,
+                at_us,
+                duration_us: cut.duration_us,
+                words: said.iter().map(|w| w.text.clone()).collect(),
+            };
+            Some((view, said))
+        })
+        .collect();
+    held.sort_by_key(|(view, _)| view.at_us);
+    // Cuts made one after another lie at one place, in the order bringing them back together puts them.
+    let at = |k: usize| held.get(k).map(|(view, _)| view.at_us);
+    let shared: Vec<String> = (0..held.len())
+        .filter(|&k| k.checked_sub(1).and_then(at) == at(k) || at(k + 1) == at(k))
+        .map(|k| held[k].0.id.clone())
+        .collect();
+    if !shared.is_empty() {
+        let starts = project.restored_starts(&shared);
+        held.sort_by_key(|(view, _)| (view.at_us, starts.get(&view.id).copied().unwrap_or(i64::MAX)));
+    }
+    held
+}
+
+/// What the retake analysis says each word is when deleted: an earlier attempt, a filler word, or neither.
+pub fn word_kinds(derived: &Derived) -> Vec<Option<CutKind>> {
+    let found = nuzky_analysis::retakes(&derived.words, &derived.languages);
+    let mut kinds = vec![None; derived.words.len()];
+    let mut mark = |[from, to]: [usize; 2], kind| kinds[from..=to.min(derived.words.len() - 1)].fill(Some(kind));
+    for filler in &found.fillers {
+        mark([filler.from, filler.to], CutKind::Filler);
+    }
+    for range in found
+        .groups
+        .iter()
+        .flat_map(|g| g.delete.iter().copied())
+        .chain(found.unfinished.iter().map(|u| [u.from, u.to]))
+    {
+        mark(range, CutKind::Retake);
+    }
+    kinds
+}
+
+/// Each range with why it is cut: the kind of the words deleted in it (`kinds`, by word; `Manual` where it says
+/// none), else a hesitation in it, else a pause shortened.
+pub fn cut_kinds(
+    derived: &Derived,
+    ranges: Vec<TimeRange>,
+    hesitations: &[Hesitation],
+    kinds: &[Option<CutKind>],
+) -> Vec<SpeechCutRange> {
+    ranges
+        .into_iter()
+        .map(|r| {
+            let inside = |start: i64, end: i64| r.start_us <= start && end <= r.end_us;
+            let words = derived.words.iter().enumerate().filter(|(_, w)| inside(w.start_us, w.end_us));
+            let kind = words
+                .map(|(i, _)| kinds.get(i).copied().flatten().unwrap_or(CutKind::Manual))
+                .max_by_key(|&k| match k {
+                    CutKind::Manual => 2,
+                    CutKind::Retake => 1,
+                    _ => 0,
+                })
+                .unwrap_or_else(|| match hesitations.iter().any(|h| inside(h.start_us, h.end_us)) {
+                    true => CutKind::Hesitation,
+                    false => CutKind::Pause,
+                });
+            SpeechCutRange { start_us: r.start_us, end_us: r.end_us, kind }
+        })
+        .collect()
 }
 
 /// Word indices also change on re-recognition, even when the timeline layout stays put.
@@ -497,7 +866,14 @@ pub fn summary(derived: &Derived, range: Option<[i64; 2]>) -> Result<Value> {
                 .then(|| json!({"after_word":i,"gap_us":gap}))
         })
         .collect();
-    Ok(json!({"words":numbered,"sentences":sentences,"pauses":pauses,"untranscribed":derived.untranscribed}))
+    let unavailable: Vec<_> = derived
+        .unavailable
+        .iter()
+        .map(|u| json!({"asset_id": u.asset_id, "kind": u.kind, "reason": u.reason}))
+        .collect();
+    Ok(
+        json!({"words":numbered,"sentences":sentences,"pauses":pauses,"untranscribed":derived.untranscribed,"unavailable":unavailable}),
+    )
 }
 
 struct WordFragment {
@@ -587,8 +963,43 @@ pub fn edit_ranges(
     pause: Option<i64>,
     hesitations: &[Hesitation],
 ) -> Result<Vec<TimeRange>> {
-    Ok(speech_cut(project, derived, delete, keep, pause, hesitations, [None, None])?.0)
+    Ok(speech_cut(project, derived, delete, keep, pause.map(PauseCut::every), hesitations, [None, None])?.0)
 }
+
+/// What the Transcript panel cuts at `tightness`: the inclusive word ranges `delete` and the `hesitations`, and with
+/// `shorten_pauses` every pause longer than its pause length, keeping its margins next to the words.
+pub fn tight_ranges(
+    project: &Project,
+    derived: &Derived,
+    delete: Option<&[[usize; 2]]>,
+    tightness: Tightness,
+    shorten_pauses: bool,
+    hesitations: &[Hesitation],
+) -> Result<Vec<TimeRange>> {
+    let pause = shorten_pauses.then(|| tightness.pause_cut());
+    let shape = Shape { margins: tightness.margins(), sliver_us: tightness.sliver_us() };
+    Ok(shaped_cut(project, derived, delete, None, pause, hesitations, [None, None], shape)?.0)
+}
+
+/// The pauses `pause` shortens, and the silence before the first and after the last word, with the silence a cut keeps
+/// next to a word at most `padding`; every word stays.
+pub fn pause_ranges(
+    project: &Project,
+    derived: &Derived,
+    pause: PauseCut,
+    padding: [Option<i64>; 2],
+) -> Result<Vec<TimeRange>> {
+    Ok(speech_cut(project, derived, None, None, Some(pause), &[], padding)?.0)
+}
+
+/// The silence a cut keeps next to a word, and how short a kept stretch before a join is a sliver.
+#[derive(Clone, Copy)]
+struct Shape {
+    margins: [i64; 2],
+    sliver_us: i64,
+}
+
+const SHAPE: Shape = Shape { margins: [BEFORE_WORD_US, AFTER_WORD_US], sliver_us: SLIVER_US };
 
 /// The ranges of `edit_ranges` and where speech is.
 pub(crate) fn speech_cut(
@@ -596,14 +1007,33 @@ pub(crate) fn speech_cut(
     derived: &Derived,
     delete: Option<&[[usize; 2]]>,
     keep: Option<&[[usize; 2]]>,
-    pause: Option<i64>,
+    pause: Option<PauseCut>,
     hesitations: &[Hesitation],
     padding: [Option<i64>; 2],
+) -> Result<(Vec<TimeRange>, Vec<TimeRange>)> {
+    shaped_cut(project, derived, delete, keep, pause, hesitations, padding, SHAPE)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn shaped_cut(
+    project: &Project,
+    derived: &Derived,
+    delete: Option<&[[usize; 2]]>,
+    keep: Option<&[[usize; 2]]>,
+    pause: Option<PauseCut>,
+    hesitations: &[Hesitation],
+    padding: [Option<i64>; 2],
+    shape: Shape,
 ) -> Result<(Vec<TimeRange>, Vec<TimeRange>)> {
     let (bounds, unnumbered, speech) = editing_bounds(project, derived);
     let hesitations: Vec<_> =
         hesitations.iter().map(|h| TimeRange { start_us: h.start_us, end_us: h.end_us }).collect();
-    let mut ranges = deletion_ranges_with_padding(&bounds, &speech, delete, keep, pause, &hesitations, padding)?;
+    // A pause sped up lies between speech and goes with the words around it, but is not shortened again.
+    let sped: Vec<_> =
+        sped_pauses(project, derived).iter().map(|s| TimeRange { start_us: s.start_us, end_us: s.end_us }).collect();
+    let speech = merge_ranges(speech.into_iter().chain(sped.iter().copied()).collect());
+    let gaps = Gaps { hesitations: &hesitations, sped: &sped };
+    let mut ranges = deletion_ranges_with_padding(&bounds, &speech, delete, keep, pause, gaps, padding, shape.margins)?;
     // A surviving fragment whose midpoint was cut away has no selectable index. Keep it audible.
     for &protected in &unnumbered {
         ranges = ranges
@@ -623,7 +1053,7 @@ pub(crate) fn speech_cut(
             })
             .collect();
     }
-    Ok((without_slivers(project, &bounds, &unnumbered, ranges, padding), speech))
+    Ok((without_slivers(project, &bounds, &unnumbered, ranges, padding, shape.sliver_us), speech))
 }
 
 /// Where the first heard piece of a word starts on the timeline and where the last one ends.
@@ -651,6 +1081,7 @@ fn without_slivers(
     fragments: &[TimeRange],
     mut ranges: Vec<TimeRange>,
     padding: [Option<i64>; 2],
+    sliver_us: i64,
 ) -> Vec<TimeRange> {
     let joins: Vec<i64> = project
         .tracks
@@ -676,7 +1107,7 @@ fn without_slivers(
         // A sliver after the cut, before a join.
         if let Some(&join) = joins.iter().filter(|&&t| t > range.end_us && t <= next).min() {
             let kept = join - range.end_us;
-            if kept < SLIVER_US && silent(range.end_us, join) {
+            if kept < sliver_us && silent(range.end_us, join) {
                 if padding[1].is_none() && silent(range.start_us, range.start_us + kept) {
                     range.start_us += kept;
                 }
@@ -687,7 +1118,7 @@ fn without_slivers(
         // A sliver before the cut, after a join.
         if let Some(&join) = joins.iter().filter(|&&t| t < range.start_us && t >= previous).max() {
             let kept = range.start_us - join;
-            if kept < SLIVER_US && silent(join, range.start_us) {
+            if kept < sliver_us && silent(join, range.start_us) {
                 if padding[0].is_none() && silent(range.end_us - kept, range.end_us) {
                     range.end_us -= kept;
                 }
@@ -712,7 +1143,17 @@ pub struct Pause {
 
 /// What shortening every pause to `pause_us` cuts, in timeline order.
 pub fn pauses(project: &Project, derived: &Derived, pause_us: i64) -> Result<Vec<Pause>> {
-    let (ranges, speech) = speech_cut(project, derived, None, None, Some(pause_us), &[], [None, None])?;
+    pauses_shaped(project, derived, PauseCut::every(pause_us), SHAPE)
+}
+
+/// What the Transcript panel's Remove pauses cuts at `tightness`, in timeline order.
+pub fn tight_pauses(project: &Project, derived: &Derived, tightness: Tightness) -> Result<Vec<Pause>> {
+    let shape = Shape { margins: tightness.margins(), sliver_us: tightness.sliver_us() };
+    pauses_shaped(project, derived, tightness.pause_cut(), shape)
+}
+
+fn pauses_shaped(project: &Project, derived: &Derived, pause: PauseCut, shape: Shape) -> Result<Vec<Pause>> {
+    let (ranges, speech) = shaped_cut(project, derived, None, None, Some(pause), &[], [None, None], shape)?;
     Ok(ranges
         .into_iter()
         .map(|r| {
@@ -723,6 +1164,116 @@ pub fn pauses(project: &Project, derived: &Derived, pause_us: i64) -> Result<Vec
             Pause { start_us: r.start_us, end_us: r.end_us, gap_us: to - from }
         })
         .collect())
+}
+
+/// A pause that plays faster instead of being cut (`EditCmd::SpeedUpRanges`): a heard clip without words that plays
+/// on from a clip with words right before or after it on its track, the same file at a higher speed.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(rename = "TranscriptSpedPause"))]
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpedPause {
+    pub start_us: i64,
+    pub end_us: i64,
+    /// How many times faster it plays than the speech it plays on from.
+    pub speed: f32,
+    /// How long it took before it was sped up.
+    pub was_us: i64,
+}
+
+/// The pauses sped up on the timeline, in timeline order.
+pub fn sped_pauses(project: &Project, derived: &Derived) -> Vec<SpedPause> {
+    let speaking: HashSet<&str> = derived.words.iter().map(|w| w.clip_id.as_str()).collect();
+    fn forwards(clip: &Clip) -> Option<(&str, Retime<'_>)> {
+        let ClipContent::Media { asset_id, .. } = &clip.content else { return None };
+        Retime::of(clip).filter(|m| !m.reverse()).map(|m| (asset_id.as_str(), m))
+    }
+    // How many times faster `second` plays than `first` where they meet, when it plays on from it: the same file, from
+    // the moment `first` stops.
+    let ratio = |first: &Clip, second: &Clip| {
+        let ((a, x), (b, y)) = (forwards(first)?, forwards(second)?);
+        let end = first.duration_us as f64;
+        let plays_on =
+            a == b && first.end_us() == second.start_us && (x.source_at(end) - y.source_at(0.0)).abs() <= 1_000.0;
+        plays_on.then(|| y.speed_at(0.0) / x.speed_at(end))
+    };
+    let mut found: Vec<SpedPause> = Vec::new();
+    for track in &project.tracks {
+        let heard: Vec<&Clip> = track.clips.iter().filter(|c| is_heard(project, track, c)).collect();
+        for (i, &clip) in heard.iter().enumerate() {
+            if speaking.contains(clip.id.as_str()) {
+                continue;
+            }
+            let before = i.checked_sub(1).map(|j| heard[j]).filter(|b| speaking.contains(b.id.as_str()));
+            let after = heard.get(i + 1).copied().filter(|a| speaking.contains(a.id.as_str()));
+            let Some(faster) =
+                before.and_then(|b| ratio(b, clip)).or_else(|| after.and_then(|a| ratio(clip, a)).map(|r| 1.0 / r))
+            else {
+                continue;
+            };
+            let faster = faster as f32;
+            let pause = SpedPause {
+                start_us: clip.start_us,
+                end_us: clip.end_us(),
+                speed: faster,
+                was_us: (clip.duration_us as f64 * f64::from(faster)).round() as i64,
+            };
+            if faster > 1.001 && !found.iter().any(|f| (f.start_us, f.end_us) == (pause.start_us, pause.end_us)) {
+                found.push(pause);
+            }
+        }
+    }
+    found.sort_by_key(|p| p.start_us);
+    // A pause sped up across the join of two takes plays as one.
+    let mut joined: Vec<SpedPause> = Vec::new();
+    for pause in found {
+        match joined.last_mut() {
+            Some(last) if last.end_us == pause.start_us => {
+                last.end_us = pause.end_us;
+                last.was_us += pause.was_us;
+                last.speed = (last.was_us as f64 / (last.end_us - last.start_us) as f64) as f32;
+            }
+            _ => joined.push(pause),
+        }
+    }
+    joined
+}
+
+/// Pauses sped up `speed` times instead of cut: one edit, checked to leave every word as it is heard.
+pub struct SpeedUp {
+    pub edit: EditCmd,
+    pub ranges: Vec<TimeRange>,
+    pub preview: Project,
+    /// How much shorter the tracks it changes play.
+    pub saved_us: i64,
+}
+
+/// Plays `ranges`, pauses between words, `speed` times faster on every track a transcript cut would cut.
+pub fn plan_speed_up(project: &Project, derived: &Derived, ranges: Vec<TimeRange>, speed: f32) -> Result<SpeedUp> {
+    ensure!(!ranges.is_empty(), "Nothing to speed up");
+    ensure!(
+        derived.words.iter().all(|w| ranges.iter().all(|r| w.end_us <= r.start_us || r.end_us <= w.start_us)),
+        "OVERLAPPING_SPEECH: a word lies in a pause to speed up"
+    );
+    let kept = kept_tracks(project, derived);
+    let edit = EditCmd::SpeedUpRanges { ranges: ranges.clone(), speed, keep_track_ids: Some(kept.clone()) };
+    let mut preview = project.clone();
+    preview.apply(edit.clone()).context("EDIT_REJECTED: preview failed")?;
+    nuzky_session::validate(&preview)?;
+    let identities = |words: &[TimelineWord]| {
+        let mut ids: Vec<_> = words.iter().map(|w| (w.asset_id.clone(), w.source_start_us, w.text.clone())).collect();
+        ids.sort();
+        ids
+    };
+    ensure!(
+        identities(&map_words(&preview, &derived.sources)) == identities(&derived.words),
+        "UNSAFE_CUT: speeding up would change the words heard"
+    );
+    let end = |p: &Project| {
+        p.tracks.iter().filter(|t| !kept.contains(&t.id)).flat_map(|t| &t.clips).map(Clip::end_us).max().unwrap_or(0)
+    };
+    let saved_us = end(project) - end(&preview);
+    Ok(SpeedUp { edit, ranges, preview, saved_us })
 }
 
 /// Voice between two words of one clip that recognition did not write, such as an "eee": after
@@ -809,20 +1360,44 @@ pub fn deletion_ranges(
     pause: Option<i64>,
     hesitations: &[TimeRange],
 ) -> Result<Vec<TimeRange>> {
-    deletion_ranges_with_padding(words, speech, delete, keep, pause, hesitations, [None, None])
+    let gaps = Gaps { hesitations, sped: &[] };
+    deletion_ranges_with_padding(
+        words,
+        speech,
+        delete,
+        keep,
+        pause.map(PauseCut::every),
+        gaps,
+        [None, None],
+        SHAPE.margins,
+    )
 }
 
+/// What lies between words besides silence: hesitations, which go as deleted words would, and pauses already sped
+/// up, which are not shortened again.
+#[derive(Clone, Copy)]
+struct Gaps<'a> {
+    hesitations: &'a [TimeRange],
+    sped: &'a [TimeRange],
+}
+
+#[allow(clippy::too_many_arguments)]
 fn deletion_ranges_with_padding(
     words: &[TimelineWord],
     speech: &[TimeRange],
     delete: Option<&[[usize; 2]]>,
     keep: Option<&[[usize; 2]]>,
-    pause: Option<i64>,
-    hesitations: &[TimeRange],
+    pause_cut: Option<PauseCut>,
+    Gaps { hesitations, sped }: Gaps,
     [keep_before, keep_after]: [Option<i64>; 2],
+    [margin_before, margin_after]: [i64; 2],
 ) -> Result<Vec<TimeRange>> {
-    let before = keep_before.unwrap_or(BEFORE_WORD_US);
-    let after = keep_after.unwrap_or(AFTER_WORD_US);
+    let sped_in = |from: i64, to: i64| sped.iter().any(|s| from <= s.start_us && s.end_us <= to);
+    let before = keep_before.unwrap_or(margin_before);
+    let after = keep_after.unwrap_or(margin_after);
+    let pause = pause_cut.map(|p| p.keep_us);
+    let min_cut = pause_cut.map_or(0, |p| p.min_cut_us);
+    let sentence_pause = pause_cut.map_or(0, |p| p.sentence_us);
     ensure!(delete.is_none() || keep.is_none(), "INVALID_SELECTION: use delete OR keep");
     ensure!(pause.is_none_or(|p| p >= 0), "INVALID_PAUSE: shorten_pauses_us must be nonnegative");
     let (Some(first_span), Some(last_span)) = (speech.first(), speech.last()) else {
@@ -857,8 +1432,9 @@ fn deletion_ranges_with_padding(
     if first > 0 {
         let (_, gone_end) = gone(&words[..first], start, words[first].start_us).unwrap_or_default();
         add(start, words[first].start_us - before.min((words[first].start_us - gone_end).max(0) / 2));
-    } else if pause.is_some_and(|p| words[0].start_us - start > p)
-        || keep_before.is_some_and(|p| words[0].start_us - start > p)
+    } else if let Some(p) = pause
+        && (words[0].start_us - start > p || keep_before.is_some_and(|k| words[0].start_us - start > k))
+        && !sped_in(start, words[0].start_us)
     {
         add(start, words[0].start_us - before.min(pause.unwrap_or(before)));
     }
@@ -869,20 +1445,23 @@ fn deletion_ranges_with_padding(
             let after = after.min((gone_start - gap_start).max(0) / 2);
             let before = before.min((gap_end - gone_end).max(0) / 2);
             add(gap_start + after, gap_end - before);
-        } else if let Some(pause) = pause
+        } else if let Some(pause) = pause.map(|p| if ends_sentence(&words[a].text) { p.max(sentence_pause) } else { p })
             && gap_end - gap_start > pause
+            && !sped_in(gap_start, gap_end)
         {
-            add(
-                gap_start + (pause / 2).min(keep_after.unwrap_or(pause)),
-                gap_end - (pause - pause / 2).min(keep_before.unwrap_or(pause)),
-            );
+            let from = gap_start + (pause / 2).min(keep_after.unwrap_or(pause));
+            let to = gap_end - (pause - pause / 2).min(keep_before.unwrap_or(pause));
+            if to - from >= min_cut || words[a].clip_id != words[b].clip_id {
+                add(from, to);
+            }
         }
     }
     if last + 1 < words.len() {
         let (gone_start, _) = gone(&words[last + 1..], words[last].end_us, end).unwrap_or_default();
         add(words[last].end_us + after.min((gone_start - words[last].end_us).max(0) / 2), end);
-    } else if pause.is_some_and(|p| end - words[last].end_us > p)
-        || keep_after.is_some_and(|p| end - words[last].end_us > p)
+    } else if let Some(p) = pause
+        && (end - words[last].end_us > p || keep_after.is_some_and(|k| end - words[last].end_us > k))
+        && !sped_in(words[last].end_us, end)
     {
         add(words[last].end_us + after.min(pause.unwrap_or(after)), end);
     }
@@ -1250,14 +1829,28 @@ pub struct Cut {
 /// One ripple edit removing `ranges`, checked to remove exactly the words they cover. A track kept in place that
 /// plays words, such as a voice-over, is cut too, so its words go and it stays with the picture.
 pub fn plan_cut(project: &Project, derived: &Derived, ranges: Vec<TimeRange>) -> Result<Cut> {
+    let kept = kept_tracks(project, derived);
+    planned_cut(project, derived, ranges.clone(), EditCmd::RippleDeleteRanges { ranges, keep_track_ids: Some(kept) })
+}
+
+/// As `plan_cut`, keeping what each range takes out with its kind, so the transcript shows it struck through and it
+/// can come back (`EditCmd::CutSpeech`).
+pub fn plan_speech_cut(project: &Project, derived: &Derived, cuts: Vec<SpeechCutRange>) -> Result<Cut> {
+    let ranges: Vec<TimeRange> = cuts.iter().map(|c| TimeRange { start_us: c.start_us, end_us: c.end_us }).collect();
+    planned_cut(project, derived, ranges, EditCmd::CutSpeech { cuts, keep_track_ids: kept_tracks(project, derived) })
+}
+
+fn kept_tracks(project: &Project, derived: &Derived) -> Vec<String> {
     let speaking: HashSet<&str> = derived.words.iter().map(|w| w.clip_id.as_str()).collect();
-    let kept = project
+    project
         .tracks
         .iter()
         .filter(|t| stays_in_place(t) && !t.clips.iter().any(|c| speaking.contains(c.id.as_str())))
         .map(|t| t.id.clone())
-        .collect();
-    let edit = EditCmd::RippleDeleteRanges { ranges: ranges.clone(), keep_track_ids: Some(kept) };
+        .collect()
+}
+
+fn planned_cut(project: &Project, derived: &Derived, ranges: Vec<TimeRange>, edit: EditCmd) -> Result<Cut> {
     let mut preview = project.clone();
     preview.apply(edit.clone()).context("EDIT_REJECTED: preview failed")?;
     nuzky_session::validate(&preview)?;
@@ -1477,6 +2070,21 @@ pub fn apply_captions(session: &nuzky_session::ProjectSession, cmd: EditCmd, spe
     Ok(())
 }
 
+/// The language most heard files of `project` were recognised in, which names the captions of the speech.
+pub fn heard_language(project: &Project, transcripts: &TranscriptStore) -> Result<Option<String>> {
+    let derived = derive(project, transcripts)?;
+    let mut counts: Vec<(String, usize)> = Vec::new();
+    for language in derived.languages.into_values().filter(|l| l != "auto") {
+        match counts.iter_mut().find(|(l, _)| *l == language) {
+            Some((_, n)) => *n += 1,
+            None => counts.push((language, 1)),
+        }
+    }
+    // The same language wins a tie every time.
+    counts.sort();
+    Ok(counts.into_iter().rev().max_by_key(|(_, n)| *n).map(|(l, _)| l))
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -1519,6 +2127,56 @@ pub(crate) mod tests {
         [TimeRange { start_us: 0, end_us: project.duration_us() }]
     }
 
+    /// A cut from the transcript keeps its kind and lists the words it took where it lies, also after a later cut moved
+    /// it, with the project's corrections; once back, the words read live again and the cut is gone.
+    #[test]
+    fn a_speech_cut_lists_its_words_where_it_lies_and_comes_back() {
+        let (mut project, sources) = fixture();
+        project.word_corrections.push(WordCorrection {
+            asset_id: "talk".into(),
+            source_start_us: 3_500_000,
+            original: "word3".into(),
+            text: "Fixed".into(),
+        });
+        let derived = Derived::new(&project, sources.clone(), Vec::new());
+        let ranges = edit_ranges(&project, &derived, Some(&[[3, 4]]), None, None, &[]).unwrap();
+        let kinds = vec![None, None, None, Some(CutKind::Filler), Some(CutKind::Filler), None, None, None];
+        let cuts = cut_kinds(&derived, ranges, &[], &kinds);
+        assert_eq!(cuts.iter().map(|c| c.kind).collect::<Vec<_>>(), [CutKind::Filler]);
+        let plan = plan_speech_cut(&project, &derived, cuts).unwrap();
+        project.apply(plan.edit).unwrap();
+        let derived = Derived::new(&project, sources.clone(), Vec::new());
+        let views = cut_views(&project, &derived);
+        let at = derived.words[2].end_us + AFTER_WORD_US;
+        assert_eq!(
+            views.iter().map(|v| (v.kind, v.at_us, v.words.clone())).collect::<Vec<_>>(),
+            [(CutKind::Filler, at, vec!["Fixed".to_owned(), "word4".to_owned()])]
+        );
+
+        // A later cut before it moves it with the words around it; a pause shortened is a pause.
+        let ranges = edit_ranges(&project, &derived, Some(&[[0, 0]]), None, None, &[]).unwrap();
+        let cuts = cut_kinds(&derived, ranges, &[], &[]);
+        assert_eq!(cuts.iter().map(|c| c.kind).collect::<Vec<_>>(), [CutKind::Manual]);
+        project.apply(plan_speech_cut(&project, &derived, cuts).unwrap().edit).unwrap();
+        let derived = Derived::new(&project, sources.clone(), Vec::new());
+        let views = cut_views(&project, &derived);
+        assert_eq!(views.len(), 2);
+        assert_eq!(views[1].at_us, derived.words[1].end_us + AFTER_WORD_US, "the first cut moved with its words");
+        assert_eq!(views[0].words, ["word0"]);
+        let shorter = cut_kinds(&derived, vec![TimeRange { start_us: 0, end_us: 100_000 }], &[], &[]);
+        assert_eq!(shorter[0].kind, CutKind::Pause);
+
+        let ids = views.iter().map(|v| v.id.clone()).collect();
+        project.apply(EditCmd::RestoreSpeechCuts { ids }).unwrap();
+        let derived = Derived::new(&project, sources, Vec::new());
+        assert!(cut_views(&project, &derived).is_empty() && project.speech_cuts.is_empty());
+        assert_eq!(
+            derived.words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>()[..5],
+            ["word0", "word1", "word2.", "Fixed", "word4"]
+        );
+        assert_eq!(project.duration_us(), 10_000_000);
+    }
+
     #[test]
     fn cutting_words_alone_keeps_the_other_pauses_and_the_edges() {
         let (project, sources) = fixture();
@@ -1543,6 +2201,41 @@ pub(crate) mod tests {
         assert_eq!(found[8].gap_us, 10_000_000 - 7_900_000);
         // Silence no longer than the pause stays, at the edges too.
         assert_eq!(pauses(&project, &derived, 600_000).unwrap().len(), 1);
+    }
+
+    /// A natural step shortens pauses less after a sentence and keeps more silence next to the words a cut meets; the
+    /// pauses of word2. and word5., which end sentences, stay whole.
+    #[test]
+    fn a_natural_step_keeps_pauses_after_sentences_and_more_silence_around_words() {
+        let (project, sources) = fixture();
+        let derived = Derived::new(&project, sources, vec![]);
+        let natural = Tightness {
+            pause_us: 300_000,
+            sentence_pause_us: 800_000,
+            before_word_us: 150_000,
+            after_word_us: 250_000,
+        };
+        let found = tight_pauses(&project, &derived, natural).unwrap();
+        let spans: Vec<_> = found.iter().map(|p| (p.start_us, p.end_us)).collect();
+        assert_eq!(
+            spans,
+            [
+                (0, 350_000),
+                (1_050_000, 1_350_000),
+                (2_050_000, 2_350_000),
+                (4_050_000, 4_350_000),
+                (5_050_000, 5_350_000),
+                (7_050_000, 7_350_000),
+                (8_150_000, 10_000_000)
+            ]
+        );
+        assert_eq!(pauses(&project, &derived, 300_000).unwrap().len(), 9, "the default cuts after sentences too");
+        assert_eq!(
+            tight_ranges(&project, &derived, Some(&[[3, 4]]), natural, false, &[]).unwrap(),
+            [TimeRange { start_us: 3_150_000, end_us: 5_350_000 }]
+        );
+        assert_eq!(cut_level(DEFAULT_CUT_LEVEL).unwrap(), Tightness::pauses(500_000), "the middle cuts as before");
+        assert!(cut_level(0).is_err() && cut_level(6).is_err());
     }
 
     #[test]
@@ -1639,6 +2332,12 @@ pub(crate) mod tests {
                 if delete.is_none() { 300_000 } else { AFTER_WORD_US + BEFORE_WORD_US }
             );
         }
+        let ranges = tight_ranges(&project, &derived, None, cut_level(1).unwrap(), true, &[]).unwrap();
+        let cut = plan_cut(&project, &derived, ranges).unwrap();
+        let words = map_words(&cut.preview, &derived.sources);
+        let at = |text: &str| words.iter().find(|w| w.text == text).unwrap().start_us;
+        assert_eq!(cut.preview.tracks[0].clips.len(), 2, "{:?}", cut.preview.tracks[0].clips);
+        assert_eq!(at("next0") - (at("word7") + 400_000), 800_000);
     }
 
     /// The kept start of a word whose middle lies past the end of its clip is speech too: moving
@@ -1757,6 +2456,31 @@ pub(crate) mod tests {
         assert_eq!(words[0].start_us, BEFORE_WORD_US);
         assert!(words.windows(2).all(|p| p[1].start_us - p[0].end_us == 300_000));
         assert_eq!(project.duration_us() - words.last().unwrap().end_us, AFTER_WORD_US);
+    }
+
+    #[test]
+    fn a_pause_inside_a_clip_stays_whole_when_shortening_it_would_barely_cut() {
+        let (mut project, mut sources) = fixture();
+        sources.get_mut("talk").unwrap()[1].start_us = 1_250_000;
+        let cut = |project: &Project, pauses: PauseCut| {
+            let derived = Derived::new(project, sources.clone(), vec![]);
+            let (ranges, _) = speech_cut(project, &derived, None, None, Some(pauses), &[], [None, None]).unwrap();
+            ranges.into_iter().filter(|r| r.start_us > 900_000 && r.end_us < 2_500_000).collect::<Vec<_>>()
+        };
+        // 350 ms would lose 50 ms and stays; 600 ms loses 300 ms.
+        assert_eq!(
+            cut(&project, PauseCut::worth_a_cut(300_000)),
+            [TimeRange { start_us: 2_050_000, end_us: 2_350_000 }]
+        );
+        assert_eq!(cut(&project, PauseCut::every(300_000)).len(), 2);
+        // Where a cut already parts the two words, shortening the pause makes no new jump.
+        project
+            .apply(EditCmd::RippleDeleteRanges {
+                ranges: vec![TimeRange { start_us: 1_000_000, end_us: 1_010_000 }],
+                keep_track_ids: None,
+            })
+            .unwrap();
+        assert_eq!(cut(&project, PauseCut::worth_a_cut(300_000))[0].start_us, 1_000_000);
     }
 
     #[test]
@@ -2381,9 +3105,19 @@ pub(crate) mod tests {
         let asset = nuzky_engine::media::probe(&root.join("tmp-test/speech.wav"), "speech".into()).unwrap();
         let (whisper, vad) = (models.join("ggml-small.bin"), models.join(VAD_MODEL));
         let cancel = AtomicBool::new(false);
-        let record =
-            recognise_with(&store, &asset, &cache, "small", (&whisper, &vad), "en", &cancel, |_| {}, &|_, _| Ok(None))
-                .unwrap();
+        let record = recognise_with(
+            &store,
+            &asset,
+            &cache,
+            "small",
+            (&whisper, &vad),
+            "en",
+            &cancel,
+            |_| {},
+            &|_, _| Ok(None),
+            false,
+        )
+        .unwrap();
         // What recognition stored before word timing models: Whisper's words aligned to pauses.
         let mut before =
             nuzky_analysis::transcribe_words(AudioSource::Asset { asset: &asset, cache: &cache }, &whisper, &vad, "en")

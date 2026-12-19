@@ -12,6 +12,10 @@ pub struct GetGuide {
     /// Topic ids from the tool's description; left out, the list of topics.
     #[serde(default)]
     pub topics: Vec<String>,
+    /// Edits of apply_edits (such as "updateClip") or types they use (such as "TextStyle") to read in full: what
+    /// each field means, its bounds and its default.
+    #[serde(default)]
+    pub edits: Vec<String>,
 }
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -132,6 +136,46 @@ pub struct ChangeStyle {
     /// The change, by its type: setOwn {text, index?}, accept {titles}, reject {title}, remove {title},
     /// revert {title}, learnAgain {title}, setText {text, baseVersion} or restore {index}.
     pub action: crate::style::StyleAction,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MeasureTemplate {
+    /// Absolute path of a finished video on this computer.
+    pub path: Option<String>,
+    /// A video already in the project, such as one add_youtube_video added.
+    pub asset_id: Option<String>,
+    /// A YouTube or YouTube Music link: Nuzky downloads the video into its cache, measures it and deletes it.
+    pub link: Option<String>,
+    /// The user agreed, after you asked them, that they have the rights to the linked video and follow YouTube's
+    /// terms. Only when RIGHTS_UNCONFIRMED asked for it.
+    pub rights_confirmed: Option<bool>,
+}
+#[derive(Clone, Copy, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum TemplateTarget {
+    /// Only this project, as one edit of your run.
+    Project,
+    /// The creator's style, for every video, once they agreed.
+    Style,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UseTemplate {
+    /// The measure_template job that measured it.
+    pub job_id: String,
+    /// Titles of its rules not to use, as measure_template names them.
+    #[serde(default)]
+    pub leave_out: Vec<String>,
+    pub target: TemplateTarget,
+    /// Needed for target project.
+    pub run_id: Option<String>,
+    pub request_id: Option<String>,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetCutLevel {
+    /// 1 (Natural) to 5 (Aggressive); 3 is Nuzky's default.
+    pub level: u8,
 }
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -441,12 +485,29 @@ pub struct EditTranscript {
     /// after_word of hesitations from analyze fillers, cut as deleted words would be.
     pub delete_hesitations: Option<Vec<usize>>,
     pub shorten_pauses_us: Option<i64>,
+    /// Speed pauses up this many times, more than 1 and up to 10, instead of cutting them: the silence over
+    /// shorten_pauses_us between kept words, and before the first and after the last, plays faster, so the picture
+    /// never jumps. 2 to 4 suits a speaker who moves or shows things with their hands. Deleted words are still cut.
+    pub speed_up_pauses: Option<f32>,
     /// Maximum silence before a kept word at a cut, 0-1000000 us; overrides EDIT.md Settings.
     pub keep_before_word_us: Option<i64>,
     /// Maximum silence after a kept word at a cut, 0-1000000 us; overrides EDIT.md Settings.
     pub keep_after_word_us: Option<i64>,
     #[serde(default)]
     pub dry_run: bool,
+}
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ChooseTake {
+    pub run_id: String,
+    /// Reuse this id with identical arguments to retry a failed save without choosing twice.
+    pub request_id: Option<String>,
+    /// takes_key of analyze retakes: refused once the takes changed.
+    pub takes_key: String,
+    /// Index into analyze retakes' takes.
+    pub group: usize,
+    /// Index into that group's takes.
+    pub take: usize,
 }
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -530,8 +591,9 @@ pub struct ProposeReels {
     pub candidates: Vec<crate::reels::ReelProposal>,
     /// Longest reel once made, 60 s by default.
     pub max_duration_us: Option<i64>,
-    /// Pauses longer than this are shortened to it when the reels are measured, trimmed and made; left out, the
-    /// creator's style's edit_transcript shorten_pauses_us, else 300000.
+    /// Pauses longer than this are shortened to it when the reels are measured, trimmed and made, except a pause
+    /// inside one clip that would lose less than 250 ms; left out, the creator's style's edit_transcript
+    /// shorten_pauses_us, else 300000.
     pub shorten_pauses_us: Option<i64>,
 }
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -563,6 +625,22 @@ pub struct MakeReels {
 }
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct ZoomOnClicks {
+    /// Required unless dry_run is true.
+    pub run_id: Option<String>,
+    /// Only plan: the clicks and zooms, without changing the clip.
+    #[serde(default)]
+    pub dry_run: bool,
+    /// A video clip of a screen recording made with Record screen; every such clip when left out.
+    pub clip_id: Option<String>,
+    /// How far each zoom goes, as a multiple of the clip's framing, 1 to 4; by default 1.8 on a picture that fits the
+    /// frame and at least 1.25 on one that fills it.
+    pub scale: Option<f32>,
+    /// Zoom only on the clicks at these timeline times, as dry_run lists them; every click when left out.
+    pub at_us: Option<Vec<i64>>,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ApplyMotion {
     pub run_id: String,
     /// Reuse this id with identical arguments to retry a failed save without applying twice.
@@ -590,6 +668,30 @@ pub struct Job {
     pub action: JobAction,
     pub timeout_s: Option<u64>,
 }
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RoughCut {
+    /// get_transcript's transcript_key; read the transcript and both analyses before deciding what goes.
+    pub transcript_key: String,
+    /// INCLUSIVE word ranges to cut: the analysis's suggested_delete you kept and your own slips. Empty shortens the
+    /// pauses only.
+    #[serde(default)]
+    pub delete: Vec<[usize; 2]>,
+    /// after_word of each hesitation from analyze fillers to cut.
+    #[serde(default)]
+    pub delete_hesitations: Vec<usize>,
+    /// "9:16", "4:5" or "1:1": footage of another shape is reframed to it, following the speaker's face, before the
+    /// captions. Left out, the canvas stays.
+    pub format: Option<String>,
+    /// Captions over the speech as build_captions makes them without arguments. Default true.
+    pub captions: Option<bool>,
+    /// A short title of the video in its language, at most 80 characters, as build_captions takes it.
+    pub project_name: Option<String>,
+    /// A NEW file to export to once the run is kept, with preset; relative paths resolve beside the project.
+    pub path: Option<String>,
+    pub preset: Option<Delivery>,
+}
+
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Captions {
@@ -776,6 +878,13 @@ pub struct InspectThumbnail {
     /// duration badge on a YouTube thumbnail.
     #[serde(default)]
     pub safe_zones: bool,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ExportTimeline {
+    /// A new file; its extension picks the editor: .xml for Premiere Pro, .fcpxml for Final Cut Pro and DaVinci
+    /// Resolve, .otio for OpenTimelineIO. Relative paths resolve beside the project.
+    pub path: String,
 }
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

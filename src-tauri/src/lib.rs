@@ -8,12 +8,14 @@ mod beats;
 mod broll;
 mod caption_styles;
 mod chatgpt;
+mod clicks;
 #[cfg(test)]
 mod commands;
 mod connect;
 mod cover;
 mod crash;
 mod diagnostics;
+mod editors;
 mod engine;
 #[cfg(target_os = "macos")]
 mod file_dialogs;
@@ -113,6 +115,8 @@ pub struct AppState {
     /// What the last learning from imported timelines learned, by job, until the creator uses it,
     /// with the version of the style its EDIT.md was shown over.
     timeline_lessons: Mutex<Option<(String, Vec<nuzky_mcp::style::Evidence>, u64)>>,
+    /// What the latest template measured, by the job that measured it.
+    template: Mutex<Option<(String, nuzky_analysis::style::Template)>>,
 }
 
 /// Per asset id: the source file its cached previews show, and a lock for decoding each kind of preview. Each kind
@@ -1501,6 +1505,7 @@ pub fn run() {
                 edit_preview: Mutex::default(),
                 gallery: Default::default(),
                 timeline_lessons: Mutex::new(None),
+                template: Mutex::new(None),
             };
             // Jobs look the state up from their threads, so it must be managed first.
             app.manage(state);
@@ -1645,6 +1650,8 @@ pub fn run() {
             start_export,
             export_captions,
             caption_files,
+            editors::timeline_export_plan,
+            editors::export_timeline,
             export_hdr_unavailable,
             recap::recap_info,
             recap::start_recap,
@@ -1679,6 +1686,11 @@ pub fn run() {
             transcripts::cut_words,
             transcripts::remove_pauses,
             transcripts::remove_retakes,
+            transcripts::choose_take,
+            transcripts::cut_level,
+            transcripts::set_cut_level,
+            clicks::recorded_clicks,
+            clicks::zoom_on_clicks,
             zooms::suggest_zooms,
             zooms::apply_zooms,
             beats::find_beats,
@@ -1732,6 +1744,11 @@ pub fn run() {
             style::capcut_draft_cover,
             style::start_timeline_learning,
             style::style_use_learned,
+            style::start_template_learning,
+            style::template_view,
+            style::template_preview,
+            style::template_add_to_style,
+            style::template_for_project,
             updates::check_for_update,
             updates::open_release_page,
             updates::download_update,

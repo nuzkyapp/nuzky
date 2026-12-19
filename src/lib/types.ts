@@ -724,6 +724,61 @@ export type CurrentCut = {
 };
 
 /**
+ * The moment of a media file that plays right next to a cut, which finds the cut again after later edits.
+ */
+export type CutEdge = {
+  assetId: string,
+  sourceUs: number,
+  /**
+   * The clip that played it beside the cut, which tells copies of one take apart.
+   */
+  clipId?: string | null,
+};
+
+/**
+ * Why a transcript cut took its part out, so cuts of one kind can come back together.
+ */
+export type CutKind = "pause" | "hesitation" | "filler" | "retake" | "manual";
+
+/**
+ * The step in use, 1 (Natural) to 5 (Aggressive), and what it cuts.
+ */
+export type CutLevel = {
+  level: number,
+  source: CutLevelSource,
+  tightness: Tightness,
+};
+
+/**
+ * Where the step in use comes from.
+ */
+export type CutLevelSource = "chosen" | "style" | "default";
+
+/**
+ * What a transcript cut took out of one track.
+ */
+export type CutTrack = {
+  /**
+   * The track as it was, holding what the cut took out of it as its clips, timed from the cut's start; each keeps
+   * the id of the clip it was part of.
+   */
+  track: Track,
+  /**
+   * The track's place in the stack, for a track the cut left empty.
+   */
+  index: number,
+  /**
+   * For each clip, the piece of the same clip the cut left right after it, which it joins again.
+   */
+  joins: Array<string | null>,
+  /**
+   * How far before the cut's start its clips reach, from where their times count: a clip the cut took away whole,
+   * such as a caption whose words were all cut, is kept whole, with the silence around its words.
+   */
+  leadUs?: number,
+};
+
+/**
  * What Undo needs to bring a deleted collection back.
  */
 export type DeletedCollection = {
@@ -1023,11 +1078,26 @@ export type EditCmd = {
   ranges: Array<TimeRange>,
   keepTrackIds?: Array<string> | null,
 } | {
+  "type": "cutSpeech",
+  cuts: Array<SpeechCutRange>,
+  keepTrackIds: Array<string>,
+} | {
+  "type": "restoreSpeechCuts",
+  ids: Array<string>,
+} | {
+  "type": "speedUpRanges",
+  ranges: Array<TimeRange>,
+  speed: number,
+  keepTrackIds?: Array<string> | null,
+} | {
   "type": "renameProject",
   name: string,
 } | {
   "type": "setScript",
   text: string,
+} | {
+  "type": "setTemplate",
+  template: ProjectTemplate | null,
 } | {
   "type": "correctWords",
   corrections: Array<WordCorrection>,
@@ -1589,6 +1659,15 @@ export type Project = {
    * picture (`LinkTracks`). Left out while false, so a project that never unlinked saves as before.
    */
   unlinked?: boolean,
+  /**
+   * What cuts made from the transcript took out, oldest first, so the transcript shows it struck through and it
+   * can come back (`EditCmd::RestoreSpeechCuts`).
+   */
+  speechCuts?: Array<SpeechCut>,
+  /**
+   * How another finished video is cut, which the AI follows in this project instead of the creator's style.
+   */
+  template?: ProjectTemplate | null,
 };
 
 /**
@@ -1614,6 +1693,25 @@ export type ProjectSummary = {
   name: string,
   modifiedMs: number,
   durationUs: number,
+};
+
+/**
+ * A finished video the user chose to cut this project like, as rules an agent follows: only how it is edited,
+ * measured as numbers, never its picture, sound or words.
+ */
+export type ProjectTemplate = {
+  /**
+   * The video's file name, without its folder.
+   */
+  name: string,
+  /**
+   * One line for each rule kept, as the app lists them.
+   */
+  summaries: Array<string>,
+  /**
+   * The rules as Markdown, with a Settings table whose rows stand in for tool arguments, as in EDIT.md.
+   */
+  text: string,
 };
 
 /**
@@ -1678,6 +1776,14 @@ export type RecapTotals = {
    * Cuts without a word.
    */
   pauses: number | null,
+};
+
+/**
+ * A video of the project recorded with its clicks.
+ */
+export type RecordedClicks = {
+  assetId: string,
+  clicks: number,
 };
 
 /**
@@ -2073,6 +2179,41 @@ export type SoundSettings = {
   youtubeRights: boolean,
 };
 
+/**
+ * A part of the timeline a transcript cut took out (`EditCmd::CutSpeech`), kept until it is restored.
+ */
+export type SpeechCut = {
+  id: string,
+  kind: CutKind,
+  /**
+   * How long it was on the timeline.
+   */
+  durationUs: number,
+  /**
+   * What played right before it and right after it; either finds where it lies now.
+   */
+  before?: CutEdge | null,
+  after?: CutEdge | null,
+  /**
+   * Every track it cut, also the ones it took nothing from, which open again when it comes back.
+   */
+  tracks: Array<CutTrack>,
+  /**
+   * The tracks it left in place, such as music, which stay so when it comes back; tracks made since open as
+   * tracks that follow the picture do.
+   */
+  kept?: Array<string>,
+};
+
+/**
+ * A timeline range a transcript cut takes out, and why.
+ */
+export type SpeechCutRange = {
+  startUs: number,
+  endUs: number,
+  kind: CutKind,
+};
+
 export type SpeechModel = {
   id: string,
   label: string,
@@ -2280,12 +2421,16 @@ export type StyleRule = {
    */
   confidence: StyleConfidence | null,
   state: StyleRuleState,
+  /**
+   * The finished video it was taken from, for a rule added from a template.
+   */
+  template: string | null,
 };
 
 /**
  * What learning finds now for a rule of the style.
  */
-export type StyleRuleState = "backed" | "changeSuggested" | "kept" | "notSeen";
+export type StyleRuleState = "backed" | "changeSuggested" | "kept" | "notSeen" | "fromTemplate";
 
 /**
  * Kept in `style/settings.json`, where the app, the CLI and agents' MCP servers all read it.
@@ -2456,6 +2601,73 @@ export type SyncStatus = {
 };
 
 /**
+ * One attempt at a sentence said more than once.
+ */
+export type Take = {
+  text: string,
+  /**
+   * Where it starts on the timeline now; for words a cut took, where that cut lies.
+   */
+  atUs: number,
+  /**
+   * How long it was said, from its first word to its last.
+   */
+  saidUs: number,
+  parts: Array<TakePart>,
+  /**
+   * No other take goes on past where it stops.
+   */
+  complete: boolean,
+  fillers: number,
+  stutters: number,
+  pauses: number,
+};
+
+export type TakeChosen = {
+  snapshot: Snapshot,
+  /**
+   * Where the chosen take starts now.
+   */
+  startUs: number,
+  /**
+   * How long what came back and what went are.
+   */
+  restoredUs: number,
+  removedUs: number,
+};
+
+/**
+ * The takes of one sentence, in the order they were said.
+ */
+export type TakeGroup = {
+  takes: Array<Take>,
+  /**
+   * The take Remove retakes and pauses keeps, and why in a few words (`nuzky_analysis::best`).
+   */
+  best: number,
+  why: string,
+  /**
+   * The take that stays: the only one on the timeline, while transcript cuts took all the others.
+   */
+  kept?: number | null,
+};
+
+/**
+ * Where the words of a take are now: live on the timeline, numbered as the transcript numbers them, or in a
+ * transcript cut, by its place among the words that cut took (`CutView::words`). Both inclusive.
+ */
+export type TakePart = {
+  "type": "live",
+  from: number,
+  to: number,
+} | {
+  "type": "cut",
+  cutId: string,
+  from: number,
+  to: number,
+};
+
+/**
  * What Settings › Privacy and the question after an update show.
  */
 export type TelemetryStatus = {
@@ -2469,6 +2681,47 @@ export type TelemetryStatus = {
    * Events sent from this install since it last deleted what it shared.
    */
   sent: number,
+};
+
+export type TemplateGap = {
+  title: string,
+  why: string,
+};
+
+export type TemplateLesson = {
+  title: string,
+  summary: string,
+};
+
+/**
+ * What adding a template would make the style.
+ */
+export type TemplatePreview = {
+  /**
+   * EDIT.md as it would be.
+   */
+  text: string,
+  /**
+   * The version it would go over; adding checks it is still the newest.
+   */
+  version: number,
+  /**
+   * The template's rules that replace one the style has, by title.
+   */
+  replaces: Array<string>,
+};
+
+/**
+ * A template as the app shows it: what it teaches, each in a line, and what it could not measure.
+ */
+export type TemplateView = {
+  name: string,
+  durationUs: number,
+  measuredUs: number,
+  width: number,
+  height: number,
+  rules: Array<TemplateLesson>,
+  unmeasured: Array<TemplateGap>,
 };
 
 /**
@@ -2716,6 +2969,17 @@ export type ThumbnailText = {
 };
 
 /**
+ * How tight the Transcript panel cuts, as its slider from Natural to Aggressive sets it: the pause length, the
+ * silence a pause after a sentence keeps, and the silence kept before and after a word next to a cut.
+ */
+export type Tightness = {
+  pauseUs: number,
+  sentencePauseUs: number,
+  beforeWordUs: number,
+  afterWordUs: number,
+};
+
+/**
  * A tile's picture: a JPEG data URL, at `at_us` of the project it shows, as the export draws that frame. Pointed at,
  * `frames` pictures side by side, `fps` a second.
  */
@@ -2770,6 +3034,26 @@ export type TimeRange = {
   startUs: number,
   endUs: number,
 };
+
+/**
+ * What a timeline export wrote, or would write.
+ */
+export type TimelineExport = {
+  path: string,
+  /**
+   * The captions beside it, one `.srt` per language.
+   */
+  captions: Array<string>,
+  /**
+   * What the other editor does not get, once per kind; media missing from this computer first.
+   */
+  leftOut: Array<string>,
+};
+
+/**
+ * The editor the timeline is for, by the file it reads.
+ */
+export type TimelineFormat = "xml" | "fcpxml" | "otio";
 
 /**
  * What an imported timeline offers to learn from, read at once: the recordings it hears and what
@@ -2831,6 +3115,18 @@ export type TranscriptCut = {
 };
 
 /**
+ * A transcript cut as the transcript shows it: where it lies now, why it was made, how long it was and the words it
+ * took, as the project's corrections read them.
+ */
+export type TranscriptCutView = {
+  id: string,
+  kind: CutKind,
+  atUs: number,
+  durationUs: number,
+  words: Array<string>,
+};
+
+/**
  * Voice between two words of one clip that recognition did not write, such as an "eee": after
  * word `after_word`, at `start_us..end_us` on the timeline (`nuzky_analysis::hesitations`).
  */
@@ -2851,6 +3147,23 @@ export type TranscriptPause = {
 };
 
 /**
+ * A pause that plays faster instead of being cut (`EditCmd::SpeedUpRanges`): a heard clip without words that plays
+ * on from a clip with words right before or after it on its track, the same file at a higher speed.
+ */
+export type TranscriptSpedPause = {
+  startUs: number,
+  endUs: number,
+  /**
+   * How many times faster it plays than the speech it plays on from.
+   */
+  speed: number,
+  /**
+   * How long it took before it was sped up.
+   */
+  wasUs: number,
+};
+
+/**
  * The timeline's speech as it is now, from the transcripts of its media files.
  */
 export type TranscriptView = {
@@ -2861,19 +3174,59 @@ export type TranscriptView = {
   words: Array<TranscriptWord>,
   pauses: Array<TranscriptPause>,
   /**
+   * Pauses that play faster instead of being cut.
+   */
+  sped: Array<TranscriptSpedPause>,
+  /**
    * Voice between words that recognition did not write, such as an "eee".
    */
   hesitations: Array<TranscriptHesitation>,
   /**
-   * Heard media without a transcript yet.
+   * Heard media without a transcript yet, those of `unavailable` included.
    */
   untranscribed: Array<string>,
+  /**
+   * Heard media whose words cannot show now, with why.
+   */
+  unavailable: Array<UnavailableTranscript>,
   /**
    * Earlier attempts of restarted sentences, unfinished ones included, and filler words: what
    * removing retakes cuts besides the pauses and hesitations.
    */
   retakes: number,
   fillers: number,
+  /**
+   * What cuts made from the transcript took out, where they lie now, in timeline order.
+   */
+  cuts: Array<TranscriptCutView>,
+  /**
+   * Sentences said more than once, with every take, the cut ones too, and the one Remove retakes and pauses keeps.
+   */
+  takes: Array<TakeGroup>,
+  /**
+   * Sent back with a choice of take, which is refused once the takes changed.
+   */
+  takesKey: string,
+  /**
+   * The slider's step the pauses and the cuts below are for, and how tight it cuts; a cut sends the step back.
+   */
+  level: number,
+  tightness: Tightness,
+  /**
+   * How many times faster pauses play instead of being cut, which Remove retakes and pauses below is counted for.
+   */
+  pauseSpeed?: number,
+  /**
+   * What Remove retakes and pauses would do: how many cuts, how many pauses it speeds up instead with `speed`, and the
+   * time the video loses, as the edit reports them.
+   */
+  roughCuts: number,
+  roughPauses: number,
+  roughCutUs: number,
+  /**
+   * Why it cannot cut, such as speech overlapping other speech.
+   */
+  roughCutError?: string,
 };
 
 /**
@@ -2958,6 +3311,24 @@ export type Transport = {
    * Counts the changes of playing and position; frames carry it, so a frame drawn before a change can be told.
    */
   generation: number,
+};
+
+/**
+ * Why the words of a heard file do not show.
+ */
+export type UnavailableKind = "missing" | "unreadable" | "changed";
+
+/**
+ * A heard file whose words do not show. Its stored transcript and the project's corrections of it stay, and show
+ * again once the file reads as it did when it was transcribed.
+ */
+export type UnavailableTranscript = {
+  assetId: string,
+  kind: UnavailableKind,
+  /**
+   * What happened, in one sentence for the person.
+   */
+  reason: string,
 };
 
 export type VideoPreview = {
@@ -3046,6 +3417,18 @@ export type ZoomSuggestions = {
    */
   key: string,
   zooms: Array<SuggestedZoom>,
+};
+
+export type ZoomedOnClicks = {
+  /**
+   * None when nothing changed, so there is nothing to undo.
+   */
+  snapshot: Snapshot | null,
+  /**
+   * Zooms the clips have now, and the clicks they show; with no snapshot, the zooms they already had.
+   */
+  zooms: number,
+  clicks: number,
 };
 
 export type ZoomsApplied = {

@@ -246,6 +246,10 @@ pub(crate) fn label(cmds: &[EditCmd]) -> &'static str {
     if cmds.iter().any(|c| matches!(c, EditCmd::ReplaceMainClips { .. })) {
         return "Cut to beat";
     }
+    // Choosing a take brings back the cuts holding it and cuts the other takes.
+    if matches!(cmd, EditCmd::RestoreSpeechCuts { .. }) && cmds.iter().any(|c| matches!(c, EditCmd::CutSpeech { .. })) {
+        return "Choose take";
+    }
     // Selected main-track clips dragged together go in one at a time, and their transitions are set again after.
     if cmds.len() > 1 && matches!(cmd, EditCmd::MoveClip { .. }) {
         return "Move clips";
@@ -291,9 +295,14 @@ pub(crate) fn label(cmds: &[EditCmd]) -> &'static str {
         EditCmd::AddCaptions { translation: Some(_), .. } => "Translate captions",
         EditCmd::AddCaptions { .. } => "Add captions",
         EditCmd::ReplaceCaptions { .. } => "Replace captions",
-        EditCmd::RippleDeleteRanges { .. } => "Cut",
+        EditCmd::RippleDeleteRanges { .. } | EditCmd::CutSpeech { .. } => "Cut",
+        EditCmd::RestoreSpeechCuts { ids } if ids.len() == 1 => "Restore cut",
+        EditCmd::RestoreSpeechCuts { .. } => "Restore cuts",
+        EditCmd::SpeedUpRanges { .. } => "Speed up",
         EditCmd::RenameProject { .. } => "Rename project",
         EditCmd::SetScript { .. } => "Voiceover script",
+        EditCmd::SetTemplate { template: Some(_) } => "Cut like a template",
+        EditCmd::SetTemplate { template: None } => "Stop using the template",
         EditCmd::LinkTracks { linked: true } => "Link tracks",
         EditCmd::LinkTracks { linked: false } => "Unlink tracks",
         EditCmd::CorrectWords { .. } => "Correct words",

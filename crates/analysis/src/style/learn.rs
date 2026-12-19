@@ -165,11 +165,11 @@ pub struct Choice {
 }
 
 impl Choice {
-    fn text(name: &str, value: impl Into<String>) -> Self {
+    pub(super) fn text(name: &str, value: impl Into<String>) -> Self {
         Self { name: name.into(), value: value.into(), number: None }
     }
 
-    fn number(name: &str, value: impl Into<String>, number: f64, floor: f64) -> Self {
+    pub(super) fn number(name: &str, value: impl Into<String>, number: f64, floor: f64) -> Self {
         Self { name: name.into(), value: value.into(), number: Some((number, floor)) }
     }
 
@@ -218,8 +218,13 @@ pub const RULES: &[&str] = &[
     "## Pauses",
     "## Pace",
     "## Cuts",
+    "## Opening",
     "## Captions",
     "## Zoom",
+    "## Cutaways",
+    "## Transitions between shots",
+    "## Music under the voice",
+    "## Format and length",
     "## Spelling",
 ];
 
@@ -232,9 +237,11 @@ pub const SETTINGS: &[(&str, &str)] = &[
     ("build_captions max_words", "Captions"),
     ("build_captions max_chars", "Captions"),
     ("build_captions style", "Captions"),
+    ("build_captions y", "Captions"),
     ("Base framing", "Zoom"),
     ("Zoom in", "Zoom"),
     ("Slow zoom moves", "Zoom"),
+    ("Punch in", "Zoom"),
 ];
 
 /// What the recordings and their cuts teach, before it is written down.
@@ -1209,7 +1216,7 @@ fn look(edits: &[Edit]) -> Option<CaptionLook> {
 /// The cut's recognised words of each caption, in order. Each caption takes about as many words
 /// as it shows, as close as possible to when it is on screen: recognition times are a little off,
 /// so placing every word on its own would split captions wrongly.
-fn caption_texts<'w>(captions: &[Caption], words: &'w [Word]) -> Vec<Vec<&'w Word>> {
+pub(super) fn caption_texts<'w>(captions: &[Caption], words: &'w [Word]) -> Vec<Vec<&'w Word>> {
     const SKIP: f64 = 0.4;
     const WRONG_COUNT: f64 = 0.5;
     let away = |w: &Word, c: &Caption| {
@@ -1500,7 +1507,7 @@ fn spread(examples: &[Example]) -> Vec<&Example> {
 }
 
 /// The value below which `share` of the values lie, by the nearest rank.
-fn percentile(values: &[i64], share: f64) -> i64 {
+pub(super) fn percentile(values: &[i64], share: f64) -> i64 {
     if values.is_empty() {
         return 0;
     }
@@ -1509,24 +1516,24 @@ fn percentile(values: &[i64], share: f64) -> i64 {
     sorted[((sorted.len() - 1) as f64 * share).round() as usize]
 }
 
-fn round_to(value: i64, step: i64) -> i64 {
+pub(super) fn round_to(value: i64, step: i64) -> i64 {
     (value + step / 2) / step * step
 }
 
-fn percent(part: usize, whole: usize) -> String {
+pub(super) fn percent(part: usize, whole: usize) -> String {
     if whole == 0 { "0%".into() } else { format!("{:.0}%", part as f64 * 100.0 / whole as f64) }
 }
 
-fn clock(us: i64) -> String {
+pub(super) fn clock(us: i64) -> String {
     let tenths = us.max(0) / 100_000;
     format!("{}:{:02}.{}", tenths / 600, tenths / 10 % 60, tenths % 10)
 }
 
-fn seconds(us: i64) -> String {
+pub(super) fn seconds(us: i64) -> String {
     format!("{:.1} s", us as f64 / 1e6)
 }
 
-fn millis(us: i64) -> String {
+pub(super) fn millis(us: i64) -> String {
     format!("{} ms", (us + 500) / 1000)
 }
 

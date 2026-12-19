@@ -993,7 +993,7 @@ fn initialize_list_state_edit_end_undo_over_stdio() {
     let mut c = Client::new(true);
     let list = c.rpc("tools/list", json!({}));
     let tools = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 56);
+    assert_eq!(tools.len(), 63);
     let styles = tools.iter().find(|t| t["name"] == "text_styles").unwrap();
     assert_eq!(styles["annotations"]["readOnlyHint"], true);
     let beats = tools.iter().find(|t| t["name"] == "cut_to_beats").unwrap();
@@ -1262,6 +1262,70 @@ fn relink_media_finds_the_rest_of_a_renamed_folder_over_stdio() {
     let refused = c.error("apply_edits", edits);
     assert!(refused.contains("relink missing media with relink_media"), "{refused}");
     c.call("end_run", json!({"run_id":run["run_id"],"action":"keep"}));
+    c.finish();
+}
+
+/// A screen recording made with Record screen keeps its pointer beside the file: an agent finds its clip, plans a zoom
+/// on its one click and applies it as keyframes of the run; a video without a pointer has nothing to zoom on.
+#[test]
+fn zoom_on_clicks_plans_and_applies_a_recordings_zooms_over_stdio() {
+    let mut c = Client::new(true);
+    let screen = c.dir.join("screen.mov");
+    let made = Command::new("ffmpeg")
+        .args(["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color=s=64x36:r=30:d=6", "-c:v", "libx264"])
+        .arg(&screen)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let pointer =
+        json!({"version": 1, "moves": [[0, 0.5, 0.5], [1_500_000, 0.8, 0.2]], "clicks": [[1_500_000, 0.8, 0.2]]});
+    std::fs::write(c.dir.join("screen.mov.pointer.json"), pointer.to_string()).unwrap();
+    let asset = nuzky_engine::media::probe(&screen, "screen".into()).unwrap();
+    let run = c.call("begin_run", json!({"label": "zoom"}));
+    let place = json!([{"type": "addAssets", "assets": [asset]}, {"type": "addClip", "assetId": "screen"}]);
+    c.call("apply_edits", json!({"run_id": run["run_id"], "request_id": "place", "edits": place}));
+
+    let planned = c.call("zoom_on_clicks", json!({"dry_run": true}));
+    let clip = &planned["clips"][0];
+    assert_eq!(
+        (clip["clicks"].as_array().unwrap().len(), clip["zooms"].as_array().unwrap().len()),
+        (1, 1),
+        "{planned}"
+    );
+    let applied = c.call("zoom_on_clicks", json!({"run_id": run["run_id"]}));
+    assert!(applied["revision"].is_u64(), "{applied}");
+    let state = c.call("get_state", json!({"clip_ids": [clip["clip_id"]]}));
+    let keys = &state["tracks"][0]["clips"][0]["keyframes"];
+    assert!(keys.as_array().is_some_and(|k| k.len() >= 3), "{state}");
+    std::fs::remove_file(c.dir.join("screen.mov.pointer.json")).unwrap();
+    assert!(c.error("zoom_on_clicks", json!({"dry_run": true})).contains("NO_POINTER"));
+    c.call("end_run", json!({"run_id": run["run_id"], "action": "keep"}));
+    c.finish();
+}
+
+/// An agent saves the cut for Final Cut Pro: a new file naming the original picture, never written over, and a
+/// file Nuzky does not write for another editor is refused.
+#[test]
+fn export_timeline_writes_the_cut_for_another_editor_over_stdio() {
+    let mut c = Client::new(true);
+    let picture = c.dir.join("shot.ppm");
+    std::fs::write(&picture, [b"P6\n2 2\n255\n".as_slice(), &[200; 12]].concat()).unwrap();
+    let run = c.call("begin_run", json!({"label":"timeline"}));
+    let ids = c.call("import_media", json!({"run_id":run["run_id"],"paths":[picture]}))["asset_ids"].clone();
+    let add = json!({"run_id":run["run_id"],"request_id":"a","edits":[{"type":"addClip","assetId":ids[0]}]});
+    c.call("apply_edits", add);
+    c.call("end_run", json!({"run_id":run["run_id"],"action":"keep"}));
+    let written = c.call("export_timeline", json!({"path":"cut.fcpxml"}));
+    assert_eq!(
+        (written["editor"].as_str(), written["left_out"].as_array().map(Vec::len)),
+        (Some("Final Cut Pro XML"), Some(0))
+    );
+    let text = std::fs::read_to_string(c.dir.join("cut.fcpxml")).unwrap();
+    assert!(text.contains("<fcpxml version=\"1.10\">") && text.contains("/shot.ppm\""), "{text}");
+    assert!(
+        c.error("export_timeline", json!({"path":"cut.fcpxml"})).contains("OUTPUT_EXISTS: cut.fcpxml already exists")
+    );
+    assert!(c.error("export_timeline", json!({"path":"cut.edl"})).contains("INVALID_ARGUMENTS"));
     c.finish();
 }
 
@@ -1861,6 +1925,123 @@ fn an_agent_reads_the_style_and_keeps_what_the_creator_agreed_to() {
     reader.finish();
 }
 
+/// An agent measures a finished video as a template, uses it for this project as one edit of its run, then puts it
+/// into the creator's style as a version; a client that cannot write can measure but not use it.
+#[test]
+fn an_agent_measures_a_template_and_uses_it_for_the_project_and_the_style() {
+    let mut c = Client::start(true, None, Some(None));
+    // A silent reel: a pattern, a cut to colour bars for a second, and back to the pattern.
+    let video = ffmpeg_media(
+        &c,
+        "template.mp4",
+        &["testsrc2=s=360x640:r=30:d=3", "smptebars=s=360x640:r=30:d=1", "testsrc2=s=360x640:r=30:d=3"],
+        &["-filter_complex", "[0:v][1:v][2:v]concat=n=3:v=1:a=0", "-c:v", "libx264", "-preset", "ultrafast"],
+    );
+    assert!(c.error("measure_template", json!({})).contains("give one of path, asset_id or link"));
+    let mut measured = c.call("measure_template", json!({"path": video}));
+    if measured.get("template").is_none() {
+        let id = measured["job_id"].clone();
+        measured = wait_job(&mut c, &measured, Duration::from_secs(60), |_| false)["result"].clone();
+        measured["job_id"] = id;
+    }
+    let template = &measured["template"];
+    let titles: Vec<&str> =
+        template["rules"].as_array().unwrap().iter().map(|r| r["title"].as_str().unwrap()).collect();
+    assert!(
+        titles.contains(&"Cuts") && titles.contains(&"Zoom") && titles.contains(&"Format and length"),
+        "{titles:?}"
+    );
+    assert_eq!(template["numbers"]["hardCuts"], 2, "{template}");
+    assert_eq!(template["numbers"]["cutaways"], 1, "{template}");
+    let unmeasured: Vec<&str> =
+        template["unmeasured"].as_array().unwrap().iter().map(|u| u["title"].as_str().unwrap()).collect();
+    assert!(unmeasured.contains(&"Pauses") && unmeasured.contains(&"Music under the voice"), "{unmeasured:?}");
+    let job = measured["job_id"].as_str().expect("an answer at once still names its job").to_owned();
+
+    assert!(c.error("use_template", json!({"job_id": job, "target": "project"})).contains("needs run_id"));
+    let run = c.call("begin_run", json!({"label": "template"}))["run_id"].clone();
+    let unknown =
+        c.error("use_template", json!({"job_id": job, "target": "project", "run_id": run, "leave_out": ["Spelling"]}));
+    assert!(unknown.contains("has no rule Spelling"), "{unknown}");
+    let used =
+        c.call("use_template", json!({"job_id": job, "target": "project", "run_id": run, "leave_out": ["Zoom"]}));
+    assert_eq!(used["template"]["name"], "template.mp4");
+    c.call("end_run", json!({"run_id": run, "action": "keep"}));
+    let state = c.call("get_state", json!({}));
+    let kept = state["template"]["text"].as_str().unwrap();
+    assert!(
+        kept.starts_with("# Template: template.mp4\n") && kept.contains("## Cuts") && !kept.contains("## Zoom"),
+        "{kept}"
+    );
+    assert!(state["template"]["note"].as_str().unwrap().contains("instead of the creator's style"));
+
+    let style = c.call("use_template", json!({"job_id": job, "target": "style"}));
+    assert_eq!(style["versions"][0]["label"], "AI: Learned from template.mp4");
+    let file = std::fs::read_to_string(c.dir.join("data/nuzky/EDIT.md")).unwrap();
+    assert!(file.contains("## Cuts") && file.contains("| Punch in | none |"), "{file}");
+    let rule = style["rules"].as_array().unwrap().iter().find(|r| r["title"] == "Zoom").unwrap();
+    assert_eq!((rule["state"].as_str(), rule["template"].as_str()), (Some("fromTemplate"), Some("template.mp4")));
+
+    let run = c.call("begin_run", json!({"label": "no template"}))["run_id"].clone();
+    c.call(
+        "apply_edits",
+        json!({"run_id": run, "request_id": "off", "edits": [{"type": "setTemplate", "template": null}]}),
+    );
+    c.call("end_run", json!({"run_id": run, "action": "keep"}));
+    assert!(c.call("get_state", json!({}))["template"].is_null());
+
+    // A phone stores a standing video lying down with a rotation; the template is upright, as the video plays.
+    let lying =
+        ffmpeg_media(&c, "lying.mp4", &["testsrc2=s=640x360:r=30:d=2"], &["-c:v", "libx264", "-preset", "ultrafast"]);
+    let standing = c.dir.join("standing.mov");
+    let rotated = Command::new("ffmpeg")
+        .args(["-hide_banner", "-loglevel", "error", "-y", "-display_rotation:v:0", "-90", "-i"])
+        .arg(&lying)
+        .args(["-c", "copy"])
+        .arg(&standing)
+        .status()
+        .unwrap();
+    assert!(rotated.success());
+    let mut upright = c.call("measure_template", json!({"path": standing}));
+    if upright.get("template").is_none() {
+        upright = wait_job(&mut c, &upright, Duration::from_secs(60), |_| false)["result"].clone();
+    }
+    assert_eq!((upright["template"]["width"].as_u64(), upright["template"]["height"].as_u64()), (Some(360), Some(640)));
+    let shape =
+        upright["template"]["rules"].as_array().unwrap().iter().find(|r| r["title"] == "Format and length").unwrap();
+    assert!(shape["summary"].as_str().unwrap().starts_with("9:16"), "{shape}");
+    c.finish();
+
+    let mut reader = Client::spawn(c.dir.clone(), false, Some(None));
+    let read = reader.call("measure_template", json!({"path": video}));
+    let job = read["job_id"].as_str().map(str::to_owned).unwrap_or_default();
+    assert!(reader.error("use_template", json!({"job_id": job, "target": "style"})).contains("READ_ONLY"));
+    reader.finish();
+}
+
+/// The Transcript slider's step starts from the style's pauses, an agent reads it with the transcript and moves it for
+/// every project, and a client that cannot write cannot move it.
+#[test]
+fn an_agent_reads_and_moves_the_transcript_slider() {
+    let style = "# Editing style\n\n## Settings\n\n| Setting | Value |\n|---|---|\n| edit_transcript shorten_pauses_us | 200000 |\n";
+    let mut c = Client::start(true, None, Some(Some(style)));
+    let read = c.call("get_transcript", json!({}))["cut_level"].clone();
+    assert_eq!(
+        read,
+        json!({"level": 5, "source": "style", "tightness": {"pauseUs": 200000, "sentencePauseUs": 200000, "beforeWordUs": 40000, "afterWordUs": 60000}})
+    );
+    let moved = c.call("set_cut_level", json!({"level": 1}))["cut_level"].clone();
+    assert_eq!((moved["level"].as_u64(), moved["source"].as_str()), (Some(1), Some("chosen")));
+    assert_eq!(c.call("get_transcript", json!({}))["cut_level"]["tightness"]["sentencePauseUs"], 1_200_000);
+    assert!(c.error("set_cut_level", json!({"level": 6})).contains("INVALID_CUT_LEVEL"));
+    assert_eq!(c.call("get_state", json!({}))["revision"], 0);
+    c.finish();
+    let mut reader = Client::start(false, None, Some(None));
+    assert!(reader.error("set_cut_level", json!({"level": 2})).contains("READ_ONLY"));
+    assert!(!reader.dir.join("data/nuzky/cut-level.json").exists());
+    reader.finish();
+}
+
 #[test]
 fn a_creator_style_reaches_the_agent_and_without_one_nothing_changes() {
     let guide = include_str!("../../../skills/nuzky-edit/SKILL.md");
@@ -1870,7 +2051,7 @@ fn a_creator_style_reaches_the_agent_and_without_one_nothing_changes() {
     let rules = plain.init["result"]["instructions"].as_str().unwrap().to_owned();
     assert!(rules.starts_with("# Edit with Nuzky\n") && rules.len() <= 4096 && !rules.contains("\n## "), "{rules}");
     assert!(rules.contains("`begin_run` once per request") && rules.contains("MODEL_DECLINED"), "{rules}");
-    assert!(rules.ends_with("read it with get_guide(topics), several in one call: cut, translate, capcut, footage, clips, cut-list, reframe, cover, reels, chapters, hooks, moment, zoom, titles, transitions, broll, shapes, layout, brand, music, beats, headless, voiceover, edits, plugins, style, ask, copy, sound, look, speed, fit-length, asides, speed-through-waits, cold-open, punch-in, choosing-transitions, clean-voice, music-under-speech, color-match, frame-screen, sponsor-segue, motion-graphics, visual-plan."), "{rules}");
+    assert!(rules.ends_with("read it with get_guide(topics), several in one call: cut, cut-steps, caption-looks, restore, translate, capcut, footage, clips, cut-list, reframe, cover, reels, chapters, hooks, moment, editors, zoom, titles, transitions, broll, shapes, layout, brand, music, beats, headless, voiceover, edits, plugins, style, template, ask, copy, sound, look, speed, fit-length, asides, speed-through-waits, cold-open, punch-in, choosing-transitions, clean-voice, music-under-speech, color-match, frame-screen, sponsor-segue, motion-graphics, visual-plan."), "{rules}");
     assert_eq!(plain.rpc("resources/list", json!({}))["result"]["resources"].as_array().unwrap().len(), 3);
     assert_eq!(plain.rpc("resources/read", json!({"uri":"nuzky://guide"}))["result"]["contents"][0]["text"], guide);
     assert!(
@@ -1910,7 +2091,11 @@ fn a_creator_style_reaches_the_agent_and_without_one_nothing_changes() {
         (
             "rough_cut",
             json!({}),
-            vec!["## Cut slips and pauses, then caption\n", "## Make it dynamic, when asked or the style zooms\n"],
+            vec![
+                "## Cut slips and pauses, then caption\n",
+                "## Cut step by step\n",
+                "## Make it dynamic, when asked or the style zooms\n",
+            ],
             "## Beat cuts",
         ),
         ("thumbnail", json!({}), vec!["## Pick a cover frame\n"], "## Cut slips and pauses"),
@@ -1942,7 +2127,9 @@ fn the_guide_is_read_by_topic_and_every_description_fits_a_client() {
     // A topic is its whole section of the guide and nothing else, as text and not as JSON.
     let (failed, cut) = read(json!({"topics":["cut"]}));
     assert!(!failed && cut == section("Cut slips and pauses, then caption"), "{cut}");
-    assert!(cut.contains("`edit_transcript(transcript_key, delete: [[from,to],...]") && !cut.contains("\\n"));
+    assert!(cut.contains("`rough_cut`") && !cut.contains("\\n"));
+    let (failed, steps) = read(json!({"topics":["cut-steps"]}));
+    assert!(!failed && steps.contains("`edit_transcript(transcript_key, delete: [[from,to],...]"), "{steps}");
     // Several come in one call, in the guide's order.
     let (_, two) = read(json!({"topics":["speed", "beats"]}));
     assert_eq!(two, format!("{}\n\n{}", section("Beat cuts"), section("Freeze, speed, slow motion and reverse")));
@@ -1951,6 +2138,14 @@ fn the_guide_is_read_by_topic_and_every_description_fits_a_client() {
     assert!(!failed && list.starts_with("# Edit with Nuzky\n") && list.contains("\n- beats: cutting to the beat\n"));
     let (failed, unknown) = read(json!({"topics":["cuts"]}));
     assert!(failed && unknown.starts_with("INVALID_ARGUMENTS: no topic \"cuts\"; the topics are cut, "), "{unknown}");
+    // An edit or a type in full: apply_edits' schema lists their fields without what they mean.
+    let (failed, full) = read(json!({"edits": ["trimClip", "TextStyle"]}));
+    assert!(
+        !failed && full.contains("type: \"trimClip\"") && full.contains("\nTextStyle = {") && full.contains("// "),
+        "{full}"
+    );
+    let (failed, unknown) = read(json!({"edits": ["trimclip"]}));
+    assert!(failed && unknown.contains("no edit or type \"trimclip\""), "{unknown}");
 
     let listed = c.rpc("tools/list", json!({}));
     let tools = listed["result"]["tools"].as_array().unwrap();
@@ -1974,6 +2169,46 @@ fn the_guide_is_read_by_topic_and_every_description_fits_a_client() {
         assert!(tool["inputSchema"].get("title").is_none() && tool["inputSchema"]["type"] == "object");
     }
     c.finish();
+}
+
+/// Every request of an agent sends its tools again, so their size decides most of what a message uses of the user's plan
+/// (docs/AI-ARCHITECTURE.md, What a request costs). scripts/token-usage.sh measures the tokens of a whole message; this
+/// keeps the characters from growing back unnoticed, and keeps every tool the panel's own turns hold back reachable.
+#[test]
+fn the_tools_every_request_carries_stay_small() {
+    let tools = nuzky_mcp::tool_list().unwrap();
+    let tools = tools.as_array().unwrap();
+    let size = |tool: &Value| {
+        ["name", "description", "inputSchema"].iter().map(|key| tool[*key].to_string().len()).sum::<usize>()
+    };
+    let all: usize = tools.iter().map(size).sum();
+    let first: usize = tools.iter().filter(|tool| tool["_meta"]["nuzky/always"] == true).map(size).sum();
+    let always: Vec<&str> = tools
+        .iter()
+        .filter(|tool| tool["_meta"]["nuzky/always"] == true)
+        .filter_map(|tool| tool["name"].as_str())
+        .collect();
+    for name in ["get_guide", "get_state", "begin_run", "end_run", "get_transcript", "job"] {
+        assert!(always.contains(&name), "{name} is not offered from the start: {always:?}");
+    }
+    assert!(all <= 150_000, "every tool: {all} characters");
+    assert!(first <= 36_000, "the tools offered from the start: {first} characters");
+    let guide = include_str!("../../../skills/nuzky-edit/SKILL.md");
+    let cut = &guide[guide.find("\n## Cut slips").unwrap()..];
+    let cut = &cut[..cut[1..].find("\n## ").unwrap()];
+    assert!(cut.len() <= 6_500, "the cut topic: {} characters", cut.len());
+    let topics = guide.split_once("\n## ").unwrap().1.to_owned()
+        + &std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../skills/nuzky-edit"))
+            .unwrap()
+            .map(|file| file.unwrap().path())
+            .filter(|path| path.file_name().unwrap() != "SKILL.md" && path.extension().is_some_and(|x| x == "md"))
+            .map(|path| std::fs::read_to_string(path).unwrap())
+            .collect::<String>();
+    let words: std::collections::HashSet<&str> =
+        topics.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).collect();
+    for tool in tools.iter().filter(|tool| tool["_meta"]["nuzky/always"] != true) {
+        assert!(words.contains(tool["name"].as_str().unwrap()), "no topic names {}", tool["name"]);
+    }
 }
 
 #[test]
@@ -2030,6 +2265,90 @@ fn retakes_answer_at_once_even_for_read_only_clients() {
     let mut writer = Client::start(true, None, Some(None));
     assert!(writer.error("analyze", json!({"kind":"silences"})).contains("asset_id is required"));
     writer.finish();
+}
+
+/// rough_cut does the cut topic's steps 5 to 9 in one call: it cuts what the agent decided, a filler and an "eee",
+/// captions what is left and keeps it all as one version, then hands over the export's job.
+#[test]
+fn a_rough_cut_cuts_captions_and_exports_in_one_call_and_one_undo_step() {
+    use nuzky_session::transcripts::{Record, TranscriptStore, VERSION};
+    let mut c = Client::start(true, None, Some(None));
+    let mut samples = vec![0i16; 3 * 48_000];
+    let mut sound = |from_us: i64, to_us: i64, hz: f64| {
+        let first = (from_us * 48 / 1000) as usize;
+        for (i, sample) in samples[first..(to_us * 48 / 1000) as usize].iter_mut().enumerate() {
+            *sample = (0.4 * (i as f64 * hz / 48_000.0 * std::f64::consts::TAU).sin() * 32_767.0) as i16;
+        }
+    };
+    let said = [
+        (" Kamera", 300_000, 700_000),
+        (" ehm", 800_000, 1_000_000),
+        (" stojí", 1_100_000, 1_500_000),
+        (" pevně.", 2_100_000, 2_500_000),
+    ];
+    for (_, from, to) in said {
+        sound(from, to, 440.0);
+    }
+    sound(1_650_000, 1_950_000, 220.0);
+    let words: Vec<Value> = said
+        .iter()
+        .map(|(text, from, to)| json!({"start_us":from,"end_us":to,"text":text,"probability":0.9}))
+        .collect();
+    let wav = c.dir.join("speech.wav");
+    std::fs::write(&wav, wav_bytes(&samples)).unwrap();
+    let video = c.dir.join("talk.mp4");
+    let status = Command::new("ffmpeg")
+        .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=640x360:r=30:d=3", "-i"])
+        .arg(&wav)
+        .args(["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest"])
+        .arg(&video)
+        .status()
+        .expect("ffmpeg makes the test video");
+    assert!(status.success());
+    let run = c.call("begin_run", json!({"label":"place"}))["run_id"].clone();
+    let asset_id = c.call("import_media", json!({"run_id":run,"paths":[video]}))["asset_ids"][0].clone();
+    c.call("apply_edits", json!({"run_id":run,"request_id":"place","edits":[{"type":"addClip","assetId":asset_id}]}));
+    let asset: nuzky_engine::model::Asset =
+        serde_json::from_value(c.call("get_state", json!({}))["assets"][0].clone()).unwrap();
+    let store = TranscriptStore::at(c.dir.join("data/nuzky/transcripts")).unwrap();
+    let record = Record {
+        version: VERSION,
+        fingerprint: store.fingerprint(&asset).unwrap(),
+        duration_us: asset.duration_us,
+        model: "fixture".into(),
+        language: "cs".into(),
+        words: serde_json::from_value(json!(words)).unwrap(),
+        segments: vec![],
+        alignment: None,
+    };
+    store.put(&asset, &record).unwrap();
+    let key = c.call("get_transcript", json!({}))["transcript_key"].clone();
+    let busy = c.error("rough_cut", json!({"transcript_key":key}));
+    assert!(busy.contains("RUN_ACTIVE"), "{busy}");
+    c.call("end_run", json!({"run_id":run,"action":"keep"}));
+    let versions = c.call("list_history", json!({}))["versions"].as_array().unwrap().len();
+
+    let cut = c.call(
+        "rough_cut",
+        json!({"transcript_key":key,"delete":[[1,1]],"delete_hesitations":[2],"project_name":"Kamera",
+               "path":"cut.mp4","preset":"reels"}),
+    );
+    let (before, after) =
+        (cut["cut"]["duration_us"]["before"].as_i64().unwrap(), cut["cut"]["duration_us"]["after"].as_i64().unwrap());
+    assert!(after < before - 400_000, "{cut}");
+    assert!(cut["cuts"].as_array().unwrap().iter().all(|c| c["split_words"] == json!([])), "{cut}");
+    let state = c.call("get_state", json!({}));
+    assert!(state["open_run"].is_null(), "{state}");
+    let texts = c.call("get_transcript", json!({}))["sentences"][0]["text"].clone();
+    assert_eq!(texts, "Kamera stojí pevně.", "{cut}");
+    assert!(state["tracks"].as_array().unwrap().iter().any(|t| t["name"] == "Captions"), "{state}");
+    let history = c.call("list_history", json!({}));
+    assert_eq!(history["versions"].as_array().unwrap().len(), versions + 1, "{history}");
+    assert_eq!(history["versions"][0]["label"], "Rough cut", "{history}");
+    let export = wait_job(&mut c, &cut["export"], Duration::from_secs(120), |_| false);
+    assert_eq!(export["status"], "done", "{export}");
+    assert!(c.dir.join("cut.mp4").is_file());
+    c.finish();
 }
 
 /// An "eee" recognition did not write lies between two words; analyze fillers names it by the
@@ -4604,6 +4923,8 @@ fn transcript_sentences_and_pages_preserve_long_talk_over_stdio() {
     assert_eq!(
         first.as_object().unwrap().keys().map(String::as_str).collect::<Vec<_>>(),
         [
+            "cut_level",
+            "cuts",
             "names",
             "next_cursor",
             "pauses",
@@ -4611,6 +4932,7 @@ fn transcript_sentences_and_pages_preserve_long_talk_over_stdio() {
             "sentences",
             "session_epoch",
             "transcript_key",
+            "unavailable",
             "untranscribed",
             "words"
         ]
@@ -6641,4 +6963,97 @@ fn an_agent_reads_a_project_a_newer_nuzky_saved_and_never_saves_it() {
     let said = String::from_utf8_lossy(&frame.stderr);
     assert!(said.contains("was saved by Nuzky 9.0.0 with what this Nuzky"), "{said}");
     assert_eq!(std::fs::read(&project).unwrap(), bytes);
+}
+
+/// An agent sees the takes of a sentence said twice, the cut one too, and keeps another with choose_take: first the
+/// take cut short, cutting the whole one, then the whole one again, which comes back while the short one goes.
+#[test]
+fn choose_take_keeps_another_take_over_stdio() {
+    use nuzky_session::transcripts::{Record, TranscriptStore, VERSION};
+    let mut c = Client::start(true, None, Some(None));
+    let video = c.dir.join("talk.mp4");
+    let status = Command::new("ffmpeg")
+        .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=360x640:r=30:d=10"])
+        .args(["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-t", "10"])
+        .args(["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest"])
+        .arg(&video)
+        .status()
+        .expect("ffmpeg makes the test video");
+    assert!(status.success());
+    let run = c.call("begin_run", json!({"label":"place"}))["run_id"].clone();
+    let asset_id = c.call("import_media", json!({"run_id":run,"paths":[video]}))["asset_ids"][0].clone();
+    c.call("apply_edits", json!({"run_id":run,"request_id":"place","edits":[{"type":"addClip","assetId":asset_id}]}));
+    c.call("end_run", json!({"run_id":run,"action":"keep"}));
+    let asset: nuzky_engine::model::Asset =
+        serde_json::from_value(c.call("get_state", json!({}))["assets"][0].clone()).unwrap();
+    let mut words = Vec::new();
+    let mut t = 500_000;
+    for sentence in ["Kamera musí stát.", "Kamera musí stát pevně na stativu.", "Celé to zabere deset minut."] {
+        for text in sentence.split(' ') {
+            words.push(json!({"start_us":t,"end_us":t + 300_000,"text":format!(" {text}"),"probability":0.9}));
+            t += 400_000;
+        }
+        t += 800_000;
+    }
+    let store = TranscriptStore::at(c.dir.join("data/nuzky/transcripts")).unwrap();
+    store
+        .put(
+            &asset,
+            &Record {
+                version: VERSION,
+                fingerprint: store.fingerprint(&asset).unwrap(),
+                duration_us: asset.duration_us,
+                model: "fixture".into(),
+                language: "cs".into(),
+                words: serde_json::from_value(json!(words)).unwrap(),
+                segments: vec![],
+                alignment: None,
+            },
+        )
+        .unwrap();
+    let said = |c: &mut Client| {
+        let transcript = c.call("get_transcript", json!({}));
+        let words: Vec<String> = transcript["words"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|w| w["text"].as_str().unwrap().trim().to_owned())
+            .collect();
+        words.join(" ")
+    };
+
+    let retakes = c.call("analyze", json!({"kind":"retakes"}));
+    let group = &retakes["takes"][0];
+    assert_eq!(
+        (&group["best"], &group["why"], &group["kept"]),
+        (&json!(1), &json!("only whole take"), &Value::Null),
+        "{retakes}"
+    );
+    assert_eq!(group["takes"][0]["words"], json!([[0, 2]]), "{retakes}");
+    assert_eq!(group["takes"][0]["complete"], false);
+    assert_eq!(retakes["groups"][0]["why"], "only whole take");
+
+    let run = c.call("begin_run", json!({"label":"keep the short take"}))["run_id"].clone();
+    let stale = retakes["takes_key"].clone();
+    let short = c.call("choose_take", json!({"run_id":run,"takes_key":retakes["takes_key"],"group":0,"take":0}));
+    assert_eq!(short["restored_us"], 0, "{short}");
+    assert!(short["removed_us"].as_i64().unwrap() > 0, "{short}");
+    assert_eq!(said(&mut c), "Kamera musí stát. Celé to zabere deset minut.");
+    let again = c.error("choose_take", json!({"run_id":run,"takes_key":stale,"group":0,"take":1}));
+    assert!(again.contains("INVALID_TAKE"), "the takes changed, so the old key is refused: {again}");
+    let retakes = c.call("analyze", json!({"kind":"retakes"}));
+    assert_eq!(retakes["transcript_key"], short["transcript_key"]);
+    let group = &retakes["takes"][0];
+    assert_eq!(group["kept"], 0, "{retakes}");
+    assert_eq!((&group["takes"][1]["words"], group["takes"][1]["cut_ids"].as_array().unwrap().len()), (&json!([]), 1));
+
+    let whole = c.call("choose_take", json!({"run_id":run,"takes_key":retakes["takes_key"],"group":0,"take":1}));
+    assert!(whole["restored_us"].as_i64().unwrap() > 0, "{whole}");
+    assert_eq!(said(&mut c), "Kamera musí stát pevně na stativu. Celé to zabere deset minut.");
+    let retakes = c.call("analyze", json!({"kind":"retakes"}));
+    assert_eq!(retakes["takes"][0]["kept"], 1, "{retakes}");
+    let kept = c.error("choose_take", json!({"run_id":run,"takes_key":retakes["takes_key"],"group":0,"take":1}));
+    assert!(kept.contains("TAKE_KEPT"), "{kept}");
+    c.call("end_run", json!({"run_id":run,"action":"keep"}));
+    c.finish();
 }

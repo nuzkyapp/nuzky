@@ -69,7 +69,7 @@ def merged(clips):
 
 def remove_pauses(r):
     """How long each pause is that Remove pauses would shorten now, asked of the app as the Transcript tab asks it."""
-    found = r.s.call('window.__nuzky.api.transcriptView(500000).then((v) => JSON.stringify(v.pauses.map((p) => p.gapUs)))')
+    found = r.s.call('window.__nuzky.api.transcriptView(3).then((v) => JSON.stringify(v.pauses.map((p) => p.gapUs)))')
     return found['value'] if found['ok'] else found
 
 

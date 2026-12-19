@@ -7,10 +7,10 @@ use serde::{Deserialize, Serialize};
 use crate::layout::{DEFAULT_BACKGROUND_BLUR, Layout};
 use crate::model::{
     Adjust, Animation, Asset, AssetKind, Background, CAPTIONS_TRACK, Canvas, CaptionWord, Chapter, Clip, ClipContent,
-    Crop, Cue, Ease, Effect, GraphicValue, Keyframe, Keywords, LetterCase, LogProfile, Lut, MAX_CANVAS_SIDE,
-    MAX_CLIP_EFFECTS, MAX_FPS, MAX_SCRIPT_CHARS, Mono, Project, ReelCandidate, Shape, ShapeKind, ShapeStyle,
-    SpeedPoint, TextAlign, TextShadow, TextStyle, Thumbnail, ThumbnailFormat, Track, TrackKind, Transform, Transition,
-    WordCorrection, word_ranges,
+    Crop, Cue, CutKind, Ease, Effect, GraphicValue, Keyframe, Keywords, LetterCase, LogProfile, Lut, MAX_CANVAS_SIDE,
+    MAX_CLIP_EFFECTS, MAX_FPS, MAX_SCRIPT_CHARS, Mono, Project, ProjectTemplate, ReelCandidate, Shape, ShapeKind,
+    ShapeStyle, SpeedPoint, TextAlign, TextShadow, TextStyle, Thumbnail, ThumbnailFormat, Track, TrackKind, Transform,
+    Transition, WordCorrection, word_ranges,
 };
 
 pub const MAIN_TRACK: &str = "main";
@@ -581,12 +581,44 @@ pub enum EditCmd {
         #[serde(default)]
         keep_track_ids: Option<Vec<String>>,
     },
+    /// A cut made from the transcript: cuts the ranges as `RippleDeleteRanges` does and keeps what each took out with
+    /// its kind in `speechCuts`, so the transcript shows it struck through and `restoreSpeechCuts` brings it back.
+    /// The Transcript panel and edit_transcript make it.
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    CutSpeech {
+        cuts: Vec<SpeechCutRange>,
+        keep_track_ids: Vec<String>,
+    },
+    /// Brings back cuts made from the transcript, by the ids get_transcript lists in `cuts`, as one step: each opens its
+    /// time again on the tracks it cut, puts back what it took and joins it to what was left beside it, so captions and
+    /// clips read as before the cut. A cut whose surroundings were cut away or moved cannot come back and is refused.
+    RestoreSpeechCuts {
+        ids: Vec<String>,
+    },
+    /// Plays the timeline ranges `speed` times faster, more than 1 and up to 10, on every track except
+    /// `keep_track_ids` (by default the tracks kept in place), as a pause sped up instead of cut: video and sound are
+    /// split at the range edges and play faster there, the sound keeping its pitch, while text, pictures, keyframes and
+    /// graphics over a range get shorter by as much; what follows moves earlier by the time saved, so video, overlays,
+    /// audio and captions stay in sync. No clip plays faster than 10x, so a range over a clip already fast is sped up
+    /// less, and a range never gets shorter than a frame. Ranges must not overlap.
+    #[cfg_attr(feature = "ts", ts(optional_fields = nullable))]
+    SpeedUpRanges {
+        ranges: Vec<TimeRange>,
+        speed: f32,
+        #[serde(default)]
+        keep_track_ids: Option<Vec<String>>,
+    },
     RenameProject {
         name: String,
     },
     /// Replaces the voiceover script, the text the creator reads while recording a voiceover; empty removes it.
     SetScript {
         text: String,
+    },
+    /// Cuts this project like another finished video, or no longer with none: the rules an agent follows here
+    /// instead of the creator's style.
+    SetTemplate {
+        template: Option<ProjectTemplate>,
     },
     /// Sets how recognised words read, each found by its media file, its start in the file and
     /// its recognised text. Setting a word back to its recognised text removes the correction.
@@ -739,6 +771,8 @@ pub struct TransformPatch {
 }
 
 /// Tells a field given as null (`Some(None)`) from one left out (`None`).
+mod speech_cuts;
+
 mod present {
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
@@ -861,6 +895,16 @@ pub struct TimeRange {
     pub end_us: i64,
 }
 
+/// A timeline range a transcript cut takes out, and why.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SpeechCutRange {
+    pub start_us: i64,
+    pub end_us: i64,
+    pub kind: CutKind,
+}
+
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -883,6 +927,27 @@ pub struct EditOutcome {
     /// Clips the edit left alone on purpose, such as clips with keyframes inside a zoom range.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub skipped: Vec<String>,
+}
+
+/// A template within what a project keeps: a name, up to 16 summaries of a line each and its text within the limit.
+pub fn check_template(template: &ProjectTemplate) -> Result<()> {
+    use crate::model::{MAX_TEMPLATE_CHARS, MAX_TEMPLATE_NAME_CHARS, MAX_TEMPLATE_SUMMARIES};
+    let name = template.name.chars().count();
+    ensure!(
+        name > 0 && name <= MAX_TEMPLATE_NAME_CHARS && !template.name.contains(['\n', '\r']),
+        "The template's name needs 1 to {MAX_TEMPLATE_NAME_CHARS} characters on one line"
+    );
+    ensure!(
+        template.summaries.len() <= MAX_TEMPLATE_SUMMARIES
+            && template.summaries.iter().all(|s| s.chars().count() <= 200 && !s.contains('\n')),
+        "A template keeps up to {MAX_TEMPLATE_SUMMARIES} summaries of a line each"
+    );
+    let chars = template.text.chars().count();
+    ensure!(
+        !template.text.trim().is_empty() && chars <= MAX_TEMPLATE_CHARS,
+        "The template has {chars} characters; it needs some and at most {MAX_TEMPLATE_CHARS}"
+    );
+    Ok(())
 }
 
 pub fn new_id() -> String {
@@ -1293,39 +1358,44 @@ impl Project {
             if delta < 0 {
                 self.ripple_delete_track(ti, TimeRange { start_us: at, end_us: at - delta }, min);
             } else {
-                let across = self.tracks[ti].clips.iter().position(|c| c.start_us < at && at < c.end_us());
-                for c in self.tracks[ti].clips.iter_mut().filter(|c| c.start_us >= at) {
-                    c.start_us += delta;
+                self.open_track(ti, at, delta);
+            }
+        }
+    }
+
+    /// Opens `delta` of time at `at` on one track: later clips move along, and a clip across the edge opens there too:
+    /// video, sound and a caption split, the caption between its words; other text and images grow rather than
+    /// showing twice.
+    fn open_track(&mut self, ti: usize, at: i64, delta: i64) {
+        let across = self.tracks[ti].clips.iter().position(|c| c.start_us < at && at < c.end_us());
+        for c in self.tracks[ti].clips.iter_mut().filter(|c| c.start_us >= at) {
+            c.start_us += delta;
+        }
+        let Some(ci) = across else { return };
+        let still = self.source_limit(&self.tracks[ti].clips[ci]).is_none();
+        let clip = &mut self.tracks[ti].clips[ci];
+        match heard_sides(clip, at - clip.start_us, at - clip.start_us) {
+            Some((before, _)) if before.is_empty() => clip.start_us += delta,
+            Some((_, after)) if after.is_empty() => {}
+            None if still => {
+                let offset = at - clip.start_us;
+                for k in clip.keyframes.iter_mut().filter(|k| k.t_us >= offset) {
+                    k.t_us += delta;
                 }
-                // A clip across the edge opens there too: video, sound and a caption split, the caption between
-                // its words; other text and images grow rather than showing twice.
-                let Some(ci) = across else { continue };
-                let still = self.source_limit(&self.tracks[ti].clips[ci]).is_none();
-                let clip = &mut self.tracks[ti].clips[ci];
-                match heard_sides(clip, at - clip.start_us, at - clip.start_us) {
-                    Some((before, _)) if before.is_empty() => clip.start_us += delta,
-                    Some((_, after)) if after.is_empty() => {}
-                    None if still => {
-                        let offset = at - clip.start_us;
-                        for k in clip.keyframes.iter_mut().filter(|k| k.t_us >= offset) {
-                            k.t_us += delta;
-                        }
-                        clip.duration_us += delta;
-                        if let ClipContent::Graphic { scene, cues, scene_us, offset_us, .. } = &mut clip.content {
-                            crate::graphics::shift_scene(scene, cues, *offset_us + offset, delta);
-                            *scene_us += delta;
-                        }
-                    }
-                    sides => {
-                        if let Some((_, after)) = &sides {
-                            set_words(clip, after.clone());
-                        }
-                        let second = self.split_clip(ti, ci, at);
-                        self.tracks[ti].clips[second].start_us += delta;
-                        if let Some((before, _)) = sides {
-                            set_words(&mut self.tracks[ti].clips[ci], before);
-                        }
-                    }
+                clip.duration_us += delta;
+                if let ClipContent::Graphic { scene, cues, scene_us, offset_us, .. } = &mut clip.content {
+                    crate::graphics::shift_scene(scene, cues, *offset_us + offset, delta);
+                    *scene_us += delta;
+                }
+            }
+            sides => {
+                if let Some((_, after)) = &sides {
+                    set_words(clip, after.clone());
+                }
+                let second = self.split_clip(ti, ci, at);
+                self.tracks[ti].clips[second].start_us += delta;
+                if let Some((before, _)) = sides {
+                    set_words(&mut self.tracks[ti].clips[ci], before);
                 }
             }
         }
@@ -1562,9 +1632,16 @@ impl Project {
             | EditCmd::SetCanvas { .. }
             | EditCmd::RenameProject { .. }
             | EditCmd::SetScript { .. }
+            | EditCmd::SetTemplate { .. }
             | EditCmd::LinkTracks { .. } => self.apply_tracks(cmd)?,
-            EditCmd::AddCaptions { .. } | EditCmd::ReplaceCaptions { .. } | EditCmd::RippleDeleteRanges { .. } => {
-                self.apply_captions(cmd, &mut out)?
+            EditCmd::AddCaptions { .. }
+            | EditCmd::ReplaceCaptions { .. }
+            | EditCmd::RippleDeleteRanges { .. }
+            | EditCmd::CutSpeech { .. } => self.apply_captions(cmd, &mut out)?,
+            EditCmd::RestoreSpeechCuts { ids } => self.restore_speech_cuts(&ids, &mut out)?,
+            EditCmd::SpeedUpRanges { ranges, speed, keep_track_ids } => {
+                let kept = self.kept_tracks(keep_track_ids.as_deref())?;
+                self.speed_up_ranges(ranges, speed, &kept)?
             }
             EditCmd::PasteClips { clips, at_us } => self.paste_clips(clips, at_us, &mut out)?,
             EditCmd::SplitScreen { clip_ids, layout } => self.split_screen(&clip_ids, layout)?,
@@ -1665,10 +1742,12 @@ impl Project {
         );
         if file.kind != AssetKind::Image {
             let frame = self.frame_duration_us().ceil();
+            let kept = self.speech_cuts.iter().flat_map(|c| &c.tracks).flat_map(|t| &t.track.clips);
             let needed = self
                 .tracks
                 .iter()
                 .flat_map(|t| &t.clips)
+                .chain(kept)
                 .filter_map(|c| match &c.content {
                     ClipContent::Media { asset_id, source_in_us, speed, .. } if *asset_id == file.id => {
                         Some(if c.is_freeze() {
@@ -1736,6 +1815,20 @@ impl Project {
                     }
                     t.overlays.retain(|o| o.asset_id != asset_id);
                 }
+                // A cut that would bring the media back, or is found by it, cannot come back without it.
+                self.speech_cuts.retain(|cut| {
+                    let uses = |a: &String| *a == asset_id;
+                    !cut.before.iter().chain(&cut.after).any(|e| uses(&e.asset_id))
+                        && !cut.tracks.iter().flat_map(|t| &t.track.clips).any(|c| match &c.content {
+                            ClipContent::Media { asset_id: a, background, .. } => {
+                                uses(a) || matches!(background, Background::Image { asset_id: a } if uses(a))
+                            }
+                            ClipContent::Graphic { scene, .. } => {
+                                crate::graphics::scene::images(scene).contains(&asset_id)
+                            }
+                            _ => false,
+                        })
+                });
             }
             EditCmd::AddClip { asset_id, start_us, track_id } => {
                 let asset = self.asset(&asset_id).ok_or_else(|| anyhow!("Unknown media"))?.clone();
@@ -2736,7 +2829,9 @@ impl Project {
                 let k = self.canvas.unit() / before;
                 if k != 1.0 {
                     let canvas = self.canvas.clone();
-                    for clip in self.tracks.iter_mut().flat_map(|t| &mut t.clips) {
+                    // What transcript cuts keep comes back at the new size too.
+                    let kept = self.speech_cuts.iter_mut().flat_map(|c| &mut c.tracks).flat_map(|t| &mut t.track.clips);
+                    for clip in self.tracks.iter_mut().flat_map(|t| &mut t.clips).chain(kept) {
                         match &mut clip.content {
                             ClipContent::Text { style, .. } => style.scale_pixels(k),
                             ClipContent::Shape { kind, style, .. } => {
@@ -2767,6 +2862,12 @@ impl Project {
                     "The script has {chars} characters; keep it to {MAX_SCRIPT_CHARS} at most, about an hour of speech"
                 );
                 self.script = if text.trim().is_empty() { String::new() } else { text };
+            }
+            EditCmd::SetTemplate { template } => {
+                if let Some(template) = &template {
+                    check_template(template)?;
+                }
+                self.template = template;
             }
             EditCmd::LinkTracks { linked } => self.unlinked = !linked,
             _ => unreachable!("command dispatched to the wrong edit group"),
@@ -2815,43 +2916,8 @@ impl Project {
                 self.tracks[ti].clips = clips;
             }
             EditCmd::RippleDeleteRanges { ranges, keep_track_ids } => {
-                // A mistyped id would silently cut the track the caller meant to keep.
-                if let Some(unknown) = keep_track_ids.iter().flatten().find(|id| self.track_index(id).is_none()) {
-                    bail!("Unknown track in keepTrackIds: {unknown}");
-                }
-                let kept: Vec<bool> = match &keep_track_ids {
-                    Some(ids) => self.tracks.iter().map(|t| ids.contains(&t.id)).collect(),
-                    // Only audio keeps its place, also in projects written before that was checked.
-                    None => self.tracks.iter().map(stays_in_place).collect(),
-                };
-                let mut ranges = merge_ranges(ranges);
-                if let Some(main) = self.track_index(MAIN_TRACK).filter(|&ti| !kept[ti]) {
-                    let mut slivers = Vec::new();
-                    for clip in &self.tracks[main].clips {
-                        let mut start = clip.start_us;
-                        for range in &ranges {
-                            let end = range.start_us.min(clip.end_us());
-                            if start < end && end - start < min {
-                                slivers.push(TimeRange { start_us: start, end_us: end });
-                            }
-                            start = start.max(range.end_us);
-                            if start >= clip.end_us() {
-                                break;
-                            }
-                        }
-                        if start < clip.end_us() && clip.end_us() - start < min {
-                            slivers.push(TimeRange { start_us: start, end_us: clip.end_us() });
-                        }
-                    }
-                    // Packing also removes these fragments; every moving track must lose that time.
-                    ranges.extend(slivers);
-                    ranges = merge_ranges(ranges);
-                    // A thumbnail's frame moves with the picture, so it keeps showing the same moment.
-                    for thumbnail in &mut self.thumbnails {
-                        let t = thumbnail.time_us;
-                        thumbnail.time_us -= ranges.iter().map(|r| (t.min(r.end_us) - r.start_us).max(0)).sum::<i64>();
-                    }
-                }
+                let kept = self.kept_tracks(keep_track_ids.as_deref())?;
+                let ranges = self.ripple_ranges(ranges, &kept, min);
                 // Later ranges first, so earlier coordinates stay valid while cutting.
                 for range in ranges.into_iter().rev() {
                     for ti in (0..self.tracks.len()).filter(|&ti| !kept[ti]) {
@@ -2859,9 +2925,60 @@ impl Project {
                     }
                 }
             }
+            EditCmd::CutSpeech { cuts, keep_track_ids } => {
+                let kept = self.kept_tracks(Some(&keep_track_ids))?;
+                self.cut_speech(cuts, &kept, min)?;
+            }
             _ => unreachable!("command dispatched to the wrong edit group"),
         }
         Ok(())
+    }
+
+    /// Which tracks a ripple cut leaves alone: `ids`, or by default the tracks kept in place.
+    fn kept_tracks(&self, ids: Option<&[String]>) -> Result<Vec<bool>> {
+        // A mistyped id would silently cut the track the caller meant to keep.
+        if let Some(unknown) = ids.into_iter().flatten().find(|id| self.track_index(id).is_none()) {
+            bail!("Unknown track in keepTrackIds: {unknown}");
+        }
+        Ok(match ids {
+            Some(ids) => self.tracks.iter().map(|t| ids.contains(&t.id)).collect(),
+            // Only audio keeps its place, also in projects written before that was checked.
+            None => self.tracks.iter().map(stays_in_place).collect(),
+        })
+    }
+
+    /// The ranges a ripple cut takes out, merged, with the slivers of main-track clips it would leave, which packing
+    /// removes too; moves thumbnails with the picture.
+    fn ripple_ranges(&mut self, ranges: Vec<TimeRange>, kept: &[bool], min: i64) -> Vec<TimeRange> {
+        let mut ranges = merge_ranges(ranges);
+        if let Some(main) = self.track_index(MAIN_TRACK).filter(|&ti| !kept[ti]) {
+            let mut slivers = Vec::new();
+            for clip in &self.tracks[main].clips {
+                let mut start = clip.start_us;
+                for range in &ranges {
+                    let end = range.start_us.min(clip.end_us());
+                    if start < end && end - start < min {
+                        slivers.push(TimeRange { start_us: start, end_us: end });
+                    }
+                    start = start.max(range.end_us);
+                    if start >= clip.end_us() {
+                        break;
+                    }
+                }
+                if start < clip.end_us() && clip.end_us() - start < min {
+                    slivers.push(TimeRange { start_us: start, end_us: clip.end_us() });
+                }
+            }
+            // Packing also removes these fragments; every moving track must lose that time.
+            ranges.extend(slivers);
+            ranges = merge_ranges(ranges);
+            // A thumbnail's frame moves with the picture, so it keeps showing the same moment.
+            for thumbnail in &mut self.thumbnails {
+                let t = thumbnail.time_us;
+                thumbnail.time_us -= ranges.iter().map(|r| (t.min(r.end_us) - r.start_us).max(0)).sum::<i64>();
+            }
+        }
+        ranges
     }
 
     fn correct_words(&mut self, corrections: Vec<WordCorrection>) -> Result<()> {
@@ -2961,6 +3078,130 @@ impl Project {
             }
         }
         Ok(())
+    }
+
+    /// Plays each range `speed` times faster on the tracks not `kept` (`EditCmd::SpeedUpRanges`).
+    fn speed_up_ranges(&mut self, mut ranges: Vec<TimeRange>, speed: f32, kept: &[bool]) -> Result<()> {
+        ensure!(!ranges.is_empty(), "Give at least one range to speed up");
+        ensure!(
+            speed.is_finite() && speed > 1.0 && speed <= MAX_SPEED,
+            "Speed up to more than 1x and at most {MAX_SPEED}x"
+        );
+        for r in &ranges {
+            ensure!(
+                r.start_us >= 0 && r.end_us > r.start_us,
+                "A range must start at 0 or later and end after it starts"
+            );
+        }
+        ranges.sort_by_key(|r| r.start_us);
+        ensure!(
+            ranges.windows(2).all(|pair| pair[0].end_us <= pair[1].start_us),
+            "Ranges to speed up must not overlap"
+        );
+        let min = min_duration(self);
+        // Later ranges first, so earlier coordinates stay valid.
+        for range in ranges.into_iter().rev() {
+            self.speed_up_range(range, f64::from(speed), kept, min);
+        }
+        Ok(())
+    }
+
+    fn speed_up_range(&mut self, range: TimeRange, speed: f64, kept: &[bool], min: i64) {
+        let (a, b) = (range.start_us, range.end_us);
+        let tracks: Vec<usize> = (0..self.tracks.len()).filter(|&ti| !kept[ti]).collect();
+        let fastest = tracks
+            .iter()
+            .flat_map(|&ti| &self.tracks[ti].clips)
+            .filter(|c| c.start_us < b && a < c.end_us() && self.source_limit(c).is_some())
+            .filter_map(|c| match &c.content {
+                ClipContent::Media { speed, ramp, .. } => Some(ramp.iter().map(|p| p.speed).fold(*speed, f32::max)),
+                _ => None,
+            })
+            .fold(1.0_f32, f32::max);
+        let speed = speed.min(f64::from(MAX_SPEED / fastest));
+        let length = b - a;
+        // A range keeps at least a frame, playing only as fast as fills it, so it never plays more of a file than it had.
+        let sped = (length as f64 / speed).round() as i64;
+        let (sped, speed) = if sped < min { (min, length as f64 / min as f64) } else { (sped, speed) };
+        if sped >= length {
+            return;
+        }
+        for &ti in &tracks {
+            for at in [b, a] {
+                let crosses = |p: &Project, c: &Clip| c.start_us < at && at < c.end_us() && p.source_limit(c).is_some();
+                if let Some(ci) = self.tracks[ti].clips.iter().position(|c| crosses(self, c)) {
+                    self.split_keeping_cuts(ti, ci, at);
+                }
+            }
+        }
+        let saved = length - sped;
+        let at = |t: i64| match t {
+            _ if t <= a => t,
+            _ if t >= b => t - saved,
+            _ => a + ((t - a) as f64 * sped as f64 / length as f64).round() as i64,
+        };
+        for thumbnail in &mut self.thumbnails {
+            thumbnail.time_us = at(thumbnail.time_us);
+        }
+        for &ti in &tracks {
+            for ci in 0..self.tracks[ti].clips.len() {
+                let timed = self.source_limit(&self.tracks[ti].clips[ci]).is_some();
+                let clip = &mut self.tracks[ti].clips[ci];
+                if clip.end_us() <= a {
+                    continue;
+                }
+                if clip.start_us >= b {
+                    clip.start_us -= saved;
+                    continue;
+                }
+                let (was_at, was_length) = (clip.start_us, clip.duration_us);
+                let from = at(was_at);
+                let duration = (at(clip.end_us()) - from).max(1);
+                for k in &mut clip.keyframes {
+                    k.t_us = at(was_at + k.t_us) - from;
+                }
+                clip.keyframes.dedup_by_key(|k| k.t_us);
+                match &mut clip.content {
+                    ClipContent::Text { words, .. } => {
+                        for w in words {
+                            (w.start_us, w.end_us) = (at(was_at + w.start_us) - from, at(was_at + w.end_us) - from);
+                        }
+                    }
+                    // Split at the range edges, a timed clip here lies inside the range and keeps its part of the file
+                    // to within the microseconds its length rounds to.
+                    ClipContent::Media { speed: sp, ramp: rp, keep_pitch: kp, .. } if timed => {
+                        if *sp == 1.0 && rp.is_empty() {
+                            *kp = true;
+                        }
+                        if rp.is_empty() {
+                            *sp = ((*sp as f64 * speed) as f32).min(MAX_SPEED);
+                        } else {
+                            let (scaled, mean) = crate::retime::scaled_ramp(rp, speed as f32);
+                            (*rp, *sp) = (scaled, mean);
+                        }
+                    }
+                    // Over the whole range, the scene loses the time saved as a cut would take it at the range's end,
+                    // so what it shows after the range stays over its picture.
+                    ClipContent::Graphic { scene, cues, scene_us, offset_us, .. }
+                        if was_at <= a && b <= was_at + was_length =>
+                    {
+                        crate::graphics::shift_scene(scene, cues, *offset_us + b - saved - was_at, -saved);
+                        *scene_us -= saved;
+                    }
+                    ClipContent::Graphic { scene_us, offset_us, .. } => {
+                        crate::graphics::retime_edges(
+                            scene_us,
+                            offset_us,
+                            (was_at, was_at + was_length),
+                            (from, from + duration),
+                        );
+                    }
+                    ClipContent::Media { .. } | ClipContent::Adjustment { .. } | ClipContent::Shape { .. } => {}
+                }
+                clip.start_us = from;
+                clip.duration_us = duration;
+            }
+        }
     }
 
     /// Two keyframes on each clip the motion reaches, at the ends of the range.
@@ -4354,6 +4595,31 @@ mod tests {
 
     fn main_layout(p: &Project) -> Vec<(i64, i64)> {
         p.tracks[0].clips.iter().map(|c| (c.start_us / 1000, c.duration_us / 1000)).collect()
+    }
+
+    #[test]
+    fn a_template_is_one_undo_step_and_stays_within_its_limits() {
+        let mut editor = Editor::new(Project::new("talk"));
+        let template = |name: &str, text: &str| ProjectTemplate {
+            name: name.into(),
+            summaries: vec!["A new shot every 1.6 s".into()],
+            text: text.into(),
+        };
+        let set = |t: Option<ProjectTemplate>| EditCmd::SetTemplate { template: t };
+        editor.apply(set(Some(template("reel.mp4", "# Template: reel.mp4\n"))), None).unwrap();
+        assert_eq!(editor.project.template.as_ref().map(|t| t.name.as_str()), Some("reel.mp4"));
+        editor.apply(set(None), None).unwrap();
+        assert!(editor.project.template.is_none());
+        editor.undo();
+        assert_eq!(editor.project.template.as_ref().map(|t| t.name.as_str()), Some("reel.mp4"));
+        let long = "a".repeat(crate::model::MAX_TEMPLATE_CHARS + 1);
+        assert!(editor.apply(set(Some(template("reel.mp4", &long))), None).is_err());
+        assert!(editor.apply(set(Some(template("", "# T\n"))), None).is_err());
+        assert!(editor.apply(set(Some(template("a\nb", "# T\n"))), None).is_err());
+        let json = serde_json::to_string(&editor.project).unwrap();
+        assert!(json.contains("\"template\":{\"name\":\"reel.mp4\""), "{json}");
+        let without = serde_json::to_string(&Project::new("talk")).unwrap();
+        assert!(!without.contains("template"), "a project without one saves as before: {without}");
     }
 
     #[test]
@@ -6484,6 +6750,88 @@ mod tests {
         .unwrap();
         let title = &p.tracks.iter().find(|t| t.id == titles).unwrap().clips[0].content;
         assert!(matches!(title, ClipContent::Text { text, .. } if text == "Title"));
+    }
+
+    /// A range sped up plays its video and sound faster, keeping the pitch, and every other track over it gets shorter
+    /// by as much: captions keep their words over the picture, music kept in place stays, and what follows moves.
+    #[test]
+    fn speeding_up_a_range_keeps_every_track_in_sync() {
+        let mut p = Project::new("t");
+        p.apply(EditCmd::AddAssets {
+            assets: vec![asset("v", AssetKind::Video, 10), asset("song", AssetKind::Audio, 20)],
+        })
+        .unwrap();
+        p.apply(EditCmd::AddClip { asset_id: "v".into(), start_us: None, track_id: None }).unwrap();
+        p.apply(EditCmd::AddClip { asset_id: "song".into(), start_us: Some(0), track_id: None }).unwrap();
+        let word = |text: &str, start_us: i64| CaptionWord {
+            text: text.into(),
+            start_us,
+            end_us: start_us + 400_000,
+            key: false,
+            marked: None,
+        };
+        let style: TextStyle =
+            serde_json::from_value(serde_json::json!({"fontSize": 60.0, "color": "#ffffff"})).unwrap();
+        p.apply(EditCmd::AddCaptions {
+            segments: vec![CaptionSegment {
+                start_us: 1_000_000,
+                end_us: 5_000_000,
+                text: "ahoj svete".into(),
+                words: vec![word("ahoj", 1_000_000), word("svete", 4_500_000)],
+            }],
+            style,
+            anim_in: None,
+            anim_out: None,
+            transform: None,
+            translation: None,
+        })
+        .unwrap();
+        let music = p.tracks.iter().find(|t| t.kind == TrackKind::Audio).unwrap().clone();
+        let range = TimeRange { start_us: 2_000_000, end_us: 4_000_000 };
+        p.apply(EditCmd::SpeedUpRanges { ranges: vec![range], speed: 4.0, keep_track_ids: None }).unwrap();
+        let main: Vec<_> = p.tracks[0]
+            .clips
+            .iter()
+            .map(|c| match &c.content {
+                ClipContent::Media { source_in_us, speed, keep_pitch, .. } => {
+                    (c.start_us, c.end_us(), *source_in_us, *speed, *keep_pitch)
+                }
+                _ => unreachable!(),
+            })
+            .collect();
+        assert_eq!(
+            main,
+            [
+                (0, 2_000_000, 0, 1.0, false),
+                (2_000_000, 2_500_000, 2_000_000, 4.0, true),
+                (2_500_000, 8_500_000, 4_000_000, 1.0, false)
+            ]
+        );
+        assert_eq!(p.tracks.iter().find(|t| t.id == music.id).unwrap(), &music);
+        let caption = &p.tracks.iter().find(|t| t.is_captions()).unwrap().clips[0];
+        let ClipContent::Text { words, .. } = &caption.content else { unreachable!() };
+        assert_eq!((caption.start_us, caption.end_us()), (1_000_000, 3_500_000));
+        assert_eq!(words.iter().map(|w| caption.start_us + w.start_us).collect::<Vec<_>>(), [1_000_000, 3_000_000]);
+        // A clip already playing fast is sped up no further than 10x: the range over it gets 2x faster.
+        let fast = p.tracks[0].clips[1].id.clone();
+        p.apply(serde_json::from_value(serde_json::json!({"type": "updateClip", "clipId": fast, "speed": 5})).unwrap())
+            .unwrap();
+        let before = p.duration_us();
+        let piece = p.tracks[0].clips[1].clone();
+        let range = TimeRange { start_us: piece.start_us, end_us: piece.end_us() };
+        p.apply(EditCmd::SpeedUpRanges { ranges: vec![range], speed: 8.0, keep_track_ids: None }).unwrap();
+        assert!(matches!(p.tracks[0].clips[1].content, ClipContent::Media { speed, .. } if speed == 10.0));
+        assert_eq!(before - p.duration_us(), piece.duration_us / 2);
+        // A range shorter than a frame at that speed keeps a frame and plays only as much of its file as it had.
+        let short = TimeRange { start_us: 1_000_000, end_us: 1_050_000 };
+        p.apply(EditCmd::SpeedUpRanges { ranges: vec![short], speed: 6.0, keep_track_ids: None }).unwrap();
+        let fast = &p.tracks[0].clips[1];
+        let ClipContent::Media { speed, .. } = fast.content else { unreachable!() };
+        assert_eq!(fast.duration_us, p.frame_duration_us().ceil() as i64);
+        assert!((fast.duration_us as f64 * f64::from(speed) - 50_000.0).abs() < 1.0, "{speed}");
+        for speed in [1.0, 0.5, 11.0, f32::NAN] {
+            assert!(p.apply(EditCmd::SpeedUpRanges { ranges: vec![range], speed, keep_track_ids: None }).is_err());
+        }
     }
 
     #[test]

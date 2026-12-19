@@ -21,6 +21,7 @@ import { useEditor } from "../../lib/store";
 import { formatLength, when } from "../../lib/time";
 import type { StylePair, StyleTimelineResult, TimelinePlan } from "../../lib/types";
 import { AiLock, Button, Checkbox, IconButton, ProgressBar, TabBar, TabPanel, trapTab } from "../ui";
+import { TemplatePanel } from "./TemplatePanel";
 
 const VIDEO_EXTENSIONS = ["mp4", "mov", "m4v", "mkv", "webm", "avi", "mts"];
 
@@ -82,7 +83,7 @@ function Warning({ text }: { text: string }) {
   );
 }
 
-/** Learns the style from videos the creator cut before: a recording with the finished video cut from it, or projects cut in another editor, CapCut's drafts among them. */
+/** Learns the style from videos the creator cut before: a recording with the finished video cut from it, projects cut in another editor, CapCut's drafts among them, or a finished video alone. */
 export function LearnDialog() {
   const tab = useStyle((s) => s.learnTab);
   const dialog = useRef<HTMLDivElement>(null);
@@ -126,12 +127,13 @@ export function LearnDialog() {
             { id: "videos", label: "Videos" },
             { id: "projects", label: "Projects (.otio)" },
             { id: "capcut", label: "CapCut" },
+            { id: "liked", label: "A video you like" },
           ]}
           value={tab}
           onChange={(learnTab) => useStyle.setState({ learnTab })}
         />
         <TabPanel group="learn" id={tab} className="flex min-h-0 flex-1 flex-col">
-          {tab === "videos" ? <Videos /> : <Projects key={tab} tab={tab} />}
+          {tab === "videos" ? <Videos /> : tab === "liked" ? <TemplatePanel mode="style" /> : <Projects key={tab} tab={tab} />}
         </TabPanel>
       </div>
     </div>

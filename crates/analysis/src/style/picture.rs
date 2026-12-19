@@ -13,10 +13,10 @@ use super::{Alignment, Piece};
 /// Captions are found on frames this wide; their outline is still a pixel or two here.
 const MASK_WIDTH: usize = 270;
 /// Framing is compared on frames this wide.
-const SMALL_WIDTH: usize = 72;
+pub(super) const SMALL_WIDTH: usize = 72;
 /// Pictures of longer cuts are not analysed: every frame is kept in memory, about 25 kB each.
 /// The reason `picture` gives says this length too.
-const MAX_CUT_US: i64 = 5 * 60 * 1_000_000;
+pub(super) const MAX_CUT_US: i64 = 5 * 60 * 1_000_000;
 /// Framing is measured about this often within a piece, and this far from its ends.
 pub(super) const SAMPLE_US: i64 = 500_000;
 pub(super) const EDGE_US: i64 = 200_000;
@@ -140,7 +140,7 @@ pub fn picture(recording: &Asset, cut: &Asset, alignment: &Alignment, cancelled:
     if cut.duration_us > MAX_CUT_US {
         return skipped("pictures are analysed in cuts up to 5 minutes long");
     }
-    let frames = decode_cut(cut, cancelled)?;
+    let frames = decode_cut(cut, MAX_CUT_US, &mut |_| {}, cancelled)?;
     if frames.times.is_empty() {
         return skipped("no frame of the cut could be decoded");
     }
@@ -180,19 +180,25 @@ fn shots(frames: &CutFrames, alignment: &Alignment, keep_rows: &dyn Fn(usize) ->
 }
 
 /// Every frame of the cut: where caption-like pixels are, and a small grey picture.
-struct CutFrames {
-    times: Vec<i64>,
+pub(super) struct CutFrames {
+    pub(super) times: Vec<i64>,
     /// White pixels next to black ones, one bit each, `words` u64 per row of MASK_WIDTH.
-    masks: Vec<Vec<u64>>,
-    mask_height: usize,
+    pub(super) masks: Vec<Vec<u64>>,
+    pub(super) mask_height: usize,
     /// Grey SMALL_WIDTH pictures.
-    small: Vec<Vec<u8>>,
-    small_height: usize,
+    pub(super) small: Vec<Vec<u8>>,
+    pub(super) small_height: usize,
 }
 
-const WORDS: usize = MASK_WIDTH.div_ceil(64);
+pub(super) const WORDS: usize = MASK_WIDTH.div_ceil(64);
 
-fn decode_cut(cut: &Asset, cancelled: &dyn Fn() -> bool) -> Result<CutFrames> {
+/// Every frame of `cut` up to `until_us`, `progress` saying how far into that it is.
+pub(super) fn decode_cut(
+    cut: &Asset,
+    until_us: i64,
+    progress: &mut dyn FnMut(f32),
+    cancelled: &dyn Fn() -> bool,
+) -> Result<CutFrames> {
     let mask_height = (MASK_WIDTH as u64 * cut.height as u64 / cut.width.max(1) as u64).max(2) as usize;
     let small_height = (SMALL_WIDTH as u64 * cut.height as u64 / cut.width.max(1) as u64).max(2) as usize;
     let mut decoder = VideoDecoder::open(Path::new(&cut.path)).context("Opening the cut")?;
@@ -200,6 +206,9 @@ fn decode_cut(cut: &Asset, cancelled: &dyn Fn() -> bool) -> Result<CutFrames> {
     let mut out = CutFrames { times: Vec::new(), masks: Vec::new(), mask_height, small: Vec::new(), small_height };
     while let Some((t, frame)) = decoder.next_frame().context("Decoding the cut")? {
         ensure!(!cancelled(), "CANCELLED: style analysis cancelled");
+        if t >= until_us {
+            break;
+        }
         // Thirty pictures a second are enough to time captions; faster footage keeps memory bounded.
         if out.times.last().is_some_and(|&last| t < last + 30_000) {
             continue;
@@ -210,6 +219,7 @@ fn decode_cut(cut: &Asset, cancelled: &dyn Fn() -> bool) -> Result<CutFrames> {
         let small = Gray::shrink(&rgba, MASK_WIDTH, mask_height, SMALL_WIDTH, small_height);
         out.small.push(small.px.iter().map(|&v| v.round() as u8).collect());
         out.times.push(t);
+        progress((t as f32 / until_us.min(cut.duration_us).max(1) as f32).min(1.0));
     }
     Ok(out)
 }
@@ -258,7 +268,7 @@ fn caption_mask(rgba: &[u8], height: usize) -> Vec<u64> {
 
 /// Captions sit in one band of the frame and change all at once; the band is where caption-like
 /// pixels are by far the most common.
-fn captions(frames: &CutFrames) -> (Vec<Caption>, Option<(f32, f32)>) {
+pub(super) fn captions(frames: &CutFrames) -> (Vec<Caption>, Option<(f32, f32)>) {
     let height = frames.mask_height;
     let mut rows = vec![0u64; height];
     for mask in &frames.masks {
@@ -511,10 +521,10 @@ fn contain(recording: &Asset, cut: &Asset) -> (f32, f32) {
 
 /// Grey pixels, 0..=255.
 #[derive(Clone)]
-struct Gray {
-    w: usize,
-    h: usize,
-    px: Vec<f32>,
+pub(super) struct Gray {
+    pub(super) w: usize,
+    pub(super) h: usize,
+    pub(super) px: Vec<f32>,
 }
 
 impl Gray {
@@ -557,19 +567,19 @@ impl Gray {
 }
 
 #[derive(Clone, Copy, Debug)]
-struct Fit {
-    scale: f32,
-    x: f32,
-    y: f32,
+pub(super) struct Fit {
+    pub(super) scale: f32,
+    pub(super) x: f32,
+    pub(super) y: f32,
     /// Normalised cross-correlation of the cut with the transformed recording.
-    score: f32,
+    pub(super) score: f32,
 }
 
-struct Pair<'a> {
-    cut: &'a Gray,
-    raw: &'a Gray,
-    fit: (f32, f32),
-    keep_rows: &'a dyn Fn(usize) -> bool,
+pub(super) struct Pair<'a> {
+    pub(super) cut: &'a Gray,
+    pub(super) raw: &'a Gray,
+    pub(super) fit: (f32, f32),
+    pub(super) keep_rows: &'a dyn Fn(usize) -> bool,
 }
 
 impl Pair<'_> {
@@ -600,7 +610,7 @@ impl Pair<'_> {
     }
 
     /// Every plausible zoom and position on half-size pictures, then refined.
-    fn search(&self) -> Fit {
+    pub(super) fn search(&self) -> Fit {
         let (cut, raw) = (self.cut.half(), self.raw.half());
         let mut best = Fit { scale: 1.0, x: 0.0, y: 0.0, score: -1.0 };
         for s in 0..=22 {

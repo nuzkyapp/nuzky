@@ -4,6 +4,7 @@
 
 use crate::chatgpt::{IDLE, MAX_ERROR_BYTES, MAX_ROUNDS, POLL, STOPPED, Tools, call_tool, pause, tool_error};
 use crate::event::{AgentEvent, ErrorCode, ToolStatus};
+use crate::offer::offered;
 use crate::turn::{Inbox, Message, SYSTEM, Turn};
 use anyhow::Result;
 use serde_json::{Map, Value, json};
@@ -16,12 +17,13 @@ use std::time::{Duration, Instant};
 
 pub const API: &str = "https://api.anthropic.com/v1";
 const VERSION: &str = "2023-06-01";
-/// Server-side fallback on a safety refusal, routed by the refusal's category.
-const BETAS: &str = "server-side-fallback-2026-07-01";
+/// Server-side fallback on a safety refusal, routed by the refusal's category, and tools added in the middle of a
+/// conversation by a system message (Claude Opus 5.5 and Sonnet 5.5, the models the panel offers).
+const BETAS: &str = "server-side-fallback-2026-07-01,mid-conversation-tool-changes-2026-07-01";
 const MAX_TOKENS: u32 = 32_000;
 /// Anthropic asks to retry an overloaded (529) or briefly failing (500) request after a pause.
 const BACKOFF: [Duration; 3] = [Duration::from_secs(2), Duration::from_secs(5), Duration::from_secs(10)];
-const HERE: &str = "Nuzky's tools are your functions. MCP resources and prompts are not available here: the guide's rules and the creator's style are below, get_guide gives the guide's topics, and the parameters of apply_edits describe every edit.";
+const HERE: &str = "Nuzky's tools are your functions. MCP resources and prompts are not available here: the guide's rules and the creator's style are below, get_guide gives the guide's topics, the parameters of apply_edits list every edit's fields and get_guide(edits) what they mean. You start with the tools every request needs; any other tool is yours from the step after a topic, a message or an answer names it, so read the guide's topic before you work on it, as the guide says.";
 const KEY_REFUSED: &str = "Anthropic didn't accept the API key. Check it in Settings, AI for editing.";
 const TOO_LONG: &str =
     "This chat is longer than Claude can read. Start a new chat with your message; your edits stay in the project.";
@@ -122,16 +124,21 @@ fn converse(
 ) -> (AgentEvent, bool) {
     let http = http();
     let system = format!("{SYSTEM}\n\n{HERE}\n\n{}", req.guide);
-    let mut tools = functions(&req.tools);
-    tools.push(json!({"type": "web_search_20260318", "name": "web_search", "max_uses": 5}));
+    let mut tools = deferred(&req.tools);
+    // The basic search, not the one that filters pages with code execution: that one adds about 5,900 tokens to every
+    // request, this one 2,700, and a deferred search cannot be added later.
+    tools.push(json!({"type": "web_search_20250305", "name": "web_search", "max_uses": 5}));
     let mut answered = false;
     for _ in 0..MAX_ROUNDS {
+        let addition = addition(&req.tools, messages);
+        let mut sent = messages.clone();
+        sent.extend(addition.clone());
         let mut body = json!({
             "model": req.model,
             "max_tokens": MAX_TOKENS,
             "system": system,
             "tools": tools,
-            "messages": messages,
+            "messages": sent,
             "stream": true,
             "cache_control": {"type": "ephemeral"},
             "fallbacks": "default",
@@ -160,6 +167,7 @@ fn converse(
             }
             _ => {}
         }
+        messages.extend(addition);
         messages.push(json!({"role": "assistant", "content": echoed(content)}));
         if reason == "pause_turn" {
             continue;
@@ -465,12 +473,48 @@ fn content(result: &Value) -> Vec<Value> {
     parts
 }
 
-/// Nuzky's MCP tools as Claude's tools.
-fn functions(tools: &Value) -> Vec<Value> {
-    tools
-        .as_array()
-        .into_iter()
+/// Every tool goes in every request, the same from the first, so the prompt cache and preserved thinking's check of
+/// the history hold; the ones not offered from the start wait with `defer_loading` until `addition` adds them.
+fn deferred(tools: &Value) -> Vec<Value> {
+    let tools = tools.as_array().cloned().unwrap_or_default();
+    let mut functions = functions(&tools);
+    for (function, tool) in functions.iter_mut().zip(&tools) {
+        if tool["_meta"]["nuzky/always"] != true {
+            function["defer_loading"] = json!(true);
+        }
+    }
+    functions
+}
+
+/// A system message whose `tool_addition` blocks add the tools the conversation has named since the last one, or
+/// None. It follows only a user message, never an answer paused in a web search, and goes into the history only with
+/// the answer to its request, as a system message must come last or before an answer.
+fn addition(tools: &Value, messages: &[Value]) -> Option<Value> {
+    if messages.last().is_none_or(|last| last["role"] != "user") {
+        return None;
+    }
+    let added: HashSet<&str> = messages
+        .iter()
+        .filter(|message| message["role"] == "system")
+        .filter_map(|message| message["content"].as_array())
         .flatten()
+        .filter(|block| block["type"] == "tool_addition")
+        .filter_map(|block| block["tool"]["name"].as_str())
+        .collect();
+    let blocks: Vec<Value> = offered(tools, messages)
+        .iter()
+        .filter(|tool| tool["_meta"]["nuzky/always"] != true)
+        .filter_map(|tool| tool["name"].as_str())
+        .filter(|name| !added.contains(name))
+        .map(|name| json!({"type": "tool_addition", "tool": {"type": "tool_reference", "name": name}}))
+        .collect();
+    (!blocks.is_empty()).then(|| json!({"role": "system", "content": blocks}))
+}
+
+/// Nuzky's MCP tools as Claude's tools.
+fn functions(tools: &[Value]) -> Vec<Value> {
+    tools
+        .iter()
         .map(|tool| {
             let mut schema = tool["inputSchema"].clone();
             if let Some(schema) = schema.as_object_mut() {
@@ -572,6 +616,33 @@ mod tests {
         ];
         let kept: Vec<String> = echoed(content).iter().map(|b| b["type"].as_str().unwrap().to_owned()).collect();
         assert_eq!(kept, ["text", "fallback", "thinking", "tool_use"]);
+    }
+
+    #[test]
+    fn a_tool_the_conversation_names_is_added_once_without_changing_the_tools() {
+        let catalog = json!([
+            {"name": "get_guide", "_meta": {"nuzky/always": true}, "inputSchema": {"type": "object"}},
+            {"name": "reframe", "inputSchema": {"type": "object"}},
+            {"name": "export_video", "inputSchema": {"type": "object"}},
+        ]);
+        let tools = deferred(&catalog);
+        assert_eq!(tools[0].get("defer_loading"), None);
+        assert_eq!((&tools[1]["defer_loading"], &tools[2]["defer_loading"]), (&json!(true), &json!(true)));
+        let mut messages = vec![json!({"role": "user", "content": [{"type": "text", "text": "Cut it"}]})];
+        assert_eq!(addition(&catalog, &messages), None);
+        messages.push(json!({"role": "assistant", "content": [{"type": "tool_use", "id": "t1", "name": "get_guide", "input": {}}]}));
+        messages.push(json!({"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "Use `reframe`."}]}));
+        let added = addition(&catalog, &messages).unwrap();
+        assert_eq!(
+            added,
+            json!({"role": "system", "content": [{"type": "tool_addition", "tool": {"type": "tool_reference", "name": "reframe"}}]})
+        );
+        messages.push(added);
+        messages.push(json!({"role": "assistant", "content": [{"type": "text", "text": "Now `export_video`"}]}));
+        // Not after an answer, such as one paused in a web search: after the next user message.
+        assert_eq!(addition(&catalog, &messages), None);
+        messages.push(json!({"role": "user", "content": [{"type": "text", "text": "Go on"}]}));
+        assert_eq!(addition(&catalog, &messages).unwrap()["content"][0]["tool"]["name"], "export_video");
     }
 
     #[test]

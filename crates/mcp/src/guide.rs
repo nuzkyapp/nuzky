@@ -15,7 +15,22 @@ const fn topic(id: &'static str, heading: &'static str, when: &'static str) -> T
 }
 
 pub(crate) const TOPICS: &[Topic] = &[
-    topic("cut", "Cut slips and pauses, then caption", "a rough cut by words, captions, checking cuts, export"),
+    topic("cut", "Cut slips and pauses, then caption", "a rough cut by words with captions and export, in one call"),
+    topic(
+        "cut-steps",
+        "Cut step by step",
+        "cutting by words, hearing cuts, captions and export one by one, when rough_cut does not fit",
+    ),
+    topic(
+        "caption-looks",
+        "Caption looks and key words",
+        "a caption look the user asks for, key words, the spoken word highlighted, moving or restyling captions",
+    ),
+    topic(
+        "restore",
+        "Bring cuts back and choose another take",
+        "bringing cuts back, another take of a sentence, cuts that feel more natural or tighter",
+    ),
     topic("translate", "Captions in another language", "captions in a second language"),
     topic("capcut", "Finish a draft from CapCut", "get_state has imported, or a CapCut look to copy"),
     topic("footage", "See the footage", "finding where something happens"),
@@ -27,6 +42,7 @@ pub(crate) const TOPICS: &[Topic] = &[
     topic("chapters", "YouTube chapters", "chapters or a YouTube description"),
     topic("hooks", "Hook variants", "a file per recorded hook"),
     topic("moment", "One moment as a file of its own", "a part of the video as its own file"),
+    topic("editors", "Finish the cut in another editor", "the cut for Premiere Pro, Final Cut Pro or Resolve"),
     topic("zoom", "Make it dynamic, when asked or the style zooms", "zooms, punch-ins, slow camera moves"),
     topic("titles", "Titles and text styles", "a title or a named text or caption look"),
     topic("transitions", "Transitions, effects and keyframe curves", "transitions, effects, easing"),
@@ -41,6 +57,7 @@ pub(crate) const TOPICS: &[Topic] = &[
     topic("edits", "Runs and low-level edits", "apply_edits, transforms, track order, undo and history, fonts"),
     topic("plugins", "Plugins", "the user's plugins and effects"),
     topic("style", "The creator's style", "reading or changing how the creator edits"),
+    topic("template", "Cut like another video", "a video to cut like, get_state has template"),
     topic("ask", "A decision that is the user's", "offering the user choices"),
     topic(
         "copy",
