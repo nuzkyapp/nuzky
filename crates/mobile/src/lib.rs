@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use anyhow::{Context, Result, anyhow};
+use nuzky_core::transcript::Target;
 use nuzky_engine::export::Quality;
 use serde_json::{Value, json};
 
@@ -106,9 +107,14 @@ pub unsafe extern "C" fn nz_free(answer: *mut c_char) {
     }
 }
 
+fn said(explain: fn(anyhow::Error) -> String) -> impl Fn(anyhow::Error) -> anyhow::Error {
+    move |error| anyhow!(explain(error))
+}
+
 fn call(method: &str, args: &Value) -> Result<Value> {
     let text = |name: &str| args[name].as_str().map(str::to_owned).with_context(|| format!("{name} is missing"));
     let int = |name: &str| args[name].as_i64().with_context(|| format!("{name} is missing"));
+    let level = || u8::try_from(int("level")?).context("level is 1 to 5");
     if method == "setup" {
         return setup(PathBuf::from(text("dataDir")?), PathBuf::from(text("cacheDir")?));
     }
@@ -132,6 +138,8 @@ fn call(method: &str, args: &Value) -> Result<Value> {
             return Ok(Value::Null);
         }
         "aiModels" => return ai::models(),
+        "cutLevel" => return Ok(serde_json::to_value(nuzky_mcp::cut_level::current()?)?),
+        "setCutLevel" => return Ok(serde_json::to_value(nuzky_mcp::cut_level::set(int("level")? as u8)?)?),
         "styleView" => return Ok(serde_json::to_value(nuzky_mcp::style::Store::default().view()?)?),
         "styleAct" => {
             let action = serde_json::from_value(args["action"].clone())?;
@@ -233,41 +241,46 @@ fn call(method: &str, args: &Value) -> Result<Value> {
                 }
                 "undo" => open.undo(false, args["epoch"].as_str()),
                 "redo" => open.undo(true, args["epoch"].as_str()),
-                "transcript" => transcript::view(&open.host, int("pauseUs")?).map_err(transcript::explain),
-                "suggestZooms" => transcript::suggest_zooms(&open.host).map_err(transcript::explain),
+                "transcript" => transcript::view(&open.host, level()?).map_err(said(nuzky_core::transcript::explain)),
+                "suggestZooms" => transcript::suggest_zooms(&open.host).map_err(said(nuzky_core::zooms::explain)),
                 "cutWords" | "removePauses" | "removeRetakes" | "correctWords" | "applyZooms" => {
                     open.check_epoch(args["epoch"].as_str())?;
+                    let key = text("key")?;
                     let done = match method {
                         "cutWords" => transcript::cut(
                             &open.host,
-                            &text("key")?,
-                            Some(serde_json::from_value(args["delete"].clone())?),
-                            None,
-                            None,
-                            false,
+                            &key,
+                            level()?,
+                            Target::Words {
+                                delete: serde_json::from_value(args["delete"].clone())?,
+                                hesitations: Vec::new(),
+                            },
                         ),
-                        "removePauses" | "removeRetakes" => transcript::cut(
+                        "removePauses" => transcript::cut(
                             &open.host,
-                            &text("key")?,
-                            None,
-                            Some(int("pauseUs")?),
-                            serde_json::from_value(args["only"].clone())?,
-                            method == "removeRetakes",
+                            &key,
+                            level()?,
+                            Target::Pauses {
+                                only: serde_json::from_value(args["only"].clone())?,
+                                hesitations: Vec::new(),
+                                sped: Vec::new(),
+                            },
                         ),
-                        "correctWords" => transcript::correct(
-                            &open.host,
-                            &text("key")?,
-                            int("i")? as usize,
-                            text("text")?,
-                            text("expected")?,
-                        ),
+                        "removeRetakes" => transcript::cut(&open.host, &key, level()?, Target::Retakes),
+                        "correctWords" => {
+                            transcript::correct(&open.host, &key, int("i")? as usize, text("text")?, text("expected")?)
+                        }
                         _ => transcript::apply_zooms(
                             &open.host,
-                            &text("key")?,
+                            &key,
                             &serde_json::from_value::<Vec<nuzky_mcp::zooms::WordZoom>>(args["zooms"].clone())?,
                         ),
                     };
-                    let mut done = done.map_err(transcript::explain)?;
+                    let explain = match method {
+                        "applyZooms" => nuzky_core::zooms::explain,
+                        _ => nuzky_core::transcript::explain,
+                    };
+                    let mut done = done.map_err(said(explain))?;
                     done["snapshot"] = open.snapshot()?;
                     Ok(done)
                 }

@@ -675,7 +675,7 @@ pub(crate) fn caption_files(
     base: &Path,
 ) -> Result<Vec<(PathBuf, String)>, String> {
     // Unknown, as when a file was moved, only leaves the language out of the name.
-    let speech = crate::transcripts::heard_language(project, transcripts).unwrap_or_else(|e| {
+    let speech = nuzky_mcp::transcript::heard_language(project, transcripts).unwrap_or_else(|e| {
         log::warn!("The language of the speech is unknown: {e:#}");
         None
     });

@@ -71,7 +71,7 @@ nuzky-engine = { workspace = true, features = ["ts"] }
 nuzky-mcp = { workspace = true, features = ["ts"] }
 nuzky-chatgpt = { workspace = true, features = ["ts"] }
 nuzky-account = { workspace = true, features = ["ts"] }
-nuzky-core = { workspace = true, features = ["ts"] }
+nuzky-core = { workspace = true, features = ["ts", "fixtures"] }
 
 # How the UI flows drive the app on macOS (src/test_bridge.rs, debug builds only). wry already uses these crates.
 [target.'cfg(target_os = "macos")'.dependencies]
