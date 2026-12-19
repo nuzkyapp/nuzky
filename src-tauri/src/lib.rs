@@ -1494,7 +1494,7 @@ pub fn run() {
                 tiles: tiles::Tiles::default(),
                 fonts: OnceLock::new(),
                 startup_notice,
-                library: Arc::default(),
+                library: Arc::new(library::new()),
                 sounds: Default::default(),
                 beat_cuts: Default::default(),
                 youtube: Default::default(),

@@ -6,6 +6,7 @@
 pub mod cover;
 pub mod export;
 pub mod jobs;
+pub mod library;
 pub mod model_question;
 pub mod prepare;
 pub mod recap;
@@ -14,6 +15,7 @@ pub mod sample;
 pub mod sounds;
 pub mod source_preview;
 pub mod speech;
+pub mod storage;
 pub mod style;
 pub mod tiles;
 pub mod transcript;
