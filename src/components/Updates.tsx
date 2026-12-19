@@ -81,11 +81,11 @@ export function VersionRow({ showMenu }: { showMenu: ShowMenu }) {
         onClick={open}
         className={`flex w-full shrink-0 items-center text-left text-[13px] transition-colors duration-[120ms] ease-out ${
           found ? "-m-1 w-[calc(100%+8px)] gap-2 rounded-md p-1 hover:bg-white/[.05]" : "h-8 gap-2.5 rounded-lg pl-2.5 hover:bg-white/[.05]"
-        } ${downloading ? "pr-14" : plain && news ? "pr-[88px]" : found ? "" : "pr-2.5"}`}
+        } ${downloading ? "pr-[52px]" : plain && news ? "pr-[88px]" : found ? "" : "pr-2.5"}`}
       >
         {downloading ? (
           <>
-            <Loader2 size={15} className="shrink-0 animate-spin text-accent" />
+            {downloading.percent === null && <Loader2 size={15} className="shrink-0 animate-spin text-accent" />}
             <span className="flex min-w-0 flex-1 items-baseline gap-1.5" role="status">
               <span className="min-w-0 truncate font-semibold text-fg">Downloading</span>
               {downloading.percent !== null && <span className="tabular shrink-0 text-[12px] font-medium text-accent">{downloading.percent}%</span>}
