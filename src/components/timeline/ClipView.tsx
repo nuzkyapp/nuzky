@@ -294,6 +294,7 @@ export const ClipView = memo(function ClipView({
 
       {(mark || replacing) && width > 56 && (
         <span
+          data-peek-word
           className={`pointer-events-none absolute top-[5px] flex h-5 items-center rounded-[5px] px-1.5 text-[10px] font-semibold ${mark === "gone" || replacing === "short" ? "bg-black/75 text-danger" : "bg-accent-strong text-white"}`}
           style={{ right: handle + 5 }}
         >

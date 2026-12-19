@@ -216,7 +216,7 @@ SELECTION = 'return window.__nuzky.store.getState().selection'
 TIP_TEXT = "return document.querySelector('[data-testid=history-peek]')?.innerText ?? null"
 DIMMED = "return [...document.querySelectorAll('[data-clip-id].opacity-35')].map((el) => el.dataset.clipId)"
 WORDS = """return Object.fromEntries([...document.querySelectorAll('[data-peek]')].map((el) => [el.dataset.clipId,
-  [...el.querySelectorAll('span')].find((s) => s.classList.contains('right-1'))?.textContent ?? null]))"""
+  el.querySelector('[data-peek-word]')?.textContent ?? null]))"""
 MARKS = "return Object.fromEntries([...document.querySelectorAll('[data-peek]')].map((el) => [el.dataset.clipId, el.dataset.peek]))"
 
 
