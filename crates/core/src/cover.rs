@@ -269,18 +269,22 @@ pub fn mask_progress<'a>(report: Report<'a>) -> impl FnMut(nuzky_vision::mask::P
     }
 }
 
-/// The best frames of the whole timeline for a cover of `format`, best first, once the person behind the project's
-/// clip backgrounds is found, each with the small picture `still` makes of its pixels (about 240 pixels on the long
-/// side). The models of the frames must be installed.
+/// The best frames of the whole timeline for a cover of `format`, best first, each with the small picture `still`
+/// makes of its pixels (about 240 pixels on the long side). With `mattes` the person behind the project's clip
+/// backgrounds is found first, downloading the models it needs, and the pictures show them as the export does;
+/// without, a clip whose person is not found yet shows as recorded, as in the preview. The models of the frames must
+/// be installed.
 pub fn pick(
     project: &Project,
     format: ThumbnailFormat,
-    cache: &Path,
+    (cache, mattes): (&Path, bool),
     cancel: &AtomicBool,
     report: Report,
     still: &mut dyn FnMut(u32, u32, Vec<u8>) -> anyhow::Result<String>,
 ) -> anyhow::Result<CoverPick> {
-    crate::vision::prepare_mattes(project, cache, cancel, report)?;
+    if mattes {
+        crate::vision::prepare_mattes(project, cache, cancel, report)?;
+    }
     let vision = match format {
         ThumbnailFormat::Cover9x16 => nuzky_vision::Format::Vertical,
         ThumbnailFormat::Youtube16x9 => nuzky_vision::Format::Wide,
@@ -296,7 +300,7 @@ pub fn pick(
     })?;
     let shown = picture(project);
     let mut renderer = Renderer::new().context("Starting the cover renderer")?;
-    renderer.use_mattes(cache.to_path_buf(), Pending::Fail);
+    renderer.use_mattes(cache.to_path_buf(), if mattes { Pending::Fail } else { Pending::Original });
     let (w, h) = still_size(project);
     let mut candidates = Vec::with_capacity(found.len());
     for candidate in &found {
@@ -353,11 +357,12 @@ pub fn check_mask(project: &Project, of: &MaskOf) -> Result<(), String> {
 }
 
 /// Masks the person in the picture `of` into the cache, where `Covers::view` finds the mask, once the mask models
-/// are installed; for a frame, once the person behind the project's clip backgrounds is found.
+/// are installed; for a frame with `mattes`, once the person behind the project's clip backgrounds is found,
+/// downloading the models it needs.
 pub fn mask(
     project: &Project,
     of: &MaskOf,
-    cache: &Path,
+    (cache, mattes): (&Path, bool),
     cancel: &AtomicBool,
     report: Report,
 ) -> anyhow::Result<serde_json::Value> {
@@ -369,7 +374,9 @@ pub fn mask(
             nuzky_vision::segment_picture(rgba, size, &models_dir(), cache, cancel, &mut mask_progress(report))?
         }
         MaskOf::Frame(time_us) => {
-            crate::vision::prepare_mattes(project, cache, cancel, report)?;
+            if mattes {
+                crate::vision::prepare_mattes(project, cache, cancel, report)?;
+            }
             nuzky_vision::segment_subject(project, *time_us, &models_dir(), cache, cancel, &mut mask_progress(report))?
         }
     };

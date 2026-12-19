@@ -116,7 +116,7 @@ pub fn start_cover_pick(app: AppHandle, format: ThumbnailFormat, expected_epoch:
         move |cancel, rep| {
             download(models::ALL, cancel, rep)?;
             let report = &mut |p, phase: Option<&str>| rep.progress(p, phase);
-            let pick = nuzky_core::cover::pick(&project, format, &cache, cancel, report, &mut jpeg_url)?;
+            let pick = nuzky_core::cover::pick(&project, format, (&cache, true), cancel, report, &mut jpeg_url)?;
             if let Some(best) = pick.candidates.first() {
                 nuzky_core::cover::mask_best(&project, best.time_us, &cache, cancel, report)?;
             }
@@ -157,7 +157,8 @@ pub fn start_cover_mask(
     let cache = app.state::<AppState>().cache_dir.clone();
     spawn(&app, "cover-mask", "Finding the person".into(), "The person is already being found", move |cancel, rep| {
         download(models::MASK, cancel, rep)?;
-        let mask = nuzky_core::cover::mask(&project, &of, &cache, cancel, &mut |p, phase| rep.progress(p, phase))?;
+        let mask =
+            nuzky_core::cover::mask(&project, &of, (&cache, true), cancel, &mut |p, phase| rep.progress(p, phase))?;
         Ok(Some(mask.to_string()))
     })
 }
