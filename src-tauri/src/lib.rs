@@ -13,7 +13,6 @@ mod clicks;
 mod commands;
 mod connect;
 mod cover;
-mod crash;
 mod diagnostics;
 mod editors;
 mod engine;
@@ -169,6 +168,9 @@ pub struct ImportFailure {
     path: String,
     error: String,
 }
+
+#[global_allocator]
+static ALLOCATOR: nuzky_core::crash::Allocator = nuzky_core::crash::Allocator;
 
 type CmdResult<T> = Result<T, String>;
 
@@ -1514,7 +1516,7 @@ pub fn run() {
             app.state::<AppState>().session.lock().unwrap().start_pump(app.handle().clone(), events);
             jobs::prepare_media(&app.state::<AppState>(), &project);
             style::watch(app.handle().clone());
-            sync::start(app.handle().clone(), account::account);
+            sync::start(app.handle().clone(), nuzky_core::account::account);
             plugins::watch(app.handle().clone());
             telemetry::start(app.handle());
             #[cfg(windows)]

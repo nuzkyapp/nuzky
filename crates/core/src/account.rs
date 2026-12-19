@@ -1,0 +1,61 @@
+//! The optional Nuzky account (`crates/account`): what Settings › Account does. The window gets the status only, never
+//! a token.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+use anyhow::Result;
+use nuzky_account::{Account, Provider, Status};
+
+/// The sign-in waiting for the browser, so Cancel and a new attempt can end it.
+static WAITING: Mutex<Option<Arc<AtomicBool>>> = Mutex::new(None);
+
+/// Debug builds can sign in to a test server on 127.0.0.1 (`NUZKY_ACCOUNT_ISSUER`) and keep the
+/// tokens in a file (`NUZKY_TEST_ACCOUNT_KEYCHAIN`), as the end-to-end flow does; release builds
+/// always use account.nuzky.app and the system keychain.
+pub fn account() -> Account {
+    let dir = nuzky_session::store::data_dir();
+    #[cfg(debug_assertions)]
+    if let Ok(issuer) = std::env::var("NUZKY_ACCOUNT_ISSUER")
+        && issuer.starts_with("http://127.0.0.1:")
+    {
+        let vault = match std::env::var_os("NUZKY_TEST_ACCOUNT_KEYCHAIN") {
+            Some(path) => nuzky_account::Vault::File(path.into()),
+            None => nuzky_account::Vault::Keychain,
+        };
+        return Account::with(issuer, dir, vault);
+    }
+    Account::new(dir)
+}
+
+/// The account; with `renew`, its tokens renewed when they are about to expire, and then synced.
+pub fn status(renew: bool) -> Result<Status> {
+    let status = account().status(renew)?;
+    if renew && matches!(status, Status::SignedIn { .. }) {
+        crate::sync::nudge();
+    }
+    Ok(status)
+}
+
+/// Opens the browser with `open` to sign in and answers once it came back, was cancelled or timed out.
+pub fn sign_in(provider: Provider, another_account: bool, open: impl FnOnce(&str) -> Result<()>) -> Result<Status> {
+    let cancel = Arc::new(AtomicBool::new(false));
+    if let Some(earlier) = WAITING.lock().unwrap().replace(cancel.clone()) {
+        earlier.store(true, Ordering::Relaxed);
+    }
+    let result = account().sign_in(provider, another_account, &cancel, open);
+    let mut waiting = WAITING.lock().unwrap();
+    if waiting.as_ref().is_some_and(|current| Arc::ptr_eq(current, &cancel)) {
+        *waiting = None;
+    }
+    if matches!(result, Ok(Status::SignedIn { .. })) {
+        crate::sync::nudge();
+    }
+    result
+}
+
+pub fn cancel_sign_in() {
+    if let Some(waiting) = WAITING.lock().unwrap().take() {
+        waiting.store(true, Ordering::Relaxed);
+    }
+}
