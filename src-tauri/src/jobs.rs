@@ -111,6 +111,7 @@ impl Reporter {
         let error = (self.event.status == "failed").then(|| self.event.message.clone()).flatten();
         let seconds = self.started.elapsed().as_secs_f64();
         crate::telemetry::job(&self.app, self.event.kind, self.event.status, seconds, error);
+        crate::export_destination::remember(&self.event);
         self.app.emit("job", &self.event).ok();
     }
 }

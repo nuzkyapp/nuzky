@@ -3,9 +3,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use std::time::UNIX_EPOCH;
 
-use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Listener};
+use serde::Serialize;
+use tauri::AppHandle;
 use tauri_plugin_opener::OpenerExt;
+
+use crate::jobs::JobEvent;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -32,25 +34,16 @@ pub async fn export_destination(path: String) -> Option<Destination> {
 /// The files exports wrote since Nuzky started, the only ones `open_export` opens.
 static EXPORTED: Mutex<Option<HashSet<PathBuf>>> = Mutex::new(None);
 
-#[derive(Deserialize)]
-struct FinishedJob {
-    id: String,
-    kind: String,
-    status: String,
-    output: Option<String>,
-}
-
-fn exported(job: FinishedJob) -> Option<PathBuf> {
+fn exported(job: &JobEvent) -> Option<PathBuf> {
     let export = job.kind == "export" || job.id.starts_with("cover-export:");
-    (export && job.status == "done").then_some(job.output).flatten().map(PathBuf::from)
+    (export && job.status == "done").then(|| job.output.as_ref().map(PathBuf::from)).flatten()
 }
 
-pub fn remember_exports(app: &AppHandle) {
-    app.listen_any("job", |event| {
-        if let Some(path) = serde_json::from_str(event.payload()).ok().and_then(exported) {
-            EXPORTED.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert_default().insert(path);
-        }
-    });
+/// Keeps the file a finished export wrote. The job reporter calls it, not the page, whose events could name any file.
+pub(crate) fn remember(job: &JobEvent) {
+    if let Some(path) = exported(job) {
+        EXPORTED.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert_default().insert(path);
+    }
 }
 
 /// Opens a file an export wrote in the app the system opens it with. The page cannot open any other file.
@@ -86,16 +79,20 @@ mod tests {
 
     #[test]
     fn only_finished_exports_can_be_opened() {
-        let job = |id: &str, kind: &str, status: &str| FinishedJob {
+        let job = |id: &str, kind: &'static str, status: &'static str| JobEvent {
             id: id.into(),
-            kind: kind.into(),
-            status: status.into(),
+            kind,
+            label: String::new(),
+            status,
+            progress: 1.0,
+            phase: None,
+            message: None,
             output: Some("/videos/run.mp4".into()),
         };
-        assert_eq!(exported(job("export:1", "export", "done")), Some(PathBuf::from("/videos/run.mp4")));
-        assert_eq!(exported(job("cover-export:1", "cover", "done")), Some(PathBuf::from("/videos/run.mp4")));
-        assert_eq!(exported(job("export:1", "export", "running")), None);
-        assert_eq!(exported(job("transcript:1", "transcript", "done")), None);
-        assert_eq!(exported(job("cover-pick:1", "cover", "done")), None);
+        assert_eq!(exported(&job("export:1", "export", "done")), Some(PathBuf::from("/videos/run.mp4")));
+        assert_eq!(exported(&job("cover-export:1", "cover", "done")), Some(PathBuf::from("/videos/run.mp4")));
+        assert_eq!(exported(&job("export:1", "export", "running")), None);
+        assert_eq!(exported(&job("transcript:1", "transcript", "done")), None);
+        assert_eq!(exported(&job("cover-pick:1", "cover", "done")), None);
     }
 }

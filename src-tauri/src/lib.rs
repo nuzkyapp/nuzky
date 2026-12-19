@@ -1448,7 +1448,6 @@ pub fn run() {
             if let Some(window) = app.get_webview_window("main") {
                 window.set_theme(Some(tauri::Theme::Dark))?;
             }
-            export_destination::remember_exports(app.handle());
             let handle = app.handle().clone();
             nuzky_session::on_set_aside(move || {
                 let _ = handle.emit("settings-set-aside", ());
