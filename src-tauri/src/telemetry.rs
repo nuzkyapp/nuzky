@@ -433,8 +433,9 @@ fn names_of(project: &Project) -> Vec<String> {
 
 /// Longest first, so a file's whole name goes before a shorter name inside it.
 fn remember(names: Vec<String>) {
+    let names = names.into_iter().flat_map(|name| [diagnostics::hide_quoted(&name), name]);
     let mut known = NAMES.lock().unwrap_or_else(PoisonError::into_inner);
-    known.extend(names.into_iter().filter(|name| name.chars().count() >= 3));
+    known.extend(names.filter(|name| name.chars().count() >= 3));
     known.sort();
     known.dedup();
     known.sort_by_key(|name| std::cmp::Reverse(name.len()));
@@ -929,10 +930,12 @@ mod tests {
             asset("/Users/jana/Videa/Svatba Novákovi/záběr 3.mov", "záběr 3.mov"),
             asset(r"C:\Users\Jana\Videos\zoom take 2.mp4", "zoom take 2.mp4"),
             asset("/home/jana/Klient Novák/Výlet 1.mp4", "Výlet 1.mp4"),
+            asset("/Volumes/Disk/Jana \"svatba\" Nováková.mp4", "Jana \"svatba\" Nováková.mp4"),
         ];
         forget_names(&project);
         for (error, sent) in [
             ("MEDIA_MISSING: záběr 3.mov", "MEDIA_MISSING: …"),
+            ("MEDIA_MISSING: Jana \"svatba\" Nováková.mp4", "MEDIA_MISSING: …"),
             (
                 "AUDIO_NOT_READY: the sound of zoom take 2.mp4 is still being prepared; try again in a moment",
                 "AUDIO_NOT_READY: the sound of … is still being prepared; try again in a moment",

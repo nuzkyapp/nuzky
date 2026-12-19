@@ -628,7 +628,7 @@ pub(crate) fn hide_folders(text: &str) -> String {
 
 /// Text between double quotes, curly quotes or backticks on one line: captions, words and project names in error and
 /// panic messages.
-fn hide_quoted(text: &str) -> String {
+pub(crate) fn hide_quoted(text: &str) -> String {
     let chars: Vec<char> = text.chars().collect();
     let mut out = String::with_capacity(text.len());
     let mut i = 0;
