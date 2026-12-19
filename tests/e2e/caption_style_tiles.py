@@ -9,6 +9,10 @@ from e2e.karaoke import MODEL, export_frame, frame_at, karaoke_setup
 
 LIBRARY = 'aside[data-tour=library]'
 INSPECTOR = 'aside[aria-label=Inspector]'
+TITLE_LOOKS = """return [...document.querySelectorAll('aside[aria-label=Inspector] button[aria-pressed][aria-label]')].filter((b) => b.textContent.trim() === 'Aa').map((b) => {
+  const swatch = b.firstElementChild, look = swatch && getComputedStyle(swatch);
+  return {name: b.getAttribute('aria-label'), text: b.textContent.trim(), look: look && [look.color, look.backgroundColor, look.fontFamily, look.fontWeight, look.webkitTextStroke].join()};
+})"""
 PICTURE = """const tile = [...document.querySelectorAll(arguments[0] + ' [data-style-tile], ' + arguments[0] + ' button[aria-pressed]')]
   .find((b) => b.textContent.trim() === arguments[1]);
 const img = tile?.querySelector('img[data-tile-at]');
@@ -230,15 +234,14 @@ def caption_style_tiles(r):
         shot(r, 'animation-tiles')
         r.s.run(OUT, INSPECTOR, 'Zoom in')
 
-    # A title's styles: the title in each, drawn by the engine over the video.
-    r.s.run("[...document.querySelectorAll('[role=tab]')].find((t) => t.textContent.trim() === 'Text')?.click()")
+    # A title's styles: "Aa" in each, four to a row.
+    r.s.run("document.querySelector('[role=tablist][aria-label=Library] [data-tab=text]').click()")
     preset = wait(lambda: r.s.run(f"return !!document.querySelector('{LIBRARY} [data-text-preset=\"Rise\"]')"), 10)
     r.s.run(f"document.querySelector('{LIBRARY} [data-text-preset=\"Rise\"]').click()")
-    red = wait(lambda: (p := picture(r, INSPECTOR, 'Title')) and p['url'] and p, 20, 0.2)
-    plain = wait(lambda: (p := picture(r, INSPECTOR, 'Classic')) and p['url'] and p, 20, 0.2)
-    if r.check('a title\'s style tiles show the title in each style over the video', preset and red and plain, [red, plain]):
-        r.check('Title and Classic draw the title differently', differs(image(red['url']), image(plain['url'])) > 0.002,
-                differs(image(red['url']), image(plain['url'])))
+    looks = wait(lambda: (t := r.s.run(TITLE_LOOKS)) and len(t) == 4 and t, 10) or r.s.run(TITLE_LOOKS)
+    if r.check("a title's style tiles show Aa in each of its four quick styles", preset and looks
+               and [t['name'] for t in looks] == ['Title', 'Yellow', 'Tall', 'Label'] and all(t['text'] == 'Aa' for t in looks), looks):
+        r.check('Title and Yellow draw Aa differently', looks[0]['look'] != looks[1]['look'], looks)
         shot(r, 'title-tiles')
 
     # A cut's transitions, each drawn half way through, playing when pointed at.

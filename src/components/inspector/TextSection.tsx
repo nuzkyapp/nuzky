@@ -226,6 +226,7 @@ function LookTile({ preset, selected, onApply, preview }: { preset: TextPreset; 
     <button
       type="button"
       aria-pressed={selected}
+      aria-label={preset.name}
       title={lock ?? `Apply ${preset.name} style`}
       aria-disabled={lock ? true : undefined}
       onClick={lock ? undefined : onApply}
