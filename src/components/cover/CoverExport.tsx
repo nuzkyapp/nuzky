@@ -37,20 +37,19 @@ function saveKind(format: ThumbnailFormat, kind: Kind) {
  */
 export function CoverExport({ close, onFacts }: { close: () => void; onFacts: (facts: string) => void }) {
   const project = useEditor((s) => s.snap?.project);
-  const [format, setFormat] = useState<ThumbnailFormat>(() => {
-    const { exportJob, exportFormat, open } = useCover.getState();
-    if (exportJob && exportFormat && useEditor.getState().jobs[exportJob]?.status === "failed") return exportFormat;
-    return open ?? (thumbnailOf(project, "cover_9x16") || !thumbnailOf(project, "youtube_16x9") ? "cover_9x16" : "youtube_16x9");
-  });
-  const [kind, setKind] = useState<Kind>(() => loadKind(format));
   const jobId = useCover((s) => s.exportJob);
   const job = useEditor((s) => (jobId ? s.jobs[jobId] : undefined));
+  // Reopened on a cover export of this project that failed, the dialog shows its format and file, so Retry writes the same.
+  const failedHere = useEditor((s) => !!jobId && s.jobs[jobId]?.status === "failed" && s.exportStarted[jobId]?.projectPath === (s.snap?.path ?? null));
+  const failedFile = useEditor((s) => (failedHere && jobId ? (s.exportStarted[jobId]?.path ?? null) : null));
+  const [format, setFormat] = useState<ThumbnailFormat>(
+    () => (failedHere ? useCover.getState().exportFormat : null) ?? useCover.getState().open ?? (thumbnailOf(project, "cover_9x16") || !thumbnailOf(project, "youtube_16x9") ? "cover_9x16" : "youtube_16x9"),
+  );
+  const [kind, setKind] = useState<Kind>(() => loadKind(format));
   const running = useEditor((s) => runningExports(s.jobs).some((j) => j.id.startsWith("cover-export:")));
   const [error, setError] = useState<string | null>(null);
   const cover = thumbnailOf(project, format);
   const f = coverFormat(format);
-  // Reopened on a cover export that failed, the dialog shows the file it wrote, so Retry writes the same.
-  const failedFile = useEditor((s) => (jobId && s.jobs[jobId]?.status === "failed" ? (s.exportStarted[jobId]?.path ?? null) : null));
   const file = useExportFile(true, `${safeName(project?.name ?? "", "Nuzky")} ${format === "cover_9x16" ? "cover" : "YouTube thumbnail"}`, kind, failedFile);
 
   // The line under the project's name: what the file will be.
@@ -60,7 +59,7 @@ export function CoverExport({ close, onFacts }: { close: () => void; onFacts: (f
   }, [kind, f.width, f.height, time, onFacts]);
 
 
-  const failed = error ?? (job?.status === "failed" ? job.message : null);
+  const failed = error ?? (failedHere ? (job?.message ?? null) : null);
   const blocked = (running ? "A cover is exporting. Wait for it, or cancel it from Exporting in the top bar." : null) ?? file.problem ?? (file.existing && !file.replace ? REPLACE_FIRST : null);
 
   const start = async () => {
@@ -71,9 +70,9 @@ export function CoverExport({ close, onFacts }: { close: () => void; onFacts: (f
     try {
       const id = await api.startCoverExport(format, path, file.replace, epoch);
       useCover.setState({ exportJob: id, exportFormat: format });
-      if (useEditor.getState().jobs[id]?.status === "failed") return;
       const facts = { projectPath: useEditor.getState().snap?.path ?? null, path, name: fileOf(path), folder: folderOf(path), w: f.width, h: f.height, fps: 0, durationUs: 0, startedAtMs: Date.now() };
       useEditor.setState((s) => ({ exportStarted: { ...s.exportStarted, [id]: facts } }));
+      if (useEditor.getState().jobs[id]?.status === "failed") return;
       keepExportFolder(facts.folder);
       close();
     } catch (e) {
