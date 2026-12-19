@@ -184,6 +184,9 @@ fn pump(rx: Receiver<SessionEvent>, host: Weak<Host>, engine: Arc<Engine>, share
                         let project = Arc::new(state.project);
                         prepare_sound(&shared, &project, &cache);
                         mattes_of_open();
+                        if !shared.alive.load(Ordering::Acquire) {
+                            continue;
+                        }
                         engine.send(Msg::Project(project));
                     }
                     if let Ok(snapshot) = snapshot(&host, &shared) {
