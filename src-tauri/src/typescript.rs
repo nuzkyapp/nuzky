@@ -158,8 +158,8 @@ fn generate() -> String {
     types.visit::<crate::transcripts::TakeChosen>();
     types.visit::<crate::transcripts::WordsCorrected>();
     types.visit::<nuzky_core::sample::SampleRun>();
-    types.visit::<crate::tiles::TileRequest>();
-    types.visit::<crate::tiles::TileFrame>();
+    types.visit::<nuzky_core::tiles::TileRequest>();
+    types.visit::<nuzky_core::tiles::TileFrame>();
     types.visit::<crate::clicks::RecordedClicks>();
     types.visit::<crate::clicks::ZoomedOnClicks>();
     types.visit::<nuzky_core::zooms::ZoomSuggestions>();

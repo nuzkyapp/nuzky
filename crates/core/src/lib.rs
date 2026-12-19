@@ -14,6 +14,7 @@ pub mod sounds;
 pub mod source_preview;
 pub mod speech;
 pub mod style;
+pub mod tiles;
 pub mod transcript;
 pub mod vision;
 pub mod voiceover;

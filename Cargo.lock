@@ -3852,6 +3852,7 @@ name = "nuzky-core"
 version = "0.1.20-alpha"
 dependencies = [
  "anyhow",
+ "base64 0.23.1",
  "dunce",
  "libc",
  "log",

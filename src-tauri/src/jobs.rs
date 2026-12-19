@@ -501,7 +501,7 @@ pub fn start_vision_models(app: AppHandle, repair: Option<bool>, set: Option<Str
     Ok(id)
 }
 
-pub(crate) use nuzky_core::speech::{CaptionRequest, SpeechRequest, caption_scope, grouping};
+pub(crate) use nuzky_core::speech::{CaptionRequest, SpeechRequest};
 
 /// The project a job was started for, as the job reaches it on the desktop: while it is still the open one.
 pub(crate) struct Opened {
