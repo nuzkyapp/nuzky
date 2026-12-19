@@ -968,8 +968,8 @@ pub fn hardware_hevc((w, h, fps): (u32, u32, u32)) -> bool {
     opens
 }
 
-/// The context of an error the video encoder gave while taking frames, so a phone export can tell it from a source or
-/// disk failure and write H.264 after HEVC fails.
+/// The context of an error the video encoder gave while opening or taking frames, so a phone export can tell it from a
+/// source or disk failure and write H.264 after HEVC fails.
 #[derive(Debug)]
 pub struct VideoEncoderFailed;
 
@@ -1071,7 +1071,7 @@ impl Mp4Writer {
     ) -> Result<Self> {
         let mut octx = ff::format::output(out).with_context(|| format!("Cannot create {}", out.display()))?;
         let global_header = octx.format().flags().contains(ff::format::Flags::GLOBAL_HEADER);
-        let venc = open_video(vcodec, (w, h, fps), crf, options, hdr, global_header)?;
+        let venc = open_video(vcodec, (w, h, fps), crf, options, hdr, global_header).context(VideoEncoderFailed)?;
         let yuv = venc.format();
         let vindex = {
             let mut st = octx.add_stream(vcodec)?;
