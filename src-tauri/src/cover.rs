@@ -15,7 +15,7 @@ use tauri::{AppHandle, Manager};
 use crate::jobs::{Reporter, crashed, register, unregister};
 use crate::{AppState, CmdResult, err};
 
-pub use nuzky_core::cover::{Covers, cover_missing, draw, waiting_mattes};
+pub use nuzky_core::cover::Covers;
 
 /// The cover of `format` `width` pixels wide, as the export draws it: a little-endian u32 with the
 /// length of the `CoverView` JSON, the JSON, then straight RGBA. `draft` draws a cover that is not in

@@ -148,10 +148,10 @@ fn generate() -> String {
     types.visit::<nuzky_core::vision::VisionModels>();
     types.visit::<nuzky_core::vision::ExportModels>();
     types.visit::<crate::store::ProjectSummary>();
-    types.visit::<crate::library::Listing>();
-    types.visit::<crate::library::DeletedCollection>();
-    types.visit::<crate::library::Said>();
-    types.visit::<crate::library::ProjectPoster>();
+    types.visit::<nuzky_core::library::Listing>();
+    types.visit::<nuzky_core::library::DeletedCollection>();
+    types.visit::<nuzky_core::library::Said>();
+    types.visit::<nuzky_core::library::ProjectPoster>();
     types.visit::<nuzky_core::transcript::TranscriptView>();
     types.visit::<nuzky_mcp::cut_level::CutLevel>();
     types.visit::<nuzky_engine::chapters::ChapterList>();
@@ -184,7 +184,7 @@ fn generate() -> String {
     types.visit::<nuzky_mcp::style::StyleView>();
     types.visit::<nuzky_mcp::style::StyleAction>();
     types.visit::<nuzky_mcp::style::StyleSettings>();
-    types.visit::<crate::storage::StorageUsage>();
+    types.visit::<nuzky_core::storage::StorageUsage>();
     types.visit::<nuzky_core::style::StylePair>();
     types.visit::<nuzky_core::style::StylePairResult>();
     types.visit::<nuzky_core::cover::CoverView>();

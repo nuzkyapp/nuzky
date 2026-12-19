@@ -16,6 +16,7 @@ nuzky-agent.workspace = true
 nuzky-account.workspace = true
 nuzky-chatgpt.workspace = true
 anyhow.workspace = true
+unicode-normalization = "0.1.25"
 serde.workspace = true
 serde_json.workspace = true
 log.workspace = true
@@ -40,4 +41,3 @@ windows-sys = { version = "0.61.2", features = ["Wdk_System_Threading", "Win32_F
 ts = ["dep:ts-rs", "nuzky-engine/ts", "nuzky-session/ts", "nuzky-mcp/ts", "nuzky-account/ts"]
 # The projects with transcripts the tests of this crate use, for the tests of the apps.
 fixtures = []
-
