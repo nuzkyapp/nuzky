@@ -906,6 +906,58 @@ mod tests {
         assert_eq!(clean_input(&input), clean);
     }
 
+    /// A failed Suggest zooms job sends its error as every job does: the project's file names, folders and paths go.
+    #[test]
+    fn a_failed_zooms_job_sends_no_file_name_or_folder() {
+        let asset = |path: &str, name: &str| nuzky_engine::model::Asset {
+            id: name.into(),
+            name: name.into(),
+            path: path.into(),
+            kind: nuzky_engine::model::AssetKind::Video,
+            duration_us: 1_000_000,
+            width: 1080,
+            height: 1920,
+            fps: 30.0,
+            has_audio: true,
+            rotation: 0,
+            mirror: false,
+            credit: None,
+            part: None,
+        };
+        let mut project = Project::new("Svatba Novákovi");
+        project.assets = vec![
+            asset("/Users/jana/Videa/Svatba Novákovi/záběr 3.mov", "záběr 3.mov"),
+            asset(r"C:\Users\Jana\Videos\zoom take 2.mp4", "zoom take 2.mp4"),
+            asset("/home/jana/Klient Novák/Výlet 1.mp4", "Výlet 1.mp4"),
+        ];
+        forget_names(&project);
+        for (error, sent) in [
+            ("MEDIA_MISSING: záběr 3.mov", "MEDIA_MISSING: …"),
+            (
+                "AUDIO_NOT_READY: the sound of zoom take 2.mp4 is still being prepared; try again in a moment",
+                "AUDIO_NOT_READY: the sound of … is still being prepared; try again in a moment",
+            ),
+            (
+                "Preparing the sound of záběr 3.mov: /Users/jana/Videa/Svatba Novákovi/záběr 3.mov: Invalid data found",
+                "Preparing the sound of …: ….mov: Invalid data found",
+            ),
+            (
+                r"Preparing the sound of zoom take 2.mp4: C:\Users\Jana\Videos\zoom take 2.mp4: Permission denied",
+                "Preparing the sound of …: ….mp4: Permission denied",
+            ),
+            (
+                "Preparing the sound of Výlet 1.mp4: '/home/jana/Klient Novák/Výlet 1.mp4': No such file",
+                "Preparing the sound of …: '….mp4': No such file",
+            ),
+            (
+                "Preparing the sound of Výlet 1.mp4: ~/Library/Caches/nuzky/audio/7f3a.wav: Broken pipe",
+                "Preparing the sound of …: ….wav: Broken pipe",
+            ),
+        ] {
+            assert_eq!(clean(error), sent);
+        }
+    }
+
     #[test]
     fn queued_files_go_in_few_batches_each_with_the_version_that_recorded_it() {
         let dir = std::env::temp_dir().join(format!("nuzky-telemetry-{}", uuid::Uuid::new_v4()));
