@@ -213,6 +213,8 @@ pub struct Shell {
     pub chats_dir: Option<fn(&Path) -> PathBuf>,
     /// Moves a file or folder to the system Trash.
     pub to_trash: fn(&Path) -> Result<()>,
+    /// Whether listing removes the empty untitled projects nobody has open.
+    pub remove_empty: bool,
     /// Keeps a project's names out of what the app logs or sends, before a poster is drawn.
     pub forget_names: fn(&Project),
 }
@@ -379,7 +381,8 @@ impl Library {
                 }
             };
             // Projects left empty by New project or a first start go away once something else is open.
-            if path_key != current
+            if self.shell.remove_empty
+                && path_key != current
                 && pristine(&project)
                 && path_key.starts_with(&projects_dir)
                 && self.remove_pristine(&path)
@@ -1083,6 +1086,7 @@ mod tests {
             cache: dir.join("cache"),
             chats_dir: None,
             to_trash: |_| bail!("no Trash in tests"),
+            remove_empty: true,
             forget_names: |_| {},
         });
         assert!(library.remove_pristine(&fresh), "a project that never had anything goes");

@@ -17,6 +17,7 @@ pub fn new() -> Library {
         cache: store::cache_dir(),
         chats_dir: Some(crate::agent_panel::chats_dir),
         to_trash,
+        remove_empty: true,
         forget_names: crate::telemetry::forget_names,
     })
 }

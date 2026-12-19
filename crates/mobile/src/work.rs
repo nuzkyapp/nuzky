@@ -67,7 +67,13 @@ pub fn relocate(project: &Path) -> Result<()> {
 
 /// The library of the phone, whose posters are kept in `cache`. The phone keeps no AI chats and has no Trash.
 pub fn library(cache: PathBuf) -> Library {
-    Library::new(Shell { cache, chats_dir: None, to_trash: |_| bail!("The phone has no Trash."), forget_names: |_| {} })
+    Library::new(Shell {
+        cache,
+        chats_dir: None,
+        to_trash: |_| bail!("The phone has no Trash."),
+        remove_empty: false,
+        forget_names: |_| {},
+    })
 }
 
 /// Every project that can be read, newest first, as the computer's home screen lists it, with its picture once one is
@@ -84,13 +90,18 @@ pub fn projects(library: &Arc<Library>, open: Option<&Path>) -> Result<Value> {
     }
     let mut undrawn = Vec::new();
     let mut list = Vec::new();
-    for entry in library.list(&open.map(key).unwrap_or_default()).projects {
-        if entry.state == Some("broken") {
-            continue;
+    for mut entry in library.list(&open.map(key).unwrap_or_default()).projects {
+        let broken = entry.state == Some("broken");
+        if broken {
+            let Ok(project) = store::load(Path::new(&entry.path)) else { continue };
+            entry.missing = project.assets.iter().filter(|a| !Path::new(&a.path).exists()).count();
+            (entry.width, entry.height) = (project.canvas.width, project.canvas.height);
+            entry.duration_us = project.duration_us();
+            entry.name = project.name;
         }
         let file = library.poster_file(&entry);
         let draft = file.with_extension("draft.png");
-        if !file.exists() && entry.duration_us > 0 && entry.missing == 0 && !library.poster_failed(&entry) {
+        if !broken && !file.exists() && entry.duration_us > 0 && entry.missing == 0 && !library.poster_failed(&entry) {
             undrawn.push((PathBuf::from(&entry.path), draft.clone()));
         }
         let poster = [file, draft].into_iter().find(|f| f.exists());
@@ -109,10 +120,10 @@ pub fn projects(library: &Arc<Library>, open: Option<&Path>) -> Result<Value> {
                 match library.poster_picture(&path) {
                     Ok(Some(picture)) if !picture.provisional => drawn += 1,
                     Ok(Some(picture)) if std::fs::read(&draft).ok().as_ref() != Some(&picture.png) => {
-                        let part = draft.with_extension("part");
-                        std::fs::write(&part, &picture.png)?;
-                        std::fs::rename(&part, &draft)?;
-                        drawn += 1;
+                        match write_draft(&draft, &picture.png) {
+                            Ok(()) => drawn += 1,
+                            Err(error) => log::warn!("no draft poster for {}: {error:#}", path.display()),
+                        }
                     }
                     Ok(_) => {}
                     Err(error) => log::warn!("no poster for {}: {error:#}", path.display()),
@@ -125,6 +136,14 @@ pub fn projects(library: &Arc<Library>, open: Option<&Path>) -> Result<Value> {
         }
     }
     Ok(json!(list))
+}
+
+fn write_draft(file: &Path, png: &[u8]) -> Result<()> {
+    std::fs::create_dir_all(file.parent().context("poster folder")?)?;
+    let part = file.with_extension("part");
+    std::fs::write(&part, png)?;
+    std::fs::rename(&part, file)?;
+    Ok(())
 }
 
 pub fn write_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<()> {
