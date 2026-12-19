@@ -275,7 +275,8 @@ fn prepare_mattes(shared: &Arc<Shared>, host: &Weak<Host>, engine: &Arc<Engine>,
         let path = asset.path.clone();
         let (shared, host, engine, cache, dir) =
             (shared.clone(), host.clone(), engine.clone(), cache.to_path_buf(), dir.clone());
-        let spawned = jobs::spawn("matte", move |cancel, report| {
+        let next = (shared.clone(), host.clone(), engine.clone(), cache.clone());
+        let work = move |cancel: &AtomicBool, report: jobs::Report| {
             let mut drawn = Instant::now();
             let result = nuzky_vision::matte::prepare_file(&asset, &chunks, &cache, &dir, cancel, &mut |part| {
                 report(part, "Finding the person");
@@ -293,14 +294,17 @@ fn prepare_mattes(shared: &Arc<Shared>, host: &Weak<Host>, engine: &Arc<Engine>,
                     mattes.remove(&asset.path);
                 }
             }
-            // The background may have come back or changed meanwhile.
+            result.map(|()| Value::Null)
+        };
+        // The next file was waiting for this one, or the background came back or changed meanwhile.
+        let spawned = jobs::spawn_then("matte", work, move || {
+            let (shared, host, engine, cache) = next;
             if shared.alive.load(Ordering::Acquire)
                 && let Some(open) = host.upgrade()
                 && let Ok(state) = open.session.state()
             {
                 prepare_mattes(&shared, &host, &engine, &state.project, &cache);
             }
-            result.map(|()| Value::Null)
         });
         if let Ok(Value::String(id)) = spawned {
             mattes.insert(path, Some(id));
