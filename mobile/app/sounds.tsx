@@ -70,6 +70,7 @@ export default function Sounds() {
   const [found, setFound] = useState<{ kind: Tab; sounds: Sound[] } | null>(null);
   const [searching, setSearching] = useState(false);
   const [playing, setPlaying] = useState<{ id: string; job: string } | null>(null);
+  const [chosen, setChosen] = useState<string | null>(null);
   const [adding, setAdding] = useState<string | null>(null);
   const progress = useEngine((s) => (playing ? s.jobs[playing.job] : undefined));
   const addJob = useEngine((s) => (adding ? Object.values(s.jobs).filter((j) => j.kind === 'soundAdd' && !j.done).at(-1) : undefined));
@@ -143,6 +144,7 @@ export default function Sounds() {
     try {
       const job = await startJob('playSound', row.path ? { path: row.path } : { id: row.id });
       setPlaying({ id: row.id, job });
+      setChosen(row.id);
     } catch (e) {
       useEngine.setState({ error: message(e) });
     }
@@ -278,6 +280,7 @@ export default function Sounds() {
             <SoundRow
               row={item}
               playing={on}
+              chosen={chosen === item.id}
               loading={on && progress?.phase === 'Downloading'}
               progress={on && progress?.phase === 'Playing' ? (progress.progress ?? 0) : 0}
               offline={!!item.online && !online}
@@ -297,6 +300,7 @@ export default function Sounds() {
 function SoundRow({
   row,
   playing,
+  chosen,
   loading,
   progress,
   offline,
@@ -308,6 +312,7 @@ function SoundRow({
 }: {
   row: Row;
   playing: boolean;
+  chosen: boolean;
   loading: boolean;
   progress: number;
   offline: boolean;
@@ -348,7 +353,7 @@ function SoundRow({
           )}
         </Pressable>
         {length !== '' && <Text style={styles.length}>{length}</Text>}
-        {playing && (
+        {(playing || chosen) && (
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={`Add ${row.title}`}

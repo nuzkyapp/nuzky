@@ -101,7 +101,12 @@ async function saveToFiles(made: Made): Promise<boolean> {
   let name = file;
   for (let n = 2; taken.has(name); n++) name = `${file.slice(0, dot)} ${n}${file.slice(dot)}`;
   const target = folder.createFile(name, made.path.endsWith('.mp4') ? 'video/mp4' : 'image/jpeg');
-  new File(`file://${made.path}`).copy(target, { overwrite: true });
+  try {
+    await new File(`file://${made.path}`).copy(target, { overwrite: true });
+  } catch (e) {
+    if (target.exists) target.delete();
+    throw e;
+  }
   return true;
 }
 

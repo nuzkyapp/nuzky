@@ -968,6 +968,17 @@ pub fn hardware_hevc((w, h, fps): (u32, u32, u32)) -> bool {
     opens
 }
 
+/// The context of an error the video encoder gave while taking frames, so a phone export can tell it from a source or
+/// disk failure and write H.264 after HEVC fails.
+#[derive(Debug)]
+pub struct VideoEncoderFailed;
+
+impl std::fmt::Display for VideoEncoderFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("The video encoder failed")
+    }
+}
+
 /// Takes HEVC off for `w` × `h` at `fps` after an encoder that opened failed partway, so later exports and
 /// estimates there use H.264.
 pub fn hardware_hevc_failed(size: (u32, u32, u32)) {
@@ -1126,7 +1137,7 @@ impl Mp4Writer {
         }
         self.to_yuv.run(&self.rgba, &mut self.yuv).context("Converting the frame to YUV failed")?;
         self.yuv.set_pts(Some(index as i64));
-        self.venc.send_frame(&self.yuv)?;
+        self.venc.send_frame(&self.yuv).context(VideoEncoderFailed)?;
         self.drain_video()
     }
 
@@ -1143,7 +1154,7 @@ impl Mp4Writer {
     }
 
     pub(crate) fn finish(mut self) -> Result<()> {
-        self.venc.send_eof()?;
+        self.venc.send_eof().context(VideoEncoderFailed)?;
         self.drain_video()?;
         self.aenc.send_eof()?;
         self.drain_audio()?;
@@ -1385,6 +1396,24 @@ mod tests {
         for (hevc, h264) in rates(true).into_iter().zip(rates(false)) {
             assert!(hevc < h264, "HEVC {hevc} against H.264 {h264}");
         }
+    }
+
+    #[test]
+    fn a_video_encoder_error_stays_recognisable_under_later_context() {
+        init();
+        let Some(codec) = ff::encoder::find_by_name("libx264").or_else(|| ff::encoder::find(ff::codec::Id::H264))
+        else {
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("nuzky-encoder-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut mp4 =
+            Mp4Writer::create(&dir.join("out.mp4"), codec, (64, 64, 30), Quality::Recommended.crf(), &[], false)
+                .unwrap();
+        mp4.venc.send_eof().unwrap();
+        let error = mp4.frame(0, &[0; 64 * 64 * 4]).unwrap_err().context("Exporting failed");
+        assert!(error.downcast_ref::<VideoEncoderFailed>().is_some(), "{error:#}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

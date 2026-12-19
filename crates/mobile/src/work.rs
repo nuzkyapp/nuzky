@@ -8,8 +8,8 @@ use anyhow::{Context, Result, bail, ensure};
 use nuzky_analysis::{CaptionGrouping, VAD_MODEL, align_model, models_dir};
 use nuzky_engine::edit::{CaptionPreset, EditCmd, caption_preset, new_id};
 use nuzky_engine::export::{
-    ExportOptions, Quality, export as render_export, export_size, hardware_bits_per_pixel, hardware_hevc,
-    hardware_hevc_failed,
+    ExportOptions, Quality, VideoEncoderFailed, export as render_export, export_size, hardware_bits_per_pixel,
+    hardware_hevc, hardware_hevc_failed,
 };
 use nuzky_engine::model::{Asset, Project, ThumbnailFormat};
 use nuzky_engine::recap::{Recap, RecapOptions};
@@ -343,7 +343,7 @@ pub fn export(
         let rendered = render_export(&project, &cache, &out, &options, cancel, |p| report(p.fraction, p.phase.label()));
         if let Err(error) = &rendered
             && options.hevc
-            && !cancel.load(std::sync::atomic::Ordering::Relaxed)
+            && error.downcast_ref::<VideoEncoderFailed>().is_some()
         {
             log::warn!("HEVC export failed partway, writing H.264 instead: {error:#}");
             hardware_hevc_failed(size);
