@@ -8153,9 +8153,11 @@ mod tests {
         };
         let flips = |p: &Project, id: &str| p.find_clip(id).map(|(ti, ci)| p.tracks[ti].clips[ci].flips()).unwrap();
 
+        assert_eq!(p.format(), 1);
         p.apply(flip(&take, "flipHorizontal", true)).unwrap();
         p.apply(flip(&take, "flipVertical", true)).unwrap();
         assert_eq!(flips(&p, &take), [true, true]);
+        assert_eq!(p.format(), 5, "Nuzky 0.1.15 opens format 1 and would save it without the flips");
         p.apply(flip(&take, "flipVertical", false)).unwrap();
         assert_eq!(flips(&p, &take), [true, false]);
         for id in [&title, &music] {

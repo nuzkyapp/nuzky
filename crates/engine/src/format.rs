@@ -30,7 +30,7 @@ pub const MIGRATIONS: &[Migration] = &[];
 
 /// Formats that only add what files of the format before leave out, so those files read as they are: 2 adds unlinked
 /// tracks (`Project::unlinked`), 3 layer copies (`Clip::layer`), 4 transcript cuts kept to restore
-/// (`Project::speech_cuts`), 5 locked tracks (`Track::locked`).
+/// (`Project::speech_cuts`), 5 locked tracks (`Track::locked`) and flipped pictures (`Clip::flips`).
 const ADDS_ONLY: &[u32] = &[2, 3, 4, 5];
 
 /// The formats from `version` on that a step brings a file up from.

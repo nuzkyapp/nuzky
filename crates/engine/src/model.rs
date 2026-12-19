@@ -1876,10 +1876,10 @@ impl Project {
         }
     }
 
-    /// The oldest format that holds the project: 5 while a track is locked, else 4 while it keeps transcript cuts,
-    /// else 3 while a clip is a layer copy, else 2 once its tracks are unlinked, else 1.
+    /// The oldest format that holds the project: 5 while a track is locked or a clip's picture is flipped, else 4 while
+    /// it keeps transcript cuts, else 3 while a clip is a layer copy, else 2 once its tracks are unlinked, else 1.
     pub fn format(&self) -> u32 {
-        if self.tracks.iter().any(|t| t.locked) {
+        if self.tracks.iter().any(|t| t.locked || t.clips.iter().any(|c| c.flips() != [false; 2])) {
             5
         } else if !self.speech_cuts.is_empty() {
             4
