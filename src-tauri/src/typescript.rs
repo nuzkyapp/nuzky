@@ -143,7 +143,7 @@ fn generate() -> String {
     types.visit::<nuzky_core::recap::RecapInfo>();
     types.visit::<nuzky_core::speech::SpeechModel>();
     types.visit::<nuzky_core::speech::SpeechSetup>();
-    types.visit::<crate::model_question::ModelQuestion>();
+    types.visit::<nuzky_core::model_question::ModelQuestion>();
     types.visit::<nuzky_core::vision::VisionModels>();
     types.visit::<nuzky_core::vision::ExportModels>();
     types.visit::<crate::store::ProjectSummary>();

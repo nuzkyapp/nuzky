@@ -6,6 +6,7 @@
 pub mod cover;
 pub mod export;
 pub mod jobs;
+pub mod model_question;
 pub mod prepare;
 pub mod recap;
 pub mod reels;
