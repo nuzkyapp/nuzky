@@ -11,10 +11,17 @@ nuzky-engine.workspace = true
 nuzky-session.workspace = true
 nuzky-analysis.workspace = true
 nuzky-mcp.workspace = true
+nuzky-agent.workspace = true
+nuzky-chatgpt.workspace = true
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 log.workspace = true
+base64 = "0.23.1"
+dunce = "1.0.5"
+png = "0.18.1"
+sha2 = "0.11.0"
+uuid = { version = "1", features = ["v4"] }
 ts-rs = { workspace = true, optional = true }
 
 [features]

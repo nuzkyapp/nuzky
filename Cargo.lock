@@ -3852,14 +3852,21 @@ name = "nuzky-core"
 version = "0.1.20-alpha"
 dependencies = [
  "anyhow",
+ "base64 0.23.1",
+ "dunce",
  "log",
+ "nuzky-agent",
  "nuzky-analysis",
+ "nuzky-chatgpt",
  "nuzky-engine",
  "nuzky-mcp",
  "nuzky-session",
+ "png 0.18.1",
  "serde",
  "serde_json",
+ "sha2 0.11.0",
  "ts-rs",
+ "uuid",
 ]
 
 [[package]]

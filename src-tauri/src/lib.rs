@@ -43,7 +43,6 @@ mod sync;
 mod telemetry;
 #[cfg(all(target_os = "macos", debug_assertions))]
 pub mod test_bridge;
-mod thumbs;
 mod tiles;
 mod transcripts;
 #[cfg(test)]
@@ -67,6 +66,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use engine::{Engine, Msg, Transport};
+use nuzky_core::thumbs::{self, Filmstrip};
 use preview_server::PreviewServer;
 use store::ProjectSummary;
 
@@ -103,7 +103,7 @@ pub struct AppState {
     startup_notice: Option<String>,
     library: Arc<library::Library>,
     sounds: sounds::Sounds,
-    beat_cuts: beats::BeatCuts,
+    beat_cuts: nuzky_core::beats::BeatCuts,
     youtube: youtube_videos::YoutubeVideos,
     screen: screen::ScreenRecorder,
     voiceover: voiceover::Voiceover,
@@ -1251,20 +1251,6 @@ async fn export_hdr_unavailable(app: AppHandle) -> CmdResult<Option<String>> {
     })
     .await
     .map_err(err)?
-}
-
-/// Filmstrip for timeline clips: one horizontal sprite of evenly spaced frames.
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[derive(Serialize, Clone)]
-#[serde(rename_all = "camelCase")]
-pub struct Filmstrip {
-    /// PNG or JPEG data URL of `count` frames side by side.
-    url: String,
-    frame_width: u32,
-    frame_height: u32,
-    /// Source time between consecutive frames.
-    interval_us: i64,
-    count: u32,
 }
 
 /// Where a visual layer sits on the canvas at a given time, for selecting and dragging
