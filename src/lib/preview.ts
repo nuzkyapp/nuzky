@@ -6,7 +6,7 @@ const SPEED_KEY = "nuzky.previewSpeed";
 const LOOP_KEY = "nuzky.previewLoop";
 
 /** The preview's playback speeds, also the steps J and L go through. */
-export const SPEEDS = [0.25, 0.5, 1, 1.5, 2];
+export const SPEEDS = [0.25, 0.5, 1, 1.5, 2, 3];
 const savedSpeed = Number(localStorage.getItem(SPEED_KEY));
 
 /** How this computer plays the preview; none of it is part of the project or the export. */
