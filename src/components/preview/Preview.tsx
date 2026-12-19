@@ -433,7 +433,7 @@ export function Preview() {
                     active={compare !== null}
                     disabled={compare === null && !adjusted}
                     onClick={toggleCompare}
-                    className={`${TRANSPORT_FG} @max-[680px]:hidden`}
+                    className={`${TRANSPORT_FG} ${compare !== null ? "" : "@max-[680px]:hidden"}`}
                     data-compare
                   >
                     <SquareSplitHorizontal size={18} />

@@ -265,7 +265,7 @@ function tickStep(zoom: number): number {
 const VISIBLE_STEP = 400;
 
 const overlayLaneShownFor = (drawn: Project, cover: unknown, peeking: boolean) =>
-  !cover && !peeking && allClips(drawn).length > 0 && !drawn.tracks.some((t) => t.kind === "video" && t.id !== MAIN_TRACK);
+  !cover && !peeking && !drawn.tracks.some((t) => t.kind === "video" && t.id !== MAIN_TRACK);
 const MINOR_TICKS = [1, 2, 3, 4, 6, 7, 8, 9];
 
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
@@ -786,7 +786,7 @@ export function Timeline({ height }: { height: number }) {
   const laneRow = overlayLaneShown && (
     <div key="overlay-lane" data-lane className="relative flex shrink-0" style={{ height: OVERLAY_LANE_H + ROW_GAP }}>
       <div className="sticky left-0 z-[47] flex shrink-0 items-center bg-well pl-[5px]" style={{ width: HEADER_COL }}>
-        <OverlayButton locked={locked} />
+        {!emptyTimeline && <OverlayButton locked={locked} />}
       </div>
       <div ref={overlayLane} data-lane data-testid="overlay-lane" className="relative flex-1" style={{ marginBlock: ROW_GAP / 2, marginLeft: LANE_PAD }}>
         {laneOffered && (
