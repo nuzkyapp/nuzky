@@ -1179,7 +1179,7 @@ export function Timeline({ height }: { height: number }) {
                     className={`relative flex-1 ${assetDrag && dropTime !== null && !place?.over ? "outline-1 outline-dashed outline-white/20" : ""}`}
                     style={{ marginBlock: ROW_GAP / 2, marginLeft: LANE_PAD }}
                   >
-                    <div aria-hidden className="pointer-events-none sticky h-full rounded-[6px] bg-panel" style={{ left: HEADER_COL, marginLeft: -LANE_PAD, width: "var(--band-w)" }} />
+                    <div aria-hidden className="pointer-events-none absolute inset-y-0 rounded-[6px] bg-panel" style={{ left: view.left - LANE_PAD, width: "var(--band-w)" }} />
                     {isMain && emptyTimeline && !peekShown && (
                       <div className="pointer-events-none absolute inset-1 flex items-center justify-center gap-2 rounded-[7px] border border-dashed border-white/15 text-[12px] text-muted">
                         <ArrowDownToLine size={14} className="shrink-0" />
