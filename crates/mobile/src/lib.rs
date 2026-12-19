@@ -139,7 +139,7 @@ fn call(method: &str, args: &Value) -> Result<Value> {
         }
         "aiModels" => return ai::models(),
         "cutLevel" => return Ok(serde_json::to_value(nuzky_mcp::cut_level::current()?)?),
-        "setCutLevel" => return Ok(serde_json::to_value(nuzky_mcp::cut_level::set(int("level")? as u8)?)?),
+        "setCutLevel" => return Ok(serde_json::to_value(nuzky_mcp::cut_level::set(level()?)?)?),
         "styleView" => return Ok(serde_json::to_value(nuzky_mcp::style::Store::default().view()?)?),
         "styleAct" => {
             let action = serde_json::from_value(args["action"].clone())?;
