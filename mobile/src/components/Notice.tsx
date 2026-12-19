@@ -21,8 +21,8 @@ export function Notice({ Icon, title, text, action, onAction, onClose }: Props) 
   return (
     <>
       <View pointerEvents="none" style={styles.dim} />
-      <View style={[styles.wrap, { paddingBottom: insets.bottom + 12 }]} pointerEvents="box-none">
-        <Glass radius={24} fill style={styles.card}>
+      <View style={[styles.wrap, { bottom: Math.max(28, insets.bottom - 6) }]} pointerEvents="box-none">
+        <Glass radius={20} fill style={styles.card}>
           <View style={styles.inner} accessibilityRole="alert">
             <View style={styles.head}>
               <View style={styles.icon}>
@@ -31,8 +31,10 @@ export function Notice({ Icon, title, text, action, onAction, onClose }: Props) 
               <Text style={styles.title}>{title}</Text>
             </View>
             <Text style={styles.text}>{text}</Text>
-            <Button label={action} onPress={onAction} />
-            {onClose && <Button label="Not now" kind="raised" onPress={onClose} />}
+            <View style={styles.buttons}>
+              <Button label={action} onPress={onAction} />
+              {onClose && <Button label="Not now" kind="raised" onPress={onClose} />}
+            </View>
           </View>
         </Glass>
       </View>
@@ -42,11 +44,12 @@ export function Notice({ Icon, title, text, action, onAction, onClose }: Props) 
 
 const styles = StyleSheet.create({
   dim: { ...StyleSheet.absoluteFill, backgroundColor: '#00000080' },
-  wrap: { position: 'absolute', left: 12, right: 12, bottom: 0, alignItems: 'center' },
+  wrap: { position: 'absolute', left: 12, right: 12, alignItems: 'center' },
   card: { width: '100%', maxWidth: 440 },
-  inner: { padding: 20, gap: 14 },
+  inner: { padding: 20, gap: 14, borderRadius: 20, backgroundColor: '#18181bf0' },
   head: { flexDirection: 'row', alignItems: 'center', gap: 12 },
-  icon: { width: 36, height: 36, borderRadius: 10, backgroundColor: '#ff453a26', alignItems: 'center', justifyContent: 'center' },
-  title: { color: color.fg, fontFamily: font.semibold, fontSize: 17 },
+  icon: { width: 36, height: 36, borderRadius: 18, backgroundColor: '#ff453a26', alignItems: 'center', justifyContent: 'center' },
+  title: { flex: 1, color: color.fg, fontFamily: font.semibold, fontSize: 17 },
   text: { color: color.muted, fontFamily: font.regular, fontSize: 15, lineHeight: 21 },
+  buttons: { gap: 10, marginTop: 4 },
 });

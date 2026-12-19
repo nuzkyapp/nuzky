@@ -1,6 +1,8 @@
 mod qa_support;
 use nuzky_engine::{
-    export::{AudioFormat, AudioLoudness, Delivery, ExportOptions, ExportPhase, export},
+    export::{
+        AudioFormat, AudioLoudness, Delivery, ExportOptions, ExportPhase, Quality, export, export_size, hardware_hevc,
+    },
     loudness::Meter,
     media::probe,
     model::*,
@@ -1121,4 +1123,35 @@ fn reels_true_peak_survives_aac_on_hard_material() {
         }
     }
     assert!(failures.is_empty(), "{failures:?}");
+}
+
+#[test]
+fn hevc_export_is_tagged_hvc1_and_its_bit_rate_follows_the_quality() {
+    if !available() {
+        return;
+    }
+    let d = dir("export-hevc");
+    let src = d.join("src.mp4");
+    ff(
+        &["-f", "lavfi", "-i", "testsrc2=s=640x360:r=30:d=2", "-c:v", "libx264", "-crf", "8", "-pix_fmt", "yuv420p"],
+        &src,
+    );
+    let p = project(&src, 2_000_000);
+    let (w, h) = export_size(&p, &ExportOptions::default()).unwrap();
+    if !hardware_hevc((w, h, p.canvas.fps)) {
+        eprintln!("SKIP: no hardware HEVC encoder");
+        return;
+    }
+    let mut rates = Vec::new();
+    for quality in [Quality::Small, Quality::Recommended, Quality::High] {
+        let out = d.join(format!("{quality:?}.mp4"));
+        let options = ExportOptions { crf: quality.crf(), hevc: true, ..options() };
+        export(&p, &d.join("cache"), &out, &options, &AtomicBool::new(false), |_| {}).unwrap();
+        let j = info(&out);
+        let video = j["streams"].as_array().unwrap().iter().find(|s| s["codec_type"] == "video").unwrap().clone();
+        let field = |key: &str| video[key].as_str().unwrap_or_default().to_owned();
+        assert_eq!(["codec_name", "codec_tag_string"].map(field), ["hevc", "hvc1"], "{quality:?}");
+        rates.push(field("bit_rate").parse::<u64>().unwrap());
+    }
+    assert!(rates[0] < rates[1] && rates[1] < rates[2], "Smaller, Balanced and Best: {rates:?}");
 }

@@ -347,7 +347,7 @@ export const OVERLAY_ACTIONS: ItemTool[] = [
 
 const styles = StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'center', gap: 12 },
-  label: { width: 80, color: color.fg, fontFamily: font.regular, fontSize: 13 },
+  label: { width: 88, marginLeft: 2, color: color.fg, fontFamily: font.regular, fontSize: 14 },
   shape: {
     flex: 1,
     height: 40,

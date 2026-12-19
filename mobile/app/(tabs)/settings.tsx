@@ -8,7 +8,7 @@ import { showActionSheet } from '../../src/ActionSheet';
 import { aiReady, loadStatus, providerName, useAi } from '../../src/ai';
 import { VisionStopped, useVisionDownload } from '../../src/components/VisionDownload';
 import { call, message, openProject, useEngine } from '../../src/engine';
-import { cancelVisionDownload, choiceLabel, downloadVision, modelReady, refreshModels, refreshVision, useModels } from '../../src/models';
+import { cancelVisionDownload, choiceBytes, choiceLabel, downloadVision, modelReady, refreshModels, refreshVision, useModels } from '../../src/models';
 import { setSettings, useOnline, useSettings } from '../../src/settings';
 import { color, font } from '../../src/theme';
 import { Group, Row, ScreenTitle, megabytes } from '../../src/ui';
@@ -65,10 +65,7 @@ export default function Settings() {
 
   const installed = modelReady(speech, settings.speechModel, settings.exactTiming);
   const modelValue = installed
-    ? `${choiceLabel(settings.speechModel)} · ${megabytes(
-        (speech?.models.find((m) => m.id === settings.speechModel)?.bytes ?? 0) +
-          (settings.exactTiming ? (speech?.wordTiming.bytes ?? 0) : 0),
-      )}`
+    ? `${choiceLabel(settings.speechModel)} · ${megabytes(choiceBytes(speech, settings.speechModel, settings.exactTiming))}`
     : 'Not downloaded';
 
   const askFaces = () =>
@@ -87,10 +84,10 @@ export default function Settings() {
 
   return (
     <SafeAreaView edges={['top']} style={styles.screen}>
-      <ScrollView
-        contentInsetAdjustmentBehavior="never"
-        contentContainerStyle={[styles.content, { paddingTop: 8, paddingBottom: insets.bottom + 96 }]}>
-        <ScreenTitle>Settings</ScreenTitle>
+      <ScrollView contentInsetAdjustmentBehavior="never" contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 96 }]}>
+        <View style={styles.titleRow}>
+          <ScreenTitle large>Settings</ScreenTitle>
+        </View>
         {!online && (
           <View style={styles.offline}>
             <WifiOff size={18} color={color.muted} />
@@ -145,7 +142,8 @@ export default function Settings() {
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: color.bg },
-  content: { paddingHorizontal: 16, gap: 20 },
-  offline: { flexDirection: 'row', gap: 12, alignItems: 'center', backgroundColor: color.panel, borderRadius: 14, padding: 14 },
+  content: { paddingTop: 4, paddingHorizontal: 20, gap: 20 },
+  titleRow: { minHeight: 44, justifyContent: 'center' },
+  offline: { flexDirection: 'row', gap: 12, alignItems: 'center', backgroundColor: color.well, borderRadius: 20, padding: 16 },
   offlineText: { flex: 1, color: color.muted, fontFamily: font.regular, fontSize: 13, lineHeight: 18 },
 });

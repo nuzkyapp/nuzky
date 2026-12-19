@@ -1,20 +1,20 @@
 import { Image } from 'expo-image';
 import { useRouter } from 'expo-router';
 import { ChevronRight, Type } from 'lucide-react-native';
-import { useEffect, useEffectEvent, useState, type ReactNode } from 'react';
+import { useEffect, useEffectEvent, useState } from 'react';
 import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 import { create } from 'zustand';
 
-import { prompt, showActionSheet } from '../../ActionSheet';
+import { prompt } from '../../ActionSheet';
 import { DownloadProgress, useSpeechDownload } from '../../components/SpeechDownload';
 import { call, edit, latestJob, message, startJob, useEngine } from '../../engine';
 import { choiceLabel, downloadSpeech, refreshModels, useModels } from '../../models';
 import { useOnline, useSettings } from '../../settings';
-import { color, font } from '../../theme';
+import { color, font, liquidGlass } from '../../theme';
 import type { Clip, Project, Track } from '../../types';
-import { Button, Progress, Toggle, megabytes } from '../../ui';
+import { Button, Progress, megabytes } from '../../ui';
 import { Chip, ChipRow, LockNote, PanelFrame, PanelHead, PanelTabs, SideRow, SliderRow } from '../parts';
-import { isCaptionTrack } from '../state';
+import { isCaptionTrack, useEditorWidth } from '../state';
 import { ANIMATIONS, ANIMATION_US, canvasUnit, useLock, usePresets, useSamples, type CaptionPreset, type TextStyle } from '../styles';
 import type { ItemTool } from '../tools';
 import { COLORS, Fonts } from './TextEdit';
@@ -55,11 +55,18 @@ export function useCaptionsAfterDownload() {
 
 /** The engine's caption styles in the design's order: its four first, under the names it gives them. */
 const FIRST: [string, string][] = [
-  ['Yellow', 'Bold'],
+  ['Pop art', 'Pop'],
   ['Box', 'Box'],
-  ['Clean', 'Clean'],
   ['Karaoke', 'Karaoke'],
+  ['Clean', 'Clean'],
 ];
+
+const HIGHLIGHTS = ['#ffffff', '#ffd60a', '#30d158', '#ff6482', '#64d2ff'];
+
+const SAMPLE = 'the takeoff';
+const TILE_GAP = 8;
+const PANEL_PAD = 14;
+const NEAR = 120;
 
 function ordered(presets: CaptionPreset[]) {
   const first = FIRST.flatMap(([name, label]) => presets.filter((p) => p.name === name).map((p) => ({ preset: p, label })));
@@ -189,26 +196,6 @@ export const CAPTION_TOOLS: ItemTool[] = [
   },
 ];
 
-/** Hermes has no `Intl.DisplayNames`, so the languages captions are most often in are named here. */
-const LANGUAGES: Record<string, string> = {
-  en: 'English',
-  cs: 'Czech',
-  sk: 'Slovak',
-  de: 'German',
-  es: 'Spanish',
-  fr: 'French',
-  it: 'Italian',
-  pt: 'Portuguese',
-  pl: 'Polish',
-  nl: 'Dutch',
-  uk: 'Ukrainian',
-  ru: 'Russian',
-  ja: 'Japanese',
-  zh: 'Chinese',
-};
-
-const languageName = (code: string | undefined) => (!code || code === 'auto' ? undefined : (LANGUAGES[code] ?? code));
-
 const fail = (e: unknown) => useEngine.setState({ error: message(e) });
 
 type Tab = 'style' | 'text' | 'words' | 'position' | 'animation';
@@ -268,12 +255,6 @@ export function CaptionsTool({ project }: { project: Project }) {
   const current = track && style && first ? (presets?.find((p) => isLook(p, style, first))?.name ?? null) : pending;
   const scale = transform?.scale ?? 1;
   const size = SIZES.reduce((a, b) => (Math.abs(b.scale - scale) < Math.abs(a.scale - scale) ? b : a));
-  const chooseSize = () =>
-    showActionSheet(
-      { title: 'Size', options: [...SIZES.map((s) => s.label), 'Cancel'], cancelButtonIndex: SIZES.length, userInterfaceStyle: 'dark' },
-      (i) => SIZES[i] && place({ scale: SIZES[i].scale }),
-    );
-  const highlight = presets?.find((p) => p.name === current)?.style.highlight ?? '#ffe14d';
   const regroup = (maxWords: number) => {
     if (!style || !first || maxWords === (most <= 3 ? most : 0)) return;
     const again = () =>
@@ -291,7 +272,8 @@ export function CaptionsTool({ project }: { project: Project }) {
     ]);
   };
   const modelValue = `${choiceLabel(settings.speechModel)}${settings.exactTiming ? ' · word timing' : ''}`;
-  const detail = track ? [languageName(captionsJob?.result?.language), `${words} words`].filter(Boolean).join(' · ') : undefined;
+  const detail = track ? `${words} words · ${choiceLabel(settings.speechModel)} model` : undefined;
+  const captionY = transform?.y ?? PLACES[3].y;
 
   return (
     <PanelFrame>
@@ -314,28 +296,9 @@ export function CaptionsTool({ project }: { project: Project }) {
       <View pointerEvents={lock || running ? 'none' : 'auto'} style={[styles.body, lock && styles.off]}>
         {(tab === 'style' || !track) && (
           <>
-            <StyleTiles presets={presets} current={current} onPick={pick} />
-            <View style={styles.options}>
-              {track && style && (
-                <Option label="Highlight the spoken word">
-                  <Toggle
-                    label="Highlight the spoken word"
-                    value={!!style.highlight}
-                    onChange={(on) => restyle({ highlight: on ? highlight : null })}
-                  />
-                </Option>
-              )}
-              {style?.highlight && (
-                <View style={[styles.option, styles.optionLine]}>
-                  <Swatches label="Highlight" inset={12} value={style.highlight} onPick={(c) => c && restyle({ highlight: c })} />
-                </View>
-              )}
-              {track ? (
-                <Option label="Size" value={size.label} onPress={chooseSize} last />
-              ) : (
-                <Option label="Recognition" value={modelValue} onPress={chooseModel} last />
-              )}
-            </View>
+            <StyleTiles project={project} captionY={captionY} presets={presets} current={current} onPick={pick} />
+            {track && style && <Highlight value={style.highlight ?? null} onPick={(c) => restyle({ highlight: c })} />}
+            {!track && <Option label="Recognition" value={modelValue} onPress={chooseModel} />}
             {!track && <ChipRow label="Words" items={PER_CAPTION} current={perCaption} onPick={setPerCaption} />}
           </>
         )}
@@ -374,12 +337,20 @@ export function CaptionsTool({ project }: { project: Project }) {
           </>
         )}
         {track && transform && tab === 'position' && (
-          <ChipRow
-            label="Place"
-            items={PLACES.map((p) => ({ id: p.y as number | null, label: p.label }))}
-            current={PLACES.find((p) => Math.abs(p.y - transform.y) < 0.01 && Math.abs(transform.x) < 0.01)?.y ?? null}
-            onPick={(y) => y !== null && place({ x: 0, y })}
-          />
+          <>
+            <ChipRow
+              label="Place"
+              items={PLACES.map((p) => ({ id: p.y as number | null, label: p.label }))}
+              current={PLACES.find((p) => Math.abs(p.y - transform.y) < 0.01 && Math.abs(transform.x) < 0.01)?.y ?? null}
+              onPick={(y) => y !== null && place({ x: 0, y })}
+            />
+            <ChipRow
+              label="Size"
+              items={SIZES.map((s) => ({ id: s.scale, label: s.label }))}
+              current={size.scale}
+              onPick={(scale) => place({ scale })}
+            />
+          </>
         )}
         {track &&
           first &&
@@ -417,22 +388,25 @@ export function CaptionsTool({ project }: { project: Project }) {
 }
 
 function StyleTiles({
+  project,
+  captionY,
   presets,
   current,
   onPick,
 }: {
+  project: Project;
+  captionY: number;
   presets: CaptionPreset[] | null;
   current: string | null;
   onPick: (p: CaptionPreset) => void;
 }) {
+  const width = useEditorWidth();
   const tiles = presets ? ordered(presets) : [];
-  const samples = useSamples(
-    tiles.length ? tiles.map(({ preset }) => [preset.style.highlight ? 'best ride' : 'best', preset.style]) : null,
-    42,
-    0,
-  );
+  const samples = useSamples(tiles.length ? tiles.map(({ preset }) => [SAMPLE, preset.style]) : null, 42, 1);
+  const frame = useFrame(project);
+  const tile = (width - (liquidGlass ? 24 : 0) - 2 * PANEL_PAD - 3 * TILE_GAP) / 4;
   return (
-    <SideRow>
+    <SideRow inset={PANEL_PAD} fade>
       {(reveal) =>
         tiles.map(({ preset, label }, i) => {
           const on = preset.name === current;
@@ -444,11 +418,21 @@ function StyleTiles({
               accessibilityState={{ selected: on }}
               onPress={() => onPick(preset)}
               onLayout={on ? reveal : undefined}
-              style={styles.tile}>
-              <View style={[styles.swatch, on && styles.swatchOn]}>
+              style={[styles.tile, { width: tile }]}>
+              <View style={styles.swatch}>
+                {frame && (
+                  <Image
+                    source={{ uri: frame }}
+                    cachePolicy="none"
+                    contentFit="cover"
+                    contentPosition={{ left: '50%', top: `${Math.round(Math.min(1, Math.max(0, 0.5 + captionY)) * 100)}%` }}
+                    style={StyleSheet.absoluteFill}
+                  />
+                )}
                 {samples[i] && <Image source={{ uri: samples[i] }} cachePolicy="none" contentFit="contain" style={styles.sample} />}
+                <View pointerEvents="none" style={[styles.tileEdge, on && styles.tileEdgeOn]} />
               </View>
-              <Text numberOfLines={1} style={[styles.tileLabel, on && { color: color.fg }]}>
+              <Text numberOfLines={1} style={[styles.tileLabel, on && styles.tileLabelOn]}>
                 {label}
               </Text>
             </Pressable>
@@ -459,37 +443,78 @@ function StyleTiles({
   );
 }
 
-function Option({
-  label,
-  value,
-  onPress,
-  children,
-  last,
-}: {
-  label: string;
-  value?: string;
-  onPress?: () => void;
-  children?: ReactNode;
-  last?: boolean;
-}) {
-  const body = (
-    <View style={[styles.option, !last && styles.optionLine]}>
-      <Text style={styles.optionLabel}>{label}</Text>
-      {children}
-      {value !== undefined && (
-        <View style={styles.value}>
-          <Text style={styles.valueLabel}>{value}</Text>
-          <ChevronRight size={14} color={color.muted} />
-        </View>
-      )}
+function useFrame(project: Project) {
+  const [frame, setFrame] = useState<string | null>(null);
+  const moment = useEngine((s) => Math.round(s.transport.tUs / 500_000));
+  const still = useEngine((s) => !s.transport.playing && !s.scrubbing);
+  const pictures = project.tracks.filter((t) => t.kind === 'video');
+  const key = JSON.stringify(pictures.map((t) => t.clips.map((c) => [c.id, c.startUs, c.durationUs])));
+  const draw = useEffectEvent(async (live: () => boolean) => {
+    const k = 240 / Math.max(project.canvas.width, project.canvas.height);
+    const path = await call<string>('frame', {
+      width: Math.round(project.canvas.width * k) & ~1,
+      height: Math.round(project.canvas.height * k) & ~1,
+      tUs: useEngine.getState().transport.tUs,
+      project: { ...project, tracks: pictures },
+    });
+    if (live()) setFrame(`file://${path}`);
+  });
+  useEffect(() => {
+    if (!still) return;
+    let live = true;
+    draw(() => live).catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [moment, still, key]);
+  return frame;
+}
+
+const rgb = (hex: string) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+
+function nearest(hex: string) {
+  const [r, g, b] = rgb(hex.toLowerCase());
+  const off = (dot: string) => rgb(dot).reduce((sum, v, i) => sum + Math.abs(v - [r, g, b][i]), 0);
+  const best = HIGHLIGHTS.reduce((a, c) => (off(c) < off(a) ? c : a));
+  return off(best) <= NEAR ? best : null;
+}
+
+function Highlight({ value, onPick }: { value: string | null; onPick: (color: string | null) => void }) {
+  const current = value ? nearest(value) : null;
+  return (
+    <View style={styles.highlight}>
+      <Text style={styles.highlightLabel}>Highlight</Text>
+      <View accessibilityRole="radiogroup" accessibilityLabel="Highlight" style={styles.dots}>
+        {HIGHLIGHTS.map((c) => {
+          const on = current === c;
+          return (
+            <Pressable
+              key={c}
+              accessibilityRole="radio"
+              accessibilityLabel={`Highlight ${c}`}
+              accessibilityHint={on ? 'Turns the highlight off' : undefined}
+              accessibilityState={{ selected: on }}
+              hitSlop={6}
+              onPress={() => onPick(on ? null : c)}
+              style={[styles.ring, on && styles.ringOn]}>
+              <View style={[styles.dot, on && styles.dotOn, { backgroundColor: c }]} />
+            </Pressable>
+          );
+        })}
+      </View>
     </View>
   );
-  return onPress ? (
-    <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={onPress}>
-      {body}
+}
+
+function Option({ label, value, onPress }: { label: string; value: string; onPress: () => void }) {
+  return (
+    <Pressable accessibilityRole="button" accessibilityLabel={`${label}, ${value}`} onPress={onPress} style={styles.option}>
+      <Text style={styles.optionLabel}>{label}</Text>
+      <View style={styles.value}>
+        <Text style={styles.valueLabel}>{value}</Text>
+        <ChevronRight size={14} color={color.muted} />
+      </View>
     </Pressable>
-  ) : (
-    body
   );
 }
 
@@ -533,34 +558,47 @@ function Swatches({
 }
 
 const styles = StyleSheet.create({
-  body: { gap: 12 },
+  body: { gap: 10 },
   off: { opacity: 0.4 },
   waiting: { color: color.muted, fontFamily: font.regular, fontSize: 15, lineHeight: 20 },
   card: { backgroundColor: color.well, borderRadius: 12, padding: 14, gap: 12 },
   cardRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
   cardTitle: { flex: 1, color: color.fg, fontFamily: font.medium, fontSize: 13 },
   link: { color: color.accent, fontFamily: font.medium, fontSize: 13 },
-  tile: { width: 76, alignItems: 'center', gap: 6 },
+  tile: { alignItems: 'center', gap: 6 },
   swatch: {
     alignSelf: 'stretch',
-    height: 64,
-    borderRadius: 10,
-    borderWidth: 1.5,
-    borderColor: color.hairline,
+    height: 76,
+    borderRadius: 12,
+    overflow: 'hidden',
     backgroundColor: color.raised,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingHorizontal: 6,
   },
-  swatchOn: { borderColor: color.accent },
-  sample: { width: '100%', height: 26 },
+  tileEdge: { ...StyleSheet.absoluteFill, borderRadius: 12, borderWidth: 1, borderColor: '#ffffff1a' },
+  tileEdgeOn: { borderWidth: 2, borderColor: color.accent },
+  sample: { width: '92%', height: 22 },
   tileLabel: { color: color.muted, fontFamily: font.medium, fontSize: 11 },
-  options: { backgroundColor: color.well, borderRadius: 12 },
-  option: { height: 44, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  optionLine: { borderBottomWidth: 1, borderBottomColor: '#ffffff0d' },
-  optionLabel: { color: color.fg, fontFamily: font.regular, fontSize: 13 },
+  tileLabelOn: { color: color.fg, fontFamily: font.semibold },
+  highlight: { height: 30, paddingHorizontal: 2, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  highlightLabel: { color: color.fg, fontFamily: font.regular, fontSize: 14 },
+  dots: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  ring: {
+    width: 26,
+    height: 26,
+    borderRadius: 13,
+    borderWidth: 2,
+    borderColor: 'transparent',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  ringOn: { borderColor: '#ffffff' },
+  dot: { width: 22, height: 22, borderRadius: 11 },
+  dotOn: { width: 18, height: 18, borderRadius: 9 },
+  option: { height: 44, paddingHorizontal: 2, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  optionLabel: { color: color.fg, fontFamily: font.regular, fontSize: 14 },
   value: { flexDirection: 'row', alignItems: 'center', gap: 4 },
-  valueLabel: { color: color.muted, fontFamily: font.regular, fontSize: 13 },
+  valueLabel: { color: color.muted, fontFamily: font.regular, fontSize: 14 },
   running: { flexDirection: 'row', alignItems: 'center', gap: 10, height: 44 },
   phase: { color: color.muted, fontFamily: font.regular, fontSize: 13 },
   error: { color: color.danger, fontFamily: font.regular, fontSize: 12 },

@@ -68,6 +68,6 @@ export function DownloadStopped() {
 
 const styles = StyleSheet.create({
   progress: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  bytes: { color: color.muted, fontFamily: font.regular, fontSize: 13 },
+  bytes: { color: color.muted, fontFamily: font.regular, fontSize: 13, fontVariant: ['tabular-nums'] },
   link: { color: color.accent, fontFamily: font.medium, fontSize: 13 },
 });

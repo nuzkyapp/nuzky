@@ -1,7 +1,20 @@
 import { useRouter } from 'expo-router';
-import { ArrowUp, ChevronDown, CircleCheck, CircleSlash, CircleX, Sparkles, Square, WifiOff } from 'lucide-react-native';
+import { ArrowUp, Check, ChevronDown, Lock, Sparkles, WifiOff, X } from 'lucide-react-native';
 import { useEffect, useRef, useState, type ComponentRef, type ReactNode } from 'react';
-import { ActivityIndicator, Keyboard, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
+import {
+  Animated,
+  Easing,
+  Keyboard,
+  PanResponder,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+  useWindowDimensions,
+} from 'react-native';
+import Svg, { Circle } from 'react-native-svg';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { create } from 'zustand';
 
@@ -9,6 +22,7 @@ import {
   choose,
   followProject,
   aiReady,
+  isClaude,
   loadModels,
   loadStatus,
   providerName,
@@ -19,6 +33,7 @@ import {
   type ChatItem,
   type Step,
 } from '../../ai';
+import { ChatGptMark, ClaudeMark } from '../../components/AiMarks';
 import { message, useEngine } from '../../engine';
 import { Glass } from '../../Glass';
 import { useOnline, useSettings } from '../../settings';
@@ -96,8 +111,26 @@ export function AiPanel({ about = 'project', onClose, header }: { about?: AiAbou
       .filter((j) => j.id.startsWith('agent:') && !j.done)
       .at(-1),
   );
+  const editing = useEngine((s) => !!s.snapshot?.openRunLabel);
   const [draft, setDraft] = useState('');
   const thread = useRef<ComponentRef<typeof ScrollView>>(null);
+  const close = () => (onClose ? onClose() : openPanel(null));
+  const pull = useRef(new Animated.Value(0)).current;
+  const drag = useRef(
+    PanResponder.create({
+      onMoveShouldSetPanResponder: (_, g) => g.dy > 6 && Math.abs(g.dy) > Math.abs(g.dx),
+      onPanResponderMove: (_, g) => pull.setValue(Math.max(0, g.dy)),
+      onPanResponderRelease: (_, g) => {
+        if (g.dy > CLOSE_PT || g.vy > 0.8) {
+          pull.setValue(0);
+          closeRef.current();
+        } else Animated.spring(pull, { toValue: 0, useNativeDriver: true }).start();
+      },
+      onPanResponderTerminate: () => Animated.spring(pull, { toValue: 0, useNativeDriver: true }).start(),
+    }),
+  ).current;
+  const closeRef = useRef(close);
+  closeRef.current = close;
   const ready = aiReady({ status, claude });
   const hasModels = models !== null;
 
@@ -111,6 +144,7 @@ export function AiPanel({ about = 'project', onClose, header }: { about?: AiAbou
 
   const height = keyboard ? Math.min(fullHeight, window.height - keyboard - insets.top - 24) : fullHeight;
   const fit = !header && about === 'project' && quiet({ items, turn });
+  const fadeFrom = header || !liquidGlass ? color.panel : SHEET_FILL;
 
   const submit = () => {
     const text = draft.trim();
@@ -125,25 +159,24 @@ export function AiPanel({ about = 'project', onClose, header }: { about?: AiAbou
       style={header ? styles.flex : { height: fit ? undefined : height, width: liquidGlass ? window.width - 16 : window.width }}
       onLayout={fit ? (e) => useEmptyHeight.setState({ height: Math.round(e.nativeEvent.layout.height) }) : undefined}>
       {header ?? (
-        <View style={styles.head}>
-          <Sparkles size={16} color={color.accent} />
-          <Text style={styles.title}>AI</Text>
-          <View style={styles.spacer} />
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Choose who edits"
-            onPress={() => router.push('/ai-picker')}
-            style={[styles.picker, !online && styles.dim]}>
-            <Text style={styles.pickerLabel}>{ready ? providerName(model) : 'Set up'}</Text>
-            <ChevronDown size={12} color={color.muted} />
+        <View {...drag.panHandlers}>
+          <Pressable accessibilityRole="button" accessibilityLabel="Close AI" onPress={close} style={styles.grabberRow}>
+            <View style={styles.grabber} />
           </Pressable>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Close AI"
-            onPress={() => (onClose ? onClose() : openPanel(null))}
-            style={styles.close}>
-            <ChevronDown size={16} color={color.muted} />
-          </Pressable>
+          <View style={styles.head}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Choose who edits"
+              hitSlop={8}
+              onPress={() => router.push('/ai-picker')}
+              style={[styles.picker, !online && styles.dim]}>
+              <View style={[styles.agentMark, { backgroundColor: isClaude(model) ? '#d97757' : '#10a37f' }]}>
+                {isClaude(model) ? <ClaudeMark size={14} /> : <ChatGptMark size={15} />}
+              </View>
+              <Text style={styles.pickerLabel}>{providerName(model)}</Text>
+              <ChevronDown size={16} color={color.muted} />
+            </Pressable>
+          </View>
         </View>
       )}
       {!online && (
@@ -153,38 +186,39 @@ export function AiPanel({ about = 'project', onClose, header }: { about?: AiAbou
         </View>
       )}
       <View style={[!fit && styles.flex, !online && styles.dim]} pointerEvents={online ? 'auto' : 'none'}>
-        <ScrollView
-          ref={thread}
-          style={fit ? styles.fitted : styles.flex}
-          contentContainerStyle={[styles.thread, !!header && styles.columnThread]}
-          keyboardShouldPersistTaps="handled"
-          onContentSizeChange={() => thread.current?.scrollToEnd({ animated: true })}>
-          {!ready && status && (
-            <View style={styles.signIn}>
-              <Text style={styles.agentText}>
-                {status.state === 'signedIn' && !status.plan
-                  ? "ChatGPT hasn't allowed Nuzky to use your plan yet. Sign in again and allow it, or edit with Claude."
-                  : status.state === 'signedOut' && status.notice === 'ended'
-                    ? 'Your ChatGPT sign-in ended. Sign in again, or edit with Claude.'
-                    : about === 'style'
-                      ? 'Talk your style through with AI. It changes how it edits every video.'
-                      : 'Tell AI what to change in your own words. It edits this video with Claude or ChatGPT.'}
-              </Text>
-              <Button kind="white" Icon={Sparkles} label="Set up AI" onPress={() => router.push('/ai-picker')} />
-            </View>
-          )}
-          {ready && modelsError && !models && (
-            <View style={styles.signIn}>
-              <Text style={styles.errorText}>{modelsError}</Text>
-              <Button kind="raised" label="Try again" onPress={loadModels} />
-            </View>
-          )}
-          {items.map((item, i) => (
-            <Item key={i} item={item} about={about} onRetry={setDraft} />
-          ))}
-          {turn && job && <JobRow job={job} />}
-          {turn && !job && items.at(-1)?.kind === 'user' && <ActivityIndicator color={color.accent} style={styles.waiting} />}
-        </ScrollView>
+        <View style={fit ? undefined : styles.flex}>
+          <ScrollView
+            ref={thread}
+            style={fit ? styles.fitted : styles.flex}
+            contentContainerStyle={[styles.thread, !!header && styles.columnThread]}
+            keyboardShouldPersistTaps="handled"
+            onContentSizeChange={() => thread.current?.scrollToEnd({ animated: true })}>
+            {!ready && status && (
+              <View style={styles.signIn}>
+                <Text style={styles.agentText}>
+                  {status.state === 'signedIn' && !status.plan
+                    ? "ChatGPT hasn't allowed Nuzky to use your plan yet. Sign in again and allow it, or edit with Claude."
+                    : status.state === 'signedOut' && status.notice === 'ended'
+                      ? 'Your ChatGPT sign-in ended. Sign in again, or edit with Claude.'
+                      : about === 'style'
+                        ? 'Talk your style through with AI. It changes how it edits every video.'
+                        : 'Tell AI what to change in your own words. It edits this video with Claude or ChatGPT.'}
+                </Text>
+                <Button Icon={Sparkles} label="Set up AI" onPress={() => router.push('/ai-picker')} />
+              </View>
+            )}
+            {ready && modelsError && !models && (
+              <View style={styles.signIn}>
+                <Text style={styles.errorText}>{modelsError}</Text>
+                <Button kind="raised" label="Try again" onPress={loadModels} />
+              </View>
+            )}
+            {items.map((item, i) => (
+              <Item key={i} item={item} about={about} onRetry={setDraft} />
+            ))}
+          </ScrollView>
+          <View pointerEvents="none" style={[styles.fade, { backgroundImage: `linear-gradient(to bottom, ${fadeFrom}, ${fadeFrom}00)` }]} />
+        </View>
         {ready && !turn && !items.length && about === 'project' && (
           <ScrollView
             horizontal={!header}
@@ -200,67 +234,150 @@ export function AiPanel({ about = 'project', onClose, header }: { about?: AiAbou
           </ScrollView>
         )}
         <View
-          style={[styles.composerWrap, { paddingBottom: header ? keyboard + 14 : keyboard ? 10 : liquidGlass ? 14 : insets.bottom + 8 }]}>
-          <View style={[styles.composer, !ready && styles.dim]}>
-            <TextInput
-              value={draft}
-              onChangeText={setDraft}
-              editable={ready}
-              multiline
-              placeholder="Tell AI what to change…"
-              placeholderTextColor={color.muted}
-              style={[styles.input, !!header && styles.columnInput]}
-            />
-            {turn ? (
-              <Pressable accessibilityRole="button" accessibilityLabel="Stop" onPress={() => stop().catch(() => {})} style={styles.send}>
-                <Square size={13} color="#fff" fill="#fff" />
-              </Pressable>
-            ) : (
+          style={[styles.composerWrap, { paddingBottom: header ? keyboard + 14 : keyboard ? 10 : liquidGlass ? 16 : insets.bottom + 8 }]}>
+          {turn ? (
+            <EditingBar job={job} editing={editing} />
+          ) : ready ? (
+            <View style={styles.composer}>
+              <TextInput
+                value={draft}
+                onChangeText={setDraft}
+                multiline
+                placeholder="Tell AI what to change…"
+                placeholderTextColor={color.muted}
+                style={[styles.input, !!header && styles.columnInput]}
+              />
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="Send"
                 accessibilityState={{ disabled: !draft.trim() || !model }}
                 onPress={submit}
                 style={[styles.send, (!draft.trim() || !model) && styles.dim]}>
-                <ArrowUp size={17} color="#fff" />
+                <ArrowUp size={18} color="#fff" />
               </Pressable>
-            )}
-          </View>
+            </View>
+          ) : null}
         </View>
       </View>
     </View>
   );
 
   if (header) return body;
-  if (!liquidGlass) return <View style={[styles.solid, { bottom: keyboard, height: fit ? undefined : height }]}>{body}</View>;
+  const moved = { transform: [{ translateY: pull }] };
+  if (!liquidGlass)
+    return <Animated.View style={[styles.solid, moved, { bottom: keyboard, height: fit ? undefined : height }]}>{body}</Animated.View>;
   return (
-    <View style={[styles.floating, { bottom: keyboard, height: fit ? undefined : height + 16 }]}>
-      <Glass radius={40} fill style={styles.full}>
+    <Animated.View style={[styles.floating, moved, { bottom: keyboard, height: fit ? undefined : height + 16 }]}>
+      <Glass radius={40} tint={SHEET_TINT} shadow={SHEET_SHADOW} fill style={styles.full}>
         {body}
+      </Glass>
+    </Animated.View>
+  );
+}
+
+/** Over the preview while AI edits and its sheet is closed, in place of the playback row: Stop is here too. */
+export function RunPill({ label }: { label: string }) {
+  return (
+    <View style={styles.runRow}>
+      <Glass radius={22}>
+        <View style={styles.runPill} accessibilityLabel={`AI is editing: ${label}`}>
+          <View style={styles.liveDot} />
+          <Text style={styles.runLabel}>AI is editing</Text>
+          <StopButton height={36} />
+        </View>
       </Glass>
     </View>
   );
 }
 
-/** Over the preview while AI edits, in place of the playback row: the editor is locked until the run ends or Stop. */
-export function RunPill({ label }: { label: string }) {
+function StopButton({ height }: { height: number }) {
   return (
-    <View style={styles.runRow}>
-      <Glass radius={15} solid="#26262c73">
-        <View style={styles.runPill} accessibilityLabel={`AI is editing: ${label}`}>
-          <View style={styles.liveDot} />
-          <Text style={styles.runLabel}>AI is editing</Text>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Stop AI"
-            onPress={() => stop().catch((e) => useEngine.setState({ error: message(e) }))}
-            style={styles.stopButton}>
-            <View style={styles.stopSquare} />
-            <Text style={styles.stopLabel}>Stop</Text>
-          </Pressable>
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel="Stop AI"
+      onPress={() => stop().catch((e) => useEngine.setState({ error: message(e) }))}
+      style={({ pressed }) => [styles.stopButton, { height, borderRadius: height / 2 }, pressed && styles.pressed]}>
+      <View style={styles.stopSquare} />
+      <Text style={styles.stopLabel}>Stop</Text>
+    </Pressable>
+  );
+}
+
+function EditingBar({ job, editing }: { job: Job | undefined; editing: boolean }) {
+  const progress = job?.progress ?? null;
+  const label = job
+    ? `${JOBS[job.kind] ?? 'Working'}${progress !== null ? ` · ${Math.round(progress * 100)} %` : ''}`
+    : editing
+      ? 'Editing'
+      : 'Working';
+  return (
+    <View style={styles.editing}>
+      <View style={styles.status}>
+        <View style={styles.statusLine}>
+          {editing && <Lock size={13} color={color.muted} />}
+          <Text numberOfLines={1} style={styles.statusLabel}>
+            {label}
+          </Text>
         </View>
-      </Glass>
+        <View style={styles.track}>
+          {progress !== null ? <View style={[styles.bar, { width: `${Math.max(0, Math.min(1, progress)) * 100}%` }]} /> : <Sweep />}
+        </View>
+      </View>
+      <StopButton height={40} />
     </View>
+  );
+}
+
+function Sweep() {
+  const [width, setWidth] = useState(0);
+  const at = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    const loop = Animated.loop(
+      Animated.timing(at, { toValue: 1, duration: 1400, easing: Easing.inOut(Easing.ease), useNativeDriver: true }),
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [at]);
+  const piece = width * 0.3;
+  return (
+    <View style={StyleSheet.absoluteFill} onLayout={(e) => setWidth(e.nativeEvent.layout.width)}>
+      {width > 0 && (
+        <Animated.View
+          style={[
+            styles.bar,
+            { width: piece, transform: [{ translateX: at.interpolate({ inputRange: [0, 1], outputRange: [-piece, width] }) }] },
+          ]}
+        />
+      )}
+    </View>
+  );
+}
+
+function Spinner() {
+  const turn = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    const loop = Animated.loop(Animated.timing(turn, { toValue: 1, duration: 900, easing: Easing.linear, useNativeDriver: true }));
+    loop.start();
+    return () => loop.stop();
+  }, [turn]);
+  const r = 8.9;
+  const around = 2 * Math.PI * r;
+  return (
+    <Animated.View
+      style={[styles.mark, { transform: [{ rotate: turn.interpolate({ inputRange: [0, 1], outputRange: ['0deg', '360deg'] }) }] }]}>
+      <Svg width={20} height={20}>
+        <Circle
+          cx={10}
+          cy={10}
+          r={r}
+          stroke={color.accent}
+          strokeWidth={2.2}
+          strokeLinecap="round"
+          fill="none"
+          strokeDasharray={[around * (250 / 360), around]}
+        />
+      </Svg>
+    </Animated.View>
   );
 }
 
@@ -276,9 +393,9 @@ function Item({ item, about, onRetry }: { item: ChatItem; about: AiAbout; onRetr
   if (item.kind === 'agent') return <Answer text={item.text.trim()} />;
   if (item.kind === 'steps')
     return (
-      <View style={styles.steps}>
-        {item.steps.map((step) => (
-          <StepRow key={step.id} step={step} />
+      <View style={styles.card}>
+        {item.steps.map((step, i) => (
+          <StepRow key={step.id} step={step} last={i === item.steps.length - 1} />
         ))}
       </View>
     );
@@ -355,90 +472,93 @@ const inline = (line: string) =>
     ),
   );
 
-function StepRow({ step }: { step: Step }) {
+function StepRow({ step, last }: { step: Step; last: boolean }) {
   return (
-    <View style={styles.step}>
+    <View style={[styles.step, !last && styles.stepLine]}>
       {step.status === 'running' ? (
-        <ActivityIndicator size="small" color={color.accent} style={styles.stepIcon} />
+        <Spinner />
       ) : step.status === 'done' ? (
-        <CircleCheck size={15} color={color.ok} />
+        <View style={[styles.mark, styles.markDone]}>
+          <Check size={13} color={color.ok} strokeWidth={3} />
+        </View>
       ) : step.status === 'failed' ? (
-        <CircleX size={15} color={color.danger} />
+        <View style={[styles.mark, styles.markFailed]}>
+          <X size={13} color={color.danger} strokeWidth={3} />
+        </View>
       ) : (
-        <CircleSlash size={15} color={color.muted} />
+        <View style={[styles.mark, styles.markStopped]} />
       )}
-      <Text style={styles.stepText}>{step.title}</Text>
-      {step.detail && <Text style={styles.stepMeta}>{step.detail}</Text>}
+      <Text
+        numberOfLines={1}
+        style={[styles.stepText, step.status === 'running' && styles.stepRunning, step.status === 'stopped' && styles.stepStopped]}>
+        {step.title}
+      </Text>
+      {step.detail && (
+        <Text numberOfLines={1} style={[styles.stepMeta, /^[\d−-]/.test(step.detail) && styles.stepMono]}>
+          {step.detail}
+        </Text>
+      )}
     </View>
   );
 }
 
-function JobRow({ job }: { job: Job }) {
-  const progress = job.progress ?? null;
-  return (
-    <View style={styles.steps}>
-      <View style={styles.step}>
-        <ActivityIndicator size="small" color={color.accent} style={styles.stepIcon} />
-        <Text style={styles.stepText}>{JOBS[job.kind] ?? 'Working'}</Text>
-        {progress !== null && <Text style={styles.stepMeta}>{Math.round(progress * 100)} %</Text>}
-      </View>
-      {progress !== null && (
-        <View style={styles.track}>
-          <View style={[styles.bar, { width: `${Math.max(0, Math.min(1, progress)) * 100}%` }]} />
-        </View>
-      )}
-    </View>
-  );
-}
+const CLOSE_PT = 80;
+const FADE = 12;
+const SHEET_TINT = '#1c1c20e6';
+const SHEET_FILL = '#131316';
+const SHEET_SHADOW = '0px -6px 30px #00000099';
 
 const styles = StyleSheet.create({
   floating: { position: 'absolute', left: 0, right: 0, padding: 8, backgroundColor: color.bg },
   full: { width: '100%' },
-  solid: { position: 'absolute', left: 0, right: 0, backgroundColor: color.panel, borderTopLeftRadius: 20, borderTopRightRadius: 20 },
+  solid: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    backgroundColor: color.panel,
+    borderTopLeftRadius: 34,
+    borderTopRightRadius: 34,
+    borderTopWidth: 1,
+    borderColor: color.rim,
+  },
   flex: { flex: 1 },
   fitted: { flexGrow: 0 },
   dim: { opacity: 0.35 },
-  head: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingTop: 14, paddingHorizontal: 16, paddingBottom: 10 },
-  title: { color: color.fg, fontFamily: font.semibold, fontSize: 15 },
-  spacer: { flex: 1 },
-  picker: {
-    height: 26,
-    borderRadius: 13,
-    paddingHorizontal: 10,
-    gap: 4,
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#ffffff1a',
-  },
-  pickerLabel: { color: color.fg, fontFamily: font.medium, fontSize: 12 },
-  close: { width: 28, height: 28, borderRadius: 14, backgroundColor: '#ffffff1a', alignItems: 'center', justifyContent: 'center' },
+  pressed: { filter: [{ brightness: 0.9 }] },
+  grabberRow: { alignItems: 'center', paddingTop: 8, paddingBottom: 10 },
+  grabber: { width: 36, height: 5, borderRadius: 3, backgroundColor: '#ffffff40' },
+  head: { flexDirection: 'row', alignItems: 'center', minHeight: 30, paddingLeft: 20, paddingRight: 16 },
+  picker: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  agentMark: { width: 24, height: 24, borderRadius: 7, alignItems: 'center', justifyContent: 'center', marginRight: 4 },
+  pickerLabel: { color: color.fg, fontFamily: font.semibold, fontSize: 17 },
   offline: {
     flexDirection: 'row',
     gap: 12,
     alignItems: 'center',
-    backgroundColor: color.well,
-    borderRadius: 12,
+    backgroundColor: '#ffffff0a',
+    borderRadius: 16,
     padding: 12,
     marginHorizontal: 16,
-    marginBottom: 8,
+    marginBottom: 10,
   },
   offlineText: { flex: 1, color: color.muted, fontFamily: font.regular, fontSize: 13, lineHeight: 18 },
-  thread: { gap: 12, paddingTop: 4, paddingHorizontal: 16, paddingBottom: 8 },
+  thread: { gap: 10, paddingTop: FADE, paddingHorizontal: 16, paddingBottom: 10 },
+  fade: { position: 'absolute', top: 0, left: 0, right: 0, height: FADE },
   columnThread: { paddingHorizontal: 14 },
   columnInput: { fontSize: 13 },
-  signIn: { gap: 12 },
+  signIn: { gap: 12, paddingHorizontal: 4 },
   userRow: { flexDirection: 'row', justifyContent: 'flex-end' },
   bubble: {
     maxWidth: '78%',
-    backgroundColor: color.accentStrong,
-    borderTopLeftRadius: 16,
-    borderTopRightRadius: 16,
-    borderBottomRightRadius: 4,
-    borderBottomLeftRadius: 16,
-    paddingVertical: 9,
-    paddingHorizontal: 12,
+    backgroundColor: color.raised,
+    borderTopLeftRadius: 18,
+    borderTopRightRadius: 18,
+    borderBottomRightRadius: 6,
+    borderBottomLeftRadius: 18,
+    paddingVertical: 10,
+    paddingHorizontal: 14,
   },
-  userText: { color: '#fff', fontFamily: font.regular, fontSize: 14, lineHeight: 19 },
+  userText: { color: color.fg, fontFamily: font.regular, fontSize: 14, lineHeight: 19 },
   agentText: { color: color.fg, fontFamily: font.regular, fontSize: 14, lineHeight: 20 },
   answer: { gap: 6 },
   listItem: { flexDirection: 'row', gap: 8, paddingLeft: 2 },
@@ -447,57 +567,68 @@ const styles = StyleSheet.create({
   errorText: { color: color.danger, fontFamily: font.regular, fontSize: 13, lineHeight: 18 },
   link: { color: color.accent, fontFamily: font.semibold, fontSize: 13 },
   steps: { gap: 8 },
-  step: { flexDirection: 'row', alignItems: 'center', gap: 9 },
-  stepIcon: { width: 15, height: 15, transform: [{ scale: 0.75 }] },
-  stepText: { flex: 1, color: color.fg, fontFamily: font.regular, fontSize: 13 },
-  stepMeta: { color: color.muted, fontFamily: font.regular, fontSize: 12 },
-  track: { height: 4, borderRadius: 2, backgroundColor: color.raised, overflow: 'hidden' },
+  card: { backgroundColor: '#ffffff0a', borderRadius: 16, paddingHorizontal: 14, paddingVertical: 4 },
+  step: { height: 36, flexDirection: 'row', alignItems: 'center', gap: 10 },
+  stepLine: { borderBottomWidth: 1, borderBottomColor: '#ffffff12' },
+  mark: { width: 20, height: 20, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
+  markDone: { backgroundColor: '#30d15826' },
+  markFailed: { backgroundColor: '#ff453a26' },
+  markStopped: { borderWidth: 1.5, borderColor: '#ffffff33' },
+  stepText: { flex: 1, color: color.fg, fontFamily: font.regular, fontSize: 14 },
+  stepRunning: { fontFamily: font.semibold },
+  stepStopped: { color: color.muted },
+  stepMeta: { maxWidth: '45%', color: color.muted, fontFamily: font.regular, fontSize: 12 },
+  stepMono: { fontFamily: font.mono },
+  track: { height: 4, borderRadius: 2, backgroundColor: '#ffffff1f', overflow: 'hidden' },
   bar: { height: 4, borderRadius: 2, backgroundColor: color.accent },
-  waiting: { alignSelf: 'flex-start' },
   options: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   chipsRow: { flexGrow: 0 },
   chips: { gap: 8, paddingHorizontal: 16, paddingBottom: 10 },
   chipsWrap: { flexDirection: 'row', flexWrap: 'wrap' },
-  chip: { height: 36, borderRadius: 18, borderWidth: 1, borderColor: '#ffffff24', paddingHorizontal: 12, justifyContent: 'center' },
-  chipChosen: { borderColor: color.accent },
-  chipLabel: { color: color.fg, fontFamily: font.medium, fontSize: 12 },
-  composerWrap: { borderTopWidth: 1, borderTopColor: '#ffffff12', paddingTop: 6, paddingHorizontal: 10 },
+  chip: { height: 36, borderRadius: 18, backgroundColor: '#ffffff0f', paddingHorizontal: 14, justifyContent: 'center' },
+  chipChosen: { backgroundColor: '#2997ff26' },
+  chipLabel: { color: color.fg, fontFamily: font.medium, fontSize: 13 },
+  composerWrap: { paddingHorizontal: 16 },
   composer: {
+    minHeight: 52,
     flexDirection: 'row',
     alignItems: 'flex-end',
-    gap: 8,
-    borderRadius: 22,
-    backgroundColor: liquidGlass ? '#ffffff14' : color.raised,
-    borderWidth: liquidGlass ? 1 : 0,
-    borderColor: '#ffffff30',
+    gap: 10,
+    borderRadius: 26,
+    backgroundColor: '#ffffff0f',
     paddingVertical: 6,
     paddingRight: 6,
-    paddingLeft: 14,
+    paddingLeft: 16,
   },
   input: {
     flex: 1,
     maxHeight: 96,
-    minHeight: 32,
-    paddingTop: 7,
-    paddingBottom: 7,
+    minHeight: 40,
+    paddingTop: 10,
+    paddingBottom: 10,
     color: color.fg,
     fontFamily: font.regular,
     fontSize: 15,
   },
-  runRow: { alignItems: 'center', paddingBottom: 12 },
-  runPill: { height: 30, paddingLeft: 12, paddingRight: 4, gap: 8, flexDirection: 'row', alignItems: 'center' },
-  liveDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: color.accent },
-  runLabel: { color: color.fg, fontFamily: font.medium, fontSize: 12 },
-  stopButton: {
-    height: 22,
-    borderRadius: 11,
-    paddingHorizontal: 9,
-    gap: 4,
+  send: { width: 40, height: 40, borderRadius: 20, backgroundColor: color.accentStrong, alignItems: 'center', justifyContent: 'center' },
+  editing: {
+    height: 52,
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#ffffff1f',
+    gap: 10,
+    borderRadius: 26,
+    backgroundColor: '#ffffff0f',
+    paddingLeft: 16,
+    paddingRight: 6,
   },
-  stopSquare: { width: 8, height: 8, borderRadius: 1.5, backgroundColor: color.fg },
-  stopLabel: { color: color.fg, fontFamily: font.semibold, fontSize: 11 },
-  send: { width: 32, height: 32, borderRadius: 16, backgroundColor: color.accentStrong, alignItems: 'center', justifyContent: 'center' },
+  status: { flex: 1, gap: 5 },
+  statusLine: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  statusLabel: { flexShrink: 1, color: color.muted, fontFamily: font.medium, fontSize: 12 },
+  runRow: { height: 48, marginBottom: 9, alignItems: 'center', justifyContent: 'center' },
+  runPill: { height: 44, paddingLeft: 14, paddingRight: 4, gap: 8, flexDirection: 'row', alignItems: 'center' },
+  liveDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: color.accent },
+  runLabel: { color: color.accent, fontFamily: font.semibold, fontSize: 12 },
+  stopButton: { paddingHorizontal: 14, gap: 6, flexDirection: 'row', alignItems: 'center', backgroundColor: '#ffffff' },
+  stopSquare: { width: 10, height: 10, borderRadius: 2, backgroundColor: '#000' },
+  stopLabel: { color: '#000', fontFamily: font.semibold, fontSize: 14 },
 });

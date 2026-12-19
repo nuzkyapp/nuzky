@@ -2,7 +2,7 @@
 
 Dark only, like Final Cut Pro and CapCut: an editor for video, where the video is the brightest thing on screen. The layout follows CapCut; the finish follows Apple's pro apps. Solid graphite panes sit on a darker window with gaps between them, and the controls that float above them (top bar groups, transport, timeline tools) are glass capsules. Everything is drawn by CSS inside the webview, so it looks the same in WebKitGTK on Linux, WebView2 on Windows and WKWebView on macOS.
 
-This file is the law for how Nuzky looks; [docs/INTERACTION.md](docs/INTERACTION.md) is the law for how it behaves. A change to either goes into the same PR as the code.
+This file is the law for how Nuzky looks; [docs/INTERACTION.md](docs/INTERACTION.md) is the law for how it behaves. A change to either goes into the same PR as the code. The phone app in `mobile/` uses the same tokens; where its look differs (system glass, a white playhead and selection, mono timecodes), [mobile/README.md](mobile/README.md) is its law.
 
 ## What Nuzky should feel like
 

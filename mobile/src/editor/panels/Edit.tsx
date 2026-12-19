@@ -56,12 +56,30 @@ export async function removePauses(view: TranscriptView) {
 
 const playhead = () => Math.round(useEngine.getState().transport.tUs);
 
+const inside = (project: Project, at: number) => (c: Clip) => {
+  const frame = 1e6 / project.canvas.fps;
+  return at > c.startUs + frame && at < c.startUs + c.durationUs - frame;
+};
+
+const why = (target: Clip | string) => (typeof target === 'string' ? target : null);
+
+function splitTarget(project: Project, at: number): Clip | string {
+  return mainClips(project).find(inside(project, at)) ?? 'Move the playhead inside a clip to split it.';
+}
+
 async function splitHere(project: Project) {
   const at = playhead();
-  const frame = 1e6 / project.canvas.fps;
-  const clip = mainClips(project).find((c) => at > c.startUs + frame && at < c.startUs + c.durationUs - frame);
-  if (!clip) throw new Error('Move the playhead over a clip to split it.');
+  const clip = splitTarget(project, at);
+  if (typeof clip === 'string') throw new Error(clip);
   await edit([{ type: 'splitClip', clipId: clip.id, atUs: at }]);
+}
+
+function sideTarget(project: Project, at: number, clip?: Clip): Clip | string {
+  const target = clip ?? mainClips(project).find(inside(project, at));
+  if (target && inside(project, at)(target)) return target;
+  const touched = [...(clip ? [clip] : []), ...mainClips(project)].some((c) => at >= c.startUs && at <= c.startUs + c.durationUs);
+  const move = touched ? "Move the playhead at least a frame away from the clip's edge" : 'Move the playhead over a clip';
+  return `${move} to delete one side of it.`;
 }
 
 /**
@@ -70,15 +88,8 @@ async function splitHere(project: Project) {
  */
 export async function deleteSide(project: Project, side: 'left' | 'right', clip?: Clip) {
   const at = playhead();
-  const frame = 1e6 / project.canvas.fps;
-  const inside = (c: Clip) => at > c.startUs + frame && at < c.startUs + c.durationUs - frame;
-  const target = clip ?? mainClips(project).find(inside);
-  if (!target || !inside(target)) {
-    const touched = [...(clip ? [clip] : []), ...mainClips(project)].some((c) => at >= c.startUs && at <= c.startUs + c.durationUs);
-    throw new Error(
-      `${touched ? "Move the playhead at least a frame away from the clip's edge" : 'Move the playhead over a clip'} to delete one side of it.`,
-    );
-  }
+  const target = sideTarget(project, at, clip);
+  if (typeof target === 'string') throw new Error(target);
   const end = target.startUs + target.durationUs;
   if (mainClips(project).some((c) => c.id === target.id)) {
     const keepTrackIds = project.unlinked ? project.tracks.filter((t) => t.id !== MAIN_TRACK).map((t) => t.id) : null;
@@ -102,15 +113,21 @@ export function freezable(project: Project, clip: Clip) {
   return c.type === 'media' && c.speed !== 0 && project.assets.find((a) => a.id === c.assetId)?.kind === 'video';
 }
 
+function freezeTarget(project: Project, at: number, clip?: Clip): Clip | string {
+  const under = (c: Clip) => at >= c.startUs && at < c.startUs + c.durationUs;
+  const target = clip ?? mainClips(project).find(under);
+  if (!target || target.content.type !== 'media') return 'Move the playhead over a video clip to freeze its frame.';
+  if (target.content.speed === 0) return 'This clip is already a freeze frame.';
+  if (!freezable(project, target)) return 'An image is already still. Move the playhead over a video clip.';
+  if (!under(target)) return 'Move the playhead over this clip to freeze its frame.';
+  return target;
+}
+
 /** Holds the frame under the playhead of `clip`, else of the main-track clip there, for 3 s between its halves. */
 export async function freezeFrame(project: Project, clip?: Clip) {
   const at = playhead();
-  const under = (c: Clip) => at >= c.startUs && at < c.startUs + c.durationUs;
-  const target = clip ?? mainClips(project).find(under);
-  if (!target || target.content.type !== 'media') throw new Error('Move the playhead over a video clip to freeze its frame.');
-  if (target.content.speed === 0) throw new Error('This clip is already a freeze frame.');
-  if (!freezable(project, target)) throw new Error('An image is already still. Move the playhead over a video clip.');
-  if (!under(target)) throw new Error('Move the playhead over this clip to freeze its frame.');
+  const target = freezeTarget(project, at, clip);
+  if (typeof target === 'string') throw new Error(target);
   await edit([{ type: 'freezeFrame', clipId: target.id, atUs: at, durationUs: null }]);
 }
 
@@ -135,8 +152,11 @@ export function EditTool({ project }: { project: Project }) {
   const lock = useLock();
   const [busy, setBusy] = useState<string | null>(null);
   const [said, setSaid] = useState<string | null>(null);
-  const run = (id: string, work: () => Promise<string | void>) => async () => {
-    if (lock) return useEngine.setState({ error: lock });
+  const splitWhy = useEngine((s) => why(splitTarget(project, Math.round(s.transport.tUs))));
+  const sideWhy = useEngine((s) => why(sideTarget(project, Math.round(s.transport.tUs))));
+  const freezeWhy = useEngine((s) => why(freezeTarget(project, Math.round(s.transport.tUs))));
+  const run = (id: string, work: () => Promise<string | void>, blocked: string | null = null) => async () => {
+    if (lock || blocked) return useEngine.setState({ error: lock || blocked });
     setBusy(id);
     try {
       setSaid((await work()) || null);
@@ -146,11 +166,23 @@ export function EditTool({ project }: { project: Project }) {
       setBusy(null);
     }
   };
-  const actions: { id: string; label: string; Icon: LucideIcon; onPress: () => void }[] = [
-    { id: 'split', label: 'Split here', Icon: Scissors, onPress: run('split', () => splitHere(project)) },
-    { id: 'left', label: 'Delete left', Icon: PanelLeftClose, onPress: run('left', () => deleteSide(project, 'left')) },
-    { id: 'right', label: 'Delete right', Icon: PanelRightClose, onPress: run('right', () => deleteSide(project, 'right')) },
-    { id: 'freeze', label: 'Freeze frame', Icon: Snowflake, onPress: run('freeze', () => freezeFrame(project)) },
+  const actions: { id: string; label: string; Icon: LucideIcon; why?: string | null; onPress: () => void }[] = [
+    { id: 'split', label: 'Split here', Icon: Scissors, why: splitWhy, onPress: run('split', () => splitHere(project), splitWhy) },
+    { id: 'left', label: 'Delete left', Icon: PanelLeftClose, why: sideWhy, onPress: run('left', () => deleteSide(project, 'left'), sideWhy) },
+    {
+      id: 'right',
+      label: 'Delete right',
+      Icon: PanelRightClose,
+      why: sideWhy,
+      onPress: run('right', () => deleteSide(project, 'right'), sideWhy),
+    },
+    {
+      id: 'freeze',
+      label: 'Freeze frame',
+      Icon: Snowflake,
+      why: freezeWhy,
+      onPress: run('freeze', () => freezeFrame(project), freezeWhy),
+    },
     { id: 'pauses', label: 'Remove pauses', Icon: AudioWaveform, onPress: run('pauses', pauses) },
     { id: 'zoom', label: 'Zoom', Icon: ZoomIn, onPress: () => openPanel('zoom') },
     {
@@ -184,14 +216,15 @@ export function EditTool({ project }: { project: Project }) {
         </Pressable>
       </View>
       <View style={styles.actions}>
-        {actions.map(({ id, label, Icon, onPress }) => (
+        {actions.map(({ id, label, Icon, why: blocked, onPress }) => (
           <Pressable
             key={id}
             accessibilityRole="button"
-            accessibilityState={{ disabled: !!lock || !!busy, busy: busy === id }}
+            accessibilityState={{ disabled: !!lock || !!blocked || !!busy, busy: busy === id }}
+            accessibilityHint={blocked ?? undefined}
             disabled={!!busy}
             onPress={onPress}
-            style={[styles.action, { width: quarter }, lock && styles.off]}>
+            style={[styles.action, { width: quarter }, (lock || blocked) && styles.off]}>
             <View style={styles.actionIcon}>
               {busy === id ? <ActivityIndicator color={color.fg} /> : <Icon size={20} color={color.fg} />}
             </View>
@@ -293,8 +326,8 @@ const styles = StyleSheet.create({
   actions: { flexDirection: 'row', flexWrap: 'wrap', rowGap: 14, paddingBottom: 4 },
   action: { alignItems: 'center', gap: 6 },
   actionIcon: { width: 48, height: 48, borderRadius: 24, backgroundColor: color.raised, alignItems: 'center', justifyContent: 'center' },
-  actionLabel: { color: color.muted, fontFamily: font.medium, fontSize: 11 },
-  off: { opacity: 0.4 },
+  actionLabel: { color: color.fg, fontFamily: font.medium, fontSize: 11 },
+  off: { opacity: 0.35 },
   floating: { position: 'absolute', left: 12, right: 12 },
   solid: { backgroundColor: color.panel, borderTopColor: color.hairline, borderTopWidth: 1 },
   pick: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 10, paddingHorizontal: 16 },

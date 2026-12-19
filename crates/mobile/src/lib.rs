@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use anyhow::{Context, Result, anyhow};
+use nuzky_engine::export::Quality;
 use serde_json::{Value, json};
 
 mod ai;
@@ -326,6 +327,12 @@ fn call(method: &str, args: &Value) -> Result<Value> {
                     &open.host,
                     cache,
                     PathBuf::from(text("path")?),
+                    args["resolution"].as_u64().map(|v| v as u32),
+                    args["fps"].as_u64().map(|v| v as u32),
+                    serde_json::from_value::<Option<_>>(args["quality"].clone())?.unwrap_or(Quality::Recommended),
+                ),
+                "exportEstimate" => work::export_estimate(
+                    &open.host,
                     args["resolution"].as_u64().map(|v| v as u32),
                     args["fps"].as_u64().map(|v| v as u32),
                 ),

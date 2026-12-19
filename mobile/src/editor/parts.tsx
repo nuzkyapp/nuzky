@@ -21,21 +21,25 @@ import { coverBottom, openPanel, useEditorWidth } from './state';
 
 /** A tool's panel: floating glass on iOS 26, a solid sheet elsewhere. It takes the dock's place, or with `above` sits
  * over the selected item's toolbar. */
-export function PanelFrame({ children, gap = 12, above }: { children: ReactNode; gap?: number; above?: boolean }) {
+export function PanelFrame({ children, gap, above }: { children: ReactNode; gap?: number; above?: boolean }) {
   const insets = useSafeAreaInsets();
   const width = useEditorWidth();
-  const content = <View style={[styles.content, { gap }, liquidGlass && { width: width - 24 }]}>{children}</View>;
+  const content = (
+    <View style={[above ? styles.content : styles.dockContent, { gap: gap ?? (above ? 8 : 10) }, liquidGlass && { width: width - 24 }]}>
+      {children}
+    </View>
+  );
   if (liquidGlass) {
     if (above)
       return (
-        <Glass radius={28} tint={PANEL_TINT} fill style={styles.above}>
+        <Glass radius={24} tint={PANEL_TINT} shadow={PANEL_SHADOW} fill style={styles.above}>
           {content}
         </Glass>
       );
     const bottom = Math.max(insets.bottom - 8, 12);
     return (
       <View style={[styles.floating, { bottom }]} onLayout={coverBottom(bottom)}>
-        <Glass radius={28} tint={PANEL_TINT} fill style={styles.above}>
+        <Glass radius={28} tint={PANEL_TINT} shadow={PANEL_SHADOW} fill style={styles.above}>
           {content}
         </Glass>
       </View>
@@ -48,16 +52,19 @@ export function PanelFrame({ children, gap = 12, above }: { children: ReactNode;
   );
 }
 
-/** The panel's title, its detail in muted, what the panel adds on the right, and the white round check that closes it. */
+/** The panel's title, its detail in muted (`mono` for a measured value), what the panel adds on the right, and the white
+ * round check that closes it. */
 export function PanelHead({
   title,
   detail,
+  mono,
   right,
   done = true,
   onClose,
 }: {
   title: string;
   detail?: string;
+  mono?: boolean;
   right?: ReactNode;
   done?: boolean;
   onClose?: () => void;
@@ -65,7 +72,7 @@ export function PanelHead({
   return (
     <View style={styles.head}>
       <Text style={styles.title}>{title}</Text>
-      <Text numberOfLines={1} style={[styles.detail, !done && !right && styles.detailEnd]}>
+      <Text numberOfLines={1} style={[styles.detail, mono && styles.detailMono, !done && !right && styles.detailEnd]}>
         {detail}
       </Text>
       {right}
@@ -76,14 +83,14 @@ export function PanelHead({
           hitSlop={7}
           onPress={onClose ?? (() => openPanel(null))}
           style={styles.check}>
-          <Check size={16} color="#000" strokeWidth={3} />
+          <Check size={17} color="#000" strokeWidth={3} />
         </Pressable>
       )}
     </View>
   );
 }
 
-/** Segments that share the width: the `well` track 36 tall, the chosen one `raised`. */
+/** Segments that share the width on a white 5 % track 32 tall, the chosen one white 15 % with a lighter top edge. */
 export function PanelTabs<T extends string>({
   tabs,
   value,
@@ -150,16 +157,19 @@ export function Chip({
 }
 
 /**
- * A sideways row that runs out under the panel's edge, with a label in the column the sliders use when `label` is
- * given. It starts scrolled to the child that calls `reveal` from its `onLayout`.
+ * A sideways row that runs out under the panel's edge, with `label` at its left and its items at the right when they
+ * fit. With `fade` the items fade into the panel at both edges. It starts scrolled to the child that calls `reveal`
+ * from its `onLayout`.
  */
 export function SideRow({
   label,
   inset = EDGE,
+  fade,
   children,
 }: {
   label?: string;
   inset?: number;
+  fade?: boolean;
   children: (reveal: (e: LayoutChangeEvent) => void) => ReactNode;
 }) {
   const scroll = useRef<ComponentRef<typeof ScrollView>>(null);
@@ -183,11 +193,30 @@ export function SideRow({
         seen.current.width = e.nativeEvent.layout.width;
         show();
       }}
-      style={label ? { flexGrow: 1, marginRight: -inset } : { flexGrow: 0, marginHorizontal: -inset }}
-      contentContainerStyle={[styles.sideItems, label ? { paddingRight: inset } : { paddingHorizontal: inset }]}>
+      style={label ? { flex: 1, marginRight: -inset } : { flexGrow: 0, marginHorizontal: -inset }}
+      contentContainerStyle={[styles.sideItems, label ? [styles.sideEnd, { paddingRight: inset + 2 }] : { paddingHorizontal: inset }]}>
       {children(reveal)}
     </ScrollView>
   );
+  if (fade && !label) {
+    const solid = Math.round((ITEM_GAP / inset) * 100);
+    const edge = (to: 'left' | 'right') => (
+      <View
+        pointerEvents="none"
+        style={[
+          styles.sideFade,
+          { [to]: -inset, width: inset, backgroundImage: `linear-gradient(to ${to}, ${PANEL_FILL}00 0%, ${PANEL_FILL} ${solid}%)` },
+        ]}
+      />
+    );
+    return (
+      <View>
+        {row}
+        {edge('left')}
+        {edge('right')}
+      </View>
+    );
+  }
   if (!label) return row;
   return (
     <View style={styles.sideRow}>
@@ -314,36 +343,44 @@ export function KeyboardRoom() {
 }
 
 const EDGE = 16;
+const ITEM_GAP = 8;
+const LABEL = 88;
 
 /** Dark enough that the timeline lanes under a panel do not show through it. */
-const PANEL_TINT = `${color.panel}cc`;
+const PANEL_TINT = '#222226d9';
+const PANEL_SHADOW = '0px 10px 28px #000000a0';
+const PANEL_FILL = liquidGlass ? '#19191b' : color.panel;
 
 const styles = StyleSheet.create({
   floating: { position: 'absolute', left: 12, right: 12 },
   above: { width: '100%' },
   solid: { backgroundColor: color.panel, borderTopColor: color.hairline, borderTopWidth: 1 },
-  content: { paddingTop: 12, paddingHorizontal: EDGE, paddingBottom: 14 },
+  content: { paddingVertical: 12, paddingHorizontal: EDGE },
+  dockContent: { paddingTop: 12, paddingHorizontal: 14, paddingBottom: 14 },
   head: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 30 },
   title: { color: color.fg, fontFamily: font.semibold, fontSize: 15 },
   detail: { flex: 1, color: color.muted, fontFamily: font.regular, fontSize: 12 },
+  detailMono: { fontFamily: font.mono },
   detailEnd: { textAlign: 'right' },
-  check: { width: 30, height: 30, borderRadius: 15, backgroundColor: color.fg, alignItems: 'center', justifyContent: 'center' },
-  tabs: { height: 36, flexDirection: 'row', backgroundColor: color.well, borderRadius: 9, padding: 2, gap: 2 },
-  tab: { flex: 1, borderRadius: 7, alignItems: 'center', justifyContent: 'center' },
-  tabOn: { backgroundColor: color.raised },
-  tabLabel: { color: color.muted, fontFamily: font.medium, fontSize: 12 },
+  check: { width: 30, height: 30, borderRadius: 15, backgroundColor: '#ffffff', alignItems: 'center', justifyContent: 'center' },
+  tabs: { height: 32, flexDirection: 'row', backgroundColor: '#ffffff0d', borderRadius: 9, padding: 2, gap: 2 },
+  tab: { flex: 1, borderRadius: 7, borderTopWidth: 1, borderColor: 'transparent', alignItems: 'center', justifyContent: 'center' },
+  tabOn: { backgroundColor: '#ffffff26', borderColor: '#ffffff1a' },
+  tabLabel: { color: color.muted, fontFamily: font.medium, fontSize: 13 },
   tabLabelOn: { color: color.fg, fontFamily: font.semibold },
   chip: { height: 36, paddingHorizontal: 14, borderRadius: 18, backgroundColor: color.raised, justifyContent: 'center' },
   chipOn: { backgroundColor: '#2997ff26' },
   chipLabel: { color: color.fg, fontFamily: font.medium, fontSize: 12 },
   chipLabelOn: { color: color.accent },
-  sideRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  sideLabel: { width: 80, color: color.muted, fontFamily: font.medium, fontSize: 12 },
-  sideItems: { gap: 8, paddingVertical: 4, alignItems: 'center' },
+  sideRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingLeft: 2 },
+  sideLabel: { minWidth: LABEL, color: color.fg, fontFamily: font.regular, fontSize: 14 },
+  sideItems: { gap: ITEM_GAP, paddingVertical: 4, alignItems: 'center' },
+  sideEnd: { flexGrow: 1, justifyContent: 'flex-end' },
+  sideFade: { position: 'absolute', top: 0, bottom: 0 },
   lock: { color: color.muted, fontFamily: font.regular, fontSize: 12 },
   off: { opacity: 0.4 },
-  sliderRow: { flexDirection: 'row', alignItems: 'center', gap: 12, height: 28 },
-  sliderLabel: { width: 80, color: color.fg, fontFamily: font.regular, fontSize: 13 },
+  sliderRow: { flexDirection: 'row', alignItems: 'center', gap: 12, height: 28, paddingLeft: 2 },
+  sliderLabel: { width: LABEL, color: color.fg, fontFamily: font.regular, fontSize: 14 },
   slider: { flex: 1 },
   sliderValue: { width: 40, textAlign: 'right', color: color.muted, fontFamily: font.regular, fontSize: 12, fontVariant: ['tabular-nums'] },
 });

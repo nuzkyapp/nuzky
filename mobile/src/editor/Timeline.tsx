@@ -1,6 +1,6 @@
-import { Blend, FileX, Film, Gauge, Image as ImageIcon, Music, Plus } from 'lucide-react-native';
+import { FileX, Film, Image as ImageIcon, Music2, Plus } from 'lucide-react-native';
 import * as Haptics from 'expo-haptics';
-import { useEffect, useEffectEvent, useRef, useState, type ComponentRef } from 'react';
+import { useEffect, useEffectEvent, useRef, useState, type ComponentRef, type ReactNode } from 'react';
 import {
   Image,
   PanResponder,
@@ -20,7 +20,7 @@ import { call, edit, message, useEngine } from '../engine';
 import type { Clip, EditCmd, Project, Track } from '../types';
 import { TRANSITIONS } from './panels/Transition';
 import { Waveform } from './panels/Waveform';
-import { color, font, time } from '../theme';
+import { color, font, timecode, type } from '../theme';
 import {
   AI_EDITING,
   MAIN_TRACK,
@@ -39,7 +39,7 @@ import {
   type ClipKind,
 } from './state';
 
-export const PX_PER_SECOND = 30;
+export const PX_PER_SECOND = 64;
 /** How long a finger rests on a clip before it lifts to move, as iOS lifts a row to reorder it. */
 const LIFT_MS = 350;
 /** How near a moved clip's edge comes to another edge or the playhead before it snaps there. */
@@ -48,16 +48,17 @@ const SNAP_PX = 10;
 const GAP_PX = 7;
 /** How near the timeline's side the finger scrolls it on while it moves a clip. */
 const EDGE_PX = 44;
-const TILE = 44;
-/** A selected clip narrower than this keeps its picture and gets its trim handles outside it. */
-const NARROW = 44;
 /** How wide a finger's target a short clip gets, reaching into the empty room beside it. */
 const MIN_HIT = 44;
 /** The room kept around a selected clip's track when the lanes scroll to it. */
 const REVEAL_MARGIN = 8;
 const TOP_PAD = 10;
+const RULER = 25;
 const MISSING_FILL = '#3a1513';
-const HEIGHT: Record<ClipKind, number> = { caption: 22, text: 24, overlay: 30, video: 56, audio: 26 };
+const HANDLE = 10;
+const GHOST = 28;
+const GHOST_LABEL_BOTTOM = 22;
+const HEIGHT: Record<ClipKind, number> = { caption: 22, text: 24, overlay: 30, video: 56, audio: 30 };
 const COMPACT: Record<ClipKind, number> = { caption: 20, text: 20, overlay: 24, video: 44, audio: 20 };
 const FILL: Record<ClipKind, string> = {
   caption: color.captions,
@@ -109,6 +110,8 @@ type Move = {
 
 const useMove = create<{ move: Move | null }>(() => ({ move: null }));
 
+const useLanesShown = create<{ bottom: number }>(() => ({ bottom: Infinity }));
+
 export function Timeline({ project, thumbs, bottomInset, compact, missing, onMissing, onSeek, onScrubbing }: Props) {
   const width = useEditorWidth();
   const half = width / 2;
@@ -121,12 +124,14 @@ export function Timeline({ project, thumbs, bottomInset, compact, missing, onMis
   const dragging = useRef(false);
   const rows = useRef(new Map<string, LayoutRectangle>());
   const selection = useEditor((s) => s.selection);
+  const captionsPanel = useEditor((s) => s.panel === 'captions');
   const [trimming, setTrimming] = useState(false);
   const moving = useMove((s) => !!s.move);
   const durationUs = projectDuration(project);
   const x = (us: number) => half + (us / 1e6) * PX_PER_SECOND;
   const tracks = displayTracks(project);
-  const seconds = Array.from({ length: Math.floor(durationUs / 2e6) + 1 }, (_, i) => i * 2);
+  const halves = Array.from({ length: Math.floor(durationUs / 5e5) + 1 }, (_, i) => i / 2);
+  const hasSound = project.tracks.some((t) => t.kind === 'audio' && t.clips.length > 0);
   const live = useRef({ project, tracks, durationUs, onSeek });
   live.current = { project, tracks, durationUs, onSeek };
   const finger = useRef({ x: 0, dx: 0, dy: 0, left: 0, width: 0 });
@@ -250,20 +255,24 @@ export function Timeline({ project, thumbs, bottomInset, compact, missing, onMis
   }, []);
 
   const layout = `${tracks.map((t) => t.id).join()} ${bottomInset}`;
-  const room = () => visible.current - TOP_PAD - bottomInset;
+  const room = () => visible.current - (compact ? TOP_PAD : 1) - bottomInset;
   /**
    * With more tracks than fit, the timeline opens with the main track in the middle of what shows above the dock; a
    * selected clip's track is scrolled into that room instead, with the main track when both fit.
    */
   const place = () => {
     const main = rows.current.get(MAIN_TRACK);
-    const chosen = useEditor.getState().selection?.trackId;
+    const { selection, panel } = useEditor.getState();
+    const captions = panel === 'captions' ? live.current.tracks.find((t) => isCaptionTrack(t) && t.clips.length > 0) : undefined;
+    const chosen = selection?.trackId ?? captions?.id;
     const row = chosen ? rows.current.get(chosen) : undefined;
     if (!visible.current) return;
     if (row) return reveal(row, main);
-    if (!main || centeredFor.current === layout) return;
-    centeredFor.current = layout;
-    lanes.current?.scrollTo({ y: Math.max(0, main.y + main.height / 2 - room() / 2), animated: false });
+    const key = `${layout} ${visible.current}`;
+    if (!main || centeredFor.current === key) return;
+    centeredFor.current = key;
+    const fits = main.y + main.height - laneGap + REVEAL_MARGIN <= room();
+    lanes.current?.scrollTo({ y: fits ? 0 : Math.max(0, main.y + main.height / 2 - room() / 2), animated: false });
   };
   const reveal = (row: LayoutRectangle, main?: LayoutRectangle) => {
     const [top, space] = [scrolled.current, room()];
@@ -275,11 +284,17 @@ export function Timeline({ project, thumbs, bottomInset, compact, missing, onMis
       const [lo, hi] = [Math.min(from, span(main)[0]), Math.max(to, span(main)[1])];
       if (hi - lo <= space) y = Math.min(lo, Math.max(hi - space, top));
     }
+    if (Math.max(to, main ? span(main)[1] : 0) <= space) y = 0;
     scrolled.current = Math.max(0, y);
     lanes.current?.scrollTo({ y: scrolled.current, animated: true });
   };
   const placeNow = useEffectEvent(place);
-  useEffect(() => placeNow(), [selection?.trackId, selection?.clipId, bottomInset]);
+  useEffect(() => placeNow(), [selection?.trackId, selection?.clipId, bottomInset, captionsPanel]);
+  const showLanes = () => {
+    if (!compact && visible.current) useLanesShown.setState({ bottom: scrolled.current + room() });
+  };
+  const showLanesNow = useEffectEvent(showLanes);
+  useEffect(() => showLanesNow(), [bottomInset]);
 
   const scrub = (offset: number) => onSeek(Math.round((Math.max(0, offset) / PX_PER_SECOND) * 1e6));
 
@@ -290,11 +305,15 @@ export function Timeline({ project, thumbs, bottomInset, compact, missing, onMis
       onLayout={(e) => {
         visible.current = e.nativeEvent.layout.height;
         place();
+        showLanes();
       }}>
       <ScrollView
         ref={lanes}
         scrollEventThrottle={32}
-        onScroll={(e) => (scrolled.current = e.nativeEvent.contentOffset.y)}
+        onScroll={(e) => {
+          scrolled.current = e.nativeEvent.contentOffset.y;
+          showLanes();
+        }}
         scrollEnabled={!trimming && !moving}
         alwaysBounceVertical={false}
         showsVerticalScrollIndicator={false}
@@ -324,11 +343,15 @@ export function Timeline({ project, thumbs, bottomInset, compact, missing, onMis
           <Pressable accessible={false} onPress={() => select(null)} style={styles.content}>
             {!compact && (
               <View style={styles.ruler}>
-                {seconds.map((s) => (
-                  <Text key={s} style={[styles.tick, { left: x(s * 1e6) + 4 }]}>
-                    {time(s * 1e6)}
-                  </Text>
-                ))}
+                {halves.map((s) =>
+                  s % 2 === 0 ? (
+                    <Text key={s} style={[type.ruler, styles.tick, { left: x(s * 1e6) - TICK_LABEL / 2 }]}>
+                      {timecode(s * 1e6, false)}
+                    </Text>
+                  ) : (
+                    <View key={s} style={[styles.dot, { left: x(s * 1e6) - 1 }]} />
+                  ),
+                )}
               </View>
             )}
             {tracks.map((track) => (
@@ -358,13 +381,14 @@ export function Timeline({ project, thumbs, bottomInset, compact, missing, onMis
                 />
               </View>
             ))}
-            {!compact && <Ghost left={x(0)} label="Add sound" onPress={() => router.push('/sounds')} />}
-            {!compact && <Ghost left={x(0)} label="Add text" onPress={() => openPanel('text')} />}
+            {!compact && !hasSound && <Ghost x={x} durationUs={durationUs} label="Add sound" onPress={() => router.push('/sounds')} />}
+            {!compact && <Ghost x={x} durationUs={durationUs} label="Add text" onPress={() => openPanel('text')} />}
             <MoveLayer project={project} x={x} rows={rows.current} laneGap={laneGap} thumbs={compact ? [] : thumbs} />
           </Pressable>
         </ScrollView>
       </ScrollView>
-      <View pointerEvents="none" style={[styles.playhead, { left: half - 1, bottom: bottomInset }]} />
+      <View pointerEvents="none" style={[styles.playhead, compact && styles.playheadCompact, { left: half - 1, bottom: bottomInset }]} />
+      {!compact && <View pointerEvents="none" style={[styles.grip, { left: half - 6 }]} />}
     </View>
   );
 }
@@ -399,13 +423,11 @@ function trimmed(clip: Clip, project: Project, trim: Trim) {
 function Handle({
   side,
   left,
-  outside,
   onMove,
   onEnd,
 }: {
   side: 'left' | 'right';
   left: number;
-  outside: boolean;
   onMove: (dxUs: number) => void;
   onEnd: (dxUs: number | null) => void;
 }) {
@@ -435,7 +457,7 @@ function Handle({
       accessibilityRole="adjustable"
       accessibilityLabel={side === 'left' ? 'Trim the start' : 'Trim the end'}
       hitSlop={{ left: 12, right: 12, top: 6, bottom: 6 }}
-      style={[styles.handle, { left }, outside && (side === 'left' ? styles.handleLeft : styles.handleRight)]}
+      style={[styles.handle, { left }]}
       {...responder.panHandlers}
     />
   );
@@ -471,6 +493,8 @@ function Lane({
   const picked = useEditor((s) => s.picked);
   const marked = useEditor((s) => s.marked);
   const cut = useEditor((s) => s.cut);
+  const captionsOpen = useEditor((s) => s.panel === 'captions' && kind === 'caption');
+  const quiet = useEditor((s) => !!s.selection || (s.panel !== null && s.panel !== 'transition'));
   const nearest = useEngine((s) => (track.id === MAIN_TRACK ? nearestCut(track.clips, s.transport.tUs) : null));
   const lifted = useMove((s) => s.move?.ids);
   const [trim, setTrim] = useState<Trim | null>(null);
@@ -501,7 +525,8 @@ function Lane({
     <View
       style={[
         styles.lane,
-        { height: kind === 'audio' && chosen ? 52 : (compact ? COMPACT : HEIGHT)[kind] },
+        { height: (compact ? COMPACT : HEIGHT)[kind] },
+        kind === 'caption' && !compact && styles.captionLane,
         compact && styles.compactLane,
       ]}>
       {track.id === MAIN_TRACK && !compact && (
@@ -541,8 +566,8 @@ function Lane({
             hitSlop={slop > 0 ? { left: Math.min(slop, Math.max(0, before)), right: Math.min(slop, Math.max(0, after)) } : undefined}
             missing={lost(clip)}
             thumbs={kind === 'video' && !lost(clip) ? thumbs : []}
-            selected={clip.id === selectedClip || clip.id === marked || !!picked?.includes(clip.id)}
-            handles={clip.id === selectedClip}
+            selected={clip.id === selectedClip || clip.id === marked || !!picked?.includes(clip.id) || captionsOpen}
+            handles={clip.id === selectedClip && picked === null}
             lifted={!!lifted?.includes(clip.id)}
             onTap={() => press(clip)}
             onLift={(y) => onLift(clip, y)}
@@ -553,35 +578,45 @@ function Lane({
         );
       })}
       {track.id === MAIN_TRACK &&
-        track.clips.slice(1).map((clip, i) => {
+        track.clips.slice(1).map((clip) => {
           const on = cut === clip.id || !!clip.transitionIn;
-          if (!on && clip.id !== nearest && Math.min(width(track.clips[i].durationUs), width(clip.durationUs)) < NARROW) return null;
-          const Icon = TRANSITIONS.find((t) => t.kind === clip.transitionIn?.kind)?.Icon ?? Blend;
+          if (cut !== clip.id && (quiet || (!on && clip.id !== nearest))) return null;
+          const Icon = TRANSITIONS.find((t) => t.kind === clip.transitionIn?.kind)?.Icon;
           return (
             <Pressable
               key={`cut-${clip.id}`}
               accessibilityRole="button"
               accessibilityLabel="Transition"
               accessibilityState={{ selected: cut === clip.id }}
-              hitSlop={8}
+              hitSlop={14}
               onPress={() => selectCut(clip.id)}
-              style={[styles.cut, { left: x(clip.startUs) - 13 }, compact && { top: 10 }, on ? styles.cutOn : styles.cutOff]}>
-              <Icon size={14} color={on ? '#000' : color.fg} />
+              style={[
+                styles.cut,
+                { left: x(clip.startUs) - 9 },
+                compact ? { top: (COMPACT.video - 16) / 2 } : null,
+                cut === clip.id && styles.cutChosen,
+              ]}>
+              {Icon && clip.transitionIn ? <Icon size={11} color="#000" strokeWidth={2.5} /> : <View style={styles.cutMark} />}
             </Pressable>
           );
         })}
+      {chosen && picked === null && !lifted && (
+        <SelectionFrame
+          left={x(place(chosen).startUs) - HANDLE}
+          width={width(place(chosen).durationUs) + 2 * HANDLE}
+          height={(compact ? COMPACT : HEIGHT)[kind]}
+        />
+      )}
       {chosen &&
         picked === null &&
         !lifted &&
         (['left', 'right'] as const).map((side) => {
           const at = place(chosen);
-          const outside = width(at.durationUs) < NARROW;
           return (
             <Handle
               key={side}
               side={side}
-              outside={outside}
-              left={side === 'left' ? x(at.startUs) - (outside ? 10 : 0) : x(at.startUs) + width(at.durationUs) - (outside ? 0 : 10)}
+              left={side === 'left' ? x(at.startUs) - HANDLE : x(at.startUs) + width(at.durationUs)}
               onMove={(dxUs) => {
                 onTrimming(true);
                 setTrim({ clipId: chosen.id, side, dxUs });
@@ -624,7 +659,17 @@ function ClipView({
   hitSlop?: { left: number; right: number };
 } & Partial<LiftHandlers>) {
   const speed = clip.content.type === 'media' ? clip.content.speed : 1;
-  const tiles = Math.max(1, Math.ceil(w / TILE));
+  const pitch = Math.max(16, Math.round(HEIGHT.video * (project.canvas.width / project.canvas.height)));
+  const tiles = Math.max(1, Math.ceil(w / pitch));
+  const totalUs = Math.max(1, ...mainClips(project).map((c) => c.startUs + c.durationUs));
+  const thumbAt = (i: number) => {
+    const tUs = clip.startUs + ((i * pitch + pitch / 2) / PX_PER_SECOND) * 1e6;
+    return thumbs[Math.max(0, Math.min(thumbs.length - 1, Math.floor((tUs / totalUs) * thumbs.length)))];
+  };
+  const chip =
+    kind === 'video'
+      ? [label.replace(/\.[^./]+$/, ''), speed !== 1 && speed > 0 ? `${Math.round(speed * 100) / 100}×` : ''].filter(Boolean).join(' · ')
+      : '';
   const panHandlers = useLift(gesture);
   return (
     <View
@@ -637,22 +682,26 @@ function ClipView({
       {...panHandlers}
       style={[
         styles.clip,
-        { left, width: w, backgroundColor: missing ? MISSING_FILL : FILL[kind], borderRadius: kind === 'video' ? 6 : 5 },
+        { left, width: w, backgroundColor: missing ? MISSING_FILL : FILL[kind], borderRadius: kind === 'caption' ? 5 : 6 },
         lifted && styles.lifted,
       ]}>
       {kind === 'video' &&
-        Array.from({ length: tiles }, (_, i) => {
-          const thumb = thumbs[Math.min(thumbs.length - 1, Math.floor((i / tiles) * thumbs.length))];
-          return thumb ? <Image key={i} source={{ uri: thumb }} style={styles.tile} /> : null;
-        })}
-      {kind === 'video' && speed !== 1 && speed > 0 && w > 50 && (
-        <View style={styles.badge}>
-          <Gauge size={10} color={color.fg} />
-          <Text style={styles.badgeLabel}>{`${Math.round(speed * 100) / 100}×`}</Text>
-        </View>
+        thumbs.length > 0 &&
+        Array.from({ length: tiles }, (_, i) => <Image key={i} source={{ uri: thumbAt(i) }} style={[styles.tile, { width: pitch - 1 }]} />)}
+      {kind === 'audio' && !missing && (
+        <Waveform project={project} clip={clip} width={w} height={HEIGHT.audio} pxPerSecond={PX_PER_SECOND} />
+      )}
+      {kind === 'video' && !missing && chip !== '' && w > 24 && (
+        <Sticky left={left} width={w} inset={4} style={styles.chipPlace}>
+          <View style={[styles.nameChip, { maxWidth: w - 8 }]}>
+            <Text numberOfLines={1} style={styles.nameChipLabel}>
+              {chip}
+            </Text>
+          </View>
+        </Sticky>
       )}
       {missing && w > 16 && (
-        <View style={[styles.clipTitle, styles.missing, handles && w >= NARROW && styles.clipLabelOn]}>
+        <View style={[styles.clipTitle, styles.missing]}>
           <FileX size={12} color={color.danger} />
           {w > 34 && (
             <Text numberOfLines={1} style={styles.clipName}>
@@ -661,8 +710,20 @@ function ClipView({
           )}
         </View>
       )}
-      {!missing && (kind === 'audio' || kind === 'overlay') && w > 34 && (
-        <View style={[styles.clipBody, handles && styles.clipBodyOn]}>
+      {!missing && kind === 'audio' && w > 24 && (
+        <Sticky left={left} width={w} inset={6} style={styles.soundPlace}>
+          <View style={[styles.clipTitle, styles.soundLabel, { maxWidth: w - 12 }]}>
+            <Music2 size={11} color="#fff" />
+            {label !== '' && (
+              <Text numberOfLines={1} style={styles.soundName}>
+                {label}
+              </Text>
+            )}
+          </View>
+        </Sticky>
+      )}
+      {!missing && kind === 'overlay' && w > 34 && (
+        <View style={styles.clipBody}>
           <View style={styles.clipTitle}>
             <ClipIcon kind={kind} project={project} clip={clip} />
             {label !== '' && (
@@ -671,29 +732,20 @@ function ClipView({
               </Text>
             )}
           </View>
-          {kind === 'audio' && handles && <Waveform project={project} clip={clip} width={w - 24} pxPerSecond={PX_PER_SECOND} />}
         </View>
       )}
-      {!missing &&
-        kind !== 'audio' &&
-        kind !== 'overlay' &&
-        (kind !== 'video' || !thumbs.length) &&
-        w > (kind === 'caption' ? 14 : 34) &&
-        label !== '' && (
-          <Text
-            numberOfLines={1}
-            ellipsizeMode={kind === 'caption' ? 'clip' : 'tail'}
-            style={[styles.clipLabel, kind === 'caption' && styles.captionLabel, handles && w >= NARROW && styles.clipLabelOn]}>
-            {label}
-          </Text>
-        )}
-      {selected && (
+      {!missing && (kind === 'caption' || kind === 'text') && w > 14 && label !== '' && (
+        <Text numberOfLines={1} ellipsizeMode={kind === 'caption' ? 'clip' : 'tail'} style={styles.clipLabel}>
+          {label}
+        </Text>
+      )}
+      {selected && !handles && (
         <View
           pointerEvents="none"
           style={[
             StyleSheet.absoluteFill,
-            handles && w >= NARROW ? styles.selected : styles.picked,
-            { borderRadius: kind === 'video' ? 6 : 5 },
+            styles.picked,
+            { borderRadius: kind === 'caption' ? 5 : 6, borderWidth: kind === 'caption' ? 1.5 : 2 },
           ]}
         />
       )}
@@ -702,7 +754,7 @@ function ClipView({
           <View
             key={k.tUs}
             pointerEvents="none"
-            style={[styles.keyframe, { left: Math.max(12, Math.min(w - 20, (k.tUs / clip.durationUs) * w - 4)) }]}
+            style={[styles.keyframe, { left: Math.max(4, Math.min(w - 12, (k.tUs / clip.durationUs) * w - 4)) }]}
           />
         ))}
     </View>
@@ -769,7 +821,8 @@ const clipName = (project: Project, kind: ClipKind, clip: Clip) => {
   if (clip.content.type !== 'media') return '';
   const assetId = clip.content.assetId;
   const asset = project.assets.find((a) => a.id === assetId);
-  return (kind === 'audio' && asset?.credit ? asset.name : asset?.path.split('/').pop()) ?? '';
+  if (kind === 'audio' && asset?.credit) return [asset.credit.title, asset.credit.author].filter(Boolean).join(' · ');
+  return asset?.path.split('/').pop() ?? '';
 };
 
 /** The main-track clip whose cut before it is nearest `tUs`, so a cut between short clips still offers its transition there. */
@@ -965,35 +1018,81 @@ function MoveLayer({
 }
 
 function ClipIcon({ kind, project, clip }: { kind: ClipKind; project: Project; clip: Clip }) {
-  if (kind === 'audio') return <Music size={11} color={color.fg} />;
+  if (kind === 'audio') return <Music2 size={11} color={color.fg} />;
   const assetId = clip.content.type === 'media' ? clip.content.assetId : null;
   const video = project.assets.find((a) => a.id === assetId)?.kind === 'video';
   return video ? <Film size={11} color={color.fg} /> : <ImageIcon size={11} color={color.fg} />;
 }
 
-function Ghost({ left, label, onPress }: { left: number; label: string; onPress: () => void }) {
+function Ghost({ x, durationUs, label, onPress }: { x: (us: number) => number; durationUs: number; label: string; onPress: () => void }) {
+  const scrolled = useEngine((s) => Math.round((s.transport.tUs / 1e6) * PX_PER_SECOND));
+  const [top, setTop] = useState<number | null>(null);
+  const clear = useLanesShown((s) => top !== null && top + GHOST_LABEL_BOTTOM <= s.bottom);
+  const start = x(0) - 1;
   return (
-    <View style={[styles.lane, { height: 24 }]}>
-      <Pressable accessibilityRole="button" onPress={onPress} style={[styles.ghost, { left }]}>
-        <Plus size={11} color={color.muted} />
-        <Text style={styles.ghostLabel}>{label}</Text>
+    <View style={[styles.lane, { height: GHOST }]} onLayout={(e) => setTop(e.nativeEvent.layout.y)}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={label}
+        onPress={onPress}
+        style={[styles.ghost, { left: start, width: Math.max(x(durationUs) - start, 160) }]}>
+        <View style={[styles.ghostLabel, { left: Math.max(8, scrolled + 8 - start) }, !clear && styles.hidden]}>
+          <Plus size={12} color={color.muted} />
+          <Text style={styles.ghostText}>{label}</Text>
+        </View>
       </Pressable>
     </View>
   );
 }
 
+function Sticky({
+  left,
+  width,
+  inset,
+  style,
+  children,
+}: {
+  left: number;
+  width: number;
+  inset: number;
+  style: object;
+  children: ReactNode;
+}) {
+  const [own, setOwn] = useState(0);
+  const offset = useEngine((s) =>
+    Math.max(inset, Math.min(width - own - inset, Math.round((s.transport.tUs / 1e6) * PX_PER_SECOND) + inset - left)),
+  );
+  return (
+    <View pointerEvents="none" onLayout={(e) => setOwn(e.nativeEvent.layout.width)} style={[styles.sticky, style, { left: offset }]}>
+      {children}
+    </View>
+  );
+}
+
+function SelectionFrame({ left, width, height }: { left: number; width: number; height: number }) {
+  return (
+    <View pointerEvents="none" style={[styles.frame, { left, width, height: height + 4 }]}>
+      <View style={[styles.grip16, { top: (height - 16) / 2, left: (HANDLE - 2) / 2 - HANDLE }]} />
+      <View style={[styles.grip16, { top: (height - 16) / 2, right: (HANDLE - 2) / 2 - HANDLE }]} />
+    </View>
+  );
+}
+
+const TICK_LABEL = 44;
+
 const styles = StyleSheet.create({
-  timeline: { flex: 1, backgroundColor: color.well, paddingTop: TOP_PAD },
-  compact: { flex: 0, height: 128 },
+  timeline: { flex: 1, backgroundColor: color.well, borderTopWidth: 1, borderTopColor: color.hairline },
+  compact: { flex: 0, height: 128, paddingTop: TOP_PAD, borderTopWidth: 0 },
   compactLane: { marginBottom: 5 },
   lanes: { flexGrow: 1 },
   content: { flex: 1 },
-  ruler: { height: 16, marginBottom: 6 },
-  tick: { position: 'absolute', color: '#6e6e75', fontFamily: font.regular, fontSize: 11 },
+  ruler: { height: RULER },
+  tick: { position: 'absolute', top: 5, width: TICK_LABEL, textAlign: 'center' },
+  dot: { position: 'absolute', top: 10, width: 2, height: 2, borderRadius: 1, backgroundColor: color.subtle },
   lane: { marginBottom: 6 },
+  captionLane: { marginBottom: 8 },
   clip: { position: 'absolute', top: 0, bottom: 0, overflow: 'hidden', flexDirection: 'row', alignItems: 'center', paddingHorizontal: 0 },
-  selected: { borderColor: color.fg, borderTopWidth: 2, borderBottomWidth: 2, borderLeftWidth: 10, borderRightWidth: 10 },
-  picked: { borderColor: color.fg, borderWidth: 2 },
+  picked: { borderColor: '#ffffff', borderWidth: 2 },
   lifted: { opacity: 0.35 },
   floating: { position: 'absolute', left: 0, right: 0 },
   snapLine: { position: 'absolute', top: 0, bottom: 0, width: 1, backgroundColor: color.accent },
@@ -1009,41 +1108,47 @@ const styles = StyleSheet.create({
     borderColor: '#000',
     transform: [{ rotate: '45deg' }],
   },
-  handle: { position: 'absolute', top: 0, bottom: 0, width: 10 },
-  handleLeft: { backgroundColor: color.fg, borderTopLeftRadius: 5, borderBottomLeftRadius: 5 },
-  handleRight: { backgroundColor: color.fg, borderTopRightRadius: 5, borderBottomRightRadius: 5 },
+  handle: { position: 'absolute', top: 0, bottom: 0, width: HANDLE },
+  frame: {
+    position: 'absolute',
+    top: -2,
+    borderColor: '#ffffff',
+    borderTopWidth: 2,
+    borderBottomWidth: 2,
+    borderLeftWidth: HANDLE,
+    borderRightWidth: HANDLE,
+    borderRadius: 7,
+  },
+  grip16: { position: 'absolute', width: 2, height: 16, borderRadius: 1, backgroundColor: color.well },
   cut: {
     position: 'absolute',
-    top: 16,
-    width: 24,
-    height: 24,
-    borderRadius: 6,
-    borderWidth: 1,
-    borderColor: '#000',
+    top: (HEIGHT.video - 16) / 2,
+    width: 16,
+    height: 16,
+    borderRadius: 4,
+    backgroundColor: '#ffffff',
+    boxShadow: '0px 0px 4px #00000099',
     alignItems: 'center',
     justifyContent: 'center',
   },
-  cutOn: { backgroundColor: color.fg },
-  cutOff: { backgroundColor: '#000000b3', borderColor: '#ffffff33' },
-  badge: {
-    position: 'absolute',
-    top: 4,
-    left: 4,
-    height: 18,
-    borderRadius: 9,
-    paddingHorizontal: 6,
-    gap: 3,
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#000000b3',
+  cutChosen: { outlineWidth: 2, outlineColor: color.accent, outlineOffset: 1 },
+  cutMark: { width: 2, height: 8, borderRadius: 1, backgroundColor: color.well },
+  sticky: { position: 'absolute' },
+  chipPlace: { top: 4 },
+  soundPlace: { top: 0, bottom: 0, justifyContent: 'center' },
+  nameChip: {
+    height: 16,
+    borderRadius: 4,
+    paddingHorizontal: 5,
+    justifyContent: 'center',
+    backgroundColor: '#000000a0',
   },
-  badgeLabel: { color: color.fg, fontFamily: font.semibold, fontSize: 10 },
-  clipLabelOn: { paddingLeft: 16 },
-  clipLabel: { color: color.fg, fontFamily: font.medium, fontSize: 11, paddingHorizontal: 6 },
-  captionLabel: { paddingHorizontal: 4 },
+  nameChipLabel: { color: '#ffffff', fontFamily: font.semibold, fontSize: 10 },
+  soundLabel: { gap: 4 },
+  soundName: { flexShrink: 1, color: '#ffffff', fontFamily: font.semibold, fontSize: 10 },
+  clipLabel: { color: '#ffffff', fontFamily: font.medium, fontSize: 11, paddingHorizontal: 8 },
   missing: { paddingHorizontal: 6 },
   clipBody: { flex: 1, paddingHorizontal: 6, gap: 3 },
-  clipBodyOn: { paddingHorizontal: 12 },
   clipTitle: { flexDirection: 'row', alignItems: 'center', gap: 5 },
   clipName: { flexShrink: 1, color: color.fg, fontFamily: font.medium, fontSize: 11 },
   addMedia: {
@@ -1068,21 +1173,20 @@ const styles = StyleSheet.create({
     gap: 2,
   },
   coverLabel: { color: color.muted, fontFamily: font.regular, fontSize: 10 },
-  tile: { width: TILE, height: 56 },
+  tile: { height: HEIGHT.video, marginRight: 1 },
   ghost: {
     position: 'absolute',
     top: 0,
     bottom: 0,
-    width: 200,
-    borderRadius: 5,
+    borderRadius: 6,
     borderWidth: 1,
     borderStyle: 'dashed',
-    borderColor: '#ffffff24',
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 8,
+    borderColor: '#ffffff2a',
   },
-  ghostLabel: { color: color.muted, fontFamily: font.regular, fontSize: 11 },
-  playhead: { position: 'absolute', top: 4, width: 2, borderRadius: 1, backgroundColor: color.fg },
+  ghostLabel: { position: 'absolute', top: 0, bottom: 0, flexDirection: 'row', alignItems: 'center', gap: 4 },
+  ghostText: { color: color.muted, fontFamily: font.medium, fontSize: 11 },
+  hidden: { opacity: 0 },
+  playhead: { position: 'absolute', top: 19, width: 2, backgroundColor: '#ffffff', boxShadow: '0px 0px 3px #00000099' },
+  playheadCompact: { top: 4 },
+  grip: { position: 'absolute', top: 15, width: 12, height: 8, borderRadius: 3, backgroundColor: '#ffffff' },
 });

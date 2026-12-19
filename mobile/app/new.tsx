@@ -2,28 +2,40 @@ import { Image } from 'expo-image';
 import { Directory, File, Paths } from 'expo-file-system';
 import { Album, Asset, AssetField, MediaType, Query, requestPermissionsAsync, type AssetMetadata } from 'expo-media-library/next';
 import { useRouter } from 'expo-router';
-import { ImageOff, Proportions, RectangleHorizontal, RectangleVertical, Square, X } from 'lucide-react-native';
+import { ImageOff, Images, Scan, X } from 'lucide-react-native';
 import { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, FlatList, Linking, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import {
+  ActivityIndicator,
+  FlatList,
+  Linking,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+  useWindowDimensions,
+} from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { showActionSheet } from '../src/ActionSheet';
 import { Notice } from '../src/components/Notice';
 import { createProject, localPath, message, useEngine } from '../src/engine';
-import { Glass } from '../src/Glass';
-import { color, font, gallery, liquidGlass, time } from '../src/theme';
-import { Button } from '../src/ui';
+import { color, font, gallery, time } from '../src/theme';
+import { Button, GlassButton, NavBar, Segmented } from '../src/ui';
 
-const FILTERS = ['All', 'Videos', 'Photos'] as const;
+const FILTERS = ['All', 'Videos', 'Photos', 'Favorites'] as const;
 const FORMATS = [
-  { value: '9:16', label: '9:16', Icon: RectangleVertical },
-  { value: '16:9', label: '16:9', Icon: RectangleHorizontal },
-  { value: '1:1', label: '1:1', Icon: Square },
-  { value: 'original', label: 'Original', Icon: Proportions },
+  { value: '9:16', shape: { width: 9, height: 15 } },
+  { value: '16:9', shape: { width: 15, height: 9 } },
+  { value: '1:1', shape: { width: 12, height: 12 } },
+  { value: 'original', label: 'Original' },
 ] as const;
 const PAGE = 90;
+const COLUMNS = 4;
+const PHOTO_US = 3_000_000;
+const LIBRARY = Platform.OS === 'ios' ? 'Recents' : 'All photos';
 
-/** Copies the chosen Photos items into Nuzky's own folder, so the project keeps working after Photos changes. */
 async function copyIn(id: string) {
   const asset = new Asset(id);
   const source = new File(await asset.getUri());
@@ -34,6 +46,8 @@ async function copyIn(id: string) {
   return localPath(target.uri);
 }
 
+const length = (item: AssetMetadata) => (item.mediaType === MediaType.VIDEO ? (item.duration ?? 0) * 1000 : PHOTO_US);
+
 export default function NewProject() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
@@ -42,12 +56,12 @@ export default function NewProject() {
   const [filter, setFilter] = useState<(typeof FILTERS)[number]>('All');
   const [items, setItems] = useState<AssetMetadata[]>([]);
   const [done, setDone] = useState(false);
-  const [chosen, setChosen] = useState<string[]>([]);
+  const [chosen, setChosen] = useState<AssetMetadata[]>([]);
   const [format, setFormat] = useState<string>('9:16');
   const [creating, setCreating] = useState(false);
-  const [album, setAlbum] = useState<Album | null>(null);
-  const [panelHeight, setPanelHeight] = useState(0);
-  const tile = (width - 4) / 3;
+  const [album, setAlbum] = useState<{ album: Album; title: string } | null>(null);
+  const tile = (width - (COLUMNS - 1) * 2) / COLUMNS;
+  const narrow = width < 390;
 
   useEffect(() => {
     requestPermissionsAsync()
@@ -58,10 +72,11 @@ export default function NewProject() {
   const load = useCallback(
     async (offset: number) => {
       let query = new Query().orderBy({ key: AssetField.CREATION_TIME, ascending: false }).limit(PAGE).offset(offset);
-      if (album) query = query.album(album);
+      if (album) query = query.album(album.album);
       if (filter === 'Videos') query = query.eq(AssetField.MEDIA_TYPE, MediaType.VIDEO);
       else if (filter === 'Photos') query = query.eq(AssetField.MEDIA_TYPE, MediaType.IMAGE);
       else query = query.within(AssetField.MEDIA_TYPE, [MediaType.VIDEO, MediaType.IMAGE]);
+      if (filter === 'Favorites') query = query.eq(AssetField.IS_FAVORITE, true);
       const page = await query.exeForMetadata();
       setItems((all) => (offset === 0 ? page : [...all, ...page]));
       setDone(page.length < PAGE);
@@ -76,22 +91,20 @@ export default function NewProject() {
   const chooseAlbum = async () => {
     const albums = await Album.getAll();
     const titles = await Promise.all(albums.map((a) => a.getTitle()));
-    showActionSheet(
-      { options: ['All photos', ...titles, 'Cancel'], cancelButtonIndex: titles.length + 1, userInterfaceStyle: 'dark' },
-      (i) => {
-        if (i === 0) setAlbum(null);
-        else if (i <= titles.length) setAlbum(albums[i - 1]);
-      },
-    );
+    showActionSheet({ options: [LIBRARY, ...titles, 'Cancel'], cancelButtonIndex: titles.length + 1, userInterfaceStyle: 'dark' }, (i) => {
+      if (i === 0) setAlbum(null);
+      else if (i <= titles.length) setAlbum({ album: albums[i - 1], title: titles[i - 1] });
+    });
   };
 
-  const toggle = (id: string) => setChosen((all) => (all.includes(id) ? all.filter((x) => x !== id) : [...all, id]));
+  const toggle = (item: AssetMetadata) =>
+    setChosen((all) => (all.some((x) => x.id === item.id) ? all.filter((x) => x.id !== item.id) : [...all, item]));
 
   const create = async () => {
     setCreating(true);
     try {
       const paths = [];
-      for (const id of chosen) paths.push(await copyIn(id));
+      for (const item of chosen) paths.push(await copyIn(item.id));
       await createProject(paths, format);
       router.dismiss();
       router.push('/editor');
@@ -101,90 +114,94 @@ export default function NewProject() {
     }
   };
 
+  const total = chosen.reduce((sum, item) => sum + length(item), 0);
+
   return (
-    <View style={[styles.screen, { paddingTop: insets.top + 8 }]}>
-      <View style={styles.header}>
-        <Pressable accessibilityRole="button" accessibilityLabel="Close" onPress={() => router.back()} style={styles.close}>
-          <X size={18} color={color.fg} />
-        </Pressable>
-        <Text pointerEvents="none" style={styles.title}>
-          New project
-        </Text>
-        <Pressable accessibilityRole="button" accessibilityLabel="Choose an album" onPress={chooseAlbum} style={styles.album}>
-          <Text style={styles.albumLabel}>Albums</Text>
-        </Pressable>
-      </View>
-      <View style={styles.chips}>
-        {FILTERS.map((name) => (
-          <Pressable
-            key={name}
-            accessibilityRole="button"
-            accessibilityState={{ selected: name === filter }}
-            onPress={() => setFilter(name)}
-            style={[styles.chip, name === filter && styles.chipOn]}>
-            <Text style={[styles.chipLabel, name === filter && styles.chipLabelOn]}>{name}</Text>
-          </Pressable>
-        ))}
+    <View style={[styles.screen, { paddingTop: insets.top }]}>
+      <NavBar
+        left={<GlassButton Icon={X} label="Close" onPress={() => router.back()} />}
+        title="New project"
+        subtitle={album?.title ?? LIBRARY}
+        right={<GlassButton Icon={Images} label="Choose an album" onPress={chooseAlbum} />}
+      />
+      <View style={styles.filterWrap}>
+        <Segmented
+          label="Show"
+          fill
+          value={filter}
+          options={FILTERS.map((name) => ({ value: name, label: name }))}
+          onChange={setFilter}
+          style={styles.filter}
+          segmentStyle={styles.filterSegment}
+          onStyle={styles.plate}
+        />
       </View>
       <FlatList
         data={items}
-        numColumns={3}
+        numColumns={COLUMNS}
         keyExtractor={(item) => item.id}
         columnWrapperStyle={styles.gridRow}
-        contentContainerStyle={[styles.grid, { paddingBottom: (liquidGlass ? panelHeight : 0) + 8 }]}
+        contentContainerStyle={styles.grid}
         onEndReached={() => !done && load(items.length).catch(() => {})}
         renderItem={({ item }) => {
-          const order = chosen.indexOf(item.id);
+          const order = chosen.findIndex((x) => x.id === item.id);
+          const on = order >= 0;
           return (
             <Pressable
               accessibilityRole="checkbox"
-              accessibilityState={{ checked: order >= 0 }}
+              accessibilityState={{ checked: on }}
               accessibilityLabel={item.filename ?? 'Item'}
-              onPress={() => toggle(item.id)}
-              style={[styles.tile, { width: tile }, order >= 0 && styles.tileOn]}>
+              onPress={() => toggle(item)}
+              style={[styles.tile, { width: tile, height: tile }]}>
               <Image source={{ uri: item.id }} style={StyleSheet.absoluteFill} contentFit="cover" recyclingKey={item.id} />
-              <View style={[styles.select, order >= 0 && styles.selectOn]}>
-                {order >= 0 && <Text style={styles.order}>{order + 1}</Text>}
-              </View>
+              {on && <View pointerEvents="none" style={styles.picked} />}
+              <View style={[styles.select, on && styles.selectOn]}>{on && <Text style={styles.order}>{order + 1}</Text>}</View>
               {item.mediaType === MediaType.VIDEO && item.duration !== null && (
-                <View style={styles.duration}>
-                  <Text style={styles.durationLabel}>{time(item.duration * 1e3)}</Text>
-                </View>
+                <Text style={[styles.duration, { top: tile - 20 }]}>{time(item.duration * 1e3)}</Text>
               )}
             </Pressable>
           );
         }}
       />
-      <View style={liquidGlass ? styles.floating : null} onLayout={(e) => setPanelHeight(e.nativeEvent.layout.height)}>
-        <Glass radius={28} fill solid={color.panel} style={liquidGlass ? undefined : styles.solidPanel}>
-          <View style={[styles.panel, { paddingBottom: liquidGlass ? 16 : insets.bottom }]}>
-            <Text style={styles.panelLabel}>Format</Text>
-            <View style={styles.formats}>
-              {FORMATS.map(({ value, label, Icon }) => (
-                <Pressable
-                  key={value}
-                  accessibilityRole="radio"
-                  accessibilityState={{ selected: value === format }}
-                  onPress={() => setFormat(value)}
-                  style={[styles.format, value === format && styles.formatOn]}>
-                  <Icon size={16} color={value === format ? color.fg : color.muted} />
-                  <Text style={[styles.formatLabel, value === format && styles.formatLabelOn]}>{label}</Text>
-                </Pressable>
+      <View style={[styles.panel, { paddingBottom: Math.max(insets.bottom, 20) }]}>
+        {chosen.length > 0 && (
+          <View style={styles.strip}>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.flex} contentContainerStyle={styles.thumbs}>
+              {chosen.map((item, i) => (
+                <View key={item.id} style={styles.thumb}>
+                  <Image source={{ uri: item.id }} style={StyleSheet.absoluteFill} contentFit="cover" recyclingKey={item.id} />
+                  <Text style={styles.thumbOrder}>{i + 1}</Text>
+                </View>
               ))}
+            </ScrollView>
+            <View style={styles.total}>
+              <Text style={styles.totalLength}>{time(total)}</Text>
+              <Text style={styles.totalCount}>{chosen.length === 1 ? '1 clip' : `${chosen.length} clips`}</Text>
             </View>
-            <Button
-              label={
-                creating
-                  ? 'Creating…'
-                  : chosen.length
-                    ? `Create with ${chosen.length} ${chosen.length === 1 ? 'clip' : 'clips'}`
-                    : 'Create empty project'
-              }
-              disabled={creating}
-              onPress={create}
-            />
           </View>
-        </Glass>
+        )}
+        <View style={styles.formatRow}>
+          <Text style={styles.formatLabel}>Format</Text>
+          <Segmented
+            label="Format"
+            value={format}
+            options={FORMATS.map((f) => ({
+              value: f.value,
+              label: 'label' in f ? f.label : f.value,
+              icon: (on: boolean) =>
+                'shape' in f ? (
+                  <View style={[styles.shape, f.shape, { borderColor: on ? color.fg : color.subtle }]} />
+                ) : (
+                  <Scan size={15} strokeWidth={1.5} absoluteStrokeWidth color={on ? color.fg : color.subtle} />
+                ),
+            }))}
+            onChange={setFormat}
+            style={styles.formats}
+            segmentStyle={[styles.formatSegment, narrow && styles.formatNarrow]}
+            onStyle={styles.plate}
+          />
+        </View>
+        <Button label={creating ? 'Creating…' : 'Create project'} disabled={creating} onPress={create} />
       </View>
       {creating && <ActivityIndicator style={StyleSheet.absoluteFill} color={color.fg} />}
       {access === 'denied' && (
@@ -200,67 +217,81 @@ export default function NewProject() {
   );
 }
 
+const tabular = { fontVariant: ['tabular-nums' as const] };
+
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: color.bg },
-  header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 16, paddingBottom: 12 },
-  album: { minWidth: 36, height: 44, alignItems: 'flex-end', justifyContent: 'center' },
-  albumLabel: { color: color.accent, fontFamily: font.regular, fontSize: 17 },
-  close: { width: 36, height: 36, borderRadius: 18, backgroundColor: color.panel, alignItems: 'center', justifyContent: 'center' },
-  title: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-    right: 0,
-    lineHeight: 44,
-    textAlign: 'center',
-    color: color.fg,
-    fontFamily: font.semibold,
-    fontSize: 17,
-  },
-  chips: { flexDirection: 'row', gap: 8, paddingHorizontal: 16, paddingBottom: 10 },
-  chip: { height: 30, borderRadius: 15, paddingHorizontal: 14, justifyContent: 'center', backgroundColor: color.panel },
-  chipOn: { backgroundColor: color.fg },
-  chipLabel: { color: color.fg, fontFamily: font.medium, fontSize: 13 },
-  chipLabelOn: { color: '#000' },
-  grid: { gap: 2, paddingBottom: 8 },
+  flex: { flex: 1 },
+  filterWrap: { paddingTop: 4, paddingHorizontal: 16, paddingBottom: 12 },
+  filter: { height: 36, borderRadius: 18, backgroundColor: color.panel, gap: 0 },
+  filterSegment: { borderRadius: 15 },
+  plate: { borderColor: 'transparent' },
+  grid: { gap: 2 },
   gridRow: { gap: 2 },
-  tile: { height: 128, backgroundColor: color.raised, overflow: 'hidden' },
-  tileOn: { borderWidth: 2, borderColor: color.accent },
+  tile: { backgroundColor: color.raised, overflow: 'hidden' },
+  picked: { ...StyleSheet.absoluteFill, backgroundColor: '#00000040', borderWidth: 3, borderColor: color.accent },
   select: {
     position: 'absolute',
     top: 6,
     right: 6,
-    width: 24,
-    height: 24,
-    borderRadius: 12,
+    width: 22,
+    height: 22,
+    borderRadius: 11,
     borderWidth: 1.5,
-    borderColor: '#ffffffd9',
-    backgroundColor: '#00000040',
+    borderColor: '#ffffffd0',
+    backgroundColor: '#00000030',
     alignItems: 'center',
     justifyContent: 'center',
   },
   selectOn: { backgroundColor: color.accentStrong, borderColor: '#fff' },
-  order: { color: '#fff', fontFamily: font.bold, fontSize: 12 },
+  order: { color: '#fff', fontFamily: font.bold, fontSize: 12, ...tabular },
   duration: {
     position: 'absolute',
-    left: 6,
-    bottom: 6,
-    height: 18,
-    borderRadius: 9,
-    paddingHorizontal: 6,
-    justifyContent: 'center',
-    backgroundColor: '#1c1c20b8',
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: '#ffffff1f',
+    left: 8,
+    color: '#fff',
+    fontFamily: font.semibold,
+    fontSize: 11,
+    textShadowColor: '#000000b0',
+    textShadowOffset: { width: 0, height: 1 },
+    textShadowRadius: 4,
+    ...tabular,
   },
-  durationLabel: { color: color.fg, fontFamily: font.semibold, fontSize: 11 },
-  floating: { position: 'absolute', left: 8, right: 8, bottom: 24 },
-  solidPanel: { borderBottomLeftRadius: 0, borderBottomRightRadius: 0 },
-  panel: { paddingHorizontal: 16, paddingTop: 16, gap: 12 },
-  panelLabel: { color: color.muted, fontFamily: font.regular, fontSize: 13 },
-  formats: { flexDirection: 'row', backgroundColor: color.well, borderRadius: 10, padding: 3, gap: 2 },
-  format: { flex: 1, height: 34, borderRadius: 8, flexDirection: 'row', gap: 6, alignItems: 'center', justifyContent: 'center' },
-  formatOn: { backgroundColor: color.raised },
-  formatLabel: { color: color.muted, fontFamily: font.regular, fontSize: 13 },
-  formatLabelOn: { color: color.fg, fontFamily: font.semibold },
+  panel: {
+    backgroundColor: color.panel,
+    borderTopLeftRadius: 28,
+    borderTopRightRadius: 28,
+    borderTopWidth: 1,
+    borderColor: color.hairline,
+    paddingTop: 16,
+    paddingHorizontal: 20,
+    gap: 16,
+  },
+  strip: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  thumbs: { gap: 8 },
+  thumb: {
+    width: 40,
+    height: 52,
+    borderRadius: 8,
+    overflow: 'hidden',
+    backgroundColor: color.raised,
+    justifyContent: 'flex-end',
+    padding: 4,
+  },
+  thumbOrder: {
+    color: '#fff',
+    fontFamily: font.bold,
+    fontSize: 11,
+    textShadowColor: '#000000b0',
+    textShadowOffset: { width: 0, height: 1 },
+    textShadowRadius: 4,
+  },
+  total: { alignItems: 'flex-end', gap: 1 },
+  totalLength: { color: color.fg, fontFamily: font.bold, fontSize: 20, letterSpacing: -0.3, ...tabular },
+  totalCount: { color: color.muted, fontFamily: font.medium, fontSize: 12, ...tabular },
+  formatRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+  formatLabel: { color: color.fg, fontFamily: font.medium, fontSize: 15 },
+  formats: { borderRadius: 16 },
+  formatSegment: { borderRadius: 13 },
+  formatNarrow: { paddingHorizontal: 8 },
+  shape: { borderWidth: 1.5, borderRadius: 2 },
 });
