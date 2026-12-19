@@ -3762,7 +3762,6 @@ dependencies = [
  "dunce",
  "env_logger",
  "httparse",
- "jiff",
  "libc",
  "log",
  "minisign-verify",
@@ -3852,7 +3851,12 @@ name = "nuzky-core"
 version = "0.1.21-alpha"
 dependencies = [
  "anyhow",
+ "env_logger",
+ "jiff",
+ "libc",
  "log",
+ "nuzky-account",
+ "nuzky-agent",
  "nuzky-analysis",
  "nuzky-engine",
  "nuzky-mcp",
@@ -3860,6 +3864,10 @@ dependencies = [
  "serde",
  "serde_json",
  "ts-rs",
+ "ureq",
+ "url",
+ "uuid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
