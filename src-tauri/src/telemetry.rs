@@ -220,16 +220,28 @@ pub(crate) fn forget(mut text: String) -> String {
     text
 }
 
+/// `text` without the names of the projects opened since starting and of their files, taken out before anything else
+/// changes the text around them; a file's name keeps the extension a path would keep.
+fn forget_whole(text: &str) -> String {
+    let mut text = text.to_owned();
+    for name in NAMES.lock().unwrap_or_else(PoisonError::into_inner).iter() {
+        if text.contains(name.as_str()) {
+            text = text.replace(name.as_str(), &format!("…{}", diagnostics::kept_extension(name)));
+        }
+    }
+    text
+}
+
 /// Text from an error, a panic or a report, without typed text, folders, secrets or the names of the projects and
 /// files.
-fn clean(text: &str) -> String {
-    forget(diagnostics::scrub(text))
+pub(crate) fn clean(text: &str) -> String {
+    forget(diagnostics::scrub(&forget_whole(text)))
 }
 
 /// What the person wrote or the agent answered, as it was but for paths, secrets and the names of the projects and
 /// files.
 fn clean_said(text: &str) -> String {
-    forget(diagnostics::hide_folders(text))
+    forget(diagnostics::hide_folders(&forget_whole(text)))
 }
 
 /// A tool's input with its keys and numbers, each text cleaned as what was said. A key that is no plain field name,
@@ -433,9 +445,8 @@ fn names_of(project: &Project) -> Vec<String> {
 
 /// Longest first, so a file's whole name goes before a shorter name inside it.
 fn remember(names: Vec<String>) {
-    let names = names.into_iter().flat_map(|name| [diagnostics::hide_quoted(&name), name]);
     let mut known = NAMES.lock().unwrap_or_else(PoisonError::into_inner);
-    known.extend(names.filter(|name| name.chars().count() >= 3));
+    known.extend(names.into_iter().filter(|name| name.chars().count() >= 3));
     known.sort();
     known.dedup();
     known.sort_by_key(|name| std::cmp::Reverse(name.len()));
@@ -931,30 +942,35 @@ mod tests {
             asset(r"C:\Users\Jana\Videos\zoom take 2.mp4", "zoom take 2.mp4"),
             asset("/home/jana/Klient Novák/Výlet 1.mp4", "Výlet 1.mp4"),
             asset("/Volumes/Disk/Jana \"svatba\" Nováková.mp4", "Jana \"svatba\" Nováková.mp4"),
+            asset(
+                "/Volumes/Disk/Jana \"svatba\" 0123456789abcdef0123456789abcdef.mp4",
+                "Jana \"svatba\" 0123456789abcdef0123456789abcdef.mp4",
+            ),
         ];
         forget_names(&project);
         for (error, sent) in [
-            ("MEDIA_MISSING: záběr 3.mov", "MEDIA_MISSING: …"),
-            ("MEDIA_MISSING: Jana \"svatba\" Nováková.mp4", "MEDIA_MISSING: …"),
+            ("MEDIA_MISSING: záběr 3.mov", "MEDIA_MISSING: ….mov"),
+            ("MEDIA_MISSING: Jana \"svatba\" Nováková.mp4", "MEDIA_MISSING: ….mp4"),
+            ("MEDIA_MISSING: Jana \"svatba\" 0123456789abcdef0123456789abcdef.mp4", "MEDIA_MISSING: ….mp4"),
             (
                 "AUDIO_NOT_READY: the sound of zoom take 2.mp4 is still being prepared; try again in a moment",
-                "AUDIO_NOT_READY: the sound of … is still being prepared; try again in a moment",
+                "AUDIO_NOT_READY: the sound of ….mp4 is still being prepared; try again in a moment",
             ),
             (
                 "Preparing the sound of záběr 3.mov: /Users/jana/Videa/Svatba Novákovi/záběr 3.mov: Invalid data found",
-                "Preparing the sound of …: ….mov: Invalid data found",
+                "Preparing the sound of ….mov: ….mov: Invalid data found",
             ),
             (
                 r"Preparing the sound of zoom take 2.mp4: C:\Users\Jana\Videos\zoom take 2.mp4: Permission denied",
-                "Preparing the sound of …: ….mp4: Permission denied",
+                "Preparing the sound of ….mp4: ….mp4: Permission denied",
             ),
             (
                 "Preparing the sound of Výlet 1.mp4: '/home/jana/Klient Novák/Výlet 1.mp4': No such file",
-                "Preparing the sound of …: '….mp4': No such file",
+                "Preparing the sound of ….mp4: '….mp4': No such file",
             ),
             (
                 "Preparing the sound of Výlet 1.mp4: ~/Library/Caches/nuzky/audio/7f3a.wav: Broken pipe",
-                "Preparing the sound of …: ….wav: Broken pipe",
+                "Preparing the sound of ….mp4: ….wav: Broken pipe",
             ),
         ] {
             assert_eq!(clean(error), sent);

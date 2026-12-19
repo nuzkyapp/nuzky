@@ -97,7 +97,7 @@ impl Log for Logger {
 /// A record as the log file keeps it, cleaned of what it keeps of no one.
 fn log_line(level: Level, target: &str, text: &str) -> String {
     let now = jiff::Timestamp::now();
-    format!("{now:.0} {level} {target}: {}\n", crate::telemetry::forget(scrub(text)))
+    format!("{now:.0} {level} {target}: {}\n", crate::telemetry::clean(text))
 }
 
 /// Opened for each record, so a Nuzky in another window that moved the full log aside never leaves this one writing
@@ -628,7 +628,7 @@ pub(crate) fn hide_folders(text: &str) -> String {
 
 /// Text between double quotes, curly quotes or backticks on one line: captions, words and project names in error and
 /// panic messages.
-pub(crate) fn hide_quoted(text: &str) -> String {
+fn hide_quoted(text: &str) -> String {
     let chars: Vec<char> = text.chars().collect();
     let mut out = String::with_capacity(text.len());
     let mut i = 0;
@@ -705,6 +705,12 @@ fn extension(name: &[char]) -> Option<usize> {
     let known =
         ["nuzky", "json", "srt", "txt", "rs", "dylib", "dll", "so"].iter().chain(crate::remote::MEDIA_EXTENSIONS);
     (ends && known.into_iter().any(|e| *e == ext)).then_some(dot)
+}
+
+/// The extension `name` keeps where a path would keep it, with its dot; empty when it keeps none.
+pub(crate) fn kept_extension(name: &str) -> String {
+    let chars: Vec<char> = name.chars().collect();
+    extension(&chars).map(|dot| chars[dot..].iter().collect()).unwrap_or_default()
 }
 
 fn is_separator(c: char) -> bool {
@@ -983,7 +989,7 @@ mod tests {
 
         let full = report(&[], &[], &dir).full;
         assert!(full.contains(" ERROR ui: Cannot read ….MP4: Invalid data\n"), "{full}");
-        assert!(full.contains(" ERROR job: Transcribing … failed: no speech\n"), "{full}");
+        assert!(full.contains(" ERROR job: Transcribing ….mov failed: no speech\n"), "{full}");
         assert!(!full.contains("C0177") && !full.contains("C0179") && !full.contains("57bf68c32edb"), "{full}");
         assert_eq!(std::fs::read_to_string(dir.join("with-names.log")).unwrap(), older, "the older log stays aside");
         std::fs::remove_dir_all(dir).ok();
