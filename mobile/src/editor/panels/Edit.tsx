@@ -34,7 +34,7 @@ export const cutLevel = () =>
     .then((c) => c.level)
     .catch(() => DEFAULT_CUT_LEVEL);
 
-export const setCutLevel = (level: number) => call<CutLevel>('setCutLevel', { level }).catch(() => {});
+export const setCutLevel = (level: number) => call<CutLevel>('setCutLevel', { level });
 
 type Cut = { snapshot: Snapshot; startUs: number; removedUs: number };
 
@@ -46,7 +46,10 @@ const seek = (tUs: number) => {
 };
 
 /** Cuts words or pauses as one undo step and puts the playhead where what followed them now starts. */
-export async function cutSpeech(method: 'cutWords' | 'removePauses', args: object) {
+export async function cutSpeech(
+  method: 'cutWords' | 'removePauses',
+  args: { key: string; level: number; delete?: [number, number][]; only?: number[] },
+) {
   const epoch = useEngine.getState().snapshot?.sessionEpoch;
   const done = await call<Cut>(method, { ...args, epoch });
   acceptSnapshot(done.snapshot);

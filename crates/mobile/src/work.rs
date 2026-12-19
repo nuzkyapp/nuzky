@@ -229,7 +229,7 @@ pub fn folder_size(dir: &Path) -> u64 {
 pub fn clear_cache(cache: &Path) -> Result<()> {
     for entry in std::fs::read_dir(cache)?.flatten() {
         let path = entry.path();
-        if path.file_name().is_some_and(|name| name == "nuzky.log") {
+        if path.file_name().is_some_and(nuzky_core::diagnostics::is_log) {
             continue;
         }
         if path.is_dir() { std::fs::remove_dir_all(&path)? } else { std::fs::remove_file(&path)? }
