@@ -6,8 +6,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use anyhow::{Context, Result, anyhow, ensure};
+use anyhow::{Context, Result, ensure};
 use nuzky_analysis::models_dir;
+use nuzky_core::jobs::Open;
 use nuzky_engine::edit::new_id;
 use nuzky_engine::gpu::Image;
 use nuzky_engine::model::{Project, ThumbnailFormat};
@@ -15,7 +16,6 @@ use nuzky_engine::render::{Renderer, Wait};
 use nuzky_engine::thumbnail::picture;
 use nuzky_mcp::transcript::download_failed;
 use nuzky_mcp::vision_models::download_models;
-use nuzky_session::Expect;
 use nuzky_session::host::Host;
 use nuzky_vision::mask::Phase;
 use nuzky_vision::models::{self, Model};
@@ -23,13 +23,6 @@ use serde_json::{Value, json};
 
 use crate::jobs::{self, Report};
 use crate::work::write_png;
-
-fn set(name: &str) -> &'static [Model] {
-    match name {
-        "background" => models::BACKGROUND,
-        _ => models::ALL,
-    }
-}
 
 /// The size of each set of models and what of it is not on the phone yet, in bytes: `all` is what Get set up
 /// offers, the others what one feature reads.
@@ -55,26 +48,11 @@ fn get(set: &[Model], cancel: &AtomicBool, report: Report) -> Result<()> {
 /// Downloads the models of `name` (`all` or `background`) that are missing, each checked against its pinned
 /// SHA-256, continuing where a download stopped.
 pub fn download(name: &str) -> Result<Value> {
-    let set = set(name);
+    let set = nuzky_core::vision::set(Some(name));
     jobs::spawn("vision-models", move |cancel, report| {
         get(set, cancel, report)?;
         Ok(models())
     })
-}
-
-/// Finds the person in every frame the project's clip backgrounds show that is not found yet, which an export
-/// needs first.
-pub fn mattes(project: &Project, cache: &Path, cancel: &AtomicBool, report: Report) -> Result<()> {
-    if nuzky_engine::matte::prepared(cache, project) {
-        return Ok(());
-    }
-    if !nuzky_engine::matte::missing(cache, project).is_empty() {
-        get(models::BACKGROUND, cancel, report)?;
-    }
-    if !nuzky_engine::eyes::missing(cache, project).is_empty() {
-        get(models::EYES, cancel, report)?;
-    }
-    nuzky_vision::matte::prepare(project, cache, &models_dir(), cancel, &mut |part| report(part, "Finding the person"))
 }
 
 /// The mask of the person in a cover's `frame`, from the cache or made now.
@@ -84,29 +62,32 @@ pub fn mask(frame: &Image, cache: &Path, cancel: &AtomicBool, report: Report) ->
     Ok(nuzky_vision::subject_alpha(&frame.data, size, &models_dir(), cache, cancel, &mut finding(report))?.0)
 }
 
+/// The open project, as a job started for it reaches it: while it is still the open one.
+struct Opened(Arc<Host>);
+
+impl Open for Opened {
+    fn read<T>(&self, switched: &str, read: &mut dyn FnMut(&Host) -> Result<T>) -> Result<T> {
+        ensure!(crate::is_open(&self.0), "{switched}");
+        read(&self.0)
+    }
+
+    fn edit<T>(&self, switched: &str, edit: &mut dyn FnMut(&Host) -> Result<T>) -> Result<T> {
+        self.read(switched, edit)
+    }
+}
+
 /// Changes the canvas to `width`×`height` and places every clip to keep the speaker's face in it, as one undo step.
 pub fn reframe(host: Arc<Host>, width: u32, height: u32) -> Result<Value> {
     nuzky_vision::runtime::require()?;
     let view = host.session.state()?;
+    let open = Opened(host);
     jobs::spawn("reframe", move |cancel, report| {
         get(models::REFRAME, cancel, report)?;
-        let found =
-            nuzky_vision::reframe::reframe(&view.project, &models_dir(), (width, height), None, cancel, &mut |part| {
-                report(part, "Following the face")
-            })?;
-        jobs::check(cancel)?;
-        ensure!(crate::is_open(&host), "Another project was opened, so the reframe result was not applied.");
-        let expect = Expect { revision: Some(view.stamp.revision), speech_layout_key: None };
-        let edited = host.session.edit(found.commands, None, expect).map_err(|error| {
-            if error.to_string().starts_with("STALE_REVISION") {
-                anyhow!("The project changed while following the face. Reframe again.")
-            } else {
-                error
-            }
+        let placed = nuzky_core::vision::reframe(&open, &view, (width, height), None, cancel, &mut |p, phase| {
+            report(p, phase.unwrap_or_default())
         })?;
-        // The step to undo, or none when the clips were already placed so.
-        let step = (edited.stamp.revision != view.stamp.revision).then_some(edited.stamp.revision);
-        Ok(json!({ "followed": found.followed.len(), "centred": found.centred.len(), "revision": step }))
+        let step = placed.step.map(|stamp| stamp.revision);
+        Ok(json!({ "followed": placed.found.followed.len(), "centred": placed.found.centred.len(), "revision": step }))
     })
 }
 

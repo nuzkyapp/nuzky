@@ -7,10 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use anyhow::{Context, Result, bail, ensure};
 use nuzky_analysis::{CaptionGrouping, VAD_MODEL, align_model, models_dir};
 use nuzky_engine::edit::{CaptionPreset, EditCmd, caption_preset, new_id};
-use nuzky_engine::export::{
-    ExportOptions, Quality, VideoEncoderFailed, export as render_export, export_size, hardware_bits_per_pixel,
-    hardware_hevc, hardware_hevc_failed,
-};
+use nuzky_engine::export::{ExportOptions, Quality, export_size, hardware_bits_per_pixel, hardware_hevc};
 use nuzky_engine::model::{Asset, Project, ThumbnailFormat};
 use nuzky_engine::recap::{Recap, RecapOptions};
 use nuzky_engine::render::{Pending, Renderer, Wait};
@@ -255,26 +252,6 @@ pub fn clear_cache(cache: &Path) -> Result<()> {
     Ok(())
 }
 
-#[cfg(unix)]
-fn free_bytes(dir: &Path) -> Option<u64> {
-    let path = std::ffi::CString::new(dir.as_os_str().to_string_lossy().as_bytes()).ok()?;
-    let mut stats = std::mem::MaybeUninit::<libc::statvfs>::uninit();
-    // SAFETY: `path` is NUL-terminated and `stats` points to writable storage of the required size.
-    if unsafe { libc::statvfs(path.as_ptr(), stats.as_mut_ptr()) } != 0 {
-        return None;
-    }
-    // SAFETY: statvfs initialized `stats` on success.
-    let stats = unsafe { stats.assume_init() };
-    #[allow(clippy::unnecessary_cast, reason = "statvfs field widths differ between Unix targets")]
-    Some(stats.f_bavail as u64 * stats.f_frsize as u64)
-}
-
-/// The phone engine runs only on phones; elsewhere it is only compiled with the workspace.
-#[cfg(not(unix))]
-fn free_bytes(_: &Path) -> Option<u64> {
-    None
-}
-
 fn export_options(
     project: &Project,
     resolution: Option<u32>,
@@ -314,7 +291,7 @@ pub fn export_estimate(host: &Host, resolution: Option<u32>, fps: Option<u32>) -
     }))
 }
 
-/// Exports the open project; once it is out, the style learns from it as the desktop's export teaches it.
+/// Exports the open project, checked and run as the desktop exports; once it is out, the style learns from it.
 pub fn export(
     host: &Host,
     cache: PathBuf,
@@ -323,57 +300,25 @@ pub fn export(
     fps: Option<u32>,
     quality: Quality,
 ) -> Result<Value> {
-    let state = host.session.state()?;
-    let project = state.project;
+    nuzky_core::export::check_destination(&out, false).map_err(anyhow::Error::msg)?;
+    let project = host.session.state()?.project;
     let options = export_options(&project, resolution, fps, quality)?;
     let bytes = export_bytes(&project, &options)?;
     let need = bytes + bytes / 5;
-    if let Some(free) = out.parent().and_then(free_bytes)
+    if let Some(free) = out.parent().and_then(nuzky_core::speech::free_bytes)
         && free < need
     {
         bail!("NO_SPACE: {need} {free}");
     }
-    let moment = nuzky_mcp::style::moment(&host.session, project.clone(), state.open_run.is_some(), false);
-    let transcripts = host.transcripts.clone();
-    let size = export_size(&project, &options)?;
-    let size = (size.0, size.1, fps.unwrap_or(project.canvas.fps));
+    let export = nuzky_core::export::prepare(host, out, options, false, false).map_err(anyhow::Error::msg)?;
     jobs::spawn("export", move |cancel, report| {
-        vision::mattes(&project, &cache, cancel, report)?;
-        let mut options = options;
-        let rendered = render_export(&project, &cache, &out, &options, cancel, |p| report(p.fraction, p.phase.label()));
-        if let Err(error) = &rendered
-            && options.hevc
-            && error.downcast_ref::<VideoEncoderFailed>().is_some()
-        {
-            log::warn!("HEVC export failed partway, writing H.264 instead: {error:#}");
-            hardware_hevc_failed(size);
-            options.hevc = false;
-            render_export(&project, &cache, &out, &options, cancel, |p| report(p.fraction, p.phase.label()))?;
-        } else {
-            rendered?;
-        }
-        learn(moment, transcripts);
-        Ok(json!({ "path": out, "bytes": std::fs::metadata(&out)?.len(), "codec": codec(&options) }))
+        let out = export.out.clone();
+        let exported = export.run(&cache, cancel, &mut |p, phase| report(p, phase.unwrap_or_default()), || {})?;
+        Ok(json!({
+            "path": out, "bytes": std::fs::metadata(&out)?.len(), "codec": codec(&exported.options),
+            "note": exported.note,
+        }))
     })
-}
-
-/// Keeps what an exported cut teaches on its own thread, so the export ends at once; a failure only loses a lesson.
-fn learn(moment: Result<Option<nuzky_mcp::style::Moment>>, transcripts: TranscriptStore) {
-    let learned = move || -> Result<()> {
-        let Some(moment) = moment? else { return Ok(()) };
-        if let Some(evidence) = moment.lesson(&transcripts)? {
-            nuzky_mcp::style::Store::default().keep_evidence(evidence)?;
-        }
-        Ok(())
-    };
-    let spawned = std::thread::Builder::new().name("style-learn".into()).spawn(move || {
-        if let Err(error) = learned() {
-            log::warn!("learning the style: {error:#}");
-        }
-    });
-    if let Err(error) = spawned {
-        log::warn!("learning the style: {error}");
-    }
 }
 
 /// Fails at once when a clip with sound has no words yet and `model` is not on the phone.
@@ -436,7 +381,9 @@ pub fn export_cover(project: Project, format: ThumbnailFormat, out: PathBuf, cac
     let thumbnail = project.thumbnail(format).cloned().context("Make the cover first.")?;
     jobs::spawn("cover-export", move |cancel, report| {
         if thumbnail.image.is_none() {
-            vision::mattes(&project, &cache, cancel, report)?;
+            nuzky_core::vision::prepare_mattes(&project, &cache, cancel, &mut |p, phase| {
+                report(p, phase.unwrap_or_default())
+            })?;
         }
         report(0.0, "Rendering");
         let mut renderer = Renderer::new()?;
@@ -518,7 +465,7 @@ pub fn captions(
 
 fn caption_grouping(max_words: usize) -> CaptionGrouping {
     match max_words {
-        0 => CaptionGrouping { max_words: 12, max_chars: 42, ..CaptionGrouping::default() },
+        0 => nuzky_core::speech::grouping(None, None),
         max_words => CaptionGrouping { max_words, max_chars: 15, ..CaptionGrouping::default() },
     }
 }

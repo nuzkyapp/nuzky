@@ -184,6 +184,11 @@ fn call(method: &str, args: &Value) -> Result<Value> {
             Ok(Value::Null)
         }
         "speechModels" => Ok(work::speech_models()),
+        "removeSpeechModel" => {
+            let others = app.open.as_ref().map(|open| open.host.jobs.running()).unwrap_or_default();
+            nuzky_core::speech::remove_speech_model(&jobs::JOBS, others, &text("id")?).map_err(anyhow::Error::msg)?;
+            Ok(work::speech_models())
+        }
         "downloadModels" => {
             let ids: Vec<String> = serde_json::from_value(args["models"].clone())?;
             work::download_models(ids, args["wordTiming"].as_bool().unwrap_or(true))
