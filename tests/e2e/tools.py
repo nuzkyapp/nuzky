@@ -5,8 +5,11 @@ import time
 
 from e2e.harness import AI_EDITING, FIXTURES, Bridge, flow, link_models, press, wait
 from e2e.layout import resize
+from e2e.screens import set_ai
+from e2e.screens_home_palette import palette
 
 ST = 'window.__nuzky.store.getState()'
+PANE = "return !!document.querySelector('[data-library-pane]')"
 ORDER = ['cleanup', 'captions', 'zooms', 'beat', 'reframe', 'recap']
 # The rows in their order on screen, as a list: the macOS bridge returns an object's keys sorted.
 IDS = "return [...document.querySelectorAll('ul[aria-label=Tools] > [data-tool]')].map((li) => li.dataset.tool)"
@@ -143,6 +146,16 @@ def tools(r):
         press_tool(r, 'zooms')
         landed = lands(r, 'transcript', 'data-zoom-apply')
         r.check('Review opens Transcript on Apply', landed is True, landed)
+        # From the palette it opens the library too while the library is folded beside the docked AI.
+        set_ai(r, True)
+        r.s.run("window.__nuzky.store.setState({libraryOpen: false}); document.activeElement?.blur()")
+        folded = wait(lambda: not r.s.run(PANE), 5)
+        palette(r, 'Suggest zooms')
+        r.key('Enter')
+        landed = lands(r, 'transcript', 'data-zoom-apply')
+        r.check('Suggest zooms in the palette opens the folded library on Apply in Transcript',
+                folded and landed is True and r.s.run(PANE), [folded, landed, r.s.run(PANE)])
+        set_ai(r, False)
     r.s.call(f"{ST}.edit({{type: 'zoomRanges', ranges: [{{startUs: 1000000, endUs: 2500000, scale: 1.2}}]}})")
     open_tools(r)
     r.check('once zoomed, Suggest zooms counts the zoomed clips with no button',

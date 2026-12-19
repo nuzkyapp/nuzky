@@ -5,7 +5,7 @@ import { showInspector } from "./dock";
 import { CAPTION_STYLES, FORMATS, canvasSize, canvasUnit, formatLabel, isLook } from "./presets";
 import { useReframe, reframe, whyNotReframe } from "./reframe";
 import { captionLook, cleanupSummary, knownTranscriptView, speechBlocker, startSpeech } from "./speech";
-import { AI_EDITING, isCaptionTrack, mainClips, openRecap, undoAction, useEditor, type PanelTab } from "./store";
+import { AI_EDITING, isCaptionTrack, mainClips, openLibrary, openRecap, undoAction, useEditor, type PanelTab } from "./store";
 import type { BeatPlans, Clip, JobEvent, Project, RecapInfo, TranscriptView, VisionModels } from "./types";
 import { stopFindingZooms, suggestZooms, useZooms } from "./zooms";
 
@@ -60,7 +60,7 @@ function focusWhenShown(selector: string) {
 
 /** Opens the library tab that does the work with the keyboard on `selector`, else on the tab itself. */
 export function openPlace(tab: PanelTab, selector = `[data-tab="${tab}"]`) {
-  useEditor.setState({ panelTab: tab });
+  openLibrary(tab);
   focusWhenShown(selector);
 }
 
