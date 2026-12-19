@@ -573,8 +573,8 @@ def install(r, server, version):
         webdriver('POST', r.s.path + '/window/rect', {'width': 1024, 'height': 640})
         if wait(lambda: r.s.run('return window.innerWidth') == 1024, 5):
             waiting, header = r.s.run(WAITING), r.s.run(HEADER)
-            r.check('in a 1024 px window it is a 32 px circle with the reason in its tooltip, and the AI run capsule stays in the timeline, not the top bar',
-                    waiting and waiting['width'] == 32 and waiting['shown'] == [] and waiting['title'] == 'Nuzky 99.0.0 is ready. Restart when an AI edit finishes.'
+            r.check('in a 1024 px window it is a 34 px circle with the reason in its tooltip, and the AI run capsule stays in the timeline, not the top bar',
+                    waiting and waiting['width'] == 34 and waiting['shown'] == [] and waiting['title'] == 'Nuzky 99.0.0 is ready. Restart when an AI edit finishes.'
                     and header['run'] is None and header['saved'] and header['update'][1] <= header['name'][0],
                     (waiting, header))
             r.shot('restart-waits-editor-small')
@@ -674,9 +674,9 @@ def install(r, server, version):
     r.check('the top bar offers Restart to update', button and button['label'] == 'Restart to update' and not button['disabled'], button)
     webdriver('POST', r.s.path + '/window/rect', {'width': 1024, 'height': 640})
     if wait(lambda: r.s.run('return window.innerWidth') == 1024, 5):
-        button = wait(lambda: (b := r.s.run(EDITOR_BUTTON)) and b['width'] == 32 and b, 3) or r.s.run(EDITOR_BUTTON)
-        r.check('in a 1024 px window as a round 32 px button named in its tooltip',
-                button and button['label'] == 'Restart to update to Nuzky 99.0.0' and button['width'] == 32
+        button = wait(lambda: (b := r.s.run(EDITOR_BUTTON)) and b['width'] == 34 and b, 3) or r.s.run(EDITOR_BUTTON)
+        r.check('in a 1024 px window as a round 34 px button named in its tooltip',
+                button and button['label'] == 'Restart to update to Nuzky 99.0.0' and button['width'] == 34
                 and r.s.run("return document.querySelector('[data-update-button]').title") == button['label']
                 and (h := r.s.run(HEADER))['update'][1] <= h['name'][0], (button, r.s.run(HEADER)))
         r.shot('restart-to-update-small')

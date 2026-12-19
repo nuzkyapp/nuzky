@@ -86,9 +86,9 @@ export function VersionRow({ showMenu }: { showMenu: ShowMenu }) {
         {downloading ? (
           <>
             <Loader2 size={15} className="shrink-0 animate-spin text-accent" />
-            <span className="min-w-0 flex-1 truncate font-semibold text-fg" role="status">
-              Downloading
-              {downloading.percent !== null && <span className="tabular ml-1.5 text-[12px] font-medium text-accent">{downloading.percent}%</span>}
+            <span className="flex min-w-0 flex-1 items-baseline gap-1.5" role="status">
+              <span className="min-w-0 truncate font-semibold text-fg">Downloading</span>
+              {downloading.percent !== null && <span className="tabular shrink-0 text-[12px] font-medium text-accent">{downloading.percent}%</span>}
             </span>
           </>
         ) : install ? (
