@@ -35,16 +35,17 @@ pub fn spawn(
     kind: &'static str,
     work: impl FnOnce(&AtomicBool, Report) -> Result<Value> + Send + 'static,
 ) -> Result<Value> {
-    spawn_then(kind, work, || {})
+    spawn_as(format!("{kind}:{}", new_id()), kind, work, || {})
 }
 
-/// `spawn`, running `then` once the job has ended and let go of its slot, so work waiting for that slot can start.
-pub fn spawn_then(
+/// `spawn` as job `id`, running `then` once the job has ended and let go of its slot, so work waiting for that slot
+/// can start.
+pub fn spawn_as(
+    id: String,
     kind: &'static str,
     work: impl FnOnce(&AtomicBool, Report) -> Result<Value> + Send + 'static,
     then: impl FnOnce() + Send + 'static,
 ) -> Result<Value> {
-    let id = format!("{kind}:{}", new_id());
     let cancel = JOBS.register(&id).ok_or_else(|| anyhow!(refused(kind)))?;
     let job = id.clone();
     log::info!("{id} started");
