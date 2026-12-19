@@ -37,12 +37,23 @@ pub fn status(renew: bool) -> Result<Status> {
     Ok(status)
 }
 
-/// Opens the browser with `open` to sign in and answers once it came back, was cancelled or timed out.
-pub fn sign_in(provider: Provider, another_account: bool, open: impl FnOnce(&str) -> Result<()>) -> Result<Status> {
+/// A new sign-in, which ends the one waiting before it; Cancel ends it from now on, also before `sign_in` runs.
+pub fn begin_sign_in() -> Arc<AtomicBool> {
     let cancel = Arc::new(AtomicBool::new(false));
     if let Some(earlier) = WAITING.lock().unwrap().replace(cancel.clone()) {
         earlier.store(true, Ordering::Relaxed);
     }
+    cancel
+}
+
+/// Opens the browser with `open` to sign in the attempt `begin_sign_in` started, and answers once it came back, was
+/// cancelled or timed out.
+pub fn sign_in(
+    provider: Provider,
+    another_account: bool,
+    cancel: Arc<AtomicBool>,
+    open: impl FnOnce(&str) -> Result<()>,
+) -> Result<Status> {
     let result = account().sign_in(provider, another_account, &cancel, open);
     let mut waiting = WAITING.lock().unwrap();
     if waiting.as_ref().is_some_and(|current| Arc::ptr_eq(current, &cancel)) {

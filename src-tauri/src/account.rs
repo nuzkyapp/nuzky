@@ -16,8 +16,9 @@ pub async fn account_status(renew: bool) -> CmdResult<Status> {
 /// Opens the browser to sign in and answers once it came back, was cancelled or timed out.
 #[tauri::command]
 pub async fn account_sign_in(app: AppHandle, provider: Provider, another_account: bool) -> CmdResult<Status> {
+    let cancel = account::begin_sign_in();
     tauri::async_runtime::spawn_blocking(move || {
-        account::sign_in(provider, another_account, |url| crate::chatgpt::open_browser(&app, url)).map_err(err)
+        account::sign_in(provider, another_account, cancel, |url| crate::chatgpt::open_browser(&app, url)).map_err(err)
     })
     .await
     .map_err(err)?
