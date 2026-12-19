@@ -3,5 +3,10 @@
 //! here works on both. Code that needs a window, the computer's operating system or a program only the computer has
 //! stays in the shell.
 
+pub mod export;
+pub mod jobs;
+pub mod speech;
+pub mod style;
 pub mod transcript;
+pub mod vision;
 pub mod zooms;

@@ -1,0 +1,215 @@
+//! Learning the creator's style as jobs do it: from recordings and the videos cut from them, from timelines cut in
+//! another editor, and measuring a finished video as a template. Each learns the way the CLI's `nuzky style` does, so
+//! the same files teach the same.
+
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use nuzky_mcp::style::{self, Evidence};
+use nuzky_mcp::transcript::{self, download_speech};
+use nuzky_session::transcripts::TranscriptStore;
+use serde::{Deserialize, Serialize};
+
+use crate::jobs::{Report, check_cancelled};
+
+/// A raw recording and the finished video the creator cut from it.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Deserialize, Clone)]
+pub struct StylePair {
+    pub recording: String,
+    pub cut: String,
+}
+
+/// How one pair of a style learning job ended, sent as `style-pair`.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct StylePairResult {
+    pub job_id: String,
+    pub index: usize,
+    /// The share of the finished video's speech found in the recording.
+    pub matched: Option<f32>,
+    /// Why nothing was learned from the pair.
+    pub error: Option<String>,
+}
+
+/// How one timeline of a style learning job ended, sent as `style-timeline`.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct StyleTimelineResult {
+    pub job_id: String,
+    pub index: usize,
+    /// The recordings learned from.
+    pub learned: Vec<String>,
+    /// Recordings not learned from, each with why.
+    pub skipped: Vec<(String, String)>,
+    /// Why nothing was read from the file.
+    pub error: Option<String>,
+}
+
+/// What learning from timelines found, kept until the creator uses it.
+pub struct TimelineLessons {
+    /// EDIT.md as what was learned would make it.
+    pub preview: String,
+    pub kept: Vec<Evidence>,
+    /// The version of the style the preview was made from.
+    pub version: u64,
+}
+
+/// Learns from 1 to 3 pairs of job `job_id`, keeping what each teaches; a pair that does not match is skipped and
+/// `pair` hears why.
+pub fn learn_pairs(
+    job_id: &str,
+    pairs: &[StylePair],
+    cache: &Path,
+    cancel: &AtomicBool,
+    report: Report,
+    pair_ended: &mut dyn FnMut(&StylePairResult),
+) -> anyhow::Result<()> {
+    download_speech(transcript::best_model(), cancel, |value, phase| report(value, Some(phase)))?;
+    let transcripts = TranscriptStore::open()?;
+    let store = style::Store::default();
+    let mut learned = 0;
+    for (index, pair) in pairs.iter().enumerate() {
+        check_cancelled(cancel)?;
+        let at = |part: f32| (index as f32 + part) / pairs.len() as f32;
+        let result = (|| {
+            let mut video = |path: &str, from: f32, to: f32| {
+                let half = (to - from) / 2.0;
+                report(at(from), Some("Recognising speech"));
+                style::video(Path::new(path), "auto", &transcripts, cache, cancel, |stage| match stage {
+                    transcript::Stage::Waiting => report(at(from), Some("Waiting for another transcription")),
+                    transcript::Stage::Recognising(part) => report(at(from + part * half), Some("Recognising speech")),
+                    transcript::Stage::DownloadingAligner(_) => {
+                        report(at(from + half), Some("Downloading word timing model"))
+                    }
+                    transcript::Stage::Aligning(part) => {
+                        report(at(from + (1.0 + part) * half), Some("Recognising speech"))
+                    }
+                })
+            };
+            let recording = video(&pair.recording, 0.0, 0.4)?;
+            let cut = video(&pair.cut, 0.4, 0.7)?;
+            report(at(0.7), Some("Comparing sound and picture"));
+            style::compare(&recording, &cut, &transcripts, cache, &|| cancel.load(Ordering::Relaxed))
+        })();
+        let mut event = StylePairResult { job_id: job_id.into(), index, matched: None, error: None };
+        match result {
+            Ok(evidence) => {
+                event.matched = evidence.matched;
+                store.keep_evidence(evidence)?;
+                learned += 1;
+            }
+            Err(_) if cancel.load(Ordering::Relaxed) => anyhow::bail!("CANCELLED: job cancelled"),
+            Err(error) => event.error = Some(format!("{error:#}")),
+        }
+        pair_ended(&event);
+    }
+    anyhow::ensure!(learned > 0, "None of the finished videos was cut from its recording, so nothing was learned.");
+    Ok(())
+}
+
+/// Learns from the timelines at `paths` of job `job_id` and answers EDIT.md as what was learned would make it,
+/// without changing the style; `timeline_ended` hears how each timeline went.
+pub fn learn_timelines(
+    job_id: &str,
+    paths: &[String],
+    cache: &Path,
+    cancel: &AtomicBool,
+    report: Report,
+    timeline_ended: &mut dyn FnMut(&StyleTimelineResult),
+) -> anyhow::Result<TimelineLessons> {
+    download_speech(transcript::best_model(), cancel, |value, phase| report(value, Some(phase)))?;
+    let transcripts = TranscriptStore::open()?;
+    let store = style::Store::default();
+    let mut kept = Vec::new();
+    for (index, path) in paths.iter().enumerate() {
+        check_cancelled(cancel)?;
+        let plan = style::plan(Path::new(path));
+        let mut event = StyleTimelineResult {
+            job_id: job_id.into(),
+            index,
+            learned: Vec::new(),
+            skipped: Vec::new(),
+            error: plan.error,
+        };
+        if event.error.is_none() {
+            let count = plan.recordings.len().max(1) as f32;
+            let mut read = 0;
+            let taught =
+                style::timeline_lessons(Path::new(path), &transcripts, &|| cancel.load(Ordering::Relaxed), |media| {
+                    let at = (index as f32 + read as f32 / count) / paths.len() as f32;
+                    let half = 0.5 / count / paths.len() as f32;
+                    read += 1;
+                    report(at, Some("Recognising speech"));
+                    style::video(media, "auto", &transcripts, cache, cancel, |stage| match stage {
+                        transcript::Stage::Waiting => report(at, Some("Waiting for another transcription")),
+                        transcript::Stage::Recognising(part) => report(at + part * half, Some("Recognising speech")),
+                        transcript::Stage::DownloadingAligner(_) => {
+                            report(at + half, Some("Downloading word timing model"))
+                        }
+                        transcript::Stage::Aligning(part) => {
+                            report(at + (1.0 + part) * half, Some("Recognising speech"))
+                        }
+                    })
+                });
+            match taught {
+                Ok(taught) => {
+                    for (recording, evidence) in taught {
+                        match evidence {
+                            Ok(evidence) => {
+                                kept.push(evidence);
+                                event.learned.push(recording);
+                            }
+                            Err(why) => event.skipped.push((recording, why)),
+                        }
+                    }
+                }
+                Err(_) if cancel.load(Ordering::Relaxed) => anyhow::bail!("CANCELLED: job cancelled"),
+                Err(error) => event.error = Some(format!("{error:#}")),
+            }
+        }
+        timeline_ended(&event);
+    }
+    anyhow::ensure!(!kept.is_empty(), "No recording with speech is cut in these projects, so nothing was learned.");
+    let sources: Vec<_> = kept.iter().map(Evidence::source).collect();
+    let (preview, version) = store.replacing(&nuzky_analysis::style::learned(&sources))?;
+    Ok(TimelineLessons { preview, kept, version })
+}
+
+/// Gets the speech model measuring a template reads, as the first 5% of its job.
+pub fn template_model(cancel: &AtomicBool, report: Report) -> anyhow::Result<()> {
+    download_speech(transcript::best_model(), cancel, |value, phase| report(value * 0.05, Some(phase)))?;
+    Ok(())
+}
+
+/// Measures the finished video at `path` as a template, called `name` when it came from a link, reporting from
+/// `start` of the job on.
+pub fn measure_template(
+    path: &Path,
+    name: Option<&str>,
+    start: f32,
+    cache: &Path,
+    cancel: &AtomicBool,
+    report: Report,
+) -> anyhow::Result<nuzky_analysis::style::Template> {
+    let report = std::cell::RefCell::new(report);
+    style::measure(
+        path,
+        name,
+        cache,
+        cancel,
+        |stage| {
+            let mut report = report.borrow_mut();
+            match stage {
+                transcript::Stage::Waiting => report(start, Some("Waiting for another transcription")),
+                transcript::Stage::Recognising(part) | transcript::Stage::Aligning(part) => {
+                    report(start + part * (0.4 - start), Some("Recognising speech"))
+                }
+                transcript::Stage::DownloadingAligner(_) => report(start, Some("Downloading word timing model")),
+            }
+        },
+        &mut |part| report.borrow_mut()(0.4 + part * 0.55, Some("Reading the picture")),
+    )
+}

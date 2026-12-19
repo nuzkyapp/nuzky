@@ -7,11 +7,9 @@ use nuzky_analysis::style as learning;
 use nuzky_engine::model::ProjectTemplate;
 use nuzky_interchange::capcut;
 use nuzky_mcp::style::{
-    Evidence, Moment, Store, StyleAction, StyleSettings, StyleView, TemplatePreview, TemplateView, TimelinePlan,
-    moment, plan,
+    Evidence, Store, StyleAction, StyleSettings, StyleView, TemplatePreview, TemplateView, TimelinePlan, moment, plan,
 };
 use nuzky_session::host::Host;
-use nuzky_session::transcripts::TranscriptStore;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -242,25 +240,5 @@ pub fn watch(app: AppHandle) {
 /// at once, and the rest runs on its own thread, so closing or switching the project never waits.
 pub fn learn_edits(host: &Host) {
     let taken = host.session.state().and_then(|s| moment(&host.session, s.project, s.open_run.is_some(), true));
-    learn(taken, host.transcripts.clone());
-}
-
-/// Works out and keeps what a moment taught, on its own thread. Learning never changes the style
-/// itself, so a failure only loses a lesson; the page shows new suggestions through `watch`.
-pub fn learn(moment: anyhow::Result<Option<Moment>>, transcripts: TranscriptStore) {
-    let learned = move || -> anyhow::Result<()> {
-        let Some(moment) = moment? else { return Ok(()) };
-        if let Some(evidence) = moment.lesson(&transcripts)? {
-            Store::default().keep_evidence(evidence)?;
-        }
-        Ok(())
-    };
-    let spawned = std::thread::Builder::new().name("style-learn".into()).spawn(move || {
-        if let Err(error) = learned() {
-            log::error!("Learning the style failed: {error:#}");
-        }
-    });
-    if let Err(error) = spawned {
-        log::error!("Learning the style could not start: {error}");
-    }
+    nuzky_core::export::learn(taken, host.transcripts.clone());
 }

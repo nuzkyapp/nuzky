@@ -77,7 +77,7 @@ pub struct AppState {
     preview_url: String,
     preview: Arc<PreviewServer>,
     cache_dir: PathBuf,
-    jobs: Mutex<HashMap<String, Arc<AtomicBool>>>,
+    jobs: nuzky_core::jobs::Jobs,
     /// Sound caches whose extraction failed, not retried on every edit; a changed file gets a new one.
     audio_failed: Mutex<std::collections::HashSet<PathBuf>>,
     /// Files whose person could not be found, by path; not tried again until the app restarts.
@@ -509,7 +509,7 @@ impl AppState {
         let (next, rx) = OpenSession::open_as(path, read_only).map_err(err)?;
         let snap = next.snapshot(Vec::new())?;
         current.prepare_switch().map_err(err)?;
-        jobs::stop_project_work(self, &snap.project);
+        self.jobs.stop_project_work(&snap.project);
         *current = next;
         self.source_preview.lock().unwrap().take();
         // The home screen and the startup picker list projects by modification time, so opening one is a change too.
@@ -1478,7 +1478,7 @@ pub fn run() {
                 preview_url: server.url.clone(),
                 preview: server.clone(),
                 cache_dir,
-                jobs: Mutex::new(HashMap::new()),
+                jobs: Default::default(),
                 audio_failed: Mutex::new(Default::default()),
                 matte_failed: Mutex::new(Default::default()),
                 eyes_failed: Mutex::new(Default::default()),
