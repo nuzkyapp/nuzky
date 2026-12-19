@@ -1,12 +1,17 @@
-import { Camera, MessageCircle, Music2, Share, X, SquarePlay } from 'lucide-react-native';
-import { useRef } from 'react';
+import { Paths } from 'expo-file-system';
+import { ArrowUpFromLine, ChevronLeft, Images } from 'lucide-react-native';
+import { useEffect, useRef, useState } from 'react';
 import { Image, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { call, useEngine } from '../engine';
 import { Glass } from '../Glass';
+import { useSettings } from '../settings';
 import type { Job, Project } from '../types';
-import type { Target } from './ExportDone';
-import { color, font, gallery, liquidGlass, time } from '../theme';
+import { Button, GlassButton, Group, NavBar, Row, Segmented } from '../ui';
+import { QUALITIES, useExportEstimate, type Quality } from './exportQuality';
+import { mainClips } from './state';
+import { color, font, gallery, time } from '../theme';
 
 export const RESOLUTIONS = [
   { label: '720p', side: 720 },
@@ -21,12 +26,13 @@ type Props = {
   thumb?: string;
   side: number;
   fps: number;
+  quality: Quality;
   job: Job | null;
   saving: boolean;
-  bottom: number;
   onSide: (side: number) => void;
   onFps: (fps: number) => void;
-  onExport: (post?: Target) => void;
+  onQuality: (quality: Quality) => void;
+  onExport: () => void;
   onCancel: () => void;
   onClose: () => void;
 };
@@ -34,7 +40,7 @@ type Props = {
 export function outputSize(project: Project, side: number): [number, number] {
   const { width, height } = project.canvas;
   const k = side / Math.min(width, height);
-  const even = (v: number) => Math.round(v * k) & ~1;
+  const even = (v: number) => Math.max(1, Math.round((v * k) / 2)) * 2;
   return [even(width), even(height)];
 }
 
@@ -44,114 +50,169 @@ export function format(project: Project): string {
   return `${width / d(width, height)}:${height / d(width, height)}`;
 }
 
+export function fileSize(bytes: number, decimals = 0): string {
+  if (bytes >= 1e9) return `${(bytes / 1e9).toFixed(bytes >= 1e10 ? 0 : 1)} GB`;
+  return `${(bytes / 1e6).toFixed(decimals)} MB`;
+}
+
+export function fit(aspect: number, width: number, height: number) {
+  const w = Math.max(0, Math.min(width, height * aspect));
+  return { width: w, height: w / aspect };
+}
+
+function freeSpace(): number | null {
+  try {
+    return Paths.availableDiskSpace;
+  } catch {
+    return null;
+  }
+}
+
 export function ExportSheet(p: Props) {
   const window = useWindowDimensions();
   const insets = useSafeAreaInsets();
-  const [w, h] = outputSize(p.project, p.side);
+  const saveToAlbum = useSettings((s) => s.saveToAlbum);
+  const sideways = window.width > window.height;
+  const [box, setBox] = useState<{ width: number; height: number } | null>(null);
+  const [frame, setFrame] = useState<string | null>(null);
+  const [free] = useState(freeSpace);
   const aspect = p.project.canvas.width / p.project.canvas.height;
-  const thumbSize = aspect > 1 ? { width: 128, height: 128 / aspect } : { width: 128 * aspect, height: 128 };
-  const megabytes = Math.round(((w * h * p.fps * 0.15 + 192_000) * (p.durationUs / 1e6)) / 8 / 1_048_576);
+  const estimate = useExportEstimate(p.side, p.fps, p.durationUs);
   const running = (p.job && !p.job.done) || p.saving ? (p.job ?? { id: '', kind: 'export' }) : null;
   const percent = p.saving ? 100 : Math.round((running?.progress ?? 0) * 100);
   const left = useTimeLeft(running?.id ?? null, running?.progress ?? 0);
-  const width = Math.min(window.width - (liquidGlass ? 16 : 0), 440);
-  const segments = (items: { label: string; value: number }[], value: number, choose: (v: number) => void) => (
-    <View style={[styles.segments, running && { opacity: 0.5 }]}>
-      {items.map((item) => (
-        <Pressable
-          key={item.label}
-          disabled={!!running}
-          onPress={() => choose(item.value)}
-          style={[styles.segment, item.value === value && { backgroundColor: color.raised }]}>
-          <Text style={[styles.segmentLabel, item.value === value && styles.segmentOn]}>{item.label}</Text>
-        </Pressable>
-      ))}
+  const clips = mainClips(p.project).length;
+  const card = box && fit(aspect, Math.min(box.width - 32, 358), Math.min(box.height - 76, 356));
+  const picture = frame ?? p.thumb;
+
+  const { width: canvasWidth, height: canvasHeight } = p.project.canvas;
+  useEffect(() => {
+    let alive = true;
+    const k = 1080 / Math.max(canvasWidth, canvasHeight);
+    const tUs = Math.max(0, Math.min(useEngine.getState().transport.tUs, p.durationUs - 100_000));
+    const size = { width: Math.round(canvasWidth * k) & ~1, height: Math.round(canvasHeight * k) & ~1 };
+    call<string>('frame', { tUs: Math.round(tUs), ...size })
+      .then((path) => alive && setFrame(`file://${path}`))
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [canvasWidth, canvasHeight, p.durationUs]);
+
+  const back = <GlassButton Icon={ChevronLeft} label="Back to editor" disabled={!!running} onPress={p.onClose} />;
+
+  const stage = (
+    <View style={styles.stage} onLayout={(e) => setBox(e.nativeEvent.layout)}>
+      {card && card.height > 0 && (
+        <View style={[styles.card, card]}>
+          <View style={styles.cardInside}>
+            {picture && <Image source={{ uri: picture }} resizeMode="cover" style={StyleSheet.absoluteFill} />}
+            <Glass radius={10} tint="#00000066" shadow={false}>
+              <Text style={styles.duration}>{time(p.durationUs)}</Text>
+            </Glass>
+          </View>
+          <View pointerEvents="none" style={styles.cardRim} />
+        </View>
+      )}
+      <View style={styles.meta}>
+        <Text numberOfLines={1} style={styles.name}>
+          {p.project.name}
+        </Text>
+        <Text style={styles.facts}>
+          {format(p.project)} · {time(p.durationUs)} · {clips} {clips === 1 ? 'clip' : 'clips'}
+        </Text>
+      </View>
     </View>
   );
 
-  const content = (
-    <View style={[styles.sheet, { width, paddingBottom: p.bottom }]}>
-      <View style={styles.grabber} />
-      <View style={styles.previewRow}>
-        {p.thumb ? <Image source={{ uri: p.thumb }} style={[styles.thumb, thumbSize]} /> : <View style={[styles.thumb, thumbSize]} />}
-        <View style={styles.info}>
-          <Text numberOfLines={2} style={styles.title}>
-            {p.project.name}
-          </Text>
-          <Text style={styles.meta}>
-            {time(p.durationUs)} · {format(p.project)}
-          </Text>
+  const settings = (
+    <View style={styles.settings}>
+      <Group>
+        <Row
+          label="Resolution"
+          style={styles.setting}
+          right={
+            <Segmented
+              label="Resolution"
+              options={RESOLUTIONS.map((r) => ({ value: r.side, label: r.label }))}
+              value={p.side}
+              onChange={p.onSide}
+              disabled={!!running}
+            />
+          }
+        />
+        <Row
+          label="Frame rate"
+          style={styles.setting}
+          right={
+            <Segmented
+              label="Frame rate"
+              options={FRAME_RATES.map((fps) => ({ value: fps, label: String(fps) }))}
+              value={p.fps}
+              onChange={p.onFps}
+              disabled={!!running}
+            />
+          }
+        />
+        <Row
+          label="Quality"
+          style={styles.setting}
+          right={<Segmented label="Quality" options={QUALITIES} value={p.quality} onChange={p.onQuality} disabled={!!running} />}
+        />
+      </Group>
+      <View style={[styles.estimate, running && styles.dimmed]}>
+        <View style={styles.size}>
+          <Text style={styles.sizeLabel}>{estimate ? `About ${fileSize(estimate.bytes[p.quality])}` : ' '}</Text>
+          {estimate && <Text style={styles.codec}>{estimate.codec} · AAC</Text>}
         </View>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Close"
-          hitSlop={6}
-          disabled={!!running}
-          onPress={p.onClose}
-          style={[styles.close, running && { opacity: 0.4 }]}>
-          <X size={16} color={color.fg} />
-        </Pressable>
+        {free !== null && <Text style={styles.free}>{fileSize(free)} free</Text>}
       </View>
-      <View style={styles.group}>
-        <Text style={styles.groupLabel}>Resolution</Text>
-        {segments(
-          RESOLUTIONS.map((r) => ({ label: r.label, value: r.side })),
-          p.side,
-          p.onSide,
-        )}
-      </View>
-      <View style={styles.group}>
-        <Text style={styles.groupLabel}>Frame rate</Text>
-        {segments(
-          FRAME_RATES.map((fps) => ({ label: String(fps), value: fps })),
-          p.fps,
-          p.onFps,
-        )}
-      </View>
-      <Text style={[styles.estimate, running && { opacity: 0.5 }]}>About {megabytes} MB</Text>
+    </View>
+  );
+
+  const footer = (
+    <View style={[styles.footer, { paddingBottom: Math.max(insets.bottom, 16) }]}>
       {running ? (
         <View style={styles.progressRow}>
           <View style={styles.progress}>
             <View style={[styles.progressFill, { width: `${percent}%` }]} />
-            <Text style={styles.progressLabel}>{p.saving ? `Saving to ${gallery}` : left ? `Exporting · ${left}` : 'Exporting'}</Text>
-            <Text style={[styles.progressLabel, { fontFamily: font.bold }]}>{percent}%</Text>
+            <Text numberOfLines={1} style={styles.progressLabel}>
+              {p.saving ? `Saving to ${gallery}` : left ? `Exporting · ${left}` : 'Exporting'}
+            </Text>
+            <Text style={styles.progressLabel}>{percent}%</Text>
           </View>
-          <Pressable disabled={p.saving || !running.id} onPress={p.onCancel} style={styles.cancel}>
-            <Text style={styles.progressLabel}>Cancel</Text>
+          <Pressable accessibilityRole="button" disabled={p.saving || !running.id} onPress={p.onCancel} style={styles.cancel}>
+            <Text style={styles.cancelLabel}>Cancel</Text>
           </Pressable>
         </View>
       ) : (
-        <Pressable onPress={() => p.onExport()} style={styles.save}>
-          <Text style={styles.progressLabel}>Save to {gallery}</Text>
-        </Pressable>
+        <Button
+          label={saveToAlbum ? `Export to ${gallery}` : 'Export'}
+          Icon={saveToAlbum ? Images : ArrowUpFromLine}
+          onPress={p.onExport}
+        />
       )}
       {p.job?.error && !p.job.cancelled && <Text style={styles.error}>{p.job.error}</Text>}
-      <View style={[styles.targets, running && { opacity: 0.4 }]} pointerEvents={running ? 'none' : 'auto'}>
-        <Tile icon={<Music2 size={22} color="#fff" />} fill="#000" label="TikTok" onPress={() => p.onExport('tiktok')} />
-        <Tile icon={<Camera size={22} color="#fff" />} fill="#c13584" label="Instagram" onPress={() => p.onExport('instagram')} />
-        <Tile icon={<SquarePlay size={22} color="#fff" />} fill="#ff0033" label="Shorts" onPress={() => p.onExport('shorts')} />
-        <Tile
-          icon={<MessageCircle size={22} color="#fff" fill="#fff" />}
-          fill={color.ok}
-          label="Messages"
-          onPress={() => p.onExport('messages')}
-        />
-        <Tile icon={<Share size={22} color="#fff" />} fill={color.raised} label="More" onPress={() => p.onExport('more')} />
-      </View>
     </View>
   );
 
   return (
-    <View style={StyleSheet.absoluteFill}>
-      <Pressable style={styles.scrim} onPress={running ? undefined : p.onClose} />
-      {liquidGlass ? (
-        <Glass radius={40} fill style={[styles.glass, { maxHeight: window.height - insets.top - 16 }]}>
-          <ScrollView bounces={false}>{content}</ScrollView>
-        </Glass>
-      ) : (
-        <View style={[styles.solid, { maxHeight: window.height - insets.top }]}>
-          <ScrollView bounces={false}>{content}</ScrollView>
+    <View style={[StyleSheet.absoluteFill, styles.screen, { paddingTop: insets.top, paddingLeft: insets.left, paddingRight: insets.right }]}>
+      <NavBar left={back} title="Export" style={styles.nav} />
+      {sideways ? (
+        <View style={styles.sideways}>
+          {stage}
+          <ScrollView style={styles.side} contentContainerStyle={styles.sideContent}>
+            {settings}
+            {footer}
+          </ScrollView>
         </View>
+      ) : (
+        <>
+          {stage}
+          {settings}
+          {footer}
+        </>
       )}
     </View>
   );
@@ -167,55 +228,34 @@ function useTimeLeft(id: string | null, progress: number): string | null {
   return seconds < 60 ? `about ${Math.max(5, Math.round(seconds / 5) * 5)} s left` : `about ${Math.round(seconds / 60)} min left`;
 }
 
-function Tile({ icon, fill, label, onPress }: { icon: React.ReactNode; fill: string; label: string; onPress: () => void }) {
-  return (
-    <Pressable accessibilityRole="button" accessibilityLabel={`Export and post to ${label}`} onPress={onPress} style={styles.target}>
-      <View style={[styles.targetIcon, { backgroundColor: fill }]}>{icon}</View>
-      <Text numberOfLines={1} style={styles.targetLabel}>
-        {label}
-      </Text>
-    </Pressable>
-  );
-}
-
 const styles = StyleSheet.create({
-  scrim: { ...StyleSheet.absoluteFill, backgroundColor: '#000000a6' },
-  glass: { position: 'absolute', left: 8, right: 8, bottom: 8, maxWidth: 440, alignSelf: 'center' },
-  solid: {
-    position: 'absolute',
-    left: 0,
-    right: 0,
-    bottom: 0,
-    maxWidth: 440,
-    alignSelf: 'center',
-    backgroundColor: color.panel,
-    borderTopLeftRadius: 24,
-    borderTopRightRadius: 24,
-    borderWidth: 1,
-    borderColor: color.hairline,
+  screen: { backgroundColor: color.bg },
+  nav: { height: 48, paddingTop: 4 },
+  stage: { flex: 1, paddingTop: 8, paddingBottom: 16, gap: 12, alignItems: 'center', justifyContent: 'center' },
+  card: { borderRadius: 20, backgroundColor: color.raised, boxShadow: '0px 16px 40px #00000099' },
+  cardInside: { flex: 1, borderRadius: 20, overflow: 'hidden', padding: 10, justifyContent: 'flex-end', alignItems: 'flex-start' },
+  cardRim: { ...StyleSheet.absoluteFill, borderRadius: 20, borderWidth: 1, borderColor: '#ffffff1a' },
+  duration: {
+    paddingVertical: 4,
+    paddingHorizontal: 8,
+    color: '#fff',
+    fontFamily: font.semibold,
+    fontSize: 12,
+    letterSpacing: 0.2,
+    fontVariant: ['tabular-nums'],
   },
-  sheet: { paddingTop: 8, paddingHorizontal: 16, gap: 16 },
-  grabber: { alignSelf: 'center', width: 36, height: 5, borderRadius: 3, backgroundColor: '#ffffff33' },
-  previewRow: { flexDirection: 'row', alignItems: 'center', gap: 14 },
-  thumb: { borderRadius: 10, backgroundColor: color.raised },
-  info: { flex: 1, minWidth: 0, gap: 4 },
-  title: { color: color.fg, fontFamily: font.bold, fontSize: 20 },
-  meta: { color: color.muted, fontFamily: font.regular, fontSize: 13 },
-  close: { width: 32, height: 32, borderRadius: 16, backgroundColor: color.raised, alignItems: 'center', justifyContent: 'center' },
-  group: { gap: 8 },
-  groupLabel: { color: color.muted, fontFamily: font.semibold, fontSize: 13 },
-  segments: {
-    height: 38,
-    flexDirection: 'row',
-    gap: 3,
-    padding: 3,
-    borderRadius: 12,
-    backgroundColor: liquidGlass ? '#00000059' : color.well,
-  },
-  segment: { flex: 1, flexBasis: 0, borderRadius: 9, alignItems: 'center', justifyContent: 'center' },
-  segmentLabel: { color: color.muted, fontFamily: font.medium, fontSize: 13 },
-  segmentOn: { color: color.fg, fontFamily: font.semibold },
-  estimate: { marginTop: -8, color: color.muted, fontFamily: font.regular, fontSize: 13 },
+  meta: { alignItems: 'center', gap: 2, paddingHorizontal: 16 },
+  name: { color: color.fg, fontFamily: font.semibold, fontSize: 17 },
+  facts: { color: color.muted, fontFamily: font.regular, fontSize: 13, fontVariant: ['tabular-nums'] },
+  settings: { paddingHorizontal: 16, paddingBottom: 12, gap: 16 },
+  setting: { paddingRight: 8 },
+  estimate: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 4 },
+  dimmed: { opacity: 0.5 },
+  size: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  sizeLabel: { color: color.fg, fontFamily: font.semibold, fontSize: 15, fontVariant: ['tabular-nums'] },
+  codec: { color: color.subtle, fontFamily: font.regular, fontSize: 13 },
+  free: { color: color.muted, fontFamily: font.regular, fontSize: 13, fontVariant: ['tabular-nums'] },
+  footer: { paddingTop: 4, paddingHorizontal: 16, gap: 10 },
   progressRow: { flexDirection: 'row', gap: 10 },
   progress: {
     flex: 1,
@@ -226,23 +266,15 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    gap: 12,
     paddingHorizontal: 20,
   },
   progressFill: { position: 'absolute', left: 0, top: 0, bottom: 0, backgroundColor: color.accentStrong },
-  progressLabel: { color: '#fff', fontFamily: font.semibold, fontSize: 15 },
-  cancel: { height: 52, borderRadius: 26, paddingHorizontal: 18, backgroundColor: color.raised, justifyContent: 'center' },
-  save: { height: 52, borderRadius: 26, backgroundColor: color.accentStrong, alignItems: 'center', justifyContent: 'center' },
-  error: { color: color.danger, fontFamily: font.regular, fontSize: 12 },
-  targets: { flexDirection: 'row', justifyContent: 'space-around' },
-  target: { minWidth: 64, alignItems: 'center', gap: 6 },
-  targetIcon: {
-    width: 52,
-    height: 52,
-    borderRadius: 26,
-    borderWidth: 1,
-    borderColor: '#ffffff1f',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  targetLabel: { color: color.fg, fontFamily: font.medium, fontSize: 11 },
+  progressLabel: { flexShrink: 1, color: '#fff', fontFamily: font.semibold, fontSize: 16, fontVariant: ['tabular-nums'] },
+  cancel: { height: 52, borderRadius: 26, paddingHorizontal: 20, backgroundColor: color.raised, justifyContent: 'center' },
+  cancelLabel: { color: color.fg, fontFamily: font.semibold, fontSize: 16 },
+  error: { color: color.danger, fontFamily: font.regular, fontSize: 13, textAlign: 'center' },
+  sideways: { flex: 1, flexDirection: 'row' },
+  side: { width: 390, flexGrow: 0 },
+  sideContent: { paddingTop: 8 },
 });

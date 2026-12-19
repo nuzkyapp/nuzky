@@ -9,12 +9,11 @@ import { KeyboardRoom, LockNote, PanelTabs, SliderRow } from '../src/editor/part
 import { projectDuration } from '../src/editor/state';
 import { useLock, usePresets, type CoverPreset } from '../src/editor/styles';
 import { call, edit, latestJob, message, runJob, useEngine } from '../src/engine';
-import { Glass } from '../src/Glass';
 import { allowVision } from '../src/models';
 import { useOnline } from '../src/settings';
-import { color, font, liquidGlass, time } from '../src/theme';
+import { color, font, time, timecode } from '../src/theme';
 import type { Job, Project } from '../src/types';
-import { Toggle } from '../src/ui';
+import { Button, GlassButton, Toggle } from '../src/ui';
 import type { Thumbnail, ThumbnailFormat, ThumbnailText, Transform } from '../../src/lib/types';
 
 const FORMATS: { id: ThumbnailFormat; label: string; width: number; height: number }[] = [
@@ -217,11 +216,7 @@ export default function Cover() {
   return (
     <View style={styles.screen}>
       <View style={[styles.top, { paddingTop: insets.top }]}>
-        <Glass radius={18} solid={color.raised}>
-          <Pressable accessibilityRole="button" accessibilityLabel="Back to the editor" onPress={() => router.back()} style={styles.round}>
-            <ChevronLeft size={20} color={color.fg} />
-          </Pressable>
-        </Glass>
+        <GlassButton Icon={ChevronLeft} label="Back to the editor" onPress={() => router.back()} />
         <PanelTabs
           tabs={FORMATS.map((f) => ({ id: f.id, label: f.label }))}
           value={format}
@@ -232,11 +227,7 @@ export default function Cover() {
           label="Cover format"
           style={{ flex: 1 }}
         />
-        <Glass radius={18} tint={liquidGlass ? '#0071e3cc' : undefined} solid={color.accentStrong}>
-          <Pressable accessibilityRole="button" disabled={!!lock} onPress={save} style={[styles.save, lock && { opacity: 0.4 }]}>
-            <Text style={styles.saveLabel}>Save</Text>
-          </Pressable>
-        </Glass>
+        <Button label="Save" height={44} reason={lock} onPress={save} style={styles.save} />
       </View>
       <View style={styles.stage} onLayout={(e) => setStage(e.nativeEvent.layout)}>
         {picture && fit > 0 && (
@@ -389,7 +380,7 @@ export default function Cover() {
           <View style={styles.section}>
             <View style={styles.frameHead}>
               <Text style={styles.heading}>Frame</Text>
-              <Text style={styles.frameTime}>{time(draft.timeUs, true)}</Text>
+              <Text style={styles.frameTime}>{timecode(draft.timeUs)}</Text>
             </View>
             <View
               style={styles.strip}
@@ -478,9 +469,7 @@ function ToolButton({ Icon, label, on, onPress }: { Icon: LucideIcon; label: str
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: color.bg },
   top: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 16, paddingBottom: 8 },
-  round: { width: 36, height: 36, alignItems: 'center', justifyContent: 'center' },
-  save: { height: 36, paddingHorizontal: 16, justifyContent: 'center' },
-  saveLabel: { color: '#fff', fontFamily: font.semibold, fontSize: 13 },
+  save: { paddingHorizontal: 18 },
   stage: { flex: 1, backgroundColor: '#000', padding: 12, alignItems: 'center', justifyContent: 'center' },
   person: { position: 'absolute', left: 10, bottom: 12, gap: 6, alignItems: 'flex-start' },
   pill: {
@@ -515,7 +504,7 @@ const styles = StyleSheet.create({
   panel: {
     backgroundColor: color.panel,
     borderTopWidth: 1,
-    borderTopColor: color.hairline,
+    borderTopColor: color.rim,
     paddingTop: 12,
     paddingHorizontal: 16,
     gap: 12,
@@ -523,7 +512,7 @@ const styles = StyleSheet.create({
   section: { gap: 12 },
   heading: { color: color.fg, fontFamily: font.semibold, fontSize: 13 },
   frameHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  frameTime: { color: color.muted, fontFamily: font.regular, fontSize: 12, fontVariant: ['tabular-nums'] },
+  frameTime: { color: color.muted, fontFamily: font.mono, fontSize: 12 },
   strip: { height: 44, flexDirection: 'row', gap: 1, borderRadius: 8, overflow: 'hidden' },
   stripTile: { flex: 1, height: 44, backgroundColor: color.raised },
   pick: { position: 'absolute', top: 0, height: 44, borderRadius: 6, borderWidth: 2, borderColor: '#fff' },

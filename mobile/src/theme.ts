@@ -2,18 +2,22 @@ import { Platform, StyleSheet } from 'react-native';
 
 export const color = {
   bg: '#060607',
+  stage: '#000000',
   panel: '#18181b',
   well: '#111113',
   raised: '#2c2c30',
   fg: '#f2f2f5',
   muted: '#a1a1a9',
+  subtle: '#6e6e75',
   accent: '#2997ff',
   accentStrong: '#0071e3',
   ok: '#30d158',
   danger: '#ff453a',
   warn: '#ff9f0a',
   hairline: '#ffffff14',
+  rim: '#ffffff24',
   video: '#245891',
+  image: '#43468e',
   sound: '#17603c',
   text: '#865316',
   captions: '#5a3f9a',
@@ -25,6 +29,9 @@ export const font = {
   semibold: 'Inter_600SemiBold',
   bold: 'Inter_700Bold',
   extrabold: 'Inter_800ExtraBold',
+  mono: 'JetBrainsMono_400Regular',
+  monoMedium: 'JetBrainsMono_500Medium',
+  monoSemibold: 'JetBrainsMono_600SemiBold',
 };
 
 export const liquidGlass = Platform.OS === 'ios' && parseInt(String(Platform.Version), 10) >= 26;
@@ -38,6 +45,9 @@ export const type = StyleSheet.create({
   body: { fontFamily: font.regular, fontSize: 13, color: color.fg },
   muted: { fontFamily: font.regular, fontSize: 13, color: color.muted },
   label: { fontFamily: font.medium, fontSize: 11, color: color.muted },
+  timecode: { fontFamily: font.monoSemibold, fontSize: 13, color: color.fg },
+  ruler: { fontFamily: font.monoMedium, fontSize: 10, color: color.muted },
+  measure: { fontFamily: font.mono, fontSize: 12, color: color.muted },
 });
 
 export function time(us: number, tenths = false): string {
@@ -46,4 +56,13 @@ export function time(us: number, tenths = false): string {
   const seconds = total - minutes * 60;
   const whole = Math.floor(seconds).toString().padStart(2, '0');
   return tenths ? `${minutes}:${whole}.${Math.floor((seconds % 1) * 10)}` : `${minutes}:${whole}`;
+}
+
+export function timecode(us: number, fraction = true): string {
+  const total = Math.max(0, us) / 1e6;
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = Math.floor(total % 60);
+  const base = `${h > 0 ? `${h}:` : ''}${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  return fraction ? `${base}.${String(Math.floor((total * 100) % 100)).padStart(2, '0')}` : base;
 }

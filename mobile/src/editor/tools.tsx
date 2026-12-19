@@ -1,6 +1,5 @@
 import { router } from 'expo-router';
 import {
-  AudioLines,
   Blend,
   Captions,
   ChevronLeft,
@@ -9,23 +8,25 @@ import {
   Gauge,
   Layers,
   Layers2,
+  Music2,
   PanelLeftClose,
   PanelRightClose,
+  Replace,
   Scissors,
   SlidersHorizontal,
   Snowflake,
-  Sparkles,
   Trash2,
   Type,
   Volume2,
+  WandSparkles,
   ZoomIn,
   type LucideIcon,
 } from 'lucide-react-native';
-import { useEffect, useRef, type ComponentType } from 'react';
+import { useEffect, useRef, useState, type ComponentType } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View, type ScrollViewInstance } from 'react-native';
 
 import { edit, message, useEngine } from '../engine';
-import { color, font } from '../theme';
+import { color, font, liquidGlass } from '../theme';
 import type { Clip, Project } from '../types';
 import { AiTool } from './panels/Ai';
 import { CAPTION_TOOLS, CaptionsTool } from './panels/Captions';
@@ -43,7 +44,7 @@ import { TextTool } from './panels/Text';
 import { TextEditPanel } from './panels/TextEdit';
 import { TRANSFORM_TOOLS } from './panels/Transform';
 import { ZoomTool } from './panels/Zoom';
-import { TEXT_EDIT, openPanel, select, useLock, type ClipKind, type Item } from './state';
+import { TEXT_EDIT, openPanel, select, useEditorWidth, useLock, type ClipKind, type Item } from './state';
 
 export type { Item } from './state';
 export { ToolPanel } from './ToolPanel';
@@ -78,9 +79,9 @@ export type ItemTool = {
 };
 
 export const DOCK_TOOLS: DockTool[] = [
-  { id: 'ai', label: 'AI', Icon: Sparkles, Panel: AiTool },
+  { id: 'ai', label: 'AI', Icon: WandSparkles, Panel: AiTool },
   { id: 'edit', label: 'Edit', Icon: Scissors, Panel: EditTool },
-  { id: 'audio', label: 'Audio', Icon: AudioLines, open: () => router.push('/sounds') },
+  { id: 'audio', label: 'Audio', Icon: Music2, open: () => router.push('/sounds') },
   { id: 'text', label: 'Text', Icon: Type, Panel: TextTool },
   { id: 'captions', label: 'Captions', Icon: Captions, Panel: CaptionsTool },
   { id: 'overlay', label: 'Overlay', Icon: Layers, open: () => router.push({ pathname: '/add-media', params: { as: 'overlay' } }) },
@@ -146,6 +147,14 @@ export const ITEM_TOOLS: ItemTool[] = [
   FADE_TOOL,
   { id: 'crop', label: 'Crop', Icon: Crop, kinds: ['video'], Panel: CropPanel },
   {
+    id: 'replace',
+    label: 'Replace',
+    Icon: Replace,
+    kinds: ['video', 'overlay'],
+    when: ({ clip }) => !!media(clip),
+    run: async () => router.push({ pathname: '/add-media', params: { as: 'replace' } }),
+  },
+  {
     id: 'freeze',
     label: 'Freeze',
     Icon: Snowflake,
@@ -175,18 +184,71 @@ export const ITEM_TOOLS: ItemTool[] = [
   },
 ];
 
-/** The tools every kind shares keep their places: cutting first, then the item's own tools, then copying and Delete. */
-const FIRST = ['split', 'deleteLeft', 'deleteRight'];
-const LAST = ['duplicate', 'layer', 'delete'];
+/** The toolbar's order for every kind: what the clip is most often changed by, Split, its other tools, then cutting a
+ * side and copying. Delete stays at the toolbar's end. */
+const ORDER = [
+  TEXT_EDIT,
+  'captionText',
+  'soundVolume',
+  'speed',
+  'overlaySpeed',
+  'volume',
+  'layout',
+  'look',
+  'split',
+  'crop',
+  'overlayCrop',
+  'replace',
+  'soundFade',
+  'fade',
+  'animation',
+  'cutOut',
+  'keyframes',
+  'beats',
+  'cleanVoice',
+  'detach',
+  'freeze',
+  'deleteLeft',
+  'deleteRight',
+  'toMain',
+  'duplicate',
+  'layer',
+];
+const rank = (tool: ItemTool) => {
+  const at = ORDER.indexOf(tool.id);
+  return at < 0 ? ORDER.indexOf('deleteLeft') - 0.5 : at;
+};
 
-/** The selected item's tools, in place of the dock, with a chevron back to the dock. */
+function filling(widths: (number | undefined)[], room: number) {
+  if (!room || widths.some((w) => w === undefined)) return { count: 0, extra: 0 };
+  let count = 0;
+  let sum = 0;
+  while (count < widths.length && sum + widths[count]! <= room + 1) sum += widths[count++]!;
+  if (count === 0 || count === widths.length) return { count: 0, extra: 0 };
+  return { count, extra: (room - sum) / count };
+}
+
+/** The selected item's tools, in place of the dock, with a chevron back to the dock and Delete at the end. */
 export function ItemToolbar({ item, project, active }: { item: Item; project: Project; active: string | null }) {
   const lock = useLock();
+  const width = useEditorWidth() - (liquidGlass ? 24 : 0);
   const scroll = useRef<ScrollViewInstance>(null);
   const view = useRef({ x: 0, width: 0, tools: new Map<string, { x: number; width: number }>() });
+  const [room, setRoom] = useState(0);
+  const [labels, setLabels] = useState<Record<string, number>>({});
   const fits = ITEM_TOOLS.filter((tool) => tool.kinds.includes(item.kind) && (tool.when?.(item, project) ?? true));
-  const ordered = (ids: string[]) => ids.flatMap((id) => fits.filter((t) => t.id === id));
-  const tools = [...ordered(FIRST), ...fits.filter((t) => !FIRST.includes(t.id) && !LAST.includes(t.id)), ...ordered(LAST)];
+  const tools = fits.filter((t) => t.id !== 'delete').sort((a, b) => rank(a) - rank(b));
+  const remove = fits.find((t) => t.id === 'delete');
+  const toolWidth = Math.max(52, (width - 2 * EDGE - BACK - 2) / 6);
+  const natural = (id: string) => (labels[id] === undefined ? undefined : Math.max(toolWidth, labels[id] + 2 * TOOL_PAD));
+  const fill = filling(
+    tools.map((t) => natural(t.id)),
+    room,
+  );
+  const measure = (id: string) => (contentWidth: number) => {
+    const w = Math.ceil(contentWidth);
+    setLabels((all) => (all[id] === w ? all : { ...all, [id]: w }));
+  };
   const reveal = () => {
     const { x, width, tools } = view.current;
     const at = active ? tools.get(active) : undefined;
@@ -200,37 +262,53 @@ export function ItemToolbar({ item, project, active }: { item: Item; project: Pr
     if (why) return useEngine.setState({ error: why });
     tool.run?.(item, project).catch((e) => useEngine.setState({ error: message(e) }));
   };
+  const button = (tool: ItemTool, size?: number) => (
+    <ToolButton
+      tool={tool}
+      item={item}
+      project={project}
+      open={active === tool.id}
+      lock={lock}
+      width={toolWidth}
+      size={size}
+      onMeasure={measure(tool.id)}
+      onPress={(why) => press(tool, why)}
+    />
+  );
   return (
     <View style={styles.toolbar}>
       <Pressable accessibilityRole="button" accessibilityLabel="Back to the tools" onPress={() => select(null)} style={styles.back}>
-        <ChevronLeft size={20} color={color.muted} />
+        <ChevronLeft size={22} color={color.muted} />
       </Pressable>
+      <View style={styles.divider} />
       <ScrollView
         ref={scroll}
         horizontal
         showsHorizontalScrollIndicator={false}
         scrollEventThrottle={64}
-        onLayout={(e) => (view.current.width = e.nativeEvent.layout.width)}
-        onScroll={(e) => (view.current.x = e.nativeEvent.contentOffset.x)}
-        contentContainerStyle={styles.items}>
-        {tools.map((tool) => (
+        style={styles.scroll}
+        onLayout={(e) => {
+          view.current.width = e.nativeEvent.layout.width;
+          setRoom(e.nativeEvent.layout.width);
+        }}
+        onScroll={(e) => (view.current.x = e.nativeEvent.contentOffset.x)}>
+        {tools.map((tool, i) => (
           <View
             key={tool.id}
             onLayout={(e) => {
               view.current.tools.set(tool.id, e.nativeEvent.layout);
               if (tool.id === active) reveal();
             }}>
-            <ToolButton
-              tool={tool}
-              item={item}
-              project={project}
-              open={active === tool.id}
-              lock={lock}
-              onPress={(why) => press(tool, why)}
-            />
+            {button(tool, natural(tool.id) === undefined ? undefined : natural(tool.id)! + (i < fill.count ? fill.extra : 0))}
           </View>
         ))}
       </ScrollView>
+      {remove && (
+        <>
+          <View style={styles.divider} />
+          {button(remove)}
+        </>
+      )}
     </View>
   );
 }
@@ -242,6 +320,9 @@ function ToolButton({
   project,
   open,
   lock,
+  width,
+  size,
+  onMeasure,
   onPress,
 }: {
   tool: ItemTool;
@@ -249,6 +330,9 @@ function ToolButton({
   project: Project;
   open: boolean;
   lock: string | null;
+  width: number;
+  size?: number;
+  onMeasure: (contentWidth: number) => void;
   onPress: (why: string | null) => void;
 }) {
   const on = tool.useOn?.(item, project) ?? false;
@@ -261,24 +345,34 @@ function ToolButton({
       accessibilityState={{ selected: open, checked: tool.useOn ? on : undefined, disabled: !!why }}
       accessibilityHint={why ?? undefined}
       onPress={() => onPress(why)}
-      style={[styles.tool, !!why && styles.locked]}>
-      <View>
-        <tool.Icon size={22} color={tint} />
-        {on && <View style={styles.on} />}
+      style={[styles.tool, size === undefined ? { minWidth: width } : { width: size }, open && styles.toolOpen, !!why && styles.locked]}>
+      <View style={styles.toolContent} onLayout={(e) => onMeasure(e.nativeEvent.layout.width)}>
+        <View>
+          <tool.Icon size={21} color={tint} />
+          {on && <View style={styles.on} />}
+        </View>
+        <Text numberOfLines={1} style={[styles.toolLabel, open && styles.toolLabelOpen, { color: tint }]}>
+          {tool.label}
+        </Text>
       </View>
-      <Text numberOfLines={1} style={[styles.toolLabel, { color: tool.danger ? color.danger : open ? color.accent : color.muted }]}>
-        {tool.label}
-      </Text>
     </Pressable>
   );
 }
 
+const EDGE = 6;
+const BACK = 36;
+const TOOL_PAD = 6;
+
 const styles = StyleSheet.create({
-  toolbar: { flexDirection: 'row', alignItems: 'center' },
-  back: { width: 40, alignItems: 'center', justifyContent: 'center', alignSelf: 'stretch' },
-  items: { paddingVertical: 4, paddingRight: 6, gap: 2 },
-  tool: { minWidth: 56, paddingHorizontal: 8, alignItems: 'center', gap: 5, paddingVertical: 7 },
+  toolbar: { height: 62, paddingHorizontal: EDGE, flexDirection: 'row', alignItems: 'center' },
+  back: { width: BACK, height: 50, alignItems: 'center', justifyContent: 'center' },
+  divider: { width: 1, height: 28, backgroundColor: '#ffffff1f' },
+  scroll: { flex: 1 },
+  tool: { height: 50, borderRadius: 22, paddingHorizontal: TOOL_PAD, alignItems: 'center', justifyContent: 'center' },
+  toolContent: { alignItems: 'center', gap: 4 },
+  toolOpen: { backgroundColor: '#2997ff24' },
   on: { position: 'absolute', top: -2, right: -5, width: 7, height: 7, borderRadius: 3.5, backgroundColor: color.accent },
   toolLabel: { fontFamily: font.medium, fontSize: 11 },
+  toolLabelOpen: { fontFamily: font.semibold },
   locked: { opacity: 0.35 },
 });

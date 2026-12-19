@@ -31,7 +31,7 @@ export function VolumePanel({ item }: { project: Project; item: Item }) {
   const fail = (e: unknown) => useEngine.setState({ error: message(e) });
   const sound = item.kind === 'audio';
   return (
-    <ToolPanel title="Volume" detail={sound ? decibels(volume) : `${Math.round(volume * 100)}%`}>
+    <ToolPanel title="Volume" mono detail={sound ? decibels(volume) : `${Math.round(volume * 100)}%`}>
       <Slider
         label="Volume"
         value={volume / MAX}
@@ -67,5 +67,5 @@ export function VolumePanel({ item }: { project: Project; item: Item }) {
 
 const styles = StyleSheet.create({
   row: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  label: { color: color.fg, fontFamily: font.regular, fontSize: 13 },
+  label: { color: color.fg, fontFamily: font.regular, fontSize: 14 },
 });

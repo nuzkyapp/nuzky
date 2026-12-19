@@ -1,5 +1,6 @@
-import { useEffect } from 'react';
-import { StyleSheet, View } from 'react-native';
+import { useEffect, useMemo, useRef } from 'react';
+import { Animated, Easing, StyleSheet, View } from 'react-native';
+import Svg, { Path } from 'react-native-svg';
 import { create } from 'zustand';
 
 import { call } from '../../engine';
@@ -12,11 +13,28 @@ type Peaks = { peaks: number[]; complete: boolean; perSecond: number };
 /** Each sound's waveform by its file, as the engine wrote it beside the prepared sound. */
 const usePeaks = create<Record<string, Peaks>>(() => ({}));
 
-const BAR = 4;
-const HEIGHT = 22;
+const BAR = 3;
+const CHUNK = 1200;
+const BARS = '#7fe0a466';
+const SILENT = 3;
 
-/** The waveform of a sound clip with its bars' beat, `pxPerSecond` wide per second of the timeline. */
-export function Waveform({ project, clip, width, pxPerSecond }: { project: Project; clip: Clip; width: number; pxPerSecond: number }) {
+/**
+ * The waveform of a sound clip, mirrored around its middle and `height` tall at its loudest, with its bars' beat;
+ * `pxPerSecond` wide per second of the timeline. It is drawn in pieces so a long sound needs no huge picture.
+ */
+export function Waveform({
+  project,
+  clip,
+  width,
+  height,
+  pxPerSecond,
+}: {
+  project: Project;
+  clip: Clip;
+  width: number;
+  height: number;
+  pxPerSecond: number;
+}) {
   const content = clip.content.type === 'media' ? clip.content : null;
   const asset = content ? project.assets.find((a) => a.id === content.assetId) : undefined;
   const peaks = usePeaks((s) => (asset ? s[asset.path] : undefined));
@@ -41,25 +59,53 @@ export function Waveform({ project, clip, width, pxPerSecond }: { project: Proje
     };
   }, [assetId, path, peaks?.complete]);
 
+  const sourceInUs = content?.sourceInUs ?? 0;
+  const speed = content?.speed || 1;
+  const pieces = useMemo(() => {
+    const bars = Math.floor(width / BAR);
+    const level = (i: number) => {
+      if (!peaks) return null;
+      const at = (px: number) => Math.floor(((sourceInUs + (px / pxPerSecond) * 1e6 * speed) / 1e6) * peaks.perSecond);
+      const from = at(i * BAR);
+      const to = Math.max(from + 1, at((i + 1) * BAR));
+      if (to > peaks.peaks.length) return null;
+      let loudest = 0;
+      for (let k = from; k < to && k < peaks.peaks.length; k++) loudest = Math.max(loudest, peaks.peaks[k]);
+      return Math.sqrt(loudest / 255);
+    };
+    const reach = height - 8;
+    return Array.from({ length: Math.ceil(width / CHUNK) }, (_, piece) => {
+      const to = Math.min(bars, Math.floor(((piece + 1) * CHUNK) / BAR));
+      let d = '';
+      for (let i = Math.floor((piece * CHUNK) / BAR); i < to; i++) {
+        const loud = level(i);
+        if (loud === null) break;
+        if (loud * reach < SILENT) continue;
+        const h = Math.max(2, loud * reach);
+        d += `M${i * BAR - piece * CHUNK + 1} ${(height - h) / 2 + 1}V${(height + h) / 2 - 1}`;
+      }
+      return d;
+    });
+  }, [peaks, width, height, sourceInUs, speed, pxPerSecond]);
+  const read = !peaks
+    ? 0
+    : peaks.complete
+      ? width
+      : Math.max(0, Math.min(width, (((peaks.peaks.length / peaks.perSecond) * 1e6 - sourceInUs) / speed / 1e6) * pxPerSecond));
+
   if (!content || !asset) return null;
-  const speed = content.speed || 1;
-  const bars = Math.floor(width / BAR);
-  const level = (i: number) => {
-    if (!peaks || peaks.peaks.length === 0) return 0;
-    const from = Math.floor(((content.sourceInUs + ((i * BAR) / pxPerSecond) * 1e6 * speed) / 1e6) * peaks.perSecond);
-    const to = Math.max(
-      from + 1,
-      Math.floor(((content.sourceInUs + (((i + 1) * BAR) / pxPerSecond) * 1e6 * speed) / 1e6) * peaks.perSecond),
-    );
-    let loudest = 0;
-    for (let k = from; k < to && k < peaks.peaks.length; k++) loudest = Math.max(loudest, peaks.peaks[k]);
-    return Math.sqrt(loudest / 255);
-  };
   return (
-    <View style={styles.wave}>
-      {Array.from({ length: bars }, (_, i) => (
-        <View key={i} style={[styles.bar, { height: Math.max(2, level(i) * HEIGHT) }]} />
+    <View pointerEvents="none" style={[styles.wave, { width, height }]}>
+      {pieces.map((d, piece) => (
+        <Svg
+          key={piece}
+          width={Math.min(CHUNK, width - piece * CHUNK)}
+          height={height}
+          style={{ left: piece * CHUNK, position: 'absolute' }}>
+          <Path d={d} stroke={BARS} strokeWidth={2} strokeLinecap="round" />
+        </Svg>
       ))}
+      {read < width && <Reading left={read} />}
       {barOffsets(project, clip).map((offset) => (
         <View key={offset} style={[styles.beat, { left: (offset / 1e6) * pxPerSecond - 2.5 }]} />
       ))}
@@ -67,8 +113,23 @@ export function Waveform({ project, clip, width, pxPerSecond }: { project: Proje
   );
 }
 
+function Reading({ left }: { left: number }) {
+  const pulse = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(pulse, { toValue: 1, duration: 800, easing: Easing.inOut(Easing.ease), useNativeDriver: true }),
+        Animated.timing(pulse, { toValue: 0, duration: 800, easing: Easing.inOut(Easing.ease), useNativeDriver: true }),
+      ]),
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [pulse]);
+  return <Animated.View style={[styles.reading, { left, opacity: pulse.interpolate({ inputRange: [0, 1], outputRange: [0.3, 1] }) }]} />;
+}
+
 const styles = StyleSheet.create({
-  wave: { height: HEIGHT, flexDirection: 'row', alignItems: 'center', gap: BAR - 2, overflow: 'hidden' },
-  bar: { width: 2, borderRadius: 1, backgroundColor: '#ffffffa6' },
+  wave: { position: 'absolute', left: 0, top: 0, overflow: 'hidden' },
+  reading: { position: 'absolute', right: 0, top: 7, bottom: 7, borderRadius: 4, backgroundColor: '#7fe0a41f' },
   beat: { position: 'absolute', bottom: 2, width: 5, height: 5, borderRadius: 2.5, backgroundColor: color.warn },
 });

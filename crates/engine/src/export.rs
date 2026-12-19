@@ -1,5 +1,6 @@
-//! MP4 export: the preview renderer at canvas resolution, H.264 + AAC, or for HDR 10-bit HEVC in HLG + AAC. A delivery
-//! preset fixes the format a platform expects and levels the sound to its loudness. The sound alone goes out as WAV.
+//! MP4 export: the preview renderer at canvas resolution, H.264 + AAC, on a phone also HEVC + AAC, or for HDR 10-bit HEVC in
+//! HLG + AAC. A delivery preset fixes the format a platform expects and levels the sound to its loudness. The sound alone
+//! goes out as WAV.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -240,6 +241,9 @@ pub struct ExportOptions {
     /// HDR: 10-bit HEVC in HLG BT.2020, as iPhones record HDR, keeping the light and colour of HDR footage. The video
     /// needs HDR footage (`hdr_footage`) and FFmpeg the libx265 encoder.
     pub hdr: bool,
+    /// SDR as HEVC (`hvc1`) from the phone's hardware encoder, which keeps the picture in a smaller file than H.264. Set it
+    /// only where `hardware_hevc` says the encoder opens; HDR and the delivery presets choose their own encoder.
+    pub hevc: bool,
     /// Only the sound, as the timeline plays it and as long as it, in the `AudioFormat` the path's extension names.
     /// Takes no delivery preset or HDR; the size, frame rate and quality are not used.
     pub audio_only: bool,
@@ -267,6 +271,7 @@ impl Default for ExportOptions {
             fps: None,
             delivery: None,
             hdr: false,
+            hevc: false,
             audio_only: false,
             audio_loudness: AudioLoudness::Project,
             range: None,
@@ -639,6 +644,11 @@ fn publish_with(
     Ok(())
 }
 
+/// The width and height of the video `options` export, both even.
+pub fn export_size(project: &Project, options: &ExportOptions) -> Result<(u32, u32)> {
+    output_size(project, options, u32::MAX)
+}
+
 fn output_size(project: &Project, options: &ExportOptions, max_dimension: u32) -> Result<(u32, u32)> {
     let (w, h) = (project.canvas.width, project.canvas.height);
     if w < 2 || h < 2 {
@@ -701,6 +711,7 @@ fn encode(
         Some(delivery) => ff::encoder::find_by_name("libx264").ok_or_else(|| {
             anyhow!("{} needs the libx264 encoder, which this FFmpeg build does not have", delivery.label())
         })?,
+        None if options.hevc => hardware_hevc_encoder().context("No hardware HEVC encoder in this FFmpeg build")?,
         None => ff::encoder::find_by_name("libx264")
             .or_else(|| ff::encoder::find(ff::codec::Id::H264))
             .ok_or_else(|| anyhow!("No H.264 encoder available in this FFmpeg build"))?,
@@ -920,11 +931,113 @@ fn overlap<T: Send>(
 /// The x265 CRF an HDR export uses above the x264 one of its quality.
 const HEVC_CRF_OFFSET: u8 = 2;
 
-/// The bits per pixel of each frame Apple's hardware encoder, which takes no CRF, writes: about 9 Mbit/s at 1080p
-/// and 30 frames per second.
-pub const VIDEOTOOLBOX_BITS_PER_PIXEL: f64 = 0.15;
+/// The bits per pixel of each frame a phone's hardware encoder writes for the quality x264 keeps at `crf`, as hardware
+/// encoders take a bit rate and no CRF. Each gave Apple's encoders at least the VMAF of x264 at the CRF of each
+/// `Quality` on four 1080p clips, three of people talking and one of a slow screen.
+pub fn hardware_bits_per_pixel(crf: u8, hevc: bool) -> f64 {
+    let (best, balanced, smaller) = if hevc { (0.19, 0.11, 0.056) } else { (0.26, 0.15, 0.085) };
+    if crf <= Quality::High.crf() {
+        best
+    } else if crf <= Quality::Recommended.crf() {
+        balanced
+    } else {
+        smaller
+    }
+}
 
-/// An MP4 of H.264 video, or 10-bit HEVC in HLG for HDR, and AAC sound at 48 kHz stereo, written a frame at a time.
+fn hardware_hevc_encoder() -> Option<ff::Codec> {
+    init();
+    ["hevc_videotoolbox", "hevc_mediacodec"].into_iter().find_map(ff::encoder::find_by_name)
+}
+
+type HevcOpens = Vec<((u32, u32, u32), bool)>;
+static HEVC_OPENS: std::sync::Mutex<HevcOpens> = std::sync::Mutex::new(Vec::new());
+
+/// Whether the phone's hardware HEVC encoder, VideoToolbox or MediaCodec, opens for `w` × `h` at `fps`.
+pub fn hardware_hevc((w, h, fps): (u32, u32, u32)) -> bool {
+    let mut known = HEVC_OPENS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(&(_, opens)) = known.iter().find(|(size, _)| *size == (w, h, fps)) {
+        return opens;
+    }
+    let opens = hardware_hevc_encoder().is_some_and(|codec| {
+        open_video(codec, (w, h, fps), Quality::Recommended.crf(), &[], false, false)
+            .inspect_err(|error| log::info!("No HEVC export at {w}x{h} {fps} fps: {error:#}"))
+            .is_ok()
+    });
+    known.push(((w, h, fps), opens));
+    opens
+}
+
+/// The context of an error the video encoder gave while opening or taking frames, so a phone export can tell it from a
+/// source or disk failure and write H.264 after HEVC fails.
+#[derive(Debug)]
+pub struct VideoEncoderFailed;
+
+impl std::fmt::Display for VideoEncoderFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("The video encoder failed")
+    }
+}
+
+/// Takes HEVC off for `w` × `h` at `fps` after an encoder that opened failed partway, so later exports and
+/// estimates there use H.264.
+pub fn hardware_hevc_failed(size: (u32, u32, u32)) {
+    let mut known = HEVC_OPENS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    known.retain(|(at, _)| *at != size);
+    known.push((size, false));
+}
+
+fn open_video(
+    vcodec: ff::Codec,
+    (w, h, fps): (u32, u32, u32),
+    crf: u8,
+    options: &[(&str, &str)],
+    hdr: bool,
+    global_header: bool,
+) -> Result<ff::encoder::Video> {
+    let mut venc = ff::codec::context::Context::new_with_codec(vcodec).encoder().video()?;
+    let (yuv, space, primaries, trc) = if hdr {
+        use ff::ffi::{AVColorPrimaries::AVCOL_PRI_BT2020, AVColorTransferCharacteristic::AVCOL_TRC_ARIB_STD_B67};
+        (Pixel::YUV420P10LE, color::Space::BT2020NCL, AVCOL_PRI_BT2020, AVCOL_TRC_ARIB_STD_B67)
+    } else {
+        use ff::ffi::{AVColorPrimaries::AVCOL_PRI_BT709, AVColorTransferCharacteristic::AVCOL_TRC_BT709};
+        (Pixel::YUV420P, color::Space::BT709, AVCOL_PRI_BT709, AVCOL_TRC_BT709)
+    };
+    venc.set_width(w);
+    venc.set_height(h);
+    venc.set_format(yuv);
+    venc.set_time_base((1, fps as i32));
+    venc.set_frame_rate(Some((fps as i32, 1)));
+    venc.set_colorspace(space);
+    venc.set_color_range(color::Range::MPEG);
+    unsafe {
+        let ctx = venc.as_mut_ptr();
+        (*ctx).color_primaries = primaries;
+        (*ctx).color_trc = trc;
+        if vcodec.id() == ff::codec::Id::HEVC && !hdr {
+            (*ctx).profile = ff::ffi::AV_PROFILE_HEVC_MAIN;
+        }
+    }
+    // For a global header FFmpeg's MediaCodec encoder encodes a frame, ends the stream and flushes, after which
+    // Android's own H.264 encoder takes no more frames; MP4 takes the parameter sets from the first packet instead.
+    if global_header && !vcodec.name().ends_with("_mediacodec") {
+        venc.set_flags(ff::codec::Flags::GLOBAL_HEADER);
+    }
+    let mut vopts = ff::Dictionary::new();
+    for (name, value) in options.iter().filter(|(name, _)| !name.is_empty()) {
+        vopts.set(name, value);
+    }
+    if vcodec.name().ends_with("_videotoolbox") || vcodec.name().ends_with("_mediacodec") {
+        let bits = hardware_bits_per_pixel(crf, vcodec.id() == ff::codec::Id::HEVC);
+        venc.set_bit_rate((f64::from(w) * f64::from(h) * f64::from(fps) * bits) as usize);
+    } else {
+        vopts.set("crf", &crf.to_string());
+    }
+    venc.open_with(vopts).with_context(|| format!("Opening the {} encoder failed", vcodec.name()))
+}
+
+/// An MP4 of H.264 or HEVC video, or 10-bit HEVC in HLG for HDR, and AAC sound at 48 kHz stereo, written a frame at a
+/// time.
 pub(crate) struct Mp4Writer {
     octx: ff::format::context::Output,
     venc: ff::encoder::Video,
@@ -958,45 +1071,12 @@ impl Mp4Writer {
     ) -> Result<Self> {
         let mut octx = ff::format::output(out).with_context(|| format!("Cannot create {}", out.display()))?;
         let global_header = octx.format().flags().contains(ff::format::Flags::GLOBAL_HEADER);
-        let mut venc = ff::codec::context::Context::new_with_codec(vcodec).encoder().video()?;
-        let (yuv, space, primaries, trc) = if hdr {
-            use ff::ffi::{AVColorPrimaries::AVCOL_PRI_BT2020, AVColorTransferCharacteristic::AVCOL_TRC_ARIB_STD_B67};
-            (Pixel::YUV420P10LE, color::Space::BT2020NCL, AVCOL_PRI_BT2020, AVCOL_TRC_ARIB_STD_B67)
-        } else {
-            use ff::ffi::{AVColorPrimaries::AVCOL_PRI_BT709, AVColorTransferCharacteristic::AVCOL_TRC_BT709};
-            (Pixel::YUV420P, color::Space::BT709, AVCOL_PRI_BT709, AVCOL_TRC_BT709)
-        };
-        venc.set_width(w);
-        venc.set_height(h);
-        venc.set_format(yuv);
-        venc.set_time_base((1, fps as i32));
-        venc.set_frame_rate(Some((fps as i32, 1)));
-        venc.set_colorspace(space);
-        venc.set_color_range(color::Range::MPEG);
-        unsafe {
-            let ctx = venc.as_mut_ptr();
-            (*ctx).color_primaries = primaries;
-            (*ctx).color_trc = trc;
-        }
-        // For a global header FFmpeg's MediaCodec encoder encodes a frame, ends the stream and flushes, after which
-        // Android's own H.264 encoder takes no more frames; MP4 takes the parameter sets from the first packet instead.
-        if global_header && !vcodec.name().ends_with("_mediacodec") {
-            venc.set_flags(ff::codec::Flags::GLOBAL_HEADER);
-        }
-        let mut vopts = ff::Dictionary::new();
-        for (name, value) in options.iter().filter(|(name, _)| !name.is_empty()) {
-            vopts.set(name, value);
-        }
-        if vcodec.name().ends_with("_videotoolbox") || vcodec.name().ends_with("_mediacodec") {
-            venc.set_bit_rate((f64::from(w) * f64::from(h) * f64::from(fps) * VIDEOTOOLBOX_BITS_PER_PIXEL) as usize);
-        } else {
-            vopts.set("crf", &crf.to_string());
-        }
-        let venc = venc.open_with(vopts).with_context(|| format!("Opening the {} encoder failed", vcodec.name()))?;
+        let venc = open_video(vcodec, (w, h, fps), crf, options, hdr, global_header).context(VideoEncoderFailed)?;
+        let yuv = venc.format();
         let vindex = {
             let mut st = octx.add_stream(vcodec)?;
             st.set_parameters(&venc);
-            if hdr {
+            if vcodec.id() == ff::codec::Id::HEVC {
                 // Apple's players and the Photos app play HEVC in MP4 only with the hvc1 sample entry.
                 unsafe { (*(*st.as_mut_ptr()).codecpar).codec_tag = u32::from_le_bytes(*b"hvc1") };
             }
@@ -1057,7 +1137,7 @@ impl Mp4Writer {
         }
         self.to_yuv.run(&self.rgba, &mut self.yuv).context("Converting the frame to YUV failed")?;
         self.yuv.set_pts(Some(index as i64));
-        self.venc.send_frame(&self.yuv)?;
+        self.venc.send_frame(&self.yuv).context(VideoEncoderFailed)?;
         self.drain_video()
     }
 
@@ -1074,7 +1154,7 @@ impl Mp4Writer {
     }
 
     pub(crate) fn finish(mut self) -> Result<()> {
-        self.venc.send_eof()?;
+        self.venc.send_eof().context(VideoEncoderFailed)?;
         self.drain_video()?;
         self.aenc.send_eof()?;
         self.drain_audio()?;
@@ -1303,6 +1383,38 @@ fn encode_audio(enc: &mut ff::encoder::Audio, pos: i64, mix: &[f32], frame_size:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hardware_bit_rates_grow_with_the_quality_and_hevc_takes_fewer() {
+        let rates = |hevc| {
+            [Quality::Small, Quality::Recommended, Quality::High].map(|q| hardware_bits_per_pixel(q.crf(), hevc))
+        };
+        for hevc in [false, true] {
+            let [smaller, balanced, best] = rates(hevc);
+            assert!(smaller < balanced && balanced < best, "hevc {hevc}: {smaller} {balanced} {best}");
+        }
+        for (hevc, h264) in rates(true).into_iter().zip(rates(false)) {
+            assert!(hevc < h264, "HEVC {hevc} against H.264 {h264}");
+        }
+    }
+
+    #[test]
+    fn a_video_encoder_error_stays_recognisable_under_later_context() {
+        init();
+        let Some(codec) = ff::encoder::find_by_name("libx264").or_else(|| ff::encoder::find(ff::codec::Id::H264))
+        else {
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("nuzky-encoder-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut mp4 =
+            Mp4Writer::create(&dir.join("out.mp4"), codec, (64, 64, 30), Quality::Recommended.crf(), &[], false)
+                .unwrap();
+        mp4.venc.send_eof().unwrap();
+        let error = mp4.frame(0, &[0; 64 * 64 * 4]).unwrap_err().context("Exporting failed");
+        assert!(error.downcast_ref::<VideoEncoderFailed>().is_some(), "{error:#}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn publish_refuses_late_collision_unless_replace_was_confirmed() {
