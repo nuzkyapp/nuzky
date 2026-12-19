@@ -37,7 +37,11 @@ function saveKind(format: ThumbnailFormat, kind: Kind) {
  */
 export function CoverExport({ close, onFacts }: { close: () => void; onFacts: (facts: string) => void }) {
   const project = useEditor((s) => s.snap?.project);
-  const [format, setFormat] = useState<ThumbnailFormat>(() => useCover.getState().open ?? (thumbnailOf(project, "cover_9x16") || !thumbnailOf(project, "youtube_16x9") ? "cover_9x16" : "youtube_16x9"));
+  const [format, setFormat] = useState<ThumbnailFormat>(() => {
+    const { exportJob, exportFormat, open } = useCover.getState();
+    if (exportJob && exportFormat && useEditor.getState().jobs[exportJob]?.status === "failed") return exportFormat;
+    return open ?? (thumbnailOf(project, "cover_9x16") || !thumbnailOf(project, "youtube_16x9") ? "cover_9x16" : "youtube_16x9");
+  });
   const [kind, setKind] = useState<Kind>(() => loadKind(format));
   const jobId = useCover((s) => s.exportJob);
   const job = useEditor((s) => (jobId ? s.jobs[jobId] : undefined));
@@ -66,7 +70,8 @@ export function CoverExport({ close, onFacts }: { close: () => void; onFacts: (f
     setError(null);
     try {
       const id = await api.startCoverExport(format, path, file.replace, epoch);
-      useCover.setState({ exportJob: id });
+      useCover.setState({ exportJob: id, exportFormat: format });
+      if (useEditor.getState().jobs[id]?.status === "failed") return;
       const facts = { projectPath: useEditor.getState().snap?.path ?? null, path, name: fileOf(path), folder: folderOf(path), w: f.width, h: f.height, fps: 0, durationUs: 0, startedAtMs: Date.now() };
       useEditor.setState((s) => ({ exportStarted: { ...s.exportStarted, [id]: facts } }));
       keepExportFolder(facts.folder);

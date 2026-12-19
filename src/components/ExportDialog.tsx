@@ -631,7 +631,7 @@ export function ExportDialog() {
       }
       const id = useEditor.getState().exportJobId;
       started.job = id;
-      if (!id) return;
+      if (!id || useEditor.getState().jobs[id]?.status === "failed") return;
       useEditor.setState((s) => ({ exportStarted: { ...s.exportStarted, [id]: { ...facts, startedAtMs: Date.now() } } }));
       keepExportFolder(facts.folder);
       close();

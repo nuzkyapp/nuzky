@@ -35,6 +35,8 @@ interface CoverState {
   modelsJob: string | null;
   /** The cover export the Export dialog started; with the dialog closed its end is a toast. */
   exportJob: string | null;
+  /** The format that export writes, so Retry after a failure writes the same cover. */
+  exportFormat: ThumbnailFormat | null;
   /** Why the last pick or mask failed, until another one starts. */
   failed: string | null;
   /** The last failure was a cover model that could not be loaded: downloading them again repairs it. */
@@ -61,6 +63,7 @@ export const useCover = create<CoverState>(() => ({
   maskJob: null,
   modelsJob: null,
   exportJob: null,
+  exportFormat: null,
   failed: null,
   damaged: false,
   pickFrom: null,
