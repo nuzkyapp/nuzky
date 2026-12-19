@@ -102,7 +102,7 @@ def toasts(r, text):
 
 def adjust(r, clip_id):
     r.focus_clip(clip_id)
-    return wait(lambda: r.s.run(TAB, 'Adjust'), 5)
+    return wait(lambda: r.s.run(TAB, 'Color'), 5)
 
 
 def open_plugin(r, plugin_id):
@@ -156,8 +156,8 @@ def cover_follows_the_shader(r, clip):
       'from the + menu changes the preview with its bands across the rotated photo as shown, and a second one stacks '
       'under a line; a shader an agent saves shows in the open cover and its tile as the cover export draws it; the '
       'Plugins tab lists each plugin\'s effects; a broken shader leaves the clip drawn without it, says so plainly once '
-      'and hands the detail to the AI; the project opens and exports without the plugin, warning once, in the export '
-      'dialog or a toast')
+      'and hands the detail to the AI; the project opens and exports without the plugin, warning once in a toast, also '
+      'with the export dialog open')
 def plugin_effects(r):
     # Fix with AI and Make an effect put their text in the AI panel's field without running an agent.
     r.s.run("window.__nuzky.agent.setState({agent: 'antigravity'})")
@@ -166,7 +166,7 @@ def plugin_effects(r):
     r.add_clip(photo.name)
     clip = r.track()[0]
     r.seek(clip['durationUs'] // 2)
-    r.check('the inspector opens the Adjust tab', adjust(r, clip['id']))
+    r.check('the inspector opens the Color tab', adjust(r, clip['id']))
     r.check('without a plugin the Effects section still has its +', wait(lambda: r.s.run(f'return !!{ADD} && !{ADD}.getAttribute("aria-disabled")'), 10))
     r.s.run(f'{ADD}.click()')
     items = lambda: r.s.run("return [...document.querySelectorAll('[role=menuitem]')].map((b) => b.textContent.trim())")
@@ -236,7 +236,7 @@ def plugin_effects(r):
     r.check('the plugins list turns off the automatic runs of an effects-only plugin, which has nothing to run',
             wait(lambda: (a := r.s.run(auto)) and 'vhs' not in a['import'] and 'vhs' not in a['export'], 5), r.s.run(auto))
     r.check('an effects-only plugin lists its effect and says where to add it', open_plugin(r, 'vhs') and wait(lambda:
-            'This plugin only adds effects. Select a video or image, then add them in Adjust → Effects.' in r.s.run(INSPECTOR)
+            'This plugin only adds effects. Select a video or image, then add them in Color → Effects.' in r.s.run(INSPECTOR)
             and 'VHS' in r.s.run(INSPECTOR), 5), r.s.run(INSPECTOR))
     r.check('it offers no switches to run by itself and no button', not any(
         word in r.s.run(INSPECTOR) for word in ('Run after import', 'Run before export', 'Run\n')), r.s.run(INSPECTOR))
@@ -245,7 +245,7 @@ def plugin_effects(r):
     r.check('a plugin with a script lists its effects after its settings, above its switches and its button', open_plugin(r, 'warm') and wait(lambda:
             (t := r.s.run(INSPECTOR)) and 'Remove clips' in t and 'Warm' in t and 'Run after import' in t
             and t.index('Effects') < t.index('Run after import') < t.index('Remove clips')
-            and 'Select a video or image, then add them in Adjust → Effects.' in t, 5),
+            and 'Select a video or image, then add them in Color → Effects.' in t, 5),
             r.s.run(INSPECTOR))
     time.sleep(0.5)
     r.shot('plugin-script-and-effects')
@@ -307,26 +307,26 @@ def plugin_effects(r):
     look(r, 'missing')
 
     exported = "Exported without VHS: it isn't installed on this computer."
+    export(r, 'again.mp4')
+    time.sleep(1)
+    r.check('with the warning still open, the export adds no toast', not toasts(r, 'Exported without'), r.s.run(TOASTS))
+    r.s.run('window.__nuzky.store.setState({toasts: []})')
+
     options = {'resolution': 720, 'fps': 30, 'quality': 'small'}
     start = 'window.__nuzky.api.startExport(arguments[0], arguments[1], arguments[2], arguments[3])'
     started = r.s.call(start, str(r.work / 'in-dialog.mp4'), options, r.state()['epoch'], True)
     r.s.run('window.__nuzky.store.setState({exportJobId: arguments[0], exportOpen: true})', started.get('value'))
-    alert = "return [...document.querySelectorAll('[role=dialog] [role=alert]')].map((a) => a.textContent)"
-    r.check('the export dialog says what the export was drawn without and why', wait(lambda: r.s.run(alert) == [exported], 120), r.s.run(alert))
+    r.check('once that warning is gone, a toast says what the export was drawn without and why, also with the export dialog open',
+            wait(lambda: toasts(r, 'Exported without') == [{'kind': 'warning', 'text': exported, 'action': None}], 120), r.s.run(TOASTS))
     time.sleep(0.5)
     r.shot('export-dialog')
-    r.check('with the dialog open no second toast repeats it', not toasts(r, 'Exported without') and len(toasts(r, 'VHS')) == 1, r.s.run(TOASTS))
-    r.s.run(CLICK, '[role=dialog]', 'Done')
+    r.s.run(CLICK, '[role=dialog]', 'Cancel')
     wait(lambda: not r.s.run("return !!document.querySelector('[role=dialog]')"), 5)
-
-    export(r, 'again.mp4')
-    time.sleep(1)
-    r.check('with the dialog closed and the warning still open, the export adds no toast', not toasts(r, 'Exported without'), r.s.run(TOASTS))
     r.s.run('window.__nuzky.store.setState({toasts: []})')
     out = export(r, 'without.mp4')
     job = r.state()['jobs'][-1]
     r.check('the export finishes and says it was drawn without VHS because it is not installed', out.exists() and job['message'] == exported, job)
-    r.check('once that warning is gone, a toast says it', wait(lambda: toasts(r, 'Exported without') == [{'kind': 'warning', 'text': exported, 'action': None}], 5),
+    r.check('with the dialog closed, a toast says it', wait(lambda: toasts(r, 'Exported without') == [{'kind': 'warning', 'text': exported, 'action': None}], 5),
             r.s.run(TOASTS))
     r.shot('exported')
     r.check('no error toast', not r.errors(), r.errors())

@@ -88,6 +88,7 @@ impl Project {
             muted: track.muted,
             hidden: track.hidden,
             keep_in_place: track.keep_in_place,
+            locked: track.locked,
             clips: Vec::new(),
             translation: track.translation.clone(),
         };
@@ -280,11 +281,12 @@ impl Project {
             }
         }
         // The tracks it cut open again, and so do tracks made since that follow the picture, such as captions made
-        // after the cut; what it left in place stays.
+        // after the cut; what it left in place stays, and so does a track locked since that it took nothing from.
         for ti in 0..self.tracks.len() {
             let track = &self.tracks[ti];
             let cut_it = cut.tracks.iter().any(|t| t.track.id == track.id);
-            if cut_it || (!cut.kept.contains(&track.id) && !stays_in_place(track)) {
+            let took = cut.tracks.iter().any(|t| t.track.id == track.id && !t.track.clips.is_empty());
+            if took || (!track.locked && (cut_it || (!cut.kept.contains(&track.id) && !stays_in_place(track)))) {
                 self.open_track(ti, at, length);
             }
         }
@@ -691,6 +693,25 @@ mod tests {
             restore(&mut p, &[&id]).unwrap();
             assert_eq!(p, before);
         }
+    }
+
+    /// A track locked since the cut keeps its place when the cut comes back, as it does when words are cut.
+    #[test]
+    fn a_track_locked_since_the_cut_stays_put_when_the_cut_comes_back() {
+        let (mut p, music) = talk();
+        let length = p.duration_us();
+        let id = cut(&mut p, &music, 600, 900, CutKind::Manual);
+        let style: TextStyle =
+            serde_json::from_value(serde_json::json!({"fontSize": 60.0, "color": "#ffffff"})).unwrap();
+        let later =
+            p.apply(EditCmd::AddText { start_us: 6 * S, text: "Later".into(), style }).unwrap().select[0].clone();
+        let track_id = p.tracks[p.find_clip(&later).unwrap().0].id.clone();
+        let lock =
+            EditCmd::UpdateTrack { track_id, muted: None, hidden: None, keep_in_place: None, locked: Some(true) };
+        p.apply(lock).unwrap();
+        restore(&mut p, &[&id]).unwrap();
+        let (ti, ci) = p.find_clip(&later).unwrap();
+        assert_eq!((p.tracks[ti].clips[ci].start_us, p.speech_cuts.len(), p.duration_us()), (6 * S, 0, length));
     }
 
     /// The main track's file runs, every caption word where it is said, and the video's length.

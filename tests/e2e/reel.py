@@ -248,8 +248,9 @@ def rough_cut(r, bridge, truths):
     r.shot('export-dialog')
     preset = r.s.run("return document.querySelector('[role=dialog] button[aria-haspopup=menu]')?.getAttribute('aria-label')")
     dialog = r.s.run(DIALOG)
-    r.check('the export dialog offers the Reels & TikTok preset', preset == 'Preset: Reels & TikTok' and '1080×1920' in dialog,
-            [reels, preset, dialog[:300]])
+    size = r.s.run("return document.querySelector('[role=dialog] [aria-label=Resolution] [aria-pressed=true]')?.textContent")
+    r.check('the export dialog offers the Reels & TikTok preset, 1080p at 9:16', preset == 'Preset: Reels & TikTok' and size == '1080p'
+            and '9:16' in dialog, [reels, preset, size, dialog[:300]])
     r.key('Escape')
 
     out = r.work / 'reel.mp4'

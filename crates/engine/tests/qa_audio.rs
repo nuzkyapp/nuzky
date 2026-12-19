@@ -465,6 +465,7 @@ fn music_ducks_under_speech_and_comes_back_in_the_pause() {
         muted: false,
         hidden: false,
         keep_in_place: true,
+        locked: false,
         clips: vec![clip("qa-song", &song.id, 0, 8_000_000)],
         translation: None,
     });

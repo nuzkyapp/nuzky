@@ -115,7 +115,7 @@ def looks(r):
 
     # Nuzky's own effect on the first clip, with no plugin installed.
     r.seek(first['durationUs'] // 3)
-    r.check('the inspector opens the Adjust tab', tab(r, first['id'], 'Adjust'))
+    r.check('the inspector opens the Color tab', tab(r, first['id'], 'Color'))
     before = picture(r, 'before-effect')
     r.check('the Effects + is there without any plugin', wait(lambda: r.s.run(f'return !!{ADD} && !{ADD}.getAttribute("aria-disabled")'), 10))
     r.s.run(f'{ADD}.click()')

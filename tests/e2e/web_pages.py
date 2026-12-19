@@ -14,9 +14,9 @@ CLAUDE_CODE, CODEX = 'https://code.claude.com/docs/en/setup', 'https://learn.cha
 OPENCODE, ANTIGRAVITY = 'https://opencode.ai/docs', 'https://antigravity.google/docs/getting-started'
 PANEL_TEXT = "return document.querySelector('aside[aria-label=AI]')?.innerText ?? ''"
 INSTALLS = """return [...document.querySelectorAll('aside[aria-label=AI] button')].filter((b) => b.textContent.trim() === 'Install')
-  .map((b) => b.parentElement.firstChild.textContent.trim());"""
+  .map((b) => b.parentElement.textContent.replace(b.textContent, '').trim());"""
 CLICK_INSTALL = """const b = [...document.querySelectorAll('aside[aria-label=AI] button')]
-  .find((b) => b.textContent.trim() === 'Install' && b.parentElement.firstChild.textContent.trim() === arguments[0]);
+  .find((b) => b.textContent.trim() === 'Install' && b.parentElement.textContent.replace(b.textContent, '').trim() === arguments[0]);
 if (!b) return false; b.click(); return true;"""
 TOASTS = "return window.__nuzky.store.getState().toasts.map((t) => ({kind: t.kind, text: t.text, action: t.action?.label ?? null}));"
 MARK_COPY = """const b = [...document.querySelectorAll('[data-toast] button')].find((b) => b.textContent.trim() === 'Copy link');
@@ -57,7 +57,7 @@ def web_pages(r):
 
 
 def ai_panel(r):
-    r.s.run("[...document.querySelectorAll('header button')].find((b) => b.textContent.trim() === 'AI').click()")
+    r.s.run("[...document.querySelectorAll('header button')].find((b) => b.textContent.trim() === 'Ask AI').click()")
     rows = wait(lambda: 'Use your ChatGPT plan' in r.s.run(PANEL_TEXT) and r.s.run(INSTALLS), 10)
     r.check('without an agent installed, the AI panel offers Install for Claude Code, Codex, OpenCode and Gemini',
             rows == ['Claude Code', 'Codex', 'OpenCode', 'Gemini'], (rows, r.s.run(PANEL_TEXT)))

@@ -1,33 +1,41 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ownTransform } from "../../lib/keyframes";
 import { create } from "zustand";
-import { AlignCenter, AlignLeft, AlignRight, Ban, RotateCcw } from "lucide-react";
+import { AlignCenter, AlignLeft, AlignRight, CircleSlash, RotateCcw } from "lucide-react";
 import { LIMITS } from "../../lib/limits";
 import { BOX_RADIUS, KEYWORD_COLOR, KEYWORD_PICKS, TEXT_GROUPS, TEXT_PRESETS, isLook, sameStyle, scaleStyle, weightOf } from "../../lib/presets";
 import { languageName } from "../../lib/speech";
-import { applyCaptionLook, captionLookCmds, editClip, endPreview, showPastEntry, isCaptionTrack, patched, placeCaptions, presetOver, restyleCaptions, useCanvasUnit, useEditor, useTextScales, type StylePatch } from "../../lib/store";
+import { applyCaptionLook, captionLookCmds, editClip, endPreview, showPastEntry, isCaptionTrack, patched, placeCaptions, presetOver, previewHandlers, restyleCaptions, useCanvasUnit, useEditor, useTextScales, type StylePatch } from "../../lib/store";
 import type { Animation, CaptionPreset, Clip, EditCmd, LetterCase, Project, TextAlign, TextPreset, TextShadow, TextStyle, Track, Transform } from "../../lib/types";
 import { FontPicker } from "../FontPicker";
-import { Select } from "../panel/SpeechControls";
 import { useSpeechLanguage } from "../panel/CaptionLanguages";
 import { MyStyles, StyleTile, builtInStyles, forTrack, useMyStyles, useRestyleSource, type Tile } from "./CaptionStyles";
 import { ALL_WEIGHTS, DEFAULT_FONT, WEIGHT_NAMES, useFontWeights } from "../../lib/fonts";
-import { Button, Checkbox, Chip, ColorInput, Disclosure, LockReason, PictureGrid, PresetTile, Section, Segmented, Slider, lockedProps, parseNumber, useLockReason } from "../ui";
+import { Button, Checkbox, Chip, ColorInput, Disclosure, LockReason, PictureGrid, ROW_LABEL, Section, Segmented, Slider, TextSwatch, lockedProps, parseNumber, useLockReason } from "../ui";
+import { MoreFold } from "./More";
 import { captionKeys, keyAsText, markKeyWords } from "../../lib/keywords";
 
 /** Which text folds are open and whether a caption's inspector styles every caption, for this session, wherever they show. */
-export const useStyleUi = create<{ more: boolean; position: boolean; allCaptions: boolean; allTitleStyles: boolean }>(() => ({ more: false, position: false, allCaptions: true, allTitleStyles: false }));
+export const useStyleUi = create<{ more: boolean; position: boolean; allCaptions: boolean; allTitleStyles: boolean; style: boolean }>(() => ({
+  more: false,
+  position: false,
+  allCaptions: true,
+  allTitleStyles: false,
+  style: true,
+}));
 
 /** A label above a full-width control, like the sliders' in the inspector. */
 export function FieldRow({ label, children }: { label: string; children: React.ReactNode }) {
   return (
-    <div className="flex flex-col gap-0.5">
-      <span className="truncate text-[12px] leading-4 text-muted">{label}</span>
+    <div className="flex flex-col gap-1">
+      <span className="truncate text-[12px] leading-4 font-medium text-muted">{label}</span>
       {/* A row, so a control that fills it with flex-1 keeps its own height. */}
       <div className="flex">{children}</div>
     </div>
   );
 }
+
+const TALLEST_TEXT = 5 * 20 + 2 * 10 + 2;
 
 /**
  * The clip's text. While it has focus the field shows what was typed, not the confirmed project,
@@ -37,19 +45,28 @@ function TextField({ clipId, text }: { clipId: string; text: string }) {
   const edit = useEditor((s) => s.edit);
   const [draft, setDraft] = useState<string | null>(null);
   const lock = useLockReason();
+  const field = useRef<HTMLTextAreaElement>(null);
+  const shown = draft ?? text;
+  useLayoutEffect(() => {
+    const el = field.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight + 2, TALLEST_TEXT)}px`;
+  }, [shown]);
   return (
     <textarea
+      ref={field}
       aria-label="Text"
       disabled={!!lock}
       title={lock ?? undefined}
-      value={draft ?? text}
-      rows={2}
+      value={shown}
+      rows={1}
       onChange={(e) => {
         setDraft(e.target.value);
         edit({ type: "updateClip", clipId, text: e.target.value }, `${clipId}:text`);
       }}
       onBlur={() => setDraft(null)}
-      className="resize-none rounded-lg border border-white/[.08] bg-white/[.055] px-2.5 py-2 text-[13px] leading-[18px] text-fg outline-offset-0 focus:border-accent disabled:opacity-40"
+      className="min-h-[52px] shrink-0 resize-none rounded-lg border border-white/[.07] bg-well px-3 pt-2.5 pb-5 text-[16px] leading-5 font-bold tracking-[0.03em] text-fg outline-offset-0 focus:border-accent disabled:opacity-40"
     />
   );
 }
@@ -109,15 +126,18 @@ export function TextSection({ clip, text, style, caption }: { clip: Clip; text: 
   const unit = useCanvasUnit();
   const unlit = unlitReason(clip, text);
   const timed = clip.content.type === "text" && !!clip.content.words?.length;
+  const open = useStyleUi((s) => s.style);
+  const more = useStyleUi((s) => s.more);
   return (
     <>
-      <Section title="Text">
-        <TextField clipId={clip.id} text={text} />
-        {caption && <CaptionTracks clip={clip} />}
-        {caption && <ApplyTo />}
-      </Section>
-      {/* Font, size, colour and case first, so they are in view without scrolling past every style. */}
-      <Section title="Style">
+      <TextField clipId={clip.id} text={text} />
+      {caption && (
+        <Section>
+          <CaptionTracks clip={clip} />
+          <ApplyTo />
+        </Section>
+      )}
+      <Section title="Style" fold={{ open, onToggle: () => useStyleUi.setState({ style: !open }), summary: styleSummary(style), set: true }}>
         <MainStyle style={style} styles={styles} setStyle={setStyle} unit={unit} scale={scale} scales={texts && scales} />
         {caption ? (
           <CaptionLooks clip={clip} style={style} everyCaption={everyCaption} trackId={track?.id} translation={!spoken} unit={unit} />
@@ -138,10 +158,20 @@ export function TextSection({ clip, text, style, caption }: { clip: Clip; text: 
           {unlit ? (timed || !!style.keywords?.pick) && <p className="text-[12px] text-muted">{unlit}</p> : <WordMarks clip={clip} />}
         </Section>
       )}
-      <MoreStyleFold style={style} styles={styles} setStyle={setStyle} unit={unit} />
       {everyCaption && <CaptionPosition clips={everyCaption} trackId={track?.id} title="Position of all captions" />}
+      <MoreFold title="More style" summary={MORE_SUMMARY} open={more} onToggle={() => useStyleUi.setState({ more: !more })}>
+        <Section>
+          <MoreStyle style={style} styles={styles} setStyle={setStyle} unit={unit} />
+        </Section>
+      </MoreFold>
     </>
   );
+}
+
+const MORE_SUMMARY = ["Outline", "box", "shadow", "spacing", "alignment"];
+
+function styleSummary(style: TextStyle) {
+  return `${style.fontFamily || DEFAULT_FONT} ${WEIGHT_NAMES[weightOf(style)] ?? ""}`.trim();
 }
 
 /** A text's style: its look, with the animations the style brings; the text keeps its own font when the style has none. */
@@ -159,43 +189,54 @@ function TitleLooks({ clip, style, unit }: { clip: Clip; style: TextStyle; unit:
   const all = useStyleUi((s) => s.allTitleStyles);
   useEffect(() => endPreview, []);
   const current = TEXT_PRESETS.find((p) => sameStyle(p.style, style, unit));
-  const restyled = useRestyleSource(clip);
   const tile = (p: TextPreset) => {
     const cmds = titleCmds(p, clip, style, unit);
-    // The text as the click leaves it, with the animations it then has, drawn by the engine over the video.
-    const look = { style: presetOver(p.style, style, unit), animIn: p.animIn ?? clip.animIn ?? null, animOut: p.animOut ?? clip.animOut ?? null };
-    return (
-      <PresetTile
-        key={p.name}
-        label={p.name}
-        selected={p === current}
-        title={`Apply ${p.name} style`}
-        onClick={() => void edit(cmds).then((done) => done && showPastEntry(clip.startUs, p.animIn))}
-        preview={cmds}
-        picture={restyled(look, "text", () => cmds)}
-      />
-    );
+    return <LookTile key={p.name} preset={p} selected={p === current} onApply={() => void edit(cmds).then((done) => done && showPastEntry(clip.startUs, p.animIn))} preview={cmds} />;
   };
-  const first = TEXT_GROUPS[0];
+  const quick = QUICK_LOOKS.map((name) => TEXT_PRESETS.find((p) => p.name === name)).filter((p): p is TextPreset => !!p);
+  const shown = current && !quick.includes(current) ? [...quick.slice(0, -1), current] : quick;
   return (
     <>
       {all ? (
         TEXT_GROUPS.map((g) => (
           <div key={g.name} role="group" aria-label={g.name} className="flex flex-col gap-1.5">
             <span className="text-[12px] text-muted">{g.name}</span>
-            <PictureGrid>{g.presets.map(tile)}</PictureGrid>
+            <div className="grid grid-cols-4 gap-2">{g.presets.map(tile)}</div>
           </div>
         ))
       ) : (
-        <PictureGrid>{[...first.presets, ...(current && current.group !== first.name ? [current] : [])].map(tile)}</PictureGrid>
+        <div className="grid grid-cols-4 gap-2">{shown.map(tile)}</div>
       )}
       {/* It only changes what the list shows, so it stays open while an agent edits. */}
       <LockReason.Provider value={null}>
-        <Button variant="ghost" className="h-7 w-full text-[12px] text-accent! hover:text-accent!" aria-expanded={all} onClick={() => useStyleUi.setState({ allTitleStyles: !all })}>
+        <Button variant="ghost" className="h-7 w-full text-[12px]" aria-expanded={all} onClick={() => useStyleUi.setState({ allTitleStyles: !all })}>
           {all ? "Show fewer styles" : `Show all ${TEXT_PRESETS.length} styles`}
         </Button>
       </LockReason.Provider>
     </>
+  );
+}
+
+const QUICK_LOOKS = ["Title", "Yellow", "Tall", "Label"];
+
+function LookTile({ preset, selected, onApply, preview }: { preset: TextPreset; selected: boolean; onApply: () => void; preview: EditCmd[] }) {
+  const lock = useLockReason();
+  const shown = previewHandlers(lock ? null : preview);
+  return (
+    <button
+      type="button"
+      aria-pressed={selected}
+      aria-label={preset.name}
+      title={lock ?? `Apply ${preset.name} style`}
+      aria-disabled={lock ? true : undefined}
+      onClick={lock ? undefined : onApply}
+      {...shown}
+      className={`flex h-12 min-w-0 items-center justify-center overflow-hidden rounded-lg border transition-colors duration-[120ms] ease-out aria-disabled:cursor-not-allowed ${
+        selected ? "border-[1.5px] border-accent bg-white/[.06]" : "border-white/[.06] bg-white/[.04] enabled:hover:border-white/25 aria-disabled:hover:border-white/[.06]"
+      }`}
+    >
+      <TextSwatch style={{ ...preset.style, fontSize: 25, letterCase: "none" }} label="Aa" size={25} />
+    </button>
   );
 }
 
@@ -329,7 +370,7 @@ const CASES: { id: LetterCase; label: React.ReactNode; title: string }[] = [
     id: "none",
     label: (
       <span className="flex items-center justify-center">
-        <Ban size={13} aria-hidden />
+        <CircleSlash size={14} aria-hidden />
         <span className="sr-only">As typed</span>
       </span>
     ),
@@ -350,61 +391,32 @@ export function MainStyle({ style, styles, setStyle, unit = 1, scale = 1, scales
   const sizeMax = maxSize * unit * Math.min(...ks);
   const sizeMin = Math.min(12 * unit * Math.max(...ks), sizeMax);
   const setSize = (v: number) => setStyle(ks.every((k) => k === scale) ? { fontSize: v / scale } : (_, k) => ({ fontSize: v / k }), "size");
+  const fonts = differ((s) => s.fontFamily);
+  const own = useFontWeights(style.fontFamily);
   return (
     <>
       <FieldRow label="Font">
-        <div className="flex min-w-0 flex-1 gap-2">
-          <FontPicker value={style.fontFamily} mixed={differ((s) => s.fontFamily)} onChange={(fontFamily) => setStyle({ fontFamily }, "font")} />
-          <WeightSelect style={style} mixed={differ(weightOf)} fonts={differ((s) => s.fontFamily)} onChange={(fontWeight) => setStyle({ fontWeight, bold: fontWeight >= 600 }, "weight")} />
-        </div>
+        <FontPicker
+          value={style.fontFamily}
+          weight={weightOf(style)}
+          weights={fonts ? ALL_WEIGHTS : own}
+          mixed={fonts}
+          mixedWeight={differ(weightOf)}
+          onChange={(fontFamily) => setStyle({ fontFamily }, "font")}
+          onWeight={(fontWeight) => setStyle({ fontWeight, bold: fontWeight >= 600 }, "weight")}
+        />
       </FieldRow>
-      <Slider label="Size" mixed={sizeMixed} value={style.fontSize * scale} min={sizeMin} max={sizeMax} step={1} format={(v) => String(Math.round(v))} onChange={setSize} />
+      <Slider label="Size" stacked mixed={sizeMixed} value={style.fontSize * scale} min={sizeMin} max={sizeMax} step={1} format={(v) => String(Math.round(v))} onChange={setSize} />
       <ColorInput label="Color" mixed={differ((s) => s.color)} value={style.color} onChange={(v) => setStyle({ color: v }, "color")} />
-      <FieldRow label="Case">
+      <div className="flex min-h-[26px] items-center gap-2">
+        <span data-row-label className={`${ROW_LABEL} text-muted`}>
+          Case
+        </span>
         <div className="min-w-0 flex-1">
           <Segmented label="Case" value={differ((s) => s.letterCase ?? "none") ? null : (style.letterCase ?? "none")} onChange={(letterCase) => setStyle({ letterCase }, "case")} options={CASES} />
         </div>
-      </FieldRow>
+      </div>
     </>
-  );
-}
-
-/**
- * The weights the text's font has, each named; the engine draws a weight the font lacks as its nearest one. Until
- * the project confirms a pick the menu shows the pick, so arrow keys pressed quickly each move one step on.
- */
-function WeightSelect({ style, mixed, fonts, onChange }: { style: TextStyle; mixed: boolean; /** The texts have different fonts. */ fonts: boolean; onChange: (weight: number) => void }) {
-  const lock = useLockReason();
-  const own = useFontWeights(style.fontFamily);
-  // Each text draws the weight nearest the pick that its own font has.
-  const list = fonts ? ALL_WEIGHTS : own;
-  const [draft, setDraft] = useState<number | null>(null);
-  const confirmed = weightOf(style);
-  if (draft !== null && draft === confirmed && !mixed) setDraft(null);
-  const wanted = draft ?? confirmed;
-  const shown = list?.length ? list.reduce((a, b) => (Math.abs(b - wanted) <= Math.abs(a - wanted) ? b : a)) : wanted;
-  const single = list?.length === 1 ? `${style.fontFamily || DEFAULT_FONT} has only one weight` : null;
-  return (
-    <div className="w-[118px] shrink-0">
-      <Select aria-label="Weight" disabled={!!lock || !list || !!single} title={lock ?? single ?? undefined} value={mixed && draft === null ? "" : shown}
-        onChange={(e) => {
-          setDraft(Number(e.target.value));
-          onChange(Number(e.target.value));
-        }}
-        onBlur={() => setDraft(null)}
-      >
-        {mixed && draft === null && (
-          <option value="" disabled>
-            —
-          </option>
-        )}
-        {(list ?? [shown]).map((w) => (
-          <option key={w} value={w}>
-            {WEIGHT_NAMES[w] ?? w}
-          </option>
-        ))}
-      </Select>
-    </div>
   );
 }
 
@@ -413,7 +425,7 @@ export function HighlightRows({ style, styles, setStyle }: StyleProps) {
   const { differ, all, on } = across(style, styles);
   return (
     <>
-      <Checkbox label="Highlight spoken word" {...on((s) => !!s.highlight)} onChange={(v) => setStyle((s) => ({ highlight: v ? (s.highlight ?? "#ffe14d") : null }), "highlight")} />
+      <Checkbox toggle label="Highlight spoken word" {...on((s) => !!s.highlight)} onChange={(v) => setStyle((s) => ({ highlight: v ? (s.highlight ?? "#ffe14d") : null }), "highlight")} />
       {all((s) => !!s.highlight) && <ColorInput label="Highlight color" mixed={differ((s) => s.highlight)} value={style.highlight ?? "#ffe14d"} onChange={(highlight) => setStyle({ highlight }, "highlightColor")} />}
     </>
   );
@@ -483,7 +495,7 @@ function WordMarks({ clip }: { clip: Clip }) {
 export function MoreStyleFold({ flush, ...props }: StyleProps & { flush?: boolean }) {
   const open = useStyleUi((s) => s.more);
   return (
-    <Disclosure title="More style" summary="Outline, box, shadow, spacing, alignment" open={open} onToggle={() => useStyleUi.setState({ more: !open })} flush={flush}>
+    <Disclosure title="More style" summary={MORE_SUMMARY} open={open} onToggle={() => useStyleUi.setState({ more: !open })} flush={flush}>
       <MoreStyle {...props} />
     </Disclosure>
   );
@@ -533,7 +545,7 @@ export function MoreStyle({ style, styles, setStyle, unit = 1 }: StyleProps) {
       </FieldRow>
       <Slider label="Outline" mixed={differ((s) => s.strokeWidth)} value={style.strokeWidth} min={0} max={20 * unit} step={0.5} format={(v) => v.toFixed(1)} onChange={(v) => setStyle({ strokeWidth: v }, "stroke")} />
       {all((s) => s.strokeWidth > 0) && <ColorInput label="Outline color" mixed={differ((s) => s.strokeColor)} value={style.strokeColor} onChange={(v) => setStyle({ strokeColor: v }, "strokeColor")} />}
-      <Checkbox label="Background box" {...on((s) => s.background !== null)} onChange={(v) => setStyle((s) => ({ background: v ? (s.background ?? BOX) : null }), "bg")} />
+      <Checkbox toggle label="Background box" {...on((s) => s.background !== null)} onChange={(v) => setStyle((s) => ({ background: v ? (s.background ?? BOX) : null }), "bg")} />
       {box && (
         <>
           <ColorInput label="Box color" mixed={differ((s) => s.background?.slice(0, 7))} value={box} onChange={(v) => setStyle((s) => ({ background: v.slice(0, 7) + (s.background ?? "").slice(7) }), "bgColor")} />
@@ -547,7 +559,7 @@ export function MoreStyle({ style, styles, setStyle, unit = 1 }: StyleProps) {
           </div>
         </>
       )}
-      <Checkbox label="Shadow" {...on((s) => !!s.shadow)} onChange={(v) => setStyle((s) => ({ shadow: v ? (s.shadow ?? SHADOW) : null }), "shadow")} />
+      <Checkbox toggle label="Shadow" {...on((s) => !!s.shadow)} onChange={(v) => setStyle((s) => ({ shadow: v ? (s.shadow ?? SHADOW) : null }), "shadow")} />
       {shadow && (
         <>
           <ColorInput label="Color" name="Shadow color" mixed={shadowDiffers("color")} value={shadow.color} onChange={(color) => setShadow({ color }, "shadowColor")} />

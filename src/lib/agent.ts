@@ -9,7 +9,9 @@ import { useDock } from "./dock";
 import { languageName } from "./speech";
 import { formatTime } from "./time";
 import { useEditor } from "./store";
-import type { Snapshot } from "./types";
+import { graphicName } from "./graphics";
+import { shapeName } from "./shapes";
+import type { Clip, Project, Snapshot } from "./types";
 
 /**
  * An agent the panel can run: the user's own installed Claude Code, Codex, OpenCode or Gemini (Google's Antigravity CLI, `antigravity`), or ChatGPT
@@ -501,12 +503,21 @@ export function detach(path: string) {
   useAgent.setState((s) => ({ attachments: s.attachments.filter((a) => a.path !== path) }));
 }
 
+export function clipName(clip: Clip, project: Project): string {
+  const c = clip.content;
+  if (c.type === "media") return project.assets.find((a) => a.id === c.assetId)?.name ?? "Missing media";
+  if (c.type === "text") return c.text.trim().split("\n")[0].trim() || "Title";
+  return c.type === "shape" ? shapeName(c.kind) : c.type === "graphic" ? graphicName(c.scene) : "Adjustment layer";
+}
+
 function describeContext(c: PromptContext): string | null {
   if (c.style) return "Your style";
   const parts: string[] = c.thumbnail ? ["Make a thumbnail"] : [];
-  if (c.selection) parts.push(c.selection.length === 1 ? "1 clip" : `${c.selection.length} clips`);
-  if (c.playheadUs !== null) parts.push(`${c.frame ? "Frame" : "Playhead"} ${formatTime(c.playheadUs, false)}`);
-  return parts.length ? parts.join(" · ") : null;
+  const project = useEditor.getState().snap?.project;
+  const one = c.selection?.length === 1 && project ? project.tracks.flatMap((t) => t.clips).find((clip) => clip.id === c.selection![0]) : undefined;
+  if (c.selection) parts.push(one && project ? clipName(one, project) : c.selection.length === 1 ? "1 clip" : `${c.selection.length} clips`);
+  if (c.playheadUs !== null) parts.push(`${c.frame ? "Frame" : "Playhead"} ${formatTime(c.playheadUs)}`);
+  return parts.length ? parts.join("  ·  ") : null;
 }
 
 /** Why a message cannot be sent right now, or null; `thumbnail`: whether it asks for one. */
@@ -524,7 +535,7 @@ export function sendBlocked(thumbnail = useAgent.getState().thumbnail): string |
   if (s.status !== "idle") return "Wait for the answer, or stop it";
   const last = s.items[s.items.length - 1];
   if (last?.kind === "error" && last.code === "SESSION_GONE") return "Start a new chat to send this";
-  if (useEditor.getState().aiRun) return "Another agent is editing. Wait for it, or stop it in the top bar";
+  if (useEditor.getState().aiRun) return "Another agent is editing. Wait for it, or stop it in the timeline";
   const models = useCover.getState().models;
   if (thumbnail && models?.unavailable) return "Finding faces doesn't work on this computer, so the AI can't make a thumbnail here";
   if (thumbnail && models && !models.downloaded) return `Download the cover models first (${models.sizeMb} MB)`;
@@ -580,6 +591,25 @@ export function translateCaptions(language: string) {
   void send(`Translate the captions into ${languageName(language)}.`, "project", []);
   // After send, which starts the turn; it ends when the turn does.
   if (useAgent.getState().status === "working") useAgent.setState({ translating: language });
+}
+
+/**
+ * The palette's Ask: goes to the editor, as the AI works on the open project, and opens the AI panel. It sends `text`
+ * when the agent can take a message now; otherwise `text` waits in an empty field, which takes the keyboard, so
+ * nothing typed there before is lost.
+ */
+export async function askAgent(text: string) {
+  useEditor.setState({ view: "editor", launcherOpen: false });
+  useDock.setState({ open: true });
+  if (useAgent.getState().agents === null) await loadAgents();
+  if (anyAgent() && !sendBlocked()) {
+    void send(text, "project", []);
+    return;
+  }
+  const s = useAgent.getState();
+  if (!s.draft.trim()) useAgent.setState({ draft: text });
+  else useEditor.getState().toast({ kind: "info", text: "Your unsent message stays in the AI field. Send or clear it first." });
+  window.setTimeout(() => document.querySelector<HTMLTextAreaElement>('aside[aria-label="AI"] textarea')?.focus(), 0);
 }
 
 /** `attachments`: what goes with it; by default the draft's, when it sends the draft. */
@@ -769,7 +799,7 @@ function onEvent(e: AgentEvent) {
     fail(e.code, e.message);
     void watchJobs();
   } else {
-    // Codex stops for a message sent while it worked, which then goes next; the user's Stop, also Stop and edit, sends nothing more.
+    // Codex stops for a message sent while it worked, which then goes next; the user's Stop, also the one in the timeline, sends nothing more.
     const next = s.status === "working" && (!e.stopped || s.next?.stopped) ? s.next : null;
     const stopped = e.stopped && !next;
     // A stopped turn marks the step it was on; one that changed nothing says so.
@@ -777,7 +807,7 @@ function onEvent(e: AgentEvent) {
     const turnStart = marked.map((it) => it.kind).lastIndexOf("user") + 1;
     const turn = marked.slice(turnStart);
     // What the turn changed comes last, after the agent's closing words.
-    // A run of a stopped turn was stopped, whether by the panel's Stop or Stop and edit in the top bar.
+    // A run of a stopped turn was stopped, whether by the panel's Stop or the one in the timeline.
     const runs = turn.filter((it) => it.kind === "run").map((it) => (stopped ? { ...it, stopped: true } : it));
     const ordered = [...marked.slice(0, turnStart), ...turn.filter((it) => it.kind !== "run"), ...runs];
     const draft = s.next && !next ? (s.draft ? `${s.next.text}\n${s.draft}` : s.next.text) : s.draft;

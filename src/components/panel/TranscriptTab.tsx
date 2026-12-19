@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { AlertCircle, AlertTriangle, Check, ChevronDown, Clock, Copy, Download, FileText, GalleryVerticalEnd, Gauge, RefreshCw, RotateCcw, ScrollText, Scissors } from "lucide-react";
+import { AlertCircle, AlertTriangle, Check, ChevronDown, Clock, Copy, Download, FileText, Gauge, RefreshCw, RotateCcw, ScrollText, Scissors } from "lucide-react";
 import {
   CUT_KINDS,
   CUT_LEVEL_NAMES,
@@ -26,7 +26,6 @@ import {
   type Token,
 } from "../../lib/speech";
 import { captionWordsIn } from "../../lib/keywords";
-import { offersReels, openReels } from "../../lib/reels";
 import { useEditor } from "../../lib/store";
 import { formatDuration } from "../../lib/time";
 import type { Clip, Project, Tightness, TranscriptCutView, TranscriptView, UnavailableKind } from "../../lib/types";
@@ -171,16 +170,6 @@ function CutLevelSlider({ view }: { view: TranscriptView }) {
       />
       <span className="text-[12px] text-muted">Aggressive</span>
     </div>
-  );
-}
-
-/** Reels from a long video, for a recording long enough to hold several. */
-function ReelsButton({ project, className = "" }: { project: Project; className?: string }) {
-  if (!offersReels(project)) return null;
-  return (
-    <Button className={`h-7 px-2 text-[12px] ${className}`} title="Reels from a long video: your AI finds moments that work on their own, you pick and make them" onClick={openReels}>
-      <GalleryVerticalEnd size={14} /> Reels…
-    </Button>
   );
 }
 
@@ -345,7 +334,6 @@ export function TranscriptTab() {
           {view && <UnavailableNotes view={view} project={project} busy={busy} />}
           {errorNote}
           <div className="flex gap-2 self-start">
-            <ReelsButton project={project} />
             <ChaptersButton />
           </div>
         </div>
@@ -366,7 +354,6 @@ export function TranscriptTab() {
           </IconButton>
         </div>
         <div className="flex gap-2 [&>*]:min-w-0 [&>*]:flex-1">
-          <ReelsButton project={project} />
           <SuggestZoomsButton state={zooms} blocker={cutBlocker ?? (busy ? "Wait for speech recognition to finish" : null)} />
           <SuggestBrollButton state={broll} blocker={busy ? "Wait for speech recognition to finish" : null} />
         </div>

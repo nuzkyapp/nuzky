@@ -72,7 +72,8 @@ pub fn follow(
     );
     ensure!(Path::new(&asset.path).is_file(), "MEDIA_MISSING: {}", asset.path);
     let base = framing_at(clip, at_us);
-    let placement = Placement::new(&project.canvas, &project.canvas, asset, &base);
+    let boxed = Transform { crop: base.crop.map(|c| c.flipped(clip.flips())), ..base };
+    let placement = Placement::new(&project.canvas, &project.canvas, asset, &boxed);
     ensure!(
         placement.has_room(),
         "NO_ROOM: the picture just fills the frame, so it has no room to follow anything. Zoom in on the clip first."

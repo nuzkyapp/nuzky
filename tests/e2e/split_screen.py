@@ -1,7 +1,7 @@
 """A split screen and an adjustment layer, as a person makes them. Two clips selected show Split screen in the inspector:
 Side by side puts the higher track's red picture in the left half and the talking head in the right, and the button in
 the section's header swaps them, each a step Undo takes back. Adjustment layer in the Filters tab adds a layer from the
-playhead and selects it; Saturation -100 typed into its Adjust tab turns the whole picture below it grey in the preview
+playhead and selects it; Saturation -100 typed into its Color tab turns the whole picture below it grey in the preview
 and in the export, while the text above it keeps its colour."""
 import json, subprocess, time
 

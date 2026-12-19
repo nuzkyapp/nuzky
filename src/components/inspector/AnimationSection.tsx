@@ -1,13 +1,13 @@
 import { useState } from "react";
 import type { TileSource } from "../../lib/tiles";
 import { Ban } from "lucide-react";
-import { ANIMATIONS } from "../../lib/presets";
+import { ANIMATIONS, DEFAULT_ANIMATION_US } from "../../lib/presets";
 import { editClip, useEditor } from "../../lib/store";
 import { US } from "../../lib/time";
 import type { AnimationKind, Clip } from "../../lib/types";
 import { PictureGrid, PresetTile, Section, Segmented, Slider } from "../ui";
+import { useFold } from "./folds";
 
-const DEFAULT_US = 500_000;
 
 /**
  * How far through each animation its tile's still is drawn, so no two tiles look alike when still: Pop at its
@@ -17,13 +17,23 @@ const SHOWN: Partial<Record<AnimationKind, number>> = { pop: 0.6 };
 /** A tile plays its animation with this much of the clip still around it, so the move reads as one. */
 const HOLD_US = 600_000;
 
-export function AnimationSection({ clip }: { clip: Clip }) {
+const nameOf = (kind: AnimationKind) => ANIMATIONS.find((a) => a.kind === kind)?.label;
+
+function summary(clip: Clip) {
+  const said = (slot: string, a: Clip["animIn"]) => a && `${slot}: ${nameOf(a.kind)} ${(a.durationUs / US).toFixed(1)} s`;
+  const parts = [said("In", clip.animIn), said("Out", clip.animOut)].filter(Boolean);
+  return parts.length ? parts.join(" · ") : "None";
+}
+
+export function AnimationSection({ clip, fold = false }: { clip: Clip; fold?: boolean }) {
+  const said = summary(clip);
+  const folding = useFold("animation", said, said !== "None");
   const [slot, setSlot] = useState<"in" | "out">("in");
   const edit = useEditor((s) => s.edit);
   const text = clip.content.type === "text";
   const current = slot === "in" ? clip.animIn : clip.animOut;
   const maxS = Math.max(0.1, Math.min(5, Math.floor((clip.durationUs / US) * 10) / 10));
-  const durationUs = Math.min(current?.durationUs ?? DEFAULT_US, Math.round(maxS * US));
+  const durationUs = Math.min(current?.durationUs ?? DEFAULT_ANIMATION_US, Math.round(maxS * US));
 
   const pick = (kind: AnimationKind | null) => edit({ type: "setAnimation", clipId: clip.id, slot, animation: kind ? { kind, durationUs } : null });
   const epoch = useEditor((s) => s.snap?.sessionEpoch);
@@ -42,14 +52,14 @@ export function AnimationSection({ clip }: { clip: Clip }) {
   const dot = (set: boolean) => (set ? <span aria-label="set" className="ml-1 inline-block h-1.5 w-1.5 rounded-full bg-accent align-middle" /> : null);
 
   return (
-    <Section title="Animation">
+    <Section title="Animation" fold={fold ? folding : undefined}>
       <Segmented
         label="Animation slot"
         value={slot}
         onChange={setSlot}
         options={[
-          { id: "in", label: <>In{dot(!!clip.animIn)}</>, title: clip.animIn ? `In: ${ANIMATIONS.find((a) => a.kind === clip.animIn!.kind)?.label}` : "Entry animation" },
-          { id: "out", label: <>Out{dot(!!clip.animOut)}</>, title: clip.animOut ? `Out: ${ANIMATIONS.find((a) => a.kind === clip.animOut!.kind)?.label}` : "Exit animation" },
+          { id: "in", label: <>In{dot(!!clip.animIn)}</>, title: clip.animIn ? `In: ${nameOf(clip.animIn.kind)}` : "Entry animation" },
+          { id: "out", label: <>Out{dot(!!clip.animOut)}</>, title: clip.animOut ? `Out: ${nameOf(clip.animOut.kind)}` : "Exit animation" },
         ]}
       />
       <PictureGrid>

@@ -70,7 +70,8 @@ pub fn reframe(
     let every = LOOK_EVERY_US.max(total / MAX_LOOKS as i64);
     let solos: Vec<_> = clips.iter().map(|(clip, asset)| solo(project, clip, asset, LOOK_SIDE)).collect();
     // A screen recording follows the pointer it kept, not a face.
-    let pointers: Vec<Option<Pointer>> = clips.iter().map(|(_, asset)| Pointer::of(asset)).collect();
+    let pointers: Vec<Option<Pointer>> =
+        clips.iter().map(|(clip, asset)| Pointer::of(asset).filter(|_| clip.flips() == [false; 2])).collect();
     let looks: Vec<(usize, i64)> = clips
         .iter()
         .enumerate()
@@ -110,7 +111,8 @@ pub fn reframe(
     for (i, (clip, asset)) in clips.iter().enumerate() {
         // A recording's zooms on clicks are keyframes around its framing, which its transform keeps.
         let base = if pointers[i].is_some() { clicks::framing(clip) } else { base(clip) };
-        let placement = Placement::new(&project.canvas, &canvas, asset, &base);
+        let boxed = Transform { crop: base.crop.map(|c| c.flipped(clip.flips())), ..base };
+        let placement = Placement::new(&project.canvas, &canvas, asset, &boxed);
         // Only the faces the clip's crop leaves can be followed.
         let [left, top, right, bottom] = placement.visible;
         let shown = |f: &&Face| (left..=right).contains(&f.at[0]) && (top..=bottom).contains(&f.at[1]);
@@ -347,6 +349,8 @@ pub(crate) fn update(clip_id: &str, transform: Transform) -> EditCmd {
         log: None,
         lut: None,
         shape_style: None,
+        flip_horizontal: None,
+        flip_vertical: None,
     }
 }
 

@@ -2,7 +2,7 @@ import json, time
 
 from e2e.harness import FIXTURES, Bridge, flow, preview_brightness, wait, webdriver
 
-TOOLBAR = "section[aria-label=Timeline] .bar"
+TOOLBAR = "section[aria-label=Timeline] [data-timeline-tools]"
 BUTTONS = f"""return [...document.querySelectorAll('{TOOLBAR} button')].map((b) => [b.getAttribute('aria-label'),
   b.getAttribute('aria-disabled') === 'true' || b.disabled]);"""
 PRESS = f"""const b = [...document.querySelectorAll('{TOOLBAR} button')].find((b) => b.getAttribute('aria-label').startsWith(arguments[0]));
@@ -16,20 +16,31 @@ b.dispatchEvent(new PointerEvent(arguments[1] ? 'pointerover' : 'pointerout', {{
 TIP = f"""const t = document.querySelector('[data-tooltip]'); const r = t?.getBoundingClientRect();
 const b = (name) => [...document.querySelectorAll('{TOOLBAR} button')].find((b) => b.getAttribute('aria-label').startsWith(name));
 return {{text: t?.querySelector('span')?.textContent ?? null, key: t?.querySelector('kbd')?.textContent ?? null, fading: !!t?.classList.contains('tip-in'),
-        above: t ? Math.round(b('Split').getBoundingClientRect().top - r.bottom) : null,
+        below: t ? Math.round(r.top - b('Split').getBoundingClientRect().bottom) : null,
         titles: [b('Split').title, b('Freeze').title]}};"""
 HEADER_UNDO = "return [...document.querySelectorAll('header button')].some((b) => /^(Undo|Redo)/.test(b.getAttribute('aria-label') ?? ''))"
 KEYS = """return window.__nuzky.store.getState().snap.project.tracks.flatMap((t) => t.clips)
   .find((c) => c.id === arguments[0]).keyframes.map((k) => k.transform.rotation)"""
 CLIP = """const c = window.__nuzky.store.getState().snap.project.tracks.flatMap((t) => t.clips).find((c) => c.id === arguments[0]);
 return {rotation: c.content.transform.rotation, volume: c.content.volume};"""
+MENU_ROTATE = """const item = [...document.querySelectorAll('[role=menu] [role=menuitem]')].find((i) => i.textContent === 'Rotate 90°');
+if (!item || item.getAttribute('aria-disabled') === 'true') return false;
+item.click();
+return true;"""
 CLIP_OPACITY = """return window.__nuzky.store.getState().snap.project.tracks.flatMap((t) => t.clips)
   .find((c) => c.id === arguments[0]).content.transform.opacity"""
 
 
-@flow('toolbar', "The timeline's toolbar leads with Undo and Redo, which leave the top bar; Rotate 90° turns the picture "
-      'in the preview and on disk, Undo and Redo there take it back and forth, Detach audio moves the sound to its own '
-      'track, and while the AI edits every button says why it is off')
+def rotate(r, clip):
+    """Rotate 90° from the clip's menu, as a right-click opens it."""
+    r.s.run("""const el = document.querySelector(`[data-clip-id='${arguments[0]}']`); const b = el.getBoundingClientRect();
+        el.dispatchEvent(new MouseEvent('contextmenu', {bubbles: true, cancelable: true, clientX: b.left + 20, clientY: b.top + 20}));""", clip)
+    return wait(lambda: r.s.run(MENU_ROTATE), 3)
+
+
+@flow('toolbar', "The timeline's toolbar leads with Undo and Redo, which leave the top bar; Rotate 90° in the clip menu turns the "
+      'picture in the preview and on disk, Undo and Redo there take it back and forth, Detach audio moves the sound to its own '
+      'track, and while the AI edits every button says why it is off and the capsule beside them offers Stop')
 def toolbar(r):
     r.import_media(FIXTURES / 'talk.mp4')
     r.add_clip('talk.mp4')
@@ -38,9 +49,11 @@ def toolbar(r):
     r.focus_clip(clip)
     time.sleep(1.5)
     labels = [label for label, _ in r.s.run(BUTTONS)]
-    r.check('the toolbar reads Undo, Nothing to redo, Split, Delete left, Delete right, Delete, Freeze frame, Duplicate, Detach audio, Rotate, Snapping, Link tracks',
-            [l.split(' (')[0].split(':')[0] for l in labels] == ['Undo', 'Nothing to redo', 'Split at playhead', 'Delete left of playhead',
-             'Delete right of playhead', 'Delete selection', 'Freeze frame', 'Duplicate', 'Detach audio', 'Rotate 90°', 'Snapping on', 'Tracks linked'], labels)
+    r.check('the toolbar reads Undo, Nothing to redo, Split, Trim left, Trim right, Freeze frame, Delete, Duplicate, Detach audio, Replace, Snapping',
+            [l.split(' (')[0].split(':')[0] for l in labels] == ['Undo', 'Nothing to redo', 'Split at playhead', 'Trim left of playhead',
+             'Trim right of playhead', 'Freeze frame', 'Delete selection', 'Duplicate', 'Detach audio', 'Replace media…', 'Snapping on'], labels)
+    shown = r.s.run(f"return [...document.querySelectorAll('{TOOLBAR} button span')].map((s) => s.textContent)")
+    r.check('Split, Trim left, Trim right and Snap show their names beside their icons', shown == ['Split', 'Trim left', 'Trim right', 'Snap'], shown)
     r.check('with nothing to redo, Redo says so', labels[1] == 'Nothing to redo', labels[1])
     r.check('the top bar has no Undo or Redo of its own', not r.s.run(HEADER_UNDO))
 
@@ -49,9 +62,9 @@ def toolbar(r):
     r.check("hovering Split empties the button's own title, so the system's own tooltip never shows, and shows nothing yet",
             held['text'] is None and held['titles'][0] == '', held)
     shown = wait(lambda: (lambda t: t if t['text'] else None)(r.s.run(TIP)), 2)
-    r.check("after a moment Nuzky's own tooltip says Split at playhead with S as a key, fading in 6 px over the button, clear of the ruler and playhead",
+    r.check("after a moment Nuzky's own tooltip says Split at playhead with S as a key, fading in 6 px under the button",
             shown and shown['text'] == 'Split at playhead' and shown['key'] == 'S' and shown['fading']
-            and (time.sleep(0.2) or r.s.run(TIP)['above'] == 6), shown)
+            and (time.sleep(0.2) or r.s.run(TIP)['below'] == 6), shown)
     r.shot('tooltip')
     r.s.run(HOVER_TOOL, 'Freeze', True)
     # Well before the 600 ms a first tooltip waits, once React has drawn the switch.
@@ -61,7 +74,7 @@ def toolbar(r):
             and next_tip['titles'] == ['Split at playhead (S)', ''], next_tip)
     described = r.s.run(f"return [...document.querySelectorAll('{TOOLBAR} button')].find((b) => b.getAttribute('aria-label').startsWith('Freeze')).getAttribute('aria-description')")
     r.check("while its title is held, a screen reader still gets it as the button's description", described == 'Freeze frame (Shift+R)', described)
-    r.s.run("document.querySelector('aside[aria-label=Inspector] .overflow-y-auto')?.dispatchEvent(new Event('scroll'))")
+    r.s.run("document.querySelector('aside[aria-label=Inspector] .overflow-y-scroll')?.dispatchEvent(new Event('scroll'))")
     r.check('scrolling another part of the window, as the AI panel does while an agent writes, leaves the tooltip', r.s.run(TIP)['text'] == 'Freeze frame')
     r.s.run("document.querySelector('[data-tooltip]') && window.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true}))")
     pressed = r.s.run(TIP)
@@ -71,7 +84,7 @@ def toolbar(r):
     r.check('leaving the window gives Freeze frame its title back', left['text'] is None and left['titles'] == ['Split at playhead (S)', 'Freeze frame (Shift+R)'], left)
     # A media tile has a title of its own and so does its Remove button: moving onto Remove shows Remove's, and the
     # button's empty title keeps the system from showing the tile's.
-    tile = "[...document.querySelectorAll('[role=tablist][aria-label=Library] ~ [role=tabpanel] span')].find((e) => e.textContent === 'talk.mp4').closest('.group')"
+    tile = "[...document.querySelectorAll('[data-library-pane] [role=tabpanel] span')].find((e) => e.textContent === 'talk.mp4').closest('.group')"
     hover = "arguments[0].dispatchEvent(new PointerEvent('pointerover', {bubbles: true, pointerType: 'mouse'}))"
     r.s.run(f"{hover.replace('arguments[0]', tile)}")
     wait(lambda: r.s.run("return document.querySelector('[data-tooltip] span')?.textContent ?? null"), 2)
@@ -118,7 +131,7 @@ def toolbar(r):
     # talk.mp4 is portrait and fills the 9:16 canvas; turned a quarter it lies across the middle, black above it.
     upright = preview_brightness(r, r.work / 'before.png', 0.1)
 
-    r.check('Rotate 90° turns the clip a quarter', r.s.run(PRESS, 'Rotate') and wait(lambda: r.s.run(CLIP, clip)['rotation'] == 90, 5),
+    r.check('Rotate 90° turns the clip a quarter', rotate(r, clip) and wait(lambda: r.s.run(CLIP, clip)['rotation'] == 90, 5),
             r.s.run(CLIP, clip))
     time.sleep(1.5)
     r.shot('rotated')
@@ -128,8 +141,9 @@ def toolbar(r):
     saved = lambda: next(c['content']['transform']['rotation'] for t in json.loads(r.saved_project().read_text())['tracks']
                          for c in t['clips'] if c['id'] == clip)
     r.check('the project file on disk has the turned clip', wait(lambda: saved() == 90, 10), saved())
-    r.s.run(PRESS, 'Rotate')
-    r.s.run(PRESS, 'Rotate')
+    rotate(r, clip)
+    wait(lambda: r.s.run(CLIP, clip)['rotation'] == 180, 5)
+    rotate(r, clip)
     r.check('two more quarters go the short way round, to -90°', wait(lambda: r.s.run(CLIP, clip)['rotation'] == -90, 5),
             r.s.run(CLIP, clip))
 
@@ -146,7 +160,7 @@ def toolbar(r):
         const at = (tUs, rotation) => ({tUs, ease: 'linear', transform: {...c.content.transform, rotation}});
         return {type: 'setKeyframes', clipId: c.id, keyframes: [at(0, 0), at(2_000_000, 150)]}; })""", clip)
     r.focus_clip(clip)
-    r.s.run(PRESS, 'Rotate')
+    rotate(r, clip)
     r.check('Rotate 90° turns keyframes 0° and 150° to 90° and 240°', wait(lambda: r.s.run(KEYS, clip) == [90, 240], 5), r.s.run(KEYS, clip))
     r.seek(2_000_000)
     time.sleep(0.5)
@@ -185,6 +199,11 @@ def toolbar(r):
         r.check('while the AI edits, every editing button is off and says so',
                 all(off for label, off in buttons if not label.startswith('Snapping'))
                 and all('AI' in label for label in editing), buttons)
+        capsule = r.s.run("""const c = document.querySelector('section[aria-label=Timeline] [data-tour=run-bar]'), b = c?.querySelector('button');
+            return c && {text: c.textContent, role: c.getAttribute('role'), stop: b.getAttribute('aria-disabled') !== 'true'};""")
+        r.check('beside them the capsule says who edits, with Stop enabled',
+                capsule == {'text': 'AI agent is editingStop', 'role': 'status', 'stop': True}, capsule)
+        r.shot('toolbar-ai-editing')
         bridge.call('end_run', {'run_id': run['run_id'], 'action': 'keep'})
     finally:
         bridge.close()
@@ -197,7 +216,7 @@ SELECTION = 'return window.__nuzky.store.getState().selection'
 TIP_TEXT = "return document.querySelector('[data-testid=history-peek]')?.innerText ?? null"
 DIMMED = "return [...document.querySelectorAll('[data-clip-id].opacity-35')].map((el) => el.dataset.clipId)"
 WORDS = """return Object.fromEntries([...document.querySelectorAll('[data-peek]')].map((el) => [el.dataset.clipId,
-  [...el.querySelectorAll('span')].find((s) => s.classList.contains('right-1'))?.textContent ?? null]))"""
+  el.querySelector('[data-peek-word]')?.textContent ?? null]))"""
 MARKS = "return Object.fromEntries([...document.querySelectorAll('[data-peek]')].map((el) => [el.dataset.clipId, el.dataset.peek]))"
 
 

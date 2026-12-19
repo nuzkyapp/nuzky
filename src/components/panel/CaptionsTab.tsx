@@ -5,7 +5,7 @@ import { useFollow } from "../../lib/follow";
 import { useReframe } from "../../lib/reframe";
 import { isLook, scaleStyle } from "../../lib/presets";
 import { translateBlocked, translateCaptions, useAgent } from "../../lib/agent";
-import { type CaptionLook, languageName, speaks, speechBlocker, startSpeech, useSpeech } from "../../lib/speech";
+import { type CaptionLook, captionLook, languageName, speaks, speechBlocker, startSpeech, useSpeech } from "../../lib/speech";
 import { MAIN_TRACK, isCaptionTrack, isSpeechCaptionTrack, presetOver, useCanvasUnit, useEditor } from "../../lib/store";
 import type { CaptionPreset, Clip, Track } from "../../lib/types";
 import { CaptionLanguages, useSpeechLanguage } from "./CaptionLanguages";
@@ -89,8 +89,6 @@ export function CaptionsTab() {
   const blocker = useEditor((s) => (s.snap ? speechBlocker(s.snap.project) : null));
   const hasCaptions = onTimeline !== null;
   const unit = useCanvasUnit();
-  // The look Generate gives: that of the captions on the timeline, or the one waiting, made for 1080p like a preset.
-  const look = onTimeline ?? { ...pending, style: scaleStyle(pending.style, unit) };
   const mine = useMyStyles();
   const busy = !!running;
   const faceBlocker = useEditor((s) =>
@@ -110,7 +108,7 @@ export function CaptionsTab() {
   const remake = ids.length > 0 ? replaced > 0 : hasCaptions;
 
   // Regenerating keeps the look of the captions already there, edits included.
-  const start = () => startSpeech(look, false, ids.length > 0 ? ids : null);
+  const start = () => startSpeech(captionLook(onTimeline, unit), false, ids.length > 0 ? ids : null);
   // Before there are captions, a style is the look waiting for Generate; a style without its own font or case keeps the one waiting.
   const choose = (preset: CaptionPreset) =>
     useSpeech.setState({ captionLook: { style: presetOver(preset.style, pending.style, 1), animIn: preset.animIn ?? null, animOut: preset.animOut ?? null } });
@@ -245,7 +243,7 @@ function editStyle(track: Track) {
   window.setTimeout(() => {
     // The Style section from its heading, with the keyboard on Font right under it, so both stay in view.
     const section = document.querySelector("aside[aria-label=Inspector] [data-style-tile]")?.closest("section");
-    const pane = section?.parentElement?.closest<HTMLElement>(".overflow-y-auto");
+    const pane = section?.parentElement?.closest<HTMLElement>(".overflow-y-scroll");
     if (section && pane) pane.scrollTop += section.getBoundingClientRect().top - pane.getBoundingClientRect().top;
     section?.querySelector<HTMLElement>('button[aria-label^="Font:"]')?.focus({ preventScroll: true });
   }, 0);

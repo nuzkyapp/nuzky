@@ -1,4 +1,4 @@
-"""Beat cuts in the music clip's inspector: Cut to beat in Project status finds the song's beat as a job, the clip shows
+"""Beat cuts in the music clip's inspector: Cut to beat in Tools finds the song's beat as a job, the clip shows
 its beats, bars and drop, three rhythms say what each would cut, and cutting is one undo step that agents' cut_to_beats
 plans the same way."""
 import json, re, subprocess, time
@@ -25,11 +25,16 @@ return {ticks: svg ? [...svg.querySelectorAll('path')].map((p) => (p.getAttribut
         drops: [...(clip?.querySelectorAll('[data-beat-drop]') ?? [])].map((d) => d.innerText.trim()),
         box: box && [box.left, box.top, box.width, box.height], ticksTop: svg?.getBoundingClientRect().top, width: window.innerWidth};"""
 PROJECT = 'return window.__nuzky.store.getState().snap.project'
-STATUS_BUTTON = """const li = [...document.querySelectorAll('ul[aria-label="Project status"] > li')]
-  .find((li) => li.querySelector('span').firstChild.textContent === 'Music');
-const b = li?.querySelector('button[aria-label="Cut to beat"]');
-if (b) b.click();
-return !!b;"""
+TOOLS_BUTTON = """const row = document.querySelector('[data-tool=beat]');
+if (arguments[0] && row?.querySelector('[role=progressbar]')) {
+  const st = window.__nuzky.store.getState();
+  st.select([st.snap.project.tracks.filter((t) => t.kind === 'audio').flatMap((t) => t.clips)[0].id]);
+  return true;
+}
+const b = row?.querySelector('button[aria-label="Cut to beat"]');
+const ready = !!b && b.getAttribute('aria-disabled') !== 'true';
+if (ready) b.click();
+return ready;"""
 
 
 def make_clips(r, count=6, seconds=8):
@@ -94,15 +99,18 @@ def fit(r):
     time.sleep(0.5)
 
 
-def reveal(r):
-    """Project status, then its Cut to beat, which selects the song and shows its Beats section."""
-    r.s.run('window.__nuzky.store.getState().select([])')
-    return wait(lambda: r.s.run(STATUS_BUTTON), 10)
+def reveal(r, finding=False):
+    """Tools from the rail, then its Cut to beat, which selects the song and shows its Beats section. Adding the song
+    selected it, so its Beats section may already be finding the beat, and the row shows that with Stop until Run comes
+    back. With `finding` the song is selected again then, to show the section while it finds the beat."""
+    r.s.run("window.__nuzky.store.getState().select([]); if (!document.querySelector('[data-tool]')) document.querySelector('[data-tab=tools]').click()")
+    return wait(lambda: r.s.run(TOOLS_BUTTON, finding), 60)
 
 
 def in_view(r, selector):
     """The element lies whole inside the inspector's scrolled area."""
-    return r.s.run(f"""const e = document.querySelector('{selector}'); const p = e?.closest('[role=tabpanel]');
+    return r.s.run(f"""const e = document.querySelector('{selector}');
+        let p = e?.parentElement; while (p && !/auto|scroll/.test(getComputedStyle(p).overflowY)) p = p.parentElement;
         if (!e || !p) return null; const a = e.getBoundingClientRect(), b = p.getBoundingClientRect();
         return a.top >= b.top && a.bottom <= b.bottom && a.left >= b.left && a.right <= b.right;""")
 
@@ -124,7 +132,7 @@ def setup(r):
     make_clips(r)
 
 
-@flow('beat-cuts', 'Cut to beat in Project status finds the beat of the song, draws its beats, bars and drop on its clip, '
+@flow('beat-cuts', 'Cut to beat in Tools finds the beat of the song, draws its beats, bars and drop on its clip, '
       'offers Calm, Builds to the drop and Fast as an agent plans them, cuts the main track on those frames as one undo '
       'step with the title in place and the videos muted, replaces that cut with another rhythm and one Undo restores all',
       before=setup)
@@ -143,7 +151,7 @@ def beat_cuts(r):
 
     r.s.run('window.__nuzky.store.getState().select([])')
     fit(r)
-    r.check('Music in Project status offers Cut to beat', reveal(r))
+    r.check('Tools offers Cut to beat for the song', reveal(r))
     r.check('Cut to beat selects the song', wait(lambda: r.s.run('return window.__nuzky.store.getState().selection') == [song['id']], 5),
             r.s.run('return window.__nuzky.store.getState().selection'))
     found = wait(lambda: (b := beats(r)) and len(b['rows']) == 3 and b, 60)
@@ -279,7 +287,7 @@ def beat_cuts_states(r):
         r.add_clip(path.name)
     click = add_song(r, 'Click track.opus')
     r.check('the click track lies on a music track', click, r.state()['tracks'])
-    r.check('Cut to beat is offered', reveal(r))
+    r.check('Cut to beat is offered', reveal(r, finding=True))
     r.check('the section shows finding the beat with a bar', wait(lambda: finding(r), 10), beats(r))
     pill = lambda: r.s.run("return [...document.querySelectorAll('[role=status]')].map((s) => s.innerText.replace(/\\s+/g, ' ')).find((t) => t.includes('Finding the beat')) ?? null")
     r.check('the top bar lists the job', (p := pill()) and 'Finding the beat in Click track' in p, p)

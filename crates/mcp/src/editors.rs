@@ -177,6 +177,8 @@ fn neutral(project: &Project, folder: &Path, format: Format, probe: bool, left: 
                 eye_contact,
                 log,
                 lut,
+                flip_horizontal,
+                flip_vertical,
                 ..
             } = &clip.content
             else {
@@ -203,6 +205,7 @@ fn neutral(project: &Project, folder: &Path, format: Format, probe: bool, left: 
                 (!background.is_none(), "Backgrounds behind the person"),
                 (*eye_contact, "Eye contact"),
                 (shape.is_some(), "Rounded corners, borders and shadows"),
+                (*flip_horizontal || *flip_vertical, "Flips"),
             ] {
                 if on {
                     left.kinds.add(what);

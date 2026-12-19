@@ -5,9 +5,9 @@ import { api, errorText, plainError } from "./api";
 import { copyText } from "./clipboard";
 import { askExportPath } from "./exportFolder";
 import { aiLocked, currentEpoch, enqueue, undoAction, useEditor, whenIdle } from "./store";
-import { CAPTION_STYLES } from "./presets";
-import { MAX_NAMES, MAX_NAME_CHARS, isSaved, loadNames, nameOf, rememberName, useNames } from "./names";
+import { CAPTION_STYLES, scaleStyle } from "./presets";
 import { formatDuration } from "./time";
+import { MAX_NAMES, MAX_NAME_CHARS, isSaved, loadNames, nameOf, rememberName, useNames } from "./names";
 import type { Animation, Asset, CutKind, CutLevelSource, Project, SpeechSetup, TakeChosen, TextStyle, TranscriptCut, TranscriptCutView, TranscriptView, WordsCorrected } from "./types";
 
 /** Characters per caption when captions show 1–3 words, like reels. */
@@ -236,9 +236,13 @@ export const DEFAULT_CUT_LEVEL = 3;
 /** What each step of the slider is called, for the screen reader and its tooltip. */
 export const CUT_LEVEL_NAMES = ["Natural", "Relaxed", "Balanced", "Tight", "Aggressive"];
 
-// The Transcript tab and the inspector's project status ask at once; one request serves both. Only a request still
-// running is shared: a transcript can be written without an event (learning a style), so a later mount asks again.
+// The Transcript tab and Tools ask at once; one request serves both. Only a request still running is shared: a
+// transcript can be written without an event (learning a style), so a later mount asks again.
 let fetching: { at: string; view: Promise<TranscriptView> } | null = null;
+let latest: { epoch: string | undefined; view: TranscriptView } | null = null;
+
+/** The timeline's speech as last fetched for the open project, or null before it arrives. */
+export const knownTranscriptView = () => (latest && latest.epoch === currentEpoch() ? latest.view : null);
 
 /**
  * The timeline's speech as it is now, fetched again after every edit, recognition or move of the
@@ -259,6 +263,7 @@ export function useTranscriptView(): { view: TranscriptView | null; error: strin
     if (fetching?.at !== at) {
       const request = { at, view: api.transcriptView(level, speed) };
       fetching = request;
+      request.view.then((view) => (latest = { epoch, view }), () => {});
       const done = () => {
         if (fetching === request) fetching = null;
       };
@@ -278,6 +283,51 @@ export function useTranscriptView(): { view: TranscriptView | null; error: strin
 
 /** How captions look: their style with its font, and the entry and exit animation of every caption. */
 export type CaptionLook = { style: TextStyle; animIn: Animation | null; animOut: Animation | null };
+
+/** The look Generate gives: that of the captions on the timeline, or the one waiting, made for 1080p like a preset. */
+export function captionLook(onTimeline: CaptionLook | null, unit: number): CaptionLook {
+  const pending = useSpeech.getState().captionLook;
+  return onTimeline ?? { ...pending, style: scaleStyle(pending.style, unit) };
+}
+
+const count = (n: number, what: string) => (n > 0 ? `${n} ${what}${n === 1 ? "" : "s"}` : null);
+
+/**
+ * What Remove retakes and pauses cuts, "2 retakes, 3 filler words, 1 hesitation and pauses over 0.5 s", or null when
+ * nothing; `pauses` counts the pauses over the view's pause length.
+ */
+export function cleanupSummary(view: TranscriptView, pauses: number): string | null {
+  const parts = [
+    count(view.retakes, "retake"),
+    count(view.fillers, "filler word"),
+    count(view.hesitations.length, "hesitation"),
+    pauses > 0 ? `pauses over ${formatDuration(view.tightness.pauseUs)}` : null,
+  ].filter((p) => p !== null);
+  return parts.length ? parts.slice(0, -1).join(", ") + (parts.length > 1 ? " and " : "") + parts[parts.length - 1] : null;
+}
+
+/**
+ * How many MB recognition still has to download for the model and language picked, or null while unknown; asked again
+ * when a download or recognition ends.
+ */
+export function useSpeechSetupMissing(): number | null {
+  const model = useSpeech((s) => s.model);
+  const language = useSpeech((s) => s.language);
+  const ended = useEditor((s) => Object.values(s.jobs).filter((j) => (j.kind === "speech-model" || j.kind === "transcript" || j.kind === "captions") && j.status !== "running").length);
+  const [missing, setMissing] = useState<{ at: string; mb: number } | null>(null);
+  const at = `${model} ${language}`;
+  useEffect(() => {
+    let live = true;
+    api.speechSetup(language).then(
+      (s) => live && setMissing({ at, mb: (s.models.find((m) => m.id === model)?.missingMb ?? 0) + s.voiceDetectorMissingMb + s.wordTimingMissingMb }),
+      () => live && setMissing(null),
+    );
+    return () => {
+      live = false;
+    };
+  }, [at, model, language, ended]);
+  return missing?.at === at ? missing.mb : null;
+}
 
 /** What each transcript or captions job was asked for and in which project, so Try again repeats that job there. */
 const asked = new Map<string, { captions: CaptionLook | null; refresh: boolean; clipIds: string[] | null; epoch: string | undefined }>();

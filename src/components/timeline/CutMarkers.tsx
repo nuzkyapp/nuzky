@@ -1,22 +1,29 @@
 import { memo, useEffect, useRef, useState } from "react";
-import { Plus } from "lucide-react";
+import { ChevronsLeftRight, Plus } from "lucide-react";
 import { TRANSITIONS } from "../../lib/presets";
-import { addTransition, mainClips, mainCuts, openCut, useEditor } from "../../lib/store";
+import { AI_EDITING, addTransition, mainClips, mainCuts, openCut, useEditor } from "../../lib/store";
 import { US, formatDuration } from "../../lib/time";
 import { useKeyLabels } from "../../lib/keys";
 import type { Project } from "../../lib/types";
 import { TRANSITION_ICONS } from "../panel/TransitionsTab";
 
 const NEAR_PX = 12;
-/** Narrower clips beside an empty cut leave its dot out, so a talking head cut into many pieces stays calm. */
-const DOT_ROOM_PX = 24;
+const MARKER_ROOM_PX = 32;
 
-/**
- * A square on every main-track cut with a transition. An empty cut shows a dot, and "+" (adds a Dissolve) near the
- * pointer or with focus. Either opens the cut in the Transitions tab.
- */
-export const CutMarkers = memo(function CutMarkers({ project, zoom, locked }: { project: Project; zoom: number; locked: boolean }) {
-  const selected = useEditor((s) => s.cut);
+export const CutMarkers = memo(function CutMarkers({
+  project,
+  zoom,
+  locked,
+  selection,
+  onTrim,
+}: {
+  project: Project;
+  zoom: number;
+  locked: boolean;
+  selection: string[];
+  onTrim: (e: React.PointerEvent, clipId: string, edge: "trimL" | "trimR") => void;
+}) {
+  const cut = useEditor((s) => s.cut);
   const { withKey } = useKeyLabels();
   const cuts = mainCuts(project);
   const clips = mainClips(project);
@@ -27,15 +34,16 @@ export const CutMarkers = memo(function CutMarkers({ project, zoom, locked }: { 
     const lane = anchor.current?.parentElement;
     if (!lane) return;
     const move = (e: PointerEvent) => {
-      // A press keeps what shows, so a click on "+" that jitters still lands on it.
       if (e.buttons) return;
-      const x = e.clientX - lane.getBoundingClientRect().left;
+      const r = lane.getBoundingClientRect();
+      const x = e.clientX - r.left;
       let found: string | null = null;
       let best = NEAR_PX;
-      for (const cut of cuts) {
-        const d = Math.abs((cut.atUs / US) * zoom - x);
-        if (d <= best) [best, found] = [d, cut.clipId];
-      }
+      if (Math.abs(e.clientY - r.top - r.height / 2) <= NEAR_PX)
+        for (const c of cuts) {
+          const d = Math.abs((c.atUs / US) * zoom - x);
+          if (d <= best) [best, found] = [d, c.clipId];
+        }
       setNear(found);
     };
     const leave = () => setNear(null);
@@ -50,56 +58,48 @@ export const CutMarkers = memo(function CutMarkers({ project, zoom, locked }: { 
   return (
     <>
       <span ref={anchor} hidden />
-      {cuts.map((cut, i) => {
-        const x = (cut.atUs / US) * zoom;
-        const roomy = (Math.min(clips[i].durationUs, clips[i + 1].durationUs) / US) * zoom >= DOT_ROOM_PX;
-        const shown = near === cut.clipId;
-        const t = cut.transition;
-        const Icon = t ? TRANSITION_ICONS[t.kind] : Plus;
+      {cuts.map((c, i) => {
+        const x = (c.atUs / US) * zoom;
+        const [before, after] = [clips[i], clips[i + 1]];
+        const roomy = (Math.min(before.durationUs, after.durationUs) / US) * zoom >= MARKER_ROOM_PX;
+        const t = c.transition;
+        const shown = near === c.clipId && !t && !locked;
+        const on = cut === c.clipId;
+        const handles = !on && (selection.includes(before.id) || selection.includes(after.id));
+        const quiet = (!t && !roomy) || (handles && near !== c.clipId);
+        const Icon = t ? TRANSITION_ICONS[t.kind] : shown ? Plus : ChevronsLeftRight;
         const name = t ? TRANSITIONS.find((k) => k.kind === t.kind)?.label : null;
-        const on = selected === cut.clipId;
         return (
-          <div key={cut.clipId}>
+          <div key={c.clipId}>
             {t && (
               <div
-                className={`pointer-events-none absolute inset-y-1 z-[15] rounded-[7px] bg-black/45 ${on ? "border-2 border-accent" : "border border-white/40"}`}
+                className={`pointer-events-none absolute inset-y-0 rounded-[7px] bg-black/45 ${handles ? "z-[5]" : "z-[15]"} ${on ? "border-2 border-accent" : "border border-white/40"}`}
                 style={{ left: x - ((t.durationUs / US) * zoom) / 2, width: (t.durationUs / US) * zoom }}
               />
             )}
             <button
               type="button"
-              data-cut={cut.clipId}
+              data-cut={c.clipId}
+              data-cut-icon={t ? t.kind : shown ? "add" : "cut"}
               aria-label={t ? `${name} transition, ${formatDuration(t.durationUs)}` : "Add transition"}
-              title={t ? `${name} · ${formatDuration(t.durationUs)}` : locked ? "Add transition: the AI is editing" : withKey("Add a Dissolve", "addTransition")}
+              title={t ? `${name} · ${formatDuration(t.durationUs)}` : locked ? AI_EDITING : withKey("Add a Dissolve", "addTransition")}
               aria-pressed={on}
               aria-disabled={(locked && !t) || undefined}
-              onPointerDown={(e) => e.stopPropagation()}
-              onClick={() => {
-                if (t) openCut(cut.clipId);
-                else if (!locked) void addTransition(cut.clipId);
+              onPointerDown={(e) => {
+                if (e.button !== 0) return;
+                const r = e.currentTarget.getBoundingClientRect();
+                onTrim(e, e.clientX < r.left + r.width / 2 ? before.id : after.id, e.clientX < r.left + r.width / 2 ? "trimR" : "trimL");
               }}
-              // On the clips' top edge, covering only the top corner of the trim edges; 2 px lower than centred, so the
-              // sticky ruler never hides its top on the first track.
-              // A crisp dark edge instead of a soft shadow: there is one per cut.
-              className={`absolute -top-0.5 z-20 flex h-4 w-4 -translate-x-1/2 items-center justify-center rounded-[5px] border transition-[background-color,border-color,opacity] duration-[120ms] ease-out aria-disabled:cursor-not-allowed ${
-                t
-                  ? on
-                    ? "border-accent bg-accent text-black"
-                    : "border-black/40 bg-fg text-black hover:bg-white"
-                  : shown
-                    ? "border-white/50 bg-[rgb(20_20_24/.9)] text-fg"
-                    : `group pointer-events-none border-transparent text-fg focus-visible:border-white/50 focus-visible:bg-[rgb(20_20_24/.9)] ${roomy ? "" : "opacity-0 focus-visible:opacity-100"}`
-              }`}
+              onClick={() => {
+                if (t) openCut(c.clipId);
+                else if (!locked) void addTransition(c.clipId);
+              }}
+              className={`absolute top-1/2 z-20 flex size-4 -translate-x-1/2 -translate-y-1/2 cursor-ew-resize items-center justify-center rounded-[5px] border transition-[background-color,border-color,opacity] duration-[120ms] ease-out ${
+                t ? (on ? "border-accent bg-accent text-black" : "border-black/40 bg-fg text-black hover:bg-white") : `bg-panel/95 text-fg ${shown ? "border-white/60" : "border-white/30"}`
+              } ${quiet ? "pointer-events-none opacity-0 focus-visible:opacity-100" : ""}`}
               style={{ left: x }}
             >
-              {t || shown ? (
-                <Icon size={10} />
-              ) : (
-                <>
-                  <span data-cut-dot className="h-2 w-2 rounded-full border-[1.5px] border-white/60 bg-black/55 group-focus-visible:hidden" />
-                  <Icon size={10} className="hidden group-focus-visible:block" />
-                </>
-              )}
+              <Icon size={10} />
             </button>
           </div>
         );

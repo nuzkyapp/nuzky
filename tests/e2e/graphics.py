@@ -91,6 +91,7 @@ def graphics_flow(r):
     r.add_clip(SAMPLE.name)
     r.s.call("window.__nuzky.store.getState().edit({type: 'setCanvas', width: 1920, height: 1080, background: null, backgroundBlur: null, fps: null})")
     wait(lambda: r.s.run(PROJECT)['canvas']['width'] == 1920, 5)
+    r.s.run('window.__nuzky.store.getState().select(arguments[0])', [])
     r.seek(3_000_000)
     time.sleep(1)
     plain = preview(r)

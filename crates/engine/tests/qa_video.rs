@@ -659,6 +659,7 @@ fn png_alpha_composites_over_video() {
         muted: false,
         hidden: false,
         keep_in_place: false,
+        locked: false,
         clips: vec![clip("over", &asset.id, 0, 200_000)],
         translation: None,
     });

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { AppWindow, AudioLines, Check, Eye, Film, FolderSearch, Layers2, Link2, Monitor, MonitorDot, PictureInPicture2, Plus, Trash2, TriangleAlert } from "lucide-react";
+import { AppWindow, AudioLines, Check, Eye, Film, FolderSearch, Layers2, Monitor, MonitorDot, PictureInPicture2, Plus, Trash2, TriangleAlert } from "lucide-react";
 import { closeSource, openSource, useSource } from "../../lib/source";
 import { usedAssets, useEditor } from "../../lib/store";
 import { formatDuration } from "../../lib/time";
@@ -11,6 +11,7 @@ import type { Asset } from "../../lib/types";
 import { FadeImg, Menu, ProgressBar, lockedProps, useLockReason } from "../ui";
 import { ImportPlaceholder, ImportTile, KindIcon, addAtPlayhead, addOverlay, addPictureInPicture, assetDragHandler, pickAndImport, pickAndRelink, removeAsset } from "./assets";
 import { ariaKeys, useKeyLabels } from "../../lib/keys";
+import { BrandIcon, brandColor } from "../BrandIcons";
 
 /** Round action on a media tile; no blur, so a grid of them stays cheap to paint. */
 const ACTION = "flex h-[26px] w-[26px] items-center justify-center rounded-full transition-colors duration-[120ms] ease-out aria-disabled:cursor-not-allowed aria-disabled:opacity-40";
@@ -193,7 +194,7 @@ function YoutubeTile({ compact = false, className = "" }: { compact?: boolean; c
       {...lockedProps(lock)}
       className={`flex h-9 shrink-0 items-center justify-center gap-2 rounded-[10px] bg-white/[.055] px-4 text-[13px] font-semibold text-fg shadow-[inset_0_0_0_1px_rgb(255_255_255/.07)] transition-colors duration-[120ms] ease-out hover:bg-white/[.09] aria-disabled:cursor-not-allowed aria-disabled:opacity-40 aria-disabled:hover:bg-white/[.055] ${compact ? "@max-[380px]:w-9 @max-[380px]:px-0" : ""} ${className}`}
     >
-      <Link2 size={16} className="shrink-0 text-muted" />
+      <BrandIcon brand="youtube" size={16} color={brandColor("youtube")} />
       <span className={compact ? "@max-[380px]:hidden" : ""}>From YouTube</span>
     </button>
   );

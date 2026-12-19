@@ -543,6 +543,15 @@ export type ClipContent = {
    * the adjustments.
    */
   lut?: Lut,
+  /**
+   * Mirrors the picture left to right (video and image clips), inside the clip's box before its rotation; the
+   * crop and the mask stay on the same part of the picture. Keyframes leave it as it is.
+   */
+  flipHorizontal?: boolean,
+  /**
+   * Mirrors the picture top to bottom (video and image clips), as `flip_horizontal` does left to right.
+   */
+  flipVertical?: boolean,
 } | {
   "type": "text",
   text: string,
@@ -991,6 +1000,16 @@ export type EditCmd = {
    * Shape clips: their size, fill, outline and corners, all at once.
    */
   shapeStyle?: ShapeStyle | null,
+  /**
+   * Video and image clips: mirror the picture left to right inside the clip's box, before its rotation, as for
+   * a selfie whose text reads backwards; `false` shows it as recorded. The crop and the mask stay on the same
+   * part of the picture, and keyframes leave it alone.
+   */
+  flipHorizontal?: boolean | null,
+  /**
+   * Video and image clips: mirror the picture top to bottom, as `flip_horizontal` does left to right.
+   */
+  flipVertical?: boolean | null,
 } | {
   "type": "setAnimation",
   clipId: string,
@@ -1041,6 +1060,7 @@ export type EditCmd = {
   muted?: boolean | null,
   hidden?: boolean | null,
   keepInPlace?: boolean | null,
+  locked?: boolean | null,
 } | {
   "type": "linkTracks",
   linked: boolean,
@@ -1298,7 +1318,7 @@ export type ImportedKeys = {
 
 export type JobEvent = {
   id: string,
-  kind: "audio" | "proxy" | "matte" | "eyes" | "export" | "captions" | "transcript" | "style" | "vision-models" | "scene-model" | "cover" | "reframe" | "follow" | "faces" | "reels" | "speech-model" | "agent" | "beats",
+  kind: "audio" | "proxy" | "matte" | "eyes" | "export" | "captions" | "transcript" | "style" | "vision-models" | "scene-model" | "cover" | "reframe" | "follow" | "faces" | "reels" | "speech-model" | "agent" | "beats" | "zooms",
   label: string,
   status: "running" | "done" | "failed" | "cancelled",
   progress: number,
@@ -3092,6 +3112,7 @@ export type Track = {
    * made for audio files, off for everything else, including sound detached from a video.
    */
   keepInPlace: boolean,
+  locked?: boolean,
   clips: Array<Clip>,
   /**
    * A captions track holding the speech captions translated into this language, an ISO 639-1 code such as
@@ -3417,6 +3438,7 @@ export type ZoomSuggestions = {
    */
   key: string,
   zooms: Array<SuggestedZoom>,
+  sessionEpoch: string,
 };
 
 export type ZoomedOnClicks = {

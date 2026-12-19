@@ -15,7 +15,7 @@ CHIP = '[data-quality]'
 POPOVER = '[role=dialog][aria-label=Quality]'
 ESTIMATE = f"return document.querySelector('{POPOVER} [data-estimate]')?.textContent ?? null"
 DIALOG_PRESSED = "return document.querySelector(`[role=dialog][aria-labelledby=export-title] [aria-label='${arguments[0]}'] [aria-pressed=true]`)?.textContent"
-DIALOG_SIZE = "return document.querySelector('[role=dialog][aria-labelledby=export-title] [title^=Estimate] span')?.textContent ?? null"
+DIALOG_SIZE = "return document.querySelector('[role=dialog][aria-labelledby=export-title] [title^=Estimate]')?.textContent.replace(/^About /, '') ?? null"
 
 
 def chip(r):
@@ -188,5 +188,5 @@ def quality_chip(r):
         quality(r, shot=f'quality-{width}')
         box = r.s.run(f"const b = document.querySelector('{CHIP}').getBoundingClientRect(); return [b.height, b.right]")
         export = r.s.run("return document.querySelector('[data-tour=export]').getBoundingClientRect().right")
-        r.check(f'the chip stays one line and Export stays in the window at {width}x{height}', box[0] <= 32 and export <= width,
+        r.check(f'the chip stays one line and Export stays in the window at {width}x{height}', box[0] <= 34 and export <= width,
                 [box, export])

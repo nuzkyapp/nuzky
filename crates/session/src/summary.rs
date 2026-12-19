@@ -400,6 +400,8 @@ pub fn summarize(before: &Project, after: &Project) -> Vec<RunChange> {
                 background: b1,
                 log: lg1,
                 lut: lt1,
+                flip_horizontal: fh1,
+                flip_vertical: fv1,
                 ..
             },
             ClipContent::Media {
@@ -421,6 +423,8 @@ pub fn summarize(before: &Project, after: &Project) -> Vec<RunChange> {
                 background: b2,
                 log: lg2,
                 lut: lt2,
+                flip_horizontal: fh2,
+                flip_vertical: fv2,
                 ..
             },
         ) = (&o.content, &clip.content)
@@ -448,6 +452,9 @@ pub fn summarize(before: &Project, after: &Project) -> Vec<RunChange> {
             }
             if r1 != r2 {
                 push(if *r2 { "Reversed" } else { "Turned off Reverse for" });
+            }
+            if (fh1, fv1) != (fh2, fv2) {
+                push(if *fh2 || *fv2 { "Flipped" } else { "Removed the flip of" });
             }
             if a1 != a2 || lg1 != lg2 || lt1 != lt2 {
                 push("Changed the colour of");

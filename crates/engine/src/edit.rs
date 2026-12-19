@@ -10,7 +10,7 @@ use crate::model::{
     Crop, Cue, CutKind, Ease, Effect, GraphicValue, Keyframe, Keywords, LetterCase, LogProfile, Lut, MAX_CANVAS_SIDE,
     MAX_CLIP_EFFECTS, MAX_FPS, MAX_SCRIPT_CHARS, Mono, Project, ProjectTemplate, ReelCandidate, Shape, ShapeKind,
     ShapeStyle, SpeedPoint, TextAlign, TextShadow, TextStyle, Thumbnail, ThumbnailFormat, Track, TrackKind, Transform,
-    Transition, WordCorrection, word_ranges,
+    Transition, WordCorrection, language_name, word_ranges,
 };
 
 pub const MAIN_TRACK: &str = "main";
@@ -430,6 +430,12 @@ pub enum EditCmd {
         lut: Option<Lut>,
         /// Shape clips: their size, fill, outline and corners, all at once.
         shape_style: Option<ShapeStyle>,
+        /// Video and image clips: mirror the picture left to right inside the clip's box, before its rotation, as for
+        /// a selfie whose text reads backwards; `false` shows it as recorded. The crop and the mask stay on the same
+        /// part of the picture, and keyframes leave it alone.
+        flip_horizontal: Option<bool>,
+        /// Video and image clips: mirror the picture top to bottom, as `flip_horizontal` does left to right.
+        flip_vertical: Option<bool>,
     },
     SetAnimation {
         clip_id: String,
@@ -478,7 +484,7 @@ pub enum EditCmd {
         clips: Vec<Clip>,
     },
     /// Gives clips of the source's kind its look. Text: style, font, transform, keyframes and animations, never
-    /// the text; a caption keeps its wrap width. Video and images: log profile, LUT, Adjust, effects, background, crop and shape, mask, motion
+    /// the text; a caption keeps its wrap width. Video and images: log profile, LUT, Adjust, effects, background, crop and shape, mask, flip, motion
     /// (keyframes, moving each clip from its own framing) and animations. Sound: volume, fades, Voice and
     /// ducking. Graphics: transform and keyframes, never the scene. Keyframes stretch to each clip's length, and what
     /// the source lacks the clips lose. Clips of
@@ -513,6 +519,7 @@ pub enum EditCmd {
         muted: Option<bool>,
         hidden: Option<bool>,
         keep_in_place: Option<bool>,
+        locked: Option<bool>,
     },
     /// Linked, as every project starts, the other tracks follow edits of main-track clips: trimming, deleting,
     /// inserting, freezing a frame and changing the speed open or cut the same time on them, except on audio tracks
@@ -995,6 +1002,8 @@ pub fn media(asset: &Asset, transform: Transform, shape: Option<Shape>) -> ClipC
         lut: Default::default(),
         reverse: false,
         ramp: Vec::new(),
+        flip_horizontal: false,
+        flip_vertical: false,
     }
 }
 
@@ -1171,6 +1180,7 @@ impl Project {
                 muted: false,
                 hidden: false,
                 keep_in_place,
+                locked: false,
                 clips: Vec::new(),
                 translation: None,
             },
@@ -1189,6 +1199,7 @@ impl Project {
             .find(|(i, t)| {
                 t.kind == kind
                     && !t.is_captions()
+                    && !t.locked
                     && t.keep_in_place == keep_in_place
                     && self.is_free(*i, start, end, None)
             })
@@ -1339,7 +1350,7 @@ impl Project {
 
     fn follows_main(&self, ti: usize) -> bool {
         let track = &self.tracks[ti];
-        !self.unlinked && track.id != MAIN_TRACK && !stays_in_place(track)
+        !self.unlinked && track.id != MAIN_TRACK && !track.locked && !stays_in_place(track)
     }
 
     /// Moves the time from `at` on by `delta` on every track that follows the main track: a negative
@@ -1565,21 +1576,7 @@ impl Project {
     /// Revalidate fades and both sides of transitions after duration or adjacency changes.
     fn clamp_timing_windows(&mut self) {
         for track in &mut self.tracks {
-            let mut previous_duration = None;
-            for clip in &mut track.clips {
-                if let ClipContent::Media { fade_in_us, fade_out_us, .. } = &mut clip.content {
-                    let half = clip.duration_us.max(0) / 2;
-                    *fade_in_us = (*fade_in_us).clamp(0, half);
-                    *fade_out_us = (*fade_out_us).clamp(0, half);
-                }
-                if track.id == MAIN_TRACK
-                    && let (Some(previous), Some(transition)) = (previous_duration, &mut clip.transition_in)
-                {
-                    transition.duration_us =
-                        transition.duration_us.min(MAX_TRANSITION_US).min(previous).min(clip.duration_us);
-                }
-                previous_duration = Some(clip.duration_us);
-            }
+            clamp_timing(track);
         }
     }
 
@@ -1590,9 +1587,80 @@ impl Project {
         }
     }
 
+    fn locked_by(&self, cmd: &EditCmd) -> Option<&Track> {
+        let on = |id: &str| self.find_clip(id).map(|(ti, _)| &self.tracks[ti]);
+        let track = |id: &str| self.track_index(id).map(|i| &self.tracks[i]);
+        let mut named: Vec<Option<&Track>> = Vec::new();
+        match cmd {
+            EditCmd::UpdateGraphic { clip_id, .. }
+            | EditCmd::TrimClip { clip_id, .. }
+            | EditCmd::SplitClip { clip_id, .. }
+            | EditCmd::FreezeFrame { clip_id, .. }
+            | EditCmd::UpdateClip { clip_id, .. }
+            | EditCmd::SetAnimation { clip_id, .. }
+            | EditCmd::SetTransition { clip_id, .. }
+            | EditCmd::SetKeyframes { clip_id, .. }
+            | EditCmd::SetEffects { clip_id, .. }
+            | EditCmd::DuplicateClip { clip_id }
+            | EditCmd::DetachAudio { clip_id }
+            | EditCmd::ReplaceClip { clip_id, .. }
+            | EditCmd::MarkKeyWord { clip_id, .. } => named.push(on(clip_id)),
+            EditCmd::ApplyMotion { clip_id, .. } => named.extend(clip_id.as_deref().map(on)),
+            EditCmd::MoveClip { clip_id, track_id, new_track, .. } => {
+                named.push(on(clip_id));
+                named.extend(track_id.as_deref().filter(|_| new_track.is_none()).map(track));
+            }
+            EditCmd::MoveClips { clip_ids, track_id, new_track, .. } => {
+                named.extend(clip_ids.iter().map(|id| on(id)));
+                named.extend(track_id.as_deref().filter(|_| new_track.is_none()).map(track));
+            }
+            EditCmd::DeleteClips { clip_ids }
+            | EditCmd::DuplicateAsLayer { clip_ids }
+            | EditCmd::PasteAttributes { clip_ids, .. }
+            | EditCmd::SplitScreen { clip_ids, .. } => named.extend(clip_ids.iter().map(|id| on(id))),
+            EditCmd::SetLayout { clip_ids, .. } => named.extend(clip_ids.iter().flatten().map(|id| on(id))),
+            EditCmd::RestyleTrack { track_id, .. } | EditCmd::ReplaceCaptions { track_id, .. } => {
+                named.push(track(track_id))
+            }
+            _ => {}
+        }
+        named.into_iter().flatten().find(|t| t.locked)
+    }
+
+    fn kept_locked(&self, canvas: &Canvas, locked: Vec<Track>) -> Result<()> {
+        let k = self.canvas.unit() / canvas.unit();
+        for mut was in locked {
+            was.clips.sort_by_key(|c| c.start_us);
+            if k != 1.0 {
+                for clip in &mut was.clips {
+                    scale_pixels(clip, k, &self.canvas);
+                }
+            }
+            clamp_timing(&mut was);
+            if !self.tracks.iter().any(|t| t.id == was.id && t.clips == was.clips) {
+                return Err(refused(&was));
+            }
+        }
+        Ok(())
+    }
+
     /// Applies one edit. On error the project may be partly changed; `Editor::apply`
     /// restores it, so callers that need atomic edits go through the editor.
     pub fn apply(&mut self, cmd: EditCmd) -> Result<EditOutcome> {
+        if let Some(track) = self.locked_by(&cmd) {
+            return Err(refused(track));
+        }
+        let locked: Vec<Track> = self.tracks.iter().filter(|t| t.locked).cloned().collect();
+        if locked.is_empty() {
+            return self.apply_edit(cmd);
+        }
+        let canvas = self.canvas.clone();
+        let out = self.apply_edit(cmd)?;
+        self.kept_locked(&canvas, locked)?;
+        Ok(out)
+    }
+
+    fn apply_edit(&mut self, cmd: EditCmd) -> Result<EditOutcome> {
         let mut out = EditOutcome::default();
         let mut moved: Option<(String, i64)> = None;
         let moving = matches!(cmd, EditCmd::MoveClip { .. });
@@ -1840,6 +1908,9 @@ impl Project {
                 out.select.push(clip.id.clone());
                 let requested = track_id.and_then(|id| self.track_index(&id)).filter(|&i| self.tracks[i].kind == kind);
                 let target = match (kind, requested) {
+                    (_, Some(i)) if i != 0 && self.tracks[i].locked => {
+                        self.free_track(kind, start_us.unwrap_or(0), start_us.unwrap_or(0) + duration, keep)
+                    }
                     (_, Some(i)) => i,
                     (TrackKind::Video, None) => 0,
                     (_, None) => self.free_track(kind, start_us.unwrap_or(0), start_us.unwrap_or(0) + duration, keep),
@@ -1966,7 +2037,8 @@ impl Project {
                 let duration = duration_us.unwrap_or(ADJUSTMENT_DURATION_US).max(min);
                 // Above every video track, so it changes all of their pictures; text tracks stay above it.
                 let top = self.tracks.iter().rposition(|t| t.kind == TrackKind::Video).unwrap_or(0);
-                let track = if top > 0 && !self.tracks[top].hidden && self.is_free(top, start, start + duration, None) {
+                let free = self.is_free(top, start, start + duration, None);
+                let track = if top > 0 && !self.tracks[top].hidden && !self.tracks[top].locked && free {
                     top
                 } else {
                     let at = self.insert_track(top + 1, TrackKind::Video, false);
@@ -1992,9 +2064,20 @@ impl Project {
                     bail!("This clip has no sound to detach");
                 }
                 let mut sound = Clip::new(new_id(), clip.start_us, clip.duration_us, clip.content.clone());
-                if let ClipContent::Media { transform, adjust, shape, background, eye_contact, log, lut, .. } =
-                    &mut sound.content
+                if let ClipContent::Media {
+                    transform,
+                    adjust,
+                    shape,
+                    background,
+                    eye_contact,
+                    log,
+                    lut,
+                    flip_horizontal,
+                    flip_vertical,
+                    ..
+                } = &mut sound.content
                 {
+                    (*flip_horizontal, *flip_vertical) = (false, false);
                     *eye_contact = false;
                     *transform = Transform::default();
                     *adjust = Adjust::default();
@@ -2468,6 +2551,8 @@ impl Project {
                 log,
                 lut,
                 shape_style,
+                flip_horizontal,
+                flip_vertical,
             } => {
                 let (ti, ci) = self.find_clip(&clip_id).ok_or_else(|| anyhow!("Unknown clip"))?;
                 ensure!(
@@ -2509,6 +2594,10 @@ impl Project {
                 ensure!(
                     picture || log.is_none_or(|l| l.is_none()),
                     "Only video and image clips have colour to convert from a log profile"
+                );
+                ensure!(
+                    picture || (flip_horizontal != Some(true) && flip_vertical != Some(true)),
+                    "Only video and image clips have a picture to flip"
                 );
                 ensure!(
                     picture || adjustment || lut.as_ref().is_none_or(Lut::is_none),
@@ -2599,10 +2688,18 @@ impl Project {
                         eye_contact: ec,
                         log: lg,
                         lut: lt,
+                        flip_horizontal: fh,
+                        flip_vertical: fv,
                         ..
                     } => {
                         if let Some(x) = transform {
                             *tr = x;
+                        }
+                        if let Some(x) = flip_horizontal {
+                            *fh = x;
+                        }
+                        if let Some(x) = flip_vertical {
+                            *fv = x;
                         }
                         if let Some(x) = log {
                             *lg = x;
@@ -2791,7 +2888,7 @@ impl Project {
 
     fn apply_tracks(&mut self, cmd: EditCmd) -> Result<()> {
         match cmd {
-            EditCmd::UpdateTrack { track_id, muted, hidden, keep_in_place } => {
+            EditCmd::UpdateTrack { track_id, muted, hidden, keep_in_place, locked } => {
                 let i = self.track_index(&track_id).ok_or_else(|| anyhow!("Unknown track"))?;
                 let t = &mut self.tracks[i];
                 if let Some(m) = muted {
@@ -2805,6 +2902,9 @@ impl Project {
                     // out of sync with the picture by every cut.
                     ensure!(!k || t.kind == TrackKind::Audio, "Only audio tracks can keep their place while cutting");
                     t.keep_in_place = k;
+                }
+                if let Some(l) = locked {
+                    t.locked = l;
                 }
             }
             EditCmd::SetCanvas { width, height, background, background_blur, fps } => {
@@ -2832,17 +2932,7 @@ impl Project {
                     // What transcript cuts keep comes back at the new size too.
                     let kept = self.speech_cuts.iter_mut().flat_map(|c| &mut c.tracks).flat_map(|t| &mut t.track.clips);
                     for clip in self.tracks.iter_mut().flat_map(|t| &mut t.clips).chain(kept) {
-                        match &mut clip.content {
-                            ClipContent::Text { style, .. } => style.scale_pixels(k),
-                            ClipContent::Shape { kind, style, .. } => {
-                                style.scale_pixels(k);
-                                *style = style.bounded(*kind, &canvas);
-                            }
-                            ClipContent::Media { shape: Some(shape), .. } => shape.border_width *= k,
-                            ClipContent::Media { .. }
-                            | ClipContent::Adjustment { .. }
-                            | ClipContent::Graphic { .. } => {}
-                        }
+                        scale_pixels(clip, k, &canvas);
                     }
                 }
                 if let Some(b) = background {
@@ -2888,6 +2978,7 @@ impl Project {
                     muted: false,
                     hidden: false,
                     keep_in_place: false,
+                    locked: false,
                     clips,
                     translation,
                 });
@@ -2940,11 +3031,12 @@ impl Project {
         if let Some(unknown) = ids.into_iter().flatten().find(|id| self.track_index(id).is_none()) {
             bail!("Unknown track in keepTrackIds: {unknown}");
         }
-        Ok(match ids {
+        let kept: Vec<bool> = match ids {
             Some(ids) => self.tracks.iter().map(|t| ids.contains(&t.id)).collect(),
             // Only audio keeps its place, also in projects written before that was checked.
             None => self.tracks.iter().map(stays_in_place).collect(),
-        })
+        };
+        Ok(kept.into_iter().zip(&self.tracks).map(|(k, t)| k || (t.locked && t.id != MAIN_TRACK)).collect())
     }
 
     /// The ranges a ripple cut takes out, merged, with the slivers of main-track clips it would leave, which packing
@@ -3342,6 +3434,7 @@ impl Project {
             let (keep, muted, hidden) = (from.keep_in_place, from.muted, from.hidden);
             let above = self.tracks.get(full + 1).is_some_and(|t| {
                 t.kind == TrackKind::Video
+                    && !t.locked
                     && (t.keep_in_place, t.muted, t.hidden) == (keep, muted, hidden)
                     && self.is_free(full + 1, clip.start_us, clip.end_us(), None)
             });
@@ -3398,6 +3491,7 @@ impl Project {
                     t.kind == TrackKind::Video
                         && !t.hidden
                         && !t.keep_in_place
+                        && !t.locked
                         && self.is_free(ti + 1, start, end, None)
                 });
                 let track = if above { ti + 1 } else { self.insert_track(ti + 1, TrackKind::Video, false) };
@@ -3489,7 +3583,12 @@ impl Project {
             let start = clips.iter().map(|c| c.start_us).min().unwrap_or(0);
             let end = clips.iter().map(Clip::end_us).max().unwrap_or(0);
             let mut target = match self.track_index(&track_id).filter(|&i| i != 0 && self.tracks[i].kind == kind) {
-                Some(i) if clips.iter().all(|c| self.is_free(i, c.start_us, c.end_us(), None)) => i,
+                Some(i)
+                    if !self.tracks[i].locked
+                        && clips.iter().all(|c| self.is_free(i, c.start_us, c.end_us(), None)) =>
+                {
+                    i
+                }
                 Some(i) => self.insert_track(i + 1, kind, keep),
                 None => self.free_track(kind, start, end, keep),
             };
@@ -3569,10 +3668,31 @@ impl Project {
                     clip.keyframes = from.keyframes.iter().map(|k| Keyframe { t_us: stretch(k.t_us), ..*k }).collect();
                 }
                 (
-                    ClipContent::Media { adjust, background, shape, transform, log, lut, .. },
-                    ClipContent::Media { adjust: a, background: b, shape: sh, transform: t, log: lg, lut: lt, .. },
+                    ClipContent::Media {
+                        adjust,
+                        background,
+                        shape,
+                        transform,
+                        log,
+                        lut,
+                        flip_horizontal,
+                        flip_vertical,
+                        ..
+                    },
+                    ClipContent::Media {
+                        adjust: a,
+                        background: b,
+                        shape: sh,
+                        transform: t,
+                        log: lg,
+                        lut: lt,
+                        flip_horizontal: fh,
+                        flip_vertical: fv,
+                        ..
+                    },
                 ) if kind == TrackKind::Video => {
                     *a = *adjust;
+                    (*fh, *fv) = (*flip_horizontal, *flip_vertical);
                     (*lg, *lt) = (*log, lut.clone());
                     *b = background.clone();
                     *sh = shape.clone();
@@ -3680,6 +3800,44 @@ impl Project {
             }
         }
         Ok(())
+    }
+}
+
+pub fn refused(track: &Track) -> anyhow::Error {
+    let name = match &track.translation {
+        Some(code) => language_name(code).unwrap_or(code).to_owned(),
+        None if track.name.is_empty() => format!("{:?}", track.kind),
+        None => track.name.clone(),
+    };
+    anyhow!("“{name}” is locked. Unlock the track to change its clips")
+}
+
+fn clamp_timing(track: &mut Track) {
+    let mut previous_duration = None;
+    for clip in &mut track.clips {
+        if let ClipContent::Media { fade_in_us, fade_out_us, .. } = &mut clip.content {
+            let half = clip.duration_us.max(0) / 2;
+            *fade_in_us = (*fade_in_us).clamp(0, half);
+            *fade_out_us = (*fade_out_us).clamp(0, half);
+        }
+        if track.id == MAIN_TRACK
+            && let (Some(previous), Some(transition)) = (previous_duration, &mut clip.transition_in)
+        {
+            transition.duration_us = transition.duration_us.min(MAX_TRANSITION_US).min(previous).min(clip.duration_us);
+        }
+        previous_duration = Some(clip.duration_us);
+    }
+}
+
+fn scale_pixels(clip: &mut Clip, k: f32, canvas: &Canvas) {
+    match &mut clip.content {
+        ClipContent::Text { style, .. } => style.scale_pixels(k),
+        ClipContent::Shape { kind, style, .. } => {
+            style.scale_pixels(k);
+            *style = style.bounded(*kind, canvas);
+        }
+        ClipContent::Media { shape: Some(shape), .. } => shape.border_width *= k,
+        ClipContent::Media { .. } | ClipContent::Adjustment { .. } | ClipContent::Graphic { .. } => {}
     }
 }
 
@@ -4248,6 +4406,7 @@ mod tests {
             muted: None,
             hidden: Some(true),
             keep_in_place: None,
+            locked: None,
         })
         .unwrap();
         p.apply(layout(Some(vec![a.clone()]), Layout::Stack)).unwrap();
@@ -4764,6 +4923,7 @@ mod tests {
             muted: None,
             hidden: None,
             keep_in_place: Some(false),
+            locked: None,
         })
         .unwrap();
         p.apply(EditCmd::RippleDeleteRanges {
@@ -4871,6 +5031,7 @@ mod tests {
             muted: None,
             hidden: None,
             keep_in_place: Some(true),
+            locked: None,
         };
         let error = p.apply(keep(MAIN_TRACK)).unwrap_err();
         assert!(error.to_string().contains("Only audio tracks"), "{error:#}");
@@ -5299,6 +5460,7 @@ mod tests {
             muted: Some(true),
             hidden: Some(true),
             keep_in_place: None,
+            locked: None,
         };
         p.apply(hide).unwrap();
         p.apply(EditCmd::MoveClips { clip_ids: moving, offset_us: 16_000_000, track_id: None, new_track: None })
@@ -5488,6 +5650,7 @@ mod tests {
             muted: None,
             hidden: Some(true),
             keep_in_place: None,
+            locked: None,
         })
         .unwrap();
         let caption_track = |p: &Project, id: &str| p.tracks[p.find_clip(id).unwrap().0].clone();
@@ -5628,6 +5791,7 @@ mod tests {
             muted: None,
             hidden: None,
             keep_in_place: Some(false),
+            locked: None,
         })
         .unwrap();
 
@@ -6078,6 +6242,8 @@ mod tests {
             log: None,
             lut: None,
             shape_style: None,
+            flip_horizontal: None,
+            flip_vertical: None,
         }
     }
 
@@ -6221,6 +6387,8 @@ mod tests {
             log: None,
             lut: None,
             shape_style: None,
+            flip_horizontal: None,
+            flip_vertical: None,
         })
         .unwrap();
         assert_eq!(main_layout(&p), vec![(0, 2500)]);
@@ -6379,6 +6547,8 @@ mod tests {
             log: None,
             lut: None,
             shape_style: None,
+            flip_horizontal: None,
+            flip_vertical: None,
         };
         assert!(e.apply(slower, None).is_err());
         assert_eq!(e.project, before);
@@ -6419,6 +6589,8 @@ mod tests {
             log: None,
             lut: None,
             shape_style: None,
+            flip_horizontal: None,
+            flip_vertical: None,
         })
         .unwrap();
         p.apply(EditCmd::TrimClip { clip_id: id, start_us: 0, duration_us: 33_334, source_in_us: Some(4_966_666) })
@@ -6598,6 +6770,8 @@ mod tests {
                     log: None,
                     lut: None,
                     shape_style: None,
+                    flip_horizontal: None,
+                    flip_vertical: None,
                 },
                 "split_left" => EditCmd::SplitClip { clip_id, at_us: 5_500_000 },
                 "split_right" => EditCmd::SplitClip { clip_id, at_us: 9_500_000 },
@@ -7852,5 +8026,157 @@ mod tests {
         let ClipContent::Text { text, style: s, .. } = &p.tracks[ti].clips[ci].content else { panic!() };
         assert_eq!((text.as_str(), s), ("small", &style(120.0)));
         assert!(p.apply(EditCmd::PasteAttributes { source: copied(&p, &big), clip_ids: vec![music] }).is_err());
+    }
+
+    #[test]
+    fn a_locked_track_refuses_every_edit_of_its_clips_and_stays_put_while_the_main_track_is_cut() {
+        let mut p = project();
+        let add = |p: &mut Project, cmd| p.apply(cmd).unwrap().select[0].clone();
+        let first = add(&mut p, EditCmd::AddClip { asset_id: "a".into(), start_us: None, track_id: None });
+        add(&mut p, EditCmd::AddClip { asset_id: "b".into(), start_us: None, track_id: None });
+        let style: TextStyle =
+            serde_json::from_value(serde_json::json!({"fontSize": 60.0, "color": "#ffffff"})).unwrap();
+        let title = add(&mut p, EditCmd::AddText { start_us: 6_000_000, text: "Locked".into(), style: style.clone() });
+        let other = add(&mut p, EditCmd::AddText { start_us: 6_000_000, text: "Free".into(), style });
+        let track_of =
+            |p: &Project, id: &str| p.tracks.iter().find(|t| t.clips.iter().any(|c| c.id == id)).unwrap().id.clone();
+        let locked = track_of(&p, &title);
+        assert_ne!(locked, track_of(&p, &other));
+        let lock = |id: &str, on: bool| EditCmd::UpdateTrack {
+            track_id: id.into(),
+            muted: None,
+            hidden: None,
+            keep_in_place: None,
+            locked: Some(on),
+        };
+        let mut editor = Editor::new(p.clone());
+        editor.apply(lock(&locked, true), None).unwrap();
+        assert_eq!((editor.project.version, editor.project.format()), (5, 5));
+        assert!(editor.undo() && !editor.project.tracks.iter().any(|t| t.locked) && editor.project.version == 1);
+        p.apply(lock(&locked, true)).unwrap();
+
+        let refused = "“Text” is locked. Unlock the track to change its clips";
+        let json = |value: serde_json::Value| -> EditCmd { serde_json::from_value(value).unwrap() };
+        for edit in [
+            EditCmd::MoveClip { clip_id: title.clone(), track_id: None, start_us: 0, new_track: None },
+            EditCmd::MoveClips { clip_ids: vec![title.clone()], offset_us: 500_000, track_id: None, new_track: None },
+            EditCmd::TrimClip {
+                clip_id: title.clone(),
+                start_us: 6_000_000,
+                duration_us: 1_000_000,
+                source_in_us: None,
+            },
+            EditCmd::SplitClip { clip_id: title.clone(), at_us: 7_000_000 },
+            EditCmd::DeleteClips { clip_ids: vec![other.clone(), title.clone()] },
+            EditCmd::DuplicateClip { clip_id: title.clone() },
+            json(serde_json::json!({"type": "updateClip", "clipId": title, "text": "Changed"})),
+            json(serde_json::json!({"type": "restyleTrack", "trackId": locked, "style": {"fontSize": 90.0}})),
+            EditCmd::MoveClip { clip_id: other.clone(), track_id: Some(locked.clone()), start_us: 0, new_track: None },
+        ] {
+            let mut editor = Editor::new(p.clone());
+            assert_eq!(editor.apply(edit.clone(), None).unwrap_err().to_string(), refused, "{edit:?}");
+            assert_eq!(editor.project, p, "{edit:?}");
+        }
+
+        let at = |p: &Project, id: &str| {
+            let clip = p.tracks.iter().flat_map(|t| &t.clips).find(|c| c.id == id).unwrap();
+            (clip.start_us, clip.duration_us)
+        };
+        let kept = at(&p, &title);
+        for edit in [
+            EditCmd::TrimClip { clip_id: first.clone(), start_us: 0, duration_us: 4_000_000, source_in_us: None },
+            EditCmd::DeleteClips { clip_ids: vec![first.clone()] },
+            EditCmd::AddClip { asset_id: "a".into(), start_us: Some(0), track_id: None },
+            EditCmd::FreezeFrame { clip_id: first.clone(), at_us: 2_000_000, duration_us: None },
+            json(serde_json::json!({"type": "updateClip", "clipId": first, "speed": 2})),
+            EditCmd::RippleDeleteRanges {
+                ranges: vec![TimeRange { start_us: 0, end_us: 1_000_000 }],
+                keep_track_ids: None,
+            },
+        ] {
+            let mut q = p.clone();
+            q.apply(edit.clone()).unwrap();
+            assert_eq!(at(&q, &title), kept, "{edit:?}");
+            assert_ne!(at(&q, &other), kept, "the unlocked title follows the picture: {edit:?}");
+        }
+
+        let mut q = p.clone();
+        q.apply(lock(MAIN_TRACK, true)).unwrap();
+        for edit in [
+            EditCmd::SplitClip { clip_id: first.clone(), at_us: 1_000_000 },
+            EditCmd::AddClip { asset_id: "a".into(), start_us: None, track_id: None },
+            EditCmd::RippleDeleteRanges {
+                ranges: vec![TimeRange { start_us: 0, end_us: 1_000_000 }],
+                keep_track_ids: None,
+            },
+        ] {
+            let error = q.clone().apply(edit.clone()).unwrap_err().to_string();
+            assert_eq!(error, "“Main” is locked. Unlock the track to change its clips", "{edit:?}");
+        }
+
+        let sound = add(&mut p, EditCmd::AddClip { asset_id: "m".into(), start_us: Some(0), track_id: None });
+        let music = track_of(&p, &sound);
+        p.apply(lock(&music, true)).unwrap();
+        let more =
+            add(&mut p, EditCmd::AddClip { asset_id: "m".into(), start_us: Some(0), track_id: Some(music.clone()) });
+        assert_ne!(track_of(&p, &more), music, "media added onto a locked track goes on another one");
+
+        p.apply(EditCmd::UpdateTrack {
+            track_id: locked.clone(),
+            muted: None,
+            hidden: Some(true),
+            keep_in_place: None,
+            locked: None,
+        })
+        .unwrap();
+        p.apply(EditCmd::SetCanvas { width: 2160, height: 3840, background: None, background_blur: None, fps: None })
+            .unwrap();
+        let ti = p.tracks.iter().position(|t| t.id == locked).unwrap();
+        let ClipContent::Text { style, .. } = &p.tracks[ti].clips[0].content else { panic!() };
+        assert_eq!((p.tracks[ti].hidden, style.font_size), (true, 120.0));
+    }
+
+    /// A flip belongs to the picture: only videos and images take it, a split, a duplicate and Paste attributes carry it,
+    /// and the sound that Detach audio takes off has none.
+    #[test]
+    fn a_flip_is_set_on_pictures_and_travels_with_their_look() {
+        let mut p = project();
+        let add = |p: &mut Project, cmd| p.apply(cmd).unwrap().select[0].clone();
+        let take = add(&mut p, EditCmd::AddClip { asset_id: "a".into(), start_us: None, track_id: None });
+        let other = add(&mut p, EditCmd::AddClip { asset_id: "b".into(), start_us: None, track_id: None });
+        let music = add(&mut p, EditCmd::AddClip { asset_id: "m".into(), start_us: Some(0), track_id: None });
+        let style: TextStyle =
+            serde_json::from_value(serde_json::json!({"fontSize": 60.0, "color": "#ffffff"})).unwrap();
+        let title = add(&mut p, EditCmd::AddText { start_us: 0, text: "Hi".into(), style });
+        let flip = |id: &str, axis: &str, on: bool| -> EditCmd {
+            serde_json::from_value(serde_json::json!({"type": "updateClip", "clipId": id, axis: on})).unwrap()
+        };
+        let flips = |p: &Project, id: &str| p.find_clip(id).map(|(ti, ci)| p.tracks[ti].clips[ci].flips()).unwrap();
+
+        assert_eq!(p.format(), 1);
+        p.apply(flip(&take, "flipHorizontal", true)).unwrap();
+        p.apply(flip(&take, "flipVertical", true)).unwrap();
+        assert_eq!(flips(&p, &take), [true, true]);
+        assert_eq!(p.format(), 5, "Nuzky 0.1.15 opens format 1 and would save it without the flips");
+        p.apply(flip(&take, "flipVertical", false)).unwrap();
+        assert_eq!(flips(&p, &take), [true, false]);
+        for id in [&title, &music] {
+            assert!(p.apply(flip(id, "flipHorizontal", true)).is_err(), "{id} has no picture to flip");
+            p.apply(flip(id, "flipHorizontal", false)).unwrap();
+        }
+
+        p.apply(EditCmd::SplitClip { clip_id: take.clone(), at_us: 2_000_000 }).unwrap();
+        assert!(p.tracks[0].clips[..2].iter().all(|c| c.flips() == [true, false]), "both halves stay flipped");
+        p.apply(EditCmd::PasteAttributes { source: copied(&p, &take), clip_ids: vec![other.clone()] }).unwrap();
+        assert_eq!(flips(&p, &other), [true, false]);
+        let sound = add(&mut p, EditCmd::DetachAudio { clip_id: take.clone() });
+        assert_eq!((flips(&p, &sound), flips(&p, &take)), ([false, false], [true, false]));
+
+        let mut saved = serde_json::to_value(&p.tracks[0].clips[0]).unwrap();
+        assert_eq!(saved["content"]["flipHorizontal"], true);
+        assert!(saved["content"].get("flipVertical").is_none(), "an unflipped axis is left out of the file");
+        saved["content"].as_object_mut().unwrap().remove("flipHorizontal");
+        let old: Clip = serde_json::from_value(saved).unwrap();
+        assert_eq!(old.flips(), [false, false], "a clip saved before flips opens as recorded");
     }
 }

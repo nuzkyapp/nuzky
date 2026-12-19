@@ -288,6 +288,8 @@ pub(crate) fn label(cmds: &[EditCmd]) -> &'static str {
         EditCmd::ReplaceMainClips { .. } => "Cut to beat",
         EditCmd::PasteAttributes { .. } => "Paste attributes",
         EditCmd::DetachAudio { .. } => "Detach audio",
+        EditCmd::UpdateTrack { locked: Some(true), .. } => "Lock track",
+        EditCmd::UpdateTrack { locked: Some(false), .. } => "Unlock track",
         EditCmd::UpdateTrack { .. } => "Change track",
         EditCmd::RestyleTrack { .. } => "Restyle text",
         EditCmd::SetCanvas { fps: Some(_), .. } => "Change quality",

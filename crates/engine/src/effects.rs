@@ -188,6 +188,8 @@ mod tests {
                 mono: Default::default(),
                 background: Default::default(),
                 eye_contact: false,
+                flip_horizontal: false,
+                flip_vertical: false,
                 log: Default::default(),
                 lut: Default::default(),
             },
@@ -311,6 +313,7 @@ mod tests {
             muted: false,
             hidden: false,
             keep_in_place: false,
+            locked: false,
             clips: vec![clip(), b],
             translation: None,
         };

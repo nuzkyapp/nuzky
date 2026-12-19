@@ -5,6 +5,7 @@ from pathlib import Path
 
 from e2e.bilingual import ADD, english, setup, speech
 from e2e.corrections import generate_captions
+from e2e.export import EXPORT
 from e2e.harness import MACOS, flow, wait, webdriver
 
 DIALOG = "return document.querySelector('[role=dialog]')?.innerText ?? ''"
@@ -81,6 +82,13 @@ def save(r, label, to=None):
     asked = wait(lambda: r.s.run('return window.__nuzky.savesAsked[arguments[0]] ?? null', count), 5)
     path = Path(asked) if asked else None
     return path and {'folder': str(path.parent), 'name': path.name}
+
+
+def offered_file(r):
+    """The folder and the name, without its extension, the export dialog's Save to and File name offer."""
+    shown = wait(lambda: r.s.run("return document.querySelector('[role=dialog] [title]:has(svg.lucide-folder)')?.title ?? null"), 5)
+    name = r.s.run("return document.getElementById('export-file-name')?.value ?? null")
+    return shown and name is not None and {'folder': shown, 'name': name}
 
 
 def open_dialog(r):
@@ -163,9 +171,10 @@ def export_srt(r):
     hide = "window.__nuzky.store.getState().edit({type: 'updateTrack', trackId: arguments[0], hidden: arguments[1]})"
     r.s.call(hide, speech(r)['id'], True)
     wait(lambda: speech(r)['hidden'], 5)
-    offered = save(r, 'Export…')
-    r.check('Export… asks in the folder the captions went to, named after the project', offered
-            and Path(offered['folder']).resolve() == folder.resolve() and offered['name'] == 'Morning routine.mp4', offered)
+    offered = offered_file(r)
+    r.check('the dialog saves in the folder the captions went to, named after the project', offered
+            and Path(offered['folder']).resolve() == folder.resolve() and offered['name'] == 'Morning routine', offered)
+    r.s.run(f'{EXPORT}.click()')
     job = wait(lambda: (j := next((j for j in r.state()['jobs'] if j['kind'] == 'export'), None)) and j['status'] != 'running' and j, 300)
     r.check('the video exports', job and job['status'] == 'done', job)
     video, cs, en_file = folder / 'Morning routine.mp4', folder / 'Morning routine.cs.srt', folder / 'Morning routine.en.srt'
@@ -173,10 +182,7 @@ def export_srt(r):
             video.exists() and cs.exists() and en_file.exists(), sorted(p.name for p in folder.iterdir()))
     matches(r, cs, speech(r), 'Czech, hidden in the picture')
     matches(r, en_file, english(r), 'English')
-    r.check('the dialog names the captions beside the video', wait(
-        lambda: 'Captions saved beside it: Morning routine.cs.srt · Morning routine.en.srt' in r.s.run(DIALOG), 5), r.s.run(DIALOG))
     r.shot('video-and-srt-saved')
-    close_dialog(r)
     r.s.call(hide, speech(r)['id'], False)
 
     # Existing captions files are replaced only once someone says so.
@@ -197,9 +203,10 @@ def export_srt(r):
     r.key('e', ctrlKey=True)
     wait(lambda: 'Export cover' in r.s.run(DIALOG), 5)
     time.sleep(0.5)
-    offered = save(r, 'Export…')
+    offered = offered_file(r)
     r.check('the cover is offered the same folder', offered and Path(offered['folder']).resolve() == folder.resolve()
-            and offered['name'] == 'Morning routine cover.png', offered)
+            and offered['name'] == 'Morning routine cover', offered)
+    r.s.run(f'{EXPORT}.click()')
     r.check('the cover is saved beside them', wait(lambda: (folder / 'Morning routine cover.png').exists(), 60), sorted(p.name for p in folder.iterdir()))
     r.check('nothing else was written to Videos', not list(movies.iterdir()), sorted(p.name for p in movies.iterdir()))
     r.check('no error toast', not r.errors(), r.errors())

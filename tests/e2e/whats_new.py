@@ -175,7 +175,7 @@ def whats_new(r):
     open_launcher(r)
     search(r, 'novinky')
     rows = r.s.run(ROWS)
-    r.check("the launcher finds What's new by a Czech word", rows and rows[0]['text'].startswith("What's new") and not rows[0]['disabled'], rows)
+    r.check("the launcher finds What's new by a Czech word", rows and rows[0]['text'].startswith("What’s new") and not rows[0]['disabled'], rows)
     press('Return')
     d = wait(lambda: dialog(r), 5)
     r.check('Enter opens it over the editor', d and d['chosen'] == version, d)

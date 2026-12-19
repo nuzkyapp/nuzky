@@ -39,12 +39,28 @@ pub fn suggest_paced(
     cache: &Path,
     punch: Option<nuzky_analysis::Punch>,
 ) -> Result<Vec<nuzky_analysis::Zoom>> {
+    transcribed(derived)?;
+    nuzky_analysis::emphasis_paced(project, &derived.words, &derived.sources, cache, punch)
+}
+
+pub fn suggest_cancellable(
+    project: &Project,
+    derived: &Derived,
+    cache: &Path,
+    cancelled: impl Fn() -> bool,
+    progress: impl FnMut(f32),
+) -> Result<Vec<nuzky_analysis::Zoom>> {
+    transcribed(derived)?;
+    nuzky_analysis::emphasis_cancellable(project, &derived.words, &derived.sources, cache, cancelled, progress)
+}
+
+fn transcribed(derived: &Derived) -> Result<()> {
     ensure!(
         derived.untranscribed.is_empty(),
         "TRANSCRIPT_MISSING: transcribe every heard asset first, untranscribed: {}",
         derived.untranscribed.join(", ")
     );
-    nuzky_analysis::emphasis_paced(project, &derived.words, &derived.sources, cache, punch)
+    Ok(())
 }
 
 /// Timeline ranges of word zooms. Each starts midway into the silence before its first word and

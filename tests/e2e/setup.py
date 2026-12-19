@@ -24,7 +24,7 @@ return {
 };"""
 FOCUS = "const f = document.activeElement; return f?.textContent.trim() || f?.getAttribute('aria-label') || f?.tagName"
 ROW = """const row = [...document.querySelectorAll('nav[aria-label=Collections] [data-row]')].find((b) => b.textContent.startsWith('Get set up'));
-return row && {count: row.querySelector('[aria-label]')?.getAttribute('aria-label') ?? null, current: row.getAttribute('aria-current')};"""
+return row && {count: row.querySelector('[aria-label]')?.getAttribute('aria-label') ?? null, current: row.getAttribute('aria-current'), text: row.textContent};"""
 FOCUS_TEXT = """const el = [...document.querySelectorAll(arguments[1] + ' button')].find((b) => b.textContent.trim().startsWith(arguments[0]));
 if (!el) return false; el.focus(); return document.activeElement === el;"""
 CLICK = """const el = [...document.querySelectorAll(arguments[1] + ' button')].find((b) => b.textContent.trim().startsWith(arguments[0]) || b.getAttribute('aria-label') === arguments[0]);
@@ -54,7 +54,7 @@ const out = {footer: f.top >= b.top && f.bottom <= b.bottom, header: title.getBo
              box: box.scrollHeight > box.clientHeight, step: region.scrollTop > 0};
 tall.remove();
 return out;"""
-AFTER_KEY = """return {search: document.querySelector('main input[type=search]')?.value ?? null,
+AFTER_KEY = """return {palette: window.__nuzky.store.getState().launcherOpen,
         inside: !!document.activeElement?.closest('[aria-labelledby=setup-title]')};"""
 
 
@@ -133,7 +133,7 @@ def setup(r):
     r.check('the focus is back on Get set up', wait(lambda: r.s.run(FOCUS) == 'Get set up', 3), r.s.run(FOCUS))
     r.check('closed, nothing of it stays in the page', r.s.run(CLOSED))
 
-    r.check('the sidebar row counts 3 steps left, as news', row(r).get('count') == '3 steps left', row(r))
+    r.check('the sidebar row counts 0 of 4 done, 3 steps left', row(r).get('count') == '3 steps left' and row(r).get('text') == 'Get set up0 of 4', row(r))
     r.s.run(CLICK, 'Get set up', 'nav[aria-label=Collections]')
     d = wait(lambda: dialog(r), 5)
     r.check('the sidebar row opens it again on Face and person models',
@@ -185,7 +185,7 @@ def setup(r):
     press('a')
     time.sleep(0.3)
     after = r.s.run(AFTER_KEY)
-    r.check("then a letter key leaves the home screen's search empty and the focus in Get set up", after == {'search': '', 'inside': True}, after)
+    r.check("then a letter key opens no palette and leaves the focus in Get set up", after == {'palette': False, 'inside': True}, after)
     r.s.run("window.__nuzky.store.getState().toast({kind: 'info', text: 'Exported Talk to camera'})")
     press('F8')
     r.check('F8 still takes the focus to the newest toast', wait(lambda: r.s.run("return !!document.activeElement?.closest('[data-toast]')"), 3), r.s.run(FOCUS))

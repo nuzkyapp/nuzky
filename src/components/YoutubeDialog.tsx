@@ -8,6 +8,7 @@ import type { Filmstrip, Part, Transport, VideoPreview, YoutubeVideo } from "../
 import { addYoutubeVideo, useYoutube } from "../lib/youtube";
 import { useFrameStream } from "../lib/frameStream";
 import { Button, IconButton, NumberInput, ProgressBar, trapTab } from "./ui";
+import { BrandIcon, brandColor } from "./BrandIcons";
 
 /** Footage kept hidden around the part is the backend's business; the dialog only ever shows the part. */
 type Step =
@@ -157,7 +158,8 @@ function Dialog() {
         className="overlay overlay-solid flex max-h-[calc(100vh-48px)] outline-none w-[720px] max-w-[calc(100vw-48px)] flex-col overflow-y-auto rounded-[20px] p-6 dialog-in"
       >
         <div className="mb-4 flex items-center justify-between gap-3">
-          <h2 id="youtube-title" className="text-[17px] font-semibold leading-[22px] tracking-[-0.025em]">
+          <h2 id="youtube-title" className="flex items-center gap-2 text-[17px] font-semibold leading-[22px] tracking-[-0.025em]">
+            <BrandIcon brand="youtube" size={20} color={brandColor("youtube")} />
             Video from YouTube
           </h2>
           <IconButton label="Close (Esc)" round className="-mr-2" onClick={close}>

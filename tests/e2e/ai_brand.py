@@ -33,7 +33,7 @@ ADD = """window.__nuzky.store.getState().edit({type: 'addCaptions', style: argum
 SHOWS, BEFORE = 3_000_000, 1_000_000
 # Each step row's text and the detail its tooltip keeps when repeats of the step share one row.
 ROWS = """return [...document.querySelectorAll('aside[aria-label=AI] ol[aria-label=Steps] li')].map((li) =>
-  [li.innerText.replace(/\\s+/g, ' ').trim(), li.querySelector('span[title]')?.title ?? null])"""
+  [li.innerText.replace(/\\s+/g, ' ').trim(), (([, detail]) => detail?.title ?? null)(li.querySelectorAll('span[title]'))])"""
 CAPTIONS = """return window.__nuzky.store.getState().snap.project.tracks.find((t) => t.name === 'Captions')?.clips.length ?? 0"""
 
 

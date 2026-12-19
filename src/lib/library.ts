@@ -3,7 +3,7 @@ import { create } from "zustand";
 import { open as pickFiles } from "@tauri-apps/plugin-dialog";
 import { api, errorText, plainError } from "./api";
 import { runAutomatically } from "./plugins";
-import { allClips, blobUrl, stopAiRun, switchProject, useEditor } from "./store";
+import { allClips, blobUrl, openLibrary, stopAiRun, switchProject, useEditor } from "./store";
 import type { Collection, Library, LibraryProject, Project, Said, Snapshot } from "./types";
 import { MEDIA_EXTENSIONS, VIDEO_EXTENSIONS, toastImport } from "../components/panel/assets";
 
@@ -37,8 +37,8 @@ interface LibraryState {
   collections: Collection[];
   /** "all" or a collection id. */
   filter: string;
-  /** What the home screen shows: the projects, or the creator's style. */
-  page: "projects" | "style";
+  /** What the home screen shows: the projects, the creator's style, or CapCut's drafts. */
+  page: "projects" | "style" | "drafts";
   sort: Sort;
   /** Paths of the selected projects on the home screen. */
   selection: string[];
@@ -52,7 +52,7 @@ interface LibraryState {
   renaming: string | null;
   /** Why the projects could not be listed, until a list arrives. */
   loadError: string | null;
-  /** A search the launcher hands to the home screen with Show all results. */
+  /** A search the palette hands to the home screen with Show all results. */
   handoffQuery: string | null;
 }
 
@@ -253,7 +253,7 @@ export function showEditor(atUs?: number) {
   useEditor.setState({ view: "editor", launcherOpen: false });
   if (atUs !== undefined) {
     useEditor.getState().seek(atUs);
-    useEditor.setState({ panelTab: "transcript" });
+    openLibrary("transcript");
   }
 }
 

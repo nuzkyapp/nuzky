@@ -3,7 +3,7 @@ import { useShallow } from "zustand/react/shallow";
 import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Ban, Blend, ChevronsDown, ChevronsLeft, ChevronsRight, ChevronsUp, Circle, Droplet, FastForward, Focus, Moon, Rewind, RotateCw, Sun, Trash2, UnfoldHorizontal, Zap, ZoomIn, ZoomOut, type LucideIcon } from "lucide-react";
 import { LIMITS } from "../../lib/limits";
 import { DEFAULT_TRANSITION_US, TRANSITIONS } from "../../lib/presets";
-import { applyToAllBlocker, applyTransitionToAll, deleteSelection, editClip, mainClips, mainCuts, transitionTarget, useEditor, type Cut } from "../../lib/store";
+import { applyToAllBlocker, applyTransitionToAll, deleteSelection, editClip, mainClips, mainCuts, openLibrary, transitionTarget, useEditor, type Cut } from "../../lib/store";
 import { US, formatTime } from "../../lib/time";
 import type { TransitionKind } from "../../lib/types";
 import { Button, PictureGrid, PresetTile, Slider } from "../ui";
@@ -142,7 +142,7 @@ export function TransitionSettings({ cut }: { cut: Cut }) {
     return (
       <div className="flex flex-col items-start gap-3 p-4">
         <p className="text-[12px] text-muted">This cut has no transition.</p>
-        <Button onClick={() => useEditor.setState({ panelTab: "transitions" })}>
+        <Button onClick={() => openLibrary("transitions")}>
           <Blend size={14} /> Choose a transition
         </Button>
       </div>

@@ -29,7 +29,7 @@ def info(r, run_id):
 
 
 def make(r, name, run_id, end_card):
-    """Exports a recap to `name` in the flow's folder through the app, as Export… does after the save dialog."""
+    """Exports a recap to `name` in the flow's folder through the app, as the dialog's Export does."""
     out = r.work / name
     started = r.s.call('window.__nuzky.api.startRecap(arguments[0], arguments[1], arguments[2], arguments[3], false)',
                        str(out), run_id, end_card, r.state()['epoch'])
@@ -110,7 +110,7 @@ def recap(r):
         r.check("Export recap opens on this run's recap with the run card's numbers",
                 dialog and removed in dialog and f'{lengths[1]} →' in dialog and lengths[2] in dialog, [dialog, card])
         hints = "return [...document.querySelectorAll('div.overlay[aria-hidden]')].map((h) => h.textContent)"
-        r.check('once the numbers are in, Export… is ready and no hint says it is still counting',
+        r.check('once the numbers are in, Export is ready and no hint says it is still counting',
                 wait(lambda: not any('Counting' in h for h in r.s.run(hints)), 5), r.s.run(hints))
         r.shot('recap-dialog')
         run_id = r.s.run("return window.__nuzky.agent.getState().items.find((i) => i.kind === 'run').runId")

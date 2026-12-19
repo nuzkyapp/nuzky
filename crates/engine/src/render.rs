@@ -16,7 +16,8 @@ use crate::matte::Mattes;
 use crate::media::{RgbaFrame, Transfer, VideoDecoder, decode_size, file_key, orient};
 use crate::model::{
     Adjust, Asset, AssetKind, Background, Clip, ClipContent, Crop, Effect, EffectValue, Lut, MAX_BORDER_WIDTH,
-    MAX_CLIP_EFFECTS, Project, Track, TrackKind, Transform, TransitionKind, key_words, parse_color, spoken_word,
+    MAX_CLIP_EFFECTS, Project, Track, TrackKind, Transform, TransitionKind, flipped_orientation, key_words,
+    parse_color, spoken_word,
 };
 use crate::plugin_effects::{self, Lookup};
 use crate::text::{TextRenderer, TextStats};
@@ -277,7 +278,7 @@ pub fn layer_bounds(project: &Project, t_us: i64, text: &mut TextRenderer) -> Ve
             );
         }
         let rect = clip_rect.unwrap_or([0.0, 0.0, project.canvas.width as f32, project.canvas.height as f32]);
-        let shown = sub_quad(&corners, Crop::visible(place.transform.crop));
+        let shown = sub_quad(&corners, Crop::shown(place.transform.crop, visible.clip.flips()));
         if opacity > 0.0 && intersects_rect(&shown, rect) {
             bounds.push((visible.clip.id.clone(), shown, corners));
         }
@@ -304,7 +305,7 @@ fn layer_mask(project: &Project, clip: &Clip, transform: &Transform, k: f32) -> 
         | ClipContent::Shape { .. }
         | ClipContent::Graphic { .. } => Default::default(),
     };
-    let rect = Crop::visible(transform.crop);
+    let rect = Crop::shown(transform.crop, clip.flips());
     // A shape always has one, so its quad reaches a pixel past its edge, which is smoothed there.
     let drawn = matches!(clip.content, ClipContent::Shape { .. });
     if rect == WHOLE && !drawn && !(shape.radius > 0.0 || shape.border_width > 0.0 || shape.shadow > 0.0) {
@@ -967,7 +968,7 @@ impl Renderer {
                 color = ClipColor { log: color::log_conversion(*log), lut: self.lut(lut) };
                 // A log profile says how the picture encodes light, whatever its file's metadata claims.
                 let transfer = if log.is_none() { frame.transfer } else { Transfer::Sdr };
-                (image, (asset.rotation, asset.mirror), *adjust, transfer)
+                (image, flipped_orientation((asset.rotation, asset.mirror), clip.flips()), *adjust, transfer)
             }
             ClipContent::Text { .. } => {
                 let Some(text) = place.text else { return Ok(None) };
@@ -1006,7 +1007,7 @@ impl Renderer {
             reveal: None,
             transfer,
             mask: layer_mask(project, clip, &place.transform, k),
-            shape_mask: place.transform.mask,
+            shape_mask: place.transform.mask.map(|mask| mask.flipped(clip.flips())),
             matte,
             effects,
             color,
@@ -1685,6 +1686,8 @@ mod tests {
                     mono: Default::default(),
                     background: Default::default(),
                     eye_contact: false,
+                    flip_horizontal: false,
+                    flip_vertical: false,
                     log: Default::default(),
                     lut: Default::default(),
                     reverse: false,
@@ -1698,6 +1701,72 @@ mod tests {
         assert!(layer_bounds(&project, 1_000_000, &mut text).is_empty());
         assert_eq!(layer_bounds(&project, 800_000, &mut text).len(), 1);
         assert_eq!(layer_bounds(&project, 1_199_999, &mut text).len(), 1);
+    }
+
+    /// Drawn through the image's orientation, a flip shows at each point of the clip's box what the mirrored picture has
+    /// there, whatever the file's own turn and mirroring.
+    #[test]
+    fn a_flip_shows_the_mirrored_picture_whatever_the_file_turns() {
+        let near = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).abs() < 1e-6 && (a[1] - b[1]).abs() < 1e-6;
+        for file in [0, 90, 180, 270].into_iter().flat_map(|r| [(r, false), (r, true)]) {
+            for flips in [[false, false], [true, false], [false, true], [true, true]] {
+                let (rotation, mirror) = flipped_orientation(file, flips);
+                for [u, v] in [[0.1, 0.2], [0.7, 0.4], [0.0, 1.0], [0.5, 0.5]] {
+                    let pictured = [if flips[0] { 1.0 - u } else { u }, if flips[1] { 1.0 - v } else { v }];
+                    let (drawn, wanted) = (
+                        crate::gpu::texture_uv(u, v, rotation, mirror),
+                        crate::gpu::texture_uv(pictured[0], pictured[1], file.0, file.1),
+                    );
+                    assert!(near(drawn, wanted), "{file:?} flipped {flips:?} at ({u}, {v}): {drawn:?}, not {wanted:?}");
+                }
+            }
+        }
+    }
+
+    /// The crop stays on the same part of a flipped picture, so the box around what shows moves to the other side.
+    #[test]
+    fn the_box_of_a_flipped_cropped_clip_is_around_what_shows() {
+        let mut project = Project::new("flip");
+        let asset = Asset {
+            id: "a".into(),
+            name: String::new(),
+            path: String::new(),
+            kind: AssetKind::Image,
+            duration_us: 0,
+            width: 1080,
+            height: 1920,
+            fps: 0.0,
+            has_audio: false,
+            rotation: 0,
+            mirror: false,
+            credit: None,
+            part: None,
+        };
+        let crop = Crop { left: 0.25, top: 0.1, ..Crop::default() };
+        let mut content = crate::edit::media(&asset, Transform { crop: Some(crop), ..Transform::default() }, None);
+        project.assets.push(asset);
+        project.tracks[0].clips.push(Clip::new("c".into(), 0, 1_000_000, content.clone()));
+        let shown = |project: &Project| layer_bounds(project, 0, &mut TextRenderer::new())[0].1;
+        let near = |[a, b]: [[f32; 2]; 2], [c, d]: [[f32; 2]; 2]| {
+            [a[0] - c[0], a[1] - c[1], b[0] - d[0], b[1] - d[1]].iter().all(|e| e.abs() < 1e-3)
+        };
+        let [tl, _, br, _] = shown(&project);
+        assert!(near([tl, br], [[270.0, 192.0], [1080.0, 1920.0]]), "{tl:?} {br:?}");
+        if let ClipContent::Media { flip_horizontal, flip_vertical, .. } = &mut content {
+            (*flip_horizontal, *flip_vertical) = (true, true);
+        }
+        project.tracks[0].clips[0].content = content;
+        let [tl, _, br, _] = shown(&project);
+        assert!(near([tl, br], [[0.0, 0.0], [810.0, 1728.0]]), "{tl:?} {br:?}");
+        let mask = crate::model::Mask {
+            kind: crate::model::MaskKind::Linear,
+            x: 0.2,
+            rotation: 30.0,
+            ..crate::model::Mask::default()
+        };
+        let turned = mask.flipped([true, true]);
+        assert_eq!((turned.x, turned.y, turned.rotation), (-0.2, 0.0, 210.0));
+        assert_eq!((turned.flipped([true, true]).x, crop.flipped([true, false]).flipped([true, false])), (0.2, crop));
     }
 
     #[test]
@@ -1829,6 +1898,7 @@ mod tests {
             muted: false,
             hidden: false,
             keep_in_place: false,
+            locked: false,
             clips: vec![clip],
             translation: None,
         });

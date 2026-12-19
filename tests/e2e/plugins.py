@@ -468,7 +468,7 @@ def saved_open(r):
 
 
 def start_export(r, target):
-    """Started as Export… does after the save panel, which cannot be driven; resolves to whether the export started."""
+    """Started as the dialog's Export does, here with the dialog left open; resolves to whether the export started."""
     r.s.run("window.autorunExport = window.__nuzky.exportVideo(arguments[0], arguments[1], arguments[2], true, false)"
             ".then(String, String)", str(target), {'resolution': 720, 'fps': 30, 'quality': 'small'}, r.state()['epoch'])
 
@@ -649,7 +649,7 @@ def plugin_autorun(r):
     duration = ffprobe(target)[0] if target.exists() else 0
     r.check('the exported file has the length of the project', abs(duration - length / 1e6) < 0.1, (duration, length / 1e6))
     r.shot('autorun-export-done')
-    r.check('Done is there to click', r.s.run(CLICK_IN_DIALOG, 'Done'))
+    r.check('Cancel closes the dialog', r.s.run(CLICK_IN_DIALOG, 'Cancel'))
     toasts = wait(lambda: len(t := auto_toasts(r)) == 2 and t, 5) or auto_toasts(r)
     texts = {t['kind']: t['text'] for t in toasts}
     r.check('once the dialog closes, one toast says what the pass did and one why Add logo failed, without "the export goes on"',
@@ -673,7 +673,7 @@ def plugin_autorun(r):
         text = r.s.run(DIALOG_TEXT)
         r.check('the dialog says once that the plugins did not run', text.count("didn't run") == 1
                 and "Plugins didn't run: the AI is editing." in text, text)
-        r.check('Done is there to click', r.s.run(CLICK_IN_DIALOG, 'Done'))
+        r.check('Cancel closes the dialog', r.s.run(CLICK_IN_DIALOG, 'Cancel'))
         skipped = wait(lambda: [t['text'] for t in auto_toasts(r) if "didn't run" in t['text']], 5)
         r.check('one toast for the pass says the plugins did not run before export',
                 skipped == ["Plugins didn't run before export: the AI is editing."], auto_toasts(r))

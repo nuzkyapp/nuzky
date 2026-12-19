@@ -1,9 +1,12 @@
-import { useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { AlertTriangle, Check } from "lucide-react";
 import { api, errorText } from "../../lib/api";
 import { copyText } from "../../lib/clipboard";
 import { useEditor } from "../../lib/store";
 import type { AgentAccess, AgentConnection, AgentKind, AgentSetup } from "../../lib/types";
+import { CLAY } from "../../lib/agentCursor";
+import { AgentMark, KIND_AGENT } from "../ai/AgentMark";
+import { BrandIcon } from "../BrandIcons";
 import { AiLock, Button, Checkbox, Switch } from "../ui";
 
 const STATE_TEXT: Record<AgentConnection["state"], string> = {
@@ -13,10 +16,10 @@ const STATE_TEXT: Record<AgentConnection["state"], string> = {
   unreadable: "Its settings file could not be read",
 };
 
-const COPIES: { setup: AgentSetup; label: string; name: string }[] = [
-  { setup: "claude", label: "Claude Desktop", name: "Claude Desktop" },
-  { setup: "cursor", label: "Cursor", name: "Cursor" },
-  { setup: "opencode", label: "OpenCode", name: "OpenCode" },
+const COPIES: { setup: AgentSetup; label: string; name: string; mark?: ReactNode }[] = [
+  { setup: "claude", label: "Claude Desktop", name: "Claude Desktop", mark: <BrandIcon brand="claude" size={13} color={CLAY} /> },
+  { setup: "cursor", label: "Cursor", name: "Cursor", mark: <BrandIcon brand="cursor" size={13} /> },
+  { setup: "opencode", label: "OpenCode", name: "OpenCode", mark: <BrandIcon brand="opencode" size={13} /> },
   { setup: "other", label: "Other agent", name: "your agent" },
 ];
 
@@ -88,13 +91,13 @@ export function AgentsSection() {
   const first = rows?.find((r) => r.state !== "connected" && r.state !== "unreadable");
   return (
     <div ref={section} className="flex flex-col gap-3">
-      <div className="flex flex-col rounded-xl bg-white/[.055] shadow-[inset_0_0_0_1px_rgb(255_255_255/.06)]">
+      <div className="flex flex-col rounded-[10px] border border-white/[.05] bg-white/[.024] [&_.btn]:h-7 [&_.btn]:px-3 [&_.btn]:text-[12px] [&_.btn]:font-semibold [&_.btn:not(.btn-prominent)]:shadow-none">
         {access && (
           <AiLock>
             <div role="group" aria-label="Agent access" data-setting="agent-access" className="flex flex-col gap-2.5 px-3.5 py-3">
               <div className="flex items-center gap-3">
                 <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                  <span className="text-[13px] font-medium text-fg">Agent access</span>
+                  <span className="text-[13px] font-semibold text-fg">Agent access</span>
                   <span className={`text-[12px] ${access.on ? "text-fg" : "text-muted"}`}>
                     {access.on ? "Agents outside Nuzky can edit the open project" : "Off. Agents outside Nuzky can't edit"}
                   </span>
@@ -105,11 +108,12 @@ export function AgentsSection() {
             </div>
           </AiLock>
         )}
-        {rows === null && !error && <p className="border-t border-white/[.06] px-3.5 py-3 text-[12px] text-muted">Reading the agents' settings…</p>}
+        {rows === null && !error && <p className="border-t border-white/[.05] px-3.5 py-3 text-[12px] text-muted">Reading the agents' settings…</p>}
         {rows?.map((row) => (
-          <div key={row.agent} role="group" aria-label={row.name} className="flex min-h-[44px] items-center gap-3 border-t border-white/[.06] px-3.5 py-2.5">
+          <div key={row.agent} role="group" aria-label={row.name} className="flex min-h-[60px] items-center gap-3 border-t border-white/[.05] px-3.5 py-2.5">
+            <AgentMark agent={KIND_AGENT[row.agent]} size={20} />
             <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-              <span className="text-[13px] font-medium text-fg">{row.name}</span>
+              <span className="text-[13px] font-semibold text-fg">{row.name}</span>
               <span className={`flex min-w-0 items-center gap-1 text-[12px] ${row.state === "connected" && access?.on ? "text-fg" : "text-muted"}`} title={row.problem ?? row.path}>
                 {row.state === "connected" && access?.on && <Check size={13} className="shrink-0 text-ok" />}
                 {row.state === "unreadable" && <AlertTriangle size={13} className="shrink-0 text-warn" />}
@@ -139,6 +143,7 @@ export function AgentsSection() {
         <div className="flex flex-wrap gap-2">
           {COPIES.map((c) => (
             <Button key={c.setup} pill disabled={!setups} disabledReason="Reading this app's location…" onClick={() => setups && void copy(c.name, setups[c.setup])}>
+              {c.mark}
               {c.label}
             </Button>
           ))}

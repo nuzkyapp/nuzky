@@ -1,5 +1,5 @@
 """Settings: one window for Nuzky's own settings, opened from the gear, Ctrl+, and the home screen, on the pane shown
-last. Search finds a setting or a key and lights it up; Storage clears what Nuzky makes again and keeps what the open
+last. Its key leaves it for the palette, which finds a setting or a key and lights it up; Storage clears what Nuzky makes again and keeps what the open
 project uses, so an export goes on; Learn from my edits, Revoke on a plugin with full access and the plugins'
 automatic runs change what the backend does; Privacy leads to the setting it names."""
 import json, shutil, time
@@ -10,8 +10,10 @@ from e2e.home import TYPE, resize
 EXPORT_XML = ROOT / 'skills/nuzky-plugin/examples/export-xml'
 OPEN = "return !!document.querySelector('[role=dialog][data-settings]')"
 TITLE = "return document.querySelector('[data-settings] #settings-title')?.textContent ?? null"
-SEARCH = '[data-settings] input[type=search]'
-RESULTS = "return [...document.querySelectorAll('[data-settings] [data-results] button')].map((b) => b.innerText)"
+PALETTE = 'return window.__nuzky.store.getState().launcherOpen'
+RESULTS = "return [...document.querySelectorAll('#launcher-list [role=group][aria-label=Settings] [role=option]')].map((o) => o.textContent)"
+CHOOSE = """const o = [...document.querySelectorAll('#launcher-list [role=group][aria-label=Settings] [role=option]')]
+  .find((o) => o.textContent.startsWith(arguments[0])); if (!o) return false; o.click(); return true;"""
 LIT = "return !!document.querySelector(arguments[0])?.classList.contains('changed')"
 TAB = "document.querySelector(`#settings-tab-${arguments[0]}`).click()"
 FOCUSED_TAB = "return document.activeElement?.id ?? null"
@@ -36,7 +38,8 @@ def usage(r):
     return json.loads(r.s.call(USAGE)['value'])
 
 
-@flow('settings', "Settings: the gear, Ctrl+, and the home screen open it on the pane shown last; search finds settings and keys; "
+@flow('settings', "Settings: the gear, Ctrl+, and the home screen open it on the pane shown last; Ctrl+K leaves it for the palette, "
+      "which finds settings and keys; "
       "Storage clears caches without breaking the open project; learning, plugin access and automatic runs reach the backend",
       before=prepare)
 def settings(r):
@@ -58,28 +61,35 @@ def settings(r):
     press('Up')
     wait(lambda: r.s.run(TITLE) == 'General', 3)
     press('d')
-    r.check('typing there searches', wait(lambda: r.s.run("return document.querySelector(arguments[0])?.value", SEARCH) == 'd'
-                                         and r.s.run("return document.activeElement?.matches(arguments[0])", SEARCH), 3))
-    r.s.run(TYPE, SEARCH, '')
+    time.sleep(0.3)
+    r.check('a letter typed there changes nothing, as the palette searches settings',
+            r.s.run(TITLE) == 'General' and not r.s.run("return !!document.querySelector('[data-settings] input')"))
     time.sleep(0.5)
     r.shot('general')
 
-    # Search finds an action by name with its key, and Enter shows it lit up in Keyboard.
-    r.s.run(TYPE, SEARCH, 'split')
+    # Ctrl+K leaves Settings for the palette, which finds an action's key with its pane; choosing it shows it lit up in Keyboard.
+    r.key('k', ctrlKey=True)
+    r.check('Ctrl+K in Settings closes it and opens the palette', wait(lambda: not r.s.run(OPEN) and r.s.run(PALETTE), 3))
+    r.s.run(TYPE, '[role=combobox]', 'split shortcut')
     results = wait(lambda: r.s.run(RESULTS), 3) or []
-    r.check('typing "split" lists the Split action with its key and its pane',
-            any(x.split('\n') == ['Split at the playhead', 'S', 'Keyboard'] for x in results), results)
+    r.check('typing "split shortcut" lists the Split key under Settings with its pane and its key',
+            any(x.startswith('Split at the playheadSettings · KeyboardS') for x in results), results)
     time.sleep(0.3)
     r.shot('search')
-    press('Return')
-    r.check('Enter shows Keyboard with Split lit up', wait(lambda: r.s.run(TITLE) == 'Keyboard' and r.s.run(LIT, '[data-action=split]'), 3),
+    r.s.run(CHOOSE, 'Split at the playhead')
+    r.check('choosing it shows Keyboard with Split lit up', wait(lambda: r.s.run(TITLE) == 'Keyboard' and r.s.run(LIT, '[data-action=split]'), 3),
             (r.s.run(TITLE), r.s.run(LIT, '[data-action=split]')))
-    r.s.run(TYPE, SEARCH, 'disk')
+    r.key('k', ctrlKey=True)
+    wait(lambda: r.s.run(PALETTE), 3)
+    r.s.run(TYPE, '[role=combobox]', 'disk')
     r.check('"disk" finds Storage by another word for it', any(x.startswith('Storage') for x in (wait(lambda: r.s.run(RESULTS), 3) or [])), r.s.run(RESULTS))
-    r.s.run(TYPE, SEARCH, 'dark mode')
-    none = wait(lambda: 'No settings match' in r.s.run(TEXT, '[data-settings] [data-results]') and r.s.run(TEXT, '[data-settings] [data-results]'), 3)
-    r.check('with nothing found it says so and what to try', none and 'Try a word' in none, none)
-    r.s.run(TYPE, SEARCH, '')
+    r.s.run(TYPE, '[role=combobox]', 'dark mode')
+    time.sleep(0.5)
+    r.check('"dark mode" finds no setting', r.s.run(RESULTS) == [], r.s.run(RESULTS))
+    press('Escape')
+    wait(lambda: not r.s.run(PALETTE), 3)
+    r.key(',', ctrlKey=True)
+    wait(lambda: r.s.run(TITLE) == 'Keyboard', 5)
 
     # Storage: Clear deletes what the open project no longer uses and keeps the rest.
     r.s.run(TAB, 'storage')
@@ -162,7 +172,7 @@ def settings(r):
 
     r.s.run("window.__nuzky.store.setState({view: 'home'})")
     time.sleep(1)
-    r.s.run("[...document.querySelectorAll('nav[aria-label=Collections] button')].find((b) => b.textContent.trim() === 'Settings')?.click()")
+    r.s.run("[...document.querySelectorAll('nav[aria-label=Collections] button')].find((b) => b.textContent.startsWith('Settings'))?.click()")
     r.check("the home screen's Settings row opens the same window", wait(lambda: r.s.run(TITLE) == 'Storage', 5), r.s.run(TITLE))
     r.s.run(TAB, 'general')
     time.sleep(0.5)

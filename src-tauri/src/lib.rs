@@ -17,6 +17,7 @@ mod crash;
 mod diagnostics;
 mod editors;
 mod engine;
+mod export_destination;
 #[cfg(target_os = "macos")]
 mod file_dialogs;
 mod glossary;
@@ -1653,6 +1654,8 @@ pub fn run() {
             editors::timeline_export_plan,
             editors::export_timeline,
             export_hdr_unavailable,
+            export_destination::export_destination,
+            export_destination::open_export,
             recap::recap_info,
             recap::start_recap,
             filmstrip,
@@ -1691,7 +1694,7 @@ pub fn run() {
             transcripts::set_cut_level,
             clicks::recorded_clicks,
             clicks::zoom_on_clicks,
-            zooms::suggest_zooms,
+            zooms::start_zoom_suggestions,
             zooms::apply_zooms,
             beats::find_beats,
             beats::beat_plans,

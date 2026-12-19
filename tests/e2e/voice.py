@@ -56,8 +56,9 @@ def voice(r):
     if not wait(lambda: r.s.run(f'return !!{tab}'), 10):
         raise RuntimeError('the inspector shows no tabs for the clip')
     r.s.run(f'{tab}.focus()')
-    r.key('End')
-    r.check('End in the tab bar opens the Audio tab', wait(lambda: r.s.run(f'return {tab}?.textContent') == 'Audio', 5),
+    r.key('Home')
+    r.key('ArrowRight')
+    r.check('Home and → in the tab bar open the Audio tab, next to Video', wait(lambda: r.s.run(f'return {tab}?.textContent') == 'Audio', 5),
             r.s.run(f'return {tab}?.textContent'))
     r.s.run("[...document.querySelectorAll('aside[aria-label=Inspector] button')].find((b) => b.textContent.includes('Detach audio')).focus()")
     press('Tab')

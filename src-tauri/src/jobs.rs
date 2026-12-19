@@ -35,7 +35,7 @@ pub struct JobEvent {
     #[cfg_attr(
         test,
         ts(
-            type = r#""audio" | "proxy" | "matte" | "eyes" | "export" | "captions" | "transcript" | "style" | "vision-models" | "scene-model" | "cover" | "reframe" | "follow" | "faces" | "reels" | "speech-model" | "agent" | "beats""#
+            type = r#""audio" | "proxy" | "matte" | "eyes" | "export" | "captions" | "transcript" | "style" | "vision-models" | "scene-model" | "cover" | "reframe" | "follow" | "faces" | "reels" | "speech-model" | "agent" | "beats" | "zooms""#
         )
     )]
     pub kind: &'static str,
@@ -111,6 +111,7 @@ impl Reporter {
         let error = (self.event.status == "failed").then(|| self.event.message.clone()).flatten();
         let seconds = self.started.elapsed().as_secs_f64();
         crate::telemetry::job(&self.app, self.event.kind, self.event.status, seconds, error);
+        crate::export_destination::remember(&self.event);
         self.app.emit("job", &self.event).ok();
     }
 }
@@ -138,7 +139,7 @@ fn busy(jobs: &HashMap<String, Arc<AtomicBool>>, id: &str) -> bool {
             "export" => running == "export",
             "captions" | "transcript" | "style" => matches!(running, "captions" | "transcript" | "style") && !stopping,
             "vision-models" | "scene-model" | "cover-pick" | "cover-mask" | "cover-export" | "reframe" | "follow"
-            | "faces" | "reels" => running == kind && !stopping,
+            | "faces" | "reels" | "zooms" => running == kind && !stopping,
             // Each one decodes a whole video; the next file waits, so the preview keeps some of the machine.
             "proxy" => running == "proxy",
             "matte" => running == "matte",
@@ -154,9 +155,10 @@ pub(crate) fn unregister(app: &AppHandle, id: &str) {
 }
 
 /// Work on the open project whose result only that project can take: recognition (files recognised by then keep their
-/// transcript), Reframe, following, the face check, picking the cover and finding its person, and making reels.
-const PROJECT_WORK: [&str; 8] =
-    ["captions", "transcript", "reframe", "follow", "faces", "reels", "cover-pick", "cover-mask"];
+/// transcript), Reframe, following, the face check, picking the cover and finding its person, making reels and finding
+/// moments to zoom on.
+const PROJECT_WORK: [&str; 9] =
+    ["captions", "transcript", "reframe", "follow", "faces", "reels", "cover-pick", "cover-mask", "zooms"];
 
 /// Opening `next` stops the project work of the one open before, so `next` shows none of it, and preparing the sound or
 /// finding the beat of files `next` does not have; `prepare_media` stops what else no clip of `next` needs. Exports,
@@ -1084,12 +1086,13 @@ pub struct VisionModels {
     pub unavailable: Option<String>,
 }
 
-/// The models of a set: "background" for a clip's background, "eyes" for its eye contact, otherwise every model,
-/// which covers need.
+/// The models of a set: "background" for a clip's background, "eyes" for its eye contact, "reframe" for following the
+/// face, otherwise every model, which covers need.
 fn vision_set(set: Option<&str>) -> &'static [nuzky_vision::models::Model] {
     match set {
         Some("background") => nuzky_vision::models::BACKGROUND,
         Some("eyes") => nuzky_vision::models::EYES,
+        Some("reframe") => nuzky_vision::models::REFRAME,
         _ => nuzky_vision::models::ALL,
     }
 }
@@ -1119,6 +1122,7 @@ pub fn start_vision_models(app: AppHandle, repair: Option<bool>, set: Option<Str
         let (label, phase) = match set.as_deref() {
             Some("background") => ("Person model", "Downloading the person model"),
             Some("eyes") => ("Face models", "Downloading the face models"),
+            Some("reframe") => ("Face model", "Downloading the face model"),
             _ => ("Cover models", "Downloading cover models"),
         };
         let mut rep = Reporter::new(&worker_app, &job_id, "vision-models", label.into());

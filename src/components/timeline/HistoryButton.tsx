@@ -18,7 +18,7 @@ const PEEK_DELAY_MS = 300;
  * changes until the click. After a click the timeline shows the result; the next step shows once the pointer
  * or focus comes back.
  */
-export function HistoryButton({ redo, locked, lines, onPeek }: { redo: boolean; locked: boolean; lines: string[] | null; onPeek: (peek: Peek | null) => void }) {
+export function HistoryButton({ redo, locked, lines, onPeek, className }: { redo: boolean; locked: boolean; lines: string[] | null; onPeek: (peek: Peek | null) => void; className?: string }) {
   const can = useEditor((s) => !!(redo ? s.snap?.canRedo : s.snap?.canUndo));
   const revision = useEditor((s) => s.snap?.revision);
   const [pointer, setPointer] = useState(false);
@@ -74,6 +74,7 @@ export function HistoryButton({ redo, locked, lines, onPeek }: { redo: boolean; 
       <IconButton
         ref={ref}
         round
+        className={className}
         label={locked ? `${name} is available when the AI is done` : !can ? `Nothing to ${name.toLowerCase()}` : withKey(name, redo ? "redo" : "undo")}
         disabled={locked || !can}
         onClick={() => {

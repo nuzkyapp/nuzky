@@ -228,6 +228,7 @@ fn moment(plain: &Project, effect: &str, params: &[(&str, EffectValue)]) -> Proj
         muted: false,
         hidden: false,
         keep_in_place: false,
+        locked: false,
         clips: vec![layer],
         translation: None,
     });

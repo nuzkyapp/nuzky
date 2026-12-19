@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 /// The newest project format this Nuzky reads and writes. A project's file says the oldest format that holds it
 /// (`Project::format`), so Nuzky 0.1.15, which reads format 1 only, still opens every project that needs nothing newer.
-pub const PROJECT_VERSION: u32 = 4;
+pub const PROJECT_VERSION: u32 = 5;
 pub const SAMPLE_RATE: u32 = 48_000;
 pub const CHANNELS: usize = 2;
 
@@ -589,6 +589,8 @@ pub struct Track {
     /// made for audio files, off for everything else, including sound detached from a video.
     #[serde(default)]
     pub keep_in_place: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub locked: bool,
     pub clips: Vec<Clip>,
     /// A captions track holding the speech captions translated into this language, an ISO 639-1 code such as
     /// "en". Its captions have no spoken words, so nothing made from the transcript writes into it. `None` on the
@@ -868,6 +870,26 @@ impl Clip {
     pub fn is_freeze(&self) -> bool {
         matches!(self.content, ClipContent::Media { speed, .. } if speed == 0.0)
     }
+
+    /// Whether the picture is mirrored left to right and top to bottom; only video and image clips can be.
+    pub fn flips(&self) -> Flips {
+        match self.content {
+            ClipContent::Media { flip_horizontal, flip_vertical, .. } => [flip_horizontal, flip_vertical],
+            ClipContent::Text { .. }
+            | ClipContent::Adjustment { .. }
+            | ClipContent::Shape { .. }
+            | ClipContent::Graphic { .. } => [false; 2],
+        }
+    }
+}
+
+/// A clip's picture mirrored left to right, then top to bottom, inside its box (`Clip::flips`).
+pub type Flips = [bool; 2];
+
+/// The clockwise quarter turns and mirroring an image is drawn with in its box (`gpu::texture_uv`) once its picture is
+/// also flipped: a left-right mirror is one more mirror, a top-bottom one a mirror and a half turn.
+pub fn flipped_orientation((rotation, mirror): (u32, bool), [horizontal, vertical]: Flips) -> (u32, bool) {
+    (if vertical { (rotation + 180) % 360 } else { rotation }, mirror ^ horizontal ^ vertical)
 }
 
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -953,6 +975,13 @@ pub enum ClipContent {
         /// the adjustments.
         #[serde(default, skip_serializing_if = "Lut::is_none")]
         lut: Lut,
+        /// Mirrors the picture left to right (video and image clips), inside the clip's box before its rotation; the
+        /// crop and the mask stay on the same part of the picture. Keyframes leave it as it is.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        flip_horizontal: bool,
+        /// Mirrors the picture top to bottom (video and image clips), as `flip_horizontal` does left to right.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        flip_vertical: bool,
     },
     #[serde(rename_all = "camelCase")]
     Text {
@@ -1383,6 +1412,42 @@ impl Crop {
         let c = crop.unwrap_or_default();
         [c.left, c.top, 1.0 - c.right, 1.0 - c.bottom]
     }
+
+    /// The part left visible of a picture flipped by `flips`, in its box: the crop stays on the same part of the
+    /// picture, so a left-right flip moves the cut left edge to the right.
+    pub fn shown(crop: Option<Crop>, flips: Flips) -> [f32; 4] {
+        Crop::visible(crop.map(|c| c.flipped(flips)))
+    }
+
+    /// The same crop on the picture mirrored by `flips`; flipping twice gives it back.
+    pub fn flipped(self, [horizontal, vertical]: Flips) -> Crop {
+        let (left, right) = if horizontal { (self.right, self.left) } else { (self.left, self.right) };
+        let (top, bottom) = if vertical { (self.bottom, self.top) } else { (self.top, self.bottom) };
+        Crop { left, top, right, bottom }
+    }
+}
+
+impl Mask {
+    /// The same mask on the picture mirrored by `flips`: it stays on the same part of the picture and turns the other
+    /// way. A linear mask keeps the side it shows, so a top-bottom flip also turns it half round. Flipped twice, it shows
+    /// as before.
+    pub fn flipped(self, [horizontal, vertical]: Flips) -> Mask {
+        let linear = self.kind == MaskKind::Linear;
+        let rotation = match (horizontal, vertical) {
+            (false, false) => self.rotation,
+            (true, false) => -self.rotation,
+            (false, true) if linear => 180.0 - self.rotation,
+            (false, true) => -self.rotation,
+            (true, true) if linear => self.rotation + 180.0,
+            (true, true) => self.rotation,
+        };
+        Mask {
+            x: if horizontal { -self.x } else { self.x },
+            y: if vertical { -self.y } else { self.y },
+            rotation,
+            ..self
+        }
+    }
 }
 
 /// The edge of a video or image layer.
@@ -1795,6 +1860,7 @@ impl Project {
                 muted: false,
                 hidden: false,
                 keep_in_place: false,
+                locked: false,
                 clips: Vec::new(),
                 translation: None,
             }],
@@ -1810,10 +1876,12 @@ impl Project {
         }
     }
 
-    /// The oldest format that holds the project: 4 while it keeps transcript cuts, else 3 while a clip is a layer
-    /// copy, else 2 once its tracks are unlinked, else 1.
+    /// The oldest format that holds the project: 5 while a track is locked or a clip's picture is flipped, else 4 while
+    /// it keeps transcript cuts, else 3 while a clip is a layer copy, else 2 once its tracks are unlinked, else 1.
     pub fn format(&self) -> u32 {
-        if !self.speech_cuts.is_empty() {
+        if self.tracks.iter().any(|t| t.locked || t.clips.iter().any(|c| c.flips() != [false; 2])) {
+            5
+        } else if !self.speech_cuts.is_empty() {
             4
         } else if self.tracks.iter().any(|t| t.clips.iter().any(|c| c.layer)) {
             3

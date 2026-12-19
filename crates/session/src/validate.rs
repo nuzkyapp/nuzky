@@ -515,6 +515,8 @@ fn validate_clip(project: &Project, clip: &Clip, kind: TrackKind) -> Result<()> 
             eye_contact,
             log,
             lut,
+            flip_horizontal,
+            flip_vertical,
         } => {
             let asset =
                 project.asset(asset_id).ok_or_else(|| anyhow::anyhow!("INVALID_PROJECT: missing asset {asset_id}"))?;
@@ -598,6 +600,11 @@ fn validate_clip(project: &Project, clip: &Clip, kind: TrackKind) -> Result<()> 
             ensure!(
                 picture || (log.is_none() && lut.is_none()),
                 "INVALID_PROJECT: clip {} converts the colour of media without a picture",
+                clip.id
+            );
+            ensure!(
+                picture || !(*flip_horizontal || *flip_vertical),
+                "INVALID_PROJECT: clip {} flips media without a picture",
                 clip.id
             );
             lut_of(clip, lut)?;

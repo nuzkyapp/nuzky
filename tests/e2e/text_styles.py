@@ -28,8 +28,9 @@ def library_tile(name):
 
 
 def inspector_tile(name):
-    """A style tile in the inspector by the name drawn in it; the app's tooltip takes a hovered button's title."""
-    return f"[...document.querySelectorAll('{SECTION} button[aria-pressed]')].find((b) => b.textContent.trim() === '{name}')"
+    """A style tile in the inspector by its name, drawn in it or, on a title's "Aa" tiles, its label; the app's tooltip takes a
+    hovered button's title."""
+    return f"[...document.querySelectorAll('{SECTION} button[aria-pressed]')].find((b) => (b.getAttribute('aria-label') ?? b.textContent.trim()) === '{name}')"
 
 
 def red(px):
