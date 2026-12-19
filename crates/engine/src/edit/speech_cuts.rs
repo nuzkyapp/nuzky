@@ -281,11 +281,12 @@ impl Project {
             }
         }
         // The tracks it cut open again, and so do tracks made since that follow the picture, such as captions made
-        // after the cut; what it left in place stays, and so does a track locked since.
+        // after the cut; what it left in place stays, and so does a track locked since that it took nothing from.
         for ti in 0..self.tracks.len() {
             let track = &self.tracks[ti];
             let cut_it = cut.tracks.iter().any(|t| t.track.id == track.id);
-            if cut_it || (!cut.kept.contains(&track.id) && !stays_in_place(track) && !track.locked) {
+            let took = cut.tracks.iter().any(|t| t.track.id == track.id && !t.track.clips.is_empty());
+            if took || (!track.locked && (cut_it || (!cut.kept.contains(&track.id) && !stays_in_place(track)))) {
                 self.open_track(ti, at, length);
             }
         }
