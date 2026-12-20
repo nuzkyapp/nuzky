@@ -19,6 +19,8 @@ BUTTON = """return [...document.querySelectorAll('button')].map((b) => b.textCon
     .find((t) => /^(Speed up|Remove) (\\d+ pauses?|pauses)/.test(t)) ?? null;"""
 MAIN = """return window.__nuzky.store.getState().snap.project.tracks[0].clips
     .map((c) => ({start: c.startUs, end: c.startUs + c.durationUs, speed: c.content.speed, keepPitch: !!c.content.keepPitch}));"""
+OPEN = """const d = document.querySelector('[role=dialog][aria-label="How tight cuts are"]'); if (d) return true;
+const b = document.querySelector('[data-cut-settings]'); if (!b) return false; b.click(); return true;"""
 TOASTS = "return window.__nuzky.store.getState().toasts.map((t) => t.text)"
 RATE = 48000
 
@@ -84,6 +86,7 @@ def pause_speed(r):
     pauses = len(r.s.run(CHIPS))
     r.shot('before')
 
+    r.s.run(OPEN)
     click(r, "document.querySelector('[role=group][aria-label=Pauses] [data-seg=\"4\"]')")
     r.check('4x makes the button speed the pauses up', wait(lambda: (r.s.run(BUTTON) or '').startswith(f'Speed up {pauses} pauses 4x'), 10),
             r.s.run(BUTTON))

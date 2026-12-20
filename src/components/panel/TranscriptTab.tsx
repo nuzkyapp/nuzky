@@ -1,5 +1,5 @@
-import { useMemo, useState } from "react";
-import { AlertCircle, AlertTriangle, Check, ChevronDown, Clock, Copy, Download, FileText, GalleryVerticalEnd, Gauge, RefreshCw, RotateCcw, ScrollText, Scissors } from "lucide-react";
+import { useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { AlertCircle, AlertTriangle, Check, ChevronDown, Clock, Copy, Download, FileText, GalleryVerticalEnd, Gauge, RefreshCw, RotateCcw, ScrollText, Scissors, SlidersHorizontal } from "lucide-react";
 import {
   CUT_KINDS,
   CUT_LEVEL_NAMES,
@@ -170,6 +170,78 @@ function CutLevelSlider({ view }: { view: TranscriptView }) {
         className="min-w-0 flex-1"
       />
       <span className="text-[12px] text-muted">Aggressive</span>
+    </div>
+  );
+}
+
+/**
+ * How tight the cuts are and what happens to pauses, in a popover beside the prominent cut, so the text keeps the
+ * panel's height. A line under the cut names the step and the pauses and opens it too.
+ */
+function CutSettings({ view, children, pauseButton }: { view: TranscriptView; children: ReactNode; pauseButton: ReactNode }) {
+  const level = useSpeech((s) => s.cutLevel) ?? view.level;
+  const speed = useSpeech((s) => s.pauseSpeed);
+  const [open, setOpen] = useState<{ keyboard: boolean } | null>(null);
+  const box = useRef<HTMLDivElement>(null);
+  const closeToTrigger = () => {
+    setOpen(null);
+    box.current?.querySelector<HTMLElement>("[data-cut-settings]")?.focus();
+  };
+  useEffect(() => {
+    if (!open) return;
+    if (open.keyboard) box.current?.querySelector<HTMLElement>("[role=dialog] input")?.focus();
+    const outside = (e: Event) => !box.current?.contains(e.target as Node) && setOpen(null);
+    const key = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.stopPropagation();
+      closeToTrigger();
+    };
+    window.addEventListener("pointerdown", outside);
+    window.addEventListener("focusin", outside);
+    window.addEventListener("keydown", key, true);
+    return () => {
+      window.removeEventListener("pointerdown", outside);
+      window.removeEventListener("focusin", outside);
+      window.removeEventListener("keydown", key, true);
+    };
+  }, [open]);
+  const toggle = (e: MouseEvent) => setOpen(open ? null : { keyboard: e.detail === 0 });
+  const summary = `${CUT_LEVEL_NAMES[level - 1]} · pauses over ${formatDuration(view.tightness.pauseUs)}, ${speed ? `${speed}x` : "cut"}`;
+  return (
+    <div className="relative flex flex-col gap-1" ref={box}>
+      <div className="flex items-stretch gap-2">
+        <div className="flex min-w-0 flex-1 flex-col">{children}</div>
+        <Button
+          className={`h-auto min-h-8 w-9 shrink-0 px-0 ${open ? "bg-white/[.13]" : ""}`}
+          data-cut-settings
+          aria-label="How tight cuts are"
+          aria-haspopup="dialog"
+          aria-expanded={!!open}
+          title="How tight cuts are and what happens to pauses"
+          onClick={toggle}
+        >
+          <SlidersHorizontal size={15} />
+        </Button>
+      </div>
+      <button type="button" className="tabular self-start text-[12px] text-muted hover:text-fg" data-cut-summary aria-haspopup="dialog" onClick={toggle}>
+        {summary}
+      </button>
+      {open && (
+        <div
+          data-exit
+          role="dialog"
+          aria-label="How tight cuts are"
+          onKeyDown={(e) => e.stopPropagation()}
+          className="overlay overlay-solid menu-in absolute inset-x-0 top-full z-50 mt-1 flex origin-top flex-col gap-3 rounded-xl p-3"
+        >
+          <CutLevelSlider view={view} />
+          <div className="flex flex-wrap items-center justify-end gap-x-2 gap-y-2">
+            <span className="tabular mr-auto whitespace-nowrap text-[12px] text-muted">Pauses over {formatDuration(view.tightness.pauseUs)}</span>
+            <PauseSpeed />
+            {pauseButton}
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -383,48 +455,49 @@ export function TranscriptTab() {
           </div>
         )}
         {running && <SpeechJobCard job={running} />}
-        <CutLevelSlider view={view} />
-        <div className="flex flex-wrap items-center justify-end gap-x-2 gap-y-2">
-          <span className="tabular mr-auto whitespace-nowrap text-[12px] text-muted">Pauses over {formatDuration(view.tightness.pauseUs)}</span>
-          <PauseSpeed />
-          <Button
-            className="h-7 px-2 text-[12px]"
-            disabled={pauses.length === 0 || !!tightBlocker}
-            disabledReason={tightBlocker ?? `No pauses longer than ${formatDuration(view.tightness.pauseUs)}`}
-            title={
-              speed
-                ? `Play every pause over ${formatDuration(view.tightness.pauseUs)} ${speed}x faster, keeping its pitch, so the picture never jumps`
-                : `Shorten every pause to ${formatDuration(view.tightness.pauseUs)}`
-            }
-            onClick={removeAll}
-          >
-            {speed ? <Gauge size={14} /> : <Scissors size={14} />}{" "}
-            {pauses.length > 0 ? `${pauseText} · ${formatDuration(speed ? pauseUs - pauseUs / speed : pauseUs)}` : speed ? "Speed up pauses" : "Remove pauses"}
-          </Button>
-        </div>
-        {/* With nothing left to remove, a line says so in place of a full-width button that could do nothing. */}
-        {!rough && !retakesBlocker ? (
-          <p role="status" className="flex h-8 items-center gap-1.5 text-[12px] text-muted">
-            <Check size={14} className="shrink-0 text-ok" /> Nothing left to cut
-          </p>
-        ) : (
-          <Button
-            variant="primary"
-            className="h-auto min-h-8 flex-wrap gap-y-0 py-1.5"
-            data-remove-retakes
-            disabled={!rough || !!retakesBlocker}
-            disabledReason={retakesBlocker ?? `No retakes, filler words, hesitations or pauses over ${formatDuration(view.tightness.pauseUs)}`}
-            title={retakes ?? `Cut earlier attempts of repeated sentences, filler words and hesitations, and ${speed ? `speed up pauses ${speed}x` : "cut pauses"}`}
-            onClick={removeAllRetakes}
-          >
-            <span className="inline-flex items-center gap-1.5">
-              <Scissors size={15} /> {speed ? "Remove retakes, speed up pauses" : "Remove retakes and pauses"}
-            </span>{" "}
-            {rough && !retakesBlocker && (
-              <span className="tabular font-normal opacity-80">{[count(rough.roughCuts, "cut"), count(rough.roughPauses, "pause"), formatDuration(rough.roughCutUs)].filter(Boolean).join(" · ")}</span>
-            )}
-          </Button>
-        )}
+        <CutSettings
+          view={view}
+          pauseButton={
+            <Button
+              className="h-7 px-2 text-[12px]"
+              disabled={pauses.length === 0 || !!tightBlocker}
+              disabledReason={tightBlocker ?? `No pauses longer than ${formatDuration(view.tightness.pauseUs)}`}
+              title={
+                speed
+                  ? `Play every pause over ${formatDuration(view.tightness.pauseUs)} ${speed}x faster, keeping its pitch, so the picture never jumps`
+                  : `Shorten every pause to ${formatDuration(view.tightness.pauseUs)}`
+              }
+              onClick={removeAll}
+            >
+              {speed ? <Gauge size={14} /> : <Scissors size={14} />}{" "}
+              {pauses.length > 0 ? `${pauseText} · ${formatDuration(speed ? pauseUs - pauseUs / speed : pauseUs)}` : speed ? "Speed up pauses" : "Remove pauses"}
+            </Button>
+          }
+        >
+          {/* With nothing left to remove, a line says so in place of a full-width button that could do nothing. */}
+          {!rough && !retakesBlocker ? (
+            <p role="status" className="flex h-8 items-center gap-1.5 text-[12px] text-muted">
+              <Check size={14} className="shrink-0 text-ok" /> Nothing left to cut
+            </p>
+          ) : (
+            <Button
+              variant="primary"
+              className="h-auto min-h-8 flex-wrap gap-y-0 py-1.5"
+              data-remove-retakes
+              disabled={!rough || !!retakesBlocker}
+              disabledReason={retakesBlocker ?? `No retakes, filler words, hesitations or pauses over ${formatDuration(view.tightness.pauseUs)}`}
+              title={retakes ?? `Cut earlier attempts of repeated sentences, filler words and hesitations, and ${speed ? `speed up pauses ${speed}x` : "cut pauses"}`}
+              onClick={removeAllRetakes}
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <Scissors size={15} /> {speed ? "Remove retakes, speed up pauses" : "Remove retakes and pauses"}
+              </span>{" "}
+              {rough && !retakesBlocker && (
+                <span className="tabular font-normal opacity-80">{[count(rough.roughCuts, "cut"), count(rough.roughPauses, "pause"), formatDuration(rough.roughCutUs)].filter(Boolean).join(" · ")}</span>
+              )}
+            </Button>
+          )}
+        </CutSettings>
         <CutsRow cuts={view.cuts} />
         <KeepTracks project={project} />
         {!running && <JobError job={last} />}
