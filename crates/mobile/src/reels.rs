@@ -1,13 +1,11 @@
 //! Reels from a long video: the moments the user picked become their own projects beside it, as the desktop's
-//! Make reels makes them (`src-tauri/src/reels.rs`).
+//! Make reels makes them (`nuzky_core::reels`).
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use anyhow::{Context, Result, ensure};
-use nuzky_mcp::reels::{self, Finish, Framing};
-use nuzky_mcp::transcript;
-use nuzky_session::Expect;
+use nuzky_mcp::reels::{Finish, Framing};
 use nuzky_session::host::Host;
 use serde_json::{Value, json};
 
@@ -23,32 +21,24 @@ pub fn make(host: &Arc<Host>, ids: Vec<String>, finish: Finish) -> Result<Value>
     let source = Arc::downgrade(host);
     jobs::spawn("reels", move |cancel, report| {
         let host = source.upgrade().context(SWITCHED)?;
-        let derived = transcript::derive(&view.project, &host.transcripts)?;
         let count = ids.len();
-        let (made, edits) = reels::make(
-            &host.session.path(),
-            &view.project,
-            &derived,
+        let made = nuzky_core::reels::make(
+            &host,
+            &view,
             &ids,
-            Framing::Crop,
-            finish,
-            (&host.transcripts, host.cache_dir.as_path()),
+            (Framing::Crop, finish),
             &mut |i| {
                 jobs::check(cancel)?;
                 report(i as f32 / count as f32, &format!("Making reel {} of {count}", i + 1));
                 Ok(())
             },
             &|| cancel.load(Ordering::Relaxed),
+            |edits, expect| {
+                jobs::check(cancel)?;
+                ensure!(crate::is_open(&host), SWITCHED);
+                host.session.edit(edits, None, expect).map(|_| ())
+            },
         )?;
-        let applied = jobs::check(cancel).and_then(|_| {
-            ensure!(crate::is_open(&host), SWITCHED);
-            let expect = Expect { revision: Some(view.stamp.revision), speech_layout_key: None };
-            host.session.edit(edits, None, expect).map(|_| ())
-        });
-        if let Err(error) = applied {
-            reels::forget(&made, &host.session.state()?.project);
-            return Err(error);
-        }
         Ok(json!({ "reels": made }))
     })
 }

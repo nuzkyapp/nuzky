@@ -13,6 +13,7 @@ nuzky-analysis.workspace = true
 nuzky-mcp.workspace = true
 nuzky-vision.workspace = true
 anyhow.workspace = true
+base64 = "0.23"
 serde.workspace = true
 serde_json.workspace = true
 log.workspace = true
@@ -27,3 +28,7 @@ windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem"] }
 ts = ["dep:ts-rs", "nuzky-engine/ts", "nuzky-session/ts", "nuzky-mcp/ts"]
 # The projects with transcripts the tests of this crate use, for the tests of the apps.
 fixtures = []
+
+[dev-dependencies]
+dunce = "1.0.5"
+sha2 = "0.11.0"

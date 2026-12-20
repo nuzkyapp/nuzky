@@ -3,20 +3,17 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use nuzky_analysis::style as learning;
 use nuzky_engine::model::ProjectTemplate;
 use nuzky_interchange::capcut;
 use nuzky_mcp::style::{
-    Evidence, Store, StyleAction, StyleSettings, StyleView, TemplatePreview, TemplateView, TimelinePlan, moment, plan,
+    Store, StyleAction, StyleSettings, StyleView, TemplatePreview, TemplateView, TimelinePlan, plan,
 };
-use nuzky_session::host::Host;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::{AppState, CmdResult, err, jobs};
 
-/// After the user's last edit of an AI's cut, learning waits this long for the next one.
-pub const LEARN_AFTER: Duration = Duration::from_secs(10);
+pub use nuzky_core::style::{LEARN_AFTER, learn_edits};
 
 #[tauri::command]
 pub async fn style_view() -> CmdResult<StyleView> {
@@ -121,25 +118,10 @@ pub fn start_timeline_learning(app: AppHandle, paths: Vec<String>) -> CmdResult<
 pub async fn style_use_learned(app: AppHandle, job_id: String) -> CmdResult<StyleView> {
     let kept = app.state::<AppState>().timeline_lessons.lock().unwrap().clone();
     let (_, evidence, seen) = kept.filter(|(id, ..)| *id == job_id).ok_or("NOT_LEARNED: learn again first")?;
-    tauri::async_runtime::spawn_blocking(move || {
-        let sources: Vec<learning::Source> = evidence.iter().map(Evidence::source).collect();
-        // One key per recording of a timeline file: "timeline:<file>:<recording>".
-        let projects: std::collections::BTreeSet<&str> =
-            evidence.iter().map(|e| e.key.rsplit_once(':').map_or(e.key.as_str(), |(file, _)| file)).collect();
-        let label = match projects.len() {
-            1 => "Learned from 1 project".to_owned(),
-            n => format!("Learned from {n} projects"),
-        };
-        let store = Store::default();
-        store.replace(&learning::learned(&sources), &label, Some(seen))?;
-        for evidence in &evidence {
-            store.keep_evidence(evidence.clone())?;
-        }
-        store.view()
-    })
-    .await
-    .map_err(err)?
-    .map_err(err)
+    tauri::async_runtime::spawn_blocking(move || nuzky_core::style::use_learned(&evidence, seen))
+        .await
+        .map_err(err)?
+        .map_err(err)
 }
 
 /// Measures a finished video, a file on this computer or a YouTube link, as a template, as a job.
@@ -234,11 +216,4 @@ pub fn watch(app: AppHandle) {
     if let Err(error) = spawned {
         log::error!("Changes of the style made elsewhere will show only when the page opens again: {error}");
     }
-}
-
-/// Learns from the project as it is now, after the user edited an AI's cut: what it needs is taken
-/// at once, and the rest runs on its own thread, so closing or switching the project never waits.
-pub fn learn_edits(host: &Host) {
-    let taken = host.session.state().and_then(|s| moment(&host.session, s.project, s.open_run.is_some(), true));
-    nuzky_core::export::learn(taken, host.transcripts.clone());
 }

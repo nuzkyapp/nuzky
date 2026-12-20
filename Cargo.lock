@@ -3852,6 +3852,8 @@ name = "nuzky-core"
 version = "0.1.21-alpha"
 dependencies = [
  "anyhow",
+ "base64 0.23.1",
+ "dunce",
  "libc",
  "log",
  "nuzky-analysis",
@@ -3861,6 +3863,7 @@ dependencies = [
  "nuzky-vision",
  "serde",
  "serde_json",
+ "sha2 0.11.0",
  "ts-rs",
  "windows-sys 0.61.2",
 ]

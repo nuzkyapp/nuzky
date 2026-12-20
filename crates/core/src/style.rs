@@ -213,3 +213,33 @@ pub fn measure_template(
         &mut |part| report.borrow_mut()(0.4 + part * 0.55, Some("Reading the picture")),
     )
 }
+
+/// After the user's last edit of an AI's cut, learning waits this long for the next one.
+pub const LEARN_AFTER: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Learns from the project as it is now, after the user edited an AI's cut: what it needs is taken at once, and the
+/// rest runs on its own thread, so closing or switching the project never waits.
+pub fn learn_edits(host: &nuzky_session::host::Host) {
+    let taken = host.session.state().and_then(|s| style::moment(&host.session, s.project, s.open_run.is_some(), true));
+    crate::export::learn(taken, host.transcripts.clone());
+}
+
+/// Makes what timeline learning learned from `evidence` the style: EDIT.md as the job showed it, so only over the
+/// version `seen` it was shown over; a style changed since is never replaced unseen. What it learned is kept from
+/// then on, as learning from videos keeps it.
+pub fn use_learned(evidence: &[Evidence], seen: u64) -> anyhow::Result<style::StyleView> {
+    let sources: Vec<nuzky_analysis::style::Source> = evidence.iter().map(Evidence::source).collect();
+    // One key per recording of a timeline file: "timeline:<file>:<recording>".
+    let projects: std::collections::BTreeSet<&str> =
+        evidence.iter().map(|e| e.key.rsplit_once(':').map_or(e.key.as_str(), |(file, _)| file)).collect();
+    let label = match projects.len() {
+        1 => "Learned from 1 project".to_owned(),
+        n => format!("Learned from {n} projects"),
+    };
+    let store = style::Store::default();
+    store.replace(&nuzky_analysis::style::learned(&sources), &label, Some(seen))?;
+    for evidence in evidence {
+        store.keep_evidence(evidence.clone())?;
+    }
+    store.view()
+}
