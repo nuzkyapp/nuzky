@@ -3801,7 +3801,6 @@ dependencies = [
  "trash",
  "ts-rs",
  "tungstenite",
- "unicode-normalization",
  "ureq",
  "uuid",
  "webview2-com",
@@ -3861,10 +3860,12 @@ dependencies = [
  "nuzky-mcp",
  "nuzky-session",
  "nuzky-vision",
+ "png 0.18.1",
  "serde",
  "serde_json",
  "sha2 0.11.0",
  "ts-rs",
+ "unicode-normalization",
  "windows-sys 0.61.2",
 ]
 

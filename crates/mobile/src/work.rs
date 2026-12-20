@@ -6,6 +6,8 @@ use std::sync::atomic::AtomicBool;
 
 use anyhow::{Context, Result, bail, ensure};
 use nuzky_analysis::{CaptionGrouping, VAD_MODEL, align_model, models_dir};
+use nuzky_core::library::{Library, Shell, key};
+use nuzky_core::storage;
 use nuzky_engine::edit::{CaptionPreset, EditCmd, caption_preset, new_id};
 use nuzky_engine::export::{ExportOptions, Quality, export_size, hardware_bits_per_pixel, hardware_hevc};
 use nuzky_engine::model::{Asset, Project, ThumbnailFormat};
@@ -63,55 +65,85 @@ pub fn relocate(project: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Every project, newest first, with its shape and a picture of its first frame once one is made.
-pub fn projects(cache: &Path) -> Result<Value> {
-    let posters = cache.join("posters");
-    let mut missing = Vec::new();
-    let list: Vec<Value> = store::list()
-        .into_iter()
-        .filter_map(|summary| {
-            if let Err(error) = relocate(Path::new(&summary.path)) {
-                log::warn!("moving {}: {error:#}", summary.path);
-            }
-            let project = store::load(Path::new(&summary.path)).ok()?;
-            let poster = posters.join(format!("{}-{}.png", poster_key(&summary.path), summary.modified_ms));
-            if !poster.exists() && project.duration_us() > 0 {
-                missing.push((project.clone(), poster.clone()));
-            }
-            let mut value = serde_json::to_value(&summary).ok()?;
-            value["width"] = json!(project.canvas.width);
-            value["height"] = json!(project.canvas.height);
-            value["poster"] = if poster.exists() { json!(poster) } else { Value::Null };
-            value["missing"] = json!(project.assets.iter().any(|asset| !Path::new(&asset.path).exists()));
-            Some(value)
-        })
-        .collect();
-    if !missing.is_empty() {
-        let cache = cache.to_path_buf();
-        jobs::spawn("posters", move |cancel, _| {
-            std::fs::create_dir_all(missing[0].1.parent().context("poster folder")?)?;
-            let mut renderer = renderer(&cache)?;
-            for (project, path) in missing {
+/// The library of the phone, whose posters are kept in `cache`. The phone keeps no AI chats and has no Trash.
+pub fn library(cache: PathBuf) -> Library {
+    Library::new(Shell {
+        cache,
+        chats_dir: None,
+        to_trash: |_| bail!("The phone has no Trash."),
+        remove_empty: false,
+        forget_names: |_| {},
+    })
+}
+
+/// Every project that can be read, newest first, as the computer's home screen lists it, with its picture once one is
+/// made: its cover, or a frame just after the start. `missing` says whether any of its media files are gone.
+pub fn projects(library: &Arc<Library>, open: Option<&Path>) -> Result<Value> {
+    let dir = store::projects_dir();
+    for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.extension().is_some_and(|x| x == store::EXTENSION)
+            && let Err(error) = relocate(&path)
+        {
+            log::warn!("moving {}: {error:#}", path.display());
+        }
+    }
+    let mut undrawn = Vec::new();
+    let mut list = Vec::new();
+    for mut entry in library.list(&open.map(key).unwrap_or_default()).projects {
+        let broken = entry.state == Some("broken");
+        if broken {
+            let Ok(project) = store::load(Path::new(&entry.path)) else { continue };
+            entry.missing = project.assets.iter().filter(|a| !Path::new(&a.path).exists()).count();
+            (entry.width, entry.height) = (project.canvas.width, project.canvas.height);
+            entry.duration_us = project.duration_us();
+            entry.name = project.name;
+        }
+        let file = library.poster_file(&entry);
+        let draft = file.with_extension("draft.png");
+        if !broken && !file.exists() && entry.duration_us > 0 && entry.missing == 0 && !library.poster_failed(&entry) {
+            undrawn.push((PathBuf::from(&entry.path), draft.clone()));
+        }
+        let poster = [file, draft].into_iter().find(|f| f.exists());
+        let mut value = serde_json::to_value(&entry)?;
+        value["path"] = json!(Path::new(&entry.path).file_name().map(|name| dir.join(name)));
+        value["poster"] = json!(poster);
+        value["missing"] = json!(entry.missing > 0);
+        list.push(value);
+    }
+    if !undrawn.is_empty() {
+        let library = library.clone();
+        let drawing = jobs::spawn("posters", move |cancel, _| {
+            let mut drawn = 0;
+            for (path, draft) in undrawn {
                 jobs::check(cancel)?;
-                let (w, h) = fit(&project, 480);
-                let rgba = renderer.render(&project, 0, w, h, Wait::Exact, false)?;
-                write_png(&path, w, h, &rgba)?;
+                match library.poster_picture(&path) {
+                    Ok(Some(picture)) if !picture.provisional => drawn += 1,
+                    Ok(Some(picture)) if std::fs::read(&draft).ok().as_ref() != Some(&picture.png) => {
+                        match write_draft(&draft, &picture.png) {
+                            Ok(()) => drawn += 1,
+                            Err(error) => log::warn!("no draft poster for {}: {error:#}", path.display()),
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(error) => log::warn!("no poster for {}: {error:#}", path.display()),
+                }
             }
-            Ok(Value::Null)
-        })?;
+            Ok(json!({ "drawn": drawn }))
+        });
+        if let Err(error) = drawing {
+            log::info!("posters: {error:#}");
+        }
     }
     Ok(json!(list))
 }
 
-fn poster_key(path: &str) -> String {
-    Path::new(path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
-}
-
-/// The size of a picture of `project` whose longer side is `side`, both even.
-fn fit(project: &Project, side: u32) -> (u32, u32) {
-    let (w, h) = (project.canvas.width as f32, project.canvas.height as f32);
-    let k = side as f32 / w.max(h);
-    (((w * k) as u32).max(2) & !1, ((h * k) as u32).max(2) & !1)
+fn write_draft(file: &Path, png: &[u8]) -> Result<()> {
+    std::fs::create_dir_all(file.parent().context("poster folder")?)?;
+    let part = file.with_extension("part");
+    std::fs::write(&part, png)?;
+    std::fs::rename(&part, file)?;
+    Ok(())
 }
 
 pub fn write_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<()> {
@@ -213,28 +245,15 @@ pub fn download_models(ids: Vec<String>, word_timing: bool) -> Result<Value> {
     })
 }
 
-pub fn folder_size(dir: &Path) -> u64 {
-    std::fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|entry| match entry.file_type() {
-            Ok(kind) if kind.is_dir() => folder_size(&entry.path()),
-            _ => entry.metadata().map_or(0, |m| m.len()),
-        })
-        .sum()
-}
-
-/// Removes what Nuzky can make again from the videos; the log it is writing stays.
+/// Removes what Nuzky can make again from the videos, by the computer's rules: files still being written, those
+/// whose lock another job holds and the log stay, and nothing is removed while a job uses the cache.
 pub fn clear_cache(cache: &Path) -> Result<()> {
-    for entry in std::fs::read_dir(cache)?.flatten() {
-        let path = entry.path();
-        if path.file_name().is_some_and(|name| name == "nuzky.log") {
-            continue;
-        }
-        if path.is_dir() { std::fs::remove_dir_all(&path)? } else { std::fs::remove_file(&path)? }
-    }
-    Ok(())
+    let mut kinds = jobs::JOBS.kinds();
+    let downloading_sound = kinds.iter().any(|kind| kind == "soundPreview");
+    kinds.retain(|kind| kind != "soundPreview");
+    let blocked =
+        storage::blocked(&storage::Busy { editing: false, jobs: &kinds, downloading_sound, youtube_open: false });
+    storage::clear_whole(cache, &blocked, &[]).map_err(anyhow::Error::msg)
 }
 
 fn export_options(

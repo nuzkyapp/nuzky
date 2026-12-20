@@ -13,7 +13,7 @@ use tauri::{AppHandle, Manager};
 
 use crate::{AppState, CmdResult, ImportResult, OpenSession, err, store};
 
-use nuzky_core::sample::{BREATH, PROJECT};
+use nuzky_core::sample::{BREATH, PROJECT, is_tour_project};
 pub(crate) use nuzky_core::sample::{SampleRun, install};
 
 /// A new project of the sample video, opened like one made from media; each call makes a new one, uncut. It
@@ -29,14 +29,6 @@ pub async fn open_sample(app: AppHandle) -> CmdResult<ImportResult> {
     .map_err(err)?
     .map_err(err)?;
     crate::open_new_project(&app, path, PROJECT, vec![asset], Vec::new(), Vec::new())
-}
-
-/// Whether `path` is a tour's own project, `<id>.nuzky` in the tour folder; reels made of it sit beside it as
-/// `<id>-reel-<n>.nuzky` and are the person's.
-pub(crate) fn is_tour_project(path: &Path) -> bool {
-    let parent = path.parent().and_then(Path::file_name).is_some_and(|name| name == "tour");
-    let id = path.file_stem().and_then(|s| s.to_str()).is_some_and(|s| s.chars().all(|c| c.is_ascii_hexdigit()));
-    parent && id && path.extension().is_some_and(|x| x == store::EXTENSION)
 }
 
 /// A new project file in `dir`, after removing the earlier tours' projects there that nothing has open.

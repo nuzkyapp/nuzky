@@ -27,6 +27,14 @@ const PAUSE_US: i64 = 300_000;
 /// Between the cut and the captions, so the timeline is seen changing twice.
 pub const BREATH: Duration = Duration::from_millis(800);
 
+/// Whether `path` is a tour's own project, `<id>.nuzky` in the tour folder; reels made of it sit beside it as
+/// `<id>-reel-<n>.nuzky` and are the person's.
+pub fn is_tour_project(path: &Path) -> bool {
+    let parent = path.parent().and_then(Path::file_name).is_some_and(|name| name == "tour");
+    let id = path.file_stem().and_then(|s| s.to_str()).is_some_and(|s| s.chars().all(|c| c.is_ascii_hexdigit()));
+    parent && id && path.extension().is_some_and(|x| x == nuzky_session::store::EXTENSION)
+}
+
 /// What the tour's edit did, counted as the run's card counts it.
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[derive(Serialize, Debug, PartialEq)]

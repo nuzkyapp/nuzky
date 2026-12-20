@@ -59,7 +59,7 @@ export default function Settings() {
         onPress: () =>
           call('clearCache')
             .then(() => call<number>('cacheSize').then(setCache))
-            .catch((e) => Alert.alert('Could not clear the cache', String(e))),
+            .catch((e) => Alert.alert('Could not clear the cache', message(e))),
       },
     ]);
 
