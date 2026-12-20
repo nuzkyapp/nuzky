@@ -1062,6 +1062,19 @@ mod tests {
         assert_eq!(fold("Ščřž"), "scrz");
     }
 
+    fn open_when_free(path: &Path) -> nuzky_session::ProjectSession {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            match store::open(path, None) {
+                Ok(session) => return session,
+                Err(_) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(20))
+                }
+                Err(error) => panic!("{error:#}"),
+            }
+        }
+    }
+
     /// An untitled project emptied after it had clips still has them in its versions, so it stays.
     #[test]
     fn an_emptied_project_with_earlier_versions_is_not_cleared_away() {
@@ -1072,7 +1085,7 @@ mod tests {
             store::create(path, &Project::new(UNTITLED)).unwrap();
             drop(store::open(path, None).unwrap());
         }
-        let session = store::open(&emptied, None).unwrap();
+        let session = open_when_free(&emptied);
         session.edit(vec![EditCmd::RenameProject { name: "Holiday".into() }], None, Default::default()).unwrap();
         session.edit(vec![EditCmd::RenameProject { name: UNTITLED.into() }], None, Default::default()).unwrap();
         drop(session);
