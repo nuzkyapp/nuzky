@@ -4,10 +4,27 @@
 //! stays in the shell.
 
 pub mod account;
+pub mod cover;
 pub mod crash;
 pub mod diagnostics;
+pub mod export;
 pub mod feedback;
+pub mod jobs;
+pub mod library;
+pub mod model_question;
+pub mod prepare;
+pub mod recap;
+pub mod reels;
+pub mod sample;
+pub mod sounds;
+pub mod source_preview;
+pub mod speech;
+pub mod storage;
+pub mod style;
 pub mod sync;
 pub mod telemetry;
+pub mod tiles;
 pub mod transcript;
+pub mod vision;
+pub mod voiceover;
 pub mod zooms;

@@ -12,7 +12,13 @@ import type { Project, ProjectSummary } from '../../src/types';
 import { color, font, time } from '../../src/theme';
 import { Button, ScreenTitle } from '../../src/ui';
 
-export type HomeProject = ProjectSummary & { width: number; height: number; poster: string | null; missing: boolean };
+export type HomeProject = ProjectSummary & {
+  width: number;
+  height: number;
+  poster: string | null;
+  cover: string | null;
+  missing: boolean;
+};
 
 const when = (ms: number) => {
   const minutes = Math.round((Date.now() - ms) / 60000);
@@ -84,9 +90,10 @@ function usePicture(project: HomeProject | undefined, box: Box) {
   const [pw, ph] = [project?.width ?? 0, project?.height ?? 0];
   const key = `${path}:${project?.modifiedMs}:${box.width}x${box.height}`;
   const wanted = !!project && !project.missing && project.durationUs > 0;
+  const cover = project?.cover && project.poster ? project.poster : null;
   const [, redraw] = useState(0);
   useEffect(() => {
-    if (!wanted || !path || pictures.has(key)) return;
+    if (!wanted || !path || cover || pictures.has(key)) return;
     let live = true;
     (async () => {
       const area = await pictured(path).catch(() => WHOLE);
@@ -106,7 +113,8 @@ function usePicture(project: HomeProject | undefined, box: Box) {
     return () => {
       live = false;
     };
-  }, [key, wanted, path, pw, ph, box]);
+  }, [key, wanted, cover, path, pw, ph, box]);
+  if (wanted && cover) return { uri: `file://${cover}`, style: { left: 0, top: 0, width: box.width, height: box.height } };
   const picture = pictures.get(key);
   if (!wanted || !picture) return null;
   const uri = picture.uri ?? (project.poster ? `file://${project.poster}` : null);

@@ -78,7 +78,7 @@ export async function startEngine() {
     else if (kind === 'job') {
       set((s) => ({ jobs: { ...s.jobs, [value.id]: { ...s.jobs[value.id], ...value } } }));
       if (value.done) {
-        if (value.kind === 'posters') loadProjects().catch(() => {});
+        if (value.kind === 'posters' && value.result?.drawn) loadProjects().catch(() => {});
         waiting.get(value.id)?.(useEngine.getState().jobs[value.id]);
         waiting.delete(value.id);
       }

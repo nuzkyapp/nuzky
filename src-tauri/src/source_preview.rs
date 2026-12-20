@@ -2,9 +2,6 @@
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, OnceLock};
 
-use nuzky_engine::Project;
-use nuzky_engine::edit::EditCmd;
-use nuzky_engine::model::AssetKind;
 use tauri::{AppHandle, Manager, State};
 
 use crate::engine::Msg;
@@ -20,15 +17,7 @@ static SERVER: OnceLock<Arc<PreviewServer>> = OnceLock::new();
 pub async fn source_preview_open(app: AppHandle, asset_id: String) -> CmdResult<VideoPreview> {
     let state = app.state::<AppState>();
     let asset = state.project()?.asset(&asset_id).cloned().ok_or("Unknown asset")?;
-    let mut project = Project::new(&asset.name);
-    let (width, height) = if asset.kind == AssetKind::Audio { (1280, 720) } else { (asset.width, asset.height) };
-    project.canvas.width = width.max(2) & !1;
-    project.canvas.height = height.max(2) & !1;
-    if asset.fps > 0.0 {
-        project.canvas.fps = asset.fps.round().clamp(1.0, 120.0) as u32;
-    }
-    project.apply(EditCmd::AddAssets { assets: vec![asset] }).map_err(err)?;
-    project.apply(EditCmd::AddClip { asset_id, start_us: Some(0), track_id: None }).map_err(err)?;
+    let project = nuzky_core::source_preview::project(asset).map_err(err)?;
     let mut preview = VideoPreview {
         url: String::new(),
         width: project.canvas.width,

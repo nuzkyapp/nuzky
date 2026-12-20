@@ -4,66 +4,17 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, bail, ensure};
-use nuzky_analysis::CaptionGrouping;
+use anyhow::{Context, Result};
 use nuzky_engine::edit::new_id;
-use nuzky_engine::model::{Asset, ClipContent};
-use nuzky_mcp::{sample, transcript};
-use nuzky_session::{EndAction, Expect, host::Host, transcripts::TranscriptStore};
-use serde::Serialize;
+use nuzky_engine::model::Asset;
+use nuzky_session::{host::Host, transcripts::TranscriptStore};
 use tauri::{AppHandle, Manager};
 
 use crate::{AppState, CmdResult, ImportResult, OpenSession, err, store};
 
-const VIDEO: &[u8] = include_bytes!("../../assets/sample/spotlight-effect.mp4");
-/// In a numbered folder of Nuzky's data folder, the first one free or holding this video, so a file that
-/// changed there, and projects using it, are left as they are.
-const FILE: &str = "The spotlight effect.mp4";
-const PROJECT: &str = "Sample video";
-/// She speaks without retakes, so the cut finds none and only shortens pauses.
-const LABEL: &str = "Cut long pauses";
-/// An agent's pause length (edit_transcript's `shorten_pauses_us`); the Transcript tab's 0.5 s would cut 1.3 s
-/// of this minute, too little to see.
-const PAUSE_US: i64 = 300_000;
-/// Between the cut and the captions, so the timeline is seen changing twice.
-const BREATH: Duration = Duration::from_millis(800);
-
-/// What the tour's edit did, counted as the run's card counts it.
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[derive(Serialize, Debug, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct SampleRun {
-    before_us: i64,
-    after_us: i64,
-    /// Words cut out, those of retakes included.
-    words: usize,
-    /// Earlier attempts at a sentence that were cut out.
-    retakes: usize,
-    /// Cuts without a word: pauses shortened or removed.
-    pauses: usize,
-    /// Captions on the timeline once it is done.
-    captions: usize,
-}
-
-/// The sample's file in `data`, written when it is not there yet, with its transcript stored unless the file
-/// has one, which the user may have made again.
-pub(crate) fn install(data: &Path, transcripts: &TranscriptStore) -> Result<Asset> {
-    let path = (1..)
-        .map(|n| data.join(format!("samples/{n}/{FILE}")))
-        .find(|path| std::fs::read(path).map_or(true, |bytes| bytes == VIDEO))
-        .context("no folder for the sample")?;
-    if !path.exists() {
-        nuzky_mcp::sounds::publish(&path, |file| Ok(std::io::Write::write_all(file, VIDEO)?))?;
-    }
-    let mut asset = nuzky_engine::media::probe(&path, new_id())?;
-    asset.credit = Some(sample::manifest().credit.clone());
-    if transcripts.get(&asset)?.is_none() {
-        transcripts.put(&asset, &sample::transcript())?;
-    }
-    Ok(asset)
-}
+use nuzky_core::sample::{BREATH, PROJECT, is_tour_project};
+pub(crate) use nuzky_core::sample::{SampleRun, install};
 
 /// A new project of the sample video, opened like one made from media; each call makes a new one, uncut. It
 /// lives outside the projects folder, so it never shows among the projects or opens at the next start.
@@ -78,14 +29,6 @@ pub async fn open_sample(app: AppHandle) -> CmdResult<ImportResult> {
     .map_err(err)?
     .map_err(err)?;
     crate::open_new_project(&app, path, PROJECT, vec![asset], Vec::new(), Vec::new())
-}
-
-/// Whether `path` is a tour's own project, `<id>.nuzky` in the tour folder; reels made of it sit beside it as
-/// `<id>-reel-<n>.nuzky` and are the person's.
-pub(crate) fn is_tour_project(path: &Path) -> bool {
-    let parent = path.parent().and_then(Path::file_name).is_some_and(|name| name == "tour");
-    let id = path.file_stem().and_then(|s| s.to_str()).is_some_and(|s| s.chars().all(|c| c.is_ascii_hexdigit()));
-    parent && id && path.extension().is_some_and(|x| x == store::EXTENSION)
 }
 
 /// A new project file in `dir`, after removing the earlier tours' projects there that nothing has open.
@@ -114,7 +57,7 @@ pub async fn sample_run(app: AppHandle, expected_epoch: Option<String>) -> CmdRe
     tauri::async_runtime::spawn_blocking(move || {
         let (host, run_id, samples) =
             begin(&app.state::<AppState>().session, expected_epoch.as_deref()).map_err(err)?;
-        run(&host, &run_id, &samples, BREATH).map_err(err)
+        nuzky_core::sample::run(&host, &run_id, &samples, BREATH).map_err(err)
     })
     .await
     .map_err(err)?
@@ -125,107 +68,16 @@ pub async fn sample_run(app: AppHandle, expected_epoch: Option<String>) -> CmdRe
 fn begin(session: &Mutex<OpenSession>, expected_epoch: Option<&str>) -> Result<(Arc<Host>, String, Vec<Asset>)> {
     let current = crate::lock_session(session, expected_epoch).map_err(anyhow::Error::msg)?;
     let host = current.host.clone();
-    let state = host.session.state()?;
-    ensure!(state.open_run.is_none(), "RUN_ACTIVE: stop the open run before editing");
-    let samples = main_samples(&state.project)?;
-    for asset in &samples {
-        if host.transcripts.get(asset)?.is_none() {
-            host.transcripts.put(asset, &sample::transcript())?;
-        }
-    }
-    let run_id = host.session.begin_run(LABEL.into())?.run_id;
+    let (run_id, samples) = nuzky_core::sample::begin(&host)?;
     Ok((host, run_id, samples))
-}
-
-/// What "Remove retakes and pauses" in the Transcript tab cuts with pauses of `PAUSE_US`, then after `breath`
-/// captions of what is left, in the run `begin` opened. The session lock is held only while each edit is
-/// applied, so the timeline shows both.
-fn run(host: &Host, run_id: &str, samples: &[Asset], breath: Duration) -> Result<SampleRun> {
-    let before = host.session.state()?.project;
-    let done = edit(host, run_id, samples, breath).and_then(|()| host.session.end_run(run_id, EndAction::Keep));
-    if let Err(error) = done {
-        // Stop, or another project opening, ended the run, keeping what it had done.
-        if host.session.check_run(run_id).is_err() {
-            bail!("CANCELLED: the edit was stopped");
-        }
-        host.session.end_run(run_id, EndAction::Discard)?;
-        return Err(error);
-    }
-    let after = host.session.state()?.project;
-    let captions = after.tracks.iter().filter(|t| t.is_captions()).map(|t| t.clips.len()).sum();
-    let (recap, _) = nuzky_mcp::recap::recap(before, after, &host.transcripts)?;
-    let totals = recap.totals();
-    Ok(SampleRun {
-        before_us: totals.before_us,
-        after_us: totals.after_us,
-        words: totals.words.unwrap_or(0),
-        retakes: totals.retakes.unwrap_or(0),
-        pauses: totals.pauses.unwrap_or(0),
-        captions,
-    })
-}
-
-/// The assets of the main track's clips, when every one of them is the sample.
-fn main_samples(project: &nuzky_engine::Project) -> Result<Vec<Asset>> {
-    let mut assets: Vec<Asset> = Vec::new();
-    for clip in project.tracks.iter().filter(|t| t.id == nuzky_engine::edit::MAIN_TRACK).flat_map(|t| &t.clips) {
-        if let ClipContent::Media { asset_id, .. } = &clip.content
-            && !assets.iter().any(|a| a.id == *asset_id)
-        {
-            assets.extend(project.asset(asset_id).cloned());
-        }
-    }
-    ensure!(
-        !assets.is_empty() && assets.iter().all(sample::is_sample),
-        "NOT_SAMPLE: this edit is only for the sample video. Open it again from the tour."
-    );
-    Ok(assets)
-}
-
-fn edit(host: &Host, run_id: &str, samples: &[Asset], breath: Duration) -> Result<()> {
-    let going = || host.session.check_run(run_id);
-    // Hesitations and key words are heard in the sound, so the edit is the same however soon it starts.
-    for asset in samples {
-        nuzky_engine::audio::ensure_pcm(&host.cache_dir, asset, |_| going())?;
-    }
-    let state = host.session.state()?;
-    let derived = transcript::derive(&state.project, &host.transcripts)?;
-    let hesitations = transcript::hesitations(&state.project, &derived, &host.cache_dir);
-    let ranges = nuzky_core::transcript::retake_ranges(
-        &state.project,
-        &derived,
-        transcript::Tightness::pauses(PAUSE_US),
-        &hesitations,
-    )?;
-    if !ranges.is_empty() {
-        let cut = transcript::plan_cut(&state.project, &derived, ranges)?;
-        let expect = Expect { revision: Some(state.stamp.revision), speech_layout_key: Some(state.speech_layout_key) };
-        host.session.apply_edits(run_id, &new_id(), vec![cut.edit], expect)?;
-    }
-    let until = Instant::now() + breath;
-    while Instant::now() < until {
-        going()?;
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    let state = host.session.state()?;
-    let derived = transcript::derive(&state.project, &host.transcripts)?;
-    let energy =
-        nuzky_analysis::prepared_word_energy(&state.project, &derived.words, &derived.sources, &host.cache_dir)?;
-    let keys = nuzky_analysis::key_words(&derived.words, &energy);
-    let look = nuzky_engine::edit::caption_presets()[0].clone();
-    let (captions, _) =
-        transcript::caption_edit(&derived.words, &keys, &state.project, look, CaptionGrouping::default())?;
-    let expect = Expect { revision: Some(state.stamp.revision), speech_layout_key: None };
-    host.session.apply_edits(run_id, &new_id(), vec![captions], expect)?;
-    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use nuzky_engine::edit::{EditCmd, TimeRange};
-    use nuzky_session::{Mode, ProjectSession};
-    use sha2::{Digest, Sha256};
+    use nuzky_session::{EndAction, Expect, Mode, ProjectSession};
+    use std::time::Duration;
 
     /// A data folder of its own, with no models in it, and the sample installed there.
     fn installed(name: &str) -> (PathBuf, TranscriptStore, Asset) {
@@ -265,7 +117,7 @@ mod tests {
     /// The tour's edit as `sample_run` makes it.
     fn tour(app: &Mutex<OpenSession>, breath: Duration) -> Result<SampleRun> {
         let (host, run_id, samples) = begin(app, None)?;
-        run(&host, &run_id, &samples, breath)
+        nuzky_core::sample::run(&host, &run_id, &samples, breath)
     }
 
     /// Closes the project as the app does, then removes its folder once nothing holds the project.
@@ -275,38 +127,6 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         drop(host);
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn the_bundled_transcript_belongs_to_the_bundled_video() {
-        let manifest = sample::manifest();
-        let sha256: String = Sha256::digest(VIDEO).iter().map(|b| format!("{b:02x}")).collect();
-        assert_eq!((VIDEO.len() as u64, sha256.as_str()), (manifest.bytes, manifest.sha256.as_str()));
-        // Storing the transcript checks its fingerprint and duration against the file.
-        let (dir, store, asset) = installed("install");
-        assert_eq!(store.get(&asset).unwrap(), Some(sample::transcript()));
-        assert!(sample::is_sample(&asset));
-        assert_eq!(asset.credit.as_ref().unwrap().author, "Dianne Glavaš");
-        // Words the user recognised again stay, as projects of the sample read them.
-        let mut again = sample::transcript();
-        again.model = "small".into();
-        again.words[0].text = "Again".into();
-        store.put(&asset, &again).unwrap();
-        install(&dir, &store).unwrap();
-        assert_eq!(store.get(&asset).unwrap(), Some(again));
-        let file = Path::new(&asset.path);
-        let written = std::fs::metadata(file).unwrap().modified().unwrap();
-        assert_eq!(install(&dir, &store).unwrap().path, asset.path);
-        assert_eq!(std::fs::metadata(file).unwrap().modified().unwrap(), written);
-        // A file changed since is someone's, and projects may use it: the sample goes beside it.
-        std::fs::write(file, b"not the sample").unwrap();
-        assert!(!sample::is_sample(&asset));
-        let beside = install(&dir, &store).unwrap();
-        assert!(std::fs::read(file).unwrap() == b"not the sample");
-        assert_ne!(beside.path, asset.path);
-        assert!(std::fs::read(&beside.path).unwrap() == VIDEO);
-        assert_eq!(install(&dir, &store).unwrap().path, beside.path);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -404,7 +224,7 @@ mod tests {
         let (worker, run_id, samples) = begin(&app, Some(&epoch)).unwrap();
         // Another project opens before the worker edits.
         app.lock().unwrap().prepare_switch().unwrap();
-        let error = run(&worker, &run_id, &samples, Duration::ZERO).unwrap_err().to_string();
+        let error = nuzky_core::sample::run(&worker, &run_id, &samples, Duration::ZERO).unwrap_err().to_string();
         assert!(error.starts_with("CANCELLED"), "{error}");
         drop(worker);
         assert!(host.session.state().unwrap().open_run.is_none());
