@@ -432,30 +432,11 @@ fn setup(data: PathBuf, cache: PathBuf) -> Result<Value> {
     // SAFETY: the shell calls setup once, before anything in the engine reads the environment.
     unsafe { std::env::set_var("NUZKY_DATA_DIR", &data) };
     nuzky_engine::text::set_added_fonts(data.join("fonts"));
-    let log = std::fs::OpenOptions::new().create(true).append(true).open(cache.join("nuzky.log"))?;
-    log::set_boxed_logger(Box::new(FileLog(Mutex::new(log)))).ok();
-    log::set_max_level(log::LevelFilter::Info);
+    nuzky_core::diagnostics::init(&cache, None);
     let mut app = APP.lock().unwrap();
     if app.is_none() {
         let library = std::sync::Arc::new(work::library(cache.clone()));
         *app = Some(App { cache, open: None, library });
     }
     Ok(json!({ "dataDir": data, "version": env!("CARGO_PKG_VERSION") }))
-}
-
-struct FileLog(Mutex<std::fs::File>);
-
-impl log::Log for FileLog {
-    fn enabled(&self, _: &log::Metadata) -> bool {
-        true
-    }
-
-    fn log(&self, record: &log::Record) {
-        use std::io::Write;
-        let line =
-            format!("{:?} {} {}: {}\n", std::time::SystemTime::now(), record.level(), record.target(), record.args());
-        self.0.lock().unwrap().write_all(line.as_bytes()).ok();
-    }
-
-    fn flush(&self) {}
 }

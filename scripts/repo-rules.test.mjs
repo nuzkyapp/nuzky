@@ -28,6 +28,7 @@ const REACHES_NETWORK = {
   'crates/agent/src/chatgpt.rs': 'api.openai.com: the AI panel ChatGPT model list and answers',
   'crates/chatgpt/src/lib.rs': 'auth.openai.com: Sign in with ChatGPT and token renewal',
   'crates/chatgpt/src/oauth.rs': 'auth.openai.com tokens, revocation and signing keys',
+  'crates/core/src/telemetry.rs': 'account.nuzky.app, only what the user ticked in Help improve Nuzky',
   'crates/mcp/src/model_download.rs': 'models from pinned addresses, checked by SHA-256',
   'crates/mcp/src/plugin_gallery.rs': 'raw.githubusercontent.com/nuzkyapp/nuzky-plugins, while the Gallery is open or on Install',
   'crates/mcp/src/plugin_system.rs': 'whatever a full-access plugin the user allowed asks for',
@@ -38,7 +39,6 @@ const REACHES_NETWORK = {
   'crates/oauth/src/listener.rs': 'a loopback listener for browser sign-in redirects',
   'src-tauri/src/preview_server.rs': 'a loopback WebSocket that sends preview frames to the app window, with a secret and an origin check',
   'src-tauri/src/remote.rs': 'Edit from your phone, on the private-network address while the user has it on',
-  'src-tauri/src/telemetry.rs': 'account.nuzky.app, only what the user ticked in Help improve Nuzky',
   'src-tauri/src/updates.rs': 'the version file and signed packages of github.com releases',
 };
 
