@@ -10,12 +10,15 @@ TAKE = FIXTURES / 'reel-1.mp4'
 MODEL = 'large-v3-turbo-q5_0'
 LIST = '[role=listbox][aria-label=Transcript]'
 SLIDER = "document.querySelector('input[type=range][aria-label=\"How tight cuts are\"]')"
+OPEN = """const d = document.querySelector('[role=dialog][aria-label="How tight cuts are"]'); if (d) return true;
+const b = document.querySelector('[data-cut-settings]'); if (!b) return false; b.click(); return true;"""
 SHOWN = f"""const buttons = [...document.querySelectorAll('button')];
 const pauses = buttons.find((b) => /^Remove (\\d+ pauses?|pauses)/.test(b.textContent.trim()));
 const over = [...document.querySelectorAll('span')].find((s) => s.textContent.startsWith('Pauses over'));
 return {{level: Number({SLIDER}.value), title: {SLIDER}.closest('[title]')?.title ?? null,
          pauses: pauses?.textContent.trim() ?? null, over: over?.textContent ?? null,
-         rough: document.querySelector('[data-remove-retakes]')?.textContent.trim() ?? null}};"""
+         rough: document.querySelector('[data-remove-retakes]')?.textContent.trim() ?? null,
+         summary: document.querySelector('[data-cut-summary]')?.textContent.trim() ?? null}};"""
 VIEW = 'window.__nuzky.api.transcriptView(arguments[0]).then((v) => JSON.stringify(v))'
 SHOW = """const label = [...document.querySelectorAll('label')].find((l) => /^Show \\d+ cuts?$/.test(l.textContent.trim()));
 return label ? label.textContent.trim() : null;"""
@@ -49,6 +52,7 @@ def view(r, level):
 
 def move(r, key, level, over):
     """A real key on the focused slider, then the buttons once they show that step's pause length and cuts."""
+    r.s.run(OPEN)
     r.s.run(f'{SLIDER}.focus()')
     press(key)
     return wait(lambda: (s := r.s.run(SHOWN))['level'] == level and s['over'] == over and ' s' in (s['rough'] or '') and s, 5) or r.s.run(SHOWN)
@@ -65,7 +69,7 @@ def cut_level(r):
     if not r.check('the Transcript tab offers to transcribe', wait(lambda: r.s.run("return !!document.querySelector('[data-transcribe]')"), 10)):
         return
     r.s.run("document.querySelector('[data-transcribe]').click()")
-    if not r.check('the slider shows once the words are there', wait(lambda: r.s.run(f'return !!{SLIDER}'), 600, 1)):
+    if not r.check('the slider shows once the words are there', wait(lambda: r.s.run(OPEN) and r.s.run(f'return !!{SLIDER}'), 600, 1)):
         return
     jobs = "return Object.entries(window.__nuzky.store.getState().jobs).some(([id, j]) => id.startsWith('audio:') && j.status === 'running')"
     wait(lambda: not r.s.run(jobs), 120, 0.5)
@@ -78,6 +82,8 @@ def cut_level(r):
     r.check('Natural shows longer pauses and a shorter cut in both buttons at once',
             natural['level'] == 1 and natural['over'] == 'Pauses over 0.8 s' and seconds(natural['rough']) < seconds(styled['rough']),
             {'style': styled, 'natural': natural})
+    r.check('the line under Remove retakes and pauses names the step and the pauses',
+            natural['summary'] == 'Natural · pauses over 0.8 s, cut', natural)
     r.shot('natural')
     aggressive = move(r, 'End', 5, 'Pauses over 0.2 s')
     r.check('Aggressive cuts more pauses and more time than Natural',
@@ -125,6 +131,7 @@ def cut_level(r):
     before = move(r, 'End', 5, 'Pauses over 0.2 s')
     clips = lambda: len(r.state()['tracks'][0]['clips'])
     shown_clips = clips()
+    r.s.run(OPEN)
     r.s.run(f'{SLIDER}.focus()')
     press('Delete')
     press('BackSpace')
