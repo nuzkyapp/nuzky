@@ -92,7 +92,9 @@ pub fn cover_mask(project: Project, time_us: i64, image: Option<String>, cache: 
     nuzky_core::cover::check_mask(&project, &of).map_err(anyhow::Error::msg)?;
     jobs::spawn("cover-mask", move |cancel, report| {
         get(models::MASK, cancel, report)?;
-        nuzky_core::cover::mask(&project, &of, &cache, cancel, &mut |p, phase| report(p, phase.unwrap_or_default()))
+        nuzky_core::cover::mask(&project, &of, (&cache, false), cancel, &mut |p, phase| {
+            report(p, phase.unwrap_or_default())
+        })
     })
 }
 
@@ -114,6 +116,6 @@ pub fn cover_pick(project: Project, format: ThumbnailFormat, cache: PathBuf) -> 
             Ok(path.to_string_lossy().into_owned())
         };
         let report = &mut |p, phase: Option<&str>| report(p, phase.unwrap_or_default());
-        Ok(json!(nuzky_core::cover::pick(&project, format, &cache, cancel, report, &mut still)?))
+        Ok(json!(nuzky_core::cover::pick(&project, format, (&cache, false), cancel, report, &mut still)?))
     })
 }
