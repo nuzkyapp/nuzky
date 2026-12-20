@@ -9,8 +9,8 @@
   <a href="https://nuzky.app">nuzky.app</a> · <a href="#install">Download</a> · <a href="#build-and-run">Build it</a> · <a href="CONTRIBUTING.md">Contribute</a>
 </p>
 
-<img src="assets/readme/editor.webp" width="100%" alt="The Nuzky editor as drawn on nuzky.app: imported clips on the left, a vertical video with a caption in the middle, the clip's settings on the right and captions, clips and music on the timeline below">
-<p align="center"><sub>The editor as drawn on nuzky.app. The alpha differs in places.</sub></p>
+<img src="assets/readme/retakes.webp" width="100%" alt="Nuzky 0.1.20 alpha: one click on Remove retakes and pauses cuts a repeated sentence and the long pauses out of a narrated snowboard video, the timeline splits into the kept parts and the video goes from 0:27 to 0:19">
+<p align="center"><sub>Remove retakes and pauses on a narrated video, in Nuzky 0.1.20.</sub></p>
 
 Cut a talking video by deleting words from its transcript, caption it with speech recognition that runs on your own machine, and let an AI agent do the tedious parts while you watch. Nuzky is licensed under GPLv3 and has a native Rust engine.
 
@@ -18,14 +18,15 @@ Cut a talking video by deleting words from its transcript, caption it with speec
 
 <table>
   <tr>
-    <td width="50%"><img src="assets/readme/captions.webp" alt="Captions: caption styles on the left, the spoken word highlighted in the preview, the caption's text and style on the right"><br><sub><b>Captions</b> written by Whisper on your computer, with the spoken word lit up.</sub></td>
-    <td width="50%"><img src="assets/readme/reels.webp" alt="Reels: the transcript of a long video on the left and four suggested reels below the preview"><br><sub><b>Reels</b> from one long video. AI finds the moments, and you trim them by words.</sub></td>
+    <td width="50%"><img src="assets/readme/editor.webp" alt="The editor: four snowboard clips on the main track, an AIRTIME title above them and a built-in song below, with the title selected in the inspector"><br><sub><b>Edit</b> on a timeline with a main track, titles and music.</sub></td>
+    <td width="50%"><img src="assets/readme/captions.webp" alt="Captions: the caption settings on the left, a Karaoke caption with the spoken word lit up over the jump, and the caption's text and style on the right"><br><sub><b>Captions</b> written by Whisper on your computer, with the spoken word lit up.</sub></td>
   </tr>
   <tr>
-    <td width="50%"><img src="assets/readme/cover.webp" alt="Cover: suggested frames on the left, a 9:16 cover with the title behind the person, and text settings on the right"><br><sub><b>Covers</b> and YouTube thumbnails from a frame of your video, with the title behind you.</sub></td>
-    <td width="50%"><img src="assets/readme/export.webp" alt="Export: the export window with the Reels and TikTok preset, resolution, frame rate and quality"><br><sub><b>Export</b> from the same renderer as the preview, with a preset for each platform.</sub></td>
+    <td width="50%"><img src="assets/readme/cover.webp" alt="Cover: a YouTube thumbnail of the jump with the AIRTIME title behind the snowboarder, and the text settings with Behind person on"><br><sub><b>Covers</b> and YouTube thumbnails from a frame of your video, with the title behind the person.</sub></td>
+    <td width="50%"><img src="assets/readme/export.webp" alt="Export: the export window with the YouTube 1080p preset, resolution, frame rate and quality"><br><sub><b>Export</b> from the same renderer as the preview, with a preset for each platform.</sub></td>
   </tr>
 </table>
+<p align="center"><sub>Screenshots of Nuzky 0.1.20. The snowboard shots are AI-generated and the narration is a synthetic voice.</sub></p>
 
 ## What you can do
 
