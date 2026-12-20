@@ -3852,14 +3852,17 @@ name = "nuzky-core"
 version = "0.1.21-alpha"
 dependencies = [
  "anyhow",
+ "libc",
  "log",
  "nuzky-analysis",
  "nuzky-engine",
  "nuzky-mcp",
  "nuzky-session",
+ "nuzky-vision",
  "serde",
  "serde_json",
  "ts-rs",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
