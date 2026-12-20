@@ -3859,6 +3859,7 @@ dependencies = [
  "nuzky-account",
  "nuzky-agent",
  "nuzky-analysis",
+ "nuzky-chatgpt",
  "nuzky-engine",
  "nuzky-mcp",
  "nuzky-session",

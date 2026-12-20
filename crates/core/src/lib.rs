@@ -4,6 +4,10 @@
 //! stays in the shell.
 
 pub mod account;
+pub mod agent_panel;
+pub mod attachments;
+pub mod beats;
+pub mod broll;
 pub mod cover;
 pub mod crash;
 pub mod diagnostics;
@@ -11,6 +15,7 @@ pub mod export;
 pub mod feedback;
 pub mod jobs;
 pub mod library;
+pub mod luts;
 pub mod model_question;
 pub mod prepare;
 pub mod recap;
@@ -23,6 +28,7 @@ pub mod storage;
 pub mod style;
 pub mod sync;
 pub mod telemetry;
+pub mod thumbs;
 pub mod tiles;
 pub mod transcript;
 pub mod vision;

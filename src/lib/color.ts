@@ -5,7 +5,7 @@ import { api, errorText, plainError } from "./api";
 import { findClip, useEditor } from "./store";
 import type { Clip, LogProfile, Lut } from "./types";
 
-/** A LUT of the user's library (src-tauri/src/luts.rs). */
+/** A LUT of the user's library (crates/core/src/luts.rs). */
 export interface LutInfo {
   id: string;
   name: string;
