@@ -3849,7 +3849,7 @@ dependencies = [
 
 [[package]]
 name = "nuzky-core"
-version = "0.1.20-alpha"
+version = "0.1.21-alpha"
 dependencies = [
  "anyhow",
  "log",
