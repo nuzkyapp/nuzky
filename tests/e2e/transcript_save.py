@@ -12,7 +12,7 @@ ITEMS = "return [...document.querySelectorAll('[role=menu] [role=menuitem]')].ma
 CHOOSE = """const item = [...document.querySelectorAll('[role=menu] [role=menuitem]')].find((e) => e.textContent.trim() === arguments[0]);
 if (!item) return false; item.click(); return true;"""
 # Each paragraph of the panel: its timecode and its words, without the pause and hesitation chips.
-PARAGRAPHS = """return [...document.querySelectorAll('[role=listbox][aria-label=Transcript] p')].map((p) => ({
+PARAGRAPHS = """return [...document.querySelectorAll('[role=listbox][aria-label=Transcript] [data-paragraph]')].map((p) => ({
   time: p.firstElementChild.textContent,
   words: [...p.querySelectorAll('[role=option][data-t]')].filter((e) => !e.hasAttribute('aria-label')).map((e) => e.textContent.trim())}))"""
 
