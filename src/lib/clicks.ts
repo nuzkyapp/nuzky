@@ -9,8 +9,9 @@ export const useClicks = create<{ byAsset: Record<string, number> }>(() => ({ by
 let asked = "";
 // Asked for again whenever the project's media changes.
 useEditor.subscribe((s, prev) => {
-  if (!s.snap || s.snap.project.assets === prev.snap?.project.assets) return;
-  const key = `${s.snap.sessionEpoch}:${s.snap.project.assets.map((a) => `${a.id}=${a.path}`).join("|")}`;
+  const assets = s.snap?.project?.assets;
+  if (!s.snap || !assets || assets === prev.snap?.project?.assets) return;
+  const key = `${s.snap.sessionEpoch}:${assets.map((a) => `${a.id}=${a.path}`).join("|")}`;
   if (key === asked) return;
   asked = key;
   void api.recordedClicks().then(

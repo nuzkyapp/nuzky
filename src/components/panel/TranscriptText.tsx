@@ -318,7 +318,7 @@ const Paragraph = memo(function Paragraph({
   };
   return (
     // The timecode has its own column, so wrapped lines start under the text rather than under the time.
-    <div className="mb-3 grid grid-cols-[40px_1fr] text-[13px] leading-[22px] text-fg/90">
+    <div data-paragraph className="mb-3 grid grid-cols-[40px_1fr] text-[13px] leading-[22px] text-fg/90">
       <span className="tabular text-[11px] text-muted">{formatTime(tokens[from].startUs, false)}</span>
       <div>
         {blocks.map((block) =>
