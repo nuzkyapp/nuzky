@@ -1413,6 +1413,7 @@ mod tests {
         mp4.venc.send_eof().unwrap();
         let error = mp4.frame(0, &[0; 64 * 64 * 4]).unwrap_err().context("Exporting failed");
         assert!(error.downcast_ref::<VideoEncoderFailed>().is_some(), "{error:#}");
+        drop(mp4);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
