@@ -1,0 +1,104 @@
+//! The recap of an edit: what it cut, from an agent's run or from the raw import, and the video that shows it with
+//! its sounds and end card.
+
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use anyhow::{Result, ensure};
+use nuzky_engine::model::Project;
+use nuzky_engine::recap::{Recap, RecapOptions, RecapTotals};
+use nuzky_session::host::Host;
+use serde::Serialize;
+
+use crate::jobs::Report;
+
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecapInfo {
+    pub totals: RecapTotals,
+    /// The lengths and what went, written as the run summary writes them.
+    pub before: String,
+    pub after: String,
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub removed: Option<String>,
+    /// Passages cut; a recap has nothing to show without one.
+    pub cuts: usize,
+    /// How long the recap is with its end card.
+    pub duration_us: i64,
+    /// Files a cut touches that have no transcript.
+    pub untranscribed: Vec<String>,
+}
+
+/// The recap of the run `run_id`, or of everything since the raw import, and the files its cuts touch that have no
+/// transcript.
+pub fn build(host: &Host, run_id: Option<&str>) -> Result<(Recap, Vec<String>)> {
+    let (before, after) = match run_id {
+        Some(id) => host.session.run_pair(id)?,
+        None => {
+            let project = host.session.state()?.project;
+            let before = nuzky_mcp::recap::raw_import(&project, &host.session.kept_main_assets()?)?;
+            (before, project)
+        }
+    };
+    ensure!(after.duration_us() > 0, "Add something to the timeline before exporting a recap.");
+    nuzky_mcp::recap::recap(before, after, &host.transcripts)
+}
+
+/// What the recap of the run `run_id`, or of everything since the raw import, shows.
+pub fn info(host: &Host, run_id: Option<&str>) -> Result<RecapInfo> {
+    let (recap, missing) = build(host, run_id)?;
+    let untranscribed = missing
+        .iter()
+        .filter_map(|id| {
+            recap.before.asset(id).map(|a| {
+                Path::new(&a.path)
+                    .file_name()
+                    .map_or_else(|| a.name.clone(), |name| name.to_string_lossy().into_owned())
+            })
+        })
+        .collect();
+    let totals = recap.totals();
+    Ok(RecapInfo {
+        totals,
+        before: nuzky_engine::recap::duration_text(totals.before_us),
+        after: nuzky_engine::recap::duration_text(totals.after_us),
+        removed: nuzky_mcp::recap::line(&totals),
+        cuts: recap.cuts.len(),
+        duration_us: nuzky_engine::recap::duration_us(&recap, true),
+        untranscribed,
+    })
+}
+
+/// Checks that the recap written to `out` replaces none of the files of the projects it is made of nor of the
+/// project as it is `now`: a recap of an older run must not replace a file imported since, either.
+pub fn check_sources(recap: &Recap, now: &Project, out: &Path) -> Result<()> {
+    for project in [&recap.before, &recap.after, now] {
+        nuzky_engine::export::check_source_path(project, out)?;
+    }
+    Ok(())
+}
+
+/// Writes the recap to `out` with its three sounds, once the person behind its clip backgrounds is found; `prepared`
+/// runs after finding them, also when that stopped partway, so the preview can use what was found.
+pub fn render(
+    mut recap: Recap,
+    cache: &Path,
+    out: &Path,
+    options: &RecapOptions,
+    cancel: &AtomicBool,
+    report: Report,
+    prepared: &mut dyn FnMut(),
+) -> Result<()> {
+    nuzky_session::jobs::check_cancel(cancel)?;
+    let sound = |id: &str| nuzky_mcp::sounds::asset(id, cache, || cancel.load(Ordering::Relaxed), |_| {});
+    recap.swish = Some(sound("nuzky:swish-tiny")?);
+    recap.whoosh = Some(sound("nuzky:swish-short")?);
+    recap.land = Some(sound("nuzky:soft-hit")?);
+    if !nuzky_engine::matte::prepared(cache, &recap.after) {
+        let done = crate::vision::prepare_mattes(&recap.after, cache, cancel, report);
+        prepared();
+        done?;
+    }
+    nuzky_engine::recap::render(&recap, cache, out, options, cancel, |p| report(p, Some("Rendering recap")))
+}

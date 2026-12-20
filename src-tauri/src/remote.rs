@@ -17,6 +17,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
+use nuzky_core::diagnostics::MEDIA_EXTENSIONS;
 use nuzky_engine::thumbnail::{ImageKind, RenderedThumbnail};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -39,10 +40,6 @@ const MAX_UPLOAD: u64 = 32 << 30;
 const MAX_TEXT: usize = 8000;
 /// Sharing turns itself off after this long with no page open and no request.
 const IDLE: Duration = Duration::from_secs(30 * 60);
-pub(crate) const MEDIA_EXTENSIONS: &[&str] = &[
-    "mp4", "mov", "m4v", "mkv", "webm", "avi", "mts", "mp3", "wav", "m4a", "aac", "flac", "ogg", "opus", "png", "jpg",
-    "jpeg", "heic", "heif", "webp", "gif", "bmp",
-];
 
 #[derive(Default)]
 pub struct Remote(Mutex<Option<Arc<Share>>>);

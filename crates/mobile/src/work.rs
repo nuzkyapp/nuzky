@@ -2,28 +2,25 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 
 use anyhow::{Context, Result, bail, ensure};
 use nuzky_analysis::{CaptionGrouping, VAD_MODEL, align_model, models_dir};
+use nuzky_core::library::{Library, Shell, key};
+use nuzky_core::storage;
 use nuzky_engine::edit::{CaptionPreset, EditCmd, caption_preset, new_id};
-use nuzky_engine::export::{
-    ExportOptions, Quality, VideoEncoderFailed, export as render_export, export_size, hardware_bits_per_pixel,
-    hardware_hevc, hardware_hevc_failed,
-};
+use nuzky_engine::export::{ExportOptions, Quality, export_size, hardware_bits_per_pixel, hardware_hevc};
 use nuzky_engine::model::{Asset, Project, ThumbnailFormat};
-use nuzky_engine::recap::{Recap, RecapOptions};
+use nuzky_engine::recap::RecapOptions;
 use nuzky_engine::render::{Pending, Renderer, Wait};
-use nuzky_engine::thumbnail::{self, ImageKind};
 use nuzky_mcp::model_download::{self, Integrity, huggingface};
-use nuzky_mcp::{sample, transcript};
+use nuzky_mcp::transcript;
 use nuzky_session::host::Host;
 use nuzky_session::store;
 use nuzky_session::transcripts::TranscriptStore;
 use serde_json::{Value, json};
 
 use crate::jobs::{self, Report};
-use crate::vision;
 
 /// A renderer for pictures the editor shows. A clip whose person is not found yet shows as recorded, as in the
 /// preview.
@@ -35,8 +32,6 @@ pub fn renderer(cache: &Path) -> Result<Renderer> {
 
 /// The language whose word timing model the phone offers; recognition itself detects the language.
 const TIMING_LANGUAGE: &str = "cs";
-const SAMPLE: &[u8] = include_bytes!("../../../assets/sample/spotlight-effect.mp4");
-const SAMPLE_FILE: &str = "The spotlight effect.mp4";
 
 /// Points a project at Nuzky's folder where iOS keeps it now. iOS moves an app's folder when the app is updated or
 /// installed again, so the media Nuzky keeps there, which projects name by full path, would look deleted.
@@ -70,55 +65,85 @@ pub fn relocate(project: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Every project, newest first, with its shape and a picture of its first frame once one is made.
-pub fn projects(cache: &Path) -> Result<Value> {
-    let posters = cache.join("posters");
-    let mut missing = Vec::new();
-    let list: Vec<Value> = store::list()
-        .into_iter()
-        .filter_map(|summary| {
-            if let Err(error) = relocate(Path::new(&summary.path)) {
-                log::warn!("moving {}: {error:#}", summary.path);
-            }
-            let project = store::load(Path::new(&summary.path)).ok()?;
-            let poster = posters.join(format!("{}-{}.png", poster_key(&summary.path), summary.modified_ms));
-            if !poster.exists() && project.duration_us() > 0 {
-                missing.push((project.clone(), poster.clone()));
-            }
-            let mut value = serde_json::to_value(&summary).ok()?;
-            value["width"] = json!(project.canvas.width);
-            value["height"] = json!(project.canvas.height);
-            value["poster"] = if poster.exists() { json!(poster) } else { Value::Null };
-            value["missing"] = json!(project.assets.iter().any(|asset| !Path::new(&asset.path).exists()));
-            Some(value)
-        })
-        .collect();
-    if !missing.is_empty() {
-        let cache = cache.to_path_buf();
-        jobs::spawn("posters", move |cancel, _| {
-            std::fs::create_dir_all(missing[0].1.parent().context("poster folder")?)?;
-            let mut renderer = renderer(&cache)?;
-            for (project, path) in missing {
+/// The library of the phone, whose posters are kept in `cache`. The phone keeps no AI chats and has no Trash.
+pub fn library(cache: PathBuf) -> Library {
+    Library::new(Shell {
+        cache,
+        chats_dir: None,
+        to_trash: |_| bail!("The phone has no Trash."),
+        remove_empty: false,
+        forget_names: |_| {},
+    })
+}
+
+/// Every project that can be read, newest first, as the computer's home screen lists it, with its picture once one is
+/// made: its cover, or a frame just after the start. `missing` says whether any of its media files are gone.
+pub fn projects(library: &Arc<Library>, open: Option<&Path>) -> Result<Value> {
+    let dir = store::projects_dir();
+    for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.extension().is_some_and(|x| x == store::EXTENSION)
+            && let Err(error) = relocate(&path)
+        {
+            log::warn!("moving {}: {error:#}", path.display());
+        }
+    }
+    let mut undrawn = Vec::new();
+    let mut list = Vec::new();
+    for mut entry in library.list(&open.map(key).unwrap_or_default()).projects {
+        let broken = entry.state == Some("broken");
+        if broken {
+            let Ok(project) = store::load(Path::new(&entry.path)) else { continue };
+            entry.missing = project.assets.iter().filter(|a| !Path::new(&a.path).exists()).count();
+            (entry.width, entry.height) = (project.canvas.width, project.canvas.height);
+            entry.duration_us = project.duration_us();
+            entry.name = project.name;
+        }
+        let file = library.poster_file(&entry);
+        let draft = file.with_extension("draft.png");
+        if !broken && !file.exists() && entry.duration_us > 0 && entry.missing == 0 && !library.poster_failed(&entry) {
+            undrawn.push((PathBuf::from(&entry.path), draft.clone()));
+        }
+        let poster = [file, draft].into_iter().find(|f| f.exists());
+        let mut value = serde_json::to_value(&entry)?;
+        value["path"] = json!(Path::new(&entry.path).file_name().map(|name| dir.join(name)));
+        value["poster"] = json!(poster);
+        value["missing"] = json!(entry.missing > 0);
+        list.push(value);
+    }
+    if !undrawn.is_empty() {
+        let library = library.clone();
+        let drawing = jobs::spawn("posters", move |cancel, _| {
+            let mut drawn = 0;
+            for (path, draft) in undrawn {
                 jobs::check(cancel)?;
-                let (w, h) = fit(&project, 480);
-                let rgba = renderer.render(&project, 0, w, h, Wait::Exact, false)?;
-                write_png(&path, w, h, &rgba)?;
+                match library.poster_picture(&path) {
+                    Ok(Some(picture)) if !picture.provisional => drawn += 1,
+                    Ok(Some(picture)) if std::fs::read(&draft).ok().as_ref() != Some(&picture.png) => {
+                        match write_draft(&draft, &picture.png) {
+                            Ok(()) => drawn += 1,
+                            Err(error) => log::warn!("no draft poster for {}: {error:#}", path.display()),
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(error) => log::warn!("no poster for {}: {error:#}", path.display()),
+                }
             }
-            Ok(Value::Null)
-        })?;
+            Ok(json!({ "drawn": drawn }))
+        });
+        if let Err(error) = drawing {
+            log::info!("posters: {error:#}");
+        }
     }
     Ok(json!(list))
 }
 
-fn poster_key(path: &str) -> String {
-    Path::new(path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
-}
-
-/// The size of a picture of `project` whose longer side is `side`, both even.
-fn fit(project: &Project, side: u32) -> (u32, u32) {
-    let (w, h) = (project.canvas.width as f32, project.canvas.height as f32);
-    let k = side as f32 / w.max(h);
-    (((w * k) as u32).max(2) & !1, ((h * k) as u32).max(2) & !1)
+fn write_draft(file: &Path, png: &[u8]) -> Result<()> {
+    std::fs::create_dir_all(file.parent().context("poster folder")?)?;
+    let part = file.with_extension("part");
+    std::fs::write(&part, png)?;
+    std::fs::rename(&part, file)?;
+    Ok(())
 }
 
 pub fn write_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<()> {
@@ -153,19 +178,8 @@ pub fn create(media: &[PathBuf], format: &str) -> Result<PathBuf> {
 
 /// A new project of the sample video, whose words are known, so captions work before any model is on the phone.
 pub fn sample_project() -> Result<PathBuf> {
-    let data = store::data_dir();
-    let video = data.join("samples").join(SAMPLE_FILE);
-    if std::fs::read(&video).map_or(true, |bytes| bytes != SAMPLE) {
-        std::fs::create_dir_all(video.parent().context("sample folder")?)?;
-        nuzky_mcp::sounds::publish(&video, |file| Ok(std::io::Write::write_all(file, SAMPLE)?))?;
-    }
-    let mut asset = nuzky_engine::media::probe(&video, new_id())?;
-    asset.credit = Some(sample::manifest().credit.clone());
-    let transcripts = TranscriptStore::open()?;
-    if transcripts.get(&asset)?.is_none() {
-        transcripts.put(&asset, &sample::transcript())?;
-    }
-    let project = store::project_from_media("Sample video", vec![asset])?;
+    let asset = nuzky_core::sample::install(&store::data_dir(), &TranscriptStore::open()?)?;
+    let project = store::project_from_media(nuzky_core::sample::PROJECT, vec![asset])?;
     let path = store::new_project_path();
     store::create(&path, &project)?;
     Ok(path)
@@ -231,48 +245,15 @@ pub fn download_models(ids: Vec<String>, word_timing: bool) -> Result<Value> {
     })
 }
 
-pub fn folder_size(dir: &Path) -> u64 {
-    std::fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|entry| match entry.file_type() {
-            Ok(kind) if kind.is_dir() => folder_size(&entry.path()),
-            _ => entry.metadata().map_or(0, |m| m.len()),
-        })
-        .sum()
-}
-
-/// Removes what Nuzky can make again from the videos; the log it is writing stays.
+/// Removes what Nuzky can make again from the videos, by the computer's rules: files still being written, those
+/// whose lock another job holds and the log stay, and nothing is removed while a job uses the cache.
 pub fn clear_cache(cache: &Path) -> Result<()> {
-    for entry in std::fs::read_dir(cache)?.flatten() {
-        let path = entry.path();
-        if path.file_name().is_some_and(|name| name == "nuzky.log") {
-            continue;
-        }
-        if path.is_dir() { std::fs::remove_dir_all(&path)? } else { std::fs::remove_file(&path)? }
-    }
-    Ok(())
-}
-
-#[cfg(unix)]
-fn free_bytes(dir: &Path) -> Option<u64> {
-    let path = std::ffi::CString::new(dir.as_os_str().to_string_lossy().as_bytes()).ok()?;
-    let mut stats = std::mem::MaybeUninit::<libc::statvfs>::uninit();
-    // SAFETY: `path` is NUL-terminated and `stats` points to writable storage of the required size.
-    if unsafe { libc::statvfs(path.as_ptr(), stats.as_mut_ptr()) } != 0 {
-        return None;
-    }
-    // SAFETY: statvfs initialized `stats` on success.
-    let stats = unsafe { stats.assume_init() };
-    #[allow(clippy::unnecessary_cast, reason = "statvfs field widths differ between Unix targets")]
-    Some(stats.f_bavail as u64 * stats.f_frsize as u64)
-}
-
-/// The phone engine runs only on phones; elsewhere it is only compiled with the workspace.
-#[cfg(not(unix))]
-fn free_bytes(_: &Path) -> Option<u64> {
-    None
+    let mut kinds = jobs::JOBS.kinds();
+    let downloading_sound = kinds.iter().any(|kind| kind == "soundPreview");
+    kinds.retain(|kind| kind != "soundPreview");
+    let blocked =
+        storage::blocked(&storage::Busy { editing: false, jobs: &kinds, downloading_sound, youtube_open: false });
+    storage::clear_whole(cache, &blocked, &[]).map_err(anyhow::Error::msg)
 }
 
 fn export_options(
@@ -314,7 +295,7 @@ pub fn export_estimate(host: &Host, resolution: Option<u32>, fps: Option<u32>) -
     }))
 }
 
-/// Exports the open project; once it is out, the style learns from it as the desktop's export teaches it.
+/// Exports the open project, checked and run as the desktop exports; once it is out, the style learns from it.
 pub fn export(
     host: &Host,
     cache: PathBuf,
@@ -323,57 +304,25 @@ pub fn export(
     fps: Option<u32>,
     quality: Quality,
 ) -> Result<Value> {
-    let state = host.session.state()?;
-    let project = state.project;
+    nuzky_core::export::check_destination(&out, false).map_err(anyhow::Error::msg)?;
+    let project = host.session.state()?.project;
     let options = export_options(&project, resolution, fps, quality)?;
     let bytes = export_bytes(&project, &options)?;
     let need = bytes + bytes / 5;
-    if let Some(free) = out.parent().and_then(free_bytes)
+    if let Some(free) = out.parent().and_then(nuzky_core::speech::free_bytes)
         && free < need
     {
         bail!("NO_SPACE: {need} {free}");
     }
-    let moment = nuzky_mcp::style::moment(&host.session, project.clone(), state.open_run.is_some(), false);
-    let transcripts = host.transcripts.clone();
-    let size = export_size(&project, &options)?;
-    let size = (size.0, size.1, fps.unwrap_or(project.canvas.fps));
+    let export = nuzky_core::export::prepare(host, out, options, false, false).map_err(anyhow::Error::msg)?;
     jobs::spawn("export", move |cancel, report| {
-        vision::mattes(&project, &cache, cancel, report)?;
-        let mut options = options;
-        let rendered = render_export(&project, &cache, &out, &options, cancel, |p| report(p.fraction, p.phase.label()));
-        if let Err(error) = &rendered
-            && options.hevc
-            && error.downcast_ref::<VideoEncoderFailed>().is_some()
-        {
-            log::warn!("HEVC export failed partway, writing H.264 instead: {error:#}");
-            hardware_hevc_failed(size);
-            options.hevc = false;
-            render_export(&project, &cache, &out, &options, cancel, |p| report(p.fraction, p.phase.label()))?;
-        } else {
-            rendered?;
-        }
-        learn(moment, transcripts);
-        Ok(json!({ "path": out, "bytes": std::fs::metadata(&out)?.len(), "codec": codec(&options) }))
+        let out = export.out.clone();
+        let exported = export.run(&cache, cancel, &mut |p, phase| report(p, phase.unwrap_or_default()), || {})?;
+        Ok(json!({
+            "path": out, "bytes": std::fs::metadata(&out)?.len(), "codec": codec(&exported.options),
+            "note": exported.note,
+        }))
     })
-}
-
-/// Keeps what an exported cut teaches on its own thread, so the export ends at once; a failure only loses a lesson.
-fn learn(moment: Result<Option<nuzky_mcp::style::Moment>>, transcripts: TranscriptStore) {
-    let learned = move || -> Result<()> {
-        let Some(moment) = moment? else { return Ok(()) };
-        if let Some(evidence) = moment.lesson(&transcripts)? {
-            nuzky_mcp::style::Store::default().keep_evidence(evidence)?;
-        }
-        Ok(())
-    };
-    let spawned = std::thread::Builder::new().name("style-learn".into()).spawn(move || {
-        if let Err(error) = learned() {
-            log::warn!("learning the style: {error:#}");
-        }
-    });
-    if let Err(error) = spawned {
-        log::warn!("learning the style: {error}");
-    }
 }
 
 /// Fails at once when a clip with sound has no words yet and `model` is not on the phone.
@@ -431,30 +380,13 @@ pub fn transcribe(host: Arc<Host>, model: String, language: String, measure_word
     })
 }
 
-/// The project's cover in `format` as a JPEG at its full size, drawn as the desktop exports it.
+/// The project's cover in `format` as a JPEG at its full size, checked and drawn as the desktop exports it.
 pub fn export_cover(project: Project, format: ThumbnailFormat, out: PathBuf, cache: PathBuf) -> Result<Value> {
-    let thumbnail = project.thumbnail(format).cloned().context("Make the cover first.")?;
+    let export = nuzky_core::cover::CoverExport::prepare(project, format, out, false).map_err(anyhow::Error::msg)?;
     jobs::spawn("cover-export", move |cancel, report| {
-        if thumbnail.image.is_none() {
-            vision::mattes(&project, &cache, cancel, report)?;
-        }
-        report(0.0, "Rendering");
-        let mut renderer = Renderer::new()?;
-        renderer.use_mattes(cache.clone(), Pending::Fail);
-        let frame = renderer.thumbnail_frame_until(&project, &thumbnail, cancel)?;
-        let mask = if thumbnail.needs_mask() { Some(vision::mask(&frame, &cache, cancel, report)?) } else { None };
-        jobs::check(cancel)?;
-        let rendered = renderer.render_thumbnail(&project, &thumbnail, &frame, mask.as_deref(), format.size().0)?;
-        let bytes = thumbnail::encode(&rendered, ImageKind::Jpeg)?;
-        thumbnail::save(&out, &bytes, false, cancel)?;
-        Ok(json!({ "path": out, "bytes": bytes.len(), "width": rendered.width, "height": rendered.height }))
+        let (rendered, bytes) = export.run(&cache, cancel, &mut |p, phase| report(p, phase.unwrap_or_default()))?;
+        Ok(json!({ "path": export.out, "bytes": bytes, "width": rendered.width, "height": rendered.height }))
     })
-}
-
-fn recap(host: &Host) -> Result<Recap> {
-    let project = host.session.state()?.project;
-    let before = nuzky_mcp::recap::raw_import(&project, &host.session.kept_main_assets()?)?;
-    Ok(nuzky_mcp::recap::recap(before, project, &host.transcripts)?.0)
 }
 
 /// What the export's done screen offers besides the video: the project's cover, the one in the project's
@@ -464,23 +396,23 @@ pub fn export_extras(host: &Host) -> Result<Value> {
     let tall = project.canvas.height >= project.canvas.width;
     let mut covers: Vec<_> = project.thumbnails.iter().map(|t| t.format).collect();
     covers.sort_by_key(|f| (*f == ThumbnailFormat::Cover9x16) != tall);
-    let recap =
-        recap(host).ok().filter(|r| !r.cuts.is_empty() && nuzky_engine::matte::prepared(&host.cache_dir, &r.after));
+    let recap = nuzky_core::recap::build(host, None)
+        .ok()
+        .filter(|(r, _)| !r.cuts.is_empty() && nuzky_engine::matte::prepared(&host.cache_dir, &r.after));
     Ok(json!({ "cover": covers.first(), "recap": recap.is_some() }))
 }
 
-/// The recap of the cut with its end card, as the desktop's Recap export makes it.
+/// The recap of the cut with its end card, checked and made as the desktop's Recap export makes it.
 pub fn export_recap(host: Arc<Host>, cache: PathBuf, out: PathBuf) -> Result<Value> {
-    let mut recap = recap(&host)?;
+    nuzky_core::export::check_destination(&out, false).map_err(anyhow::Error::msg)?;
+    let (recap, _) = nuzky_core::recap::build(&host, None)?;
     ensure!(!recap.cuts.is_empty(), "Cut something first: a recap shows what the edit removed.");
+    nuzky_core::recap::check_sources(&recap, &host.session.state()?.project, &out)?;
+    let duration_us = nuzky_engine::recap::duration_us(&recap, true);
     jobs::spawn("recap", move |cancel, report| {
-        let sound = |id: &str| nuzky_mcp::sounds::asset(id, &cache, || cancel.load(Ordering::Relaxed), |_| {});
-        recap.swish = Some(sound("nuzky:swish-tiny")?);
-        recap.whoosh = Some(sound("nuzky:swish-short")?);
-        recap.land = Some(sound("nuzky:soft-hit")?);
         let options = RecapOptions { end_card: true, replace_existing: false };
-        nuzky_engine::recap::render(&recap, &cache, &out, &options, cancel, |p| report(p, "Rendering recap"))?;
-        let duration_us = nuzky_engine::recap::duration_us(&recap, true);
+        let report = &mut |p, phase: Option<&str>| report(p, phase.unwrap_or_default());
+        nuzky_core::recap::render(recap, &cache, &out, &options, cancel, report, &mut || {})?;
         Ok(json!({ "path": out, "bytes": std::fs::metadata(&out)?.len(), "durationUs": duration_us }))
     })
 }
@@ -518,7 +450,7 @@ pub fn captions(
 
 fn caption_grouping(max_words: usize) -> CaptionGrouping {
     match max_words {
-        0 => CaptionGrouping { max_words: 12, max_chars: 42, ..CaptionGrouping::default() },
+        0 => nuzky_core::speech::grouping(None, None),
         max_words => CaptionGrouping { max_words, max_chars: 15, ..CaptionGrouping::default() },
     }
 }

@@ -1,22 +1,33 @@
-//! Slow work the shell starts: each runs on its own thread, reports `job` events and stops on `cancel`.
+//! Slow work the shell starts: each runs on its own thread, reports `job` events and stops on `cancel`. Which work
+//! may run beside which is `nuzky_core::jobs`, as on the desktop.
 
-use std::collections::HashMap;
+use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use anyhow::{Result, anyhow, bail};
+use nuzky_core::jobs::Jobs;
 use nuzky_engine::edit::new_id;
 use serde_json::{Value, json};
 
 use crate::emit;
 
-static JOBS: Mutex<Option<HashMap<String, Arc<AtomicBool>>>> = Mutex::new(None);
+pub static JOBS: LazyLock<Jobs> = LazyLock::new(Jobs::default);
 
 pub type Report<'a> = &'a mut dyn FnMut(f32, &str);
 
 pub fn check(cancel: &AtomicBool) -> Result<()> {
     if cancel.load(Ordering::Relaxed) { bail!("CANCELLED") } else { Ok(()) }
+}
+
+/// Why a job of `kind` did not start: one like it is running.
+fn refused(kind: &str) -> &'static str {
+    match kind {
+        "export" => "An export is already running",
+        "captions" | "transcribe" => "Speech recognition is already running",
+        "vision-models" => "The models are already downloading",
+        _ => "This is already running",
+    }
 }
 
 /// Runs `work` as a job and answers its id at once; its end arrives as a `job` event with `done`.
@@ -25,11 +36,23 @@ pub fn spawn(
     work: impl FnOnce(&AtomicBool, Report) -> Result<Value> + Send + 'static,
 ) -> Result<Value> {
     let id = format!("{kind}:{}", new_id());
-    let cancel = Arc::new(AtomicBool::new(false));
-    JOBS.lock().unwrap().get_or_insert_default().insert(id.clone(), cancel.clone());
-    let job = id.clone();
+    spawn_as(id.clone(), id, kind, work, || {})
+}
+
+/// `spawn` holding the registry's slot `key`, running `then` once the job has ended and let go of it, so work waiting
+/// for that slot can start. Its events carry `id`, new for every run, so the shell never mixes a run with an earlier
+/// one of the same work.
+pub fn spawn_as(
+    key: String,
+    id: String,
+    kind: &'static str,
+    work: impl FnOnce(&AtomicBool, Report) -> Result<Value> + Send + 'static,
+    then: impl FnOnce() + Send + 'static,
+) -> Result<Value> {
+    let cancel = JOBS.register(&key).ok_or_else(|| anyhow!(refused(kind)))?;
+    let (job, slot) = (id.clone(), key.clone());
     log::info!("{id} started");
-    std::thread::Builder::new().name(kind.into()).spawn(move || {
+    let spawned = std::thread::Builder::new().name(kind.into()).spawn(move || {
         let started = Instant::now();
         let (mut last, mut last_phase) = (-1.0f32, String::new());
         let mut report = |progress: f32, phase: &str| {
@@ -52,9 +75,14 @@ pub fn spawn(
             }
         };
         log::info!("{job} ended after {seconds:.1} s{}", end["error"].as_str().map(|e| format!(": {e}")).unwrap_or_default());
-        JOBS.lock().unwrap().get_or_insert_default().remove(&job);
+        JOBS.unregister(&slot);
         emit("job", &end, &[]);
-    })?;
+        then();
+    });
+    if let Err(error) = spawned {
+        JOBS.unregister(&key);
+        return Err(error.into());
+    }
     Ok(json!(id))
 }
 
@@ -63,16 +91,10 @@ const APP_JOBS: [&str; 6] = ["models", "vision-models", "signIn", "posters", "so
 
 /// Stops the jobs of the project that is closing, so none keeps it locked after it.
 pub fn cancel_project() {
-    for (id, flag) in JOBS.lock().unwrap().get_or_insert_default().iter() {
-        if !APP_JOBS.iter().any(|kind| id.starts_with(&format!("{kind}:"))) {
-            flag.store(true, Ordering::Relaxed);
-        }
-    }
+    JOBS.cancel_all_but(&APP_JOBS);
 }
 
 pub fn cancel(id: &str) -> Result<Value> {
-    if let Some(flag) = JOBS.lock().unwrap().get_or_insert_default().get(id) {
-        flag.store(true, Ordering::Relaxed);
-    }
+    JOBS.cancel(id);
     Ok(Value::Null)
 }

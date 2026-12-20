@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
 use nuzky_core::beats::{self, SongBeats};
-use nuzky_engine::audio::{ensure_pcm, waveform_peaks};
+use nuzky_engine::audio::waveform_peaks;
 use nuzky_engine::edit::{EditCmd, new_id};
 use nuzky_engine::model::{Asset, AssetKind, ClipContent, Project};
 use nuzky_mcp::sounds::{self, Kind};
@@ -66,13 +66,8 @@ pub fn preview(source: Source, cache: PathBuf) -> Result<Value> {
                 PathBuf::from(path)
             }
         };
-        let asset = nuzky_engine::media::probe(&path, "sound-preview".into())?;
-        ensure!(asset.kind == AssetKind::Audio, "SOUND_UNAVAILABLE: this file is not a sound");
-        ensure_pcm(&cache, &asset, |_| jobs::check(cancel))?;
-        let mut project = Project::new("Preview");
-        let duration_us = asset.duration_us.max(1);
-        project.apply(EditCmd::AddAssets { assets: vec![asset] })?;
-        project.apply(EditCmd::AddClip { asset_id: "sound-preview".into(), start_us: Some(0), track_id: None })?;
+        let (project, duration_us) = nuzky_core::sounds::preview_project(&path, &cache, cancel)?;
+        let duration_us = duration_us.max(1);
         let out =
             AudioOut::start(Arc::new(Mutex::new(Arc::new(project))), 0, 1.0, cache, Arc::new(AtomicBool::new(false)));
         while !cancel.load(Ordering::Relaxed) && out.now_us() < duration_us + 150_000 {
@@ -95,20 +90,12 @@ pub fn stop_preview() {
 /// project has already gets another clip. The job ends with the project after it.
 pub fn add_sound(host: Arc<Host>, epoch: Option<String>, id: String, start_us: i64, cache: PathBuf) -> Result<Value> {
     jobs::spawn("soundAdd", move |cancel, report| {
-        let project = host.session.state()?.project;
-        let existing = sounds::existing(&project.assets, &id).map(|a| a.id.clone());
-        let mut cmds = Vec::new();
-        let asset_id = match existing {
-            Some(asset_id) => asset_id,
-            None => {
-                let asset =
-                    sounds::asset(&id, &cache, || cancel.load(Ordering::Relaxed), |p| report(p, "Downloading"))?;
-                let asset_id = asset.id.clone();
-                cmds.push(EditCmd::AddAssets { assets: vec![asset] });
-                asset_id
-            }
+        let existing = nuzky_core::sounds::existing(&host.session.state()?.project, &id);
+        let downloaded = match existing {
+            Some(_) => None,
+            None => Some(sounds::asset(&id, &cache, || cancel.load(Ordering::Relaxed), |p| report(p, "Downloading"))?),
         };
-        cmds.push(EditCmd::AddClip { asset_id, start_us: Some(start_us.max(0)), track_id: None });
+        let cmds = nuzky_core::sounds::add_edits(existing, downloaded, start_us);
         let current = host.session.stamp().session_epoch;
         ensure!(
             crate::is_open(&host) && epoch.is_none_or(|e| e == current),

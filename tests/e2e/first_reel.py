@@ -236,6 +236,8 @@ def first_reel(r):
         whole = r.s.run(f'const b = {RETAKES}; const box = b.getBoundingClientRect();'
                         'return box.right <= innerWidth && box.bottom <= innerHeight && b.scrollWidth <= b.clientWidth')
         r.check('in the smallest window, 1024 x 640, the button shows whole', whole)
+        r.s.run("document.querySelector('[role=dialog][aria-label=\"How tight cuts are\"]') || document.querySelector('[data-cut-settings]').click()")
+        time.sleep(0.3)
         pauses = r.s.run("""const b = [...document.querySelectorAll('button')].find((b) => /^Remove \\d+ pauses?/.test(b.textContent.trim()));
             const pane = b?.closest('.pane')?.getBoundingClientRect(); const box = b?.getBoundingClientRect();
             return b ? [box.right <= pane.right, b.scrollWidth <= b.clientWidth, box.right, pane.right] : null""")

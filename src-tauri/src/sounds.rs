@@ -4,9 +4,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use nuzky_engine::Project;
-use nuzky_engine::edit::EditCmd;
-use nuzky_engine::model::AssetKind;
 use nuzky_mcp::sounds::{self, Kind, Page, Sound};
 use nuzky_session::Expect;
 use serde::Serialize;
@@ -102,8 +99,7 @@ pub fn ytdlp_downloaded() -> bool {
 /// The user read the notice that the rights to music from YouTube links are theirs to check.
 #[tauri::command]
 pub fn confirm_youtube_rights() -> CmdResult<SoundSettings> {
-    sounds::confirm_youtube_rights().map_err(err)?;
-    Ok(sound_settings())
+    nuzky_core::sounds::confirm_youtube_rights().map_err(err)
 }
 
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -126,14 +122,7 @@ pub async fn sound_preview(app: AppHandle, id: String) -> CmdResult<PreviewStart
     let (app2, id2, stop2) = (app.clone(), id.clone(), stop.clone());
     let (project, duration_us) = blocking(move || {
         let (path, _) = sounds::fetch(&id2, &cache, || stop2.load(Ordering::Relaxed), progress(&app2, &id2))?;
-        let asset = nuzky_engine::media::probe(&path, "sound-preview".into())?;
-        anyhow::ensure!(asset.kind == AssetKind::Audio, "SOUND_UNAVAILABLE: this file is not a sound");
-        nuzky_engine::audio::ensure_pcm(&cache, &asset, |_| nuzky_session::jobs::check_cancel(&stop2))?;
-        let mut project = Project::new("Preview");
-        let duration_us = asset.duration_us;
-        project.apply(EditCmd::AddAssets { assets: vec![asset] })?;
-        project.apply(EditCmd::AddClip { asset_id: "sound-preview".into(), start_us: Some(0), track_id: None })?;
-        Ok((project, duration_us))
+        nuzky_core::sounds::preview_project(&path, &cache, &stop2)
     })
     .await?;
     if stop.load(Ordering::Relaxed) {
@@ -182,7 +171,7 @@ pub async fn sound_add(
     expected_epoch: Option<String>,
 ) -> CmdResult<Snapshot> {
     let state = app.state::<AppState>();
-    let existing = sounds::existing(&state.project()?.assets, &id).map(|a| a.id.clone());
+    let existing = nuzky_core::sounds::existing(&state.project()?, &id);
     let asset = match existing {
         Some(_) => None,
         None => {
@@ -198,9 +187,7 @@ pub async fn sound_add(
             Some(result?)
         }
     };
-    let asset_id = existing.or_else(|| asset.as_ref().map(|a| a.id.clone())).unwrap_or_default();
-    let mut cmds: Vec<EditCmd> = asset.into_iter().map(|asset| EditCmd::AddAssets { assets: vec![asset] }).collect();
-    cmds.push(EditCmd::AddClip { asset_id, start_us: Some(start_us.max(0)), track_id: None });
+    let cmds = nuzky_core::sounds::add_edits(existing, asset, start_us);
     let snap = state.apply_batch(cmds, None, Expect::default(), expected_epoch.as_deref())?;
     crate::jobs::prepare_media(&state, &snap.project);
     Ok(snap)
@@ -213,35 +200,17 @@ pub fn sound_credits(state: State<'_, AppState>, expected_epoch: Option<String>)
     Ok(nuzky_engine::credits::credits(&project))
 }
 
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SoundSettings {
-    freesound: bool,
-    has_key: bool,
-    youtube_rights: bool,
-}
+pub use nuzky_core::sounds::SoundSettings;
 
 #[tauri::command]
 pub fn sound_settings() -> SoundSettings {
-    let settings = sounds::settings();
-    SoundSettings {
-        freesound: settings.freesound,
-        has_key: !settings.freesound_key.is_empty(),
-        youtube_rights: settings.youtube_rights,
-    }
+    nuzky_core::sounds::settings()
 }
 
 /// `key` replaces the stored Freesound key; None keeps it, empty removes it. The key never comes back.
 #[tauri::command]
 pub fn set_sound_settings(freesound: bool, key: Option<String>) -> CmdResult<SoundSettings> {
-    let mut settings = sounds::settings();
-    settings.freesound = freesound;
-    if let Some(key) = key {
-        settings.freesound_key = key;
-    }
-    sounds::save_settings(&settings).map_err(err)?;
-    Ok(sound_settings())
+    nuzky_core::sounds::set_settings(freesound, key).map_err(err)
 }
 
 /// Opens a sound's page or licence in the browser; only web pages open.

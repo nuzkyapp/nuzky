@@ -29,6 +29,7 @@ static APP: Mutex<Option<App>> = Mutex::new(None);
 struct App {
     cache: PathBuf,
     open: Option<open::Open>,
+    library: std::sync::Arc<nuzky_core::library::Library>,
 }
 
 /// Whether `host` is still the open project's, so work that finished late does not change a project closed meanwhile.
@@ -161,7 +162,7 @@ fn call(method: &str, args: &Value) -> Result<Value> {
     let app = guard.as_mut().context("Call setup first")?;
     let cache = app.cache.clone();
     match method {
-        "projects" => work::projects(&cache),
+        "projects" => work::projects(&app.library, app.open.as_ref().map(|open| open.path.as_path())),
         "create" => {
             let media: Vec<PathBuf> = serde_json::from_value(args["media"].clone())?;
             let path = work::create(&media, args["format"].as_str().unwrap_or("original"))?;
@@ -184,6 +185,11 @@ fn call(method: &str, args: &Value) -> Result<Value> {
             Ok(Value::Null)
         }
         "speechModels" => Ok(work::speech_models()),
+        "removeSpeechModel" => {
+            let others = app.open.as_ref().map(|open| open.host.jobs.running()).unwrap_or_default();
+            nuzky_core::speech::remove_speech_model(&jobs::JOBS, others, &text("id")?).map_err(anyhow::Error::msg)?;
+            Ok(work::speech_models())
+        }
         "downloadModels" => {
             let ids: Vec<String> = serde_json::from_value(args["models"].clone())?;
             work::download_models(ids, args["wordTiming"].as_bool().unwrap_or(true))
@@ -220,7 +226,7 @@ fn call(method: &str, args: &Value) -> Result<Value> {
             media::preview(source, cache)
         }
         "assetThumb" => media::thumb(serde_json::from_value(args["asset"].clone())?, &cache),
-        "cacheSize" => Ok(json!(work::folder_size(&cache))),
+        "cacheSize" => Ok(json!(nuzky_core::storage::size(&cache))),
         "clearCache" => {
             anyhow::ensure!(app.open.is_none(), "Close the project first.");
             work::clear_cache(&cache)?;
@@ -427,29 +433,11 @@ fn setup(data: PathBuf, cache: PathBuf) -> Result<Value> {
     // SAFETY: the shell calls setup once, before anything in the engine reads the environment.
     unsafe { std::env::set_var("NUZKY_DATA_DIR", &data) };
     nuzky_engine::text::set_added_fonts(data.join("fonts"));
-    let log = std::fs::OpenOptions::new().create(true).append(true).open(cache.join("nuzky.log"))?;
-    log::set_boxed_logger(Box::new(FileLog(Mutex::new(log)))).ok();
-    log::set_max_level(log::LevelFilter::Info);
+    nuzky_core::diagnostics::init(&cache, None);
     let mut app = APP.lock().unwrap();
     if app.is_none() {
-        *app = Some(App { cache, open: None });
+        let library = std::sync::Arc::new(work::library(cache.clone()));
+        *app = Some(App { cache, open: None, library });
     }
     Ok(json!({ "dataDir": data, "version": env!("CARGO_PKG_VERSION") }))
-}
-
-struct FileLog(Mutex<std::fs::File>);
-
-impl log::Log for FileLog {
-    fn enabled(&self, _: &log::Metadata) -> bool {
-        true
-    }
-
-    fn log(&self, record: &log::Record) {
-        use std::io::Write;
-        let line =
-            format!("{:?} {} {}: {}\n", std::time::SystemTime::now(), record.level(), record.target(), record.args());
-        self.0.lock().unwrap().write_all(line.as_bytes()).ok();
-    }
-
-    fn flush(&self) {}
 }
