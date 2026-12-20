@@ -100,7 +100,7 @@ fn run(
     let project = host.session.state().map_err(crate::err)?.project;
     let folder = path.parent().map_or_else(PathBuf::new, Path::to_path_buf);
     // Unknown, as when a file moved, only leaves the language out of the captions' names.
-    let speech = crate::transcripts::heard_language(&project, &host.transcripts).unwrap_or_else(|e| {
+    let speech = nuzky_mcp::transcript::heard_language(&project, &host.transcripts).unwrap_or_else(|e| {
         log::warn!("The language of the speech is unknown: {e:#}");
         None
     });

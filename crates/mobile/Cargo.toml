@@ -19,6 +19,7 @@ nuzky-vision.workspace = true
 nuzky-agent.workspace = true
 nuzky-chatgpt.workspace = true
 nuzky-oauth.workspace = true
+nuzky-core.workspace = true
 anyhow.workspace = true
 serde_json.workspace = true
 log.workspace = true

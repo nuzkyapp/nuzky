@@ -191,7 +191,7 @@ fn edit(host: &Host, run_id: &str, samples: &[Asset], breath: Duration) -> Resul
     let state = host.session.state()?;
     let derived = transcript::derive(&state.project, &host.transcripts)?;
     let hesitations = transcript::hesitations(&state.project, &derived, &host.cache_dir);
-    let ranges = crate::transcripts::retake_ranges(
+    let ranges = nuzky_core::transcript::retake_ranges(
         &state.project,
         &derived,
         transcript::Tightness::pauses(PAUSE_US),
@@ -414,7 +414,7 @@ mod tests {
 
     #[test]
     fn the_tour_edit_is_only_for_the_sample_and_never_inside_another_run() {
-        let (dir, host) = crate::transcripts::tests::fixture();
+        let (dir, host) = nuzky_core::transcript::fixtures::fixture();
         let (app, host) = app(host);
         let refused = tour(&app, Duration::ZERO).unwrap_err().to_string();
         assert!(refused.starts_with("NOT_SAMPLE"), "{refused}");

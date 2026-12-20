@@ -7,13 +7,10 @@ import { acceptSnapshot, call, message, useEngine } from '../../engine';
 import { color, font, time } from '../../theme';
 import type { Clip, Project, Snapshot } from '../../types';
 import { mainClips, openPanel, projectDuration, useLock } from '../state';
-import { PAUSE_US, SelectionBar, cutSpeech, seconds, type TranscriptView } from './Edit';
+import { CUT_LEVEL_NAMES, SelectionBar, cutLevel, cutSpeech, seconds, setCutLevel, type TranscriptView } from './Edit';
 
 /** The transcript with what removing retakes would cut: earlier attempts of restarted sentences and filler words. */
 type Speech = TranscriptView & { retakes: number; fillers: number };
-
-/** The shortest pauses the transcript can show, as the desktop's "Shortest pause to show" offers them. */
-const PAUSES = [0.2, 0.3, 0.5, 0.8, 1, 1.5, 2].map((s) => s * 1e6);
 
 const isImage = (project: Project, clip: Clip) => {
   const content = clip.content;
@@ -33,9 +30,9 @@ function retakeParts(view: Speech) {
 
 type Cut = { snapshot: Snapshot; startUs: number; removedUs: number };
 
-/** Cuts every retake, filler word and hesitation, and every pause longer than `pauseUs`, as one undo step. */
-async function removeRetakes(view: Speech, pauseUs: number, what: string) {
-  const done = await call<Cut>('removeRetakes', { key: view.key, pauseUs, epoch: useEngine.getState().snapshot?.sessionEpoch });
+/** Cuts every retake, filler word and hesitation, and every pause the view's step cuts, as one undo step. */
+async function removeRetakes(view: Speech, what: string) {
+  const done = await call<Cut>('removeRetakes', { key: view.key, level: view.level, epoch: useEngine.getState().snapshot?.sessionEpoch });
   acceptSnapshot(done.snapshot);
   useEngine.setState((s) => ({ transport: { ...s.transport, tUs: done.startUs } }));
   call('seek', { tUs: done.startUs }).catch(() => {});
@@ -74,12 +71,17 @@ export function TranscriptTool({ project }: { project: Project }) {
   const [error, setError] = useState<string | null>(null);
   const [picked, setPicked] = useState<Picked>(null);
   const [busy, setBusy] = useState(false);
-  const [pauseUs, setPauseUs] = useState(PAUSE_US);
+  const [level, setLevel] = useState<number | null>(null);
   const [said, setSaid] = useState<string | null>(null);
 
   useEffect(() => {
+    cutLevel().then(setLevel);
+  }, []);
+
+  useEffect(() => {
+    if (level === null) return;
     let current = true;
-    call<Speech>('transcript', { pauseUs })
+    call<Speech>('transcript', { level })
       .then((next) => {
         if (!current) return;
         setView((before) => {
@@ -92,7 +94,7 @@ export function TranscriptTool({ project }: { project: Project }) {
     return () => {
       current = false;
     };
-  }, [snapshot?.revision, snapshot?.sessionEpoch, pauseUs]);
+  }, [snapshot?.revision, snapshot?.sessionEpoch, level]);
 
   const run = async (work: () => Promise<unknown>) => {
     if (lock) return useEngine.setState({ error: lock });
@@ -140,15 +142,20 @@ export function TranscriptTool({ project }: { project: Project }) {
     );
   };
 
-  const choosePause = () =>
+  const chooseLevel = () =>
     showActionSheet(
       {
-        title: 'Show pauses longer than',
-        options: [...PAUSES.map(seconds), 'Cancel'],
-        cancelButtonIndex: PAUSES.length,
+        title: 'How tight cuts are',
+        options: [...CUT_LEVEL_NAMES, 'Cancel'],
+        cancelButtonIndex: CUT_LEVEL_NAMES.length,
         userInterfaceStyle: 'dark',
       },
-      (i) => PAUSES[i] !== undefined && setPauseUs(PAUSES[i]),
+      (i) => {
+        if (i >= CUT_LEVEL_NAMES.length) return;
+        setCutLevel(i + 1)
+          .then(() => setLevel(i + 1))
+          .catch((e) => useEngine.setState({ error: message(e) }));
+      },
     );
 
   const words = view?.words ?? [];
@@ -157,12 +164,12 @@ export function TranscriptTool({ project }: { project: Project }) {
   const isPicked = (i: number) => !!picked && 'from' in picked && picked.from <= i && i <= picked.to;
   const cut = () => {
     if (!view || !picked) return;
-    if ('from' in picked) return run(() => cutSpeech('cutWords', { key: view.key, delete: [[picked.from, picked.to]] }));
-    return run(() => cutSpeech('removePauses', { key: view.key, pauseUs, only: [picked.pause] }));
+    if ('from' in picked) return run(() => cutSpeech('cutWords', { key: view.key, level: view.level, delete: [[picked.from, picked.to]] }));
+    return run(() => cutSpeech('removePauses', { key: view.key, level: view.level, only: [picked.pause] }));
   };
   const removePauses = async (view: Speech) => {
     const n = view.pauses.length;
-    const done = await cutSpeech('removePauses', { key: view.key, pauseUs });
+    const done = await cutSpeech('removePauses', { key: view.key, level: view.level });
     return `Removed ${n} ${n === 1 ? 'pause' : 'pauses'} · ${seconds(done.removedUs)}`;
   };
   const picks = picked && 'from' in picked ? picked.to - picked.from + 1 : 0;
@@ -190,7 +197,7 @@ export function TranscriptTool({ project }: { project: Project }) {
         </View>
         {view && words.length > 0 && (
           <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.actionRow} contentContainerStyle={styles.actions}>
-            <Action label={`Pauses over ${seconds(pauseUs)}`} Icon={ChevronDown} trailing onPress={choosePause} />
+            <Action label={`Pauses over ${seconds(view.tightness.pauseUs)}`} Icon={ChevronDown} trailing onPress={chooseLevel} />
             {picks === 1 && picked && 'from' in picked && (
               <Action label="Correct word" Icon={PenLine} off={!!lock || busy} onPress={() => correct(picked.from)} />
             )}
@@ -207,7 +214,7 @@ export function TranscriptTool({ project }: { project: Project }) {
                 label={view.pauses.length > 0 ? 'Remove retakes and pauses' : 'Remove retakes'}
                 Icon={Scissors}
                 off={!!lock || busy}
-                onPress={() => run(() => removeRetakes(view, pauseUs, retakes))}
+                onPress={() => run(() => removeRetakes(view, retakes))}
               />
             )}
           </ScrollView>

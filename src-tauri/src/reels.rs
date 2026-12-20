@@ -120,7 +120,7 @@ mod tests {
     /// The app makes a reel as agents do, as one undo step, and never while an agent's run holds the project.
     #[test]
     fn the_app_makes_a_reel_as_one_undo_and_never_during_a_run() {
-        let (dir, host) = crate::transcripts::tests::fixture();
+        let (dir, host) = nuzky_core::transcript::fixtures::fixture();
         let state = host.session.state().unwrap();
         let derived = transcript::derive(&state.project, &host.transcripts).unwrap();
         let proposal = ReelProposal { from: 2, to: 4, title: "Middle".into(), why: String::new(), score: 0.5 };

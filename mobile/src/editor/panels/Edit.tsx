@@ -18,18 +18,23 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { acceptSnapshot, call, edit, message, useEngine } from '../../engine';
 import { Glass } from '../../Glass';
 import { color, font, liquidGlass, time } from '../../theme';
-import type { Clip, Project, Snapshot } from '../../types';
+import type { Clip, CutLevel, Project, Snapshot, TranscriptView } from '../../types';
 import { MAIN_TRACK, mainClips, openPanel, select, useEditor, useEditorWidth, useLock } from '../state';
 import { ToolPanel } from '../ToolPanel';
 
-export const PAUSE_US = 500_000;
+export type { TranscriptView };
 
-export type TranscriptView = {
-  key: string;
-  words: { startUs: number; endUs: number; text: string }[];
-  pauses: { startUs: number; endUs: number; gapUs: number }[];
-  untranscribed: string[];
-};
+/** The steps of the slider for how tight transcript cuts are, 1 to 5, as the desktop names them. */
+export const CUT_LEVEL_NAMES = ['Natural', 'Relaxed', 'Balanced', 'Tight', 'Aggressive'];
+const DEFAULT_CUT_LEVEL = 3;
+
+/** The step the creator chose for every project, on the phone or the computer, or the one their style suggests. */
+export const cutLevel = () =>
+  call<CutLevel>('cutLevel')
+    .then((c) => c.level)
+    .catch(() => DEFAULT_CUT_LEVEL);
+
+export const setCutLevel = (level: number) => call<CutLevel>('setCutLevel', { level });
 
 type Cut = { snapshot: Snapshot; startUs: number; removedUs: number };
 
@@ -41,7 +46,10 @@ const seek = (tUs: number) => {
 };
 
 /** Cuts words or pauses as one undo step and puts the playhead where what followed them now starts. */
-export async function cutSpeech(method: 'cutWords' | 'removePauses', args: object) {
+export async function cutSpeech(
+  method: 'cutWords' | 'removePauses',
+  args: { key: string; level: number; delete?: [number, number][]; only?: number[] },
+) {
   const epoch = useEngine.getState().snapshot?.sessionEpoch;
   const done = await call<Cut>(method, { ...args, epoch });
   acceptSnapshot(done.snapshot);
@@ -50,7 +58,7 @@ export async function cutSpeech(method: 'cutWords' | 'removePauses', args: objec
 }
 
 export async function removePauses(view: TranscriptView) {
-  const done = await cutSpeech('removePauses', { key: view.key, pauseUs: PAUSE_US });
+  const done = await cutSpeech('removePauses', { key: view.key, level: view.level });
   return `Removed ${view.pauses.length} ${view.pauses.length === 1 ? 'pause' : 'pauses'} · ${seconds(done.removedUs)}`;
 }
 
@@ -140,9 +148,9 @@ export async function duplicate(clip: Clip, asLayer = false) {
 }
 
 async function pauses() {
-  const view = await call<TranscriptView>('transcript', { pauseUs: PAUSE_US });
+  const view = await call<TranscriptView>('transcript', { level: await cutLevel() });
   if (view.untranscribed.length > 0 || view.words.length === 0) throw new Error('Make captions first, so Nuzky knows the words.');
-  if (view.pauses.length === 0) return 'No pauses longer than 0.5 s';
+  if (view.pauses.length === 0) return `No pauses longer than ${seconds(view.tightness.pauseUs)}`;
   return removePauses(view);
 }
 

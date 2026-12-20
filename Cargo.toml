@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/preview", "crates/engine", "crates/cli", "src-tauri", "crates/analysis", "crates/session", "crates/mcp", "crates/agent", "crates/vision", "crates/interchange", "crates/chatgpt", "crates/oauth", "crates/account", "crates/mobile"]
+members = ["crates/preview", "crates/engine", "crates/cli", "src-tauri", "crates/analysis", "crates/session", "crates/mcp", "crates/agent", "crates/vision", "crates/interchange", "crates/chatgpt", "crates/oauth", "crates/account", "crates/mobile", "crates/core"]
 
 [workspace.package]
 version = "0.1.21-alpha"
@@ -20,6 +20,7 @@ nuzky-interchange = { path = "crates/interchange" }
 nuzky-chatgpt = { path = "crates/chatgpt" }
 nuzky-oauth = { path = "crates/oauth" }
 nuzky-account = { path = "crates/account" }
+nuzky-core = { path = "crates/core" }
 schemars = "1.2.2"
 ts-rs = "12.0.1"
 nuzky-engine = { path = "crates/engine" }

@@ -1,4 +1,4 @@
-export type { Clip, EditCmd, Project, ProjectSummary, Track } from '../../src/lib/types';
+export type { Clip, CutLevel, EditCmd, Project, ProjectSummary, Track, TranscriptView } from '../../src/lib/types';
 import type { Snapshot as DesktopSnapshot } from '../../src/lib/types';
 
 /** The desktop's snapshot, and whether the engine has saved this revision. */

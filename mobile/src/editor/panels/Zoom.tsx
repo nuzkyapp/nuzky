@@ -8,7 +8,7 @@ import type { Project, Snapshot } from '../../types';
 import { mainClips, useLock } from '../state';
 import { Chip } from '../parts';
 import { ToolPanel } from '../ToolPanel';
-import { PAUSE_US, type TranscriptView } from './Edit';
+import { cutLevel, type TranscriptView } from './Edit';
 
 type Suggested = { from: number; to: number; startUs: number; endUs: number; text: string; scale: number };
 type Suggestions = { key: string; epoch?: string; zooms: Suggested[] };
@@ -23,7 +23,7 @@ const epoch = () => useEngine.getState().snapshot?.sessionEpoch;
 
 /** Where the sentence at `atUs` ends, a little after its last word, or null without words there. */
 async function sentenceEnd(atUs: number) {
-  const view = await call<TranscriptView>('transcript', { pauseUs: PAUSE_US });
+  const view = await call<TranscriptView>('transcript', { level: await cutLevel() });
   const last = view.words.filter((w) => w.endUs > atUs).find((w) => /[.!?…]["'”»]?$/.test(w.text));
   return last ? last.endUs + EDGE_US : null;
 }

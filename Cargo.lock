@@ -3770,6 +3770,7 @@ dependencies = [
  "nuzky-agent",
  "nuzky-analysis",
  "nuzky-chatgpt",
+ "nuzky-core",
  "nuzky-engine",
  "nuzky-interchange",
  "nuzky-mcp",
@@ -3844,6 +3845,21 @@ dependencies = [
  "roxmltree 0.21.1",
  "serde_json",
  "uds_windows",
+]
+
+[[package]]
+name = "nuzky-core"
+version = "0.1.21-alpha"
+dependencies = [
+ "anyhow",
+ "log",
+ "nuzky-analysis",
+ "nuzky-engine",
+ "nuzky-mcp",
+ "nuzky-session",
+ "serde",
+ "serde_json",
+ "ts-rs",
 ]
 
 [[package]]
@@ -3935,6 +3951,7 @@ dependencies = [
  "nuzky-agent",
  "nuzky-analysis",
  "nuzky-chatgpt",
+ "nuzky-core",
  "nuzky-engine",
  "nuzky-mcp",
  "nuzky-oauth",
