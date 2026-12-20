@@ -1083,7 +1083,7 @@ mod tests {
         let (fresh, emptied) = (dir.join("fresh.nuzky"), dir.join("emptied.nuzky"));
         for path in [&fresh, &emptied] {
             store::create(path, &Project::new(UNTITLED)).unwrap();
-            drop(store::open(path, None).unwrap());
+            drop(open_when_free(path));
         }
         let session = open_when_free(&emptied);
         session.edit(vec![EditCmd::RenameProject { name: "Holiday".into() }], None, Default::default()).unwrap();
@@ -1093,7 +1093,7 @@ mod tests {
         // version: a write of the versions failed, for example.
         let older = dir.join("older.nuzky");
         store::create(&older, &Project::new("Holiday")).unwrap();
-        drop(store::open(&older, None).unwrap());
+        drop(open_when_free(&older));
         store::save(&older, &Project::new(UNTITLED)).unwrap();
         let library = Library::new(Shell {
             cache: dir.join("cache"),
