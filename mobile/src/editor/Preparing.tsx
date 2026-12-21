@@ -2,10 +2,11 @@ import type { ReactNode } from 'react';
 import { Pressable, StyleSheet, Text } from 'react-native';
 
 import { showActionSheet } from '../ActionSheet';
-import { call, edit, message, useEngine } from '../engine';
+import { call, edit, message, stopWork, useEngine } from '../engine';
 import { say } from '../Messages';
 import { FIXED_TEXT, color, font } from '../theme';
 import type { Job, Project } from '../types';
+import { projectWork } from '../work';
 
 /** What is prepared for the project's clips in the background, those the user can stop first. */
 const ORDER = ['proxy', 'matte', 'eyes', 'audio'];
@@ -24,32 +25,44 @@ const turnOff = (project: Project, path: string | undefined, off: { background: 
   return edit(clips.map((c) => ({ type: 'updateClip', clipId: c.id, ...off })));
 };
 
-/** What is prepared, of which file and how far, and its Stop on a tap; `children` when nothing is. */
+/** What the user started that goes on with its panel closed, such as captions. The AI says so itself. */
+const started = (s: { jobs: Record<string, Job> }) => {
+  const job = projectWork(s);
+  return job?.kind === 'ai' ? null : job;
+};
+
+/** What the user started or Nuzky prepares, of which file and how far, and its Stop on a tap; `children` when nothing
+ * runs. */
 export function Preparing({ project, children }: { project: Project; children: ReactNode }) {
-  const job = useEngine(running);
+  const work = useEngine(started);
+  const preparing = useEngine(running);
+  const job = work ?? preparing;
   if (!job) return children;
+  const what = work ? work.label : job.phase;
   const percent = `${Math.round((job.progress ?? 0) * 100)} %`;
-  const stop = {
-    proxy: { label: 'Stop, and play the original file', run: () => call('cancel', { id: job.id }) },
-    matte: { label: 'Turn Background off', run: () => turnOff(project, job.subject, { background: { type: 'none' } }) },
-    eyes: { label: 'Turn Eye contact off', run: () => turnOff(project, job.subject, { eyeContact: false }) },
-  }[job.kind];
+  const stop = work
+    ? { label: 'Stop', run: () => stopWork(work) }
+    : {
+        proxy: { label: 'Stop, and play the original file', run: () => call('cancel', { id: job.id }) },
+        matte: { label: 'Turn Background off', run: () => turnOff(project, job.subject, { background: { type: 'none' } }) },
+        eyes: { label: 'Turn Eye contact off', run: () => turnOff(project, job.subject, { eyeContact: false }) },
+      }[job.kind];
   const ask = () => {
-    if (!stop) return say(`${job.phase} · ${percent}`);
-    showActionSheet({ title: job.phase, options: [stop.label, 'Cancel'], cancelButtonIndex: 1, userInterfaceStyle: 'dark' }, (i) => {
+    if (!stop) return say(`${what} · ${percent}`);
+    showActionSheet({ title: what, options: [stop.label, 'Cancel'], cancelButtonIndex: 1, userInterfaceStyle: 'dark' }, (i) => {
       if (i === 0) Promise.resolve(stop.run()).catch((e) => useEngine.setState({ error: message(e) }));
     });
   };
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={job.phase}
+      accessibilityLabel={what}
       accessibilityValue={{ text: percent }}
       hitSlop={{ top: 14, bottom: 14, left: 8, right: 8 }}
       onPress={ask}
       style={styles.line}>
       <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={styles.text}>
-        {job.phase}
+        {what}
       </Text>
       <Text maxFontSizeMultiplier={FIXED_TEXT} style={styles.percent}>
         {percent}
