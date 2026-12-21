@@ -2,7 +2,8 @@ import { AlertCircle, AudioLines, Check, Copy, Link2, Loader2, Pause, Play, Plus
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api, errorText, plainError } from "../../lib/api";
 import { addSound, answerRights, copyCredits, installYtdlp, loadBuiltIn, loadDownloaded, openLink, searchSounds, stopPreview, togglePreview, useSounds } from "../../lib/sounds";
-import { sceneImages, useEditor } from "../../lib/store";
+import { useEditor } from "../../lib/store";
+import { creditsNeeded } from "../../lib/usage";
 import { FreesoundKey, OPENVERSE, SEARCH_SENDS } from "./FreesoundKey";
 import { formatDuration } from "../../lib/time";
 import { SONG, useTour } from "../../lib/tour";
@@ -540,20 +541,8 @@ export function SoundLibrary({ kind }: { kind: SoundKind }) {
 /** How many CC BY sounds and videos play on the timeline; their credits go in the video's description. */
 export function CreditsBar() {
   const bar = useRef<HTMLDivElement>(null);
-  // What needs credit, by kind, as a string, so the bar redraws only when that changes: "1 video and 2 sounds need credit".
-  const needed = useEditor((s) => {
-    const project = s.snap?.project;
-    if (!project) return null;
-    const used = new Set(project.tracks.flatMap((t) => t.clips.flatMap((c) => (c.content.type === "media" ? [c.content.assetId] : c.content.type === "graphic" ? sceneImages(c.content.scene) : []))));
-    const credited = project.assets.filter((a) => a.credit?.license === "by" && used.has(a.id));
-    if (!credited.length) return null;
-    const parts = (["video", "image", "audio"] as const)
-      .map((kind) => [credited.filter((a) => a.kind === kind).length, { video: "video", image: "picture", audio: "sound" }[kind]] as const)
-      .filter(([n]) => n > 0)
-      .map(([n, word]) => `${n} ${word}${n === 1 ? "" : "s"}`);
-    const what = parts.length > 1 ? `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}` : parts[0];
-    return `${what} ${credited.length === 1 ? "needs" : "need"} credit`;
-  });
+  // A string, so the bar redraws only when it changes.
+  const needed = useEditor((s) => (s.snap ? creditsNeeded(s.snap.project) : null));
   // Toasts move above the bar while it shows, so they never cover Copy credits.
   useLayoutEffect(() => {
     if (!needed) return;

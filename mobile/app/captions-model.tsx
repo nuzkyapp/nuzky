@@ -96,17 +96,20 @@ export default function CaptionsModel() {
           {SPEECH_CHOICES.map((choice) => {
             const model = speech?.models.find((m) => m.id === choice.id);
             const on = choice.id === speechModel;
-            const detail = accuracy(choice.id, choice.detail);
-            const facts = [choice.id === recommended && 'Recommended', model?.installed && 'On this phone'].filter(Boolean).join(' · ');
+            const lacks = model?.needsGb && !model.installed ? `Needs a phone with ${model.needsGb} GB of memory` : null;
+            const detail = lacks ?? accuracy(choice.id, choice.detail);
+            const facts = [choice.id === recommended && !lacks && 'Recommended', model?.installed && 'On this phone']
+              .filter(Boolean)
+              .join(' · ');
             const removable = !!model && model.kept > 0 && !on;
             return (
-              <View key={choice.id} style={styles.choice}>
+              <View key={choice.id} style={[styles.choice, !!lacks && styles.off]}>
                 <Pressable
                   accessibilityRole="radio"
-                  accessibilityState={{ selected: on, disabled: running }}
+                  accessibilityState={{ selected: on, disabled: running || !!lacks }}
                   accessibilityLabel={[choice.label, detail, facts].filter(Boolean).join(', ')}
                   disabled={running}
-                  onPress={() => chooseSpeech({ speechModel: choice.id })}
+                  onPress={() => (lacks ? useEngine.setState({ error: `${lacks}.` }) : chooseSpeech({ speechModel: choice.id }))}
                   style={styles.pick}>
                   <View style={[styles.radio, on && styles.radioOn]}>{on && <Check size={12} color={color.accent} strokeWidth={3} />}</View>
                   <View style={styles.choiceText}>
@@ -182,6 +185,7 @@ const styles = StyleSheet.create({
   content: { paddingTop: 8, paddingHorizontal: 20, gap: 20 },
   choice: { minHeight: 60, flexDirection: 'row', alignItems: 'center', gap: 12, paddingRight: 16 },
   pick: { flex: 1, minHeight: 60, flexDirection: 'row', alignItems: 'center', gap: 12, paddingLeft: 16, paddingVertical: 8 },
+  off: { opacity: 0.4 },
   radio: {
     width: 22,
     height: 22,

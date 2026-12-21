@@ -26,7 +26,7 @@ import type { TranscriptCutView, UnavailableKind, UnavailableTranscript } from '
 import { prompt, showActionSheet } from '../../ActionSheet';
 import { useSpeechDownload } from '../../components/SpeechDownload';
 import { SpeechProgress, WaitingForModel } from '../../components/SpeechRun';
-import { ask, edit, latestJob, message, seek, sessionEpoch, useEngine } from '../../engine';
+import { result, edit, latestJob, message, seek, sessionEpoch, useEngine } from '../../engine';
 import { fileName, saveToFolder } from '../../files';
 import { say } from '../../Messages';
 import { choiceLabel, chooseLanguage } from '../../models';
@@ -48,6 +48,7 @@ import {
 import type { Clip, Project, TranscriptView } from '../../types';
 import { Button } from '../../ui';
 import { Action, Actions, ChipRow, LockNote, Note, Option, PanelTabs } from '../parts';
+import { findLost, lostKind } from '../missing';
 import { mainClips, openPanel, projectDuration, useEditor, useLock, type TranscriptTab } from '../state';
 import { BrollTab, hasRecordings } from './Broll';
 import { ChaptersTab } from './Chapters';
@@ -136,7 +137,7 @@ function Strip({ project }: { project: Project }) {
 /** Taking the words out of Nuzky, and recognising them again. */
 function More({ project }: { project: Project }) {
   const running = useEngine((s) => !!speechJob(s));
-  const text = (timed: boolean) => ask<string>('transcriptText', { timed, epoch: sessionEpoch() });
+  const text = (timed: boolean) => result<string>('transcriptText', { timed, epoch: sessionEpoch() });
   const save = async (timed: boolean) => {
     const words = await text(timed);
     const saved = await saveToFolder(`${fileName(project.name)} transcript.txt`, 'text/plain', (file) => file.write(words));
@@ -217,14 +218,14 @@ const transcribe = (refresh = false) => startSpeech({ refresh }).catch((e) => us
 function Missing({ project, view, running }: { project: Project; view: TranscriptView; running: boolean }) {
   const note = (u: UnavailableTranscript) => {
     const asset = project.assets.find((a) => a.id === u.assetId);
-    const find = u.kind === 'missing' && asset && asset.kind !== 'audio';
+    const lost = u.kind === 'missing' ? asset : undefined;
     const again = u.kind === 'changed' && !running;
     return (
       <Note
         key={u.assetId}
         text={speechMessage(u.reason)}
-        action={find ? 'Find video' : again ? 'Transcribe' : undefined}
-        onAction={() => (find ? useEditor.setState({ wanted: u.assetId }) : transcribe())}
+        action={lost ? `Find ${lostKind(lost)}` : again ? 'Transcribe' : undefined}
+        onAction={() => (lost ? findLost(lost) : transcribe())}
       />
     );
   };

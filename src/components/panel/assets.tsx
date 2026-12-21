@@ -4,8 +4,10 @@ import { api, errorText } from "../../lib/api";
 import { zoomPlaced } from "../../lib/clicks";
 import { followPointer } from "../../lib/drag";
 import { runAutomatically } from "../../lib/plugins";
-import { MAIN_TRACK, aiLocked, allClips, currentEpoch, findClip, sceneImages, soundStartUs, undoAction, useEditor } from "../../lib/store";
+import { fileName, importFailures, relinkedText, withoutSound } from "../../lib/importText";
+import { MAIN_TRACK, aiLocked, currentEpoch, findClip, soundStartUs, undoAction, useEditor } from "../../lib/store";
 import type { Asset, EditCmd } from "../../lib/types";
+import { clipsOf, removedText } from "../../lib/usage";
 import { lockedProps, useLockReason } from "../ui";
 
 export const AUDIO_EXTENSIONS = ["mp3", "wav", "m4a", "aac", "flac", "ogg", "opus"];
@@ -13,37 +15,16 @@ export const IMAGE_EXTENSIONS = ["png", "jpg", "jpeg", "heic", "heif", "webp", "
 export const VIDEO_EXTENSIONS = ["mp4", "mov", "m4v", "mkv", "webm", "avi", "mts"];
 export const MEDIA_EXTENSIONS = [...VIDEO_EXTENSIONS, ...AUDIO_EXTENSIONS, ...IMAGE_EXTENSIONS];
 
-const fileName = (path: string) => path.split(/[\\/]/).pop() || path;
 const extension = (path: string) => path.split(".").pop()?.toLowerCase() ?? "";
 export const mediaKind = (path: string): Asset["kind"] => (AUDIO_EXTENSIONS.includes(extension(path)) ? "audio" : IMAGE_EXTENSIONS.includes(extension(path)) ? "image" : "video");
 
 let importKey = 0;
 
-/**
- * One short line for the files that failed: the name only, never the full path or FFmpeg's wording.
- * The engine's error ends with the reason, after "Cannot open <path>: ".
- */
-export function importFailures(failed: { path: string; error: string }[]) {
-  // The reason is what follows the path, so a file name such as "has no video.mp4" cannot match.
-  const reason = (f: { path: string; error: string }) => {
-    const at = f.error.lastIndexOf(f.path);
-    return (at >= 0 ? f.error.slice(at + f.path.length) : f.error).replace(/^:\s*/, "");
-  };
-  const undecodable = (f: { path: string; error: string }) => /Invalid data found|has no video or audio/.test(reason(f));
-  const bad = failed.filter(undecodable).map((f) => fileName(f.path));
-  const other = failed.filter((f) => !undecodable(f)).map((f) => `Could not import ${fileName(f.path)}: ${reason(f).split(": ").pop()}`);
-  const lead = bad.length === 1 ? `${bad[0]} is not a video, audio or image file` : bad.length > 1 ? `${bad.join(", ")} are not video, audio or image files` : null;
-  return [lead, ...other].filter(Boolean).join(". ");
-}
-
 /** Says which files did not open, and which videos opened without their sound and why. */
 export function toastImport(res: { failed: { path: string; error: string }[]; silent: { path: string; error: string }[] }) {
   const { toast } = useEditor.getState();
   if (res.failed.length > 0) toast({ kind: "error", text: importFailures(res.failed) });
-  for (const reason of new Set(res.silent.map((f) => f.error))) {
-    const names = res.silent.filter((f) => f.error === reason).map((f) => fileName(f.path));
-    toast({ kind: "warning", text: `${names.join(", ")} ${names.length === 1 ? "is" : "are"} added without sound. ${reason}.` });
-  }
+  for (const text of withoutSound(res.silent)) toast({ kind: "warning", text });
 }
 
 /**
@@ -209,11 +190,7 @@ async function relink(assetId: string, path: string, epoch: string | undefined) 
     setSnap(snapshot);
     if (currentEpoch() !== epoch) return;
     const name = snapshot.project.assets.find((a) => a.id === assetId)?.name ?? fileName(path);
-    const more = relinked.length - 1;
-    const left = snapshot.missing.length;
-    const found = more > 0 ? ` and found ${more} more missing ${more === 1 ? "file" : "files"} there` : "";
-    const still = left > 0 ? ` ${left} ${left === 1 ? "file is" : "files are"} still missing.` : "";
-    toast({ kind: "info", text: `Relinked ${name}${found}.${still}`, action: undoAction(snapshot) });
+    toast({ kind: "info", text: relinkedText(name, relinked.length - 1, snapshot.missing.length), action: undoAction(snapshot) });
   } catch (e) {
     const text = errorText(e);
     if (!text.startsWith("EPOCH_CHANGED")) toast({ kind: "error", text });
@@ -319,7 +296,7 @@ export function KindIcon({ kind, size = 14 }: { kind: Asset["kind"]; size?: numb
 /** Removes an asset and its clips at once; the toast's Undo brings both back. */
 export async function removeAsset(asset: Asset) {
   const { snap: before, edit, toast } = useEditor.getState();
-  const n = before ? allClips(before.project).filter((c) => (c.content.type === "media" && c.content.assetId === asset.id) || (c.content.type === "graphic" && sceneImages(c.content.scene).includes(asset.id))).length : 0;
+  const n = before ? clipsOf(before.project, asset.id) : 0;
   const snap = await edit({ type: "removeAsset", assetId: asset.id });
-  if (snap) toast({ kind: "info", text: n > 0 ? `Removed ${asset.name} and its ${n === 1 ? "clip" : `${n} clips`}` : `Removed ${asset.name}`, action: undoAction(snap) });
+  if (snap) toast({ kind: "info", text: removedText(asset.name, n), action: undoAction(snap) });
 }

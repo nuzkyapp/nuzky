@@ -4,7 +4,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context, Result, bail, ensure};
-use nuzky_core::library::{Library, Shell, key};
+use nuzky_analysis::models_dir;
+use nuzky_core::export::Export;
+use nuzky_core::library::{Library, Shell, UNTITLED, key};
 use nuzky_core::storage;
 use nuzky_engine::edit::{EditCmd, new_id};
 use nuzky_engine::export::{ExportOptions, Quality, export_size, hardware_bits_per_pixel, hardware_hevc};
@@ -16,12 +18,15 @@ use nuzky_session::store;
 use nuzky_session::transcripts::TranscriptStore;
 use serde_json::{Value, json};
 
+use crate::home::{data_marker, shown};
 use crate::jobs;
+use crate::trash;
 
 /// A renderer for pictures the editor shows. A clip whose person is not found yet shows as recorded, as in the
 /// preview.
 pub fn renderer(cache: &Path) -> Result<Renderer> {
     let mut renderer = Renderer::new()?;
+    nuzky_core::diagnostics::set_graphics(renderer.adapter_name());
     renderer.use_mattes(cache.to_path_buf(), Pending::Original);
     Ok(renderer)
 }
@@ -31,11 +36,7 @@ pub fn renderer(cache: &Path) -> Result<Renderer> {
 pub fn relocate(project: &Path) -> Result<()> {
     let data = store::data_dir();
     let here = format!("{}/", data.display());
-    let marker = format!(
-        "/{}/{}/",
-        data.parent().and_then(Path::file_name).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
-        data.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
-    );
+    let marker = data_marker(&data);
     let Ok(loaded) = store::load(project) else { return Ok(()) };
     let Some(before) = loaded.assets.iter().find_map(|asset| {
         let at = asset.path.find(&marker)?;
@@ -58,19 +59,20 @@ pub fn relocate(project: &Path) -> Result<()> {
     Ok(())
 }
 
-/// The library of the phone, whose posters are kept in `cache`. The phone keeps no AI chats and has no Trash.
+/// The library of the phone, whose posters are kept in `cache`.
 pub fn library(cache: PathBuf) -> Library {
     Library::new(Shell {
         cache,
-        chats_dir: None,
-        to_trash: |_| bail!("The phone has no Trash."),
-        remove_empty: false,
-        forget_names: |_| {},
+        chats_dir: Some(nuzky_core::agent_panel::chats_dir),
+        to_trash: trash::take,
+        remove_empty: true,
+        forget_names: nuzky_core::telemetry::forget_names,
     })
 }
 
-/// Every project that can be read, newest first, as the computer's home screen lists it, with its picture once one is
-/// made: its cover, or a frame just after the start. `missing` says whether any of its media files are gone.
+/// Every project, newest first, and the collections, as the computer's home screen lists them, each project with its
+/// picture once one is made: its cover, or a frame just after the start. `missing` says whether any of its media files
+/// are gone.
 pub fn projects(library: &Arc<Library>, open: Option<&Path>) -> Result<Value> {
     let dir = store::projects_dir();
     for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
@@ -83,13 +85,10 @@ pub fn projects(library: &Arc<Library>, open: Option<&Path>) -> Result<Value> {
     }
     let mut undrawn = Vec::new();
     let mut list = Vec::new();
-    for mut entry in library.list(&open.map(key).unwrap_or_default()).projects {
+    let listing = library.list(&open.map(key).unwrap_or_default());
+    for mut entry in listing.projects {
         let broken = entry.state == Some("broken");
-        if broken {
-            let Ok(project) = store::load(Path::new(&entry.path)) else { continue };
-            entry.missing = project.assets.iter().filter(|a| !Path::new(&a.path).exists()).count();
-            (entry.width, entry.height) = (project.canvas.width, project.canvas.height);
-            entry.duration_us = project.duration_us();
+        if broken && let Ok(project) = store::load(Path::new(&entry.path)) {
             entry.name = project.name;
         }
         let file = library.poster_file(&entry);
@@ -97,9 +96,9 @@ pub fn projects(library: &Arc<Library>, open: Option<&Path>) -> Result<Value> {
         if !broken && !file.exists() && entry.duration_us > 0 && entry.missing == 0 && !library.poster_failed(&entry) {
             undrawn.push((PathBuf::from(&entry.path), draft.clone()));
         }
-        let poster = [file, draft].into_iter().find(|f| f.exists());
+        let poster = [file, draft].into_iter().find(|f| !broken && f.exists());
         let mut value = serde_json::to_value(&entry)?;
-        value["path"] = json!(Path::new(&entry.path).file_name().map(|name| dir.join(name)));
+        value["path"] = json!(shown(&entry.path));
         value["poster"] = json!(poster);
         value["missing"] = json!(entry.missing > 0);
         list.push(value);
@@ -128,7 +127,7 @@ pub fn projects(library: &Arc<Library>, open: Option<&Path>) -> Result<Value> {
             log::info!("posters: {error:#}");
         }
     }
-    Ok(json!(list))
+    Ok(json!({ "projects": list, "collections": listing.collections, "notice": listing.notice }))
 }
 
 fn write_draft(file: &Path, png: &[u8]) -> Result<()> {
@@ -146,14 +145,11 @@ pub fn write_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<()
     Ok(())
 }
 
-/// Makes a project of `media` in Nuzky's projects folder, in `format` (`9:16`, `16:9`, `1:1` or `original`).
+/// Makes a project of `media` in Nuzky's projects folder, in `format` (`9:16`, `16:9`, `1:1` or `original`). It starts
+/// untitled as on the desktop, so the AI may name it after what is said in it.
 pub fn create(media: &[PathBuf], format: &str) -> Result<PathBuf> {
     let assets = media.iter().map(|path| nuzky_engine::media::probe(path, new_id())).collect::<Result<Vec<Asset>>>()?;
-    let name = media
-        .first()
-        .and_then(|m| m.file_stem())
-        .map_or_else(|| "Untitled".into(), |s| s.to_string_lossy().into_owned());
-    let mut project = store::project_from_media(&name, assets)?;
+    let mut project = store::project_from_media(UNTITLED, assets)?;
     let canvas = match format {
         "9:16" | "original" if media.is_empty() => Some((1080, 1920)),
         "9:16" => Some((1080, 1920)),
@@ -169,24 +165,45 @@ pub fn create(media: &[PathBuf], format: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
-/// A new project of the sample video, whose words are known, so captions work before any model is on the phone.
+/// A new project of the sample video, whose words are known, so captions work before any model is on the phone. As on
+/// the desktop it lies outside the projects folder, never shows among the projects, and the earlier ones go.
 pub fn sample_project() -> Result<PathBuf> {
-    let asset = nuzky_core::sample::install(&store::data_dir(), &TranscriptStore::open()?)?;
+    log::info!(target: "action", "open the sample video");
+    let data = store::data_dir();
+    let asset = nuzky_core::sample::install(&data, &TranscriptStore::open()?)?;
     let project = store::project_from_media(nuzky_core::sample::PROJECT, vec![asset])?;
-    let path = store::new_project_path();
+    let path = nuzky_core::sample::tour_project(&data.join("tour"));
     store::create(&path, &project)?;
     Ok(path)
 }
 
-/// Removes what Nuzky can make again from the videos, by the computer's rules: files still being written, those
-/// whose lock another job holds and the log stay, and nothing is removed while a job uses the cache.
-pub fn clear_cache(cache: &Path) -> Result<()> {
+/// Fails with `NO_SPACE: <needed> <free>` when what is left to download of `files`, each named with its size, does not
+/// fit on the phone.
+pub fn check_room(files: impl IntoIterator<Item = (PathBuf, u64)>) -> Result<()> {
+    let need: u64 = files.into_iter().map(|(path, size)| nuzky_mcp::transcript::missing_model_bytes(&path, size)).sum();
+    if let Some(free) = nuzky_core::speech::free_bytes(&models_dir())
+        && free < need
+    {
+        bail!("NO_SPACE: {need} {free}");
+    }
+    Ok(())
+}
+
+/// Removes what Nuzky can make again from the videos, by the computer's rules: what the `open` project uses, files
+/// still being written, those whose lock another job holds and the log stay, and nothing is removed while the AI edits
+/// or a job uses the cache.
+pub fn clear_cache(cache: PathBuf, open: Option<Arc<Host>>) -> Result<Value> {
+    let state = open.map(|host| host.session.state()).transpose()?;
+    let editing = crate::ai::working() || state.as_ref().is_some_and(|state| state.open_run.is_some());
     let mut kinds = jobs::JOBS.kinds();
     let downloading_sound = kinds.iter().any(|kind| kind == "soundPreview");
     kinds.retain(|kind| kind != "soundPreview");
-    let blocked =
-        storage::blocked(&storage::Busy { editing: false, jobs: &kinds, downloading_sound, youtube_open: false });
-    storage::clear_whole(cache, &blocked, &[]).map_err(anyhow::Error::msg)
+    let blocked = storage::blocked(&storage::Busy { editing, jobs: &kinds, downloading_sound, youtube_open: false });
+    let keep = state.map(|state| storage::kept(&cache, &state.project.assets)).unwrap_or_default();
+    jobs::spawn("library", move |_, _| {
+        storage::clear_whole(&cache, &blocked, &keep).map_err(anyhow::Error::msg)?;
+        Ok(json!(storage::size(&cache)))
+    })
 }
 
 fn export_options(
@@ -228,26 +245,31 @@ pub fn export_estimate(host: &Host, resolution: Option<u32>, fps: Option<u32>) -
     }))
 }
 
-/// Exports the open project, checked and run as the desktop exports; once it is out, the style learns from it.
-pub fn export(
-    host: &Host,
-    cache: PathBuf,
-    out: PathBuf,
-    resolution: Option<u32>,
-    fps: Option<u32>,
-    quality: Quality,
-) -> Result<Value> {
+/// The settings of an export: the short side, the frame rate and the quality.
+pub type Settings = (Option<u32>, Option<u32>, Quality);
+
+/// An export of the project of `host` to `out`, checked as the desktop checks it, and the space it needs with a margin.
+pub fn prepare_export(host: &Host, out: PathBuf, (resolution, fps, quality): Settings) -> Result<(Export, u64)> {
     nuzky_core::export::check_destination(&out, false).map_err(anyhow::Error::msg)?;
     let project = host.session.state()?.project;
     let options = export_options(&project, resolution, fps, quality)?;
     let bytes = export_bytes(&project, &options)?;
-    let need = bytes + bytes / 5;
-    if let Some(free) = out.parent().and_then(nuzky_core::speech::free_bytes)
-        && free < need
-    {
-        bail!("NO_SPACE: {need} {free}");
-    }
     let export = nuzky_core::export::prepare(host, out, options, false, false).map_err(anyhow::Error::msg)?;
+    Ok((export, bytes + bytes / 5))
+}
+
+/// `NO_SPACE:` with what is needed and what is free, when `need` bytes do not fit beside `out`.
+pub fn check_space(out: &Path, need: u64) -> Result<()> {
+    match out.parent().and_then(nuzky_core::speech::free_bytes) {
+        Some(free) if free < need => bail!("NO_SPACE: {need} {free}"),
+        _ => Ok(()),
+    }
+}
+
+/// Exports the open project, checked and run as the desktop exports; once it is out, the style learns from it.
+pub fn export(host: &Host, cache: PathBuf, out: PathBuf, settings: Settings) -> Result<Value> {
+    let (export, need) = prepare_export(host, out, settings)?;
+    check_space(&export.out, need)?;
     jobs::spawn("export", move |cancel, report| {
         let out = export.out.clone();
         let exported = export.run(&cache, cancel, &mut |p, phase| report(p, phase.unwrap_or_default()), || {})?;
@@ -295,12 +317,20 @@ pub fn export_recap(host: Arc<Host>, cache: PathBuf, out: PathBuf) -> Result<Val
     })
 }
 
+static RENDERER: std::sync::Mutex<Option<Renderer>> = std::sync::Mutex::new(None);
+
+/// Gives back the memory of the renderer `frame` keeps, unless it draws right now; the next frame makes it again.
+pub fn forget_renderer() {
+    if let Ok(mut renderer) = RENDERER.try_lock() {
+        *renderer = None;
+    }
+}
+
 /// One picture of `project`, or of a changed copy of it the editor wants to show before applying, at `t_us`.
 pub fn frame(project: Project, t_us: i64, (width, height): (u32, u32), cache: &Path) -> Result<Value> {
     nuzky_session::validate(&project)?;
     let dir = cache.join("frames");
     std::fs::create_dir_all(&dir)?;
-    static RENDERER: std::sync::Mutex<Option<Renderer>> = std::sync::Mutex::new(None);
     let mut renderer = RENDERER.lock().unwrap();
     if renderer.is_none() {
         *renderer = Some(self::renderer(cache)?);

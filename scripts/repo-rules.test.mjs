@@ -63,6 +63,14 @@ test('every error code the app reads is one the Rust side still sends', () => {
   assert.deepEqual(missing, [], `the app reads error codes that no Rust code sends any more: ${missing.join(', ')}. Rename them in the app too.`);
 });
 
+test('every error code the phone has words for is one the Rust side still sends', () => {
+  const rust = rustSources.map(shipped).join('\n');
+  const codes = [...read('mobile/src/errors.ts').matchAll(/^  ([A-Z][A-Z_]{3,}):/gm)].map(([, code]) => code);
+  assert.ok(codes.length > 40, `found only ${codes.length} codes; the pattern no longer matches mobile/src/errors.ts`);
+  const missing = codes.filter((code) => !new RegExp(`["\\s]${code}\\b`).test(rust));
+  assert.deepEqual(missing, [], `mobile/src/errors.ts explains error codes that no Rust code sends any more: ${missing.join(', ')}`);
+});
+
 test('no effect returns what a scroll call gives back', () => {
   const found = files('src', '.tsx')
     .concat(files('src', '.ts'))

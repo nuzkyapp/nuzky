@@ -3,6 +3,7 @@ import { StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Glass } from '../Glass';
+import { useAnnounced } from '../phone';
 import { color, font } from '../theme';
 import { Button } from '../ui';
 
@@ -12,18 +13,23 @@ type Props = {
   text: string;
   action: string;
   onAction: () => void;
+  /** A second thing to do, such as reporting what failed. */
+  more?: { label: string; onPress: () => void };
   onClose?: () => void;
+  /** How far above the screen's end it stands, on a tab above the tab bar. */
+  bottom?: number;
 };
 
 /** The short error overlay at the bottom of a screen: what happened and the one thing to do next. */
-export function Notice({ Icon, title, text, action, onAction, onClose }: Props) {
+export function Notice({ Icon, title, text, action, onAction, more, onClose, bottom }: Props) {
   const insets = useSafeAreaInsets();
+  useAnnounced(`${title}. ${text}`);
   return (
     <>
       <View pointerEvents="none" style={styles.dim} />
-      <View style={[styles.wrap, { bottom: Math.max(28, insets.bottom - 6) }]} pointerEvents="box-none">
+      <View accessibilityViewIsModal style={[styles.wrap, { bottom: bottom ?? Math.max(28, insets.bottom - 6) }]} pointerEvents="box-none">
         <Glass radius={20} fill style={styles.card}>
-          <View style={styles.inner} accessibilityRole="alert">
+          <View style={styles.inner}>
             <View style={styles.head}>
               <View style={styles.icon}>
                 <Icon size={18} color={color.danger} />
@@ -33,6 +39,7 @@ export function Notice({ Icon, title, text, action, onAction, onClose }: Props) 
             <Text style={styles.text}>{text}</Text>
             <View style={styles.buttons}>
               <Button label={action} onPress={onAction} />
+              {more && <Button label={more.label} kind="raised" onPress={more.onPress} />}
               {onClose && <Button label="Not now" kind="raised" onPress={onClose} />}
             </View>
           </View>

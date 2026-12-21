@@ -15,6 +15,7 @@ nuzky-vision.workspace = true
 nuzky-agent.workspace = true
 nuzky-account.workspace = true
 nuzky-chatgpt.workspace = true
+nuzky-preview.workspace = true
 anyhow.workspace = true
 unicode-normalization = "0.1.25"
 serde.workspace = true
@@ -31,6 +32,7 @@ jiff = { version = "0.2.37", default-features = false, features = ["std"] }
 uuid = { version = "1", features = ["v4"] }
 ureq = "3.4.2"
 url = "2.5.8"
+rtrb = "0.4"
 
 # Free disk space, where a crash happened and the Windows version (src/crash/recording.rs, src/feedback.rs).
 [target.'cfg(windows)'.dependencies]

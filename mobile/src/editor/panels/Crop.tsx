@@ -37,7 +37,8 @@ export function CropPanel({ item }: { project: Project; item: Item }) {
   const { left, top, right, bottom } = saved;
   useEffect(() => setCrop({ left, top, right, bottom }), [left, top, right, bottom, item.clip.id]);
   const cropped = EDGES.some((e) => saved[e.key] > 0);
-  const apply = (next: Crop | null) => edit([cropEdit(item.clip, next)]).catch((e) => useEngine.setState({ error: message(e) }));
+  const apply = (next: Crop | null, undoKey?: string) =>
+    edit([cropEdit(item.clip, next)], undoKey).catch((e) => useEngine.setState({ error: message(e) }));
   const withEdge = (edge: Edge, opposite: Edge, v: number) => ({
     ...crop,
     [edge]: Math.round(Math.max(0, Math.min(MAX - crop[opposite], v * MAX)) * 200) / 200,
@@ -64,12 +65,14 @@ export function CropPanel({ item }: { project: Project; item: Item }) {
               label={`Crop ${label.toLowerCase()}`}
               knob={22}
               value={crop[key] / MAX}
+              text={`${Math.round(crop[key] * 100)} %`}
               disabled={!!lock}
               onChange={(v) => setCrop(withEdge(key, opposite, v))}
               onDone={(v) => {
                 const next = withEdge(key, opposite, v);
                 if (next[key] !== saved[key]) apply(next);
               }}
+              onStep={(v) => apply(withEdge(key, opposite, v), `crop:${key}:${item.clip.id}`)}
             />
           </View>
           <Text style={styles.value}>{Math.round(crop[key] * 100)}%</Text>

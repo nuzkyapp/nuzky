@@ -4,7 +4,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { formatDuration } from '../../../../src/lib/time';
 import type { BrollSuggestions, SuggestedBroll } from '../../../../src/lib/types';
-import { acceptSnapshot, ask, call, message, seek, sessionEpoch, useEngine } from '../../engine';
+import { acceptSnapshot, result, call, message, seek, sessionEpoch, useEngine } from '../../engine';
 import { say } from '../../Messages';
 import { color, font } from '../../theme';
 import type { Project, Snapshot } from '../../types';
@@ -37,7 +37,7 @@ export function BrollTab() {
 
   useEffect(() => {
     let live = true;
-    ask<BrollSuggestions>('suggestBroll').then(
+    result<BrollSuggestions>('suggestBroll').then(
       (next) => {
         if (!live) return;
         setFound(next);

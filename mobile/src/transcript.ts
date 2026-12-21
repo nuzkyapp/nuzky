@@ -4,7 +4,7 @@ import { create } from 'zustand';
 import { formatDuration } from '../../src/lib/time';
 import { DEFAULT_CUT_LEVEL, count, retakeParts, sameView } from '../../src/lib/transcript';
 import type { ChapterList } from '../../src/lib/types';
-import { acceptSnapshot, ask, call, message, seek, sessionEpoch, useEngine } from './engine';
+import { acceptSnapshot, result, call, message, seek, sessionEpoch, useEngine } from './engine';
 import { useSettings } from './settings';
 import type { CutLevel, Snapshot, TranscriptView } from './types';
 
@@ -33,7 +33,7 @@ export function setCutLevel(level: number) {
 
 /** The transcript now, for a tool that needs its words or pauses once. */
 export const readTranscript = async () =>
-  ask<TranscriptView>('transcript', { level: await loadCutLevel(), speed: useSettings.getState().pauseSpeed, epoch: sessionEpoch() });
+  result<TranscriptView>('transcript', { level: await loadCutLevel(), speed: useSettings.getState().pauseSpeed, epoch: sessionEpoch() });
 
 /** What a reading is for; `at` names the state of the project and the settings it shows. */
 type Asked = { at: string; epoch: string; level: number; speed: number | null };
@@ -52,7 +52,7 @@ async function read(asked: Asked) {
   while (next) {
     const { at, epoch, level, speed }: Asked = next;
     next = null;
-    const answer = await ask<TranscriptView>('transcript', { level, speed, epoch }).then(
+    const answer = await result<TranscriptView>('transcript', { level, speed, epoch }).then(
       (view) => ({ view, error: null }),
       (e) => ({ view: null, error: message(e) }),
     );
@@ -167,7 +167,7 @@ export function useChapterList(): ChapterList | null {
     const at = `${epoch} ${revision} ${heard}`;
     if (!epoch || !has || chaptersAsked === at) return;
     chaptersAsked = at;
-    ask<ChapterList>('chapters').then(
+    result<ChapterList>('chapters').then(
       (list) => chaptersAsked === at && useChaptersShown.setState({ epoch, list }),
       (e) => epoch === sessionEpoch() && useEngine.setState({ error: message(e) }),
     );

@@ -1,58 +1,38 @@
 import { Directory, File, Paths } from 'expo-file-system';
-import * as ImagePicker from 'expo-image-picker';
 import { useRouter } from 'expo-router';
 import { ArrowUpFromLine, ChevronLeft, FileX, HardDrive, Maximize2, Pause, Play, Redo2, Undo2, VideoOff } from 'lucide-react-native';
 import { useEffect, useEffectEvent, useMemo, useState } from 'react';
-import {
-  Alert,
-  Keyboard,
-  Linking,
-  PixelRatio,
-  Platform,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  View,
-  useWindowDimensions,
-} from 'react-native';
+import { Alert, Linking, PixelRatio, Platform, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { continueInBackground } from '../modules/nuzky-engine';
 import { AI_EDITING, EditorWidth, useLock } from '../src/editor/state';
 import { Notice } from '../src/components/Notice';
 import { ExportDone, exportFacts, saveToPhotos, type Exported } from '../src/editor/ExportDone';
 import { ExportSheet, format, outputSize } from '../src/editor/ExportSheet';
 import type { Quality } from '../src/editor/exportQuality';
 import { FullScreen } from '../src/editor/FullScreen';
+import { Preparing } from '../src/editor/Preparing';
 import { AiPanel, RunPill, useAiPanelHeight } from '../src/editor/panels/Ai';
 import { PickBar } from '../src/editor/panels/Edit';
 import type { Project } from '../src/types';
+import { fileName } from '../../src/lib/importText';
 import type { Asset as MediaAsset, ThumbnailFormat } from '../../src/lib/types';
 import { TEXT_EDIT, coverBottom, mainClips, openPanel, projectDuration, select, selected, useEditor } from '../src/editor/state';
 import { Timeline } from '../src/editor/Timeline';
-import { PhotosNotice, keep } from '../src/editor/panels/Media';
+import { findLost, lostAssets, lostKind, useFinding } from '../src/editor/missing';
+import { Tour } from '../src/editor/Tour';
 import { LayerGestures } from '../src/editor/panels/Transform';
+import { VoiceoverGuard } from '../src/editor/panels/Voiceover';
 import { DOCK_TOOLS, ITEM_TOOLS, ItemToolbar } from '../src/editor/tools';
-import {
-  Preview,
-  call,
-  closeProject,
-  edit,
-  latestJob,
-  localPath,
-  message,
-  redo,
-  startJob,
-  undo,
-  useEngine,
-  resolveRecovery,
-} from '../src/engine';
+import { closeVoiceover } from '../src/editor/voiceover';
+import { Preview, call, latestJob, localPath, message, redo, startJob, undo, useEngine, resolveRecovery } from '../src/engine';
 import { Glass } from '../src/Glass';
+import { renameOpen } from '../src/library';
 import { refreshModels } from '../src/models';
+import { useKeyboardHeight } from '../src/phone';
 import { useSettings } from '../src/settings';
 import { useSpeechAfterDownload } from '../src/speech';
-import { color, font, gallery, liquidGlass, time, timecode, type } from '../src/theme';
+import { FIXED_TEXT, color, font, gallery, liquidGlass, time, timecode, type } from '../src/theme';
 import { GlassButton } from '../src/ui';
 import { useBack } from '../src/useBack';
 
@@ -113,7 +93,6 @@ export default function Editor() {
   const [extras, setExtras] = useState<{ cover: ThumbnailFormat | null; recap: boolean }>({ cover: null, recap: false });
   const [stopped, setStopped] = useState<'failed' | 'space' | 'photos' | null>(null);
   const [fullScreen, setFullScreen] = useState(false);
-  const [finding, setFinding] = useState(false);
   const [box, setBox] = useState({ width: 0, height: 0 });
   const [middle, setMiddle] = useState(0);
   const window = useWindowDimensions();
@@ -123,11 +102,11 @@ export default function Editor() {
   const hasProject = project !== null;
   const canvasWidth = project?.canvas.width ?? 0;
   const canvasHeight = project?.canvas.height ?? 0;
-  const lost = useMemo(() => (project ? missingAssets(project) : []), [project]);
+  const lost = useMemo(() => (snapshot ? lostAssets(snapshot, true) : []), [snapshot]);
   const missing = lost[0] ?? null;
+  const finding = useFinding((s) => s.assetId !== null);
   const [skipped, setSkipped] = useState<string | null>(null);
-  const [keyboard, setKeyboard] = useState(false);
-  const typing = keyboard && panel === TEXT_EDIT;
+  const typing = useKeyboardHeight() > 0 && panel === TEXT_EDIT;
   const lock = useLock();
 
   const filmstrip = useMemo(() => (project ? filmstripKey(project) : ''), [project]);
@@ -170,14 +149,6 @@ export default function Editor() {
     ask();
   }, [snapshot?.sessionEpoch, snapshot?.recovery]);
   useEffect(() => () => select(null), []);
-  useEffect(() => {
-    const shown = Keyboard.addListener(Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow', () => setKeyboard(true));
-    const hidden = Keyboard.addListener(Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide', () => setKeyboard(false));
-    return () => {
-      shown.remove();
-      hidden.remove();
-    };
-  }, []);
 
   const exportEnded = useEffectEvent(() => {
     if (!exportJob?.done || !saving || !project) return;
@@ -190,26 +161,15 @@ export default function Editor() {
   });
   useEffect(() => exportEnded(), [exportJob?.done]);
 
-  const wanted = useEditor((s) => s.wanted);
-  const findWanted = useEffectEvent(() => {
-    const asset = lost.find((a) => a.id === wanted);
-    useEditor.setState({ wanted: null });
-    if (asset && !finding) findVideo(asset);
-  });
-  useEffect(() => {
-    if (wanted) findWanted();
-  }, [wanted]);
-
   const item = selected(project, selection);
 
   useBack(() => {
     if (fullScreen) setFullScreen(false);
-    else if (exported) closeExported([]);
+    else if (stopped) setStopped(null);
     else if (exporting) {
       if (!saving) setExporting(false);
     } else if (panel) openPanel(null);
     else if (selection || picking) select(null);
-    else if (lock) useEngine.setState({ error: lock });
     else leave();
     return true;
   });
@@ -229,8 +189,7 @@ export default function Editor() {
       const dir = exportsDir();
       if (!dir.exists) dir.create({ intermediates: true });
       const out = `${localPath(dir.uri)}/${project!.name.replace(/[/\\:]/g, ' ')} ${Date.now()}.mp4`;
-      const job = await startJob('export', { path: out, resolution: side, fps, quality });
-      console.log(`background export: ${continueInBackground(job, project!.name)}`);
+      await startJob('export', { path: out, resolution: side, fps, quality });
     } catch (e) {
       setSaving(false);
       useEngine.setState({ error: message(e) });
@@ -264,86 +223,60 @@ export default function Editor() {
 
   const askExport = () => {
     if (lost.length === 0) return setExporting(true);
-    const kind = lost.every((a) => a.kind === 'image') ? 'photo' : lost.every((a) => a.kind !== 'image') ? 'video' : 'file';
-    const title = lost.length === 1 ? `${fileName(lost[0].path)} is missing` : `${lost.length} ${kind}s are missing`;
-    const find = { text: lost[0].kind === 'image' ? 'Find photo' : 'Find video', isPreferred: true, onPress: () => findVideo(lost[0]) };
-    Alert.alert(
-      title,
-      `Nuzky needs ${lost.length === 1 ? 'it' : 'them'} to export the video. Find ${lost.length === 1 ? 'it' : 'them'} first.`,
-      [{ text: 'Cancel', style: 'cancel' }, find],
-    );
+    const kinds = [...new Set(lost.map(lostKind))];
+    const title =
+      lost.length === 1 ? `${fileName(lost[0].path)} is missing` : `${lost.length} ${kinds.length === 1 ? kinds[0] : 'file'}s are missing`;
+    const find = { text: `Find ${lostKind(lost[0])}`, isPreferred: true, onPress: () => findLost(lost[0]) };
+    const it = lost.length === 1 ? 'it' : 'them';
+    Alert.alert(title, `Nuzky needs ${it} to export the video. Find ${it} first.`, [{ text: 'Cancel', style: 'cancel' }, find]);
   };
 
+  /** The project stays open with its work, as on the computer; only playback and a voiceover stop. */
   async function leave() {
-    await closeProject().catch(() => {});
+    await closeVoiceover();
+    call('pause').catch(() => {});
     router.back();
-  }
-
-  async function findVideo(asset: MediaAsset) {
-    setFinding(true);
-    try {
-      const picked = await ImagePicker.launchImageLibraryAsync({
-        mediaTypes: [asset.kind === 'image' ? 'images' : 'videos'],
-        preferredAssetRepresentationMode: ImagePicker.UIImagePickerPreferredAssetRepresentationMode.Current,
-        videoExportPreset: ImagePicker.VideoExportPreset.Passthrough,
-      });
-      const chosen = picked.assets?.[0];
-      if (picked.canceled || !chosen) return;
-      const source = new File(chosen.uri);
-      const probed = await call<{ assets: MediaAsset[] }>('probe', { paths: [keep(source, chosen.fileName ?? source.name)] });
-      const found = probed.assets[0];
-      if (!found) throw new Error(`${fileName(missing!.path)} could not be read. Pick the same video again.`);
-      const clips = project!.tracks.flatMap((t) => t.clips).filter((c) => c.content.type === 'media' && c.content.assetId === asset.id);
-      await edit([
-        { type: 'addAssets', assets: [found] },
-        ...clips.flatMap((clip) => [
-          { type: 'replaceClip', clipId: clip.id, assetId: found.id },
-          {
-            type: 'trimClip',
-            clipId: clip.id,
-            startUs: clip.startUs,
-            durationUs: clip.durationUs,
-            sourceInUs: clip.content.type === 'media' ? clip.content.sourceInUs : null,
-          },
-        ]),
-      ]);
-    } catch (e) {
-      useEngine.setState({ error: message(e) });
-    } finally {
-      setFinding(false);
-    }
   }
 
   const metaText = `${time(durationUs)} · ${format(project)}`;
   const saveState = saveFailed ? 'Not saved' : saved ? 'Saved' : 'Saving…';
   const meta = `${metaText} · ${saveState}`;
-  const metaRow = lock ? (
-    <View style={styles.meta} accessible accessibilityLabel="AI is editing">
-      <View style={styles.liveDot} />
-      <Text style={styles.metaLive}>AI is editing</Text>
-    </View>
-  ) : (
+  const renaming = {
+    accessibilityRole: 'button' as const,
+    accessibilityLabel: `${project.name}, ${lock ? 'AI is editing' : meta}`,
+    accessibilityHint: lock ?? 'Renames the project',
+    accessibilityState: { disabled: !!lock },
+    onPress: () => (lock ? useEngine.setState({ error: lock }) : renameOpen(project.name)),
+  };
+  const metaState = (
     <View style={styles.meta} accessible accessibilityLabel={meta}>
-      <Text numberOfLines={1} style={styles.metaText}>
+      <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={styles.metaText}>
         {metaText}
       </Text>
       <View style={[styles.saveDot, { backgroundColor: saveFailed ? color.danger : saved ? color.ok : color.subtle }]} />
-      <Text style={styles.metaText}>{saveState}</Text>
+      <Text maxFontSizeMultiplier={FIXED_TEXT} style={styles.metaText}>
+        {saveState}
+      </Text>
     </View>
   );
+  const metaRow = lock ? (
+    <View style={styles.meta} accessible accessibilityLabel="AI is editing">
+      <View style={styles.liveDot} />
+      <Text maxFontSizeMultiplier={FIXED_TEXT} style={styles.metaLive}>
+        AI is editing
+      </Text>
+    </View>
+  ) : saveFailed ? (
+    metaState
+  ) : (
+    <Preparing project={project}>{metaState}</Preparing>
+  );
   const missingFrame = missing && missing.path === skipped && (
-    <MissingFrame project={project} assets={lost} finding={finding} onFind={(asset) => !finding && findVideo(asset)} />
+    <MissingFrame project={project} assets={lost.filter((a) => a.kind !== 'audio')} finding={finding} onFind={findLost} />
   );
 
   const back = (
-    <GlassButton
-      Icon={ChevronLeft}
-      label="Back to projects"
-      size={sideways ? 36 : 44}
-      iconSize={sideways ? 20 : 22}
-      reason={lock}
-      onPress={leave}
-    />
+    <GlassButton Icon={ChevronLeft} label="Back to projects" size={sideways ? 36 : 44} iconSize={sideways ? 20 : 22} onPress={leave} />
   );
   const exportButton = (
     <Pressable
@@ -355,7 +288,9 @@ export default function Editor() {
       style={({ pressed }) => [styles.exportButton, sideways && styles.sideExport, lock ? styles.dimmed : pressed && styles.pressed]}>
       <View pointerEvents="none" style={[styles.exportEdge, sideways && styles.sideExportEdge]} />
       <ArrowUpFromLine size={sideways ? 14 : 17} color="#fff" />
-      <Text style={[styles.exportLabel, sideways && styles.sideExportLabel]}>Export</Text>
+      <Text maxFontSizeMultiplier={FIXED_TEXT} style={[styles.exportLabel, sideways && styles.sideExportLabel]}>
+        Export
+      </Text>
     </Pressable>
   );
   const step = (what: () => Promise<unknown>) => () => (lock ? useEngine.setState({ error: lock }) : what().catch(() => {}));
@@ -421,7 +356,8 @@ export default function Editor() {
     <Bottom project={project} panel={panel} item={item} dockBottom={dockBottom} safeBottom={insets.bottom} />
   );
 
-  const covering = fullScreen || exporting || !!exported;
+  const lostNotice = !!missing && missing.path !== skipped && !exporting && !exported && !fullScreen;
+  const covering = fullScreen || exporting || !!exported || lostNotice || !!stopped;
   return (
     <View style={styles.screen}>
       <View
@@ -452,11 +388,14 @@ export default function Editor() {
                       onPress={() => (id === 'ai' ? openPanel(null) : open ? open() : openPanel(panel === id ? null : id))}
                       style={[styles.railTool, on && styles.railToolOn]}>
                       <Icon size={19} color={on ? color.accent : color.fg} />
-                      <Text style={[styles.railLabel, on && { color: color.accent }]}>{label}</Text>
+                      <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={[styles.railLabel, on && { color: color.accent }]}>
+                        {label}
+                      </Text>
                     </Pressable>
                   );
                 })}
               </ScrollView>
+              <VoiceoverGuard quiet />
             </View>
             <EditorWidth.Provider value={middle || null}>
               <View style={styles.middle} onLayout={(e) => setMiddle(e.nativeEvent.layout.width)}>
@@ -470,7 +409,7 @@ export default function Editor() {
                     <RunPill label={snapshot.openRunLabel} />
                   ) : (
                     <View style={styles.sidePlayback}>
-                      <Text style={styles.sideTime}>
+                      <Text maxFontSizeMultiplier={FIXED_TEXT} style={styles.sideTime}>
                         <Timecode /> / {timecode(durationUs, false)}
                       </Text>
                       {playButton(36)}
@@ -484,6 +423,7 @@ export default function Editor() {
                   )}
                 </View>
                 {!full && timeline}
+                <VoiceoverGuard />
                 {(item || picking || (panel && panel !== 'ai')) && bottom}
               </View>
             </EditorWidth.Provider>
@@ -492,16 +432,17 @@ export default function Editor() {
               <AiPanel
                 header={
                   <View style={styles.aiHeader}>
-                    <View style={styles.aiTitleGroup}>
-                      <Text numberOfLines={1} style={styles.aiTitle}>
+                    <Pressable {...renaming} style={styles.aiTitleGroup}>
+                      <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={[styles.aiTitle, lock && styles.dimmed]}>
                         {project.name}
                       </Text>
                       {metaRow}
-                    </View>
+                    </Pressable>
                     {exportButton}
                   </View>
                 }
               />
+              <VoiceoverGuard quiet />
             </View>
           </View>
         ) : (
@@ -527,12 +468,12 @@ export default function Editor() {
               <View style={{ height: insets.top }} />
               <View style={styles.topBar}>
                 {back}
-                <View style={styles.titleGroup}>
-                  <Text numberOfLines={1} style={styles.projectTitle}>
+                <Pressable {...renaming} style={styles.titleGroup}>
+                  <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={[styles.projectTitle, lock && styles.dimmed]}>
                     {project.name}
                   </Text>
                   {metaRow}
-                </View>
+                </Pressable>
                 {exportButton}
               </View>
               <View
@@ -574,10 +515,12 @@ export default function Editor() {
                 <View style={[styles.playbackRow, compactPreview && styles.playbackRowCompact]}>
                   <Glass radius={18}>
                     <View style={styles.pill}>
-                      <Text style={type.timecode}>
+                      <Text maxFontSizeMultiplier={FIXED_TEXT} style={type.timecode}>
                         <Timecode />
                       </Text>
-                      <Text style={styles.total}>/ {timecode(durationUs, false)}</Text>
+                      <Text maxFontSizeMultiplier={FIXED_TEXT} style={styles.total}>
+                        / {timecode(durationUs, false)}
+                      </Text>
                     </View>
                   </Glass>
                   <View pointerEvents="box-none" style={styles.playSlot}>
@@ -591,10 +534,12 @@ export default function Editor() {
             </View>
             {!full && !typing && timeline}
             {liquidGlass && <View style={[styles.underDock, { height: dockBottom }]} />}
+            <VoiceoverGuard />
             {bottom}
           </>
         )}
       </View>
+      {!covering && <Tour />}
       {fullScreen && <FullScreen durationUs={durationUs} onClose={() => setFullScreen(false)} />}
       {exporting && (
         <ExportSheet
@@ -611,7 +556,10 @@ export default function Editor() {
           onQuality={setQuality}
           onExport={() => startExport()}
           onCancel={() => exportJob && call('cancel', { id: exportJob.id })}
-          onClose={() => setExporting(false)}
+          onClose={() => {
+            setStopped(null);
+            setExporting(false);
+          }}
         />
       )}
       {exported && (
@@ -627,14 +575,13 @@ export default function Editor() {
           onKeepEditing={closeExported}
         />
       )}
-      <PhotosNotice />
-      {missing && missing.path !== skipped && !exporting && !exported && !fullScreen && (
+      {missing && lostNotice && (
         <Notice
           Icon={FileX}
-          title={missing.kind === 'image' ? 'A photo is missing' : 'A video is missing'}
-          text={`${fileName(missing.path)} was moved or deleted. Pick the same ${missing.kind === 'image' ? 'photo' : 'video'} again to put the clip back.`}
-          action={finding ? 'Finding…' : missing.kind === 'image' ? 'Find photo' : 'Find video'}
-          onAction={() => !finding && findVideo(missing)}
+          title={`A ${lostKind(missing)} is missing`}
+          text={`${fileName(missing.path)} was moved or deleted. Pick the same ${lostKind(missing)} again to put the clip back.`}
+          action={finding ? 'Finding…' : `Find ${lostKind(missing)}`}
+          onAction={() => findLost(missing)}
           onClose={() => setSkipped(missing.path)}
         />
       )}
@@ -643,12 +590,13 @@ export default function Editor() {
           Icon={VideoOff}
           title="Export stopped"
           text={
-            Platform.OS === 'ios'
-              ? 'iOS closed Nuzky while it was saving. Your project is safe. Keep Nuzky open until the export finishes.'
-              : 'Nuzky could not finish the export. Your project is safe.'
+            exportJob && expired === exportJob.id
+              ? `${Platform.OS === 'ios' ? 'iOS' : 'Android'} closed Nuzky while it was saving. Your project is safe. Keep Nuzky open until the export finishes.`
+              : `${exportError(exportJob?.error)} Your project is safe.`
           }
           action="Try again"
           onAction={() => startExport()}
+          more={{ label: 'Report the problem', onPress: () => router.push('/report') }}
         />
       )}
       {stopped === 'space' && (
@@ -673,13 +621,11 @@ export default function Editor() {
   );
 }
 
-const fileName = (path: string) => path.split('/').pop() ?? path;
-
-/** The videos and photos on the timeline whose files are gone. */
-function missingAssets(project: Project): MediaAsset[] {
-  const used = new Set(project.tracks.flatMap((t) => t.clips.flatMap((c) => (c.content.type === 'media' ? [c.content.assetId] : []))));
-  return project.assets.filter((a) => a.kind !== 'audio' && used.has(a.id) && !new File(encodeURI(`file://${a.path}`)).exists);
-}
+/** Why an export failed, a sentence with a file's name in place of its path. */
+const exportError = (error = 'Nuzky could not finish the export') =>
+  message(error)
+    .replace(/Cannot open .*\/([^/]+): /, 'Cannot open $1: ')
+    .replace(/\.?$/, '.');
 
 /** Over a preview that is black because the clip under the playhead has lost its file: which file, and Find. */
 function MissingFrame({
@@ -710,7 +656,7 @@ function MissingFrame({
         {fileName(lost.path)} is missing
       </Text>
       <Pressable accessibilityRole="button" onPress={() => onFind(lost)} style={styles.missingButton}>
-        <Text style={styles.missingButtonLabel}>{finding ? 'Finding…' : lost.kind === 'image' ? 'Find photo' : 'Find video'}</Text>
+        <Text style={styles.missingButtonLabel}>{finding ? 'Finding…' : `Find ${lostKind(lost)}`}</Text>
       </Pressable>
     </View>
   );
@@ -779,7 +725,9 @@ function Bottom({
                 onPress={() => (off ? useEngine.setState({ error: AI_EDITING }) : open ? open() : openPanel(id))}
                 style={[styles.tool, off && styles.locked]}>
                 <Icon size={22} color={color.fg} />
-                <Text style={styles.toolLabel}>{label}</Text>
+                <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={styles.toolLabel}>
+                  {label}
+                </Text>
               </Pressable>
             );
           })}
@@ -837,7 +785,7 @@ const styles = StyleSheet.create({
   sideExport: { height: 32, borderRadius: 16, paddingHorizontal: 12, gap: 5 },
   sideExportEdge: { borderRadius: 16 },
   sideExportLabel: { fontSize: 13 },
-  titleGroup: { flex: 1, alignItems: 'center', gap: 1 },
+  titleGroup: { flex: 1, height: 44, alignItems: 'center', justifyContent: 'center', gap: 1 },
   projectTitle: { color: color.fg, fontFamily: font.semibold, fontSize: 15 },
   meta: { flexDirection: 'row', alignItems: 'center', gap: 5 },
   metaText: { flexShrink: 1, color: color.muted, fontFamily: font.medium, fontSize: 12 },

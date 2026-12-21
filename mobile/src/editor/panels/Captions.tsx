@@ -7,7 +7,7 @@ import { languageName } from '../../../../src/lib/transcript';
 import { prompt } from '../../ActionSheet';
 import { useSpeechDownload } from '../../components/SpeechDownload';
 import { SpeechProgress, WaitingForModel } from '../../components/SpeechRun';
-import { ask, call, edit, latestJob, message, useEngine } from '../../engine';
+import { result, call, edit, latestJob, message, useEngine } from '../../engine';
 import { SPEECH_CHOICES, choiceLabel, chooseLanguage } from '../../models';
 import { useSettings } from '../../settings';
 import { askAgain, openModels, speechMessage, startSpeech, useWaitingSpeech, type CaptionRequest } from '../../speech';
@@ -174,7 +174,7 @@ function useRecognised() {
   const [found, setFound] = useState<{ model: string; language: string } | null>(null);
   useEffect(() => {
     let live = true;
-    ask<typeof found>('recognised').then(
+    result<typeof found>('recognised').then(
       (record) => live && setFound(record),
       () => {},
     );

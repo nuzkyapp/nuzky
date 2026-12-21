@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Mic, Square, TriangleAlert, X } from "lucide-react";
 import { useEditor } from "../../lib/store";
+import { MIC_ADVICE, videoEndReason } from "../../lib/soundPlace";
 import { formatDuration, formatTime } from "../../lib/time";
 import type { MicWarning } from "../../lib/types";
 import {
@@ -11,20 +12,13 @@ import {
   stopVoiceover,
   useMicLevel,
   useVoiceover,
-  videoEndReason,
   voiceoverKeys,
 } from "../../lib/voiceover";
 import { Button, IconButton, LockReason, useLockReason } from "../ui";
 
 const MAC = navigator.userAgent.includes("Mac");
 
-/** While the creator reads, one line of fixed height, so the script never moves; the whole advice is its tooltip. */
-const SHORT: Record<MicWarning, string> = {
-  loud: "Too loud, move back a little",
-  quiet: "Too quiet, move closer",
-  silent: "Nuzky hears nothing",
-};
-
+/** The whole advice. While the creator reads it is the tooltip of a line of fixed height, so the script never moves. */
 const WARNINGS: Record<MicWarning, string> = {
   loud: "Too loud, your voice may distort. Move back from the microphone or turn its input level down.",
   quiet: "Too quiet. Move closer to the microphone or turn its input level up.",
@@ -66,7 +60,7 @@ function Meter({ reading }: { reading: boolean }) {
           {level?.warning && (
             <>
               <TriangleAlert size={14} className={`shrink-0 ${loud ? "text-danger" : "text-warn"}`} />
-              <span className="truncate">{SHORT[level.warning]}</span>
+              <span className="truncate">{MIC_ADVICE[level.warning]}</span>
             </>
           )}
         </p>

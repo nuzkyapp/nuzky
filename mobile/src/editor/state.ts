@@ -40,8 +40,6 @@ type EditorState = {
   /** The clip an open dock panel changes while nothing is selected, shown framed on the timeline. */
   marked: string | null;
   transcriptTab: TranscriptTab;
-  /** The asset whose missing file a panel asks the user to find. */
-  wanted: string | null;
 };
 
 export const useEditor = create<EditorState>(() => ({
@@ -52,7 +50,6 @@ export const useEditor = create<EditorState>(() => ({
   picked: null,
   marked: null,
   transcriptTab: 'words',
-  wanted: null,
 }));
 
 /** The panel a selected text opens with: its words with the keyboard up, font, style and the rest. */

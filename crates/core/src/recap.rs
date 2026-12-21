@@ -100,5 +100,7 @@ pub fn render(
         prepared();
         done?;
     }
-    nuzky_engine::recap::render(&recap, cache, out, options, cancel, |p| report(p, Some("Rendering recap")))
+    nuzky_engine::hold::again_after_hold(cancel, || {
+        nuzky_engine::recap::render(&recap, cache, out, options, cancel, |p| report(p, Some("Rendering recap")))
+    })
 }

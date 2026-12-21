@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use crate::args::{Area, Args};
 use crate::open::Open;
 use crate::vision::Opened;
-use crate::{App, jobs, said};
+use crate::{App, jobs, platform, said};
 
 pub const AREA: Area = Area { free, app, project };
 
@@ -82,7 +82,8 @@ fn language<'a>(args: &Args<'a>) -> &'a str {
 }
 
 /// The speech models, the voice detector and the word timing model of `language`, null for a language without one, each
-/// with its size and whether it is on the phone; `kept` is how much of a model is, also of one only partly downloaded.
+/// with its size and whether it is on the phone; `kept` is how much of a model is, also of one only partly downloaded,
+/// and `needsGb` the memory it needs when this phone has less.
 fn models(language: &str) -> Value {
     let dir = models_dir();
     let kept = |file: &Path, size: u64| size - missing_model_bytes(file, size);
@@ -93,6 +94,7 @@ fn models(language: &str) -> Value {
             let kept = kept(&model_path(id), integrity.size);
             json!({
                 "id": id, "label": label, "bytes": integrity.size, "kept": kept, "installed": kept == integrity.size,
+                "needsGb": platform::lacks_memory(integrity.size),
             })
         }).collect::<Vec<_>>(),
         "voiceDetector": sizes(VAD_MODEL, VAD_INTEGRITY.size),

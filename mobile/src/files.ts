@@ -6,7 +6,11 @@ import { message } from './engine';
  * Makes `file` in a folder the user chooses in Files, numbered when its name is taken, and fills it with `write`; one
  * that fails is deleted. Resolves whether a folder was chosen.
  */
-export async function saveToFolder(file: string, type: string, write: (target: File) => Promise<unknown>): Promise<boolean> {
+export async function saveToFolder(
+  file: string,
+  type: string,
+  write: (target: File, folder: Directory, name: string) => Promise<unknown>,
+): Promise<boolean> {
   let folder: Directory;
   try {
     folder = await Directory.pickDirectoryAsync();
@@ -20,7 +24,7 @@ export async function saveToFolder(file: string, type: string, write: (target: F
   for (let n = 2; taken.has(name); n++) name = `${file.slice(0, dot)} ${n}${file.slice(dot)}`;
   const target = folder.createFile(name, type);
   try {
-    await write(target);
+    await write(target, folder, name);
   } catch (e) {
     if (target.exists) target.delete();
     throw e;

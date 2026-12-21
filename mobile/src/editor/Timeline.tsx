@@ -19,8 +19,9 @@ import { create } from 'zustand';
 import { call, edit, message, useEngine } from '../engine';
 import type { Clip, EditCmd, Project, Track } from '../types';
 import { TRANSITIONS } from './panels/Transition';
+import { RecordingClip } from './panels/Voiceover';
 import { Waveform } from './panels/Waveform';
-import { color, font, timecode, type } from '../theme';
+import { FIXED_TEXT, color, font, timecode, type } from '../theme';
 import { ChapterBand } from './ChapterBand';
 import {
   AI_EDITING,
@@ -346,7 +347,7 @@ export function Timeline({ project, thumbs, bottomInset, compact, missing, onMis
               <View style={styles.ruler}>
                 {halves.map((s) =>
                   s % 2 === 0 ? (
-                    <Text key={s} style={[type.ruler, styles.tick, { left: x(s * 1e6) - TICK_LABEL / 2 }]}>
+                    <Text key={s} maxFontSizeMultiplier={1} style={[type.ruler, styles.tick, { left: x(s * 1e6) - TICK_LABEL / 2 }]}>
                       {timecode(s * 1e6, false)}
                     </Text>
                   ) : (
@@ -391,6 +392,7 @@ export function Timeline({ project, thumbs, bottomInset, compact, missing, onMis
       </ScrollView>
       <View pointerEvents="none" style={[styles.playhead, compact && styles.playheadCompact, { left: half - 1, bottom: bottomInset }]} />
       {!compact && <View pointerEvents="none" style={[styles.grip, { left: half - 6 }]} />}
+      <RecordingClip playhead={half} bottom={bottomInset} pxPerSecond={PX_PER_SECOND} />
     </View>
   );
 }
@@ -425,13 +427,18 @@ function trimmed(clip: Clip, project: Project, trim: Trim) {
 function Handle({
   side,
   left,
+  atUs,
   onMove,
   onEnd,
+  onStep,
 }: {
   side: 'left' | 'right';
   left: number;
+  /** Where on the timeline the side is, for a screen reader, whose swipes move it a frame with `onStep`. */
+  atUs: number;
   onMove: (dxUs: number) => void;
   onEnd: (dxUs: number | null) => void;
+  onStep: (direction: 1 | -1) => void;
 }) {
   const props = useRef({ onMove, onEnd });
   props.current = { onMove, onEnd };
@@ -456,8 +463,12 @@ function Handle({
   ).current;
   return (
     <View
+      accessible
       accessibilityRole="adjustable"
       accessibilityLabel={side === 'left' ? 'Trim the start' : 'Trim the end'}
+      accessibilityValue={{ text: timecode(atUs) }}
+      accessibilityActions={[{ name: 'increment' }, { name: 'decrement' }]}
+      onAccessibilityAction={(e) => onStep(e.nativeEvent.actionName === 'increment' ? 1 : -1)}
       hitSlop={{ left: 12, right: 12, top: 6, bottom: 6 }}
       style={[styles.handle, { left }]}
       {...responder.panHandlers}
@@ -502,14 +513,14 @@ function Lane({
   const [trim, setTrim] = useState<Trim | null>(null);
   const place = (clip: Clip) => (trim?.clipId === clip.id ? trimmed(clip, project, trim) : clip);
   const width = (us: number) => Math.max(4, (us / 1e6) * PX_PER_SECOND - 2);
-  const endTrim = (clip: Clip, side: Trim['side'], dxUs: number | null) => {
+  const endTrim = (clip: Clip, side: Trim['side'], dxUs: number | null, key?: string) => {
     setTrim(null);
     onTrimming(false);
     if (dxUs === null) return;
     if (lock) return useEngine.setState({ error: lock });
     const to = trimmed(clip, project, { clipId: clip.id, side, dxUs });
     if (to.startUs === clip.startUs && to.durationUs === clip.durationUs) return;
-    edit([{ type: 'trimClip', clipId: clip.id, ...to }]).catch((e) => useEngine.setState({ error: message(e) }));
+    edit([{ type: 'trimClip', clipId: clip.id, ...to }], key).catch((e) => useEngine.setState({ error: message(e) }));
   };
   const lost = (clip: Clip) => clip.content.type === 'media' && missing.includes(clip.content.assetId);
   const press = (clip: Clip) => {
@@ -538,7 +549,9 @@ function Lane({
           onPress={() => router.push('/cover')}
           style={[styles.cover, { left: x(0) - 52 - 24 }]}>
           <ImageIcon size={16} color={color.muted} />
-          <Text style={styles.coverLabel}>Cover</Text>
+          <Text maxFontSizeMultiplier={FIXED_TEXT} style={styles.coverLabel}>
+            Cover
+          </Text>
         </Pressable>
       )}
       {track.id === MAIN_TRACK && !compact && (
@@ -570,6 +583,7 @@ function Lane({
             thumbs={kind === 'video' && !lost(clip) ? thumbs : []}
             selected={clip.id === selectedClip || clip.id === marked || !!picked?.includes(clip.id) || captionsOpen}
             handles={clip.id === selectedClip && picked === null}
+            compact={compact}
             lifted={!!lifted?.includes(clip.id)}
             onTap={() => press(clip)}
             onLift={(y) => onLift(clip, y)}
@@ -619,11 +633,13 @@ function Lane({
               key={side}
               side={side}
               left={side === 'left' ? x(at.startUs) - HANDLE : x(at.startUs) + width(at.durationUs)}
+              atUs={side === 'left' ? at.startUs : at.startUs + at.durationUs}
               onMove={(dxUs) => {
                 onTrimming(true);
                 setTrim({ clipId: chosen.id, side, dxUs });
               }}
               onEnd={(dxUs) => endTrim(chosen, side, dxUs)}
+              onStep={(direction) => endTrim(chosen, side, (direction * 1e6) / project.canvas.fps, `trim:${side}:${chosen.id}`)}
             />
           );
         })}
@@ -641,6 +657,7 @@ function ClipView({
   thumbs,
   selected,
   handles,
+  compact,
   lifted,
   missing,
   hitSlop,
@@ -655,6 +672,7 @@ function ClipView({
   thumbs: string[];
   selected: boolean;
   handles: boolean;
+  compact?: boolean;
   lifted?: boolean;
   /** Its file is gone: drawn as missing with its name, in place of its picture. */
   missing?: boolean;
@@ -691,12 +709,12 @@ function ClipView({
         thumbs.length > 0 &&
         Array.from({ length: tiles }, (_, i) => <Image key={i} source={{ uri: thumbAt(i) }} style={[styles.tile, { width: pitch - 1 }]} />)}
       {kind === 'audio' && !missing && (
-        <Waveform project={project} clip={clip} width={w} height={HEIGHT.audio} pxPerSecond={PX_PER_SECOND} />
+        <Waveform project={project} clip={clip} width={w} height={(compact ? COMPACT : HEIGHT).audio} pxPerSecond={PX_PER_SECOND} />
       )}
       {kind === 'video' && !missing && chip !== '' && w > 24 && (
         <Sticky left={left} width={w} inset={4} style={styles.chipPlace}>
           <View style={[styles.nameChip, { maxWidth: w - 8 }]}>
-            <Text numberOfLines={1} style={styles.nameChipLabel}>
+            <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={styles.nameChipLabel}>
               {chip}
             </Text>
           </View>
@@ -706,7 +724,7 @@ function ClipView({
         <View style={[styles.clipTitle, styles.missing]}>
           <FileX size={12} color={color.danger} />
           {w > 34 && (
-            <Text numberOfLines={1} style={styles.clipName}>
+            <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={styles.clipName}>
               {label}
             </Text>
           )}
@@ -717,7 +735,7 @@ function ClipView({
           <View style={[styles.clipTitle, styles.soundLabel, { maxWidth: w - 12 }]}>
             <Music2 size={11} color="#fff" />
             {label !== '' && (
-              <Text numberOfLines={1} style={styles.soundName}>
+              <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={styles.soundName}>
                 {label}
               </Text>
             )}
@@ -729,7 +747,7 @@ function ClipView({
           <View style={styles.clipTitle}>
             <ClipIcon kind={kind} project={project} clip={clip} />
             {label !== '' && (
-              <Text numberOfLines={1} style={styles.clipName}>
+              <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={styles.clipName}>
                 {label}
               </Text>
             )}
@@ -737,7 +755,11 @@ function ClipView({
         </View>
       )}
       {!missing && (kind === 'caption' || kind === 'text') && w > 14 && label !== '' && (
-        <Text numberOfLines={1} ellipsizeMode={kind === 'caption' ? 'clip' : 'tail'} style={styles.clipLabel}>
+        <Text
+          numberOfLines={1}
+          maxFontSizeMultiplier={FIXED_TEXT}
+          ellipsizeMode={kind === 'caption' ? 'clip' : 'tail'}
+          style={styles.clipLabel}>
           {label}
         </Text>
       )}
@@ -1040,7 +1062,9 @@ function Ghost({ x, durationUs, label, onPress }: { x: (us: number) => number; d
         style={[styles.ghost, { left: start, width: Math.max(x(durationUs) - start, 160) }]}>
         <View style={[styles.ghostLabel, { left: Math.max(8, scrolled + 8 - start) }, !clear && styles.hidden]}>
           <Plus size={12} color={color.muted} />
-          <Text style={styles.ghostText}>{label}</Text>
+          <Text maxFontSizeMultiplier={FIXED_TEXT} style={styles.ghostText}>
+            {label}
+          </Text>
         </View>
       </Pressable>
     </View>
