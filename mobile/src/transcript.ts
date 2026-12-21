@@ -42,16 +42,20 @@ type Shown = { at: string; epoch: string | null; view: TranscriptView | null; er
 const useShown = create<Shown>(() => ({ at: '', epoch: null, view: null, error: null }));
 
 let next: Asked | null = null;
-let reading = false;
+/** The `at` of the reading that runs. */
+let reading: string | null = null;
 
-/** Reads the transcript for `asked`, one reading at a time: of those asked for meanwhile only the last one follows. */
+/** Reads the transcript for `asked`, one reading at a time: of those asked for meanwhile only the last one follows.
+ * Screens over each other ask for the same one, which is read once. */
 async function read(asked: Asked) {
+  const shown = useShown.getState();
+  if (asked.at === (next?.at ?? reading ?? (shown.view ? shown.at : null))) return;
   next = asked;
   if (reading) return;
-  reading = true;
   while (next) {
     const { at, epoch, level, speed }: Asked = next;
     next = null;
+    reading = at;
     const answer = await result<TranscriptView>('transcript', { level, speed, epoch }).then(
       (view) => ({ view, error: null }),
       (e) => ({ view: null, error: message(e) }),
@@ -62,7 +66,7 @@ async function read(asked: Asked) {
       return { ...answer, at, epoch, view: same ? s.view : answer.view };
     });
   }
-  reading = false;
+  reading = null;
 }
 
 /**
