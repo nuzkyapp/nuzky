@@ -29,6 +29,7 @@ import { FullScreen } from '../src/editor/FullScreen';
 import { useLookIssues } from '../src/editor/looks';
 import { Preparing } from '../src/editor/Preparing';
 import { AiPanel, RunPill, useAiPanelHeight } from '../src/editor/panels/Ai';
+import { PREVIEW_SIDEWAYS } from '../src/editor/parts';
 import { FacesBar } from '../src/editor/panels/Faces';
 import { PickPanel, PickToolbar } from '../src/editor/panels/Pick';
 import type { Project } from '../src/types';
@@ -46,7 +47,7 @@ import {
   useEditor,
 } from '../src/editor/state';
 import { goTo, goToEdge, stepPlayhead, tellStep } from '../src/editor/steps';
-import { NOTHING_YET, Timeline } from '../src/editor/Timeline';
+import { NOTHING_YET, TIMELINE_SIDEWAYS, Timeline } from '../src/editor/Timeline';
 import { findLost, lostAssets, lostKind, useFinding } from '../src/editor/missing';
 import { Tour } from '../src/editor/Tour';
 import { LayerGestures } from '../src/editor/LayerGestures';
@@ -339,6 +340,10 @@ export default function Editor() {
     />
   );
 
+  /** Sideways, a panel or a clip's toolbar takes the timeline's room when it is tall, and the preview with Play stays above it. */
+  const tooled = !!item || picking || (!!panel && panel !== 'ai');
+  const sideRoom = tooled && covered && !full ? Math.max(PREVIEW_SIDEWAYS, window.height - covered - 8) : undefined;
+  const sideTimeline = !full && (liquidGlass || !sideRoom || sideRoom >= PREVIEW_SIDEWAYS + TIMELINE_SIDEWAYS);
   const lostNotice = !!missing && missing.path !== skipped && !exports && !fullScreen;
   const covering = fullScreen || exports || !!made || lostNotice;
   return (
@@ -348,7 +353,8 @@ export default function Editor() {
         accessibilityElementsHidden={covering}
         importantForAccessibility={covering ? 'no-hide-descendants' : 'auto'}>
         {sideways ? (
-          <View style={styles.row}>
+          // Without a key React reuses the upright preview's view here, and that keeps its height.
+          <View key="sideways" style={styles.row}>
             <View
               style={[
                 styles.rail,
@@ -382,7 +388,7 @@ export default function Editor() {
             </View>
             <EditorWidth.Provider value={middle || null}>
               <View style={styles.middle} onLayout={(e) => setMiddle(e.nativeEvent.layout.width)}>
-                <View style={[styles.sidePreview, { paddingTop: Math.max(insets.top, 10) }]}>
+                <View style={[styles.sidePreview, { paddingTop: Math.max(insets.top, 10), maxHeight: sideRoom }]}>
                   <View style={styles.sideVideo} onLayout={(e) => setBox(e.nativeEvent.layout)}>
                     <Preview style={StyleSheet.absoluteFill} />
                     {layers}
@@ -413,9 +419,9 @@ export default function Editor() {
                     </View>
                   )}
                 </View>
-                {!full && timeline}
+                {sideTimeline && timeline}
                 <VoiceoverGuard />
-                {(item || picking || (panel && panel !== 'ai')) && bottom}
+                {tooled && bottom}
               </View>
             </EditorWidth.Provider>
             <View

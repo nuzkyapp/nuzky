@@ -6,14 +6,13 @@ import { create } from 'zustand';
 import { request, stop } from './ai';
 import { projectDuration } from './editor/state';
 import { offerCredits } from './credits';
-import { call, createProject, edit, localPath, message, openProject, sameProject, startJob, useEngine, waitJob } from './engine';
+import { call, createProject, edit, leaveWork, localPath, message, openProject, sameProject, startJob, useEngine, waitJob } from './engine';
 import { keep } from './importMedia';
 import { share } from '../modules/nuzky-engine';
 import { onScreen } from './phone';
 import { useSettings } from './settings';
 import { speechArgs, speechMessage } from './speech';
 import { gallery } from './theme';
-import { leaveWork } from './work';
 import type { MadeReel, ReelCandidate, ReelFinish } from '../../src/lib/types';
 
 /** What Find moments asks ChatGPT, as the desktop's Find reels asks its agent (`src/lib/reels.ts`). */

@@ -4,12 +4,11 @@ import { useEffect, useEffectEvent, useState } from 'react';
 import { Alert, FlatList, Image, PixelRatio, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { Preview, call, latestJob, message, openProject, useEngine } from '../src/engine';
+import { Preview, call, latestJob, message, openProject, stopWork, useEngine } from '../src/engine';
 import { exportReels, useReels, type Reel } from '../src/reels';
 import { color, font, time } from '../src/theme';
 import { Glass } from '../src/Glass';
 import { Button, GlassButton, NavBar } from '../src/ui';
-import { stopWork } from '../src/work';
 
 const STRIP = 7;
 

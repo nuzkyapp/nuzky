@@ -1,5 +1,5 @@
 import { Check, ChevronRight, TriangleAlert, type LucideIcon } from 'lucide-react-native';
-import { useEffect, useRef, useState, type ComponentProps, type ComponentRef, type ReactNode } from 'react';
+import { Children, useEffect, useRef, useState, type ComponentProps, type ComponentRef, type ReactNode } from 'react';
 import {
   ActivityIndicator,
   Pressable,
@@ -23,14 +23,37 @@ import { FIXED_TEXT, color, font, liquidGlass } from '../theme';
 import { Slider } from './panels/Slider';
 import { coverBottom, openPanel, useEditorWidth } from './state';
 
+/** The least the preview with Play keeps with the phone held sideways. */
+export const PREVIEW_SIDEWAYS = 130;
+/** The head of a panel in the dock's place, and the edges around it and its controls. */
+const HEAD_AND_EDGES = 66;
+
 /** A tool's panel: floating glass on iOS 26, a solid sheet elsewhere. It takes the dock's place, or with `above` sits
- * over the selected item's toolbar. */
-export function PanelFrame({ children, gap, above }: { children: ReactNode; gap?: number; above?: boolean }) {
+ * over the selected item's toolbar. In the dock's place with the phone held sideways, what is under its head scrolls, so
+ * the preview with Play stays above it. */
+export function PanelFrame({ children, above, gap = above ? 8 : 10 }: { children: ReactNode; gap?: number; above?: boolean }) {
   const insets = useSafeAreaInsets();
   const width = useEditorWidth();
+  const window = useWindowDimensions();
+  const [head, ...rest] = Children.toArray(children);
+  const low = !above && window.width > window.height;
   const content = (
-    <View style={[above ? styles.content : styles.dockContent, { gap: gap ?? (above ? 8 : 10) }, liquidGlass && { width: width - 24 }]}>
-      {children}
+    <View style={[above ? styles.content : styles.dockContent, { gap }, liquidGlass && { width: width - 24 }]}>
+      {low ? (
+        <>
+          {head}
+          <ScrollView
+            bounces={false}
+            nestedScrollEnabled
+            keyboardShouldPersistTaps="handled"
+            style={[styles.low, { maxHeight: window.height - insets.bottom - PREVIEW_SIDEWAYS - HEAD_AND_EDGES }]}
+            contentContainerStyle={[styles.lowContent, { gap }]}>
+            {rest}
+          </ScrollView>
+        </>
+      ) : (
+        children
+      )}
     </View>
   );
   if (liquidGlass) {
@@ -636,6 +659,8 @@ const PANEL_FILL = liquidGlass ? '#19191b' : color.panel;
 const styles = StyleSheet.create({
   floating: { position: 'absolute', left: 12, right: 12 },
   above: { width: '100%' },
+  low: { flexGrow: 0, marginHorizontal: -14 },
+  lowContent: { paddingHorizontal: 14 },
   solid: { backgroundColor: color.panel, borderTopColor: color.hairline, borderTopWidth: 1 },
   content: { paddingVertical: 12, paddingHorizontal: EDGE },
   dockContent: { paddingTop: 12, paddingHorizontal: 14, paddingBottom: 14 },

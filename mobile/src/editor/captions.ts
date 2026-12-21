@@ -5,6 +5,7 @@ import { create } from 'zustand';
 import { allClips, isCaptionTrack, isSpeechCaptionTrack, perProject } from '../../../src/lib/project';
 import type { CaptionLook } from '../../../src/lib/textStyle';
 import { SPEECH_LANGUAGES, languageName, speaks } from '../../../src/lib/transcript';
+import { listen } from '../../modules/nuzky-engine';
 import { showActionSheet } from '../ActionSheet';
 import { aiReady, followProject, loadModels, send, useAi } from '../ai';
 import { call, edit, message, result, sessionEpoch, useEngine } from '../engine';
@@ -204,3 +205,7 @@ export const loadOwnStyles = () => change('captionStyles');
 export const saveOwnStyle = (style: CaptionPreset) => change('saveCaptionStyle', { style });
 export const renameOwnStyle = (from: string, to: string) => change('renameCaptionStyle', { from, to });
 export const deleteOwnStyle = (name: string) => change('deleteCaptionStyle', { name });
+
+listen((kind) => {
+  if (kind === 'captionStyles' && useOwnStyles.getState().styles) loadOwnStyles();
+});

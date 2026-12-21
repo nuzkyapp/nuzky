@@ -341,14 +341,10 @@ fn setup(data: PathBuf, cache: PathBuf, phone: &str) -> Result<Value> {
     // SAFETY: the shell calls setup once, before anything in the engine reads the environment.
     unsafe { std::env::set_var("NUZKY_DATA_DIR", &data) };
     nuzky_engine::text::set_added_fonts(data.join("fonts"));
+    nuzky_session::show_set_aside();
+    nuzky_session::on_set_aside(|| emit("setAside", &Value::Null, &[]));
     account::init(phone);
     nuzky_core::diagnostics::init(&cache, None);
-    nuzky_session::show_set_aside();
-    nuzky_session::on_set_aside(|| {
-        for text in nuzky_session::take_set_aside() {
-            emit("setAside", &json!({ "text": text }), &[]);
-        }
-    });
     platform::hear_sound();
     assistant::start();
     let mut app = APP.lock().unwrap();

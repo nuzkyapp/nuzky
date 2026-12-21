@@ -1,11 +1,11 @@
 import { Square } from 'lucide-react-native';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
-import { useEngine } from '../engine';
+import { stopWork, useEngine } from '../engine';
 import { Glass } from '../Glass';
 import { color, font } from '../theme';
 import { Progress } from '../ui';
-import { projectWork, stopWork, workText } from '../work';
+import { projectWork, workText } from '../work';
 
 /** Whether the open project has work that goes on while the projects show. */
 export const useWorking = () => useEngine((s) => projectWork(s) !== null);
