@@ -51,6 +51,7 @@ const AREAS: &[Area] = &[
     text::AREA,
     assistant::AREA,
     account::AREA,
+    reels::AREA,
 ];
 
 pub(crate) struct App {
@@ -302,10 +303,6 @@ fn call(method: &str, args: &Value) -> Result<Value> {
                     PathBuf::from(text("path")?),
                     given.maybe_text("runId"),
                 ),
-                "makeReels" => {
-                    open.check_epoch(given.epoch())?;
-                    reels::make(&open.host, &app.library, given.read("ids")?, given.read("finish")?)
-                }
                 "frame" => {
                     let project = match args.get("project") {
                         Some(project) if !project.is_null() => serde_json::from_value(project.clone())?,

@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use crate::args::{Area, Args};
 use crate::open::Open;
-use crate::{App, colour, emit, look, media, reels, work};
+use crate::{App, colour, emit, look, media, work};
 
 pub const AREA: Area = Area { free, app, project };
 
@@ -48,11 +48,8 @@ fn free(method: &str, args: &Args) -> Option<Result<Value>> {
     })
 }
 
-fn app(method: &str, args: &Args, app: &mut App) -> Option<Result<Value>> {
-    Some(match method {
-        "exportReels" => reels::export(app, args),
-        _ => return None,
-    })
+fn app(_: &str, _: &Args, _: &mut App) -> Option<Result<Value>> {
+    None
 }
 
 fn project(_: &str, _: &Args, _: &Open, _: &Path) -> Option<Result<Value>> {

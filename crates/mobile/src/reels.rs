@@ -1,31 +1,87 @@
-//! Reels from a long video: the moments the user picked become their own projects beside it, as the desktop's
-//! Make reels makes them (`nuzky_core::reels`).
+//! Reels from a long video: the projects that hold moments, moving a moment's start and end to any word, and making the
+//! ones the user picked projects of their own beside it, as the desktop does (`nuzky_core::reels`), and exporting them.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use anyhow::{Context, Result, ensure};
 use nuzky_core::export::Export;
-use nuzky_core::library::Library;
+use nuzky_core::transcript;
+use nuzky_engine::model::ReelStatus;
 use nuzky_mcp::reels::{Finish, Framing};
 use nuzky_session::host::Host;
 use nuzky_session::store;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::args::Args;
+use crate::args::{Area, Args};
+use crate::open::Open;
 use crate::work::{check_space, encoder, prepare_export};
-use crate::{App, jobs, open};
+use crate::{App, jobs, open, words};
+
+pub const AREA: Area = Area { free, app, project };
+
+fn free(method: &str, args: &Args) -> Option<Result<Value>> {
+    Some(match method {
+        "reelSources" => args.read("paths").and_then(sources),
+        _ => return None,
+    })
+}
+
+fn app(method: &str, args: &Args, app: &mut App) -> Option<Result<Value>> {
+    Some(match method {
+        "exportReels" => export(app, args),
+        "makeReels" => make(app, args),
+        _ => return None,
+    })
+}
+
+fn project(method: &str, args: &Args, open: &Open, _: &Path) -> Option<Result<Value>> {
+    Some(match method {
+        "reelBounds" => bounds(args, open),
+        _ => return None,
+    })
+}
 
 const SWITCHED: &str = "Another project was opened, so the reels were not made.";
 
-/// Writes a project for each moment in `ids`, then marks them made in the long video as one undo step; when that is
-/// refused, the reels written go again. They join the collection of the long video.
-pub fn make(host: &Arc<Host>, library: &Arc<Library>, ids: Vec<String>, finish: Finish) -> Result<Value> {
-    let view = host.session.state()?;
+/// Which of the projects `paths` hold moments found earlier or reels made of them, and how many of each. It reads every
+/// project, so it is a job.
+fn sources(paths: Vec<PathBuf>) -> Result<Value> {
+    jobs::spawn("library", move |cancel, _| {
+        let mut held = Vec::new();
+        for path in paths {
+            jobs::check(cancel)?;
+            let Ok(project) = store::load(&path) else { continue };
+            let found = project.reel_candidates.len();
+            let made = project.reel_candidates.iter().filter(|c| c.status == ReelStatus::Made).count();
+            if found > 0 {
+                held.push(json!({ "path": path, "moments": found - made, "made": made }));
+            }
+        }
+        Ok(json!(held))
+    })
+}
+
+/// The moment `id` moved to start at word `from` and end at word `to`, with how long it is once cut. The shell makes the
+/// edit of it.
+fn bounds(args: &Args, open: &Open) -> Result<Value> {
+    open.check_epoch(args.epoch())?;
+    let (id, from, to) = (args.text("id")?, args.read("from")?, args.read("to")?);
+    words::reading(open, transcript::explain, move |host| nuzky_core::reels::bounds(host, &id, from, to))
+}
+
+/// Writes a project for each moment in `ids`, filling 9:16 as `framing` says, then marks them made in the long video as
+/// one undo step; when that is refused, the reels written go again. They join the collection of the long video.
+fn make(app: &App, args: &Args) -> Result<Value> {
+    let open = app.open.as_ref().context("No project is open")?;
+    open.check_epoch(args.epoch())?;
+    let ids = args.read::<Vec<String>>("ids")?;
+    let look = (args.read::<Framing>("framing")?, args.read::<Finish>("finish")?);
+    let view = open.host.session.state()?;
     ensure!(view.open_run.is_none(), "RUN_ACTIVE: The AI is editing this video. Try again when it's done.");
-    let (source, library) = (Arc::downgrade(host), library.clone());
+    let (source, library) = (Arc::downgrade(&open.host), app.library.clone());
     jobs::spawn("reels", move |cancel, report| {
         let host = source.upgrade().context(SWITCHED)?;
         let count = ids.len();
@@ -33,7 +89,7 @@ pub fn make(host: &Arc<Host>, library: &Arc<Library>, ids: Vec<String>, finish: 
             &host,
             &view,
             &ids,
-            (Framing::Crop, finish),
+            look,
             &mut |i| {
                 jobs::check(cancel)?;
                 report(i as f32 / count as f32, &format!("Making reel {} of {count}", i + 1));
@@ -63,7 +119,7 @@ struct Exported {
 /// Exports the projects `reels` one after another as one job, so the batch goes on after the user leaves, counting
 /// them in its phase. The projects are read as they are now and stay closed. A video that is done stays when a later
 /// one fails or the user stops.
-pub fn export(app: &mut App, args: &Args) -> Result<Value> {
+fn export(app: &App, args: &Args) -> Result<Value> {
     let reels: Vec<Exported> = args.read("reels")?;
     ensure!(!reels.is_empty(), "There is no reel to export.");
     let settings = args.export_settings()?;
