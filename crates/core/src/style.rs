@@ -12,6 +12,7 @@ use nuzky_session::transcripts::TranscriptStore;
 use serde::{Deserialize, Serialize};
 
 use crate::jobs::{Report, check_cancelled};
+use crate::telemetry;
 
 /// A raw recording and the finished video the creator cut from it.
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -72,6 +73,7 @@ pub fn learn_pairs(
     download_speech(&hearing.model, cancel, |value, phase| report(value, Some(phase)))?;
     let transcripts = TranscriptStore::open()?;
     let store = style::Store::default();
+    pairs.iter().flat_map(|pair| [&pair.recording, &pair.cut]).for_each(|path| telemetry::forget_file(Path::new(path)));
     let mut learned = 0;
     for (index, pair) in pairs.iter().enumerate() {
         check_cancelled(cancel)?;
@@ -199,6 +201,7 @@ pub fn measure_template(
     report: Report,
 ) -> anyhow::Result<nuzky_analysis::style::Template> {
     let report = std::cell::RefCell::new(report);
+    telemetry::forget_file(path);
     style::measure(
         path,
         name,

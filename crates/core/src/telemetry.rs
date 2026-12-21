@@ -422,15 +422,22 @@ pub fn forget_names(project: &Project) {
     remember(names_of(project));
 }
 
+/// The name of a video that is in no project, such as one the style is learned from, kept out of the same.
+pub fn forget_file(path: &Path) {
+    remember(file_names(path).collect());
+}
+
 fn names_of(project: &Project) -> Vec<String> {
     let mut names = vec![project.name.clone()];
     for asset in &project.assets {
-        let path = Path::new(&asset.path);
         names.push(asset.name.clone());
-        names.extend(path.file_name().map(|name| name.to_string_lossy().into_owned()));
-        names.extend(path.file_stem().map(|stem| stem.to_string_lossy().into_owned()));
+        names.extend(file_names(Path::new(&asset.path)));
     }
     names
+}
+
+fn file_names(path: &Path) -> impl Iterator<Item = String> {
+    [path.file_name(), path.file_stem()].into_iter().flatten().map(|name| name.to_string_lossy().into_owned())
 }
 
 /// Longest first, so a file's whole name goes before a shorter name inside it.
