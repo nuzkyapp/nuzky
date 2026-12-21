@@ -51,7 +51,9 @@ function LookPanel({ item }: { project: Project; item: Item }) {
         max={100}
         disabled={!!lock}
         format={(v) => `${v} %`}
-        onDone={(v) => edit([{ type: 'updateClip', clipId: item.clip.id, transform: { ...transform, opacity: v / 100 } }]).catch(fail)}
+        onDone={(v, key) =>
+          edit([{ type: 'updateClip', clipId: item.clip.id, transform: { ...transform, opacity: v / 100 } }], key).catch(fail)
+        }
       />
       <View style={styles.row}>
         <Text style={styles.label}>Shape</Text>

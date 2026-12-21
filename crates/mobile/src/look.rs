@@ -77,6 +77,18 @@ fn cover_picture(args: &Args, open: &Open, cache: &Path) -> Result<Value> {
 
 /// Measures and draws text for the editor, made again when a font is added.
 pub static TEXT: Mutex<Option<TextRenderer>> = Mutex::new(None);
+static COVERS: Mutex<Option<Covers>> = Mutex::new(None);
+
+/// Gives back what drawing text samples and covers keeps in memory, unless it draws right now; the next use makes it
+/// again.
+pub fn forget_renderers() {
+    if let Ok(mut text) = TEXT.try_lock() {
+        *text = None;
+    }
+    if let Ok(mut covers) = COVERS.try_lock() {
+        *covers = None;
+    }
+}
 
 fn fonts() -> Value {
     json!(TEXT.lock().unwrap().get_or_insert_with(TextRenderer::new).font_families())
@@ -157,7 +169,6 @@ fn sticker_edits(project: &Project, key: &str, start_us: i64) -> Result<Vec<nuzk
 pub fn cover(project: Project, thumbnail: Thumbnail, width: u32, cache: &Path) -> Result<Value> {
     let format = thumbnail.format;
     let project = nuzky_core::cover::with_draft(project, format, thumbnail)?;
-    static COVERS: Mutex<Option<Covers>> = Mutex::new(None);
     let mut covers = COVERS.lock().unwrap();
     let (view, rgba) = covers.get_or_insert_with(Covers::default).view(&project, format, width, true, cache)?;
     let dir = cache.join("covers");

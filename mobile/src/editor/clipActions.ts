@@ -10,11 +10,11 @@ import {
   sideEdits,
   splitEdits,
 } from '../../../src/lib/project';
-import { edit, isOpen, useEngine } from '../engine';
+import { edit, isOpen, useEngine, seek } from '../engine';
 import { say } from '../Messages';
 import type { EditCmd, Project, Snapshot } from '../types';
 import { showEdits } from './previewEdits';
-import { itemsOf, seek, select, useEditor, type Item } from './state';
+import { itemsOf, select, useEditor, type Item } from './state';
 
 const playhead = () => Math.round(useEngine.getState().transport.tUs);
 

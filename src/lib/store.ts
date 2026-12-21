@@ -5,7 +5,9 @@ import { closeSource, sourceOpen, toggleSourcePlay } from "./source";
 import { transformAtPlayhead } from "./keyframes";
 import { DEFAULT_TRANSITION_US, TRANSITIONS, canvasUnit, scaleStyle } from "./presets";
 import { LIMITS } from "./limits";
-import { US, lastFrame } from "./time";
+import { US } from "./time";
+import { soundStart } from "./soundPlace";
+import { clipAssets } from "./usage";
 import type { Animation, Asset, Background, Clip, CopiedClip, Delivery, EditCmd, Filmstrip, JobEvent, Project, ProjectVersion, ShapeKind, Snapshot, ModelQuestion, TextStyle, Track, Transform, Transition, TransitionKind, ZoomsApplied } from "./types";
 import type { CaptionLook } from "./speech";
 import { keysOf } from "./keys";
@@ -676,23 +678,6 @@ export const useAiLocked = () => useEditor((s) => s.aiRun !== null && s.lockShow
  */
 export const readoutTime = (s: { playing: boolean; timeUs: number }) => (s.playing ? Math.floor(s.timeUs / 100_000) * 100_000 : s.timeUs);
 
-/** The pictures a graphic's scene shows in its image nodes, in both of its layouts. */
-export function sceneImages(scene: unknown): string[] {
-  const found: string[] = [];
-  const walk = (node: unknown) => {
-    if (!node || typeof node !== "object") return;
-    const n = node as { type?: unknown; assetId?: unknown; children?: unknown };
-    if (n.type === "image" && typeof n.assetId === "string") found.push(n.assetId);
-    if (Array.isArray(n.children)) n.children.forEach(walk);
-  };
-  const s = scene as { root?: unknown; portrait?: { root?: unknown } } | null;
-  walk(s?.root);
-  walk(s?.portrait?.root);
-  return found;
-}
-/** The assets a clip shows: its media and the picture behind a person, or the pictures in a graphic. */
-const clipAssets = (c: Clip): string[] =>
-  c.content.type === "media" ? [c.content.assetId, ...(c.content.background?.type === "image" ? [c.content.background.assetId] : [])] : c.content.type === "graphic" ? sceneImages(c.content.scene) : [];
 /** Assets the timeline shows, as a clip, as the picture behind a person or in a graphic. */
 export const usedAssets: (project: Project) => Set<string> = perProject((project) => new Set(allClips(project).flatMap(clipAssets)));
 /** Ids of the project's pictures. */
@@ -704,9 +689,7 @@ export const pictureAssets: (project: Project) => Set<string> = perProject((proj
  */
 export function soundStartUs(): number {
   const { snap, timeUs } = useEditor.getState();
-  if (!snap) return timeUs;
-  const pictureEnd = snap.project.tracks.filter((t) => t.kind !== "audio").reduce((m, t) => t.clips.reduce((n, c) => Math.max(n, c.startUs + c.durationUs), m), 0);
-  return pictureEnd > 0 && timeUs >= lastFrame(pictureEnd, snap.project.canvas.fps) ? 0 : timeUs;
+  return snap ? soundStart(snap.project, timeUs) : timeUs;
 }
 
 /** Captions made from the transcript, not a translation of them (`Track.translation`). */

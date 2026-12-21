@@ -19,15 +19,17 @@ import { MessageHost } from '../src/Messages';
 import { color, font, liquidGlass } from '../src/theme';
 import { Button } from '../src/ui';
 
-/** In place of a screen that broke: the project is saved with every edit, so opening the screen again is safe. */
+/** In place of a screen that broke. */
 export function ErrorBoundary({ error, retry }: ErrorBoundaryProps) {
+  const saveFailed = useEngine((s) => s.saveFailed);
   return (
     <View style={{ flex: 1, backgroundColor: color.bg, justifyContent: 'center', gap: 16, padding: 32 }}>
       <Text accessibilityRole="header" style={{ color: color.fg, fontFamily: font.bold, fontSize: 22 }}>
         This screen stopped working
       </Text>
       <Text style={{ color: color.muted, fontFamily: font.regular, fontSize: 15, lineHeight: 21 }}>
-        Your projects are saved. {message(error)}
+        {saveFailed ? '' : 'Your projects are saved. '}
+        {message(error)}
       </Text>
       <Button label="Open it again" onPress={() => retry()} />
     </View>
@@ -74,6 +76,7 @@ export default function Root() {
         <Stack.Screen name="add-media" options={sheet(0.72)} />
         <Stack.Screen name="sounds" options={sheet(SOUNDS_HEIGHT)} />
         <Stack.Screen name="versions" options={sheet(0.72)} />
+        <Stack.Screen name="sound-sources" options={fitted} />
         <Stack.Screen name="reels-review" options={{ gestureEnabled: false }} />
         <Stack.Screen name="ai-picker" options={fitted} />
         <Stack.Screen name="claude-key" options={fitted} />

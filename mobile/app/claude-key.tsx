@@ -1,6 +1,6 @@
 import { useRouter } from 'expo-router';
 import { useState } from 'react';
-import { ActivityIndicator, Alert, Linking, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Alert, Linking, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { forgetClaudeKey, setClaudeKey, useAi } from '../src/ai';
@@ -9,6 +9,7 @@ import { useOnline } from '../src/settings';
 import { color, font, liquidGlass } from '../src/theme';
 import { Button, SheetHeader } from '../src/ui';
 
+const KEPT = Platform.OS === 'ios' ? "The key stays in this phone's keychain." : 'The key stays on this phone, encrypted.';
 const CONSOLE = 'https://platform.claude.com/settings/keys';
 
 export default function ClaudeKey() {
@@ -47,7 +48,7 @@ export default function ClaudeKey() {
       <View style={styles.content}>
         <Text style={styles.body}>
           Claude edits with your Anthropic API key, and Anthropic bills your account for what it uses. What you ask, the transcript and the
-          frames Claude checks go to Anthropic. The key stays in this phone's keychain.
+          frames Claude checks go to Anthropic. {KEPT}
         </Text>
         {claude?.key ? (
           <View style={styles.kept}>

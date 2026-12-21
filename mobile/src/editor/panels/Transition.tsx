@@ -51,11 +51,11 @@ export const TRANSITIONS: { kind: Kind; label: string; Icon: LucideIcon }[] = [
 ];
 
 const DEFAULT_US = 500_000;
-const [MIN_US, MAX_US] = [100_000, 2_000_000];
+const [MIN_US, MAX_US, STEP_US] = [100_000, 2_000_000, 100_000];
 
 /** The longest transition a cut takes: 2 s, and no longer than the shorter clip beside it. */
 const longest = (clips: Clip[], i: number) => Math.max(MIN_US, Math.min(MAX_US, clips[i - 1].durationUs, clips[i].durationUs));
-const roundUs = (us: number) => Math.round(us / 100_000) * 100_000;
+const roundUs = (us: number) => Math.round(us / STEP_US) * STEP_US;
 
 export function TransitionTool({ project }: { project: Project }) {
   const lock = useLock();
@@ -124,6 +124,8 @@ export function TransitionTool({ project }: { project: Project }) {
           <Slider
             label="Duration"
             knob={22}
+            text={`${(durationUs / 1e6).toFixed(1)} s`}
+            step={span > 0 ? Math.max(STEP_US / span, 0.05) : undefined}
             value={span > 0 ? (durationUs - MIN_US) / span : 1}
             disabled={!!lock || span <= 0}
             onChange={(v) => setDurationUs(roundUs(MIN_US + v * span))}

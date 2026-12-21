@@ -244,36 +244,13 @@ fn ensure_sound(state: &AppState, project: &Project) {
             let spawned = std::thread::Builder::new().name(sound.kind().into()).spawn(move || {
                 let (app, id) = (worker, job);
                 let mut rep = Reporter::new(&app, &id, "audio", format!("{} in {}", sound.label(), asset.name));
-                // A step no clip needs any more, as cleaning once Clean voice is off while Reduce echo stays, is
-                // left out, or stops as if cancelled; what is still needed starts again after the job.
                 let needed = |chain: &Chain| {
                     app.state::<AppState>().project().is_ok_and(|open| {
                         sound.wanted(&open).get(&asset.id).is_some_and(|chains| chains.contains(chain))
                     })
                 };
-                let result = catching(|| {
-                    for (index, (chain, output)) in work.iter().enumerate() {
-                        if !needed(chain) {
-                            continue;
-                        }
-                        path = output.clone();
-                        check_cancelled(&flag)?;
-                        let mut asked = Instant::now();
-                        let progress = |p| {
-                            if asked.elapsed() > Duration::from_millis(500) {
-                                asked = Instant::now();
-                                if !needed(chain) {
-                                    flag.store(true, Ordering::Relaxed);
-                                }
-                            }
-                            check_cancelled(&flag)?;
-                            rep.progress((index as f32 + p) / work.len() as f32, None);
-                            Ok(())
-                        };
-                        sound.step(chain, &cache, &asset, progress)?;
-                    }
-                    check_cancelled(&flag)
-                });
+                let mut report = |p| rep.progress(p, None);
+                let result = catching(|| sound.make(&work, &cache, &asset, &flag, needed, &mut path, &mut report));
                 let cancelled = flag.load(Ordering::Relaxed);
                 if result.is_err() && !cancelled {
                     app.state::<AppState>().audio_failed.lock().unwrap().insert(path);
@@ -502,6 +479,7 @@ pub fn start_vision_models(app: AppHandle, repair: Option<bool>, set: Option<Str
 }
 
 pub(crate) use nuzky_core::speech::{CaptionRequest, SpeechRequest};
+use nuzky_mcp::transcript::Timing;
 
 /// The project a job was started for, as the job reaches it on the desktop: while it is still the open one.
 pub(crate) struct Opened {
@@ -648,7 +626,7 @@ pub fn start_captions(
     let (model, language) = (request.model.clone(), request.language.clone());
     start_speech(
         app,
-        SpeechRequest { model, language, refresh: false, captions: Some(request) },
+        SpeechRequest { model, language, refresh: false, timing: Timing::Download, captions: Some(request) },
         expected_epoch.as_deref(),
     )
 }
@@ -661,7 +639,8 @@ pub fn start_transcript(
     refresh: bool,
     expected_epoch: Option<String>,
 ) -> Result<String, String> {
-    start_speech(app, SpeechRequest { model, language, refresh, captions: None }, expected_epoch.as_deref())
+    let timing = Timing::Download;
+    start_speech(app, SpeechRequest { model, language, refresh, timing, captions: None }, expected_epoch.as_deref())
 }
 
 fn start_speech(app: AppHandle, request: SpeechRequest, expected_epoch: Option<&str>) -> Result<String, String> {

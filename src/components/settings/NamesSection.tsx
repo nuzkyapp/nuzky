@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { Pencil, Trash2 } from "lucide-react";
-import { MAX_NAMES, MAX_NAME_CHARS, deleteName, loadNames, renameName, saveName, useNames } from "../../lib/names";
+import { deleteName, loadNames, renameName, saveName, useNames } from "../../lib/names";
+import { MAX_NAMES, MAX_NAME_CHARS } from "../../lib/transcript";
 import { Button, IconButton } from "../ui";
 import { Group } from "./parts";
 

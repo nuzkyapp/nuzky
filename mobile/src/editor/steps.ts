@@ -1,10 +1,9 @@
 import { describePeek } from '../../../src/lib/peek';
 import { clipEdges, edgeBeside, projectDuration } from '../../../src/lib/project';
 import { lastFrame, stepFrame } from '../../../src/lib/time';
-import { call, message, useEngine, type Step } from '../engine';
+import { call, message, useEngine, type Step, seek } from '../engine';
 import { say } from '../Messages';
 import type { Project } from '../types';
-import { seek } from './state';
 
 const pauseFirst = () => {
   if (useEngine.getState().transport.playing) call('pause').catch(() => {});

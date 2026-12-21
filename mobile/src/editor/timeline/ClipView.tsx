@@ -20,7 +20,7 @@ import { isFreeze } from '../../../../src/lib/project';
 import { retime } from '../../../../src/lib/retime';
 import { shapeName } from '../../../../src/lib/shapes';
 import { useEngine } from '../../engine';
-import { color, font } from '../../theme';
+import { FIXED_TEXT, color, font } from '../../theme';
 import type { Clip, Project } from '../../types';
 import { Waveform } from '../panels/Waveform';
 import { useEditor, type ClipKind } from '../state';
@@ -216,7 +216,7 @@ export const ClipView = memo(function ClipView({
         <Sticky left={left + from} width={shown} inset={4} style={styles.chipPlace}>
           <View style={[styles.nameChip, { maxWidth: shown - 8 }]}>
             {markIcon}
-            <Text numberOfLines={1} style={styles.nameChipLabel}>
+            <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={styles.nameChipLabel}>
               {[bare, speed].filter(Boolean).join(' · ')}
             </Text>
           </View>
@@ -227,7 +227,7 @@ export const ClipView = memo(function ClipView({
           <View style={[styles.title, { maxWidth: shown - 12 }]}>
             <FileX size={12} color={color.danger} />
             {w > 34 && (
-              <Text numberOfLines={1} style={styles.name}>
+              <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={styles.name}>
                 {name}
               </Text>
             )}
@@ -248,7 +248,7 @@ export const ClipView = memo(function ClipView({
             )}
             {w > 34 && markIcon}
             {w > 34 && (
-              <Text numberOfLines={1} style={kind === 'audio' ? styles.soundName : styles.name}>
+              <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={kind === 'audio' ? styles.soundName : styles.name}>
                 {[name, speed].filter(Boolean).join(' · ')}
               </Text>
             )}
@@ -257,14 +257,14 @@ export const ClipView = memo(function ClipView({
       )}
       {!missing && kind === 'caption' && w > 14 && name !== '' && (
         <View style={[styles.caption, { left: -from, width: w }]}>
-          <Text numberOfLines={1} ellipsizeMode="clip" style={styles.words}>
+          <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} ellipsizeMode="clip" style={styles.words}>
             {name}
           </Text>
         </View>
       )}
       {!missing && kind === 'text' && w > 14 && name !== '' && (
         <Sticky left={left + from} width={shown} inset={8} style={styles.middle}>
-          <Text numberOfLines={1} style={[styles.words, { maxWidth: shown - 16 }]}>
+          <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={[styles.words, { maxWidth: shown - 16 }]}>
             {name}
           </Text>
         </Sticky>

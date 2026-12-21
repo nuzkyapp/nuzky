@@ -5,7 +5,7 @@ import { create } from 'zustand';
 import { canvasUnit } from '../../../src/lib/presets';
 import { MAIN_TRACK, displayTracks, findClip, isCaptionTrack, mainClips, projectDuration } from '../../../src/lib/project';
 import type { CopiedClip } from '../../../src/lib/types';
-import { call, useEngine } from '../engine';
+import { useEngine } from '../engine';
 import type { Clip, Project, Track } from '../types';
 
 export { MAIN_TRACK, displayTracks, isCaptionTrack, mainClips, projectDuration };
@@ -30,6 +30,9 @@ export type Selection = { trackId: string; clipId: string };
 /** A selected clip with its track and kind. */
 export type Item = { track: Track; clip: Clip; kind: ClipKind };
 
+/** The tabs of the Transcript panel. */
+export type TranscriptTab = 'words' | 'chapters' | 'broll';
+
 type EditorState = {
   /** The dock tool whose panel is open, or the item tool open over the item toolbar. */
   panel: string | null;
@@ -48,6 +51,7 @@ type EditorState = {
   snapping: boolean;
   /** Clips copied or cut in the open project, whose media belongs to it. */
   clipboard: CopiedClip[] | null;
+  transcriptTab: TranscriptTab;
 };
 
 export const useEditor = create<EditorState>(() => ({
@@ -60,6 +64,7 @@ export const useEditor = create<EditorState>(() => ({
   zoom: DEFAULT_ZOOM,
   snapping: true,
   clipboard: null,
+  transcriptTab: 'words',
 }));
 
 useEngine.subscribe(({ snapshot: now }, { snapshot: before }) => {
@@ -76,6 +81,9 @@ export const coverBottom = (offset: number) => (e: LayoutChangeEvent) =>
   useEditor.setState({ covered: Math.round(e.nativeEvent.layout.height + offset) });
 
 export const openPanel = (panel: string | null) => useEditor.setState(panel ? { panel } : { panel, cut: null });
+
+export const openTranscript = (transcriptTab: TranscriptTab) =>
+  useEditor.setState({ transcriptTab, panel: 'transcript', selection: null, cut: null, picked: null });
 
 /** Selects a clip, which swaps the dock for its toolbar; `null` goes back to the dock. */
 export const select = (selection: Selection | null) => useEditor.setState({ selection, panel: null, cut: null, picked: null });
@@ -105,12 +113,6 @@ export const itemsOf = (project: Project, ids: string[]): Item[] =>
     const found = findClip(project, id);
     return found ? [{ ...found, kind: clipKind(found.track) }] : [];
   });
-
-/** Puts the playhead at `tUs`. */
-export function seek(tUs: number) {
-  useEngine.setState((s) => ({ transport: { ...s.transport, tUs } }));
-  call('seek', { tUs }).catch(() => {});
-}
 
 export const assetName = (project: Project, clip: Clip) => {
   const content = clip.content;

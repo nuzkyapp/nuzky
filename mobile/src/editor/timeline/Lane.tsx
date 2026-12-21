@@ -2,7 +2,7 @@ import { memo, useRef } from 'react';
 import { PanResponder, Pressable, StyleSheet, View } from 'react-native';
 
 import { useEngine } from '../../engine';
-import { color } from '../../theme';
+import { color, timecode } from '../../theme';
 import type { Clip, Project, Track } from '../../types';
 import { TRANSITIONS } from '../panels/Transition';
 import { MAIN_TRACK, clipKind, selectCut, useEditor } from '../state';
@@ -197,6 +197,7 @@ function Selected({
             clipId={clip.id}
             left={at}
             hitSlop={{ top: 8, bottom: 8, left: side === 'left' ? outside : inside, right: side === 'left' ? inside : outside }}
+            atUs={side === 'left' ? clip.startUs : clip.startUs + clip.durationUs}
             trimming={trimming}
           />
         );
@@ -211,12 +212,15 @@ function Handle({
   clipId,
   left,
   hitSlop,
+  atUs,
   trimming,
 }: {
   side: 'left' | 'right';
   clipId: string;
   left: number;
   hitSlop: { left: number; right: number; top: number; bottom: number };
+  /** Where on the timeline the side is, for a screen reader, whose swipes move it a frame. */
+  atUs: number;
   trimming: TrimHandlers;
 }) {
   const props = useRef({ side, clipId, trimming });
@@ -249,6 +253,7 @@ function Handle({
       accessible
       accessibilityRole="adjustable"
       accessibilityLabel={side === 'left' ? 'Trim the start' : 'Trim the end'}
+      accessibilityValue={{ text: timecode(atUs) }}
       accessibilityActions={[{ name: 'increment' }, { name: 'decrement' }]}
       onAccessibilityAction={(e) => trimming.onTrimStep(clipId, side, e.nativeEvent.actionName === 'increment' ? 1 : -1)}
       hitSlop={hitSlop}

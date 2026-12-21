@@ -1,5 +1,6 @@
-# EAS reads this instead of every .gitignore; the phone build needs mobile/ with the engine scripts/ios/build-engine.sh built,
-# and the desktop's helpers in src/lib with the presets they read, which mobile/metro.config.js bundles.
+# EAS reads this instead of every .gitignore; the phone build needs mobile/ with the engine scripts/ios/build-engine.sh or
+# scripts/android/build-engine.sh built, and the desktop's helpers in src/lib with the presets they read, which
+# mobile/metro.config.js bundles.
 /*
 !/mobile
 !/src
@@ -13,8 +14,6 @@
 /mobile/ios
 /mobile/android
 /mobile/build
-/mobile/modules/nuzky-engine/android/src/main/jniLibs
-/mobile/modules/nuzky-engine/android/licenses
 /mobile/modules/nuzky-engine/android/build
 /mobile/modules/nuzky-engine/android/.cxx
 .DS_Store

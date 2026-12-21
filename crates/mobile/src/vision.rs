@@ -19,7 +19,7 @@ use nuzky_vision::models::{self, Model};
 use serde_json::{Value, json};
 
 use crate::jobs::{self, Report};
-use crate::work::write_png;
+use crate::work::{check_room, write_png};
 
 /// The size of each set of models and what of it is not on the phone yet, in bytes: `all` is what Get set up
 /// offers, the others what one feature reads.
@@ -38,6 +38,8 @@ pub fn models() -> Value {
 }
 
 fn get(set: &[Model], cancel: &AtomicBool, report: Report) -> Result<()> {
+    let dir = models_dir();
+    check_room(models::missing(set, &dir).iter().map(|model| (model.path(&dir), model.size)))?;
     download_models(set, false, "Downloading the face models", cancel, |part, phase| report(part, phase))
         .map_err(|error| download_failed(error, "face models"))
 }
@@ -53,7 +55,7 @@ pub fn download(name: &str) -> Result<Value> {
 }
 
 /// The open project, as a job started for it reaches it: while it is still the open one.
-struct Opened(Arc<Host>);
+pub struct Opened(pub Arc<Host>);
 
 impl Open for Opened {
     fn read<T>(&self, switched: &str, read: &mut dyn FnMut(&Host) -> Result<T>) -> Result<T> {

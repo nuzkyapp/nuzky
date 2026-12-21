@@ -10,6 +10,7 @@ import {
   Layers,
   Layers2,
   LayoutTemplate,
+  Mic,
   Music2,
   Paintbrush,
   PanelLeftClose,
@@ -30,7 +31,7 @@ import { useEffect, useRef, useState, type ComponentType } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View, type ScrollViewInstance } from 'react-native';
 
 import { edit, message, useEngine } from '../engine';
-import { color, font, liquidGlass } from '../theme';
+import { FIXED_TEXT, color, font, liquidGlass } from '../theme';
 import type { Clip, Project } from '../types';
 import { AiTool } from './panels/Ai';
 import { CAPTION_TOOLS, CaptionsTool } from './panels/Captions';
@@ -42,6 +43,7 @@ import { SpeedPanel } from './panels/Speed';
 import { TrackPanel } from './panels/Track';
 import { TranscriptTool } from './panels/Transcript';
 import { TransitionTool } from './panels/Transition';
+import { VoiceoverTool } from './panels/Voiceover';
 import { VolumePanel } from './panels/Volume';
 import { FormatTool, FramePanel, framed } from './panels/Format';
 import { LookTool } from './panels/Look';
@@ -51,6 +53,7 @@ import { TRANSFORM_TOOLS } from './panels/Transform';
 import { ZoomTool } from './panels/Zoom';
 import { copyClips, duplicateAsLayer, duplicateClips, lookBlocker, pasteLook } from './clipActions';
 import { TEXT_EDIT, openPanel, select, useEditor, useEditorWidth, useLock, type ClipKind, type Item } from './state';
+import { VOICEOVER } from './voiceover';
 
 export type { Item } from './state';
 export { ToolPanel } from './ToolPanel';
@@ -90,6 +93,7 @@ export const DOCK_TOOLS: DockTool[] = [
   { id: 'ai', label: 'AI', Icon: WandSparkles, Panel: AiTool },
   { id: 'edit', label: 'Edit', Icon: Scissors, Panel: EditTool },
   { id: 'audio', label: 'Audio', Icon: Music2, open: () => router.push('/sounds') },
+  { id: VOICEOVER, label: 'Voiceover', Icon: Mic, Panel: VoiceoverTool },
   { id: 'text', label: 'Text', Icon: Type, Panel: TextTool },
   { id: 'captions', label: 'Captions', Icon: Captions, Panel: CaptionsTool },
   { id: 'overlay', label: 'Overlay', Icon: Layers, open: () => router.push({ pathname: '/add-media', params: { as: 'overlay' } }) },
@@ -230,6 +234,7 @@ const ORDER = [
   'captionText',
   'soundVolume',
   'speed',
+  'soundSpeed',
   'volume',
   'layout',
   'frame',
@@ -238,13 +243,14 @@ const ORDER = [
   'crop',
   'overlayCrop',
   'replace',
+  'soundReplace',
   'soundFade',
   'fade',
   'animation',
   'cutOut',
   'keyframes',
   'beats',
-  'cleanVoice',
+  'voice',
   'detach',
   'freeze',
   'deleteLeft',
@@ -394,7 +400,10 @@ function ToolButton({
           <tool.Icon size={21} color={tint} />
           {on && <View style={styles.on} />}
         </View>
-        <Text numberOfLines={1} style={[styles.toolLabel, open && styles.toolLabelOpen, { color: tint }]}>
+        <Text
+          numberOfLines={1}
+          maxFontSizeMultiplier={FIXED_TEXT}
+          style={[styles.toolLabel, open && styles.toolLabelOpen, { color: tint }]}>
           {tool.label}
         </Text>
       </View>

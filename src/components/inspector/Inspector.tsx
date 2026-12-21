@@ -10,7 +10,7 @@ import { findClip, isCaptionTrack, isFreeze, mainCuts, useEditor } from "../../l
 import { formatDuration, formatTime } from "../../lib/time";
 import { graphicInputs, graphicName } from "../../lib/graphics";
 import { shapeName } from "../../lib/shapes";
-import { isRecordedVoiceover } from "../../lib/voiceover";
+import { isRecordedVoiceover } from "../../lib/soundPlace";
 import type { Asset, Clip } from "../../lib/types";
 import { CoverInspector } from "../cover/CoverInspector";
 import { TransitionSettings } from "../panel/TransitionsTab";

@@ -36,6 +36,10 @@ export const font = {
 
 export const liquidGlass = Platform.OS === 'ios' && parseInt(String(Platform.Version), 10) >= 26;
 
+/** How far text in a place of a fixed height grows with the system's text size: bars, tabs, chips and the timeline. Text
+ * elsewhere grows as far as the system asks. */
+export const FIXED_TEXT = 1.2;
+
 /** What the phone calls the place exports are saved to. */
 export const gallery = Platform.OS === 'android' ? 'Gallery' : 'Photos';
 

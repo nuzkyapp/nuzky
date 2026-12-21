@@ -1,13 +1,15 @@
+import { Flag } from 'lucide-react-native';
 import { memo, useEffect, useMemo, useRef } from 'react';
 import { Animated, Easing, StyleSheet, View } from 'react-native';
 import Svg, { Path } from 'react-native-svg';
 import { create } from 'zustand';
 
-import { retime } from '../../../../src/lib/retime';
+import { retime, type Retime } from '../../../../src/lib/retime';
+import type { SongBeats } from '../../../../src/lib/types';
 import { call, useEngine } from '../../engine';
-import { color } from '../../theme';
+import { useReducedMotion } from '../../phone';
 import type { Clip, Project } from '../../types';
-import { barOffsets, useBeats } from './Sound';
+import { useBeats } from '../beats';
 
 type Answer = { peaks: number[]; complete: boolean; perSecond: number };
 type Peaks = { fine: Uint8Array; coarse: Uint8Array; complete: boolean; perSecond: number };
@@ -17,6 +19,8 @@ const usePeaks = create<Record<string, Peaks>>(() => ({}));
 
 const BAR = 3;
 const SILENT = 3;
+/** Beats closer than this would blur into a band, so only the starts of bars show. */
+const MIN_GAP = 6;
 /** Peaks in one of the coarse ones, which a long sound far zoomed out is drawn from. */
 const COARSE = 32;
 
@@ -54,9 +58,31 @@ function loudest({ fine, coarse }: Peaks, from: number, to: number) {
   return most;
 }
 
+/** The song's beat over the part of its clip from `from` to `to`: a short tick on every beat, a taller one where a bar
+ * starts, and where it drops, each in points from `from`. */
+function ticks(song: SongBeats | undefined, map: Retime | null, from: number, to: number, zoom: number) {
+  const drawn = { beats: [] as number[], bars: [] as number[], drops: [] as number[] };
+  if (!song || !map || song.beatsUs.length < 2) return drawn;
+  const x = (us: number) => Math.round((map.offsetOf(us) / 1e6) * zoom);
+  const inside = (at: number) => at >= from && at < to;
+  const gap = Math.abs(map.offsetOf(song.beatsUs[1]) - map.offsetOf(song.beatsUs[0])) * (zoom / 1e6);
+  if (gap * 4 < MIN_GAP) return drawn;
+  song.beatsUs.forEach((us, i) => {
+    const bar = i >= song.firstBar && (i - song.firstBar) % 4 === 0;
+    if (inside(x(us)) && (bar || gap >= MIN_GAP)) (bar ? drawn.bars : drawn.beats).push(x(us) - from);
+  });
+  drawn.drops = song.drops
+    .map((drop) => x(drop.atUs))
+    .filter(inside)
+    .map((at) => at - from);
+  return drawn;
+}
+
+const lines = (xs: number[], tall: number) => xs.map((x) => `M${x + 0.5} 0V${tall}`).join('');
+
 /**
  * The part of a clip's waveform from `from` to `to`, in points from the clip's start, `zoom` points per second:
- * mirrored around its middle, or with `rising` standing on its bottom edge, with its bars' beat. It follows the clip's
+ * mirrored around its middle with the beat of a song once it is found, or with `rising` standing on its bottom edge. It follows the clip's
  * speed, ramp and direction, and its volume.
  */
 export const Waveform = memo(function Waveform({
@@ -81,7 +107,7 @@ export const Waveform = memo(function Waveform({
   const content = clip.content.type === 'media' ? clip.content : null;
   const asset = content ? project.assets.find((a) => a.id === content.assetId) : undefined;
   const peaks = usePeaks((s) => (asset ? s[asset.path] : undefined));
-  useBeats((s) => s.shown);
+  const song = useBeats((s) => (asset && !rising ? s.songs[asset.path] : undefined));
 
   const assetId = asset?.id;
   const path = asset?.path;
@@ -91,6 +117,7 @@ export const Waveform = memo(function Waveform({
 
   const { durationUs } = clip;
   const map = useMemo(() => content && retime(content, durationUs), [content, durationUs]);
+  const beat = useMemo(() => ticks(song, map, from, to, zoom), [song, map, from, to, zoom]);
   const volume = content?.volume ?? 1;
   const { d, read } = useMemo(() => {
     if (!peaks || !map) return { d: '', read: 0 };
@@ -119,20 +146,25 @@ export const Waveform = memo(function Waveform({
     <View pointerEvents="none" style={[styles.wave, { width: to - from, height }]}>
       <Svg width={to - from} height={height} style={StyleSheet.absoluteFill}>
         <Path d={d} stroke={bars} strokeWidth={2} strokeLinecap={rising ? 'butt' : 'round'} />
+        {beat.beats.length > 0 && <Path d={lines(beat.beats, 5)} stroke="#ffffff99" strokeWidth={1} />}
+        {beat.bars.length > 0 && <Path d={lines(beat.bars, 9)} stroke="#ffffffe6" strokeWidth={1.5} />}
+        {beat.drops.length > 0 && <Path d={lines(beat.drops, height)} stroke="#ffffffe6" strokeWidth={1} />}
       </Svg>
       {read < to && !rising && <Reading left={Math.max(0, read - from)} />}
-      {!rising &&
-        barOffsets(project, clip)
-          .map((offset) => (offset / 1e6) * zoom)
-          .filter((x) => x >= from && x <= to)
-          .map((x) => <View key={x} style={[styles.beat, { left: x - from - 2.5 }]} />)}
+      {beat.drops.map((x) => (
+        <View key={x} style={[styles.drop, { left: x + 1 }]}>
+          <Flag size={9} color="#fff" />
+        </View>
+      ))}
     </View>
   );
 });
 
 function Reading({ left }: { left: number }) {
   const pulse = useRef(new Animated.Value(0)).current;
+  const still = useReducedMotion();
   useEffect(() => {
+    if (still) return pulse.setValue(1);
     const loop = Animated.loop(
       Animated.sequence([
         Animated.timing(pulse, { toValue: 1, duration: 800, easing: Easing.inOut(Easing.ease), useNativeDriver: true }),
@@ -141,12 +173,21 @@ function Reading({ left }: { left: number }) {
     );
     loop.start();
     return () => loop.stop();
-  }, [pulse]);
+  }, [pulse, still]);
   return <Animated.View style={[styles.reading, { left, opacity: pulse.interpolate({ inputRange: [0, 1], outputRange: [0.3, 1] }) }]} />;
 }
 
 const styles = StyleSheet.create({
   wave: { overflow: 'hidden' },
   reading: { position: 'absolute', right: 0, top: 7, bottom: 7, borderRadius: 4, backgroundColor: '#7fe0a41f' },
-  beat: { position: 'absolute', bottom: 2, width: 5, height: 5, borderRadius: 2.5, backgroundColor: color.warn },
+  drop: {
+    position: 'absolute',
+    top: 0,
+    width: 13,
+    height: 13,
+    borderBottomRightRadius: 4,
+    backgroundColor: '#000000a0',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
 });

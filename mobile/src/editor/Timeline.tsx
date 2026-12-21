@@ -31,7 +31,9 @@ import { MIN_ZOOM, clipEdges, contentEnd, findClip } from '../../../src/lib/proj
 import { formatDuration, lastFrame, nearestFrame, tickStep } from '../../../src/lib/time';
 import { call, edit, holdPlayhead, message, useEngine } from '../engine';
 import type { Clip, Project, Track } from '../types';
-import { color, font, timecode, type } from '../theme';
+import { FIXED_TEXT, color, font, timecode, type } from '../theme';
+import { ChapterBand } from './ChapterBand';
+import { RecordingClip } from './panels/Voiceover';
 import {
   AI_EDITING,
   DEFAULT_ZOOM,
@@ -71,6 +73,8 @@ const DOUBLE_TAP_MS = 300;
 const REVEAL_MARGIN = 8;
 const TOP_PAD = 10;
 const RULER = 25;
+/** The room of the chapters' band under the ruler. */
+const CHAPTERS = 24;
 const GHOST = 28;
 const GHOST_LABEL_BOTTOM = 22;
 const LANE_GAP = 6;
@@ -98,9 +102,9 @@ const useLanesShown = create<{ bottom: number }>(() => ({ bottom: Infinity }));
 const gapUnder = (kind: ClipKind, compact?: boolean) => (compact ? COMPACT_GAP : kind === 'caption' ? CAPTION_GAP : LANE_GAP);
 
 /** Where each track's lane sits, and where the lanes end. */
-function lanesOf(tracks: Track[], compact?: boolean): { rows: Rows; bottom: number } {
+function lanesOf(tracks: Track[], compact: boolean | undefined, chapters: boolean): { rows: Rows; bottom: number } {
   const rows: Rows = new Map();
-  let top = compact ? 0 : RULER;
+  let top = compact ? 0 : RULER + (chapters ? CHAPTERS : 0);
   for (const track of tracks) {
     const kind = clipKind(track);
     const height = (compact ? COMPACT : HEIGHT)[kind];
@@ -135,7 +139,8 @@ export function Timeline({ project, bottomInset, compact, missing, onMissing, on
   const x = (us: number) => half + (us / 1e6) * zoom;
   const contentWidth = x(Math.max(durationUs, trimmedTo)) + half;
   const tracks = useMemo(() => displayTracks(project), [project]);
-  const { rows, bottom } = useMemo(() => lanesOf(tracks, compact), [tracks, compact]);
+  const chapters = !compact && !!project.chapters?.length;
+  const { rows, bottom } = useMemo(() => lanesOf(tracks, compact, chapters), [tracks, compact, chapters]);
   const step = useEngine((s) => Math.floor(((s.transport.tUs / 1e6) * zoom) / VIEW_STEP));
   const view = useMemo<[number, number]>(() => [(step - 1) * VIEW_STEP, (step + 2) * VIEW_STEP + width], [step, width]);
   const hasSound = project.tracks.some((t) => t.kind === 'audio' && t.clips.length > 0);
@@ -567,6 +572,11 @@ export function Timeline({ project, bottomInset, compact, missing, onMissing, on
             onPress={() => useEditor.getState().picked === null && select(null)}
             style={[styles.content, { minHeight: bottom + (compact ? 0 : (hasSound ? 1 : 2) * (GHOST + LANE_GAP)) }]}>
             {!compact && <Ruler zoom={zoom} origin={half} view={view} onZoom={zoomTo} onFit={fit} />}
+            {chapters && (
+              <View style={styles.chapters}>
+                <ChapterBand x={x} durationUs={durationUs} />
+              </View>
+            )}
             {tracks.map((track) => (
               <View key={track.id} style={[styles.lane, rows.get(track.id)]}>
                 <Lane
@@ -604,7 +614,9 @@ export function Timeline({ project, bottomInset, compact, missing, onMissing, on
                 onPress={() => (empty ? useEngine.setState({ error: NOTHING_YET }) : router.push('/cover'))}
                 style={[styles.cover, { left: half - COVER, top: mainRow.top + 2 }, empty && styles.dimmed]}>
                 <ImageIcon size={16} color={color.muted} />
-                <Text style={styles.coverLabel}>Cover</Text>
+                <Text maxFontSizeMultiplier={FIXED_TEXT} style={styles.coverLabel}>
+                  Cover
+                </Text>
               </Pressable>
             )}
             {!compact && mainRow && !moving && !trimming && drawn(mainEnd, 40) && (
@@ -641,6 +653,7 @@ export function Timeline({ project, bottomInset, compact, missing, onMissing, on
       </ScrollView>
       <View pointerEvents="none" style={[styles.playhead, compact && styles.playheadCompact, { left: half - 1, bottom: bottomInset }]} />
       {!compact && <View pointerEvents="none" style={[styles.playheadGrip, { left: half - 6 }]} />}
+      <RecordingClip playhead={half} bottom={bottomInset} pxPerSecond={zoom} />
     </View>
   );
 }
@@ -670,7 +683,7 @@ function Ruler({
     const at = origin + i * gap;
     marks.push(
       i % parts === 0 ? (
-        <Text key={i} style={[type.ruler, styles.tick, { left: at - TICK_LABEL / 2 }]}>
+        <Text key={i} maxFontSizeMultiplier={1} style={[type.ruler, styles.tick, { left: at - TICK_LABEL / 2 }]}>
           {timecode(Math.round((i / parts) * step * 1e6), step < 1)}
         </Text>
       ) : (
@@ -835,7 +848,9 @@ function TrimLayer({ x, rows, contentWidth }: { x: (us: number) => number; rows:
     <View pointerEvents="none" style={StyleSheet.absoluteFill}>
       {snapUs !== null && <View style={[styles.snapLine, { left: x(snapUs) }]} />}
       <View style={[styles.length, at, { top: Math.max(1, row.top - 23) }]}>
-        <Text style={styles.lengthLabel}>{formatDuration(result.durationUs)}</Text>
+        <Text maxFontSizeMultiplier={FIXED_TEXT} style={styles.lengthLabel}>
+          {formatDuration(result.durationUs)}
+        </Text>
       </View>
     </View>
   );
@@ -871,7 +886,9 @@ function Ghost({
       style={[styles.ghost, { top, left: from, width: to - from }]}>
       <View style={[styles.ghostLabel, { left: Math.max(8, scrolled + 8 - from) }, !clear && styles.hidden]}>
         <Plus size={12} color={color.muted} />
-        <Text style={styles.ghostText}>{label}</Text>
+        <Text maxFontSizeMultiplier={FIXED_TEXT} style={styles.ghostText}>
+          {label}
+        </Text>
       </View>
     </Pressable>
   );
@@ -887,6 +904,7 @@ const styles = StyleSheet.create({
   lanes: { flexGrow: 1 },
   content: { flex: 1 },
   ruler: { position: 'absolute', top: 0, height: RULER },
+  chapters: { position: 'absolute', top: RULER, left: 0, right: 0 },
   tick: { position: 'absolute', top: 5, width: TICK_LABEL, textAlign: 'center' },
   dot: { position: 'absolute', top: 10, width: 2, height: 2, borderRadius: 1, backgroundColor: color.subtle },
   lane: { position: 'absolute', left: 0, right: 0 },

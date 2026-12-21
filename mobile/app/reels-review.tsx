@@ -4,11 +4,12 @@ import { useEffect, useEffectEvent, useState } from 'react';
 import { Alert, FlatList, Image, PixelRatio, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { Preview, call, message, openProject, useEngine } from '../src/engine';
+import { Preview, call, latestJob, message, openProject, useEngine } from '../src/engine';
 import { exportReels, useReels, type Reel } from '../src/reels';
 import { color, font, time } from '../src/theme';
 import { Glass } from '../src/Glass';
 import { Button, GlassButton, NavBar } from '../src/ui';
+import { stopWork } from '../src/work';
 
 const STRIP = 7;
 
@@ -30,7 +31,8 @@ export default function ReelsReview() {
   const [stills, setStills] = useState<Record<string, string>>({});
   const [strip, setStrip] = useState<Record<string, string[]>>({});
   const [live, setLive] = useState<string | null>(null);
-  const [exporting, setExporting] = useState<{ index: number; of: number; progress: number } | null>(null);
+  const [exporting, setExporting] = useState(false);
+  const batch = useEngine(latestJob('exportReels'));
   const reel = reels[index];
   const cardH = Math.max(0, Math.min(area - 56, ((window.width * 262) / 390) * (16 / 9)));
   const cardW = Math.round((cardH * 9) / 16);
@@ -75,16 +77,16 @@ export default function ReelsReview() {
       await call('seek', { tUs: 0 });
       await call('play');
     } catch (e) {
-      Alert.alert("Couldn't play the reel", message(e));
+      if (message(e)) Alert.alert("Couldn't play the reel", message(e));
     }
   };
 
   const exportSome = async (some: Reel[]) => {
     if (live) await call('pause').catch(() => {});
     setLive(null);
-    setExporting({ index: 0, of: some.length, progress: 0 });
-    const why = await exportReels(some, (i, progress) => setExporting({ index: i, of: some.length, progress })).catch((e) => message(e));
-    setExporting(null);
+    setExporting(true);
+    const why = await exportReels(some).catch((e) => message(e));
+    setExporting(false);
     if (why) Alert.alert("Couldn't export", why);
   };
 
@@ -96,15 +98,15 @@ export default function ReelsReview() {
       if (openPath !== reel.path) await openProject(reel.path);
       router.push('/editor');
     } catch (e) {
-      Alert.alert("Couldn't open the reel", message(e));
+      if (message(e)) Alert.alert("Couldn't open the reel", message(e));
     }
   };
 
   if (!reel) return <View style={styles.screen} />;
-  const busy = exporting !== null;
-  const exportLabel = exporting
-    ? `${exporting.of > 1 ? `${exporting.index + 1} of ${exporting.of} · ` : ''}${Math.round(exporting.progress * 100)}%`
-    : 'Export';
+  const running = batch && !batch.done ? batch : null;
+  const busy = exporting || !!running;
+  const progress = running && [running.phase, `${Math.round((running.progress ?? 0) * 100)}%`].filter(Boolean).join(' · ');
+  const exportLabel = progress ?? (exporting ? 'Saving' : 'Export');
 
   return (
     <SafeAreaView edges={['top']} style={styles.screen}>
@@ -113,14 +115,15 @@ export default function ReelsReview() {
         title={`Reel ${index + 1} of ${reels.length}`}
         subtitle={`${reel.title} · ${time(reel.durationUs)}`}
         right={
-          <Glass radius={22} style={busy && styles.dim}>
+          <Glass radius={22} style={busy && !running && styles.dim}>
             <Pressable
               accessibilityRole="button"
-              accessibilityState={{ disabled: busy }}
-              disabled={busy}
-              onPress={() => exportSome(reels)}
+              accessibilityLabel={running ? 'Stop the export' : 'Export all'}
+              accessibilityState={{ disabled: busy && !running }}
+              disabled={busy && !running}
+              onPress={() => (running ? stopWork(running) : exportSome(reels))}
               style={styles.exportAll}>
-              <Text style={styles.exportAllLabel}>Export all</Text>
+              <Text style={styles.exportAllLabel}>{running ? 'Stop' : 'Export all'}</Text>
             </Pressable>
           </Glass>
         }

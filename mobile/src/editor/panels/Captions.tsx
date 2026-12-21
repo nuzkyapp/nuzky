@@ -1,57 +1,24 @@
 import { Image } from 'expo-image';
-import { useRouter } from 'expo-router';
-import { ChevronRight, Type } from 'lucide-react-native';
+import { Type } from 'lucide-react-native';
 import { useEffect, useEffectEvent, useState } from 'react';
 import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
-import { create } from 'zustand';
 
+import { languageName } from '../../../../src/lib/transcript';
 import { prompt } from '../../ActionSheet';
-import { DownloadProgress, useSpeechDownload } from '../../components/SpeechDownload';
-import { call, edit, latestJob, message, startJob, useEngine } from '../../engine';
-import { choiceLabel, downloadSpeech, refreshModels, useModels } from '../../models';
-import { useOnline, useSettings } from '../../settings';
+import { useSpeechDownload } from '../../components/SpeechDownload';
+import { SpeechProgress, WaitingForModel } from '../../components/SpeechRun';
+import { result, call, edit, latestJob, message, useEngine } from '../../engine';
+import { SPEECH_CHOICES, choiceLabel, chooseLanguage } from '../../models';
+import { useSettings } from '../../settings';
+import { askAgain, openModels, speechMessage, startSpeech, useWaitingSpeech, type CaptionRequest } from '../../speech';
 import { color, font, liquidGlass } from '../../theme';
 import type { Clip, Project, Track } from '../../types';
-import { Button, Progress, megabytes } from '../../ui';
-import { Chip, ChipRow, LockNote, PanelFrame, PanelHead, PanelTabs, SideRow, SliderRow } from '../parts';
+import { Button } from '../../ui';
+import { Chip, ChipRow, LockNote, Option, PanelFrame, PanelHead, PanelTabs, SideRow, SliderRow } from '../parts';
 import { isCaptionTrack, useEditorWidth } from '../state';
 import { ANIMATIONS, ANIMATION_US, canvasUnit, useLock, usePresets, useSamples, type CaptionPreset, type TextStyle } from '../styles';
 import type { ItemTool } from '../tools';
 import { COLORS, Fonts } from './TextEdit';
-
-/**
- * What captions are made in: a style by its name, or the look of the captions they replace, and the most words in
- * one caption, 0 for whole phrases.
- */
-type CaptionRequest = { preset: string; look?: CaptionPreset; maxWords: number };
-
-/** Captions wait for a model download that started for them, also after their panel closed. */
-const useAfterDownload = create<{ request: CaptionRequest | null; epoch?: string }>(() => ({ request: null }));
-
-function makeCaptions(request: CaptionRequest, cellular: boolean) {
-  const { speechModel, exactTiming } = useSettings.getState();
-  return startJob('captions', { model: speechModel, measureWords: exactTiming, ...request }).catch(async (e) => {
-    if (!String(e).includes('MODEL_MISSING')) throw e;
-    await refreshModels();
-    useAfterDownload.setState({ request, epoch: useEngine.getState().snapshot?.sessionEpoch });
-    await downloadSpeech(cellular);
-  });
-}
-
-/** Makes captions after the model download they waited for, wherever the editor is then. */
-export function useCaptionsAfterDownload() {
-  const downloadId = useModels((s) => s.download);
-  const download = useEngine((s) => (downloadId ? s.jobs[downloadId] : undefined));
-  const { cellular } = useOnline();
-  const downloadEnded = useEffectEvent(() => {
-    const { request, epoch } = useAfterDownload.getState();
-    if (!download?.done || request === null) return;
-    useAfterDownload.setState({ request: null });
-    if (!download.error && epoch === useEngine.getState().snapshot?.sessionEpoch)
-      makeCaptions(request, cellular).catch((e) => useEngine.setState({ error: message(e) }));
-  });
-  useEffect(() => downloadEnded(), [download?.done]);
-}
 
 /** The engine's caption styles in the design's order: its four first, under the names it gives them. */
 const FIRST: [string, string][] = [
@@ -198,12 +165,31 @@ export const CAPTION_TOOLS: ItemTool[] = [
 
 const fail = (e: unknown) => useEngine.setState({ error: message(e) });
 
+const makeCaptions = (captions: CaptionRequest) => startSpeech({ captions }).catch((e) => useEngine.setState({ error: speechMessage(e) }));
+
+/** What the timeline's words were recognised with, which the model chosen since may not be. */
+function useRecognised() {
+  const epoch = useEngine((s) => s.snapshot?.sessionEpoch);
+  const heard = useEngine((s) => s.heard);
+  const [found, setFound] = useState<{ model: string; language: string } | null>(null);
+  useEffect(() => {
+    let live = true;
+    result<typeof found>('recognised').then(
+      (record) => live && setFound(record),
+      () => {},
+    );
+    return () => {
+      live = false;
+    };
+  }, [epoch, heard]);
+  return found;
+}
+
 type Tab = 'style' | 'text' | 'words' | 'position' | 'animation';
 
 export function CaptionsTool({ project }: { project: Project }) {
-  const router = useRouter();
   const settings = useSettings();
-  const { cellular } = useOnline();
+  const recognised = useRecognised();
   const captionsJob = useEngine(latestJob('captions'));
   const download = useSpeechDownload();
   const lock = useLock();
@@ -211,7 +197,7 @@ export function CaptionsTool({ project }: { project: Project }) {
   const [tab, setTab] = useState<Tab>('style');
   const [pending, setPending] = useState('Karaoke');
   const [perCaption, setPerCaption] = useState(2);
-  const waiting = useAfterDownload((s) => s.request);
+  const waiting = useWaitingSpeech((s) => s.request?.captions ?? null);
   const track = project.tracks.find((t) => isCaptionTrack(t) && t.clips.length > 0) ?? null;
   const first = track?.clips.find((c) => c.content.type === 'text') ?? null;
   const style = first?.content.type === 'text' ? first.content.style : null;
@@ -220,24 +206,13 @@ export function CaptionsTool({ project }: { project: Project }) {
   const words = track?.clips.reduce((n, c) => n + wordCount(c), 0) ?? 0;
   const most = track ? Math.max(0, ...track.clips.map(wordCount)) : 0;
   const running = captionsJob && !captionsJob.done ? captionsJob : null;
-  const chooseModel = () => router.push({ pathname: '/captions-model', params: { from: 'Captions' } });
+  const chooseModel = () => openModels('Captions');
 
   if (download.running && waiting !== null) {
     return (
       <PanelFrame>
         <PanelHead title="Captions" detail="Getting the model" />
-        <Text style={styles.waiting}>Captions start as soon as the model is here. It downloads once and then works offline.</Text>
-        <View style={styles.card}>
-          <View style={styles.cardRow}>
-            <Text style={styles.cardTitle}>
-              {download.label} · {megabytes(download.total)}
-            </Text>
-            <Pressable accessibilityRole="button" onPress={chooseModel} hitSlop={8}>
-              <Text style={styles.link}>Change</Text>
-            </Pressable>
-          </View>
-          <DownloadProgress />
-        </View>
+        <WaitingForModel what="Captions start" onChange={chooseModel} />
       </PanelFrame>
     );
   }
@@ -255,24 +230,23 @@ export function CaptionsTool({ project }: { project: Project }) {
   const current = track && style && first ? (presets?.find((p) => isLook(p, style, first))?.name ?? null) : pending;
   const scale = transform?.scale ?? 1;
   const size = SIZES.reduce((a, b) => (Math.abs(b.scale - scale) < Math.abs(a.scale - scale) ? b : a));
+  const perShown = most <= 3 ? most : 0;
+  const sameLook = (maxWords: number): CaptionRequest => ({
+    preset: current ?? pending,
+    look: style && first ? { name: 'Custom', style, animIn: first.animIn ?? null, animOut: first.animOut ?? null } : undefined,
+    maxWords,
+  });
   const regroup = (maxWords: number) => {
-    if (!style || !first || maxWords === (most <= 3 ? most : 0)) return;
-    const again = () =>
-      makeCaptions(
-        {
-          preset: current ?? pending,
-          look: { name: 'Custom', style, animIn: first.animIn ?? null, animOut: first.animOut ?? null },
-          maxWords,
-        },
-        cellular,
-      ).catch(fail);
+    if (maxWords === perShown) return;
+    const again = () => makeCaptions(sameLook(maxWords));
     Alert.alert('Make the captions again?', 'Captions you changed by hand go back to what was said.', [
       { text: 'Cancel', style: 'cancel' },
       { text: 'Make again', onPress: again },
     ]);
   };
   const modelValue = `${choiceLabel(settings.speechModel)}${settings.exactTiming ? ' · word timing' : ''}`;
-  const detail = track ? `${words} words · ${choiceLabel(settings.speechModel)} model` : undefined;
+  const model = SPEECH_CHOICES.find((c) => c.id === recognised?.model)?.label;
+  const detail = track ? `${words} words${model ? ` · ${model} model` : ''}` : undefined;
   const captionY = transform?.y ?? PLACES[3].y;
 
   return (
@@ -298,6 +272,7 @@ export function CaptionsTool({ project }: { project: Project }) {
           <>
             <StyleTiles project={project} captionY={captionY} presets={presets} current={current} onPick={pick} />
             {track && style && <Highlight value={style.highlight ?? null} onPick={(c) => restyle({ highlight: c })} />}
+            {!track && <Option label="Spoken language" value={languageName(settings.speechLanguage)} onPress={chooseLanguage} />}
             {!track && <Option label="Recognition" value={modelValue} onPress={chooseModel} />}
             {!track && <ChipRow label="Words" items={PER_CAPTION} current={perCaption} onPick={setPerCaption} />}
           </>
@@ -326,13 +301,18 @@ export function CaptionsTool({ project }: { project: Project }) {
         )}
         {track && style && tab === 'words' && (
           <>
-            <ChipRow label="Words" items={PER_CAPTION} current={most <= 3 ? most : 0} onPick={regroup} />
+            <ChipRow label="Words" items={PER_CAPTION} current={perShown} onPick={regroup} />
             <ChipRow label="Letters" items={CASES} current={style.letterCase ?? 'none'} onPick={(letterCase) => restyle({ letterCase })} />
             <ChipRow
               label="Key words"
               items={KEY_WORDS}
               current={style.keywords ? (style.keywords.pick ?? 'emphasis') : null}
               onPick={(keyPick) => restyle({ keywords: keyPick ? { color: style.keywords?.color ?? KEYWORD_COLOR, pick: keyPick } : null })}
+            />
+            <Option
+              label="Recognition"
+              value={[model, recognised && languageName(recognised.language)].filter(Boolean).join(' · ')}
+              onPress={() => askAgain({ captions: sameLook(perShown) }, 'Captions')}
             />
           </>
         )}
@@ -366,23 +346,11 @@ export function CaptionsTool({ project }: { project: Project }) {
           ))}
       </View>
       {running ? (
-        <View style={styles.running}>
-          <Progress value={running.progress ?? 0} />
-          <Text style={styles.phase}>{running.phase ?? 'Starting'}</Text>
-          <Pressable accessibilityRole="button" onPress={() => call('cancel', { id: running.id })} hitSlop={8}>
-            <Text style={styles.link}>Cancel</Text>
-          </Pressable>
-        </View>
+        <SpeechProgress job={running} />
       ) : (
-        !track && (
-          <Button
-            label="Make captions"
-            disabled={!!lock}
-            onPress={() => makeCaptions({ preset: pending, maxWords: perCaption }, cellular).catch(fail)}
-          />
-        )
+        !track && <Button label="Make captions" disabled={!!lock} onPress={() => makeCaptions({ preset: pending, maxWords: perCaption })} />
       )}
-      {captionsJob?.error && !captionsJob.cancelled && !running && <Text style={styles.error}>{message(captionsJob.error)}</Text>}
+      {captionsJob?.error && !captionsJob.cancelled && !running && <Text style={styles.error}>{speechMessage(captionsJob.error)}</Text>}
     </PanelFrame>
   );
 }
@@ -506,18 +474,6 @@ function Highlight({ value, onPick }: { value: string | null; onPick: (color: st
   );
 }
 
-function Option({ label, value, onPress }: { label: string; value: string; onPress: () => void }) {
-  return (
-    <Pressable accessibilityRole="button" accessibilityLabel={`${label}, ${value}`} onPress={onPress} style={styles.option}>
-      <Text style={styles.optionLabel}>{label}</Text>
-      <View style={styles.value}>
-        <Text style={styles.valueLabel}>{value}</Text>
-        <ChevronRight size={14} color={color.muted} />
-      </View>
-    </Pressable>
-  );
-}
-
 /** A row of colours to pick from, with None first when `none`. */
 function Swatches({
   label,
@@ -560,11 +516,6 @@ function Swatches({
 const styles = StyleSheet.create({
   body: { gap: 10 },
   off: { opacity: 0.4 },
-  waiting: { color: color.muted, fontFamily: font.regular, fontSize: 15, lineHeight: 20 },
-  card: { backgroundColor: color.well, borderRadius: 12, padding: 14, gap: 12 },
-  cardRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
-  cardTitle: { flex: 1, color: color.fg, fontFamily: font.medium, fontSize: 13 },
-  link: { color: color.accent, fontFamily: font.medium, fontSize: 13 },
   tile: { alignItems: 'center', gap: 6 },
   swatch: {
     alignSelf: 'stretch',
@@ -595,12 +546,6 @@ const styles = StyleSheet.create({
   ringOn: { borderColor: '#ffffff' },
   dot: { width: 22, height: 22, borderRadius: 11 },
   dotOn: { width: 18, height: 18, borderRadius: 9 },
-  option: { height: 44, paddingHorizontal: 2, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  optionLabel: { color: color.fg, fontFamily: font.regular, fontSize: 14 },
-  value: { flexDirection: 'row', alignItems: 'center', gap: 4 },
-  valueLabel: { color: color.muted, fontFamily: font.regular, fontSize: 14 },
-  running: { flexDirection: 'row', alignItems: 'center', gap: 10, height: 44 },
-  phase: { color: color.muted, fontFamily: font.regular, fontSize: 13 },
   error: { color: color.danger, fontFamily: font.regular, fontSize: 12 },
   swatchRing: { width: 36, height: 36, borderRadius: 18, borderWidth: 2, borderColor: 'transparent', padding: 3 },
   swatchRingOn: { borderColor: color.accent },

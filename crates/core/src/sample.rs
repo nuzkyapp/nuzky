@@ -2,7 +2,7 @@
 //! is Nuzky's own, with no agent, network or model: a real run of the project's session, live on the timeline, that
 //! the user can stop and undo in one step like any agent's.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
@@ -10,7 +10,7 @@ use nuzky_analysis::CaptionGrouping;
 use nuzky_engine::edit::new_id;
 use nuzky_engine::model::{Asset, ClipContent};
 use nuzky_mcp::{sample, transcript};
-use nuzky_session::{EndAction, Expect, host::Host, transcripts::TranscriptStore};
+use nuzky_session::{EndAction, Expect, host::Host, store, transcripts::TranscriptStore};
 use serde::Serialize;
 
 const VIDEO: &[u8] = include_bytes!("../../../assets/sample/spotlight-effect.mp4");
@@ -33,6 +33,25 @@ pub fn is_tour_project(path: &Path) -> bool {
     let parent = path.parent().and_then(Path::file_name).is_some_and(|name| name == "tour");
     let id = path.file_stem().and_then(|s| s.to_str()).is_some_and(|s| s.chars().all(|c| c.is_ascii_hexdigit()));
     parent && id && path.extension().is_some_and(|x| x == nuzky_session::store::EXTENSION)
+}
+
+/// A new project file in `dir`, after removing the earlier tours' projects there that nothing has open.
+pub fn tour_project(dir: &Path) -> PathBuf {
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if !is_tour_project(&path) {
+            continue;
+        }
+        let Ok(lock) = nuzky_session::lock_project(&path, true) else { continue };
+        let _ = std::fs::remove_dir_all(crate::agent_panel::chats_dir(&path));
+        for suffix in [nuzky_session::HISTORY_SUFFIX, ".checkpoint.json"] {
+            let _ = std::fs::remove_file(store::sidecar(&path, suffix));
+        }
+        let _ = std::fs::remove_file(&path);
+        drop(lock);
+        let _ = std::fs::remove_file(store::sidecar(&path, ".lock"));
+    }
+    dir.join(format!("{}.{}", new_id(), store::EXTENSION))
 }
 
 /// What the tour's edit did, counted as the run's card counts it.
@@ -172,6 +191,7 @@ fn edit(host: &Host, run_id: &str, samples: &[Asset], breath: Duration) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nuzky_session::{Mode, ProjectSession};
     use sha2::{Digest, Sha256};
 
     /// A data folder of its own, with no models in it, and the sample installed there.
@@ -213,6 +233,28 @@ mod tests {
         assert_ne!(beside.path, asset.path);
         assert!(std::fs::read(&beside.path).unwrap() == VIDEO);
         assert_eq!(install(&dir, &store).unwrap().path, beside.path);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_new_tour_removes_the_earlier_tours_projects_but_the_open_one() {
+        let (dir, _, asset) = installed("again");
+        let tours = dir.join("tour");
+        let project = store::project_from_media(PROJECT, vec![asset]).unwrap();
+        let earlier = tour_project(&tours);
+        store::create(&earlier, &project).unwrap();
+        let history = store::sidecar(&earlier, nuzky_session::HISTORY_SUFFIX);
+        std::fs::write(&history, "{}").unwrap();
+        let reel = tours.join(format!("{}-reel-1.nuzky", new_id()));
+        store::create(&reel, &project).unwrap();
+        let open = tour_project(&tours);
+        assert!(!earlier.exists() && !history.exists() && !store::sidecar(&earlier, ".lock").exists());
+        assert!(reel.exists() && !is_tour_project(&reel) && is_tour_project(&open));
+        store::create(&open, &project).unwrap();
+        let session = ProjectSession::open(&open, Mode::Write, None).unwrap();
+        let next = tour_project(&tours);
+        assert!(open.exists() && next != open);
+        drop(session);
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

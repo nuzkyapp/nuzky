@@ -1,25 +1,36 @@
 import { Image } from 'expo-image';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { Check, Folder, Images, Layers, Plus, Replace, type LucideIcon } from 'lucide-react-native';
-import { useEffect, useEffectEvent, useState } from 'react';
+import { Check, Ellipsis, FileX, Folder, Images, Layers, Plus, Replace, type LucideIcon } from 'lucide-react-native';
+import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import { ActivityIndicator, FlatList, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { message, useEngine } from '../src/engine';
+import { clipAssets } from '../../src/lib/usage';
+import { showActionSheet } from '../src/ActionSheet';
+import { ImportProgress } from '../src/components/ProgressRow';
+import { call, message, useEngine } from '../src/engine';
+import { findLost, lostKind, useFinding } from '../src/editor/missing';
+import { MediaPreview } from '../src/editor/panels/MediaPreview';
 import {
   addAtPlayhead,
   addOverlays,
+  importAssets,
   loadThumb,
   pickFiles,
   pickPhotos,
+  picking,
+  removeAssets,
+  removeLabel,
   replaceClip,
-  usePhotosDenied,
   useThumbs,
   type Asset,
 } from '../src/editor/panels/Media';
 import { clipKind, select, useEditor, useLock } from '../src/editor/state';
 import { color, font, gallery, timecode } from '../src/theme';
 import { Button, SheetHeader } from '../src/ui';
+import { useBack } from '../src/useBack';
+
+let visits = 0;
 
 export default function AddMedia() {
   const router = useRouter();
@@ -31,18 +42,37 @@ export default function AddMedia() {
   const project = useEngine((s) => s.snapshot?.project);
   const selection = useEditor((s) => s.selection);
   const lock = useLock();
-  const [picked, setPicked] = useState<Asset[]>([]);
   const [chosen, setChosen] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
+  const [previewed, setPreviewed] = useState<string | null>(null);
+  const missing = useEngine((s) => s.snapshot?.missing);
+  const finding = useFinding((s) => s.assetId !== null);
+  const shown = useRef(true);
+  // What is imported and placed in one visit is one undo step.
+  const [step] = useState(() => `import:${++visits}`);
+  const progress = picking((s) => s.progress);
+  useEffect(() => () => picking.getState().running?.stop(), []);
   const tile = (width - 32 - 16) / 3;
 
+  useEffect(() => {
+    shown.current = true;
+    return () => void (shown.current = false);
+  }, []);
+  useBack(() => {
+    if (!previewed) return false;
+    setPreviewed(null);
+    return true;
+  });
+
   if (!project) return null;
-  const items = [...picked, ...project.assets.filter((a) => a.kind !== 'audio').reverse()];
-  const media = items.filter((a, i) => items.findIndex((b) => b.id === a.id) === i);
+  const media = project.assets.filter((a) => a.kind !== 'audio' || chosen.includes(a.id)).reverse();
   const chosenAssets = chosen.map((id) => media.find((a) => a.id === id)).filter((a): a is Asset => !!a);
   const target = selection && project.tracks.find((t) => t.id === selection.trackId);
   const canReplace = !!target && ['video', 'overlay'].includes(clipKind(target));
   const replaceable = canReplace && chosenAssets.length === 1 && chosenAssets[0].kind !== 'audio';
+  const used = new Set(project.tracks.flatMap((t) => t.clips.flatMap(clipAssets)));
+  const isLost = (asset: Asset) => !!missing?.includes(asset.id);
+  const open = media.find((a) => a.id === previewed);
 
   const run = async (work: () => Promise<unknown>) => {
     setBusy(true);
@@ -55,24 +85,49 @@ export default function AddMedia() {
     }
   };
 
-  const fromSource = (pick: () => Promise<Asset[] | null>) =>
-    run(async () => {
+  const fromSource = (pick: () => Promise<Asset[]>) => {
+    if (lock) return useEngine.setState({ error: lock });
+    return run(async () => {
       const assets = await pick();
-      if (assets === null) {
-        usePhotosDenied.setState({ denied: true });
-        return router.back();
-      }
-      setPicked((all) => [...assets, ...all]);
+      if (assets.length === 0) return;
+      await importAssets(assets, step);
       setChosen(assets.map((a) => a.id));
     });
+  };
 
   const place = (work: () => Promise<{ trackId: string; clipId: string }[]>, selectAdded: boolean) =>
     run(async () => {
       const added = await work();
-      router.back();
+      if (shown.current) router.back();
       if (selectAdded && added[0]) select(added[0]);
     });
   const playhead = () => useEngine.getState().transport.tUs;
+  const preview = (asset: Asset) => {
+    call('pause').catch(() => {});
+    setPreviewed(asset.id);
+  };
+  const toggle = (asset: Asset) => setChosen((all) => (all.includes(asset.id) ? all.filter((id) => id !== asset.id) : [...all, asset.id]));
+  const remove = (assets: Asset[]) => {
+    if (lock) return useEngine.setState({ error: lock });
+    return run(async () => {
+      await removeAssets(project, assets);
+      setChosen([]);
+    });
+  };
+  /** What can be done with some of the media besides adding it, `first` or removing it. */
+  const more = (assets: Asset[], first: { label: string; act: () => unknown } | null) => {
+    const options = [...(first ? [first] : []), { label: removeLabel(project, assets), act: () => remove(assets) }];
+    const last = options.length;
+    showActionSheet(
+      { options: [...options.map((o) => o.label), 'Cancel'], cancelButtonIndex: last, destructiveButtonIndex: last - 1 },
+      (i) => options[i]?.act(),
+    );
+  };
+  const moreForChosen = () => {
+    const only = chosenAssets.length === 1 ? chosenAssets[0] : null;
+    more(chosenAssets, only && { label: only.kind === 'image' ? 'Show' : 'Play', act: () => preview(only) });
+  };
+  const moreForLost = (asset: Asset) => more([asset], { label: `Find ${lostKind(asset)}`, act: () => findLost(asset) });
 
   return (
     <View collapsable={false} style={[styles.sheet, { paddingBottom: insets.bottom + 16 }]}>
@@ -80,14 +135,25 @@ export default function AddMedia() {
         <SheetHeader title={asReplace && canReplace ? 'Replace clip' : 'Add media'} grabber={false} onClose={() => router.back()} />
       </View>
       <View style={styles.sources}>
-        <Source Icon={Images} label={gallery} disabled={busy} onPress={() => fromSource(pickPhotos)} />
-        <Source Icon={Folder} label="Files" disabled={busy} onPress={() => fromSource(pickFiles)} />
+        <Source Icon={Images} label={gallery} disabled={busy} dimmed={!!lock} onPress={() => fromSource(pickPhotos)} />
+        <Source Icon={Folder} label="Files" disabled={busy} dimmed={!!lock} onPress={() => fromSource(() => pickFiles())} />
       </View>
       <View style={styles.mediaHeader}>
         <Text style={styles.mediaTitle}>In this project</Text>
         <Text style={styles.count}>
-          {media.length} {media.length === 1 ? 'item' : 'items'}
+          {chosenAssets.length > 0 ? `${chosenAssets.length} selected` : `${media.length} ${media.length === 1 ? 'item' : 'items'}`}
         </Text>
+        {chosenAssets.length > 0 && (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="More for the selected"
+            disabled={busy}
+            hitSlop={10}
+            onPress={moreForChosen}
+            style={styles.more}>
+            <Ellipsis size={20} color={color.fg} />
+          </Pressable>
+        )}
       </View>
       <FlatList
         data={media}
@@ -100,12 +166,18 @@ export default function AddMedia() {
             asset={asset}
             size={tile}
             chosen={chosen.includes(asset.id)}
-            onPress={() => setChosen((all) => (all.includes(asset.id) ? all.filter((id) => id !== asset.id) : [...all, asset.id]))}
+            used={used.has(asset.id)}
+            lost={isLost(asset)}
+            finding={finding}
+            onPress={() => (isLost(asset) ? moreForLost(asset) : toggle(asset))}
+            onLongPress={() => !isLost(asset) && preview(asset)}
           />
         )}
       />
       {lock && <Text style={styles.lock}>{lock}</Text>}
-      {chosenAssets.length === 0 ? (
+      {progress ? (
+        <ImportProgress progress={progress} onCancel={() => picking.getState().running?.stop()} />
+      ) : chosenAssets.length === 0 ? (
         <Text style={styles.hint}>Pick photos or videos</Text>
       ) : (
         <View style={styles.actions}>
@@ -114,14 +186,14 @@ export default function AddMedia() {
             label="Add"
             prominent={!asOverlay && !(asReplace && canReplace)}
             disabled={busy || !!lock}
-            onPress={() => place(() => addAtPlayhead(project, chosenAssets, playhead(), at === 'end'), false)}
+            onPress={() => place(() => addAtPlayhead(project, chosenAssets, playhead(), step, at === 'end'), false)}
           />
           <Action
             Icon={Layers}
             label="Overlay"
             prominent={asOverlay}
             disabled={busy || !!lock || !chosenAssets.some((a) => a.kind !== 'audio')}
-            onPress={() => place(() => addOverlays(project, chosenAssets, playhead()), true)}
+            onPress={() => place(() => addOverlays(project, chosenAssets, playhead(), step), true)}
           />
           {canReplace && (
             <Action
@@ -129,37 +201,112 @@ export default function AddMedia() {
               label="Replace"
               prominent={asReplace}
               disabled={busy || !!lock || !replaceable}
-              onPress={() => place(() => replaceClip(project, selection!, chosenAssets[0]), false)}
+              onPress={() => place(() => replaceClip(project, selection!, chosenAssets[0], step), false)}
             />
           )}
         </View>
       )}
-      {busy && <ActivityIndicator style={StyleSheet.absoluteFill} color={color.fg} />}
+      {open && (
+        <View style={[styles.sheet, styles.preview, { paddingBottom: insets.bottom + 16 }]}>
+          <View style={styles.header}>
+            <SheetHeader title={open.name} closeLabel="Close the preview" grabber={false} onClose={() => setPreviewed(null)} />
+          </View>
+          <MediaPreview asset={open} />
+          <View style={styles.actions}>
+            <Action
+              Icon={chosen.includes(open.id) ? Check : Plus}
+              label={chosen.includes(open.id) ? 'Selected' : 'Select'}
+              prominent={!chosen.includes(open.id)}
+              disabled={busy}
+              onPress={() => {
+                toggle(open);
+                setPreviewed(null);
+              }}
+            />
+          </View>
+        </View>
+      )}
+      {busy && !progress && <ActivityIndicator style={StyleSheet.absoluteFill} color={color.fg} />}
     </View>
   );
 }
 
-function Source({ Icon, label, disabled, onPress }: { Icon: LucideIcon; label: string; disabled: boolean; onPress: () => void }) {
+function Source({
+  Icon,
+  label,
+  disabled,
+  dimmed,
+  onPress,
+}: {
+  Icon: LucideIcon;
+  label: string;
+  disabled: boolean;
+  dimmed: boolean;
+  onPress: () => void;
+}) {
   return (
-    <Pressable accessibilityRole="button" disabled={disabled} onPress={onPress} style={styles.source}>
+    <Pressable
+      accessibilityRole="button"
+      accessibilityState={{ disabled: disabled || dimmed }}
+      disabled={disabled}
+      onPress={onPress}
+      style={[styles.source, dimmed && styles.dimmed]}>
       <Icon size={22} color={color.fg} />
       <Text style={styles.sourceLabel}>{label}</Text>
     </Pressable>
   );
 }
 
-function Tile({ asset, size, chosen, onPress }: { asset: Asset; size: number; chosen: boolean; onPress: () => void }) {
+function Tile({
+  asset,
+  size,
+  chosen,
+  used,
+  lost,
+  finding,
+  onPress,
+  onLongPress,
+}: {
+  asset: Asset;
+  size: number;
+  chosen: boolean;
+  /** On the timeline already. */
+  used: boolean;
+  /** Its file is gone; pressing the tile offers to find it. */
+  lost: boolean;
+  finding: boolean;
+  onPress: () => void;
+  onLongPress: () => void;
+}) {
   const thumb = useThumbs((s) => s[asset.path]);
   const load = useEffectEvent(() => {
-    if (asset.kind !== 'audio') loadThumb(asset).catch(() => {});
+    if (asset.kind !== 'audio' && !lost) loadThumb(asset).catch(() => {});
   });
   useEffect(() => load(), [asset.path]);
+  if (lost)
+    return (
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`${asset.name} is missing`}
+        disabled={finding}
+        onPress={onPress}
+        style={[styles.tile, styles.lost, { width: size }]}>
+        <FileX size={20} color={color.danger} />
+        <Text numberOfLines={2} style={styles.lostName}>
+          {asset.name}
+        </Text>
+        <Text style={styles.find}>{finding ? 'Finding…' : 'Find'}</Text>
+      </Pressable>
+    );
   return (
     <Pressable
       accessibilityRole="checkbox"
       accessibilityState={{ checked: chosen }}
-      accessibilityLabel={asset.name}
+      accessibilityLabel={`${asset.name}${used ? ', in the video' : ''}`}
+      accessibilityActions={[{ name: 'preview', label: 'Preview' }]}
+      onAccessibilityAction={onLongPress}
       onPress={onPress}
+      onLongPress={onLongPress}
       style={[styles.tile, { width: size }, chosen && styles.tileOn]}>
       {thumb && <Image source={{ uri: thumb }} style={StyleSheet.absoluteFill} contentFit="cover" />}
       {asset.kind === 'audio' && (
@@ -168,11 +315,18 @@ function Tile({ asset, size, chosen, onPress }: { asset: Asset; size: number; ch
         </Text>
       )}
       <View style={[styles.check, chosen && styles.checkOn]}>{chosen && <Check size={14} color="#fff" strokeWidth={3} />}</View>
-      {asset.kind !== 'image' && (
-        <View style={styles.pill}>
-          <Text style={styles.pillLabel}>{timecode(asset.durationUs, false)}</Text>
-        </View>
-      )}
+      <View style={styles.pills}>
+        {asset.kind !== 'image' && (
+          <View style={styles.pill}>
+            <Text style={styles.pillLabel}>{timecode(asset.durationUs, false)}</Text>
+          </View>
+        )}
+        {used && (
+          <View style={styles.pill}>
+            <Text style={styles.pillLabel}>In video</Text>
+          </View>
+        )}
+      </View>
     </Pressable>
   );
 }
@@ -208,9 +362,11 @@ const styles = StyleSheet.create({
   header: { marginHorizontal: -16, marginBottom: -14 },
   sources: { flexDirection: 'row', gap: 8 },
   source: { flex: 1, borderRadius: 20, backgroundColor: color.raised, alignItems: 'center', gap: 6, paddingVertical: 14 },
+  dimmed: { opacity: 0.4 },
   sourceLabel: { color: color.fg, fontFamily: font.medium, fontSize: 13 },
-  mediaHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  mediaTitle: { color: color.fg, fontFamily: font.semibold, fontSize: 13 },
+  mediaHeader: { flexDirection: 'row', alignItems: 'center', minHeight: 24 },
+  more: { width: 34, height: 24, alignItems: 'flex-end', justifyContent: 'center' },
+  mediaTitle: { flex: 1, color: color.fg, fontFamily: font.semibold, fontSize: 13 },
   count: { color: color.muted, fontFamily: font.regular, fontSize: 12 },
   gridContent: { gap: 8 },
   gridRow: { gap: 8 },
@@ -236,9 +392,12 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   checkOn: { backgroundColor: color.accentStrong, borderColor: '#fff' },
+  lost: { alignItems: 'center', justifyContent: 'center', gap: 6, backgroundColor: '#3a1513' },
+  lostName: { color: color.fg, fontFamily: font.medium, fontSize: 11, textAlign: 'center' },
+  find: { color: color.accent, fontFamily: font.semibold, fontSize: 13 },
+  preview: { ...StyleSheet.absoluteFill },
+  pills: { marginTop: 'auto', flexDirection: 'row', flexWrap: 'wrap', gap: 4 },
   pill: {
-    marginTop: 'auto',
-    alignSelf: 'flex-start',
     backgroundColor: '#000000aa',
     borderRadius: 6,
     paddingHorizontal: 6,

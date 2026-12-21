@@ -38,6 +38,8 @@ type AiState = {
   turn: string | null;
   /** The project the conversation is about. */
   epoch: string | null;
+  /** The conversation is the tour's scripted one, which no AI answers. */
+  demo: boolean;
 };
 
 export const useAi = create<AiState>(() => ({
@@ -48,6 +50,7 @@ export const useAi = create<AiState>(() => ({
   items: [],
   turn: null,
   epoch: null,
+  demo: false,
 }));
 
 const set = useAi.setState;
@@ -124,7 +127,7 @@ export const modelName = (models: AiModel[] | null, slug: string | null) => mode
 
 /** The conversation belongs to one project: another project starts with an empty one. */
 export function followProject(epoch: string | null) {
-  if (epoch && useAi.getState().epoch !== epoch) set({ epoch, items: [], turn: null });
+  if (epoch && useAi.getState().epoch !== epoch) set({ epoch, items: [], turn: null, demo: false });
 }
 
 /** What a message is about: the open project, or from Your style, how the AI edits every video. */
@@ -149,11 +152,30 @@ export async function send(text: string, about: AiAbout = 'project') {
   }
 }
 
+/**
+ * Sends a request and waits until the AI has answered it; resolves to its last words or its error, empty when it said
+ * nothing, and null when it was stopped.
+ */
+export async function request(text: string): Promise<string | null> {
+  await send(text);
+  await new Promise<void>((resolve) => {
+    if (!useAi.getState().turn) return resolve();
+    const unsubscribe = useAi.subscribe((s) => {
+      if (s.turn) return;
+      unsubscribe();
+      resolve();
+    });
+  });
+  const last = useAi.getState().items.at(-1);
+  if (last?.kind === 'stopped') return null;
+  return last?.kind === 'error' ? last.message : last?.kind === 'agent' ? last.text.trim() : '';
+}
+
 /** The AI works through a project's tools, so talking about the style opens the newest project behind the page. */
 async function openForStyle() {
   try {
     await loadProjects();
-    const newest = useEngine.getState().projects?.[0];
+    const newest = useEngine.getState().projects?.find((p) => p.state !== 'broken');
     if (!newest) throw new Error('Make a project first, then talk your style through with AI.');
     await openProject(newest.path);
     followProject(useEngine.getState().snapshot?.sessionEpoch ?? null);
@@ -170,8 +192,8 @@ export function choose(id: string, label: string, about: AiAbout = 'project') {
 }
 
 export async function stop() {
-  const turn = useAi.getState().turn;
-  await call('aiStop', { turn });
+  const { turn, demo } = useAi.getState();
+  await call('aiStop', { turn: demo ? null : turn });
 }
 
 /** Ends the message with an error; one the AI never answered goes back to the field as Try again. */

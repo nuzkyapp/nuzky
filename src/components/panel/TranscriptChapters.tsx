@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { AlertTriangle, ListVideo, Loader2, Sparkles, X } from "lucide-react";
-import { MAX_CHAPTER_TITLE, MIN_CHAPTERS_VIDEO_US, currentChapter, renameChapters, suggestBlocked, suggestChapters, useChapterList, useChapters } from "../../lib/chapters";
+import { renameChapters, suggestBlocked, suggestChapters, useChapterList, useChapters } from "../../lib/chapters";
+import { MAX_CHAPTER_TITLE, MIN_CHAPTERS_VIDEO_US, currentChapter } from "../../lib/transcript";
 import { copyText } from "../../lib/clipboard";
 import { useAgent } from "../../lib/agent";
 import { useChatGpt } from "../../lib/chatgpt";

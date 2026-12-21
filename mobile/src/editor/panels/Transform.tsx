@@ -8,11 +8,11 @@ import { onLayer, shapeHit, type Pt } from '../../../../src/lib/hit';
 import { clipOffset, keyframeIndexAt, keyframeTolerance, transformAtPlayhead, upsertKeyframe } from '../../../../src/lib/keyframes';
 import { findClip, transformEdit } from '../../../../src/lib/project';
 import type { EditCmd, LayerBounds, Transform } from '../../../../src/lib/types';
-import { call, edit, message, useEngine } from '../../engine';
+import { call, edit, message, useEngine, seek } from '../../engine';
 import { color, font } from '../../theme';
 import type { Clip, Project } from '../../types';
 import { endEdits, showEdits } from '../previewEdits';
-import { MAIN_TRACK, TEXT_EDIT, clipKind, isCaptionTrack, openPanel, seek, select, useEditor, useLock, type Item } from '../state';
+import { MAIN_TRACK, TEXT_EDIT, clipKind, isCaptionTrack, openPanel, select, useEditor, useLock, type Item } from '../state';
 import type { ItemTool } from '../tools';
 import { ToolPanel } from '../ToolPanel';
 

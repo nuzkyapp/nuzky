@@ -243,9 +243,22 @@ pub enum Stage {
     Aligning(f32),
 }
 
+/// Where the word timing model of the recognised language comes from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Timing {
+    /// Downloaded on first use.
+    #[default]
+    Download,
+    /// Only used when it is installed already, as over mobile data.
+    Installed,
+    /// Not used.
+    Off,
+}
+
 /// Recognises the whole file in its own time and stores its words, replacing an older record.
-/// Word times are measured with the word timing model of the recognised language, downloaded on
-/// first use; without it, offline, or when it fails, they are Whisper's estimates aligned to pauses.
+/// Word times are measured with the word timing model of the recognised language, had as `timing`
+/// says; without it, offline, or when it fails, they are Whisper's estimates aligned to pauses.
 #[allow(clippy::too_many_arguments)]
 pub fn recognise(
     store: &TranscriptStore,
@@ -254,32 +267,23 @@ pub fn recognise(
     model: &str,
     (model_path, vad): &(PathBuf, PathBuf),
     language: &str,
+    timing: Timing,
     cancel: &AtomicBool,
     stage: impl FnMut(Stage),
 ) -> Result<Record> {
     let source = |language: &str, stage: &mut dyn FnMut(Stage)| {
         let Some(model) = nuzky_analysis::align_model(language) else { return Ok(None) };
-        Ok(aligner(model, &nuzky_analysis::models_dir(), cancel, stage)?.map(|aligner| (aligner, model)))
+        let aligner = match timing {
+            Timing::Download => aligner(model, &nuzky_analysis::models_dir(), cancel, stage)?,
+            Timing::Installed => installed_aligner(model, cancel),
+            Timing::Off => None,
+        };
+        Ok(aligner.map(|aligner| (aligner, model)))
     };
     // Measured on a Mac, where Whisper waits for the GPU and leaves the cores idle; elsewhere recognition may run on the
     // CPU, and a phone would hold a second word timing model in memory.
-    let hear_early = cfg!(target_os = "macos") && nuzky_analysis::use_gpu();
+    let hear_early = timing != Timing::Off && cfg!(target_os = "macos") && nuzky_analysis::use_gpu();
     recognise_with(store, asset, cache, model, (model_path, vad), language, cancel, stage, &source, hear_early)
-}
-
-/// [`recognise`] keeping Whisper's own word times, without the word timing model.
-#[allow(clippy::too_many_arguments)]
-pub fn recognise_estimated(
-    store: &TranscriptStore,
-    asset: &Asset,
-    cache: &Path,
-    model: &str,
-    (model_path, vad): &(PathBuf, PathBuf),
-    language: &str,
-    cancel: &AtomicBool,
-    stage: impl FnMut(Stage),
-) -> Result<Record> {
-    recognise_with(store, asset, cache, model, (model_path, vad), language, cancel, stage, &|_, _| Ok(None), false)
 }
 
 type AlignerSource<'a> = dyn Fn(&str, &mut dyn FnMut(Stage)) -> Result<Option<(nuzky_analysis::Aligner, &'static nuzky_analysis::AlignModel)>>

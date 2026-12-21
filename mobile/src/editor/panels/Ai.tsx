@@ -36,6 +36,7 @@ import {
 import { ChatGptMark, ClaudeMark } from '../../components/AiMarks';
 import { message, useEngine } from '../../engine';
 import { Glass } from '../../Glass';
+import { useKeyboardHeight, useReducedMotion } from '../../phone';
 import { useOnline, useSettings } from '../../settings';
 import { color, font, liquidGlass } from '../../theme';
 import type { Job } from '../../types';
@@ -72,19 +73,6 @@ export function useAiPanelHeight() {
   return empty && fitted > 0 ? Math.min(full, fitted) : full;
 }
 
-function useKeyboard() {
-  const [height, setHeight] = useState(0);
-  useEffect(() => {
-    const shown = Keyboard.addListener('keyboardWillShow', (e) => setHeight(e.endCoordinates.height));
-    const hidden = Keyboard.addListener('keyboardWillHide', () => setHeight(0));
-    return () => {
-      shown.remove();
-      hidden.remove();
-    };
-  }, []);
-  return height;
-}
-
 export function AiTool() {
   return <AiPanel />;
 }
@@ -95,9 +83,11 @@ export function AiPanel({ about = 'project', onClose, header }: { about?: AiAbou
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const window = useWindowDimensions();
-  const keyboard = useKeyboard();
+  const keyboard = useKeyboardHeight();
+  const still = useReducedMotion();
   const fullHeight = useAiPanelHeight();
-  const { online } = useOnline();
+  const demo = useAi((s) => s.demo);
+  const online = useOnline().online || demo;
   const epoch = useEngine((s) => s.snapshot?.sessionEpoch ?? null);
   const status = useAi((s) => s.status);
   const claude = useAi((s) => s.claude);
@@ -164,12 +154,13 @@ export function AiPanel({ about = 'project', onClose, header }: { about?: AiAbou
             <View style={styles.grabber} />
           </Pressable>
           <View style={styles.head}>
+            {demo && <Text style={styles.pickerLabel}>Sample edit, no AI runs</Text>}
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="Choose who edits"
               hitSlop={8}
               onPress={() => router.push('/ai-picker')}
-              style={[styles.picker, !online && styles.dim]}>
+              style={[styles.picker, !online && styles.dim, demo && styles.gone]}>
               <View style={[styles.agentMark, { backgroundColor: isClaude(model) ? '#d97757' : '#10a37f' }]}>
                 {isClaude(model) ? <ClaudeMark size={14} /> : <ChatGptMark size={15} />}
               </View>
@@ -192,8 +183,8 @@ export function AiPanel({ about = 'project', onClose, header }: { about?: AiAbou
             style={fit ? styles.fitted : styles.flex}
             contentContainerStyle={[styles.thread, !!header && styles.columnThread]}
             keyboardShouldPersistTaps="handled"
-            onContentSizeChange={() => thread.current?.scrollToEnd({ animated: true })}>
-            {!ready && status && (
+            onContentSizeChange={() => thread.current?.scrollToEnd({ animated: !still })}>
+            {!ready && status && !demo && (
               <View style={styles.signIn}>
                 <Text style={styles.agentText}>
                   {status.state === 'signedIn' && !status.plan
@@ -219,7 +210,7 @@ export function AiPanel({ about = 'project', onClose, header }: { about?: AiAbou
           </ScrollView>
           <View pointerEvents="none" style={[styles.fade, { backgroundImage: `linear-gradient(to bottom, ${fadeFrom}, ${fadeFrom}00)` }]} />
         </View>
-        {ready && !turn && !items.length && about === 'project' && (
+        {ready && !demo && !turn && !items.length && about === 'project' && (
           <ScrollView
             horizontal={!header}
             scrollEnabled={!header}
@@ -237,7 +228,7 @@ export function AiPanel({ about = 'project', onClose, header }: { about?: AiAbou
           style={[styles.composerWrap, { paddingBottom: header ? keyboard + 14 : keyboard ? 10 : liquidGlass ? 16 : insets.bottom + 8 }]}>
           {turn ? (
             <EditingBar job={job} editing={editing} />
-          ) : ready ? (
+          ) : ready && !demo ? (
             <View style={styles.composer}>
               <TextInput
                 value={draft}
@@ -331,13 +322,15 @@ function EditingBar({ job, editing }: { job: Job | undefined; editing: boolean }
 function Sweep() {
   const [width, setWidth] = useState(0);
   const at = useRef(new Animated.Value(0)).current;
+  const still = useReducedMotion();
   useEffect(() => {
+    if (still) return at.setValue(0.5);
     const loop = Animated.loop(
       Animated.timing(at, { toValue: 1, duration: 1400, easing: Easing.inOut(Easing.ease), useNativeDriver: true }),
     );
     loop.start();
     return () => loop.stop();
-  }, [at]);
+  }, [at, still]);
   const piece = width * 0.3;
   return (
     <View style={StyleSheet.absoluteFill} onLayout={(e) => setWidth(e.nativeEvent.layout.width)}>
@@ -355,11 +348,13 @@ function Sweep() {
 
 function Spinner() {
   const turn = useRef(new Animated.Value(0)).current;
+  const still = useReducedMotion();
   useEffect(() => {
+    if (still) return;
     const loop = Animated.loop(Animated.timing(turn, { toValue: 1, duration: 900, easing: Easing.linear, useNativeDriver: true }));
     loop.start();
     return () => loop.stop();
-  }, [turn]);
+  }, [turn, still]);
   const r = 8.9;
   const around = 2 * Math.PI * r;
   return (
@@ -529,6 +524,7 @@ const styles = StyleSheet.create({
   grabber: { width: 36, height: 5, borderRadius: 3, backgroundColor: '#ffffff40' },
   head: { flexDirection: 'row', alignItems: 'center', minHeight: 30, paddingLeft: 20, paddingRight: 16 },
   picker: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  gone: { display: 'none' },
   agentMark: { width: 24, height: 24, borderRadius: 7, alignItems: 'center', justifyContent: 'center', marginRight: 4 },
   pickerLabel: { color: color.fg, fontFamily: font.semibold, fontSize: 17 },
   offline: {

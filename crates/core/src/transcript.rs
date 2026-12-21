@@ -366,7 +366,7 @@ pub fn explain(error: anyhow::Error) -> String {
     }
 }
 
-/// A gap this long between two words starts a new paragraph, as in the Transcript panel (`paragraphs` in speech.ts).
+/// A gap this long between two words starts a new paragraph, as in the Transcript panel (`paragraphs` in transcript.ts).
 const PARAGRAPH_GAP_US: i64 = 1_000_000;
 /// A paragraph this many words long ends at its next sentence end, as in the Transcript panel.
 const PARAGRAPH_WORDS: usize = 35;

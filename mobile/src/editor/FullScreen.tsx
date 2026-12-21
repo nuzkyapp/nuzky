@@ -17,7 +17,7 @@ export function FullScreen({ durationUs, onClose }: { durationUs: number; onClos
     call('seek', { tUs }).catch(() => {});
   };
   return (
-    <View style={styles.screen}>
+    <View accessibilityViewIsModal style={styles.screen}>
       <View
         style={StyleSheet.absoluteFill}
         onLayout={(e) => {
@@ -49,6 +49,7 @@ export function FullScreen({ durationUs, onClose }: { durationUs: number; onClos
               label="Playhead"
               knob={16}
               value={durationUs ? transport.tUs / durationUs : 0}
+              text={time(transport.tUs)}
               onChange={(v) => {
                 useEngine.setState({ scrubbing: true });
                 if (transport.playing) call('pause');

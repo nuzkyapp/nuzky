@@ -2,7 +2,7 @@ import { useEvent } from 'expo';
 import { Directory, File, Paths } from 'expo-file-system';
 import { Asset, requestPermissionsAsync } from 'expo-media-library/next';
 import { useVideoPlayer, VideoView } from 'expo-video';
-import { ChevronLeft, CircleCheck, Folder, Play, Scissors, Share as ShareIcon } from 'lucide-react-native';
+import { ChevronLeft, CircleCheck, Copy, Folder, Play, Scissors, Share as ShareIcon } from 'lucide-react-native';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   ActivityIndicator,
@@ -21,10 +21,13 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { share } from '../../modules/nuzky-engine';
 import { BrandIcon } from '../components/BrandIcons';
+import { copyCredits } from '../credits';
 import { localPath, message, runJob } from '../engine';
+import { saveToFolder } from '../files';
 import { useSettings } from '../settings';
 import { color, font, gallery, time } from '../theme';
 import { Button, GlassButton, NavBar, Segmented } from '../ui';
+import { useBack } from '../useBack';
 import { fileSize, fit } from './ExportSheet';
 import type { ThumbnailFormat } from '../../../src/lib/types';
 
@@ -87,27 +90,24 @@ async function post(target: Target, made: Made) {
   return Share.share({ url });
 }
 
-async function saveToFiles(made: Made): Promise<boolean> {
-  let folder: Directory;
-  try {
-    folder = await Directory.pickDirectoryAsync();
-  } catch (e) {
-    if (/cancel/i.test(message(e))) return false;
-    throw e;
-  }
-  const file = made.path.split('/').pop()!.replace(/ \d{13}(?=( cover| recap)?\.\w+$)/, '');
-  const dot = file.lastIndexOf('.');
-  const taken = new Set(folder.list().map((f) => f.name));
-  let name = file;
-  for (let n = 2; taken.has(name); n++) name = `${file.slice(0, dot)} ${n}${file.slice(dot)}`;
-  const target = folder.createFile(name, made.path.endsWith('.mp4') ? 'video/mp4' : 'image/jpeg');
-  try {
+/** The credits the engine wrote beside an exported video that uses CC BY sounds or footage. */
+function creditsOf(path: string) {
+  if (!path.endsWith('.mp4')) return null;
+  const file = new File(encodeURI(`file://${path.replace(/\.mp4$/, '.credits.txt')}`));
+  return file.exists ? file.textSync() : null;
+}
+
+function saveToFiles(made: Made): Promise<boolean> {
+  const file = made.path
+    .split('/')
+    .pop()!
+    .replace(/ \d{13}(?=( cover| recap)?\.\w+$)/, '');
+  const type = made.path.endsWith('.mp4') ? 'video/mp4' : 'image/jpeg';
+  return saveToFolder(file, type, async (target, folder, name) => {
     await new File(`file://${made.path}`).copy(target, { overwrite: true });
-  } catch (e) {
-    if (target.exists) target.delete();
-    throw e;
-  }
-  return true;
+    const credits = creditsOf(made.path);
+    if (credits) folder.createFile(name.replace(/\.mp4$/, '.credits.txt'), 'text/plain').write(credits);
+  });
 }
 
 export function ExportDone({ result, title, cover, recap, onBack, onKeepEditing }: Props) {
@@ -125,7 +125,12 @@ export function ExportDone({ result, title, cover, recap, onBack, onKeepEditing 
   }, [note]);
   const [box, setBox] = useState<{ width: number; height: number } | null>(null);
   const files = useRef<string[]>([]);
+  useBack(() => {
+    onBack(files.current);
+    return true;
+  });
   const picking = useRef(false);
+  const [credits] = useState(() => creditsOf(result.path));
   const current = made[tab];
   const done = current?.state === 'done' ? current : null;
   const tabs: Tab[] = ['video', ...(cover ? (['cover'] as const) : []), ...(recap ? (['recap'] as const) : [])];
@@ -206,9 +211,7 @@ export function ExportDone({ result, title, cover, recap, onBack, onKeepEditing 
           <View pointerEvents="none" style={styles.cardRim} />
         </View>
       )}
-      {card && done && tab !== 'cover' && (
-        <Player key={done.path} path={done.path} durationUs={done.durationUs} size={card} />
-      )}
+      {card && done && tab !== 'cover' && <Player key={done.path} path={done.path} durationUs={done.durationUs} size={card} />}
       {current?.state === 'making' && <ActivityIndicator color={color.fg} />}
       {current?.state === 'failed' && <Text style={styles.failed}>{current.error}</Text>}
     </View>
@@ -252,12 +255,20 @@ export function ExportDone({ result, title, cover, recap, onBack, onKeepEditing 
         {target('shorts', 'YouTube Shorts', BRAND.youtube, <BrandIcon name="youtubeShorts" />, (f) => post('shorts', f).catch(() => {}))}
         {target('files', 'Save to Files', color.raised, <Folder size={28} color="#fff" strokeWidth={1.75} />, toFiles)}
       </View>
+      {credits && (
+        <View style={styles.credits}>
+          <Text style={styles.creditsText}>The description needs credits</Text>
+          <Button label="Copy credits" kind="raised" Icon={Copy} height={44} onPress={() => copyCredits(credits)} />
+        </View>
+      )}
       <Button label="Back to editing" kind="raised" Icon={Scissors} onPress={() => onKeepEditing(files.current)} />
     </View>
   );
 
   return (
-    <View style={[StyleSheet.absoluteFill, styles.screen, { paddingTop: insets.top, paddingLeft: insets.left, paddingRight: insets.right }]}>
+    <View
+      accessibilityViewIsModal
+      style={[StyleSheet.absoluteFill, styles.screen, { paddingTop: insets.top, paddingLeft: insets.left, paddingRight: insets.right }]}>
       <NavBar
         left={<GlassButton Icon={ChevronLeft} label="Back to export settings" onPress={() => onBack(files.current)} />}
         title={title}
@@ -373,6 +384,8 @@ const styles = StyleSheet.create({
   addLabel: { color: color.fg, fontFamily: font.semibold, fontSize: 15 },
   facts: { color: color.muted, fontFamily: font.medium, fontSize: 13, textAlign: 'center', fontVariant: ['tabular-nums'] },
   factsError: { color: color.danger },
+  credits: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 },
+  creditsText: { flex: 1, color: color.fg, fontFamily: font.medium, fontSize: 15 },
   targets: { flexDirection: 'row', justifyContent: 'space-between' },
   target: { width: 78, alignItems: 'center', gap: 8 },
   tile: {

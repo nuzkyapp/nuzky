@@ -1,12 +1,9 @@
-import { CloudOff } from 'lucide-react-native';
 import { useEffect } from 'react';
 
 import { useEngine } from '../engine';
 import { cancelVisionDownload, downloadVision, refreshVision, useModels } from '../models';
 import { useOnline } from '../settings';
-import { megabytes } from '../ui';
-import { Notice } from './Notice';
-import { ProgressLine } from './SpeechDownload';
+import { ProgressLine, Stopped } from './SpeechDownload';
 
 /** The face models on the phone, their download and how far it got. */
 export function useVisionDownload() {
@@ -24,7 +21,7 @@ export function useVisionDownload() {
     if (downloaded) refreshVision().catch(() => {});
   }, [downloaded]);
 
-  return { running, failed, done, total, ready: !!all && all.missing === 0 };
+  return { running, error: failed ? job.error! : null, done, total, ready: !!all && all.missing === 0 };
 }
 
 export function VisionProgress() {
@@ -33,18 +30,19 @@ export function VisionProgress() {
 }
 
 /** Shows that the download stopped, and continues it where it stopped. */
-export function VisionStopped() {
-  const { failed, done, total } = useVisionDownload();
+export function VisionStopped({ bottom }: { bottom?: number }) {
+  const { error, done, total } = useVisionDownload();
   const { cellular } = useOnline();
-  if (!failed) return null;
+  if (!error) return null;
   return (
-    <Notice
-      Icon={CloudOff}
-      title="Download stopped"
-      text={`The face models stopped at ${Math.round(done / 1024 ** 2)} of ${megabytes(total)}. Check your connection, then continue where it stopped.`}
-      action="Try again"
-      onAction={() => downloadVision(cellular)}
+    <Stopped
+      what="face models"
+      error={error}
+      done={done}
+      total={total}
+      onAgain={() => downloadVision(cellular)}
       onClose={() => useModels.setState({ visionDownload: null })}
+      bottom={bottom}
     />
   );
 }

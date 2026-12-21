@@ -1,13 +1,9 @@
 import { useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { AlertCircle, AlertTriangle, Check, ChevronDown, Clock, Copy, Download, FileText, GalleryVerticalEnd, Gauge, RefreshCw, RotateCcw, ScrollText, Scissors, SlidersHorizontal } from "lucide-react";
 import {
-  CUT_KINDS,
-  CUT_LEVEL_NAMES,
-  PAUSE_SPEEDS,
   chooseTake,
   copyTranscript,
   correctWord,
-  cutCount,
   cutWords,
   removePauses,
   removeRetakes,
@@ -16,15 +12,12 @@ import {
   setCutLevel,
   setPauseSpeed,
   setShowCuts,
-  speechBlocker,
   speedUpPauses,
   startSpeech,
-  tokenCounts,
-  tokenize,
   useSpeech,
   useTranscriptView,
-  type Token,
 } from "../../lib/speech";
+import { CUT_KINDS, CUT_LEVEL_NAMES, PAUSE_SPEEDS, count, cutCount, cutsText, missingClips, retakeParts, speechBlocker, tokenCounts, tokenize, type Token } from "../../lib/transcript";
 import { captionWordsIn } from "../../lib/keywords";
 import { offersReels, openReels } from "../../lib/reels";
 import { useEditor } from "../../lib/store";
@@ -62,14 +55,6 @@ function KeepTracks({ project }: { project: Project }) {
   );
 }
 
-/** Clips on the timeline that play the sound of media without a transcript. */
-function missingClips(project: Project, untranscribed: string[]): number {
-  return project.tracks
-    .filter((t) => !t.muted)
-    .flatMap((t) => t.clips)
-    .filter((c) => c.content.type === "media" && c.content.volume > 0 && untranscribed.includes(c.content.assetId)).length;
-}
-
 const UNAVAILABLE: Record<UnavailableKind, string> = {
   missing: "Relink the missing file first",
   unreadable: "A file's words can't be read, see why above",
@@ -98,28 +83,10 @@ function UnavailableNotes({ view, project, busy }: { view: TranscriptView; proje
   });
 }
 
-const count = (n: number, what: string) => (n > 0 ? `${n} ${what}${n === 1 ? "" : "s"}` : null);
-
 /** "3 words (1.2 s)", or the pauses and hesitations when no word is included: "1 pause, 1 hesitation (0.9 s)". */
 const describe = (tokens: Token[]) => (removedUs: number) => `${tokenCounts(tokens)} (${formatDuration(removedUs)})`;
 
 const total = (tokens: Token[]) => tokens.reduce((s, t) => s + t.endUs - t.startUs, 0);
-
-/** "a, b and c". */
-const listed = (parts: string[]) => parts.slice(0, -1).join(", ") + (parts.length > 1 ? " and " : "") + parts[parts.length - 1];
-
-/**
- * What removing retakes does, "Removed 2 retakes, 3 filler words, 1 hesitation and pauses over 0.5 s", or with pauses
- * sped up "Removed 2 retakes and sped up pauses over 0.5 s 4x"; null when nothing.
- */
-function retakeParts(view: TranscriptView, pauses: number): string | null {
-  const pause = pauses > 0 ? `pauses over ${formatDuration(view.tightness.pauseUs)}` : null;
-  const speed = view.pauseSpeed;
-  const parts = [count(view.retakes, "retake"), count(view.fillers, "filler word"), count(view.hesitations.length, "hesitation"), speed ? null : pause].filter((p) => p !== null);
-  const sped = speed && pause ? `sped up ${pause} ${speed}x` : null;
-  if (!parts.length) return sped && sped[0].toUpperCase() + sped.slice(1);
-  return sped ? `Removed ${parts.join(", ")} and ${sped}` : `Removed ${listed(parts)}`;
-}
 
 /** What happens to pauses: cut out, or played faster so the picture never jumps. Kept for every project. */
 function PauseSpeed() {
@@ -295,10 +262,6 @@ function SaveTranscriptButton() {
     </>
   );
 }
-
-/** "3 retakes (5.1 s)": how many cuts and the time they bring back. */
-const cutsText = (cuts: TranscriptCutView[], kind: TranscriptCutView["kind"] | null) =>
-  `${cutCount(cuts.length, kind)} (${formatDuration(cuts.reduce((s, c) => s + c.durationUs, 0))})`;
 
 /** The cuts made from the transcript: whether their words show struck through, and Restore by kind. */
 function CutsRow({ cuts }: { cuts: TranscriptCutView[] }) {

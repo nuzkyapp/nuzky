@@ -1,13 +1,19 @@
-//! Recording a voiceover, without the microphone itself: the meter and its warnings, the WAV file a take is written
-//! to, its name and the edits that put it on the timeline. Each shell captures the microphone its own way.
+//! Recording a voiceover from the microphone (`nuzky_preview::microphone`): the meter and its warnings, the WAV file a
+//! take is written to, its name and the edits that put it on the timeline. Each shell asks the user for the microphone
+//! its own way.
 
 use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{BufWriter, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use nuzky_engine::edit::{EditCmd, new_id};
 use nuzky_engine::model::{Asset, AssetKind};
+use nuzky_preview::microphone::{self, Microphone};
 use serde::Serialize;
 
 /// The microphone as the meter shows it, 20 times a second.
@@ -210,6 +216,237 @@ pub fn add_edits(asset: &Asset, start_us: i64) -> Vec<EditCmd> {
     ]
 }
 
+/// The open microphone: a thread that captures it and one that meters it and writes the take.
+struct Mic {
+    name: String,
+    rate: u32,
+    stop: Arc<AtomicBool>,
+    take: Arc<Mutex<Option<Take>>>,
+    threads: Vec<JoinHandle<()>>,
+}
+
+impl Mic {
+    fn close(mut self) -> Option<Take> {
+        self.stop.store(true, Ordering::Release);
+        for thread in self.threads.drain(..) {
+            thread.join().ok();
+        }
+        self.take.lock().unwrap().take()
+    }
+}
+
+/// A finished take the project refused, kept until it is added or deleted.
+struct Unsaved {
+    asset: Asset,
+    start_us: i64,
+    project: PathBuf,
+}
+
+/// Takes shorter than this are a slip of the finger.
+const SHORTEST_US: i64 = 200_000;
+
+/// The microphone while the voiceover is open, the take it records and one the project refused.
+#[derive(Default)]
+pub struct Recorder {
+    mic: Mutex<Option<Mic>>,
+    unsaved: Mutex<Option<Unsaved>>,
+}
+
+impl Recorder {
+    /// Whether a take is not in a project yet.
+    pub fn recording(&self) -> bool {
+        let mic = self.mic.lock().unwrap();
+        mic.as_ref().is_some_and(|m| m.take.lock().unwrap().is_some()) || self.unsaved.lock().unwrap().is_some()
+    }
+
+    /// Closes the microphone, as quitting does, and deletes a take that is not in the project.
+    pub fn quit(&self) {
+        self.close();
+        if let Some(unsaved) = self.unsaved.lock().unwrap().take() {
+            std::fs::remove_file(unsaved.asset.path).ok();
+        }
+    }
+
+    /// The name of the open microphone.
+    pub fn microphone(&self) -> Option<String> {
+        self.mic.lock().unwrap().as_ref().map(|m| m.name.clone())
+    }
+
+    /// Opens the microphone for the meter, unless it is open, and answers its name; `start` records from it. `level`
+    /// hears it 20 times a second. `lost` hears that it went away, also once it gave nothing for `silence`, as when a
+    /// call takes the phone's microphone without a word to the stream.
+    pub fn open(
+        &self,
+        level: impl Fn(MicLevel) + Send + 'static,
+        lost: impl Fn() + Clone + Send + 'static,
+        silence: Option<Duration>,
+    ) -> Result<String, String> {
+        if let Some(name) = self.microphone() {
+            return Ok(name);
+        }
+        // The system may take a moment to start the microphone, so nothing is locked meanwhile.
+        let stop = Arc::new(AtomicBool::new(false));
+        let Microphone { name, rate, sound, thread } = microphone::open(stop.clone(), lost.clone())?;
+        let take = Arc::new(Mutex::new(None));
+        let (t, s) = (take.clone(), stop.clone());
+        let metering = std::thread::Builder::new()
+            .name("mic-meter".into())
+            .spawn(move || meter(sound, rate, t, s, level, lost, silence))
+            .map_err(|e| e.to_string())?;
+        let mic = Mic { name: name.clone(), rate, stop, take, threads: vec![thread, metering] };
+        let mut current = self.mic.lock().unwrap();
+        if let Some(open) = current.as_ref() {
+            let name = open.name.clone();
+            drop(current);
+            mic.close();
+            return Ok(name);
+        }
+        *current = Some(mic);
+        Ok(name)
+    }
+
+    /// Closes the microphone. A take still recording is deleted; `end` it first to keep it.
+    pub fn close(&self) {
+        let mic = self.mic.lock().unwrap().take();
+        if let Some(take) = mic.and_then(Mic::close) {
+            let path = take.path.clone();
+            drop(take);
+            std::fs::remove_file(path).ok();
+        }
+    }
+
+    pub fn state(&self) -> VoiceoverState {
+        let mic = self.mic.lock().unwrap();
+        VoiceoverState {
+            microphone: mic.as_ref().map(|m| m.name.clone()),
+            recording_from_us: mic.as_ref().and_then(|m| m.take.lock().unwrap().as_ref().map(|t| t.start_us)),
+            unsaved: self.unsaved.lock().unwrap().is_some(),
+        }
+    }
+
+    /// Starts writing what the microphone hears, to go on the timeline of `project` at `start_us`.
+    pub fn start(&self, start_us: i64, project: PathBuf) -> Result<(), String> {
+        if self.unsaved.lock().unwrap().is_some() {
+            return Err("VOICEOVER_BUSY: Add or discard the last voiceover first.".into());
+        }
+        let mic = self.mic.lock().unwrap();
+        let mic = mic.as_ref().ok_or("VOICEOVER_BUSY: Open the voiceover again; its microphone was closed.")?;
+        let mut take = mic.take.lock().unwrap();
+        if take.is_some() {
+            return Err("VOICEOVER_BUSY: A voiceover is already being recorded.".into());
+        }
+        *take = Some(Take::create(start_us.max(0), mic.rate, project).map_err(|e| e.to_string())?);
+        Ok(())
+    }
+
+    /// Stops recording and answers the take, for `settle`.
+    pub fn end(&self) -> Option<Take> {
+        self.mic.lock().unwrap().as_ref().and_then(|m| m.take.lock().unwrap().take())
+    }
+
+    /// `keep` puts the take, or without one the take a project refused before, on the timeline of the project it was
+    /// recorded in where it started, with its file in Media, by the edits it gives `add`; otherwise it is deleted. A
+    /// take that `open`, the project open now, cannot take or `add` refuses, as while the AI edits, is kept for
+    /// another call.
+    pub fn settle<T>(
+        &self,
+        take: Option<Take>,
+        keep: bool,
+        open: &Path,
+        assets: impl FnOnce() -> Result<Vec<Asset>, String>,
+        add: impl FnOnce(Vec<EditCmd>) -> Result<T, String>,
+    ) -> Result<Option<T>, String> {
+        let unsaved = match take {
+            Some(take) => {
+                let (start_us, project) = (take.start_us, take.project.clone());
+                let (path, length) = take.finish().map_err(|(path, error)| {
+                    std::fs::remove_file(path).ok();
+                    error
+                })?;
+                if !keep || length < SHORTEST_US {
+                    std::fs::remove_file(&path).ok();
+                    return if keep { Err("Nothing was recorded. Record a little longer.".into()) } else { Ok(None) };
+                }
+                Unsaved { asset: take_asset(&path, &assets()?)?, start_us, project }
+            }
+            None => match self.unsaved.lock().unwrap().take() {
+                Some(unsaved) => unsaved,
+                None => return Ok(None),
+            },
+        };
+        if !keep {
+            std::fs::remove_file(&unsaved.asset.path).ok();
+            return Ok(None);
+        }
+        if open != unsaved.project {
+            let name = unsaved.project.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            *self.unsaved.lock().unwrap() = Some(unsaved);
+            return Err(format!(
+                "VOICEOVER_BUSY: The last voiceover was recorded in another project, {name}. Open it to add the voiceover, or discard it."
+            ));
+        }
+        match add(add_edits(&unsaved.asset, unsaved.start_us)) {
+            Ok(done) => Ok(Some(done)),
+            Err(error) => {
+                *self.unsaved.lock().unwrap() = Some(unsaved);
+                Err(error)
+            }
+        }
+    }
+}
+
+/// Meters what the microphone hears and writes it into the take while one records.
+fn meter(
+    mut source: rtrb::Consumer<f32>,
+    rate: u32,
+    take: Arc<Mutex<Option<Take>>>,
+    stop: Arc<AtomicBool>,
+    level: impl Fn(MicLevel),
+    lost: impl Fn(),
+    silence: Option<Duration>,
+) {
+    let block = (rate as usize / BLOCKS_PER_SECOND).max(1);
+    let mut meter = Meter::default();
+    let mut pending: Vec<f32> = Vec::with_capacity(block);
+    let mut buf = vec![0f32; 4096];
+    // Bluetooth microphones take a moment to start, so the wait counts from the first sound.
+    let mut heard: Option<Instant> = None;
+    while !stop.load(Ordering::Acquire) {
+        let n = source.slots().min(buf.len());
+        if n == 0 {
+            if silence.zip(heard).is_some_and(|(longest, at)| at.elapsed() > longest) {
+                heard = None;
+                lost();
+            }
+            std::thread::sleep(Duration::from_millis(5));
+            continue;
+        }
+        heard = Some(Instant::now());
+        if let Ok(chunk) = source.read_chunk(n) {
+            let (a, b) = chunk.as_slices();
+            buf[..a.len()].copy_from_slice(a);
+            buf[a.len()..a.len() + b.len()].copy_from_slice(b);
+            chunk.commit_all();
+        }
+        let got = &buf[..n];
+        let recorded_us = {
+            let mut take = take.lock().unwrap();
+            take.as_mut().map(|t| {
+                t.write(got);
+                t.recorded_us()
+            })
+        };
+        for &s in got {
+            pending.push(s);
+            if pending.len() == block {
+                let (peak_db, warning) = meter.push(&pending);
+                pending.clear();
+                level(MicLevel { peak_db, warning, recorded_us });
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -272,6 +509,23 @@ mod tests {
         let (peak, warning) = meter.push(&zeros[0]);
         assert_eq!((peak, warning), (FLOOR_DB, Some(MicWarning::Silent)));
         assert_eq!(meter.push(&speech(0.3, 1)[0]).1, None);
+    }
+
+    #[test]
+    fn a_microphone_that_stops_giving_sound_is_lost_once_and_only_after_it_gave_some() {
+        let (mut sink, source) = rtrb::RingBuffer::<f32>::new(4_800);
+        let (stop, told) = (Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(0)));
+        let (ends, count) = (stop.clone(), told.clone());
+        let lost = move || *count.lock().unwrap() += 1;
+        let silence = Some(Duration::from_millis(60));
+        let metering = std::thread::spawn(move || meter(source, 48_000, Arc::default(), ends, |_| {}, lost, silence));
+        std::thread::sleep(Duration::from_millis(150));
+        assert_eq!(*told.lock().unwrap(), 0, "a Bluetooth microphone still starting is not lost");
+        sink.push(0.1).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        stop.store(true, Ordering::Release);
+        metering.join().unwrap();
+        assert_eq!(*told.lock().unwrap(), 1);
     }
 
     #[test]

@@ -1749,8 +1749,10 @@ impl Backend {
                             progress.set("measuring_word_times", fraction(0.5 + part * 0.5))
                         }
                     };
-                    let record =
-                        transcript::recognise(&store, &asset, &cache, &name, models, &language, &cancel, stage)?;
+                    let timing = transcript::Timing::Download;
+                    let record = transcript::recognise(
+                        &store, &asset, &cache, &name, models, &language, timing, &cancel, stage,
+                    )?;
                     done += weight;
                     recognised.push(json!({
                         "asset_id": asset.id,
