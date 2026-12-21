@@ -302,7 +302,8 @@ pub enum EditCmd {
     /// usually play at the same time on tracks of their own; nothing about their time changes. `pictureInPicture` puts
     /// the first clip where and as `addPictureInPicture` does, keeping its border, and moves it onto a video track right
     /// above the second when it is lower; the second covers the canvas without rounded corners or shadow. A main-track
-    /// clip shows under every other track, so it can only be the second.
+    /// clip shows under every other track, so it can only be the second. The window's corners and shadow go when it
+    /// takes a cell of another layout.
     SplitScreen {
         clip_ids: Vec<String>,
         layout: SplitLayout,
@@ -1022,6 +1023,10 @@ fn picture_in_picture(canvas: &Canvas, asset: &Asset) -> Transform {
         scale,
         ..Transform::default()
     }
+}
+
+fn is_pip_window(shape: &Option<Shape>) -> bool {
+    shape.as_ref().is_some_and(|s| (s.radius, s.shadow) == (PIP_RADIUS, PIP_SHADOW))
 }
 
 /// The rounded corners and soft shadow of a picture in picture on its window, or plain edges on the clip under it;
@@ -3333,8 +3338,8 @@ impl Project {
             let clip = &mut self.tracks[ti].clips[ci];
             if let ClipContent::Media { transform, shape, .. } = &mut clip.content {
                 *transform = placed;
-                if pip {
-                    *shape = pip_shape(shape.take(), i == 0);
+                if pip || is_pip_window(shape) {
+                    *shape = pip_shape(shape.take(), pip && i == 0);
                 }
             }
             clip.keyframes.clear();
@@ -4389,8 +4394,12 @@ mod tests {
         p.tracks[1].muted = true;
         p.apply(pip([&screen, &camera])).unwrap();
         let corner = picture_in_picture(&p.canvas, p.asset("wide").unwrap());
-        assert_eq!(media(&p, &screen), (2, corner, Some(rounded), 0), "the window goes above the clip it sits over");
-        assert_eq!(media(&p, &camera), (1, Transform { opacity: 0.8, ..whole(&p, "b") }, Some(plain), 0));
+        assert_eq!(
+            media(&p, &screen),
+            (2, corner, Some(rounded.clone()), 0),
+            "the window goes above the clip it sits over"
+        );
+        assert_eq!(media(&p, &camera), (1, Transform { opacity: 0.8, ..whole(&p, "b") }, Some(plain.clone()), 0));
         assert_eq!(p.tracks.len(), 3, "the window's old track goes once it is empty");
         assert!(
             p.tracks[2].muted && !p.tracks[1].muted,
@@ -4403,6 +4412,10 @@ mod tests {
         assert_eq!(p, before);
         p.apply(pip([&camera, &main])).unwrap();
         assert_eq!(media(&p, &main), (0, whole(&p, "a"), None, 0));
+        assert_eq!(media(&p, &camera).2, Some(rounded));
+        let halves = EditCmd::SplitScreen { clip_ids: vec![camera.clone(), main], layout: SplitLayout::TopAndBottom };
+        p.apply(halves).unwrap();
+        assert_eq!(media(&p, &camera).2, Some(plain), "the window's corners and shadow stay in the corner");
     }
 
     fn project() -> Project {
