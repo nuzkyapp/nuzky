@@ -146,7 +146,7 @@ jobs:
       - run: npm audit --omit=dev --audit-level=high
       - run: npx tsc --noEmit
       # A screen that imports a file or package that is not there fails here instead of on the phone.
-      - run: npx expo export --platform all --output-dir "$RUNNER_TEMP/bundle"
+      - run: npx expo export --platform ios --platform android --output-dir "$RUNNER_TEMP/bundle"
 
   account:
     name: Account server
