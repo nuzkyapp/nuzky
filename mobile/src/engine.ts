@@ -55,7 +55,7 @@ export const useEngine = create<EngineState>(() => ({
 }));
 
 /** The state without an open project. */
-const NO_PROJECT = { snapshot: null, transport: { tUs: 0, playing: false }, saveFailed: false };
+const NO_PROJECT = { snapshot: null, transport: { tUs: 0, playing: false }, saveFailed: false, previewError: null };
 
 const set = useEngine.setState;
 const waiting = new Map<string, (job: Job) => void>();
@@ -138,15 +138,21 @@ export async function loadProjects() {
 /** Whether two paths name one project. All of them are in one folder, which the system writes in more than one way. */
 export const sameProject = (a: string | undefined, b: string | undefined) => !!a && a.split('/').pop() === b?.split('/').pop();
 
+/** What the preview of the project before failed with says nothing about the next one. */
+const forgetPreviewError = () =>
+  set((s) => (s.previewError ? { previewError: null, error: s.error === s.previewError ? null : s.error } : {}));
+
 /** Opens a project in place of the open one, asking first when that one's work would end; the open one stays as it is,
  * with its work. */
 export async function openProject(path: string) {
   if (!sameProject(useEngine.getState().snapshot?.path, path)) await leaveWork();
+  forgetPreviewError();
   acceptSnapshot(await call<Snapshot>('open', { path }));
 }
 
 export async function createProject(media: string[], format: string) {
   await leaveWork();
+  forgetPreviewError();
   const snapshot = await call<Snapshot>('create', { media, format });
   acceptSnapshot(snapshot);
   return snapshot;
@@ -154,7 +160,7 @@ export async function createProject(media: string[], format: string) {
 
 export async function closeProject() {
   await call('close');
-  set((s) => ({ ...NO_PROJECT, error: s.error === NOT_SAVED ? null : s.error }));
+  set((s) => ({ ...NO_PROJECT, error: s.error === NOT_SAVED || s.error === s.previewError ? null : s.error }));
 }
 
 /**

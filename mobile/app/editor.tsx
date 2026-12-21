@@ -161,7 +161,7 @@ export default function Editor() {
 
   useBack(() => {
     if (fullScreen) setFullScreen(false);
-    else if (exported) closeExported([]);
+    else if (stopped) setStopped(null);
     else if (exporting) {
       if (!saving) setExporting(false);
     } else if (panel) openPanel(null);
@@ -576,7 +576,10 @@ export default function Editor() {
           onQuality={setQuality}
           onExport={() => startExport()}
           onCancel={() => exportJob && call('cancel', { id: exportJob.id })}
-          onClose={() => setExporting(false)}
+          onClose={() => {
+            setStopped(null);
+            setExporting(false);
+          }}
         />
       )}
       {exported && (

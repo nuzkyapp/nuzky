@@ -23,17 +23,18 @@ export function FadePanel({ item }: { project: Project; item: Item }) {
   const lock = useLock();
   const content = media(item.clip);
   if (!content) return null;
-  const steps = maxFadeUs(item.clip.durationUs) / FADE_STEP_US;
+  const longest = maxFadeUs(item.clip.durationUs);
   const row = (label: string, field: 'fadeInUs' | 'fadeOutUs') => (
     <SliderRow
       label={label}
-      value={Math.round(content[field] / FADE_STEP_US)}
+      value={content[field] / 1e6}
       min={0}
-      max={Math.max(1, steps)}
-      disabled={!!lock || steps === 0}
-      format={(v) => `${(v / 10).toFixed(1)} s`}
+      max={Math.max(FADE_STEP_US, longest) / 1e6}
+      step={FADE_STEP_US / 1e6}
+      disabled={!!lock || longest === 0}
+      format={(v) => `${v.toFixed(1)} s`}
       onDone={(v, key) =>
-        edit([{ type: 'updateClip', clipId: item.clip.id, [field]: v * FADE_STEP_US }], key).catch((e) =>
+        edit([{ type: 'updateClip', clipId: item.clip.id, [field]: Math.round(v * 1e6) }], key).catch((e) =>
           useEngine.setState({ error: message(e) }),
         )
       }
