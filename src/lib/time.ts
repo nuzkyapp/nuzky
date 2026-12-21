@@ -74,3 +74,26 @@ export function when(ms: number) {
   const time = at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   return at.toDateString() === new Date().toDateString() ? time : `${at.toLocaleDateString([], { day: "numeric", month: "short" })} ${time}`;
 }
+
+const DAY = 86_400_000;
+const startOfDay = (ms: number) => new Date(ms).setHours(0, 0, 0, 0);
+const WEEKDAY = new Intl.DateTimeFormat("en", { weekday: "long" });
+const SHORT = new Intl.DateTimeFormat("en", { month: "short", day: "numeric" });
+const SHORT_YEAR = new Intl.DateTimeFormat("en", { month: "short", day: "numeric", year: "numeric" });
+
+/** How many midnights lie between `ms` and `now`: 0 today, 1 yesterday. */
+export const daysAgo = (ms: number, now: number) => Math.round((startOfDay(now) - startOfDay(ms)) / DAY);
+
+/** How long ago something was: "12 min ago", "Yesterday", "Monday", "Sep 28". */
+export function whenLabel(ms: number, now = Date.now()): string {
+  const days = daysAgo(ms, now);
+  if (days <= 0) {
+    const minutes = Math.floor((now - ms) / 60_000);
+    if (minutes < 1) return "Just now";
+    if (minutes < 60) return `${minutes} min ago`;
+    return `${Math.floor(minutes / 60)} h ago`;
+  }
+  if (days === 1) return "Yesterday";
+  if (days < 7) return WEEKDAY.format(ms);
+  return new Date(ms).getFullYear() === new Date(now).getFullYear() ? SHORT.format(ms) : SHORT_YEAR.format(ms);
+}
