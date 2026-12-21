@@ -289,15 +289,6 @@ pub fn export(host: &Host, cache: PathBuf, out: PathBuf, settings: Settings) -> 
     })
 }
 
-/// The project's cover in `format` as a JPEG at its full size, checked and drawn as the desktop exports it.
-pub fn export_cover(project: Project, format: ThumbnailFormat, out: PathBuf, cache: PathBuf) -> Result<Value> {
-    let export = nuzky_core::cover::CoverExport::prepare(project, format, out, false).map_err(anyhow::Error::msg)?;
-    jobs::spawn("cover-export", move |cancel, report| {
-        let (rendered, bytes) = export.run(&cache, cancel, &mut |p, phase| report(p, phase.unwrap_or_default()))?;
-        Ok(json!({ "path": export.out, "bytes": bytes, "width": rendered.width, "height": rendered.height }))
-    })
-}
-
 /// What the export's done screen offers besides the video: the project's cover, the one in the project's
 /// shape first, and whether a recap of the cut can be made, which needs a cut and no person outlines.
 pub fn export_extras(host: &Host) -> Result<Value> {

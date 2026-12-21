@@ -57,6 +57,9 @@ export const besidePerson = (format: ThumbnailFormat, project: Project) => forma
 const WIDE_FRAME: Transform = { ...DEFAULT_TRANSFORM, scale: 1.4, x: -1 / 6, y: 0.2 };
 const WIDE_TEXT = { x: 1 / 6, y: -0.1, maxWidth: 760 };
 
+/** Where across the cover its texts stand: in the middle, or beside the person. */
+export const textX = (format: ThumbnailFormat, project: Project) => (besidePerson(format, project) ? WIDE_TEXT.x : 0);
+
 /** The line around the person as it starts when turned on. */
 export const newOutline = (format: ThumbnailFormat) => ({ color: "#ffffff", width: format === "youtube_16x9" ? 10 : 14 });
 
@@ -67,6 +70,9 @@ export const lookOf = (b: ThumbnailBackground): CoverLook => (!b.picture ? "colo
 
 export const lookPatch = (look: CoverLook): Partial<ThumbnailBackground> =>
   look === "filmed" ? { picture: true, blur: 0, dim: 0 } : look === "blurred" ? { picture: true, blur: 1, dim: 0.2 } : { picture: false };
+
+/** Whether drawing the cover cuts the person out of its frame, as the engine's `Thumbnail::needs_mask`. */
+export const needsPerson = ({ outline, texts, background }: Thumbnail) => !!outline || texts.some((t) => t.behind) || lookOf(background) !== "filmed";
 
 /** A new cover from the frame at `timeUs`: the frame fills the thumbnail as it would on the canvas. */
 function newCover(format: ThumbnailFormat, project: Project, timeUs: number, canCutOut: boolean): Thumbnail {

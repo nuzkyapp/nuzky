@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use crate::args::{Area, Args};
 use crate::open::Open;
-use crate::{App, colour, emit, look, media, reels, work};
+use crate::{App, colour, cover, emit, look, media, reels, work};
 
 pub const AREA: Area = Area { free, app, project };
 
@@ -28,7 +28,8 @@ fn free(method: &str, args: &Args) -> Option<Result<Value>> {
         }
         "memoryPressure" => {
             work::forget_renderer();
-            look::forget_renderers();
+            look::forget_renderer();
+            cover::forget_renderer();
             colour::forget_tiles();
             Ok(Value::Null)
         }

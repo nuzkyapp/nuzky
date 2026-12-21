@@ -1,4 +1,4 @@
-//! What the editor's text, caption, sticker and cover tools show: presets, fonts, stickers and samples of text, all
+//! What the editor's text, caption and sticker tools show: presets, fonts, stickers and samples of text, all
 //! drawn by the engine's own renderers, so a tile looks as the export will.
 
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -6,9 +6,8 @@ use std::path::Path;
 use std::sync::Mutex;
 
 use anyhow::{Context, Result};
-use nuzky_core::cover::Covers;
 use nuzky_engine::edit::{caption_presets, text_presets};
-use nuzky_engine::model::{Project, TextStyle, Thumbnail};
+use nuzky_engine::model::{Project, TextStyle};
 use nuzky_engine::text::TextRenderer;
 use nuzky_mcp::stickers;
 use serde_json::{Value, json};
@@ -54,10 +53,9 @@ fn app(method: &str, args: &Args, app: &mut App) -> Option<Result<Value>> {
     })
 }
 
-fn project(method: &str, args: &Args, open: &Open, cache: &Path) -> Option<Result<Value>> {
+fn project(method: &str, args: &Args, open: &Open, _: &Path) -> Option<Result<Value>> {
     Some(match method {
         "addSticker" => add_sticker(args, open),
-        "cover" => cover_picture(args, open, cache),
         _ => return None,
     })
 }
@@ -71,22 +69,13 @@ fn add_sticker(args: &Args, open: &Open) -> Result<Value> {
     open.edit(cmds, None, args.epoch())
 }
 
-fn cover_picture(args: &Args, open: &Open, cache: &Path) -> Result<Value> {
-    cover(open.project()?, args.read("thumbnail")?, args.int("width")? as u32, cache)
-}
-
 /// Measures and draws text for the editor, made again when a font is added.
 pub static TEXT: Mutex<Option<TextRenderer>> = Mutex::new(None);
-static COVERS: Mutex<Option<Covers>> = Mutex::new(None);
 
-/// Gives back what drawing text samples and covers keeps in memory, unless it draws right now; the next use makes it
-/// again.
-pub fn forget_renderers() {
+/// Gives back what drawing text samples keeps in memory, unless it draws right now; the next use makes it again.
+pub fn forget_renderer() {
     if let Ok(mut text) = TEXT.try_lock() {
         *text = None;
-    }
-    if let Ok(mut covers) = COVERS.try_lock() {
-        *covers = None;
     }
 }
 
@@ -160,23 +149,4 @@ fn sticker_thumbs(keys: &[String], px: u32) -> Value {
 /// The edits that add the sticker `key` at `start_us`, with its picture as a new file of the project when it has none.
 fn sticker_edits(project: &Project, key: &str, start_us: i64) -> Result<Vec<nuzky_engine::edit::EditCmd>> {
     Ok(stickers::prepare(stickers::find(key)?, &project.assets, start_us.max(0), None, None)?.edits)
-}
-
-/// The cover `thumbnail` of `project` `width` pixels wide as the export draws it, as a PNG in the cache. It need not be
-/// in the project yet: the cover editor shows its draft before it saves it. When it cuts the person out and their
-/// mask is not made yet (`vision::cover_mask` makes it), it is drawn without, as on the desktop: text behind the
-/// person in front of them and no outline, and `maskMissing` says so.
-pub fn cover(project: Project, thumbnail: Thumbnail, width: u32, cache: &Path) -> Result<Value> {
-    let format = thumbnail.format;
-    let project = nuzky_core::cover::with_draft(project, format, thumbnail)?;
-    let mut covers = COVERS.lock().unwrap();
-    let (view, rgba) = covers.get_or_insert_with(Covers::default).view(&project, format, width, true, cache)?;
-    let dir = cache.join("covers");
-    std::fs::create_dir_all(&dir)?;
-    for old in std::fs::read_dir(&dir)?.flatten() {
-        std::fs::remove_file(old.path()).ok();
-    }
-    let path = dir.join(format!("{}.png", nuzky_engine::edit::new_id()));
-    write_png(&path, view.width, view.height, &rgba)?;
-    Ok(json!({ "path": path, "width": view.width, "height": view.height, "maskMissing": view.mask_missing }))
 }

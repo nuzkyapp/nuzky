@@ -58,7 +58,7 @@ const lengthOf = (asset: Asset) => (asset.kind === 'image' ? IMAGE_US : asset.du
 /** The asset entries a batch needs for media the project does not have yet. */
 export function newAssets(project: Project, assets: Asset[]) {
   const fresh = assets.filter((a) => !project.assets.some((p) => p.id === a.id));
-  return fresh.length > 0 ? [{ type: 'addAssets', assets: fresh }] : [];
+  return fresh.length > 0 ? [{ type: 'addAssets' as const, assets: fresh }] : [];
 }
 
 /**

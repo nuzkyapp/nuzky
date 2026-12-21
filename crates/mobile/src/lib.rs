@@ -15,6 +15,7 @@ mod ai;
 mod args;
 mod assistant;
 mod colour;
+mod cover;
 mod home;
 mod jobs;
 mod look;
@@ -51,6 +52,7 @@ const AREAS: &[Area] = &[
     text::AREA,
     assistant::AREA,
     account::AREA,
+    cover::AREA,
 ];
 
 pub(crate) struct App {
@@ -273,17 +275,11 @@ fn call(method: &str, args: &Value) -> Result<Value> {
                     let size = (int("width")? as u32, int("height")? as u32);
                     vision::reframe(open.host.clone(), size, given.read("clipIds")?)
                 }
-                "coverMask" => {
-                    open.check_epoch(given.epoch())?;
-                    let image = args["image"].as_str().map(str::to_owned);
-                    vision::cover_mask(open.project()?, int("timeUs")?, image, cache)
-                }
-                "coverPick" => {
-                    open.check_epoch(given.epoch())?;
-                    vision::cover_pick(open.project()?, given.read("format")?, cache)
-                }
                 "view" => open.preview(nuzky_preview::Msg::Resize(int("width")? as u32, int("height")? as u32)),
-                "play" => open.preview(nuzky_preview::Msg::Play),
+                "play" => {
+                    let rate = args["rate"].as_f64();
+                    open.preview(rate.map_or(nuzky_preview::Msg::Play, nuzky_preview::Msg::PlayAt))
+                }
                 "pause" => open.preview(nuzky_preview::Msg::Pause),
                 "seek" => open.preview(nuzky_preview::Msg::Seek(int("tUs")?)),
                 "export" => work::export(&open.host, cache, PathBuf::from(text("path")?), given.export_settings()?),
@@ -292,9 +288,6 @@ fn call(method: &str, args: &Value) -> Result<Value> {
                     args["resolution"].as_u64().map(|v| v as u32),
                     args["fps"].as_u64().map(|v| v as u32),
                 ),
-                "exportCover" => {
-                    work::export_cover(open.project()?, given.read("format")?, PathBuf::from(text("path")?), cache)
-                }
                 "exportExtras" => work::export_extras(&open.host),
                 "exportRecap" => work::export_recap(
                     open.host.clone(),

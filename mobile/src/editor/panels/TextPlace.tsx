@@ -40,8 +40,8 @@ export const useKeyedWhy = (clip: Clip) =>
   });
 
 /**
- * Where texts sit: the usual places with one tap, and each value exactly. `places` are those of the texts, the one shown
- * first; `home` is where Reset puts them. How big they are is Size, beside the font.
+ * Where texts sit: the usual places with one tap, in the middle unless a place has its own `x`, and each value exactly.
+ * `places` are those of the texts, the one shown first; `home` is where Reset puts them. How big they are is Size, beside the font.
  */
 export function PlaceRows({
   places,
@@ -50,7 +50,7 @@ export function PlaceRows({
   disabled,
   onMove,
   onChange,
-}: Change<Partial<Place>> & { places: Place[]; presets: { label: string; y: number }[]; home: Place; disabled?: boolean }) {
+}: Change<Partial<Place>> & { places: Place[]; presets: { label: string; x?: number; y: number }[]; home: Place; disabled?: boolean }) {
   const place = places[0] ?? home;
   const mixed = (key: keyof Place) => places.some((p) => Math.abs(p[key] - place[key]) > 1e-4);
   const near = (a: number, b: number) => Math.abs(a - b) < 0.01;
@@ -67,13 +67,13 @@ export function PlaceRows({
       <SideRow label="Place">
         {() => (
           <>
-            {presets.map(({ label, y }) => (
+            {presets.map(({ label, x = 0, y }) => (
               <Chip
                 key={label}
                 label={label}
-                on={!mixed('x') && !mixed('y') && near(place.x, 0) && near(place.y, y)}
+                on={!mixed('x') && !mixed('y') && near(place.x, x) && near(place.y, y)}
                 disabled={disabled}
-                onPress={() => onChange({ x: 0, y })}
+                onPress={() => onChange({ x, y })}
               />
             ))}
             {!disabled && <Action label="Reset" Icon={RotateCcw} onPress={() => onChange(home)} />}
