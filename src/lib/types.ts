@@ -1715,7 +1715,7 @@ export type ProjectTemplate = {
 };
 
 /**
- * A kept version of the open project, for the list of versions in the top bar.
+ * A kept version of the open project, for the editor's list of versions.
  */
 export type ProjectVersion = {
   /**

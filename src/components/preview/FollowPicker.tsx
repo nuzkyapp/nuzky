@@ -3,7 +3,7 @@ import { api } from "../../lib/api";
 import { followPointer } from "../../lib/drag";
 import { type Box, follow, stopPicking, useFollow } from "../../lib/follow";
 import { findClip, useEditor } from "../../lib/store";
-import { alongQuad } from "./LayerOverlay";
+import { alongQuad } from "../../lib/hit";
 import { CHIP, ChipButton, JobChip } from "./ReframeStatus";
 
 type Pt = [number, number];

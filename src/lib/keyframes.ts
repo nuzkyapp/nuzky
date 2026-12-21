@@ -76,6 +76,11 @@ export function clipOffset(clip: Clip, timeUs: number) {
   return Math.round(Math.max(0, Math.min(clip.durationUs, timeUs - clip.startUs)));
 }
 
+/** Transform the renderer uses at the playhead, keyframes included. */
+export function transformAtPlayhead(clip: Clip, timeUs: number): Transform {
+  return transformAt(clip, ownTransform(clip), clipOffset(clip, timeUs));
+}
+
 /** The keyframe at `offsetUs`: of two a cut apart, such as Reframe writes at a cut inside a clip, the one shown there. */
 export function keyframeIndexAt(clip: Clip, offsetUs: number, tol: number) {
   const shown = clip.keyframes.findLastIndex((k) => k.tUs <= offsetUs && offsetUs - k.tUs <= tol);

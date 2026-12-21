@@ -16,6 +16,12 @@ export function stepFrame(us: number, dir: 1 | -1, fps: number): number {
 /** The start of the last frame not past `endUs`, so the playhead stays on a frame at the video's end. */
 export const lastFrame = (endUs: number, fps: number) => stepFrame(endUs + 1, -1, fps);
 
+/** The seconds between two labels of a ruler `zoom` pixels per second, at least 72 px apart. */
+export function tickStep(zoom: number): number {
+  for (const s of [0.1, 0.2, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600]) if (s * zoom >= 72) return s;
+  return 1200;
+}
+
 /** 00:12.40 style timecode; hours appear only when needed. */
 export function formatTime(us: number, withFraction = true): string {
   const total = Math.max(0, us) / US;

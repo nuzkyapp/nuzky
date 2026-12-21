@@ -2,7 +2,7 @@ import { ADJUST_ROWS, FILTERS, sameAdjust } from "./presets";
 import { ownTransform } from "./keyframes";
 import { graphicName } from "./graphics";
 import { aShape } from "./shapes";
-import { isCaptionTrack, projectDuration } from "./store";
+import { isCaptionTrack, projectDuration } from "./project";
 import { formatDuration, formatTime } from "./time";
 import type { Clip, ClipContent, Project, Transform } from "./types";
 

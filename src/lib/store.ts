@@ -2,14 +2,18 @@ import { create } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import { api, errorText, plainError } from "./api";
 import { closeSource, sourceOpen, toggleSourcePlay } from "./source";
-import { clipOffset, keyframeTolerance, ownTransform, transformAt, upsertKeyframe } from "./keyframes";
+import { transformAtPlayhead } from "./keyframes";
 import { DEFAULT_TRANSITION_US, TRANSITIONS, canvasUnit, scaleStyle } from "./presets";
 import { LIMITS } from "./limits";
 import { US, lastFrame } from "./time";
-import type { Animation, Asset, Background, Clip, CopiedClip, Delivery, EditCmd, Filmstrip, JobEvent, Project, ProjectVersion, ShapeKind, Snapshot, ModelQuestion, TextStyle, TimeRange, Track, Transform, Transition, TransitionKind, ZoomsApplied } from "./types";
+import type { Animation, Asset, Background, Clip, CopiedClip, Delivery, EditCmd, Filmstrip, JobEvent, Project, ProjectVersion, ShapeKind, Snapshot, ModelQuestion, TextStyle, Track, Transform, Transition, TransitionKind, ZoomsApplied } from "./types";
 import type { CaptionLook } from "./speech";
 import { keysOf } from "./keys";
+import { allClips, attributeTargets, copiesOf, duplicateEdits, findClip, isCaptionTrack, isFreeze, lookNames, mainClips, MIN_ZOOM, onVideoTrack, perProject, projectDuration, rotateEdits, sideEdits, splitBlocker, splitEdits, splitTargets, transformEdit, type TransformPatch } from "./project";
 import { usePreview } from "./preview";
+
+export * from "./project";
+export { transformAtPlayhead };
 
 export interface Toast {
   id: number;
@@ -672,20 +676,6 @@ export const useAiLocked = () => useEditor((s) => s.aiRun !== null && s.lockShow
  */
 export const readoutTime = (s: { playing: boolean; timeUs: number }) => (s.playing ? Math.floor(s.timeUs / 100_000) * 100_000 : s.timeUs);
 
-/**
- * Caches a value derived from a project. Snapshots are never changed in place, so a new value means a new
- * project object. Selectors run on every playback frame (the store holds the playhead), so what they derive
- * from the whole project must not be rebuilt each time.
- */
-function perProject<T>(derive: (project: Project) => T): (project: Project) => T {
-  const cache = new WeakMap<Project, T>();
-  return (project) => {
-    if (!cache.has(project)) cache.set(project, derive(project));
-    return cache.get(project) as T;
-  };
-}
-
-export const allClips: (project: Project) => Clip[] = perProject((project) => project.tracks.flatMap((t) => t.clips));
 /** The pictures a graphic's scene shows in its image nodes, in both of its layouts. */
 export function sceneImages(scene: unknown): string[] {
   const found: string[] = [];
@@ -709,16 +699,6 @@ export const usedAssets: (project: Project) => Set<string> = perProject((project
 export const pictureAssets: (project: Project) => Set<string> = perProject((project) => new Set(project.assets.filter((a) => a.kind === "image").map((a) => a.id)));
 
 /**
- * Where the video ends: at the last picture or text, or at the last sound when there is no
- * picture. Music running past the picture is cut, like the engine's `Project::duration_us`.
- */
-export const projectDuration: (project: Project) => number = perProject((project) => {
-  const end = (audio: boolean) =>
-    project.tracks.filter((t) => (t.kind === "audio") === audio).reduce((m, t) => t.clips.reduce((n, c) => Math.max(n, c.startUs + c.durationUs), m), 0);
-  return end(false) || end(true);
-});
-
-/**
  * Where sound added at the playhead starts: at the playhead, or at the start of the video while the playhead stands
  * at its end, as after adding clips with +, where none of the sound would be exported.
  */
@@ -729,56 +709,9 @@ export function soundStartUs(): number {
   return pictureEnd > 0 && timeUs >= lastFrame(pictureEnd, snap.project.canvas.fps) ? 0 : timeUs;
 }
 
-/**
- * Every start and end of a clip on any track, captions included, and the start of the video, in order. Music
- * running past the video's end has no edge there, as the playhead cannot go past it.
- */
-export const clipEdges: (project: Project) => number[] = perProject((project) =>
-  [...new Set([0, ...allClips(project).flatMap((c) => [c.startUs, c.startUs + c.durationUs])])]
-    .filter((e) => e <= projectDuration(project))
-    .sort((a, b) => a - b),
-);
-
-/** The edge of a clip before (`dir` -1) or after (1) `timeUs`, else null. */
-export function edgeBeside(project: Project, timeUs: number, dir: 1 | -1): number | null {
-  const edges = clipEdges(project);
-  return (dir > 0 ? edges.find((e) => e > timeUs) : edges.findLast((e) => e < timeUs)) ?? null;
-}
-
-/** The end of the last clip of any kind, so the timeline also shows music past the video's end. */
-export const contentEnd: (project: Project) => number = perProject((project) => allClips(project).reduce((m, c) => Math.max(m, c.startUs + c.durationUs), 0));
-
-export function findClip(project: Project, id: string): { clip: Clip; track: Track } | null {
-  for (const track of project.tracks) {
-    const clip = track.clips.find((c) => c.id === id);
-    if (clip) return { clip, track };
-  }
-  return null;
-}
-
-/** Display order: overlays and text above the main track, audio below. */
-export function displayTracks(project: Project): Track[] {
-  const visual = project.tracks.filter((t) => t.kind !== "audio").reverse();
-  const audio = project.tracks.filter((t) => t.kind === "audio");
-  return [...visual, ...audio];
-}
-
-export const MAIN_TRACK = "main";
-
-/** The widest zoom, in pixels per second: a two-hour video still fits the timeline. */
-export const MIN_ZOOM = 0.1;
-
-export function isCaptionTrack(track: Track) {
-  return track.kind === "text" && track.name === "Captions";
-}
-
 /** Captions made from the transcript, not a translation of them (`Track.translation`). */
 export function isSpeechCaptionTrack(track: Track) {
   return isCaptionTrack(track) && !track.translation;
-}
-
-export function mainClips(project: Project): Clip[] {
-  return project.tracks.find((t) => t.id === MAIN_TRACK)?.clips ?? [];
 }
 
 /** Cuts between main-track clips; each belongs to the clip after it. */
@@ -874,11 +807,6 @@ export async function applyTransitionToAll(clipId: string) {
   if (snap) toast({ kind: "info", text: said, action: undoAction(snap) });
 }
 
-/** Transform the renderer uses at the playhead, keyframes included. */
-export function transformAtPlayhead(clip: Clip, timeUs: number): Transform {
-  return transformAt(clip, ownTransform(clip), clipOffset(clip, timeUs));
-}
-
 /** How many times larger than its font size the renderer draws a text at the playhead. */
 export function textScale(clip: Clip, timeUs: number): number {
   return transformAtPlayhead(clip, timeUs).scale;
@@ -912,22 +840,6 @@ export function editClips(ids: string[], build: (clip: Clip, track: Track, proje
   );
 }
 
-/**
- * Writes a transform the way CapCut does: a clip with keyframes gets a keyframe at the
- * playhead, a clip without keyframes changes its single transform. `patch` is merged into the
- * transform at the playhead as it is when the edit is sent, so quick edits never undo each other.
- */
-type TransformPatch = Partial<Transform> | ((current: Transform) => Partial<Transform>);
-
-/** The edit that changes the transform at `timeUs`: the clip's own, or once it has keyframes, the keyframe there. */
-export function transformEdit(clip: Clip, project: Project, timeUs: number, patch: TransformPatch): EditCmd {
-  const offset = clipOffset(clip, timeUs);
-  const current = transformAt(clip, ownTransform(clip), offset);
-  const transform = { ...current, ...(typeof patch === "function" ? patch(current) : patch) };
-  if (clip.keyframes.length === 0) return { type: "updateClip", clipId: clip.id, transform };
-  return { type: "setKeyframes", clipId: clip.id, keyframes: upsertKeyframe(clip, offset, transform, keyframeTolerance(project.canvas.fps)) };
-}
-
 export function setClipTransform(clipId: string, patch: TransformPatch, coalesce?: string) {
   const timeUs = useEditor.getState().timeUs;
   return editClip(clipId, (clip, _track, project) => transformEdit(clip, project, timeUs, patch), coalesce);
@@ -952,31 +864,6 @@ export async function deleteSelection() {
   }
 }
 
-/** The playhead is inside the clip with at least one frame left on each side. */
-export function canSplitClip(clip: Clip, timeUs: number, fps: number) {
-  const min = US / fps;
-  return timeUs > clip.startUs + min && timeUs < clip.startUs + clip.durationUs - min;
-}
-
-/**
- * Selected clips under the playhead, or the main-track clip under it when no selected clip is.
- * A selected clip that the playhead only touches at its edge keeps the action on itself, so it
- * does nothing rather than cutting the main track instead.
- */
-export function splitTargets(project: Project, selection: string[], timeUs: number): Clip[] {
-  const touched = allClips(project).filter((c) => selection.includes(c.id) && timeUs >= c.startUs && timeUs <= c.startUs + c.durationUs);
-  const under = (c: Clip) => canSplitClip(c, timeUs, project.canvas.fps);
-  return (touched.length > 0 ? touched : mainClips(project)).filter(under);
-}
-
-/** Why `S`, `Q` and `W` have no clip to act on, as what to do next; null when they have one. */
-export function splitBlocker(project: Project, selection: string[], timeUs: number): string | null {
-  if (splitTargets(project, selection, timeUs).length > 0) return null;
-  const candidates = [...allClips(project).filter((c) => selection.includes(c.id)), ...mainClips(project)];
-  const atEdge = candidates.some((c) => timeUs >= c.startUs && timeUs <= c.startUs + c.durationUs);
-  return atEdge ? "move the playhead at least a frame away from the clip's edge" : "move the playhead over a clip";
-}
-
 const sentence = (text: string) => text[0].toUpperCase() + text.slice(1);
 
 export async function splitAtPlayhead() {
@@ -991,16 +878,8 @@ export async function splitAtPlayhead() {
   const ids = splitTargets(snap.project, selection, at).map((c) => c.id);
   // One batch: one undo step, and every second half stays selected. An earlier queued edit may
   // have removed a target; it is skipped rather than replaced by another clip.
-  await edit((project) =>
-    ids.flatMap((id): EditCmd[] => {
-      const found = findClip(project, id);
-      return found && canSplitClip(found.clip, at, project.canvas.fps) ? [{ type: "splitClip", clipId: id, atUs: at }] : [];
-    }),
-  );
+  await edit((project) => splitEdits(project, ids, at));
 }
-
-/** A video clip at speed 0: the frame at its source in, held for the whole clip, silent. */
-export const isFreeze = (clip: Clip) => clip.content.type === "media" && clip.content.speed === 0;
 
 /** The video clip whose frame Freeze holds: the topmost selected clip under the playhead, else the main-track one. */
 function freezeTarget(project: Project, selection: string[], timeUs: number): Clip | null {
@@ -1043,15 +922,9 @@ export async function freezeAtPlayhead(clip?: Clip) {
 export async function duplicateSelection() {
   const { selection, edit } = useEditor.getState();
   if (selection.length === 0) return;
-  // One batch: one undo step, and the snapshot selects every copy. Main-track copies go first, as each pushes what
-  // follows it on the other tracks along, which must not take a copy made before it.
-  await edit((project) => {
-    const onMain = (id: string) => mainClips(project).some((c) => c.id === id);
-    return [...selection.filter(onMain), ...selection.filter((id) => !onMain(id))].map((id): EditCmd => ({ type: "duplicateClip", clipId: id }));
-  });
+  // One batch: one undo step, and the snapshot selects every copy.
+  await edit((project) => duplicateEdits(project, selection));
 }
-
-export const onVideoTrack = (project: Project, id: string) => findClip(project, id)?.track.kind === "video";
 
 /** Copies the selected clips of video tracks onto a new track right above their own, at the same time, as one undo step. */
 export async function duplicateAsLayer() {
@@ -1060,13 +933,6 @@ export async function duplicateAsLayer() {
     const clipIds = selection.filter((id) => onVideoTrack(project, id));
     return clipIds.length ? { type: "duplicateAsLayer", clipIds } : null;
   });
-}
-
-/** The clips in `ids` as copied, with their tracks, earliest first. */
-function copiesOf(project: Project, ids: string[]): CopiedClip[] {
-  return project.tracks
-    .flatMap((t) => t.clips.filter((c) => ids.includes(c.id)).map((clip) => ({ clip, trackId: t.id, trackKind: t.kind, keepInPlace: t.keepInPlace })))
-    .sort((a, b) => a.clip.startUs - b.clip.startUs);
 }
 
 const clipCount = (n: number) => (n === 1 ? "1 clip" : `${n} clips`);
@@ -1123,28 +989,11 @@ export async function pasteClips() {
   });
 }
 
-/** Which clips share a look: those on a kind of track, but a shape, an adjustment layer or a graphic only with its own kind, as the engine pastes. */
-const lookOf = (trackKind: Track["kind"], content: Clip["content"]) => (content.type === "shape" || content.type === "adjustment" || content.type === "graphic" ? content.type : trackKind);
-
-/** Each selected clip with the copied clip it takes its attributes from: the earliest copied clip of its kind. */
-export function attributeTargets(project: Project, selection: string[], clipboard: CopiedClip[] | null): { source: CopiedClip; clipIds: string[] }[] {
-  const groups = new Map<string, { source: CopiedClip; clipIds: string[] }>();
-  for (const id of selection) {
-    const found = findClip(project, id);
-    const kind = found && lookOf(found.track.kind, found.clip.content);
-    const source = clipboard?.find((c) => lookOf(c.trackKind, c.clip.content) === kind);
-    if (!kind || !source) continue;
-    groups.set(kind, { source, clipIds: [...(groups.get(kind)?.clipIds ?? []), id] });
-  }
-  return [...groups.values()];
-}
-
 /** Why the copied attributes cannot go on the selection, or null when they can. */
 export function pasteAttributesBlocker(project: Project, selection: string[], clipboard: CopiedClip[] | null): string | null {
   if (!clipboard) return nothingCopied();
   if (attributeTargets(project, selection, clipboard).length > 0) return null;
-  const names = { text: "a text clip", video: "a video or image clip", audio: "an audio clip", shape: "a shape", adjustment: "an adjustment layer", graphic: "a graphic" };
-  return `Select ${[...new Set(clipboard.map((c) => names[lookOf(c.trackKind, c.clip.content)]))].join(" or ")} to paste the copied attributes onto.`;
+  return `Select ${lookNames(clipboard)} to paste the copied attributes onto.`;
 }
 
 /** Gives the selected clips the attributes of the copied clip of their kind, as one undo step; a toast offers Undo. */
@@ -1198,27 +1047,9 @@ export async function deleteSide(side: "left" | "right") {
   const ids = splitTargets(snap.project, selection, t).map((c) => c.id);
   let cutAt: number | null = null;
   const done = await edit((project) => {
-    const trims: EditCmd[] = [];
-    const ranges: TimeRange[] = [];
-    for (const id of ids) {
-      const found = findClip(project, id);
-      if (!found || !canSplitClip(found.clip, t, project.canvas.fps)) continue;
-      const { clip, track } = found;
-      const end = clip.startUs + clip.durationUs;
-      const c = clip.content;
-      if (track.id === MAIN_TRACK) {
-        ranges.push(side === "left" ? { startUs: clip.startUs, endUs: t } : { startUs: t, endUs: end });
-        if (side === "left") cutAt = Math.min(cutAt ?? clip.startUs, clip.startUs);
-      } else if (side === "right") {
-        trims.push({ type: "trimClip", clipId: id, startUs: clip.startUs, durationUs: t - clip.startUs, sourceInUs: null });
-      } else {
-        const sourceInUs = c.type === "media" ? c.sourceInUs + Math.round((t - clip.startUs) * c.speed) : null;
-        trims.push({ type: "trimClip", clipId: id, startUs: t, durationUs: end - t, sourceInUs });
-      }
-    }
-    // Trims first, at today's positions; the ripple then moves everything after the cut.
-    const keepTrackIds = project.unlinked ? project.tracks.filter((tr) => tr.id !== MAIN_TRACK).map((tr) => tr.id) : null;
-    return ranges.length > 0 ? [...trims, { type: "rippleDeleteRanges", ranges, keepTrackIds }] : trims;
+    const sides = sideEdits(project, ids, side, t);
+    cutAt = sides.cutAtUs;
+    return sides.cmds;
   });
   // What was right of the playhead now starts where the deleted part began.
   if (done && cutAt !== null) seek(cutAt);
@@ -1229,18 +1060,6 @@ export function selectTrack(clipId: string) {
   const { snap, select } = useEditor.getState();
   const found = snap && findClip(snap.project, clipId);
   if (found) select(found.track.clips.map((c) => c.id));
-}
-
-/** Why a clip's sound cannot be detached, or null when it can. */
-export function detachBlocker(project: Project, clip: Clip): string | null {
-  const c = clip.content;
-  if (c.type !== "media") return "Text clips have no sound";
-  const asset = project.assets.find((a) => a.id === c.assetId);
-  if (!asset || asset.kind !== "video" || findClip(project, clip.id)?.track.kind === "audio") return "Only video clips have sound to detach";
-  if (isFreeze(clip)) return "A freeze frame has no sound";
-  if (!asset.hasAudio) return "This video has no sound";
-  if (c.volume <= 0) return "Sound is already detached or muted";
-  return null;
 }
 
 /** Moves the sound of each clip to an audio track, as one undo step. */
@@ -1265,23 +1084,8 @@ export function addAdjustmentLayer() {
 
 /** Turns the selected pictures and texts a quarter turn clockwise, keyframes by the same angle, as one undo step. */
 export function rotateSelection() {
-  return editClips(useEditor.getState().selection, (clip, track): EditCmd[] | null => {
-    if (track.kind === "audio" || clip.content.type === "adjustment") return null;
-    const { transform } = clip.content;
-    // Past 180° the clip's own angle goes the short way round; keyframes move by the same amount so their sweep stays.
-    const turn = transform.rotation + 90 > 180 ? -270 : 90;
-    const cmds: EditCmd[] = [{ type: "updateClip", clipId: clip.id, transform: { ...transform, rotation: transform.rotation + turn } }];
-    if (clip.keyframes.length > 0)
-      cmds.push({ type: "setKeyframes", clipId: clip.id, keyframes: clip.keyframes.map((k) => ({ ...k, transform: { ...k.transform, rotation: k.transform.rotation + turn } })) });
-    return cmds;
-  });
+  return editClips(useEditor.getState().selection, rotateEdits);
 }
-
-/** Sound fades move in steps of 0.1 s, in the inspector and on the timeline alike. */
-export const FADE_STEP_US = US / 10;
-
-/** The longest sound fade at each end of a clip: half its length, at most 10 s, on a whole step. */
-export const maxFadeUs = (durationUs: number) => Math.min(10 * US, Math.floor(durationUs / 2 / FADE_STEP_US) * FADE_STEP_US);
 
 export type VoiceChange = { cleanVoice?: boolean; dereverb?: number; normalize?: boolean; leveler?: number };
 

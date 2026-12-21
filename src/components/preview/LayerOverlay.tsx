@@ -3,13 +3,13 @@ import { api } from "../../lib/api";
 import { followPointer } from "../../lib/drag";
 import { NO_CROP } from "../../lib/presets";
 import { LIMITS } from "../../lib/limits";
+import { alongQuad, maskHalf, onLayer, shapeHit, type Pt, type ShapeHit } from "../../lib/hit";
 import { isLine } from "../../lib/shapes";
 import { editClip, findClip, isCaptionTrack, placeCaptions, setClipTransform, transformAtPlayhead, transformEdit, useAiLocked, useEditor } from "../../lib/store";
-import type { Crop, LayerBounds, Mask, Project, ShapeKind, Transform } from "../../lib/types";
+import type { Crop, LayerBounds, Mask, Project, Transform } from "../../lib/types";
 import { withEdge } from "../inspector/ShapeSection";
 import { useStyleUi } from "../inspector/TextSection";
 
-type Pt = [number, number];
 type Edge = keyof Crop;
 type Mode = "move" | "scale" | "rotate" | Edge;
 
@@ -28,21 +28,6 @@ const SNAP_SCREEN_PX = 6;
 /** A line or an arrow thinner than this on screen still catches a click this wide. */
 const MIN_HIT = 20;
 
-/** Convex quad test: the point is on the same side of every edge. */
-function inQuad(p: Pt, q: Pt[]) {
-  let sign = 0;
-  for (let i = 0; i < q.length; i++) {
-    const [ax, ay] = q[i];
-    const [bx, by] = q[(i + 1) % q.length];
-    const cross = (bx - ax) * (p[1] - ay) - (by - ay) * (p[0] - ax);
-    if (cross !== 0) {
-      if (sign !== 0 && Math.sign(cross) !== sign) return false;
-      sign = Math.sign(cross);
-    }
-  }
-  return true;
-}
-
 const centreOf = (q: Pt[]): Pt => [(q[0][0] + q[2][0]) / 2, (q[0][1] + q[2][1]) / 2];
 const angleOf = (c: Pt, p: Pt) => (Math.atan2(p[1] - c[1], p[0] - c[0]) * 180) / Math.PI;
 
@@ -52,55 +37,10 @@ function cropQuad(q: Pt[], c: Crop): Pt[] {
   return [at(c.left, c.top), at(1 - c.right, c.top), at(1 - c.right, 1 - c.bottom), at(c.left, 1 - c.bottom)];
 }
 
-/** Where `p` lies along the top and left edges of a quad, 0 at the top-left corner and 1 at the far ends. */
-export function alongQuad(q: Pt[], p: Pt): Pt {
-  const along = (end: Pt) => {
-    const [ex, ey] = [end[0] - q[0][0], end[1] - q[0][1]];
-    return ((p[0] - q[0][0]) * ex + (p[1] - q[0][1]) * ey) / Math.max(1e-6, ex * ex + ey * ey);
-  };
-  return [along(q[1]), along(q[3])];
-}
-
 /** The corner radius of a video or image, as a share of half its shorter visible side. */
 function shapeRadius(project: Project, clipId: string) {
   const content = findClip(project, clipId)?.clip.content;
   return content?.type === "media" ? (content.shape?.radius ?? 0) : 0;
-}
-
-/** An ellipse fills its whole box: as a mask of the box, so a click outside its curve reaches the layer below. */
-const ELLIPSE: Mask = { kind: "circle", x: 0, y: 0, width: 1, height: 1, rotation: 0, feather: 0 };
-
-/** Whether a click at `p` lands on a shape drawn over its whole box `frame`: inside an ellipse's curve or a rounded
- * rectangle's corners, which a crop does not change. */
-function inShape(p: Pt, frame: Pt[], shape: ShapeHit | null | undefined) {
-  if (shape?.kind === "ellipse") return inMask(p, frame, ELLIPSE);
-  if (shape?.kind === "roundedRectangle") return inRounded(p, frame, shape.radius);
-  return true;
-}
-
-/** The quad made at least `min` across each way about its centre, so a thin line can be clicked. */
-function widened(q: Pt[], min: number): Pt[] {
-  const grow = (a: Pt, b: Pt): Pt => {
-    const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
-    if (len >= min) return [0, 0];
-    // A box with no length at all has no direction to grow in.
-    const k = len > 1e-6 ? (min - len) / 2 / len : 0;
-    return [(b[0] - a[0]) * k, (b[1] - a[1]) * k];
-  };
-  const [w, h] = [grow(q[0], q[1]), grow(q[0], q[3])];
-  const sx = [-1, 1, 1, -1];
-  const sy = [-1, -1, 1, 1];
-  return q.map(([x, y], i): Pt => [x + sx[i] * w[0] + sy[i] * h[0], y + sx[i] * w[1] + sy[i] * h[1]]);
-}
-
-/** Whether `p` is inside a quad with rounded corners, so a click beside a circle reaches the layer below. */
-function inRounded(p: Pt, q: Pt[], radius: number) {
-  if (radius <= 0) return true;
-  const [u, v] = alongQuad(q, p);
-  const [w, h] = [Math.hypot(q[1][0] - q[0][0], q[1][1] - q[0][1]), Math.hypot(q[3][0] - q[0][0], q[3][1] - q[0][1])];
-  const r = (radius * Math.min(w, h)) / 2;
-  const [x, y] = [Math.max(0, Math.abs(u - 0.5) * w - w / 2 + r), Math.max(0, Math.abs(v - 0.5) * h - h / 2 + r)];
-  return Math.hypot(x, y) <= r;
 }
 
 /** Where a point given in the mask's own axes, in canvas pixels from its centre, lies over a layer whose whole picture is `frame`. */
@@ -109,11 +49,6 @@ function maskPoint(frame: Pt[], m: Mask, [sx, sy]: Pt): Pt {
   const r = (m.rotation * Math.PI) / 180;
   const [u, v] = [0.5 + m.x + (sx * Math.cos(r) - sy * Math.sin(r)) / Math.max(w, 1e-6), 0.5 + m.y + (sx * Math.sin(r) + sy * Math.cos(r)) / Math.max(h, 1e-6)];
   return [frame[0][0] + u * (frame[1][0] - frame[0][0]) + v * (frame[3][0] - frame[0][0]), frame[0][1] + u * (frame[1][1] - frame[0][1]) + v * (frame[3][1] - frame[0][1])];
-}
-
-/** The mask's half width and height in canvas pixels over `frame`. */
-function maskHalf(frame: Pt[], m: Mask): Pt {
-  return [(m.width * Math.hypot(frame[1][0] - frame[0][0], frame[1][1] - frame[0][1])) / 2, (m.height * Math.hypot(frame[3][0] - frame[0][0], frame[3][1] - frame[0][1])) / 2];
 }
 
 /** The mask's edge over `frame`: a closed outline, or for a linear mask a line reaching past the layer. */
@@ -125,19 +60,6 @@ function maskOutline(frame: Pt[], m: Mask): Pt[] {
   }
   if (m.kind === "rectangle") return [[-hw, -hh], [hw, -hh], [hw, hh], [-hw, hh]].map((p) => maskPoint(frame, m, p as Pt));
   return Array.from({ length: 64 }, (_, i) => maskPoint(frame, m, [hw * Math.cos((i * Math.PI) / 32), hh * Math.sin((i * Math.PI) / 32)]));
-}
-
-/** Whether the mask shows the layer at `p`, so a click where it hides the picture reaches the layer below. */
-function inMask(p: Pt, frame: Pt[], m: Mask | null | undefined) {
-  if (!m) return true;
-  const [u, v] = alongQuad(frame, p);
-  const [w, h] = [Math.hypot(frame[1][0] - frame[0][0], frame[1][1] - frame[0][1]), Math.hypot(frame[3][0] - frame[0][0], frame[3][1] - frame[0][1])];
-  const [dx, dy] = [(u - 0.5 - m.x) * w, (v - 0.5 - m.y) * h];
-  const r = (m.rotation * Math.PI) / 180;
-  const [x, y] = [dx * Math.cos(r) + dy * Math.sin(r), dy * Math.cos(r) - dx * Math.sin(r)];
-  const [hw, hh] = maskHalf(frame, m);
-  const inside = m.kind === "linear" ? y <= 0 : m.kind === "rectangle" ? Math.abs(x) <= hw && Math.abs(y) <= hh : (x / Math.max(hw, 1e-6)) ** 2 + (y / Math.max(hh, 1e-6)) ** 2 <= 1;
-  return inside !== !!m.invert;
 }
 
 function rotateAbout(p: Pt, c: Pt, deg: number): Pt {
@@ -206,12 +128,6 @@ interface Gesture {
   frame: Pt[];
   start: Pt;
   key: string;
-}
-
-/** A shape's kind and a rounded rectangle's corner radius, for clicks. */
-interface ShapeHit {
-  kind: ShapeKind;
-  radius: number;
 }
 
 /** A shape's width and height in canvas pixels before its scale. */
@@ -331,10 +247,7 @@ export function LayerOverlay({ width, height, bleed }: { width: number; height: 
       );
     },
     radius: (id) => shapeRadius(project(), id),
-    shapeHit: (id) => {
-      const c = findClip(project(), id)?.clip.content;
-      return c?.type === "shape" ? { kind: c.kind, radius: c.style.radius ?? 0 } : null;
-    },
+    shapeHit: (id) => shapeHit(findClip(project(), id)?.clip),
     locked: () => !!useEditor.getState().aiRun,
     hidden: playing,
   };
@@ -536,14 +449,8 @@ export function LayerBox({ width, height, bleed, source }: { width: number; heig
     const hit = [...list]
       .reverse()
       .find((b) => {
-        const shape = at.shapeHit?.(b.clipId);
-        const box = shape && isLine(shape.kind) ? widened(b.corners as Pt[], MIN_HIT / k) : (b.corners as Pt[]);
-        return (
-          inQuad(p, box) &&
-          inRounded(p, b.corners as Pt[], at.radius(b.clipId)) &&
-          inMask(p, b.frame as Pt[], at.transform(b.clipId)?.mask) &&
-          inShape(p, b.frame as Pt[], shape)
-        );
+        const id = b.clipId;
+        return onLayer(p, b, { radius: at.radius(id), mask: at.transform(id)?.mask, shape: at.shapeHit?.(id) }, MIN_HIT / k);
       });
     if (!hit) {
       at.select(null);
