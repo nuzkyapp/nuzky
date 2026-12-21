@@ -2,7 +2,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { currentChapter } from '../../../src/lib/transcript';
 import { seek, useEngine } from '../engine';
-import { color, font } from '../theme';
+import { FIXED_TEXT, color, font } from '../theme';
 import { useChapterList } from '../transcript';
 import { openTranscript } from './state';
 
@@ -40,7 +40,7 @@ export function ChapterBand({ x, durationUs }: { x: (us: number) => number; dura
             onPress={() => seek(chapter.startUs)}
             onLongPress={open}
             style={[styles.segment, i === current && styles.current, { left, width: x(listed[i + 1]?.startUs ?? durationUs) - left - 2 }]}>
-            <Text numberOfLines={1} style={[styles.label, i === current && styles.labelNow]}>
+            <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={[styles.label, i === current && styles.labelNow]}>
               {chapter.title}
             </Text>
           </Pressable>
@@ -56,7 +56,9 @@ export function ChapterBand({ x, durationUs }: { x: (us: number) => number; dura
             hitSlop={14}
             onPress={open}
             style={[styles.mark, { left: x(chapter.startUs) - 8 }]}>
-            <Text style={styles.markLabel}>!</Text>
+            <Text maxFontSizeMultiplier={FIXED_TEXT} style={styles.markLabel}>
+              !
+            </Text>
           </Pressable>
         ))}
     </View>

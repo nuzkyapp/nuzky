@@ -24,7 +24,7 @@ import { edit, message, seek, useEngine } from '../../engine';
 import { Glass } from '../../Glass';
 import { say } from '../../Messages';
 import { useSettings } from '../../settings';
-import { color, font, liquidGlass } from '../../theme';
+import { LARGE_TEXT, color, font, liquidGlass } from '../../theme';
 import { readTranscript, removePauses } from '../../transcript';
 import type { Clip, Project } from '../../types';
 import { NOTHING_COPIED, deleteSides, pasteClips } from '../clipActions';
@@ -217,8 +217,12 @@ export function EditTool({ project }: { project: Project }) {
             <TextCursorInput size={18} color={color.accent} />
           </View>
           <View style={styles.entryText}>
-            <Text style={styles.entryTitle}>Transcript</Text>
-            <Text style={styles.entryDetail}>Cut by deleting words</Text>
+            <Text maxFontSizeMultiplier={LARGE_TEXT} style={styles.entryTitle}>
+              Transcript
+            </Text>
+            <Text maxFontSizeMultiplier={LARGE_TEXT} style={styles.entryDetail}>
+              Cut by deleting words
+            </Text>
           </View>
         </Pressable>
         <Pressable accessibilityRole="button" onPress={() => openPanel('format')} style={[styles.entry, { width: half }]}>
@@ -226,8 +230,12 @@ export function EditTool({ project }: { project: Project }) {
             <Proportions size={18} color={color.accent} />
           </View>
           <View style={styles.entryText}>
-            <Text style={styles.entryTitle}>Format</Text>
-            <Text style={styles.entryDetail}>{formatName(project)}</Text>
+            <Text maxFontSizeMultiplier={LARGE_TEXT} style={styles.entryTitle}>
+              Format
+            </Text>
+            <Text maxFontSizeMultiplier={LARGE_TEXT} style={styles.entryDetail}>
+              {formatName(project)}
+            </Text>
           </View>
         </Pressable>
       </View>
@@ -253,7 +261,7 @@ export function EditTool({ project }: { project: Project }) {
             <View style={[styles.actionIcon, on && styles.actionOn]}>
               {busy === id ? <ActivityIndicator color={color.fg} /> : <Icon size={20} color={on ? color.accent : color.fg} />}
             </View>
-            <Text numberOfLines={1} style={styles.actionLabel}>
+            <Text numberOfLines={2} maxFontSizeMultiplier={LARGE_TEXT} style={styles.actionLabel}>
               {label}
             </Text>
           </Pressable>
@@ -338,7 +346,7 @@ const styles = StyleSheet.create({
   action: { alignItems: 'center', gap: 6 },
   actionIcon: { width: 48, height: 48, borderRadius: 24, backgroundColor: color.raised, alignItems: 'center', justifyContent: 'center' },
   actionOn: { backgroundColor: '#2997ff26' },
-  actionLabel: { color: color.fg, fontFamily: font.medium, fontSize: 11 },
+  actionLabel: { color: color.fg, fontFamily: font.medium, fontSize: 11, textAlign: 'center' },
   off: { opacity: 0.35 },
   floating: { position: 'absolute', left: 12, right: 12 },
   solid: { backgroundColor: color.panel, borderTopColor: color.hairline, borderTopWidth: 1 },

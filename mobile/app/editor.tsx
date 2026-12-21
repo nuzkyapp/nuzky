@@ -956,7 +956,7 @@ const styles = StyleSheet.create({
   floatingPanel: { position: 'absolute', left: 12, right: 12, gap: 8 },
   solidDock: { backgroundColor: color.panel, borderTopWidth: 1, borderTopColor: color.hairline },
   dockItems: { height: 62, paddingHorizontal: 6, alignItems: 'center' },
-  tool: { width: 56, height: 50, alignItems: 'center', justifyContent: 'center', gap: 4 },
+  tool: { minWidth: 56, paddingHorizontal: 2, height: 50, alignItems: 'center', justifyContent: 'center', gap: 4 },
   toolLabel: { color: color.fg, fontFamily: font.medium, fontSize: 11 },
   locked: { opacity: 0.35 },
   underDock: { position: 'absolute', left: 0, right: 0, bottom: 0, backgroundColor: color.well },

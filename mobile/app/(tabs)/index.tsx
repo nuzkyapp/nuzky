@@ -26,7 +26,7 @@ import {
 import { setSettings, useSettings } from '../../src/settings';
 import { startTour } from '../../src/tour';
 import type { Collection, HomeProject, Project } from '../../src/types';
-import { color, font, time } from '../../src/theme';
+import { FIXED_TEXT, LARGE_TEXT, color, font, time } from '../../src/theme';
 import { Button, GlassButton, ScreenTitle } from '../../src/ui';
 import { useBack } from '../../src/useBack';
 
@@ -52,6 +52,8 @@ export const aspect = ({ width, height }: { width: number; height: number }) => 
 
 const EDGE = 20;
 const COLUMNS = 3;
+/** From this text size on the cards stand two in a row, so their names fit. */
+const TWO_COLUMNS_FROM = 1.5;
 const GAP = 10;
 const RESUME_HEIGHT = 232;
 const TAB_BAR = 62;
@@ -176,7 +178,8 @@ export default function Home() {
   const last = (working && projects?.find((p) => sameProject(p.path, openPath))) || projects?.find((p) => !damaged(p));
   const resumeBox = useMemo(() => ({ width: window.width - 2 * EDGE, height: RESUME_HEIGHT }), [window.width]);
   const resume = usePicture(whole ? last : undefined, resumeBox);
-  const tile = Math.floor((window.width - 2 * EDGE - (COLUMNS - 1) * GAP) / COLUMNS);
+  const columns = window.fontScale >= TWO_COLUMNS_FROM ? 2 : COLUMNS;
+  const tile = Math.floor((window.width - 2 * EDGE - (columns - 1) * GAP) / columns);
   const tabTop = Math.max(insets.bottom, 16) + TAB_BAR;
   const shown = useMemo(() => {
     const some = (projects ?? []).filter((p) => (collection === null ? !whole || p !== last : p.collection === collection));
@@ -250,13 +253,13 @@ export default function Home() {
               <View pointerEvents="none" style={styles.scrim} />
               <View style={styles.resumeInfo}>
                 <View style={styles.resumeText}>
-                  <Text numberOfLines={1} style={styles.resumeTitle}>
+                  <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={styles.resumeTitle}>
                     {last.name}
                   </Text>
                   {working ? (
                     <WorkLine />
                   ) : (
-                    <Text numberOfLines={1} style={styles.resumeMeta}>
+                    <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={styles.resumeMeta}>
                       {time(last.durationUs)}
                       {'  ·  '}
                       {aspect(last)}
@@ -268,7 +271,9 @@ export default function Home() {
                 <Glass radius={20} tint="#26262a80" shadow={false}>
                   <Pressable accessible={false} onPress={() => press(last)} style={styles.continue}>
                     <Play size={15} color="#fff" />
-                    <Text style={styles.continueLabel}>Continue</Text>
+                    <Text maxFontSizeMultiplier={FIXED_TEXT} style={styles.continueLabel}>
+                      Continue
+                    </Text>
                   </Pressable>
                 </Glass>
               </View>
@@ -362,7 +367,7 @@ function Collections({ collections, current }: { collections: Collection[]; curr
             onPress={() => useLibrary.setState({ collection: id, selection: null })}
             onLongPress={menu}
             style={[styles.chip, on && styles.chipOn]}>
-            <Text numberOfLines={1} style={[styles.chipLabel, on && styles.chipLabelOn]}>
+            <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={[styles.chipLabel, on && styles.chipLabelOn]}>
               {name}
             </Text>
           </Pressable>
@@ -428,7 +433,9 @@ function Lost({ label, over }: { label: string; over: boolean }) {
   return (
     <View style={[styles.missing, over && styles.missingOver]}>
       <FileX size={22} color={over ? color.fg : color.muted} />
-      <Text style={[styles.missingText, over && styles.missingTextOver]}>{label}</Text>
+      <Text maxFontSizeMultiplier={FIXED_TEXT} style={[styles.missingText, over && styles.missingTextOver]}>
+        {label}
+      </Text>
     </View>
   );
 }
@@ -462,7 +469,9 @@ function Card({
         {(project.missing || broken) && <Lost label={broken ? 'Damaged file' : 'Media missing'} over={!!project.poster} />}
         {project.durationUs > 0 && (
           <View style={styles.duration}>
-            <Text style={styles.durationLabel}>{time(project.durationUs)}</Text>
+            <Text maxFontSizeMultiplier={FIXED_TEXT} style={styles.durationLabel}>
+              {time(project.durationUs)}
+            </Text>
           </View>
         )}
         {selected && <View pointerEvents="none" style={styles.picked} />}
@@ -471,10 +480,10 @@ function Card({
         )}
       </View>
       <View style={styles.caption}>
-        <Text numberOfLines={1} style={styles.name}>
+        <Text numberOfLines={1} maxFontSizeMultiplier={LARGE_TEXT} style={styles.name}>
           {project.name}
         </Text>
-        <Text numberOfLines={1} style={styles.date}>
+        <Text numberOfLines={1} maxFontSizeMultiplier={LARGE_TEXT} style={styles.date}>
           {when(project.modifiedMs)}
         </Text>
       </View>
@@ -487,7 +496,7 @@ const tabular = { fontVariant: ['tabular-nums' as const] };
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: color.bg },
   content: { paddingTop: 4, paddingHorizontal: EDGE, gap: 16 },
-  titleRow: { minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  titleRow: { minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 },
   chipRow: { flexGrow: 0, marginHorizontal: -EDGE },
   chips: { gap: 8, paddingHorizontal: EDGE },
   chip: { height: 36, maxWidth: 200, borderRadius: 18, paddingHorizontal: 14, justifyContent: 'center', backgroundColor: '#ffffff14' },
@@ -526,7 +535,8 @@ const styles = StyleSheet.create({
   missingText: { color: color.muted, fontFamily: font.medium, fontSize: 13 },
   missingTextOver: { color: color.fg },
   reels: {
-    height: 60,
+    minHeight: 60,
+    paddingVertical: 10,
     borderRadius: 18,
     backgroundColor: color.panel,
     flexDirection: 'row',
@@ -537,7 +547,14 @@ const styles = StyleSheet.create({
   },
   reelsIcon: { width: 36, height: 36, borderRadius: 10, backgroundColor: color.raised, alignItems: 'center', justifyContent: 'center' },
   reelsLabel: { flex: 1, color: color.fg, fontFamily: font.semibold, fontSize: 15 },
-  recentHeader: { paddingTop: 4, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  recentHeader: {
+    paddingTop: 4,
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    columnGap: 12,
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
   recent: { color: color.fg, fontFamily: font.bold, fontSize: 20, letterSpacing: -0.3 },
   count: { color: color.muted, fontFamily: font.medium, fontSize: 13, ...tabular },
   section: { gap: 16 },

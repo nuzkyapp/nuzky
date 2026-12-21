@@ -4,12 +4,16 @@ import { Pressable, StyleSheet, Text, View, type StyleProp, type TextStyle, type
 
 import { useEngine } from './engine';
 import { Glass } from './Glass';
-import { FIXED_TEXT, color, font } from './theme';
+import { FIXED_TEXT, LARGE_TEXT, color, font } from './theme';
 
 const tellWhy = (reason: string) => useEngine.setState({ error: reason });
 
 export function ScreenTitle({ children, large }: { children: string; large?: boolean }) {
-  return <Text style={[styles.screenTitle, large && styles.screenTitleLarge]}>{children}</Text>;
+  return (
+    <Text maxFontSizeMultiplier={LARGE_TEXT} style={[styles.screenTitle, large && styles.screenTitleLarge]}>
+      {children}
+    </Text>
+  );
 }
 
 export function BackLink({ label, onPress }: { label: string; onPress: () => void }) {
@@ -331,7 +335,7 @@ export const megabytes = (bytes: number) =>
   bytes >= 1024 ** 3 ? `${(bytes / 1024 ** 3).toFixed(1)}\u00a0GB` : `${Math.round(bytes / 1024 ** 2)}\u00a0MB`;
 
 const styles = StyleSheet.create({
-  screenTitle: { color: color.fg, fontFamily: font.bold, fontSize: 28, letterSpacing: -0.4 },
+  screenTitle: { flexShrink: 1, color: color.fg, fontFamily: font.bold, fontSize: 28, letterSpacing: -0.4 },
   screenTitleLarge: { fontSize: 34, letterSpacing: -0.8 },
   back: { flexDirection: 'row', alignItems: 'center', gap: 2, alignSelf: 'flex-start', marginLeft: -6 },
   backLabel: { color: color.accent, fontFamily: font.regular, fontSize: 17 },

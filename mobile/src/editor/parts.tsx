@@ -78,7 +78,10 @@ export function PanelHead({
       <Text maxFontSizeMultiplier={FIXED_TEXT} accessibilityRole="header" style={styles.title}>
         {title}
       </Text>
-      <Text numberOfLines={1} style={[styles.detail, mono && styles.detailMono, !done && !right && styles.detailEnd]}>
+      <Text
+        numberOfLines={1}
+        maxFontSizeMultiplier={FIXED_TEXT}
+        style={[styles.detail, mono && styles.detailMono, !done && !right && styles.detailEnd]}>
         {detail}
       </Text>
       {right}
@@ -326,8 +329,14 @@ export function Action({
       onPress={() => (why ? useEngine.setState({ error: why }) : onPress())}
       style={[styles.action, main && styles.actionMain, !!why && styles.off]}>
       {!trailing && icon}
-      <Text style={styles.actionLabel}>{label}</Text>
-      {!!detail && <Text style={styles.actionDetail}>{detail}</Text>}
+      <Text maxFontSizeMultiplier={FIXED_TEXT} style={styles.actionLabel}>
+        {label}
+      </Text>
+      {!!detail && (
+        <Text maxFontSizeMultiplier={FIXED_TEXT} style={styles.actionDetail}>
+          {detail}
+        </Text>
+      )}
       {trailing && icon}
     </Pressable>
   );
