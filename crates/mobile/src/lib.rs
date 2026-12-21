@@ -3,15 +3,17 @@
 //! frames, playback, job progress and project changes, and `nz_free` frees an answer.
 
 use std::ffi::{CStr, CString, c_char};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Mutex;
 
 use anyhow::{Context, Result, anyhow};
+use args::{Area, Args};
 use nuzky_core::transcript::Target;
 use nuzky_engine::export::Quality;
 use serde_json::{Value, json};
 
 mod ai;
+mod args;
 mod jobs;
 mod look;
 mod media;
@@ -26,7 +28,10 @@ pub type Listener = extern "C" fn(kind: *const c_char, json: *const c_char, data
 static LISTENER: Mutex<Option<Listener>> = Mutex::new(None);
 static APP: Mutex<Option<App>> = Mutex::new(None);
 
-struct App {
+/// The parts of the app that answer calls of their own.
+const AREAS: &[Area] = &[look::AREA];
+
+pub(crate) struct App {
     cache: PathBuf,
     open: Option<open::Open>,
     library: std::sync::Arc<nuzky_core::library::Library>,
@@ -113,8 +118,9 @@ fn said(explain: fn(anyhow::Error) -> String) -> impl Fn(anyhow::Error) -> anyho
 }
 
 fn call(method: &str, args: &Value) -> Result<Value> {
-    let text = |name: &str| args[name].as_str().map(str::to_owned).with_context(|| format!("{name} is missing"));
-    let int = |name: &str| args[name].as_i64().with_context(|| format!("{name} is missing"));
+    let given = Args(args);
+    let text = |name: &str| given.text(name);
+    let int = |name: &str| given.int(name);
     let level = || u8::try_from(int("level")?).context("level is 1 to 5");
     if method == "setup" {
         return setup(PathBuf::from(text("dataDir")?), PathBuf::from(text("cacheDir")?));
@@ -122,18 +128,18 @@ fn call(method: &str, args: &Value) -> Result<Value> {
     match method {
         "cancel" => return jobs::cancel(&text("id")?),
         "background" => {
-            let on = args["on"].as_bool().unwrap_or(false);
+            let on = given.flag("on");
             log::info!("background {on}");
             nuzky_analysis::hold_recognition(on);
             return Ok(Value::Null);
         }
-        "chatgptStatus" => return ai::status(args["renew"].as_bool().unwrap_or(false)),
-        "chatgptSignIn" => return ai::sign_in(args["anotherAccount"].as_bool().unwrap_or(false)),
+        "chatgptStatus" => return ai::status(given.flag("renew")),
+        "chatgptSignIn" => return ai::sign_in(given.flag("anotherAccount")),
         "chatgptSignOut" => return ai::sign_out(),
         "claudeStatus" => return ai::claude_status(),
         "claudeSetKey" => return ai::claude_set_key(&text("key")?),
         "claudeForget" => return ai::claude_forget(),
-        "probe" => return Ok(media::probe(serde_json::from_value(args["paths"].clone())?)),
+        "probe" => return Ok(media::probe(given.read("paths")?)),
         "stopSound" => {
             media::stop_preview();
             return Ok(Value::Null);
@@ -143,14 +149,13 @@ fn call(method: &str, args: &Value) -> Result<Value> {
         "setCutLevel" => return Ok(serde_json::to_value(nuzky_mcp::cut_level::set(level()?)?)?),
         "styleView" => return Ok(serde_json::to_value(nuzky_mcp::style::Store::default().view()?)?),
         "styleAct" => {
-            let action = serde_json::from_value(args["action"].clone())?;
+            let action = given.read("action")?;
             return Ok(serde_json::to_value(nuzky_mcp::style::Store::default().act(action)?)?);
         }
         _ => {}
     }
-    if method == "stickerThumbs" {
-        let keys: Vec<String> = serde_json::from_value(args["keys"].clone())?;
-        return Ok(look::sticker_thumbs(&keys, int("px")? as u32));
+    if let Some(answer) = AREAS.iter().find_map(|area| (area.free)(method, &given)) {
+        return answer;
     }
     if method == "open" {
         if let Some(app) = APP.lock().unwrap().as_mut() {
@@ -161,10 +166,13 @@ fn call(method: &str, args: &Value) -> Result<Value> {
     let mut guard = APP.lock().unwrap();
     let app = guard.as_mut().context("Call setup first")?;
     let cache = app.cache.clone();
+    if let Some(answer) = AREAS.iter().find_map(|area| (area.app)(method, &given, app)) {
+        return answer;
+    }
     match method {
         "projects" => work::projects(&app.library, app.open.as_ref().map(|open| open.path.as_path())),
         "create" => {
-            let media: Vec<PathBuf> = serde_json::from_value(args["media"].clone())?;
+            let media: Vec<PathBuf> = given.read("media")?;
             let path = work::create(&media, args["format"].as_str().unwrap_or("original"))?;
             open::open(app, &path)
         }
@@ -191,33 +199,13 @@ fn call(method: &str, args: &Value) -> Result<Value> {
             Ok(work::speech_models())
         }
         "downloadModels" => {
-            let ids: Vec<String> = serde_json::from_value(args["models"].clone())?;
+            let ids: Vec<String> = given.read("models")?;
             work::download_models(ids, args["wordTiming"].as_bool().unwrap_or(true))
         }
         "visionModels" => Ok(vision::models()),
         "downloadVisionModels" => vision::download(args["set"].as_str().unwrap_or("all")),
-        "presets" => look::presets(),
-        "fonts" => Ok(look::fonts()),
-        "addFont" => {
-            let families = look::add_font(Path::new(&text("path")?), args["name"].as_str())?;
-            if let Some(open) = &app.open {
-                open.preview(nuzky_preview::Msg::Fonts)?;
-            }
-            Ok(families)
-        }
-        "stickers" => Ok(look::sticker_catalog()),
-        "textSamples" => look::samples(
-            serde_json::from_value(args["items"].clone())?,
-            args["spoken"].as_u64().map(|n| n as usize),
-            args["px"].as_f64().context("px is missing")? as f32,
-            &cache,
-        ),
         "sounds" => Ok(media::built_in()),
-        "searchSounds" => media::search(
-            text("query")?,
-            serde_json::from_value(args["kind"].clone())?,
-            args["page"].as_u64().unwrap_or(1) as u32,
-        ),
+        "searchSounds" => media::search(text("query")?, given.read("kind")?, args["page"].as_u64().unwrap_or(1) as u32),
         "playSound" => {
             let source = match args["path"].as_str() {
                 Some(path) => media::Source::File(path.to_owned()),
@@ -225,7 +213,7 @@ fn call(method: &str, args: &Value) -> Result<Value> {
             };
             media::preview(source, cache)
         }
-        "assetThumb" => media::thumb(serde_json::from_value(args["asset"].clone())?, &cache),
+        "assetThumb" => media::thumb(given.read("asset")?, &cache),
         "cacheSize" => Ok(json!(nuzky_core::storage::size(&cache))),
         "clearCache" => {
             anyhow::ensure!(app.open.is_none(), "Close the project first.");
@@ -234,43 +222,32 @@ fn call(method: &str, args: &Value) -> Result<Value> {
         }
         _ => {
             let open = app.open.as_ref().context("No project is open")?;
+            if let Some(answer) = AREAS.iter().find_map(|area| (area.project)(method, &given, open, &cache)) {
+                return answer;
+            }
             match method {
                 "snapshot" => open.snapshot(),
-                "edit" => open.edit(
-                    serde_json::from_value(args["cmds"].clone())?,
-                    args["key"].as_str(),
-                    args["epoch"].as_str(),
-                ),
-                "bounds" => Ok(look::bounds(&open.project()?, &text("clipId")?, int("tUs")?)),
-                "resolveRecovery" => {
-                    open.resolve_recovery(args["restore"].as_bool().unwrap_or(false), args["epoch"].as_str())
-                }
-                "undo" => open.undo(false, args["epoch"].as_str()),
-                "redo" => open.undo(true, args["epoch"].as_str()),
+                "edit" => open.edit(given.read("cmds")?, args["key"].as_str(), given.epoch()),
+                "resolveRecovery" => open.resolve_recovery(given.flag("restore"), given.epoch()),
+                "undo" => open.undo(false, given.epoch()),
+                "redo" => open.undo(true, given.epoch()),
                 "transcript" => transcript::view(&open.host, level()?).map_err(said(nuzky_core::transcript::explain)),
                 "suggestZooms" => transcript::suggest_zooms(&open.host).map_err(said(nuzky_core::zooms::explain)),
                 "cutWords" | "removePauses" | "removeRetakes" | "correctWords" | "applyZooms" => {
-                    open.check_epoch(args["epoch"].as_str())?;
+                    open.check_epoch(given.epoch())?;
                     let key = text("key")?;
                     let done = match method {
                         "cutWords" => transcript::cut(
                             &open.host,
                             &key,
                             level()?,
-                            Target::Words {
-                                delete: serde_json::from_value(args["delete"].clone())?,
-                                hesitations: Vec::new(),
-                            },
+                            Target::Words { delete: given.read("delete")?, hesitations: Vec::new() },
                         ),
                         "removePauses" => transcript::cut(
                             &open.host,
                             &key,
                             level()?,
-                            Target::Pauses {
-                                only: serde_json::from_value(args["only"].clone())?,
-                                hesitations: Vec::new(),
-                                sped: Vec::new(),
-                            },
+                            Target::Pauses { only: given.read("only")?, hesitations: Vec::new(), sped: Vec::new() },
                         ),
                         "removeRetakes" => transcript::cut(&open.host, &key, level()?, Target::Retakes),
                         "correctWords" => {
@@ -279,7 +256,7 @@ fn call(method: &str, args: &Value) -> Result<Value> {
                         _ => transcript::apply_zooms(
                             &open.host,
                             &key,
-                            &serde_json::from_value::<Vec<nuzky_mcp::zooms::WordZoom>>(args["zooms"].clone())?,
+                            &given.read::<Vec<nuzky_mcp::zooms::WordZoom>>("zooms")?,
                         ),
                     };
                     let explain = match method {
@@ -301,25 +278,15 @@ fn call(method: &str, args: &Value) -> Result<Value> {
                         model: text("model")?,
                         effort: args["effort"].as_str().map(str::to_owned),
                         playhead_us: args["playheadUs"].as_i64(),
-                        selection: serde_json::from_value(args["selection"].clone()).unwrap_or_default(),
-                        style: args["style"].as_bool().unwrap_or(false),
+                        selection: given.read("selection").unwrap_or_default(),
+                        style: given.flag("style"),
                     },
                 ),
                 "aiStop" => ai::stop(&open.host, args["turn"].as_str()),
-                "addSticker" => {
-                    let cmds = look::sticker_edits(&open.project()?, &text("key")?, int("startUs")?)?;
-                    open.edit(cmds, None, args["epoch"].as_str())
-                }
                 "peek" => open.preview(nuzky_preview::Msg::Project(std::sync::Arc::new(peeked(open, args)?))),
-                "cover" => look::cover(
-                    open.project()?,
-                    serde_json::from_value(args["thumbnail"].clone())?,
-                    int("width")? as u32,
-                    &cache,
-                ),
                 "addSound" => media::add_sound(
                     open.host.clone(),
-                    args["epoch"].as_str().map(str::to_owned),
+                    given.epoch().map(str::to_owned),
                     text("id")?,
                     int("startUs")?,
                     cache,
@@ -327,17 +294,17 @@ fn call(method: &str, args: &Value) -> Result<Value> {
                 "peaks" => media::peaks(&open.project()?, &text("assetId")?, &cache),
                 "beats" => media::beats(&open.project()?, &text("clipId")?, cache),
                 "reframe" => {
-                    open.check_epoch(args["epoch"].as_str())?;
+                    open.check_epoch(given.epoch())?;
                     vision::reframe(open.host.clone(), int("width")? as u32, int("height")? as u32)
                 }
                 "coverMask" => {
-                    open.check_epoch(args["epoch"].as_str())?;
+                    open.check_epoch(given.epoch())?;
                     let image = args["image"].as_str().map(str::to_owned);
                     vision::cover_mask(open.project()?, int("timeUs")?, image, cache)
                 }
                 "coverPick" => {
-                    open.check_epoch(args["epoch"].as_str())?;
-                    vision::cover_pick(open.project()?, serde_json::from_value(args["format"].clone())?, cache)
+                    open.check_epoch(given.epoch())?;
+                    vision::cover_pick(open.project()?, given.read("format")?, cache)
                 }
                 "view" => open.preview(nuzky_preview::Msg::Resize(int("width")? as u32, int("height")? as u32)),
                 "play" => open.preview(nuzky_preview::Msg::Play),
@@ -349,19 +316,16 @@ fn call(method: &str, args: &Value) -> Result<Value> {
                     PathBuf::from(text("path")?),
                     args["resolution"].as_u64().map(|v| v as u32),
                     args["fps"].as_u64().map(|v| v as u32),
-                    serde_json::from_value::<Option<_>>(args["quality"].clone())?.unwrap_or(Quality::Recommended),
+                    given.read::<Option<_>>("quality")?.unwrap_or(Quality::Recommended),
                 ),
                 "exportEstimate" => work::export_estimate(
                     &open.host,
                     args["resolution"].as_u64().map(|v| v as u32),
                     args["fps"].as_u64().map(|v| v as u32),
                 ),
-                "exportCover" => work::export_cover(
-                    open.project()?,
-                    serde_json::from_value(args["format"].clone())?,
-                    PathBuf::from(text("path")?),
-                    cache,
-                ),
+                "exportCover" => {
+                    work::export_cover(open.project()?, given.read("format")?, PathBuf::from(text("path")?), cache)
+                }
                 "exportExtras" => work::export_extras(&open.host),
                 "exportRecap" => work::export_recap(open.host.clone(), cache, PathBuf::from(text("path")?)),
                 "captions" => work::captions(
@@ -370,11 +334,11 @@ fn call(method: &str, args: &Value) -> Result<Value> {
                     args["language"].as_str().unwrap_or("auto").to_owned(),
                     args["measureWords"].as_bool().unwrap_or(true),
                     text("preset")?,
-                    serde_json::from_value(args["look"].clone())?,
+                    given.read("look")?,
                     args["maxWords"].as_u64().unwrap_or(2) as usize,
                 ),
                 "transcribe" => {
-                    open.check_epoch(args["epoch"].as_str())?;
+                    open.check_epoch(given.epoch())?;
                     work::transcribe(
                         open.host.clone(),
                         text("model")?,
@@ -383,12 +347,8 @@ fn call(method: &str, args: &Value) -> Result<Value> {
                     )
                 }
                 "makeReels" => {
-                    open.check_epoch(args["epoch"].as_str())?;
-                    reels::make(
-                        &open.host,
-                        serde_json::from_value(args["ids"].clone())?,
-                        serde_json::from_value(args["finish"].clone())?,
-                    )
+                    open.check_epoch(given.epoch())?;
+                    reels::make(&open.host, given.read("ids")?, given.read("finish")?)
                 }
                 "frame" => {
                     let project = match args.get("project") {
@@ -400,7 +360,7 @@ fn call(method: &str, args: &Value) -> Result<Value> {
                 }
                 "thumbs" => {
                     let size = (int("width")? as u32, int("height")? as u32);
-                    let still = args["still"].as_bool().unwrap_or(false);
+                    let still = given.flag("still");
                     work::thumbs(
                         if still { "still" } else { "thumbs" },
                         open.project()?,

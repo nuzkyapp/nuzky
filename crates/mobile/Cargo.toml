@@ -21,6 +21,7 @@ nuzky-chatgpt.workspace = true
 nuzky-oauth.workspace = true
 nuzky-core.workspace = true
 anyhow.workspace = true
+serde = { workspace = true }
 serde_json.workspace = true
 log.workspace = true
 png = "0.18.1"

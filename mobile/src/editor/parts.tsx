@@ -14,6 +14,8 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { prompt } from '../ActionSheet';
+import { pickColor } from '../ColorPicker';
 import { Glass } from '../Glass';
 import { color, font, liquidGlass } from '../theme';
 import { Slider } from './panels/Slider';
@@ -267,13 +269,14 @@ let drags = 0;
 
 /**
  * A labelled slider that shows each value as it moves (`onMove`) and keeps the last one when let go (`onDone`), with
- * a key of its own per drag, so a drag is one edit.
+ * a key of its own per drag, so a drag is one edit. Values are multiples of `step`. Tapping the value types it.
  */
 export function SliderRow({
   label,
   value,
   min,
   max,
+  step = 1,
   disabled,
   onMove,
   onDone,
@@ -283,6 +286,7 @@ export function SliderRow({
   value: number;
   min: number;
   max: number;
+  step?: number;
   disabled?: boolean;
   format?: (value: number) => string;
   onMove?: (value: number) => void;
@@ -291,7 +295,24 @@ export function SliderRow({
   const [drag, setDrag] = useState<number | null>(null);
   const key = useRef('');
   const shown = drag ?? value;
-  const at = (share: number) => Math.round(min + share * (max - min));
+  const near = (v: number) => Number((Math.round(Math.min(max, Math.max(min, v)) / step) * step).toFixed(6));
+  const at = (share: number) => near(min + share * (max - min));
+  const type = () =>
+    prompt(
+      label,
+      `${format(min)} to ${format(max)}`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Set',
+          onPress: (typed?: string) => {
+            const read = parseFloat((typed ?? '').replace(',', '.').replace('\u2212', '-'));
+            if (Number.isFinite(read)) onDone(near(read), `slider:${label}:${++drags}`);
+          },
+        },
+      ],
+      String(near(value)),
+    );
   return (
     <View style={[styles.sliderRow, disabled && styles.off]}>
       <Text style={styles.sliderLabel}>{label}</Text>
@@ -300,6 +321,8 @@ export function SliderRow({
           label={label}
           knob={22}
           disabled={disabled}
+          text={format(shown)}
+          step={Math.max(step / (max - min), 0.02)}
           value={(shown - min) / (max - min)}
           onChange={(share) => {
             if (drag === null) key.current = `slider:${label}:${++drags}`;
@@ -312,8 +335,75 @@ export function SliderRow({
           }}
         />
       </View>
-      <Text style={styles.sliderValue}>{format(shown)}</Text>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`${label}, ${format(shown)}`}
+        accessibilityHint="Types a value"
+        disabled={disabled}
+        hitSlop={10}
+        onPress={type}>
+        <Text style={styles.sliderValue}>{format(shown)}</Text>
+      </Pressable>
     </View>
+  );
+}
+
+/**
+ * A labelled row of colours, the chosen one inside a white ring, that ends with any other colour. `onPick` gets the
+ * same `key` for every colour of one visit to the picker, so the visit is one edit; `onMove` shows a colour before it.
+ */
+export function ColorRow({
+  label,
+  colors,
+  value,
+  disabled,
+  onMove,
+  onPick,
+}: {
+  label: string;
+  colors: readonly string[];
+  value: string | null;
+  disabled?: boolean;
+  onMove?: (color: string) => void;
+  onPick: (color: string, key?: string) => void;
+}) {
+  const now = value?.toLowerCase() ?? null;
+  const own = now !== null && !colors.some((c) => c.toLowerCase() === now);
+  return (
+    <SideRow label={label}>
+      {(reveal) => (
+        <>
+          {colors.map((c) => {
+            const on = c.toLowerCase() === now;
+            return (
+              <Pressable
+                key={c}
+                accessibilityRole="radio"
+                accessibilityLabel={`${label} ${c}`}
+                accessibilityState={{ selected: on, disabled }}
+                disabled={disabled}
+                hitSlop={5}
+                onPress={() => onPick(c)}
+                onLayout={on ? reveal : undefined}
+                style={[styles.color, on && styles.colorOn, disabled && styles.off]}>
+                <View style={[styles.colorFill, on && styles.colorFillOn, { backgroundColor: c }]} />
+              </Pressable>
+            );
+          })}
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={`${label}, another colour`}
+            accessibilityState={{ selected: own, disabled }}
+            disabled={disabled}
+            hitSlop={5}
+            onPress={() => pickColor({ title: label, value: now ?? '#ffffff', onMove, onDone: onPick })}
+            onLayout={own ? reveal : undefined}
+            style={[styles.color, own && styles.colorOn, disabled && styles.off]}>
+            <View style={[styles.colorFill, own ? [styles.colorFillOn, { backgroundColor: now! }] : styles.colorAny]} />
+          </Pressable>
+        </>
+      )}
+    </SideRow>
   );
 }
 
@@ -379,6 +469,11 @@ const styles = StyleSheet.create({
   sideFade: { position: 'absolute', top: 0, bottom: 0 },
   lock: { color: color.muted, fontFamily: font.regular, fontSize: 12 },
   off: { opacity: 0.4 },
+  color: { width: 30, height: 30, borderRadius: 15, alignItems: 'center', justifyContent: 'center' },
+  colorOn: { borderWidth: 2, borderColor: '#fff' },
+  colorFill: { width: 26, height: 26, borderRadius: 13, borderWidth: 1, borderColor: color.rim },
+  colorFillOn: { width: 20, height: 20, borderRadius: 10, borderWidth: 0 },
+  colorAny: { backgroundImage: 'conic-gradient(#ff453a, #ffd60a, #30d158, #64d2ff, #0a84ff, #bf5af2, #ff453a)' },
   sliderRow: { flexDirection: 'row', alignItems: 'center', gap: 12, height: 28, paddingLeft: 2 },
   sliderLabel: { width: LABEL, color: color.fg, fontFamily: font.regular, fontSize: 14 },
   slider: { flex: 1 },

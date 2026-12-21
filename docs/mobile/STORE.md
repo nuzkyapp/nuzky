@@ -39,5 +39,5 @@ The iPhone 6.9" size (1320 × 2868) is what the iPhone 17 Pro Max simulator capt
 
 ## Before submitting
 
-- iOS: `bash scripts/ios/testflight.sh` builds the Release configuration with EAS on the Mac and uploads it to TestFlight (see `mobile/README.md`). The version is `expo.version` in `mobile/app.json`; EAS raises the build number on every build.
+- iOS: `bash scripts/ios/testflight.sh` builds the Release configuration with EAS on the Mac and uploads it to TestFlight (see `mobile/README.md`). The version is `expo.version` in `mobile/app.json`, the workspace's in `Cargo.toml` without its `-alpha`; EAS raises the build number on every build.
 - Android: `scripts/android/build-engine.sh`, then a release AAB (`./gradlew bundleRelease` in `mobile/android`) signed with the upload key, `android.versionCode` raised on every upload. Play requires 16 KB page alignment, which the engine's libraries have.

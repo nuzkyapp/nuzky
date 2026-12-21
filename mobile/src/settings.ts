@@ -10,6 +10,8 @@ export type Settings = {
   saveToAlbum: boolean;
   /** The ChatGPT model the AI panel edits with. */
   aiModel: string | null;
+  /** Colours picked lately, the last one first, as `#rrggbb`. */
+  recentColors: string[];
 };
 
 const DEFAULTS: Settings = {
@@ -19,6 +21,7 @@ const DEFAULTS: Settings = {
   exportResolution: 1080,
   saveToAlbum: true,
   aiModel: null,
+  recentColors: [],
 };
 
 const file = () => new File(Paths.document, 'nuzky', 'settings.json');

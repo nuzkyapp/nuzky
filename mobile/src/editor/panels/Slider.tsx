@@ -12,12 +12,16 @@ type Props = {
   disabled?: boolean;
   knob?: number;
   label: string;
+  /** The value a screen reader says. */
+  text?: string;
+  /** How far one swipe of a screen reader moves it, as a share of the track. */
+  step?: number;
 };
 
 const clamp = (v: number) => Math.min(1, Math.max(0, v));
 
 /** A track with an `accent` fill and a white knob, dragged or tapped anywhere along it. */
-export function Slider({ value, onChange, onDone, disabled, knob = 24, label }: Props) {
+export function Slider({ value, onChange, onDone, disabled, knob = 24, label, text, step = 0.05 }: Props) {
   const [width, setWidth] = useState(0);
   const start = useRef(0);
   const last = useRef(value);
@@ -47,6 +51,13 @@ export function Slider({ value, onChange, onDone, disabled, knob = 24, label }: 
       accessibilityRole="adjustable"
       accessibilityLabel={label}
       accessibilityState={{ disabled }}
+      accessibilityValue={text === undefined ? { min: 0, max: 100, now: Math.round(clamp(value) * 100) } : { text }}
+      accessibilityActions={disabled ? [] : [{ name: 'increment' }, { name: 'decrement' }]}
+      onAccessibilityAction={(e) => {
+        const next = clamp(value + (e.nativeEvent.actionName === 'increment' ? step : -step));
+        onChange(next);
+        onDone(next);
+      }}
       onLayout={(e) => setWidth(e.nativeEvent.layout.width)}
       pointerEvents={disabled ? 'none' : 'auto'}
       style={[styles.track, { height: knob + 4, opacity: disabled ? 0.4 : 1 }]}

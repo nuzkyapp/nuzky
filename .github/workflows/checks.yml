@@ -127,6 +127,27 @@ jobs:
           jq -e '[.words[].text | ascii_downcase] | any(startswith("video")) and any(startswith("caption"))' <<<"$said" \
             || { echo "nuzky-analyze did not recognise the speech on a CPU without AVX" >&2; exit 1; }
 
+  phone:
+    name: Phone app
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+      - run: npm ci
+      - run: npm audit --omit=dev --audit-level=high
+      - run: npx tsc --noEmit
+      # A screen that imports a file or package that is not there fails here instead of on the phone.
+      - run: npx expo export --platform all --output-dir "$RUNNER_TEMP/bundle"
+
   account:
     name: Account server
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft

@@ -7,14 +7,32 @@ import {
   Inter_800ExtraBold,
   useFonts,
 } from '@expo-google-fonts/inter';
-import { Stack, type NativeStackNavigationOptions } from 'expo-router';
+import { Stack, type ErrorBoundaryProps, type NativeStackNavigationOptions } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect } from 'react';
 import { AppState, Platform, Text, View } from 'react-native';
 
 import { ActionSheetHost } from '../src/ActionSheet';
+import { ColorPickerHost } from '../src/ColorPicker';
 import { call, message, startEngine, useEngine } from '../src/engine';
+import { MessageHost } from '../src/Messages';
 import { color, font, liquidGlass } from '../src/theme';
+import { Button } from '../src/ui';
+
+/** In place of a screen that broke: the project is saved with every edit, so opening the screen again is safe. */
+export function ErrorBoundary({ error, retry }: ErrorBoundaryProps) {
+  return (
+    <View style={{ flex: 1, backgroundColor: color.bg, justifyContent: 'center', gap: 16, padding: 32 }}>
+      <Text accessibilityRole="header" style={{ color: color.fg, fontFamily: font.bold, fontSize: 22 }}>
+        This screen stopped working
+      </Text>
+      <Text style={{ color: color.muted, fontFamily: font.regular, fontSize: 15, lineHeight: 21 }}>
+        Your projects are saved. {message(error)}
+      </Text>
+      <Button label="Open it again" onPress={() => retry()} />
+    </View>
+  );
+}
 
 export default function Root() {
   const [fonts] = useFonts({
@@ -60,6 +78,8 @@ export default function Root() {
         <Stack.Screen name="claude-key" options={fitted} />
       </Stack>
       <ActionSheetHost />
+      <ColorPickerHost />
+      <MessageHost />
     </>
   );
 }

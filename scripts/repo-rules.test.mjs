@@ -80,3 +80,10 @@ test('every MCP tool is in the agent guide and in a test of the real binary', ()
   assert.deepEqual(unguided, [], `skills/nuzky-edit/SKILL.md does not mention ${unguided.join(', ')}, so agents do not learn when to use it`);
   assert.deepEqual(untested, [], `no test in crates/cli/tests calls ${untested.join(', ')} through the real nuzky binary`);
 });
+
+test("the phone app has the workspace's version", () => {
+  const workspace = read('Cargo.toml').match(/^version = "([^"]+)"/m)[1];
+  const phone = JSON.parse(read('mobile/app.json')).expo.version;
+  // The stores take only numbers and dots.
+  assert.equal(phone, workspace.split('-')[0], `mobile/app.json says ${phone} and Cargo.toml ${workspace}: Settings and bug reports on the phone show the version of the engine`);
+});

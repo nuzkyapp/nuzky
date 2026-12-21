@@ -1,20 +1,7 @@
 import { Directory, File, Paths } from 'expo-file-system';
 import * as ImagePicker from 'expo-image-picker';
 import { useRouter } from 'expo-router';
-import {
-  ArrowUpFromLine,
-  ChevronLeft,
-  CircleAlert,
-  FileX,
-  HardDrive,
-  Maximize2,
-  Pause,
-  Play,
-  Redo2,
-  Undo2,
-  VideoOff,
-  X,
-} from 'lucide-react-native';
+import { ArrowUpFromLine, ChevronLeft, FileX, HardDrive, Maximize2, Pause, Play, Redo2, Undo2, VideoOff } from 'lucide-react-native';
 import { useEffect, useEffectEvent, useMemo, useState } from 'react';
 import {
   Alert,
@@ -67,6 +54,7 @@ import { refreshModels } from '../src/models';
 import { useSettings } from '../src/settings';
 import { color, font, gallery, liquidGlass, time, timecode, type } from '../src/theme';
 import { GlassButton } from '../src/ui';
+import { useBack } from '../src/useBack';
 
 const exportsDir = () => new Directory(Paths.cache, 'exports');
 
@@ -78,8 +66,6 @@ const ABOVE_PANEL = 126;
 const THUMBS_PER_SECOND = 2;
 const THUMBS_MIN = 40;
 const THUMBS_MAX = 60;
-/** How long a message that needs no answer, such as why a tool cannot act now, stays over the preview. */
-const ERROR_MS = 5000;
 
 /** What the main track's pictures depend on, so its filmstrip is drawn again only when they change. */
 const filmstripKey = (project: Project) =>
@@ -206,6 +192,18 @@ export default function Editor() {
 
   const item = selected(project, selection);
 
+  useBack(() => {
+    if (fullScreen) setFullScreen(false);
+    else if (exported) closeExported([]);
+    else if (exporting) {
+      if (!saving) setExporting(false);
+    } else if (panel) openPanel(null);
+    else if (selection || picking) select(null);
+    else if (lock) useEngine.setState({ error: lock });
+    else leave();
+    return true;
+  });
+
   if (!project || !snapshot) return <View style={styles.screen} />;
 
   const wide = project.canvas.width > project.canvas.height;
@@ -244,7 +242,7 @@ export default function Editor() {
     setExported({ path, photo, meta: exportFacts(w, h, durationUs, fps, codec, bytes), aspect: width / height, durationUs });
   }
 
-  const closeExported = (files: string[]) => {
+  function closeExported(files: string[]) {
     for (const path of [exported?.path, ...files]) {
       if (!path) continue;
       new File(`file://${path}`).delete();
@@ -252,7 +250,7 @@ export default function Editor() {
       if (credits.exists) credits.delete();
     }
     setExported(null);
-  };
+  }
 
   const askExport = () => {
     if (lost.length === 0) return setExporting(true);
@@ -266,10 +264,10 @@ export default function Editor() {
     );
   };
 
-  const leave = async () => {
+  async function leave() {
     await closeProject().catch(() => {});
     router.back();
-  };
+  }
 
   async function findVideo(asset: MediaAsset) {
     setFinding(true);
@@ -413,171 +411,181 @@ export default function Editor() {
     <Bottom project={project} panel={panel} item={item} dockBottom={dockBottom} safeBottom={insets.bottom} />
   );
 
+  const covering = fullScreen || exporting || !!exported;
   return (
     <View style={styles.screen}>
-      {sideways ? (
-        <View style={styles.row}>
-          <View
-            style={[
-              styles.rail,
-              {
-                width: 76 + insets.left,
-                paddingLeft: insets.left + 14,
-                paddingTop: Math.max(insets.top, 10),
-                paddingBottom: Math.max(insets.bottom, 10),
-              },
-            ]}>
-            <View style={styles.railBack}>{back}</View>
-            <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.railTools}>
-              {DOCK_TOOLS.filter((t) => !t.hidden).map(({ id, label, Icon, open }) => {
-                const on = id === 'ai' || id === panel;
-                return (
-                  <Pressable
-                    key={id}
-                    accessibilityRole="button"
-                    accessibilityState={{ selected: on }}
-                    onPress={() => (id === 'ai' ? openPanel(null) : open ? open() : openPanel(panel === id ? null : id))}
-                    style={[styles.railTool, on && styles.railToolOn]}>
-                    <Icon size={19} color={on ? color.accent : color.fg} />
-                    <Text style={[styles.railLabel, on && { color: color.accent }]}>{label}</Text>
-                  </Pressable>
-                );
-              })}
-            </ScrollView>
-          </View>
-          <EditorWidth.Provider value={middle || null}>
-            <View style={styles.middle} onLayout={(e) => setMiddle(e.nativeEvent.layout.width)}>
-              <View style={[styles.sidePreview, { paddingTop: Math.max(insets.top, 10) }]}>
-                <View style={styles.sideVideo} onLayout={(e) => setBox(e.nativeEvent.layout)}>
-                  <Preview style={StyleSheet.absoluteFill} />
-                  <LayerGestures project={project} item={item} box={box} />
-                  {missingFrame}
-                </View>
-                {snapshot.openRunLabel ? (
-                  <RunPill label={snapshot.openRunLabel} />
-                ) : (
-                  <View style={styles.sidePlayback}>
-                    <Text style={styles.sideTime}>
-                      <Timecode /> / {timecode(durationUs, false)}
-                    </Text>
-                    {playButton(36)}
-                    <View style={styles.sideActions}>
-                      {undoRedo}
-                      <Pressable accessibilityRole="button" accessibilityLabel="Full screen" onPress={() => setFullScreen(true)}>
-                        <Maximize2 size={16} color={color.muted} />
-                      </Pressable>
+      <View
+        style={styles.under}
+        accessibilityElementsHidden={covering}
+        importantForAccessibility={covering ? 'no-hide-descendants' : 'auto'}>
+        {sideways ? (
+          <View style={styles.row}>
+            <View
+              style={[
+                styles.rail,
+                {
+                  width: 76 + insets.left,
+                  paddingLeft: insets.left + 14,
+                  paddingTop: Math.max(insets.top, 10),
+                  paddingBottom: Math.max(insets.bottom, 10),
+                },
+              ]}>
+              <View style={styles.railBack}>{back}</View>
+              <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.railTools}>
+                {DOCK_TOOLS.filter((t) => !t.hidden).map(({ id, label, Icon, open }) => {
+                  const on = id === 'ai' || id === panel;
+                  return (
+                    <Pressable
+                      key={id}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: on }}
+                      onPress={() => (id === 'ai' ? openPanel(null) : open ? open() : openPanel(panel === id ? null : id))}
+                      style={[styles.railTool, on && styles.railToolOn]}>
+                      <Icon size={19} color={on ? color.accent : color.fg} />
+                      <Text style={[styles.railLabel, on && { color: color.accent }]}>{label}</Text>
+                    </Pressable>
+                  );
+                })}
+              </ScrollView>
+            </View>
+            <EditorWidth.Provider value={middle || null}>
+              <View style={styles.middle} onLayout={(e) => setMiddle(e.nativeEvent.layout.width)}>
+                <View style={[styles.sidePreview, { paddingTop: Math.max(insets.top, 10) }]}>
+                  <View style={styles.sideVideo} onLayout={(e) => setBox(e.nativeEvent.layout)}>
+                    <Preview style={StyleSheet.absoluteFill} />
+                    <LayerGestures project={project} item={item} box={box} />
+                    {missingFrame}
+                  </View>
+                  {snapshot.openRunLabel ? (
+                    <RunPill label={snapshot.openRunLabel} />
+                  ) : (
+                    <View style={styles.sidePlayback}>
+                      <Text style={styles.sideTime}>
+                        <Timecode /> / {timecode(durationUs, false)}
+                      </Text>
+                      {playButton(36)}
+                      <View style={styles.sideActions}>
+                        {undoRedo}
+                        <Pressable accessibilityRole="button" accessibilityLabel="Full screen" onPress={() => setFullScreen(true)}>
+                          <Maximize2 size={16} color={color.muted} />
+                        </Pressable>
+                      </View>
                     </View>
+                  )}
+                </View>
+                {!full && timeline}
+                {(item || picking || (panel && panel !== 'ai')) && bottom}
+              </View>
+            </EditorWidth.Provider>
+            <View
+              style={[styles.aiColumn, { width: 250 + insets.right, paddingRight: insets.right, paddingTop: Math.max(insets.top, 14) }]}>
+              <AiPanel
+                header={
+                  <View style={styles.aiHeader}>
+                    <View style={styles.aiTitleGroup}>
+                      <Text numberOfLines={1} style={styles.aiTitle}>
+                        {project.name}
+                      </Text>
+                      {metaRow}
+                    </View>
+                    {exportButton}
+                  </View>
+                }
+              />
+            </View>
+          </View>
+        ) : (
+          <>
+            <View
+              style={[
+                styles.previewArea,
+                {
+                  height:
+                    panel === 'ai'
+                      ? window.height - aiHeight - (liquidGlass ? 16 : 0)
+                      : typing && covered
+                        ? window.height - covered
+                        : panel && covered && !full
+                          ? Math.max(260, Math.min(window.height - PANEL_TIMELINE, window.height - covered - ABOVE_PANEL))
+                          : panel || wide
+                            ? (full ? 350 : panel ? 300 : 340) + insets.top - 62
+                            : window.height - (liquidGlass ? dockBottom : insets.bottom) - DOCK - TIMELINE_ROOM,
+                },
+              ]}>
+              <Preview ambient style={StyleSheet.absoluteFill} />
+              <View pointerEvents="none" style={styles.ambientFade} />
+              <View style={{ height: insets.top }} />
+              <View style={styles.topBar}>
+                {back}
+                <View style={styles.titleGroup}>
+                  <Text numberOfLines={1} style={styles.projectTitle}>
+                    {project.name}
+                  </Text>
+                  {metaRow}
+                </View>
+                {exportButton}
+              </View>
+              <View
+                style={[
+                  styles.videoWrap,
+                  compactPreview && styles.videoWrapCompact,
+                  wide && (!panel || panel === 'ai') && styles.videoWide,
+                ]}
+                onLayout={(e) => setBox(e.nativeEvent.layout)}>
+                {video && (
+                  <View
+                    pointerEvents="none"
+                    style={[styles.card, { top: video.top, left: video.left, width: video.width, height: video.height }]}>
+                    <Preview style={StyleSheet.absoluteFill} />
+                    <View style={styles.cardRim} />
                   </View>
                 )}
+                <LayerGestures project={project} item={item} box={box} />
+                {missingFrame}
+                {!panel && video && (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Full screen"
+                    onPress={() => setFullScreen(true)}
+                    style={[styles.fullScreenButton, styles.target44, { top: video.top, right: video.right }]}>
+                    <View pointerEvents="none">
+                      <Glass radius={14}>
+                        <View style={styles.round28}>
+                          <Maximize2 size={14} color={color.fg} />
+                        </View>
+                      </Glass>
+                    </View>
+                  </Pressable>
+                )}
               </View>
-              {!full && timeline}
-              {(item || picking || (panel && panel !== 'ai')) && bottom}
-            </View>
-          </EditorWidth.Provider>
-          <View style={[styles.aiColumn, { width: 250 + insets.right, paddingRight: insets.right, paddingTop: Math.max(insets.top, 14) }]}>
-            <AiPanel
-              header={
-                <View style={styles.aiHeader}>
-                  <View style={styles.aiTitleGroup}>
-                    <Text numberOfLines={1} style={styles.aiTitle}>
-                      {project.name}
-                    </Text>
-                    {metaRow}
+              {lock && panel !== 'ai' ? (
+                <RunPill label={snapshot.openRunLabel ?? ''} />
+              ) : (
+                <View style={[styles.playbackRow, compactPreview && styles.playbackRowCompact]}>
+                  <Glass radius={18}>
+                    <View style={styles.pill}>
+                      <Text style={type.timecode}>
+                        <Timecode />
+                      </Text>
+                      <Text style={styles.total}>/ {timecode(durationUs, false)}</Text>
+                    </View>
+                  </Glass>
+                  <View pointerEvents="box-none" style={styles.playSlot}>
+                    {playButton(48)}
                   </View>
-                  {exportButton}
-                </View>
-              }
-            />
-          </View>
-        </View>
-      ) : (
-        <>
-          <View
-            style={[
-              styles.previewArea,
-              {
-                height:
-                  panel === 'ai'
-                    ? window.height - aiHeight - (liquidGlass ? 16 : 0)
-                    : typing && covered
-                      ? window.height - covered
-                      : panel && covered && !full
-                        ? Math.max(260, Math.min(window.height - PANEL_TIMELINE, window.height - covered - ABOVE_PANEL))
-                        : panel || wide
-                          ? (full ? 350 : panel ? 300 : 340) + insets.top - 62
-                          : window.height - (liquidGlass ? dockBottom : insets.bottom) - DOCK - TIMELINE_ROOM,
-              },
-            ]}>
-            <Preview ambient style={StyleSheet.absoluteFill} />
-            <View pointerEvents="none" style={styles.ambientFade} />
-            <View style={{ height: insets.top }} />
-            <View style={styles.topBar}>
-              {back}
-              <View style={styles.titleGroup}>
-                <Text numberOfLines={1} style={styles.projectTitle}>
-                  {project.name}
-                </Text>
-                {metaRow}
-              </View>
-              {exportButton}
-            </View>
-            <View
-              style={[styles.videoWrap, compactPreview && styles.videoWrapCompact, wide && (!panel || panel === 'ai') && styles.videoWide]}
-              onLayout={(e) => setBox(e.nativeEvent.layout)}>
-              {video && (
-                <View
-                  pointerEvents="none"
-                  style={[styles.card, { top: video.top, left: video.left, width: video.width, height: video.height }]}>
-                  <Preview style={StyleSheet.absoluteFill} />
-                  <View style={styles.cardRim} />
+                  <Glass radius={18} style={lock ? styles.dimmed : undefined}>
+                    <View style={[styles.pill, styles.undoPill]}>{undoRedo}</View>
+                  </Glass>
                 </View>
               )}
-              <LayerGestures project={project} item={item} box={box} />
-              {missingFrame}
-              {!panel && video && (
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel="Full screen"
-                  onPress={() => setFullScreen(true)}
-                  style={[styles.fullScreenButton, styles.target44, { top: video.top, right: video.right }]}>
-                  <View pointerEvents="none">
-                    <Glass radius={14}>
-                      <View style={styles.round28}>
-                        <Maximize2 size={14} color={color.fg} />
-                      </View>
-                    </Glass>
-                  </View>
-                </Pressable>
-              )}
             </View>
-            {lock && panel !== 'ai' ? (
-              <RunPill label={snapshot.openRunLabel ?? ''} />
-            ) : (
-              <View style={[styles.playbackRow, compactPreview && styles.playbackRowCompact]}>
-                <Glass radius={18}>
-                  <View style={styles.pill}>
-                    <Text style={type.timecode}>
-                      <Timecode />
-                    </Text>
-                    <Text style={styles.total}>/ {timecode(durationUs, false)}</Text>
-                  </View>
-                </Glass>
-                <View pointerEvents="box-none" style={styles.playSlot}>
-                  {playButton(48)}
-                </View>
-                <Glass radius={18} style={lock ? styles.dimmed : undefined}>
-                  <View style={[styles.pill, styles.undoPill]}>{undoRedo}</View>
-                </Glass>
-              </View>
-            )}
-          </View>
-          {!full && !typing && timeline}
-          {liquidGlass && <View style={[styles.underDock, { height: dockBottom }]} />}
-          {bottom}
-        </>
-      )}
+            {!full && !typing && timeline}
+            {liquidGlass && <View style={[styles.underDock, { height: dockBottom }]} />}
+            {bottom}
+          </>
+        )}
+      </View>
       {fullScreen && <FullScreen durationUs={durationUs} onClose={() => setFullScreen(false)} />}
-      <ErrorToast top={insets.top + 50} />
       {exporting && (
         <ExportSheet
           project={project}
@@ -698,29 +706,6 @@ function MissingFrame({
   );
 }
 
-/** The editor's message over the preview: it goes by itself after a moment unless it tells of a state that lasts. */
-function ErrorToast({ top }: { top: number }) {
-  const error = useEngine((s) => s.error);
-  const lasting = useEngine((s) => s.saveFailed || (!!s.error && s.error === s.previewError));
-  useEffect(() => {
-    if (!error || lasting) return;
-    const timer = setTimeout(() => useEngine.setState((s) => (s.error === error ? { error: null } : {})), ERROR_MS);
-    return () => clearTimeout(timer);
-  }, [error, lasting]);
-  if (!error) return null;
-  return (
-    <Pressable
-      accessibilityRole="alert"
-      accessibilityHint="Dismisses the message"
-      onPress={() => useEngine.setState({ error: null })}
-      style={[styles.error, { top }]}>
-      <CircleAlert size={18} color={color.danger} />
-      <Text style={styles.errorLabel}>{error}</Text>
-      <X size={16} color={color.muted} />
-    </Pressable>
-  );
-}
-
 /** Where the video sits in the preview box, drawn to fit as the native preview draws it. */
 function fitted(box: { width: number; height: number }, aspect: number) {
   if (!box.width || !box.height) return null;
@@ -810,6 +795,7 @@ const TOOLBAR_TINT = '#222226d9';
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: color.bg },
+  under: { flex: 1 },
   previewArea: { overflow: 'hidden' },
   ambientFade: { ...StyleSheet.absoluteFill, backgroundImage: `linear-gradient(to bottom, ${color.bg}00 55%, ${color.bg} 100%)` },
   topBar: { height: 44, marginTop: 2, flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 16 },
@@ -889,18 +875,6 @@ const styles = StyleSheet.create({
   toolLabel: { color: color.fg, fontFamily: font.medium, fontSize: 11 },
   locked: { opacity: 0.35 },
   underDock: { position: 'absolute', left: 0, right: 0, bottom: 0, backgroundColor: color.well },
-  error: {
-    position: 'absolute',
-    left: 16,
-    right: 16,
-    padding: 12,
-    borderRadius: 12,
-    backgroundColor: '#3a1513',
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-  },
-  errorLabel: { flex: 1, color: color.fg, fontFamily: font.regular, fontSize: 13 },
   missing: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center', gap: 10, padding: 24 },
   missingLabel: { color: color.fg, fontFamily: font.medium, fontSize: 14, textAlign: 'center' },
   missingButton: { height: 36, paddingHorizontal: 16, borderRadius: 18, backgroundColor: color.fg, justifyContent: 'center' },

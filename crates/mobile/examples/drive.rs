@@ -1,0 +1,82 @@
+//! Drives the phone's engine on a computer, without a simulator: each line of standard input is a method and its JSON
+//! arguments, as the app sends them, and each answer is printed as a line of JSON.
+//!
+//!     cargo run -p nuzky-mobile --example drive -- <data folder> <cache folder> <<'CALLS'
+//!     create {"media":["/path/to/talk.mp4"],"format":"original"}
+//!     captions {"model":"small","preset":"karaoke","maxWords":2,"look":null}
+//!     snapshot
+//!     CALLS
+//!
+//! A call that starts a job is answered when the job ends, with its result. `$epoch` in the arguments stands for the
+//! open project's session.
+
+use std::collections::HashMap;
+use std::ffi::{CStr, CString, c_char};
+use std::io::BufRead;
+use std::sync::{Condvar, Mutex};
+use std::time::Duration;
+
+use nuzky_mobile::{nz_call, nz_free, nz_listen};
+use serde_json::{Value, json};
+
+static ENDED: Mutex<Option<HashMap<String, Value>>> = Mutex::new(None);
+static CHANGED: Condvar = Condvar::new();
+
+extern "C" fn heard(kind: *const c_char, json: *const c_char, _: *const u8, _: usize) {
+    let text = |ptr: *const c_char| unsafe { CStr::from_ptr(ptr) }.to_string_lossy().into_owned();
+    if text(kind) != "job" {
+        return;
+    }
+    let job: Value = serde_json::from_str(&text(json)).unwrap_or(Value::Null);
+    if let (Some(true), Some(id)) = (job["done"].as_bool(), job["id"].as_str()) {
+        ENDED.lock().unwrap().get_or_insert_default().insert(id.to_owned(), job.clone());
+        CHANGED.notify_all();
+    }
+}
+
+fn call(method: &str, args: &Value) -> Value {
+    let (method, args) = (CString::new(method).unwrap(), CString::new(args.to_string()).unwrap());
+    unsafe {
+        let answer = nz_call(method.as_ptr(), args.as_ptr());
+        let value = serde_json::from_str(&CStr::from_ptr(answer).to_string_lossy()).unwrap_or(Value::Null);
+        nz_free(answer);
+        value
+    }
+}
+
+/// The last state of the job `answer` names, once it ends; anything else as it is.
+fn finished(answer: Value) -> Value {
+    let Some(id) = answer["ok"].as_str().filter(|id| id.contains(':')).map(str::to_owned) else { return answer };
+    let ended = ENDED.lock().unwrap();
+    let (mut ended, _) = CHANGED
+        .wait_timeout_while(ended, Duration::from_secs(1800), |jobs| {
+            !jobs.as_ref().is_some_and(|jobs| jobs.contains_key(&id))
+        })
+        .unwrap();
+    ended.as_mut().and_then(|jobs| jobs.remove(&id)).unwrap_or(json!({ "error": "the job did not end in 30 minutes" }))
+}
+
+fn main() {
+    let mut folders = std::env::args().skip(1);
+    let (Some(data), Some(cache)) = (folders.next(), folders.next()) else {
+        eprintln!("usage: drive <data folder> <cache folder> < calls");
+        std::process::exit(2);
+    };
+    nz_listen(heard);
+    println!("{}", call("setup", &json!({ "dataDir": data, "cacheDir": cache })));
+    for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let (method, args) = line.split_once(' ').unwrap_or((line, "{}"));
+        let epoch = if args.contains("$epoch") {
+            call("snapshot", &json!({}))["ok"]["sessionEpoch"].clone()
+        } else {
+            Value::Null
+        };
+        let args = args.replace("$epoch", epoch.as_str().unwrap_or_default());
+        let args: Value = serde_json::from_str(&args).unwrap_or_else(|e| panic!("{method}: {e}"));
+        println!("{method} {}", finished(call(method, &args)));
+    }
+}

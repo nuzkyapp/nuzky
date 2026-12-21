@@ -21,6 +21,8 @@ type EngineState = {
   ready: boolean;
   version: string;
   error: string | null;
+  /** What happened, or why something cannot happen now, when nothing failed. */
+  info: string | null;
   snapshot: Snapshot | null;
   transport: Transport;
   scrubbing: boolean;
@@ -39,6 +41,7 @@ export const useEngine = create<EngineState>(() => ({
   ready: false,
   version: '',
   error: null,
+  info: null,
   snapshot: null,
   transport: { tUs: 0, playing: false },
   scrubbing: false,
