@@ -20,6 +20,7 @@ pub mod model_question;
 pub mod prepare;
 pub mod recap;
 pub mod reels;
+pub mod rest;
 pub mod sample;
 pub mod sounds;
 pub mod source_preview;

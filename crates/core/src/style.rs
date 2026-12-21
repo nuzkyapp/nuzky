@@ -1,9 +1,10 @@
 //! Learning the creator's style as jobs do it: from recordings and the videos cut from them, from timelines cut in
 //! another editor, and measuring a finished video as a template. Each learns the way the CLI's `nuzky style` does, so
-//! the same files teach the same.
+//! the same files teach the same. And hearing of the style's changes, whoever makes them.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, SystemTime};
 
 use nuzky_mcp::style::{self, Evidence};
 use nuzky_mcp::transcript::{self, download_speech};
@@ -242,4 +243,57 @@ pub fn use_learned(evidence: &[Evidence], seen: u64) -> anyhow::Result<style::St
         store.keep_evidence(evidence.clone())?;
     }
     store.view()
+}
+
+/// What `watch` saw change.
+pub enum Changed {
+    Style,
+    /// The Transcript slider's step.
+    CutLevel,
+}
+
+/// Tells `heard` whenever the style changes, whoever changes it: the AI panel's agent and other
+/// agents (their own processes), learning, `nuzky style learn`, another window or a text editor.
+/// A change of the style or of My caption styles, whoever made it, also syncs them with the
+/// Nuzky account. A change of the style or of the Transcript slider's step, which an agent can set
+/// and the style can suggest, moves the slider. It looks at their files twice a second, a few
+/// `stat`s each time.
+pub fn watch(heard: impl Fn(Changed) + Send + 'static) {
+    fn stamp(paths: &[PathBuf]) -> Vec<Option<(SystemTime, u64)>> {
+        paths.iter().map(|p| std::fs::metadata(p).ok().and_then(|m| Some((m.modified().ok()?, m.len())))).collect()
+    }
+    let style = || stamp(&style::Store::default().files());
+    let synced = || {
+        let [edit_md, versions, _] = style::Store::default().files();
+        stamp(&[edit_md, versions, nuzky_mcp::caption_styles::path().unwrap_or_default()])
+    };
+    let cut_level = || {
+        let [edit_md, ..] = style::Store::default().files();
+        stamp(&[edit_md, nuzky_mcp::cut_level::path().unwrap_or_default()])
+    };
+    let spawned = std::thread::Builder::new().name("style-watch".into()).spawn(move || {
+        let (mut last, mut last_synced, mut last_level) = (style(), synced(), cut_level());
+        loop {
+            std::thread::sleep(Duration::from_millis(500));
+            crate::rest::wait();
+            let now = style();
+            if now != last {
+                last = now;
+                heard(Changed::Style);
+            }
+            let now = cut_level();
+            if now != last_level {
+                last_level = now;
+                heard(Changed::CutLevel);
+            }
+            let now = synced();
+            if now != last_synced {
+                last_synced = now;
+                crate::sync::nudge();
+            }
+        }
+    });
+    if let Err(error) = spawned {
+        log::error!("Changes of the style made elsewhere will show only when the page opens again: {error}");
+    }
 }
