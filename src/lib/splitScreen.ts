@@ -55,6 +55,9 @@ export function placedIn(project: Project, split: Split, clips: Clip[]): Clip[] 
 /** Each clip moved to the next part. */
 export const rotated = <T>(all: T[]): T[] => [all[all.length - 1], ...all.slice(0, -1)];
 
+/** Whether the clips all show at some moment; clips one after another leave the other parts of a layout empty. */
+export const playTogether = (clips: Clip[]) => Math.max(...clips.map((c) => c.startUs)) < Math.min(...clips.map((c) => c.startUs + c.durationUs));
+
 export const UNDER_ALL = "a main-track clip shows under every other track, so it can't go in the corner window";
 
 /** Whether the layout would put a main-track clip in the corner window, where it cannot show. */
