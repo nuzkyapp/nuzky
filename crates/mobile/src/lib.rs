@@ -8,7 +8,6 @@ use std::sync::Mutex;
 
 use anyhow::{Context, Result, anyhow};
 use args::{Area, Args};
-use nuzky_core::transcript::Target;
 use nuzky_engine::export::Quality;
 use serde_json::{Value, json};
 
@@ -19,9 +18,10 @@ mod look;
 mod media;
 mod open;
 mod reels;
-mod transcript;
 mod vision;
+mod words;
 mod work;
+mod zooms;
 
 pub type Listener = extern "C" fn(kind: *const c_char, json: *const c_char, data: *const u8, len: usize);
 
@@ -29,7 +29,7 @@ static LISTENER: Mutex<Option<Listener>> = Mutex::new(None);
 static APP: Mutex<Option<App>> = Mutex::new(None);
 
 /// The parts of the app that answer calls of their own.
-const AREAS: &[Area] = &[look::AREA];
+const AREAS: &[Area] = &[look::AREA, words::AREA];
 
 pub(crate) struct App {
     cache: PathBuf,
@@ -192,16 +192,6 @@ fn call(method: &str, args: &Value) -> Result<Value> {
             }
             Ok(Value::Null)
         }
-        "speechModels" => Ok(work::speech_models()),
-        "removeSpeechModel" => {
-            let others = app.open.as_ref().map(|open| open.host.jobs.running()).unwrap_or_default();
-            nuzky_core::speech::remove_speech_model(&jobs::JOBS, others, &text("id")?).map_err(anyhow::Error::msg)?;
-            Ok(work::speech_models())
-        }
-        "downloadModels" => {
-            let ids: Vec<String> = given.read("models")?;
-            work::download_models(ids, args["wordTiming"].as_bool().unwrap_or(true))
-        }
         "visionModels" => Ok(vision::models()),
         "downloadVisionModels" => vision::download(args["set"].as_str().unwrap_or("all")),
         "sounds" => Ok(media::built_in()),
@@ -231,39 +221,12 @@ fn call(method: &str, args: &Value) -> Result<Value> {
                 "resolveRecovery" => open.resolve_recovery(given.flag("restore"), given.epoch()),
                 "undo" => open.undo(false, given.epoch()),
                 "redo" => open.undo(true, given.epoch()),
-                "transcript" => transcript::view(&open.host, level()?).map_err(said(nuzky_core::transcript::explain)),
-                "suggestZooms" => transcript::suggest_zooms(&open.host).map_err(said(nuzky_core::zooms::explain)),
-                "cutWords" | "removePauses" | "removeRetakes" | "correctWords" | "applyZooms" => {
+                "suggestZooms" => zooms::suggest_zooms(&open.host).map_err(said(nuzky_core::zooms::explain)),
+                "applyZooms" => {
                     open.check_epoch(given.epoch())?;
-                    let key = text("key")?;
-                    let done = match method {
-                        "cutWords" => transcript::cut(
-                            &open.host,
-                            &key,
-                            level()?,
-                            Target::Words { delete: given.read("delete")?, hesitations: Vec::new() },
-                        ),
-                        "removePauses" => transcript::cut(
-                            &open.host,
-                            &key,
-                            level()?,
-                            Target::Pauses { only: given.read("only")?, hesitations: Vec::new(), sped: Vec::new() },
-                        ),
-                        "removeRetakes" => transcript::cut(&open.host, &key, level()?, Target::Retakes),
-                        "correctWords" => {
-                            transcript::correct(&open.host, &key, int("i")? as usize, text("text")?, text("expected")?)
-                        }
-                        _ => transcript::apply_zooms(
-                            &open.host,
-                            &key,
-                            &given.read::<Vec<nuzky_mcp::zooms::WordZoom>>("zooms")?,
-                        ),
-                    };
-                    let explain = match method {
-                        "applyZooms" => nuzky_core::zooms::explain,
-                        _ => nuzky_core::transcript::explain,
-                    };
-                    let mut done = done.map_err(said(explain))?;
+                    let picked = given.read::<Vec<nuzky_mcp::zooms::WordZoom>>("zooms")?;
+                    let mut done = zooms::apply_zooms(&open.host, &text("key")?, &picked)
+                        .map_err(said(nuzky_core::zooms::explain))?;
                     done["snapshot"] = open.snapshot()?;
                     Ok(done)
                 }
@@ -328,24 +291,6 @@ fn call(method: &str, args: &Value) -> Result<Value> {
                 }
                 "exportExtras" => work::export_extras(&open.host),
                 "exportRecap" => work::export_recap(open.host.clone(), cache, PathBuf::from(text("path")?)),
-                "captions" => work::captions(
-                    open.host.clone(),
-                    text("model")?,
-                    args["language"].as_str().unwrap_or("auto").to_owned(),
-                    args["measureWords"].as_bool().unwrap_or(true),
-                    text("preset")?,
-                    given.read("look")?,
-                    args["maxWords"].as_u64().unwrap_or(2) as usize,
-                ),
-                "transcribe" => {
-                    open.check_epoch(given.epoch())?;
-                    work::transcribe(
-                        open.host.clone(),
-                        text("model")?,
-                        args["language"].as_str().unwrap_or("auto").to_owned(),
-                        args["measureWords"].as_bool().unwrap_or(true),
-                    )
-                }
                 "makeReels" => {
                     open.check_epoch(given.epoch())?;
                     reels::make(&open.host, given.read("ids")?, given.read("finish")?)
@@ -394,6 +339,12 @@ fn setup(data: PathBuf, cache: PathBuf) -> Result<Value> {
     unsafe { std::env::set_var("NUZKY_DATA_DIR", &data) };
     nuzky_engine::text::set_added_fonts(data.join("fonts"));
     nuzky_core::diagnostics::init(&cache, None);
+    nuzky_session::show_set_aside();
+    nuzky_session::on_set_aside(|| {
+        for text in nuzky_session::take_set_aside() {
+            emit("setAside", &json!({ "text": text }), &[]);
+        }
+    });
     let mut app = APP.lock().unwrap();
     if app.is_none() {
         let library = std::sync::Arc::new(work::library(cache.clone()));

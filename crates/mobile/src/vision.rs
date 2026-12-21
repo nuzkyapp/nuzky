@@ -53,7 +53,7 @@ pub fn download(name: &str) -> Result<Value> {
 }
 
 /// The open project, as a job started for it reaches it: while it is still the open one.
-struct Opened(Arc<Host>);
+pub struct Opened(pub Arc<Host>);
 
 impl Open for Opened {
     fn read<T>(&self, switched: &str, read: &mut dyn FnMut(&Host) -> Result<T>) -> Result<T> {

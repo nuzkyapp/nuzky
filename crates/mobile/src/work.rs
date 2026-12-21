@@ -1,26 +1,22 @@
-//! Projects on the phone and the slow work on them: the list, new projects, models, export, captions, thumbnails.
+//! Projects on the phone and the slow work on them: the list, new projects, export, pictures.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 
 use anyhow::{Context, Result, bail, ensure};
-use nuzky_analysis::{CaptionGrouping, VAD_MODEL, align_model, models_dir};
 use nuzky_core::library::{Library, Shell, key};
 use nuzky_core::storage;
-use nuzky_engine::edit::{CaptionPreset, EditCmd, caption_preset, new_id};
+use nuzky_engine::edit::{EditCmd, new_id};
 use nuzky_engine::export::{ExportOptions, Quality, export_size, hardware_bits_per_pixel, hardware_hevc};
 use nuzky_engine::model::{Asset, Project, ThumbnailFormat};
 use nuzky_engine::recap::RecapOptions;
 use nuzky_engine::render::{Pending, Renderer, Wait};
-use nuzky_mcp::model_download::{self, Integrity, huggingface};
-use nuzky_mcp::transcript;
 use nuzky_session::host::Host;
 use nuzky_session::store;
 use nuzky_session::transcripts::TranscriptStore;
 use serde_json::{Value, json};
 
-use crate::jobs::{self, Report};
+use crate::jobs;
 
 /// A renderer for pictures the editor shows. A clip whose person is not found yet shows as recorded, as in the
 /// preview.
@@ -29,9 +25,6 @@ pub fn renderer(cache: &Path) -> Result<Renderer> {
     renderer.use_mattes(cache.to_path_buf(), Pending::Original);
     Ok(renderer)
 }
-
-/// The language whose word timing model the phone offers; recognition itself detects the language.
-const TIMING_LANGUAGE: &str = "cs";
 
 /// Points a project at Nuzky's folder where iOS keeps it now. iOS moves an app's folder when the app is updated or
 /// installed again, so the media Nuzky keeps there, which projects name by full path, would look deleted.
@@ -185,66 +178,6 @@ pub fn sample_project() -> Result<PathBuf> {
     Ok(path)
 }
 
-fn installed(path: &Path, size: u64) -> bool {
-    std::fs::metadata(path).is_ok_and(|file| file.len() == size)
-}
-
-pub fn speech_models() -> Value {
-    let aligner = align_model(TIMING_LANGUAGE).expect("Czech has a word timing model");
-    let dir = models_dir();
-    json!({
-        "models": transcript::MODELS.iter().map(|(id, label, integrity)| json!({
-            "id": id, "label": label, "bytes": integrity.size,
-            "installed": installed(&transcript::model_path(id), integrity.size),
-        })).collect::<Vec<_>>(),
-        "voiceDetector": {
-            "bytes": transcript::VAD_INTEGRITY.size,
-            "installed": installed(&dir.join(VAD_MODEL), transcript::VAD_INTEGRITY.size),
-        },
-        "wordTiming": { "bytes": aligner.size, "installed": installed(&dir.join(aligner.file), aligner.size) },
-    })
-}
-
-/// Downloads the speech models `ids`, the voice detector and, with `word_timing`, the word timing model, each checked
-/// against its pinned SHA-256 and continuing a download that stopped.
-pub fn download_models(ids: Vec<String>, word_timing: bool) -> Result<Value> {
-    let dir = models_dir();
-    let mut files = vec![(
-        huggingface(&format!("https://huggingface.co/ggml-org/whisper-vad/resolve/main/{VAD_MODEL}")),
-        dir.join(VAD_MODEL),
-        transcript::VAD_INTEGRITY,
-    )];
-    if word_timing {
-        let aligner = align_model(TIMING_LANGUAGE).expect("Czech has a word timing model");
-        files.push((
-            huggingface(aligner.url),
-            dir.join(aligner.file),
-            Integrity { size: aligner.size, sha256: aligner.sha256 },
-        ));
-    }
-    for id in &ids {
-        let (_, _, integrity) =
-            transcript::MODELS.iter().find(|(model, ..)| model == id).context("Unknown speech model")?;
-        let url = huggingface(&format!("https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-{id}.bin"));
-        files.push((url, transcript::model_path(id), *integrity));
-    }
-    files.retain(|(_, path, integrity)| !installed(path, integrity.size));
-    jobs::spawn("models", move |cancel, report| {
-        let total: u64 = files.iter().map(|(_, _, integrity)| integrity.size).sum::<u64>().max(1);
-        let mut done = 0;
-        for (url, path, integrity) in &files {
-            let share = integrity.size as f32 / total as f32;
-            let before = done as f32 / total as f32;
-            model_download::download(url, path, *integrity, cancel, |part| {
-                report(before + part * share, "Downloading")
-            })
-            .map_err(|error| transcript::download_failed(error, "captions model"))?;
-            done += integrity.size;
-        }
-        Ok(speech_models())
-    })
-}
-
 /// Removes what Nuzky can make again from the videos, by the computer's rules: files still being written, those
 /// whose lock another job holds and the log stay, and nothing is removed while a job uses the cache.
 pub fn clear_cache(cache: &Path) -> Result<()> {
@@ -325,61 +258,6 @@ pub fn export(
     })
 }
 
-/// Fails at once when a clip with sound has no words yet and `model` is not on the phone.
-fn check_speech_models(host: &Host, model: &str) -> Result<()> {
-    let view = host.session.state()?;
-    let heard = transcript::heard_assets(&view.project);
-    let unheard = view
-        .project
-        .assets
-        .iter()
-        .filter(|a| heard.contains(&a.id))
-        .any(|a| host.transcripts.get(a).ok().flatten().is_none());
-    if unheard && (!transcript::model_path(model).is_file() || !models_dir().join(VAD_MODEL).is_file()) {
-        bail!("MODEL_MISSING: Download the captions model first.");
-    }
-    Ok(())
-}
-
-/// Recognises the speech of every clip with sound that has no words yet; answers the language heard first.
-fn hear(
-    host: &Host,
-    model: &str,
-    language: &str,
-    measure_words: bool,
-    cancel: &AtomicBool,
-    report: Report,
-) -> Result<Option<String>> {
-    let models = (transcript::model_path(model), models_dir().join(VAD_MODEL));
-    let view = host.session.state()?;
-    let heard = transcript::heard_assets(&view.project);
-    let assets: Vec<&Asset> = view.project.assets.iter().filter(|a| heard.contains(&a.id)).collect();
-    ensure!(!assets.is_empty(), "No clip has sound.");
-    let mut detected = None;
-    for (index, asset) in assets.iter().enumerate() {
-        let share = 1.0 / assets.len() as f32;
-        let at = index as f32 * share;
-        if let Some(record) = host.transcripts.get(asset)? {
-            detected.get_or_insert(record.language);
-            continue;
-        }
-        let record = recognise(host, asset, model, &models, language, measure_words, cancel, &mut |part, phase| {
-            report(at + part * share, phase)
-        })?;
-        detected.get_or_insert(record.language);
-    }
-    Ok(detected)
-}
-
-/// Recognises the speech of every clip with sound that has no words yet, without changing the project.
-pub fn transcribe(host: Arc<Host>, model: String, language: String, measure_words: bool) -> Result<Value> {
-    check_speech_models(&host, &model)?;
-    jobs::spawn("transcribe", move |cancel, report| {
-        let language = hear(&host, &model, &language, measure_words, cancel, report)?;
-        Ok(json!({ "language": language }))
-    })
-}
-
 /// The project's cover in `format` as a JPEG at its full size, checked and drawn as the desktop exports it.
 pub fn export_cover(project: Project, format: ThumbnailFormat, out: PathBuf, cache: PathBuf) -> Result<Value> {
     let export = nuzky_core::cover::CoverExport::prepare(project, format, out, false).map_err(anyhow::Error::msg)?;
@@ -415,71 +293,6 @@ pub fn export_recap(host: Arc<Host>, cache: PathBuf, out: PathBuf) -> Result<Val
         nuzky_core::recap::render(recap, &cache, &out, &options, cancel, report, &mut || {})?;
         Ok(json!({ "path": out, "bytes": std::fs::metadata(&out)?.len(), "durationUs": duration_us }))
     })
-}
-
-/// Recognises the speech of every clip with sound that has no words yet, then makes captions over them in `look`, or
-/// else in `preset`, as one undo step: up to `max_words` words and 15 characters each like the computer's Generate,
-/// whole phrases with 0.
-pub fn captions(
-    host: Arc<Host>,
-    model: String,
-    language: String,
-    measure_words: bool,
-    preset: String,
-    look: Option<CaptionPreset>,
-    max_words: usize,
-) -> Result<Value> {
-    check_speech_models(&host, &model)?;
-    let look = match look {
-        Some(look) => look,
-        None => caption_preset(&preset).context("Unknown caption style")?.clone(),
-    };
-    jobs::spawn("captions", move |cancel, report| {
-        let detected =
-            hear(&host, &model, &language, measure_words, cancel, &mut |part, phase| report(part * 0.95, phase))?;
-        let view = host.session.state()?;
-        let derived = transcript::derive(&view.project, &host.transcripts)?;
-        ensure!(!derived.words.is_empty(), "No speech was recognised.");
-        report(0.97, "Grouping captions");
-        let (cmd, count) =
-            transcript::prepare_captions(&view, &derived, look, caption_grouping(max_words), None, &host.cache_dir)?;
-        transcript::apply_captions(&host.session, cmd, view.speech_layout_key)?;
-        Ok(json!({ "captions": count, "words": derived.words.len(), "language": detected }))
-    })
-}
-
-fn caption_grouping(max_words: usize) -> CaptionGrouping {
-    match max_words {
-        0 => nuzky_core::speech::grouping(None, None),
-        max_words => CaptionGrouping { max_words, max_chars: 15, ..CaptionGrouping::default() },
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn recognise(
-    host: &Host,
-    asset: &Asset,
-    model: &str,
-    models: &(PathBuf, PathBuf),
-    language: &str,
-    measure_words: bool,
-    cancel: &AtomicBool,
-    report: Report,
-) -> Result<nuzky_session::transcripts::Record> {
-    let mut stage = |stage| match stage {
-        transcript::Stage::Recognising(part) => {
-            report(if measure_words { part * 0.6 } else { part }, "Recognising speech")
-        }
-        transcript::Stage::Aligning(part) => report(0.6 + part * 0.4, "Measuring word times"),
-        transcript::Stage::DownloadingAligner(part) => report(0.6 + part * 0.1, "Getting the word timing model"),
-        transcript::Stage::Waiting => report(0.0, "Waiting for the other recognition"),
-    };
-    let store = &host.transcripts;
-    if measure_words {
-        transcript::recognise(store, asset, &host.cache_dir, model, models, language, cancel, &mut stage)
-    } else {
-        transcript::recognise_estimated(store, asset, &host.cache_dir, model, models, language, cancel, &mut stage)
-    }
 }
 
 /// One picture of `project`, or of a changed copy of it the editor wants to show before applying, at `t_us`.
