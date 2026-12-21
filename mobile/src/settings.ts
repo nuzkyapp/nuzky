@@ -25,6 +25,12 @@ export type Settings = {
   layouts: SavedLayout[];
   /** How Home sorts the projects. */
   projectSort: 'recent' | 'name';
+  /** The version of Nuzky that ran last. */
+  ran: string | null;
+  /** The version before the ones whose notes were not opened yet. */
+  newSince: string | null;
+  /** Your style no longer offers the Nuzky account. */
+  styleSignInClosed: boolean;
 };
 
 const DEFAULTS: Settings = {
@@ -40,6 +46,9 @@ const DEFAULTS: Settings = {
   recentColors: [],
   layouts: [],
   projectSort: 'recent',
+  ran: null,
+  newSince: null,
+  styleSignInClosed: false,
 };
 
 const file = () => new File(Paths.document, 'nuzky', 'settings.json');

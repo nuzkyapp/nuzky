@@ -1,11 +1,12 @@
 # EAS reads this instead of every .gitignore; the phone build needs mobile/ with the engine scripts/ios/build-engine.sh or
-# scripts/android/build-engine.sh built, and the desktop's helpers in src/lib with the presets they read, which
-# mobile/metro.config.js bundles.
+# scripts/android/build-engine.sh built, and what mobile/metro.config.js bundles of the desktop: the helpers in src/lib with
+# the presets they read, and the notes of each version in src/whats-new.
 /*
 !/mobile
 !/src
 /src/*
 !/src/lib
+!/src/whats-new
 !/assets
 /assets/*
 !/assets/presets

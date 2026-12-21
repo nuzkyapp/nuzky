@@ -31,6 +31,21 @@ export function compareVersions(a: string, b: string): number {
   return preA < preB ? -1 : 1;
 }
 
+/** What the phone shows of a version's notes, by how each entry starts: the entry as it is, none of it when it is only
+ * about the computer, or the phone's own words where the computer's name its keys and places. */
+export type PhoneNotes = Record<string, boolean | string>;
+
+/** The notes the phone shows; an entry `choice` does not name stays out. */
+export function notesOnPhone(notes: Notes, choice: PhoneNotes): Notes {
+  const chosen = Object.entries(choice);
+  const shown = (items: string[]) =>
+    items.flatMap((item) => {
+      const kept = chosen.find(([start]) => item.replace(/^\*\*/, "").startsWith(start))?.[1];
+      return kept === true ? [item] : kept ? [kept] : [];
+    });
+  return { ...notes, added: shown(notes.added), fixes: shown(notes.fixes) };
+}
+
 export const isVersion = (v: unknown): v is string => typeof v === "string" && /^\d+(\.\d+)*(-[\w.]+)?$/.test(v);
 
 /** Those of `versions` that came after `since`, up to `version`; none while `version` has no notes of its own to open on. */
