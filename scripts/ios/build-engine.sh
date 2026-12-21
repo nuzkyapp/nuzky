@@ -29,3 +29,5 @@ xcodebuild -create-xcframework "${libraries[@]}" -output "$OUT"
 LICENSES=mobile/modules/nuzky-engine/ios/licenses/onnxruntime
 mkdir -p "$LICENSES"
 cp "$ORT/../LICENSE" "$ORT/../ThirdPartyNotices.txt" "$LICENSES/"
+# What Settings, Licences shows, from what this build was made of.
+node scripts/mobile-licences.mjs

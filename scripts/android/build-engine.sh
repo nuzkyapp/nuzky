@@ -40,3 +40,5 @@ cp "$TOOLCHAIN/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so" "$ORT" "$
 LICENSES="$MODULE/licenses/onnxruntime"
 mkdir -p "$LICENSES"
 cp "$(dirname "$ORT")/LICENSE" "$(dirname "$ORT")/ThirdPartyNotices.txt" "$LICENSES/"
+# What Settings, Licences shows, from what this build was made of.
+node scripts/mobile-licences.mjs
