@@ -17,12 +17,8 @@ use crate::args::{Area, Args};
 use crate::open::Open;
 use crate::work::write_png;
 
-/// Text looks for covers, the ones the agents use too.
-const COVER_PRESETS: &str = include_str!("../../../assets/presets/thumbnails.json");
-
-fn presets() -> Result<Value> {
-    let covers: Value = serde_json::from_str(COVER_PRESETS)?;
-    Ok(json!({ "texts": text_presets(), "captions": caption_presets(), "covers": covers }))
+fn presets() -> Value {
+    json!({ "texts": text_presets(), "captions": caption_presets() })
 }
 
 pub const AREA: Area = Area { free, app, project };
@@ -32,7 +28,7 @@ fn free(method: &str, args: &Args) -> Option<Result<Value>> {
         "stickerThumbs" => {
             args.read::<Vec<String>>("keys").and_then(|keys| Ok(sticker_thumbs(&keys, args.int("px")? as u32)))
         }
-        "presets" => presets(),
+        "presets" => Ok(presets()),
         "fonts" => Ok(fonts()),
         "stickers" => Ok(sticker_catalog()),
         _ => return None,
