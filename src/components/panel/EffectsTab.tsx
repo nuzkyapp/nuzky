@@ -109,6 +109,10 @@ function Effects({ clip, name, atUs, plugins }: { clip: Clip; name: string; atUs
     );
   };
 
+  const addHit = (effect: Effect) => {
+    const { timeUs } = useEditor.getState();
+    void edit((project) => hitEdit(project, effect, timeUs)).then((snap) => showSettings(snap, effect));
+  };
   const hit = (effect: Effect): TileSource => ({
     key: `hit ${epoch} ${revision} ${atUs} ${effect.effect}`,
     scene: () => {
@@ -165,7 +169,7 @@ function Effects({ clip, name, atUs, plugins }: { clip: Clip; name: string; atUs
                 label={effect.name}
                 selected={false}
                 title={`Add ${effect.name} for half a second`}
-                onClick={() => void edit((project) => hitEdit(project, effect, atUs)).then((snap) => showSettings(snap, effect))}
+                onClick={() => addHit(effect)}
                 picture={hit(effect)}
               />
             ))}

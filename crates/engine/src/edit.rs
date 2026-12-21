@@ -2324,13 +2324,15 @@ impl Project {
                 );
                 let duration = duration_us.unwrap_or(FREEZE_DURATION_US);
                 ensure!(duration >= min, "A freeze frame lasts at least one frame");
+                let headroom = crate::render::headroom(self, &clip, asset);
                 let last = (asset.duration_us - 1).max(0);
                 let mut still = clip.clone();
                 still.id = new_id();
                 still.duration_us = duration;
                 if let ClipContent::Media { transform, .. } = &mut still.content {
                     let still = Clip { anim_loop: None, ..clip.clone() };
-                    let shown = crate::effects::transform_at(&still, at_us).0;
+                    let mut shown = crate::effects::transform_at(&still, at_us).0;
+                    shown.scale *= headroom;
                     // A picture popping in from nothing is invisible there, and a scale of 0 is no transform.
                     *transform =
                         Transform { scale: if shown.scale > 0.0 { shown.scale } else { transform.scale }, ..shown };

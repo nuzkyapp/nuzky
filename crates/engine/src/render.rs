@@ -297,25 +297,30 @@ fn frame_on(project: &Project, clip: &Clip, size: (f32, f32), t_us: i64) -> [f32
 
 /// How much larger a video or picture is drawn for its loop: 1 without one, and while the canvas shows around it
 /// anyway, at rest or at any of its keyframes, so its size never jumps between two of them.
-fn headroom(project: &Project, clip: &Clip, asset: &Asset) -> f32 {
+pub(crate) fn headroom(project: &Project, clip: &Clip, asset: &Asset) -> f32 {
     let (Some(looped), ClipContent::Media { transform, .. }) = (clip.anim_loop, &clip.content) else { return 1.0 };
     let (w, h) = (project.canvas.width as f32, project.canvas.height as f32);
     let size = fitted(project, asset);
-    let covers = |t: &Transform| {
+    let needed = |t: &Transform| {
         let corners = quad(t, (size.0 * t.scale, size.1 * t.scale), w, h, 1.0);
         let [topleft, _, bottomright, _] = sub_quad(&corners, Crop::visible(t.crop));
-        t.mask.is_none()
+        let covers = t.mask.is_none()
             && t.rotation.rem_euclid(360.0) < 0.01
             && topleft.iter().all(|v| *v <= 1.0)
             && bottomright[0] >= w - 1.0
-            && bottomright[1] >= h - 1.0
+            && bottomright[1] >= h - 1.0;
+        let (x, y) = (w * (0.5 + t.x), h * (0.5 + t.y));
+        let shown = [topleft[0] - x, topleft[1] - y, bottomright[0] - x, bottomright[1] - y];
+        covers.then(|| loop_headroom(looped.kind, [-x, -y, w - x, h - y], shown, [w, h]))
     };
-    let covers = if clip.keyframes.is_empty() {
-        covers(transform)
-    } else {
-        clip.keyframes.iter().all(|key| covers(&key.transform))
-    };
-    if covers { loop_headroom(looped.kind, w, h) } else { 1.0 }
+    if clip.keyframes.is_empty() {
+        return needed(transform).unwrap_or(1.0);
+    }
+    clip.keyframes
+        .iter()
+        .map(|key| needed(&key.transform))
+        .try_fold(1.0_f32, |most, needed| Some(most.max(needed?)))
+        .unwrap_or(1.0)
 }
 
 /// Layers visible at `t_us`, bottom to top: the clip, the corners of its visible part and of the whole
@@ -740,16 +745,20 @@ impl Renderer {
             if let Some(transition) = first.transition {
                 let p = transition.progress;
                 let mut pair = [None, None];
+                let mut crops = [WHOLE; 2];
                 for (index, visible) in std::iter::once(first).chain(visible).enumerate() {
                     let mut layer = self.layer_for(project, visible, t_us, k, wait, playing, stop)?;
                     if let (Some(layer), Some(role)) = (&mut layer, visible.transition) {
                         apply_transition(layer, role.kind, role.progress, role.incoming, out_w, out_h);
                     }
                     pair[index] = layer;
+                    crops[index] = Crop::visible(framing_at(visible.clip, t_us).crop);
                 }
                 if canvas.background_blur > 0.0 {
-                    let backgrounds = pair.each_ref().map(|layer| match layer {
-                        Some(layer) => self.background(layer, canvas.background_blur, out_w, out_h, &mut blur_used),
+                    let backgrounds = [0, 1].map(|i| match &pair[i] {
+                        Some(layer) => {
+                            self.background(layer, crops[i], canvas.background_blur, out_w, out_h, &mut blur_used)
+                        }
                         None => solid(&self.solids[0], out_w, out_h),
                     });
                     draws.push(Draw::Transition(backgrounds));
@@ -775,6 +784,7 @@ impl Renderer {
                 if track.id == crate::edit::MAIN_TRACK && canvas.background_blur > 0.0 {
                     draws.push(Draw::Layer(self.background(
                         &layer,
+                        Crop::visible(framing_at(first.clip, t_us).crop),
                         canvas.background_blur,
                         out_w,
                         out_h,
@@ -850,7 +860,17 @@ impl Renderer {
         }
     }
 
-    fn background(&mut self, layer: &Layer, strength: f32, w: u32, h: u32, used: &mut Vec<(usize, usize)>) -> Layer {
+    /// The blurred copy of `layer` behind it, of the part of it `rect` its own crop leaves. An entry or exit that uncovers
+    /// the layer brings the copy in as much as it shows of it, rather than moving it along.
+    fn background(
+        &mut self,
+        layer: &Layer,
+        rect: [f32; 4],
+        strength: f32,
+        w: u32,
+        h: u32,
+        used: &mut Vec<(usize, usize)>,
+    ) -> Layer {
         let radius = (1.0 + strength.clamp(0.0, 1.0) * (BACKGROUND_MAX_RADIUS - 1.0)).round() as usize;
         let key = (Arc::as_ptr(&layer.image.data) as usize, radius);
         used.push(key);
@@ -863,7 +883,8 @@ impl Renderer {
         let (iw, ih) =
             if layer.uv_rotation % 180 == 90 { (image.height, image.width) } else { (image.width, image.height) };
         // A cropped layer's visible part covers the canvas, so nothing cut off shows behind it.
-        let rect = layer.mask.map_or(WHOLE, |mask| mask.rect);
+        let area = |[left, top, right, bottom]: [f32; 4]| (right - left) * (bottom - top);
+        let uncovered = layer.mask.map_or(1.0, |mask| area(mask.rect) / area(rect).max(1e-6)).min(1.0);
         let (sw, sh) = (iw as f32 * (rect[2] - rect[0]), ih as f32 * (rect[3] - rect[1]));
         let cover = (w as f32 / sw).max(h as f32 / sh);
         let size = (iw as f32 * cover, ih as f32 * cover);
@@ -886,7 +907,7 @@ impl Renderer {
             corners: quad(&offset, size, w as f32, h as f32, 1.0),
             uv_rotation: layer.uv_rotation,
             mirror: layer.mirror,
-            opacity: layer.opacity,
+            opacity: layer.opacity * uncovered,
             adjust: layer.adjust,
             blur: 0.0,
             clip: layer.clip,
@@ -1098,7 +1119,10 @@ impl Renderer {
             color,
             vector,
         };
-        layer.blur = blur * long_side(&layer);
+        // A shape is drawn, not sampled, so there is no picture to blur and it only fades.
+        if layer.vector.is_none() {
+            layer.blur = blur * long_side(&layer);
+        }
         Ok(Some(layer))
     }
 
