@@ -24,10 +24,12 @@ const PLAIN: Record<string, string | ((detail: string) => string)> = {
   JOB_FAILED: 'It stopped unexpectedly. Try again.',
   KEYCHAIN_UNAVAILABLE: "Nuzky could not use the phone's secure storage. Unlock the phone, then try again.",
   MEDIA_MISSING: (detail) => `${detail.split('/').pop()} is missing. Find it again, then try again.`,
+  INVALID_ARGUMENTS: (detail) => `${sentence(detail)}.`,
   MODEL_INVALID: 'The model did not download completely. Try again to download it anew.',
   MODEL_IN_USE: (detail) => detail,
   MODEL_MISSING: (detail) =>
     detail.startsWith('Download') ? detail : 'This needs a model that is not on the phone yet. Download it in Settings.',
+  NAME_TAKEN: (detail) => `${sentence(detail)}.`,
   NAMES_UNREADABLE: 'Your saved names could not be read. Transcription goes on without them.',
   NAMES_UNWRITABLE: 'Your names could not be saved. Free up space on the phone, then try again.',
   NAME_EXISTS: (detail) => `${sentence(detail)}.`,
@@ -59,10 +61,15 @@ const PLAIN: Record<string, string | ((detail: string) => string)> = {
   SOURCE_REFUSED: (detail) => detail,
   SPEECH_CHANGED: 'What is said on the timeline changed meanwhile. Try again.',
   STORAGE_BUSY: (detail) => detail,
-  STORE_UNREADABLE: 'The saved transcripts could not be read. Transcribe the video again.',
+  STORE_UNREADABLE: (detail) =>
+    /caption styles/.test(detail)
+      ? 'Your caption styles could not be read. Restart Nuzky, then try again.'
+      : 'The saved transcripts could not be read. Transcribe the video again.',
+  STORE_WRITE_FAILED: 'Nuzky could not save it. Free up space on the phone, then try again.',
   STYLE_CHANGED: 'Your style changed meanwhile. Open it again and redo your change.',
   THUMBNAIL_MISSING: 'This project has no cover in that format yet.',
   TRANSCRIPT_MISSING: 'Transcribe the video first, then try again.',
+  UNKNOWN_STYLE: 'That style was deleted meanwhile.',
   UNKNOWN_RULE: 'That rule is no longer in your style.',
   UNKNOWN_VERSION: 'That version is no longer kept.',
   UNREADABLE: (detail) => detail,

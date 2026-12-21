@@ -1,4 +1,5 @@
 import {
+  Captions,
   ChevronLeft,
   ClipboardCopy,
   Copy,
@@ -43,6 +44,7 @@ import {
   rotateClips,
   splitClips,
 } from '../clipActions';
+import { captionClips, hasSpeech } from '../captions';
 import { itemsOf, openPanel, select, useEditor, useLock, type Item } from '../state';
 import { framed } from './Format';
 import { SeveralLayout, canSplit } from './Layouts';
@@ -98,6 +100,7 @@ export function PickToolbar({ project, active }: { project: Project; active: str
     if (picked && picked.length !== count) useEditor.setState({ picked: ids });
   });
   const facts = sharedFacts(project, items);
+  const spoken = items.filter(({ clip }) => hasSpeech(project, clip)).map(({ clip }) => clip.id);
   const layers = ids.filter((id) => onVideoTrack(project, id)).length;
   const outside = splittable === 0 ? 'Move the playhead inside one of the clips, a frame or more from its edges.' : null;
   const length = items.reduce((sum, { clip }) => sum + clip.durationUs, 0);
@@ -107,6 +110,7 @@ export function PickToolbar({ project, active }: { project: Project; active: str
     facts.text && { id: 'pickStyle', label: 'Style', Icon: Type },
     (canSplit(project, items) || framed(project, items).length > 0) && { id: 'pickLayout', label: 'Layout', Icon: LayoutTemplate },
     { id: 'split', label: 'Split', Icon: Scissors, why: outside, run: () => splitClips(ids) },
+    spoken.length > 0 && { id: 'captionClips', label: 'Captions', Icon: Captions, run: () => captionClips(spoken) },
     facts.transform && { id: 'pickTransform', label: 'Transform', Icon: Move },
     facts.adjust && { id: 'pickLook', label: 'Look', Icon: SlidersHorizontal },
     facts.adjust && { id: 'pickBackground', label: 'Cut out', Icon: ScanFace },

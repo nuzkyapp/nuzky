@@ -11,8 +11,9 @@ import type { EditCmd, LayerBounds, Transform } from '../../../../src/lib/types'
 import { call, edit, message, useEngine, seek } from '../../engine';
 import { color, font } from '../../theme';
 import type { Clip, Project } from '../../types';
+import { captionAt, editedCaptions, useCaptionUi } from '../captions';
 import { endEdits, showEdits } from '../previewEdits';
-import { MAIN_TRACK, TEXT_EDIT, clipKind, isCaptionTrack, openPanel, select, useEditor, useLock, type Item } from '../state';
+import { CAPTION_EDIT, MAIN_TRACK, TEXT_EDIT, clipKind, isCaptionTrack, openPanel, select, useEditor, useLock, type Item } from '../state';
 import type { ItemTool } from '../tools';
 import { ToolPanel } from '../ToolPanel';
 
@@ -200,7 +201,8 @@ function layerAt(project: Project, layers: LayerBounds[], p: Pt, tUs: number, k:
   return layers.findLast((layer) => !onVideo(layer) && beside(layer)) ?? hit ?? null;
 }
 
-/** What a tap on the preview does: selects the layer under it, lets go of the selected one, or opens a selected text's words. */
+/** What a tap on the preview does: selects the layer under it, lets go of the selected one, or opens the words of a
+ * selected text or caption. */
 function tapLayer(project: Project, hit: LayerBounds | null) {
   const { picked, selection } = useEditor.getState();
   const found = hit && findClip(project, hit.clipId);
@@ -213,11 +215,12 @@ function tapLayer(project: Project, hit: LayerBounds | null) {
   }
   if (!found) return select(null);
   if (selection?.clipId !== found.clip.id) return select({ trackId: found.track.id, clipId: found.clip.id });
-  if (clipKind(found.track) === 'text') openPanel(TEXT_EDIT);
+  const kind = clipKind(found.track);
+  if (kind === 'text' || kind === 'caption') openPanel(kind === 'text' ? TEXT_EDIT : CAPTION_EDIT);
   else select(null);
 }
 
-/** The edit that puts the layer where the gesture has it: a caption without keyframes takes its whole track along. */
+/** The edit that puts the layer where the gesture has it; a caption may take its whole track along (`hold`). */
 function placeEdit(project: Project, g: Gesture): EditCmd | null {
   const { x, y, scale, rotation } = g.now;
   const patch = g.turned ? { x, y, scale, rotation } : { x, y };
@@ -231,16 +234,19 @@ function placeEdit(project: Project, g: Gesture): EditCmd | null {
  * one go. The selected layer has its frame: one finger moves it, two fingers anywhere scale and turn it about its centre
  * and move it, snapping to the frame's edges and middle as the desktop's selection box does. A drag that starts on
  * another picture or text over the video selects and moves that one. One gesture is one undo step; on a clip with
- * keyframes it changes the keyframe at the playhead.
+ * keyframes it changes the keyframe at the playhead. While the Captions panel is open, the caption under the playhead is
+ * held as if it were selected, and moves every caption with it.
  */
 export function LayerGestures({ project, item, box }: { project: Project; item: Item | null; box: { width: number; height: number } }) {
   const lock = useLock();
   const tUs = useEngine((s) => (s.transport.playing ? null : s.transport.tUs));
+  const translation = useCaptionUi((s) => s.translation);
+  const captions = useEditor((s) => s.panel === 'captions') ? editedCaptions(project, translation) : null;
   const scrubbing = useEngine((s) => s.scrubbing);
   const revision = useEngine((s) => s.snapshot?.revision);
   const epoch = useEngine((s) => s.snapshot?.sessionEpoch);
   const free = useEditor((s) => s.panel === null);
-  const clip = item && item.kind !== 'audio' && transformOf(item.clip) ? item.clip : null;
+  const clip = item ? (item.kind !== 'audio' && transformOf(item.clip) ? item.clip : null) : tUs === null ? null : captionAt(captions, tUs);
   const shown = !!clip && tUs !== null && tUs >= clip.startUs && tUs < clip.startUs + clip.durationUs;
   const [layers, setLayers] = useState<LayerBounds[]>([]);
   const [live, setLive] = useState<{ corners: Pt[]; guides: Guides } | null>(null);
@@ -287,7 +293,8 @@ export function LayerGestures({ project, item, box }: { project: Project; item: 
     const before = saving.current?.clipId === clipId ? saving.current : null;
     const base = before?.now ?? transformAtPlayhead(found.clip, tUs);
     const from = before?.live ?? corners;
-    const captions = isCaptionTrack(found.track) && found.clip.keyframes.length === 0 ? found.track.id : null;
+    const every = useCaptionUi.getState().all && isCaptionTrack(found.track) && found.clip.keyframes.length === 0;
+    const captions = every ? found.track.id : null;
     return {
       clipId,
       tUs,

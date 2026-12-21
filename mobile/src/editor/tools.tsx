@@ -232,6 +232,7 @@ export const ITEM_TOOLS: ItemTool[] = [
 const ORDER = [
   TEXT_EDIT,
   'captionText',
+  'captionStyle',
   'soundVolume',
   'speed',
   'soundSpeed',
@@ -244,6 +245,7 @@ const ORDER = [
   'overlayCrop',
   'replace',
   'soundReplace',
+  'captionClip',
   'soundFade',
   'fade',
   'animation',

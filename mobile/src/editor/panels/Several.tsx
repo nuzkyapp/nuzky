@@ -1,12 +1,13 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Image } from 'expo-image';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { useShallow } from 'zustand/react/shallow';
 
 import { cropAndMask, ownTransform, transformAtPlayhead } from '../../../../src/lib/keyframes';
-import { DEFAULT_TRANSFORM, NO_ADJUST, sameAdjust } from '../../../../src/lib/presets';
+import { DEFAULT_TRANSFORM, NO_ADJUST, sameAdjust, sameStyle } from '../../../../src/lib/presets';
 import { clipFacts } from '../../../../src/lib/project';
-import type { Adjust, EditCmd, Mono, TextStyle, Transform } from '../../../../src/lib/types';
+import { restyleClip, type StylePatch } from '../../../../src/lib/textStyle';
+import type { Adjust, EditCmd, Mono, Transform } from '../../../../src/lib/types';
 import { message, useEngine } from '../../engine';
 import { getPersonModel } from '../../models';
 import { useOnline } from '../../settings';
@@ -16,13 +17,13 @@ import { Toggle } from '../../ui';
 import { changeClips, showChange, type Change } from '../clipActions';
 import { ChipRow, ColorRow, PanelTabs, SideRow, SliderRow } from '../parts';
 import { endEdits } from '../previewEdits';
-import { MAIN_TRACK, useLock, type Item } from '../state';
-import { canvasUnit, presetOver, usePresets, useSamples } from '../styles';
+import { MAIN_TRACK, itemsOf, useLock, type Item } from '../state';
+import { CAPTION_Y, canvasUnit, changing, presetOver, useDrawnTexts, usePresets, useSamples } from '../styles';
 import { ToolPanel } from '../ToolPanel';
 import { ADJUSTS, Chips } from './Look';
 import { BEHIND, BEHIND_COLORS, backgroundOf, type Background } from './Overlay';
 import { SpeedDial } from './Speed';
-import { COLORS, Fonts } from './TextEdit';
+import { StyleControls } from './TextStyle';
 
 /** The settings of several clips at once: each shows the value they share, or that they differ, and one change is one undo step. */
 type Props = { project: Project; items: Item[] };
@@ -101,8 +102,6 @@ const setMedia =
     mediaOf(clip) ? { type: 'updateClip', clipId: clip.id, ...change } : null;
 
 const KEYS = ['scale', 'x', 'y', 'rotation', 'opacity'] as const;
-/** Where captions made on a new track sit, a little below the middle. */
-const CAPTION_Y = 0.15;
 
 /** One value for every clip, its keyframes included, so 110 % everywhere really is everywhere. */
 const setTransform =
@@ -382,25 +381,22 @@ export function SeveralBackground({ items }: Props) {
   );
 }
 
-const styleOf = ({ clip }: Item) => (clip.content.type === 'text' ? clip.content.style : null);
-
 export function SeveralStyle({ project, items }: Props) {
   const lock = useLock();
   const presets = usePresets()?.texts ?? null;
   const samples = useSamples(presets && presets.map((p) => ['Aa', p.style]), 60);
-  const [tab, setTab] = useState<'font' | 'style' | 'color'>('font');
-  const ids = idsOf(items);
-  const all = items.flatMap((item) => styleOf(item) ?? []);
-  const [first] = all;
-  if (!first) return null;
-  const restyle = (to: (style: TextStyle) => TextStyle, key?: string) => {
-    const change: Change = (item) => {
-      const style = styleOf(item);
-      return style && { type: 'updateClip', clipId: item.clip.id, style: to(style) };
-    };
-    changeClips(ids, change, key).catch(fail);
-  };
-  const shared = <T,>(value: (style: TextStyle) => T) => (all.every((s) => value(s) === value(first)) ? value(first) : null);
+  const [tab, setTab] = useState<'text' | 'style'>('text');
+  const ids = idsOf(items).join();
+  const clips = useMemo(() => items.map((i) => i.clip), [items]);
+  const texts = useDrawnTexts(clips);
+  const unit = canvasUnit(project.canvas);
+  const restyle = useMemo(
+    () =>
+      changing((now: Project, patch: StylePatch, timeUs) =>
+        itemsOf(now, ids.split(',')).flatMap(({ clip }) => restyleClip(clip, patch, timeUs)),
+      ),
+    [ids],
+  );
   return (
     <ToolPanel title="Style">
       <PanelTabs
@@ -408,43 +404,38 @@ export function SeveralStyle({ project, items }: Props) {
         value={tab}
         onChange={setTab}
         tabs={[
-          { id: 'font', label: 'Font' },
+          { id: 'text', label: 'Text' },
           { id: 'style', label: 'Style' },
-          { id: 'color', label: 'Color' },
         ]}
       />
       <View pointerEvents={lock ? 'none' : 'auto'} style={[styles.body, lock && styles.off]}>
-        {tab === 'font' && <Fonts style={first} onPick={(fontFamily) => restyle((style) => ({ ...style, fontFamily }))} />}
+        {tab === 'text' && <StyleControls texts={texts} unit={unit} {...restyle} />}
         {tab === 'style' && (
           <SideRow>
             {() =>
-              presets?.map((preset, i) => (
-                <Pressable
-                  key={preset.name}
-                  accessibilityRole="button"
-                  accessibilityLabel={`Style ${preset.name}`}
-                  onPress={() => restyle((style) => presetOver(preset.style, style, canvasUnit(project.canvas)))}
-                  style={styles.preset}>
-                  {samples[i] ? (
-                    <Image source={{ uri: samples[i] }} cachePolicy="none" contentFit="contain" style={styles.sample} />
-                  ) : (
-                    <View style={styles.sample} />
-                  )}
-                  <Text numberOfLines={1} style={styles.presetName}>
-                    {preset.name}
-                  </Text>
-                </Pressable>
-              ))
+              presets?.map((preset, i) => {
+                const on = texts.every((t) => sameStyle(preset.style, t.style, unit));
+                return (
+                  <Pressable
+                    key={preset.name}
+                    accessibilityRole="radio"
+                    accessibilityLabel={`Style ${preset.name}`}
+                    accessibilityState={{ selected: on }}
+                    onPress={() => restyle.onChange((style) => presetOver(preset.style, style, unit))}
+                    style={[styles.preset, on && styles.presetOn]}>
+                    {samples[i] ? (
+                      <Image source={{ uri: samples[i] }} cachePolicy="none" contentFit="contain" style={styles.sample} />
+                    ) : (
+                      <View style={styles.sample} />
+                    )}
+                    <Text numberOfLines={1} style={styles.presetName}>
+                      {preset.name}
+                    </Text>
+                  </Pressable>
+                );
+              })
             }
           </SideRow>
-        )}
-        {tab === 'color' && (
-          <ColorRow
-            label="Color"
-            colors={COLORS}
-            value={shared((s) => s.color)}
-            onPick={(c, key) => restyle((style) => ({ ...style, color: c }), key)}
-          />
         )}
       </View>
     </ToolPanel>
@@ -479,11 +470,14 @@ const styles = StyleSheet.create({
     minWidth: 64,
     paddingHorizontal: 14,
     borderRadius: 10,
+    borderWidth: 1.5,
+    borderColor: 'transparent',
     backgroundColor: color.raised,
     alignItems: 'center',
     justifyContent: 'center',
     gap: 2,
   },
+  presetOn: { borderColor: color.accent },
   sample: { width: 44, height: 24 },
   presetName: { color: color.muted, fontFamily: font.regular, fontSize: 10, maxWidth: 80 },
 });

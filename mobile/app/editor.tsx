@@ -36,14 +36,16 @@ import { Notice } from '../src/components/Notice';
 import { ExportDone, exportFacts, saveToPhotos, type Exported } from '../src/editor/ExportDone';
 import { ExportSheet, format, outputSize } from '../src/editor/ExportSheet';
 import type { Quality } from '../src/editor/exportQuality';
+import { useFaces } from '../src/editor/faces';
 import { FullScreen } from '../src/editor/FullScreen';
 import { Preparing } from '../src/editor/Preparing';
 import { AiPanel, RunPill, useAiPanelHeight } from '../src/editor/panels/Ai';
+import { FacesBar } from '../src/editor/panels/Faces';
 import { PickPanel, PickToolbar } from '../src/editor/panels/Pick';
 import type { Project } from '../src/types';
 import { fileName } from '../../src/lib/importText';
 import type { Asset as MediaAsset, ThumbnailFormat } from '../../src/lib/types';
-import { TEXT_EDIT, coverBottom, openPanel, projectDuration, select, selected, useEditor } from '../src/editor/state';
+import { CAPTION_EDIT, TEXT_EDIT, coverBottom, openPanel, projectDuration, select, selected, useEditor } from '../src/editor/state';
 import { goTo, goToEdge, stepPlayhead, tellStep } from '../src/editor/steps';
 import { NOTHING_YET, Timeline } from '../src/editor/Timeline';
 import { findLost, lostAssets, lostKind, useFinding } from '../src/editor/missing';
@@ -129,7 +131,8 @@ export default function Editor() {
   const missing = lost[0] ?? null;
   const finding = useFinding((s) => s.assetId !== null);
   const [skipped, setSkipped] = useState<string | null>(null);
-  const typing = useKeyboardHeight() > 0 && panel === TEXT_EDIT;
+  const typing = useKeyboardHeight() > 0 && (panel === TEXT_EDIT || panel === CAPTION_EDIT);
+  const faces = useFaces((s) => s.found !== null);
   const lock = useLock();
 
   useEffect(() => {
@@ -455,6 +458,8 @@ export default function Editor() {
                   </View>
                   {snapshot.openRunLabel ? (
                     <RunPill label={snapshot.openRunLabel} />
+                  ) : faces ? (
+                    <FacesBar />
                   ) : (
                     <View style={styles.sidePlayback}>
                       <GoToEnds disabled={empty}>
@@ -565,6 +570,8 @@ export default function Editor() {
               </View>
               {lock && panel !== 'ai' ? (
                 <RunPill label={snapshot.openRunLabel ?? ''} />
+              ) : faces && panel !== 'ai' ? (
+                <FacesBar />
               ) : (
                 <View style={[styles.playbackRow, compactPreview && styles.playbackRowCompact]}>
                   <GoToEnds disabled={empty}>

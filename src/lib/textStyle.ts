@@ -83,9 +83,10 @@ export const shadowPatch =
   (s) =>
     s.shadow ? { shadow: { ...s.shadow, ...patch } } : {};
 
+/** The box in another colour at the opacity it has, or turned on in it. */
 export const boxColorPatch =
   (color: string): StylePatch =>
-  (s) => ({ background: color.slice(0, 7) + (s.background ?? "").slice(7) });
+  (s) => ({ background: color.slice(0, 7) + (s.background ?? BOX).slice(7) });
 
 export const boxOpacityPatch =
   (opacity: number): StylePatch =>

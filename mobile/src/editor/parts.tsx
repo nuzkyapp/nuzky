@@ -1,5 +1,5 @@
 import { Check, ChevronRight, TriangleAlert, type LucideIcon } from 'lucide-react-native';
-import { useEffect, useRef, useState, type ComponentRef, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ComponentProps, type ComponentRef, type ReactNode } from 'react';
 import {
   ActivityIndicator,
   Pressable,
@@ -495,11 +495,13 @@ export function SliderRow({
 /**
  * A labelled row of colours, the chosen one inside a white ring, that ends with any other colour. `onPick` gets the
  * same `key` for every colour of one visit to the picker, so the visit is one edit; `onMove` shows a colour before it.
+ * With `none` the row starts with None, for what can be without a colour.
  */
 export function ColorRow({
   label,
   colors,
   value,
+  none,
   disabled,
   onMove,
   onPick,
@@ -507,6 +509,7 @@ export function ColorRow({
   label: string;
   colors: readonly string[];
   value: string | null;
+  none?: { on: boolean; onPick: () => void };
   disabled?: boolean;
   onMove?: (color: string) => void;
   onPick: (color: string, key?: string) => void;
@@ -517,6 +520,7 @@ export function ColorRow({
     <SideRow label={label}>
       {(reveal) => (
         <>
+          {none && <Chip label="None" on={none.on} disabled={disabled} onPress={none.onPick} />}
           {colors.map((c) => {
             const on = c.toLowerCase() === now;
             return (
@@ -551,6 +555,46 @@ export function ColorRow({
   );
 }
 
+/** Several sliders in the room of one: the chips pick which of them shows. */
+export function SliderChoice({ sliders }: { sliders: ComponentProps<typeof SliderRow>[] }) {
+  const [label, setLabel] = useState(sliders[0].label);
+  const shown = sliders.find((s) => s.label === label) ?? sliders[0];
+  return (
+    <>
+      <SideRow>
+        {(reveal) =>
+          sliders.map((s) => (
+            <Chip
+              key={s.label}
+              label={s.label}
+              on={s === shown}
+              onPress={() => setLabel(s.label)}
+              onLayout={s === shown ? reveal : undefined}
+            />
+          ))
+        }
+      </SideRow>
+      <SliderRow key={shown.label} {...shown} />
+    </>
+  );
+}
+
+/** What a panel shows under its tabs. It scrolls on a screen where `rest`, the height of the preview and of the panel's
+ * other parts, leaves too little room for it. */
+export function PanelBody({ rest, children }: { rest: number; children: ReactNode }) {
+  const { height } = useWindowDimensions();
+  return (
+    <ScrollView
+      bounces={false}
+      keyboardShouldPersistTaps="handled"
+      showsVerticalScrollIndicator={false}
+      style={[styles.panelBody, { maxHeight: Math.max(BODY_MIN, height - rest) }]}
+      contentContainerStyle={styles.panelBodyContent}>
+      {children}
+    </ScrollView>
+  );
+}
+
 /**
  * Room under a panel for the keyboard: as tall as the part of the keyboard that would cover the panel, so the panel
  * sits right on it.
@@ -568,6 +612,8 @@ export function KeyboardRoom() {
 }
 
 const EDGE = 16;
+/** Three rows of a panel. */
+const BODY_MIN = 116;
 /** The sides of a full panel, which takes the timeline's place too. */
 const FULL_EDGE = 20;
 const ITEM_GAP = 8;
@@ -589,6 +635,8 @@ const styles = StyleSheet.create({
   detail: { flex: 1, color: color.muted, fontFamily: font.regular, fontSize: 12 },
   detailMono: { fontFamily: font.mono },
   detailEnd: { textAlign: 'right' },
+  panelBody: { flexGrow: 0, marginHorizontal: -EDGE },
+  panelBodyContent: { gap: 10, paddingHorizontal: EDGE },
   check: { width: 30, height: 30, borderRadius: 15, backgroundColor: '#ffffff', alignItems: 'center', justifyContent: 'center' },
   tabs: { minHeight: 32, flexDirection: 'row', backgroundColor: '#ffffff0d', borderRadius: 9, padding: 2, gap: 2 },
   tab: { flex: 1, borderRadius: 7, borderTopWidth: 1, borderColor: 'transparent', alignItems: 'center', justifyContent: 'center' },

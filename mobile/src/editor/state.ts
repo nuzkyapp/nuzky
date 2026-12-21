@@ -76,6 +76,9 @@ useEngine.subscribe(({ snapshot: now }, { snapshot: before }) => {
 /** The panel a selected text opens with: its words with the keyboard up, font, style and the rest. */
 export const TEXT_EDIT = 'textEdit';
 
+/** The panel with a selected caption's words. */
+export const CAPTION_EDIT = 'captionText';
+
 /** Reports the height of what sits over the screen's bottom, `offset` above it. */
 export const coverBottom = (offset: number) => (e: LayoutChangeEvent) =>
   useEditor.setState({ covered: Math.round(e.nativeEvent.layout.height + offset) });
