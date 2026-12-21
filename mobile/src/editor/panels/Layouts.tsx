@@ -76,7 +76,8 @@ export function MyLayouts({ project, clips }: { project: Project; clips: Clip[] 
     for (let n = 1; ; n++) if (!all.some((l) => l.name.toLowerCase() === `my layout ${n}`)) return `My layout ${n}`;
   };
   const save = () =>
-    ask('Save layout', free(), (name) => {
+    ask('Save layout', '', (typed) => {
+      const name = typed || free();
       const parts = partsOf(project, clips, useEngine.getState().transport.tUs);
       if (!parts) return 'Bring every selected clip into the frame to save their layout.';
       const why = refusal(useSettings.getState().layouts, name, null);
