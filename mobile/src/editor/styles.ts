@@ -10,7 +10,6 @@ import type { Clip, EditCmd, Project, Snapshot } from '../types';
 import { endEdits, showEdits } from './previewEdits';
 
 export { ANIMATIONS, canvasUnit, scaleStyle } from '../../../src/lib/presets';
-export { presetOver } from '../../../src/lib/textStyle';
 export { AI_EDITING, useLock } from './state';
 export type { CaptionPreset, TextPreset, TextStyle };
 

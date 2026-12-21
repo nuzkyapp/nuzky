@@ -39,7 +39,9 @@ export async function checkFaces() {
     const found: FaceCheck = job.result;
     if (found.covered.length === 0) return say(NOTHING_COVERED);
     useFaces.setState({ found: { ...found, at: 0 } });
-    showFace(0);
+    // Someone who went on to another panel meanwhile keeps it; the bar over it takes them there.
+    const { panel } = useEditor.getState();
+    if (panel === null || panel === 'captions') showFace(0);
   } catch (e) {
     if (epoch === sessionEpoch()) useEngine.setState({ error: message(e) });
   } finally {

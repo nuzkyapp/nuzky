@@ -40,7 +40,7 @@ export const HIGHLIGHT = "#ffe14d";
 
 /** The opacity of a `#rrggbbaa` box, 1 for `#rrggbb`. */
 export const boxOpacity = (box: string) => (box.length >= 9 ? parseInt(box.slice(7, 9), 16) / 255 : 1);
-export const withOpacity = (box: string, opacity: number) => box.slice(0, 7) + Math.round(opacity * 255).toString(16).padStart(2, "0");
+const withOpacity = (box: string, opacity: number) => box.slice(0, 7) + Math.round(opacity * 255).toString(16).padStart(2, "0");
 
 /** A change to a style, or one worked out from the style as it is when the edit goes out. */
 export type StylePatch = Partial<TextStyle> | ((style: TextStyle, scale: number) => Partial<TextStyle>);

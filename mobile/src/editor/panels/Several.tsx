@@ -6,7 +6,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { cropAndMask, ownTransform, transformAtPlayhead } from '../../../../src/lib/keyframes';
 import { DEFAULT_TRANSFORM, NO_ADJUST, sameAdjust, sameStyle } from '../../../../src/lib/presets';
 import { clipFacts } from '../../../../src/lib/project';
-import { restyleClip, type StylePatch } from '../../../../src/lib/textStyle';
+import { restyleClip, titleCmds, type StylePatch } from '../../../../src/lib/textStyle';
 import type { Adjust, EditCmd, Mono, Transform } from '../../../../src/lib/types';
 import { message, useEngine } from '../../engine';
 import { getPersonModel } from '../../models';
@@ -18,7 +18,7 @@ import { changeClips, showChange, type Change } from '../clipActions';
 import { ChipRow, ColorRow, PanelTabs, SideRow, SliderRow } from '../parts';
 import { endEdits } from '../previewEdits';
 import { MAIN_TRACK, itemsOf, useLock, type Item } from '../state';
-import { CAPTION_Y, canvasUnit, changing, presetOver, useDrawnTexts, usePresets, useSamples } from '../styles';
+import { CAPTION_Y, canvasUnit, changing, editNext, useDrawnTexts, usePresets, useSamples, type TextPreset } from '../styles';
 import { ToolPanel } from '../ToolPanel';
 import { ADJUSTS, Chips } from './Look';
 import { BEHIND, BEHIND_COLORS, backgroundOf, type Background } from './Overlay';
@@ -397,6 +397,12 @@ export function SeveralStyle({ project, items }: Props) {
       ),
     [ids],
   );
+  const pick = (preset: TextPreset) =>
+    editNext((now) =>
+      itemsOf(now, ids.split(',')).flatMap(({ clip }) =>
+        clip.content.type === 'text' ? titleCmds(preset, clip, clip.content.style, unit) : [],
+      ),
+    ).catch(fail);
   return (
     <ToolPanel title="Style">
       <PanelTabs
@@ -421,7 +427,7 @@ export function SeveralStyle({ project, items }: Props) {
                     accessibilityRole="radio"
                     accessibilityLabel={`Style ${preset.name}`}
                     accessibilityState={{ selected: on }}
-                    onPress={() => restyle.onChange((style) => presetOver(preset.style, style, unit))}
+                    onPress={() => pick(preset)}
                     style={[styles.preset, on && styles.presetOn]}>
                     {samples[i] ? (
                       <Image source={{ uri: samples[i] }} cachePolicy="none" contentFit="contain" style={styles.sample} />

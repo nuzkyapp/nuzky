@@ -24,7 +24,7 @@ import { color, font } from '../../theme';
 import { Chip, ChipRow, ColorRow, SideRow, SliderChoice, SliderRow } from '../parts';
 import { addFont, useFontWeights, useFonts, useSamples, type DrawnText, type Restyle, type TextStyle } from '../styles';
 
-export const COLORS = ['#ffffff', '#000000', '#ffe14d', '#ff9f0a', '#ff453a', '#ff4fd8', '#2997ff', '#30d158'];
+const COLORS = ['#ffffff', '#000000', '#ffe14d', '#ff9f0a', '#ff453a', '#ff4fd8', '#2997ff', '#30d158'];
 
 export type StylePart = 'font' | 'color' | 'letters' | 'box' | 'shadow';
 
