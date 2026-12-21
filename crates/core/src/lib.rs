@@ -30,6 +30,7 @@ pub mod sync;
 pub mod telemetry;
 pub mod thumbs;
 pub mod tiles;
+pub mod timeline;
 pub mod transcript;
 pub mod vision;
 pub mod voiceover;

@@ -36,24 +36,11 @@ const TIMING_LANGUAGE: &str = "cs";
 /// Points a project at Nuzky's folder where iOS keeps it now. iOS moves an app's folder when the app is updated or
 /// installed again, so the media Nuzky keeps there, which projects name by full path, would look deleted.
 pub fn relocate(project: &Path) -> Result<()> {
-    let data = store::data_dir();
-    let here = format!("{}/", data.display());
-    let marker = format!(
-        "/{}/{}/",
-        data.parent().and_then(Path::file_name).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
-        data.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
-    );
     let Ok(loaded) = store::load(project) else { return Ok(()) };
-    let Some(before) = loaded.assets.iter().find_map(|asset| {
-        let at = asset.path.find(&marker)?;
-        let prefix = &asset.path[..at + marker.len()];
-        (prefix != here && !Path::new(&asset.path).exists()).then(|| prefix.to_owned())
-    }) else {
-        return Ok(());
-    };
+    let Some((before, here)) = store::moved_media(&loaded) else { return Ok(()) };
     log::info!("moving {} from {before} to {here}", project.display());
     let _lock = nuzky_session::lock_project(project, true)?;
-    // The kept versions stay as they are: each is stored under the hash of its text, so a changed one would be dropped.
+    // The kept versions stay as they are, each stored under the hash of its text; restoring one moves its media.
     for file in [project.to_path_buf(), store::sidecar(project, ".checkpoint.json")] {
         let Ok(text) = std::fs::read_to_string(&file) else { continue };
         let modified = std::fs::metadata(&file)?.modified()?;

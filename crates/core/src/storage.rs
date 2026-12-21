@@ -169,6 +169,7 @@ fn job_blocks(group: StorageGroupId, kinds: &[String]) -> Option<String> {
             "posters",
             "thumbs",
             "still",
+            "filmstrip",
         ],
         _ => &["audio", "voice", "dereverb", "level"],
     };
@@ -183,7 +184,7 @@ fn job_blocks(group: StorageGroupId, kinds: &[String]) -> Option<String> {
         "proxy" => "the preview copy of your video",
         "matte" | "cover-mask" | "cover-pick" => "Nuzky to finish finding the person",
         "eyes" => "Nuzky to finish measuring the eyes",
-        "posters" | "thumbs" | "still" => "Nuzky to finish drawing the pictures",
+        "posters" | "thumbs" | "still" | "filmstrip" => "Nuzky to finish drawing the pictures",
         _ => "the analysis",
     };
     let wait =
