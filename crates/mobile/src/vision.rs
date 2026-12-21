@@ -37,7 +37,8 @@ pub fn models() -> Value {
     })
 }
 
-fn get(set: &[Model], cancel: &AtomicBool, report: Report) -> Result<()> {
+/// Downloads the models of `set` the phone lacks.
+pub fn get(set: &[Model], cancel: &AtomicBool, report: Report) -> Result<()> {
     let dir = models_dir();
     check_room(models::missing(set, &dir).iter().map(|model| (model.path(&dir), model.size)))?;
     download_models(set, false, "Downloading the face models", cancel, |part, phase| report(part, phase))

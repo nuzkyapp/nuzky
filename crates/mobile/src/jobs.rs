@@ -36,6 +36,7 @@ fn refused(kind: &str) -> &'static str {
         "export" | "exportReels" => "An export is already running",
         "captions" | "transcribe" => "Speech recognition is already running",
         "vision-models" => "The models are already downloading",
+        "faces" => "Nuzky is already looking for faces",
         _ => "This is already running",
     }
 }
@@ -52,6 +53,7 @@ fn lasting(kind: &str) -> Option<(&'static str, bool)> {
         "captions" => ("Adding captions", true),
         "transcribe" => ("Transcribing", true),
         "reframe" => ("Following the face", false),
+        "faces" => ("Looking for faces", false),
         "reels" => ("Making reels", false),
         "models" => ("Downloading the captions model", false),
         "vision-models" => ("Downloading the face models", false),

@@ -21,6 +21,7 @@ mod platform;
 mod prepare;
 mod reels;
 mod sound;
+mod text;
 mod timeline;
 mod trash;
 mod vision;
@@ -34,7 +35,7 @@ static LISTENER: Mutex<Option<Listener>> = Mutex::new(None);
 static APP: Mutex<Option<App>> = Mutex::new(None);
 
 /// The parts of the app that answer calls of their own.
-const AREAS: &[Area] = &[look::AREA, platform::AREA, home::AREA, sound::AREA, words::AREA, timeline::AREA];
+const AREAS: &[Area] = &[look::AREA, platform::AREA, home::AREA, sound::AREA, words::AREA, timeline::AREA, text::AREA];
 
 pub(crate) struct App {
     cache: PathBuf,
