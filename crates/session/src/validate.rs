@@ -1312,6 +1312,7 @@ mod tests {
         let mut with = |duration_us, offset_us| {
             project.tracks[ti].clips[0].anim_loop =
                 Some(LoopAnimation { kind: LoopKind::Pulse, duration_us, offset_us });
+            project.version = project.format();
             validate(&project)
         };
         with(200_000, 0).unwrap();

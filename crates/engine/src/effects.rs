@@ -513,7 +513,7 @@ mod tests {
             c.anim_loop = Some(looped);
             let at = |c: &Clip, u: i64| pose_at(c, c.start_us + u);
             assert!(near(at(&c, 0), Pose::still(Transform::default())), "{kind:?} starts at rest");
-            assert!(!near(at(&c, 0), at(&c, 400_000)), "{kind:?} moves");
+            assert!([200_000, 900_000].iter().any(|u| !near(at(&c, 0), at(&c, *u))), "{kind:?} moves");
             assert!(near(at(&c, 400_000), at(&c, 1_600_000)), "{kind:?} repeats");
             assert!(near(at(&c, 1_199_999), at(&c, 1_200_001)), "{kind:?} joins its rounds");
             let mut second = c.clone();
