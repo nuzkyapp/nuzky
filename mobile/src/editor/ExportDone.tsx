@@ -40,8 +40,8 @@ type Target = 'tiktok' | 'instagram' | 'shorts' | 'more';
 
 type Made = { path: string; photo?: string; meta: string; aspect: number; durationUs?: number };
 
-/** `without`: the effects and LUTs the video went without. */
-export type Exported = Made & { without: Without };
+/** `without`: the effects and LUTs the video went without, unknown for a file the AI made. */
+export type Exported = Made & { without?: Without };
 
 type Tab = 'video' | 'cover' | 'recap';
 type Making = { state: 'making'; progress: number } | { state: 'failed'; error: string } | ({ state: 'done' } & Made);
@@ -267,7 +267,7 @@ export function ExportDone({ result, title, cover, recap, back = 'Back to export
     </View>
   );
 
-  const lacking = tab === 'video' && withoutText(result.without, 'was exported');
+  const lacking = tab === 'video' && result.without && withoutText(result.without, 'was exported');
   const body = (
     <View style={[styles.body, { paddingBottom: Math.max(insets.bottom, 20) }, sideways && styles.sideBody]}>
       {saved}
