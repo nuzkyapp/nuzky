@@ -26,6 +26,24 @@ pub fn projects_dir() -> PathBuf {
     data_dir().join("projects")
 }
 
+/// How the paths of `project`'s media in Nuzky's data folder start and how they have to start now, when the folder has
+/// moved since they were written: iOS moves an app's folder when the app is updated or installed again. `None` while
+/// the media is where the project says, or not in the folder either.
+pub fn moved_media(project: &Project) -> Option<(String, String)> {
+    moved_into(project, &data_dir())
+}
+
+pub(crate) fn moved_into(project: &Project, data: &Path) -> Option<(String, String)> {
+    let name = |path: Option<&Path>| path.and_then(Path::file_name).map(|n| n.to_string_lossy().into_owned());
+    let here = format!("{}/", data.display());
+    let marker = format!("/{}/{}/", name(data.parent())?, name(Some(data))?);
+    project.assets.iter().find_map(|asset| {
+        let (before, rest) = asset.path.split_at(asset.path.find(&marker)? + marker.len());
+        let moved = before != here && !Path::new(&asset.path).exists() && data.join(rest).exists();
+        moved.then(|| (before.to_owned(), here.clone()))
+    })
+}
+
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]

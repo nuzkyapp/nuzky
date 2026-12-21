@@ -591,7 +591,13 @@ impl ProjectSession {
                 version.index
             );
         }
-        let project = opened.project;
+        // The media may have moved since the version was kept.
+        let project = match store::moved_media(&opened.project) {
+            Some((before, here)) => {
+                format::read_with(version.json.replace(&before, &here).as_bytes(), inner.migrations)?.project
+            }
+            None => opened.project,
+        };
         let revision = inner.editor.revision;
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             inner.editor.replace_project_checked(project, None, validate)
