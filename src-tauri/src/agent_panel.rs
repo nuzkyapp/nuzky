@@ -346,7 +346,7 @@ fn send(
             prompt: shared::message(&store::cache_dir(), text, context, &project)?,
             history: conversation.history,
             token: std::sync::Arc::new(|renew| chatgpt::chatgpt().access_token(renew)),
-            run: shared::in_app_tools(host, &path, conversation.owner).map_err(err)?,
+            run: shared::in_app_tools(host, &path, conversation.owner, None).map_err(err)?,
         })
     } else {
         let info = nuzky_agent::find(agent);

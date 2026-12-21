@@ -1,7 +1,7 @@
 //! Drives the phone's engine on a computer, without a simulator: each line of standard input is a method and its JSON
 //! arguments, as the app sends them, and each answer is printed as a line of JSON.
 //!
-//!     cargo run -p nuzky-mobile --example drive -- <data folder> <cache folder> <<'CALLS'
+//!     cargo run -p nuzky-mobile --example drive -- <data folder> <cache folder> [--events] <<'CALLS'
 //!     create {"media":["/path/to/talk.mp4"],"format":"original"}
 //!     captions {"model":"small","preset":"karaoke","maxWords":2,"look":null}
 //!     snapshot
@@ -9,10 +9,17 @@
 //!
 //! A call that starts a job is answered when the job ends, with its result. `$epoch` in the arguments stands for the
 //! open project's session.
+//!
+//! With `--events` it also prints what the AI sheet hears: the AI's answer, its questions about models, what its runs
+//! changed and what it exported. `wait {"id":"ai:<turn>"}` waits until the AI answered a message, `sleep {"ms":500}`
+//! waits that long, `$question` stands for the last question's id and `$run` for the last run's. A debug build asks a
+//! test server on 127.0.0.1 instead of Anthropic with `NUZKY_ANTHROPIC_API` and `NUZKY_TEST_KEYCHAIN`, the file it
+//! keeps the key in.
 
 use std::collections::HashMap;
 use std::ffi::{CStr, CString, c_char};
 use std::io::BufRead;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex};
 use std::time::Duration;
 
@@ -21,13 +28,31 @@ use serde_json::{Value, json};
 
 static ENDED: Mutex<Option<HashMap<String, Value>>> = Mutex::new(None);
 static CHANGED: Condvar = Condvar::new();
+static QUESTION: Mutex<String> = Mutex::new(String::new());
+static RUN: Mutex<String> = Mutex::new(String::new());
+static EVENTS: AtomicBool = AtomicBool::new(false);
 
 extern "C" fn heard(kind: *const c_char, json: *const c_char, _: *const u8, _: usize) {
     let text = |ptr: *const c_char| unsafe { CStr::from_ptr(ptr) }.to_string_lossy().into_owned();
-    if text(kind) != "job" {
+    let kind = text(kind);
+    if matches!(kind.as_str(), "agent" | "modelQuestion" | "runSummary" | "agentExport") {
+        let value: Value = serde_json::from_str(&text(json)).unwrap_or(Value::Null);
+        for (id, last) in [(&value["question"]["id"], &QUESTION), (&value["runId"], &RUN)] {
+            if let Some(id) = id.as_str() {
+                id.clone_into(&mut last.lock().unwrap());
+            }
+        }
+        if EVENTS.load(Ordering::Relaxed) {
+            println!("  {kind} {value}");
+        }
+    }
+    if kind != "job" {
         return;
     }
     let job: Value = serde_json::from_str(&text(json)).unwrap_or(Value::Null);
+    if EVENTS.load(Ordering::Relaxed) && job["kind"] == "ai" {
+        println!("  job {job}");
+    }
     if let (Some(true), Some(id)) = (job["done"].as_bool(), job["id"].as_str()) {
         ENDED.lock().unwrap().get_or_insert_default().insert(id.to_owned(), job.clone());
         CHANGED.notify_all();
@@ -51,7 +76,13 @@ fn job_id(text: &str) -> bool {
 
 /// The last state of the job `answer` names, once it ends; anything else as it is.
 fn finished(answer: Value) -> Value {
-    let Some(id) = answer["ok"].as_str().filter(|id| job_id(id)).map(str::to_owned) else { return answer };
+    match answer["ok"].as_str().filter(|id| job_id(id)) {
+        Some(id) => ended(id.to_owned()),
+        None => answer,
+    }
+}
+
+fn ended(id: String) -> Value {
     let ended = ENDED.lock().unwrap();
     let (mut ended, _) = CHANGED
         .wait_timeout_while(ended, Duration::from_secs(1800), |jobs| {
@@ -62,9 +93,10 @@ fn finished(answer: Value) -> Value {
 }
 
 fn main() {
-    let mut folders = std::env::args().skip(1);
+    EVENTS.store(std::env::args().any(|arg| arg == "--events"), Ordering::Relaxed);
+    let mut folders = std::env::args().skip(1).filter(|arg| arg != "--events");
     let (Some(data), Some(cache)) = (folders.next(), folders.next()) else {
-        eprintln!("usage: drive <data folder> <cache folder> < calls");
+        eprintln!("usage: drive <data folder> <cache folder> [--events] < calls");
         std::process::exit(2);
     };
     nz_listen(heard);
@@ -80,8 +112,19 @@ fn main() {
         } else {
             Value::Null
         };
-        let args = args.replace("$epoch", epoch.as_str().unwrap_or_default());
+        let args = args
+            .replace("$epoch", epoch.as_str().unwrap_or_default())
+            .replace("$question", &QUESTION.lock().unwrap())
+            .replace("$run", &RUN.lock().unwrap());
         let args: Value = serde_json::from_str(&args).unwrap_or_else(|e| panic!("{method}: {e}"));
-        println!("{method} {}", finished(call(method, &args)));
+        let answer = match method {
+            "wait" => ended(args["id"].as_str().unwrap_or_default().to_owned()),
+            "sleep" => {
+                std::thread::sleep(Duration::from_millis(args["ms"].as_u64().unwrap_or_default()));
+                Value::Null
+            }
+            _ => finished(call(method, &args)),
+        };
+        println!("{method} {answer}");
     }
 }

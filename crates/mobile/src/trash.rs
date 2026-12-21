@@ -223,6 +223,13 @@ pub fn expire(data: &Path) -> Result<u64> {
     if over.is_empty() { Ok(0) } else { delete(data, Some(&over)) }
 }
 
+/// The folders that hold a project's AI chats, in the Trash too.
+pub fn chats(data: &Path) -> Vec<PathBuf> {
+    let inside = |dir: PathBuf| std::fs::read_dir(dir).into_iter().flatten().flatten().map(|entry| entry.path());
+    let trashed = inside(dir(data)).flat_map(inside);
+    inside(data.join("chats")).chain(trashed).filter(|path| path.is_dir()).collect()
+}
+
 /// The bytes that emptying the Trash gives back.
 pub fn bytes(data: &Path) -> Result<u64> {
     let trash = dir(data);

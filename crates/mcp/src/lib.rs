@@ -18,6 +18,7 @@ mod limits;
 mod media;
 pub mod model_download;
 mod params;
+pub mod phone;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 mod plugin_data;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]

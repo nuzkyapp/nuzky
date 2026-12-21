@@ -225,6 +225,7 @@ static MEDIA_AT_START: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 /// Deletes the projects whose time in the Trash is over, and once a day the copied videos no project names, such as
 /// those of clips that were replaced or of a project that was never made.
 fn tidy(cache: &Path) -> Result<()> {
+    crate::assistant::forget_exports(cache);
     let data = store::data_dir();
     let mut freed = trash::expire(&data)?;
     let done = cache.join("tidied");

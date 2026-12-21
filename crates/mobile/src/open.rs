@@ -17,7 +17,7 @@ use nuzky_session::{Expect, RecoveryAction, SessionEvent, store};
 use serde_json::{Value, json};
 
 use crate::prepare::{self, Skipped};
-use crate::{App, emit, jobs, platform};
+use crate::{App, assistant, emit, jobs, platform};
 
 pub struct Open {
     pub host: Arc<Host>,
@@ -113,7 +113,7 @@ pub fn close(app: &mut App) {
     if let Some(open) = app.open.take() {
         log::info!("closing {}", open.path.display());
         emit("closed", &json!({ "epoch": open.host.session.stamp().session_epoch }), &[]);
-        crate::ai::stop_all();
+        crate::ai::leave();
         jobs::cancel_project();
         CLOSING.lock().unwrap().push((open.path.clone(), Arc::downgrade(&open.host)));
         open.shared.alive.store(false, Ordering::Release);
@@ -199,10 +199,14 @@ fn snapshot(host: &Host, shared: &Shared) -> Result<Value> {
 /// agent, what is saved, and the agents' jobs.
 fn pump(rx: Receiver<SessionEvent>, host: Weak<Host>, engine: Arc<Engine>, shared: Arc<Shared>) {
     let spawned = std::thread::Builder::new().name("session-events".into()).spawn(move || {
+        let mut run = None;
         while let Ok(event) = rx.recv() {
             let Some(host) = host.upgrade() else { break };
             if !shared.alive.load(Ordering::Acquire) {
                 continue;
+            }
+            if let SessionEvent::Run(Some(begun)) = &event {
+                run = Some(begun.clone());
             }
             match event {
                 SessionEvent::Changed { .. } | SessionEvent::Run(_) => {
@@ -241,10 +245,17 @@ fn pump(rx: Receiver<SessionEvent>, host: Weak<Host>, engine: Arc<Engine>, share
                         }),
                         &[],
                     );
+                    if kind == "export" && status == "done" {
+                        assistant::exported(&host, &id);
+                    }
                 }
                 SessionEvent::TranscriptsChanged => emit("transcripts", &Value::Null, &[]),
                 SessionEvent::Tool { name } => emit("tool", &json!({ "name": name }), &[]),
-                SessionEvent::RunSummary { .. } => {}
+                SessionEvent::RunSummary { run_id, changes } => {
+                    if let Some(run) = run.take_if(|run| run.run_id == run_id) {
+                        assistant::run_ended(&host, run, changes);
+                    }
+                }
             }
         }
     });

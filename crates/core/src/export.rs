@@ -5,11 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use nuzky_engine::edit::TimeRange;
-use nuzky_engine::export::{
-    AudioLoudness, Delivery, ExportOptions, Quality, VideoEncoderFailed, check_options, export, export_size,
-    hardware_hevc_failed,
-};
-use nuzky_engine::hold::again_after_hold;
+use nuzky_engine::export::{AudioLoudness, Delivery, ExportOptions, Quality, check_options, export_again};
 use nuzky_engine::model::Project;
 use nuzky_mcp::style::{Moment, Store};
 use nuzky_session::{host::Host, transcripts::TranscriptStore};
@@ -203,25 +199,14 @@ impl Export {
         report: Report,
         mattes: impl FnOnce(),
     ) -> anyhow::Result<Exported> {
-        let Export { project, out, mut options, moment, transcripts } = self;
+        let Export { project, out, options, moment, transcripts } = self;
         if !options.audio_only && !nuzky_engine::matte::prepared(cache, &project) {
             let prepared = crate::vision::prepare_mattes(&project, cache, cancel, &mut *report);
             mattes();
             prepared?;
         }
-        let mut render = |options: &ExportOptions| {
-            export(&project, cache, &out, options, cancel, |p| report(p.fraction, Some(p.phase.label())))
-        };
-        let measured = match again_after_hold(cancel, || render(&options)) {
-            Err(error) if options.hevc && error.downcast_ref::<VideoEncoderFailed>().is_some() => {
-                log::warn!("HEVC export failed partway, writing H.264 instead: {error:#}");
-                let (w, h) = export_size(&project, &options)?;
-                hardware_hevc_failed((w, h, options.fps.unwrap_or(project.canvas.fps)));
-                options.hevc = false;
-                again_after_hold(cancel, || render(&options))?
-            }
-            rendered => rendered?,
-        };
+        let (measured, options) =
+            export_again(&project, cache, &out, options, cancel, |p| report(p.fraction, Some(p.phase.label())))?;
         let mut notes = Vec::new();
         if !measured.drawn_without.is_empty() {
             let issues = nuzky_engine::plugin_effects::issues(&project);

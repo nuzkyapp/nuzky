@@ -1,7 +1,8 @@
 //! Projects on the phone and the slow work on them: the list, new projects, export, pictures.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 
 use anyhow::{Context, Result, bail, ensure};
 use nuzky_analysis::models_dir;
@@ -14,12 +15,13 @@ use nuzky_engine::model::{Asset, Project, ThumbnailFormat};
 use nuzky_engine::recap::RecapOptions;
 use nuzky_engine::render::{Pending, Renderer, Wait};
 use nuzky_session::host::Host;
+use nuzky_session::jobs::wait_turn;
 use nuzky_session::store;
 use nuzky_session::transcripts::TranscriptStore;
 use serde_json::{Value, json};
 
 use crate::home::shown;
-use crate::jobs;
+use crate::jobs::{self, Report};
 use crate::trash;
 
 /// A renderer for pictures the editor shows. A clip whose person is not found yet shows as recorded, as in the
@@ -184,9 +186,10 @@ pub fn check_room(files: impl IntoIterator<Item = (PathBuf, u64)>) -> Result<()>
 /// still being written, those whose lock another job holds and the log stay, and nothing is removed while the AI edits
 /// or a job uses the cache.
 pub fn clear_cache(cache: PathBuf, open: Option<Arc<Host>>) -> Result<Value> {
-    let state = open.map(|host| host.session.state()).transpose()?;
+    let state = open.as_ref().map(|host| host.session.state()).transpose()?;
     let editing = crate::ai::working() || state.as_ref().is_some_and(|state| state.open_run.is_some());
     let mut kinds = jobs::JOBS.kinds();
+    kinds.extend(open.iter().flat_map(|host| host.jobs.running()).map(str::to_owned));
     let downloading_sound = kinds.iter().any(|kind| kind == "soundPreview");
     kinds.retain(|kind| kind != "soundPreview");
     let blocked = storage::blocked(&storage::Busy { editing, jobs: &kinds, downloading_sound, youtube_open: false });
@@ -257,11 +260,26 @@ pub fn check_space(out: &Path, need: u64) -> Result<()> {
     }
 }
 
+/// Phones have one hardware encoder, which the user's exports and the AI's take in turns.
+pub static ENCODER: LazyLock<Arc<Mutex<()>>> = LazyLock::new(Arc::default);
+
+/// The encoder for one export, once nothing else encodes.
+pub fn encoder(cancel: &AtomicBool, report: Report) -> Result<MutexGuard<'static, ()>> {
+    match ENCODER.try_lock() {
+        Ok(free) => Ok(free),
+        Err(_) => {
+            report(0.0, "Waiting for the other export");
+            wait_turn(&ENCODER, cancel)
+        }
+    }
+}
+
 /// Exports the open project, checked and run as the desktop exports; once it is out, the style learns from it.
 pub fn export(host: &Host, cache: PathBuf, out: PathBuf, settings: Settings) -> Result<Value> {
     let (export, need) = prepare_export(host, out, settings)?;
     check_space(&export.out, need)?;
     jobs::spawn("export", move |cancel, report| {
+        let _encoder = encoder(cancel, report)?;
         let out = export.out.clone();
         let exported = export.run(&cache, cancel, &mut |p, phase| report(p, phase.unwrap_or_default()), || {})?;
         Ok(json!({
@@ -293,14 +311,16 @@ pub fn export_extras(host: &Host) -> Result<Value> {
     Ok(json!({ "cover": covers.first(), "recap": recap.is_some() }))
 }
 
-/// The recap of the cut with its end card, checked and made as the desktop's Recap export makes it.
-pub fn export_recap(host: Arc<Host>, cache: PathBuf, out: PathBuf) -> Result<Value> {
+/// The recap of the cut with its end card, or with `run_id` of what that AI run cut, checked and made as the desktop's
+/// Recap export makes it.
+pub fn export_recap(host: Arc<Host>, cache: PathBuf, out: PathBuf, run_id: Option<&str>) -> Result<Value> {
     nuzky_core::export::check_destination(&out, false).map_err(anyhow::Error::msg)?;
-    let (recap, _) = nuzky_core::recap::build(&host, None)?;
+    let (recap, _) = nuzky_core::recap::build(&host, run_id)?;
     ensure!(!recap.cuts.is_empty(), "Cut something first: a recap shows what the edit removed.");
     nuzky_core::recap::check_sources(&recap, &host.session.state()?.project, &out)?;
     let duration_us = nuzky_engine::recap::duration_us(&recap, true);
     jobs::spawn("recap", move |cancel, report| {
+        let _encoder = encoder(cancel, report)?;
         let options = RecapOptions { end_card: true, replace_existing: false };
         let report = &mut |p, phase: Option<&str>| report(p, phase.unwrap_or_default());
         nuzky_core::recap::render(recap, &cache, &out, &options, cancel, report, &mut || {})?;
@@ -308,7 +328,7 @@ pub fn export_recap(host: Arc<Host>, cache: PathBuf, out: PathBuf) -> Result<Val
     })
 }
 
-static RENDERER: std::sync::Mutex<Option<Renderer>> = std::sync::Mutex::new(None);
+static RENDERER: Mutex<Option<Renderer>> = Mutex::new(None);
 
 /// Gives back the memory of the renderer `frame` keeps, unless it draws right now; the next frame makes it again.
 pub fn forget_renderer() {
