@@ -2,20 +2,13 @@ import { useState } from "react";
 import type { TileSource } from "../../lib/tiles";
 import { Ban } from "lucide-react";
 import { ANIMATIONS } from "../../lib/presets";
+import { animationScene } from "../../lib/tileScenes";
 import { editClip, useEditor } from "../../lib/store";
 import { US } from "../../lib/time";
 import type { AnimationKind, Clip } from "../../lib/types";
 import { PictureGrid, PresetTile, Section, Segmented, Slider } from "../ui";
 
 const DEFAULT_US = 500_000;
-
-/**
- * How far through each animation its tile's still is drawn, so no two tiles look alike when still: Pop at its
- * overshoot, the others half way, Typewriter part-typed.
- */
-const SHOWN: Partial<Record<AnimationKind, number>> = { pop: 0.6 };
-/** A tile plays its animation with this much of the clip still around it, so the move reads as one. */
-const HOLD_US = 600_000;
 
 export function AnimationSection({ clip }: { clip: Clip }) {
   const [slot, setSlot] = useState<"in" | "out">("in");
@@ -28,17 +21,10 @@ export function AnimationSection({ clip }: { clip: Clip }) {
   const pick = (kind: AnimationKind | null) => edit({ type: "setAnimation", clipId: clip.id, slot, animation: kind ? { kind, durationUs } : null });
   const epoch = useEditor((s) => s.snap?.sessionEpoch);
   const revision = useEditor((s) => s.snap?.revision);
-  const end = clip.startUs + clip.durationUs;
-  // The clip with the animation, drawn half way through it and playing it, as the export shows it.
-  const picture = (kind: AnimationKind): TileSource => {
-    const through = SHOWN[kind] ?? 0.5;
-    const atUs = Math.round(slot === "in" ? clip.startUs + durationUs * through : end - durationUs * (1 - through));
-    const [fromUs, untilUs] = slot === "in" ? [clip.startUs, clip.startUs + durationUs + HOLD_US] : [end - durationUs - HOLD_US, end];
-    return {
-      key: `animation ${epoch} ${revision} ${clip.id} ${slot} ${kind} ${durationUs}`,
-      scene: () => ({ type: "edits", cmds: [{ type: "setAnimation", clipId: clip.id, slot, animation: { kind, durationUs } }], atUs, fromUs, untilUs }),
-    };
-  };
+  const picture = (kind: AnimationKind): TileSource => ({
+    key: `animation ${epoch} ${revision} ${clip.id} ${slot} ${kind} ${durationUs}`,
+    scene: () => animationScene(clip, slot, kind, durationUs),
+  });
   const dot = (set: boolean) => (set ? <span aria-label="set" className="ml-1 inline-block h-1.5 w-1.5 rounded-full bg-accent align-middle" /> : null);
 
   return (

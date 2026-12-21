@@ -1,3 +1,4 @@
+import { parseNumber } from "./numbers";
 import type { GraphicValue } from "./types";
 
 /** The name a motion graphic's scene gives itself, as Nuzky shows it on the timeline and in the inspector. */
@@ -54,3 +55,16 @@ export function graphicInputs(content: { scene: unknown; values?: Record<string,
   }
   return found.sort((a, b) => a.at - b.at).map((f) => f.input);
 }
+
+/** The largest number the engine takes for an input. */
+export const LARGEST_INPUT = 1e15 - 1;
+const GROUPED_THOUSANDS = /^\s*-?\d{1,3}([,\s]\d{3})+\s*$/;
+
+/** An input's name as its label: `jobTitle` and `job_title` read "Job title". */
+export function inputLabel(name: string) {
+  const words = name.replace(/[_-]+/g, " ").replace(/([a-z\d])([A-Z])(?=[a-z])/g, (_, end: string, start: string) => `${end} ${start.toLowerCase()}`);
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+/** The number typed for an input with `decimals`, NaN when it is none; in a whole number a comma groups thousands. */
+export const readInput = (typed: string, decimals: number) => parseNumber(decimals === 0 && GROUPED_THOUSANDS.test(typed) ? typed.replace(/[,\s]/g, "") : typed);

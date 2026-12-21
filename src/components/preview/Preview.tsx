@@ -7,7 +7,7 @@ import { api } from "../../lib/api";
 import { useCover } from "../../lib/cover";
 import { stopPicking, useFollow } from "../../lib/follow";
 import { toggleCompare, toggleFullPreview, toggleMuted, usePreview } from "../../lib/preview";
-import { NO_ADJUST, sameAdjust } from "../../lib/presets";
+import { isGraded } from "../../lib/looks";
 import { togglePreviewWindow, usePreviewWindow } from "../../lib/previewWindow";
 import { pictureAspect, useReels } from "../../lib/reels";
 import { closeSource, seekSource, sourceDuration, toggleSourcePlay, useSource } from "../../lib/source";
@@ -172,12 +172,7 @@ export function Preview() {
   const reel = useReels((s) => s.current);
   const picture = useEditor((s) => (reels ? pictureAspect(s.snap?.project, reel) : 0));
   const home = useEditor((s) => s.view === "home");
-  const adjusted = useEditor(
-    (s) =>
-      !!s.snap?.project.tracks.some((t) =>
-        t.clips.some((c) => (c.content.type === "media" || c.content.type === "adjustment") && (!sameAdjust(c.content.adjust, NO_ADJUST) || (c.content.type === "media" && (c.content.log ?? "none") !== "none") || c.content.lut?.type === "file")),
-      ),
-  );
+  const adjusted = useEditor((s) => !!s.snap && isGraded(s.snap.project));
   const { muted, full, compare } = usePreview();
   const windowOpen = usePreviewWindow((s) => s.open);
   const picking = useFollow((s) => !!s.picking);
