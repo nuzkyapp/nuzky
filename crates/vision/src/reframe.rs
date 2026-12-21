@@ -48,6 +48,8 @@ pub struct Reframe {
 struct Face {
     at: [f32; 2],
     area: f32,
+    /// Its width, in fractions of the picture's.
+    width: f32,
 }
 
 /// Changes the canvas to `width`×`height` and places the clips `clip_ids`, by default every video and image clip of
@@ -218,17 +220,21 @@ pub fn reframe(
             let shown = |f: &&Face| (left..=right).contains(&f.at[0]) && (top..=bottom).contains(&f.at[1]);
             let (times, faces): (Vec<i64>, Vec<Vec<Face>>) =
                 shot_looks.iter().map(|(u, l)| (*u, l.faces.iter().filter(shown).copied().collect())).unzip();
-            let track = smooth(&follow(&faces));
+            let followed = follow(&faces);
+            let track = smooth(&followed.iter().map(|f| f.map(|f| f.at)).collect::<Vec<_>>());
             any_face |= track.is_some();
+            // A face too wide for the room around where faces go is put further in, and the picture holds still only
+            // while it stays whole in the frame.
+            let (aim, dead_zone) = room_for(&placement, followed.iter().flatten().map(|f| f.width));
             let positions: Vec<[f32; 2]> = match &track {
-                Some(track) => track.iter().map(|&face| placement.position(face, placement.aim)).collect(),
+                Some(track) => track.iter().map(|&face| placement.position(face, aim)).collect(),
                 None => vec![placement.centred(); times.len()],
             };
             // Upright, as the picture is placed to fill the frame.
             let at = |[x, y]: [f32; 2]| Transform { x, y, scale: placement.scale, rotation: 0.0, crop, ..base };
             // A new shot keeps the framing when its face is where the last one was, and else jumps with the cut.
             let from = match held {
-                Some((before, p)) if at(p) == before && within(p, positions[0], DEAD_ZONE) => p,
+                Some((before, p)) if at(p) == before && within(p, positions[0], dead_zone) => p,
                 _ => positions[0],
             };
             match held {
@@ -239,7 +245,7 @@ pub fn reframe(
                 }
                 Some(_) => {}
             }
-            let (moves, last) = keys_from(from, start, &times, &positions, DEAD_ZONE);
+            let (moves, last) = keys_from(from, start, &times, &positions, dead_zone);
             for (t_us, p) in moves {
                 if keyframes.last().is_none_or(|k| k.t_us < t_us) {
                     keyframes.push(Keyframe { t_us, transform: at(p), ease: Ease::Smooth });
@@ -282,6 +288,7 @@ fn look_at(
         .map(|d| Face {
             at: [(d.rect[0] + d.rect[2] / 2.0) / fw, (d.rect[1] + d.rect[3] / 2.0) / fh],
             area: d.rect[2] * d.rect[3] / (fw * fh),
+            width: d.rect[2] / fw,
         })
         .collect();
     Ok((Look { faces, bars: bars(&frame) }, frame))
@@ -397,6 +404,20 @@ fn without_bars(crop: Option<Crop>, bars: impl Iterator<Item = Crop>) -> Option<
     (crop.is_some() || widened != Crop::default()).then_some(widened)
 }
 
+/// Where a face `widths` wide (the shot's faces, in fractions of the picture) goes across the canvas, and how far it may
+/// move before the picture follows: across the middle of the safe area and `DEAD_ZONE`, unless the face's widest would
+/// then reach past the frame's edge.
+fn room_for(placement: &Placement, widths: impl Iterator<Item = f32>) -> ([f32; 2], [f32; 2]) {
+    let widest = widths.fold(0.0f32, f32::max) * placement.size[0] / placement.canvas[0];
+    let [x, y] = placement.aim;
+    if widest >= 0.9 {
+        return ([0.5, y], [0.02, DEAD_ZONE[1]]);
+    }
+    let x = x.clamp(widest / 2.0 + 0.02, 1.0 - widest / 2.0 - 0.02);
+    let room = (x - widest / 2.0).min(1.0 - x - widest / 2.0);
+    ([x, y], [DEAD_ZONE[0].min(room).max(0.02), DEAD_ZONE[1]])
+}
+
 fn within(a: [f32; 2], b: [f32; 2], dead_zone: [f32; 2]) -> bool {
     (a[0] - b[0]).abs() <= dead_zone[0] && (a[1] - b[1]).abs() <= dead_zone[1]
 }
@@ -508,7 +529,7 @@ fn aim(canvas: &Canvas) -> [f32; 2] {
 
 /// The face to follow in each look: the largest, or one nearly as large near the one followed last, so another
 /// face does not take over for a moment. None where no face was found.
-fn follow(looks: &[Vec<Face>]) -> Vec<Option<[f32; 2]>> {
+fn follow(looks: &[Vec<Face>]) -> Vec<Option<Face>> {
     let mut last: Option<[f32; 2]> = None;
     looks
         .iter()
@@ -517,8 +538,8 @@ fn follow(looks: &[Vec<Face>]) -> Vec<Option<[f32; 2]>> {
                 let near = last.is_some_and(|l| (l[0] - f.at[0]).hypot(l[1] - f.at[1]) < 0.1);
                 f.area * if near { 1.5 } else { 1.0 }
             };
-            let face = faces.iter().max_by(|a, b| weight(a).total_cmp(&weight(b)))?.at;
-            last = Some(face);
+            let face = *faces.iter().max_by(|a, b| weight(a).total_cmp(&weight(b)))?;
+            last = Some(face.at);
             Some(face)
         })
         .collect()
@@ -705,6 +726,18 @@ mod tests {
     }
 
     #[test]
+    fn a_face_too_wide_for_the_safe_area_stays_whole_while_the_picture_holds() {
+        let p = Placement::new(&canvas(1920, 1080), &canvas(1080, 1920), &asset(1920, 1080), &Transform::default());
+        // A small face goes where it always did and may move as far as ever.
+        assert_eq!(room_for(&p, [0.05].into_iter()), (p.aim, DEAD_ZONE));
+        // A close-up as wide as a quarter of the wide picture spans 79 % of the vertical frame.
+        let (aim, dead_zone) = room_for(&p, [0.1, 0.25].into_iter());
+        let half = 0.25 * p.size[0] / p.canvas[0] / 2.0;
+        assert!(aim[0] - half - dead_zone[0] >= 0.0 && aim[0] + half + dead_zone[0] <= 1.0, "{aim:?} {dead_zone:?}");
+        assert_eq!(aim[1], p.aim[1]);
+    }
+
+    #[test]
     fn a_move_right_after_a_cut_starts_with_the_new_shot() {
         let (keys, held) = keys_from([0.0, 0.0], 4_000_000, &[4_250_000, 4_750_000], &[[0.3, 0.0]; 2], DEAD_ZONE);
         assert_eq!(keys, [(4_000_000, [0.0, 0.0]), (4_250_000, [0.3, 0.0])]);
@@ -832,9 +865,9 @@ mod tests {
     }
 
     /// The interview letterboxed as a film, her face a third of the way across, then after a hard cut at 4 s mirrored
-    /// to two thirds (scripts/fixtures.sh). Reframed to 9:16 the picture fills the frame without the black bars, holds
-    /// still up to the cut and jumps with it, so her face is whole and in the safe area at every tenth of a second,
-    /// the frames on either side of the cut included.
+    /// to two thirds (scripts/fixtures.sh). Reframed to 9:16 the picture fills the frame without the black bars and
+    /// jumps with the cut, so her face, a close-up now, is whole and in the safe area at every tenth of a second, the
+    /// frames on either side of the cut included.
     #[test]
     #[ignore = "Requires scripts/fixtures.sh media and models; run with scripts/isolated.sh"]
     fn a_letterboxed_film_with_a_cut_fills_a_vertical_frame_and_jumps_with_the_cut() {
@@ -842,8 +875,8 @@ mod tests {
         assert_eq!((reframed.followed.len(), reframed.centred.len()), (1, 0));
         let clip = &project.tracks[0].clips[0];
         let keys: Vec<i64> = clip.keyframes.iter().map(|k| k.t_us).collect();
-        assert_eq!(keys.len(), 2, "one jump at the cut: {keys:?}");
-        assert!(keys[1] == keys[0] + 1 && (keys[1] - 4_000_000).abs() < 1_000, "{keys:?}");
+        let jump = keys.windows(2).find(|k| k[1] == k[0] + 1).unwrap_or_else(|| panic!("no jump at the cut: {keys:?}"));
+        assert!((jump[1] - 4_000_000).abs() < 1_000, "{keys:?}");
         let crop = clip.keyframes[0].transform.crop.expect("the bars are cropped");
         assert!((crop.top - 138.0 / 1080.0).abs() < 0.01 && (crop.bottom - 138.0 / 1080.0).abs() < 0.01, "{crop:?}");
 
