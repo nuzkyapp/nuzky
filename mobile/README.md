@@ -49,7 +49,7 @@ The phone edits as the desktop does, through the same `EditCmd`s, each gesture o
 - Secrets on Android: sign-ins and the Anthropic key are files in `secrets`, encrypted with AES-256-GCM (`crates/oauth/src/vault.rs`) under a key the Android Keystore wraps (`Secrets` in `Phone.kt`). Files kept before are encrypted when they are first read. When the Keystore loses its key, the user signs in again.
 - Memory and heat: when the phone runs short of memory, Nuzky drops the renderers it keeps between pictures. While the phone is hot, jobs other than downloads rest between their steps and a message says so. The Large captions model needs a phone with 6 GB of memory and says so on others.
 - Large text: text grows with the system's size, up to 1.2 times in places of a fixed height (`FIXED_TEXT` in `src/theme.ts`): bars, tabs, chips, the dock and the timeline.
-- Screen readers: a swipe up or down moves a slider by its step and a trim handle by a frame, and swipes in a row on one of them are one undo step. With Reduce Motion the loops stand still.
+- Screen readers: a swipe up or down moves a slider by its step and a trim handle by a frame. Swipes in a row on a slider row, Volume, Crop or a trim handle are one undo step; on Speed and a transition's length each is one. With Reduce Motion the loops stand still.
 - Layout: left to right on every phone, as Nuzky is in English only.
 
 ## Export
