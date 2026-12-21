@@ -123,7 +123,7 @@ export function TranscriptTool({ project }: { project: Project }) {
           <PanelTabs tabs={tabs} value={shown} onChange={(id) => useEditor.setState({ transcriptTab: id })} label="Transcript" />
         )}
         {shown === 'chapters' && <ChaptersTab project={project} />}
-        {shown === 'broll' && <BrollTab />}
+        {shown === 'broll' && <BrollTab project={project} />}
         {shown === 'words' && <WordsTab project={project} view={view} error={error} stale={stale} />}
       </View>
     </View>
