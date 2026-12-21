@@ -6,7 +6,8 @@ import { aiLocked, currentEpoch, projectDuration, undoAction, useEditor } from "
 import { US, formatTime } from "./time";
 import { closeSource } from "./source";
 import { actionOf, chordsOf } from "./keys";
-import type { Asset, MicLevel, Project } from "./types";
+import { atPictureEnd, videoEndReason } from "./soundPlace";
+import type { MicLevel } from "./types";
 
 /**
  * Record voiceover: `ready` listens to the microphone for the meter, `countdown` counts 3, 2, 1, and `recording`
@@ -66,9 +67,6 @@ const inTurn = <T>(call: () => Promise<T>) => {
   return next;
 };
 
-/** A take Nuzky recorded, which is a voice, never a song to cut to. */
-export const isRecordedVoiceover = (asset: Asset | undefined) => !!asset && /[\\/]recordings[\\/]voiceover-[^\\/]+\.wav$/.test(asset.path);
-
 /** Shows the voiceover in the library's place and opens the microphone for its meter. */
 export async function openVoiceover() {
   if (useVoiceover.getState().phase !== "closed") return;
@@ -105,20 +103,6 @@ export async function closeVoiceover() {
 export async function reopenVoiceover() {
   await closeVoiceover();
   await openVoiceover();
-}
-
-/**
- * Why the take cannot start at the playhead: at the end of a video with picture, as sound after the picture is not
- * exported. A timeline of sound alone grows with the take.
- */
-export function videoEndReason(project: Project | undefined, timeUs: number) {
-  return project && atPictureEnd(project, timeUs) ? "The video ends here. Move the playhead to where the voiceover starts." : null;
-}
-
-/** In the last frame of the picture; a timeline of sound alone has no picture to end. */
-function atPictureEnd(project: Project, timeUs: number) {
-  const picture = project.tracks.filter((t) => t.kind !== "audio").reduce((m, t) => t.clips.reduce((n, c) => Math.max(n, c.startUs + c.durationUs), m), 0);
-  return picture > 0 && timeUs >= picture - US / project.canvas.fps;
 }
 
 /** Counts 3, 2, 1, then records from the playhead. */

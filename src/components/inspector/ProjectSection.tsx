@@ -7,7 +7,7 @@ import { useSounds } from "../../lib/sounds";
 import { speechBlocker, useTranscriptView } from "../../lib/speech";
 import { isCaptionTrack, mainClips, projectDuration, useEditor, type PanelTab } from "../../lib/store";
 import { formatLength } from "../../lib/time";
-import { isRecordedVoiceover } from "../../lib/voiceover";
+import { isRecordedVoiceover } from "../../lib/soundPlace";
 import type { Clip, Project, TranscriptView } from "../../lib/types";
 import { AiLock, Button, ColorInput, Section, Segmented, Slider, lockedProps, tabIds, useLockReason } from "../ui";
 import { InspectorHeader } from "./Header";

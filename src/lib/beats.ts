@@ -2,13 +2,7 @@ import { create } from "zustand";
 import { api, errorText, plainError } from "./api";
 import { aiLocked, enqueue, undoAction, useEditor } from "./store";
 import type { BeatCutDone, BeatPlans, Project, Rhythm, SongBeats } from "./types";
-import { isRecordedVoiceover } from "./voiceover";
-
-export const RHYTHMS: { id: Rhythm; label: string; does: string }[] = [
-  { id: "calm", label: "Calm", does: "A cut on every bar after the intro." },
-  { id: "builds", label: "Builds to the drop", does: "Every bar until the drop, then every beat." },
-  { id: "fast", label: "Fast", does: "A cut on every beat after the intro." },
-];
+import { isRecordedVoiceover } from "./soundPlace";
 
 /** What the last cut of a music clip did, for the section after it. */
 export type MadeCut = { rhythm: Rhythm; clips: number; repeated: number; captionsRemoved: number; keepSound: boolean };
