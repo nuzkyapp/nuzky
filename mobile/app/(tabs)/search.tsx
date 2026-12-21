@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { quotedAfter } from '../../../src/lib/transcript';
 import { openPanel } from '../../src/editor/state';
 import { call, message, result, useEngine } from '../../src/engine';
 import { fold, matches, open, refresh } from '../../src/library';
@@ -128,7 +129,7 @@ export default function Search() {
                 <Text numberOfLines={2} style={styles.quote}>
                   “{hit.before && `…${hit.before} `}
                   <Text style={styles.words}>{hit.text}</Text>
-                  {hit.after && ` ${hit.after}…`}”
+                  {hit.after && ` ${quotedAfter(hit.after)}`}”
                 </Text>
                 <Text numberOfLines={1} style={styles.where}>
                   {hit.project.name} · {time(hit.startUs)}

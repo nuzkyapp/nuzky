@@ -101,6 +101,9 @@ export const sameView = (a: TranscriptView, b: TranscriptView) =>
   JSON.stringify([a.pauses, a.sped, a.hesitations, a.untranscribed, a.unavailable, a.cuts, a.takes, a.roughCuts, a.roughPauses, a.roughCutUs]) ===
     JSON.stringify([b.pauses, b.sped, b.hesitations, b.untranscribed, b.unavailable, b.cuts, b.takes, b.roughCuts, b.roughPauses, b.roughCutUs]);
 
+/** What was said after the words a search found: it runs out in dots unless a sentence ends there. */
+export const quotedAfter = (after: string) => (/[.!?…]$/.test(after) ? after : `${after}…`);
+
 /** "2 retakes", "1 retake", or null for none. */
 export const count = (n: number, what: string) => (n > 0 ? `${n} ${what}${n === 1 ? "" : "s"}` : null);
 
