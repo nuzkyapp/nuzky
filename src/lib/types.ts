@@ -112,7 +112,7 @@ export type Animation = {
   durationUs: number,
 };
 
-export type AnimationKind = "fade" | "zoomIn" | "zoomOut" | "slideUp" | "slideDown" | "slideLeft" | "slideRight" | "pop" | "typewriter";
+export type AnimationKind = "fade" | "zoomIn" | "zoomOut" | "slideUp" | "slideDown" | "slideLeft" | "slideRight" | "pop" | "typewriter" | "blur" | "spin" | "swing" | "bounce" | "flip" | "wipe" | "rise";
 
 export type AnimationSlot = "in" | "out";
 
@@ -432,6 +432,10 @@ export type Clip = {
    * Exit animation over the last `duration_us` of the clip.
    */
   animOut: Animation | null,
+  /**
+   * A movement that repeats for as long as the clip shows, under its entry and exit animations.
+   */
+  animLoop?: LoopAnimation | null,
   /**
    * Transform keyframes, `t_us` relative to the clip start. When present they replace
    * the content transform and are interpolated along each keyframe's `ease`; outside the
@@ -860,6 +864,10 @@ export type EditCmd = {
   startUs: number,
   durationUs?: number | null,
   adjust?: Adjust | null,
+  /**
+   * As `setEffects` takes them, for a hit on one moment in one edit.
+   */
+  effects?: Array<Effect> | null,
 } | {
   "type": "splitScreen",
   clipIds: Array<string>,
@@ -996,6 +1004,10 @@ export type EditCmd = {
   clipId: string,
   slot: AnimationSlot,
   animation: Animation | null,
+} | {
+  "type": "setLoop",
+  clipId: string,
+  loop: LoopAnimation | null,
 } | {
   "type": "setTransition",
   clipId: string,
@@ -1445,6 +1457,24 @@ export type Limits = {
  * (`crate::color`), which is what the camera makers' Log to Rec.709 conversions do.
  */
 export type LogProfile = "none" | "appleLog" | "appleLog2" | "xiaomiLog" | "sLog3Cine" | "sLog3" | "sLog2" | "canonLog3" | "canonLog2" | "vLog" | "fLog" | "fLog2" | "nLog" | "lLog" | "dLog" | "blackmagicFilm5" | "logC3" | "logC4";
+
+/**
+ * A movement repeated through the whole clip. A video or picture that fills the frame is enlarged just enough that a
+ * loop never shows what is behind its edges, apart from `spin`.
+ */
+export type LoopAnimation = {
+  kind: LoopKind,
+  /**
+   * How long one round takes, 200000 to 10000000.
+   */
+  durationUs: number,
+  /**
+   * How far into a round the clip starts. Nuzky sets it on the second half of a split clip, so the movement goes on.
+   */
+  offsetUs?: number,
+};
+
+export type LoopKind = "pulse" | "bounce" | "float" | "sway" | "shake" | "spin" | "blink" | "jelly";
 
 /**
  * A 3D LUT over a video or image clip.
@@ -3298,7 +3328,7 @@ export type Transition = {
   durationUs: number,
 };
 
-export type TransitionKind = "dissolve" | "fadeBlack" | "fadeWhite" | "slideLeft" | "slideUp" | "zoomIn" | "wipeLeft" | "blur" | "slideRight" | "slideDown" | "wipeRight" | "wipeUp" | "wipeDown" | "zoomOut" | "spin" | "circle" | "split" | "crossZoom" | "whipLeft" | "whipRight" | "glitch";
+export type TransitionKind = "dissolve" | "fadeBlack" | "fadeWhite" | "slideLeft" | "slideUp" | "zoomIn" | "wipeLeft" | "blur" | "slideRight" | "slideDown" | "wipeRight" | "wipeUp" | "wipeDown" | "zoomOut" | "spin" | "circle" | "split" | "crossZoom" | "whipLeft" | "whipRight" | "glitch" | "whipUp" | "whipDown" | "flip" | "mosaic" | "clock" | "filmBurn";
 
 export type Transport = {
   playing: boolean,

@@ -66,6 +66,9 @@ const useChosen = create<Chosen>(() => ({}));
 /** Shows a caption's Text tab, where its style is, the next time a caption is in the inspector. */
 export const showCaptionText = () => useChosen.setState({ caption: "text" });
 
+/** Shows a clip's Adjust tab, where its effects' settings are, the next time a video or picture is in the inspector. */
+export const showAdjust = () => useChosen.setState({ video: "adjust", image: "adjust" });
+
 function ClipInspector({ clip, kind, asset, music, chosen, onChoose }: { clip: Clip; kind: Kind; asset?: Asset; /** A song on a music track, which the video can be cut to. */ music: boolean; chosen: Chosen; onChoose: (c: Chosen) => void }) {
   const c = clip.content;
   const hasSound = kind === "video" && !!asset?.hasAudio;

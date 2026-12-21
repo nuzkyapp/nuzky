@@ -6,7 +6,7 @@ import { clipOffset, keyframeTolerance, ownTransform, transformAt, upsertKeyfram
 import { DEFAULT_TRANSITION_US, TRANSITIONS, canvasUnit, scaleStyle } from "./presets";
 import { LIMITS } from "./limits";
 import { US, lastFrame } from "./time";
-import type { Animation, Asset, Background, Clip, CopiedClip, Delivery, EditCmd, Filmstrip, JobEvent, Project, ProjectVersion, ShapeKind, Snapshot, ModelQuestion, TextStyle, TimeRange, Track, Transform, Transition, TransitionKind, ZoomsApplied } from "./types";
+import type { Animation, Asset, Background, Clip, CopiedClip, Delivery, EditCmd, Effect, Filmstrip, JobEvent, Project, ProjectVersion, ShapeKind, Snapshot, ModelQuestion, TextStyle, TimeRange, Track, Transform, Transition, TransitionKind, ZoomsApplied } from "./types";
 import type { CaptionLook } from "./speech";
 import { keysOf } from "./keys";
 import { usePreview } from "./preview";
@@ -30,7 +30,7 @@ export interface AssetDrag {
   y: number;
 }
 
-export type PanelTab = "media" | "audio" | "text" | "captions" | "transcript" | "transitions" | "filters" | "plugins";
+export type PanelTab = "media" | "audio" | "text" | "captions" | "transcript" | "transitions" | "effects" | "filters" | "plugins";
 
 interface EditorState {
   snap: Snapshot | null;
@@ -803,6 +803,17 @@ export function transitionTarget(project: Project, selection: string[], cut: str
   return cuts.reduce((best, c) => (Math.abs(c.atUs - timeUs) < Math.abs(best.atUs - timeUs) ? c : best));
 }
 
+/**
+ * The clip the Effects tab works on: the one selected video, image or adjustment clip, else the main-track clip at
+ * `timeUs`, else the last one before it.
+ */
+export function effectTarget(project: Project, selection: string[], timeUs: number): Clip | null {
+  const picture = (c: Clip, track?: Track) => c.content.type === "adjustment" || (c.content.type === "media" && track?.kind !== "audio");
+  const own = selection.length === 1 ? findClip(project, selection[0]) : null;
+  if (own && picture(own.clip, own.track)) return own.clip;
+  return mainClips(project).findLast((c) => c.startUs <= timeUs) ?? null;
+}
+
 export const transitionName = (kind: TransitionKind) => TRANSITIONS.find((t) => t.kind === kind)?.label ?? kind;
 
 /** Selects the cut before `clipId` and opens the Transitions tab on it. */
@@ -1261,6 +1272,15 @@ export function addShape(kind: ShapeKind) {
 export function addAdjustmentLayer() {
   const { edit, timeUs } = useEditor.getState();
   return edit({ type: "addAdjustment", startUs: Math.round(timeUs), durationUs: null, adjust: null });
+}
+
+/** How long a hit added from the Effects tab lasts. */
+const HIT_US = 500_000;
+
+/** The edit that puts `effect` on the whole picture for a moment from `timeUs`, never past the end of the video. */
+export function hitEdit(project: Project, effect: Effect, timeUs: number): Extract<EditCmd, { type: "addAdjustment" }> {
+  const startUs = Math.round(Math.max(0, Math.min(timeUs, projectDuration(project) - HIT_US)));
+  return { type: "addAdjustment", startUs, durationUs: HIT_US, adjust: null, effects: [effect] };
 }
 
 /** Turns the selected pictures and texts a quarter turn clockwise, keyframes by the same angle, as one undo step. */

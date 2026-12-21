@@ -1,22 +1,17 @@
 import { useEffect, useState, type MouseEvent } from "react";
 import { AlertTriangle, Plus, Sparkles, X } from "lucide-react";
-import { fixEffectsWithAi, installedEffects, issueRow, loadPlugins, makeEffectWithAi, plainDetail, useEffectIssues, usePlugins, type EffectParam, type PluginEffect, type PluginValue } from "../../lib/plugins";
+import { MAX_EFFECTS, effectOf, fixEffectsWithAi, installedEffects, issueRow, loadPlugins, makeEffectWithAi, plainDetail, sameEffect, useEffectIssues, usePlugins, type EffectParam, type PluginEffect, type PluginValue } from "../../lib/plugins";
 import { editClip } from "../../lib/store";
 import type { Clip, Effect } from "../../lib/types";
 import { Button, IconButton, Menu, Section } from "../ui";
 import { QUIET } from "./Header";
 import { Control } from "./PluginInspector";
 
-/** As `MAX_CLIP_EFFECTS` in the engine. */
-const MAX_EFFECTS = 4;
-
 function shown(param: EffectParam, effect: Effect): PluginValue {
   const v = effect.params[param.id];
   if (param.type === "number") return typeof v === "number" ? Math.min(param.max, Math.max(param.min, v)) : param.default;
   return typeof v === typeof param.default ? (v as PluginValue) : param.default;
 }
-
-const sameEffect = (a: { plugin: string; effect: string }, b: PluginEffect) => a.plugin === b.plugin && a.effect === b.id;
 
 /** A video or image clip's effects, Nuzky's own and plugins', drawn over its picture in order, with their settings. */
 export function EffectsSection({ clip }: { clip: Clip }) {
@@ -31,8 +26,7 @@ export function EffectsSection({ clip }: { clip: Clip }) {
   // Built from the latest confirmed effects, so a second slider never overwrites the first.
   const set = (build: (effects: Effect[]) => Effect[], coalesce?: string) =>
     editClip(clip.id, (c) => ({ type: "setEffects", clipId: c.id, effects: build(c.effects ?? []) }), coalesce);
-  const add = (e: PluginEffect) =>
-    set((all) => [...all, { plugin: e.plugin, effect: e.id, name: e.name, version: e.version, params: Object.fromEntries(e.params.map((p) => [p.id, p.default])) }]);
+  const add = (e: PluginEffect) => set((all) => [...all, effectOf(e)]);
   const blocked = effects.length >= MAX_EFFECTS ? `a clip has at most ${MAX_EFFECTS} effects` : null;
   const showMenu = (e: MouseEvent<HTMLButtonElement>) => {
     const r = e.currentTarget.getBoundingClientRect();

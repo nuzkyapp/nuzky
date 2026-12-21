@@ -6,7 +6,7 @@ import { shapeName } from "../../lib/shapes";
 import { MAIN_TRACK, isCaptionTrack, useEditor } from "../../lib/store";
 import { US, formatDuration } from "../../lib/time";
 import { PEEK_WORDS, type PeekMark } from "../../lib/peek";
-import type { Asset, Clip, Filmstrip, Project, Track } from "../../lib/types";
+import type { Animation, Asset, Clip, Filmstrip, Project, Track } from "../../lib/types";
 import { BeatTicks } from "./BeatTicks";
 import { Waveform } from "./Waveform";
 
@@ -177,6 +177,8 @@ export const ClipView = memo(function ClipView({
   const soundStrip = visual && c.type === "media" && asset.kind === "video" && asset.hasAudio && c.volume > 0;
   const local: [number, number] = [visible[0] - left, visible[1] - left];
   const fade = sound && c.type === "media" ? (fades ?? { inUs: c.fadeInUs, outUs: c.fadeOutUs }) : null;
+  /** The bar of an entry or exit animation, never past the clip's middle. */
+  const endBar = (animation: Animation | null | undefined) => (animation ? Math.min(width / 2, (animation.durationUs / US) * zoom) : 0);
   const fadeIn = fade ? (fade.inUs / US) * zoom : 0;
   const fadeOut = fade ? (fade.outUs / US) * zoom : 0;
   const fadeHandles = !!fade && !locked && !ghost && width >= 3 * FADE_HANDLE;
@@ -309,13 +311,20 @@ export const ClipView = memo(function ClipView({
       {clip.animIn && (
         <div
           className="pointer-events-none absolute left-0 top-0 h-[3px] rounded-br bg-fg/80"
-          style={{ width: Math.min(width / 2, (clip.animIn.durationUs / US) * zoom) }}
+          style={{ width: endBar(clip.animIn) }}
         />
       )}
       {clip.animOut && (
         <div
           className="pointer-events-none absolute right-0 top-0 h-[3px] rounded-bl bg-fg/80"
-          style={{ width: Math.min(width / 2, (clip.animOut.durationUs / US) * zoom) }}
+          style={{ width: endBar(clip.animOut) }}
+        />
+      )}
+      {clip.animLoop && (
+        <div
+          data-loop
+          className="pointer-events-none absolute top-0 border-t-[3px] border-dotted border-fg/60"
+          style={{ left: endBar(clip.animIn), right: endBar(clip.animOut) }}
         />
       )}
 
