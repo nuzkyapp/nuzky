@@ -29,9 +29,9 @@ import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { canSplitClip, onVideoTrack } from '../../../../src/lib/project';
 import { askAi } from '../../ai';
-import { edit, message, useEngine } from '../../engine';
+import { edit, message, seek, useEngine } from '../../engine';
 import { color, font, time } from '../../theme';
-import type { Project } from '../../types';
+import type { Clip, Project } from '../../types';
 import {
   canRotate,
   copyClips,
@@ -133,8 +133,16 @@ export function PickToolbar({ project, active }: { project: Project; active: str
     lookBlocker(project, ids) === null && { id: 'pasteLook', label: 'Paste look', Icon: Paintbrush, run: () => pasteLook(ids) },
     { id: 'all', label: 'All on track', Icon: ListChecks, always: true, run: () => pickTracks(project, ids) },
   ];
+  /** Opens a panel with one of the pictures it changes in the preview. */
+  const openPicked = (id: string) => {
+    const { tUs } = useEngine.getState().transport;
+    const seen = items.filter(({ kind }) => kind !== 'audio').map(({ clip }) => clip);
+    const under = (c: Clip) => c.startUs <= tUs && tUs < c.startUs + c.durationUs;
+    if (seen.length > 0 && !seen.some(under)) seek(Math.min(...seen.map((c) => c.startUs)));
+    openPanel(id);
+  };
   const press = async (tool: Tool) => {
-    if (!tool.run) return openPanel(active === tool.id ? null : tool.id);
+    if (!tool.run) return active === tool.id ? openPanel(null) : openPicked(tool.id);
     const why = (!tool.always && lock) || tool.why;
     if (why) return useEngine.setState({ error: why });
     try {
