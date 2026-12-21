@@ -83,7 +83,13 @@ function Effects({ clip, name, atUs, plugins }: { clip: Clip; name: string; atUs
       scene: () => ({ type: "edits", cmds: [{ type: "setEffects", clipId: clip.id, effects }], atUs: shownUs, fromUs, untilUs: Math.min(end, fromUs + PLAYED_US) }),
     };
   };
-  const remove = (index: number) => void editClip(clip.id, (c) => ({ type: "setEffects", clipId: c.id, effects: (c.effects ?? []).filter((_, i) => i !== index) }));
+  /** Nothing once the effect is no longer there, so a double click never takes the next one off too. */
+  const remove = (effect: Effect, index: number) =>
+    void editClip(clip.id, (c) => {
+      const now = c.effects ?? [];
+      const still = now[index]?.plugin === effect.plugin && now[index].effect === effect.effect;
+      return still ? { type: "setEffects", clipId: c.id, effects: now.filter((_, i) => i !== index) } : null;
+    });
   const toggle = (e: PluginEffect) => {
     showAdjust();
     useEditor.getState().select([clip.id]);
@@ -149,7 +155,7 @@ function Effects({ clip, name, atUs, plugins }: { clip: Clip; name: string; atUs
                 aria-label={`Remove ${e.name}`}
                 title={lock ?? `Remove ${e.name}`}
                 {...lockedProps(lock)}
-                onClick={lock ? undefined : () => remove(i)}
+                onClick={lock ? undefined : () => remove(e, i)}
                 className="flex h-6 items-center gap-1 rounded-[7px] bg-white/[.08] pr-1.5 pl-2 text-fg transition-colors duration-[120ms] ease-out hover:bg-white/[.14] aria-disabled:cursor-not-allowed aria-disabled:opacity-40"
               >
                 {e.name}

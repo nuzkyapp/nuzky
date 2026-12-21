@@ -155,7 +155,10 @@ def effects_tab(r):
     r.check('a clip with four effects takes no fifth and the tile says why', full['disabled'] and 'at most 4' in full['title'], full)
     r.check('the row over the tiles names what is on', wait(lambda: r.s.run(ON, LIBRARY) == ['VHS', 'Glow', 'Focus', 'Fisheye'], 5), r.s.run(ON, LIBRARY))
     shot(r, 'effects-four-on')
-    for look in ('Glow', 'VHS', 'Fisheye', 'Focus'):
+    r.s.run(f"const b = document.querySelector(`{LIBRARY} [data-effects-on] button[aria-label='Remove VHS']`); b.click(); b.click()")
+    time.sleep(1)
+    r.check('a double click on a cross takes off that effect alone', r.s.run(ON, LIBRARY) == ['Glow', 'Focus', 'Fisheye'], r.s.run(ON, LIBRARY))
+    for look in ('Glow', 'Fisheye', 'Focus'):
         r.s.run(OFF, LIBRARY, look)
         r.check(f'its cross takes {look} off', wait(lambda: look not in r.s.run(ON, LIBRARY), 5), r.s.run(ON, LIBRARY))
 
