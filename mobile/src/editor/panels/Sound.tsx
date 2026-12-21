@@ -1,12 +1,16 @@
-import { Activity, ChartNoAxesColumn, Mic, Unlink } from 'lucide-react-native';
-import { create } from 'zustand';
+import { router } from 'expo-router';
+import { Activity, ChartNoAxesColumn, Gauge, Mic, Replace, Unlink } from 'lucide-react-native';
 
-import { call, edit, message, runJob, useEngine } from '../../engine';
+import { call, edit, message, useEngine } from '../../engine';
 import type { Clip, Project } from '../../types';
+import { isMusic, useBeats } from '../beats';
 import { SliderRow } from '../parts';
 import { useLock } from '../state';
 import type { Item, ItemTool } from '../tools';
 import { ToolPanel } from '../ToolPanel';
+import { BeatsPanel } from './Beats';
+import { SpeedPanel } from './Speed';
+import { VoicePanel } from './Voice';
 
 const FADE_STEP_US = 100_000;
 const maxFadeUs = (durationUs: number) => Math.min(10e6, Math.floor(durationUs / 2 / FADE_STEP_US) * FADE_STEP_US);
@@ -47,41 +51,6 @@ export function FadePanel({ item }: { project: Project; item: Item }) {
   );
 }
 
-type SongBeats = { barsUs: number[] };
-
-/** The bars of each song whose beat was found, by its file, and the songs whose beat shows on their clips. */
-export const useBeats = create<{ songs: Record<string, SongBeats>; shown: Record<string, boolean>; finding: string | null }>(() => ({
-  songs: {},
-  shown: {},
-  finding: null,
-}));
-
-/** Where the bars of a sound clip's song fall on the timeline, as offsets from the clip's start. */
-export function barOffsets(project: Project, clip: Clip): number[] {
-  const content = media(clip);
-  const asset = assetOf(project, clip);
-  const { songs, shown } = useBeats.getState();
-  if (!content || !asset || !shown[asset.path]) return [];
-  const speed = content.speed || 1;
-  return (songs[asset.path]?.barsUs ?? [])
-    .map((us) => (us - content.sourceInUs) / speed)
-    .filter((offset) => offset >= 0 && offset <= clip.durationUs);
-}
-
-async function toggleBeats({ clip }: Item, project: Project) {
-  const asset = assetOf(project, clip);
-  if (!asset) return;
-  const { songs, shown } = useBeats.getState();
-  if (shown[asset.path]) return useBeats.setState({ shown: { ...shown, [asset.path]: false } });
-  if (!songs[asset.path]) {
-    useBeats.setState({ finding: asset.path });
-    const job = await runJob('beats', { clipId: clip.id }).finally(() => useBeats.setState({ finding: null }));
-    if (job.error) throw new Error(job.error);
-    useBeats.setState((s) => ({ songs: { ...s.songs, [asset.path]: { barsUs: job.result.barsUs } } }));
-  }
-  useBeats.setState((s) => ({ shown: { ...s.shown, [asset.path]: true } }));
-}
-
 /** Whether a video clip has its own sound to move to a sound track, as on the desktop. */
 function canDetach(project: Project, clip: Clip) {
   const content = media(clip);
@@ -101,32 +70,44 @@ export const FADE_TOOL: ItemTool = {
   Panel: FadePanel,
 };
 
+const voiceOn = (clip: Clip) => {
+  const c = media(clip);
+  return !!c && (c.cleanVoice || (c.dereverb ?? 0) > 0 || (c.leveler ?? 0) > 0 || !!c.normalize);
+};
+
 export const SOUND_ACTIONS: ItemTool[] = [
+  { id: 'soundSpeed', label: 'Speed', Icon: Gauge, kinds: ['audio'], Panel: SpeedPanel },
+  {
+    id: 'soundReplace',
+    label: 'Replace',
+    Icon: Replace,
+    kinds: ['audio'],
+    when: ({ clip }) => !!media(clip),
+    run: async () => router.push({ pathname: '/sounds', params: { as: 'replace' } }),
+  },
   {
     id: 'beats',
     label: 'Beats',
     Icon: Activity,
     kinds: ['audio'],
-    useOn: ({ clip }, project) => {
-      const path = assetOf(project, clip)?.path;
-      return useBeats((s) => !!path && (!!s.shown[path] || s.finding === path));
-    },
-    run: toggleBeats,
+    when: ({ track, clip }, project) => isMusic(project, track, clip),
+    useOn: ({ clip }) => useBeats((s) => !!s.plans[clip.id]?.current),
+    Panel: BeatsPanel,
   },
   {
-    id: 'cleanVoice',
-    label: 'Clean voice',
+    id: 'voice',
+    label: 'Voice',
     Icon: Mic,
     kinds: ['audio', 'video', 'overlay'],
     when: hasSound,
-    useOn: ({ clip }) => !!media(clip)?.cleanVoice,
-    run: ({ clip }) => edit([{ type: 'updateClip', clipId: clip.id, cleanVoice: !media(clip)?.cleanVoice }]).then(() => {}),
+    useOn: ({ clip }) => voiceOn(clip),
+    Panel: VoicePanel,
   },
   {
     id: 'detach',
     label: 'Detach',
     Icon: Unlink,
-    kinds: ['video'],
+    kinds: ['video', 'overlay'],
     when: ({ clip }, project) => canDetach(project, clip),
     run: ({ clip }) => edit([{ type: 'detachAudio', clipId: clip.id }]).then(() => {}),
   },

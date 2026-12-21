@@ -19,6 +19,7 @@ import { create } from 'zustand';
 import { call, edit, message, useEngine } from '../engine';
 import type { Clip, EditCmd, Project, Track } from '../types';
 import { TRANSITIONS } from './panels/Transition';
+import { RecordingClip } from './panels/Voiceover';
 import { Waveform } from './panels/Waveform';
 import { color, font, timecode, type } from '../theme';
 import {
@@ -389,6 +390,7 @@ export function Timeline({ project, thumbs, bottomInset, compact, missing, onMis
       </ScrollView>
       <View pointerEvents="none" style={[styles.playhead, compact && styles.playheadCompact, { left: half - 1, bottom: bottomInset }]} />
       {!compact && <View pointerEvents="none" style={[styles.grip, { left: half - 6 }]} />}
+      <RecordingClip playhead={half} bottom={bottomInset} pxPerSecond={PX_PER_SECOND} />
     </View>
   );
 }
@@ -568,6 +570,7 @@ function Lane({
             thumbs={kind === 'video' && !lost(clip) ? thumbs : []}
             selected={clip.id === selectedClip || clip.id === marked || !!picked?.includes(clip.id) || captionsOpen}
             handles={clip.id === selectedClip && picked === null}
+            compact={compact}
             lifted={!!lifted?.includes(clip.id)}
             onTap={() => press(clip)}
             onLift={(y) => onLift(clip, y)}
@@ -639,6 +642,7 @@ function ClipView({
   thumbs,
   selected,
   handles,
+  compact,
   lifted,
   missing,
   hitSlop,
@@ -653,6 +657,7 @@ function ClipView({
   thumbs: string[];
   selected: boolean;
   handles: boolean;
+  compact?: boolean;
   lifted?: boolean;
   /** Its file is gone: drawn as missing with its name, in place of its picture. */
   missing?: boolean;
@@ -689,7 +694,7 @@ function ClipView({
         thumbs.length > 0 &&
         Array.from({ length: tiles }, (_, i) => <Image key={i} source={{ uri: thumbAt(i) }} style={[styles.tile, { width: pitch - 1 }]} />)}
       {kind === 'audio' && !missing && (
-        <Waveform project={project} clip={clip} width={w} height={HEIGHT.audio} pxPerSecond={PX_PER_SECOND} />
+        <Waveform project={project} clip={clip} width={w} height={(compact ? COMPACT : HEIGHT).audio} pxPerSecond={PX_PER_SECOND} />
       )}
       {kind === 'video' && !missing && chip !== '' && w > 24 && (
         <Sticky left={left} width={w} inset={4} style={styles.chipPlace}>
