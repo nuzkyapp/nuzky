@@ -438,8 +438,8 @@ export function Timeline({ project, bottomInset, compact, missing, onMissing, on
 
   /** The zoom at which the whole video shows around the playhead where it stands. */
   const fitting = () => {
-    const { half, soundUs } = live.current;
-    const longest = Math.max(playhead(), soundUs - playhead(), 1e6) / 1e6;
+    const { half, durationUs } = live.current;
+    const longest = Math.max(playhead(), durationUs - playhead(), 1e6) / 1e6;
     return Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, (half - FIT_ROOM) / longest));
   };
   const zoomTo = (to: number) => {
