@@ -5,7 +5,6 @@ import {
   ChevronLeft,
   ClipboardCopy,
   Copy,
-  Crop,
   Gauge,
   Layers,
   Layers2,
@@ -36,8 +35,7 @@ import { FIXED_TEXT, color, font, liquidGlass } from '../theme';
 import type { Clip, Project } from '../types';
 import { AiTool } from './panels/Ai';
 import { CAPTION_TOOLS, CaptionsTool } from './panels/Captions';
-import { CropPanel } from './panels/Crop';
-import { OVERLAY_ACTIONS, OVERLAY_TOOLS } from './panels/Overlay';
+import { OVERLAY_ACTIONS, PICTURE_TOOLS } from './panels/Overlay';
 import { FADE_TOOL, SOUND_ACTIONS, SOUND_TOOLS, hasSound } from './panels/Sound';
 import { EditTool, deleteSide, freezable, freezeFrame } from './panels/Edit';
 import { EffectsPanel, EffectsTool } from './panels/Effects';
@@ -128,7 +126,7 @@ export const ITEM_TOOLS: ItemTool[] = [
   { id: 'soundVolume', label: 'Volume', Icon: Volume2, kinds: ['audio'], Panel: VolumePanel },
   ...SOUND_TOOLS,
   ...CAPTION_TOOLS,
-  ...OVERLAY_TOOLS,
+  ...PICTURE_TOOLS,
   ...GRAPHIC_TOOLS,
   {
     id: LOOK_TOOL,
@@ -186,7 +184,6 @@ export const ITEM_TOOLS: ItemTool[] = [
     when: (item, project) => framed(project, [item]).length > 0,
     Panel: FramePanel,
   },
-  { id: 'crop', label: 'Crop', Icon: Crop, kinds: ['video'], Panel: CropPanel },
   {
     id: 'replace',
     label: 'Replace',
@@ -255,25 +252,30 @@ const ORDER = [
   TEXT_EDIT,
   GRAPHIC_EDIT,
   'captionText',
+  'shape',
   'soundVolume',
   'speed',
   'soundSpeed',
   'volume',
   'layout',
   'frame',
-  'look',
+  'transform',
   'split',
   'crop',
-  'overlayCrop',
   'replace',
   LOOK_TOOL,
   'clipEffects',
   'soundReplace',
+  'background',
+  'animation',
+  'motion',
+  'keyframes',
+  'follow',
+  'corners',
+  'mask',
   'soundFade',
   'fade',
-  'animation',
-  'cutOut',
-  'keyframes',
+  'eyes',
   'beats',
   'voice',
   'detach',

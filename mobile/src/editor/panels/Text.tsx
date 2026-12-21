@@ -10,13 +10,15 @@ import type { StickerCatalog, StickerItem } from '../../../../src/lib/types';
 import { LockNote, PanelFrame, PanelHead, PanelTabs } from '../parts';
 import { TEXT_EDIT, openPanel, select } from '../state';
 import { canvasUnit, scaleStyle, useLock, usePresets, useSamples, type TextPreset } from '../styles';
+import { ShapeGrid } from './Shape';
 
-type Tab = 'text' | 'stickers' | 'emoji';
+type Tab = 'text' | 'stickers' | 'emoji' | 'shapes';
 
 const TABS: { id: Tab; label: string }[] = [
   { id: 'text', label: 'Text' },
   { id: 'stickers', label: 'Stickers' },
   { id: 'emoji', label: 'Emoji' },
+  { id: 'shapes', label: 'Shapes' },
 ];
 
 /** Sticker pictures drawn by the engine, by key and size, as data URLs. */
@@ -82,6 +84,7 @@ export function TextTool({ project }: { project: Project }) {
         {tab === 'text' && <TextStyles project={project} />}
         {tab === 'stickers' && <StickerGrid />}
         {tab === 'emoji' && <EmojiGrid />}
+        {tab === 'shapes' && <ShapeGrid />}
       </View>
     </PanelFrame>
   );

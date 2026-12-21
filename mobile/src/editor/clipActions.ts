@@ -10,7 +10,7 @@ import {
   sideEdits,
   splitEdits,
 } from '../../../src/lib/project';
-import { edit, isOpen, useEngine, seek } from '../engine';
+import { edit, isOpen, message, undo, useEngine, seek, type Offer } from '../engine';
 import { say } from '../Messages';
 import type { EditCmd, Project, Snapshot } from '../types';
 import { showEdits } from './previewEdits';
@@ -138,6 +138,17 @@ export function pickTracks(project: Project, ids: string[]) {
   const picked = project.tracks.filter((t) => t.clips.some((c) => ids.includes(c.id))).flatMap((t) => t.clips.map((c) => c.id));
   useEditor.setState({ picked, selection: null, panel: null, cut: null });
 }
+
+/** Undo for a message about the step that made `done`; once something else changed the project it says so instead. */
+export const undoOffer = (done: Pick<Snapshot, 'revision' | 'sessionEpoch'>): Offer => ({
+  label: 'Undo',
+  run: () => {
+    const now = useEngine.getState().snapshot;
+    const newest = now?.sessionEpoch === done.sessionEpoch && now.revision === done.revision;
+    if (!newest || now.openRunLabel) return useEngine.setState({ error: 'The project changed since. Undo goes back step by step.' });
+    undo().catch((e) => useEngine.setState({ error: message(e) }));
+  },
+});
 
 /** The edits a setting makes to one clip of several, or null when it leaves the clip as it is. */
 export type Change = (item: Item, project: Project) => EditCmd | EditCmd[] | null;

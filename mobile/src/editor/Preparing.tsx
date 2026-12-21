@@ -17,13 +17,11 @@ const running = (s: { jobs: Record<string, Job> }) => {
   return shown;
 };
 
-/** Turns the background off in the clips that show the file at `path`, which is what looks for its person. */
-const cutOutOff = (project: Project, path: string | undefined) => {
+/** Turns off what looks for the person, or for the eyes, in the clips that show the file at `path`. */
+const turnOff = (project: Project, path: string | undefined, off: { background: { type: 'none' } } | { eyeContact: false }) => {
   const assets = new Set(project.assets.filter((a) => a.path === path).map((a) => a.id));
-  const clips = project.tracks
-    .flatMap((t) => t.clips)
-    .filter((c) => c.content.type === 'media' && assets.has(c.content.assetId) && c.content.background?.type !== 'none');
-  return edit(clips.map((c) => ({ type: 'updateClip', clipId: c.id, background: { type: 'none' } })));
+  const clips = project.tracks.flatMap((t) => t.clips).filter((c) => c.content.type === 'media' && assets.has(c.content.assetId));
+  return edit(clips.map((c) => ({ type: 'updateClip', clipId: c.id, ...off })));
 };
 
 /** What is prepared, of which file and how far, and its Stop on a tap; `children` when nothing is. */
@@ -33,7 +31,8 @@ export function Preparing({ project, children }: { project: Project; children: R
   const percent = `${Math.round((job.progress ?? 0) * 100)} %`;
   const stop = {
     proxy: { label: 'Stop, and play the original file', run: () => call('cancel', { id: job.id }) },
-    matte: { label: 'Turn Cut out off', run: () => cutOutOff(project, job.subject) },
+    matte: { label: 'Turn Background off', run: () => turnOff(project, job.subject, { background: { type: 'none' } }) },
+    eyes: { label: 'Turn Eye contact off', run: () => turnOff(project, job.subject, { eyeContact: false }) },
   }[job.kind];
   const ask = () => {
     if (!stop) return say(`${job.phase} · ${percent}`);

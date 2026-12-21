@@ -52,6 +52,7 @@ fn lasting(kind: &str) -> Option<(&'static str, bool)> {
         "captions" => ("Adding captions", true),
         "transcribe" => ("Transcribing", true),
         "reframe" => ("Following the face", false),
+        "follow" => ("Following", true),
         "reels" => ("Making reels", false),
         "models" => ("Downloading the captions model", false),
         "vision-models" => ("Downloading the face models", false),

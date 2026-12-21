@@ -1,98 +1,40 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useState } from 'react';
 import { Image } from 'expo-image';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
-import { useShallow } from 'zustand/react/shallow';
 
-import { cropAndMask, ownTransform, transformAtPlayhead } from '../../../../src/lib/keyframes';
-import { DEFAULT_TRANSFORM } from '../../../../src/lib/presets';
-import { clipFacts } from '../../../../src/lib/project';
+import { ownTransform, transformAtPlayhead } from '../../../../src/lib/keyframes';
+import { clipFacts, resetEdits } from '../../../../src/lib/project';
 import type { EditCmd, Mono, TextStyle, Transform } from '../../../../src/lib/types';
-import { message, useEngine } from '../../engine';
-import { getPersonModel } from '../../models';
-import { useOnline } from '../../settings';
 import { color, font } from '../../theme';
 import type { Clip, Project } from '../../types';
-import { Toggle } from '../../ui';
-import { changeClips, showChange, type Change } from '../clipActions';
-import { ChipRow, ColorRow, PanelTabs, SideRow, SliderRow } from '../parts';
-import { endEdits } from '../previewEdits';
-import { MAIN_TRACK, useLock, type Item } from '../state';
+import { changeClips, type Change } from '../clipActions';
+import { HeadButton, Slide, Switch, fail, playhead, useReadout } from '../controls';
+import { ChipRow, ColorRow, PanelTabs, SideRow } from '../parts';
+import { useLock, type Item } from '../state';
 import { canvasUnit, presetOver, usePresets, useSamples } from '../styles';
 import { ToolPanel } from '../ToolPanel';
 import { LookPanels } from './Look';
-import { BEHIND, BEHIND_COLORS, backgroundOf, type Background } from './Overlay';
-import { SpeedDial } from './Speed';
+import { hasPace } from './Speed';
 import { COLORS, Fonts } from './TextEdit';
 
 /** The settings of several clips at once: each shows the value they share, or that they differ, and one change is one undo step. */
 type Props = { project: Project; items: Item[] };
 
-const fail = (e: unknown) => useEngine.setState({ error: message(e) });
 const mediaOf = (clip: Clip) => (clip.content.type === 'media' ? clip.content : null);
 const idsOf = (items: Item[]) => items.map((i) => i.clip.id);
 
 /** What of the settings every one of the clips has. */
 export function sharedFacts(project: Project, items: Item[]) {
   const facts = items.map((item) => clipFacts(project, item));
-  const all = (key: 'transform' | 'adjust' | 'sound' | 'speed' | 'text') => facts.length > 0 && facts.every((f) => f[key]);
-  return { transform: all('transform'), adjust: all('adjust'), sound: all('sound'), speed: all('speed'), text: all('text') };
-}
-
-const differ = (values: number[]) => values.some((v) => Math.abs(v - values[0]) > 1e-4);
-
-function Slide({
-  ids,
-  label,
-  values,
-  scale = 100,
-  min,
-  max,
-  step,
-  format = (v) => `${v} %`,
-  change,
-}: {
-  ids: string[];
-  label: string;
-  values: number[];
-  /** How many of the row's units make 1 of the value. */
-  scale?: number;
-  min: number;
-  max: number;
-  step?: number;
-  format?: (v: number) => string;
-  change: (value: number) => Change;
-}) {
-  const lock = useLock();
-  return (
-    <SliderRow
-      label={label}
-      value={Math.round((values[0] ?? 0) * scale)}
-      mixed={differ(values)}
-      min={min}
-      max={max}
-      step={step}
-      disabled={!!lock}
-      format={format}
-      onMove={(v) => showChange(ids, change(v / scale))}
-      onDone={(v, key) =>
-        changeClips(ids, change(v / scale), key)
-          .catch(fail)
-          .finally(endEdits)
-      }
-    />
-  );
-}
-
-function Switch({ label, on, onChange }: { label: string; on: boolean[]; onChange: (on: boolean) => void }) {
-  const lock = useLock();
-  const all = on.every(Boolean);
-  return (
-    <View style={styles.row}>
-      <Text style={styles.label}>{label}</Text>
-      {!all && on.some(Boolean) && <Text style={styles.mixed}>Mixed</Text>}
-      <Toggle label={label} value={all} disabled={!!lock} onChange={onChange} />
-    </View>
-  );
+  const all = (key: 'transform' | 'adjust' | 'sound' | 'text') => facts.length > 0 && facts.every((f) => f[key]);
+  return {
+    transform: all('transform'),
+    adjust: all('adjust'),
+    sound: all('sound'),
+    text: all('text'),
+    speed: items.length > 0 && items.every((item) => hasPace(project, item)),
+    video: facts.length > 0 && facts.every((f) => f.kind === 'video'),
+  };
 }
 
 const setMedia =
@@ -101,8 +43,6 @@ const setMedia =
     mediaOf(clip) ? { type: 'updateClip', clipId: clip.id, ...change } : null;
 
 const KEYS = ['scale', 'x', 'y', 'rotation', 'opacity'] as const;
-/** Where captions made on a new track sit, a little below the middle. */
-const CAPTION_Y = 0.15;
 
 /** One value for every clip, its keyframes included, so 110 % everywhere really is everywhere. */
 const setTransform =
@@ -120,28 +60,15 @@ const setTransform =
       : []),
   ];
 
-const resetTransform: Change = ({ clip, kind }) => [
-  {
-    type: 'updateClip',
-    clipId: clip.id,
-    transform: {
-      ...DEFAULT_TRANSFORM,
-      y: kind === 'caption' ? CAPTION_Y : 0,
-      ...cropAndMask(transformAtPlayhead(clip, useEngine.getState().transport.tUs)),
-    },
-  },
-  { type: 'setKeyframes', clipId: clip.id, keyframes: [] },
-];
+const resetTransform: Change = ({ clip, track }) => resetEdits(clip, track, playhead());
 
 export function SeveralTransform({ items }: Props) {
   const ids = idsOf(items);
-  const flat = useEngine(
-    useShallow(({ transport: { tUs, playing } }) =>
-      items.flatMap(({ clip }) => {
-        const t = transformAtPlayhead(clip, playing ? Math.floor(tUs / 1e5) * 1e5 : tUs);
-        return KEYS.map((k) => t[k]);
-      }),
-    ),
+  const flat = useReadout((tUs) =>
+    items.flatMap(({ clip }) => {
+      const t = transformAtPlayhead(clip, tUs);
+      return KEYS.map((k) => t[k]);
+    }),
   );
   const values = (k: (typeof KEYS)[number]) => items.map((_, i) => flat[i * KEYS.length + KEYS.indexOf(k)]);
   const percent = (v: number) => `${v} %`;
@@ -161,39 +88,6 @@ export function SeveralTransform({ items }: Props) {
         change={(rotation) => setTransform({ rotation })}
       />
       <Slide ids={ids} label="Opacity" values={values('opacity')} min={0} max={100} change={(opacity) => setTransform({ opacity })} />
-    </ToolPanel>
-  );
-}
-
-export function SeveralSpeed({ items }: Props) {
-  const lock = useLock();
-  // Main-track clips first: the clips over them follow their speed, then take the one set here.
-  const ids = idsOf([...items].sort((a, b) => Number(b.track.id === MAIN_TRACK) - Number(a.track.id === MAIN_TRACK)));
-  const speeds = items.map(({ clip }) => mediaOf(clip)?.speed ?? 1);
-  const mixed = differ(speeds);
-  const saved = speeds[0];
-  const [speed, setSpeed] = useState(saved);
-  useEffect(() => setSpeed(saved), [saved]);
-  const before = items.reduce((sum, { clip }, i) => sum + clip.durationUs * speeds[i], 0);
-  const seconds = (us: number) => `${(us / 1e6).toFixed(1)} s`;
-  const now = items.reduce((sum, { clip }) => sum + clip.durationUs, 0);
-  const moved = speed !== saved;
-  return (
-    <ToolPanel title="Speed" mono detail={moved ? `${seconds(now)} → ${seconds(before / speed)}` : mixed ? 'Mixed' : seconds(now)}>
-      <SpeedDial
-        value={speed}
-        lock={lock}
-        onChange={setSpeed}
-        onDone={(next) => {
-          if (next === saved && !mixed) return setSpeed(saved);
-          changeClips(ids, (item, project) =>
-            clipFacts(project, item).speed ? { type: 'updateClip', clipId: item.clip.id, speed: next } : null,
-          ).catch((e) => {
-            setSpeed(saved);
-            fail(e);
-          });
-        }}
-      />
     </ToolPanel>
   );
 }
@@ -304,61 +198,6 @@ export function SeveralSound({ items }: Props) {
 
 export const SeveralLook = ({ project, items }: Props) => <LookPanels project={project} items={items} />;
 
-export function SeveralBackground({ items }: Props) {
-  const lock = useLock();
-  const { cellular } = useOnline();
-  const ids = idsOf(items);
-  const all = items.map(({ clip }) => backgroundOf(clip));
-  const [first] = all;
-  const same = all.every((b) => b.type === first.type);
-  const set = async (background: Background, key?: string) => {
-    try {
-      if (background.type !== 'none' && !(await getPersonModel(cellular))) return;
-      await changeClips(ids, setMedia({ background }), key);
-    } catch (e) {
-      fail(e);
-    }
-  };
-  return (
-    <ToolPanel title="Cut out">
-      <View pointerEvents={lock ? 'none' : 'auto'} style={[styles.body, lock && styles.off]}>
-        <PanelTabs<'none' | 'blur' | 'color' | 'image' | 'mixed'>
-          label="Behind the person"
-          value={same ? first.type : 'mixed'}
-          onChange={(type) => {
-            if (type === 'none') set({ type });
-            else if ((type === 'blur' || type === 'color') && !(same && first.type === type)) set(BEHIND[type]);
-          }}
-          tabs={[
-            { id: 'none', label: 'Off' },
-            { id: 'blur', label: 'Blur' },
-            { id: 'color', label: 'Color' },
-          ]}
-        />
-        {same && first.type === 'blur' && (
-          <SliderRow
-            label="Strength"
-            value={Math.round(first.strength * 100)}
-            mixed={all.some((b) => b.type === 'blur' && b.strength !== first.strength)}
-            min={5}
-            max={100}
-            format={(v) => `${v} %`}
-            onDone={(v, key) => set({ type: 'blur', strength: v / 100 }, key)}
-          />
-        )}
-        {same && first.type === 'color' && (
-          <ColorRow
-            label="Color"
-            colors={BEHIND_COLORS}
-            value={all.every((b) => b.type === 'color' && b.color === first.color) ? first.color : null}
-            onPick={(c, key) => set({ type: 'color', color: c }, key)}
-          />
-        )}
-      </View>
-    </ToolPanel>
-  );
-}
-
 const styleOf = ({ clip }: Item) => (clip.content.type === 'text' ? clip.content.style : null);
 
 export function SeveralStyle({ project, items }: Props) {
@@ -428,29 +267,9 @@ export function SeveralStyle({ project, items }: Props) {
   );
 }
 
-function HeadButton({ label, onPress }: { label: string; onPress: () => void }): ReactNode {
-  const lock = useLock();
-  return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityHint={lock ?? undefined}
-      accessibilityState={{ disabled: !!lock }}
-      hitSlop={7}
-      onPress={() => (lock ? useEngine.setState({ error: lock }) : onPress())}
-      style={[styles.head, lock && styles.off]}>
-      <Text style={styles.headLabel}>{label}</Text>
-    </Pressable>
-  );
-}
-
 const styles = StyleSheet.create({
   body: { gap: 10 },
   off: { opacity: 0.4 },
-  row: { height: 32, flexDirection: 'row', alignItems: 'center', gap: 10 },
-  label: { flex: 1, marginLeft: 2, color: color.fg, fontFamily: font.regular, fontSize: 14 },
-  mixed: { color: color.muted, fontFamily: font.regular, fontSize: 12 },
-  head: { height: 30, paddingHorizontal: 12, borderRadius: 15, backgroundColor: color.raised, justifyContent: 'center' },
-  headLabel: { color: color.accent, fontFamily: font.medium, fontSize: 12 },
   preset: {
     height: 56,
     minWidth: 64,

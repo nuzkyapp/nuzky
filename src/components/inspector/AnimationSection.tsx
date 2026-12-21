@@ -3,7 +3,7 @@ import type { TileSource } from "../../lib/tiles";
 import { Ban } from "lucide-react";
 import { ANIMATIONS } from "../../lib/presets";
 import { animationScene } from "../../lib/tileScenes";
-import { editClip, useEditor } from "../../lib/store";
+import { editClip, maxAnimationUs, useEditor } from "../../lib/store";
 import { US } from "../../lib/time";
 import type { AnimationKind, Clip } from "../../lib/types";
 import { PictureGrid, PresetTile, Section, Segmented, Slider } from "../ui";
@@ -15,7 +15,7 @@ export function AnimationSection({ clip }: { clip: Clip }) {
   const edit = useEditor((s) => s.edit);
   const text = clip.content.type === "text";
   const current = slot === "in" ? clip.animIn : clip.animOut;
-  const maxS = Math.max(0.1, Math.min(5, Math.floor((clip.durationUs / US) * 10) / 10));
+  const maxS = maxAnimationUs(clip.durationUs) / US;
   const durationUs = Math.min(current?.durationUs ?? DEFAULT_US, Math.round(maxS * US));
 
   const pick = (kind: AnimationKind | null) => edit({ type: "setAnimation", clipId: clip.id, slot, animation: kind ? { kind, durationUs } : null });
