@@ -117,6 +117,8 @@ function lanesOf(tracks: Track[], compact: boolean | undefined, chapters: boolea
 
 const playhead = () => useEngine.getState().transport.tUs;
 
+export const TIMELINE_SIDEWAYS = 128;
+
 export function Timeline({ project, bottomInset, compact, missing, onMissing, onSeek, onScrubbing }: Props) {
   const width = useEditorWidth();
   const half = width / 2;
@@ -902,7 +904,7 @@ const COVER = 52 + 24;
 
 const styles = StyleSheet.create({
   timeline: { flex: 1, backgroundColor: color.well, borderTopWidth: 1, borderTopColor: color.hairline },
-  compact: { flex: 0, height: 128, paddingTop: TOP_PAD, borderTopWidth: 0 },
+  compact: { flex: 0, height: TIMELINE_SIDEWAYS, paddingTop: TOP_PAD, borderTopWidth: 0 },
   lanes: { flexGrow: 1 },
   content: { flex: 1 },
   ruler: { position: 'absolute', top: 0, height: RULER },
