@@ -348,9 +348,10 @@ export function answerConsent(provider: AiProvider, agreed: boolean) {
   asked = null;
 }
 
-/** The conversation belongs to one project: another project starts with none, until its last chat opens. */
+/** The conversation belongs to one project: another project starts with none, until its last chat opens, and it ends for
+ * the AI as its project closes. */
 export function followProject(epoch: string | null) {
-  if (!epoch || useAi.getState().epoch === epoch) return;
+  if (useAi.getState().epoch === epoch) return;
   set({
     ...NO_CHAT,
     epoch,
@@ -370,8 +371,8 @@ useEngine.subscribe((s, before) => {
   if (epoch === (before.snapshot?.sessionEpoch ?? null)) return;
   // What the AI did before the project closed is kept, also when that cut it short.
   keepChat();
-  if (!epoch) return;
   followProject(epoch);
+  if (!epoch) return;
   // The jobs of the project before stopped with it, and their ids do not say whose they were.
   const jobs = Object.fromEntries(Object.entries(useEngine.getState().jobs).filter(([id]) => !id.startsWith('agent:')));
   useEngine.setState({ jobs });
