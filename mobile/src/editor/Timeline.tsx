@@ -26,10 +26,11 @@ import {
   trimEdit,
   trimLimits,
   trimResult,
+  type Trimmed,
 } from '../../../src/lib/moves';
 import { MIN_ZOOM, clipEdges, contentEnd, findClip } from '../../../src/lib/project';
 import { formatDuration, lastFrame, nearestFrame, tickStep } from '../../../src/lib/time';
-import { call, edit, holdPlayhead, message, useEngine } from '../engine';
+import { call, edit, holdPlayhead, message, sessionEpoch, useEngine } from '../engine';
 import type { Clip, Project, Track } from '../types';
 import { FIXED_TEXT, color, font, timecode, type } from '../theme';
 import { editedCaptions, useCaptionUi } from './captions';
@@ -102,6 +103,9 @@ const useLanesShown = create<{ bottom: number }>(() => ({ bottom: Infinity }));
 
 const gapUnder = (kind: ClipKind, compact?: boolean) => (compact ? COMPACT_GAP : kind === 'caption' ? CAPTION_GAP : LANE_GAP);
 
+/** Where a side of the clip is. */
+const edgeOf = (side: 'left' | 'right', { startUs, durationUs }: Trimmed) => (side === 'left' ? startUs : startUs + durationUs);
+
 /** Where each track's lane sits, and where the lanes end. */
 function lanesOf(tracks: Track[], compact: boolean | undefined, chapters: boolean): { rows: Rows; bottom: number } {
   const rows: Rows = new Map();
@@ -153,16 +157,19 @@ export function Timeline({ project, bottomInset, compact, missing, onMissing, on
   const edgeScroll = useRef<ReturnType<typeof setInterval> | null>(null);
   const laneGap = compact ? COMPACT_GAP : LANE_GAP;
 
-  /** Calls `tick` with the next time under the playhead while the finger, moved towards a side of the timeline, stays near it. */
-  const followEdges = (tick: (tUs: number) => void, end: () => number) => {
+  /** Calls `tick` with the next time under the playhead, within `reach`, while the finger, moved towards a side of the
+   * timeline, stays near it. */
+  const followEdges = (tick: (tUs: number) => void, reach: () => [number, number]) => {
     finger.current = { x: NaN, dx: 0, dy: 0, left: 0, width: 0 };
     root.current?.measureInWindow((left, _, w) => Object.assign(finger.current, { left, width: w }));
     edgeScroll.current = setInterval(() => {
       const { x: at, dx, left, width: w } = finger.current;
       const v = at - left < EDGE_PX ? at - left - EDGE_PX : at - left > w - EDGE_PX ? at - left - w + EDGE_PX : 0;
       if (dx * v <= 0 || Math.abs(dx) < EDGE_MOVED) return;
-      const next = Math.round(Math.max(0, Math.min(end(), playhead() + (v / 3 / live.current.zoom) * 1e6)));
-      if (next !== playhead()) tick(next);
+      const [from, to] = reach();
+      const next = playhead() + (v / 3 / live.current.zoom) * 1e6;
+      const tUs = Math.round(v > 0 ? Math.max(playhead(), Math.min(to, next)) : Math.min(playhead(), Math.max(from, next)));
+      if (tUs !== playhead()) tick(tUs);
     }, 16);
   };
   const stopEdges = () => {
@@ -172,6 +179,7 @@ export function Timeline({ project, bottomInset, compact, missing, onMissing, on
   /** The time the finger moved a clip or an edge by, the timeline scrolling on under it included. */
   const movedUs = (dx: number, t0: number) => (dx / live.current.zoom) * 1e6 + playhead() - t0;
   const reachUs = () => (SNAP_PX / live.current.zoom) * 1e6;
+  const frameUs = () => Math.ceil(1e6 / live.current.project.canvas.fps);
   /** The edges a moved clip or a trimmed side of `track` stops at: every other clip's and the playhead, captions only for captions. */
   const edgesFor = (track: Track, moving: string[]) => {
     const edges = [0, playhead()];
@@ -226,7 +234,7 @@ export function Timeline({ project, bottomInset, compact, missing, onMissing, on
         live.current.onSeek(tUs);
         dragTo(finger.current.dx, finger.current.dy);
       },
-      () => live.current.durationUs,
+      () => [0, live.current.durationUs],
     );
     return true;
   };
@@ -302,7 +310,11 @@ export function Timeline({ project, bottomInset, compact, missing, onMissing, on
       },
       () => {
         const t = useTrim.getState().trim;
-        return Math.max(live.current.durationUs, t ? t.result.startUs + t.result.durationUs : 0);
+        if (!t) return [0, live.current.durationUs];
+        const [first, last] = [-Infinity, Infinity].map((by) => edgeOf(side, trimResult(clip, t.limits, side, by, frameUs())));
+        const still = t.t0 - edgeOf(side, clip) - (finger.current.dx / live.current.zoom) * 1e6;
+        const end = Math.max(live.current.durationUs, t.result.startUs + t.result.durationUs);
+        return [Math.max(0, first + still), Math.min(end, last + still)];
       },
     );
     return true;
@@ -314,14 +326,13 @@ export function Timeline({ project, bottomInset, compact, missing, onMissing, on
     finger.current.dx = dx;
     const { clip, side, limits } = t;
     const { fps } = live.current.project.canvas;
-    const edge = side === 'left' ? clip.startUs : clip.startUs + clip.durationUs;
+    const edge = edgeOf(side, clip);
     let dxUs = movedUs(dx, t.t0);
     const at = near(edge + dxUs, t.candidates);
     if (at !== null) dxUs = at - edge;
-    const result = trimResult(clip, limits, side, Math.round(dxUs), Math.ceil(1e6 / fps));
+    const result = trimResult(clip, limits, side, Math.round(dxUs), frameUs());
     if (result.startUs === t.result.startUs && result.durationUs === t.result.durationUs) return;
-    const reached = side === 'left' ? result.startUs : result.startUs + result.durationUs;
-    const snapUs = at !== null && Math.abs(reached - at) <= 1 ? at : null;
+    const snapUs = at !== null && Math.abs(edgeOf(side, result) - at) <= 1 ? at : null;
     if (snapUs !== null && snapUs !== t.snapUs) Haptics.selectionAsync().catch(() => {});
     useTrim.setState({ trim: { ...t, snapUs, result } });
     showEdits([trimEdit(clip, result)], trimEdge(clip, limits, side, t.track.id === MAIN_TRACK, result, fps));
@@ -331,12 +342,14 @@ export function Timeline({ project, bottomInset, compact, missing, onMissing, on
     stopEdges();
     const t = useTrim.getState().trim;
     if (!t) return;
+    const epoch = sessionEpoch();
     const settled = () => {
       useTrim.setState({ trim: null });
       const project = useEngine.getState().snapshot?.project;
       if (!project) return;
       const last = lastFrame(projectDuration(project), project.canvas.fps);
-      if (playhead() > last) useEngine.setState((s) => ({ transport: { ...s.transport, tUs: Math.max(0, last) } }));
+      const tUs = Math.max(0, Math.min(sessionEpoch() === epoch ? t.t0 : playhead(), last));
+      useEngine.setState((s) => ({ transport: { ...s.transport, tUs } }));
       holdPlayhead();
       endEdits();
       live.current.onScrubbing(false);
@@ -352,7 +365,7 @@ export function Timeline({ project, bottomInset, compact, missing, onMissing, on
     const found = findClip(live.current.project, clipId);
     if (!found || refused()) return;
     const { clip, track } = found;
-    const frame = Math.ceil(1e6 / live.current.project.canvas.fps);
+    const frame = frameUs();
     const result = trimResult(clip, trimLimits(live.current.project, track, clip), side, dir * frame, frame);
     if (result.startUs === clip.startUs && result.durationUs === clip.durationUs) return;
     edit([trimEdit(clip, result)], `trim:${clipId}:${side}`).catch((e) => useEngine.setState({ error: message(e) }));
