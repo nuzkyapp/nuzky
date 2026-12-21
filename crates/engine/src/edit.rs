@@ -1337,6 +1337,25 @@ impl Project {
         }
     }
 
+    fn delete_clips(&mut self, gone: impl Fn(&Clip) -> bool, min: i64) {
+        let cuts: Vec<(i64, i64)> = self
+            .track_index(MAIN_TRACK)
+            .map(|ti| &self.tracks[ti].clips)
+            .into_iter()
+            .flatten()
+            .filter(|c| gone(c))
+            .map(|c| (c.start_us, c.duration_us))
+            .collect();
+        for t in &mut self.tracks {
+            t.clips.retain(|c| !gone(c));
+        }
+        // The main track closes the gap, so the other tracks lose that time too and captions and
+        // overlays stay over the same picture, as when trimming. Later cuts first keep earlier ones valid.
+        for (start, duration) in cuts.into_iter().rev() {
+            self.ripple_others(start, -duration, min);
+        }
+    }
+
     fn follows_main(&self, ti: usize) -> bool {
         let track = &self.tracks[ti];
         !self.unlinked && track.id != MAIN_TRACK && !stays_in_place(track)
@@ -1795,11 +1814,15 @@ impl Project {
             }
             EditCmd::RemoveAsset { asset_id } => {
                 self.assets.retain(|a| a.id != asset_id);
+                self.delete_clips(
+                    |c| match &c.content {
+                        ClipContent::Media { asset_id: a, .. } => *a == asset_id,
+                        ClipContent::Graphic { scene, .. } => crate::graphics::scene::images(scene).contains(&asset_id),
+                        _ => false,
+                    },
+                    min,
+                );
                 for t in &mut self.tracks {
-                    t.clips.retain(|c| !matches!(&c.content, ClipContent::Media { asset_id: a, .. } if *a == asset_id));
-                    t.clips.retain(
-                        |c| !matches!(&c.content, ClipContent::Graphic { scene, .. } if crate::graphics::scene::images(scene).contains(&asset_id)),
-                    );
                     // An image behind a person goes with the image; the person stays.
                     for c in &mut t.clips {
                         if let ClipContent::Media { background, .. } = &mut c.content
@@ -2373,24 +2396,7 @@ impl Project {
                 }
                 self.tracks[ti].clips.push(still);
             }
-            EditCmd::DeleteClips { clip_ids } => {
-                let cuts: Vec<(i64, i64)> = self
-                    .track_index(MAIN_TRACK)
-                    .map(|ti| &self.tracks[ti].clips)
-                    .into_iter()
-                    .flatten()
-                    .filter(|c| clip_ids.contains(&c.id))
-                    .map(|c| (c.start_us, c.duration_us))
-                    .collect();
-                for t in &mut self.tracks {
-                    t.clips.retain(|c| !clip_ids.contains(&c.id));
-                }
-                // The main track closes the gap, so the other tracks lose that time too and captions and
-                // overlays stay over the same picture, as when trimming. Later cuts first keep earlier ones valid.
-                for (start, duration) in cuts.into_iter().rev() {
-                    self.ripple_others(start, -duration, min);
-                }
-            }
+            EditCmd::DeleteClips { clip_ids } => self.delete_clips(|c| clip_ids.contains(&c.id), min),
             EditCmd::DuplicateClip { clip_id } => {
                 let (ti, ci) = self.find_clip(&clip_id).ok_or_else(|| anyhow!("Unknown clip"))?;
                 let mut copy = self.tracks[ti].clips[ci].clone();
@@ -4989,8 +4995,11 @@ mod tests {
         .unwrap();
         let first = p.tracks[0].clips[0].id.clone();
         let cut = copied(&p, &first);
+        let mut without_file = p.clone();
         p.apply(EditCmd::DeleteClips { clip_ids: vec![first] }).unwrap();
         assert_eq!(main_layout(&p), vec![(0, 3000)]);
+        without_file.apply(EditCmd::RemoveAsset { asset_id: "a".into() }).unwrap();
+        assert_eq!(without_file.tracks, p.tracks, "removing its file moves the captions as deleting the clip does");
         // The caption over the deleted clip goes and the next one moves with its picture; kept music stays.
         let spans = |p: &Project| -> Vec<_> {
             let captions = p.tracks.iter().find(|t| t.is_captions()).unwrap();
