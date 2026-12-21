@@ -22,6 +22,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { share } from '../../modules/nuzky-engine';
 import { BrandIcon } from '../components/BrandIcons';
 import { localPath, message, runJob } from '../engine';
+import { saveToFolder } from '../files';
 import { useSettings } from '../settings';
 import { color, font, gallery, time } from '../theme';
 import { Button, GlassButton, NavBar, Segmented } from '../ui';
@@ -87,27 +88,13 @@ async function post(target: Target, made: Made) {
   return Share.share({ url });
 }
 
-async function saveToFiles(made: Made): Promise<boolean> {
-  let folder: Directory;
-  try {
-    folder = await Directory.pickDirectoryAsync();
-  } catch (e) {
-    if (/cancel/i.test(message(e))) return false;
-    throw e;
-  }
-  const file = made.path.split('/').pop()!.replace(/ \d{13}(?=( cover| recap)?\.\w+$)/, '');
-  const dot = file.lastIndexOf('.');
-  const taken = new Set(folder.list().map((f) => f.name));
-  let name = file;
-  for (let n = 2; taken.has(name); n++) name = `${file.slice(0, dot)} ${n}${file.slice(dot)}`;
-  const target = folder.createFile(name, made.path.endsWith('.mp4') ? 'video/mp4' : 'image/jpeg');
-  try {
-    await new File(`file://${made.path}`).copy(target, { overwrite: true });
-  } catch (e) {
-    if (target.exists) target.delete();
-    throw e;
-  }
-  return true;
+function saveToFiles(made: Made): Promise<boolean> {
+  const file = made.path
+    .split('/')
+    .pop()!
+    .replace(/ \d{13}(?=( cover| recap)?\.\w+$)/, '');
+  const type = made.path.endsWith('.mp4') ? 'video/mp4' : 'image/jpeg';
+  return saveToFolder(file, type, (target) => new File(`file://${made.path}`).copy(target, { overwrite: true }));
 }
 
 export function ExportDone({ result, title, cover, recap, onBack, onKeepEditing }: Props) {
@@ -206,9 +193,7 @@ export function ExportDone({ result, title, cover, recap, onBack, onKeepEditing 
           <View pointerEvents="none" style={styles.cardRim} />
         </View>
       )}
-      {card && done && tab !== 'cover' && (
-        <Player key={done.path} path={done.path} durationUs={done.durationUs} size={card} />
-      )}
+      {card && done && tab !== 'cover' && <Player key={done.path} path={done.path} durationUs={done.durationUs} size={card} />}
       {current?.state === 'making' && <ActivityIndicator color={color.fg} />}
       {current?.state === 'failed' && <Text style={styles.failed}>{current.error}</Text>}
     </View>
@@ -257,7 +242,8 @@ export function ExportDone({ result, title, cover, recap, onBack, onKeepEditing 
   );
 
   return (
-    <View style={[StyleSheet.absoluteFill, styles.screen, { paddingTop: insets.top, paddingLeft: insets.left, paddingRight: insets.right }]}>
+    <View
+      style={[StyleSheet.absoluteFill, styles.screen, { paddingTop: insets.top, paddingLeft: insets.left, paddingRight: insets.right }]}>
       <NavBar
         left={<GlassButton Icon={ChevronLeft} label="Back to export settings" onPress={() => onBack(files.current)} />}
         title={title}

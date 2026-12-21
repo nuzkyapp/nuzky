@@ -24,6 +24,9 @@ export type Selection = { trackId: string; clipId: string };
 /** A selected clip with its track and kind. */
 export type Item = { track: Track; clip: Clip; kind: ClipKind };
 
+/** The tabs of the Transcript panel. */
+export type TranscriptTab = 'words' | 'chapters' | 'broll';
+
 type EditorState = {
   /** The dock tool whose panel is open, or the item tool open over the item toolbar. */
   panel: string | null;
@@ -36,9 +39,21 @@ type EditorState = {
   picked: string[] | null;
   /** The clip an open dock panel changes while nothing is selected, shown framed on the timeline. */
   marked: string | null;
+  transcriptTab: TranscriptTab;
+  /** The asset whose missing file a panel asks the user to find. */
+  wanted: string | null;
 };
 
-export const useEditor = create<EditorState>(() => ({ covered: 0, panel: null, selection: null, cut: null, picked: null, marked: null }));
+export const useEditor = create<EditorState>(() => ({
+  covered: 0,
+  panel: null,
+  selection: null,
+  cut: null,
+  picked: null,
+  marked: null,
+  transcriptTab: 'words',
+  wanted: null,
+}));
 
 /** The panel a selected text opens with: its words with the keyboard up, font, style and the rest. */
 export const TEXT_EDIT = 'textEdit';
@@ -48,6 +63,9 @@ export const coverBottom = (offset: number) => (e: LayoutChangeEvent) =>
   useEditor.setState({ covered: Math.round(e.nativeEvent.layout.height + offset) });
 
 export const openPanel = (panel: string | null) => useEditor.setState(panel ? { panel } : { panel, cut: null });
+
+export const openTranscript = (transcriptTab: TranscriptTab) =>
+  useEditor.setState({ transcriptTab, panel: 'transcript', selection: null, cut: null, picked: null });
 
 /** Selects a clip, which swaps the dock for its toolbar; `null` goes back to the dock. */
 export const select = (selection: Selection | null) => useEditor.setState({ selection, panel: null, cut: null, picked: null });

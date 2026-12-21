@@ -1,6 +1,7 @@
-import { Check } from 'lucide-react-native';
+import { Check, ChevronRight, TriangleAlert, type LucideIcon } from 'lucide-react-native';
 import { useEffect, useRef, useState, type ComponentRef, type ReactNode } from 'react';
 import {
+  ActivityIndicator,
   Keyboard,
   Pressable,
   ScrollView,
@@ -16,6 +17,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { prompt } from '../ActionSheet';
 import { pickColor } from '../ColorPicker';
+import { useEngine } from '../engine';
 import { Glass } from '../Glass';
 import { color, font, liquidGlass } from '../theme';
 import { Slider } from './panels/Slider';
@@ -260,6 +262,125 @@ export function ChipRow<T>({
   );
 }
 
+/** A row of `Action`s that runs out under the edges of a full panel. */
+export function Actions({ children }: { children: ReactNode }) {
+  return (
+    <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.actionRow} contentContainerStyle={styles.actions}>
+      {children}
+    </ScrollView>
+  );
+}
+
+/** Something a full panel does at once, with what it comes to as `detail`; `why` it cannot now is said when pressed. */
+export function Action({
+  label,
+  detail,
+  Icon,
+  trailing,
+  main,
+  why,
+  busy,
+  expanded,
+  onPress,
+}: {
+  label: string;
+  detail?: string;
+  Icon: LucideIcon;
+  /** The icon follows the label, as on what opens choices. */
+  trailing?: boolean;
+  /** The one the panel is for. */
+  main?: boolean;
+  why?: string | null;
+  busy?: boolean;
+  expanded?: boolean;
+  onPress: () => void;
+}) {
+  const icon = busy ? (
+    <ActivityIndicator size="small" color={color.fg} />
+  ) : (
+    <Icon size={14} color={main ? '#fff' : trailing ? color.muted : color.accent} />
+  );
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={detail ? `${label}, ${detail}` : label}
+      accessibilityHint={why ?? undefined}
+      accessibilityState={{ disabled: !!why || busy, busy, expanded }}
+      disabled={busy && !why}
+      hitSlop={{ top: 6, bottom: 6 }}
+      onPress={() => (why ? useEngine.setState({ error: why }) : onPress())}
+      style={[styles.action, main && styles.actionMain, !!why && styles.off]}>
+      {!trailing && icon}
+      <Text style={styles.actionLabel}>{label}</Text>
+      {!!detail && <Text style={styles.actionDetail}>{detail}</Text>}
+      {trailing && icon}
+    </Pressable>
+  );
+}
+
+/** What is wrong, in a line of a panel, with what can be done about it. */
+export function Note({ text, action, onAction }: { text: string; action?: string; onAction?: () => void }) {
+  return (
+    <View accessibilityRole="alert" style={styles.note}>
+      <TriangleAlert size={16} color={color.warn} />
+      <Text style={styles.noteText}>{text}</Text>
+      {action && (
+        <Pressable accessibilityRole="button" hitSlop={14} onPress={onAction}>
+          <Text style={styles.noteAction}>{action}</Text>
+        </Pressable>
+      )}
+    </View>
+  );
+}
+
+/** A row that names what it opens and what is chosen there. */
+export function Option({ label, value, onPress }: { label: string; value: string; onPress: () => void }) {
+  return (
+    <Pressable accessibilityRole="button" accessibilityLabel={`${label}, ${value}`} onPress={onPress} style={styles.option}>
+      <Text style={styles.optionLabel}>{label}</Text>
+      <View style={styles.value}>
+        <Text style={styles.valueLabel}>{value}</Text>
+        <ChevronRight size={14} color={color.muted} />
+      </View>
+    </Pressable>
+  );
+}
+
+/** A suggestion about a sentence: its words show the sentence in the video, its tick says whether to use it. */
+export function TickRow({
+  text,
+  detail,
+  on,
+  onToggle,
+  onPress,
+}: {
+  text: string;
+  detail: string;
+  on: boolean;
+  onToggle: () => void;
+  onPress: () => void;
+}) {
+  return (
+    <View style={styles.tickRow}>
+      <Pressable
+        accessibilityRole="checkbox"
+        accessibilityLabel={text}
+        accessibilityState={{ checked: on }}
+        hitSlop={10}
+        onPress={onToggle}
+        style={[styles.tick, on && styles.tickOn]}>
+        {on && <Check size={14} color="#000" strokeWidth={3} />}
+      </Pressable>
+      <Pressable accessibilityRole="button" accessibilityHint="Shows this sentence" onPress={onPress} style={styles.sentence}>
+        <Text numberOfLines={2} style={[styles.tickText, !on && styles.tickTextOff]}>
+          {text}
+        </Text>
+        <Text style={styles.tickDetail}>{detail}</Text>
+      </Pressable>
+    </View>
+  );
+}
+
 /** Why the panel's controls are off, in one line. */
 export function LockNote({ reason }: { reason: string | null }) {
   return reason ? <Text style={styles.lock}>{reason}</Text> : null;
@@ -433,6 +554,8 @@ export function KeyboardRoom() {
 }
 
 const EDGE = 16;
+/** The sides of a full panel, which takes the timeline's place too. */
+const FULL_EDGE = 20;
 const ITEM_GAP = 8;
 const LABEL = 88;
 
@@ -474,6 +597,42 @@ const styles = StyleSheet.create({
   colorFill: { width: 26, height: 26, borderRadius: 13, borderWidth: 1, borderColor: color.rim },
   colorFillOn: { width: 20, height: 20, borderRadius: 10, borderWidth: 0 },
   colorAny: { backgroundImage: 'conic-gradient(#ff453a, #ffd60a, #30d158, #64d2ff, #0a84ff, #bf5af2, #ff453a)' },
+  actionRow: { flexGrow: 0, flexShrink: 0, marginHorizontal: -FULL_EDGE },
+  actions: { gap: 8, paddingHorizontal: FULL_EDGE, paddingVertical: 4 },
+  action: {
+    height: 32,
+    borderRadius: 16,
+    paddingHorizontal: 12,
+    gap: 6,
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: color.raised,
+  },
+  actionMain: { backgroundColor: color.accentStrong },
+  actionLabel: { color: color.fg, fontFamily: font.medium, fontSize: 12 },
+  actionDetail: { color: color.fg, opacity: 0.8, fontFamily: font.regular, fontSize: 12, fontVariant: ['tabular-nums'] },
+  note: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 28 },
+  noteText: { flex: 1, color: color.fg, fontFamily: font.regular, fontSize: 13, lineHeight: 18 },
+  noteAction: { color: color.accent, fontFamily: font.semibold, fontSize: 13 },
+  option: { height: 44, paddingHorizontal: 2, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  optionLabel: { color: color.fg, fontFamily: font.regular, fontSize: 14 },
+  value: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  valueLabel: { color: color.muted, fontFamily: font.regular, fontSize: 14 },
+  tickRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 6 },
+  tick: {
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    borderWidth: 1.5,
+    borderColor: color.muted,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  tickOn: { backgroundColor: color.fg, borderColor: color.fg },
+  sentence: { flex: 1, gap: 2 },
+  tickText: { color: color.fg, fontFamily: font.regular, fontSize: 14 },
+  tickTextOff: { color: color.muted },
+  tickDetail: { color: color.muted, fontFamily: font.regular, fontSize: 12, fontVariant: ['tabular-nums'] },
   sliderRow: { flexDirection: 'row', alignItems: 'center', gap: 12, height: 28, paddingLeft: 2 },
   sliderLabel: { width: LABEL, color: color.fg, fontFamily: font.regular, fontSize: 14 },
   slider: { flex: 1 },

@@ -11,56 +11,19 @@ import {
   ZoomIn,
   type LucideIcon,
 } from 'lucide-react-native';
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { acceptSnapshot, call, edit, message, useEngine } from '../../engine';
+import { formatDuration } from '../../../../src/lib/time';
+import { edit, message, seek, useEngine } from '../../engine';
 import { Glass } from '../../Glass';
+import { useSettings } from '../../settings';
 import { color, font, liquidGlass, time } from '../../theme';
-import type { Clip, CutLevel, Project, Snapshot, TranscriptView } from '../../types';
-import { MAIN_TRACK, mainClips, openPanel, select, useEditor, useEditorWidth, useLock } from '../state';
+import { readTranscript, removePauses } from '../../transcript';
+import type { Clip, Project } from '../../types';
+import { MAIN_TRACK, mainClips, openPanel, openTranscript, select, useEditor, useEditorWidth, useLock } from '../state';
 import { ToolPanel } from '../ToolPanel';
-
-export type { TranscriptView };
-
-/** The steps of the slider for how tight transcript cuts are, 1 to 5, as the desktop names them. */
-export const CUT_LEVEL_NAMES = ['Natural', 'Relaxed', 'Balanced', 'Tight', 'Aggressive'];
-const DEFAULT_CUT_LEVEL = 3;
-
-/** The step the creator chose for every project, on the phone or the computer, or the one their style suggests. */
-export const cutLevel = () =>
-  call<CutLevel>('cutLevel')
-    .then((c) => c.level)
-    .catch(() => DEFAULT_CUT_LEVEL);
-
-export const setCutLevel = (level: number) => call<CutLevel>('setCutLevel', { level });
-
-type Cut = { snapshot: Snapshot; startUs: number; removedUs: number };
-
-export const seconds = (us: number) => `${(us / 1e6).toFixed(1)} s`;
-
-const seek = (tUs: number) => {
-  useEngine.setState((s) => ({ transport: { ...s.transport, tUs } }));
-  call('seek', { tUs }).catch(() => {});
-};
-
-/** Cuts words or pauses as one undo step and puts the playhead where what followed them now starts. */
-export async function cutSpeech(
-  method: 'cutWords' | 'removePauses',
-  args: { key: string; level: number; delete?: [number, number][]; only?: number[] },
-) {
-  const epoch = useEngine.getState().snapshot?.sessionEpoch;
-  const done = await call<Cut>(method, { ...args, epoch });
-  acceptSnapshot(done.snapshot);
-  seek(done.startUs);
-  return done;
-}
-
-export async function removePauses(view: TranscriptView) {
-  const done = await cutSpeech('removePauses', { key: view.key, level: view.level });
-  return `Removed ${view.pauses.length} ${view.pauses.length === 1 ? 'pause' : 'pauses'} · ${seconds(done.removedUs)}`;
-}
 
 const playhead = () => Math.round(useEngine.getState().transport.tUs);
 
@@ -148,9 +111,9 @@ export async function duplicate(clip: Clip, asLayer = false) {
 }
 
 async function pauses() {
-  const view = await call<TranscriptView>('transcript', { level: await cutLevel() });
-  if (view.untranscribed.length > 0 || view.words.length === 0) throw new Error('Make captions first, so Nuzky knows the words.');
-  if (view.pauses.length === 0) return `No pauses longer than ${seconds(view.tightness.pauseUs)}`;
+  const view = await readTranscript();
+  if (view.untranscribed.length > 0 || view.words.length === 0) throw new Error('Transcribe the video in Transcript first.');
+  if (view.pauses.length === 0) return `No pauses longer than ${formatDuration(view.tightness.pauseUs)}`;
   return removePauses(view);
 }
 
@@ -158,25 +121,34 @@ export function EditTool({ project }: { project: Project }) {
   const half = (useEditorWidth() - 24 - 32 - 10) / 2;
   const quarter = (useEditorWidth() - 24 - 32) / 4;
   const lock = useLock();
+  const speed = useSettings((s) => s.pauseSpeed);
   const [busy, setBusy] = useState<string | null>(null);
   const [said, setSaid] = useState<string | null>(null);
   const splitWhy = useEngine((s) => why(splitTarget(project, Math.round(s.transport.tUs))));
   const sideWhy = useEngine((s) => why(sideTarget(project, Math.round(s.transport.tUs))));
   const freezeWhy = useEngine((s) => why(freezeTarget(project, Math.round(s.transport.tUs))));
-  const run = (id: string, work: () => Promise<string | void>, blocked: string | null = null) => async () => {
-    if (lock || blocked) return useEngine.setState({ error: lock || blocked });
-    setBusy(id);
-    try {
-      setSaid((await work()) || null);
-    } catch (e) {
-      useEngine.setState({ error: message(e) });
-    } finally {
-      setBusy(null);
-    }
-  };
+  const run =
+    (id: string, work: () => Promise<string | void>, blocked: string | null = null) =>
+    async () => {
+      if (lock || blocked) return useEngine.setState({ error: lock || blocked });
+      setBusy(id);
+      try {
+        setSaid((await work()) || null);
+      } catch (e) {
+        useEngine.setState({ error: message(e) });
+      } finally {
+        setBusy(null);
+      }
+    };
   const actions: { id: string; label: string; Icon: LucideIcon; why?: string | null; onPress: () => void }[] = [
     { id: 'split', label: 'Split here', Icon: Scissors, why: splitWhy, onPress: run('split', () => splitHere(project), splitWhy) },
-    { id: 'left', label: 'Delete left', Icon: PanelLeftClose, why: sideWhy, onPress: run('left', () => deleteSide(project, 'left'), sideWhy) },
+    {
+      id: 'left',
+      label: 'Delete left',
+      Icon: PanelLeftClose,
+      why: sideWhy,
+      onPress: run('left', () => deleteSide(project, 'left'), sideWhy),
+    },
     {
       id: 'right',
       label: 'Delete right',
@@ -191,7 +163,7 @@ export function EditTool({ project }: { project: Project }) {
       why: freezeWhy,
       onPress: run('freeze', () => freezeFrame(project), freezeWhy),
     },
-    { id: 'pauses', label: 'Remove pauses', Icon: AudioWaveform, onPress: run('pauses', pauses) },
+    { id: 'pauses', label: speed ? `Pauses ${speed}x` : 'Remove pauses', Icon: AudioWaveform, onPress: run('pauses', pauses) },
     { id: 'zoom', label: 'Zoom', Icon: ZoomIn, onPress: () => openPanel('zoom') },
     {
       id: 'select',
@@ -204,7 +176,7 @@ export function EditTool({ project }: { project: Project }) {
   return (
     <ToolPanel title="Edit" detail={said ?? 'Whole video'} dock>
       <View style={styles.entries}>
-        <Pressable accessibilityRole="button" onPress={() => openPanel('transcript')} style={[styles.entry, { width: half }]}>
+        <Pressable accessibilityRole="button" onPress={() => openTranscript('words')} style={[styles.entry, { width: half }]}>
           <View style={styles.entryIcon}>
             <TextCursorInput size={18} color={color.accent} />
           </View>
@@ -250,32 +222,42 @@ export function EditTool({ project }: { project: Project }) {
 export function SelectionBar({
   title,
   detail,
+  before,
   action,
+  why,
   Icon,
   onAction,
   onDone,
 }: {
   title: string;
   detail?: string;
+  /** What else can be done with the selection, before the red action. */
+  before?: ReactNode;
   action?: string;
+  /** Why the action cannot act now. */
+  why?: string | null;
   Icon: LucideIcon;
   onAction: () => void;
   onDone?: () => void;
 }) {
   const insets = useSafeAreaInsets();
   const lock = useLock();
+  const off = lock ?? why ?? null;
   const content = (
     <View style={[styles.pick, liquidGlass && styles.pickGlass]}>
       <View style={styles.pickInfo}>
         <Text style={styles.pickCount}>{title}</Text>
         {!!detail && <Text style={styles.pickLength}>{detail}</Text>}
       </View>
+      {before}
       {action && (
         <Pressable
           accessibilityRole="button"
-          accessibilityState={{ disabled: !!lock }}
-          onPress={() => (lock ? useEngine.setState({ error: lock }) : onAction())}
-          style={[styles.delete, lock && styles.off]}>
+          accessibilityHint={off ?? undefined}
+          accessibilityState={{ disabled: !!off }}
+          hitSlop={{ top: 2, bottom: 2 }}
+          onPress={() => (off ? useEngine.setState({ error: off }) : onAction())}
+          style={[styles.delete, off && styles.off]}>
           <Icon size={16} color={color.danger} />
           <Text style={styles.deleteLabel}>{action}</Text>
         </Pressable>

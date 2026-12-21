@@ -26,7 +26,6 @@ import { ExportSheet, format, outputSize } from '../src/editor/ExportSheet';
 import type { Quality } from '../src/editor/exportQuality';
 import { FullScreen } from '../src/editor/FullScreen';
 import { AiPanel, RunPill, useAiPanelHeight } from '../src/editor/panels/Ai';
-import { useCaptionsAfterDownload } from '../src/editor/panels/Captions';
 import { PickBar } from '../src/editor/panels/Edit';
 import type { Project } from '../src/types';
 import type { Asset as MediaAsset, ThumbnailFormat } from '../../src/lib/types';
@@ -52,6 +51,7 @@ import {
 import { Glass } from '../src/Glass';
 import { refreshModels } from '../src/models';
 import { useSettings } from '../src/settings';
+import { useSpeechAfterDownload } from '../src/speech';
 import { color, font, gallery, liquidGlass, time, timecode, type } from '../src/theme';
 import { GlassButton } from '../src/ui';
 import { useBack } from '../src/useBack';
@@ -154,7 +154,7 @@ export default function Editor() {
     }
   }, [hasProject, box.width, box.height, fullScreen]);
 
-  useCaptionsAfterDownload();
+  useSpeechAfterDownload();
   useEffect(() => {
     if (!snapshot?.recovery) return;
     const ask = (failed?: string) =>
@@ -189,6 +189,16 @@ export default function Editor() {
     finishExport(exportJob.result.path, exportJob.result.bytes, exportJob.result.codec).finally(() => setSaving(false));
   });
   useEffect(() => exportEnded(), [exportJob?.done]);
+
+  const wanted = useEditor((s) => s.wanted);
+  const findWanted = useEffectEvent(() => {
+    const asset = lost.find((a) => a.id === wanted);
+    useEditor.setState({ wanted: null });
+    if (asset && !finding) findVideo(asset);
+  });
+  useEffect(() => {
+    if (wanted) findWanted();
+  }, [wanted]);
 
   const item = selected(project, selection);
 

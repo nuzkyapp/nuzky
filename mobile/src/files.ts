@@ -1,0 +1,32 @@
+import { Directory, type File } from 'expo-file-system';
+
+import { message } from './engine';
+
+/**
+ * Makes `file` in a folder the user chooses in Files, numbered when its name is taken, and fills it with `write`; one
+ * that fails is deleted. Resolves whether a folder was chosen.
+ */
+export async function saveToFolder(file: string, type: string, write: (target: File) => Promise<unknown>): Promise<boolean> {
+  let folder: Directory;
+  try {
+    folder = await Directory.pickDirectoryAsync();
+  } catch (e) {
+    if (/cancel/i.test(message(e))) return false;
+    throw e;
+  }
+  const dot = file.lastIndexOf('.');
+  const taken = new Set(folder.list().map((f) => f.name));
+  let name = file;
+  for (let n = 2; taken.has(name); n++) name = `${file.slice(0, dot)} ${n}${file.slice(dot)}`;
+  const target = folder.createFile(name, type);
+  try {
+    await write(target);
+  } catch (e) {
+    if (target.exists) target.delete();
+    throw e;
+  }
+  return true;
+}
+
+/** A name a file can have, from a project's. */
+export const fileName = (name: string) => name.replace(/[\\/:*?"<>|]+/g, '-').trim() || 'Nuzky';

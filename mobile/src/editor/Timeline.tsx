@@ -21,6 +21,7 @@ import type { Clip, EditCmd, Project, Track } from '../types';
 import { TRANSITIONS } from './panels/Transition';
 import { Waveform } from './panels/Waveform';
 import { color, font, timecode, type } from '../theme';
+import { ChapterBand } from './ChapterBand';
 import {
   AI_EDITING,
   MAIN_TRACK,
@@ -354,6 +355,7 @@ export function Timeline({ project, thumbs, bottomInset, compact, missing, onMis
                 )}
               </View>
             )}
+            {!compact && !!project.chapters?.length && <ChapterBand x={x} durationUs={durationUs} />}
             {tracks.map((track) => (
               <View
                 key={track.id}
