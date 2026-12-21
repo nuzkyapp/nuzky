@@ -56,7 +56,6 @@ fn app(method: &str, args: &Args, app: &mut App) -> Option<Result<Value>> {
 
 fn project(method: &str, args: &Args, open: &Open, cache: &Path) -> Option<Result<Value>> {
     Some(match method {
-        "bounds" => clip_bounds(args, open),
         "addSticker" => add_sticker(args, open),
         "cover" => cover_picture(args, open, cache),
         _ => return None,
@@ -65,10 +64,6 @@ fn project(method: &str, args: &Args, open: &Open, cache: &Path) -> Option<Resul
 
 fn text_samples(args: &Args, cache: &Path) -> Result<Value> {
     samples(args.read("items")?, args.read("spoken")?, args.read("px")?, cache)
-}
-
-fn clip_bounds(args: &Args, open: &Open) -> Result<Value> {
-    Ok(bounds(&open.project()?, &args.text("clipId")?, args.int("tUs")?))
 }
 
 fn add_sticker(args: &Args, open: &Open) -> Result<Value> {
@@ -80,15 +75,8 @@ fn cover_picture(args: &Args, open: &Open, cache: &Path) -> Result<Value> {
     cover(open.project()?, args.read("thumbnail")?, args.int("width")? as u32, cache)
 }
 
-static TEXT: Mutex<Option<TextRenderer>> = Mutex::new(None);
-
-/// The corners of clip `clip_id` as it is drawn at `t_us`, in canvas pixels, or null while it is not on screen.
-fn bounds(project: &Project, clip_id: &str, t_us: i64) -> Value {
-    let mut text = TEXT.lock().unwrap();
-    let text = text.get_or_insert_with(TextRenderer::new);
-    let found = nuzky_engine::render::layer_bounds(project, t_us, text).into_iter().find(|(id, ..)| id == clip_id);
-    json!(found.map(|(_, corners, _)| corners))
-}
+/// Measures and draws text for the editor, made again when a font is added.
+pub static TEXT: Mutex<Option<TextRenderer>> = Mutex::new(None);
 
 fn fonts() -> Value {
     json!(TEXT.lock().unwrap().get_or_insert_with(TextRenderer::new).font_families())

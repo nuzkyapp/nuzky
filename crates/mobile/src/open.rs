@@ -11,6 +11,7 @@ use anyhow::{Result, ensure};
 use nuzky_core::prepare::People;
 use nuzky_engine::audio::{chains, has_audio};
 use nuzky_engine::edit::{EditCmd, new_id};
+use nuzky_engine::level;
 use nuzky_engine::model::{ClipContent, Project};
 use nuzky_mcp::{Access, Backend, Client};
 use nuzky_preview::{Engine, Events, FLAG_PLAYING, FrameSink, Msg, Transport};
@@ -133,14 +134,18 @@ impl Open {
         Ok(snapshot)
     }
 
+    /// Takes the newest step back, or makes it again; the snapshot's `step` names it.
     pub fn undo(&self, redo: bool, epoch: Option<&str>) -> Result<Value> {
         self.check_epoch(epoch)?;
+        let step = self.host.session.peek(redo);
         if redo {
             self.host.session.redo()?
         } else {
             self.host.session.undo()?
         };
-        self.snapshot()
+        let mut snapshot = self.snapshot()?;
+        snapshot["step"] = json!(step.map(|step| json!({ "label": step.label, "ai": step.ai })));
+        Ok(snapshot)
     }
 
     /// Answers what to do with an AI edit that did not finish: keep what it changed, or go back to before it.
@@ -228,26 +233,32 @@ fn pump(rx: Receiver<SessionEvent>, host: Weak<Host>, engine: Arc<Engine>, share
 }
 
 /// Decodes the sound of each file on the timeline once into the cache, which playback and export mix from, with
-/// Clean voice and Reduce echo where a clip asks for them; playback uses the plain sound until they are made.
+/// Clean voice and Reduce echo where a clip asks for them, and measures it for Match loudness and Even out volume;
+/// playback uses the plain sound until they are made.
 fn prepare_sound(shared: &Arc<Shared>, project: &Project, cache: &Path) {
     for clip in project.tracks.iter().flat_map(|t| &t.clips) {
         let ClipContent::Media { asset_id, .. } = &clip.content else { continue };
         let Some(asset) = project.asset(asset_id).filter(|a| has_audio(a) && Path::new(&a.path).is_file()) else {
             continue;
         };
-        for chain in chains(clip).0 {
-            let target = chain.path(cache, asset);
+        let (chains, measured) = chains(clip);
+        for chain in chains {
+            let sound = chain.path(cache, asset);
+            let target = if measured { level::blocks_path(&sound) } else { sound };
             if target.exists() || !shared.preparing.lock().unwrap().insert(target.clone()) {
                 continue;
             }
             let (asset, cache, shared) = (asset.clone(), cache.to_path_buf(), shared.clone());
             jobs::spawn("audio", move |cancel, report| {
-                let result = chain.ensure(&cache, &asset, |part| {
+                let mut progress = |part| {
                     report(part, "Preparing sound");
                     jobs::check(cancel)
-                });
+                };
+                let made = chain
+                    .ensure(&cache, &asset, &mut progress)
+                    .and_then(|sound| if measured { level::ensure_blocks(&sound, &mut progress) } else { Ok(sound) });
                 shared.preparing.lock().unwrap().remove(&target);
-                result.map(|_| Value::Null)
+                made.map(|_| Value::Null)
             })
             .ok();
         }

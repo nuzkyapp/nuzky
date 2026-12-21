@@ -19,6 +19,7 @@ mod look;
 mod media;
 mod open;
 mod reels;
+mod timeline;
 mod transcript;
 mod vision;
 mod work;
@@ -29,7 +30,7 @@ static LISTENER: Mutex<Option<Listener>> = Mutex::new(None);
 static APP: Mutex<Option<App>> = Mutex::new(None);
 
 /// The parts of the app that answer calls of their own.
-const AREAS: &[Area] = &[look::AREA];
+const AREAS: &[Area] = &[look::AREA, timeline::AREA];
 
 pub(crate) struct App {
     cache: PathBuf,
@@ -295,7 +296,8 @@ fn call(method: &str, args: &Value) -> Result<Value> {
                 "beats" => media::beats(&open.project()?, &text("clipId")?, cache),
                 "reframe" => {
                     open.check_epoch(given.epoch())?;
-                    vision::reframe(open.host.clone(), int("width")? as u32, int("height")? as u32)
+                    let size = (int("width")? as u32, int("height")? as u32);
+                    vision::reframe(open.host.clone(), size, given.read("clipIds")?)
                 }
                 "coverMask" => {
                     open.check_epoch(given.epoch())?;

@@ -66,14 +66,15 @@ impl Open for Opened {
     }
 }
 
-/// Changes the canvas to `width`×`height` and places every clip to keep the speaker's face in it, as one undo step.
-pub fn reframe(host: Arc<Host>, width: u32, height: u32) -> Result<Value> {
+/// Changes the canvas to `size` and places the clips `clip_ids`, or every one, to keep the speaker's face in it, as one
+/// undo step.
+pub fn reframe(host: Arc<Host>, size: (u32, u32), clip_ids: Option<Vec<String>>) -> Result<Value> {
     nuzky_vision::runtime::require()?;
     let view = host.session.state()?;
     let open = Opened(host);
     jobs::spawn("reframe", move |cancel, report| {
         get(models::REFRAME, cancel, report)?;
-        let placed = nuzky_core::vision::reframe(&open, &view, (width, height), None, cancel, &mut |p, phase| {
+        let placed = nuzky_core::vision::reframe(&open, &view, size, clip_ids.as_deref(), cancel, &mut |p, phase| {
             report(p, phase.unwrap_or_default())
         })?;
         let step = placed.step.map(|stamp| stamp.revision);
