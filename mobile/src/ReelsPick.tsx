@@ -1,25 +1,59 @@
 import * as ImagePicker from 'expo-image-picker';
-import { useFocusEffect, useRouter } from 'expo-router';
-import { AudioLines, Captions, ChevronLeft, Clapperboard, Replace, ScanFace, Scissors, Sparkles, WifiOff } from 'lucide-react-native';
+import { useFocusEffect, useIsFocused, useNavigation, useRouter } from 'expo-router';
+import {
+  AudioLines,
+  Captions,
+  ChevronLeft,
+  ChevronRight,
+  Clapperboard,
+  Film,
+  Replace,
+  Scissors,
+  Sparkles,
+  WifiOff,
+  ZoomIn,
+} from 'lucide-react-native';
 import { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, Alert, Image, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
+import { LONG_VIDEO_US } from '../../src/lib/reelRules';
+import { count as counted } from '../../src/lib/transcript';
 import { aiReady, loadModels, loadStatus, useAi } from './ai';
-import { call, latestJob, message, useEngine } from './engine';
+import { useLock } from './editor/state';
+import { call, latestJob, message, result, sameProject, useEngine } from './engine';
 import { aspect } from '../app/(tabs)/index';
-import { cancelFinding, chooseSource, findMoments, transcribe, useReels } from './reels';
+import { damaged, open, refresh } from './library';
+import { say } from './Messages';
+import { cancelFinding, chooseOpen, chooseSource, findMoments, moments, transcribe, useReels } from './reels';
 import { useKeyboardHeight } from './phone';
-import { useOnline, useSettings } from './settings';
+import { setSettings, useOnline, useSettings } from './settings';
 import { color, font, time } from './theme';
+import type { HomeProject } from './types';
 import { Button, GlassButton, Group, NavBar, Progress, Row, ScreenTitle, Segmented, megabytes } from './ui';
 
-export function ReelsPick({ bottom, onBack }: { bottom: number; onBack?: () => void }) {
+/** What a project holds of reels: moments not made yet, and reels made. */
+type Held = { path: string; moments: number; made: number };
+
+const heldText = ({ moments, made }: { moments: number; made: number }) =>
+  [counted(moments, 'moment'), made > 0 && `${made} made`].filter(Boolean).join(' · ');
+
+/** How many projects show before More projects. */
+const PROJECTS = 3;
+
+/** Finding reels in a long video: the video, what to look for and what each reel gets. `fixed` keeps the video, the one
+ * open in the editor. */
+export function ReelsPick({ bottom, onBack, fixed }: { bottom: number; onBack?: () => void; fixed?: boolean }) {
   const router = useRouter();
+  const navigation = useNavigation();
   const { online } = useOnline();
   const keyboard = useKeyboardHeight();
   const source = useReels((s) => s.source);
-  const { count, lengthS, finish, topic, phase } = useReels();
+  const { count, lengthS, topic, phase } = useReels();
+  const { reelFinish: finish, reelFraming: framing } = useSettings();
+  const lock = useLock();
+  const isOpen = useEngine((s) => sameProject(s.snapshot?.path, source?.path));
+  const [last, setLast] = useState<string>();
   const transcribing = useEngine((s) => (phase === 'transcribing' ? latestJob('transcribe')(s) : null));
   const status = useAi((s) => s.status);
   const models = useAi((s) => s.models);
@@ -33,24 +67,30 @@ export function ReelsPick({ bottom, onBack }: { bottom: number; onBack?: () => v
   useFocusEffect(
     useCallback(() => {
       loadStatus().catch(() => {});
+      refresh();
     }, []),
   );
   useEffect(() => {
     if (ready && online && !hasModels) loadModels();
   }, [ready, online, hasModels]);
+  const { path, durationUs = 0, width = 0, height = 0 } = source ?? {};
   useEffect(() => {
     setThumb(null);
-    if (!source) return;
-    const k = 640 / Math.max(source.width, source.height);
+    if (!path) return;
+    let live = true;
+    const k = 640 / Math.max(width, height);
     call<string>('projectFrame', {
-      path: source.path,
-      tUs: Math.round(source.durationUs / 3),
-      width: Math.round(source.width * k),
-      height: Math.round(source.height * k),
+      path,
+      tUs: Math.round(durationUs / 3),
+      width: Math.round(width * k),
+      height: Math.round(height * k),
     })
-      .then((path) => setThumb(`file://${path}`))
+      .then((file) => live && setThumb(`file://${file}`))
       .catch(() => {});
-  }, [source]);
+    return () => {
+      live = false;
+    };
+  }, [path, durationUs, width, height]);
 
   const choose = async () => {
     const picked = await ImagePicker.launchImageLibraryAsync({
@@ -84,12 +124,35 @@ export function ReelsPick({ bottom, onBack }: { bottom: number; onBack?: () => v
     }
   };
 
-  const find = async () => {
-    const found = await run(findMoments, 'No moments found');
-    if (found && useEngine.getState().snapshot?.project.reelCandidates?.length) router.push('/reels-moments');
+  const change = () => {
+    setLast(source?.path);
+    useReels.setState({ source: null });
   };
 
+  const chooseProject = async (project: HomeProject, held?: Held) => {
+    setChoosing(true);
+    try {
+      if (!(await open(project))) return;
+      if (useEngine.getState().snapshot?.recovery)
+        return useEngine.setState({ error: "Open this project from Projects first: an AI edit in it didn't finish." });
+      chooseOpen();
+    } finally {
+      setChoosing(false);
+    }
+    if (held) router.push('/reels-moments');
+    else run(transcribe, "Couldn't transcribe the video");
+  };
+
+  const find = () =>
+    run(async () => {
+      const { found, why } = await findMoments();
+      if (found > 0 && navigation.isFocused()) router.push('/reels-moments');
+      else if (found > 0) say(`Found ${counted(found, 'moment')}.`, { label: 'Show', run: () => router.push('/reels-moments') });
+      return why;
+    }, 'No moments found');
+
   const busy = phase !== 'idle';
+  const waiting = moments(source?.candidates).length;
   const percent = transcribing?.progress ?? 0;
   return (
     <SafeAreaView edges={['top']} style={styles.screen}>
@@ -105,10 +168,10 @@ export function ReelsPick({ bottom, onBack }: { bottom: number; onBack?: () => v
         )}
         <View style={styles.block}>
           <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={source ? 'Change the video' : 'Choose a long video'}
-            disabled={busy || choosing}
-            onPress={choose}
+            accessibilityRole={fixed ? 'image' : 'button'}
+            accessibilityLabel={!source ? 'Choose a long video' : fixed ? source.name : 'Change the video'}
+            disabled={busy || choosing || fixed}
+            onPress={source ? change : choose}
             style={styles.thumb}>
             {thumb && <Image source={{ uri: thumb }} style={StyleSheet.absoluteFill} resizeMode="cover" />}
             {choosing ? (
@@ -118,10 +181,12 @@ export function ReelsPick({ bottom, onBack }: { bottom: number; onBack?: () => v
                 <View style={styles.pill}>
                   <Text style={styles.pillLabel}>{time(source.durationUs)}</Text>
                 </View>
-                <View style={styles.pill}>
-                  <Replace size={13} color="#fff" />
-                  <Text style={styles.pillLabel}>Change</Text>
-                </View>
+                {!fixed && (
+                  <View style={styles.pill}>
+                    <Replace size={13} color="#fff" />
+                    <Text style={styles.pillLabel}>Change</Text>
+                  </View>
+                )}
               </View>
             ) : (
               <View style={styles.center}>
@@ -160,6 +225,17 @@ export function ReelsPick({ bottom, onBack }: { bottom: number; onBack?: () => v
             </View>
           )}
         </View>
+        {source && source.candidates.length > 0 && !busy && (
+          <Group>
+            <Row
+              Icon={Clapperboard}
+              label={waiting > 0 ? 'Moments' : 'Reels made'}
+              value={heldText({ moments: waiting, made: source.candidates.length - waiting })}
+              onPress={() => router.push('/reels-moments')}
+            />
+          </Group>
+        )}
+        {!source && <Projects last={last} disabled={choosing} onChoose={chooseProject} />}
         <View style={styles.settings}>
           <Group>
             <Row
@@ -190,18 +266,35 @@ export function ReelsPick({ bottom, onBack }: { bottom: number; onBack?: () => v
           <Group>
             {(
               [
-                ['clean', 'Remove pauses', Scissors],
-                ['captions', 'Captions', Captions],
-                ['zooms', 'Auto zoom on face', ScanFace],
+                ['clean', 'Remove retakes and fillers', Scissors],
+                ['captions', 'Captions in your style', Captions],
+                ['zooms', 'Zooms on emphasis', ZoomIn],
               ] as const
             ).map(([key, label, Icon]) => (
               <Row
                 key={key}
                 Icon={Icon}
                 label={label}
-                toggle={{ value: finish[key], onChange: (on) => useReels.setState({ finish: { ...finish, [key]: on } }) }}
+                toggle={{ value: finish[key], onChange: (on) => setSettings({ reelFinish: { ...finish, [key]: on } }) }}
               />
             ))}
+            {source?.reframed && (
+              <Row
+                label="Fill 9:16"
+                style={styles.choiceRow}
+                right={
+                  <Segmented
+                    label="How the reels fill 9:16"
+                    value={framing}
+                    options={[
+                      { value: 'crop', label: 'Center crop' },
+                      { value: 'blur', label: 'Blur behind' },
+                    ]}
+                    onChange={(reelFraming) => setSettings({ reelFraming })}
+                  />
+                }
+              />
+            )}
           </Group>
           <View style={styles.topic}>
             <Sparkles size={16} color={color.muted} />
@@ -229,14 +322,87 @@ export function ReelsPick({ bottom, onBack }: { bottom: number; onBack?: () => v
           </>
         ) : (
           <Button
-            label={source ? 'Find moments' : 'Choose a video'}
+            label={!source ? 'Choose a video' : waiting > 0 ? 'Find again' : 'Find moments'}
             disabled={busy || choosing || (!!source && (!online || !model))}
+            reason={isOpen && !busy && !choosing ? lock : null}
             onPress={source ? find : choose}
             style={busy ? styles.half : null}
           />
         )}
       </View>
     </SafeAreaView>
+  );
+}
+
+/** The projects reels can be found in: long videos and those that hold moments already, which come first, as does the one
+ * chosen `last`. */
+function Projects({
+  last,
+  disabled,
+  onChoose,
+}: {
+  last?: string;
+  disabled: boolean;
+  onChoose: (project: HomeProject, held?: Held) => void;
+}) {
+  const projects = useEngine((s) => s.projects);
+  const [held, setHeld] = useState<Held[]>([]);
+  const [all, setAll] = useState(false);
+  const focused = useIsFocused();
+  useEffect(() => {
+    if (!focused) return;
+    const paths = (projects ?? []).filter((p) => !damaged(p)).map((p) => p.path);
+    if (paths.length === 0) return;
+    let live = true;
+    result<Held[]>('reelSources', { paths }).then(
+      (found) => live && setHeld(found),
+      (e) => live && useEngine.setState({ error: message(e) }),
+    );
+    return () => {
+      live = false;
+    };
+  }, [projects, focused]);
+  const rows = (projects ?? [])
+    .filter((p) => !damaged(p))
+    .map((project) => ({ project, held: held.find((h) => h.path === project.path), chosen: sameProject(project.path, last) }))
+    .filter((r) => r.chosen || r.held || r.project.durationUs >= LONG_VIDEO_US)
+    .sort((a, b) => Number(b.chosen) - Number(a.chosen) || Number(!!b.held) - Number(!!a.held));
+  if (rows.length === 0) return null;
+  const shown = all ? rows : rows.slice(0, PROJECTS);
+  return (
+    <Group title="Your projects">
+      {shown.map(({ project, held }) => {
+        const detail = [time(project.durationUs), held && heldText(held)].filter(Boolean).join(' · ');
+        return (
+          <Pressable
+            key={project.path}
+            accessibilityRole="button"
+            accessibilityLabel={`${project.name}, ${detail}`}
+            accessibilityState={{ disabled }}
+            disabled={disabled}
+            onPress={() => onChoose(project, held)}
+            style={styles.project}>
+            <View style={styles.poster}>
+              {project.poster ? (
+                <Image source={{ uri: `file://${project.poster}` }} style={StyleSheet.absoluteFill} resizeMode="cover" />
+              ) : (
+                <Film size={14} color={color.muted} />
+              )}
+            </View>
+            <View style={styles.projectText}>
+              <Text numberOfLines={1} style={styles.projectName}>
+                {project.name}
+              </Text>
+              <Text numberOfLines={1} style={styles.projectDetail}>
+                {detail}
+              </Text>
+            </View>
+            <ChevronRight size={14} color={color.subtle} />
+          </Pressable>
+        );
+      })}
+      {rows.length > shown.length && <Row label={`${rows.length - shown.length} more`} onPress={() => setAll(true)} />}
+    </Group>
   );
 }
 
@@ -272,6 +438,19 @@ const styles = StyleSheet.create({
   percent: { color: color.accent, fontFamily: font.semibold, fontSize: 13, fontVariant: ['tabular-nums'] },
   cancel: { color: color.muted, fontFamily: font.medium, fontSize: 13 },
   settings: { gap: 16 },
+  project: { minHeight: 64, flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 8, paddingHorizontal: 16 },
+  poster: {
+    width: 36,
+    height: 48,
+    borderRadius: 8,
+    overflow: 'hidden',
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: color.raised,
+  },
+  projectText: { flex: 1, gap: 2 },
+  projectName: { color: color.fg, fontFamily: font.medium, fontSize: 15 },
+  projectDetail: { color: color.muted, fontFamily: font.regular, fontSize: 12, fontVariant: ['tabular-nums'] },
   choiceRow: { paddingRight: 8 },
   topic: {
     height: 52,

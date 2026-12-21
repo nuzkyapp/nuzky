@@ -28,9 +28,15 @@ const BAR = 120;
 /** How many paragraphs before the first one of the list join it when the user scrolls up to it. */
 const EARLIER = 12;
 
+/** What a screen reader offers on a word besides pressing it. */
+export type WordAction = { name: string; label: string };
+
+const CORRECT: WordAction[] = [{ name: 'correct', label: 'Correct the word' }];
+
 type Hands = {
   press: (i: number) => void;
   hold: (i: number) => void;
+  act: (action: string, i: number) => void;
   choose: (group: number, take: number) => void;
   /** The word that plays now, once it shows. */
   playing: (word: ComponentRef<typeof View>) => void;
@@ -39,7 +45,8 @@ type Hands = {
 /**
  * The transcript as text: paragraphs led by their time, with pauses and hesitations as chips and what cuts took out
  * struck through. Only the paragraphs near the screen are drawn, and playing redraws the word that plays. While the
- * video plays the list keeps that word in view, until the user scrolls or selects.
+ * video plays the list keeps that word in view, until the user scrolls or selects. As a `band` the selection is one mark
+ * over the text, and the words outside it are `muted` whatever was said.
  */
 export function Words({
   tokens,
@@ -50,6 +57,9 @@ export function Words({
   onPress,
   onHold,
   onChoose,
+  band = false,
+  actions = CORRECT,
+  onAction,
 }: {
   tokens: Token[];
   takes: TakeGroup[];
@@ -60,8 +70,12 @@ export function Words({
   /** Why no take can be chosen now, or null. */
   chooseWhy: string | null;
   onPress: (i: number) => void;
-  onHold: (i: number) => void;
-  onChoose: (group: number, take: number) => void;
+  onHold?: (i: number) => void;
+  onChoose?: (group: number, take: number) => void;
+  band?: boolean;
+  actions?: WordAction[];
+  /** Runs the action named, holding a word when left out. */
+  onAction?: (action: string, i: number) => void;
 }) {
   const paragraphs = useMemo(() => layout(tokens, takeRows(tokens)), [tokens]);
   const list = useRef<ComponentRef<typeof FlatList<Paragraph>>>(null);
@@ -78,16 +92,17 @@ export function Words({
   const first = Math.min(start.first, Math.max(0, paragraphs.length - 1));
   const shown = useMemo(() => paragraphs.slice(first), [paragraphs, first]);
 
-  const latest = useRef({ onPress, onHold, onChoose });
-  latest.current = { onPress, onHold, onChoose };
+  const latest = useRef({ onPress, onHold, onChoose, onAction });
+  latest.current = { onPress, onHold, onChoose, onAction };
   const hands = useMemo<Hands>(
     () => ({
       press: (i) => {
         seen.current.free = true;
         latest.current.onPress(i);
       },
-      hold: (i) => latest.current.onHold(i),
-      choose: (group, take) => latest.current.onChoose(group, take),
+      hold: (i) => latest.current.onHold?.(i),
+      act: (action, i) => (latest.current.onAction ? latest.current.onAction(action, i) : latest.current.onHold?.(i)),
+      choose: (group, take) => latest.current.onChoose?.(group, take),
       playing: (word) => {
         const { top, height, free } = seen.current;
         if (free || !height || !useEngine.getState().transport.playing) return;
@@ -142,6 +157,8 @@ export function Words({
               hi={chosen?.hi ?? -1}
               chooseWhy={chooseWhy}
               hands={hands}
+              band={band}
+              actions={actions}
             />
           );
         }}
@@ -149,7 +166,7 @@ export function Words({
         maxToRenderPerBatch={4}
         windowSize={7}
         showsVerticalScrollIndicator={false}
-        contentContainerStyle={{ paddingBottom: selection ? BAR : 24 }}
+        contentContainerStyle={{ paddingBottom: selection && !band ? BAR : 24 }}
         scrollEventThrottle={16}
         onScroll={(e) => {
           seen.current.offset = e.nativeEvent.contentOffset.y;
@@ -188,6 +205,8 @@ const ParagraphView = memo(function ParagraphView({
   hi,
   chooseWhy,
   hands,
+  band,
+  actions,
 }: {
   tokens: Token[];
   paragraph: Paragraph;
@@ -197,6 +216,8 @@ const ParagraphView = memo(function ParagraphView({
   hi: number;
   chooseWhy: string | null;
   hands: Hands;
+  band: boolean;
+  actions: WordAction[];
 }) {
   const started = useEngine((s) => Math.max(from - 1, Math.min(to - 1, startedAt(tokens, s.transport.tUs))));
   const now = useEngine((s) => {
@@ -206,8 +227,20 @@ const ParagraphView = memo(function ParagraphView({
   const run = (part: Run) =>
     tokens.slice(part.from, part.to + 1).map((token, n) => {
       const i = part.from + n;
+      const on = i >= lo && i <= hi;
       return (
-        <TokenView key={i} i={i} token={token} now={i === now} said={i <= started} on={i >= lo && i <= hi} keyed={keys[i]} hands={hands} />
+        <TokenView
+          key={i}
+          i={i}
+          token={token}
+          now={i === now}
+          said={band ? on : i <= started}
+          on={on}
+          keyed={keys[i]}
+          hands={hands}
+          edge={band ? (on ? edgeOf(i === lo, i === hi) : 'outside') : null}
+          actions={actions}
+        />
       );
     });
   return (
@@ -217,7 +250,7 @@ const ParagraphView = memo(function ParagraphView({
         'g' in block ? (
           <Takes key={`g${block.g}`} block={block} group={takes[block.g]} why={chooseWhy} onChoose={hands.choose} run={run} />
         ) : (
-          <View key={block.from} style={styles.words}>
+          <View key={block.from} style={[styles.words, band && styles.close]}>
             {run(block)}
           </View>
         ),
@@ -274,6 +307,11 @@ function Takes({
   );
 }
 
+/** Where a word stands in a band over the text. */
+type Edge = 'outside' | 'inside' | 'first' | 'last' | 'only';
+
+const edgeOf = (first: boolean, last: boolean): Edge => (first ? (last ? 'only' : 'first') : last ? 'last' : 'inside');
+
 const TokenView = memo(function TokenView({
   i,
   token,
@@ -282,6 +320,8 @@ const TokenView = memo(function TokenView({
   on,
   keyed,
   hands,
+  edge,
+  actions,
 }: {
   i: number;
   token: Token;
@@ -290,6 +330,8 @@ const TokenView = memo(function TokenView({
   on: boolean;
   keyed: string | null | undefined;
   hands: Hands;
+  edge: Edge | null;
+  actions: WordAction[];
 }) {
   const ref = useRef<ComponentRef<typeof View>>(null);
   useEffect(() => {
@@ -304,10 +346,15 @@ const TokenView = memo(function TokenView({
       <Pressable
         {...common}
         accessibilityLabel={label}
-        accessibilityActions={[{ name: 'correct', label: 'Correct the word' }]}
-        onAccessibilityAction={() => hands.hold(i)}
+        accessibilityActions={actions}
+        onAccessibilityAction={(e) => hands.act(e.nativeEvent.actionName, i)}
         onLongPress={() => hands.hold(i)}
-        style={[styles.word, now && styles.wordNow, on && (now ? styles.pickedNow : styles.picked)]}>
+        style={[
+          styles.word,
+          edge && [styles.flush, edge !== 'outside' && [styles.band, bandEnds[edge]]],
+          now && styles.wordNow,
+          on && !edge && (now ? styles.pickedNow : styles.picked),
+        ]}>
         <Text
           style={[
             styles.wordText,
@@ -393,6 +440,9 @@ const styles = StyleSheet.create({
   words: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: 5, rowGap: 6 },
   word: { borderRadius: 4, borderWidth: 1.5, borderColor: 'transparent', paddingHorizontal: 2 },
   wordNow: { backgroundColor: color.accent },
+  close: { columnGap: 0 },
+  flush: { borderWidth: 0, borderRadius: 0, paddingHorizontal: 4.5, paddingVertical: 1.5 },
+  band: { backgroundColor: '#2997ff40' },
   picked: { backgroundColor: '#2997ff33', borderColor: color.accent, borderStyle: 'solid' },
   pickedNow: { borderColor: color.fg },
   wordText: { fontFamily: font.regular, fontSize: 17, lineHeight: 24 },
@@ -421,3 +471,7 @@ const styles = StyleSheet.create({
   best: { color: color.accent },
   off: { opacity: 0.4 },
 });
+
+const LEFT = { borderTopLeftRadius: 5, borderBottomLeftRadius: 5 };
+const RIGHT = { borderTopRightRadius: 5, borderBottomRightRadius: 5 };
+const bandEnds = StyleSheet.create({ inside: {}, first: LEFT, last: RIGHT, only: { ...LEFT, ...RIGHT } });

@@ -1,5 +1,5 @@
 import { Directory, File, Paths } from 'expo-file-system';
-import { useRouter } from 'expo-router';
+import { useFocusEffect, useRouter } from 'expo-router';
 import {
   ArrowUpFromLine,
   ChevronLeft,
@@ -15,7 +15,7 @@ import {
   Undo2,
   VideoOff,
 } from 'lucide-react-native';
-import { useEffect, useEffectEvent, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   AccessibilityInfo,
   Alert,
@@ -139,7 +139,6 @@ export default function Editor() {
   const sideways = window.width > window.height;
   const aiHeight = useAiPanelHeight();
   const project = snapshot?.project ?? null;
-  const hasProject = project !== null;
   const lost = useMemo(() => (snapshot ? lostAssets(snapshot, true) : []), [snapshot]);
   const missing = lost[0] ?? null;
   const finding = useFinding((s) => s.assetId !== null);
@@ -154,12 +153,16 @@ export default function Editor() {
     refreshModels().catch(() => {});
   }, [snapshot?.sessionEpoch]);
 
-  useEffect(() => {
-    if (hasProject && box.width > 0 && !fullScreen) {
-      const pixels = PixelRatio.get();
-      call('view', { width: Math.round(box.width * pixels), height: Math.round(box.height * pixels) }).catch(() => {});
-    }
-  }, [hasProject, box.width, box.height, fullScreen]);
+  // Also on the way back from a screen over the editor, which may have played another project or in another size.
+  const epoch = snapshot?.sessionEpoch;
+  useFocusEffect(
+    useCallback(() => {
+      if (epoch && box.width > 0 && !fullScreen) {
+        const pixels = PixelRatio.get();
+        call('view', { width: Math.round(box.width * pixels), height: Math.round(box.height * pixels) }).catch(() => {});
+      }
+    }, [epoch, box.width, box.height, fullScreen]),
+  );
 
   useSpeechAfterDownload();
   useLookIssues();

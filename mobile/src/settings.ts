@@ -5,6 +5,7 @@ import { create } from 'zustand';
 import { skinTone, type SkinTone } from '../../src/lib/emoji';
 import { readLayouts, type SavedLayout } from '../../src/lib/layoutParts';
 import { SPEECH_LANGUAGES } from '../../src/lib/transcript';
+import type { ReelFinish, ReelFraming } from '../../src/lib/types';
 
 export type AiProvider = 'claude' | 'chatgpt';
 
@@ -40,6 +41,9 @@ export type Settings = {
   newSince: string | null;
   /** Your style no longer offers the Nuzky account. */
   styleSignInClosed: boolean;
+  /** What each reel of a long video gets once made, and how a wide picture fills its 9:16 frame. */
+  reelFinish: ReelFinish;
+  reelFraming: ReelFraming;
 };
 
 const DEFAULTS: Settings = {
@@ -61,6 +65,8 @@ const DEFAULTS: Settings = {
   ran: null,
   newSince: null,
   styleSignInClosed: false,
+  reelFinish: { clean: true, captions: true, zooms: true },
+  reelFraming: 'crop',
 };
 
 const file = () => new File(Paths.document, 'nuzky', 'settings.json');

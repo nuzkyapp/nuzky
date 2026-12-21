@@ -3,6 +3,7 @@ import {
   ChevronDown,
   ChevronUp,
   CircleCheck,
+  Clapperboard,
   Ellipsis,
   Gauge,
   Highlighter,
@@ -11,11 +12,13 @@ import {
   Scissors,
   TextSelect,
 } from 'lucide-react-native';
+import { router } from 'expo-router';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ActivityIndicator, Pressable, Share, StyleSheet, Text, View } from 'react-native';
 
 import { captionWordsIn, keyWordEdits } from '../../../../src/lib/keywords';
 import { isCaptionTrack } from '../../../../src/lib/project';
+import { offersReels } from '../../../../src/lib/reelRules';
 import { formatDuration } from '../../../../src/lib/time';
 import {
   CUT_KINDS,
@@ -40,11 +43,12 @@ import type { TranscriptCutView, UnavailableKind, UnavailableTranscript } from '
 import { prompt, showActionSheet } from '../../ActionSheet';
 import { useSpeechDownload } from '../../components/SpeechDownload';
 import { SpeechProgress, WaitingForModel } from '../../components/SpeechRun';
-import { result, edit, latestJob, message, seek, sessionEpoch, useEngine } from '../../engine';
+import { call, result, edit, latestJob, message, seek, sessionEpoch, useEngine } from '../../engine';
 import { fileName, saveToFolder } from '../../files';
 import { say } from '../../Messages';
 import { choiceLabel, chooseLanguage } from '../../models';
 import { loadNames, saveName, useNames } from '../../names';
+import { chooseOpen } from '../../reels';
 import { setSettings, useSettings } from '../../settings';
 import { askAgain, openModels, speechMessage, startSpeech, useWaitingSpeech } from '../../speech';
 import { color, font, time } from '../../theme';
@@ -114,6 +118,17 @@ export function TranscriptTool({ project }: { project: Project }) {
             Transcript
           </Text>
           <Text style={styles.detail}>{words > 0 && count(words, 'word')}</Text>
+          {offersReels(project) && (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Reels from this video"
+              hitSlop={7}
+              onPress={openReels}
+              style={styles.reels}>
+              <Clapperboard size={14} color={color.accent} />
+              <Text style={styles.reelsLabel}>Reels</Text>
+            </Pressable>
+          )}
           {words > 0 && <More project={project} />}
           <Pressable accessibilityRole="button" accessibilityLabel="Done" hitSlop={7} onPress={() => openPanel(null)} style={styles.check}>
             <Check size={16} color="#000" strokeWidth={3} />
@@ -128,6 +143,13 @@ export function TranscriptTool({ project }: { project: Project }) {
       </View>
     </View>
   );
+}
+
+/** Finds reels in the open video, or comes back to those found in it. */
+function openReels() {
+  call('pause').catch(() => {});
+  chooseOpen();
+  router.push({ pathname: '/reels-from-video', params: { from: 'editor' } });
 }
 
 /** The main track as a thin strip with the playhead, on its own so a played frame redraws nothing else. */
@@ -579,6 +601,16 @@ const styles = StyleSheet.create({
   head: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   title: { color: color.fg, fontFamily: font.semibold, fontSize: 15 },
   detail: { flex: 1, color: color.muted, fontFamily: font.regular, fontSize: 12, fontVariant: ['tabular-nums'] },
+  reels: {
+    height: 30,
+    borderRadius: 15,
+    paddingHorizontal: 12,
+    gap: 6,
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: color.raised,
+  },
+  reelsLabel: { color: color.fg, fontFamily: font.medium, fontSize: 13 },
   more: { width: 30, height: 30, borderRadius: 15, backgroundColor: color.raised, alignItems: 'center', justifyContent: 'center' },
   check: { width: 30, height: 30, borderRadius: 15, backgroundColor: color.fg, alignItems: 'center', justifyContent: 'center' },
   loading: { marginTop: 24 },
