@@ -4,6 +4,7 @@ import { AlertTriangle, Check, ChevronDown, ChevronRight, ImageOff, Minus, Searc
 import { followPointer } from "../lib/drag";
 import { chose } from "../lib/exit";
 import { fontCss } from "../lib/fonts";
+import { parseNumber } from "../lib/numbers";
 import { weightOf } from "../lib/presets";
 import { AI_EDITING, previewHandlers, useAiLocked, type EditInput } from "../lib/store";
 import { reducedMotion, useCanvasRatio, useTilePicture, type TileSource } from "../lib/tiles";
@@ -358,9 +359,6 @@ export function Field({ label, children, hint }: { label: string; children: Reac
     </label>
   );
 }
-
-/** Accepts "12,5", "50 %" and "-3" alike. */
-export const parseNumber = (s: string) => Number(s.replace(",", ".").replace(/[^\d.+-]/g, "") || "x");
 
 /**
  * The 32 px search field of the library panels. Typing never reaches the editor's shortcuts; Esc clears

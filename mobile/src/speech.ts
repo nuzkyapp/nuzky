@@ -11,10 +11,10 @@ import { choiceLabel, downloadSpeech, refreshModels, useModels } from './models'
 import { onCellular, useSettings } from './settings';
 
 /**
- * What captions are made in: a style by its name, or the look of the captions they replace, and the most words in
- * one caption, 0 for whole phrases.
+ * What captions are made in: a built-in style by its name, or a `look` sized for the canvas, such as that of the captions
+ * they replace, and the most words in one caption, 0 for whole phrases; over the clips `clipIds` alone when given.
  */
-export type CaptionRequest = { preset: string; look?: CaptionPreset; maxWords: number };
+export type CaptionRequest = { preset: string; look?: CaptionPreset; maxWords: number; clipIds?: string[] | null };
 
 /** Recognises the timeline's speech, every file again with `refresh`, and makes `captions` from it when given. */
 export type SpeechRequest = { captions?: CaptionRequest; refresh?: boolean };

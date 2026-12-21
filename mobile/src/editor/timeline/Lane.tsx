@@ -4,6 +4,7 @@ import { PanResponder, Pressable, StyleSheet, View } from 'react-native';
 import { useEngine } from '../../engine';
 import { color, timecode } from '../../theme';
 import type { Clip, Project, Track } from '../../types';
+import { editedCaptions, useCaptionUi } from '../captions';
 import { TRANSITIONS } from '../panels/Transition';
 import { MAIN_TRACK, clipKind, selectCut, useEditor } from '../state';
 import { COMPACT, ClipView, FILL, HEIGHT, cornerOf } from './ClipView';
@@ -68,7 +69,8 @@ export const Lane = memo(function Lane({
   const picked = useEditor((s) => s.picked);
   const marked = useEditor((s) => s.marked);
   const cut = useEditor((s) => s.cut);
-  const captionsOpen = useEditor((s) => s.panel === 'captions' && kind === 'caption');
+  const translation = useCaptionUi((s) => s.translation);
+  const captionsOpen = useEditor((s) => s.panel === 'captions') && editedCaptions(project, translation)?.id === track.id;
   const quiet = useEditor((s) => !!s.selection || (s.panel !== null && s.panel !== 'transition'));
   const main = track.id === MAIN_TRACK;
   const nearest = useEngine((s) => (main ? nearestCut(track.clips, s.transport.tUs) : null));

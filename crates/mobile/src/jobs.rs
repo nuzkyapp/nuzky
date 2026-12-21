@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow, bail};
@@ -38,6 +38,7 @@ fn refused(kind: &str) -> &'static str {
         "captions" | "transcribe" => "Speech recognition is already running",
         "vision-models" => "The models are already downloading",
         "signIn" => "A sign-in page is already open. Finish there or close it first.",
+        "faces" => "Nuzky is already looking for faces",
         _ => "This is already running",
     }
 }
@@ -54,9 +55,12 @@ fn lasting(kind: &str) -> Option<(&'static str, bool)> {
         "captions" => ("Adding captions", true),
         "transcribe" => ("Transcribing", true),
         "reframe" => ("Following the face", false),
+        "faces" => ("Looking for faces", false),
+        "follow" => ("Following", true),
         "reels" => ("Making reels", false),
-        "models" => ("Downloading the captions model", false),
+        "models" | "speech-model" => ("Downloading the captions model", false),
         "vision-models" => ("Downloading the face models", false),
+        "scene-model" => ("Downloading the scene model", false),
         "ai" => ("AI is editing", false),
         _ => return None,
     })
@@ -96,14 +100,27 @@ pub fn spawn_as(
     then: impl FnOnce() + Send + 'static,
 ) -> Result<Value> {
     let cancel = JOBS.register(&key).ok_or_else(|| anyhow!(refused(kind)))?;
+    run(cancel, key, id, kind, work, then)
+}
+
+/// `spawn_as` for a job that holds its slot `key` already, with the flag `cancel` that stops it.
+pub fn run(
+    cancel: Arc<AtomicBool>,
+    key: String,
+    id: String,
+    kind: &'static str,
+    work: impl FnOnce(&AtomicBool, Report) -> Result<Value> + Send + 'static,
+    then: impl FnOnce() + Send + 'static,
+) -> Result<Value> {
     SLOTS.lock().unwrap().insert(id.clone(), key.clone());
     let release = |id: &str, key: &str| {
         SLOTS.lock().unwrap().remove(id);
         JOBS.unregister(key);
     };
     let (job, slot) = (id.clone(), key.clone());
-    // The library's calls are many and short, and searches among them come with every few letters typed.
-    let level = if matches!(kind, "library" | "account") { log::Level::Debug } else { log::Level::Info };
+    // The account's calls, the library's and the tiles' are many and short: searches come with every few letters typed,
+    // and tiles are drawn as they scroll into view.
+    let level = if matches!(kind, "library" | "tiles" | "account") { log::Level::Debug } else { log::Level::Info };
     log::log!(level, "{id} started");
     if !UNTOLD.contains(&kind) {
         log::info!(target: "action", "job {kind} started");
@@ -179,16 +196,36 @@ pub fn ai_started(turn: &str) {
     announce(&ai(turn), "ai");
 }
 
+/// The AI's answer to `turn` ended, but not the job `kind` it left running, which its work is until that ends.
+pub fn ai_left(turn: &str, kind: &str, progress: &Value) {
+    let label = match kind {
+        "transcription" => "Transcribing",
+        "export" => "Exporting",
+        _ => "AI is finishing",
+    };
+    emit("job", &json!({ "id": ai(turn), "kind": "ai", "label": label, "progress": progress }), &[]);
+}
+
 pub fn ai_ended(turn: &str, stopped: bool) {
     emit("job", &json!({ "id": ai(turn), "kind": "ai", "done": true, "cancelled": stopped }), &[]);
 }
 
 /// The jobs that do not belong to a project and go on when it closes.
-const APP_JOBS: [&str; 8] =
-    ["models", "vision-models", "signIn", "posters", "soundSearch", "soundPreview", "library", "account"];
+const APP_JOBS: [&str; 10] = [
+    "models",
+    "speech-model",
+    "vision-models",
+    "scene-model",
+    "signIn",
+    "posters",
+    "soundSearch",
+    "soundPreview",
+    "library",
+    "account",
+];
 
 /// The short calls Nuzky makes of itself, which say nothing of what the person used.
-const UNTOLD: [&str; 3] = ["library", "account", "posters"];
+const UNTOLD: [&str; 4] = ["library", "account", "posters", "tiles"];
 
 /// Stops the jobs of the project that is closing, so none keeps it locked after it. An export has its own copy of the
 /// project and goes on.
@@ -196,10 +233,14 @@ pub fn cancel_project() {
     JOBS.cancel_all_but(&[&APP_JOBS[..], &["export"]].concat());
 }
 
-/// Stops the job `id`, or the AI's work on its message.
+/// Stops the job `id`, one the AI started, or the AI's work on its message.
 pub fn cancel(id: &str) -> Result<Value> {
     if let Some(turn) = id.strip_prefix("ai:") {
         return crate::ai::stop_open(turn);
+    }
+    if let Some(job) = id.strip_prefix("agent:") {
+        crate::with_open(|open, _| open.host.jobs.get(job, true).map(drop)).transpose()?;
+        return Ok(Value::Null);
     }
     let slot = SLOTS.lock().unwrap().get(id).cloned();
     JOBS.cancel(slot.as_deref().unwrap_or(id));

@@ -1,10 +1,11 @@
 import { Image } from 'expo-image';
 import { useRouter } from 'expo-router';
-import { ChevronLeft, PaintBucket, Plus, Sparkles, Type, UserRound, type LucideIcon } from 'lucide-react-native';
+import { ChevronLeft, PaintBucket, Plus, Sparkles, Type, UserRound, WandSparkles, type LucideIcon } from 'lucide-react-native';
 import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View, type GestureResponderEvent } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { makeCover } from '../src/ai';
 import { KeyboardRoom, LockNote, PanelTabs, SliderRow } from '../src/editor/parts';
 import { projectDuration } from '../src/editor/state';
 import { useLock, usePresets, type CoverPreset } from '../src/editor/styles';
@@ -450,6 +451,17 @@ export default function Cover() {
                 </Pressable>
               )}
             </View>
+            <Button
+              kind="raised"
+              height={44}
+              Icon={WandSparkles}
+              label="Make it with AI"
+              reason={lock}
+              onPress={() => {
+                router.back();
+                makeCover().catch((e) => useEngine.setState({ error: message(e) }));
+              }}
+            />
           </View>
         )}
       </View>

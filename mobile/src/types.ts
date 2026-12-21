@@ -34,7 +34,7 @@ export type Job = {
   staysOpen?: boolean;
 };
 
-export type VisionSet = 'all' | 'reframe' | 'frames' | 'mask' | 'background';
+export type VisionSet = 'all' | 'reframe' | 'frames' | 'mask' | 'background' | 'eyes';
 
 /** The face and person models: the size of each set and what of it still has to download, in bytes. */
 export type VisionModels = Record<VisionSet, { bytes: number; missing: number }>;

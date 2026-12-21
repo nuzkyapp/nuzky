@@ -1,5 +1,5 @@
+/** The key words of captions. The phone app shares it, so it imports nothing of Tauri, the store or the DOM. */
 import { KEYWORD_COLOR } from "./presets";
-import { useEditor } from "./store";
 import type { CaptionWord, Clip, EditCmd, KeywordPick, TextStyle, Track } from "./types";
 
 const letters = (w: CaptionWord) => [...w.text].filter((c) => /[\p{Alphabetic}\p{N}]/u.test(c)).length;
@@ -64,13 +64,11 @@ export function captionWordsIn(tracks: Track[], spans: { startUs: number; endUs:
 }
 
 /**
- * Makes the words key, or plain, as one undo step. A word set to what its captions' pick gives anyway follows the pick
+ * The edits that make the words key, or plain. A word set to what its captions' pick gives anyway follows the pick
  * again, so trying a word and taking it back leaves nothing behind; otherwise the mark stays whatever the pick.
  */
-export function markKeyWords(words: CaptionWordRef[], key: boolean) {
-  const cmds: EditCmd[] = words.map((w) => ({ type: "markKeyWord", clipId: w.clipId, word: w.word, marked: key === w.picked ? null : key }));
-  if (cmds.length) void useEditor.getState().edit(cmds);
-}
+export const keyWordEdits = (words: CaptionWordRef[], key: boolean): EditCmd[] =>
+  words.map((w) => ({ type: "markKeyWord", clipId: w.clipId, word: w.word, marked: key === w.picked ? null : key }));
 
 /** Relative luminance of a `#rgb`, `#rrggbb` or `#rrggbbaa` colour, its alpha left out. */
 function luminance(color: string) {

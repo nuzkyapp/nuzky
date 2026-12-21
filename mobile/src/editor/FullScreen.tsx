@@ -1,16 +1,24 @@
 import { Minimize2, Pause, Play } from 'lucide-react-native';
+import { useEffect } from 'react';
 import { PixelRatio, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { useAi } from '../ai';
 import { Preview, call, useEngine } from '../engine';
 import { Glass } from '../Glass';
 import { color, font, time } from '../theme';
+import { RunPill } from './panels/Ai';
 import { Slider } from './panels/Slider';
 
-/** The video alone on black, with play and a scrubber; it turns with the phone. */
+/** The video alone on black, with play and a scrubber, and Stop while the AI edits it; it turns with the phone. */
 export function FullScreen({ durationUs, onClose }: { durationUs: number; onClose: () => void }) {
   const insets = useSafeAreaInsets();
   const transport = useEngine((s) => s.transport);
+  const run = useEngine((s) => s.snapshot?.openRunLabel);
+  useEffect(() => {
+    useAi.setState({ covered: true });
+    return () => useAi.setState({ covered: false });
+  }, []);
   const seek = (fraction: number) => {
     const tUs = Math.round(fraction * durationUs);
     useEngine.setState((s) => ({ transport: { ...s.transport, tUs } }));
@@ -34,6 +42,11 @@ export function FullScreen({ durationUs, onClose }: { durationUs: number; onClos
           </Pressable>
         </Glass>
       </View>
+      {run && (
+        <View pointerEvents="box-none" style={[styles.run, { bottom: Math.max(insets.bottom, 16) + 44 }]}>
+          <RunPill label={run} />
+        </View>
+      )}
       <View style={[styles.controls, { left: insets.left + 16, right: insets.right + 16, bottom: Math.max(insets.bottom, 16) }]}>
         <Pressable
           accessibilityRole="button"
@@ -72,6 +85,7 @@ const styles = StyleSheet.create({
   screen: { ...StyleSheet.absoluteFill, backgroundColor: '#000' },
   top: { position: 'absolute' },
   round: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
+  run: { position: 'absolute', left: 0, right: 0 },
   controls: { position: 'absolute', flexDirection: 'row', alignItems: 'center', gap: 12 },
   play: { width: 44, height: 44, borderRadius: 22, backgroundColor: color.fg, alignItems: 'center', justifyContent: 'center' },
   time: { color: color.fg, fontFamily: font.medium, fontSize: 12, fontVariant: ['tabular-nums'] },

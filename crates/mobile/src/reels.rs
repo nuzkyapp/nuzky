@@ -15,7 +15,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::args::Args;
-use crate::work::{check_space, prepare_export};
+use crate::work::{check_space, encoder, prepare_export};
 use crate::{App, jobs, open};
 
 const SWITCHED: &str = "Another project was opened, so the reels were not made.";
@@ -89,6 +89,7 @@ pub fn export(app: &mut App, args: &Args) -> Result<Value> {
         for (index, (export, _)) in exports.into_iter().enumerate() {
             let length = export.project.duration_us();
             let phase = if count > 1 { format!("{} of {count}", index + 1) } else { String::new() };
+            let _encoder = encoder(cancel, report)?;
             let report = &mut |part: f32, _: Option<&str>| report((done as f32 + part * length as f32) / total, &phase);
             export.run(&cache, cancel, report, || {})?;
             done += length;

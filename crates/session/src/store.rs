@@ -34,14 +34,18 @@ pub fn moved_media(project: &Project) -> Option<(String, String)> {
 }
 
 pub(crate) fn moved_into(project: &Project, data: &Path) -> Option<(String, String)> {
+    project.assets.iter().find_map(|asset| moved_from(&asset.path, data))
+}
+
+/// Where Nuzky's folder was when `path` in it was written, and where it is now (`data`), when it moved since and the
+/// file came along.
+pub fn moved_from(path: &str, data: &Path) -> Option<(String, String)> {
     let name = |path: Option<&Path>| path.and_then(Path::file_name).map(|n| n.to_string_lossy().into_owned());
     let here = format!("{}/", data.display());
     let marker = format!("/{}/{}/", name(data.parent())?, name(Some(data))?);
-    project.assets.iter().find_map(|asset| {
-        let (before, rest) = asset.path.split_at(asset.path.find(&marker)? + marker.len());
-        let moved = before != here && !Path::new(&asset.path).exists() && data.join(rest).exists();
-        moved.then(|| (before.to_owned(), here.clone()))
-    })
+    let (before, rest) = path.split_at(path.find(&marker)? + marker.len());
+    let moved = before != here && !Path::new(path).exists() && data.join(rest).exists();
+    moved.then(|| (before.to_owned(), here))
 }
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]

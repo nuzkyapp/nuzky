@@ -17,7 +17,7 @@ use nuzky_session::{Expect, RecoveryAction, SessionEvent, store};
 use serde_json::{Value, json};
 
 use crate::prepare::{self, Skipped};
-use crate::{App, emit, jobs, platform};
+use crate::{App, assistant, emit, jobs, platform};
 
 pub struct Open {
     pub host: Arc<Host>,
@@ -86,18 +86,18 @@ pub fn open(app: &mut App, path: &Path) -> Result<Value> {
     let project = Arc::new(host.session.state()?.project);
     log::info!(target: "action", "open project");
     nuzky_core::telemetry::forget_names(&project);
-    let engine = Arc::new(Engine::start(
-        Shell,
-        Arc::new(Shell),
-        project.clone(),
-        app.cache.clone(),
-        nuzky_preview::renderer(app.cache.clone()),
-    ));
     let shared = Arc::new(Shared {
         alive: AtomicBool::new(true),
         saved: AtomicU64::new(host.session.state()?.stamp.revision),
         skipped: Arc::default(),
     });
+    let engine = Arc::new(Engine::start(
+        Shell(shared.clone()),
+        Arc::new(Shell(shared.clone())),
+        project.clone(),
+        app.cache.clone(),
+        nuzky_preview::renderer(app.cache.clone()),
+    ));
     platform::set_player(&engine);
     jobs::name_project(&project.name);
     prepare::start(&shared.skipped, &engine, &project, &app.cache);
@@ -113,8 +113,9 @@ pub fn close(app: &mut App) {
     if let Some(open) = app.open.take() {
         log::info!("closing {}", open.path.display());
         emit("closed", &json!({ "epoch": open.host.session.stamp().session_epoch }), &[]);
-        crate::ai::stop_all();
+        crate::ai::leave();
         jobs::cancel_project();
+        crate::colour::forget_tiles();
         CLOSING.lock().unwrap().push((open.path.clone(), Arc::downgrade(&open.host)));
         open.shared.alive.store(false, Ordering::Release);
         open.backend.disconnect().ok();
@@ -199,10 +200,14 @@ fn snapshot(host: &Host, shared: &Shared) -> Result<Value> {
 /// agent, what is saved, and the agents' jobs.
 fn pump(rx: Receiver<SessionEvent>, host: Weak<Host>, engine: Arc<Engine>, shared: Arc<Shared>) {
     let spawned = std::thread::Builder::new().name("session-events".into()).spawn(move || {
+        let mut run = None;
         while let Ok(event) = rx.recv() {
             let Some(host) = host.upgrade() else { break };
             if !shared.alive.load(Ordering::Acquire) {
                 continue;
+            }
+            if let SessionEvent::Run(Some(begun)) = &event {
+                run = Some(begun.clone());
             }
             match event {
                 SessionEvent::Changed { .. } | SessionEvent::Run(_) => {
@@ -242,10 +247,17 @@ fn pump(rx: Receiver<SessionEvent>, host: Weak<Host>, engine: Arc<Engine>, share
                         }),
                         &[],
                     );
+                    if kind == "export" && status == "done" {
+                        assistant::exported(&host, &id);
+                    }
                 }
                 SessionEvent::TranscriptsChanged => emit("transcripts", &Value::Null, &[]),
                 SessionEvent::Tool { name } => emit("tool", &json!({ "name": name }), &[]),
-                SessionEvent::RunSummary { .. } => {}
+                SessionEvent::RunSummary { run_id, changes } => {
+                    if let Some(run) = run.take_if(|run| run.run_id == run_id) {
+                        assistant::run_ended(&host, run, changes);
+                    }
+                }
             }
         }
     });
@@ -255,15 +267,28 @@ fn pump(rx: Receiver<SessionEvent>, host: Weak<Host>, engine: Arc<Engine>, share
 }
 
 /// Where the preview reports: the shell, which shows frames in a native layer.
-struct Shell;
+struct Shell(Arc<Shared>);
+
+impl Shell {
+    /// The player ends on threads of its own, so it may still speak of a project that is closed.
+    fn tell(&self, kind: &str, value: &Value, data: &[u8]) {
+        if self.0.alive.load(Ordering::Acquire) {
+            emit(kind, value, data);
+        }
+    }
+}
 
 impl Events for Shell {
     fn transport(&self, transport: Transport) {
-        emit("transport", &serde_json::to_value(transport).unwrap_or_default(), &[]);
+        self.tell("transport", &serde_json::to_value(transport).unwrap_or_default(), &[]);
     }
 
     fn error(&self, error: Option<&str>) {
-        emit("previewError", &json!({ "message": error }), &[]);
+        self.tell("previewError", &json!({ "message": error }), &[]);
+    }
+
+    fn effects_skipped(&self, names: &[String]) {
+        emit("effectsSkipped", &json!({ "names": names }), &[]);
     }
 }
 
@@ -274,6 +299,6 @@ impl FrameSink for Shell {
             "width": width, "height": height, "tUs": t_us, "delay": delay, "generation": generation,
             "playing": flags & FLAG_PLAYING != 0,
         });
-        emit("frame", &info, rgba);
+        self.tell("frame", &info, rgba);
     }
 }

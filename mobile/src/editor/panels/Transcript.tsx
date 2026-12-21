@@ -1,7 +1,21 @@
-import { Check, ChevronDown, ChevronUp, CircleCheck, Ellipsis, Gauge, PenLine, RotateCcw, Scissors, TextSelect } from 'lucide-react-native';
+import {
+  Check,
+  ChevronDown,
+  ChevronUp,
+  CircleCheck,
+  Ellipsis,
+  Gauge,
+  Highlighter,
+  PenLine,
+  RotateCcw,
+  Scissors,
+  TextSelect,
+} from 'lucide-react-native';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ActivityIndicator, Pressable, Share, StyleSheet, Text, View } from 'react-native';
 
+import { captionWordsIn, keyWordEdits } from '../../../../src/lib/keywords';
+import { isCaptionTrack } from '../../../../src/lib/project';
 import { formatDuration } from '../../../../src/lib/time';
 import {
   CUT_KINDS,
@@ -49,6 +63,7 @@ import type { Clip, Project, TranscriptView } from '../../types';
 import { Button } from '../../ui';
 import { Action, Actions, ChipRow, LockNote, Note, Option, PanelTabs } from '../parts';
 import { findLost, lostKind } from '../missing';
+import { editNext } from '../styles';
 import { mainClips, openPanel, projectDuration, useEditor, useLock, type TranscriptTab } from '../state';
 import { BrollTab, hasRecordings } from './Broll';
 import { ChaptersTab } from './Chapters';
@@ -320,6 +335,23 @@ function WordsEditor({
   const kinds = new Set(struck.map((t) => t.cut.kind));
   const single = chosen.length === 1 && chosen[0].kind === 'word' ? chosen[0] : null;
 
+  // The caption words said in each token, and the colour of those that are key words.
+  const { tracks } = project;
+  const captioned = tracks.some((t) => isCaptionTrack(t) && t.clips.length > 0);
+  const shownIn = useMemo(() => {
+    const nowhere = { startUs: 0, endUs: 0 };
+    return captioned
+      ? captionWordsIn(
+          tracks,
+          tokens.map((t) => (t.kind === 'word' ? t : nowhere)),
+        )
+      : [];
+  }, [captioned, tracks, tokens]);
+  const keys = useMemo(() => shownIn.map((refs) => refs.find((r) => r.key)?.color ?? null), [shownIn]);
+  const under = selection ? shownIn.slice(selection.lo, selection.hi + 1).flat() : [];
+  const allKey = under.length > 0 && under.every((r) => r.key);
+  const said = chosen.some((t) => t.kind === 'word');
+
   const cutWhy = view.unavailable.length
     ? UNAVAILABLE[view.unavailable[0].kind]
     : untranscribed(project, view) > 0
@@ -435,6 +467,14 @@ function WordsEditor({
             />
           </>
         )}
+        {captioned && said && (
+          <Action
+            label={allKey ? 'Make plain' : 'Key word'}
+            Icon={Highlighter}
+            why={lock ?? (under.length === 0 ? 'No caption shows these words. Regenerate the captions first.' : null)}
+            onPress={() => editNext(() => keyWordEdits(under, !allKey)).catch((e) => useEngine.setState({ error: message(e) }))}
+          />
+        )}
         {view.roughCutUs > 0 || roughWhy ? (
           <Action
             main
@@ -487,6 +527,7 @@ function WordsEditor({
       <Words
         tokens={tokens}
         takes={view.takes}
+        keys={keys}
         selection={selection}
         chooseWhy={lock ?? cutWhy}
         onPress={press}

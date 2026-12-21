@@ -242,7 +242,8 @@ pub struct ExportOptions {
     /// needs HDR footage (`hdr_footage`) and FFmpeg the libx265 encoder.
     pub hdr: bool,
     /// SDR as HEVC (`hvc1`) from the phone's hardware encoder, which keeps the picture in a smaller file than H.264. Set it
-    /// only where `hardware_hevc` says the encoder opens; HDR and the delivery presets choose their own encoder.
+    /// only where `hardware_hevc` says the encoder opens; HDR chooses its own. A delivery preset then gives the size, the
+    /// frame rate and the loudness, not its H.264.
     pub hevc: bool,
     /// Only the sound, as the timeline plays it and as long as it, in the `AudioFormat` the path's extension names.
     /// Takes no delivery preset or HDR; the size, frame rate and quality are not used.
@@ -362,6 +363,32 @@ pub fn export(
         })?;
     }
     Ok(measured)
+}
+
+/// `export` with a phone's encoder: HEVC that fails partway is not used again and the video is written in H.264, and an
+/// encoder the system took away while drawing was held (`hold`) starts again. Answers the options the file went out with.
+pub fn export_again(
+    project: &Project,
+    cache_dir: &Path,
+    out: &Path,
+    mut options: ExportOptions,
+    cancel: &AtomicBool,
+    mut progress: impl FnMut(ExportProgress),
+) -> Result<(Measured, ExportOptions)> {
+    let mut render = |options: &ExportOptions| {
+        crate::hold::again_after_hold(cancel, || export(project, cache_dir, out, options, cancel, &mut progress))
+    };
+    let measured = match render(&options) {
+        Err(error) if options.hevc && error.downcast_ref::<VideoEncoderFailed>().is_some() => {
+            log::warn!("HEVC export failed partway, writing H.264 instead: {error:#}");
+            let (w, h) = export_size(project, &options)?;
+            hardware_hevc_failed((w, h, export_fps(project, &options)));
+            options.hevc = false;
+            render(&options)?
+        }
+        rendered => rendered?,
+    };
+    Ok((measured, options))
 }
 
 /// The format of the sound alone the path asks for, checked before any work starts; `None` for a video.
@@ -558,7 +585,7 @@ fn check_hdr(project: &Project) -> Result<()> {
     }
 }
 
-fn export_fps(project: &Project, options: &ExportOptions) -> u32 {
+pub fn export_fps(project: &Project, options: &ExportOptions) -> u32 {
     options.fps.or(options.delivery.and_then(Delivery::fps)).unwrap_or(project.canvas.fps)
 }
 
@@ -644,6 +671,9 @@ fn publish_with(
     Ok(())
 }
 
+/// FFmpeg for the phones is built without x264.
+const PHONE: bool = cfg!(any(target_os = "ios", target_os = "android"));
+
 /// The width and height of the video `options` export, both even.
 pub fn export_size(project: &Project, options: &ExportOptions) -> Result<(u32, u32)> {
     output_size(project, options, u32::MAX)
@@ -707,12 +737,12 @@ fn encode(
 
     let vcodec = match delivery {
         _ if options.hdr => hdr_encoder()?,
-        // Another H.264 encoder would not promise the profile and settings the platforms expect.
-        Some(delivery) => ff::encoder::find_by_name("libx264").ok_or_else(|| {
+        _ if options.hevc => hardware_hevc_encoder().context("No hardware HEVC encoder in this FFmpeg build")?,
+        // Another H.264 encoder would not promise the profile and settings the platforms expect. A phone has only its own.
+        Some(delivery) if !PHONE => ff::encoder::find_by_name("libx264").ok_or_else(|| {
             anyhow!("{} needs the libx264 encoder, which this FFmpeg build does not have", delivery.label())
         })?,
-        None if options.hevc => hardware_hevc_encoder().context("No hardware HEVC encoder in this FFmpeg build")?,
-        None => ff::encoder::find_by_name("libx264")
+        _ => ff::encoder::find_by_name("libx264")
             .or_else(|| ff::encoder::find(ff::codec::Id::H264))
             .ok_or_else(|| anyhow!("No H.264 encoder available in this FFmpeg build"))?,
     };
@@ -739,7 +769,7 @@ fn encode(
         let x265 = [("preset", options.preset.as_str()), ("x265-params", "log-level=error")];
         Mp4Writer::create(out, vcodec, (w, h, fps), crf, &x265, true)?
     } else {
-        let profile = if delivery.is_some() { ("profile", "high") } else { ("", "") };
+        let profile = if delivery.is_some() && vcodec.name() == "libx264" { ("profile", "high") } else { ("", "") };
         let x264 = [("preset", options.preset.as_str()), profile];
         Mp4Writer::create(out, vcodec, (w, h, fps), options.crf, &x264, false)?
     };

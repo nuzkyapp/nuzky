@@ -29,10 +29,10 @@ export function showEdits(cmds: object[], tUs?: number) {
   show();
 }
 
-/** Shows the project as it is again, at the playhead. */
+/** Shows the project as it is again, at the playhead; while the video plays it plays on, as moving there would break its sound. */
 export function endEdits() {
   const { snapshot, transport } = useEngine.getState();
   if (!snapshot) return void (wanted = null);
-  wanted = { cmds: null, tUs: Math.round(transport.tUs), epoch: snapshot.sessionEpoch };
+  wanted = { cmds: null, tUs: transport.playing ? undefined : Math.round(transport.tUs), epoch: snapshot.sessionEpoch };
   show();
 }

@@ -2,6 +2,7 @@ import { AudioLines, Gauge, Pause, type LucideIcon } from 'lucide-react-native';
 import { memo, useEffect, useEffectEvent, useMemo, useRef, useState, type ComponentRef, type ReactNode } from 'react';
 import { FlatList, Pressable, StyleSheet, Text, View, type FlatListProps } from 'react-native';
 
+import { keyAsText, keyLine } from '../../../../src/lib/keywords';
 import { formatDuration, formatTime } from '../../../../src/lib/time';
 import {
   cutLabel,
@@ -43,6 +44,7 @@ type Hands = {
 export function Words({
   tokens,
   takes,
+  keys,
   selection,
   chooseWhy,
   onPress,
@@ -51,6 +53,8 @@ export function Words({
 }: {
   tokens: Token[];
   takes: TakeGroup[];
+  /** The key word colour of each token that a caption shows as a key word. */
+  keys: (string | null)[];
   /** The first and the last token selected. */
   selection: { lo: number; hi: number } | null;
   /** Why no take can be chosen now, or null. */
@@ -124,7 +128,7 @@ export function Words({
         key={start.list}
         ref={list}
         data={shown}
-        extraData={[tokens, takes, selection, chooseWhy]}
+        extraData={[tokens, takes, keys, selection, chooseWhy]}
         keyExtractor={(_, i) => String(first + i)}
         renderItem={({ item }) => {
           const chosen = selection && selection.hi >= item.from && selection.lo < item.to ? selection : null;
@@ -133,6 +137,7 @@ export function Words({
               tokens={tokens}
               paragraph={item}
               takes={takes}
+              keys={keys}
               lo={chosen?.lo ?? -1}
               hi={chosen?.hi ?? -1}
               chooseWhy={chooseWhy}
@@ -178,6 +183,7 @@ const ParagraphView = memo(function ParagraphView({
   tokens,
   paragraph: { from, to, blocks },
   takes,
+  keys,
   lo,
   hi,
   chooseWhy,
@@ -186,6 +192,7 @@ const ParagraphView = memo(function ParagraphView({
   tokens: Token[];
   paragraph: Paragraph;
   takes: TakeGroup[];
+  keys: (string | null)[];
   lo: number;
   hi: number;
   chooseWhy: string | null;
@@ -199,7 +206,9 @@ const ParagraphView = memo(function ParagraphView({
   const run = (part: Run) =>
     tokens.slice(part.from, part.to + 1).map((token, n) => {
       const i = part.from + n;
-      return <TokenView key={i} i={i} token={token} now={i === now} said={i <= started} on={i >= lo && i <= hi} hands={hands} />;
+      return (
+        <TokenView key={i} i={i} token={token} now={i === now} said={i <= started} on={i >= lo && i <= hi} keyed={keys[i]} hands={hands} />
+      );
     });
   return (
     <View style={styles.paragraph}>
@@ -271,6 +280,7 @@ const TokenView = memo(function TokenView({
   now,
   said,
   on,
+  keyed,
   hands,
 }: {
   i: number;
@@ -278,6 +288,7 @@ const TokenView = memo(function TokenView({
   now: boolean;
   said: boolean;
   on: boolean;
+  keyed: string | null | undefined;
   hands: Hands;
 }) {
   const ref = useRef<ComponentRef<typeof View>>(null);
@@ -286,15 +297,24 @@ const TokenView = memo(function TokenView({
   }, [now, hands]);
   const common = { ref, accessibilityRole: 'button', accessibilityState: { selected: on }, onPress: () => hands.press(i) } as const;
   if (token.kind === 'word') {
+    const label = [token.text, token.original && `recognised as “${token.original}”`, keyed && 'key word'].filter(Boolean).join(', ');
+    const own = keyed && keyAsText(keyed);
+    const line = keyed && !own && { ...styles.keyLine, textDecorationColor: keyLine(keyed) === 'currentColor' ? color.fg : keyed };
     return (
       <Pressable
         {...common}
-        accessibilityLabel={token.original ? `${token.text}, recognised as “${token.original}”` : token.text}
+        accessibilityLabel={label}
         accessibilityActions={[{ name: 'correct', label: 'Correct the word' }]}
         onAccessibilityAction={() => hands.hold(i)}
         onLongPress={() => hands.hold(i)}
         style={[styles.word, now && styles.wordNow, on && (now ? styles.pickedNow : styles.picked)]}>
-        <Text style={[styles.wordText, !!token.original && styles.corrected, { color: now ? '#000' : said ? color.fg : color.muted }]}>
+        <Text
+          style={[
+            styles.wordText,
+            !!token.original && styles.corrected,
+            line,
+            { color: now ? '#000' : own ? keyed : said ? color.fg : color.muted },
+          ]}>
           {token.text}
         </Text>
       </Pressable>
@@ -377,6 +397,7 @@ const styles = StyleSheet.create({
   pickedNow: { borderColor: color.fg },
   wordText: { fontFamily: font.regular, fontSize: 17, lineHeight: 24 },
   corrected: { textDecorationLine: 'underline', textDecorationStyle: 'dotted', textDecorationColor: color.muted },
+  keyLine: { textDecorationLine: 'underline', textDecorationStyle: 'solid' },
   struck: { color: color.muted, textDecorationLine: 'line-through' },
   line: { textDecorationLine: 'line-through' },
   chip: {

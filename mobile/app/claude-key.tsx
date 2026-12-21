@@ -47,8 +47,8 @@ export default function ClaudeKey() {
       <SheetHeader title="Claude" grabber={false} onClose={() => router.back()} />
       <View style={styles.content}>
         <Text style={styles.body}>
-          Claude edits with your Anthropic API key, and Anthropic bills your account for what it uses. What you ask, the transcript and the
-          frames Claude checks go to Anthropic. {KEPT}
+          Claude edits with your Anthropic API key, and Anthropic bills your account for what it uses. What you ask, the pictures you
+          attach, the transcript and the frames Claude checks go to Anthropic. {KEPT}
         </Text>
         {claude?.key ? (
           <View style={styles.kept}>

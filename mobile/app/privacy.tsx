@@ -38,13 +38,13 @@ export default function Privacy() {
         <Group title="Goes online">
           <Row
             label="Claude"
-            detail="Anthropic gets your messages, your style, the transcript and the frames Claude checks, with your API key."
+            detail="Anthropic gets your messages, the pictures you attach, your style, the transcript and the frames Claude checks, with your API key."
             value={claude?.key ? 'On' : 'Off'}
             onPress={ai}
           />
           <Row
             label="ChatGPT"
-            detail="OpenAI gets your messages, your style, the transcript and the frames ChatGPT checks."
+            detail="OpenAI gets your messages, the pictures you attach, your style, the transcript and the frames ChatGPT checks."
             value={planReady(status) ? 'On' : 'Off'}
             onPress={ai}
           />

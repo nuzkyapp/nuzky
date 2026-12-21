@@ -48,7 +48,7 @@ fn app(method: &str, args: &Args, app: &mut App) -> Option<Result<Value>> {
 fn project(method: &str, args: &Args, open: &Open, cache: &Path) -> Option<Result<Value>> {
     Some(match method {
         "transcribe" => recognise(args, open, cache, None),
-        "captions" => caption_request(args).and_then(|captions| recognise(args, open, cache, Some(captions))),
+        "captions" => caption_request(args, open).and_then(|captions| recognise(args, open, cache, Some(captions))),
         "recognised" => recognised(open),
         "transcript" => view(args, open),
         "transcriptText" => text(args, open),
@@ -121,12 +121,17 @@ fn remove(args: &Args, app: &App) -> Result<Value> {
     Ok(models(language(args)))
 }
 
-/// Captions in `look`, or else in `preset`: up to `maxWords` words and 15 characters each like the computer's Generate,
-/// whole phrases with 0.
-fn caption_request(args: &Args) -> Result<CaptionRequest> {
+/// Captions in `look`, whose sizes are the canvas's, or else in the built-in style `preset`: up to `maxWords` words and
+/// 15 characters each like the computer's Generate, whole phrases with 0; over the clips `clipIds` alone when given.
+fn caption_request(args: &Args, open: &Open) -> Result<CaptionRequest> {
     let look = match args.read::<Option<CaptionPreset>>("look")? {
         Some(look) => look,
-        None => caption_preset(&args.text("preset")?).cloned().ok_or_else(|| Error::msg("Unknown caption style"))?,
+        None => {
+            let preset = caption_preset(&args.text("preset")?).ok_or_else(|| Error::msg("Unknown caption style"))?;
+            let mut look = preset.clone();
+            look.style.scale_pixels(open.project()?.canvas.unit());
+            look
+        }
     };
     let max_words = Some(u8::try_from(args.0["maxWords"].as_u64().unwrap_or(2))?).filter(|&words| words > 0);
     Ok(CaptionRequest {
@@ -137,7 +142,7 @@ fn caption_request(args: &Args) -> Result<CaptionRequest> {
         anim_out: look.anim_out,
         max_words,
         max_chars: max_words.map(|_| 15),
-        clip_ids: None,
+        clip_ids: args.read("clipIds")?,
     })
 }
 
@@ -191,7 +196,7 @@ fn recognised(open: &Open) -> Result<Value> {
 
 /// Answers a question about the open project's speech as a job: an hour of speech takes a phone a second or more, and
 /// the shell's calls wait for each other.
-fn reading<T: Serialize>(
+pub fn reading<T: Serialize>(
     open: &Open,
     explain: fn(Error) -> String,
     read: impl FnOnce(&Host) -> Result<T> + Send + 'static,

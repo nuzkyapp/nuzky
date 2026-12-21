@@ -6,11 +6,28 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { showActionSheet } from '../src/ActionSheet';
 import { ChatGptMark, ClaudeMark } from '../src/components/AiMarks';
-import { CLAUDE_DEFAULT, isClaude, loadModels, loadStatus, modelName, planReady, signIn, signOut, useAi } from '../src/ai';
+import {
+  WAIT,
+  askConsent,
+  chooseEffort,
+  chooseModel,
+  editWith,
+  effortOf,
+  isClaude,
+  loadModels,
+  loadStatus,
+  modelName,
+  planReady,
+  signIn,
+  signOut,
+  useAi,
+} from '../src/ai';
 import { message, useEngine } from '../src/engine';
-import { setSettings, useOnline, useSettings } from '../src/settings';
+import { say } from '../src/Messages';
+import { useOnline, useSettings } from '../src/settings';
 import { color, font, liquidGlass } from '../src/theme';
-import { SheetHeader } from '../src/ui';
+import { Segmented, SheetHeader } from '../src/ui';
+import { EFFORTS, effortLabel } from '../../src/lib/efforts';
 
 const CHATGPT_USAGE = 'https://chatgpt.com/settings/usage';
 
@@ -21,6 +38,8 @@ export default function AiPicker() {
   const claude = useAi((s) => s.claude);
   const models = useAi((s) => s.models);
   const model = useSettings((s) => s.aiModel);
+  const chosenEfforts = useSettings((s) => s.aiChoices);
+  const working = useAi((s) => !!s.turn);
   const { online } = useOnline();
   const [signingIn, setSigningIn] = useState(false);
   const chatGptReady = planReady(status);
@@ -28,6 +47,7 @@ export default function AiPicker() {
   const hasModels = models !== null;
   const onClaude = isClaude(model) && !!claude?.key;
   const choices = models?.filter((m) => isClaude(m.slug) === onClaude) ?? [];
+  const { effort, efforts } = effortOf(models, model, chosenEfforts);
 
   useEffect(() => {
     loadStatus().catch(() => {});
@@ -36,9 +56,11 @@ export default function AiPicker() {
     if (ready && online && !hasModels) loadModels();
   }, [ready, online, hasModels]);
 
-  const useClaude = () => {
-    if (!claude?.key) return router.push('/claude-key');
-    if (!onClaude) setSettings({ aiModel: CLAUDE_DEFAULT });
+  const pickClaude = async () => {
+    if (working) return say(WAIT);
+    if (!(await askConsent('claude'))) return;
+    if (claude?.key) editWith('claude');
+    else router.push('/claude-key');
   };
 
   const startSignIn = async (anotherAccount: boolean) => {
@@ -48,9 +70,11 @@ export default function AiPicker() {
     if (why) Alert.alert("Signing in didn't work", why);
   };
 
-  const useChatGpt = () => {
-    if (!chatGptReady) return startSignIn(status?.state === 'signedIn');
-    if (onClaude) setSettings({ aiModel: models?.find((m) => !isClaude(m.slug))?.slug ?? null });
+  const pickChatGpt = async () => {
+    if (working) return say(WAIT);
+    if (!(await askConsent('chatgpt'))) return;
+    if (chatGptReady) editWith('chatgpt');
+    else await startSignIn(status?.state === 'signedIn');
   };
 
   const openUsage = () => Linking.openURL(CHATGPT_USAGE).catch((e) => useEngine.setState({ error: message(e) }));
@@ -67,10 +91,10 @@ export default function AiPicker() {
     showActionSheet({ options, cancelButtonIndex: options.length - 1, destructiveButtonIndex: options.indexOf('Sign out'), title }, pick);
   };
 
-  const chooseModel = () => {
+  const openModels = () => {
     if (!choices.length) return;
     const labels = choices.map((m) => m.displayName);
-    const pick = (i: number) => i < choices.length && setSettings({ aiModel: choices[i].slug });
+    const pick = (i: number) => i < choices.length && chooseModel(choices[i].slug);
     showActionSheet({ options: [...labels, 'Cancel'], cancelButtonIndex: labels.length, title: 'Model' }, pick);
   };
 
@@ -93,8 +117,8 @@ export default function AiPicker() {
       <SheetHeader title="Who edits for you" grabber={false} onClose={() => router.back()} />
       <View style={styles.content}>
         <Text style={styles.body}>
-          AI reads what you ask, the transcript and the frames it checks, and sends them to the company you choose. Your videos stay on this
-          phone.
+          What you ask, the pictures you attach, the transcript and the frames the AI checks go to Anthropic for Claude or to OpenAI for
+          ChatGPT. Your videos stay on this phone.
         </Text>
         <Option
           title="Claude"
@@ -102,7 +126,7 @@ export default function AiPicker() {
           detail={claude?.key ? `Your Anthropic API key ${claude.hint ?? ''}` : 'Add your Anthropic API key'}
           tint="#d97757"
           chosen={onClaude}
-          onPress={useClaude}
+          onPress={pickClaude}
           more={claude?.key ? { label: 'Key', onPress: () => router.push('/claude-key') } : undefined}
         />
         <Option
@@ -112,7 +136,7 @@ export default function AiPicker() {
           tint="#10a37f"
           chosen={!onClaude && chatGptReady}
           disabled={signingIn || (!chatGptReady && !online)}
-          onPress={useChatGpt}
+          onPress={pickChatGpt}
           more={
             status?.state === 'signedIn'
               ? { label: 'Account', onPress: chatGptAccount }
@@ -125,7 +149,7 @@ export default function AiPicker() {
           accessibilityRole="button"
           accessibilityLabel="Model"
           disabled={!choices.length}
-          onPress={chooseModel}
+          onPress={openModels}
           style={[styles.modelRow, !choices.length && styles.dim]}>
           <Text style={styles.modelLabel}>Model</Text>
           <View style={styles.modelValue}>
@@ -133,6 +157,24 @@ export default function AiPicker() {
             <ChevronDown size={14} color={color.muted} />
           </View>
         </Pressable>
+        {efforts.length > 0 && effort && (
+          <View style={styles.effort}>
+            <View style={styles.effortHead}>
+              <Text style={styles.modelLabel}>Effort</Text>
+              <Text accessibilityLiveRegion="polite" style={styles.hint}>
+                {EFFORTS[effort]?.hint}
+              </Text>
+            </View>
+            <Segmented
+              label="Effort"
+              fill
+              value={effort}
+              options={efforts.map((e) => ({ value: e, label: EFFORTS[e]?.short ?? effortLabel(e) }))}
+              onChange={chooseEffort}
+              segmentStyle={styles.effortSegment}
+            />
+          </View>
+        )}
       </View>
     </View>
   );
@@ -211,6 +253,10 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
   },
+  effort: { borderRadius: 20, backgroundColor: color.raised, paddingHorizontal: 12, paddingTop: 14, paddingBottom: 12, gap: 12 },
+  effortHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12, paddingHorizontal: 4 },
+  effortSegment: { minHeight: 38 },
+  hint: { flexShrink: 1, color: color.muted, fontFamily: font.regular, fontSize: 12, textAlign: 'right' },
   modelLabel: { color: color.fg, fontFamily: font.medium, fontSize: 15 },
   modelValue: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   muted: { color: color.muted, fontFamily: font.regular, fontSize: 15 },

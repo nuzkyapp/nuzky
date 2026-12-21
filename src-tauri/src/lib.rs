@@ -362,28 +362,10 @@ impl OpenSession {
                         // never holding up the end of the run.
                         let (host, app) = (current.host.clone(), app.clone());
                         std::thread::spawn(move || {
-                            let recap = host
-                                .session
-                                .run_pair(&run_id)
-                                .and_then(|(before, after)| nuzky_mcp::recap::recap(before, after, &host.transcripts));
-                            let (recap, _) = match recap {
-                                Ok(recap) => recap,
+                            let (changes, cut) = match nuzky_core::recap::run_changes(&host, &run_id, changes) {
+                                Ok(counted) => counted,
                                 Err(error) => return log::warn!("Cannot count what run {run_id} cut: {error:#}"),
                             };
-                            let mut changes = changes;
-                            if let Some(text) = nuzky_mcp::recap::line(&recap.totals()) {
-                                let after = |prefixes: &[&str]| {
-                                    changes.iter().position(|c| prefixes.iter().any(|p| c.text.starts_with(p)))
-                                };
-                                let at = after(&["Cut out "])
-                                    .or_else(|| after(&["Shortened the video ", "Lengthened the video "]))
-                                    .map_or(0, |i| i + 1);
-                                changes.insert(
-                                    at,
-                                    nuzky_session::summary::RunChange { text, clip_ids: Vec::new(), at_us: None },
-                                );
-                            }
-                            let cut = !recap.cuts.is_empty();
                             // Another project opened meanwhile has its own runs.
                             if !Arc::ptr_eq(&host, &app.state::<AppState>().session.lock().unwrap().host) {
                                 return;

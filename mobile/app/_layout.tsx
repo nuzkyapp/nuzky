@@ -15,6 +15,7 @@ import { AppState, Platform, Text, View } from 'react-native';
 import { ActionSheetHost } from '../src/ActionSheet';
 import { ColorPickerHost } from '../src/ColorPicker';
 import { call, message, startEngine, useEngine } from '../src/engine';
+import { ModelQuestionHost } from '../src/editor/ai/Questions';
 import { greet } from '../src/greet';
 import { MessageHost } from '../src/Messages';
 import { noteError, watchErrors } from '../src/telemetry';
@@ -87,9 +88,11 @@ export default function Root() {
         <Stack.Screen name="reels-review" options={{ gestureEnabled: false }} />
         <Stack.Screen name="ai-picker" options={fitted} />
         <Stack.Screen name="claude-key" options={fitted} />
+        <Stack.Screen name="ai-consent" options={fitted} />
       </Stack>
       <ActionSheetHost />
       <ColorPickerHost />
+      <ModelQuestionHost />
       <MessageHost />
     </>
   );

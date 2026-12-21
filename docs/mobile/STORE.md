@@ -13,7 +13,7 @@ What the store listings say and what the review teams need. The app is `mobile/`
 
 Description:
 
-> Nuzky edits your videos on your phone, the same way as Nuzky on your computer. Your videos stay on the phone: cutting, captions, transcription and export all run on it. AI editing sends what you ask, the transcript and a few frames to the AI you choose.
+> Nuzky edits your videos on your phone, the same way as Nuzky on your computer. Your videos stay on the phone: cutting, captions, transcription and export all run on it. AI editing sends what you ask, the pictures you attach, the transcript and a few frames to the AI you choose.
 >
 > Cut by deleting words from the transcript, remove retakes and pauses in one step, and add captions that highlight each word as you speak. Move, trim and split clips on a magnetic timeline, place pictures and B-roll in the frame, punch in on a sentence, grade every clip at once and add music that ducks under your voice.
 >
@@ -53,9 +53,9 @@ The developer collects data only from users who sign in to the optional Nuzky ac
 - Nothing is used for tracking or shared by the developer. The phone never sends videos, sound, frames, transcripts, or the names of projects and files to the developer; an AI conversation can quote what is said in a video.
 - Report a problem hands a file to the share sheet or opens the form on GitHub; the user sends it.
 - The app links to the policy in Settings, Privacy, which also lists what leaves the phone and to whom, and to support in Settings, Help.
-- What leaves the phone when the user sends a message to AI goes straight to the provider the user chose, Anthropic or OpenAI, under the user's own account: the message, the project's transcript, and frames of the video the AI looks at.
+- What leaves the phone when the user sends a message to AI goes straight to the provider the user chose, Anthropic or OpenAI, under the user's own account: the message with the pictures attached to it, the user's editing style, the project's transcript, and frames of the video the AI looks at. Before the first of it the app names the company and what it gets, links to its privacy policy and asks to agree; without Agree nothing is sent.
   - iOS: not collected by the developer.
-  - Play: Data safety asks about data shared with others. Google leaves out transfers the user starts and expects, which a message to the AI is. To be on the safe side declare "Photos and videos: Photos" (the frames) and "App activity: Other user-generated content" (messages and transcripts) as shared, optional, for app functionality.
+  - Play: Data safety asks about data shared with others. Google leaves out transfers the user starts and expects, which a message to the AI is. To be on the safe side declare "Photos and videos: Photos" (the frames and attached pictures) and "App activity: Other user-generated content" (messages and transcripts) as shared, optional, for app functionality.
 - A sound search sends its words to Openverse, and a sound downloads from the site it is kept on. Models download from Hugging Face and GitHub.
 - Encryption: HTTPS only, `ITSAppUsesNonExemptEncryption` is false. The key and the sign-in are in the Keychain on iOS and encrypted under the Android Keystore on Android.
 - Deleting data: yes, the user can ask for it. The account goes in the app with Settings, Nuzky account, Delete account, which opens the account's page inside the app, where the user confirms; the sessions, the style, the caption styles and their history go at once, and the copies in the backups expire. What Help improve Nuzky sent goes with Settings, Privacy, Delete what was sent, and by itself after 90 days. Deleting the app deletes what it keeps on the phone; a sign-out takes the ChatGPT sign-in back, and Remove key the Anthropic key.
@@ -84,7 +84,7 @@ Also on the App content page: no ads, no account needed for the app (App access:
 - No account is needed. The optional Nuzky account only keeps the user's editing style and caption styles the same on their computer and phone. Settings › Nuzky account signs in or creates one with an email address and a password; the 6-digit code comes by email, so give the reviewer an account that is confirmed already, and never commit its password. Delete account is on the same screen.
 - Help improve Nuzky asks once, at the second start, whether the app may send crashes and usage or AI conversations to the developer. Both are off until turned on, and Settings › Privacy shows and deletes what was sent.
 - After the speech and face models download from Settings, everything works offline but AI editing and the search for sounds online; the built-in sounds are in the app.
-- AI needs the reviewer's own Anthropic API key (Settings › AI for editing › Claude) or a ChatGPT sign-in. The app explains before the first use what it sends to the provider. Provide a key with a small spending limit in the review notes; never commit it.
+- AI needs the reviewer's own Anthropic API key (Settings › AI for editing › Claude) or a ChatGPT sign-in. Choosing one first asks to agree to what goes to Anthropic or OpenAI. Provide a key with a small spending limit in the review notes; never commit it.
 - The microphone records a voiceover: in a project, Voiceover in the dock asks for it, and it is open only while that panel is. The recording stays on the phone, so it is no collected data on either store.
 - Work goes on in the background as `BGContinuedProcessingTask`s, each started by the user's tap: exports, captions and transcripts, model downloads and AI edits. Exports and speech recognition ask for the GPU with the entitlement `com.apple.developer.background-tasks.continued-processing.gpu`. The App ID has Background GPU Access, so the distribution profile EAS makes carries it.
 - `com.apple.developer.kernel.increased-memory-limit` is for speech recognition and 4K video on phones with little memory.

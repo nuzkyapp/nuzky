@@ -50,7 +50,6 @@ import {
   makeThumbnail,
   newChat,
   openChat,
-  SEARCHING,
   send,
   sendBlocked,
   steer,
@@ -65,6 +64,7 @@ import {
   type RunChange,
   type Step,
 } from "../../lib/agent";
+import { grouped, replies, rowDetail } from "../../lib/agentSteps";
 import { openTemplate, stopUsing } from "../../lib/template";
 import { demoBlocked, sendDemo, stopDemo } from "../../lib/demo";
 import { DOCK_LABELS, TOO_NARROW, useDock, useDockLayout, type DockMode } from "../../lib/dock";
@@ -335,21 +335,6 @@ const STEP_ICON: Record<Step["status"], ReactNode> = {
 
 const STEP_ROW = "grid min-h-[24px] grid-cols-[18px_auto_minmax(0,1fr)] items-center gap-x-1.5";
 
-function grouped(steps: Step[]): (Step & { times: number })[] {
-  const rows: (Step & { times: number })[] = [];
-  for (const s of steps) {
-    const last = rows[rows.length - 1];
-    // Every search shows what it searched for, so only a repeat of the same search joins its row.
-    const searches = s.title === SEARCHING && last?.detail !== s.detail;
-    if (last && last.title === s.title && last.status !== "failed" && s.status !== "failed" && !searches) {
-      // Calls can run side by side, so the row runs until every one of them is done.
-      const status = [last.status, s.status].includes("running") ? "running" : [last.status, s.status].includes("stopped") ? "stopped" : [last.status, s.status].includes("interrupted") ? "interrupted" : s.status;
-      rows[rows.length - 1] = { ...s, id: last.id, status, times: last.times + 1 };
-    } else rows.push({ ...s, times: 1 });
-  }
-  return rows;
-}
-
 function Steps({ steps, collapsed }: { steps: Step[]; collapsed: boolean }) {
   const [open, setOpen] = useState(!collapsed);
   useEffect(() => setOpen(!collapsed), [collapsed]);
@@ -368,7 +353,7 @@ function Steps({ steps, collapsed }: { steps: Step[]; collapsed: boolean }) {
           {STEP_ICON[s.status]}
           <span className={s.status === "running" ? "text-fg" : "text-muted"}>{s.title}</span>
           <span className="tabular truncate text-right text-muted" title={s.detail ?? undefined}>
-            {s.status === "stopped" ? "Stopped" : s.status === "interrupted" ? "Interrupted" : s.times > 1 ? `${s.times} times` : s.detail}
+            {rowDetail(s)}
           </span>
         </li>
       ))}
@@ -943,26 +928,8 @@ function Conversation() {
     if (el) el.scrollTop = el.scrollHeight;
   };
   const lastUser = items.map((i) => i.kind).lastIndexOf("user");
-  const turnReplies = new Map<number, string>();
-  let turn: string[] = [];
-  let copyAt = -1;
-  const endTurn = () => {
-    if (copyAt >= 0) turnReplies.set(copyAt, turn.join("\n\n"));
-    turn = [];
-    copyAt = -1;
-  };
   const answering = working ? Math.max(0, items.findLastIndex((it) => it.kind === "user" && (it.at ?? 0) <= (startedAt ?? Infinity))) : items.length;
-  items.slice(0, answering).forEach((item, i) => {
-    if (item.kind === "user") endTurn();
-    else if (item.kind === "agent") {
-      turn.push(item.text);
-      copyAt = i;
-    } else if (item.kind === "options") {
-      turn.push([item.question, ...item.options.map((o) => `- ${o.label}${o.detail ? `: ${o.detail}` : ""}`)].filter(Boolean).join("\n"));
-      copyAt = i;
-    } else if ((item.kind === "run" || item.kind === "stopped") && copyAt >= 0) copyAt = i;
-  });
-  endTurn();
+  const turnReplies = replies(items.slice(0, answering));
   const last = items.at(-1);
   const stepRunning = last?.kind === "steps" && last.steps.some((s) => s.status === "running");
   const asking = project && (!!visionQuestion || !!sceneQuestion);

@@ -133,6 +133,11 @@ impl Tiles {
         }
         answer
     }
+
+    /// Lets go of the renderer and the pictures kept, once what was asked before is drawn; the next request starts anew.
+    pub fn forget(&self) {
+        *self.worker.lock().unwrap() = None;
+    }
 }
 
 fn spawn_worker() -> Sender<Job> {
@@ -207,7 +212,7 @@ impl Worker {
                 let request = request.as_ref()?;
                 let shot = match &request.scene {
                     TileScene::Edits { cmds, at_us, from_us, until_us } => {
-                        edits_shot(&job.project, base, cmds, *at_us, (*from_us, *until_us))
+                        edits_shot(&job.project, waiting, cmds, *at_us, (*from_us, *until_us))
                     }
                     TileScene::Captions { look, at_us, max_words, max_chars, clip_ids } => {
                         let words = words
@@ -395,7 +400,9 @@ fn motion_times(project: &Project, from_us: i64, until_us: i64) -> Vec<i64> {
     if times.is_empty() { vec![on_frame(project, from)] } else { times }
 }
 
-fn edits_shot(base: &Project, seed: u64, cmds: &[EditCmd], at_us: i64, window: (i64, i64)) -> Result<Shot> {
+/// The key names the project after `cmds`, not the edits: once one tile of a list is chosen, the others would leave the
+/// project as they would have before, so their pictures stay.
+fn edits_shot(base: &Project, waiting: usize, cmds: &[EditCmd], at_us: i64, window: (i64, i64)) -> Result<Shot> {
     let mut project = base.clone();
     let applied = catch_unwind(AssertUnwindSafe(|| {
         cmds.iter().cloned().try_for_each(|cmd| project.apply(cmd).map(drop))?;
@@ -405,7 +412,7 @@ fn edits_shot(base: &Project, seed: u64, cmds: &[EditCmd], at_us: i64, window: (
         Ok(result) => result?,
         Err(_) => bail!("the edits failed"),
     }
-    let key = hash(&(seed, serde_json::to_vec(cmds).unwrap_or_default(), at_us, window));
+    let key = hash(&(waiting, serde_json::to_vec(&project)?, at_us, window));
     let at_us = on_frame(&project, at_us);
     Ok(Shot { project, at_us, from_us: window.0, until_us: window.1, key })
 }
@@ -553,6 +560,29 @@ mod tests {
             motion_times(&project, 0, 10_000_000).len() as i64,
             (end.min(MAX_MOTION_US) * 15 + 999_999) / 1_000_000
         );
+    }
+
+    #[test]
+    fn choosing_one_tile_keeps_the_pictures_of_the_others() {
+        let cmd = |value: serde_json::Value| -> EditCmd { serde_json::from_value(value).unwrap() };
+        let mut project = Project::new("tiles");
+        project
+            .apply(cmd(serde_json::json!({
+                "type": "addText", "startUs": 0, "text": "Hi", "style": {"fontSize": 80, "color": "#ffffff"}
+            })))
+            .unwrap();
+        let clip = project.tracks.iter().flat_map(|t| &t.clips).next().unwrap().id.clone();
+        let animate = |kind: &str| {
+            let animation = serde_json::json!({"kind": kind, "durationUs": 500_000});
+            cmd(serde_json::json!({"type": "setAnimation", "clipId": clip, "slot": "in", "animation": animation}))
+        };
+        let key = |project: &Project, kind: &str| {
+            edits_shot(project, 0, &[animate(kind)], 250_000, (0, 1_000_000)).unwrap().key
+        };
+        let fade = key(&project, "fade");
+        assert_ne!(key(&project, "zoomIn"), fade);
+        project.apply(animate("pop")).unwrap();
+        assert_eq!(key(&project, "fade"), fade);
     }
 
     #[test]

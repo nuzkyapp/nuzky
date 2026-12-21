@@ -2,8 +2,11 @@ import { File, Paths } from 'expo-file-system';
 import { NetworkStateType, getNetworkStateAsync, useNetworkState, type NetworkState } from 'expo-network';
 import { create } from 'zustand';
 
+import { skinTone, type SkinTone } from '../../src/lib/emoji';
 import { readLayouts, type SavedLayout } from '../../src/lib/layoutParts';
 import { SPEECH_LANGUAGES } from '../../src/lib/transcript';
+
+export type AiProvider = 'claude' | 'chatgpt';
 
 export type Settings = {
   setUp: boolean;
@@ -17,12 +20,18 @@ export type Settings = {
   showCuts: boolean;
   exportResolution: number;
   saveToAlbum: boolean;
-  /** The ChatGPT model the AI panel edits with. */
+  /** The model the AI edits with now, Claude's or ChatGPT's. */
   aiModel: string | null;
+  /** The model and the effort picked last for each. */
+  aiChoices: Partial<Record<AiProvider, { model?: string; effort?: string }>>;
+  /** Whose AI the user agreed to send the transcript and the frames to. */
+  aiConsent: Partial<Record<AiProvider, boolean>>;
   /** Colours picked lately, the last one first, as `#rrggbb`. */
   recentColors: string[];
   /** Places and edges of clips the user saved to use again. */
   layouts: SavedLayout[];
+  /** The skin tone of the emoji that have one, as `SkinTone` counts them. */
+  skinTone: SkinTone;
   /** How Home sorts the projects. */
   projectSort: 'recent' | 'name';
   /** The version of Nuzky that ran last. */
@@ -43,8 +52,11 @@ const DEFAULTS: Settings = {
   exportResolution: 1080,
   saveToAlbum: true,
   aiModel: null,
+  aiChoices: {},
+  aiConsent: {},
   recentColors: [],
   layouts: [],
+  skinTone: 0,
   projectSort: 'recent',
   ran: null,
   newSince: null,
@@ -62,7 +74,7 @@ function phoneLanguage() {
 function read(): Settings {
   try {
     const kept = JSON.parse(file().textSync());
-    return { ...DEFAULTS, ...kept, layouts: readLayouts(kept.layouts) };
+    return { ...DEFAULTS, ...kept, layouts: readLayouts(kept.layouts), skinTone: skinTone(kept.skinTone) };
   } catch {
     return { ...DEFAULTS, speechLanguage: phoneLanguage() };
   }

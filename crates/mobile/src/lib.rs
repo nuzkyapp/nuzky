@@ -13,15 +13,19 @@ use serde_json::{Value, json};
 mod account;
 mod ai;
 mod args;
+mod assistant;
+mod colour;
 mod home;
 mod jobs;
 mod look;
 mod media;
 mod open;
+mod picture;
 mod platform;
 mod prepare;
 mod reels;
 mod sound;
+mod text;
 mod timeline;
 mod trash;
 mod vision;
@@ -35,8 +39,19 @@ static LISTENER: Mutex<Option<Listener>> = Mutex::new(None);
 static APP: Mutex<Option<App>> = Mutex::new(None);
 
 /// The parts of the app that answer calls of their own.
-const AREAS: &[Area] =
-    &[look::AREA, platform::AREA, home::AREA, sound::AREA, words::AREA, timeline::AREA, account::AREA];
+const AREAS: &[Area] = &[
+    look::AREA,
+    platform::AREA,
+    home::AREA,
+    sound::AREA,
+    words::AREA,
+    timeline::AREA,
+    picture::AREA,
+    colour::AREA,
+    text::AREA,
+    assistant::AREA,
+    account::AREA,
+];
 
 pub(crate) struct App {
     cache: PathBuf,
@@ -238,20 +253,18 @@ fn call(method: &str, args: &Value) -> Result<Value> {
                     Ok(done)
                 }
                 "tool" => open.tool(&text("name")?, args["args"].clone()),
-                "aiSend" => ai::send(
-                    &open.host,
-                    &open.path,
-                    &cache,
-                    ai::Send {
+                "aiSend" => {
+                    assistant::keep_speech(&given)?;
+                    let send = ai::Send {
                         turn: text("turn")?,
+                        chat: text("chat")?,
                         text: text("text")?,
                         model: text("model")?,
                         effort: args["effort"].as_str().map(str::to_owned),
-                        playhead_us: args["playheadUs"].as_i64(),
-                        selection: given.read("selection").unwrap_or_default(),
-                        style: given.flag("style"),
-                    },
-                ),
+                        context: given.read("context")?,
+                    };
+                    ai::send(&open.host, &open.path, &cache, send)
+                }
                 "aiStop" => ai::stop(&open.host, args["turn"].as_str()),
                 "peek" => open.preview(nuzky_preview::Msg::Project(std::sync::Arc::new(peeked(open, args)?))),
                 "peaks" => media::peaks(&open.project()?, &text("assetId")?, &cache),
@@ -283,7 +296,12 @@ fn call(method: &str, args: &Value) -> Result<Value> {
                     work::export_cover(open.project()?, given.read("format")?, PathBuf::from(text("path")?), cache)
                 }
                 "exportExtras" => work::export_extras(&open.host),
-                "exportRecap" => work::export_recap(open.host.clone(), cache, PathBuf::from(text("path")?)),
+                "exportRecap" => work::export_recap(
+                    open.host.clone(),
+                    cache,
+                    PathBuf::from(text("path")?),
+                    given.maybe_text("runId"),
+                ),
                 "makeReels" => {
                     open.check_epoch(given.epoch())?;
                     reels::make(&open.host, &app.library, given.read("ids")?, given.read("finish")?)
@@ -342,6 +360,7 @@ fn setup(data: PathBuf, cache: PathBuf, phone: &str) -> Result<Value> {
         }
     });
     platform::hear_sound();
+    assistant::start();
     let mut app = APP.lock().unwrap();
     if app.is_none() {
         let library = std::sync::Arc::new(work::library(cache.clone()));
@@ -350,5 +369,5 @@ fn setup(data: PathBuf, cache: PathBuf, phone: &str) -> Result<Value> {
         account::start();
     }
     home::started();
-    Ok(json!({ "dataDir": data, "version": env!("CARGO_PKG_VERSION") }))
+    Ok(json!({ "dataDir": data, "version": env!("CARGO_PKG_VERSION"), "limits": nuzky_engine::edit::LIMITS }))
 }

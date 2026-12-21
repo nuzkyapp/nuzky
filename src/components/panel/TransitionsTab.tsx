@@ -8,6 +8,7 @@ import { US, formatTime } from "../../lib/time";
 import type { TransitionKind } from "../../lib/types";
 import { Button, PictureGrid, PresetTile, Slider } from "../ui";
 import type { TileSource } from "../../lib/tiles";
+import { transitionScene } from "../../lib/tileScenes";
 import { useKeyLabels } from "../../lib/keys";
 
 export const TRANSITION_ICONS: Record<TransitionKind, LucideIcon> = {
@@ -33,9 +34,6 @@ export const TRANSITION_ICONS: Record<TransitionKind, LucideIcon> = {
   whipRight: FastForward,
   glitch: Zap,
 };
-
-/** A transition tile plays its transition with this much of each clip around it, so the change reads as one. */
-const AROUND_US = 400_000;
 
 /** Longest transition the cut allows: 2 s, and no longer than the shorter neighbouring clip. */
 function useMaxTransitionUs(clipId: string) {
@@ -86,16 +84,9 @@ function TransitionEditor({ cut }: { cut: Cut }) {
     };
   }, []);
   const revision = useEditor((s) => s.snap?.revision);
-  // The cut with the transition, drawn half way through it, where the engine centres it on the cut, and playing it.
   const picture = (kind: TransitionKind): TileSource => ({
     key: `transition ${epoch} ${revision} ${cut.clipId} ${kind} ${durationUs}`,
-    scene: () => ({
-      type: "edits",
-      cmds: [{ type: "setTransition", clipId: cut.clipId, transition: { kind, durationUs } }],
-      atUs: cut.atUs,
-      fromUs: cut.atUs - durationUs / 2 - AROUND_US,
-      untilUs: cut.atUs + durationUs / 2 + AROUND_US,
-    }),
+    scene: () => transitionScene(cut.clipId, cut.atUs, kind, durationUs),
   });
 
   const apply = (kind: TransitionKind | null) => {

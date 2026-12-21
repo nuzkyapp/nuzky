@@ -4,7 +4,7 @@ import { call, message, useEngine } from './engine';
 import type { Job } from './types';
 
 /** Lasting work that belongs to the phone or has its own copy of the project, and goes on when another one opens. */
-const OF_THE_APP = new Set(['models', 'vision-models', 'export', 'exportReels']);
+const OF_THE_APP = new Set(['models', 'speech-model', 'vision-models', 'scene-model', 'export', 'exportReels']);
 
 /** The work on the open project that ends with it, the newest one: captions, a transcript, Reframe or the AI. */
 export const projectWork = (s: { jobs: Record<string, Job> }): Job | null =>
@@ -51,7 +51,7 @@ export const stoppedOutside = (job: Job) => `${job.label?.startsWith('AI ') ? 'T
 const LEFT: Record<string, string> = {
   audio: 'The clip plays without it.',
   proxy: 'The preview plays the original file, which can stutter.',
-  matte: 'The clip shows as recorded; turn Cut out off to export it.',
+  matte: 'The clip shows as recorded; choose None in Background to export it.',
   eyes: 'The clip shows as recorded; turn Eye contact off to export it.',
 };
 

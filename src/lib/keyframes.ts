@@ -39,6 +39,22 @@ export function curveIndex(clip: Clip, offsetUs: number, tol: number) {
   return i >= 0 && i < clip.keyframes.length - 1 ? i : -1;
 }
 
+export const EASES: { id: Ease; label: string }[] = [
+  { id: "linear", label: "Linear" },
+  { id: "easeIn", label: "Ease in" },
+  { id: "easeOut", label: "Ease out" },
+  { id: "smooth", label: "Smooth" },
+];
+
+/** The keyframes with the curve from the one at `tUs` to the next set to `ease`; null when that one is gone or the last. */
+export function withEase(clip: Clip, tUs: number, ease: Ease): Keyframe[] | null {
+  const i = clip.keyframes.findIndex((k) => k.tUs === tUs);
+  return i < 0 || i >= clip.keyframes.length - 1 ? null : clip.keyframes.map((k, j) => (j === i ? { ...k, ease } : k));
+}
+
+/** Why the curve cannot be chosen where the playhead is: `last` when it is on the last keyframe. */
+export const noCurve = (last: boolean) => (last ? "No keyframe after this one to curve to" : "Move the playhead to a keyframe or between two");
+
 const MASK_VALUES = ["x", "y", "width", "height", "rotation", "feather"] as const;
 
 /** The mask between two keyframes, as the engine's `keyframed`: the shape and its inversion hold until the next one. */
