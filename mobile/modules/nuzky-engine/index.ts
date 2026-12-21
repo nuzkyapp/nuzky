@@ -28,7 +28,7 @@ export const share = (uri: string, type: string, apps: string[] = []) => native.
 export const copyText = (text: string) => native.copyText(text);
 
 /** Asks the user for the microphone the first time and readies the phone's sound for recording, or `on` false for playing
- * only. Names the microphone where the system does. */
+ * only. Names the microphone where the system does; fails when iOS does not ready the sound in 5 s. */
 export const microphone = (on: boolean) => native.microphone(on);
 /** Copies a video or photo of the library, or on Android any content URI, into `folder` and answers its path; `import`
  * events carry `token` and how far it is. */

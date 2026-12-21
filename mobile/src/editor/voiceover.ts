@@ -57,6 +57,7 @@ const COUNT_FROM = 3;
 const START_MS = 1500;
 /** How far before the end the last frame told may be when playback stops there. */
 const LAST_US = 200_000;
+const NO_ANSWER = 'The microphone did not answer. Close other apps that use it, then try again.';
 const TAKEN = 'The microphone stopped, as when a call or another app takes it.';
 
 let timer: ReturnType<typeof setTimeout> | undefined;
@@ -89,12 +90,13 @@ async function open() {
   const still = () => get().phase === 'opening';
   await inTurn(async () => {
     if (!still()) return;
-    const allowed = await microphone(true).catch(() => null);
+    const allowed = await microphone(true).catch(() => 'silent' as const);
     const { unsaved } = await call<VoiceoverState>('voiceoverState');
-    if (allowed && !allowed.granted) {
-      if (still()) set({ phase: 'ready', unsaved, denied: true, error: 'Allow Nuzky to use the microphone in Settings.' });
-      return;
-    }
+    if (!still()) return;
+    // iOS ends an app whose microphone does not start in 10 s, so the engine does not try one that did not answer.
+    if (allowed === 'silent') return set({ phase: 'ready', unsaved, error: NO_ANSWER });
+    if (allowed && !allowed.granted)
+      return set({ phase: 'ready', unsaved, denied: true, error: 'Allow Nuzky to use the microphone in Settings.' });
     try {
       await call('voiceoverOpen');
       if (still()) set({ phase: 'ready', microphone: allowed?.name ?? '', unsaved });

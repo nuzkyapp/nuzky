@@ -37,13 +37,14 @@ public class NuzkyEngineModule: Module {
 
     AsyncFunction("microphone") { (on: Bool, promise: Promise) in
       let ready = { (granted: Bool) in
-        do {
-          try Sound.shared.record(on && granted)
-          var answer: [String: Any] = ["granted": granted]
-          answer["name"] = AVAudioSession.sharedInstance().currentRoute.inputs.first?.portName
-          promise.resolve(answer)
-        } catch {
-          promise.reject(error)
+        Sound.shared.record(on && granted) { answer in
+          switch answer {
+          case .success(let name):
+            var said: [String: Any] = ["granted": granted]
+            said["name"] = name
+            promise.resolve(said)
+          case .failure(let error): promise.reject(error)
+          }
         }
       }
       if on { AVAudioApplication.requestRecordPermission(completionHandler: ready) } else { ready(true) }
@@ -134,6 +135,12 @@ final class Sound {
   private let queue = DispatchQueue(label: "com.tomasmach.nuzky.sound")
   private var on = false
   private var recording = false
+  /// How long the system may take to ready the phone's sound for the microphone.
+  private let patience = 5.0
+
+  private struct NoAnswer: LocalizedError {
+    let errorDescription: String? = "The microphone did not answer"
+  }
 
   func watch() {
     let center = NotificationCenter.default
@@ -167,19 +174,35 @@ final class Sound {
   }
 
   /// While the microphone is open, playback stays on the speaker instead of the earpiece, and wireless earphones keep
-  /// their full sound while the phone's own microphone listens. Afterwards the sound is the engine's again.
-  func record(_ recording: Bool) throws {
-    try queue.sync {
+  /// their full sound while the phone's own microphone listens. Afterwards the sound is the engine's again. `done`
+  /// hears the microphone's name, or why it cannot be used, also when the system does not answer in `patience`.
+  func record(_ recording: Bool, done: @escaping (Result<String?, Error>) -> Void) {
+    let lock = NSLock()
+    var waiting = true
+    let answer = { (result: Result<String?, Error>) in
+      lock.lock()
+      let first = waiting
+      waiting = false
+      lock.unlock()
+      if first { done(result) }
+    }
+    queue.async {
       self.recording = recording
       let session = AVAudioSession.sharedInstance()
-      if recording {
-        try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetoothA2DP])
-        try session.setActive(true)
-      } else {
-        try session.setCategory(.playback, mode: .moviePlayback)
-        if !on { try? session.setActive(false, options: .notifyOthersOnDeactivation) }
+      do {
+        if recording {
+          try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetoothA2DP])
+          try session.setActive(true)
+        } else {
+          try session.setCategory(.playback, mode: .moviePlayback)
+          if !self.on { try? session.setActive(false, options: .notifyOthersOnDeactivation) }
+        }
+        answer(.success(session.currentRoute.inputs.first?.portName))
+      } catch {
+        answer(.failure(error))
       }
     }
+    DispatchQueue.global().asyncAfter(deadline: .now() + patience) { answer(.failure(NoAnswer())) }
   }
 
   private func take() {
