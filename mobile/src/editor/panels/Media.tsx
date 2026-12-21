@@ -46,13 +46,17 @@ async function bringIn(pick: (running: Import, onProgress: (progress: Progress) 
 /** Videos and pictures chosen in Photos, probed and kept in Nuzky's folder. */
 export const pickPhotos = () => bringIn((running, onProgress) => running.pickPhotos(onProgress));
 
+/** One picture chosen in Photos, probed and kept in Nuzky's folder; null when none was. */
+export const pickPicture = () =>
+  bringIn((running, onProgress) => running.pickPicture(onProgress)).then((assets) => assets.find((a) => a.kind === 'image') ?? null);
+
 /** Files of `types` chosen in Files, probed and kept in Nuzky's folder. */
 export const pickFiles = (types?: string[]) => bringIn((running, onProgress) => running.pickFiles(onProgress, types));
 
 const lengthOf = (asset: Asset) => (asset.kind === 'image' ? IMAGE_US : asset.durationUs);
 
 /** The asset entries a batch needs for media the project does not have yet. */
-function newAssets(project: Project, assets: Asset[]) {
+export function newAssets(project: Project, assets: Asset[]) {
   const fresh = assets.filter((a) => !project.assets.some((p) => p.id === a.id));
   return fresh.length > 0 ? [{ type: 'addAssets', assets: fresh }] : [];
 }

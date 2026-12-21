@@ -1,8 +1,9 @@
 import { create } from "zustand";
 import { api, errorText, plainError } from "./api";
 import { useFollow } from "./follow";
+import { picturedClips, reframedText } from "./framing";
 import { aiLocked, currentEpoch, useEditor, whenIdle } from "./store";
-import type { JobEvent, Layout, Project, Snapshot } from "./types";
+import type { JobEvent, Layout, Snapshot } from "./types";
 
 interface ReframeState {
   job: string | null;
@@ -16,15 +17,6 @@ export const useReframe = create<ReframeState>(() => ({ job: null, done: null })
 useEditor.subscribe((s, prev) => {
   if (prev.snap && s.snap?.sessionEpoch !== prev.snap.sessionEpoch) useReframe.setState({ job: null });
 });
-
-/** The video and image clips among `ids` that a layout places: layer copies keep the framing they were given. */
-export function picturedClips(project: Project, ids: string[]): string[] {
-  return project.tracks
-    .filter((t) => t.kind === "video")
-    .flatMap((t) => t.clips)
-    .filter((c) => c.content.type === "media" && !c.layer && ids.includes(c.id))
-    .map((c) => c.id);
-}
 
 /**
  * Changes the canvas to `width`×`height` and places the selected video and image clips, or every one when none is
@@ -78,8 +70,7 @@ export function onReframeJob(job: JobEvent) {
       toast({ kind: "info", text: "Nothing to change: the clips already follow the face." });
       return;
     }
-    const clips = out.followed + out.centred;
-    const text = `Reframed ${clips} clip${clips === 1 ? "" : "s"}` + (out.centred > 0 ? `, ${out.centred} had no face` : "");
+    const text = reframedText(out);
     // The project-changed event of the edit came before the job's end; a later edit already moved past it.
     if (snap && snap.revision === out.revision && snap.sessionEpoch === out.sessionEpoch) useReframe.setState({ done: { snap, text, follow: true } });
   }

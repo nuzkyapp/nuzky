@@ -284,7 +284,7 @@ pub fn export(host: &Host, cache: PathBuf, out: PathBuf, settings: Settings) -> 
         let exported = export.run(&cache, cancel, &mut |p, phase| report(p, phase.unwrap_or_default()), || {})?;
         Ok(json!({
             "path": out, "bytes": std::fs::metadata(&out)?.len(), "codec": codec(&exported.options),
-            "note": exported.note,
+            "without": exported.without,
         }))
     })
 }

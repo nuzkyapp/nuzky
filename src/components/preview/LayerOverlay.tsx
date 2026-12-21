@@ -2,24 +2,15 @@ import { useEffect, useRef, useState } from "react";
 import { api } from "../../lib/api";
 import { followPointer } from "../../lib/drag";
 import { NO_CROP } from "../../lib/presets";
-import { LIMITS } from "../../lib/limits";
-import { alongQuad, maskHalf, onLayer, shapeHit, type Pt, type ShapeHit } from "../../lib/hit";
+import { onLayer, shapeHit, type Pt, type ShapeHit } from "../../lib/hit";
+import { EDGE_CORNERS, centreOf, cropDrag, guidesOf, rotateAbout, snapBy, stretchDrag, type Edge, type Guides, type ShapeSize } from "../../lib/layerBox";
+import { maskOutline } from "../../lib/mask";
 import { isLine } from "../../lib/shapes";
 import { editClip, findClip, isCaptionTrack, placeCaptions, setClipTransform, transformAtPlayhead, transformEdit, useAiLocked, useEditor } from "../../lib/store";
-import type { Crop, LayerBounds, Mask, Project, Transform } from "../../lib/types";
-import { withEdge } from "../inspector/ShapeSection";
+import type { LayerBounds, Project, Transform } from "../../lib/types";
 import { useStyleUi } from "../inspector/TextSection";
 
-type Edge = keyof Crop;
 type Mode = "move" | "scale" | "rotate" | Edge;
-
-/** Each crop handle sits in the middle of its edge of the box (top-left, top-right, bottom-right, bottom-left). */
-const EDGE_CORNERS: { edge: Edge; from: number; to: number }[] = [
-  { edge: "top", from: 0, to: 1 },
-  { edge: "right", from: 1, to: 2 },
-  { edge: "bottom", from: 2, to: 3 },
-  { edge: "left", from: 3, to: 0 },
-];
 
 const HANDLE = 10;
 const CROP_BAR = 18;
@@ -28,93 +19,12 @@ const SNAP_SCREEN_PX = 6;
 /** A line or an arrow thinner than this on screen still catches a click this wide. */
 const MIN_HIT = 20;
 
-const centreOf = (q: Pt[]): Pt => [(q[0][0] + q[2][0]) / 2, (q[0][1] + q[2][1]) / 2];
 const angleOf = (c: Pt, p: Pt) => (Math.atan2(p[1] - c[1], p[0] - c[0]) * 180) / Math.PI;
-
-/** The part of a quad between the crop's edges. */
-function cropQuad(q: Pt[], c: Crop): Pt[] {
-  const at = (u: number, v: number): Pt => [q[0][0] + u * (q[1][0] - q[0][0]) + v * (q[3][0] - q[0][0]), q[0][1] + u * (q[1][1] - q[0][1]) + v * (q[3][1] - q[0][1])];
-  return [at(c.left, c.top), at(1 - c.right, c.top), at(1 - c.right, 1 - c.bottom), at(c.left, 1 - c.bottom)];
-}
 
 /** The corner radius of a video or image, as a share of half its shorter visible side. */
 function shapeRadius(project: Project, clipId: string) {
   const content = findClip(project, clipId)?.clip.content;
   return content?.type === "media" ? (content.shape?.radius ?? 0) : 0;
-}
-
-/** Where a point given in the mask's own axes, in canvas pixels from its centre, lies over a layer whose whole picture is `frame`. */
-function maskPoint(frame: Pt[], m: Mask, [sx, sy]: Pt): Pt {
-  const [w, h] = [Math.hypot(frame[1][0] - frame[0][0], frame[1][1] - frame[0][1]), Math.hypot(frame[3][0] - frame[0][0], frame[3][1] - frame[0][1])];
-  const r = (m.rotation * Math.PI) / 180;
-  const [u, v] = [0.5 + m.x + (sx * Math.cos(r) - sy * Math.sin(r)) / Math.max(w, 1e-6), 0.5 + m.y + (sx * Math.sin(r) + sy * Math.cos(r)) / Math.max(h, 1e-6)];
-  return [frame[0][0] + u * (frame[1][0] - frame[0][0]) + v * (frame[3][0] - frame[0][0]), frame[0][1] + u * (frame[1][1] - frame[0][1]) + v * (frame[3][1] - frame[0][1])];
-}
-
-/** The mask's edge over `frame`: a closed outline, or for a linear mask a line reaching past the layer. */
-function maskOutline(frame: Pt[], m: Mask): Pt[] {
-  const [hw, hh] = maskHalf(frame, m);
-  if (m.kind === "linear") {
-    const reach = Math.hypot(frame[2][0] - frame[0][0], frame[2][1] - frame[0][1]) * 2;
-    return [maskPoint(frame, m, [-reach, 0]), maskPoint(frame, m, [reach, 0])];
-  }
-  if (m.kind === "rectangle") return [[-hw, -hh], [hw, -hh], [hw, hh], [-hw, hh]].map((p) => maskPoint(frame, m, p as Pt));
-  return Array.from({ length: 64 }, (_, i) => maskPoint(frame, m, [hw * Math.cos((i * Math.PI) / 32), hh * Math.sin((i * Math.PI) / 32)]));
-}
-
-function rotateAbout(p: Pt, c: Pt, deg: number): Pt {
-  const r = (deg * Math.PI) / 180;
-  const [dx, dy] = [p[0] - c[0], p[1] - c[1]];
-  return [c[0] + dx * Math.cos(r) - dy * Math.sin(r), c[1] + dx * Math.sin(r) + dy * Math.cos(r)];
-}
-
-/** A point of the box along one axis and how far it moves per unit of the gesture. */
-type Feature = { at: number; rate: number };
-
-/** The box's outermost points along axis `a`, plus its centre when moving, given how far each corner moves per unit of the gesture. */
-function features(q: Pt[], vel: Pt[], a: 0 | 1, centre: boolean): Feature[] {
-  const lo = q.reduce((m, p, i) => (p[a] < q[m][a] ? i : m), 0);
-  const hi = q.reduce((m, p, i) => (p[a] > q[m][a] ? i : m), 0);
-  const ends = [
-    { at: q[lo][a], rate: vel[lo][a] },
-    { at: q[hi][a], rate: vel[hi][a] },
-  ];
-  return centre ? [...ends, { at: centreOf(q)[a], rate: (vel[0][a] + vel[2][a]) / 2 }] : ends;
-}
-
-/** The edges and middle of the frame along each axis. */
-const frameLines = (size: Pt, a: 0 | 1) => [0, size[a] / 2, size[a]];
-
-/**
- * How far to take the gesture so a box point lands on a frame line, moving no corner more than `tol`; 0 when none is that close.
- * The limit is on the corners, not the point: an edge near the pivot of a scale would need a large change to reach a line.
- */
-function snapBy(q: Pt[], vel: Pt[], size: Pt, tol: number, centre: boolean) {
-  const reach = Math.max(...vel.map(([x, y]) => Math.hypot(x, y)));
-  let by = 0;
-  let best = tol;
-  for (const a of [0, 1] as const)
-    for (const f of features(q, vel, a, centre))
-      for (const line of frameLines(size, a)) {
-        const step = Math.abs(f.rate) > 1e-9 ? (line - f.at) / f.rate : Infinity;
-        if (Math.abs(step) * reach < best) {
-          best = Math.abs(step) * reach;
-          by = step;
-        }
-      }
-  return by;
-}
-
-/** The frame lines a point moved by the gesture sits on, where a guide shows. */
-function guidesOf(q: Pt[], vel: Pt[], size: Pt, centre: boolean): Guides {
-  const on = (a: 0 | 1) => frameLines(size, a).filter((line) => features(q, vel, a, centre).some((f) => f.rate !== 0 && Math.abs(f.at - line) < 0.01));
-  return { x: on(0), y: on(1) };
-}
-
-/** Frame lines in canvas pixels: `x` vertical, `y` horizontal. */
-interface Guides {
-  x: number[];
-  y: number[];
 }
 
 interface Gesture {
@@ -128,12 +38,6 @@ interface Gesture {
   frame: Pt[];
   start: Pt;
   key: string;
-}
-
-/** A shape's width and height in canvas pixels before its scale. */
-interface ShapeSize {
-  width: number;
-  height: number;
 }
 
 /**
@@ -309,54 +213,13 @@ export function LayerBox({ width, height, bleed, source }: { width: number; heig
       if (shift) rot = Math.round(rot / 15) * 15;
       t.rotation = Math.round(rot * 10) / 10;
       corners = g.corners.map((q) => rotateAbout(q, pivot, t.rotation - g.base.rotation));
-    } else if (g.shape) {
-      // The dragged visible edge follows the pointer along the shape's own axis and the visible edge across from it
-      // stays put. The whole shape grows by `f`, its crop keeping its shares, so it moves by `shift` of its old size.
-      const edge = g.mode as Edge;
-      const across = edge === "left" || edge === "right";
-      const [[u, v], [u0, v0]] = [alongQuad(g.frame, p), alongQuad(g.frame, g.start)];
-      const sign = edge === "right" || edge === "bottom" ? 1 : -1;
-      const axis: Pt = across ? [g.frame[1][0] - g.frame[0][0], g.frame[1][1] - g.frame[0][1]] : [g.frame[3][0] - g.frame[0][0], g.frame[3][1] - g.frame[0][1]];
-      const crop = g.base.crop ?? NO_CROP;
-      const [near, far] = across ? [crop.left, crop.right] : [crop.top, crop.bottom];
-      const shown = Math.max(1e-6, 1 - near - far);
-      const anchor = sign > 0 ? near : far;
-      const shift = (f: number) => sign * (f - 1) * (0.5 - anchor);
-      // Corners on the axis's start side and on its end side move by the shift less and plus half the growth.
-      const end = across ? [1, 2] : [2, 3];
-      const stretched = (f: number) => g.frame.map(([x, y], i): Pt => {
-        const by = shift(f) + ((end.includes(i) ? 1 : -1) * (f - 1)) / 2;
-        return [x + by * axis[0], y + by * axis[1]];
-      });
-      const { from, to } = EDGE_CORNERS.find((e) => e.edge === edge)!;
-      vel = g.corners.map((_, i): Pt => (i === from || i === to ? [sign * shown * axis[0], sign * shown * axis[1]] : [0, 0]));
-      let f = 1 + (sign * (across ? u - u0 : v - v0)) / shown;
-      f += snapBy(cropQuad(stretched(f), crop), vel, size, tol, false);
-      // From one canvas pixel, whatever the scale, to the longest side the engine keeps, in whole pixels.
-      const base = across ? g.shape.width : g.shape.height;
-      const most = LIMITS.maxShapeSide * Math.min(canvas.width, canvas.height);
-      const length = Math.max(1, Math.min(most, Math.round(base * f)));
-      f = length / base;
-      t.x = g.base.x + (shift(f) * axis[0]) / canvas.width;
-      t.y = g.base.y + (shift(f) * axis[1]) / canvas.height;
-      corners = cropQuad(stretched(f), crop);
-      return { patch: { x: t.x, y: t.y }, size: across ? { width: length } : { height: length }, corners, guides: guidesOf(corners, vel, size, false) };
     } else {
-      // The dragged edge moves as far as the pointer, which may have grabbed a bar pinned to the edge of
-      // the preview area; the picture itself stays put.
-      const [[u, v], [u0, v0]] = [alongQuad(g.frame, p), alongQuad(g.frame, g.start)];
-      const crop = g.base.crop ?? NO_CROP;
-      const at = { left: crop.left + u - u0, right: crop.right - u + u0, top: crop.top + v - v0, bottom: crop.bottom - v + v0 }[g.mode];
-      const { from, to } = EDGE_CORNERS.find((e) => e.edge === g.mode)!;
-      const [a, b] = g.mode === "left" || g.mode === "right" ? [g.frame[0], g.frame[1]] : [g.frame[0], g.frame[3]];
-      const sign = g.mode === "left" || g.mode === "top" ? 1 : -1;
-      vel = g.corners.map((_, i): Pt => (i === from || i === to ? [sign * (b[0] - a[0]), sign * (b[1] - a[1])] : [0, 0]));
-      const by = snapBy(cropQuad(g.frame, { ...crop, [g.mode]: at }), vel, size, tol, false);
-      // A snapped edge keeps its exact place; otherwise the crop stays a tidy number.
-      t.crop = withEdge(crop, g.mode, by ? at + by : Math.round(at * 1000) / 1000);
-      corners = cropQuad(g.frame, t.crop);
+      const drag = { edge: g.mode, corners: g.corners, frame: g.frame, base: g.base, from: g.start };
+      if (g.shape) return stretchDrag(drag, g.shape, p, size, tol);
+      const { crop, corners, guides } = cropDrag(drag, p, size, tol);
+      return { patch: { crop }, corners, guides };
     }
-    const patch = g.mode === "move" ? { x: t.x, y: t.y } : g.mode === "scale" ? { scale: t.scale } : g.mode === "rotate" ? { rotation: t.rotation } : { crop: t.crop };
+    const patch = g.mode === "move" ? { x: t.x, y: t.y } : g.mode === "scale" ? { scale: t.scale } : { rotation: t.rotation };
     return { patch, corners, guides: guidesOf(corners, vel, size, g.mode === "move") };
   };
 

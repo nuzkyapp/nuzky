@@ -18,10 +18,7 @@ export async function saveToFolder(
     if (/cancel/i.test(message(e))) return false;
     throw e;
   }
-  const dot = file.lastIndexOf('.');
-  const taken = new Set(folder.list().map((f) => f.name));
-  let name = file;
-  for (let n = 2; taken.has(name); n++) name = `${file.slice(0, dot)} ${n}${file.slice(dot)}`;
+  const name = freeName(folder, file);
   const target = folder.createFile(name, type);
   try {
     await write(target, folder, name);
@@ -30,6 +27,15 @@ export async function saveToFolder(
     throw e;
   }
   return true;
+}
+
+/** `file`, numbered when the folder has one of that name. */
+export function freeName(folder: Directory, file: string) {
+  const dot = file.lastIndexOf('.');
+  const taken = new Set(folder.list().map((f) => f.name));
+  let name = file;
+  for (let n = 2; taken.has(name); n++) name = `${file.slice(0, dot)} ${n}${file.slice(dot)}`;
+  return name;
 }
 
 /** A name a file can have, from a project's. */

@@ -1,14 +1,13 @@
 import { useRef } from "react";
 import { Loader2 } from "lucide-react";
 import { api } from "../../lib/api";
-import { current, moveAll, show, useFaces } from "../../lib/faces";
+import { CHECK_STALE, COVERED_KIND, NO_FREE_PLACE, describes } from "../../lib/covered";
+import { moveAll, show, useFaces } from "../../lib/faces";
 import { useFollow } from "../../lib/follow";
 import { useReframe } from "../../lib/reframe";
 import { AI_EDITING, undoAction, useAiLocked, useEditor } from "../../lib/store";
 import { formatTime } from "../../lib/time";
 import { Button } from "../ui";
-
-const KIND = { caption: "Caption", text: "Text", sticker: "Sticker", graphic: "Graphic" };
 
 /**
  * The face check in the cover's status chip, bottom middle of the preview area: its progress with Stop, then each
@@ -92,8 +91,8 @@ export function FacesStatus() {
   const item = found.covered[found.at];
   const count = found.covered.length;
   // The time and kind first: in a narrow preview the label is what gets cut.
-  const text = `${formatTime(item.time_us)} · ${KIND[item.kind]} over a face · “${item.label}”`;
-  const stale = !current(found, snap);
+  const text = `${formatTime(item.time_us)} · ${COVERED_KIND[item.kind]} over a face · “${item.label}”`;
+  const stale = !describes(found, snap);
   const movable = found.covered.some((c) => c.suggestion);
   return (
     <div ref={ref} className={chip} role="status">
@@ -114,7 +113,7 @@ export function FacesStatus() {
         pill
         className={small}
         disabled={locked || stale || !movable}
-        disabledReason={locked ? AI_EDITING : stale ? "The project changed since the check. Find text over faces again to move them." : "No free place nearby keeps clear of the face"}
+        disabledReason={locked ? AI_EDITING : stale ? CHECK_STALE : NO_FREE_PLACE}
         onClick={() => {
           leave();
           void moveAll();

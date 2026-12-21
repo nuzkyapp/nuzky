@@ -1,7 +1,9 @@
 import {
+  Captions,
   ChevronLeft,
   ClipboardCopy,
   Copy,
+  Eye,
   Gauge,
   Layers2,
   LayoutTemplate,
@@ -45,21 +47,25 @@ import {
   rotateClips,
   splitClips,
 } from '../clipActions';
+import { captionClips, hasSpeech } from '../captions';
 import { itemsOf, openPanel, select, useEditor, useLock, type Item } from '../state';
 import { framed } from './Format';
 import { SeveralLayout, canSplit } from './Layouts';
-import { SeveralBackground, SeveralLook, SeveralSound, SeveralSpeed, SeveralStyle, SeveralTransform, sharedFacts } from './Several';
+import { BackgroundPanel, EyeContactPanel } from './Background';
+import { SeveralLook, SeveralSound, SeveralStyle, SeveralTransform, sharedFacts } from './Several';
+import { SpeedOf } from './Speed';
 
 type Panel = ComponentType<{ project: Project; items: Item[] }>;
 
 /** What opens above the toolbar for the picked clips. */
 const PANELS: Record<string, Panel> = {
-  pickSpeed: SeveralSpeed,
+  pickSpeed: SpeedOf,
   pickSound: SeveralSound,
   pickLayout: SeveralLayout,
   pickTransform: SeveralTransform,
   pickLook: SeveralLook,
-  pickBackground: SeveralBackground,
+  pickBackground: BackgroundPanel,
+  pickEyes: EyeContactPanel,
   pickStyle: SeveralStyle,
 };
 
@@ -100,6 +106,7 @@ export function PickToolbar({ project, active }: { project: Project; active: str
     if (picked && picked.length !== count) useEditor.setState({ picked: ids });
   });
   const facts = sharedFacts(project, items);
+  const spoken = items.filter(({ clip }) => hasSpeech(project, clip)).map(({ clip }) => clip.id);
   const layers = ids.filter((id) => onVideoTrack(project, id)).length;
   const outside = splittable === 0 ? 'Move the playhead inside one of the clips, a frame or more from its edges.' : null;
   const length = items.reduce((sum, { clip }) => sum + clip.durationUs, 0);
@@ -109,10 +116,12 @@ export function PickToolbar({ project, active }: { project: Project; active: str
     facts.text && { id: 'pickStyle', label: 'Style', Icon: Type },
     (canSplit(project, items) || framed(project, items).length > 0) && { id: 'pickLayout', label: 'Layout', Icon: LayoutTemplate },
     { id: 'split', label: 'Split', Icon: Scissors, why: outside, run: () => splitClips(ids) },
+    spoken.length > 0 && { id: 'captionClips', label: 'Captions', Icon: Captions, run: () => captionClips(spoken) },
     { id: 'ask', label: 'Ask AI', Icon: WandSparkles, always: true, run: askAi },
     facts.transform && { id: 'pickTransform', label: 'Transform', Icon: Move },
-    facts.adjust && { id: 'pickLook', label: 'Look', Icon: SlidersHorizontal },
-    facts.adjust && { id: 'pickBackground', label: 'Cut out', Icon: ScanFace },
+    facts.adjust && { id: 'pickLook', label: 'Adjust', Icon: SlidersHorizontal },
+    facts.adjust && { id: 'pickBackground', label: 'Background', Icon: ScanFace },
+    facts.video && { id: 'pickEyes', label: 'Eye contact', Icon: Eye },
     detachable(project, ids).length > 0 && { id: 'detach', label: 'Detach', Icon: Unlink, run: () => detachSounds(ids) },
     ids.some((id) => canRotate(project, id)) && { id: 'rotate', label: 'Rotate', Icon: RotateCwSquare, run: () => rotateClips(ids) },
     { id: 'deleteLeft', label: 'Delete left', Icon: PanelLeftClose, why: outside, run: () => deleteSides(ids, 'left') },

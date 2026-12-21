@@ -1,10 +1,10 @@
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode } from "react";
 import { Gauge, RotateCcw, Trash2, ZoomIn } from "lucide-react";
-import { keyAsText, keyLine, markKeyWords, onKey, type CaptionWordRef } from "../../lib/keywords";
+import { keyAsText, keyLine, onKey, type CaptionWordRef } from "../../lib/keywords";
 import { followPointer } from "../../lib/drag";
 import { restoreCuts, useWordPick } from "../../lib/speech";
 import { MAX_WORD_CHARS, cutCount, cutLabel, distinctCuts, layout, sameShape, sentenceAt, speedText, takeIssues, takeRows, tokenAt, tokenCounts, type Block, type Run, type TakeRows, type Token } from "../../lib/transcript";
-import { aiLocked, useEditor } from "../../lib/store";
+import { aiLocked, markKeyWords, useEditor } from "../../lib/store";
 import { formatDuration, formatTime } from "../../lib/time";
 import type { TakeGroup } from "../../lib/types";
 import { Button, useLockReason } from "../ui";

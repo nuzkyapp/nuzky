@@ -5,7 +5,6 @@ import {
   ChevronLeft,
   ClipboardCopy,
   Copy,
-  Crop,
   Gauge,
   Layers,
   Layers2,
@@ -20,6 +19,7 @@ import {
   Scissors,
   SlidersHorizontal,
   Snowflake,
+  Sparkles,
   Trash2,
   Type,
   Volume2,
@@ -36,10 +36,11 @@ import { FIXED_TEXT, color, font, liquidGlass } from '../theme';
 import type { Clip, Project } from '../types';
 import { AiTool } from './panels/Ai';
 import { CAPTION_TOOLS, CaptionsTool } from './panels/Captions';
-import { CropPanel } from './panels/Crop';
-import { OVERLAY_ACTIONS, OVERLAY_TOOLS } from './panels/Overlay';
+import { OVERLAY_ACTIONS, PICTURE_TOOLS } from './panels/Overlay';
 import { FADE_TOOL, SOUND_ACTIONS, SOUND_TOOLS, hasSound } from './panels/Sound';
 import { EditTool, deleteSide, freezable, freezeFrame } from './panels/Edit';
+import { EffectsPanel, EffectsTool } from './panels/Effects';
+import { GRAPHIC_TOOLS } from './panels/Graphic';
 import { SpeedPanel } from './panels/Speed';
 import { TrackPanel } from './panels/Track';
 import { TranscriptTool } from './panels/Transcript';
@@ -47,13 +48,13 @@ import { TransitionTool } from './panels/Transition';
 import { VoiceoverTool } from './panels/Voiceover';
 import { VolumePanel } from './panels/Volume';
 import { FormatTool, FramePanel, framed } from './panels/Format';
-import { LookTool } from './panels/Look';
+import { LOOK_TOOL, LookPanel, LookTool, gradable } from './panels/Look';
 import { TextTool } from './panels/Text';
 import { TextEditPanel } from './panels/TextEdit';
 import { TRANSFORM_TOOLS } from './panels/Transform';
 import { ZoomTool } from './panels/Zoom';
 import { copyClips, duplicateAsLayer, duplicateClips, lookBlocker, pasteLook } from './clipActions';
-import { TEXT_EDIT, openPanel, select, useEditor, useEditorWidth, useLock, type ClipKind, type Item } from './state';
+import { GRAPHIC_EDIT, TEXT_EDIT, openPanel, select, useEditor, useEditorWidth, useLock, type ClipKind, type Item } from './state';
 import { VOICEOVER } from './voiceover';
 
 export type { Item } from './state';
@@ -97,6 +98,7 @@ export const DOCK_TOOLS: DockTool[] = [
   { id: VOICEOVER, label: 'Voiceover', Icon: Mic, Panel: VoiceoverTool },
   { id: 'text', label: 'Text', Icon: Type, Panel: TextTool },
   { id: 'captions', label: 'Captions', Icon: Captions, Panel: CaptionsTool },
+  { id: 'effects', label: 'Effects', Icon: Sparkles, Panel: EffectsTool },
   { id: 'overlay', label: 'Overlay', Icon: Layers, open: () => router.push({ pathname: '/add-media', params: { as: 'overlay' } }) },
   { id: 'adjust', label: 'Adjust', Icon: SlidersHorizontal, Panel: LookTool },
   { id: 'transcript', label: 'Transcript', Icon: Scissors, Panel: TranscriptTool, hidden: true, full: true },
@@ -125,7 +127,25 @@ export const ITEM_TOOLS: ItemTool[] = [
   { id: 'soundVolume', label: 'Volume', Icon: Volume2, kinds: ['audio'], Panel: VolumePanel },
   ...SOUND_TOOLS,
   ...CAPTION_TOOLS,
-  ...OVERLAY_TOOLS,
+  ...PICTURE_TOOLS,
+  ...GRAPHIC_TOOLS,
+  {
+    id: LOOK_TOOL,
+    label: 'Adjust',
+    Icon: SlidersHorizontal,
+    kinds: ['video', 'overlay'],
+    when: (item, project) => gradable(project, item),
+    Panel: LookPanel,
+  },
+  {
+    id: 'clipEffects',
+    label: 'Effects',
+    Icon: Sparkles,
+    kinds: ['video', 'overlay'],
+    when: (item, project) => gradable(project, item),
+    useOn: ({ clip }) => !!clip.effects?.length,
+    Panel: EffectsPanel,
+  },
   ...TRANSFORM_TOOLS,
   {
     id: 'split',
@@ -173,7 +193,6 @@ export const ITEM_TOOLS: ItemTool[] = [
     when: (item, project) => framed(project, [item]).length > 0,
     Panel: FramePanel,
   },
-  { id: 'crop', label: 'Crop', Icon: Crop, kinds: ['video'], Panel: CropPanel },
   {
     id: 'replace',
     label: 'Replace',
@@ -240,25 +259,35 @@ export const ITEM_TOOLS: ItemTool[] = [
  * side and copying. Delete stays at the toolbar's end. */
 const ORDER = [
   TEXT_EDIT,
+  GRAPHIC_EDIT,
   'captionText',
+  'captionStyle',
+  'shape',
   'soundVolume',
   'speed',
   'soundSpeed',
   'volume',
   'layout',
   'frame',
-  'look',
+  'transform',
   'split',
   'ask',
   'crop',
-  'overlayCrop',
   'replace',
+  LOOK_TOOL,
+  'clipEffects',
   'soundReplace',
+  'captionClip',
+  'background',
+  'animation',
+  'motion',
+  'keyframes',
+  'follow',
+  'corners',
+  'mask',
   'soundFade',
   'fade',
-  'animation',
-  'cutOut',
-  'keyframes',
+  'eyes',
   'beats',
   'voice',
   'detach',

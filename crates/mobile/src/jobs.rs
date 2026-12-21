@@ -36,6 +36,7 @@ fn refused(kind: &str) -> &'static str {
         "export" | "exportReels" => "An export is already running",
         "captions" | "transcribe" => "Speech recognition is already running",
         "vision-models" => "The models are already downloading",
+        "faces" => "Nuzky is already looking for faces",
         _ => "This is already running",
     }
 }
@@ -52,6 +53,8 @@ fn lasting(kind: &str) -> Option<(&'static str, bool)> {
         "captions" => ("Adding captions", true),
         "transcribe" => ("Transcribing", true),
         "reframe" => ("Following the face", false),
+        "faces" => ("Looking for faces", false),
+        "follow" => ("Following", true),
         "reels" => ("Making reels", false),
         "models" | "speech-model" => ("Downloading the captions model", false),
         "vision-models" => ("Downloading the face models", false),
@@ -113,8 +116,9 @@ pub fn run(
         JOBS.unregister(key);
     };
     let (job, slot) = (id.clone(), key.clone());
-    // The library's calls are many and short, and searches among them come with every few letters typed.
-    let level = if kind == "library" { log::Level::Debug } else { log::Level::Info };
+    // The library's calls and the tiles' are many and short: searches come with every few letters typed, and tiles are
+    // drawn as they scroll into view.
+    let level = if matches!(kind, "library" | "tiles") { log::Level::Debug } else { log::Level::Info };
     log::log!(level, "{id} started");
     announce(&id, kind);
     if let Some((_, subject)) = key.split_once(':').filter(|_| key != id) {

@@ -1,206 +1,40 @@
-import { ArrowDownToLine, Blend, Crop, LayoutTemplate, Move, ScanFace } from 'lucide-react-native';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import {
+  ArrowDownToLine,
+  Crop,
+  Crosshair,
+  Eye,
+  LayoutTemplate,
+  MoveUpRight,
+  ScanFace,
+  Shapes,
+  SquarePlay,
+  SquareRoundCorner,
+  VenetianMask,
+} from 'lucide-react-native';
+import { StyleSheet, View } from 'react-native';
 
+import { fillScale } from '../../../../src/lib/framing';
+import { motionOf, ownTransform } from '../../../../src/lib/keyframes';
 import { isPip, placedIn, rotated, splitsFor } from '../../../../src/lib/splitScreen';
-import { edit, latestJob, message, useEngine } from '../../engine';
-import { getPersonModel } from '../../models';
-import { useOnline } from '../../settings';
-import { color, font } from '../../theme';
+import { edit } from '../../engine';
 import type { Clip, Project } from '../../types';
-import { ChipRow, PanelTabs, SliderRow } from '../parts';
+import { fail } from '../controls';
 import { MAIN_TRACK, select, useLock } from '../state';
 import type { Item, ItemTool } from '../tools';
 import { ToolPanel } from '../ToolPanel';
-import { CropPanel } from './Crop';
+import { AnimationPanel } from './Animation';
+import { BackgroundPanel, EyeContactPanel, backgroundOf, looksAtLens } from './Background';
+import { CornersPanel, hasShape } from './Corners';
+import { CROP, CropPanel } from './Crop';
+import { FOLLOW, FollowPanel, canFollow } from './Follow';
+import { ReframeRow, framed } from './Format';
 import { LayoutTile, type Cell } from './LayoutTile';
 import { MyLayouts, SwapButton } from './Layouts';
-
-type Media = Extract<Clip['content'], { type: 'media' }>;
-type AnimationKind = NonNullable<Clip['animIn']>['kind'];
+import { MASK, MaskPanel } from './Mask';
+import { MotionPanel } from './Motion';
+import { SHAPE, ShapePanel } from './Shape';
 
 const media = (clip: Clip) => (clip.content.type === 'media' ? clip.content : null);
-const fail = (e: unknown) => useEngine.setState({ error: message(e) });
-
-/** Square, rounded as a picture in picture, and round: the corner radius as a share of half the shorter side. */
-const SHAPES = [
-  { radius: 0, label: 'Square', glyph: 2 },
-  { radius: 0.15, label: 'Rounded', glyph: 7 },
-  { radius: 1, label: 'Round', glyph: 14 },
-];
-
-function LookPanel({ item }: { project: Project; item: Item }) {
-  const lock = useLock();
-  const content = media(item.clip);
-  if (!content) return null;
-  const { transform } = content;
-  const radius = content.shape?.radius ?? 0;
-  const setShape = (r: number) =>
-    edit([
-      {
-        type: 'updateClip',
-        clipId: item.clip.id,
-        shape: { borderWidth: 0, borderColor: '#ffffff', shadow: 0, ...content.shape, radius: r },
-      },
-    ]).catch(fail);
-  return (
-    <ToolPanel title="Opacity">
-      <SliderRow
-        label="Opacity"
-        value={Math.round(transform.opacity * 100)}
-        min={0}
-        max={100}
-        disabled={!!lock}
-        format={(v) => `${v} %`}
-        onDone={(v, key) =>
-          edit([{ type: 'updateClip', clipId: item.clip.id, transform: { ...transform, opacity: v / 100 } }], key).catch(fail)
-        }
-      />
-      <View style={styles.row}>
-        <Text style={styles.label}>Shape</Text>
-        {SHAPES.map((shape) => {
-          const on = Math.abs(radius - shape.radius) < 0.01;
-          return (
-            <Pressable
-              key={shape.label}
-              accessibilityRole="radio"
-              accessibilityLabel={shape.label}
-              accessibilityState={{ selected: on, disabled: !!lock }}
-              disabled={!!lock}
-              onPress={() => setShape(shape.radius)}
-              style={[styles.shape, on && styles.shapeOn, lock && styles.disabled]}>
-              <View style={[styles.glyph, { borderRadius: shape.glyph, borderColor: on ? color.accent : color.fg }]} />
-            </Pressable>
-          );
-        })}
-      </View>
-    </ToolPanel>
-  );
-}
-
-const ANIMATIONS: { kind: AnimationKind | null; label: string }[] = [
-  { kind: null, label: 'None' },
-  { kind: 'fade', label: 'Fade' },
-  { kind: 'zoomIn', label: 'Zoom in' },
-  { kind: 'zoomOut', label: 'Zoom out' },
-  { kind: 'slideUp', label: 'Slide up' },
-  { kind: 'slideDown', label: 'Slide down' },
-  { kind: 'slideLeft', label: 'Slide left' },
-  { kind: 'slideRight', label: 'Slide right' },
-  { kind: 'pop', label: 'Pop' },
-];
-
-function AnimationPanel({ item }: { project: Project; item: Item }) {
-  const lock = useLock();
-  const pick = (slot: 'in' | 'out', kind: AnimationKind | null) => {
-    const current = slot === 'in' ? item.clip.animIn : item.clip.animOut;
-    const durationUs = Math.min(current?.durationUs ?? 500_000, Math.max(100_000, Math.floor(item.clip.durationUs / 2)));
-    edit([{ type: 'setAnimation', clipId: item.clip.id, slot, animation: kind ? { kind, durationUs } : null }]).catch(fail);
-  };
-  return (
-    <ToolPanel title="Animation">
-      {(['in', 'out'] as const).map((slot) => (
-        <ChipRow
-          key={slot}
-          label={slot === 'in' ? 'In' : 'Out'}
-          items={ANIMATIONS.map((a) => ({ id: a.kind, label: a.label }))}
-          current={(slot === 'in' ? item.clip.animIn?.kind : item.clip.animOut?.kind) ?? null}
-          disabled={!!lock}
-          onPick={(kind) => pick(slot, kind)}
-        />
-      ))}
-    </ToolPanel>
-  );
-}
-
-export type Background = NonNullable<Media['background']>;
-
-export const backgroundOf = (clip: Clip): Background => media(clip)?.background ?? { type: 'none' };
-
-/** The blur and the colour the desktop's Background starts with. */
-export const BEHIND: Record<'blur' | 'color', Background> = {
-  blur: { type: 'blur', strength: 0.5 },
-  color: { type: 'color', color: '#1c1c1e' },
-};
-export const BEHIND_COLORS = ['#1c1c1e', '#000000', '#ffffff', '#ffd400', '#ff453a', '#2997ff', '#30d158'];
-
-/** Cuts the person out of the overlay and blurs or colours what was behind them. The person is found once per file. */
-function CutOutPanel({ item }: { project: Project; item: Item }) {
-  const lock = useLock();
-  const { cellular } = useOnline();
-  const getting = useEngine(latestJob('vision-models'));
-  const finding = useEngine(latestJob('matte'));
-  const background = backgroundOf(item.clip);
-  const set = async (next: Background, key?: string) => {
-    try {
-      if (next.type !== 'none' && !(await getPersonModel(cellular))) return;
-      await edit([{ type: 'updateClip', clipId: item.clip.id, background: next }], key);
-    } catch (e) {
-      fail(e);
-    }
-  };
-  const job = [getting, finding].find((j) => j && !j.done);
-  const failed = background.type !== 'none' && finding?.done && finding.error && !finding.cancelled;
-  const detail = job
-    ? `${job.phase ?? 'Finding the person'} · ${Math.round((job.progress ?? 0) * 100)} %`
-    : failed
-      ? 'The person was not found'
-      : undefined;
-  return (
-    <ToolPanel
-      title="Cut out"
-      detail={detail}
-      right={
-        job === finding && job ? (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Stop finding the person"
-            hitSlop={8}
-            onPress={() => set({ type: 'none' })}>
-            <Text style={styles.stop}>Stop</Text>
-          </Pressable>
-        ) : undefined
-      }>
-      <View pointerEvents={lock ? 'none' : 'auto'} style={[styles.cutOut, lock && styles.disabled]}>
-        <PanelTabs
-          label="Behind the person"
-          value={background.type === 'image' ? 'none' : background.type}
-          onChange={(type) => type !== background.type && set(type === 'none' ? { type } : BEHIND[type])}
-          tabs={[
-            { id: 'none', label: 'Off' },
-            { id: 'blur', label: 'Blur' },
-            { id: 'color', label: 'Color' },
-          ]}
-        />
-        {background.type === 'blur' && (
-          <SliderRow
-            label="Strength"
-            value={Math.round(background.strength * 100)}
-            min={5}
-            max={100}
-            format={(v) => `${v} %`}
-            onDone={(v, key) => set({ type: 'blur', strength: v / 100 }, key)}
-          />
-        )}
-        {background.type === 'color' && (
-          <View style={styles.row}>
-            {BEHIND_COLORS.map((c) => (
-              <Pressable
-                key={c}
-                accessibilityRole="radio"
-                accessibilityLabel={`Color ${c}`}
-                accessibilityState={{ selected: background.color === c }}
-                onPress={() => set({ type: 'color', color: c })}
-                style={[styles.swatch, background.color === c && styles.swatchOn]}>
-                <View style={[styles.swatchFill, { backgroundColor: c }]} />
-              </Pressable>
-            ))}
-          </View>
-        )}
-      </View>
-    </ToolPanel>
-  );
-}
-
 type Layout = 'fill' | 'pictureInPicture' | 'sideBySide' | 'topAndBottom';
 
 /** The cells of each layout as the engine's split screens lay them out: left, top, right and bottom in 0..1. */
@@ -227,10 +61,7 @@ function halvesOf(project: Project, item: Item) {
 function covering(project: Project, clip: Clip) {
   const content = media(clip)!;
   const asset = project.assets.find((a) => a.id === content.assetId);
-  const { width: cw, height: ch } = project.canvas;
-  const [sx, sy] = asset?.width && asset.height ? [cw / asset.width, ch / asset.height] : [1, 1];
-  const scale = Math.round((Math.max(sx, sy) / Math.min(sx, sy)) * 1000) / 1000;
-  return { x: 0, y: 0, scale, rotation: 0, opacity: content.transform.opacity };
+  return { x: 0, y: 0, scale: fillScale(asset, project.canvas), rotation: 0, opacity: content.transform.opacity };
 }
 
 /** The video and image clips on the nearest video track below the overlay that play while it does. */
@@ -280,10 +111,7 @@ function placedBy(project: Project, item: Item, layout: Layout): Placed | null {
   const { width: cw, height: ch } = project.canvas;
   const fit = Math.min(cw / asset.width, ch / asset.height);
   const [w, h] = [asset.width * fit, asset.height * fit];
-  if (layout === 'fill') {
-    const [sx, sy] = [cw / asset.width, ch / asset.height];
-    return { x: 0, y: 0, scale: Math.round((Math.max(sx, sy) / Math.min(sx, sy)) * 1000) / 1000 };
-  }
+  if (layout === 'fill') return { x: 0, y: 0, scale: fillScale(asset, project.canvas) };
   if (layout === 'pictureInPicture') {
     const scale = (0.45 * Math.min(cw, ch)) / Math.max(w, h);
     const margin = 0.04 * Math.min(cw, ch);
@@ -326,6 +154,7 @@ function LayoutPanel({ project, item }: { project: Project; item: Item }) {
           />
         ))}
       </View>
+      {framed(project, [item]).length > 0 && <ReframeRow project={project} clipIds={[item.clip.id]} />}
       {under && <MyLayouts project={project} clips={[item.clip, under]} />}
     </ToolPanel>
   );
@@ -336,19 +165,75 @@ async function toMain({ clip }: Item) {
   select({ trackId: MAIN_TRACK, clipId: clip.id });
 }
 
-export const OVERLAY_TOOLS: ItemTool[] = [
-  { id: 'layout', label: 'Layout', Icon: LayoutTemplate, kinds: ['overlay'], when: ({ clip }) => !!media(clip), Panel: LayoutPanel },
-  { id: 'look', label: 'Opacity', Icon: Blend, kinds: ['overlay'], when: ({ clip }) => !!media(clip), Panel: LookPanel },
-  { id: 'overlayCrop', label: 'Crop', Icon: Crop, kinds: ['overlay'], when: ({ clip }) => !!media(clip), Panel: CropPanel },
-  { id: 'animation', label: 'Animation', Icon: Move, kinds: ['overlay'], when: ({ clip }) => !!media(clip), Panel: AnimationPanel },
+const isMedia = ({ clip }: Item) => !!media(clip);
+const isShape = ({ clip }: Item) => clip.content.type === 'shape';
+
+/** What changes the place, the shape and the look of a picture, on the main track or over it. */
+export const PICTURE_TOOLS: ItemTool[] = [
+  { id: SHAPE, label: 'Shape', Icon: Shapes, kinds: ['overlay'], when: isShape, Panel: ShapePanel },
+  { id: 'layout', label: 'Layout', Icon: LayoutTemplate, kinds: ['overlay'], when: isMedia, Panel: LayoutPanel },
+  { id: CROP, label: 'Crop', Icon: Crop, kinds: ['video', 'overlay'], when: (item) => isMedia(item) || isShape(item), Panel: CropPanel },
   {
-    id: 'cutOut',
-    label: 'Cut out',
+    id: 'background',
+    label: 'Background',
     Icon: ScanFace,
-    kinds: ['overlay'],
-    when: ({ clip }) => !!media(clip),
+    kinds: ['video', 'overlay'],
+    when: isMedia,
     useOn: ({ clip }) => backgroundOf(clip).type !== 'none',
-    Panel: CutOutPanel,
+    Panel: ({ project, item }) => <BackgroundPanel project={project} items={[item]} />,
+  },
+  {
+    id: 'animation',
+    label: 'Animation',
+    Icon: SquarePlay,
+    kinds: ['video', 'overlay'],
+    when: (item) => isMedia(item) || isShape(item),
+    useOn: ({ clip }) => !!clip.animIn || !!clip.animOut,
+    Panel: AnimationPanel,
+  },
+  {
+    id: 'motion',
+    label: 'Motion',
+    Icon: MoveUpRight,
+    kinds: ['video', 'overlay'],
+    when: isMedia,
+    useOn: ({ clip }, project) => !!motionOf(clip, project.canvas),
+    Panel: MotionPanel,
+  },
+  {
+    id: FOLLOW,
+    label: 'Follow',
+    Icon: Crosshair,
+    kinds: ['video', 'overlay'],
+    when: ({ clip }, project) => canFollow(project, clip),
+    Panel: FollowPanel,
+  },
+  {
+    id: 'corners',
+    label: 'Shape',
+    Icon: SquareRoundCorner,
+    kinds: ['video', 'overlay'],
+    when: isMedia,
+    useOn: ({ clip }) => hasShape(clip),
+    Panel: CornersPanel,
+  },
+  {
+    id: MASK,
+    label: 'Mask',
+    Icon: VenetianMask,
+    kinds: ['video', 'overlay'],
+    when: isMedia,
+    useOn: ({ clip }) => !!ownTransform(clip).mask || clip.keyframes.some((k) => !!k.transform.mask),
+    Panel: MaskPanel,
+  },
+  {
+    id: 'eyes',
+    label: 'Eye contact',
+    Icon: Eye,
+    kinds: ['video', 'overlay'],
+    when: ({ clip }, project) => canFollow(project, clip),
+    useOn: ({ clip }) => looksAtLens(clip),
+    Panel: ({ project, item }) => <EyeContactPanel project={project} items={[item]} />,
   },
 ];
 
@@ -357,25 +242,5 @@ export const OVERLAY_ACTIONS: ItemTool[] = [
 ];
 
 const styles = StyleSheet.create({
-  row: { flexDirection: 'row', alignItems: 'center', gap: 12 },
-  label: { width: 88, marginLeft: 2, color: color.fg, fontFamily: font.regular, fontSize: 14 },
-  shape: {
-    flex: 1,
-    height: 40,
-    borderRadius: 10,
-    backgroundColor: color.raised,
-    borderWidth: 1.5,
-    borderColor: 'transparent',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  shapeOn: { backgroundColor: '#2997ff26', borderColor: color.accent },
-  glyph: { width: 20, height: 20, borderWidth: 1.5 },
-  disabled: { opacity: 0.35 },
-  cutOut: { gap: 12 },
-  stop: { color: color.accent, fontFamily: font.semibold, fontSize: 13 },
-  swatch: { width: 36, height: 36, borderRadius: 18, borderWidth: 2, borderColor: 'transparent', padding: 3 },
-  swatchOn: { borderColor: color.accent },
-  swatchFill: { flex: 1, borderRadius: 14, borderWidth: StyleSheet.hairlineWidth, borderColor: '#ffffff40' },
   layouts: { flexDirection: 'row', gap: 8 },
 });

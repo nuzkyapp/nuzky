@@ -2,7 +2,7 @@ import { useEvent } from 'expo';
 import { Directory, File, Paths } from 'expo-file-system';
 import { Asset, requestPermissionsAsync } from 'expo-media-library/next';
 import { useVideoPlayer, VideoView } from 'expo-video';
-import { ChevronLeft, CircleCheck, Copy, Folder, Play, Scissors, Share as ShareIcon } from 'lucide-react-native';
+import { Captions, ChevronLeft, CircleCheck, Copy, Folder, ListVideo, Play, Scissors, Share as ShareIcon } from 'lucide-react-native';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   ActivityIndicator,
@@ -19,23 +19,29 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { isCaptionTrack } from '../../../src/lib/project';
 import { share } from '../../modules/nuzky-engine';
+import { saveCaptions } from '../captionFiles';
 import { BrandIcon } from '../components/BrandIcons';
 import { copyCredits } from '../credits';
-import { localPath, message, runJob } from '../engine';
+import { localPath, message, runJob, useEngine } from '../engine';
 import { saveToFolder } from '../files';
 import { useSettings } from '../settings';
 import { color, font, gallery, time } from '../theme';
+import { useChapterList } from '../transcript';
 import { Button, GlassButton, NavBar, Segmented } from '../ui';
 import { useBack } from '../useBack';
 import { fileSize, fit } from './ExportSheet';
+import { withoutText, type Without } from './looks';
+import { Note } from './parts';
 import type { ThumbnailFormat } from '../../../src/lib/types';
 
 type Target = 'tiktok' | 'instagram' | 'shorts' | 'more';
 
 type Made = { path: string; photo?: string; meta: string; aspect: number; durationUs?: number };
 
-export type Exported = Made;
+/** `without`: the effects and LUTs the video went without. */
+export type Exported = Made & { without: Without };
 
 type Tab = 'video' | 'cover' | 'recap';
 type Making = { state: 'making'; progress: number } | { state: 'failed'; error: string } | ({ state: 'done' } & Made);
@@ -143,6 +149,8 @@ export function ExportDone({ result, title, cover, recap, back = 'Back to export
   });
   const picking = useRef(false);
   const [credits] = useState(() => creditsOf(result.path));
+  const captioned = useEngine((s) => !!s.snapshot?.project.tracks.some((t) => isCaptionTrack(t) && t.clips.length > 0));
+  const chapters = useChapterList();
   const current = made[tab];
   const done = current?.state === 'done' ? current : null;
   const tabs: Tab[] = ['video', ...(cover ? (['cover'] as const) : []), ...(recap ? (['recap'] as const) : [])];
@@ -259,9 +267,11 @@ export function ExportDone({ result, title, cover, recap, back = 'Back to export
     </View>
   );
 
+  const lacking = tab === 'video' && withoutText(result.without, 'was exported');
   const body = (
     <View style={[styles.body, { paddingBottom: Math.max(insets.bottom, 20) }, sideways && styles.sideBody]}>
       {saved}
+      {!!lacking && <Note text={lacking} />}
       <View style={styles.targets}>
         {target('tiktok', 'TikTok', BRAND.tiktok, <BrandIcon name="tiktok" />, (f) => post('tiktok', f).catch(() => {}))}
         {target('instagram', 'Instagram', BRAND.instagram, <BrandIcon name="instagram" />, (f) => post('instagram', f).catch(() => {}))}
@@ -272,6 +282,31 @@ export function ExportDone({ result, title, cover, recap, back = 'Back to export
         <View style={styles.credits}>
           <Text style={styles.creditsText}>The description needs credits</Text>
           <Button label="Copy credits" kind="raised" Icon={Copy} height={44} onPress={() => copyCredits(credits)} />
+        </View>
+      )}
+      {(captioned || chapters) && (
+        <View style={styles.beside}>
+          {captioned && (
+            <Button
+              label="Captions as .srt"
+              kind="raised"
+              Icon={Captions}
+              height={44}
+              onPress={() => saveCaptions(title)}
+              style={styles.half}
+            />
+          )}
+          {chapters && (
+            <Button
+              label="Chapters"
+              kind="raised"
+              Icon={ListVideo}
+              height={44}
+              reason={chapters.problem}
+              onPress={() => Share.share({ message: chapters.text }).catch(() => {})}
+              style={styles.half}
+            />
+          )}
         </View>
       )}
       <Button label="Back to editing" kind="raised" Icon={Scissors} onPress={() => onKeepEditing(files.current)} />
@@ -399,6 +434,8 @@ const styles = StyleSheet.create({
   factsError: { color: color.danger },
   credits: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 },
   creditsText: { flex: 1, color: color.fg, fontFamily: font.medium, fontSize: 15 },
+  beside: { flexDirection: 'row', gap: 10 },
+  half: { flex: 1 },
   targets: { flexDirection: 'row', justifyContent: 'space-between' },
   target: { width: 78, alignItems: 'center', gap: 8 },
   tile: {

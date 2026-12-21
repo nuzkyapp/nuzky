@@ -32,6 +32,7 @@ import { formatDuration, lastFrame, nearestFrame, tickStep } from '../../../src/
 import { call, edit, holdPlayhead, message, useEngine } from '../engine';
 import type { Clip, Project, Track } from '../types';
 import { FIXED_TEXT, color, font, timecode, type } from '../theme';
+import { editedCaptions, useCaptionUi } from './captions';
 import { ChapterBand } from './ChapterBand';
 import { RecordingClip } from './panels/Voiceover';
 import {
@@ -129,6 +130,7 @@ export function Timeline({ project, bottomInset, compact, missing, onMissing, on
   const zoom = useEditor((s) => s.zoom);
   const selection = useEditor((s) => s.selection);
   const captionsPanel = useEditor((s) => s.panel === 'captions');
+  const translation = useCaptionUi((s) => s.translation);
   const lock = useLock();
   const [pinching, setPinching] = useState(false);
   const moving = useMove((s) => !!s.move);
@@ -480,7 +482,7 @@ export function Timeline({ project, bottomInset, compact, missing, onMissing, on
   const place = () => {
     const main = rows.get(MAIN_TRACK);
     const { selection, panel } = useEditor.getState();
-    const captions = panel === 'captions' ? tracks.find((t) => isCaptionTrack(t) && t.clips.length > 0) : undefined;
+    const captions = panel === 'captions' ? editedCaptions(project, useCaptionUi.getState().translation) : null;
     const chosen = selection?.trackId ?? captions?.id;
     const row = chosen ? rows.get(chosen) : undefined;
     if (!visible.current) return;
@@ -506,7 +508,7 @@ export function Timeline({ project, bottomInset, compact, missing, onMissing, on
     lanes.current?.scrollTo({ y: scrolled.current, animated: true });
   };
   const placeNow = useEffectEvent(place);
-  useEffect(() => placeNow(), [selection?.trackId, selection?.clipId, layout, captionsPanel]);
+  useEffect(() => placeNow(), [selection?.trackId, selection?.clipId, layout, captionsPanel, translation]);
   const showLanes = () => {
     if (!compact && visible.current) useLanesShown.setState({ bottom: scrolled.current + room() });
   };

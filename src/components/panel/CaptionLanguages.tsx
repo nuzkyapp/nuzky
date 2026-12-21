@@ -10,9 +10,6 @@ import { Button, IconButton, LockReason, Menu, useLockReason } from "../ui";
 
 /** The one language the Captions tab offers to translate into. */
 export const TRANSLATE_TO = "en";
-/** A translation's size beside the speech captions', as Nuzky first makes it (`TRANSLATION_SIZE` in crates/mcp/src/translate.rs). */
-export const TRANSLATION_SIZE = 0.7;
-
 const captions = (n: number) => `${n} ${n === 1 ? "caption" : "captions"}`;
 
 /** The name of the language the speech was recognised in, asked again when its captions change; null before any. */

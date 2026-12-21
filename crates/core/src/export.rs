@@ -9,7 +9,7 @@ use nuzky_engine::export::{AudioLoudness, Delivery, ExportOptions, Quality, chec
 use nuzky_engine::model::Project;
 use nuzky_mcp::style::{Moment, Store};
 use nuzky_session::{host::Host, transcripts::TranscriptStore};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::jobs::Report;
 
@@ -140,10 +140,20 @@ pub struct Export {
     transcripts: TranscriptStore,
 }
 
+/// What a video was drawn without, by name: effects that are not installed, effects that failed to draw, and LUTs that
+/// are not in the library.
+#[derive(Default, Serialize)]
+pub struct Without {
+    pub effects: Vec<String>,
+    pub broken: Vec<String>,
+    pub luts: Vec<String>,
+}
+
 /// How an export that ran to its end went out.
 pub struct Exported {
     /// What the video was drawn without, as the finished export says it.
     pub note: Option<String>,
+    pub without: Without,
     /// The options it was written with: H.264 after the phone's HEVC encoder failed partway.
     pub options: ExportOptions,
 }
@@ -208,19 +218,24 @@ impl Export {
         let (measured, options) =
             export_again(&project, cache, &out, options, cancel, |p| report(p.fraction, Some(p.phase.label())))?;
         let mut notes = Vec::new();
+        let mut without = Without::default();
         if !measured.drawn_without.is_empty() {
             let issues = nuzky_engine::plugin_effects::issues(&project);
             notes.push(nuzky_engine::plugin_effects::exported_without(&measured.drawn_without, &issues));
+            let missing = |name: &String| issues.iter().any(|i| i.name == *name && i.broken.is_none());
+            (without.effects, without.broken) = measured.drawn_without.into_iter().partition(missing);
         }
-        let luts = nuzky_engine::color::missing_luts(&project, nuzky_engine::color::luts_dir().as_deref());
-        if !options.audio_only && !luts.is_empty() {
-            notes.push(nuzky_engine::color::exported_without_luts(&luts));
+        if !options.audio_only {
+            without.luts = nuzky_engine::color::missing_luts(&project, nuzky_engine::color::luts_dir().as_deref());
+        }
+        if !without.luts.is_empty() {
+            notes.push(nuzky_engine::color::exported_without_luts(&without.luts));
         }
         // Learned on its own thread, so it never holds the export up.
         if !cancel.load(Ordering::Relaxed) {
             learn(moment, transcripts);
         }
-        Ok(Exported { note: (!notes.is_empty()).then(|| notes.join(" ")), options })
+        Ok(Exported { note: (!notes.is_empty()).then(|| notes.join(" ")), without, options })
     }
 }
 
