@@ -244,36 +244,13 @@ fn ensure_sound(state: &AppState, project: &Project) {
             let spawned = std::thread::Builder::new().name(sound.kind().into()).spawn(move || {
                 let (app, id) = (worker, job);
                 let mut rep = Reporter::new(&app, &id, "audio", format!("{} in {}", sound.label(), asset.name));
-                // A step no clip needs any more, as cleaning once Clean voice is off while Reduce echo stays, is
-                // left out, or stops as if cancelled; what is still needed starts again after the job.
                 let needed = |chain: &Chain| {
                     app.state::<AppState>().project().is_ok_and(|open| {
                         sound.wanted(&open).get(&asset.id).is_some_and(|chains| chains.contains(chain))
                     })
                 };
-                let result = catching(|| {
-                    for (index, (chain, output)) in work.iter().enumerate() {
-                        if !needed(chain) {
-                            continue;
-                        }
-                        path = output.clone();
-                        check_cancelled(&flag)?;
-                        let mut asked = Instant::now();
-                        let progress = |p| {
-                            if asked.elapsed() > Duration::from_millis(500) {
-                                asked = Instant::now();
-                                if !needed(chain) {
-                                    flag.store(true, Ordering::Relaxed);
-                                }
-                            }
-                            check_cancelled(&flag)?;
-                            rep.progress((index as f32 + p) / work.len() as f32, None);
-                            Ok(())
-                        };
-                        sound.step(chain, &cache, &asset, progress)?;
-                    }
-                    check_cancelled(&flag)
-                });
+                let mut report = |p| rep.progress(p, None);
+                let result = catching(|| sound.make(&work, &cache, &asset, &flag, needed, &mut path, &mut report));
                 let cancelled = flag.load(Ordering::Relaxed);
                 if result.is_err() && !cancelled {
                     app.state::<AppState>().audio_failed.lock().unwrap().insert(path);
