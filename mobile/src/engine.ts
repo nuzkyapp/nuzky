@@ -108,6 +108,9 @@ export async function startEngine() {
   set({ ready: true, version });
 }
 
+/** Whether `snapshot` is of the project that is open now, not of one closed while its answer was on the way. */
+export const isOpen = (snapshot: Snapshot) => useEngine.getState().snapshot?.sessionEpoch === snapshot.sessionEpoch;
+
 export function acceptSnapshot(snapshot: Snapshot) {
   const current = useEngine.getState().snapshot;
   if (current && current.sessionEpoch === snapshot.sessionEpoch && current.revision > snapshot.revision) return;
@@ -166,7 +169,7 @@ export async function closeProject() {
 export async function edit(cmds: object[], key?: string) {
   const epoch = useEngine.getState().snapshot?.sessionEpoch;
   const snapshot = await call<Snapshot>('edit', { cmds, epoch, key });
-  acceptSnapshot(snapshot);
+  if (isOpen(snapshot)) acceptSnapshot(snapshot);
   return snapshot;
 }
 
@@ -180,6 +183,7 @@ export type Step = { label: string; ai: boolean };
 
 async function step(method: 'undo' | 'redo') {
   const snapshot = await call<Snapshot & { step: Step | null }>(method, { epoch: useEngine.getState().snapshot?.sessionEpoch });
+  if (!isOpen(snapshot)) return null;
   acceptSnapshot(snapshot);
   return snapshot.step;
 }

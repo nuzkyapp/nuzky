@@ -10,9 +10,9 @@ import {
   sideEdits,
   splitEdits,
 } from '../../../src/lib/project';
-import { edit, useEngine } from '../engine';
+import { edit, isOpen, useEngine } from '../engine';
 import { say } from '../Messages';
-import type { EditCmd, Project } from '../types';
+import type { EditCmd, Project, Snapshot } from '../types';
 import { showEdits } from './previewEdits';
 import { itemsOf, seek, select, useEditor, type Item } from './state';
 
@@ -27,7 +27,9 @@ const latest = () => {
 const clips = (n: number) => (n === 1 ? '1 clip' : `${n} clips`);
 
 /** Selects the clips an edit made: the one alone, or all of them picked. */
-function selectMade(project: Project, ids: string[]) {
+function selectMade(done: Snapshot) {
+  if (!isOpen(done)) return;
+  const { project, select: ids } = done;
   const made = ids.filter((id) => findClip(project, id));
   if (made.length > 1) return useEditor.setState({ picked: made, selection: null, panel: null, cut: null });
   const found = made[0] && findClip(project, made[0]);
@@ -45,7 +47,8 @@ export function copyClips(ids: string[]) {
 export async function cutClips(ids: string[]) {
   const copied = copiesOf(latest(), ids);
   if (copied.length === 0) return;
-  await edit([{ type: 'deleteClips', clipIds: copied.map((c) => c.clip.id) }]);
+  const done = await edit([{ type: 'deleteClips', clipIds: copied.map((c) => c.clip.id) }]);
+  if (!isOpen(done)) return;
   useEditor.setState({ clipboard: copied });
   select(null);
   say(copied.length === 1 ? 'Clip cut' : `${copied.length} clips cut`);
@@ -58,14 +61,17 @@ export async function pasteClips() {
   const { clipboard } = useEditor.getState();
   if (!clipboard) throw new Error(NOTHING_COPIED);
   const done = await edit([{ type: 'pasteClips', clips: clipboard, atUs: playhead() }]);
-  selectMade(done.project, done.select);
+  selectMade(done);
 }
 
 /** Why the copied look cannot go on the clips, or null when it can. */
 export function lookBlocker(project: Project, ids: string[]): string | null {
   const { clipboard } = useEditor.getState();
   if (!clipboard) return NOTHING_COPIED;
-  return attributeTargets(project, ids, clipboard).length > 0 ? null : `Select ${lookNames(clipboard)} to paste the copied look onto.`;
+  const targets = attributeTargets(project, ids, clipboard);
+  if (targets.length > 0 && targets.every(({ source, clipIds }) => clipIds.every((id) => id === source.clip.id)))
+    return 'The look was copied from here. Select another clip.';
+  return targets.length > 0 ? null : `Select ${lookNames(clipboard)} to paste the copied look onto.`;
 }
 
 /** Gives the clips the look of the copied clip of their kind: what that one lacks, they lose. */
@@ -84,14 +90,14 @@ export async function pasteLook(ids: string[]) {
 
 export async function duplicateClips(ids: string[]) {
   const done = await edit(duplicateEdits(latest(), ids));
-  selectMade(done.project, done.select);
+  selectMade(done);
 }
 
 /** Copies the pictures among the clips onto a new track right above their own, at the same time. */
 export async function duplicateAsLayer(ids: string[]) {
   const project = latest();
   const done = await edit([{ type: 'duplicateAsLayer', clipIds: ids.filter((id) => onVideoTrack(project, id)) }]);
-  selectMade(done.project, done.select);
+  selectMade(done);
 }
 
 export const splitClips = (ids: string[]) => edit(splitEdits(latest(), ids, playhead()));

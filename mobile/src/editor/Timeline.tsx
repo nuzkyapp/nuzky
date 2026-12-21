@@ -63,7 +63,7 @@ const VIEW_STEP = 200;
 /** How near the timeline's side the finger scrolls it on while it moves or trims a clip. */
 const EDGE_PX = 44;
 /** How far it moves towards that side first, so a handle beside it can be pressed without the timeline running off. */
-const EDGE_MOVED = 8;
+const EDGE_MOVED = 3;
 /** The room beside the whole video when it is fitted to the screen. */
 const FIT_ROOM = 16;
 const DOUBLE_TAP_MS = 300;

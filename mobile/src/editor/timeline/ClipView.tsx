@@ -241,7 +241,11 @@ export const ClipView = memo(function ClipView({
           inset={kind === 'overlay' ? 4 : 6}
           style={soundStrip ? [styles.middle, { bottom: stripHeight }] : styles.middle}>
           <View style={[styles.title, { maxWidth: shown - 10 }]}>
-            {first && !soundStrip ? <Image source={{ uri: first }} style={styles.picture} /> : <Icon size={11} color="#fff" />}
+            {first && !soundStrip ? (
+              <Image fadeDuration={0} source={{ uri: first }} style={styles.picture} />
+            ) : (
+              <Icon size={11} color="#fff" />
+            )}
             {w > 34 && markIcon}
             {w > 34 && (
               <Text numberOfLines={1} style={kind === 'audio' ? styles.soundName : styles.name}>
@@ -308,7 +312,7 @@ function Filmstrip({
   const tiles = [];
   for (let i = Math.floor(from / pitch); i * pitch < Math.min(to, width); i++) {
     const uri = pictureAt(strip, map.sourceAt((((i + 0.5) * pitch) / zoom) * 1e6));
-    tiles.push(<Image key={i} source={{ uri }} style={[styles.tile, { left: i * pitch - from, width: pitch - 1 }]} />);
+    tiles.push(<Image key={i} fadeDuration={0} source={{ uri }} style={[styles.tile, { left: i * pitch - from, width: pitch - 1 }]} />);
   }
   return tiles;
 }

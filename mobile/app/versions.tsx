@@ -7,7 +7,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { when } from '../../src/lib/time';
 import type { ProjectVersion } from '../../src/lib/types';
 import { useLock } from '../src/editor/state';
-import { acceptSnapshot, call, message, useEngine } from '../src/engine';
+import { acceptSnapshot, call, isOpen, message, useEngine } from '../src/engine';
 import { say } from '../src/Messages';
 import { color, font } from '../src/theme';
 import type { Snapshot } from '../src/types';
@@ -45,7 +45,9 @@ export default function Versions() {
     if (lock) return useEngine.setState({ error: lock });
     setBusy(true);
     try {
-      acceptSnapshot(await call<Snapshot>('restoreVersion', { index: version.index, epoch }));
+      const snapshot = await call<Snapshot>('restoreVersion', { index: version.index, epoch });
+      if (!isOpen(snapshot)) return;
+      acceptSnapshot(snapshot);
       say(`Restored "${version.label}". Undo takes it back.`);
       router.back();
     } catch (e) {
