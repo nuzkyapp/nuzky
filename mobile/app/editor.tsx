@@ -1,9 +1,24 @@
 import { Directory, File, Paths } from 'expo-file-system';
 import * as ImagePicker from 'expo-image-picker';
 import { useRouter } from 'expo-router';
-import { ArrowUpFromLine, ChevronLeft, FileX, HardDrive, Maximize2, Pause, Play, Redo2, Undo2, VideoOff } from 'lucide-react-native';
-import { useEffect, useEffectEvent, useMemo, useState } from 'react';
 import {
+  ArrowUpFromLine,
+  ChevronLeft,
+  FileX,
+  HardDrive,
+  Maximize2,
+  Pause,
+  Play,
+  Plus,
+  Redo2,
+  StepBack,
+  StepForward,
+  Undo2,
+  VideoOff,
+} from 'lucide-react-native';
+import { useEffect, useEffectEvent, useMemo, useRef, useState, type ReactNode } from 'react';
+import {
+  AccessibilityInfo,
   Alert,
   Keyboard,
   Linking,
@@ -27,11 +42,12 @@ import type { Quality } from '../src/editor/exportQuality';
 import { FullScreen } from '../src/editor/FullScreen';
 import { AiPanel, RunPill, useAiPanelHeight } from '../src/editor/panels/Ai';
 import { useCaptionsAfterDownload } from '../src/editor/panels/Captions';
-import { PickBar } from '../src/editor/panels/Edit';
+import { PickPanel, PickToolbar } from '../src/editor/panels/Pick';
 import type { Project } from '../src/types';
 import type { Asset as MediaAsset, ThumbnailFormat } from '../../src/lib/types';
-import { TEXT_EDIT, coverBottom, mainClips, openPanel, projectDuration, select, selected, useEditor } from '../src/editor/state';
-import { Timeline } from '../src/editor/Timeline';
+import { TEXT_EDIT, coverBottom, openPanel, projectDuration, seek, select, selected, useEditor } from '../src/editor/state';
+import { goTo, goToEdge, stepPlayhead, tellStep } from '../src/editor/steps';
+import { NOTHING_YET, Timeline } from '../src/editor/Timeline';
 import { PhotosNotice, keep } from '../src/editor/panels/Media';
 import { LayerGestures } from '../src/editor/panels/Transform';
 import { DOCK_TOOLS, ITEM_TOOLS, ItemToolbar } from '../src/editor/tools';
@@ -48,12 +64,13 @@ import {
   undo,
   useEngine,
   resolveRecovery,
+  type Step,
 } from '../src/engine';
 import { Glass } from '../src/Glass';
 import { refreshModels } from '../src/models';
 import { useSettings } from '../src/settings';
 import { color, font, gallery, liquidGlass, time, timecode, type } from '../src/theme';
-import { GlassButton } from '../src/ui';
+import { Button, GlassButton } from '../src/ui';
 import { useBack } from '../src/useBack';
 
 const exportsDir = () => new Directory(Paths.cache, 'exports');
@@ -63,24 +80,8 @@ const DOCK_ROOM = 90;
 const TIMELINE_ROOM = 160;
 const PANEL_TIMELINE = 388;
 const ABOVE_PANEL = 126;
-const THUMBS_PER_SECOND = 2;
-const THUMBS_MIN = 40;
-const THUMBS_MAX = 60;
-
-/** What the main track's pictures depend on, so its filmstrip is drawn again only when they change. */
-const filmstripKey = (project: Project) =>
-  JSON.stringify([
-    project.canvas.width,
-    project.canvas.height,
-    mainClips(project).map((c) => [
-      c.startUs,
-      c.durationUs,
-      c.content.type === 'media'
-        ? [c.content.assetId, c.content.sourceInUs, c.content.speed, c.content.reverse, c.content.transform]
-        : null,
-      c.keyframes,
-    ]),
-  ]);
+/** How long the line under the project's name says what Undo took back. */
+const UNDONE_MS = 2500;
 
 /** The playhead's time, which changes every frame, on its own so the editor around it does not redraw. */
 function Timecode() {
@@ -97,7 +98,6 @@ export default function Editor() {
   const saveFailed = useEngine((s) => s.saveFailed);
   const expired = useEngine((s) => s.expired);
   const settings = useSettings();
-  const thumbsJob = useEngine(latestJob('thumbs'));
   const exportJob = useEngine(latestJob('export'));
   const panel = useEditor((s) => s.panel);
   const covered = useEditor((s) => s.covered);
@@ -114,6 +114,8 @@ export default function Editor() {
   const [stopped, setStopped] = useState<'failed' | 'space' | 'photos' | null>(null);
   const [fullScreen, setFullScreen] = useState(false);
   const [finding, setFinding] = useState(false);
+  const [undone, setUndone] = useState<string | null>(null);
+  const undoneFor = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [box, setBox] = useState({ width: 0, height: 0 });
   const [middle, setMiddle] = useState(0);
   const window = useWindowDimensions();
@@ -121,8 +123,6 @@ export default function Editor() {
   const aiHeight = useAiPanelHeight();
   const project = snapshot?.project ?? null;
   const hasProject = project !== null;
-  const canvasWidth = project?.canvas.width ?? 0;
-  const canvasHeight = project?.canvas.height ?? 0;
   const lost = useMemo(() => (project ? missingAssets(project) : []), [project]);
   const missing = lost[0] ?? null;
   const [skipped, setSkipped] = useState<string | null>(null);
@@ -130,22 +130,9 @@ export default function Editor() {
   const typing = keyboard && panel === TEXT_EDIT;
   const lock = useLock();
 
-  const filmstrip = useMemo(() => (project ? filmstripKey(project) : ''), [project]);
-
   useEffect(() => {
     refreshModels().catch(() => {});
   }, [snapshot?.sessionEpoch]);
-
-  const lengthUs = project ? projectDuration(project) : 0;
-  useEffect(() => {
-    if (!hasProject) return;
-    const k = 160 / Math.max(canvasWidth, canvasHeight);
-    const count = Math.min(THUMBS_MAX, Math.max(THUMBS_MIN, Math.ceil((lengthUs / 1e6) * THUMBS_PER_SECOND)));
-    const draw = () =>
-      startJob('thumbs', { count, width: Math.round(canvasWidth * k) & ~1, height: Math.round(canvasHeight * k) & ~1 }).catch(() => {});
-    const timer = setTimeout(draw, 400);
-    return () => clearTimeout(timer);
-  }, [snapshot?.sessionEpoch, missing?.id, filmstrip, hasProject, canvasWidth, canvasHeight, lengthUs]);
 
   useEffect(() => {
     if (hasProject && box.width > 0 && !fullScreen) {
@@ -208,7 +195,7 @@ export default function Editor() {
 
   const wide = project.canvas.width > project.canvas.height;
   const durationUs = projectDuration(project);
-  const thumbs: string[] = thumbsJob?.done && thumbsJob.result ? thumbsJob.result.map((p: string) => `file://${p}`) : [];
+  const empty = durationUs === 0;
   const dockBottom = liquidGlass ? Math.max(insets.bottom - 8, 12) : 0;
   const video = fitted(box, project.canvas.width / project.canvas.height);
 
@@ -307,20 +294,25 @@ export default function Editor() {
   const metaText = `${time(durationUs)} · ${format(project)}`;
   const saveState = saveFailed ? 'Not saved' : saved ? 'Saved' : 'Saving…';
   const meta = `${metaText} · ${saveState}`;
-  const metaRow = lock ? (
-    <View style={styles.meta} accessible accessibilityLabel="AI is editing">
-      <View style={styles.liveDot} />
-      <Text style={styles.metaLive}>AI is editing</Text>
-    </View>
-  ) : (
-    <View style={styles.meta} accessible accessibilityLabel={meta}>
+  const metaRow =
+    undone && !lock ? (
       <Text numberOfLines={1} style={styles.metaText}>
-        {metaText}
+        {undone}
       </Text>
-      <View style={[styles.saveDot, { backgroundColor: saveFailed ? color.danger : saved ? color.ok : color.subtle }]} />
-      <Text style={styles.metaText}>{saveState}</Text>
-    </View>
-  );
+    ) : lock ? (
+      <View style={styles.meta} accessible accessibilityLabel="AI is editing">
+        <View style={styles.liveDot} />
+        <Text style={styles.metaLive}>AI is editing</Text>
+      </View>
+    ) : (
+      <View style={styles.meta} accessible accessibilityLabel={meta}>
+        <Text numberOfLines={1} style={styles.metaText}>
+          {metaText}
+        </Text>
+        <View style={[styles.saveDot, { backgroundColor: saveFailed ? color.danger : saved ? color.ok : color.subtle }]} />
+        <Text style={styles.metaText}>{saveState}</Text>
+      </View>
+    );
   const missingFrame = missing && missing.path === skipped && (
     <MissingFrame project={project} assets={lost} finding={finding} onFind={(asset) => !finding && findVideo(asset)} />
   );
@@ -335,20 +327,33 @@ export default function Editor() {
       onPress={leave}
     />
   );
+  const exportOff = lock ?? (empty ? NOTHING_YET : null);
   const exportButton = (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel="Export"
-      accessibilityHint={lock ?? undefined}
-      accessibilityState={{ disabled: !!lock }}
-      onPress={() => (lock ? useEngine.setState({ error: lock }) : askExport())}
-      style={({ pressed }) => [styles.exportButton, sideways && styles.sideExport, lock ? styles.dimmed : pressed && styles.pressed]}>
+      accessibilityHint={exportOff ?? undefined}
+      accessibilityState={{ disabled: !!exportOff }}
+      onPress={() => (exportOff ? useEngine.setState({ error: exportOff }) : askExport())}
+      style={({ pressed }) => [styles.exportButton, sideways && styles.sideExport, exportOff ? styles.dimmed : pressed && styles.pressed]}>
       <View pointerEvents="none" style={[styles.exportEdge, sideways && styles.sideExportEdge]} />
       <ArrowUpFromLine size={sideways ? 14 : 17} color="#fff" />
       <Text style={[styles.exportLabel, sideways && styles.sideExportLabel]}>Export</Text>
     </Pressable>
   );
-  const step = (what: () => Promise<unknown>) => () => (lock ? useEngine.setState({ error: lock }) : what().catch(() => {}));
+  const step = (verb: string, what: () => Promise<Step | null>) => () => {
+    if (lock) return useEngine.setState({ error: lock });
+    what()
+      .then((done) => {
+        if (!done) return;
+        const text = `${verb} ${done.ai ? 'AI run' : done.label}`;
+        setUndone(text);
+        AccessibilityInfo.announceForAccessibility(text);
+        if (undoneFor.current) clearTimeout(undoneFor.current);
+        undoneFor.current = setTimeout(() => setUndone(null), UNDONE_MS);
+      })
+      .catch(() => {});
+  };
   const undoRedo = (
     <>
       <Pressable
@@ -358,7 +363,8 @@ export default function Editor() {
         accessibilityState={{ disabled: !snapshot.canUndo || !!lock }}
         disabled={!snapshot.canUndo && !lock}
         hitSlop={9}
-        onPress={step(undo)}>
+        onLongPress={() => tellStep(false)}
+        onPress={step('Undid', undo)}>
         <Undo2 size={18} color={snapshot.canUndo ? color.fg : color.subtle} />
       </Pressable>
       <Pressable
@@ -368,7 +374,8 @@ export default function Editor() {
         accessibilityState={{ disabled: !snapshot.canRedo || !!lock }}
         disabled={!snapshot.canRedo && !lock}
         hitSlop={9}
-        onPress={step(redo)}>
+        onLongPress={() => tellStep(true)}
+        onPress={step('Redid', redo)}>
         <Redo2 size={18} color={snapshot.canRedo ? color.fg : color.subtle} />
       </Pressable>
     </>
@@ -377,8 +384,10 @@ export default function Editor() {
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={playing ? 'Pause' : 'Play'}
-      onPress={() => call(playing ? 'pause' : 'play')}
-      style={[styles.play, { width: size, height: size, borderRadius: size / 2 }]}>
+      accessibilityHint={empty ? NOTHING_YET : undefined}
+      accessibilityState={{ disabled: empty }}
+      onPress={() => (empty ? useEngine.setState({ error: NOTHING_YET }) : call(playing ? 'pause' : 'play'))}
+      style={[styles.play, { width: size, height: size, borderRadius: size / 2 }, empty && styles.dimmed]}>
       {playing ? (
         <Pause size={size * 0.42} color="#000" fill="#000" />
       ) : (
@@ -386,11 +395,32 @@ export default function Editor() {
       )}
     </Pressable>
   );
+  const frameButton = (dir: 1 | -1) => {
+    const Icon = dir > 0 ? StepForward : StepBack;
+    return (
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={dir > 0 ? 'Next frame' : 'Previous frame'}
+        accessibilityActions={[{ name: 'activate' }, { name: 'longpress', label: dir > 0 ? 'Next cut' : 'Previous cut' }]}
+        onAccessibilityAction={(e) => (e.nativeEvent.actionName === 'longpress' ? goToEdge(dir) : stepPlayhead(dir))}
+        disabled={empty}
+        onPress={() => stepPlayhead(dir)}
+        onLongPress={() => goToEdge(dir)}
+        style={[styles.frameStep, empty && styles.dimmed]}>
+        <Icon size={18} color={color.fg} />
+      </Pressable>
+    );
+  };
+  const emptyFrame = empty && !missingFrame && (
+    <View pointerEvents="box-none" style={styles.missing}>
+      <Text style={styles.missingLabel}>Your video appears here</Text>
+      <Button Icon={Plus} label="Add media" height={44} reason={lock} onPress={() => router.push('/add-media')} />
+    </View>
+  );
   const compactPreview = !!panel && !wide;
   const timeline = (
     <Timeline
       project={project}
-      thumbs={thumbs}
       compact={sideways}
       missing={lost.map((a) => a.id)}
       onMissing={() => setSkipped(null)}
@@ -399,16 +429,11 @@ export default function Editor() {
         useEngine.setState({ scrubbing: on });
         if (on && playing) call('pause');
       }}
-      onSeek={(tUs) => {
-        useEngine.setState((s) => ({ transport: { ...s.transport, tUs } }));
-        call('seek', { tUs }).catch(() => {});
-      }}
+      onSeek={seek}
     />
   );
-  const bottom = picking ? (
-    <PickBar project={project} />
-  ) : (
-    <Bottom project={project} panel={panel} item={item} dockBottom={dockBottom} safeBottom={insets.bottom} />
+  const bottom = (
+    <Bottom project={project} panel={panel} item={item} picking={picking} dockBottom={dockBottom} safeBottom={insets.bottom} />
   );
 
   const covering = fullScreen || exporting || !!exported;
@@ -454,16 +479,22 @@ export default function Editor() {
                   <View style={styles.sideVideo} onLayout={(e) => setBox(e.nativeEvent.layout)}>
                     <Preview style={StyleSheet.absoluteFill} />
                     <LayerGestures project={project} item={item} box={box} />
-                    {missingFrame}
+                    {missingFrame || emptyFrame}
                   </View>
                   {snapshot.openRunLabel ? (
                     <RunPill label={snapshot.openRunLabel} />
                   ) : (
                     <View style={styles.sidePlayback}>
-                      <Text style={styles.sideTime}>
-                        <Timecode /> / {timecode(durationUs, false)}
-                      </Text>
-                      {playButton(36)}
+                      <GoToEnds disabled={empty}>
+                        <Text style={styles.sideTime}>
+                          <Timecode /> / {timecode(durationUs, false)}
+                        </Text>
+                      </GoToEnds>
+                      <View style={styles.sidePlay}>
+                        {frameButton(-1)}
+                        {playButton(36)}
+                        {frameButton(1)}
+                      </View>
                       <View style={styles.sideActions}>
                         {undoRedo}
                         <Pressable accessibilityRole="button" accessibilityLabel="Full screen" onPress={() => setFullScreen(true)}>
@@ -541,8 +572,8 @@ export default function Editor() {
                   </View>
                 )}
                 <LayerGestures project={project} item={item} box={box} />
-                {missingFrame}
-                {!panel && video && (
+                {missingFrame || emptyFrame}
+                {!panel && video && !empty && (
                   <Pressable
                     accessibilityRole="button"
                     accessibilityLabel="Full screen"
@@ -562,16 +593,19 @@ export default function Editor() {
                 <RunPill label={snapshot.openRunLabel ?? ''} />
               ) : (
                 <View style={[styles.playbackRow, compactPreview && styles.playbackRowCompact]}>
-                  <Glass radius={18}>
-                    <View style={styles.pill}>
-                      <Text style={type.timecode}>
-                        <Timecode />
-                      </Text>
-                      <Text style={styles.total}>/ {timecode(durationUs, false)}</Text>
-                    </View>
-                  </Glass>
+                  <GoToEnds disabled={empty}>
+                    <Glass radius={18}>
+                      <View style={styles.pill}>
+                        <Text style={type.timecode}>
+                          <Timecode />
+                        </Text>
+                      </View>
+                    </Glass>
+                  </GoToEnds>
                   <View pointerEvents="box-none" style={styles.playSlot}>
+                    {frameButton(-1)}
                     {playButton(48)}
+                    {frameButton(1)}
                   </View>
                   <Glass radius={18} style={lock ? styles.dimmed : undefined}>
                     <View style={[styles.pill, styles.undoPill]}>{undoRedo}</View>
@@ -590,7 +624,6 @@ export default function Editor() {
         <ExportSheet
           project={project}
           durationUs={durationUs}
-          thumb={thumbs[0]}
           side={side}
           fps={fps}
           quality={quality}
@@ -706,6 +739,21 @@ function MissingFrame({
   );
 }
 
+/** The time under the playhead: a tap goes to the start of the video, and from there to its end. */
+function GoToEnds({ disabled, children }: { disabled: boolean; children: ReactNode }) {
+  const atStart = useEngine((s) => s.transport.tUs === 0);
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={atStart ? 'Go to the end' : 'Go to the start'}
+      hitSlop={4}
+      disabled={disabled}
+      onPress={() => goTo(atStart ? 'end' : 'start')}>
+      {children}
+    </Pressable>
+  );
+}
+
 /** Where the video sits in the preview box, drawn to fit as the native preview draws it. */
 function fitted(box: { width: number; height: number }, aspect: number) {
   if (!box.width || !box.height) return null;
@@ -722,30 +770,33 @@ const spaceText = (error?: string) => {
   return `This export needs ${mb(need)}, and the phone has ${mb(free)} free. Free up ${mb(need - free)}, then try again.`;
 };
 
-/** The dock, an open tool's panel, or the selected item's toolbar with its open tool's panel above it. */
+/** The dock, an open tool's panel, or the toolbar of the selected item or the picked clips with its open tool's panel above it. */
 function Bottom({
   project,
   panel,
   item,
+  picking,
   dockBottom,
   safeBottom,
 }: {
   project: Project;
   panel: string | null;
   item: ReturnType<typeof selected>;
+  picking: boolean;
   dockBottom: number;
   safeBottom: number;
 }) {
   const locked = useEngine((s) => !!s.snapshot?.openRunLabel);
-  if (item) {
-    const tool = ITEM_TOOLS.find((t) => t.id === panel && t.Panel);
+  if (item || picking) {
+    const tool = item && ITEM_TOOLS.find((t) => t.id === panel && t.Panel);
     return (
       <View
         onLayout={coverBottom(liquidGlass ? dockBottom : 0)}
         style={liquidGlass ? [styles.floatingPanel, { bottom: dockBottom }] : { paddingBottom: safeBottom, backgroundColor: color.panel }}>
-        {tool?.Panel && <tool.Panel project={project} item={item} />}
+        {picking && <PickPanel project={project} id={panel} />}
+        {item && tool?.Panel && <tool.Panel project={project} item={item} />}
         <Bar floating={liquidGlass} tint={TOOLBAR_TINT}>
-          <ItemToolbar item={item} project={project} active={panel} />
+          {item ? <ItemToolbar item={item} project={project} active={panel} /> : <PickToolbar project={project} active={panel} />}
         </Bar>
       </View>
     );
@@ -819,6 +870,7 @@ const styles = StyleSheet.create({
   sideVideo: { flex: 1 },
   sidePlayback: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 14, paddingBottom: 8 },
   sideTime: { color: color.muted, fontFamily: font.mono, fontSize: 12 },
+  sidePlay: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   sideActions: { flexDirection: 'row', alignItems: 'center', gap: 16 },
   aiColumn: { backgroundColor: color.panel, borderLeftWidth: 1, borderLeftColor: '#ffffff12' },
   aiHeader: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 14, paddingBottom: 10 },
@@ -864,8 +916,18 @@ const styles = StyleSheet.create({
   playbackRowCompact: { marginBottom: 0 },
   pill: { height: 36, paddingHorizontal: 12, gap: 4, flexDirection: 'row', alignItems: 'center' },
   undoPill: { paddingHorizontal: 14, gap: 18 },
-  total: { fontFamily: font.mono, fontSize: 13, color: color.muted },
-  playSlot: { position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, alignItems: 'center', justifyContent: 'center' },
+  playSlot: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    top: 0,
+    bottom: 0,
+    flexDirection: 'row',
+    gap: 2,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  frameStep: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   play: { backgroundColor: '#ffffff', alignItems: 'center', justifyContent: 'center', boxShadow: '0px 4px 14px #00000080' },
   playGlyph: { marginLeft: 2 },
   floatingPanel: { position: 'absolute', left: 12, right: 12, gap: 8 },

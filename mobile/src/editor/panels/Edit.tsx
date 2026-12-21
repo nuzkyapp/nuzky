@@ -1,5 +1,9 @@
 import {
   AudioWaveform,
+  ClipboardPaste,
+  History,
+  Link2,
+  Magnet,
   PanelLeftClose,
   PanelRightClose,
   Proportions,
@@ -7,19 +11,22 @@ import {
   Snowflake,
   SquareDashedMousePointer,
   TextCursorInput,
-  Trash2,
   ZoomIn,
   type LucideIcon,
 } from 'lucide-react-native';
+import { router } from 'expo-router';
 import { useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { acceptSnapshot, call, edit, message, useEngine } from '../../engine';
 import { Glass } from '../../Glass';
-import { color, font, liquidGlass, time } from '../../theme';
+import { say } from '../../Messages';
+import { color, font, liquidGlass } from '../../theme';
 import type { Clip, CutLevel, Project, Snapshot, TranscriptView } from '../../types';
-import { MAIN_TRACK, mainClips, openPanel, select, useEditor, useEditorWidth, useLock } from '../state';
+import { NOTHING_COPIED, deleteSides, pasteClips } from '../clipActions';
+import { PanelTabs } from '../parts';
+import { mainClips, openPanel, seek, useEditor, useEditorWidth, useLock } from '../state';
 import { ToolPanel } from '../ToolPanel';
 
 export type { TranscriptView };
@@ -39,11 +46,6 @@ export const setCutLevel = (level: number) => call<CutLevel>('setCutLevel', { le
 type Cut = { snapshot: Snapshot; startUs: number; removedUs: number };
 
 export const seconds = (us: number) => `${(us / 1e6).toFixed(1)} s`;
-
-const seek = (tUs: number) => {
-  useEngine.setState((s) => ({ transport: { ...s.transport, tUs } }));
-  call('seek', { tUs }).catch(() => {});
-};
 
 /** Cuts words or pauses as one undo step and puts the playhead where what followed them now starts. */
 export async function cutSpeech(
@@ -98,21 +100,7 @@ export async function deleteSide(project: Project, side: 'left' | 'right', clip?
   const at = playhead();
   const target = sideTarget(project, at, clip);
   if (typeof target === 'string') throw new Error(target);
-  const end = target.startUs + target.durationUs;
-  if (mainClips(project).some((c) => c.id === target.id)) {
-    const keepTrackIds = project.unlinked ? project.tracks.filter((t) => t.id !== MAIN_TRACK).map((t) => t.id) : null;
-    const range = side === 'left' ? { startUs: target.startUs, endUs: at } : { startUs: at, endUs: end };
-    await edit([{ type: 'rippleDeleteRanges', ranges: [range], keepTrackIds }]);
-    if (side === 'left') seek(target.startUs);
-    return;
-  }
-  const c = target.content;
-  const sourceInUs = c.type === 'media' ? c.sourceInUs + Math.round((at - target.startUs) * c.speed) : null;
-  await edit([
-    side === 'right'
-      ? { type: 'trimClip', clipId: target.id, startUs: target.startUs, durationUs: at - target.startUs, sourceInUs: null }
-      : { type: 'trimClip', clipId: target.id, startUs: at, durationUs: end - at, sourceInUs },
-  ]);
+  await deleteSides([target.id], side);
 }
 
 /** Whether Freeze frame can hold a frame of the clip: a video playing, not an image or a freeze frame already. */
@@ -139,12 +127,15 @@ export async function freezeFrame(project: Project, clip?: Clip) {
   await edit([{ type: 'freezeFrame', clipId: target.id, atUs: at, durationUs: null }]);
 }
 
-/** Copies the clip right after itself, or as a layer on a new track right above its own, and selects the copy. */
-export async function duplicate(clip: Clip, asLayer = false) {
-  const done = await edit([asLayer ? { type: 'duplicateAsLayer', clipIds: [clip.id] } : { type: 'duplicateClip', clipId: clip.id }]);
-  const copy = done.select[0];
-  const track = done.project.tracks.find((t) => t.clips.some((c) => c.id === copy));
-  if (track) select({ trackId: track.id, clipId: copy });
+/** Links the other tracks to edits of main-track clips, or unlinks them, and says what that does. */
+async function toggleLink(project: Project) {
+  const linked = !!project.unlinked;
+  await edit([{ type: 'linkTracks', linked }]);
+  say(
+    linked
+      ? 'Tracks linked: trimming and deleting on the main track moves captions, overlays and sound with the picture again.'
+      : 'Tracks unlinked: trimming and deleting on the main track leaves captions, overlays and sound where they are.',
+  );
 }
 
 async function pauses() {
@@ -160,46 +151,94 @@ export function EditTool({ project }: { project: Project }) {
   const lock = useLock();
   const [busy, setBusy] = useState<string | null>(null);
   const [said, setSaid] = useState<string | null>(null);
+  const [tab, setTab] = useState<'cut' | 'timeline'>('cut');
+  const snapping = useEditor((s) => s.snapping);
+  const copied = useEditor((s) => s.clipboard?.length ?? 0);
   const splitWhy = useEngine((s) => why(splitTarget(project, Math.round(s.transport.tUs))));
   const sideWhy = useEngine((s) => why(sideTarget(project, Math.round(s.transport.tUs))));
   const freezeWhy = useEngine((s) => why(freezeTarget(project, Math.round(s.transport.tUs))));
-  const run = (id: string, work: () => Promise<string | void>, blocked: string | null = null) => async () => {
-    if (lock || blocked) return useEngine.setState({ error: lock || blocked });
-    setBusy(id);
-    try {
-      setSaid((await work()) || null);
-    } catch (e) {
-      useEngine.setState({ error: message(e) });
-    } finally {
-      setBusy(null);
-    }
-  };
-  const actions: { id: string; label: string; Icon: LucideIcon; why?: string | null; onPress: () => void }[] = [
-    { id: 'split', label: 'Split here', Icon: Scissors, why: splitWhy, onPress: run('split', () => splitHere(project), splitWhy) },
-    { id: 'left', label: 'Delete left', Icon: PanelLeftClose, why: sideWhy, onPress: run('left', () => deleteSide(project, 'left'), sideWhy) },
-    {
-      id: 'right',
-      label: 'Delete right',
-      Icon: PanelRightClose,
-      why: sideWhy,
-      onPress: run('right', () => deleteSide(project, 'right'), sideWhy),
-    },
-    {
-      id: 'freeze',
-      label: 'Freeze frame',
-      Icon: Snowflake,
-      why: freezeWhy,
-      onPress: run('freeze', () => freezeFrame(project), freezeWhy),
-    },
-    { id: 'pauses', label: 'Remove pauses', Icon: AudioWaveform, onPress: run('pauses', pauses) },
-    { id: 'zoom', label: 'Zoom', Icon: ZoomIn, onPress: () => openPanel('zoom') },
-    {
-      id: 'select',
-      label: 'Select clips',
-      Icon: SquareDashedMousePointer,
-      onPress: () => (lock ? useEngine.setState({ error: lock }) : useEditor.setState({ picked: [], panel: null, selection: null })),
-    },
-  ];
+  const run =
+    (id: string, work: () => Promise<string | void>, blocked: string | null = null) =>
+    async () => {
+      if (lock || blocked) return useEngine.setState({ error: lock || blocked });
+      setBusy(id);
+      try {
+        setSaid((await work()) || null);
+      } catch (e) {
+        useEngine.setState({ error: message(e) });
+      } finally {
+        setBusy(null);
+      }
+    };
+  const actions: {
+    id: string;
+    label: string;
+    Icon: LucideIcon;
+    why?: string | null;
+    /** Whether what it switches is on. */
+    on?: boolean;
+    /** It changes nothing in the project, so it works while the AI edits. */
+    always?: boolean;
+    onPress: () => void;
+  }[] =
+    tab === 'timeline'
+      ? [
+          {
+            id: 'snapping',
+            label: 'Snapping',
+            Icon: Magnet,
+            on: snapping,
+            always: true,
+            onPress: () => useEditor.setState({ snapping: !snapping }),
+          },
+          { id: 'link', label: 'Link tracks', Icon: Link2, on: !project.unlinked, onPress: run('link', () => toggleLink(project)) },
+          {
+            id: 'versions',
+            label: 'Versions',
+            Icon: History,
+            onPress: () => (lock ? useEngine.setState({ error: lock }) : router.push('/versions')),
+          },
+        ]
+      : [
+          { id: 'split', label: 'Split here', Icon: Scissors, why: splitWhy, onPress: run('split', () => splitHere(project), splitWhy) },
+          {
+            id: 'left',
+            label: 'Delete left',
+            Icon: PanelLeftClose,
+            why: sideWhy,
+            onPress: run('left', () => deleteSide(project, 'left'), sideWhy),
+          },
+          {
+            id: 'right',
+            label: 'Delete right',
+            Icon: PanelRightClose,
+            why: sideWhy,
+            onPress: run('right', () => deleteSide(project, 'right'), sideWhy),
+          },
+          {
+            id: 'freeze',
+            label: 'Freeze frame',
+            Icon: Snowflake,
+            why: freezeWhy,
+            onPress: run('freeze', () => freezeFrame(project), freezeWhy),
+          },
+          { id: 'pauses', label: 'Remove pauses', Icon: AudioWaveform, onPress: run('pauses', pauses) },
+          { id: 'zoom', label: 'Zoom', Icon: ZoomIn, onPress: () => openPanel('zoom') },
+          {
+            id: 'select',
+            label: 'Select clips',
+            Icon: SquareDashedMousePointer,
+            always: true,
+            onPress: () => useEditor.setState({ picked: [], panel: null, selection: null }),
+          },
+          {
+            id: 'paste',
+            label: copied > 1 ? `Paste ${copied} clips` : 'Paste',
+            Icon: ClipboardPaste,
+            why: copied > 0 ? null : NOTHING_COPIED,
+            onPress: run('paste', pasteClips, copied > 0 ? null : NOTHING_COPIED),
+          },
+        ];
 
   return (
     <ToolPanel title="Edit" detail={said ?? 'Whole video'} dock>
@@ -223,18 +262,27 @@ export function EditTool({ project }: { project: Project }) {
           </View>
         </Pressable>
       </View>
+      <PanelTabs
+        label="Edit"
+        value={tab}
+        onChange={setTab}
+        tabs={[
+          { id: 'cut', label: 'Cut' },
+          { id: 'timeline', label: 'Timeline' },
+        ]}
+      />
       <View style={styles.actions}>
-        {actions.map(({ id, label, Icon, why: blocked, onPress }) => (
+        {actions.map(({ id, label, Icon, why: blocked, on, always, onPress }) => (
           <Pressable
             key={id}
-            accessibilityRole="button"
-            accessibilityState={{ disabled: !!lock || !!blocked || !!busy, busy: busy === id }}
+            accessibilityRole={on === undefined ? 'button' : 'switch'}
+            accessibilityState={{ disabled: (!!lock && !always) || !!blocked || !!busy, busy: busy === id, checked: on }}
             accessibilityHint={blocked ?? undefined}
             disabled={!!busy}
             onPress={onPress}
-            style={[styles.action, { width: quarter }, (lock || blocked) && styles.off]}>
-            <View style={styles.actionIcon}>
-              {busy === id ? <ActivityIndicator color={color.fg} /> : <Icon size={20} color={color.fg} />}
+            style={[styles.action, { width: quarter }, ((lock && !always) || blocked) && styles.off]}>
+            <View style={[styles.actionIcon, on && styles.actionOn]}>
+              {busy === id ? <ActivityIndicator color={color.fg} /> : <Icon size={20} color={on ? color.accent : color.fg} />}
             </View>
             <Text numberOfLines={1} style={styles.actionLabel}>
               {label}
@@ -297,32 +345,8 @@ export function SelectionBar({
   return <View style={[styles.solid, { paddingBottom: Math.max(insets.bottom, 10) }]}>{content}</View>;
 }
 
-/** Clips picked with Select clips, how long they are together, and Delete; Done stops picking. */
-export function PickBar({ project }: { project: Project }) {
-  const picked = useEditor((s) => s.picked) ?? [];
-  const clips = project.tracks.flatMap((t) => t.clips).filter((c) => picked.includes(c.id));
-  const remove = () =>
-    edit([{ type: 'deleteClips', clipIds: clips.map((c) => c.id) }])
-      .then(() => useEditor.setState({ picked: [] }))
-      .catch((e) => useEngine.setState({ error: message(e) }));
-  return (
-    <SelectionBar
-      title={clips.length === 0 ? 'Tap clips to select them' : `${clips.length} ${clips.length === 1 ? 'clip' : 'clips'} selected`}
-      detail={
-        clips.length > 0
-          ? time(
-              clips.reduce((sum, c) => sum + c.durationUs, 0),
-              true,
-            )
-          : undefined
-      }
-      action={clips.length > 0 ? 'Delete' : undefined}
-      Icon={Trash2}
-      onAction={remove}
-      onDone={() => select(null)}
-    />
-  );
-}
+/** How tall a row of actions is, so the panel keeps its height between tabs. */
+const ROW = 48 + 6 + 14;
 
 const styles = StyleSheet.create({
   entries: { flexDirection: 'row', gap: 10 },
@@ -331,9 +355,10 @@ const styles = StyleSheet.create({
   entryText: { gap: 2 },
   entryTitle: { color: color.fg, fontFamily: font.semibold, fontSize: 15 },
   entryDetail: { color: color.muted, fontFamily: font.regular, fontSize: 12 },
-  actions: { flexDirection: 'row', flexWrap: 'wrap', rowGap: 14, paddingBottom: 4 },
+  actions: { minHeight: ROW * 2 + 14 + 4, flexDirection: 'row', flexWrap: 'wrap', rowGap: 14, paddingBottom: 4 },
   action: { alignItems: 'center', gap: 6 },
   actionIcon: { width: 48, height: 48, borderRadius: 24, backgroundColor: color.raised, alignItems: 'center', justifyContent: 'center' },
+  actionOn: { backgroundColor: '#2997ff26' },
   actionLabel: { color: color.fg, fontFamily: font.medium, fontSize: 11 },
   off: { opacity: 0.35 },
   floating: { position: 'absolute', left: 12, right: 12 },

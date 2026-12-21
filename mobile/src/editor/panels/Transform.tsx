@@ -1,116 +1,37 @@
 import * as Haptics from 'expo-haptics';
 import { ChevronLeft, ChevronRight, Diamond } from 'lucide-react-native';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { PanResponder, Pressable, StyleSheet, Text, View, type GestureResponderEvent } from 'react-native';
 import { useShallow } from 'zustand/react/shallow';
 
-import type { Ease, Keyframe, Transform } from '../../../../src/lib/types';
+import { onLayer, shapeHit, type Pt } from '../../../../src/lib/hit';
+import { clipOffset, keyframeIndexAt, keyframeTolerance, transformAtPlayhead, upsertKeyframe } from '../../../../src/lib/keyframes';
+import { findClip, transformEdit } from '../../../../src/lib/project';
+import type { EditCmd, LayerBounds, Transform } from '../../../../src/lib/types';
 import { call, edit, message, useEngine } from '../../engine';
 import { color, font } from '../../theme';
 import type { Clip, Project } from '../../types';
-import { useLock, type Item } from '../state';
+import { endEdits, showEdits } from '../previewEdits';
+import { MAIN_TRACK, TEXT_EDIT, clipKind, isCaptionTrack, openPanel, seek, select, useEditor, useLock, type Item } from '../state';
 import type { ItemTool } from '../tools';
 import { ToolPanel } from '../ToolPanel';
 
-type Pt = [number, number];
 type Guides = { x: number[]; y: number[] };
 
 const fail = (e: unknown) => useEngine.setState({ error: message(e) });
 
 export const transformOf = (clip: Clip): Transform | null => ('transform' in clip.content ? clip.content.transform : null);
 
-/** Where the playhead is inside the clip, held to its length. */
-const offsetIn = (clip: Clip, tUs: number) => Math.round(Math.max(0, Math.min(clip.durationUs, tUs - clip.startUs)));
-
-/** Keyframes closer than half a frame to the playhead are at the playhead, as on the desktop. */
-const tolerance = (project: Project) => 1e6 / project.canvas.fps / 2;
-
-const keyframeAt = (clip: Clip, offsetUs: number, tol: number) => clip.keyframes.findIndex((k) => Math.abs(k.tUs - offsetUs) <= tol);
-
-function eased(ease: Ease, p: number) {
-  if (ease === 'smooth') return p * p * (3 - 2 * p);
-  if (ease === 'easeIn') return p * p * p;
-  if (ease === 'easeOut') return 1 - (1 - p) ** 3;
-  return p;
-}
-
-const NO_CROP = { left: 0, top: 0, right: 0, bottom: 0 };
-
-function lerp(a: Transform, b: Transform, f: number): Transform {
-  const m = (x: number, y: number) => x + (y - x) * f;
-  const t = {
-    ...a,
-    x: m(a.x, b.x),
-    y: m(a.y, b.y),
-    scale: m(a.scale, b.scale),
-    rotation: m(a.rotation, b.rotation),
-    opacity: m(a.opacity, b.opacity),
-  };
-  if (!a.crop && !b.crop) return t;
-  const [ca, cb] = [a.crop ?? NO_CROP, b.crop ?? NO_CROP];
-  return {
-    ...t,
-    crop: { left: m(ca.left, cb.left), top: m(ca.top, cb.top), right: m(ca.right, cb.right), bottom: m(ca.bottom, cb.bottom) },
-  };
-}
-
-/** The transform the renderer uses `offsetUs` into the clip, as the desktop's `transformAt`. */
-function transformAt(clip: Clip, offsetUs: number): Transform | null {
-  const ks = clip.keyframes;
-  if (ks.length === 0) return transformOf(clip);
-  if (offsetUs <= ks[0].tUs) return ks[0].transform;
-  const last = ks[ks.length - 1];
-  if (offsetUs >= last.tUs) return last.transform;
-  const i = ks.findIndex((k) => k.tUs > offsetUs);
-  const [a, b] = [ks[i - 1], ks[i]];
-  return lerp(a.transform, b.transform, eased(a.ease, (offsetUs - a.tUs) / (b.tUs - a.tUs)));
-}
-
-/** Replaces the keyframe at `offsetUs` or adds one that takes the curve of the one before it. */
-function upsert(clip: Clip, offsetUs: number, transform: Transform, tol: number): Keyframe[] {
-  const i = keyframeAt(clip, offsetUs, tol);
-  if (i >= 0) return clip.keyframes.map((k, j) => (j === i ? { ...k, transform } : k));
-  const before = clip.keyframes.findLast((k) => k.tUs < offsetUs) ?? clip.keyframes[0];
-  return [...clip.keyframes, { tUs: offsetUs, transform, ease: before?.ease ?? 'linear' }].sort((a, b) => a.tUs - b.tUs);
-}
-
-const findClip = (project: Project, id: string) => project.tracks.flatMap((t) => t.clips).find((c) => c.id === id);
-
-/**
- * Changes the clip's transform at `tUs` as the desktop does: a clip without keyframes changes its one transform, one
- * with keyframes gets the keyframe there. Built from the latest project, so edits sent quickly never undo each other.
- */
-function setTransform(clipId: string, tUs: number, patch: Partial<Transform>, key: string) {
-  const project = useEngine.getState().snapshot?.project;
-  const clip = project && findClip(project, clipId);
-  const current = clip && transformAt(clip, offsetIn(clip, tUs));
-  if (!project || !clip || !current) return Promise.resolve(null);
-  const transform = { ...current, ...patch };
-  const offset = offsetIn(clip, tUs);
-  return edit(
-    [
-      clip.keyframes.length === 0
-        ? { type: 'updateClip', clipId, transform }
-        : { type: 'setKeyframes', clipId, keyframes: upsert(clip, offset, transform, tolerance(project)) },
-    ],
-    key,
-  );
-}
-
-const seek = (tUs: number) => {
-  useEngine.setState((s) => ({ transport: { ...s.transport, tUs } }));
-  call('seek', { tUs }).catch(() => {});
-};
-
 /** Adds a keyframe at the playhead with the picture as it is there, or removes the one there. */
 function toggleKeyframe(clipId: string) {
   const project = useEngine.getState().snapshot?.project;
-  const clip = project && findClip(project, clipId);
+  const clip = project && findClip(project, clipId)?.clip;
   if (!project || !clip) return;
-  const tol = tolerance(project);
-  const offset = offsetIn(clip, useEngine.getState().transport.tUs);
-  const i = keyframeAt(clip, offset, tol);
-  const add = () => [{ type: 'setKeyframes', clipId, keyframes: upsert(clip, offset, transformAt(clip, offset)!, tol) }];
+  const tol = keyframeTolerance(project.canvas.fps);
+  const tUs = useEngine.getState().transport.tUs;
+  const offset = clipOffset(clip, tUs);
+  const i = keyframeIndexAt(clip, offset, tol);
+  const add = () => [{ type: 'setKeyframes', clipId, keyframes: upsertKeyframe(clip, offset, transformAtPlayhead(clip, tUs), tol) }];
   const rest = clip.keyframes.filter((_, j) => j !== i);
   const remove = { type: 'setKeyframes', clipId, keyframes: rest };
   // The last keyframe's values stay as the clip's fixed transform.
@@ -122,16 +43,16 @@ function toggleKeyframe(clipId: string) {
 function KeyframesPanel({ project, item }: { project: Project; item: Item }) {
   const lock = useLock();
   const { clip } = item;
-  const tol = tolerance(project);
+  const tol = keyframeTolerance(project.canvas.fps);
   const [at, prev, next, inside, scale] = useEngine(
     useShallow((s) => {
       const t = s.transport.tUs - clip.startUs;
       return [
-        keyframeAt(clip, t, tol),
+        keyframeIndexAt(clip, t, tol),
         clip.keyframes.findLastIndex((k) => k.tUs < t - tol),
         clip.keyframes.findIndex((k) => k.tUs > t + tol),
         t >= 0 && t <= clip.durationUs,
-        Math.round((transformAt(clip, offsetIn(clip, s.transport.tUs))?.scale ?? 1) * 100) / 100,
+        Math.round(transformAtPlayhead(clip, s.transport.tUs).scale * 100) / 100,
       ] as const;
     }),
   );
@@ -188,7 +109,9 @@ export const TRANSFORM_TOOLS: ItemTool[] = [
 
 const SNAP_PT = 8;
 const SLOP_PT = 14;
-const MOVED_PT = 3;
+const MOVED_PT = 4;
+/** A line or an arrow thinner than this still catches a finger this wide. */
+const FINGER_PT = 28;
 const ROTATE_SNAP = 4;
 
 const centreOf = (q: Pt[]): Pt => [(q[0][0] + q[2][0]) / 2, (q[0][1] + q[2][1]) / 2];
@@ -241,110 +164,192 @@ const guidesOf = (q: Pt[], a: 0 | 1, size: number) => {
   return [0, size / 2, size].filter((line) => features.some((f) => Math.abs(f - line) < 0.5));
 };
 
-/** The latest place a gesture asked for, saved for the clip and time the gesture began on. */
-type Pending = { clipId: string; tUs: number; key: string; transform: Transform };
-
 type Gesture = {
   clipId: string;
   tUs: number;
-  key: string;
   base: Transform;
+  /** Every caption of the track moves with the one under the finger. */
+  captions: string | null;
   corners: Pt[];
   touches: Pt[];
   moved: boolean;
+  /** Two fingers were down, so the layer may have been scaled and turned too. */
+  turned: boolean;
   now: Transform;
   live: Pt[];
   snapped: boolean;
 };
 
-let gestures = 0;
+/** A finger that has not moved yet: the layer it is on, and whether it holds the selected one. */
+type Press = { at: Pt; hit: LayerBounds | null; holds: boolean };
 
 /**
- * The selected clip's frame over the preview, and its gestures: one finger inside it moves it, two fingers anywhere
- * scale and turn it about its centre and move it, snapping to the frame's edges and middle as the desktop's selection
- * box does. One gesture is one undo step; on a clip with keyframes it changes the keyframe at the playhead.
+ * The topmost layer at `p`, in canvas pixels, `k` points each. A thin line catches a finger beside it, and so does any
+ * picture or text over the video, which fills the frame, when the finger misses its box by a little.
+ */
+function layerAt(project: Project, layers: LayerBounds[], p: Pt, tUs: number, k: number): LayerBounds | null {
+  const hit = layers.findLast((layer) => {
+    const clip = findClip(project, layer.clipId)?.clip;
+    if (!clip) return false;
+    const radius = clip.content.type === 'media' ? (clip.content.shape?.radius ?? 0) : 0;
+    return onLayer(p, layer, { radius, mask: transformAtPlayhead(clip, tUs).mask, shape: shapeHit(clip) }, FINGER_PT / k);
+  });
+  const onVideo = (layer: LayerBounds) => findClip(project, layer.clipId)?.track.id === MAIN_TRACK;
+  if (hit && !onVideo(hit)) return hit;
+  const beside = ({ corners }: LayerBounds) => !nearQuad(p, corners as Pt[], 0) && nearQuad(p, corners as Pt[], SLOP_PT / k);
+  return layers.findLast((layer) => !onVideo(layer) && beside(layer)) ?? hit ?? null;
+}
+
+/** What a tap on the preview does: selects the layer under it, lets go of the selected one, or opens a selected text's words. */
+function tapLayer(project: Project, hit: LayerBounds | null) {
+  const { picked, selection } = useEditor.getState();
+  const found = hit && findClip(project, hit.clipId);
+  if (picked) {
+    if (found)
+      useEditor.setState({
+        picked: picked.includes(found.clip.id) ? picked.filter((id) => id !== found.clip.id) : [...picked, found.clip.id],
+      });
+    return;
+  }
+  if (!found) return select(null);
+  if (selection?.clipId !== found.clip.id) return select({ trackId: found.track.id, clipId: found.clip.id });
+  if (clipKind(found.track) === 'text') openPanel(TEXT_EDIT);
+  else select(null);
+}
+
+/** The edit that puts the layer where the gesture has it: a caption without keyframes takes its whole track along. */
+function placeEdit(project: Project, g: Gesture): EditCmd | null {
+  const { x, y, scale, rotation } = g.now;
+  const patch = g.turned ? { x, y, scale, rotation } : { x, y };
+  if (g.captions) return { type: 'restyleTrack', trackId: g.captions, transform: patch };
+  const clip = findClip(project, g.clipId)?.clip;
+  return clip ? transformEdit(clip, project, g.tUs, patch) : null;
+}
+
+/**
+ * The layers of the preview under the fingers. A tap selects the topmost one, and beside every layer lets the selected
+ * one go. The selected layer has its frame: one finger moves it, two fingers anywhere scale and turn it about its centre
+ * and move it, snapping to the frame's edges and middle as the desktop's selection box does. A drag that starts on
+ * another picture or text over the video selects and moves that one. One gesture is one undo step; on a clip with
+ * keyframes it changes the keyframe at the playhead.
  */
 export function LayerGestures({ project, item, box }: { project: Project; item: Item | null; box: { width: number; height: number } }) {
   const lock = useLock();
   const tUs = useEngine((s) => (s.transport.playing ? null : s.transport.tUs));
+  const scrubbing = useEngine((s) => s.scrubbing);
   const revision = useEngine((s) => s.snapshot?.revision);
-  const clip = item && item.kind !== 'caption' && item.kind !== 'audio' && transformOf(item.clip) ? item.clip : null;
+  const epoch = useEngine((s) => s.snapshot?.sessionEpoch);
+  const free = useEditor((s) => s.panel === null);
+  const clip = item && item.kind !== 'audio' && transformOf(item.clip) ? item.clip : null;
   const shown = !!clip && tUs !== null && tUs >= clip.startUs && tUs < clip.startUs + clip.durationUs;
-  const [corners, setCorners] = useState<Pt[] | null>(null);
+  const [layers, setLayers] = useState<LayerBounds[]>([]);
   const [live, setLive] = useState<{ corners: Pt[]; guides: Guides } | null>(null);
   const { width: cw, height: ch } = project.canvas;
   const k = Math.min(box.width / cw, box.height / ch);
   const [ox, oy] = [(box.width - cw * k) / 2, (box.height - ch * k) / 2];
 
-  const clipId = clip?.id;
+  const wanted = tUs !== null && (shown || !scrubbing);
   useEffect(() => {
-    if (!shown || !clipId) return setCorners(null);
+    if (!wanted) return;
     let stale = false;
-    call<Pt[] | null>('bounds', { clipId, tUs })
-      .then((c) => !stale && setCorners(c))
+    call<LayerBounds[]>('layers', { tUs })
+      .then((all) => !stale && setLayers(all))
       .catch(() => {});
     return () => {
       stale = true;
     };
-  }, [clipId, shown, tUs, revision]);
+  }, [wanted, tUs, revision, epoch]);
 
-  const now = useRef({ shown, corners, clip, lock, k, ox, oy, cw, ch });
-  now.current = { shown, corners, clip, lock, k, ox, oy, cw, ch };
+  const corners = useMemo(() => (layers.find((l) => l.clipId === clip?.id)?.corners as Pt[] | undefined) ?? null, [layers, clip?.id]);
+  const now = useRef({ project, layers, shown, corners, clip, lock, k, ox, oy, cw, ch, playing: tUs === null, free });
+  now.current = { project, layers, shown, corners, clip, lock, k, ox, oy, cw, ch, playing: tUs === null, free };
+  const press = useRef<Press | null>(null);
   const gesture = useRef<Gesture | null>(null);
-  const queue = useRef<{ busy: boolean; pending: Pending[]; drained: (() => void)[] }>({ busy: false, pending: [], drained: [] });
-
-  const send = () => {
-    const q = queue.current;
-    if (q.busy) return;
-    const next = q.pending.shift();
-    if (!next) return q.drained.splice(0).forEach((f) => f());
-    const { x, y, scale, rotation } = next.transform;
-    q.busy = true;
-    setTransform(next.clipId, next.tUs, { x, y, scale, rotation }, next.key)
-      .catch(fail)
-      .finally(() => {
-        q.busy = false;
-        send();
-      });
-  };
-  const drained = () =>
-    new Promise<void>((resolve) => (queue.current.busy || queue.current.pending.length ? queue.current.drained.push(resolve) : resolve()));
+  /** The gesture whose edit is on its way; the next one on the same layer goes on from where it left it. */
+  const saving = useRef<Gesture | null>(null);
 
   const touchesOf = (e: GestureResponderEvent) => e.nativeEvent.touches.map((t): Pt => [t.pageX, t.pageY]);
+  const canvasPoint = (e: GestureResponderEvent): Pt => {
+    const { k, ox, oy } = now.current;
+    return [(e.nativeEvent.locationX - ox) / k, (e.nativeEvent.locationY - oy) / k];
+  };
 
-  const begin = (e: GestureResponderEvent) => {
-    const { clip, corners, lock } = now.current;
+  /** Takes hold of a layer with the fingers that are down; null when it cannot move now. */
+  const hold = (clipId: string, corners: Pt[], touches: Pt[]): Gesture | null => {
     const project = useEngine.getState().snapshot?.project;
-    const latest = clip && project && findClip(project, clip.id);
-    const t = useEngine.getState().transport.tUs;
-    const base = latest && transformAt(latest, offsetIn(latest, t));
-    if (lock) useEngine.setState({ error: lock });
-    if (lock || !latest || !base || !corners) return (gesture.current = null);
-    gesture.current = {
-      clipId: latest.id,
-      tUs: t,
-      key: `preview:${latest.id}:${++gestures}`,
+    const found = project && findClip(project, clipId);
+    if (now.current.lock) {
+      useEngine.setState({ error: now.current.lock });
+      return null;
+    }
+    if (!found || !transformOf(found.clip)) return null;
+    const tUs = useEngine.getState().transport.tUs;
+    const before = saving.current?.clipId === clipId ? saving.current : null;
+    const base = before?.now ?? transformAtPlayhead(found.clip, tUs);
+    const from = before?.live ?? corners;
+    const captions = isCaptionTrack(found.track) && found.clip.keyframes.length === 0 ? found.track.id : null;
+    return {
+      clipId,
+      tUs,
       base,
-      corners,
-      touches: touchesOf(e),
+      captions,
+      corners: from,
+      touches,
       moved: false,
+      turned: touches.length >= 2,
       now: base,
-      live: corners,
+      live: from,
       snapped: false,
     };
   };
 
+  const begin = (e: GestureResponderEvent) => {
+    const { project, layers, corners, clip, k } = now.current;
+    const touches = touchesOf(e);
+    if (touches.length >= 2) {
+      press.current = null;
+      gesture.current = clip && corners ? hold(clip.id, corners, touches) : null;
+      return;
+    }
+    const at = canvasPoint(e);
+    const holds = !!corners && nearQuad(at, corners, SLOP_PT / k);
+    press.current = { at: touches[0], hit: layerAt(project, layers, at, useEngine.getState().transport.tUs, k), holds };
+  };
+
   const move = (e: GestureResponderEvent) => {
+    const touches = touchesOf(e);
+    const p = press.current;
+    if (p) {
+      if (touches.length === 1 && dist(touches[0], p.at) <= MOVED_PT) return;
+      press.current = null;
+      gesture.current = grab(p, touches);
+    }
     const g = gesture.current;
     if (!g) return;
-    const { k, cw, ch } = now.current;
-    const touches = touchesOf(e);
     if (touches.length !== g.touches.length) {
-      Object.assign(g, { base: g.now, corners: g.live, touches });
+      Object.assign(g, { base: g.now, corners: g.live, touches, turned: g.turned || touches.length >= 2 });
       return;
     }
     if (!g.moved && !touches.some((p, i) => dist(p, g.touches[i]) > MOVED_PT)) return;
     g.moved = true;
+    drag(g, touches);
+  };
+
+  /** The layer a finger that starts to move takes: the selected one it holds, else the one under it, selected with it. The
+   * main video fills the frame, so it moves only once it is selected. */
+  const grab = (p: Press, touches: Pt[]): Gesture | null => {
+    const { project, clip, corners, free } = now.current;
+    const start = touches.length === 1 ? [p.at] : touches;
+    if ((p.holds || touches.length >= 2) && clip && corners) return hold(clip.id, corners, start);
+    const found = p.hit && findClip(project, p.hit.clipId);
+    if (!p.hit || !found || !free || found.track.id === MAIN_TRACK || useEditor.getState().picked) return null;
+    const g = hold(found.clip.id, p.hit.corners as Pt[], start);
+    if (g) select({ trackId: found.track.id, clipId: found.clip.id });
+    return g;
+  };
+
+  const drag = (g: Gesture, touches: Pt[]) => {
+    const { k, cw, ch } = now.current;
     const two = touches.length >= 2;
     const mid = (ps: Pt[]): Pt => (two ? [(ps[0][0] + ps[1][0]) / 2, (ps[0][1] + ps[1][1]) / 2] : ps[0]);
     const ratio = two ? dist(touches[0], touches[1]) / Math.max(1, dist(g.touches[0], g.touches[1])) : 1;
@@ -379,40 +384,51 @@ export function LayerGestures({ project, item, box }: { project: Project; item: 
     };
     g.live = shifted;
     setLive({ corners: shifted, guides });
-    const pending = queue.current.pending;
-    const latest: Pending = { clipId: g.clipId, tUs: g.tUs, key: g.key, transform: g.now };
-    if (pending.at(-1)?.key === g.key) pending[pending.length - 1] = latest;
-    else pending.push(latest);
-    send();
+    const cmd = placeEdit(now.current.project, g);
+    if (cmd) showEdits([cmd]);
   };
 
-  const end = () => {
+  const end = (e: GestureResponderEvent | null) => {
+    const p = press.current;
     const g = gesture.current;
-    gesture.current = null;
+    press.current = gesture.current = null;
+    if (p) {
+      if (e && (now.current.free || useEditor.getState().picked)) tapLayer(now.current.project, p.hit);
+      return;
+    }
     if (!g?.moved) return setLive(null);
     setLive((l) => l && { ...l, guides: { x: [], y: [] } });
-    drained()
-      .then(() => call<Pt[] | null>('bounds', { clipId: g.clipId, tUs: g.tUs }))
-      .then((c) => setCorners(c))
+    const project = useEngine.getState().snapshot?.project;
+    const cmd = project && placeEdit(project, g);
+    saving.current = g;
+    (cmd ? edit([cmd]) : Promise.resolve())
+      .catch(fail)
+      .then(() => {
+        if (!gesture.current) endEdits();
+        return call<LayerBounds[]>('layers', { tUs: g.tUs }).then(setLayers);
+      })
       .catch(() => {})
-      .finally(() => setLive(null));
+      .finally(() => {
+        if (saving.current !== g) return;
+        saving.current = null;
+        if (!gesture.current) setLive(null);
+      });
   };
 
   const responder = useRef(
     PanResponder.create({
       onStartShouldSetPanResponder: (e) => {
-        const { shown, corners, k, ox, oy } = now.current;
-        if (!shown || !corners) return false;
-        if (e.nativeEvent.touches.length >= 2) return true;
-        const p: Pt = [(e.nativeEvent.locationX - ox) / k, (e.nativeEvent.locationY - oy) / k];
-        return nearQuad(p, corners, SLOP_PT / k);
+        const { shown, corners, playing, free, k } = now.current;
+        if (playing || !k) return false;
+        if (free || useEditor.getState().picked) return true;
+        return shown && !!corners && (e.nativeEvent.touches.length >= 2 || nearQuad(canvasPoint(e), corners, SLOP_PT / k));
       },
       onMoveShouldSetPanResponder: (e) => now.current.shown && !!now.current.corners && e.nativeEvent.touches.length >= 2,
       onPanResponderTerminationRequest: () => false,
       onPanResponderGrant: begin,
       onPanResponderMove: move,
       onPanResponderRelease: end,
-      onPanResponderTerminate: end,
+      onPanResponderTerminate: () => end(null),
     }),
   ).current;
 

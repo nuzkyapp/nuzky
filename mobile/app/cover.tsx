@@ -8,7 +8,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { KeyboardRoom, LockNote, PanelTabs, SliderRow } from '../src/editor/parts';
 import { projectDuration } from '../src/editor/state';
 import { useLock, usePresets, type CoverPreset } from '../src/editor/styles';
-import { call, edit, latestJob, message, runJob, useEngine } from '../src/engine';
+import { call, edit, latestJob, message, runJob, startJob, useEngine } from '../src/engine';
 import { allowVision } from '../src/models';
 import { useOnline } from '../src/settings';
 import { color, font, time, timecode } from '../src/theme';
@@ -68,6 +68,9 @@ const PLACES = [
   { label: 'Bottom', y: 0.3 },
 ];
 
+/** How many frames of the video the strip under the cover shows. */
+const STRIP = 7;
+
 type Tool = 'text' | 'background' | null;
 
 type Pick = { timeUs: number; score: number; still: string };
@@ -113,6 +116,14 @@ export default function Cover() {
   const [picks, setPicks] = useState<Pick[]>(picked && picked.epoch === epoch ? picked.picks : []);
   const cutting = useRef(false);
   const cut = useRef('');
+
+  const { width: canvasWidth, height: canvasHeight } = project?.canvas ?? { width: 0, height: 0 };
+  useEffect(() => {
+    if (!canvasWidth) return;
+    const k = 160 / Math.max(canvasWidth, canvasHeight);
+    const size = { width: Math.round(canvasWidth * k) & ~1, height: Math.round(canvasHeight * k) & ~1 };
+    startJob('thumbs', { count: 2 * STRIP, ...size }).catch(() => {});
+  }, [epoch, canvasWidth, canvasHeight]);
 
   const draft = project ? (drafts[format] ?? startCover(project, format, playhead)) : null;
   const key = JSON.stringify(draft);
@@ -205,7 +216,10 @@ export default function Cover() {
 
   const duration = Math.max(1, lastFrame(project));
   const thumbs: string[] = thumbsJob?.done && thumbsJob.result ? thumbsJob.result : [];
-  const shown = Array.from({ length: 7 }, (_, i) => thumbs[Math.min(thumbs.length - 1, Math.floor(((i + 0.5) / 7) * thumbs.length))]);
+  const shown = Array.from(
+    { length: STRIP },
+    (_, i) => thumbs[Math.min(thumbs.length - 1, Math.floor(((i + 0.5) / STRIP) * thumbs.length))],
+  );
   const pickAt = (e: GestureResponderEvent) => {
     const at = Math.max(0, Math.min(1, e.nativeEvent.locationX / Math.max(1, strip)));
     change({ timeUs: Math.round(at * duration) });

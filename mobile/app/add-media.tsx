@@ -23,7 +23,7 @@ import { Button, SheetHeader } from '../src/ui';
 
 export default function AddMedia() {
   const router = useRouter();
-  const as = useLocalSearchParams<{ as?: string }>().as;
+  const { as, at } = useLocalSearchParams<{ as?: string; at?: string }>();
   const asOverlay = as === 'overlay';
   const asReplace = as === 'replace';
   const insets = useSafeAreaInsets();
@@ -114,7 +114,7 @@ export default function AddMedia() {
             label="Add"
             prominent={!asOverlay && !(asReplace && canReplace)}
             disabled={busy || !!lock}
-            onPress={() => place(() => addAtPlayhead(project, chosenAssets, playhead()), false)}
+            onPress={() => place(() => addAtPlayhead(project, chosenAssets, playhead(), at === 'end'), false)}
           />
           <Action
             Icon={Layers}

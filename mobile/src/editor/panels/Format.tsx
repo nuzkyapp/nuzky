@@ -6,13 +6,16 @@ import { create } from 'zustand';
 import { showActionSheet } from '../../ActionSheet';
 import { call, edit, latestJob, message, runJob, undo, useEngine } from '../../engine';
 import { allowVision } from '../../models';
+import { say } from '../../Messages';
 import { useOnline } from '../../settings';
 import { color, font } from '../../theme';
 import type { Project } from '../../types';
 import { Toggle } from '../../ui';
 import { LockNote, PanelFrame, PanelHead } from '../parts';
-import { MAIN_TRACK } from '../state';
+import { MAIN_TRACK, type Item } from '../state';
 import { useLock } from '../styles';
+import { ToolPanel } from '../ToolPanel';
+import { LayoutTile } from './LayoutTile';
 
 type Size = { width: number; height: number };
 
@@ -48,27 +51,75 @@ export const formatLabel = (canvas: Size) =>
 
 const fail = (e: unknown) => useEngine.setState({ error: message(e) });
 
-/** The undo step the last reframe made, and the canvas before it; `from` is null when the clips already followed. */
-const useReframe = create<{ made: { epoch: string; revision: number; from: Size | null } | null }>(() => ({ made: null }));
+/** How a wide picture fills a vertical frame: cut to keep the speaker's face in it, whole over a blurred copy, or twice, one above the other. */
+type Style = 'fill' | 'fade' | 'stack';
 
-/** Changes the canvas to `size` with every clip placed to keep the speaker's face in it, as one undo step. */
-async function follow(size: Size, cellular: boolean) {
+const STYLES: { style: Style; label: string; cells: [number, number, number, number][] }[] = [
+  { style: 'fill', label: 'Fill', cells: [[0, 0, 1, 1]] },
+  {
+    style: 'fade',
+    label: 'Fade',
+    cells: [
+      [0, 0.34, 1, 0.66],
+      [0, 0, 1, 1],
+    ],
+  },
+  {
+    style: 'stack',
+    label: 'Stack',
+    cells: [
+      [0, 0, 1, 0.5],
+      [0, 0.5, 1, 1],
+    ],
+  },
+];
+
+/** What the last layout made, while it is the newest step: its undo step, the canvas before it (null when the clips already
+ * had it), and the clips it was for, or null for all. */
+type Laid = { epoch: string; revision: number; from: Size | null; style: Style; clipIds: string[] | null };
+
+const useLaid = create<{ laid: Laid | null }>(() => ({ laid: null }));
+
+/** The layout that is on: the last one made, until anything else changes the project. */
+function useLaidNow(clipIds: string[] | null) {
+  const laid = useLaid((s) => s.laid);
+  const snapshot = useEngine((s) => s.snapshot);
+  const on = !!laid && laid.epoch === snapshot?.sessionEpoch && laid.revision === snapshot.revision;
+  return on && laid.clipIds?.join() === clipIds?.join() ? laid : null;
+}
+
+/** The videos and pictures among the clips that a layout places in a vertical frame; layer copies keep the framing they were given. */
+export const framed = ({ canvas, assets }: Project, items: Item[]) =>
+  canvas.height <= canvas.width
+    ? []
+    : items.flatMap(({ clip, track }) => {
+        const { content } = clip;
+        const pictured = track.kind === 'video' && content.type === 'media' && !clip.layer;
+        return pictured && assets.some((a) => a.id === content.assetId && a.kind !== 'audio') ? [clip.id] : [];
+      });
+
+/**
+ * Changes the canvas to `size` and lays the clips `clipIds`, or every one that fills the frame, out on it in `style`, as
+ * one undo step.
+ */
+async function layOut(style: Style, size: Size, cellular: boolean, clipIds: string[] | null = null) {
   const snapshot = useEngine.getState().snapshot;
   if (!snapshot) return;
   const { sessionEpoch: epoch, project } = snapshot;
+  const { width, height } = project.canvas;
+  const made = (revision: number, changed: boolean) =>
+    useLaid.setState({ laid: { epoch, revision, from: changed ? { width, height } : null, style, clipIds } });
   try {
+    if (style !== 'fill') {
+      const after = await edit([{ type: 'setLayout', ...size, clipIds, layout: style }]);
+      if (after.revision === snapshot.revision) say('The clips already have this layout.');
+      return made(after.revision, after.revision !== snapshot.revision);
+    }
     if (!(await allowVision('reframe', cellular))) return;
-    const job = await runJob('reframe', { ...size, epoch });
+    const job = await runJob('reframe', { ...size, clipIds, epoch });
     if (job.error) return job.cancelled || fail(job.error);
-    const { width, height } = project.canvas;
     const revision: number | null = job.result.revision;
-    useReframe.setState({
-      made: {
-        epoch,
-        revision: revision ?? useEngine.getState().snapshot?.revision ?? 0,
-        from: revision === null ? null : { width, height },
-      },
-    });
+    made(revision ?? useEngine.getState().snapshot?.revision ?? 0, revision !== null);
   } catch (e) {
     fail(e);
   }
@@ -76,24 +127,72 @@ async function follow(size: Size, cellular: boolean) {
 
 /** Takes the reframe back, which is the newest step; the format it chose stays. */
 async function unfollow() {
-  const { made } = useReframe.getState();
+  const { laid } = useLaid.getState();
   const snapshot = useEngine.getState().snapshot;
-  useReframe.setState({ made: null });
-  if (!made?.from || !snapshot) return;
+  useLaid.setState({ laid: null });
+  if (!laid?.from || !snapshot) return;
   const { width, height } = snapshot.project.canvas;
   await undo();
-  if (made.from.width !== width || made.from.height !== height) await edit([{ type: 'setCanvas', width, height }]);
+  if (laid.from.width !== width || laid.from.height !== height) await edit([{ type: 'setCanvas', width, height }]);
+}
+
+/** Fill, Fade and Stack for the clips `clipIds`, or for every clip that fills the frame; Fill shows how far following the face is. */
+export function FrameTiles({ project, clipIds }: { project: Project; clipIds: string[] | null }) {
+  const lock = useLock();
+  const { cellular } = useOnline();
+  const job = useEngine(latestJob('reframe'));
+  const following = !!job && !job.done;
+  const laid = useLaidNow(clipIds);
+  const { width, height } = project.canvas;
+  return (
+    <View style={styles.frames}>
+      <View style={styles.row}>
+        {STYLES.map(({ style, label, cells }) => (
+          <LayoutTile
+            key={style}
+            project={project}
+            label={label}
+            cells={cells}
+            on={following ? style === 'fill' : laid?.style === style}
+            why={lock ?? (following ? 'Following the face now. Stop it first.' : null)}
+            onPress={() => layOut(style, { width, height }, cellular, clipIds)}
+          />
+        ))}
+      </View>
+      {following && (
+        <View style={styles.option}>
+          <Text style={styles.reframeDetail}>
+            {job.phase ?? 'Following the face'} · {Math.round((job.progress ?? 0) * 100)} %
+          </Text>
+          <StopReframe id={job.id} />
+        </View>
+      )}
+    </View>
+  );
+}
+
+const StopReframe = ({ id }: { id: string }) => (
+  <Pressable accessibilityRole="button" accessibilityLabel="Stop reframing" hitSlop={12} onPress={() => call('cancel', { id }).catch(fail)}>
+    <Text style={styles.stop}>Stop</Text>
+  </Pressable>
+);
+
+/** How the selected main-track clip fills a vertical frame. */
+export function FramePanel({ project, item }: { project: Project; item: Item }) {
+  return (
+    <ToolPanel title="Layout">
+      <FrameTiles project={project} clipIds={[item.clip.id]} />
+    </ToolPanel>
+  );
 }
 
 /** The canvas format, and what fills the space a picture of another shape leaves. */
 export function FormatTool({ project }: { project: Project }) {
   const lock = useLock();
   const { cellular } = useOnline();
-  const made = useReframe((s) => s.made);
-  const snapshot = useEngine((s) => s.snapshot);
   const job = useEngine(latestJob('reframe'));
   const following = !!job && !job.done;
-  const reframe = following || (!!made && made.epoch === snapshot?.sessionEpoch && made.revision === snapshot.revision);
+  const laid = useLaidNow(null);
   const { canvas } = project;
   const was = useRef(formatLabel(canvas)).current;
   const short = Math.min(canvas.width, canvas.height);
@@ -104,7 +203,7 @@ export function FormatTool({ project }: { project: Project }) {
   const choose = (ratio: Size | null) => {
     const size = ratio ? sized(ratio, short) : source && sized(source, Math.min(short, Math.min(source.width, source.height)));
     if (!size || (size.width === canvas.width && size.height === canvas.height)) return;
-    if (reframe) follow(size, cellular);
+    if (laid && (laid.style === 'fill' || size.height > size.width)) layOut(laid.style, size, cellular);
     else edit([{ type: 'setCanvas', ...size }]).catch(fail);
   };
 
@@ -151,28 +250,30 @@ export function FormatTool({ project }: { project: Project }) {
             );
           })}
         </View>
-        <View style={styles.reframe}>
-          <ScanFace size={20} color={color.accent} />
-          <View style={styles.reframeText}>
-            <Text style={styles.reframeTitle}>Reframe</Text>
-            <Text style={styles.reframeDetail}>
-              {following
-                ? `${job.phase ?? 'Following the face'} · ${Math.round((job.progress ?? 0) * 100)} %`
-                : "Follows the speaker's face in every clip"}
-            </Text>
+        {canvas.height > canvas.width && source ? (
+          <FrameTiles project={project} clipIds={null} />
+        ) : (
+          <View style={styles.reframe}>
+            <ScanFace size={20} color={color.accent} />
+            <View style={styles.reframeText}>
+              <Text style={styles.reframeTitle}>Reframe</Text>
+              <Text style={styles.reframeDetail}>
+                {following
+                  ? `${job.phase ?? 'Following the face'} · ${Math.round((job.progress ?? 0) * 100)} %`
+                  : "Follows the speaker's face in every clip"}
+              </Text>
+            </View>
+            {following ? (
+              <StopReframe id={job.id} />
+            ) : (
+              <Toggle
+                label="Reframe"
+                value={laid?.style === 'fill'}
+                onChange={(on) => (on ? layOut('fill', { width: canvas.width, height: canvas.height }, cellular) : unfollow().catch(fail))}
+              />
+            )}
           </View>
-          {following ? (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Stop reframing"
-              hitSlop={8}
-              onPress={() => call('cancel', { id: job.id }).catch(fail)}>
-              <Text style={styles.stop}>Stop</Text>
-            </Pressable>
-          ) : (
-            <Toggle label="Reframe" value={reframe} onChange={(on) => (on ? follow(canvas, cellular) : unfollow().catch(fail))} />
-          )}
-        </View>
+        )}
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Empty space"
@@ -209,6 +310,7 @@ const styles = StyleSheet.create({
   glyph: { borderWidth: 1.5, borderRadius: 3 },
   dashed: { borderStyle: 'dashed' },
   label: { color: color.muted, fontFamily: font.medium, fontSize: 11 },
+  frames: { gap: 10 },
   reframe: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 12, borderRadius: 12, backgroundColor: color.well },
   reframeText: { flex: 1, gap: 2 },
   reframeTitle: { color: color.fg, fontFamily: font.semibold, fontSize: 13 },

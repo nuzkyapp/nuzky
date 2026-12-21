@@ -277,6 +277,7 @@ export function SliderRow({
   min,
   max,
   step = 1,
+  mixed,
   disabled,
   onMove,
   onDone,
@@ -287,6 +288,8 @@ export function SliderRow({
   min: number;
   max: number;
   step?: number;
+  /** Several clips differ in it: it says so until it is moved. */
+  mixed?: boolean;
   disabled?: boolean;
   format?: (value: number) => string;
   onMove?: (value: number) => void;
@@ -295,6 +298,7 @@ export function SliderRow({
   const [drag, setDrag] = useState<number | null>(null);
   const key = useRef('');
   const shown = drag ?? value;
+  const said = mixed && drag === null ? 'Mixed' : format(shown);
   const near = (v: number) => Number((Math.round(Math.min(max, Math.max(min, v)) / step) * step).toFixed(6));
   const at = (share: number) => near(min + share * (max - min));
   const type = () =>
@@ -321,7 +325,7 @@ export function SliderRow({
           label={label}
           knob={22}
           disabled={disabled}
-          text={format(shown)}
+          text={said}
           step={Math.max(step / (max - min), 0.02)}
           value={(shown - min) / (max - min)}
           onChange={(share) => {
@@ -337,12 +341,12 @@ export function SliderRow({
       </View>
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={`${label}, ${format(shown)}`}
+        accessibilityLabel={`${label}, ${said}`}
         accessibilityHint="Types a value"
         disabled={disabled}
         hitSlop={10}
         onPress={type}>
-        <Text style={styles.sliderValue}>{format(shown)}</Text>
+        <Text style={styles.sliderValue}>{said}</Text>
       </Pressable>
     </View>
   );

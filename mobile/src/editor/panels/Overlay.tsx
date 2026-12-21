@@ -1,6 +1,7 @@
 import { ArrowDownToLine, Blend, Crop, LayoutTemplate, Move, ScanFace } from 'lucide-react-native';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
+import { isPip, placedIn, rotated, splitsFor } from '../../../../src/lib/splitScreen';
 import { edit, latestJob, message, useEngine } from '../../engine';
 import { getPersonModel } from '../../models';
 import { useOnline } from '../../settings';
@@ -11,6 +12,8 @@ import { MAIN_TRACK, select, useLock } from '../state';
 import type { Item, ItemTool } from '../tools';
 import { ToolPanel } from '../ToolPanel';
 import { CropPanel } from './Crop';
+import { LayoutTile, type Cell } from './LayoutTile';
+import { MyLayouts, SwapButton } from './Layouts';
 
 type Media = Extract<Clip['content'], { type: 'media' }>;
 type AnimationKind = NonNullable<Clip['animIn']>['kind'];
@@ -107,13 +110,16 @@ function AnimationPanel({ item }: { project: Project; item: Item }) {
   );
 }
 
-type Background = NonNullable<Media['background']>;
+export type Background = NonNullable<Media['background']>;
 
-const backgroundOf = (clip: Clip): Background => media(clip)?.background ?? { type: 'none' };
+export const backgroundOf = (clip: Clip): Background => media(clip)?.background ?? { type: 'none' };
 
 /** The blur and the colour the desktop's Background starts with. */
-const BEHIND: Record<'blur' | 'color', Background> = { blur: { type: 'blur', strength: 0.5 }, color: { type: 'color', color: '#1c1c1e' } };
-const COLORS = ['#1c1c1e', '#000000', '#ffffff', '#ffd400', '#ff453a', '#2997ff', '#30d158'];
+export const BEHIND: Record<'blur' | 'color', Background> = {
+  blur: { type: 'blur', strength: 0.5 },
+  color: { type: 'color', color: '#1c1c1e' },
+};
+export const BEHIND_COLORS = ['#1c1c1e', '#000000', '#ffffff', '#ffd400', '#ff453a', '#2997ff', '#30d158'];
 
 /** Cuts the person out of the overlay and blurs or colours what was behind them. The person is found once per file. */
 function CutOutPanel({ item }: { project: Project; item: Item }) {
@@ -175,7 +181,7 @@ function CutOutPanel({ item }: { project: Project; item: Item }) {
         )}
         {background.type === 'color' && (
           <View style={styles.row}>
-            {COLORS.map((c) => (
+            {BEHIND_COLORS.map((c) => (
               <Pressable
                 key={c}
                 accessibilityRole="radio"
@@ -193,13 +199,37 @@ function CutOutPanel({ item }: { project: Project; item: Item }) {
   );
 }
 
-type Layout = 'fill' | 'pictureInPicture';
+type Layout = 'fill' | 'pictureInPicture' | 'sideBySide' | 'topAndBottom';
 
 /** The cells of each layout as the engine's split screens lay them out: left, top, right and bottom in 0..1. */
-const LAYOUTS: { id: Layout; label: string; cells: number[][] }[] = [
+const LAYOUTS: { id: Layout; label: string; cells: Cell[] }[] = [
   { id: 'fill', label: 'Full', cells: [[0, 0, 1, 1]] },
   { id: 'pictureInPicture', label: 'Corner', cells: [[0.55, 0.06, 0.94, 0.34]] },
+  ...splitsFor(2).flatMap(({ layout, label, cells }) =>
+    layout === 'sideBySide' || layout === 'topAndBottom' ? [{ id: layout, label, cells }] : [],
+  ),
 ];
+
+/** The halves the overlay and the clip under it share, with the clip of each part, or null when they do not. */
+function halvesOf(project: Project, item: Item) {
+  const [under] = clipsUnder(project, item);
+  if (!under) return null;
+  for (const split of splitsFor(2)) {
+    const placed = !isPip(split) && placedIn(project, split, [item.clip, under]);
+    if (placed) return { split, placed };
+  }
+  return null;
+}
+
+/** The transform of a picture that covers the whole frame. */
+function covering(project: Project, clip: Clip) {
+  const content = media(clip)!;
+  const asset = project.assets.find((a) => a.id === content.assetId);
+  const { width: cw, height: ch } = project.canvas;
+  const [sx, sy] = asset?.width && asset.height ? [cw / asset.width, ch / asset.height] : [1, 1];
+  const scale = Math.round((Math.max(sx, sy) / Math.min(sx, sy)) * 1000) / 1000;
+  return { x: 0, y: 0, scale, rotation: 0, opacity: content.transform.opacity };
+}
 
 /** The video and image clips on the nearest video track below the overlay that play while it does. */
 function clipsUnder(project: Project, { track, clip }: Item) {
@@ -218,28 +248,22 @@ function clipsUnder(project: Project, { track, clip }: Item) {
 }
 
 /** The overlay over the whole frame, or in the corner over the video, which keeps the video under it as it was, so a
- * camera move on the talking head stays. */
+ * camera move on the talking head stays, or beside the video in half of the frame each. A video that was in one half goes
+ * back over the whole frame when the overlay leaves the other. */
 function layoutEdits(project: Project, item: Item, layout: Layout): object[] {
-  const content = media(item.clip)!;
-  const asset = project.assets.find((a) => a.id === content.assetId);
-  if (layout === 'fill') {
-    const { width: cw, height: ch } = project.canvas;
-    const [sx, sy] = asset?.width && asset.height ? [cw / asset.width, ch / asset.height] : [1, 1];
-    const transform = {
-      x: 0,
-      y: 0,
-      scale: Math.round((Math.max(sx, sy) / Math.min(sx, sy)) * 1000) / 1000,
-      rotation: 0,
-      opacity: content.transform.opacity,
-    };
-    const keys = item.clip.keyframes.length > 0 ? [{ type: 'setKeyframes', clipId: item.clip.id, keyframes: [] }] : [];
-    return [{ type: 'updateClip', clipId: item.clip.id, transform }, ...keys];
-  }
   const [first] = clipsUnder(project, item);
+  if (layout === 'sideBySide' || layout === 'topAndBottom') return [{ type: 'splitScreen', clipIds: [item.clip.id, first.id], layout }];
+  const back = halvesOf(project, item) ? [{ type: 'updateClip', clipId: first.id, transform: covering(project, first) }] : [];
+  if (layout === 'fill') {
+    const keys = item.clip.keyframes.length > 0 ? [{ type: 'setKeyframes', clipId: item.clip.id, keyframes: [] }] : [];
+    return [{ type: 'updateClip', clipId: item.clip.id, transform: covering(project, item.clip) }, ...keys, ...back];
+  }
   const kept = media(first)!;
   return [
     { type: 'splitScreen', clipIds: [item.clip.id, first.id], layout },
-    { type: 'updateClip', clipId: first.id, transform: kept.transform, ...(kept.shape ? { shape: kept.shape } : {}) },
+    ...(back.length > 0
+      ? back
+      : [{ type: 'updateClip', clipId: first.id, transform: kept.transform, ...(kept.shape ? { shape: kept.shape } : {}) }]),
     ...(first.keyframes.length > 0 ? [{ type: 'setKeyframes', clipId: first.id, keyframes: first.keyframes }] : []),
   ];
 }
@@ -269,6 +293,8 @@ function placedBy(project: Project, item: Item, layout: Layout): Placed | null {
 
 /** The layout the overlay is in now, or null when it was placed by hand. */
 function layoutOf(project: Project, item: Item): Layout | null {
+  const halves = halvesOf(project, item);
+  if (halves) return halves.split.layout as Layout;
   const t = media(item.clip)?.transform;
   if (!t || Math.abs(t.rotation) > 0.01 || item.clip.keyframes.length > 0) return null;
   const near = (p: Placed | null) =>
@@ -278,44 +304,27 @@ function layoutOf(project: Project, item: Item): Layout | null {
 
 function LayoutPanel({ project, item }: { project: Project; item: Item }) {
   const lock = useLock();
-  const alone = clipsUnder(project, item).length === 0;
-  const { width: cw, height: ch } = project.canvas;
-  const k = 34 / Math.max(cw, ch);
+  const [under] = clipsUnder(project, item);
   const current = layoutOf(project, item);
+  const halves = halvesOf(project, item);
+  const swap = () =>
+    halves && edit([{ type: 'splitScreen', clipIds: rotated(halves.placed).map((c) => c.id), layout: halves.split.layout }]).catch(fail);
   return (
-    <ToolPanel title="Layout" detail={current ? undefined : 'Custom'}>
+    <ToolPanel title="Layout" detail={current ? undefined : 'Custom'} right={halves && <SwapButton why={null} onPress={swap} />}>
       <View style={styles.layouts}>
-        {LAYOUTS.map(({ id, label, cells }) => {
-          const why = lock ?? (alone && id !== 'fill' ? 'No video plays under this overlay' : null);
-          const on = id === current;
-          return (
-            <Pressable
-              key={id}
-              accessibilityRole="radio"
-              accessibilityLabel={label}
-              accessibilityHint={why ?? undefined}
-              accessibilityState={{ selected: on, disabled: !!why }}
-              onPress={() => (why ? useEngine.setState({ error: why }) : edit(layoutEdits(project, item, id)).catch(fail))}
-              style={[styles.layout, on && styles.layoutOn, why && styles.disabled]}>
-              <View style={[styles.frame, { width: cw * k, height: ch * k }]}>
-                {cells.map(([l, t, r, b], i) => (
-                  <View
-                    key={i}
-                    style={[
-                      styles.cell,
-                      { left: l * cw * k, top: t * ch * k, width: (r - l) * cw * k, height: (b - t) * ch * k },
-                      i === 0 && styles.cellOn,
-                    ]}
-                  />
-                ))}
-              </View>
-              <Text numberOfLines={1} style={styles.layoutLabel}>
-                {label}
-              </Text>
-            </Pressable>
-          );
-        })}
+        {LAYOUTS.map(({ id, label, cells }) => (
+          <LayoutTile
+            key={id}
+            project={project}
+            label={label}
+            cells={cells}
+            on={id === current}
+            why={lock ?? (!under && id !== 'fill' ? 'No video plays under this overlay' : null)}
+            onPress={() => edit(layoutEdits(project, item, id)).catch(fail)}
+          />
+        ))}
       </View>
+      {under && <MyLayouts project={project} clips={[item.clip, under]} />}
     </ToolPanel>
   );
 }
@@ -367,19 +376,4 @@ const styles = StyleSheet.create({
   swatchOn: { borderColor: color.accent },
   swatchFill: { flex: 1, borderRadius: 14, borderWidth: StyleSheet.hairlineWidth, borderColor: '#ffffff40' },
   layouts: { flexDirection: 'row', gap: 8 },
-  layout: {
-    flex: 1,
-    alignItems: 'center',
-    gap: 6,
-    paddingVertical: 8,
-    borderRadius: 12,
-    borderWidth: 1.5,
-    borderColor: 'transparent',
-    backgroundColor: color.raised,
-  },
-  layoutOn: { backgroundColor: '#2997ff26', borderColor: color.accent },
-  frame: { backgroundColor: color.well, borderRadius: 3, overflow: 'hidden' },
-  cell: { position: 'absolute', backgroundColor: '#ffffff26', borderWidth: 1, borderColor: color.raised },
-  cellOn: { backgroundColor: color.accent },
-  layoutLabel: { color: color.fg, fontFamily: font.medium, fontSize: 11 },
 });

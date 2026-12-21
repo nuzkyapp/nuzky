@@ -126,7 +126,7 @@ export const SOUND_ACTIONS: ItemTool[] = [
     id: 'detach',
     label: 'Detach',
     Icon: Unlink,
-    kinds: ['video'],
+    kinds: ['video', 'overlay'],
     when: ({ clip }, project) => canDetach(project, clip),
     run: ({ clip }) => edit([{ type: 'detachAudio', clipId: clip.id }]).then(() => {}),
   },

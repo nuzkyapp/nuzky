@@ -2,6 +2,8 @@ import { File, Paths } from 'expo-file-system';
 import { NetworkStateType, useNetworkState } from 'expo-network';
 import { create } from 'zustand';
 
+import { readLayouts, type SavedLayout } from '../../src/lib/layoutParts';
+
 export type Settings = {
   setUp: boolean;
   speechModel: string;
@@ -12,6 +14,8 @@ export type Settings = {
   aiModel: string | null;
   /** Colours picked lately, the last one first, as `#rrggbb`. */
   recentColors: string[];
+  /** Places and edges of clips the user saved to use again. */
+  layouts: SavedLayout[];
 };
 
 const DEFAULTS: Settings = {
@@ -22,13 +26,15 @@ const DEFAULTS: Settings = {
   saveToAlbum: true,
   aiModel: null,
   recentColors: [],
+  layouts: [],
 };
 
 const file = () => new File(Paths.document, 'nuzky', 'settings.json');
 
 function read(): Settings {
   try {
-    return { ...DEFAULTS, ...JSON.parse(file().textSync()) };
+    const kept = JSON.parse(file().textSync());
+    return { ...DEFAULTS, ...kept, layouts: readLayouts(kept.layouts) };
   } catch {
     return DEFAULTS;
   }

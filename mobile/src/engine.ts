@@ -56,11 +56,28 @@ export const useEngine = create<EngineState>(() => ({
 const set = useEngine.setState;
 const waiting = new Map<string, (job: Job) => void>();
 
+/** How near a frame is to the playhead to count as the one there. */
+const AT_PLAYHEAD_US = 100_000;
+const HELD_MS = 1000;
+let held: { tUs: number; until: number } | null = null;
+
+/** Keeps the playhead where it is until the preview, which showed another moment meanwhile, is back at it. */
+export function holdPlayhead() {
+  held = { tUs: useEngine.getState().transport.tUs, until: Date.now() + HELD_MS };
+}
+
+function drawn(tUs: number) {
+  if (useEngine.getState().scrubbing) return;
+  if (held && Math.abs(tUs - held.tUs) > AT_PLAYHEAD_US && Date.now() < held.until) return;
+  held = null;
+  set((s) => ({ transport: { ...s.transport, tUs } }));
+}
+
 /** Starts the engine once and routes its events into the store. */
 export async function startEngine() {
   if (useEngine.getState().ready) return;
   listen((kind, value) => {
-    if (kind === 'frame' && !useEngine.getState().scrubbing) set((s) => ({ transport: { ...s.transport, tUs: value.tUs } }));
+    if (kind === 'frame') drawn(value.tUs);
     else if (kind === 'transport') set((s) => ({ transport: { ...s.transport, playing: value.playing } }));
     else if (kind === 'project') acceptSnapshot(value);
     else if (kind === 'saved')
@@ -158,13 +175,20 @@ export async function resolveRecovery(restore: boolean) {
   acceptSnapshot(await call<Snapshot>('resolveRecovery', { restore, epoch: useEngine.getState().snapshot?.sessionEpoch }));
 }
 
-export async function undo() {
-  acceptSnapshot(await call<Snapshot>('undo', { epoch: useEngine.getState().snapshot?.sessionEpoch }));
+/** A step of the history as Undo names it: "Split", or the request of a whole AI run. */
+export type Step = { label: string; ai: boolean };
+
+async function step(method: 'undo' | 'redo') {
+  const snapshot = await call<Snapshot & { step: Step | null }>(method, { epoch: useEngine.getState().snapshot?.sessionEpoch });
+  acceptSnapshot(snapshot);
+  return snapshot.step;
 }
 
-export async function redo() {
-  acceptSnapshot(await call<Snapshot>('redo', { epoch: useEngine.getState().snapshot?.sessionEpoch }));
-}
+/** Takes the newest step back; resolves with what it was. */
+export const undo = () => step('undo');
+
+/** Makes the step taken back last again; resolves with what it was. */
+export const redo = () => step('redo');
 
 /** Calls one of the tools the AI agents use, for actions the editor shares with them. */
 export function tool<T = unknown>(name: string, args: object = {}) {

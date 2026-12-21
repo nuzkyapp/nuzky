@@ -52,7 +52,7 @@ const FILTERS: { id: string; label: string; adjust: Adjust }[] = [
   { id: 'punch', label: 'Punch', adjust: { ...NO_ADJUST, contrast: 0.5, saturation: 0.1, vignette: 0.25 } },
 ];
 
-const ADJUSTS: { key: keyof Adjust; label: string; min: number; Icon: LucideIcon }[] = [
+export const ADJUSTS: { key: keyof Adjust; label: string; min: number; Icon: LucideIcon }[] = [
   { key: 'brightness', label: 'Brightness', min: -100, Icon: Sun },
   { key: 'contrast', label: 'Contrast', min: -100, Icon: Contrast },
   { key: 'saturation', label: 'Saturation', min: -100, Icon: Droplet },
@@ -211,7 +211,7 @@ export function LookTool({ project }: { project: Project }) {
   );
 }
 
-function Chips({ current, onPick }: { current: keyof Adjust | null; onPick: (key: keyof Adjust) => void }) {
+export function Chips({ current, onPick }: { current: keyof Adjust | null; onPick: (key: keyof Adjust) => void }) {
   return (
     <SideRow>
       {(reveal) =>

@@ -3,15 +3,19 @@ import {
   Blend,
   Captions,
   ChevronLeft,
+  ClipboardCopy,
   Copy,
   Crop,
   Gauge,
   Layers,
   Layers2,
+  LayoutTemplate,
   Music2,
+  Paintbrush,
   PanelLeftClose,
   PanelRightClose,
   Replace,
+  Rows3,
   Scissors,
   SlidersHorizontal,
   Snowflake,
@@ -33,18 +37,20 @@ import { CAPTION_TOOLS, CaptionsTool } from './panels/Captions';
 import { CropPanel } from './panels/Crop';
 import { OVERLAY_ACTIONS, OVERLAY_TOOLS } from './panels/Overlay';
 import { FADE_TOOL, SOUND_ACTIONS, SOUND_TOOLS, hasSound } from './panels/Sound';
-import { EditTool, deleteSide, duplicate, freezable, freezeFrame } from './panels/Edit';
+import { EditTool, deleteSide, freezable, freezeFrame } from './panels/Edit';
 import { SpeedPanel } from './panels/Speed';
+import { TrackPanel } from './panels/Track';
 import { TranscriptTool } from './panels/Transcript';
 import { TransitionTool } from './panels/Transition';
 import { VolumePanel } from './panels/Volume';
-import { FormatTool } from './panels/Format';
+import { FormatTool, FramePanel, framed } from './panels/Format';
 import { LookTool } from './panels/Look';
 import { TextTool } from './panels/Text';
 import { TextEditPanel } from './panels/TextEdit';
 import { TRANSFORM_TOOLS } from './panels/Transform';
 import { ZoomTool } from './panels/Zoom';
-import { TEXT_EDIT, openPanel, select, useEditorWidth, useLock, type ClipKind, type Item } from './state';
+import { copyClips, duplicateAsLayer, duplicateClips, lookBlocker, pasteLook } from './clipActions';
+import { TEXT_EDIT, openPanel, select, useEditor, useEditorWidth, useLock, type ClipKind, type Item } from './state';
 
 export type { Item } from './state';
 export { ToolPanel } from './ToolPanel';
@@ -76,6 +82,8 @@ export type ItemTool = {
   useWhy?: (item: Item, project: Project) => string | null;
   run?: (item: Item, project: Project) => Promise<unknown>;
   Panel?: ComponentType<{ project: Project; item: Item }>;
+  /** Whether it acts while the AI edits, as what changes nothing does. */
+  always?: boolean;
 };
 
 export const DOCK_TOOLS: DockTool[] = [
@@ -141,10 +149,17 @@ export const ITEM_TOOLS: ItemTool[] = [
     run: ({ clip }, project) => deleteSide(project, 'right', clip),
   },
   ...SOUND_ACTIONS,
-  { id: 'speed', label: 'Speed', Icon: Gauge, kinds: ['video'], when: ({ clip }) => (media(clip)?.speed ?? 0) > 0, Panel: SpeedPanel },
-  { id: 'overlaySpeed', label: 'Speed', Icon: Gauge, kinds: ['overlay'], when: isVideo, Panel: SpeedPanel },
+  { id: 'speed', label: 'Speed', Icon: Gauge, kinds: ['video', 'overlay'], when: isVideo, Panel: SpeedPanel },
   { id: 'volume', label: 'Volume', Icon: Volume2, kinds: ['video', 'overlay'], when: hasSound, Panel: VolumePanel },
   FADE_TOOL,
+  {
+    id: 'frame',
+    label: 'Layout',
+    Icon: LayoutTemplate,
+    kinds: ['video'],
+    when: (item, project) => framed(project, [item]).length > 0,
+    Panel: FramePanel,
+  },
   { id: 'crop', label: 'Crop', Icon: Crop, kinds: ['video'], Panel: CropPanel },
   {
     id: 'replace',
@@ -167,9 +182,33 @@ export const ITEM_TOOLS: ItemTool[] = [
     label: 'Duplicate',
     Icon: Copy,
     kinds: ['video', 'overlay', 'audio', 'text', 'caption'],
-    run: ({ clip }) => duplicate(clip),
+    run: ({ clip }) => duplicateClips([clip.id]),
   },
-  { id: 'layer', label: 'Duplicate as layer', Icon: Layers2, kinds: ['video', 'overlay'], run: ({ clip }) => duplicate(clip, true) },
+  { id: 'layer', label: 'Duplicate as layer', Icon: Layers2, kinds: ['video', 'overlay'], run: ({ clip }) => duplicateAsLayer([clip.id]) },
+  {
+    id: 'copy',
+    label: 'Copy',
+    Icon: ClipboardCopy,
+    kinds: ['video', 'overlay', 'audio', 'text', 'caption'],
+    always: true,
+    run: async ({ clip }) => copyClips([clip.id]),
+  },
+  {
+    id: 'pasteLook',
+    label: 'Paste look',
+    Icon: Paintbrush,
+    kinds: ['video', 'overlay', 'audio', 'text', 'caption'],
+    when: ({ clip }, project) => lookBlocker(project, [clip.id]) === null,
+    run: ({ clip }) => pasteLook([clip.id]),
+  },
+  {
+    id: 'track',
+    label: 'Track',
+    Icon: Rows3,
+    kinds: ['video', 'overlay', 'audio', 'text', 'caption'],
+    useOn: ({ track }) => track.hidden || track.muted,
+    Panel: TrackPanel,
+  },
   ...OVERLAY_ACTIONS,
   {
     id: 'delete',
@@ -191,9 +230,9 @@ const ORDER = [
   'captionText',
   'soundVolume',
   'speed',
-  'overlaySpeed',
   'volume',
   'layout',
+  'frame',
   'look',
   'split',
   'crop',
@@ -213,6 +252,9 @@ const ORDER = [
   'toMain',
   'duplicate',
   'layer',
+  'copy',
+  'pasteLook',
+  'track',
 ];
 const rank = (tool: ItemTool) => {
   const at = ORDER.indexOf(tool.id);
@@ -231,6 +273,7 @@ function filling(widths: (number | undefined)[], room: number) {
 /** The selected item's tools, in place of the dock, with a chevron back to the dock and Delete at the end. */
 export function ItemToolbar({ item, project, active }: { item: Item; project: Project; active: string | null }) {
   const lock = useLock();
+  useEditor((s) => s.clipboard);
   const width = useEditorWidth() - (liquidGlass ? 24 : 0);
   const scroll = useRef<ScrollViewInstance>(null);
   const view = useRef({ x: 0, width: 0, tools: new Map<string, { x: number; width: number }>() });
@@ -337,7 +380,7 @@ function ToolButton({
 }) {
   const on = tool.useOn?.(item, project) ?? false;
   const blocked = tool.useWhy?.(item, project) ?? null;
-  const why = (!tool.Panel && lock) || blocked;
+  const why = (!tool.Panel && !tool.always && lock) || blocked;
   const tint = tool.danger ? color.danger : open ? color.accent : color.fg;
   return (
     <Pressable

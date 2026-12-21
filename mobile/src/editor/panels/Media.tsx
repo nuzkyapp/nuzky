@@ -94,11 +94,11 @@ function newAssets(project: Project, assets: Asset[]) {
 
 /**
  * Puts each asset on the timeline at the playhead as one undo step: videos and pictures one after another into the
- * main track at the cut the playhead is nearest, sound on a sound track.
+ * main track at the cut the playhead is nearest, or with `atEnd` after its last clip, sound on a sound track.
  */
-export async function addAtPlayhead(project: Project, assets: Asset[], tUs: number) {
+export async function addAtPlayhead(project: Project, assets: Asset[], tUs: number, atEnd = false) {
   const main = project.tracks.find((t) => t.id === MAIN_TRACK)?.clips ?? [];
-  const after = [...main].sort((a, b) => a.startUs - b.startUs).find((c) => c.startUs + c.durationUs / 2 > tUs);
+  const after = atEnd ? undefined : [...main].sort((a, b) => a.startUs - b.startUs).find((c) => c.startUs + c.durationUs / 2 > tUs);
   let at = after ? after.startUs : Math.max(0, ...main.map((c) => c.startUs + c.durationUs));
   const cmds: object[] = newAssets(project, assets);
   for (const asset of assets) {

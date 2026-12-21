@@ -64,7 +64,7 @@ export function SpeedPanel({ project, item }: { project: Project; item: Item }) 
   );
 }
 
-function SpeedDial({
+export function SpeedDial({
   value,
   lock,
   onChange,
