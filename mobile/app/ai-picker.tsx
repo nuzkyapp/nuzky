@@ -1,16 +1,18 @@
 import { useRouter } from 'expo-router';
 import { ChevronDown, Circle, CircleCheck } from 'lucide-react-native';
 import { useEffect, useState, type ReactNode } from 'react';
-import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Alert, Linking, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { showActionSheet } from '../src/ActionSheet';
 import { ChatGptMark, ClaudeMark } from '../src/components/AiMarks';
 import { CLAUDE_DEFAULT, isClaude, loadModels, loadStatus, modelName, planReady, signIn, signOut, useAi } from '../src/ai';
-import { message } from '../src/engine';
+import { message, useEngine } from '../src/engine';
 import { setSettings, useOnline, useSettings } from '../src/settings';
 import { color, font, liquidGlass } from '../src/theme';
 import { SheetHeader } from '../src/ui';
+
+const CHATGPT_USAGE = 'https://chatgpt.com/settings/usage';
 
 export default function AiPicker() {
   const router = useRouter();
@@ -51,10 +53,16 @@ export default function AiPicker() {
     if (onClaude) setSettings({ aiModel: models?.find((m) => !isClaude(m.slug))?.slug ?? null });
   };
 
+  const openUsage = () => Linking.openURL(CHATGPT_USAGE).catch((e) => useEngine.setState({ error: message(e) }));
+
   const chatGptAccount = () => {
     const out = () => signOut().catch((e) => Alert.alert("Couldn't sign out", message(e)));
-    const options = online ? ['Use another account', 'Sign out', 'Cancel'] : ['Sign out', 'Cancel'];
-    const pick = (i: number) => (options[i] === 'Sign out' ? out() : options[i] === 'Use another account' ? startSignIn(true) : null);
+    const options = online ? ['Manage usage', 'Use another account', 'Sign out', 'Cancel'] : ['Sign out', 'Cancel'];
+    const pick = (i: number) => {
+      if (options[i] === 'Manage usage') openUsage();
+      else if (options[i] === 'Use another account') startSignIn(true);
+      else if (options[i] === 'Sign out') out();
+    };
     const title = status?.state === 'signedIn' ? (status.email ?? 'ChatGPT') : 'ChatGPT';
     showActionSheet({ options, cancelButtonIndex: options.length - 1, destructiveButtonIndex: options.indexOf('Sign out'), title }, pick);
   };
@@ -71,9 +79,13 @@ export default function AiPicker() {
       ? status.plan
         ? `Your ChatGPT plan${status.email ? ` · ${status.email}` : ''}`
         : "ChatGPT hasn't allowed Nuzky to use your plan. Tap to sign in again."
-      : online
-        ? 'Sign in with your ChatGPT account'
-        : 'Sign in when you are online';
+      : status?.notice === 'notRevoked'
+        ? "Signed out here, but Nuzky couldn't reach ChatGPT to end the sign-in there."
+        : status?.notice === 'ended'
+          ? 'Your sign-in ended. Sign in again.'
+          : online
+            ? 'Sign in with your ChatGPT account'
+            : 'Sign in when you are online';
 
   return (
     <View style={{ paddingBottom: liquidGlass ? 0 : insets.bottom + 16 }}>
@@ -101,7 +113,13 @@ export default function AiPicker() {
           chosen={!onClaude && chatGptReady}
           disabled={signingIn || (!chatGptReady && !online)}
           onPress={useChatGpt}
-          more={status?.state === 'signedIn' ? { label: 'Account', onPress: chatGptAccount } : undefined}
+          more={
+            status?.state === 'signedIn'
+              ? { label: 'Account', onPress: chatGptAccount }
+              : status?.notice === 'notRevoked'
+                ? { label: 'End it', onPress: openUsage }
+                : undefined
+          }
         />
         <Pressable
           accessibilityRole="button"
@@ -149,7 +167,7 @@ function Option({
       <View style={[styles.icon, { backgroundColor: tint }]}>{mark}</View>
       <View style={styles.text}>
         <Text style={styles.optionTitle}>{title}</Text>
-        <Text style={styles.optionDetail} numberOfLines={2}>
+        <Text style={styles.optionDetail} numberOfLines={3}>
           {detail}
         </Text>
       </View>

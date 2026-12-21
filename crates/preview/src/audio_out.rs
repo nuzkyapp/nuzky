@@ -3,10 +3,11 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use cpal::ErrorKind;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use nuzky_engine::audio::{Mixer, us_to_samples};
 use nuzky_engine::model::{CHANNELS, SAMPLE_RATE};
@@ -15,12 +16,34 @@ use nuzky_engine::{Project, Tempo};
 const CHUNK: usize = 1024;
 const RING_FRAMES: usize = SAMPLE_RATE as usize / 5; // 200 ms
 
+static SHELL: OnceLock<fn(bool)> = OnceLock::new();
+static OPEN: Mutex<usize> = Mutex::new(0);
+
+/// Names who hears `true` before the first output opens and `false` after the last one closed, on the thread that
+/// plays: a phone takes the system's sound from other apps for that time only. A computer shares its sound and names
+/// nobody.
+pub fn on_sound(heard: fn(bool)) {
+    SHELL.set(heard).ok();
+}
+
+/// Counts an output, so changing one for another, as a seek does, tells the shell nothing.
+fn sounding(on: bool) {
+    let Some(shell) = SHELL.get() else { return };
+    let mut open = OPEN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let before = *open;
+    *open = if on { before + 1 } else { before.saturating_sub(1) };
+    if (before == 0) != (*open == 0) {
+        shell(on);
+    }
+}
+
 #[derive(Default)]
 struct Clock {
     consumed: AtomicU64,
     /// Nanoseconds since `started` at the last callback.
     last_callback_ns: AtomicU64,
     latency_us: AtomicI64,
+    lost: AtomicBool,
 }
 
 pub struct AudioOut {
@@ -88,6 +111,7 @@ impl AudioOut {
             })
             .ok();
 
+        sounding(true);
         let clock = Arc::new(Clock::default());
         let stream = open_stream(clock.clone(), started, move |out: &mut [f32]| {
             let n = out.len().min(consumer.slots());
@@ -109,6 +133,12 @@ impl AudioOut {
 
     pub fn rate(&self) -> f64 {
         self.rate
+    }
+
+    /// Whether the device it played on is gone or changed, as when headphones are plugged in on Android: its clock
+    /// stands, and playing on takes another output.
+    pub fn lost(&self) -> bool {
+        self.clock.lost.load(Ordering::Acquire)
     }
 
     /// Whether the sound heard has moved from where playback started, which takes the output's latency.
@@ -152,6 +182,7 @@ impl Drop for AudioOut {
         if let Some(m) = self.mixer.take() {
             m.join().ok();
         }
+        sounding(false);
     }
 }
 
@@ -195,6 +226,7 @@ fn open_stream(
     let mut phase = 0.0f64;
     let mut scratch: Vec<f32> = Vec::new();
     let mut last = [0f32; 2];
+    let failed = clock.clone();
     let stream = device
         .build_output_stream::<f32, _, _>(
             config,
@@ -233,7 +265,12 @@ fn open_stream(
                 clock.consumed.fetch_add(consumed as u64, Ordering::AcqRel);
                 clock.last_callback_ns.store(started.elapsed().as_nanos() as u64, Ordering::Release);
             },
-            |e| log::error!("Audio stream error: {e}"),
+            move |e| {
+                log::error!("Audio stream error: {e}");
+                if matches!(e.kind(), ErrorKind::DeviceNotAvailable | ErrorKind::StreamInvalidated) {
+                    failed.lost.store(true, Ordering::Release);
+                }
+            },
             None,
         )
         .map_err(|e| log::warn!("Cannot open audio output: {e}"))

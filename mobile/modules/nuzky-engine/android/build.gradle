@@ -4,7 +4,7 @@ plugins {
 }
 
 group = 'com.tomasmach.nuzky'
-version = '0.1.17'
+version = new groovy.json.JsonSlurper().parse(file('../../../app.json')).expo.version
 
 android {
   namespace "expo.modules.nuzkyengine"

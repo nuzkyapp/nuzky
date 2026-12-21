@@ -1,25 +1,22 @@
-//! The project's sound: its preparation for playback, the beat of a song and cutting to it, voice settings, voiceovers
+//! The project's sound: the beat of a song and cutting to it, voice settings, voiceovers
 //! recorded on the phone, credits, lost files and where the sound library searches.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{LazyLock, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use anyhow::{Error, Result, anyhow, ensure};
 use nuzky_core::beats::{self, BeatCuts, Rhythm};
-use nuzky_core::prepare::{self, Sound};
 use nuzky_core::voiceover::Recorder;
-use nuzky_engine::audio::Chain;
-use nuzky_engine::edit::{EditCmd, new_id};
-use nuzky_engine::model::{Asset, AssetKind, ClipContent, Project};
+use nuzky_engine::edit::EditCmd;
 use serde_json::{Value, json};
 
 use crate::args::{Area, Args};
 use crate::media::{self, Target};
 use crate::open::Open;
-use crate::{APP, App, emit, jobs};
+use crate::{emit, jobs};
 
 pub const AREA: Area = Area { free, app: |_, _, _| None, project };
 
@@ -194,85 +191,4 @@ fn voiceover_stop(args: &Args, open: &Open, _: &Path) -> Result<Value> {
         let add = |edits| media::place(&host, epoch.as_deref(), edits).map_err(failed);
         Ok(json!(RECORDER.settle(take, keep, &path, assets, add).map_err(Error::msg)?))
     })
-}
-
-/// The sound caches that could not be made, not tried again until Nuzky starts again.
-static FAILED: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Mutex::default);
-
-/// Prepares the sound of the project's files for playback, export and waveforms, and what its clips' voice settings
-/// play (`nuzky_core::prepare`), as a job per file and kind, `voice:<asset>:…`. Playback uses the plain sound until
-/// they are made. Videos that are not on the timeline wait until they are, as their sound takes room on the phone.
-pub fn prepare(project: &Project, cache: &Path) {
-    let failed = FAILED.lock().unwrap().clone();
-    let clips = project.tracks.iter().flat_map(|t| &t.clips);
-    let placed: HashSet<&str> = clips
-        .filter_map(|clip| match &clip.content {
-            ClipContent::Media { asset_id, .. } => Some(asset_id.as_str()),
-            _ => None,
-        })
-        .collect();
-    for (asset, path) in prepare::sound_to_decode(project, cache, &failed) {
-        if asset.kind == AssetKind::Audio || placed.contains(asset.id.as_str()) {
-            let plain = Chain { dereverb: false, clean_voice: false };
-            make(None, asset, vec![(plain, path)], cache);
-        }
-    }
-    for sound in Sound::ALL {
-        for (asset, work) in sound.to_prepare(project, cache, &jobs::JOBS, &failed) {
-            make(Some(sound), asset, work, cache);
-        }
-    }
-}
-
-/// Makes the caches `work` of one file, those of `sound` or its plain sound, then looks at the open project again, as
-/// measuring follows the sound it measures. A step no clip needs any more is left out or stops.
-fn make(sound: Option<Sound>, asset: Asset, work: Vec<(Chain, PathBuf)>, cache: &Path) {
-    let (kind, phase) = sound.map_or(("audio", "Preparing sound"), |s| (s.kind(), s.label()));
-    let (key, id) = (format!("{kind}:{}", asset.id), format!("{kind}:{}:{}", asset.id, new_id()));
-    let cache = cache.to_path_buf();
-    let steps = move |cancel: &AtomicBool, report: jobs::Report| {
-        let needed = |chain: &Chain| {
-            let Some(sound) = sound else { return true };
-            open_project().is_some_and(|(project, _)| {
-                sound.wanted(&project).get(&asset.id).is_some_and(|chains| chains.contains(chain))
-            })
-        };
-        for (index, (chain, output)) in work.iter().enumerate() {
-            if !needed(chain) {
-                continue;
-            }
-            let mut asked = Instant::now();
-            let progress = |part: f32| {
-                if asked.elapsed() > Duration::from_millis(500) {
-                    asked = Instant::now();
-                    if !needed(chain) {
-                        cancel.store(true, Ordering::Relaxed);
-                    }
-                }
-                report((index as f32 + part) / work.len() as f32, phase);
-                jobs::check(cancel)
-            };
-            let made = match sound {
-                Some(sound) => sound.step(chain, &cache, &asset, progress),
-                None => chain.ensure(&cache, &asset, progress).map(|_| ()),
-            };
-            if made.is_err() && !cancel.load(Ordering::Relaxed) {
-                FAILED.lock().unwrap().insert(output.clone());
-            }
-            made?;
-        }
-        Ok(Value::Null)
-    };
-    let again = || {
-        if let Some((project, cache)) = open_project() {
-            prepare(&project, &cache);
-        }
-    };
-    jobs::spawn_as(key, id, kind, steps, again).ok();
-}
-
-fn open_project() -> Option<(Project, PathBuf)> {
-    let guard = APP.lock().unwrap();
-    let app: &App = guard.as_ref()?;
-    Some((app.open.as_ref()?.project().ok()?, app.cache.clone()))
 }

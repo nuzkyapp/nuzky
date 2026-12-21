@@ -3,7 +3,7 @@ import { create } from 'zustand';
 import { songName } from '../../../src/lib/beatText';
 import { isRecordedVoiceover } from '../../../src/lib/soundPlace';
 import type { BeatCutDone, BeatPlans, Rhythm, SongBeats } from '../../../src/lib/types';
-import { acceptLate, ask, call, message, useEngine, waitJob } from '../engine';
+import { acceptLate, result, call, message, useEngine, waitJob } from '../engine';
 import { say } from '../Messages';
 import type { Clip, Project, Track } from '../types';
 import { AI_EDITING, selected, useEditor } from './state';
@@ -78,7 +78,7 @@ async function loadOnce(clipId: string, load: Load) {
   const epoch = snapshot.sessionEpoch;
   const current = () => useEngine.getState().snapshot?.sessionEpoch === epoch;
   try {
-    const plans = await ask<BeatPlans | null>('beatPlans', { clipId, epoch });
+    const plans = await result<BeatPlans | null>('beatPlans', { clipId, epoch });
     if (!current()) return;
     if (!plans) {
       if (load.find && (await findBeat(clipId, path, epoch))) load.again = true;
@@ -122,7 +122,7 @@ export async function cutToBeat(project: Project, clip: Clip, rhythm: Rhythm) {
   useBeats.setState({ cutting: true });
   try {
     const args = { clipId: clip.id, rhythm, keepVideoSound: keepSound, epoch: snapshot.sessionEpoch };
-    const done = await ask<BeatCutDone>('cutToBeat', args);
+    const done = await result<BeatCutDone>('cutToBeat', args);
     if (!acceptLate(done.snapshot)) return;
     const made = { rhythm, clips: done.clips, repeated: done.repeated, captionsRemoved: done.captionsRemoved, keepSound };
     useBeats.setState((s) => ({ made: { ...s.made, [clip.id]: made }, chosen: { ...s.chosen, [clip.id]: rhythm } }));

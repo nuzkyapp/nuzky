@@ -2,7 +2,7 @@ import { TriangleAlert } from 'lucide-react-native';
 import { useEffect, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 
-import { ask, edit, message, useEngine } from '../../engine';
+import { result, edit, message, useEngine } from '../../engine';
 import { color, font } from '../../theme';
 import type { Clip, Project } from '../../types';
 import { Progress, Toggle } from '../../ui';
@@ -83,18 +83,18 @@ function useMatchGain(clip: Clip) {
           .length
       : 0,
   );
-  const [result, setResult] = useState<{ key: string; db: number | null } | null>(null);
+  const [gain, setGain] = useState<{ key: string; db: number | null } | null>(null);
   useEffect(() => {
     if (!key) return;
     let live = true;
-    const show = (db: number | null) => live && setResult({ key, db });
+    const show = (db: number | null) => live && setGain({ key, db });
     const epoch = useEngine.getState().snapshot?.sessionEpoch;
-    ask<number | null>('matchGain', { clipId: clip.id, epoch }).then(show, () => show(null));
+    result<number | null>('matchGain', { clipId: clip.id, epoch }).then(show, () => show(null));
     return () => {
       live = false;
     };
   }, [clip.id, key, prepared]);
-  return result && result.key === key ? result.db : null;
+  return gain?.key === key ? gain.db : null;
 }
 
 /** The voice settings of a clip with sound, in the order the sound goes through them. Playback keeps the sound it has

@@ -4,6 +4,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { create } from 'zustand';
 
 import { readHex, toHex, toHsv, type Hsv } from './colors';
+import { MessageHost } from './Messages';
 import { setSettings, useSettings } from './settings';
 import { color, font } from './theme';
 import { SheetHeader } from './ui';
@@ -131,6 +132,7 @@ function Picker({ ask }: { ask: Ask }) {
           </View>
         </View>
       </KeyboardAvoidingView>
+      {Platform.OS === 'android' && <MessageHost />}
     </Modal>
   );
 }

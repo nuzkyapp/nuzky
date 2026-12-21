@@ -2,28 +2,16 @@ import { Directory, File, Paths } from 'expo-file-system';
 import { useRouter } from 'expo-router';
 import { ArrowUpFromLine, ChevronLeft, FileX, HardDrive, Maximize2, Pause, Play, Redo2, Undo2, VideoOff } from 'lucide-react-native';
 import { useEffect, useEffectEvent, useMemo, useState } from 'react';
-import {
-  Alert,
-  Keyboard,
-  Linking,
-  PixelRatio,
-  Platform,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  View,
-  useWindowDimensions,
-} from 'react-native';
+import { Alert, Linking, PixelRatio, Platform, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { continueInBackground } from '../modules/nuzky-engine';
 import { AI_EDITING, EditorWidth, useLock } from '../src/editor/state';
 import { Notice } from '../src/components/Notice';
 import { ExportDone, exportFacts, saveToPhotos, type Exported } from '../src/editor/ExportDone';
 import { ExportSheet, format, outputSize } from '../src/editor/ExportSheet';
 import type { Quality } from '../src/editor/exportQuality';
 import { FullScreen } from '../src/editor/FullScreen';
+import { Preparing } from '../src/editor/Preparing';
 import { AiPanel, RunPill, useAiPanelHeight } from '../src/editor/panels/Ai';
 import { useCaptionsAfterDownload } from '../src/editor/panels/Captions';
 import { PickBar } from '../src/editor/panels/Edit';
@@ -33,28 +21,18 @@ import type { Asset as MediaAsset, ThumbnailFormat } from '../../src/lib/types';
 import { TEXT_EDIT, coverBottom, mainClips, openPanel, projectDuration, select, selected, useEditor } from '../src/editor/state';
 import { Timeline } from '../src/editor/Timeline';
 import { findLost, lostAssets, lostKind, useFinding } from '../src/editor/missing';
-import { PhotosNotice } from '../src/editor/panels/Media';
+import { Tour } from '../src/editor/Tour';
 import { LayerGestures } from '../src/editor/panels/Transform';
 import { VoiceoverGuard } from '../src/editor/panels/Voiceover';
 import { DOCK_TOOLS, ITEM_TOOLS, ItemToolbar } from '../src/editor/tools';
 import { closeVoiceover } from '../src/editor/voiceover';
-import {
-  Preview,
-  call,
-  closeProject,
-  latestJob,
-  localPath,
-  message,
-  redo,
-  startJob,
-  undo,
-  useEngine,
-  resolveRecovery,
-} from '../src/engine';
+import { Preview, call, latestJob, localPath, message, redo, startJob, undo, useEngine, resolveRecovery } from '../src/engine';
 import { Glass } from '../src/Glass';
+import { renameOpen } from '../src/library';
 import { refreshModels } from '../src/models';
+import { useKeyboardHeight } from '../src/phone';
 import { useSettings } from '../src/settings';
-import { color, font, gallery, liquidGlass, time, timecode, type } from '../src/theme';
+import { FIXED_TEXT, color, font, gallery, liquidGlass, time, timecode, type } from '../src/theme';
 import { GlassButton } from '../src/ui';
 import { useBack } from '../src/useBack';
 
@@ -128,8 +106,7 @@ export default function Editor() {
   const missing = lost[0] ?? null;
   const finding = useFinding((s) => s.assetId !== null);
   const [skipped, setSkipped] = useState<string | null>(null);
-  const [keyboard, setKeyboard] = useState(false);
-  const typing = keyboard && panel === TEXT_EDIT;
+  const typing = useKeyboardHeight() > 0 && panel === TEXT_EDIT;
   const lock = useLock();
 
   const filmstrip = useMemo(() => (project ? filmstripKey(project) : ''), [project]);
@@ -172,14 +149,6 @@ export default function Editor() {
     ask();
   }, [snapshot?.sessionEpoch, snapshot?.recovery]);
   useEffect(() => () => select(null), []);
-  useEffect(() => {
-    const shown = Keyboard.addListener(Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow', () => setKeyboard(true));
-    const hidden = Keyboard.addListener(Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide', () => setKeyboard(false));
-    return () => {
-      shown.remove();
-      hidden.remove();
-    };
-  }, []);
 
   const exportEnded = useEffectEvent(() => {
     if (!exportJob?.done || !saving || !project) return;
@@ -196,12 +165,11 @@ export default function Editor() {
 
   useBack(() => {
     if (fullScreen) setFullScreen(false);
-    else if (exported) closeExported([]);
+    else if (stopped) setStopped(null);
     else if (exporting) {
       if (!saving) setExporting(false);
     } else if (panel) openPanel(null);
     else if (selection || picking) select(null);
-    else if (lock) useEngine.setState({ error: lock });
     else leave();
     return true;
   });
@@ -221,8 +189,7 @@ export default function Editor() {
       const dir = exportsDir();
       if (!dir.exists) dir.create({ intermediates: true });
       const out = `${localPath(dir.uri)}/${project!.name.replace(/[/\\:]/g, ' ')} ${Date.now()}.mp4`;
-      const job = await startJob('export', { path: out, resolution: side, fps, quality });
-      console.log(`background export: ${continueInBackground(job, project!.name)}`);
+      await startJob('export', { path: out, resolution: side, fps, quality });
     } catch (e) {
       setSaving(false);
       useEngine.setState({ error: message(e) });
@@ -264,42 +231,52 @@ export default function Editor() {
     Alert.alert(title, `Nuzky needs ${it} to export the video. Find ${it} first.`, [{ text: 'Cancel', style: 'cancel' }, find]);
   };
 
+  /** The project stays open with its work, as on the computer; only playback and a voiceover stop. */
   async function leave() {
     await closeVoiceover();
-    await closeProject().catch(() => {});
+    call('pause').catch(() => {});
     router.back();
   }
 
   const metaText = `${time(durationUs)} · ${format(project)}`;
   const saveState = saveFailed ? 'Not saved' : saved ? 'Saved' : 'Saving…';
   const meta = `${metaText} · ${saveState}`;
-  const metaRow = lock ? (
-    <View style={styles.meta} accessible accessibilityLabel="AI is editing">
-      <View style={styles.liveDot} />
-      <Text style={styles.metaLive}>AI is editing</Text>
-    </View>
-  ) : (
+  const renaming = {
+    accessibilityRole: 'button' as const,
+    accessibilityLabel: `${project.name}, ${lock ? 'AI is editing' : meta}`,
+    accessibilityHint: lock ?? 'Renames the project',
+    accessibilityState: { disabled: !!lock },
+    onPress: () => (lock ? useEngine.setState({ error: lock }) : renameOpen(project.name)),
+  };
+  const metaState = (
     <View style={styles.meta} accessible accessibilityLabel={meta}>
-      <Text numberOfLines={1} style={styles.metaText}>
+      <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={styles.metaText}>
         {metaText}
       </Text>
       <View style={[styles.saveDot, { backgroundColor: saveFailed ? color.danger : saved ? color.ok : color.subtle }]} />
-      <Text style={styles.metaText}>{saveState}</Text>
+      <Text maxFontSizeMultiplier={FIXED_TEXT} style={styles.metaText}>
+        {saveState}
+      </Text>
     </View>
+  );
+  const metaRow = lock ? (
+    <View style={styles.meta} accessible accessibilityLabel="AI is editing">
+      <View style={styles.liveDot} />
+      <Text maxFontSizeMultiplier={FIXED_TEXT} style={styles.metaLive}>
+        AI is editing
+      </Text>
+    </View>
+  ) : saveFailed ? (
+    metaState
+  ) : (
+    <Preparing project={project}>{metaState}</Preparing>
   );
   const missingFrame = missing && missing.path === skipped && (
     <MissingFrame project={project} assets={lost.filter((a) => a.kind !== 'audio')} finding={finding} onFind={findLost} />
   );
 
   const back = (
-    <GlassButton
-      Icon={ChevronLeft}
-      label="Back to projects"
-      size={sideways ? 36 : 44}
-      iconSize={sideways ? 20 : 22}
-      reason={lock}
-      onPress={leave}
-    />
+    <GlassButton Icon={ChevronLeft} label="Back to projects" size={sideways ? 36 : 44} iconSize={sideways ? 20 : 22} onPress={leave} />
   );
   const exportButton = (
     <Pressable
@@ -311,7 +288,9 @@ export default function Editor() {
       style={({ pressed }) => [styles.exportButton, sideways && styles.sideExport, lock ? styles.dimmed : pressed && styles.pressed]}>
       <View pointerEvents="none" style={[styles.exportEdge, sideways && styles.sideExportEdge]} />
       <ArrowUpFromLine size={sideways ? 14 : 17} color="#fff" />
-      <Text style={[styles.exportLabel, sideways && styles.sideExportLabel]}>Export</Text>
+      <Text maxFontSizeMultiplier={FIXED_TEXT} style={[styles.exportLabel, sideways && styles.sideExportLabel]}>
+        Export
+      </Text>
     </Pressable>
   );
   const step = (what: () => Promise<unknown>) => () => (lock ? useEngine.setState({ error: lock }) : what().catch(() => {}));
@@ -377,7 +356,8 @@ export default function Editor() {
     <Bottom project={project} panel={panel} item={item} dockBottom={dockBottom} safeBottom={insets.bottom} />
   );
 
-  const covering = fullScreen || exporting || !!exported;
+  const lostNotice = !!missing && missing.path !== skipped && !exporting && !exported && !fullScreen;
+  const covering = fullScreen || exporting || !!exported || lostNotice || !!stopped;
   return (
     <View style={styles.screen}>
       <View
@@ -408,7 +388,9 @@ export default function Editor() {
                       onPress={() => (id === 'ai' ? openPanel(null) : open ? open() : openPanel(panel === id ? null : id))}
                       style={[styles.railTool, on && styles.railToolOn]}>
                       <Icon size={19} color={on ? color.accent : color.fg} />
-                      <Text style={[styles.railLabel, on && { color: color.accent }]}>{label}</Text>
+                      <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={[styles.railLabel, on && { color: color.accent }]}>
+                        {label}
+                      </Text>
                     </Pressable>
                   );
                 })}
@@ -427,7 +409,7 @@ export default function Editor() {
                     <RunPill label={snapshot.openRunLabel} />
                   ) : (
                     <View style={styles.sidePlayback}>
-                      <Text style={styles.sideTime}>
+                      <Text maxFontSizeMultiplier={FIXED_TEXT} style={styles.sideTime}>
                         <Timecode /> / {timecode(durationUs, false)}
                       </Text>
                       {playButton(36)}
@@ -450,12 +432,12 @@ export default function Editor() {
               <AiPanel
                 header={
                   <View style={styles.aiHeader}>
-                    <View style={styles.aiTitleGroup}>
-                      <Text numberOfLines={1} style={styles.aiTitle}>
+                    <Pressable {...renaming} style={styles.aiTitleGroup}>
+                      <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={[styles.aiTitle, lock && styles.dimmed]}>
                         {project.name}
                       </Text>
                       {metaRow}
-                    </View>
+                    </Pressable>
                     {exportButton}
                   </View>
                 }
@@ -486,12 +468,12 @@ export default function Editor() {
               <View style={{ height: insets.top }} />
               <View style={styles.topBar}>
                 {back}
-                <View style={styles.titleGroup}>
-                  <Text numberOfLines={1} style={styles.projectTitle}>
+                <Pressable {...renaming} style={styles.titleGroup}>
+                  <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={[styles.projectTitle, lock && styles.dimmed]}>
                     {project.name}
                   </Text>
                   {metaRow}
-                </View>
+                </Pressable>
                 {exportButton}
               </View>
               <View
@@ -533,10 +515,12 @@ export default function Editor() {
                 <View style={[styles.playbackRow, compactPreview && styles.playbackRowCompact]}>
                   <Glass radius={18}>
                     <View style={styles.pill}>
-                      <Text style={type.timecode}>
+                      <Text maxFontSizeMultiplier={FIXED_TEXT} style={type.timecode}>
                         <Timecode />
                       </Text>
-                      <Text style={styles.total}>/ {timecode(durationUs, false)}</Text>
+                      <Text maxFontSizeMultiplier={FIXED_TEXT} style={styles.total}>
+                        / {timecode(durationUs, false)}
+                      </Text>
                     </View>
                   </Glass>
                   <View pointerEvents="box-none" style={styles.playSlot}>
@@ -555,6 +539,7 @@ export default function Editor() {
           </>
         )}
       </View>
+      {!covering && <Tour />}
       {fullScreen && <FullScreen durationUs={durationUs} onClose={() => setFullScreen(false)} />}
       {exporting && (
         <ExportSheet
@@ -571,7 +556,10 @@ export default function Editor() {
           onQuality={setQuality}
           onExport={() => startExport()}
           onCancel={() => exportJob && call('cancel', { id: exportJob.id })}
-          onClose={() => setExporting(false)}
+          onClose={() => {
+            setStopped(null);
+            setExporting(false);
+          }}
         />
       )}
       {exported && (
@@ -587,8 +575,7 @@ export default function Editor() {
           onKeepEditing={closeExported}
         />
       )}
-      <PhotosNotice />
-      {missing && missing.path !== skipped && !exporting && !exported && !fullScreen && (
+      {missing && lostNotice && (
         <Notice
           Icon={FileX}
           title={`A ${lostKind(missing)} is missing`}
@@ -609,6 +596,7 @@ export default function Editor() {
           }
           action="Try again"
           onAction={() => startExport()}
+          more={{ label: 'Report the problem', onPress: () => router.push('/report') }}
         />
       )}
       {stopped === 'space' && (
@@ -737,7 +725,9 @@ function Bottom({
                 onPress={() => (off ? useEngine.setState({ error: AI_EDITING }) : open ? open() : openPanel(id))}
                 style={[styles.tool, off && styles.locked]}>
                 <Icon size={22} color={color.fg} />
-                <Text style={styles.toolLabel}>{label}</Text>
+                <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={styles.toolLabel}>
+                  {label}
+                </Text>
               </Pressable>
             );
           })}
@@ -795,7 +785,7 @@ const styles = StyleSheet.create({
   sideExport: { height: 32, borderRadius: 16, paddingHorizontal: 12, gap: 5 },
   sideExportEdge: { borderRadius: 16 },
   sideExportLabel: { fontSize: 13 },
-  titleGroup: { flex: 1, alignItems: 'center', gap: 1 },
+  titleGroup: { flex: 1, height: 44, alignItems: 'center', justifyContent: 'center', gap: 1 },
   projectTitle: { color: color.fg, fontFamily: font.semibold, fontSize: 15 },
   meta: { flexDirection: 'row', alignItems: 'center', gap: 5 },
   metaText: { flexShrink: 1, color: color.muted, fontFamily: font.medium, fontSize: 12 },

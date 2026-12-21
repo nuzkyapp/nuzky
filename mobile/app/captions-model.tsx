@@ -1,10 +1,11 @@
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { Check, ChevronLeft } from 'lucide-react-native';
+import { Check, ChevronLeft, Trash2 } from 'lucide-react-native';
 import { useEffect } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { DownloadProgress, DownloadStopped, useSpeechDownload } from '../src/components/SpeechDownload';
+import { call, message, useEngine } from '../src/engine';
 import { SPEECH_CHOICES, choiceBytes, chooseSpeech, downloadSpeech, missingBytes, refreshModels, useModels } from '../src/models';
 import { useOnline, useSettings } from '../src/settings';
 import { color, font } from '../src/theme';
@@ -24,6 +25,19 @@ export default function CaptionsModel() {
     refreshModels().catch(() => {});
   }, []);
 
+  const askRemove = (id: string, label: string, bytes: number) =>
+    Alert.alert(`Remove ${label}?`, `This frees ${megabytes(bytes)}. Nuzky downloads it again when you need it.`, [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Remove',
+        style: 'destructive',
+        onPress: () =>
+          call('removeSpeechModel', { id })
+            .then(refreshModels)
+            .catch((e) => useEngine.setState({ error: message(e) })),
+      },
+    ]);
+
   return (
     <View style={[styles.screen, { paddingTop: insets.top }]}>
       <NavBar
@@ -35,23 +49,35 @@ export default function CaptionsModel() {
           {SPEECH_CHOICES.map((choice) => {
             const model = speech?.models.find((m) => m.id === choice.id);
             const on = choice.id === speechModel;
+            const lacks = model?.needsGb && !model.installed ? `Needs a phone with ${model.needsGb} GB of memory` : null;
+            const detail = lacks ?? (model?.installed ? `${choice.detail} · On this phone` : choice.detail);
             return (
-              <Pressable
-                key={choice.id}
-                accessibilityRole="radio"
-                accessibilityState={{ selected: on, disabled: running }}
-                accessibilityLabel={`${choice.label}, ${choice.detail}`}
-                disabled={running}
-                onPress={() => chooseSpeech({ speechModel: choice.id })}>
-                <View style={styles.choice}>
+              <View key={choice.id} style={[styles.choice, !!lacks && styles.off]}>
+                <Pressable
+                  accessibilityRole="radio"
+                  accessibilityState={{ selected: on, disabled: running || !!lacks }}
+                  accessibilityLabel={`${choice.label}, ${detail}`}
+                  disabled={running}
+                  onPress={() => (lacks ? useEngine.setState({ error: `${lacks}.` }) : chooseSpeech({ speechModel: choice.id }))}
+                  style={styles.pick}>
                   <View style={[styles.radio, on && styles.radioOn]}>{on && <Check size={12} color={color.accent} strokeWidth={3} />}</View>
                   <View style={styles.choiceText}>
                     <Text style={styles.choiceLabel}>{choice.label}</Text>
-                    <Text style={styles.choiceDetail}>{model?.installed ? `${choice.detail} · On this phone` : choice.detail}</Text>
+                    <Text style={styles.choiceDetail}>{detail}</Text>
                   </View>
                   {model && <Text style={styles.size}>{megabytes(model.bytes)}</Text>}
-                </View>
-              </Pressable>
+                </Pressable>
+                {model?.installed && (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={`Remove ${choice.label}`}
+                    disabled={running}
+                    onPress={() => askRemove(choice.id, choice.label, model.bytes)}
+                    style={styles.remove}>
+                    <Trash2 size={18} color={color.muted} />
+                  </Pressable>
+                )}
+              </View>
             );
           })}
         </Group>
@@ -88,7 +114,10 @@ export default function CaptionsModel() {
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: color.bg },
   content: { paddingTop: 8, paddingHorizontal: 20, gap: 20 },
-  choice: { minHeight: 60, flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 16, paddingVertical: 8 },
+  choice: { flexDirection: 'row', alignItems: 'center' },
+  off: { opacity: 0.4 },
+  pick: { flex: 1, minHeight: 60, flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 16, paddingVertical: 8 },
+  remove: { width: 48, height: 44, marginLeft: -12, alignItems: 'center', justifyContent: 'center' },
   radio: {
     width: 22,
     height: 22,

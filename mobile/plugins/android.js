@@ -1,0 +1,70 @@
+const { mkdirSync, copyFileSync, rmSync, writeFileSync } = require('node:fs');
+const { join } = require('node:path');
+const { withAndroidManifest, withAndroidStyles, withAndroidColors, withDangerousMod } = require('expo/config-plugins');
+
+/**
+ * What Expo's Android template leaves for the app to say: Nuzky is dark whatever the phone's theme is, opens on its own
+ * background with the scissors instead of the template's placeholder, and keeps its left-to-right layout, as it is in
+ * English only and the timeline runs from left to right.
+ */
+module.exports = function android(config) {
+  const background = config.backgroundColor;
+
+  config = withAndroidManifest(config, (mod) => {
+    mod.modResults.manifest.application[0].$['android:supportsRtl'] = 'false';
+    return mod;
+  });
+
+  config = withAndroidColors(config, (mod) => {
+    const colors = mod.modResults.resources.color ?? [];
+    mod.modResults.resources.color = [
+      ...colors.filter((c) => c.$.name !== 'splashscreen_background'),
+      { $: { name: 'splashscreen_background' }, _: background },
+    ];
+    return mod;
+  });
+
+  config = withAndroidStyles(config, (mod) => {
+    const app = mod.modResults.resources.style.find((style) => style.$.name === 'AppTheme');
+    app.$.parent = 'Theme.AppCompat.NoActionBar';
+    return mod;
+  });
+
+  return withDangerousMod(config, [
+    'android',
+    (mod) => {
+      const { projectRoot, platformProjectRoot } = mod.modRequest;
+      const res = join(platformProjectRoot, 'app/src/main/res');
+      const write = (folder, name, text) => {
+        mkdirSync(join(res, folder), { recursive: true });
+        writeFileSync(join(res, folder, name), `<?xml version="1.0" encoding="utf-8"?>\n${text}\n`);
+      };
+      // The launcher icon's scissors stay inside the middle two thirds of the picture, which Android 12's own splash
+      // screen shows of it.
+      mkdirSync(join(res, 'drawable-xxxhdpi'), { recursive: true });
+      copyFileSync(join(projectRoot, 'assets/adaptive-icon.png'), join(res, 'drawable-xxxhdpi/splash_scissors.png'));
+      for (const density of ['mdpi', 'hdpi', 'xhdpi', 'xxhdpi', 'xxxhdpi'])
+        rmSync(join(res, `drawable-${density}`, 'splashscreen_logo.png'), { force: true });
+      write(
+        'drawable',
+        'splashscreen_logo.xml',
+        `<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+  <item android:drawable="@color/splashscreen_background" />
+  <item android:gravity="center" android:width="288dp" android:height="288dp" android:drawable="@drawable/splash_scissors" />
+</layer-list>`,
+      );
+      write(
+        'values-v31',
+        'splash.xml',
+        `<resources>
+  <style name="Theme.App.SplashScreen" parent="AppTheme">
+    <item name="android:windowBackground">@color/splashscreen_background</item>
+    <item name="android:windowSplashScreenBackground">@color/splashscreen_background</item>
+    <item name="android:windowSplashScreenAnimatedIcon">@drawable/splash_scissors</item>
+  </style>
+</resources>`,
+      );
+      return mod;
+    },
+  ]);
+};

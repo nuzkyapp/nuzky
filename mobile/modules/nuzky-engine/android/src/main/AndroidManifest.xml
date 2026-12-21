@@ -11,6 +11,6 @@
     <service
       android:name="expo.modules.nuzkyengine.WorkService"
       android:exported="false"
-      android:foregroundServiceType="dataSync|mediaProcessing" />
+      android:foregroundServiceType="dataSync|mediaProcessing|shortService" />
   </application>
 </manifest>

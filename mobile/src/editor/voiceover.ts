@@ -4,7 +4,7 @@ import { create } from 'zustand';
 import { microphone } from '../../modules/nuzky-engine';
 import { pictureEndUs, videoEndReason } from '../../../src/lib/soundPlace';
 import type { VoiceoverState } from '../../../src/lib/types';
-import { acceptLate, ask, call, message, useEngine, useMic } from '../engine';
+import { acceptLate, result, call, message, useEngine, useMic } from '../engine';
 import { say } from '../Messages';
 import { timecode } from '../theme';
 import type { Project, Snapshot } from '../types';
@@ -193,7 +193,7 @@ async function begin() {
   // Closed meanwhile: the take never began for the user.
   if (!counting()) {
     giveUp();
-    return void ask('voiceoverStop', { keep: false, epoch: takeEpoch }).catch(() => {});
+    return void result('voiceoverStop', { keep: false, epoch: takeEpoch }).catch(() => {});
   }
   set({ phase: 'recording', startUs: from });
   watch();
@@ -228,7 +228,7 @@ async function settle(keep: boolean, recorded: boolean, why?: string) {
     mute(false);
   }
   try {
-    const snapshot = await ask<Snapshot | null>('voiceoverStop', { keep, epoch: recorded ? takeEpoch : epochNow() });
+    const snapshot = await result<Snapshot | null>('voiceoverStop', { keep, epoch: recorded ? takeEpoch : epochNow() });
     if (snapshot && acceptLate(snapshot)) say(why ? `${why} It is on the timeline.` : `Voiceover added at ${timecode(startUs)}`);
     if (!keep && recorded) {
       // The next take goes where this one started.

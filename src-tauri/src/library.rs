@@ -16,7 +16,7 @@ pub fn new() -> Library {
     Library::new(Shell {
         cache: store::cache_dir(),
         chats_dir: Some(crate::agent_panel::chats_dir),
-        to_trash,
+        to_trash: |_, path| to_trash(path),
         remove_empty: true,
         forget_names: crate::telemetry::forget_names,
     })

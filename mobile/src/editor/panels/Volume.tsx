@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 
 import type { Mono } from '../../../../src/lib/types';
-import { ask, edit, message, useEngine } from '../../engine';
+import { result, edit, message, useEngine } from '../../engine';
 import type { Project } from '../../types';
 import { PanelTabs, SliderRow } from '../parts';
 import { useLock, type Item } from '../state';
@@ -35,7 +35,7 @@ function useSoundOnlyIn(assetId: string | undefined) {
     if (!assetId) return;
     let live = true;
     const epoch = useEngine.getState().snapshot?.sessionEpoch;
-    ask<Mono | null>('soundOnlyIn', { assetId, epoch }).then(
+    result<Mono | null>('soundOnlyIn', { assetId, epoch }).then(
       (found) => live && setSide(found),
       () => {},
     );
@@ -66,9 +66,11 @@ export function VolumePanel({ item }: { project: Project; item: Item }) {
       <Slider
         label="Volume"
         value={volume / MAX}
+        text={item.kind === 'audio' ? decibels(volume) : `${Math.round(volume * 100)} %`}
         disabled={!!lock}
         onChange={(v) => setVolume(round(v))}
         onDone={(v) => round(v) !== saved && run({ volume: round(v) })}
+        onStep={(v) => run({ volume: round(v) }, `volume:${item.clip.id}`)}
       />
       <SwitchRow label="Quieter while someone speaks" value={duckDb > 0} lock={lock} onChange={(on) => run({ duckDb: on ? DUCK_DB : 0 })} />
       {duckDb > 0 && (

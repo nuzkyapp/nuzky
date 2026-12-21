@@ -49,7 +49,7 @@ yarn-error.*
 
 # built by scripts/android/build-engine.sh
 /modules/nuzky-engine/android/src/main/jniLibs
-/modules/nuzky-engine/android/licenses
+/modules/nuzky-engine/android/src/main/assets
 
 # Gradle and CMake output of the Android module
 /modules/nuzky-engine/android/build

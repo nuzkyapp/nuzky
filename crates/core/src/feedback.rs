@@ -85,9 +85,42 @@ pub fn system() -> String {
             .unwrap_or_else(|| "macOS".into()),
         #[cfg(windows)]
         "windows" => windows_version().unwrap_or_else(|| "Windows".into()),
+        #[cfg(target_os = "ios")]
+        "ios" => phone("iOS", ios("kern.osproductversion"), ios("hw.machine")),
+        #[cfg(target_os = "android")]
+        "android" => phone("Android", android("ro.build.version.release"), android("ro.product.model")),
         os => os.into(),
     };
     format!("{name} · {}", std::env::consts::ARCH)
+}
+
+/// "iOS 26.2, iPhone18,3": the version and the model of a phone.
+#[cfg(any(target_os = "ios", target_os = "android"))]
+fn phone(name: &str, version: Option<String>, model: Option<String>) -> String {
+    let version = version.map(|v| format!(" {v}")).unwrap_or_default();
+    let model = model.map(|m| format!(", {m}")).unwrap_or_default();
+    format!("{name}{version}{model}")
+}
+
+#[cfg(target_os = "ios")]
+fn ios(name: &str) -> Option<String> {
+    let name = std::ffi::CString::new(name).ok()?;
+    let mut buffer = [0u8; 64];
+    let mut size = buffer.len();
+    // SAFETY: the name is NUL-terminated, and size is the buffer's length in bytes.
+    let status =
+        unsafe { libc::sysctlbyname(name.as_ptr(), buffer.as_mut_ptr().cast(), &mut size, std::ptr::null_mut(), 0) };
+    // The size counts the closing NUL.
+    (status == 0).then(|| String::from_utf8_lossy(&buffer[..size.saturating_sub(1)]).into_owned())
+}
+
+#[cfg(target_os = "android")]
+fn android(name: &str) -> Option<String> {
+    let name = std::ffi::CString::new(name).ok()?;
+    let mut buffer = [0u8; libc::PROP_VALUE_MAX as usize];
+    // SAFETY: the name is NUL-terminated, and the buffer has the size the system writes at most.
+    let length = unsafe { libc::__system_property_get(name.as_ptr(), buffer.as_mut_ptr().cast()) };
+    (length > 0).then(|| String::from_utf8_lossy(&buffer[..length as usize]).into_owned())
 }
 
 /// "Windows 11 24H2 (26100)". Windows 11 still names itself Windows 10 in the registry, so its build tells them apart.

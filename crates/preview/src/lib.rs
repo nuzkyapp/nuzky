@@ -13,7 +13,7 @@ use nuzky_engine::export::frame_time_us;
 use nuzky_engine::{DecodeStalled, FramePending, Pending, Project, Renderer, Wait};
 use serde::Serialize;
 
-pub use audio_out::AudioOut;
+pub use audio_out::{AudioOut, on_sound};
 
 mod audio_out;
 pub mod microphone;
@@ -184,6 +184,8 @@ struct State {
     box_size: (u32, u32),
     window_box: Option<(u32, u32)>,
     audio: Option<AudioOut>,
+    /// When playback last went on with another output, after the device it played on was lost.
+    reopened: Option<Instant>,
     dirty: bool,
     /// The last paused frame was still decoding, so it is asked for again.
     decoding: bool,
@@ -235,6 +237,7 @@ fn run<F: Frames>(
         box_size: (540, 960),
         window_box: None,
         audio: None,
+        reopened: None,
         dirty: true,
         decoding: false,
         compare: None,
@@ -356,6 +359,15 @@ fn run<F: Frames>(
                 }
             }
 
+            if let Some(lost) = st.audio.take_if(|audio| audio.lost()) {
+                st.t_us = lost.now_us().clamp(0, st.project.duration_us().max(0));
+                // A device lost again at once has nothing to play on, so playback pauses instead of trying for ever.
+                if st.reopened.replace(Instant::now()).is_none_or(|at| at.elapsed() > REOPEN_AFTER) {
+                    play(&mut st, lost.rate(), &cache_dir, &muted);
+                }
+                st.dirty = true;
+                state_changed = true;
+            }
             if let Some(audio) = &st.audio {
                 let end = st.project.duration_us();
                 let now = audio.now_us();
@@ -499,6 +511,8 @@ fn due_at(pace: &mut Option<f64>, audio: &AudioOut, t_us: i64) -> Instant {
 
 /// How long a paused frame waits for its video before the preview handles what came meanwhile and waits again.
 const PATIENCE: Duration = Duration::from_millis(500);
+
+const REOPEN_AFTER: Duration = Duration::from_secs(2);
 
 /// The preview's playback speed stays within these, as faster sound cannot be followed and slower barely moves.
 const MAX_RATE: f64 = 4.0;

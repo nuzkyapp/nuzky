@@ -11,19 +11,21 @@
       "bundleIdentifier": "com.tomasmach.nuzky",
       "supportsTablet": false,
       "infoPlist": {
-        "NSPhotoLibraryUsageDescription": "Nuzky opens the videos you choose to edit them.",
+        "NSPhotoLibraryUsageDescription": "Nuzky shows your videos and photos so you can pick the ones to edit.",
         "NSPhotoLibraryAddUsageDescription": "Nuzky saves the videos you export to Photos.",
         "NSMicrophoneUsageDescription": "Nuzky records your voice when you make a voiceover. The recording stays on this phone.",
+        "PHPhotoLibraryPreventAutomaticLimitedAccessAlert": true,
         "ITSAppUsesNonExemptEncryption": false,
         "BGTaskSchedulerPermittedIdentifiers": [
-          "com.tomasmach.nuzky.export.*"
+          "com.tomasmach.nuzky.work.*"
         ],
         "LSApplicationQueriesSchemes": [
           "instagram"
         ]
       },
       "entitlements": {
-        "com.apple.developer.background-tasks.continued-processing.gpu": true
+        "com.apple.developer.background-tasks.continued-processing.gpu": true,
+        "com.apple.developer.kernel.increased-memory-limit": true
       },
       "privacyManifests": {
         "NSPrivacyAccessedAPITypes": [
@@ -77,7 +79,7 @@
         "expo-media-library",
         {
           "savePhotosPermission": "Nuzky saves the videos you export to Photos.",
-          "photosPermission": "Nuzky opens the videos you choose to edit them.",
+          "photosPermission": "Nuzky shows your videos and photos so you can pick the ones to edit.",
           "granularPermissions": [
             "photo",
             "video"
@@ -87,12 +89,13 @@
       [
         "expo-image-picker",
         {
-          "photosPermission": "Nuzky opens the videos you choose to edit them.",
+          "photosPermission": "Nuzky shows your videos and photos so you can pick the ones to edit.",
           "cameraPermission": false,
           "microphonePermission": "Nuzky records your voice when you make a voiceover. The recording stays on this phone."
         }
       ],
-      "expo-image"
+      "expo-image",
+      "./plugins/android.js"
     ],
     "scheme": "nuzky",
     "android": {
@@ -100,7 +103,9 @@
       "versionCode": 1,
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
-        "backgroundColor": "#0C0C0C"
+        "backgroundImage": "./assets/adaptive-background.png",
+        "backgroundColor": "#0C0C0C",
+        "monochromeImage": "./assets/monochrome-icon.png"
       },
       "blockedPermissions": [
         "android.permission.CAMERA",

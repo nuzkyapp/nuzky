@@ -7,6 +7,8 @@ import { create } from 'zustand';
 import { retime, type Retime } from '../../../../src/lib/retime';
 import type { SongBeats } from '../../../../src/lib/types';
 import { call } from '../../engine';
+import { useReducedMotion } from '../../phone';
+import { color } from '../../theme';
 import type { Clip, Project } from '../../types';
 import { useBeats } from '../beats';
 
@@ -153,7 +155,9 @@ export function Waveform({
 
 function Reading({ left }: { left: number }) {
   const pulse = useRef(new Animated.Value(0)).current;
+  const still = useReducedMotion();
   useEffect(() => {
+    if (still) return pulse.setValue(1);
     const loop = Animated.loop(
       Animated.sequence([
         Animated.timing(pulse, { toValue: 1, duration: 800, easing: Easing.inOut(Easing.ease), useNativeDriver: true }),
@@ -162,7 +166,7 @@ function Reading({ left }: { left: number }) {
     );
     loop.start();
     return () => loop.stop();
-  }, [pulse]);
+  }, [pulse, still]);
   return <Animated.View style={[styles.reading, { left, opacity: pulse.interpolate({ inputRange: [0, 1], outputRange: [0.3, 1] }) }]} />;
 }
 

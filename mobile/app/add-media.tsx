@@ -7,6 +7,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { clipAssets } from '../../src/lib/usage';
 import { showActionSheet } from '../src/ActionSheet';
+import { ImportProgress } from '../src/components/ProgressRow';
 import { call, message, useEngine } from '../src/engine';
 import { findLost, lostKind, useFinding } from '../src/editor/missing';
 import { MediaPreview } from '../src/editor/panels/MediaPreview';
@@ -17,10 +18,10 @@ import {
   loadThumb,
   pickFiles,
   pickPhotos,
+  picking,
   removeAssets,
   removeLabel,
   replaceClip,
-  usePhotosDenied,
   useThumbs,
   type Asset,
 } from '../src/editor/panels/Media';
@@ -49,6 +50,8 @@ export default function AddMedia() {
   const shown = useRef(true);
   // What is imported and placed in one visit is one undo step.
   const [step] = useState(() => `import:${++visits}`);
+  const progress = picking((s) => s.progress);
+  useEffect(() => () => picking.getState().running?.stop(), []);
   const tile = (width - 32 - 16) / 3;
 
   useEffect(() => {
@@ -82,15 +85,10 @@ export default function AddMedia() {
     }
   };
 
-  const fromSource = (pick: () => Promise<Asset[] | null>) => {
+  const fromSource = (pick: () => Promise<Asset[]>) => {
     if (lock) return useEngine.setState({ error: lock });
     return run(async () => {
       const assets = await pick();
-      if (assets === null) {
-        usePhotosDenied.setState({ denied: true });
-        if (shown.current) router.back();
-        return;
-      }
       if (assets.length === 0) return;
       await importAssets(assets, step);
       setChosen(assets.map((a) => a.id));
@@ -177,7 +175,9 @@ export default function AddMedia() {
         )}
       />
       {lock && <Text style={styles.lock}>{lock}</Text>}
-      {chosenAssets.length === 0 ? (
+      {progress ? (
+        <ImportProgress progress={progress} onCancel={() => picking.getState().running?.stop()} />
+      ) : chosenAssets.length === 0 ? (
         <Text style={styles.hint}>Pick photos or videos</Text>
       ) : (
         <View style={styles.actions}>
@@ -226,7 +226,7 @@ export default function AddMedia() {
           </View>
         </View>
       )}
-      {busy && <ActivityIndicator style={StyleSheet.absoluteFill} color={color.fg} />}
+      {busy && !progress && <ActivityIndicator style={StyleSheet.absoluteFill} color={color.fg} />}
     </View>
   );
 }

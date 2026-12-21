@@ -24,10 +24,10 @@ import type { Sound, SoundPage, SoundSettings } from '../../src/lib/types';
 import { creditsNeeded } from '../../src/lib/usage';
 import { showActionSheet } from '../src/ActionSheet';
 import { copyCredits } from '../src/credits';
-import { acceptLate, ask, call, edit, message, startJob, useEngine, waitJob } from '../src/engine';
+import { acceptLate, result, call, edit, message, startJob, useEngine, waitJob } from '../src/engine';
 import { findLost, useFinding } from '../src/editor/missing';
 import { stopSound } from '../src/editor/panels/Sound';
-import { discard, importAssets, pickFiles, removeAssets, removeLabel, selections, type Asset } from '../src/editor/panels/Media';
+import { importAssets, pickFiles, removeAssets, removeLabel, selections, type Asset } from '../src/editor/panels/Media';
 import { select, selected, useEditor, useLock } from '../src/editor/state';
 import { useOnline } from '../src/settings';
 import { color, font, liquidGlass, time } from '../src/theme';
@@ -152,7 +152,7 @@ export default function Sounds() {
       found && page > 1 ? found : { kind, query: terms, sounds: [], page: 0, more: false, service: null, loading: true, error: null };
     setFound({ ...before, loading: true, error: null });
     try {
-      const { sounds, more, service } = await ask<SoundPage>('searchSounds', { query: terms, kind, page });
+      const { sounds, more, service } = await result<SoundPage>('searchSounds', { query: terms, kind, page });
       if (mine === searches.current)
         setFound({ ...before, sounds: [...before.sounds, ...sounds], page, more, service, loading: false, error: null });
     } catch (e) {
@@ -243,7 +243,6 @@ export default function Sounds() {
       const sounds = picked.filter((a) => a.kind === 'audio');
       if (picked.length > sounds.length) {
         useEngine.setState({ error: 'Choose a sound file, such as MP3, M4A or WAV.' });
-        discard(picked.filter((a) => a.kind !== 'audio').map((a) => a.path));
       }
       if (sounds.length === 0) return;
       await importAssets(sounds, step);

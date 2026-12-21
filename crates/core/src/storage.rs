@@ -172,7 +172,16 @@ fn job_blocks(group: StorageGroupId, kinds: &[String]) -> Option<String> {
         ],
         _ => &["audio", "voice", "dereverb", "level"],
     };
-    let never = ["speech-model", "models", "vision-models", "screen-recording", "voiceover", "signIn", "soundSearch"];
+    let never = [
+        "speech-model",
+        "models",
+        "vision-models",
+        "screen-recording",
+        "voiceover",
+        "signIn",
+        "soundSearch",
+        "library",
+    ];
     let kind = kinds.iter().find(|kind| !unrelated.contains(&kind.as_str()) && !never.contains(&kind.as_str()))?;
     let uses = if group == StorageGroupId::Sound { "the prepared sound" } else { "these pictures" };
     let what = match kind.as_str() {

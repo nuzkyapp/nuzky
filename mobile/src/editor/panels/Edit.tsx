@@ -163,20 +163,28 @@ export function EditTool({ project }: { project: Project }) {
   const splitWhy = useEngine((s) => why(splitTarget(project, Math.round(s.transport.tUs))));
   const sideWhy = useEngine((s) => why(sideTarget(project, Math.round(s.transport.tUs))));
   const freezeWhy = useEngine((s) => why(freezeTarget(project, Math.round(s.transport.tUs))));
-  const run = (id: string, work: () => Promise<string | void>, blocked: string | null = null) => async () => {
-    if (lock || blocked) return useEngine.setState({ error: lock || blocked });
-    setBusy(id);
-    try {
-      setSaid((await work()) || null);
-    } catch (e) {
-      useEngine.setState({ error: message(e) });
-    } finally {
-      setBusy(null);
-    }
-  };
+  const run =
+    (id: string, work: () => Promise<string | void>, blocked: string | null = null) =>
+    async () => {
+      if (lock || blocked) return useEngine.setState({ error: lock || blocked });
+      setBusy(id);
+      try {
+        setSaid((await work()) || null);
+      } catch (e) {
+        useEngine.setState({ error: message(e) });
+      } finally {
+        setBusy(null);
+      }
+    };
   const actions: { id: string; label: string; Icon: LucideIcon; why?: string | null; onPress: () => void }[] = [
     { id: 'split', label: 'Split here', Icon: Scissors, why: splitWhy, onPress: run('split', () => splitHere(project), splitWhy) },
-    { id: 'left', label: 'Delete left', Icon: PanelLeftClose, why: sideWhy, onPress: run('left', () => deleteSide(project, 'left'), sideWhy) },
+    {
+      id: 'left',
+      label: 'Delete left',
+      Icon: PanelLeftClose,
+      why: sideWhy,
+      onPress: run('left', () => deleteSide(project, 'left'), sideWhy),
+    },
     {
       id: 'right',
       label: 'Delete right',

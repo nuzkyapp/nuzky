@@ -8,7 +8,8 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { aiReady, loadModels, loadStatus, useAi } from './ai';
 import { call, latestJob, message, useEngine } from './engine';
 import { aspect } from '../app/(tabs)/index';
-import { cancelFinding, chooseSource, findMoments, openSource, transcribe, useReels } from './reels';
+import { cancelFinding, chooseSource, findMoments, transcribe, useReels } from './reels';
+import { useKeyboardHeight } from './phone';
 import { useOnline, useSettings } from './settings';
 import { color, font, time } from './theme';
 import { Button, GlassButton, Group, NavBar, Progress, Row, ScreenTitle, Segmented, megabytes } from './ui';
@@ -16,6 +17,7 @@ import { Button, GlassButton, Group, NavBar, Progress, Row, ScreenTitle, Segment
 export function ReelsPick({ bottom, onBack }: { bottom: number; onBack?: () => void }) {
   const router = useRouter();
   const { online } = useOnline();
+  const keyboard = useKeyboardHeight();
   const source = useReels((s) => s.source);
   const { count, lengthS, finish, topic, phase } = useReels();
   const transcribing = useEngine((s) => (phase === 'transcribing' ? latestJob('transcribe')(s) : null));
@@ -31,7 +33,6 @@ export function ReelsPick({ bottom, onBack }: { bottom: number; onBack?: () => v
   useFocusEffect(
     useCallback(() => {
       loadStatus().catch(() => {});
-      openSource().catch((e) => useEngine.setState({ error: message(e) }));
     }, []),
   );
   useEffect(() => {
@@ -41,14 +42,12 @@ export function ReelsPick({ bottom, onBack }: { bottom: number; onBack?: () => v
     setThumb(null);
     if (!source) return;
     const k = 640 / Math.max(source.width, source.height);
-    openSource()
-      .then(() =>
-        call<string>('frame', {
-          tUs: Math.round(source.durationUs / 3),
-          width: Math.round(source.width * k),
-          height: Math.round(source.height * k),
-        }),
-      )
+    call<string>('projectFrame', {
+      path: source.path,
+      tUs: Math.round(source.durationUs / 3),
+      width: Math.round(source.width * k),
+      height: Math.round(source.height * k),
+    })
       .then((path) => setThumb(`file://${path}`))
       .catch(() => {});
   }, [source]);
@@ -65,7 +64,8 @@ export function ReelsPick({ bottom, onBack }: { bottom: number; onBack?: () => v
     try {
       await chooseSource(asset.uri, asset.fileName ?? asset.uri.split('/').pop() ?? 'Video.mov');
     } catch (e) {
-      return Alert.alert("Couldn't open the video", message(e));
+      if (message(e)) Alert.alert("Couldn't open the video", message(e));
+      return;
     } finally {
       setChoosing(false);
     }
@@ -79,7 +79,7 @@ export function ReelsPick({ bottom, onBack }: { bottom: number; onBack?: () => v
       return !why;
     } catch (e) {
       if (String(e).includes('MODEL_MISSING')) router.push({ pathname: '/captions-model', params: { from: 'Reels' } });
-      else Alert.alert(failed, message(e));
+      else if (message(e)) Alert.alert(failed, message(e));
       return false;
     }
   };
@@ -215,7 +215,7 @@ export function ReelsPick({ bottom, onBack }: { bottom: number; onBack?: () => v
           </View>
         </View>
       </ScrollView>
-      <View style={[styles.footer, { paddingBottom: bottom }]}>
+      <View style={[styles.footer, { paddingBottom: keyboard ? keyboard + 12 : bottom }]}>
         {!online && (
           <View style={styles.offline}>
             <WifiOff size={18} color={color.muted} />

@@ -26,6 +26,7 @@ import { localPath, message, runJob } from '../engine';
 import { useSettings } from '../settings';
 import { color, font, gallery, time } from '../theme';
 import { Button, GlassButton, NavBar, Segmented } from '../ui';
+import { useBack } from '../useBack';
 import { fileSize, fit } from './ExportSheet';
 import type { ThumbnailFormat } from '../../../src/lib/types';
 
@@ -138,6 +139,10 @@ export function ExportDone({ result, title, cover, recap, onBack, onKeepEditing 
   }, [note]);
   const [box, setBox] = useState<{ width: number; height: number } | null>(null);
   const files = useRef<string[]>([]);
+  useBack(() => {
+    onBack(files.current);
+    return true;
+  });
   const picking = useRef(false);
   const [credits] = useState(() => creditsOf(result.path));
   const current = made[tab];
@@ -276,6 +281,7 @@ export function ExportDone({ result, title, cover, recap, onBack, onKeepEditing 
 
   return (
     <View
+      accessibilityViewIsModal
       style={[StyleSheet.absoluteFill, styles.screen, { paddingTop: insets.top, paddingLeft: insets.left, paddingRight: insets.right }]}>
       <NavBar
         left={<GlassButton Icon={ChevronLeft} label="Back to export settings" onPress={() => onBack(files.current)} />}

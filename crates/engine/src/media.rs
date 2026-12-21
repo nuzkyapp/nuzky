@@ -935,6 +935,10 @@ pub struct VideoDecoder {
     grid: Option<TileGrid>,
     /// First frame after a seek, decoded to check where the seek landed.
     pending: Option<DecodedFrame>,
+    /// What the hardware decodes for `next_frame`, with the picture the file says it has.
+    hardware: Option<Picture>,
+    /// A packet the hardware decoder had no room for yet.
+    unsent: Option<ff::Packet>,
     scaler: Option<(ScalerKey, Scaler)>,
     pub rotation: u32,
     pub frame_duration_us: i64,
@@ -1009,6 +1013,8 @@ impl VideoDecoder {
             image_rewound: false,
             grid,
             pending: None,
+            hardware: None,
+            unsent: None,
             scaler: None,
             rotation,
             frame_duration_us: (1_000_000.0 / fps.clamp(1.0, 240.0)) as i64,
@@ -1024,30 +1030,33 @@ impl VideoDecoder {
         Ok(decoder)
     }
 
-    /// Decodes on the GPU's video decoder (VideoToolbox), which gives the software decoder's frames for a fraction
-    /// of its CPU time. Errs where FFmpeg has no hardware decoder for the video, and `next_frame` errs on a frame the
-    /// hardware does not decode, instead of skipping it or decoding it in software.
+    /// Decodes on the hardware's video decoder (VideoToolbox, or MediaCodec on Android), which gives the software
+    /// decoder's frames for a fraction of its CPU time. Errs where FFmpeg has no hardware decoder for the video, and
+    /// `next_frame` errs on a frame the hardware does not decode, instead of skipping it or decoding it in software.
     pub(crate) fn open_hardware(path: &Path) -> Result<Self> {
-        // Elsewhere there is no VideoToolbox: fail before opening the file, which the software decoder opens again.
-        if !cfg!(target_os = "macos") {
+        // Elsewhere there is none: fail before opening the file, which the software decoder opens again.
+        if !cfg!(any(target_os = "macos", target_os = "ios", target_os = "android")) {
             bail!("FFmpeg has no hardware video decoder here");
         }
         let mut decoder = Self::open(path)?;
+        let picture = Picture::of(&decoder.decoder);
         let stream = decoder.input.stream(decoder.stream_index).context("The video stream is gone")?;
         let mut ctx = ff::codec::context::Context::from_parameters(stream.parameters())?;
-        if !on_videotoolbox(ctx.id()) {
-            bail!("FFmpeg does not decode {:?} on the GPU", ctx.id());
-        }
-        // The codec context owns the reference and lets it go when it is freed.
-        unsafe { (*ctx.as_mut_ptr()).hw_device_ctx = hardware_device()? };
         // FFmpeg hands the hardware one frame at a time, so more threads would only hold more frames.
         ctx.set_threading(ff::codec::threading::Config { kind: ff::codec::threading::Type::Frame, count: 1 });
-        decoder.decoder = ctx.decoder().video()?;
+        decoder.decoder = if cfg!(target_os = "android") {
+            let codec = mediacodec(ctx.id()).with_context(|| format!("No MediaCodec decoder for {:?}", ctx.id()))?;
+            ctx.decoder().open_as(codec)?.video()?
+        } else {
+            if !on_videotoolbox(ctx.id()) {
+                bail!("FFmpeg does not decode {:?} on the GPU", ctx.id());
+            }
+            // The codec context owns the reference and lets it go when it is freed.
+            unsafe { (*ctx.as_mut_ptr()).hw_device_ctx = hardware_device()? };
+            ctx.decoder().video()?
+        };
+        decoder.hardware = Some(picture);
         Ok(decoder)
-    }
-
-    fn is_hardware(&self) -> bool {
-        unsafe { !(*self.decoder.as_ptr()).hw_device_ctx.is_null() }
     }
 
     pub fn is_image(&self) -> bool {
@@ -1111,6 +1120,7 @@ impl VideoDecoder {
         }
         self.decoder.flush();
         self.pending = None;
+        self.unsent = None;
         self.sent_eof = false;
         self.eof = false;
     }
@@ -1153,8 +1163,8 @@ impl VideoDecoder {
             match self.decoder.receive_frame(&mut f) {
                 Ok(()) => {
                     self.activity.step();
-                    if self.is_hardware() {
-                        f = from_hardware(&f, (self.decoder.width(), self.decoder.height()))?;
+                    if let Some(picture) = &self.hardware {
+                        f = picture.read(f)?;
                     }
                     if self.is_image
                         && let Some((rotation, _)) = frame_orientation(&f)
@@ -1182,11 +1192,20 @@ impl VideoDecoder {
                 bail!("Decoding was abandoned");
             }
             loop {
-                match self.input.packets().next() {
-                    Some((stream, packet)) if stream.index() == self.stream_index => {
+                let next = match self.unsent.take() {
+                    Some(packet) => Some((self.stream_index, packet)),
+                    None => self.input.packets().next().map(|(stream, packet)| (stream.index(), packet)),
+                };
+                match next {
+                    Some((index, packet)) if index == self.stream_index => {
                         self.activity.step();
                         match self.decoder.send_packet(&packet) {
-                            Err(e) if self.is_hardware() => bail!("The hardware decoder failed: {e}"),
+                            Err(ff::Error::Other { errno })
+                                if self.hardware.is_some() && errno == ff::error::EAGAIN =>
+                            {
+                                self.unsent = Some(packet)
+                            }
+                            Err(e) if self.hardware.is_some() => bail!("The hardware decoder failed: {e}"),
                             Err(e) => log::warn!("Skipping corrupt packet: {e}"),
                             Ok(()) => {}
                         }
@@ -1254,24 +1273,83 @@ fn on_videotoolbox(codec: ff::codec::Id) -> bool {
     })
 }
 
-/// The picture of a frame the hardware decoded, read in place from the GPU's memory, which Apple's chips share
-/// with the CPU. FFmpeg decodes in software what VideoToolbox refuses; that and a frame of another size than the
-/// stream's are errors, so a caller can decode the whole file in software instead.
-fn from_hardware(f: &frame::Video, size: (u32, u32)) -> Result<frame::Video> {
-    if f.format() != Pixel::VIDEOTOOLBOX {
-        bail!("The hardware decoder does not decode this video");
-    }
-    let mut mapped = frame::Video::empty();
-    unsafe {
-        let flags = ff::ffi::AV_HWFRAME_MAP_READ as i32;
-        if ff::ffi::av_hwframe_map(mapped.as_mut_ptr(), f.as_ptr(), flags) < 0 {
-            bail!("Cannot read the picture of the hardware decoder");
+/// Android's decoder of `codec` in FFmpeg.
+fn mediacodec(codec: ff::codec::Id) -> Option<ff::Codec> {
+    let name = match codec {
+        ff::codec::Id::H264 => "h264_mediacodec",
+        ff::codec::Id::HEVC => "hevc_mediacodec",
+        ff::codec::Id::VP9 => "vp9_mediacodec",
+        ff::codec::Id::AV1 => "av1_mediacodec",
+        _ => return None,
+    };
+    ff::decoder::find_by_name(name)
+}
+
+/// The size and colours the file says its pictures have, which the hardware's must have too.
+struct Picture {
+    size: (u32, u32),
+    primaries: ff::ffi::AVColorPrimaries,
+    transfer: ff::ffi::AVColorTransferCharacteristic,
+    matrix: ff::ffi::AVColorSpace,
+    range: ff::ffi::AVColorRange,
+}
+
+impl Picture {
+    fn of(decoder: &ff::decoder::Video) -> Self {
+        let ctx = unsafe { &*decoder.as_ptr() };
+        Self {
+            size: (decoder.width(), decoder.height()),
+            primaries: ctx.color_primaries,
+            transfer: ctx.color_trc,
+            matrix: ctx.colorspace,
+            range: ctx.color_range,
         }
     }
-    if (mapped.width(), mapped.height()) != size {
-        bail!("The hardware decoder gave a picture of {}×{}", mapped.width(), mapped.height());
+
+    /// The picture of a frame the hardware decoded. VideoToolbox's is read in place from the GPU's memory, which
+    /// Apple's chips share with the CPU; MediaCodec's is in memory already, with the colours the phone's maker says,
+    /// so the file's are put back. FFmpeg decodes in software what VideoToolbox refuses; that and a frame of another
+    /// size than the file's are errors, so a caller can decode the whole file in software instead.
+    fn read(&self, f: frame::Video) -> Result<frame::Video> {
+        use ff::ffi::{
+            AVColorPrimaries::AVCOL_PRI_UNSPECIFIED, AVColorRange::AVCOL_RANGE_UNSPECIFIED,
+            AVColorSpace::AVCOL_SPC_UNSPECIFIED, AVColorTransferCharacteristic::AVCOL_TRC_UNSPECIFIED,
+        };
+        let mut picture = if cfg!(target_os = "android") {
+            f
+        } else {
+            if f.format() != Pixel::VIDEOTOOLBOX {
+                bail!("The hardware decoder does not decode this video");
+            }
+            let mut mapped = frame::Video::empty();
+            unsafe {
+                let flags = ff::ffi::AV_HWFRAME_MAP_READ as i32;
+                if ff::ffi::av_hwframe_map(mapped.as_mut_ptr(), f.as_ptr(), flags) < 0 {
+                    bail!("Cannot read the picture of the hardware decoder");
+                }
+            }
+            mapped
+        };
+        if (picture.width(), picture.height()) != self.size {
+            bail!("The hardware decoder gave a picture of {}×{}", picture.width(), picture.height());
+        }
+        if cfg!(target_os = "android") {
+            let frame = unsafe { &mut *picture.as_mut_ptr() };
+            if self.primaries != AVCOL_PRI_UNSPECIFIED {
+                frame.color_primaries = self.primaries;
+            }
+            if self.transfer != AVCOL_TRC_UNSPECIFIED {
+                frame.color_trc = self.transfer;
+            }
+            if self.matrix != AVCOL_SPC_UNSPECIFIED {
+                frame.colorspace = self.matrix;
+            }
+            if self.range != AVCOL_RANGE_UNSPECIFIED {
+                frame.color_range = self.range;
+            }
+        }
+        Ok(picture)
     }
-    Ok(mapped)
 }
 
 /// Size to decode at so a layer shown at `display` pixels (after rotation) stays sharp

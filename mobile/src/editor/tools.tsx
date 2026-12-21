@@ -27,7 +27,7 @@ import { useEffect, useRef, useState, type ComponentType } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View, type ScrollViewInstance } from 'react-native';
 
 import { edit, message, useEngine } from '../engine';
-import { color, font, liquidGlass } from '../theme';
+import { FIXED_TEXT, color, font, liquidGlass } from '../theme';
 import type { Clip, Project } from '../types';
 import { AiTool } from './panels/Ai';
 import { CAPTION_TOOLS, CaptionsTool } from './panels/Captions';
@@ -357,7 +357,10 @@ function ToolButton({
           <tool.Icon size={21} color={tint} />
           {on && <View style={styles.on} />}
         </View>
-        <Text numberOfLines={1} style={[styles.toolLabel, open && styles.toolLabelOpen, { color: tint }]}>
+        <Text
+          numberOfLines={1}
+          maxFontSizeMultiplier={FIXED_TEXT}
+          style={[styles.toolLabel, open && styles.toolLabelOpen, { color: tint }]}>
           {tool.label}
         </Text>
       </View>
