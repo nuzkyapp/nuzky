@@ -42,6 +42,8 @@ import { Compare, useComparing } from '../src/editor/Compare';
 import { FullScreen } from '../src/editor/FullScreen';
 import { useLookIssues, type Without } from '../src/editor/looks';
 import { Preparing } from '../src/editor/Preparing';
+import { togglePlay, useMutedPreview } from '../src/editor/playback';
+import { PreviewButtons, SafeZone } from '../src/editor/PreviewButtons';
 import { AiPanel, RunPill, useAiPanelHeight } from '../src/editor/panels/Ai';
 import { FacesBar } from '../src/editor/panels/Faces';
 import { PickPanel, PickToolbar } from '../src/editor/panels/Pick';
@@ -161,6 +163,7 @@ export default function Editor() {
     }
   }, [hasProject, box.width, box.height, fullScreen]);
 
+  useMutedPreview();
   useSpeechAfterDownload();
   useLookIssues();
   useEffect(() => {
@@ -373,7 +376,7 @@ export default function Editor() {
       accessibilityLabel={playing ? 'Pause' : 'Play'}
       accessibilityHint={empty ? NOTHING_YET : undefined}
       accessibilityState={{ disabled: empty }}
-      onPress={() => (empty ? useEngine.setState({ error: NOTHING_YET }) : call(playing ? 'pause' : 'play'))}
+      onPress={() => (empty ? useEngine.setState({ error: NOTHING_YET }) : togglePlay())}
       style={[styles.play, { width: size, height: size, borderRadius: size / 2 }, empty && styles.dimmed]}>
       {playing ? (
         <Pause size={size * 0.42} color="#000" fill="#000" />
@@ -478,8 +481,14 @@ export default function Editor() {
                 <View style={[styles.sidePreview, { paddingTop: Math.max(insets.top, 10) }]}>
                   <View style={styles.sideVideo} onLayout={(e) => setBox(e.nativeEvent.layout)}>
                     <Preview style={StyleSheet.absoluteFill} />
+                    {video && (
+                      <View pointerEvents="none" style={[styles.over, video]}>
+                        <SafeZone project={project} />
+                      </View>
+                    )}
                     {layers}
                     {missingFrame || emptyFrame}
+                    {video && !empty && <PreviewButtons project={project} video={video} panel={!!panel && panel !== 'ai'} />}
                   </View>
                   {snapshot.openRunLabel ? (
                     <RunPill label={snapshot.openRunLabel} />
@@ -572,25 +581,20 @@ export default function Editor() {
                     pointerEvents="none"
                     style={[styles.card, { top: video.top, left: video.left, width: video.width, height: video.height }]}>
                     <Preview style={StyleSheet.absoluteFill} />
+                    <SafeZone project={project} />
                     <View style={styles.cardRim} />
                   </View>
                 )}
                 {layers}
                 {missingFrame || emptyFrame}
-                {!panel && video && !empty && (
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel="Full screen"
-                    onPress={() => setFullScreen(true)}
-                    style={[styles.fullScreenButton, styles.target44, { top: video.top, right: video.right }]}>
-                    <View pointerEvents="none">
-                      <Glass radius={14}>
-                        <View style={styles.round28}>
-                          <Maximize2 size={14} color={color.fg} />
-                        </View>
-                      </Glass>
-                    </View>
-                  </Pressable>
+                {video && !empty && (
+                  <PreviewButtons
+                    project={project}
+                    video={video}
+                    margin={wide ? styles.videoWide.marginHorizontal : 0}
+                    panel={!!panel}
+                    onFull={() => setFullScreen(true)}
+                  />
                 )}
               </View>
               {lock && panel !== 'ai' ? (
@@ -627,7 +631,7 @@ export default function Editor() {
         )}
       </View>
       {!covering && <Tour />}
-      {fullScreen && <FullScreen durationUs={durationUs} onClose={() => setFullScreen(false)} />}
+      {fullScreen && <FullScreen project={project} durationUs={durationUs} onClose={() => setFullScreen(false)} />}
       {exporting && (
         <ExportSheet
           project={project}
@@ -830,8 +834,8 @@ function Bottom({
       style={liquidGlass ? [styles.floatingPanel, { bottom: dockBottom }] : { paddingBottom: safeBottom, backgroundColor: color.panel }}>
       <Bar floating={liquidGlass}>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.dockItems}>
-          {DOCK_TOOLS.filter((t) => !t.hidden).map(({ id, label, Icon, open }) => {
-            const off = locked && id !== 'ai';
+          {DOCK_TOOLS.filter((t) => !t.hidden).map(({ id, label, Icon, open, always }) => {
+            const off = locked && !always;
             return (
               <Pressable
                 key={id}
@@ -873,9 +877,7 @@ const styles = StyleSheet.create({
   previewArea: { overflow: 'hidden' },
   ambientFade: { ...StyleSheet.absoluteFill, backgroundImage: `linear-gradient(to bottom, ${color.bg}00 55%, ${color.bg} 100%)` },
   topBar: { height: 44, marginTop: 2, flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 16 },
-  round28: { width: 28, height: 28, alignItems: 'center', justifyContent: 'center' },
-  target44: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
-  fullScreenButton: { position: 'absolute' },
+  over: { position: 'absolute' },
   row: { flex: 1, flexDirection: 'row' },
   rail: {
     backgroundColor: color.panel,

@@ -20,6 +20,12 @@ export type Settings = {
   showCuts: boolean;
   exportResolution: number;
   saveToAlbum: boolean;
+  /** The editor's preview plays without sound. */
+  previewMuted: boolean;
+  /** The speed Play plays the editor's preview at. */
+  previewSpeed: number;
+  /** The preview of a vertical video shows what Reels and TikTok cover of it. */
+  safeZone: boolean;
   /** The model the AI edits with now, Claude's or ChatGPT's. */
   aiModel: string | null;
   /** The model and the effort picked last for each. */
@@ -51,6 +57,9 @@ const DEFAULTS: Settings = {
   showCuts: true,
   exportResolution: 1080,
   saveToAlbum: true,
+  previewMuted: false,
+  previewSpeed: 1,
+  safeZone: false,
   aiModel: null,
   aiChoices: {},
   aiConsent: {},
