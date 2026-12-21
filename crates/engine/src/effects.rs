@@ -94,21 +94,17 @@ fn reach(kind: LoopKind) -> Reach {
 }
 
 /// How much larger a layer is drawn while it loops, so that its edges stay outside the canvas wherever the loop takes
-/// it. `canvas` is the canvas around the layer's middle and `shown` the part of the layer its crop leaves, both as left,
-/// top, right and bottom from that middle, `size` the canvas's; `shown` covers `canvas`.
-pub fn loop_headroom(kind: LoopKind, canvas: [f32; 4], shown: [f32; 4], size: [f32; 2]) -> f32 {
+/// it. `canvas` is the canvas around the middle of what shows of the layer, as left, top, right and bottom, `half` half
+/// the width and height of what shows, which covers the canvas, and `size` the canvas's.
+pub fn loop_headroom(kind: LoopKind, canvas: [f32; 4], half: [f32; 2], size: [f32; 2]) -> f32 {
     let Reach { x, y, turn, squash } = reach(kind);
     let mut needed = 1.0_f32;
     for degrees in [-turn, 0.0, turn] {
         let (sin, cos) = degrees.to_radians().sin_cos();
+        let (across, down) = (x * size[0] + y * size[1] * sin.abs(), y * size[1] + x * size[0] * sin.abs());
         for (cx, cy) in [(0, 1), (2, 1), (2, 3), (0, 3)].map(|(h, v)| (canvas[h], canvas[v])) {
-            let at = [cx * cos + cy * sin, cy * cos - cx * sin];
-            for (axis, travel) in
-                [x * size[0] + y * size[1] * sin.abs(), y * size[1] + x * size[0] * sin.abs()].into_iter().enumerate()
-            {
-                let edge = if at[axis] < 0.0 { -shown[axis] } else { shown[axis + 2] };
-                needed = needed.max((at[axis].abs() + travel) / edge.max(1.0));
-            }
+            needed = needed.max(((cx * cos + cy * sin).abs() + across) / half[0]);
+            needed = needed.max(((cy * cos - cx * sin).abs() + down) / half[1]);
         }
     }
     needed / (1.0 - squash)
@@ -153,13 +149,20 @@ pub fn transform_at(clip: &Clip, t_us: i64) -> (Transform, f32) {
     (pose.transform, pose.reveal)
 }
 
-pub fn pose_at(clip: &Clip, t_us: i64) -> Pose {
-    let u = t_us - clip.start_us;
+/// The clip's pose with its loop alone, without its entry and exit.
+pub fn looped_at(clip: &Clip, t_us: i64) -> Pose {
     let mut pose = Pose::still(framing_at(clip, t_us));
     if let Some(looped) = clip.anim_loop {
         let looped = looped.bounded();
-        repeat(&mut pose, looped.kind, looped.later(u).offset_us as f32 / looped.duration_us as f32);
+        let phase = looped.later(t_us - clip.start_us).offset_us as f32 / looped.duration_us as f32;
+        repeat(&mut pose, looped.kind, phase);
     }
+    pose
+}
+
+pub fn pose_at(clip: &Clip, t_us: i64) -> Pose {
+    let u = t_us - clip.start_us;
+    let mut pose = looped_at(clip, t_us);
     for (animation, exiting) in [(clip.anim_in, false), (clip.anim_out, true)] {
         let Some(animation) = animation.filter(|a| a.duration_us > 0) else { continue };
         let duration = animation.duration_us.min(clip.duration_us).max(1);
@@ -524,44 +527,6 @@ mod tests {
         let mut c = clip();
         c.anim_loop = Some(LoopAnimation { kind: LoopKind::Spin, duration_us: 0, offset_us: -5 });
         assert!(pose_at(&c, 1_300_000).transform.rotation.is_finite());
-    }
-
-    /// The corners of the canvas stay inside a layer that covered it, wherever its loop takes it and wherever in it the
-    /// canvas lies, and a layer with room to spare is enlarged less.
-    #[test]
-    fn a_loop_never_shows_the_edges_of_a_layer_that_covers_the_canvas() {
-        let whole = [-0.5, -0.5, 0.5, 0.5];
-        // The layer's sides from its middle, in canvases, and how far its middle lies from the canvas's.
-        let layers =
-            [(whole, [0.0, 0.0]), ([-1.58, -0.5, 1.58, 0.5], [0.0, 0.0]), ([-2.12, -0.5, 2.12, 0.5], [1.62, 0.0])];
-        for [w, h] in [[1080.0_f32, 1920.0_f32], [1920.0, 1080.0], [1080.0, 1080.0]] {
-            for kind in LoopKind::ALL.into_iter().filter(|k| *k != LoopKind::Spin) {
-                for (sides, [ox, oy]) in layers {
-                    let scaled = |r: [f32; 4]| [r[0] * w, r[1] * h, r[2] * w, r[3] * h];
-                    let canvas = [-0.5 - ox, -0.5 - oy, 0.5 - ox, 0.5 - oy];
-                    let room = loop_headroom(kind, scaled(canvas), scaled(sides), [w, h]);
-                    assert!((1.0..1.6).contains(&room), "{kind:?} on {w} × {h} enlarges {room} times");
-                    let mut c = clip();
-                    c.anim_loop = Some(LoopAnimation { kind, duration_us: 1_000_000, offset_us: 0 });
-                    for step in 0..200 {
-                        let pose = pose_at(&c, c.start_us + step * 5_000);
-                        let t = pose.transform;
-                        let (sin, cos) = t.rotation.to_radians().sin_cos();
-                        for (x, y) in [(0, 1), (2, 1), (2, 3), (0, 3)].map(|(a, b)| (canvas[a], canvas[b])) {
-                            let (dx, dy) = ((x - t.x) * w, (y - t.y) * h);
-                            for (axis, at) in [dx * cos + dy * sin, dy * cos - dx * sin].into_iter().enumerate() {
-                                let grown = room * t.scale * pose.stretch[axis];
-                                let (low, high) = (scaled(sides)[axis] * grown, scaled(sides)[axis + 2] * grown);
-                                assert!(
-                                    low - 0.5 <= at && at <= high + 0.5,
-                                    "{kind:?} on {w} × {h} shows an edge at {step}"
-                                );
-                            }
-                        }
-                    }
-                }
-            }
-        }
     }
 
     #[test]

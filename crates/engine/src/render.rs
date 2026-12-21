@@ -10,7 +10,7 @@ use anyhow::{Result, bail};
 
 use crate::color::{self, Lut3d};
 use crate::effects::{
-    Pose, framing_at, loop_headroom, max_animation_scale, pose_at, source_time, transform_at, transition_at,
+    Pose, framing_at, loop_headroom, looped_at, max_animation_scale, pose_at, source_time, transform_at, transition_at,
     transition_window,
 };
 use crate::eyes::{Eyes, Found};
@@ -219,13 +219,15 @@ fn placement(
     }
     let canvas = &project.canvas;
     let Pose { transform, reveal, .. } = &mut pose;
+    let mut enlarged = 1.0;
     let (size, text) = match &clip.content {
         ClipContent::Media { asset_id, .. } => {
             let asset = project.asset(asset_id)?;
             if asset.kind == AssetKind::Audio || asset.width == 0 || asset.height == 0 {
                 return None;
             }
-            transform.scale *= headroom(project, clip, asset);
+            enlarged = headroom(project, clip, asset);
+            transform.scale *= enlarged;
             (fitted(project, asset), None)
         }
         ClipContent::Text { text, style, words, .. } => {
@@ -252,6 +254,14 @@ fn placement(
         }
         ClipContent::Adjustment { .. } => return None,
     };
+    if clip.anim_loop.is_some() {
+        let (rest, looped) = (framing_at(clip, t_us), looped_at(clip, t_us));
+        let grown = looped.transform.scale / rest.scale.max(1e-6) * enlarged;
+        let turned = looped.transform.rotation - rest.rotation;
+        let moved = hold_middle(&rest, size, turned, looped.stretch.map(|side| side * grown));
+        pose.transform.x += moved[0] / canvas.width.max(1) as f32;
+        pose.transform.y += moved[1] / canvas.height.max(1) as f32;
+    }
     if pose.window != WHOLE {
         let [left, top, right, bottom] = Crop::visible(pose.transform.crop);
         let (width, height) = (right - left, bottom - top);
@@ -274,7 +284,8 @@ fn fitted(project: &Project, asset: &Asset) -> (f32, f32) {
 }
 
 /// The part of a clip of `size` canvas pixels that the canvas shows where the clip rests, its animations apart, so a lens
-/// or a frame an effect draws stays on the screen while they move the clip: left, top, width and height, 0..1.
+/// or a frame an effect draws stays on the screen while they move the clip: left, top, width and height, 0..1. It keeps
+/// its size while keyframes bring the clip in over the canvas's edge.
 fn frame_on(project: &Project, clip: &Clip, size: (f32, f32), t_us: i64) -> [f32; 4] {
     let t = framing_at(clip, t_us);
     let (w, h) = (project.canvas.width as f32, project.canvas.height as f32);
@@ -288,8 +299,8 @@ fn frame_on(project: &Project, clip: &Clip, size: (f32, f32), t_us: i64) -> [f32
     let side = |to: [f32; 2], low: f32, high: f32| {
         let at = corners.map(|corner| along(to, corner));
         let (from, until) = (at.into_iter().fold(f32::INFINITY, f32::min), at.into_iter().fold(f32::MIN, f32::max));
-        let (from, until) = (from.clamp(low, high), until.clamp(low, high));
-        if until - from < 1e-3 { (low, high - low) } else { (from, until - from) }
+        let length = (until - from).min(high - low);
+        (from.clamp(low, high - length), length)
     };
     let ((left, width), (top, height)) = (side(right, crop[0], crop[2]), side(down, crop[1], crop[3]));
     [left, top, width, height]
@@ -297,7 +308,7 @@ fn frame_on(project: &Project, clip: &Clip, size: (f32, f32), t_us: i64) -> [f32
 
 /// How much larger a video or picture is drawn for its loop: 1 without one, and while the canvas shows around it
 /// anyway, at rest or at any of its keyframes, so its size never jumps between two of them.
-pub(crate) fn headroom(project: &Project, clip: &Clip, asset: &Asset) -> f32 {
+fn headroom(project: &Project, clip: &Clip, asset: &Asset) -> f32 {
     let (Some(looped), ClipContent::Media { transform, .. }) = (clip.anim_loop, &clip.content) else { return 1.0 };
     let (w, h) = (project.canvas.width as f32, project.canvas.height as f32);
     let size = fitted(project, asset);
@@ -309,9 +320,9 @@ pub(crate) fn headroom(project: &Project, clip: &Clip, asset: &Asset) -> f32 {
             && topleft.iter().all(|v| *v <= 1.0)
             && bottomright[0] >= w - 1.0
             && bottomright[1] >= h - 1.0;
-        let (x, y) = (w * (0.5 + t.x), h * (0.5 + t.y));
-        let shown = [topleft[0] - x, topleft[1] - y, bottomright[0] - x, bottomright[1] - y];
-        covers.then(|| loop_headroom(looped.kind, [-x, -y, w - x, h - y], shown, [w, h]))
+        let half = [0, 1].map(|axis| (bottomright[axis] - topleft[axis]) / 2.0);
+        let (x, y) = (topleft[0] + half[0], topleft[1] + half[1]);
+        covers.then(|| loop_headroom(looped.kind, [-x, -y, w - x, h - y], half, [w, h]))
     };
     if clip.keyframes.is_empty() {
         return needed(transform).unwrap_or(1.0);
@@ -321,6 +332,34 @@ pub(crate) fn headroom(project: &Project, clip: &Clip, asset: &Asset) -> f32 {
         .map(|key| needed(&key.transform))
         .try_fold(1.0_f32, |most, needed| Some(most.max(needed?)))
         .unwrap_or(1.0)
+}
+
+/// How far a layer of `size` that rests as `rest` moves, in canvas pixels, so that the middle of what its crop leaves
+/// stays where it is while the layer is `grown` times as wide and high and `turned` degrees further about its own middle.
+fn hold_middle(rest: &Transform, size: (f32, f32), turned: f32, grown: [f32; 2]) -> [f32; 2] {
+    let [left, top, right, bottom] = Crop::visible(rest.crop);
+    let middle =
+        [((left + right) / 2.0 - 0.5) * size.0 * rest.scale, ((top + bottom) / 2.0 - 0.5) * size.1 * rest.scale];
+    let turn = |degrees: f32, [x, y]: [f32; 2]| {
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        [x * cos - y * sin, x * sin + y * cos]
+    };
+    let before = turn(rest.rotation, middle);
+    let after = turn(rest.rotation + turned, [middle[0] * grown[0], middle[1] * grown[1]]);
+    [before[0] - after[0], before[1] - after[1]]
+}
+
+/// `shown`, a still of the looping `clip`, as large as the loop draws the clip.
+pub(crate) fn as_looped(project: &Project, clip: &Clip, asset: &Asset, shown: Transform) -> Transform {
+    let grown = headroom(project, clip, asset);
+    let moved = hold_middle(&shown, fitted(project, asset), 0.0, [grown; 2]);
+    let canvas = &project.canvas;
+    Transform {
+        x: shown.x + moved[0] / canvas.width.max(1) as f32,
+        y: shown.y + moved[1] / canvas.height.max(1) as f32,
+        scale: shown.scale * grown,
+        ..shown
+    }
 }
 
 /// Layers visible at `t_us`, bottom to top: the clip, the corners of its visible part and of the whole
@@ -1626,6 +1665,67 @@ mod tests {
             [glitch(0.49, false), glitch(0.49, true), glitch(0.5, false), glitch(0.5, true)],
             [1.0, 0.0, 0.0, 1.0]
         );
+    }
+
+    /// Whatever part of a video fills the canvas, a loop keeps the canvas filled with it, enlarges it only a little and
+    /// ends each round where it began.
+    #[test]
+    fn a_loop_never_shows_the_edges_of_a_video_that_fills_the_canvas() {
+        use crate::model::{LoopAnimation, LoopKind};
+        let crop = |left, top, right, bottom| Some(Crop { left, top, right, bottom });
+        // A 16:9 video in a 9:16 canvas: filling it, panned to its edge, and with what each crop leaves filling it.
+        let fill = 256.0 / 81.0;
+        let layouts = [
+            (fill, [0.0, 0.0], None),
+            (fill, [1.07, 0.0], None),
+            (fill, [-0.79, 0.0], crop(0.5, 0.0, 0.0, 0.0)),
+            (fill * 2.0, [-1.58, -0.5], crop(0.5, 0.5, 0.0, 0.0)),
+            (fill * 1.5, [0.0, -0.25], crop(0.1, 0.333, 0.2, 0.0)),
+        ];
+        let mut text = TextRenderer::new();
+        for (scale, [x, y], crop) in layouts {
+            for kind in LoopKind::ALL.into_iter().filter(|kind| *kind != LoopKind::Spin) {
+                let mut project = Project::new("loops");
+                (project.canvas.width, project.canvas.height) = (1080, 1920);
+                let asset = serde_json::json!({"id": "v", "name": "v", "path": "/v.mp4", "kind": "video",
+                    "durationUs": 4_000_000, "width": 1920, "height": 1080, "fps": 30.0, "hasAudio": false});
+                project.assets.push(serde_json::from_value(asset).unwrap());
+                project.apply(EditCmd::AddClip { asset_id: "v".into(), start_us: None, track_id: None }).unwrap();
+                let clip = &mut project.tracks[0].clips[0];
+                clip.anim_loop = Some(LoopAnimation { kind, duration_us: 1_000_000, offset_us: 0 });
+                let ClipContent::Media { transform, .. } = &mut clip.content else { unreachable!() };
+                *transform = Transform { x, y, scale, crop, ..Transform::default() };
+                let mut shown = |t_us: i64| {
+                    let clip = &project.tracks[0].clips[0];
+                    let place = placement(&project, VisibleClip { clip, transition: None }, t_us, 1.0, &mut text);
+                    place.map(|place| {
+                        let whole = placement_quad(&project, &place, 1.0);
+                        (sub_quad(&whole, Crop::visible(place.pose.transform.crop)), place.pose.transform.scale / scale)
+                    })
+                };
+                for step in 0..100 {
+                    let Some((quad, grown)) = shown(step * 10_000) else {
+                        assert_eq!(kind, LoopKind::Blink);
+                        continue;
+                    };
+                    assert!((0.99..1.35).contains(&grown), "{kind:?} at {scale} {x} draws it {grown} times as large");
+                    let [origin, right, _, down] = quad;
+                    for corner in [[0.0, 0.0], [1080.0, 0.0], [1080.0, 1920.0], [0.0, 1920.0]] {
+                        for side in [right, down] {
+                            let axis = [side[0] - origin[0], side[1] - origin[1]];
+                            let long = axis[0].hypot(axis[1]);
+                            let at = ((corner[0] - origin[0]) * axis[0] + (corner[1] - origin[1]) * axis[1]) / long;
+                            assert!(
+                                (-1.5..long + 1.5).contains(&at),
+                                "{kind:?} at {scale} {x} shows an edge at {step}"
+                            );
+                        }
+                    }
+                }
+                let (first, round) = (shown(0).unwrap().0, shown(1_000_000).unwrap().0);
+                assert!(first.iter().flatten().zip(round.iter().flatten()).all(|(a, b)| (a - b).abs() < 0.1));
+            }
+        }
     }
 
     #[test]

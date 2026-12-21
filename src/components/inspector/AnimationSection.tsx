@@ -61,6 +61,15 @@ function Pinned({ children }: { children: ReactNode }) {
   return <div className="sticky top-0 z-10 -mx-4 flex flex-col gap-2.5 bg-panel px-4 pb-2.5">{children}</div>;
 }
 
+/** The scrolling presets; one scrolled to, or reached with Shift+Tab, stops under the pinned rows rather than behind them. */
+function Presets({ children }: { children: ReactNode }) {
+  return (
+    <div className="[&_button]:scroll-mt-[92px]">
+      <PictureGrid>{children}</PictureGrid>
+    </div>
+  );
+}
+
 function None({ selected, onClick }: { selected: boolean; onClick: () => void }) {
   return (
     <PresetTile label="None" selected={selected} onClick={onClick} title={NONE} canvas>
@@ -123,12 +132,12 @@ function EndPresets({ clip, slot, presets, choice }: { clip: Clip; slot: "in" | 
           }
         />
       </Pinned>
-      <PictureGrid>
+      <Presets>
         <None selected={!current} onClick={() => edit(set(null))} />
         {presets.map((a) => (
           <PresetTile key={a.kind} label={a.label} selected={current?.kind === a.kind} onClick={() => edit(set(a.kind))} picture={shown(a.kind)} />
         ))}
-      </PictureGrid>
+      </Presets>
     </>
   );
 }
@@ -174,12 +183,12 @@ function LoopPresets({ clip, choice }: { clip: Clip; choice: ReactNode }) {
           }
         />
       </Pinned>
-      <PictureGrid>
+      <Presets>
         <None selected={!current} onClick={() => edit(set(null))} />
         {LOOPS.map((l) => (
           <PresetTile key={l.kind} label={l.label} selected={current?.kind === l.kind} onClick={() => edit(set(l))} picture={shown(l)} />
         ))}
-      </PictureGrid>
+      </Presets>
     </>
   );
 }
