@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use anyhow::{Error, Result, bail};
-use nuzky_analysis::{VAD_MODEL, align_model, models_dir, use_gpu};
+use nuzky_analysis::{ALIGN_MODELS, VAD_MODEL, align_model, models_dir, use_gpu};
 use nuzky_core::broll;
 use nuzky_core::speech::{self, CaptionRequest, SpeechRequest};
 use nuzky_core::transcript::{self, PauseSpeed, Target};
@@ -82,8 +82,8 @@ fn language<'a>(args: &Args<'a>) -> &'a str {
 }
 
 /// The speech models, the voice detector and the word timing model of `language`, null for a language without one, each
-/// with its size and whether it is on the phone; `kept` is how much of a model is, also of one only partly downloaded,
-/// and `needsGb` the memory it needs when this phone has less.
+/// with its size and whether it is on the phone, and whether every word timing model is; `kept` is how much of a model
+/// is, also of one only partly downloaded, and `needsGb` the memory it needs when this phone has less.
 fn models(language: &str) -> Value {
     let dir = models_dir();
     let kept = |file: &Path, size: u64| size - missing_model_bytes(file, size);
@@ -99,6 +99,7 @@ fn models(language: &str) -> Value {
         }).collect::<Vec<_>>(),
         "voiceDetector": sizes(VAD_MODEL, VAD_INTEGRITY.size),
         "wordTiming": align_model(language).map(|model| sizes(model.file, model.size)),
+        "timingInstalled": ALIGN_MODELS.iter().all(|model| kept(&dir.join(model.file), model.size) == model.size),
     })
 }
 

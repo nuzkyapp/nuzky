@@ -148,11 +148,13 @@ export default function CaptionsModel() {
           <Row
             label="Exact word timing"
             detail={
-              timing
-                ? `Highlights each word as it's spoken · +${megabytes(timing.bytes)}`
-                : speechLanguage === 'auto'
-                  ? 'Downloads with the first video in Czech or English'
-                  : 'Only for Czech and English'
+              timing?.installed || (speechLanguage === 'auto' && speech?.timingInstalled)
+                ? "Highlights each word as it's spoken · On this phone"
+                : timing
+                  ? `Highlights each word as it's spoken · +${megabytes(timing.bytes)}`
+                  : speechLanguage === 'auto'
+                    ? 'Downloads with the first video in Czech or English'
+                    : 'Only for Czech and English'
             }
             disabled={running || (!timing && speechLanguage !== 'auto')}
             toggle={{

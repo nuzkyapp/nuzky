@@ -111,7 +111,10 @@ const NO_FACTS: CaptionFacts = { language: null, uncaptioned: [], reworded: fals
 const spoken: (project: Project) => string = perProject((project) =>
   project.tracks
     .filter((t) => t.kind !== 'text' || isSpeechCaptionTrack(t))
-    .map((t) => `${t.muted} ${t.clips.map((c) => `${c.id}:${c.startUs}:${c.durationUs}:${c.content.type === 'text' ? c.content.text : ''}`).join()}`)
+    .map(
+      (t) =>
+        `${t.muted} ${t.clips.map((c) => `${c.id}:${c.startUs}:${c.durationUs}:${c.content.type === 'text' ? c.content.text : ''}`).join()}`,
+    )
     .join('|'),
 );
 
@@ -133,9 +136,7 @@ export function useCaptionFacts(project: Project): CaptionFacts {
   }, [epoch, heard, layout]);
   return useMemo(() => {
     const here = new Set(allClips(project).map((c) => c.id));
-    return facts.epoch === epoch
-      ? { ...facts, uncaptioned: facts.uncaptioned.filter((id) => here.has(id)) }
-      : NO_FACTS;
+    return facts.epoch === epoch ? { ...facts, uncaptioned: facts.uncaptioned.filter((id) => here.has(id)) } : NO_FACTS;
   }, [facts, epoch, project]);
 }
 

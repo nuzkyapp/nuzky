@@ -48,4 +48,6 @@ export type SpeechModels = {
   voiceDetector: { bytes: number; installed: boolean };
   /** Null for a language without a word timing model. */
   wordTiming: { bytes: number; installed: boolean } | null;
+  /** The word timing models of every language that has one are on the phone. */
+  timingInstalled: boolean;
 };
