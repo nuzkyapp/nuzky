@@ -4,16 +4,18 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, bail};
 use nuzky_analysis::models_dir;
 use nuzky_core::export::Export;
 use nuzky_core::library::{Library, Shell, UNTITLED, key};
 use nuzky_core::storage;
 use nuzky_engine::edit::{EditCmd, new_id};
-use nuzky_engine::export::{ExportOptions, Quality, export_size, hardware_bits_per_pixel, hardware_hevc};
+use nuzky_engine::export::{
+    AudioFormat, ExportOptions, Quality, export_fps, export_size, hardware_bits_per_pixel, sound_format, span,
+};
 use nuzky_engine::model::{Asset, Project, ThumbnailFormat};
-use nuzky_engine::recap::RecapOptions;
 use nuzky_engine::render::{Pending, Renderer, Wait};
+use nuzky_mcp::phone::in_hardware;
 use nuzky_session::host::Host;
 use nuzky_session::jobs::wait_turn;
 use nuzky_session::store;
@@ -200,56 +202,38 @@ pub fn clear_cache(cache: PathBuf, open: Option<Arc<Host>>) -> Result<Value> {
     })
 }
 
-fn export_options(
-    project: &Project,
-    resolution: Option<u32>,
-    fps: Option<u32>,
-    quality: Quality,
-) -> Result<ExportOptions> {
-    let mut options = ExportOptions { resolution, fps, crf: quality.crf(), ..ExportOptions::default() };
-    let (w, h) = export_size(project, &options)?;
-    options.hevc = hardware_hevc((w, h, fps.unwrap_or(project.canvas.fps)));
-    Ok(options)
-}
-
-/// About how big an export gets: the video at the encoder's bit rate and the sound at 192 kb/s.
-fn export_bytes(project: &Project, options: &ExportOptions) -> Result<u64> {
+/// About how many bytes a second of an export takes: the video at the encoder's bit rate and the sound at 192 kb/s, or
+/// the sound alone, `sound`, in its format.
+pub fn bytes_per_second(project: &Project, options: &ExportOptions, sound: Option<AudioFormat>) -> Result<f64> {
+    let lossy = 24_000.0;
+    match sound {
+        Some(AudioFormat::Wav | AudioFormat::Flac) => return Ok(288_000.0),
+        Some(AudioFormat::M4a | AudioFormat::Mp3) => return Ok(lossy),
+        None => {}
+    }
     let (w, h) = export_size(project, options)?;
-    let fps = options.fps.unwrap_or(project.canvas.fps);
-    let video = f64::from(w) * f64::from(h) * f64::from(fps) * hardware_bits_per_pixel(options.crf, options.hevc) / 8.0;
-    Ok(((video + 24_000.0) * project.duration_us() as f64 / 1e6) as u64)
+    let bits = hardware_bits_per_pixel(options.crf, options.hevc || options.hdr);
+    Ok(f64::from(w) * f64::from(h) * f64::from(export_fps(project, options)) * bits / 8.0 + lossy)
 }
 
-fn codec(options: &ExportOptions) -> &'static str {
-    if options.hevc { "HEVC" } else { "H.264" }
-}
-
-/// The codec an export of the open project at `resolution` and `fps` writes, and about how big it gets at each quality.
-pub fn export_estimate(host: &Host, resolution: Option<u32>, fps: Option<u32>) -> Result<Value> {
-    let project = host.session.state()?.project;
-    let options = export_options(&project, resolution, fps, Quality::Recommended)?;
-    let bytes = |quality: Quality| export_bytes(&project, &ExportOptions { crf: quality.crf(), ..options.clone() });
-    Ok(json!({
-        "codec": codec(&options),
-        "bytes": {
-            "small": bytes(Quality::Small)?,
-            "recommended": bytes(Quality::Recommended)?,
-            "high": bytes(Quality::High)?,
-        },
-    }))
-}
-
-/// The settings of an export: the short side, the frame rate and the quality.
+/// The short side, the frame rate and the quality of a reel's export.
 pub type Settings = (Option<u32>, Option<u32>, Quality);
 
-/// An export of the project of `host` to `out`, checked as the desktop checks it, and the space it needs with a margin.
+/// `prepare` for a video with nothing beside it.
 pub fn prepare_export(host: &Host, out: PathBuf, (resolution, fps, quality): Settings) -> Result<(Export, u64)> {
+    prepare(host, out, ExportOptions { resolution, fps, crf: quality.crf(), ..ExportOptions::default() }, false, false)
+}
+
+/// An export of the project of `host` to `out`, checked as the desktop checks it, in HEVC where the phone's encoder has
+/// it, and the space it needs with a margin. `srt` and `chapters` go beside the video.
+pub fn prepare(host: &Host, out: PathBuf, options: ExportOptions, srt: bool, chapters: bool) -> Result<(Export, u64)> {
     nuzky_core::export::check_destination(&out, false).map_err(anyhow::Error::msg)?;
-    let project = host.session.state()?.project;
-    let options = export_options(&project, resolution, fps, quality)?;
-    let bytes = export_bytes(&project, &options)?;
-    let export = nuzky_core::export::prepare(host, out, options, false, false).map_err(anyhow::Error::msg)?;
-    Ok((export, bytes + bytes / 5))
+    let options = in_hardware(&host.session.state()?.project, options)?;
+    let export = nuzky_core::export::prepare(host, out, options, srt, chapters).map_err(anyhow::Error::msg)?;
+    let sound = sound_format(&export.out, &export.options)?;
+    let span = span(&export.project, &export.options)?;
+    let bytes = bytes_per_second(&export.project, &export.options, sound)? * (span.end - span.start) as f64 / 1e6;
+    Ok((export, (bytes * 1.2) as u64))
 }
 
 /// `NO_SPACE:` with what is needed and what is free, when `need` bytes do not fit beside `out`.
@@ -274,21 +258,6 @@ pub fn encoder(cancel: &AtomicBool, report: Report) -> Result<MutexGuard<'static
     }
 }
 
-/// Exports the open project, checked and run as the desktop exports; once it is out, the style learns from it.
-pub fn export(host: &Host, cache: PathBuf, out: PathBuf, settings: Settings) -> Result<Value> {
-    let (export, need) = prepare_export(host, out, settings)?;
-    check_space(&export.out, need)?;
-    jobs::spawn("export", move |cancel, report| {
-        let _encoder = encoder(cancel, report)?;
-        let out = export.out.clone();
-        let exported = export.run(&cache, cancel, &mut |p, phase| report(p, phase.unwrap_or_default()), || {})?;
-        Ok(json!({
-            "path": out, "bytes": std::fs::metadata(&out)?.len(), "codec": codec(&exported.options),
-            "without": exported.without,
-        }))
-    })
-}
-
 /// The project's cover in `format` as a JPEG at its full size, checked and drawn as the desktop exports it.
 pub fn export_cover(project: Project, format: ThumbnailFormat, out: PathBuf, cache: PathBuf) -> Result<Value> {
     let export = nuzky_core::cover::CoverExport::prepare(project, format, out, false).map_err(anyhow::Error::msg)?;
@@ -298,34 +267,13 @@ pub fn export_cover(project: Project, format: ThumbnailFormat, out: PathBuf, cac
     })
 }
 
-/// What the export's done screen offers besides the video: the project's cover, the one in the project's
-/// shape first, and whether a recap of the cut can be made, which needs a cut and no person outlines.
+/// What the export's done screen offers besides the video: the project's cover, the one in the project's shape first.
 pub fn export_extras(host: &Host) -> Result<Value> {
     let project = host.session.state()?.project;
     let tall = project.canvas.height >= project.canvas.width;
     let mut covers: Vec<_> = project.thumbnails.iter().map(|t| t.format).collect();
     covers.sort_by_key(|f| (*f == ThumbnailFormat::Cover9x16) != tall);
-    let recap = nuzky_core::recap::build(host, None)
-        .ok()
-        .filter(|(r, _)| !r.cuts.is_empty() && nuzky_engine::matte::prepared(&host.cache_dir, &r.after));
-    Ok(json!({ "cover": covers.first(), "recap": recap.is_some() }))
-}
-
-/// The recap of the cut with its end card, or with `run_id` of what that AI run cut, checked and made as the desktop's
-/// Recap export makes it.
-pub fn export_recap(host: Arc<Host>, cache: PathBuf, out: PathBuf, run_id: Option<&str>) -> Result<Value> {
-    nuzky_core::export::check_destination(&out, false).map_err(anyhow::Error::msg)?;
-    let (recap, _) = nuzky_core::recap::build(&host, run_id)?;
-    ensure!(!recap.cuts.is_empty(), "Cut something first: a recap shows what the edit removed.");
-    nuzky_core::recap::check_sources(&recap, &host.session.state()?.project, &out)?;
-    let duration_us = nuzky_engine::recap::duration_us(&recap, true);
-    jobs::spawn("recap", move |cancel, report| {
-        let _encoder = encoder(cancel, report)?;
-        let options = RecapOptions { end_card: true, replace_existing: false };
-        let report = &mut |p, phase: Option<&str>| report(p, phase.unwrap_or_default());
-        nuzky_core::recap::render(recap, &cache, &out, &options, cancel, report, &mut || {})?;
-        Ok(json!({ "path": out, "bytes": std::fs::metadata(&out)?.len(), "durationUs": duration_us }))
-    })
+    Ok(json!({ "cover": covers.first() }))
 }
 
 static RENDERER: Mutex<Option<Renderer>> = Mutex::new(None);

@@ -15,6 +15,7 @@ mod ai;
 mod args;
 mod assistant;
 mod colour;
+mod export;
 mod home;
 mod jobs;
 mod look;
@@ -51,6 +52,7 @@ const AREAS: &[Area] = &[
     text::AREA,
     assistant::AREA,
     account::AREA,
+    export::AREA,
 ];
 
 pub(crate) struct App {
@@ -286,22 +288,10 @@ fn call(method: &str, args: &Value) -> Result<Value> {
                 "play" => open.preview(nuzky_preview::Msg::Play),
                 "pause" => open.preview(nuzky_preview::Msg::Pause),
                 "seek" => open.preview(nuzky_preview::Msg::Seek(int("tUs")?)),
-                "export" => work::export(&open.host, cache, PathBuf::from(text("path")?), given.export_settings()?),
-                "exportEstimate" => work::export_estimate(
-                    &open.host,
-                    args["resolution"].as_u64().map(|v| v as u32),
-                    args["fps"].as_u64().map(|v| v as u32),
-                ),
                 "exportCover" => {
                     work::export_cover(open.project()?, given.read("format")?, PathBuf::from(text("path")?), cache)
                 }
                 "exportExtras" => work::export_extras(&open.host),
-                "exportRecap" => work::export_recap(
-                    open.host.clone(),
-                    cache,
-                    PathBuf::from(text("path")?),
-                    given.maybe_text("runId"),
-                ),
                 "makeReels" => {
                     open.check_epoch(given.epoch())?;
                     reels::make(&open.host, &app.library, given.read("ids")?, given.read("finish")?)
