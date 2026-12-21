@@ -1,6 +1,7 @@
 //! What the editor adds to a project: files probed before they join it, the sound library with its preview, and the
 //! waveform the timeline draws on a sound.
 
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -129,9 +130,12 @@ pub fn place(host: &Arc<Host>, epoch: Option<&str>, cmds: Vec<EditCmd>) -> Resul
     Ok(serde_json::to_value(host.session.snapshot(result.outcome.select, None)?)?)
 }
 
-/// A picture of the first frame of a video or picture the editor offers to add, kept by its asset id.
+/// A picture of the first frame of a video or picture the editor offers to add, kept by its asset id and its file,
+/// as a relinked asset has another file.
 pub fn thumb(asset: Asset, cache: &Path) -> Result<Value> {
-    let path = cache.join("frames").join(format!("asset-{}.png", asset.id));
+    let mut file = DefaultHasher::new();
+    asset.path.hash(&mut file);
+    let path = cache.join("frames").join(format!("asset-{}-{:x}.png", asset.id, file.finish()));
     if path.exists() {
         return Ok(json!(path));
     }
