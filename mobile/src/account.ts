@@ -4,7 +4,6 @@ import { listen } from '../modules/nuzky-engine';
 import type { AccountStatus, SyncStatus } from '../../src/lib/types';
 import { call, message, result, runJob, useEngine } from './engine';
 import { say } from './Messages';
-import { loadStyle, useStyle } from './style';
 
 type Account = {
   /** Null until the first check answers. */
@@ -100,5 +99,5 @@ listen((kind, value) => {
     set({ sync: value });
     const ended = !value.syncing && value.syncedMs === null && !value.error;
     if (ended && useAccount.getState().status?.state === 'signedIn') checkAccount().catch(() => {});
-  } else if (kind === 'styleChanged' && useStyle.getState().view) loadStyle().catch(() => {});
+  }
 });

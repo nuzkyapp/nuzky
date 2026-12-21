@@ -31,6 +31,7 @@ import { create } from 'zustand';
 import { replies, type Attachment } from '../../../../src/lib/agentSteps';
 import { copyText } from '../../../modules/nuzky-engine';
 import {
+  CUT_LIKE,
   MAKE_COVER,
   aiReady,
   askForCover,
@@ -62,7 +63,7 @@ import { Composer, Doing, StopButton } from '../ai/Composer';
 import { ModelCards, useAsking } from '../ai/Questions';
 import { openPanel } from '../state';
 
-const STARTERS = ['Cut retakes and long pauses', 'Add captions', 'Make it 30 s', 'Make a reel and export it', MAKE_COVER];
+const STARTERS = ['Cut retakes and long pauses', 'Add captions', 'Make it 30 s', 'Make a reel and export it', CUT_LIKE, MAKE_COVER];
 const STYLE_STARTERS = ['What do you cut in my videos, and why?', 'Never cut my sign-off at the end', 'Leave my pauses a bit longer'];
 
 /** How tall the editor's AI sheet is while it has no conversation, as it measured itself. */
@@ -306,10 +307,12 @@ function HeadButton({ Icon, label, reason, onPress }: { Icon: LucideIcon; label:
   );
 }
 
-/** Requests to start with; one goes into the field, to send or change. */
+/** Requests to start with; one goes into the field, to send or change, but the one that needs a video first. */
 function Starters({ about, wrap }: { about: AiAbout; wrap: boolean }) {
+  const router = useRouter();
   const start = (text: string) => {
     if (text === MAKE_COVER) askForCover();
+    else if (text === CUT_LIKE) router.push('/cut-like');
     else useAi.setState((s) => ({ draft: text, focus: s.focus + 1 }));
   };
   return (

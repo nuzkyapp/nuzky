@@ -38,11 +38,15 @@ const PLAIN: Record<string, string | ((detail: string) => string)> = {
   NEWER_FORMAT: (detail) => detail,
   NEWER_NUZKY: 'A newer Nuzky saved that version. Update Nuzky to see or restore it.',
   NEWER_PROJECT: (detail) => detail,
+  NOTHING_KEPT: 'Turn on at least one thing.',
   NOTHING_TO_REVERT: 'That rule has not changed, so there is nothing to put back.',
   NOTHING_TO_UNDO: 'A later restore replaced this one. Restore from History instead.',
   NOT_KEPT: 'That version is no longer kept.',
+  NOT_MEASURED: 'Nuzky no longer has what it measured. Measure the video again.',
   NOT_SUGGESTED: 'That suggestion is gone; the style was learned again meanwhile.',
   NOT_WRITABLE: 'Nuzky could not save the file there.',
+  NO_MATCH: (detail) => `${sentence(detail)}.`,
+  NO_PICTURE: (detail) => `${detail}.`,
   NO_ROOM: (detail) => sentence(detail),
   NO_SPACE: (detail) => spaceText(detail) ?? 'The phone is out of space. Free some up, then try again.',
   NO_WORDS: 'Transcribe the video first, then try again.',
@@ -73,6 +77,7 @@ const PLAIN: Record<string, string | ((detail: string) => string)> = {
   STYLE_CHANGED: 'Your style changed meanwhile. Open it again and redo your change.',
   SYNC_FAILED: "Nuzky couldn't reach your account. Check your connection, then try again.",
   THUMBNAIL_MISSING: 'This project has no cover in that format yet.',
+  TOO_LONG: (detail) => `${sentence(detail)}.`,
   TRANSCRIPT_MISSING: 'Transcribe the video first, then try again.',
   UNKNOWN_STYLE: 'That style was deleted meanwhile.',
   UNKNOWN_RULE: 'That rule is no longer in your style.',
@@ -93,6 +98,9 @@ export function spaceText(detail: string) {
   return `This needs ${amount(need)}, and the phone has ${amount(free)} free. Free up ${amount(need - free)}, then try again.`;
 }
 
+/** Why a file already named could not be opened, with the whole path the phone keeps it under. */
+const PATH_AGAIN = /: Cannot open \/[\s\S]*$/;
+
 const FULL_DISK = /os error 28\b|No space left on device|ENOSPC/;
 
 /**
@@ -108,5 +116,5 @@ export function plain(text: string): string {
     const words = PLAIN[code];
     return words === undefined ? all : typeof words === 'string' ? words : words(detail);
   });
-  return known.replace(/^[A-Z_]{4,}: /, '');
+  return known.replace(/^[A-Z_]{4,}: /, '').replace(PATH_AGAIN, '.');
 }

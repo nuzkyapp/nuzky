@@ -89,6 +89,7 @@ export default function Root() {
         <Stack.Screen name="ai-picker" options={fitted} />
         <Stack.Screen name="claude-key" options={fitted} />
         <Stack.Screen name="ai-consent" options={fitted} />
+        <Stack.Screen name="style-rule" options={fitted} />
       </Stack>
       <ActionSheetHost />
       <ColorPickerHost />

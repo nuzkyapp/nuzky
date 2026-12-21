@@ -49,10 +49,10 @@ public class NuzkyEngineModule: Module {
       if on { AVAudioApplication.requestRecordPermission(completionHandler: ready) } else { ready(true) }
     }
 
-    AsyncFunction("pickMedia") { (media: String, folder: String, token: String) async throws -> [String] in
+    AsyncFunction("pickMedia") { (media: String, folder: String, token: String, oneVideo: Bool) async throws -> [String] in
       let screen = await MainActor.run { NuzkyEngineModule.current?.appContext?.utilities?.currentViewController() }
       guard let screen else { return [] }
-      let items = await MediaPicker.shared.pick(over: screen)
+      let items = await MediaPicker.shared.pick(over: screen, oneVideo: oneVideo)
       let media = URL(fileURLWithPath: media)
       return try await MediaImport.shared.copy(items, to: media, folder: folder, token: token) { index, part in
         importing(["token": token, "progress": part, "index": index, "of": items.count])

@@ -1,7 +1,21 @@
-import { ArrowUp, Camera, CircleAlert, Crosshair, Film, Image as ImageIcon, Lock, Plus, X, type LucideIcon } from 'lucide-react-native';
+import { router } from 'expo-router';
+import {
+  ArrowUp,
+  Camera,
+  CircleAlert,
+  Crosshair,
+  Film,
+  GraduationCap,
+  Image as ImageIcon,
+  Lock,
+  Plus,
+  X,
+  type LucideIcon,
+} from 'lucide-react-native';
 import { useEffect, useRef, useState, type ComponentRef, type ReactNode } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   Animated,
   Easing,
   Image,
@@ -16,13 +30,15 @@ import {
 
 import { jobTitle } from '../../../../src/lib/agentSteps';
 import { showActionSheet } from '../../ActionSheet';
-import { MAKE_COVER, attach, chosenClips, detach, providerName, send, steer, stop, useAi, type AiAbout } from '../../ai';
+import { CUT_LIKE, MAKE_COVER, attach, chosenClips, detach, providerName, send, steer, stop, useAi, type AiAbout } from '../../ai';
 import { message, useEngine } from '../../engine';
 import { useReducedMotion } from '../../phone';
 import { useSettings } from '../../settings';
+import { stopUsing } from '../../template';
 import { FIXED_TEXT, color, font, gallery, timecode } from '../../theme';
+import type { ProjectTemplate } from '../../../../src/lib/types';
 import type { Job } from '../../types';
-import { useEditor } from '../state';
+import { useEditor, useLock } from '../state';
 import { useAsking } from './Questions';
 
 const tell = (e: unknown) => useEngine.setState({ error: message(e) });
@@ -33,7 +49,10 @@ function Chip({
   picture,
   label,
   name,
+  removeLabel = `Don't send ${name}`,
+  reason,
   on,
+  onPress,
   onRemove,
 }: {
   Icon: LucideIcon;
@@ -41,21 +60,35 @@ function Chip({
   label: string;
   /** What × leaves out, for a screen reader. */
   name: string;
+  removeLabel?: string;
+  /** Why × cannot act now. */
+  reason?: string | null;
   on?: boolean;
+  /** Says more about it. */
+  onPress?: () => void;
   onRemove: () => void;
 }) {
   return (
     <View style={[styles.chip, on && styles.chipOn]}>
-      {picture ? <Image source={{ uri: picture }} style={styles.picture} /> : <Icon size={14} color={on ? color.accent : color.muted} />}
-      <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={[styles.chipLabel, on && styles.chipLabelOn]}>
-        {label}
-      </Text>
+      <Pressable
+        accessibilityRole={onPress ? 'button' : undefined}
+        disabled={!onPress}
+        hitSlop={{ top: 6, bottom: 6, left: 6 }}
+        onPress={onPress}
+        style={styles.chipBody}>
+        {picture ? <Image source={{ uri: picture }} style={styles.picture} /> : <Icon size={14} color={on ? color.accent : color.muted} />}
+        <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={[styles.chipLabel, on && styles.chipLabelOn]}>
+          {label}
+        </Text>
+      </Pressable>
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={`Don't send ${name}`}
+        accessibilityLabel={removeLabel}
+        accessibilityHint={reason ?? undefined}
+        accessibilityState={{ disabled: !!reason }}
         hitSlop={{ top: 6, bottom: 6, left: 6, right: 8 }}
-        onPress={onRemove}
-        style={styles.remove}>
+        onPress={() => (reason ? useEngine.setState({ error: reason }) : onRemove())}
+        style={[styles.remove, !!reason && styles.dim]}>
         <X size={13} color={color.muted} />
       </Pressable>
     </View>
@@ -68,6 +101,7 @@ function Goes({ about }: { about: AiAbout }) {
   const selection = useEditor((s) => s.selection);
   const picked = useEditor((s) => s.picked);
   const project = useEngine((s) => s.snapshot?.project ?? null);
+  const lock = useLock();
   // Whole seconds, so playing does not redraw it every frame.
   const playhead = useEngine((s) => timecode(s.transport.tUs, false));
   const clips = about === 'project' && !dropSelection ? chosenClips(project, { selection, picked }) : [];
@@ -99,6 +133,17 @@ function Goes({ about }: { about: AiAbout }) {
       )}
       {about === 'project' && (
         <>
+          {project?.template && (
+            <Chip
+              Icon={GraduationCap}
+              label={`Like ${project.template.name}`}
+              name="the video to cut like"
+              removeLabel={`Stop cutting like ${project.template.name}`}
+              reason={lock}
+              onPress={() => tellTemplate(project.template!)}
+              onRemove={stopUsing}
+            />
+          )}
           {cover && (
             <Chip Icon={ImageIcon} label={MAKE_COVER} name="the request for a cover" onRemove={() => useAi.setState({ cover: false })} />
           )}
@@ -138,10 +183,19 @@ function Goes({ about }: { about: AiAbout }) {
   );
 }
 
-function pickAttachments() {
+/** What the AI follows while it cuts the project like a video. */
+const tellTemplate = ({ name, summaries }: ProjectTemplate) => Alert.alert(`The AI cuts this project like ${name}`, summaries.join('\n'));
+
+/** Attaches to the message, or for a project picks a video to cut it like, which the starters offer only in a new chat. */
+function pickAttachments(about: AiAbout) {
+  const like = about === 'project' ? [`${CUT_LIKE}…`] : [];
+  const options = [gallery, 'Files', ...like, 'Cancel'];
   showActionSheet(
-    { options: [gallery, 'Files', 'Cancel'], cancelButtonIndex: 2, title: 'Show the AI a picture or a video', userInterfaceStyle: 'dark' },
-    (i) => i < 2 && attach(i === 0 ? 'photos' : 'files'),
+    { options, cancelButtonIndex: options.length - 1, title: 'Show the AI a picture or a video', userInterfaceStyle: 'dark' },
+    (i) => {
+      if (i < 2) attach(i === 0 ? 'photos' : 'files');
+      else if (i < options.length - 1) router.push('/cut-like');
+    },
   );
 }
 
@@ -185,7 +239,11 @@ export function Composer({ about, narrow }: { about: AiAbout; narrow: boolean })
     <>
       {(!working || typing || something) && <Goes about={about} />}
       <View style={styles.composer}>
-        <Pressable accessibilityRole="button" accessibilityLabel="Attach pictures or videos" onPress={pickAttachments} style={styles.plus}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Attach pictures or videos"
+          onPress={() => pickAttachments(about)}
+          style={styles.plus}>
           <Plus size={20} color={color.fg} />
         </Pressable>
         <TextInput
@@ -360,6 +418,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     backgroundColor: '#ffffff0f',
   },
+  chipBody: { height: 32, flexDirection: 'row', alignItems: 'center', gap: 6 },
   chipOn: { backgroundColor: '#2997ff26' },
   chipLabel: { maxWidth: 190, color: color.fg, fontFamily: font.medium, fontSize: 12, fontVariant: ['tabular-nums'] },
   chipLabelOn: { color: color.accent },

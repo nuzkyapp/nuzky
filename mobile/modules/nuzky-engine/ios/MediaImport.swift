@@ -218,12 +218,12 @@ final class MediaPicker: NSObject, PHPickerViewControllerDelegate, UIAdaptivePre
   static let shared = MediaPicker()
   private var picked: (([NSItemProvider]) -> Void)?
 
-  /// What was picked, in that order; nothing when the picker was closed.
+  /// What was picked, in that order, or `oneVideo` alone; nothing when the picker was closed.
   @MainActor
-  func pick(over screen: UIViewController) async -> [NSItemProvider] {
+  func pick(over screen: UIViewController, oneVideo: Bool) async -> [NSItemProvider] {
     var configuration = PHPickerConfiguration()
-    configuration.filter = .any(of: [.videos, .images])
-    configuration.selectionLimit = 0
+    configuration.filter = oneVideo ? .videos : .any(of: [.videos, .images])
+    configuration.selectionLimit = oneVideo ? 1 : 0
     configuration.selection = .ordered
     configuration.preferredAssetRepresentationMode = .current
     let picker = PHPickerViewController(configuration: configuration)

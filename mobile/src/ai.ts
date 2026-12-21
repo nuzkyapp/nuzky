@@ -505,6 +505,7 @@ export type AiAbout = 'project' | 'style';
 
 const STYLE = 'Your style';
 export const MAKE_COVER = 'Make a cover';
+export const CUT_LIKE = 'Cut like a video you like';
 
 /** The clips selected or picked on the timeline, which a message is about. */
 export function chosenClips(

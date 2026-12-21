@@ -86,17 +86,16 @@ export class Import {
   }
 
   /**
-   * Copies the videos and photos chosen in the system's picker, which needs no access to the library, and answers their
-   * paths; none when nothing was chosen. Android's picker says nothing of how far it is.
+   * Copies the videos and photos chosen in the system's picker, or `oneVideo`, which needs no access to the library, and
+   * answers their paths; none when nothing was chosen. Android's picker says nothing of how far it is.
    */
-  async pickPhotos(onProgress: (progress: Progress) => void): Promise<string[]> {
+  async pickPhotos(onProgress: (progress: Progress) => void, oneVideo = false): Promise<string[]> {
     if (Platform.OS === 'android') {
-      const picked = await launchImageLibraryAsync({
-        mediaTypes: ['images', 'videos'],
-        allowsMultipleSelection: true,
-        selectionLimit: 0,
-        orderedSelection: true,
-      });
+      const picked = await launchImageLibraryAsync(
+        oneVideo
+          ? { mediaTypes: ['videos'] }
+          : { mediaTypes: ['images', 'videos'], allowsMultipleSelection: true, selectionLimit: 0, orderedSelection: true },
+      );
       return this.run(
         (picked.assets ?? []).map((item) => ({ uri: item.uri, name: item.fileName })),
         onProgress,
@@ -106,7 +105,7 @@ export class Import {
       if (kind === 'import' && value.token === this.token) onProgress({ index: value.index, of: value.of, part: value.progress });
     });
     try {
-      const paths = await pickMedia(localPath(media().uri).replace(/\/$/, ''), freshName(), this.token);
+      const paths = await pickMedia(localPath(media().uri).replace(/\/$/, ''), freshName(), this.token, oneVideo);
       this.made.push(...paths.map((path) => new File(encodeURI(`file://${path}`)).parentDirectory));
       this.check();
       return paths;
@@ -126,10 +125,10 @@ export class Import {
     );
   }
 
-  /** Copies the videos, pictures and sounds chosen in Files. Android hands over only their addresses, as a copy made by
-   * its picker would show no progress. */
-  async pickFiles(onProgress: (progress: Progress) => void, type = ['video/*', 'image/*', 'audio/*']): Promise<string[]> {
-    const picked = await getDocumentAsync({ type, multiple: true, copyToCacheDirectory: Platform.OS === 'ios' });
+  /** Copies the videos, pictures and sounds chosen in Files, any number of them unless `multiple` is off. Android hands
+   * over only their addresses, as a copy made by its picker would show no progress. */
+  async pickFiles(onProgress: (progress: Progress) => void, type = ['video/*', 'image/*', 'audio/*'], multiple = true): Promise<string[]> {
+    const picked = await getDocumentAsync({ type, multiple, copyToCacheDirectory: Platform.OS === 'ios' });
     return this.run(
       (picked.assets ?? []).map((item) => ({ uri: item.uri, name: item.name })),
       onProgress,
