@@ -1753,6 +1753,7 @@ impl Gpu {
         if w > max || h > max {
             anyhow::bail!("This resolution is larger than your GPU supports (max {max} px)");
         }
+        let Some(_drawing) = crate::hold::drawing(stop) else { return Err(GpuFault::Stopped.into()) };
         let background = Self::output_color(background, self.hdr);
         let mut used = Vec::new();
         let mut bind_groups = Vec::new();
