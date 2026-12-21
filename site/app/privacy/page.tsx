@@ -23,9 +23,10 @@ const sections: { heading: string; body: React.ReactNode[] }[] = [
   {
     heading: "Nuzky on your phone",
     body: [
-      "The phone app edits, transcribes and exports on the phone. Your videos and projects stay on it, and the app sends us nothing about how you use it. It reads only the photos and videos you choose, and saves exports to Photos when you ask.",
-      "AI editing runs on the service you choose: Claude with your own Anthropic API key, or ChatGPT on your plan. The phone sends what you write, the transcript and the frames the AI checks straight to Anthropic or OpenAI, which follow their own privacy policies. Your API key and ChatGPT sign-in stay in the phone's keychain.",
-      "Model downloads, sound searches and fonts work as on the computer: they talk straight to GitHub, Hugging Face, Openverse or Freesound, and a font you add is copied into the app.",
+      "The phone app edits, transcribes and exports on the phone. Your videos and projects stay on it, and the app sends us nothing about how you use it. With your permission it shows your photo library so you can pick from it, and copies only what you pick into the app; you can also give it only some of your photos in the phone's settings. It saves exports to Photos or the Gallery unless you turn that off.",
+      "AI editing runs on the service you choose: Claude with your own Anthropic API key, or ChatGPT on your plan. The phone sends what you write, the transcript and the frames the AI checks straight to Anthropic or OpenAI, which follow their own privacy policies. Your API key and ChatGPT sign-in stay on the phone: in the Keychain on an iPhone, and encrypted under a key of the Android Keystore on Android.",
+      "Other features that need the internet talk straight to the service they use: GitHub or Hugging Face for model downloads, Openverse for the words you search sounds with and the site a sound comes from when you play or add it, and the address of a picture the AI asks Nuzky to download. We don't see that traffic. A font you add is copied into the app.",
+      "If you back your phone up to iCloud or Google, the backup includes your Nuzky projects, transcripts and editing style. The videos, photos and models Nuzky keeps are left out of it.",
     ],
   },
   {
@@ -100,7 +101,7 @@ export default function Page() {
             ))}
           </section>
         ))}
-        <p className="mt-12 text-[14px] text-subtle">Last updated 15 December 2026.</p>
+        <p className="mt-12 text-[14px] text-subtle">Last updated 21 December 2026.</p>
       </main>
       <Footer />
     </>

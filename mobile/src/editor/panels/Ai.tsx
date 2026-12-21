@@ -36,6 +36,7 @@ import {
 import { ChatGptMark, ClaudeMark } from '../../components/AiMarks';
 import { message, useEngine } from '../../engine';
 import { Glass } from '../../Glass';
+import { useKeyboardHeight, useReducedMotion } from '../../phone';
 import { useOnline, useSettings } from '../../settings';
 import { color, font, liquidGlass } from '../../theme';
 import type { Job } from '../../types';
@@ -72,19 +73,6 @@ export function useAiPanelHeight() {
   return empty && fitted > 0 ? Math.min(full, fitted) : full;
 }
 
-function useKeyboard() {
-  const [height, setHeight] = useState(0);
-  useEffect(() => {
-    const shown = Keyboard.addListener('keyboardWillShow', (e) => setHeight(e.endCoordinates.height));
-    const hidden = Keyboard.addListener('keyboardWillHide', () => setHeight(0));
-    return () => {
-      shown.remove();
-      hidden.remove();
-    };
-  }, []);
-  return height;
-}
-
 export function AiTool() {
   return <AiPanel />;
 }
@@ -95,7 +83,8 @@ export function AiPanel({ about = 'project', onClose, header }: { about?: AiAbou
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const window = useWindowDimensions();
-  const keyboard = useKeyboard();
+  const keyboard = useKeyboardHeight();
+  const still = useReducedMotion();
   const fullHeight = useAiPanelHeight();
   const demo = useAi((s) => s.demo);
   const online = useOnline().online || demo;
@@ -194,7 +183,7 @@ export function AiPanel({ about = 'project', onClose, header }: { about?: AiAbou
             style={fit ? styles.fitted : styles.flex}
             contentContainerStyle={[styles.thread, !!header && styles.columnThread]}
             keyboardShouldPersistTaps="handled"
-            onContentSizeChange={() => thread.current?.scrollToEnd({ animated: true })}>
+            onContentSizeChange={() => thread.current?.scrollToEnd({ animated: !still })}>
             {!ready && status && !demo && (
               <View style={styles.signIn}>
                 <Text style={styles.agentText}>
@@ -333,13 +322,15 @@ function EditingBar({ job, editing }: { job: Job | undefined; editing: boolean }
 function Sweep() {
   const [width, setWidth] = useState(0);
   const at = useRef(new Animated.Value(0)).current;
+  const still = useReducedMotion();
   useEffect(() => {
+    if (still) return at.setValue(0.5);
     const loop = Animated.loop(
       Animated.timing(at, { toValue: 1, duration: 1400, easing: Easing.inOut(Easing.ease), useNativeDriver: true }),
     );
     loop.start();
     return () => loop.stop();
-  }, [at]);
+  }, [at, still]);
   const piece = width * 0.3;
   return (
     <View style={StyleSheet.absoluteFill} onLayout={(e) => setWidth(e.nativeEvent.layout.width)}>
@@ -357,11 +348,13 @@ function Sweep() {
 
 function Spinner() {
   const turn = useRef(new Animated.Value(0)).current;
+  const still = useReducedMotion();
   useEffect(() => {
+    if (still) return;
     const loop = Animated.loop(Animated.timing(turn, { toValue: 1, duration: 900, easing: Easing.linear, useNativeDriver: true }));
     loop.start();
     return () => loop.stop();
-  }, [turn]);
+  }, [turn, still]);
   const r = 8.9;
   const around = 2 * Math.PI * r;
   return (

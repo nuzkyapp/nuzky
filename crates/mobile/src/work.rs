@@ -6,6 +6,7 @@ use std::sync::atomic::AtomicBool;
 
 use anyhow::{Context, Result, bail, ensure};
 use nuzky_analysis::{CaptionGrouping, VAD_MODEL, align_model, models_dir};
+use nuzky_core::export::Export;
 use nuzky_core::library::{Library, Shell, UNTITLED, key};
 use nuzky_core::storage;
 use nuzky_engine::edit::{CaptionPreset, EditCmd, caption_preset, new_id};
@@ -22,6 +23,7 @@ use serde_json::{Value, json};
 
 use crate::home::{data_marker, shown};
 use crate::jobs::{self, Report};
+use crate::platform;
 use crate::trash;
 
 /// A renderer for pictures the editor shows. A clip whose person is not found yet shows as recorded, as in the
@@ -193,6 +195,7 @@ pub fn speech_models() -> Value {
         "models": transcript::MODELS.iter().map(|(id, label, integrity)| json!({
             "id": id, "label": label, "bytes": integrity.size,
             "installed": installed(&transcript::model_path(id), integrity.size),
+            "needsGb": platform::lacks_memory(integrity.size),
         })).collect::<Vec<_>>(),
         "voiceDetector": {
             "bytes": transcript::VAD_INTEGRITY.size,
@@ -311,26 +314,31 @@ pub fn export_estimate(host: &Host, resolution: Option<u32>, fps: Option<u32>) -
     }))
 }
 
-/// Exports the open project, checked and run as the desktop exports; once it is out, the style learns from it.
-pub fn export(
-    host: &Host,
-    cache: PathBuf,
-    out: PathBuf,
-    resolution: Option<u32>,
-    fps: Option<u32>,
-    quality: Quality,
-) -> Result<Value> {
+/// The settings of an export: the short side, the frame rate and the quality.
+pub type Settings = (Option<u32>, Option<u32>, Quality);
+
+/// An export of the project of `host` to `out`, checked as the desktop checks it, and the space it needs with a margin.
+pub fn prepare_export(host: &Host, out: PathBuf, (resolution, fps, quality): Settings) -> Result<(Export, u64)> {
     nuzky_core::export::check_destination(&out, false).map_err(anyhow::Error::msg)?;
     let project = host.session.state()?.project;
     let options = export_options(&project, resolution, fps, quality)?;
     let bytes = export_bytes(&project, &options)?;
-    let need = bytes + bytes / 5;
-    if let Some(free) = out.parent().and_then(nuzky_core::speech::free_bytes)
-        && free < need
-    {
-        bail!("NO_SPACE: {need} {free}");
-    }
     let export = nuzky_core::export::prepare(host, out, options, false, false).map_err(anyhow::Error::msg)?;
+    Ok((export, bytes + bytes / 5))
+}
+
+/// `NO_SPACE:` with what is needed and what is free, when `need` bytes do not fit beside `out`.
+pub fn check_space(out: &Path, need: u64) -> Result<()> {
+    match out.parent().and_then(nuzky_core::speech::free_bytes) {
+        Some(free) if free < need => bail!("NO_SPACE: {need} {free}"),
+        _ => Ok(()),
+    }
+}
+
+/// Exports the open project, checked and run as the desktop exports; once it is out, the style learns from it.
+pub fn export(host: &Host, cache: PathBuf, out: PathBuf, settings: Settings) -> Result<Value> {
+    let (export, need) = prepare_export(host, out, settings)?;
+    check_space(&export.out, need)?;
     jobs::spawn("export", move |cancel, report| {
         let out = export.out.clone();
         let exported = export.run(&cache, cancel, &mut |p, phase| report(p, phase.unwrap_or_default()), || {})?;
@@ -498,12 +506,20 @@ fn recognise(
     }
 }
 
+static RENDERER: std::sync::Mutex<Option<Renderer>> = std::sync::Mutex::new(None);
+
+/// Gives back the memory of the renderer `frame` keeps, unless it draws right now; the next frame makes it again.
+pub fn forget_renderer() {
+    if let Ok(mut renderer) = RENDERER.try_lock() {
+        *renderer = None;
+    }
+}
+
 /// One picture of `project`, or of a changed copy of it the editor wants to show before applying, at `t_us`.
 pub fn frame(project: Project, t_us: i64, (width, height): (u32, u32), cache: &Path) -> Result<Value> {
     nuzky_session::validate(&project)?;
     let dir = cache.join("frames");
     std::fs::create_dir_all(&dir)?;
-    static RENDERER: std::sync::Mutex<Option<Renderer>> = std::sync::Mutex::new(None);
     let mut renderer = RENDERER.lock().unwrap();
     if renderer.is_none() {
         *renderer = Some(self::renderer(cache)?);

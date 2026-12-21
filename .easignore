@@ -1,4 +1,5 @@
-# EAS reads this instead of every .gitignore; the phone build needs mobile/ with the engine scripts/ios/build-engine.sh built.
+# EAS reads this instead of every .gitignore; the phone build needs mobile/ with the engine scripts/ios/build-engine.sh or
+# scripts/android/build-engine.sh built.
 /*
 !/mobile
 /mobile/node_modules
@@ -6,8 +7,6 @@
 /mobile/ios
 /mobile/android
 /mobile/build
-/mobile/modules/nuzky-engine/android/src/main/jniLibs
-/mobile/modules/nuzky-engine/android/licenses
 /mobile/modules/nuzky-engine/android/build
 /mobile/modules/nuzky-engine/android/.cxx
 .DS_Store

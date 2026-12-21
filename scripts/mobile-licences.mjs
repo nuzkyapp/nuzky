@@ -110,11 +110,11 @@ const TOOLS =
 const ffmpeg = (() => {
   const script = read(path.join(root, 'scripts/ios/build-ffmpeg.sh'));
   const version = script.match(/^VERSION=(.+)$/m)[1];
-  const built = path.join(depsDir(), `ffmpeg-ios-${version}`, 'build', 'ios-arm64');
-  const other = path.join(depsDir(), `ffmpeg-android-${version}`, 'build');
-  const source = [built, other].find((dir) => existsSync(path.join(dir, 'COPYING.LGPLv2.1')));
-  if (!source) throw new Error(`FFmpeg ${version} is not built yet: run scripts/ios/build-ffmpeg.sh or scripts/android/build-ffmpeg.sh first.`);
-  return { version, licence: path.join(source, 'COPYING.LGPLv2.1') };
+  const built = [['ios', 'ios-arm64'], ['android', 'arm64-v8a']].map(([system, slice]) =>
+    path.join(depsDir(), `ffmpeg-${system}-${version}-dav1d`, slice, 'licenses/ffmpeg/COPYING.LGPLv2.1'));
+  const licence = built.find(existsSync);
+  if (!licence) throw new Error(`FFmpeg ${version} is not built yet: run scripts/ios/build-ffmpeg.sh or scripts/android/build-ffmpeg.sh first.`);
+  return { version, licence };
 })();
 const ort = ['ios', 'android'].map((name) => path.join(depsDir(), `onnxruntime-${name}-${ORT_VERSION}`)).find(existsSync);
 if (!ort) throw new Error('ONNX Runtime is not here yet: run node scripts/fetch-onnxruntime.mjs ios');

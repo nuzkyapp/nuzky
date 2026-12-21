@@ -9,6 +9,8 @@ type Props = {
   onChange: (value: number) => void;
   /** Where the finger let go, the value to keep as one edit. */
   onDone: (value: number) => void;
+  /** A swipe of a screen reader moved it one step; several in a row are one edit. Without it each is a drag. */
+  onStep?: (value: number) => void;
   disabled?: boolean;
   knob?: number;
   label: string;
@@ -21,7 +23,7 @@ type Props = {
 const clamp = (v: number) => Math.min(1, Math.max(0, v));
 
 /** A track with an `accent` fill and a white knob, dragged or tapped anywhere along it. */
-export function Slider({ value, onChange, onDone, disabled, knob = 24, label, text, step = 0.05 }: Props) {
+export function Slider({ value, onChange, onDone, onStep, disabled, knob = 24, label, text, step = 0.05 }: Props) {
   const [width, setWidth] = useState(0);
   const start = useRef(0);
   const last = useRef(value);
@@ -55,6 +57,7 @@ export function Slider({ value, onChange, onDone, disabled, knob = 24, label, te
       accessibilityActions={disabled ? [] : [{ name: 'increment' }, { name: 'decrement' }]}
       onAccessibilityAction={(e) => {
         const next = clamp(value + (e.nativeEvent.actionName === 'increment' ? step : -step));
+        if (onStep) return onStep(next);
         onChange(next);
         onDone(next);
       }}

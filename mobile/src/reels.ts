@@ -5,11 +5,13 @@ import { create } from 'zustand';
 
 import { send, stop, useAi } from './ai';
 import { projectDuration } from './editor/state';
-import { call, createProject, edit, localPath, message, openProject, startJob, useEngine } from './engine';
+import { call, createProject, edit, localPath, message, openProject, sameProject, startJob, useEngine } from './engine';
 import { keep } from './importMedia';
 import { share } from '../modules/nuzky-engine';
+import { onScreen } from './phone';
 import { useSettings } from './settings';
 import { gallery } from './theme';
+import { leaveWork } from './work';
 import type { MadeReel, ReelCandidate, ReelFinish } from '../../src/lib/types';
 
 /** What Find moments asks ChatGPT, as the desktop's Find reels asks its agent (`src/lib/reels.ts`). */
@@ -55,6 +57,7 @@ export const moments = (candidates: ReelCandidate[] | undefined) =>
 
 /** Makes the long video a project of its own, as the desktop opens a long video before finding reels in it. */
 export async function chooseSource(file: string, name: string) {
+  await leaveWork();
   const path = await keep(new File(file), name);
   const snapshot = await createProject([path], 'original');
   const { width, height } = snapshot.project.canvas;
@@ -74,7 +77,7 @@ export async function chooseSource(file: string, name: string) {
 /** The long video is the open project again, after a reel was opened to play or export it. */
 export async function openSource() {
   const source = useReels.getState().source;
-  if (source && useEngine.getState().snapshot?.path !== source.path) await openProject(source.path);
+  if (source && !sameProject(useEngine.getState().snapshot?.path, source.path)) await openProject(source.path);
 }
 
 /** Recognises the long video's speech on the phone, which finding moments needs; resolves with why not, or null. */
@@ -122,7 +125,9 @@ export async function findMoments(): Promise<string | null> {
     });
   });
   set({ phase: 'idle' });
-  const found = moments(useEngine.getState().snapshot?.project.reelCandidates);
+  const snapshot = useEngine.getState().snapshot;
+  if (!sameProject(snapshot?.path, source?.path)) return null;
+  const found = moments(snapshot?.project.reelCandidates);
   if (found.length > 0) {
     await pickBest(found, count);
     return null;
@@ -168,28 +173,37 @@ export async function makeReels(): Promise<string | null> {
   return null;
 }
 
-/** Exports the reels one after another into Photos, or shares each when saving to Photos is off. */
-export async function exportReels(reels: Reel[], onProgress: (index: number, progress: number) => void): Promise<string | null> {
+/**
+ * Exports the reels as one job, which goes on outside Nuzky, then puts them in Photos, or shares each when saving to
+ * Photos is off. The ones finished before a stop or a failure are kept too.
+ */
+export async function exportReels(reels: Reel[]): Promise<string | null> {
   const toAlbum = useSettings.getState().saveToAlbum;
   if (toAlbum && !(await requestPermissionsAsync(true)).granted) return `Allow Nuzky to add to ${gallery} in Settings, then try again.`;
   const dir = new Directory(Paths.cache, 'exports');
   if (!dir.exists) dir.create({ intermediates: true });
-  for (const [index, reel] of reels.entries()) {
-    await openProject(reel.path);
-    const out = `${localPath(dir.uri)}/${reel.title.replace(/[/\\:]/g, ' ')} ${Date.now()}.mp4`;
-    onProgress(index, 0);
-    const id = await startJob('export', { path: out, resolution: useSettings.getState().exportResolution, fps: 30 });
-    const stopWatching = useEngine.subscribe((s) => onProgress(index, s.jobs[id]?.progress ?? 0));
-    const job = await waitJob(id).finally(stopWatching);
-    if (job.error)
-      return job.cancelled ? null : job.error.startsWith('NO_SPACE') ? 'The phone is out of space for this reel.' : message(job.error);
+  const now = Date.now();
+  const outs = reels.map((reel, i) => `${localPath(dir.uri)}/${reel.title.replace(/[/\\:#?%]/g, ' ')} ${now + i}.mp4`);
+  const id = await startJob('exportReels', {
+    reels: reels.map((reel, i) => ({ path: reel.path, out: outs[i] })),
+    resolution: useSettings.getState().exportResolution,
+    fps: 30,
+  });
+  const job = await waitJob(id);
+  for (const out of outs) {
+    const file = new File(encodeURI(`file://${out}`));
+    if (!file.exists) continue;
     if (toAlbum) {
-      await Asset.create(encodeURI(`file://${out}`));
-      new File(`file://${out}`).delete();
-    } else if (Platform.OS === 'android') await share(new File(`file://${out}`).contentUri, 'video/mp4');
-    else await Share.share({ url: `file://${out}` });
+      await Asset.create(file.uri);
+      file.delete();
+      continue;
+    }
+    await onScreen();
+    if (Platform.OS === 'android') await share(file.contentUri, 'video/mp4');
+    else await Share.share({ url: file.uri });
   }
-  return null;
+  if (!job.error || job.cancelled) return null;
+  return job.error.startsWith('NO_SPACE') ? 'The phone is out of space for this.' : message(job.error);
 }
 
 /** A job the engine already started, until it ends. */

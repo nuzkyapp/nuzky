@@ -16,14 +16,15 @@
         "PHPhotoLibraryPreventAutomaticLimitedAccessAlert": true,
         "ITSAppUsesNonExemptEncryption": false,
         "BGTaskSchedulerPermittedIdentifiers": [
-          "com.tomasmach.nuzky.export.*"
+          "com.tomasmach.nuzky.work.*"
         ],
         "LSApplicationQueriesSchemes": [
           "instagram"
         ]
       },
       "entitlements": {
-        "com.apple.developer.background-tasks.continued-processing.gpu": true
+        "com.apple.developer.background-tasks.continued-processing.gpu": true,
+        "com.apple.developer.kernel.increased-memory-limit": true
       },
       "privacyManifests": {
         "NSPrivacyAccessedAPITypes": [
@@ -92,7 +93,8 @@
           "microphonePermission": false
         }
       ],
-      "expo-image"
+      "expo-image",
+      "./plugins/android.js"
     ],
     "scheme": "nuzky",
     "android": {
@@ -100,7 +102,9 @@
       "versionCode": 1,
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
-        "backgroundColor": "#0C0C0C"
+        "backgroundImage": "./assets/adaptive-background.png",
+        "backgroundColor": "#0C0C0C",
+        "monochromeImage": "./assets/monochrome-icon.png"
       },
       "blockedPermissions": [
         "android.permission.RECORD_AUDIO",

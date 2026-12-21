@@ -9,6 +9,7 @@ use nuzky_engine::export::{
     AudioLoudness, Delivery, ExportOptions, Quality, VideoEncoderFailed, check_options, export, export_size,
     hardware_hevc_failed,
 };
+use nuzky_engine::hold::again_after_hold;
 use nuzky_engine::model::Project;
 use nuzky_mcp::style::{Moment, Store};
 use nuzky_session::{host::Host, transcripts::TranscriptStore};
@@ -193,8 +194,8 @@ pub fn prepare(host: &Host, out: PathBuf, options: ExportOptions, srt: bool, cha
 impl Export {
     /// Renders the export: clips with a background need the person found in every frame they show first, and the
     /// model that finds them (`mattes` runs after that, also when it stopped partway). A hardware HEVC encoder that
-    /// fails partway is not used again and the video is written in H.264. Once it is out and not stopped, the style
-    /// learns from the cut.
+    /// fails partway is not used again and the video is written in H.264; one the system took away while drawing was
+    /// held (`nuzky_engine::hold`) starts again. Once it is out and not stopped, the style learns from the cut.
     pub fn run(
         self,
         cache: &Path,
@@ -211,13 +212,13 @@ impl Export {
         let mut render = |options: &ExportOptions| {
             export(&project, cache, &out, options, cancel, |p| report(p.fraction, Some(p.phase.label())))
         };
-        let measured = match render(&options) {
+        let measured = match again_after_hold(cancel, || render(&options)) {
             Err(error) if options.hevc && error.downcast_ref::<VideoEncoderFailed>().is_some() => {
                 log::warn!("HEVC export failed partway, writing H.264 instead: {error:#}");
                 let (w, h) = export_size(&project, &options)?;
                 hardware_hevc_failed((w, h, options.fps.unwrap_or(project.canvas.fps)));
                 options.hevc = false;
-                render(&options)?
+                again_after_hold(cancel, || render(&options))?
             }
             rendered => rendered?,
         };

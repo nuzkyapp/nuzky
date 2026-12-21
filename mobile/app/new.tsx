@@ -23,6 +23,7 @@ import { joinShownCollection } from '../src/library';
 import { color, font, gallery, time } from '../src/theme';
 import type { Project } from '../src/types';
 import { Button, GlassButton, NavBar, Segmented } from '../src/ui';
+import { leaveWork } from '../src/work';
 
 const FILTERS = ['All', 'Videos', 'Photos', 'Favorites'] as const;
 const FORMATS = [
@@ -191,6 +192,11 @@ export default function NewProject() {
   const create = async () => {
     if (busy) return;
     setCreating(true);
+    try {
+      await leaveWork();
+    } catch {
+      return setCreating(false);
+    }
     const copied = chosen.filter((pick) => !pick.path);
     const copies =
       copied.length > 0

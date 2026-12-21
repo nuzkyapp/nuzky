@@ -1,6 +1,5 @@
 //! The open project: its session, the tools agents use on it, the preview, and the events the shell hears.
 
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, channel};
@@ -8,34 +7,32 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, ensure};
-use nuzky_core::prepare::People;
-use nuzky_engine::audio::{chains, has_audio};
+use nuzky_core::library::key;
 use nuzky_engine::edit::{EditCmd, new_id};
-use nuzky_engine::model::{ClipContent, Project};
+use nuzky_engine::model::Project;
 use nuzky_mcp::{Access, Backend, Client};
 use nuzky_preview::{Engine, Events, FLAG_PLAYING, FrameSink, Msg, Transport};
 use nuzky_session::host::Host;
 use nuzky_session::{Expect, RecoveryAction, SessionEvent, store};
 use serde_json::{Value, json};
 
-use crate::{App, emit, jobs};
+use crate::prepare::{self, Skipped};
+use crate::{App, emit, jobs, platform};
 
 pub struct Open {
     pub host: Arc<Host>,
     pub path: PathBuf,
     backend: Backend,
-    engine: Arc<Engine>,
-    shared: Arc<Shared>,
+    pub engine: Arc<Engine>,
+    pub shared: Arc<Shared>,
 }
 
-/// What the open project's event pump shares with calls: whether this project is still the open one, and what is
-/// saved.
-struct Shared {
+/// What the open project's event pump shares with calls: whether this project is still the open one, what is saved,
+/// and the files not prepared again.
+pub struct Shared {
     alive: AtomicBool,
     saved: AtomicU64,
-    preparing: Mutex<HashSet<PathBuf>>,
-    /// The files whose person could not be found, by path.
-    matte_failed: Mutex<HashSet<String>>,
+    pub skipped: Arc<Skipped>,
 }
 
 /// Projects that were closed, each until its jobs let go of it and its lock is free.
@@ -49,7 +46,7 @@ pub fn wait_released(path: &Path) {
         let held = {
             let mut closing = CLOSING.lock().unwrap();
             closing.retain(|(_, host)| host.strong_count() > 0);
-            closing.iter().any(|(closed, _)| closed == path)
+            closing.iter().any(|(closed, _)| key(closed) == key(path))
         };
         if !held || Instant::now() > deadline {
             if held {
@@ -61,7 +58,24 @@ pub fn wait_released(path: &Path) {
     }
 }
 
+/// The open project, when it is the one at `path`, however the path is written: iOS names its folders both with and
+/// without `/private`.
+pub fn at<'a>(app: &'a App, path: &Path) -> Option<&'a Open> {
+    app.open.as_ref().filter(|open| key(&open.path) == key(path))
+}
+
+/// Closes the open project to open the one at `path`, unless that one cannot be read.
+pub fn close_for(app: &mut App, path: &Path) -> Result<()> {
+    store::load(path)?;
+    close(app);
+    Ok(())
+}
+
+/// Opens the project at `path` in place of the open one; the open one itself goes on as it is, with its work.
 pub fn open(app: &mut App, path: &Path) -> Result<Value> {
+    if let Some(open) = at(app, path) {
+        return open.snapshot();
+    }
     close(app);
     crate::work::relocate(path)?;
     let (tx, rx) = channel();
@@ -82,12 +96,12 @@ pub fn open(app: &mut App, path: &Path) -> Result<Value> {
     let shared = Arc::new(Shared {
         alive: AtomicBool::new(true),
         saved: AtomicU64::new(host.session.state()?.stamp.revision),
-        preparing: Mutex::default(),
-        matte_failed: Mutex::default(),
+        skipped: Arc::default(),
     });
-    prepare_sound(&shared, &project, &app.cache);
-    prepare_mattes(&shared, &engine, &project, &app.cache);
-    pump(rx, Arc::downgrade(&host), engine.clone(), shared.clone(), app.cache.clone());
+    platform::set_player(&engine);
+    jobs::name_project(&project.name);
+    prepare::start(&shared.skipped, &engine, &project, &app.cache);
+    pump(rx, Arc::downgrade(&host), engine.clone(), shared.clone());
     let open = Open { host, path: path.to_owned(), backend, engine, shared };
     let snapshot = open.snapshot()?;
     app.open = Some(open);
@@ -98,6 +112,7 @@ pub fn open(app: &mut App, path: &Path) -> Result<Value> {
 pub fn close(app: &mut App) {
     if let Some(open) = app.open.take() {
         log::info!("closing {}", open.path.display());
+        emit("closed", &json!({ "epoch": open.host.session.stamp().session_epoch }), &[]);
         crate::ai::stop_all();
         jobs::cancel_project();
         CLOSING.lock().unwrap().push((open.path.clone(), Arc::downgrade(&open.host)));
@@ -173,7 +188,7 @@ fn snapshot(host: &Host, shared: &Shared) -> Result<Value> {
 
 /// Turns the session's events into the shell's: the project after every change, from the editor, a job or an
 /// agent, what is saved, and the agents' jobs.
-fn pump(rx: Receiver<SessionEvent>, host: Weak<Host>, engine: Arc<Engine>, shared: Arc<Shared>, cache: PathBuf) {
+fn pump(rx: Receiver<SessionEvent>, host: Weak<Host>, engine: Arc<Engine>, shared: Arc<Shared>) {
     let spawned = std::thread::Builder::new().name("session-events".into()).spawn(move || {
         while let Ok(event) = rx.recv() {
             let Some(host) = host.upgrade() else { break };
@@ -184,8 +199,8 @@ fn pump(rx: Receiver<SessionEvent>, host: Weak<Host>, engine: Arc<Engine>, share
                 SessionEvent::Changed { .. } | SessionEvent::Run(_) => {
                     if let Ok(state) = host.session.state() {
                         let project = Arc::new(state.project);
-                        prepare_sound(&shared, &project, &cache);
-                        mattes_of_open();
+                        jobs::name_project(&project.name);
+                        prepare::go_on();
                         if !shared.alive.load(Ordering::Acquire) {
                             continue;
                         }
@@ -226,74 +241,6 @@ fn pump(rx: Receiver<SessionEvent>, host: Weak<Host>, engine: Arc<Engine>, share
     });
     if let Err(error) = spawned {
         log::warn!("session events: {error}");
-    }
-}
-
-/// Decodes the sound of each file on the timeline once into the cache, which playback and export mix from, with
-/// Clean voice and Reduce echo where a clip asks for them; playback uses the plain sound until they are made.
-fn prepare_sound(shared: &Arc<Shared>, project: &Project, cache: &Path) {
-    for clip in project.tracks.iter().flat_map(|t| &t.clips) {
-        let ClipContent::Media { asset_id, .. } = &clip.content else { continue };
-        let Some(asset) = project.asset(asset_id).filter(|a| has_audio(a) && Path::new(&a.path).is_file()) else {
-            continue;
-        };
-        for chain in chains(clip).0 {
-            let target = chain.path(cache, asset);
-            if target.exists() || !shared.preparing.lock().unwrap().insert(target.clone()) {
-                continue;
-            }
-            let (asset, cache, shared) = (asset.clone(), cache.to_path_buf(), shared.clone());
-            jobs::spawn("audio", move |cancel, report| {
-                let result = chain.ensure(&cache, &asset, |part| {
-                    report(part, "Preparing sound");
-                    jobs::check(cancel)
-                });
-                shared.preparing.lock().unwrap().remove(&target);
-                result.map(|_| Value::Null)
-            })
-            .ok();
-        }
-    }
-}
-
-/// Finds the person in the frames that clips with a background show, as a job per file, one file at a time
-/// (`nuzky_core::prepare::People`); the preview shows them as recorded until then and switches as parts get done. A
-/// job no clip needs any more stops, nothing starts while the person model is missing, and a file that failed is not
-/// tried again while the project is open.
-fn prepare_mattes(shared: &Arc<Shared>, engine: &Arc<Engine>, project: &Project, cache: &Path) {
-    let failed = shared.matte_failed.lock().unwrap().clone();
-    for (asset, chunks) in People::Mattes.to_prepare(project, cache, &jobs::JOBS, &failed) {
-        let key = format!("{}:{}", People::Mattes.kind(), asset.path);
-        let id = format!("{}:{}", People::Mattes.kind(), new_id());
-        let (shared, engine, cache) = (shared.clone(), engine.clone(), cache.to_path_buf());
-        let work = move |cancel: &AtomicBool, report: jobs::Report| {
-            let mut drawn = Instant::now();
-            let result = People::Mattes.prepare(&asset, &chunks, &cache, cancel, &mut |part| {
-                report(part, "Finding the person");
-                if drawn.elapsed() > Duration::from_secs(1) {
-                    drawn = Instant::now();
-                    engine.send(Msg::Redraw);
-                }
-            });
-            engine.send(Msg::Redraw);
-            if result.is_err() && !cancel.load(Ordering::Relaxed) {
-                shared.matte_failed.lock().unwrap().insert(asset.path.clone());
-            }
-            result.map(|()| Value::Null)
-        };
-        jobs::spawn_as(key, id, "matte", work, mattes_of_open).ok();
-    }
-}
-
-/// Goes on finding the person in the open project once a job let go of the slot: the next file was waiting for it,
-/// the background came back or changed meanwhile, or another project opened.
-fn mattes_of_open() {
-    let guard = crate::APP.lock().unwrap();
-    let Some(app) = guard.as_ref() else { return };
-    if let Some(open) = &app.open
-        && let Ok(state) = open.host.session.state()
-    {
-        prepare_mattes(&open.shared, &open.engine, &state.project, &app.cache);
     }
 }
 

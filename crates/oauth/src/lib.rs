@@ -15,6 +15,8 @@ use ring::rand::{SecureRandom, SystemRandom};
 use serde::Deserialize;
 
 pub use listener::{CALLBACK_PATH, Listener, Request};
+#[cfg(target_os = "android")]
+pub use vault::unlock;
 pub use vault::{Entry, Vault, lock, write_private};
 
 /// Token answers are a few kilobytes.

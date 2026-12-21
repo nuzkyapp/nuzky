@@ -4,6 +4,7 @@ import { create } from 'zustand';
 import { call, listen } from '../modules/nuzky-engine';
 import { plain } from './errors';
 import type { Collection, HomeProject, Job, Snapshot } from './types';
+import { leaveWork, stoppedOutside, tellEnd } from './work';
 
 export { call, Preview } from '../modules/nuzky-engine';
 
@@ -71,6 +72,9 @@ export const useEngine = create<EngineState>(() => ({
   previewError: null,
 }));
 
+/** The state without an open project. */
+const NO_PROJECT = { snapshot: null, transport: { tUs: 0, playing: false }, saveFailed: false, previewError: null };
+
 const set = useEngine.setState;
 const waiting = new Map<string, (job: Job) => void>();
 
@@ -95,12 +99,21 @@ export async function startEngine() {
     else if (kind === 'previewError') {
       const said = value.message ? message(value.message) : null;
       set((s) => (said ? { error: said, previewError: said } : { previewError: null, error: s.error === s.previewError ? null : s.error }));
-    } else if (kind === 'backgroundExpired') set({ expired: value.id });
+    } else if (kind === 'backgroundExpired')
+      set((s) => {
+        const job = s.jobs[value.id];
+        return { expired: value.id, info: job?.label && job.kind !== 'export' ? stoppedOutside(job) : s.info };
+      });
+    else if (kind === 'staysOpen') set((s) => ({ jobs: { ...s.jobs, [value.id]: { ...s.jobs[value.id], staysOpen: true } } }));
+    else if (kind === 'hot') set({ info: 'The phone is hot, so Nuzky works slower until it cools down.' });
+    else if (kind === 'closed') set((s) => (s.snapshot?.sessionEpoch === value.epoch ? NO_PROJECT : {}));
     else if (kind === 'setAside') tellSetAside();
     else if (kind === 'job') {
       set((s) => ({ jobs: { ...s.jobs, [value.id]: { ...s.jobs[value.id], ...value } } }));
       if (value.done) {
-        if (value.kind === 'posters' && value.result?.drawn) loadProjects().catch(() => {});
+        tellEnd(useEngine.getState().jobs[value.id]);
+        const { jobs, projects } = useEngine.getState();
+        if ((value.kind === 'posters' && value.result?.drawn) || (jobs[value.id].lasting && projects)) loadProjects().catch(() => {});
         waiting.get(value.id)?.(useEngine.getState().jobs[value.id]);
         waiting.delete(value.id);
       }
@@ -180,11 +193,24 @@ export async function loadProjects() {
   }
 }
 
+/** Whether two paths name one project. All of them are in one folder, which the system writes in more than one way. */
+export const sameProject = (a: string | undefined, b: string | undefined) => !!a && a.split('/').pop() === b?.split('/').pop();
+
+/** What the preview of the project before failed with says nothing about the next one. */
+const forgetPreviewError = () =>
+  set((s) => (s.previewError ? { previewError: null, error: s.error === s.previewError ? null : s.error } : {}));
+
+/** Opens a project in place of the open one, asking first when that one's work would end; the open one stays as it is,
+ * with its work. */
 export async function openProject(path: string) {
+  if (!sameProject(useEngine.getState().snapshot?.path, path)) await leaveWork();
+  forgetPreviewError();
   acceptSnapshot(await call<Snapshot>('open', { path }));
 }
 
 export async function createProject(media: string[], format: string) {
+  await leaveWork();
+  forgetPreviewError();
   const snapshot = await call<Snapshot>('create', { media, format });
   acceptSnapshot(snapshot);
   return snapshot;
@@ -192,12 +218,7 @@ export async function createProject(media: string[], format: string) {
 
 export async function closeProject() {
   await call('close');
-  set((s) => ({
-    snapshot: null,
-    transport: { tUs: 0, playing: false },
-    saveFailed: false,
-    error: s.error === NOT_SAVED ? null : s.error,
-  }));
+  set((s) => ({ ...NO_PROJECT, error: s.error === NOT_SAVED || s.error === s.previewError ? null : s.error }));
 }
 
 /**

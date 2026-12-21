@@ -44,7 +44,7 @@ export function MessageHost() {
   );
   if (Platform.OS !== 'ios') return messages;
   return (
-    <FullWindowOverlay>
+    <FullWindowOverlay unstable_accessibilityContainerViewIsModal={false}>
       <View pointerEvents="box-none" style={StyleSheet.absoluteFill}>
         {messages}
       </View>

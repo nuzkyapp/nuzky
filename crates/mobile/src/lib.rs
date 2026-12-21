@@ -3,13 +3,12 @@
 //! frames, playback, job progress and project changes, and `nz_free` frees an answer.
 
 use std::ffi::{CStr, CString, c_char};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use anyhow::{Context, Result, anyhow};
 use args::{Area, Args};
 use nuzky_core::transcript::Target;
-use nuzky_engine::export::Quality;
 use serde_json::{Value, json};
 
 mod ai;
@@ -19,6 +18,8 @@ mod jobs;
 mod look;
 mod media;
 mod open;
+mod platform;
+mod prepare;
 mod reels;
 mod transcript;
 mod trash;
@@ -31,7 +32,7 @@ static LISTENER: Mutex<Option<Listener>> = Mutex::new(None);
 static APP: Mutex<Option<App>> = Mutex::new(None);
 
 /// The parts of the app that answer calls of their own.
-const AREAS: &[Area] = &[look::AREA, home::AREA];
+const AREAS: &[Area] = &[look::AREA, platform::AREA, home::AREA];
 
 pub(crate) struct App {
     cache: PathBuf,
@@ -46,6 +47,13 @@ pub(crate) fn is_open(host: &std::sync::Arc<nuzky_session::host::Host>) -> bool 
         .as_ref()
         .and_then(|app| app.open.as_ref())
         .is_some_and(|open| std::sync::Arc::ptr_eq(&open.host, host))
+}
+
+/// Reads the open project, for work on another thread.
+pub(crate) fn with_open<T>(read: impl FnOnce(&open::Open, &Path) -> T) -> Option<T> {
+    let app = APP.lock().unwrap();
+    let app = app.as_ref()?;
+    Some(read(app.open.as_ref()?, &app.cache))
 }
 
 pub(crate) fn emit(kind: &str, value: &Value, data: &[u8]) {
@@ -129,13 +137,6 @@ fn call(method: &str, args: &Value) -> Result<Value> {
     }
     match method {
         "cancel" => return jobs::cancel(&text("id")?),
-        "background" => {
-            let on = given.flag("on");
-            log::info!("background {on}");
-            nuzky_analysis::hold_recognition(on);
-            home::in_front(!on);
-            return Ok(Value::Null);
-        }
         "chatgptStatus" => return ai::status(given.flag("renew")),
         "chatgptSignIn" => return ai::sign_in(given.flag("anotherAccount")),
         "chatgptSignOut" => return ai::sign_out(),
@@ -161,10 +162,13 @@ fn call(method: &str, args: &Value) -> Result<Value> {
         return answer;
     }
     if method == "open" {
-        if let Some(app) = APP.lock().unwrap().as_mut() {
-            open::close(app);
+        let path = PathBuf::from(text("path")?);
+        if let Some(app) = APP.lock().unwrap().as_mut()
+            && open::at(app, &path).is_none()
+        {
+            open::close_for(app, &path)?;
         }
-        open::wait_released(&PathBuf::from(text("path")?));
+        open::wait_released(&path);
     }
     let mut guard = APP.lock().unwrap();
     let app = guard.as_mut().context("Call setup first")?;
@@ -308,14 +312,7 @@ fn call(method: &str, args: &Value) -> Result<Value> {
                 "play" => open.preview(nuzky_preview::Msg::Play),
                 "pause" => open.preview(nuzky_preview::Msg::Pause),
                 "seek" => open.preview(nuzky_preview::Msg::Seek(int("tUs")?)),
-                "export" => work::export(
-                    &open.host,
-                    cache,
-                    PathBuf::from(text("path")?),
-                    args["resolution"].as_u64().map(|v| v as u32),
-                    args["fps"].as_u64().map(|v| v as u32),
-                    given.read::<Option<_>>("quality")?.unwrap_or(Quality::Recommended),
-                ),
+                "export" => work::export(&open.host, cache, PathBuf::from(text("path")?), given.export_settings()?),
                 "exportEstimate" => work::export_estimate(
                     &open.host,
                     args["resolution"].as_u64().map(|v| v as u32),
@@ -392,6 +389,7 @@ fn setup(data: PathBuf, cache: PathBuf) -> Result<Value> {
     unsafe { std::env::set_var("NUZKY_DATA_DIR", &data) };
     nuzky_engine::text::set_added_fonts(data.join("fonts"));
     nuzky_core::diagnostics::init(&cache, None);
+    platform::hear_sound();
     let mut app = APP.lock().unwrap();
     if app.is_none() {
         let library = std::sync::Arc::new(work::library(cache.clone()));

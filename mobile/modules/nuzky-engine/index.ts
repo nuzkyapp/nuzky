@@ -6,7 +6,6 @@ type EngineEvent = { kind: string; json: string };
 
 const native = requireNativeModule<{
   call(method: string, args: string): Promise<string>;
-  continueInBackground(job: string, title: string): string;
   share(uri: string, type: string, apps: string[]): Promise<void>;
   importMedia(id: string, folder: string, token: string): Promise<string>;
   pickMedia(media: string, folder: string, token: string): Promise<string[]>;
@@ -19,9 +18,6 @@ export async function call<T = unknown>(method: string, args: object = {}): Prom
   if ('error' in answer) throw new Error(answer.error);
   return answer.ok as T;
 }
-
-/** Lets an export finish after the user leaves Nuzky: iOS 26 answers `gpu`, `cpu` or why not, Android `service`. */
-export const continueInBackground = (job: string, title: string) => native.continueInBackground(job, title);
 
 /** Android: hands a content URI to the first of `apps` that is installed, else to the share sheet; resolves when the
  * user comes back. */

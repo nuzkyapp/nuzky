@@ -148,29 +148,39 @@ pub fn send(host: &Arc<Host>, path: &Path, cache: &Path, send: Send) -> Result<V
     let prompt = message(cache, &send.text, &context, &project).map_err(anyhow::Error::msg)?;
     let run = in_app_tools(host.clone(), path, conversation.owner)?;
     let turn = send.turn.clone();
+    let events = turn.clone();
     let emit = move |event: AgentEvent| {
         if PANEL.on_event(CHAT, &event) {
             let mut value = serde_json::to_value(&event).unwrap_or_default();
-            value["turn"] = json!(turn);
+            value["turn"] = json!(events);
             emit("agent", &value, &[]);
         }
+        match event {
+            AgentEvent::Done { stopped } => jobs::ai_ended(&events, stopped),
+            AgentEvent::Error { .. } => jobs::ai_ended(&events, false),
+            _ => {}
+        }
     };
+    jobs::ai_started(&turn);
     let started = if agent == AgentId::Claude {
-        let key = claude_key()?.context("NOT_SIGNED_IN: Add your Anthropic API key in Settings, AI for editing.")?;
-        Turn::claude_api(
-            ClaudeRequest {
-                api: ANTHROPIC_API.to_owned(),
-                key,
-                model: send.model,
-                effort: send.effort,
-                guide: nuzky_mcp::instructions(),
-                tools,
-                prompt,
-                history: conversation.history,
-                run,
-            },
-            emit,
-        )?
+        let key = claude_key()
+            .and_then(|key| key.context("NOT_SIGNED_IN: Add your Anthropic API key in Settings, AI for editing."));
+        key.and_then(|key| {
+            Turn::claude_api(
+                ClaudeRequest {
+                    api: ANTHROPIC_API.to_owned(),
+                    key,
+                    model: send.model,
+                    effort: send.effort,
+                    guide: nuzky_mcp::instructions(),
+                    tools,
+                    prompt,
+                    history: conversation.history,
+                    run,
+                },
+                emit,
+            )
+        })
     } else {
         Turn::chatgpt(
             ChatGptRequest {
@@ -185,8 +195,9 @@ pub fn send(host: &Arc<Host>, path: &Path, cache: &Path, send: Send) -> Result<V
                 run,
             },
             emit,
-        )?
+        )
     };
+    let started = started.inspect_err(|_| jobs::ai_ended(&turn, false))?;
     PANEL.started(send.turn, started, stops);
     Ok(Value::Null)
 }
@@ -207,6 +218,11 @@ pub fn stop(host: &Arc<Host>, turn: Option<&str>) -> Result<Value> {
 /// Whether the AI works on a message.
 pub fn working() -> bool {
     PANEL.working()
+}
+
+/// `stop` for the open project, as the system asks while Nuzky is in the background.
+pub fn stop_open(turn: &str) -> Result<Value> {
+    crate::with_open(|open, _| open.host.clone()).map_or(Ok(Value::Null), |host| stop(&host, Some(turn)))
 }
 
 /// Ends the conversation, e.g. when its project closes: its message and its jobs stop.

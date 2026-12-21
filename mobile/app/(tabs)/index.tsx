@@ -20,7 +20,8 @@ import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
 
 import { showActionSheet } from '../../src/ActionSheet';
 import { Notice } from '../../src/components/Notice';
-import { call, useEngine } from '../../src/engine';
+import { StopWork, WorkLine, useWorking } from '../../src/components/WorkLine';
+import { call, sameProject, useEngine } from '../../src/engine';
 import { Glass } from '../../src/Glass';
 import {
   byName,
@@ -177,7 +178,9 @@ export default function Home() {
   const sort = useSettings((s) => s.projectSort);
   const selecting = selection !== null;
   const whole = !selecting && collection === null;
-  const last = projects?.find((p) => !damaged(p));
+  const working = useWorking();
+  const openPath = useEngine((s) => s.snapshot?.path);
+  const last = (working && projects?.find((p) => sameProject(p.path, openPath))) || projects?.find((p) => !damaged(p));
   const resumeBox = useMemo(() => ({ width: window.width - 2 * EDGE, height: RESUME_HEIGHT }), [window.width]);
   const resume = usePicture(whole ? last : undefined, resumeBox);
   const tile = Math.floor((window.width - 2 * EDGE - (COLUMNS - 1) * GAP) / COLUMNS);
@@ -239,38 +242,45 @@ export default function Home() {
         {collections.length > 0 && <Collections collections={collections} current={collection} />}
         {projects === null && (listError ? <ListError why={listError} /> : <Loading tile={tile} />)}
         {whole && last && (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={`Continue ${last.name}`}
-            accessibilityActions={MENU}
-            onAccessibilityAction={() => projectMenu(last)}
-            onPress={() => press(last)}
-            onLongPress={() => projectMenu(last)}
-            style={styles.resume}>
-            {resume && <Image source={{ uri: resume.uri }} onError={resume.onError} style={[styles.picture, resume.style]} />}
-            {last.missing && <Lost label="Media missing" />}
-            <View pointerEvents="none" style={styles.scrim} />
-            <View style={styles.resumeInfo}>
-              <View style={styles.resumeText}>
-                <Text numberOfLines={1} style={styles.resumeTitle}>
-                  {last.name}
-                </Text>
-                <Text numberOfLines={1} style={styles.resumeMeta}>
-                  {time(last.durationUs)}
-                  {'  ·  '}
-                  {aspect(last)}
-                  {'  ·  '}
-                  {when(last.modifiedMs)}
-                </Text>
+          <View>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`Continue ${last.name}`}
+              accessibilityActions={MENU}
+              onAccessibilityAction={() => projectMenu(last)}
+              onPress={() => press(last)}
+              onLongPress={() => projectMenu(last)}
+              style={styles.resume}>
+              {resume && <Image source={{ uri: resume.uri }} onError={resume.onError} style={[styles.picture, resume.style]} />}
+              {last.missing && <Lost label="Media missing" />}
+              <View pointerEvents="none" style={styles.scrim} />
+              <View style={styles.resumeInfo}>
+                <View style={styles.resumeText}>
+                  <Text numberOfLines={1} style={styles.resumeTitle}>
+                    {last.name}
+                  </Text>
+                  {working ? (
+                    <WorkLine />
+                  ) : (
+                    <Text numberOfLines={1} style={styles.resumeMeta}>
+                      {time(last.durationUs)}
+                      {'  ·  '}
+                      {aspect(last)}
+                      {'  ·  '}
+                      {when(last.modifiedMs)}
+                    </Text>
+                  )}
+                </View>
+                <Glass radius={20} tint="#26262a80" shadow={false}>
+                  <Pressable accessible={false} onPress={() => press(last)} style={styles.continue}>
+                    <Play size={15} color="#fff" />
+                    <Text style={styles.continueLabel}>Continue</Text>
+                  </Pressable>
+                </Glass>
               </View>
-              <Glass radius={20} tint="#26262a80" shadow={false}>
-                <Pressable accessible={false} onPress={() => press(last)} style={styles.continue}>
-                  <Play size={15} color="#fff" />
-                  <Text style={styles.continueLabel}>Continue</Text>
-                </Pressable>
-              </Glass>
-            </View>
-          </Pressable>
+            </Pressable>
+            {working && <StopWork />}
+          </View>
         )}
         {projects?.length === 0 && (
           <View style={styles.empty}>
