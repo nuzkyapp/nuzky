@@ -19,8 +19,8 @@ const SONG = 'nuzky:dancing';
 const TURN = 'tour';
 /** How long reading the transcript seems to take: long enough to see the step, short enough not to wait for it. */
 const READING_MS = 700;
-/** Watch it edit stays a moment after the edit ends, so its card can be read to the end. */
-const WATCH_AFTER_MS = 1500;
+/** Watch it edit stays a moment after the edit ends, so its card and the reply can be read to the end. */
+const WATCH_AFTER_MS = 4000;
 
 type TourState = {
   step: TourStep | null;
