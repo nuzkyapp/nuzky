@@ -85,7 +85,7 @@ pub fn spawn(
 
 /// `spawn` holding the registry's slot `key`, running `then` once the job has ended and let go of it, so work waiting
 /// for that slot can start. Its events carry `id`, new for every run, so the shell never mixes a run with an earlier
-/// one of the same work.
+/// one of the same work; the first one names what the slot is of, such as a file's path, as `subject`.
 pub fn spawn_as(
     key: String,
     id: String,
@@ -102,6 +102,9 @@ pub fn spawn_as(
     let (job, slot) = (id.clone(), key.clone());
     log::info!("{id} started");
     announce(&id, kind);
+    if let Some((_, subject)) = key.split_once(':').filter(|_| key != id) {
+        emit("job", &json!({ "id": id, "kind": kind, "subject": subject }), &[]);
+    }
     let spawned = std::thread::Builder::new().name(kind.into()).spawn(move || {
         let started = Instant::now();
         let (mut last, mut last_phase) = (None::<Instant>, String::new());

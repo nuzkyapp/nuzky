@@ -58,6 +58,7 @@ fn decode_sound(skipped: &Arc<Skipped>, project: &Project, cache: &Path) {
         let (skipped, cache) = (skipped.clone(), cache.to_path_buf());
         let work = move |cancel: &AtomicBool, report: jobs::Report| {
             let label = format!("Preparing sound of {}", asset.name);
+            report(0.0, &label);
             let result = ensure_pcm(&cache, &asset, |part| {
                 report(part, &label);
                 check_cancelled(cancel)
@@ -77,6 +78,7 @@ fn make_voice(skipped: &Arc<Skipped>, project: &Project, cache: &Path) {
             let (skipped, cache) = (skipped.clone(), cache.to_path_buf());
             let work = move |cancel: &AtomicBool, report: jobs::Report| {
                 let label = format!("{} in {}", sound.label(), asset.name);
+                report(0.0, &label);
                 let needed = |chain: &Chain| {
                     crate::with_open(|open, _| {
                         let project = open.project().ok()?;
@@ -113,6 +115,7 @@ fn copy_heavy(skipped: &Arc<Skipped>, engine: &Arc<Engine>, project: &Project, c
                 return Ok(Value::Null);
             }
             let label = format!("Preparing preview of {}", asset.name);
+            report(0.0, &label);
             let result = hold::again_after_hold(cancel, || {
                 proxy::ensure_proxy(&cache, &source, |part| {
                     hold::wait(cancel);
@@ -140,6 +143,7 @@ fn find_people(skipped: &Arc<Skipped>, engine: &Arc<Engine>, project: &Project, 
         let (skipped, engine, cache) = (skipped.clone(), engine.clone(), cache.to_path_buf());
         let work = move |cancel: &AtomicBool, report: jobs::Report| {
             let label = people.label(&asset.name);
+            report(0.0, &label);
             let mut drawn = Instant::now();
             let result = people.prepare(&asset, &chunks, &cache, cancel, &mut |part| {
                 report(part, &label);
