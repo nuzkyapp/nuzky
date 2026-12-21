@@ -1,5 +1,6 @@
 import { Crosshair } from "lucide-react";
-import { NO_ROOM, roomToFollow, startPicking, stopPicking, useFollow } from "../../lib/follow";
+import { startPicking, stopPicking, useFollow } from "../../lib/follow";
+import { NO_ROOM, roomToFollow } from "../../lib/framing";
 import { useReframe } from "../../lib/reframe";
 import { readoutTime, transformAtPlayhead, useEditor } from "../../lib/store";
 import type { Asset, Clip } from "../../lib/types";

@@ -3,7 +3,8 @@ import { Check, ChevronDown, RectangleHorizontal } from "lucide-react";
 import { chose } from "../../lib/exit";
 import { FORMATS, canvasSize, formatLabel, sameRatio } from "../../lib/presets";
 import { useFollow } from "../../lib/follow";
-import { layOut, picturedClips, reframe, useReframe } from "../../lib/reframe";
+import { picturedClips } from "../../lib/framing";
+import { layOut, reframe, useReframe } from "../../lib/reframe";
 import { AI_EDITING, useAiLocked, useEditor } from "../../lib/store";
 import { Button, PresetTile } from "../ui";
 
