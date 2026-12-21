@@ -1,9 +1,11 @@
 import { listen } from "@tauri-apps/api/event";
 import { create } from "zustand";
 import { api, errorText, plainError } from "./api";
+import { plural } from "./beatText";
 import { listDrafts, rememberDraftFolder } from "./capcut";
 import { showHome, useLibrary } from "./library";
 import { useEditor } from "./store";
+import { aiNews, learnedNews } from "./styleText";
 import type { CapCutDraft, JobEvent, StyleAction, StylePair, StylePairResult, StyleTimelineResult, StyleView, TimelinePlan } from "./types";
 
 /** A job learning from videos: its pairs and how each ended, in order. */
@@ -56,27 +58,17 @@ export const useStyle = create<StyleState>(() => ({
 
 export const fileName = (path: string) => path.split(/[\\/]/).pop() ?? path;
 
-const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
-
 export async function loadStyle() {
   try {
     const before = useStyle.getState().view;
     const view = await api.styleView();
     useStyle.setState({ view, error: null });
-    // A project Nuzky learned from by itself is news when it brought new suggestions.
-    const learned = view.sources[0];
-    if (before && learned?.kind === "project" && learned.atMs !== before.sources[0]?.atMs && view.suggestions.length > before.suggestions.length) {
-      const more = view.suggestions.length - before.suggestions.length;
-      useEditor.getState().toast({ kind: "info", text: `Learned from ${learned.title}: ${plural(more, "new suggestion")}`, action: { label: "Review", run: openStyle } });
-    }
-    // A change the AI made, in the panel or anywhere else, is news with Undo; the creator's own are not.
-    const newest = view.versions[0];
-    if (before && newest && newest.index > before.version && newest.label.startsWith("AI: ")) {
-      useEditor.getState().toast({
-        kind: "success",
-        text: `The AI changed your style: ${newest.label.slice(4)}`,
-        action: { label: "Undo", run: () => void changeStyle({ type: "restore", index: before.version }) },
-      });
+    const learned = learnedNews(before, view);
+    if (learned) useEditor.getState().toast({ kind: "info", text: learned, action: { label: "Review", run: openStyle } });
+    const changed = aiNews(before, view);
+    if (before && changed) {
+      const undo = () => void changeStyle({ type: "restore", index: before.version });
+      useEditor.getState().toast({ kind: "success", text: changed, action: { label: "Undo", run: undo } });
     }
   } catch (e) {
     useStyle.setState({ error: plainError(errorText(e)) });

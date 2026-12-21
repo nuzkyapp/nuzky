@@ -1,5 +1,5 @@
 import { daysAgo, whenLabel } from "./time";
-import type { CaptionChange, SyncRevision } from "./types";
+import type { CaptionChange, StyleVersion, SyncRevision } from "./types";
 
 /** What the Nuzky account keeps the versions of, and how the history of them reads, on the computer and the phone. */
 export type SyncedKind = "style" | "caption-styles";
@@ -7,7 +7,11 @@ export type SyncedKind = "style" | "caption-styles";
 /** Which history shows: Your style, My caption styles, or both. */
 export type HistoryKind = "all" | SyncedKind;
 
-export type HistoryEntry = { kind: SyncedKind; rev: SyncRevision };
+/** `version` is the number this device keeps the same style under among its own versions, if it does. */
+export type HistoryEntry = { kind: SyncedKind; rev: SyncRevision; version?: number };
+
+/** The revision of a version only this device keeps. */
+const NOT_SYNCED = 0;
 
 export const SYNCED_KINDS: SyncedKind[] = ["style", "caption-styles"];
 export const SYNCED_NAME: Record<SyncedKind, string> = { style: "Your style", "caption-styles": "Caption styles" };
@@ -24,7 +28,7 @@ export const HISTORY_EMPTY: Record<HistoryKind, string> = {
 /** What Restore does to a caption style. */
 export const CAPTION_CHANGE: Record<CaptionChange, string> = { back: "Comes back", goes: "Goes away", changes: "Changes", same: "No change" };
 
-export const entryKey = (e: HistoryEntry) => `${e.kind}:${e.rev.revision}`;
+export const entryKey = (e: HistoryEntry) => `${e.kind}:${e.rev.revision === NOT_SYNCED ? `here:${e.version}` : e.rev.revision}`;
 
 /** The versions of both kinds in one list, the newest first. */
 export const newestFirst = (lists: HistoryEntry[][]) => lists.flat().sort((a, b) => b.rev.atMs - a.rev.atMs || b.rev.revision - a.rev.revision);
@@ -33,6 +37,42 @@ export const newestFirst = (lists: HistoryEntry[][]) => lists.flat().sort((a, b)
 export function currentOnes(entries: HistoryEntry[]): Set<string> {
   const newest = SYNCED_KINDS.map((kind) => entries.filter((e) => e.kind === kind).reduce<HistoryEntry | null>((a, b) => (a && a.rev.revision > b.rev.revision ? a : b), null));
   return new Set(newest.flatMap((e) => (e ? [entryKey(e)] : [])));
+}
+
+/** How far apart this device's clock and the server's may be. */
+const SKEW_MS = 5 * 60_000;
+
+/**
+ * The account's versions of Your style (`synced`) and those this device keeps in one list, each change once. A change made
+ * here reaches the account under its own name some time later, or never when another one followed before it synced; a
+ * change from another device arrives here later, as "From another device". What only this device has is called `here`.
+ */
+export function withKept(synced: HistoryEntry[], kept: StyleVersion[], here: string): HistoryEntry[] {
+  const left = new Set(kept);
+  const same = new Map<HistoryEntry, number>();
+  const newest = [...synced].sort((a, b) => b.rev.revision - a.rev.revision);
+  for (const entry of newest) {
+    if (!entry.rev.mine) continue;
+    const apart = (v: StyleVersion) => Math.abs(entry.rev.atMs - v.atMs);
+    const made = [...left].filter((v) => v.label === entry.rev.label && v.atMs <= entry.rev.atMs + SKEW_MS);
+    if (made.length === 0) continue;
+    const version = made.reduce((a, b) => (apart(b) < apart(a) ? b : a));
+    left.delete(version);
+    same.set(entry, version.index);
+  }
+  for (const version of kept) {
+    if (version.label !== "From another device") continue;
+    const from = newest.find((entry) => !entry.rev.mine && entry.rev.atMs <= version.atMs + SKEW_MS);
+    if (!from) continue;
+    left.delete(version);
+    if (!same.has(from)) same.set(from, version.index);
+  }
+  const only = [...left].map(({ index, label, atMs }) => ({
+    kind: "style" as const,
+    rev: { revision: NOT_SYNCED, computer: here, mine: false, label, atMs },
+    version: index,
+  }));
+  return newestFirst([synced.map((entry) => ({ ...entry, version: same.get(entry) })), only]);
 }
 
 export const changeLabel = (e: HistoryEntry) => e.rev.label || `Changed ${e.kind === "style" ? "your style" : "caption styles"}`;
