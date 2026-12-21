@@ -225,13 +225,14 @@ const FIRST_STYLE = CAPTION_STYLES.find((p) => p.name === 'Karaoke') ?? CAPTION_
 function Made({ project, track, busy }: { project: Project; track: Track; busy: boolean }) {
   const lock = useLock();
   const { chosen, clipIds } = useChosenClips(project);
-  const { language, uncaptioned } = useCaptionFacts(project);
+  const { language, uncaptioned, reworded } = useCaptionFacts(project);
   const recognised = useRecognised();
   const [picked, setPicked] = useState<number | null>(null);
   const model = SPEECH_CHOICES.find((c) => c.id === recognised?.model)?.label;
   const words = track.clips.reduce((n, c) => n + wordCount(c), 0);
   const maxWords = picked ?? wordsPer(captionTracks(project).speech?.clips ?? []);
-  const facts = track.translation ? [count(track.clips.length, 'caption')] : [count(words, 'word'), model && `${model} model`];
+  const madeWith = reworded ? 'differ from the transcript' : model && `${model} model`;
+  const facts = track.translation ? [count(track.clips.length, 'caption')] : [count(words, 'word'), madeWith];
 
   /** Captions made again in the look most of them share. */
   const request = (over: string[] | null): CaptionRequest => {
