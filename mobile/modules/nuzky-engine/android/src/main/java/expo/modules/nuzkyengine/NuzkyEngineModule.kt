@@ -186,9 +186,9 @@ class NuzkyEngineModule : Module() {
   }
 }
 
-/** Sign in with ChatGPT in a browser tab over Nuzky; the engine's listener on 127.0.0.1 gets the redirect, so the
- * address, which can hold the last ID token, never reaches JavaScript, and `WorkService` keeps Nuzky from being frozen
- * meanwhile. When the engine is done, Nuzky closes the tab and the user is back in the app. Closing the tab first sends
+/** The page of a sign-in, ChatGPT's or the Nuzky account's, and the account's own page, one at a time in a browser tab
+ * over Nuzky; the engine's listener on 127.0.0.1 gets the redirect, so the address, which can hold the last ID token,
+ * never reaches JavaScript, and `WorkService` keeps Nuzky from being frozen meanwhile. When the engine is done, Nuzky closes the tab and the user is back in the app. Closing the tab first sends
  * `signInClosed`, which cancels the sign-in. */
 object SignIn {
   private const val REQUEST = 0x4e49
@@ -202,9 +202,10 @@ object SignIn {
       opener = null
       pending = false
       shown?.finishActivity(REQUEST)
-      WorkService.signIn(Engine.context, false)
+      WorkService.signIn(Engine.context, null)
       if (kind != "signIn") return@post
-      val url = runCatching { JSONObject(json).getString("url") }.getOrNull() ?: return@post
+      val page = runCatching { JSONObject(json) }.getOrNull() ?: return@post
+      val url = page.optString("url").ifEmpty { return@post }
       val activity = NuzkyEngineModule.current?.get()?.appContext?.currentActivity ?: return@post closed()
       val tab = Intent(Intent.ACTION_VIEW, Uri.parse(url))
         .putExtras(Bundle().apply { putBinder("android.support.customtabs.extra.SESSION", null) })
@@ -212,7 +213,8 @@ object SignIn {
         activity.startActivityForResult(tab, REQUEST)
         opener = WeakReference(activity)
         pending = true
-        WorkService.signIn(Engine.context, true)
+        val name = page.optString("name", "ChatGPT")
+        if (name.isNotEmpty()) WorkService.signIn(Engine.context, name)
       } catch (_: ActivityNotFoundException) {
         closed()
       }
@@ -227,7 +229,7 @@ object SignIn {
   private fun closed() {
     opener = null
     pending = false
-    WorkService.signIn(Engine.context, false)
+    WorkService.signIn(Engine.context, null)
     NuzkyEngineModule.send("signInClosed", "null")
   }
 }

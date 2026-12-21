@@ -241,6 +241,11 @@ final class Work {
       self.endGrace()
       self.order.sync { self.tellWhere() }
     }
+    // Swiped away in the app switcher, Nuzky may end without going to the background first.
+    center.addObserver(forName: UIApplication.willTerminateNotification, object: nil, queue: nil) { _ in
+      self.queue.sync { self.away = true }
+      self.order.sync { self.tellWhere() }
+    }
   }
 
   /// Tells the engine where Nuzky is now and whether it may use the GPU. On `order`, so a task that ends as the user
@@ -375,9 +380,9 @@ final class Work {
   }
 }
 
-/// Sign in with ChatGPT inside the app: the app stays in the foreground, so the engine's listener on 127.0.0.1 gets
-/// the redirect, and the address, which can hold the last ID token, never reaches JavaScript. Closing the page sends
-/// `signInClosed`, which cancels the sign-in.
+/// The page of a sign-in inside the app, ChatGPT's or the Nuzky account's, and the account's own page, one at a time:
+/// the app stays in the foreground, so the engine's listener on 127.0.0.1 gets the redirect, and the address, which can
+/// hold the last ID token, never reaches JavaScript. Closing the page sends `signInClosed`, which cancels the sign-in.
 final class SignIn: NSObject, ASWebAuthenticationPresentationContextProviding {
   static let shared = SignIn()
   private var session: ASWebAuthenticationSession?

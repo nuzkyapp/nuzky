@@ -69,7 +69,7 @@ fn free(method: &str, args: &Args) -> Option<Result<Value>> {
             job(move || Ok(json!(nuzky_core::account::status(renew)?)))
         }
         "accountSignIn" => sign_in(args.flag("anotherAccount")),
-        "accountPage" => page(),
+        "accountPage" => page(args.maybe_text("part").unwrap_or_default().to_owned()),
         "accountSignOut" => job(|| Ok(json!(account().sign_out()?))),
         "syncStatus" => Ok(json!(sync::status())),
         "syncNow" => {
@@ -132,7 +132,7 @@ fn with_revision(args: &Args, work: fn(String, u64, String) -> Result<Value>) ->
 /// Signs in as a job on the page the shell shows for `signIn` and closes on `signInDone`, as ChatGPT's does.
 fn sign_in(another_account: bool) -> Result<Value> {
     jobs::spawn("signIn", move |cancel, _| {
-        let status = shown(|show| account().sign_in(Provider::Email, another_account, cancel, show))?;
+        let status = shown("Nuzky account", |show| account().sign_in(Provider::Email, another_account, cancel, show))?;
         if matches!(status, Status::SignedIn { .. }) {
             sync::nudge();
         }
@@ -145,12 +145,12 @@ const PAGE_OPEN: Duration = Duration::from_secs(30 * 60);
 const LOOK_EVERY: Duration = Duration::from_millis(200);
 
 /// Shows the account's page, where the user changes the password or deletes the account, as a job that ends when they
-/// close it. Then the server says whether the account is still there.
-fn page() -> Result<Value> {
-    jobs::spawn("signIn", |cancel, _| {
+/// close it; `part` is the section it opens at. Then the server says whether the account is still there.
+fn page(part: String) -> Result<Value> {
+    jobs::spawn("signIn", move |cancel, _| {
         let account = account();
-        shown(|show| {
-            show(&account.manage_url())?;
+        shown("", |show| {
+            show(&format!("{}#{part}", account.manage_url()))?;
             let opened = std::time::Instant::now();
             while !cancel.load(Ordering::Relaxed) && opened.elapsed() < PAGE_OPEN {
                 std::thread::sleep(LOOK_EVERY);
@@ -165,10 +165,11 @@ fn page() -> Result<Value> {
     })
 }
 
-/// Runs `work` with what shows an address in the app's sign-in page, and closes the page after it.
-fn shown<T>(work: impl FnOnce(&dyn Fn(&str) -> Result<()>) -> Result<T>) -> Result<T> {
+/// Runs `work` with what shows an address in the app's sign-in page, and closes the page after it. Android keeps Nuzky
+/// running behind the page to hear the answer, in a notification that says `name`; without one nothing is awaited.
+fn shown<T>(name: &str, work: impl FnOnce(&dyn Fn(&str) -> Result<()>) -> Result<T>) -> Result<T> {
     let result = work(&|url| {
-        emit("signIn", &json!({ "url": url, "name": "Nuzky account" }), &[]);
+        emit("signIn", &json!({ "url": url, "name": name }), &[]);
         Ok(())
     });
     emit("signInDone", &Value::Null, &[]);

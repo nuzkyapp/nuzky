@@ -16,7 +16,7 @@ import org.json.JSONObject
 
 /** Keeps Nuzky running while the user is outside it, which Android would otherwise freeze: the work the user may leave
  * the phone to, as the engine's job events tell of it (`lasting` in `jobs.rs`), with its progress and Stop in the
- * notification, and a ChatGPT sign-in, whose redirect the engine answers while the browser is in front. When Android
+ * notification, and a sign-in, whose redirect the engine answers while the browser is in front. When Android
  * ends the time it gives work in the background, that work is cancelled and JavaScript hears `backgroundExpired`, as on
  * iOS. */
 class WorkService : Service() {
@@ -26,13 +26,13 @@ class WorkService : Service() {
     intent?.getStringExtra(STOP)?.let(::cancel)
     running = this
     show()
-    if (pieces.isEmpty() && !signIn) end()
+    if (pieces.isEmpty() && signIn == null) end()
     return START_NOT_STICKY
   }
 
   /** Android calls this for the short service of a sign-in, after about three minutes. */
   override fun onTimeout(startId: Int) {
-    signIn = false
+    signIn = null
     refresh()
   }
 
@@ -63,16 +63,17 @@ class WorkService : Service() {
     private const val STOP = "stop"
     private val main = Handler(Looper.getMainLooper())
     private val pieces = LinkedHashMap<String, Piece>()
-    private var signIn = false
+    /** What is being signed in to. */
+    private var signIn: String? = null
     private var running: WorkService? = null
     private var shownTypes = 0
 
     /** Whether work runs that keeps the screen on. */
     val working get() = pieces.isNotEmpty()
 
-    fun signIn(context: Context, on: Boolean) = main.post {
-      signIn = on
-      if (on) start(context) else refresh()
+    fun signIn(context: Context, name: String?) = main.post {
+      signIn = name
+      if (name != null) start(context) else refresh()
     }
 
     /** `changed` hears when the first piece of work starts and when the last one ends. */
@@ -112,7 +113,7 @@ class WorkService : Service() {
     }
 
     private fun refresh() {
-      if (pieces.isEmpty() && !signIn) return end()
+      if (pieces.isEmpty() && signIn == null) return end()
       val service = running ?: return
       if (types() == shownTypes) return manager(service).notify(ID, notification(service))
       try {
@@ -148,7 +149,7 @@ class WorkService : Service() {
       val more = if (pieces.size > 1) " · ${pieces.size - 1} more" else ""
       return Notification.Builder(context, CHANNEL)
         .setSmallIcon(R.drawable.ic_movie)
-        .setContentTitle(piece?.title ?: "ChatGPT")
+        .setContentTitle(piece?.title ?: signIn ?: "Nuzky")
         .setContentText(if (piece != null) piece.label + more else "Signing in")
         .apply {
           if (piece == null || id == null) return@apply
