@@ -33,9 +33,20 @@ type State = {
   startUs: number;
   /** A take the project refused, as while the AI edits, waiting for Add or Discard. */
   unsaved: boolean;
+  /** The script is being typed, with the keyboard over Record. */
+  typing: boolean;
 };
 
-const CLOSED: State = { phase: 'closed', microphone: null, error: null, denied: false, count: 3, startUs: 0, unsaved: false };
+const CLOSED: State = {
+  phase: 'closed',
+  microphone: null,
+  error: null,
+  denied: false,
+  count: 3,
+  startUs: 0,
+  unsaved: false,
+  typing: false,
+};
 
 export const useVoiceover = create<State>(() => CLOSED);
 

@@ -16,7 +16,18 @@ import {
   WifiOff,
 } from 'lucide-react-native';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, FlatList, Linking, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import {
+  ActivityIndicator,
+  FlatList,
+  Keyboard,
+  Linking,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { heardUs, soundStart } from '../../src/lib/soundPlace';
@@ -224,6 +235,7 @@ export default function Sounds() {
   };
 
   const play = async (row: Row) => {
+    Keyboard.dismiss();
     if (playing?.id === row.id) {
       setPlaying(null);
       return stopSound();
@@ -392,6 +404,7 @@ export default function Sounds() {
         style={styles.fill}
         keyExtractor={(r) => r.id}
         keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
         contentContainerStyle={[styles.list, { paddingBottom: credits ? 16 : insets.bottom + 16 }]}
         ListHeaderComponent={
           tab === 'project' ? (
