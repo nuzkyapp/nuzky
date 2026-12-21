@@ -475,6 +475,14 @@ function WordsEditor({
             onPress={() => editNext(() => keyWordEdits(under, !allKey)).catch((e) => useEngine.setState({ error: message(e) }))}
           />
         )}
+        {view.cuts.length > 0 && (
+          <Action
+            label={`${cutCount(view.cuts.length, null)}${showCuts ? '' : ' hidden'}`}
+            Icon={ChevronDown}
+            trailing
+            onPress={chooseCuts}
+          />
+        )}
         {view.roughCutUs > 0 || roughWhy ? (
           <Action
             main
@@ -505,7 +513,6 @@ function WordsEditor({
           expanded={tight}
           onPress={() => setTight(!tight)}
         />
-        {view.cuts.length > 0 && <Action label={cutCount(view.cuts.length, null)} Icon={ChevronDown} trailing onPress={chooseCuts} />}
       </Actions>
       {tight && (
         <View style={styles.tight}>
