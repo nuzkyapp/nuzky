@@ -168,6 +168,7 @@ pub fn start(version: String, computer: impl Fn() -> Computer + Send + 'static) 
             });
             std::thread::sleep(first.saturating_sub(began.elapsed()));
             loop {
+                crate::rest::wait();
                 send_round(&computer());
                 std::thread::sleep(every);
             }
@@ -175,7 +176,8 @@ pub fn start(version: String, computer: impl Fn() -> Computer + Send + 'static) 
         .ok();
 }
 
-/// Quitting queues what waits; it goes with the next start.
+/// Quitting, and a phone's app left for another, queues what waits, as the system may end Nuzky then; it goes with the
+/// next round or the next start.
 pub fn quit() {
     with(|s| s.queue(None));
 }
