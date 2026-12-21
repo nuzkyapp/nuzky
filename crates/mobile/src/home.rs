@@ -11,7 +11,7 @@ use anyhow::{Result, ensure};
 use nuzky_core::diagnostics::{self, Computer};
 use nuzky_core::feedback::{self, FeedbackKind};
 use nuzky_core::library::{Library, key};
-use nuzky_core::storage;
+use nuzky_core::{storage, telemetry};
 use nuzky_engine::edit::EditCmd;
 use nuzky_mcp::style::Store;
 use nuzky_session::Expect;
@@ -40,7 +40,14 @@ fn free(method: &str, args: &Args) -> Option<Result<Value>> {
             Ok(json!(Store::default().settings()))
         }),
         "settingsSetAside" => Ok(json!(nuzky_session::take_set_aside())),
-        "closedUnexpectedly" => Ok(json!(CRASHED.swap(false, Ordering::Relaxed))),
+        "closedUnexpectedly" => {
+            telemetry::booted();
+            Ok(json!(diagnostics::crashed_before() && !TOLD.swap(true, Ordering::Relaxed)))
+        }
+        "uiError" => args.text("message").map(|message| {
+            diagnostics::ui_error(&message);
+            Value::Null
+        }),
         "feedback" => {
             args.read::<FeedbackKind>("kind").map(|kind| json!({ "url": feedback::feedback_url(kind, VERSION) }))
         }
@@ -241,22 +248,22 @@ fn tidy(cache: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Everything that can help find a problem, as the desktop's report has it.
-fn report(host: Option<&Host>, cache: &Path) -> diagnostics::Report {
+/// The phone's memory and the models downloaded, which a report and Help improve Nuzky tell.
+pub fn computer() -> Computer {
     let models = nuzky_mcp::transcript::MODELS
         .iter()
         .filter(|(id, ..)| nuzky_mcp::transcript::model_path(id).is_file())
         .map(|(id, ..)| (*id).to_owned())
         .collect();
-    let computer = Computer {
+    Computer {
         memory_gb: memory_gb(),
         speech_models: models,
         face_models: nuzky_vision::models::missing(nuzky_vision::models::ALL, &nuzky_analysis::models_dir()).is_empty(),
-    };
-    let mut about = diagnostics::about(VERSION, &computer);
-    if REPORTED_CRASH.load(Ordering::Relaxed) {
-        about.push("The Nuzky before this one closed unexpectedly.".into());
     }
+}
+
+/// Everything that can help find a problem, as the desktop's report has it.
+pub fn report(host: Option<&Host>, cache: &Path) -> diagnostics::Report {
     let project = host
         .and_then(|host| host.session.state().ok())
         .map(|state| {
@@ -264,7 +271,7 @@ fn report(host: Option<&Host>, cache: &Path) -> diagnostics::Report {
             diagnostics::project_lines(&state.project, state.open_run.is_some(), jobs, diagnostics::describe)
         })
         .unwrap_or_else(|| vec!["No project is open.".into()]);
-    diagnostics::report(&about, &project, cache)
+    diagnostics::report(&diagnostics::about(VERSION, &computer()), &project, cache)
 }
 
 fn memory_gb() -> Option<u64> {
@@ -284,29 +291,63 @@ fn sample_run(args: &Args, open: &Open) -> Result<Value> {
     })
 }
 
-/// The Nuzky before this one ended while the person was in it, and nobody was told yet.
-static CRASHED: AtomicBool = AtomicBool::new(false);
-static REPORTED_CRASH: AtomicBool = AtomicBool::new(false);
-static RUNNING: Mutex<Option<PathBuf>> = Mutex::new(None);
+/// The file that is there while the person is in Nuzky: one left behind says that Nuzky crashed or did not start.
+struct Marker {
+    path: Option<PathBuf>,
+    started: bool,
+    left: bool,
+}
 
-/// Notes that the person is in Nuzky, or left it. Phones end apps in the background without telling them, so only one
-/// that ended in front counts as a crash.
+static MARKER: Mutex<Marker> = Mutex::new(Marker { path: None, started: false, left: false });
+static TOLD: AtomicBool = AtomicBool::new(false);
+
+impl Marker {
+    fn note(&self) {
+        let Some(path) = &self.path else { return };
+        let noted = if self.left { std::fs::remove_file(path) } else { std::fs::write(path, "") };
+        if let Err(error) = noted {
+            log::warn!("noting that Nuzky runs: {error}");
+        }
+    }
+}
+
+/// The first thing Nuzky does, so a crash on the way or a start that fails leaves the marker for the next one.
+pub fn starting(cache: &Path) {
+    let mut marker = MARKER.lock().unwrap();
+    if marker.path.is_some() {
+        return;
+    }
+    let path = cache.join("running");
+    if path.exists() {
+        diagnostics::ended_unexpectedly();
+    }
+    marker.path = Some(path);
+    if !marker.left {
+        marker.note();
+    }
+}
+
+pub fn started() {
+    let mut marker = MARKER.lock().unwrap();
+    marker.started = true;
+    marker.note();
+}
+
+/// Notes that the person is in Nuzky, or left it. Phones end apps in the background without telling them, so once
+/// Nuzky started only one that ended in front counts as a crash.
 pub fn in_front(on: bool) {
-    let Some(marker) = RUNNING.lock().unwrap().clone() else { return };
-    let noted = if on { std::fs::write(&marker, "") } else { std::fs::remove_file(&marker) };
-    if let Err(error) = noted {
-        log::warn!("noting that Nuzky runs: {error}");
+    let mut marker = MARKER.lock().unwrap();
+    if marker.left != on {
+        return;
+    }
+    marker.left = !on;
+    if marker.started {
+        marker.note();
     }
 }
 
 /// Runs once as the app starts, before anything reads settings or adds media.
-pub fn start(library: &Library, cache: &Path) {
-    let marker = cache.join("running");
-    let crashed = marker.exists();
-    CRASHED.store(crashed, Ordering::Relaxed);
-    REPORTED_CRASH.store(crashed, Ordering::Relaxed);
-    *RUNNING.lock().unwrap() = Some(marker);
-    in_front(true);
+pub fn start(library: &Library) {
     nuzky_session::show_set_aside();
     nuzky_session::on_set_aside(|| emit("setAside", &Value::Null, &[]));
     *MEDIA_AT_START.lock().unwrap() = trash::media_folders(&store::data_dir());

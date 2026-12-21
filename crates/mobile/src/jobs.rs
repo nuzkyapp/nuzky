@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow, bail};
 use nuzky_core::jobs::Jobs;
+use nuzky_core::{diagnostics, telemetry};
 use nuzky_engine::edit::new_id;
 use serde_json::{Value, json};
 
@@ -36,6 +37,7 @@ fn refused(kind: &str) -> &'static str {
         "export" | "exportReels" => "An export is already running",
         "captions" | "transcribe" => "Speech recognition is already running",
         "vision-models" => "The models are already downloading",
+        "signIn" => "A sign-in page is already open. Finish there or close it first.",
         _ => "This is already running",
     }
 }
@@ -101,8 +103,11 @@ pub fn spawn_as(
     };
     let (job, slot) = (id.clone(), key.clone());
     // The library's calls are many and short, and searches among them come with every few letters typed.
-    let level = if kind == "library" { log::Level::Debug } else { log::Level::Info };
+    let level = if matches!(kind, "library" | "account") { log::Level::Debug } else { log::Level::Info };
     log::log!(level, "{id} started");
+    if !UNTOLD.contains(&kind) {
+        log::info!(target: "action", "job {kind} started");
+    }
     announce(&id, kind);
     if let Some((_, subject)) = key.split_once(':').filter(|_| key != id) {
         emit("job", &json!({ "id": id, "kind": kind, "subject": subject }), &[]);
@@ -133,6 +138,9 @@ pub fn spawn_as(
         };
         let level = if end["error"].is_string() { log::Level::Info } else { level };
         log::log!(level, "{job} ended after {seconds:.1} s{}", end["error"].as_str().map(|e| format!(": {e}")).unwrap_or_default());
+        if !UNTOLD.contains(&kind) {
+            tell_author(kind, seconds, &end);
+        }
         release(&job, &slot);
         emit("job", &end, &[]);
         then();
@@ -143,6 +151,22 @@ pub fn spawn_as(
         return Err(error.into());
     }
     Ok(json!(id))
+}
+
+/// Notes how a job ended, for the log and for what the person shares with Nuzky's author; a failed one adds the format
+/// of the project's files.
+fn tell_author(kind: &'static str, seconds: f64, end: &Value) {
+    let error = end["error"].as_str().map(str::to_owned);
+    let status = match end["cancelled"].as_bool() {
+        Some(true) => "cancelled",
+        _ if error.is_some() => "failed",
+        _ => "done",
+    };
+    log::info!(target: "action", "job {kind} {status}");
+    telemetry::job(kind, status, seconds, error.filter(|_| status == "failed"), || {
+        let project = crate::with_open(|open, _| open.project()).and_then(Result::ok);
+        project.map(|project| diagnostics::project_lines(&project, false, 0, diagnostics::describe)).unwrap_or_default()
+    });
 }
 
 /// The id of the AI's work on the message `turn`.
@@ -160,7 +184,11 @@ pub fn ai_ended(turn: &str, stopped: bool) {
 }
 
 /// The jobs that do not belong to a project and go on when it closes.
-const APP_JOBS: [&str; 7] = ["models", "vision-models", "signIn", "posters", "soundSearch", "soundPreview", "library"];
+const APP_JOBS: [&str; 8] =
+    ["models", "vision-models", "signIn", "posters", "soundSearch", "soundPreview", "library", "account"];
+
+/// The short calls Nuzky makes of itself, which say nothing of what the person used.
+const UNTOLD: [&str; 3] = ["library", "account", "posters"];
 
 /// Stops the jobs of the project that is closing, so none keeps it locked after it. An export has its own copy of the
 /// project and goes on.

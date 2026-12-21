@@ -209,6 +209,7 @@ fn pump(rx: Receiver<SessionEvent>, host: Weak<Host>, engine: Arc<Engine>, share
                     if let Ok(state) = host.session.state() {
                         let project = Arc::new(state.project);
                         jobs::name_project(&project.name);
+                        nuzky_core::telemetry::forget_names(&project);
                         prepare::go_on();
                         if !shared.alive.load(Ordering::Acquire) {
                             continue;

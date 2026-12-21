@@ -82,6 +82,7 @@ fn background(on: bool, gpu: bool) {
         pause();
     }
     crate::home::in_front(!on);
+    crate::account::in_front(!on);
     nuzky_analysis::hold_recognition(on && !gpu);
     nuzky_engine::hold::hold(on && !gpu);
 }

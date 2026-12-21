@@ -8,7 +8,9 @@
 //!     CALLS
 //!
 //! A call that starts a job is answered when the job ends, with its result. `$epoch` in the arguments stands for the
-//! open project's session.
+//! open project's session. After `& ` a call is answered with the job's id at once, and `$job` stands for it, so another
+//! line can `cancel` it. What the engine tells the app besides jobs and the preview, such as the address of a sign-in
+//! page, goes to standard error.
 
 use std::collections::HashMap;
 use std::ffi::{CStr, CString, c_char};
@@ -24,7 +26,11 @@ static CHANGED: Condvar = Condvar::new();
 
 extern "C" fn heard(kind: *const c_char, json: *const c_char, _: *const u8, _: usize) {
     let text = |ptr: *const c_char| unsafe { CStr::from_ptr(ptr) }.to_string_lossy().into_owned();
-    if text(kind) != "job" {
+    let kind = text(kind);
+    if kind != "job" {
+        if !["frame", "transport"].contains(&kind.as_str()) {
+            eprintln!("{kind} {}", text(json));
+        }
         return;
     }
     let job: Value = serde_json::from_str(&text(json)).unwrap_or(Value::Null);
@@ -69,19 +75,27 @@ fn main() {
     };
     nz_listen(heard);
     println!("{}", call("setup", &json!({ "dataDir": data, "cacheDir": cache })));
+    let mut job = String::new();
     for line in std::io::stdin().lock().lines().map_while(Result::ok) {
         let line = line.trim();
         if line.is_empty() {
             continue;
         }
+        let (goes_on, line) = line.strip_prefix("& ").map_or((false, line), |line| (true, line));
         let (method, args) = line.split_once(' ').unwrap_or((line, "{}"));
         let epoch = if args.contains("$epoch") {
             call("snapshot", &json!({}))["ok"]["sessionEpoch"].clone()
         } else {
             Value::Null
         };
-        let args = args.replace("$epoch", epoch.as_str().unwrap_or_default());
+        let args = args.replace("$epoch", epoch.as_str().unwrap_or_default()).replace("$job", &job);
         let args: Value = serde_json::from_str(&args).unwrap_or_else(|e| panic!("{method}: {e}"));
-        println!("{method} {}", finished(call(method, &args)));
+        let answer = call(method, &args);
+        if goes_on {
+            job = answer["ok"].as_str().unwrap_or_default().to_owned();
+            println!("{method} {answer}");
+        } else {
+            println!("{method} {}", finished(answer));
+        }
     }
 }

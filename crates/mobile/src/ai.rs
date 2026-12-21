@@ -10,6 +10,7 @@ use anyhow::{Context, Result};
 use nuzky_agent::{ANTHROPIC_API, AgentEvent, AgentId, ChatGptRequest, ClaudeRequest, Turn, check_claude_key};
 use nuzky_chatgpt::ChatGpt;
 use nuzky_core::agent_panel::{AgentPanel, PromptContext, in_app_tools, message, project_to_edit};
+use nuzky_core::telemetry::AiTurn;
 use nuzky_oauth::{Entry, Vault};
 use nuzky_session::host::Host;
 use serde_json::{Value, json};
@@ -149,7 +150,13 @@ pub fn send(host: &Arc<Host>, path: &Path, cache: &Path, send: Send) -> Result<V
     let run = in_app_tools(host.clone(), path, conversation.owner)?;
     let turn = send.turn.clone();
     let events = turn.clone();
+    let chat = host.session.stamp().session_epoch;
+    let mut telemetry = AiTurn::new(agent.name(), Some(&send.model), &chat, &send.text);
+    let not_started = telemetry.clone();
     let emit = move |event: AgentEvent| {
+        if let Some(turn) = &mut telemetry {
+            turn.see(&event);
+        }
         if PANEL.on_event(CHAT, &event) {
             let mut value = serde_json::to_value(&event).unwrap_or_default();
             value["turn"] = json!(events);
@@ -197,7 +204,12 @@ pub fn send(host: &Arc<Host>, path: &Path, cache: &Path, send: Send) -> Result<V
             emit,
         )
     };
-    let started = started.inspect_err(|_| jobs::ai_ended(&turn, false))?;
+    let started = started.inspect_err(|error| {
+        jobs::ai_ended(&turn, false);
+        if let Some(turn) = &not_started {
+            turn.not_started(&format!("{error:#}"));
+        }
+    })?;
     PANEL.started(send.turn, started, stops);
     Ok(Value::Null)
 }

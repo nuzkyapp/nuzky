@@ -10,6 +10,7 @@ use anyhow::{Context, Result, anyhow};
 use args::{Area, Args};
 use serde_json::{Value, json};
 
+mod account;
 mod ai;
 mod args;
 mod home;
@@ -34,7 +35,8 @@ static LISTENER: Mutex<Option<Listener>> = Mutex::new(None);
 static APP: Mutex<Option<App>> = Mutex::new(None);
 
 /// The parts of the app that answer calls of their own.
-const AREAS: &[Area] = &[look::AREA, platform::AREA, home::AREA, sound::AREA, words::AREA, timeline::AREA];
+const AREAS: &[Area] =
+    &[look::AREA, platform::AREA, home::AREA, sound::AREA, words::AREA, timeline::AREA, account::AREA];
 
 pub(crate) struct App {
     cache: PathBuf,
@@ -135,7 +137,8 @@ fn call(method: &str, args: &Value) -> Result<Value> {
     let int = |name: &str| given.int(name);
     let level = || u8::try_from(int("level")?).context("level is 1 to 5");
     if method == "setup" {
-        return setup(PathBuf::from(text("dataDir")?), PathBuf::from(text("cacheDir")?));
+        let phone = given.maybe_text("phone").unwrap_or("A phone");
+        return setup(PathBuf::from(text("dataDir")?), PathBuf::from(text("cacheDir")?), phone);
     }
     match method {
         "cancel" => return jobs::cancel(&text("id")?),
@@ -322,12 +325,15 @@ fn peeked(open: &open::Open, args: &Value) -> Result<nuzky_engine::model::Projec
     }
 }
 
-fn setup(data: PathBuf, cache: PathBuf) -> Result<Value> {
-    std::fs::create_dir_all(&data)?;
+/// `phone` is what the account's history calls this phone.
+fn setup(data: PathBuf, cache: PathBuf, phone: &str) -> Result<Value> {
     std::fs::create_dir_all(&cache)?;
+    home::starting(&cache);
+    std::fs::create_dir_all(&data)?;
     // SAFETY: the shell calls setup once, before anything in the engine reads the environment.
     unsafe { std::env::set_var("NUZKY_DATA_DIR", &data) };
     nuzky_engine::text::set_added_fonts(data.join("fonts"));
+    account::init(phone);
     nuzky_core::diagnostics::init(&cache, None);
     nuzky_session::show_set_aside();
     nuzky_session::on_set_aside(|| {
@@ -339,8 +345,10 @@ fn setup(data: PathBuf, cache: PathBuf) -> Result<Value> {
     let mut app = APP.lock().unwrap();
     if app.is_none() {
         let library = std::sync::Arc::new(work::library(cache.clone()));
-        home::start(&library, &cache);
+        home::start(&library);
         *app = Some(App { cache, open: None, library });
+        account::start();
     }
+    home::started();
     Ok(json!({ "dataDir": data, "version": env!("CARGO_PKG_VERSION") }))
 }
