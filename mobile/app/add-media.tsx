@@ -5,10 +5,11 @@ import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import { ActivityIndicator, FlatList, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { allClips } from '../../src/lib/project';
 import { clipAssets } from '../../src/lib/usage';
 import { showActionSheet } from '../src/ActionSheet';
 import { ImportProgress } from '../src/components/ProgressRow';
-import { call, message, useEngine } from '../src/engine';
+import { call, message, seek, useEngine } from '../src/engine';
 import { findLost, lostKind, useFinding } from '../src/editor/missing';
 import { MediaPreview } from '../src/editor/panels/MediaPreview';
 import {
@@ -98,9 +99,16 @@ export default function AddMedia() {
   const place = (work: () => Promise<{ trackId: string; clipId: string }[]>, selectAdded: boolean) =>
     run(async () => {
       const added = await work();
+      if (at === 'end') showFirst(added.map((a) => a.clipId));
       if (shown.current) router.back();
       if (selectAdded && added[0]) select(added[0]);
     });
+  /** Moves the playhead to where the clips start, which were added out of its sight. */
+  const showFirst = (ids: string[]) => {
+    const now = useEngine.getState().snapshot?.project;
+    const clips = now ? allClips(now).filter((c) => ids.includes(c.id)) : [];
+    if (clips.length > 0) seek(Math.min(...clips.map((c) => c.startUs)));
+  };
   const playhead = () => useEngine.getState().transport.tUs;
   const preview = (asset: Asset) => {
     call('pause').catch(() => {});
