@@ -1,4 +1,4 @@
-import { EyeOff, Image as ImageIcon, Plus, VolumeX } from 'lucide-react-native';
+import { EyeOff, Plus, VolumeX } from 'lucide-react-native';
 import * as Haptics from 'expo-haptics';
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
 import {
@@ -34,6 +34,7 @@ import type { Clip, Project, Track } from '../types';
 import { FIXED_TEXT, color, font, timecode, type } from '../theme';
 import { editedCaptions, useCaptionUi } from './captions';
 import { ChapterBand } from './ChapterBand';
+import { CoverTile } from './CoverTile';
 import { RecordingClip } from './panels/Voiceover';
 import {
   AI_EDITING,
@@ -89,7 +90,7 @@ export const NOTHING_YET = 'Add a video or photo first.';
 type Props = {
   project: Project;
   bottomInset: number;
-  /** The short timeline beside the preview with the phone held sideways: no ruler, cover or empty lanes. */
+  /** The short timeline beside the preview with the phone held sideways: no ruler or empty lanes. */
   compact?: boolean;
   /** The assets whose files are gone; their clips say so, and tapping one calls `onMissing`. */
   missing: string[];
@@ -607,19 +608,13 @@ export function Timeline({ project, bottomInset, compact, missing, onMissing, on
                 </Svg>
               </View>
             )}
-            {!compact && mainRow && drawn(half - COVER, COVER) && (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Cover"
-                accessibilityHint={empty ? NOTHING_YET : undefined}
-                accessibilityState={{ disabled: empty }}
-                onPress={() => (empty ? useEngine.setState({ error: NOTHING_YET }) : router.push('/cover'))}
-                style={[styles.cover, { left: half - COVER, top: mainRow.top + 2 }, empty && styles.dimmed]}>
-                <ImageIcon size={16} color={color.muted} />
-                <Text maxFontSizeMultiplier={FIXED_TEXT} style={styles.coverLabel}>
-                  Cover
-                </Text>
-              </Pressable>
+            {mainRow && drawn(half - COVER, COVER) && (
+              <CoverTile
+                project={project}
+                size={compact ? COMPACT.video : COVER_SIDE}
+                why={empty ? NOTHING_YET : null}
+                style={[styles.cover, { left: half - COVER, top: mainRow.top + (compact ? 0 : 2) }]}
+              />
             )}
             {!compact && mainRow && !moving && !trimming && drawn(mainEnd, 40) && (
               <Pressable
@@ -897,8 +892,9 @@ function Ghost({
 }
 
 const TICK_LABEL = 60;
+const COVER_SIDE = 52;
 /** The Cover tile and the room between it and the first clip. */
-const COVER = 52 + 24;
+const COVER = COVER_SIDE + 24;
 
 const styles = StyleSheet.create({
   timeline: { flex: 1, backgroundColor: color.well, borderTopWidth: 1, borderTopColor: color.hairline },
@@ -944,17 +940,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  cover: {
-    position: 'absolute',
-    width: 52,
-    height: 52,
-    borderRadius: 8,
-    backgroundColor: color.raised,
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 2,
-  },
-  coverLabel: { color: color.muted, fontFamily: font.regular, fontSize: 10 },
+  cover: { position: 'absolute' },
   dimmed: { opacity: 0.4 },
   ghost: {
     position: 'absolute',
