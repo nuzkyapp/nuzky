@@ -84,14 +84,17 @@ async function pictured(path: string): Promise<Area> {
   return { x: x0 / cw, y: y0 / ch, width: (x1 - x0) / cw, height: (y1 - y0) / ch };
 }
 
+/** Where a picture of the shape `ratio` lies so `area` of it fills the box, a tall one around its upper third, where a
+ * face is. */
 function covering(area: Area, ratio: number, box: Box) {
   const width = Math.max(box.width / area.width, (box.height / area.height) * ratio);
   const height = width / ratio;
+  const top = box.height / 2 - (area.y + area.height / 3) * height;
   return {
     width,
     height,
     left: box.width / 2 - (area.x + area.width / 2) * width,
-    top: box.height / 2 - (area.y + area.height / 2) * height,
+    top: Math.min(-area.y * height, Math.max(box.height - (area.y + area.height) * height, top)),
   };
 }
 
@@ -130,7 +133,8 @@ function usePicture(project: HomeProject | undefined, box: Box) {
   const onError = () => {
     if (pictures.delete(key)) redraw((n) => n + 1);
   };
-  if (wanted && cover) return { uri: `file://${cover}`, style: { left: 0, top: 0, width: box.width, height: box.height }, onError };
+  if (wanted && cover)
+    return { uri: `file://${cover}`, style: covering(WHOLE, project.cover === 'cover_9x16' ? 9 / 16 : 16 / 9, box), onError };
   const picture = pictures.get(key);
   if (!wanted || !picture) return null;
   const uri = picture.uri ?? (project.poster ? `file://${project.poster}` : null);
