@@ -3,7 +3,7 @@ import { Loader2 } from "lucide-react";
 import { api } from "../../lib/api";
 import { NO_ROOM, clipToFollow, roomToFollow, startPicking } from "../../lib/follow";
 import { useReframe } from "../../lib/reframe";
-import { findClip, readoutTime, transformAtPlayhead, undoAction, useEditor } from "../../lib/store";
+import { findClip, transformAtPlayhead, undoAction, useEditor } from "../../lib/store";
 import type { Snapshot } from "../../lib/types";
 import { Button } from "../ui";
 
@@ -103,7 +103,7 @@ export function ReframeStatus() {
     const clip = clipId && s.snap ? findClip(s.snap.project, clipId)?.clip : undefined;
     const assetId = clip?.content.type === "media" ? clip.content.assetId : null;
     const asset = s.snap?.project.assets.find((a) => a.id === assetId);
-    return !!clip && !!asset && roomToFollow(asset, s.snap!.project.canvas, transformAtPlayhead(clip, readoutTime(s)));
+    return !!clip && !!asset && roomToFollow(asset, s.snap!.project.canvas, transformAtPlayhead(clip, s.timeUs));
   });
   const why = !clipId ? "Move the playhead over a video clip" : !room ? NO_ROOM : undefined;
   const action = done?.follow && (

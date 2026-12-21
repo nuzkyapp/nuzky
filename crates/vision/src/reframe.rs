@@ -106,7 +106,12 @@ pub fn reframe(
             }
             let (look, frame) = look_at(renderer, yunet, solo, *size, u, cancel)?;
             frames.push((u, frame.resized(THUMB.0, THUMB.1).rgba));
-            for t in (u + steps[i]..until).step_by(steps[i] as usize) {
+            // The last look reads on to the clip's last moment, so a cut in its last frame is found too.
+            let mut tail: Vec<i64> = (u + steps[i]..until).step_by(steps[i] as usize).collect();
+            if until - 1 > tail.last().copied().unwrap_or(u) {
+                tail.push(until - 1);
+            }
+            for t in tail {
                 frames.push((t, small(renderer, solo, *size, t, cancel)?));
             }
             Ok((look, frames))
@@ -268,7 +273,7 @@ fn look_at(
     let frame = Frame {
         width: w,
         height: h,
-        rgba: renderer.render(solo, u, w, h, Wait::Exact, false).context("Rendering a clip")?,
+        rgba: renderer.render_until(solo, u, w, h, Wait::Exact, false, cancel).context("Rendering a clip")?,
     };
     let (fw, fh) = (w as f32, h as f32);
     let faces = yunet
@@ -286,7 +291,7 @@ fn look_at(
 /// at one size and seeks again for another.
 fn small(renderer: &mut Renderer, solo: &Project, (w, h): (u32, u32), t: i64, cancel: &AtomicBool) -> Result<Vec<u8>> {
     check_cancel(cancel)?;
-    let rgba = renderer.render(solo, t, w, h, Wait::Exact, false).context("Rendering a clip")?;
+    let rgba = renderer.render_until(solo, t, w, h, Wait::Exact, false, cancel).context("Rendering a clip")?;
     Ok(Frame { width: w, height: h, rgba }.resized(THUMB.0, THUMB.1).rgba)
 }
 
@@ -370,7 +375,8 @@ fn bars(frame: &Frame) -> Option<Crop> {
 }
 
 /// The clip's crop, widened on each side to leave out the narrowest bar the shot's looks found there, so no part of
-/// the picture any look shows is lost. None when neither crops anything.
+/// the picture any look shows is lost; the clip's own crop when widening it would leave hardly any picture. None when
+/// neither crops anything.
 fn without_bars(crop: Option<Crop>, bars: impl Iterator<Item = Crop>) -> Option<Crop> {
     let narrowest = bars.reduce(|a, b| Crop {
         left: a.left.min(b.left),
@@ -385,6 +391,9 @@ fn without_bars(crop: Option<Crop>, bars: impl Iterator<Item = Crop>) -> Option<
         right: own.right.max(bars.right),
         bottom: own.bottom.max(bars.bottom),
     };
+    if widened.left + widened.right > 0.9 || widened.top + widened.bottom > 0.9 {
+        return crop;
+    }
     (crop.is_some() || widened != Crop::default()).then_some(widened)
 }
 
@@ -768,6 +777,9 @@ mod tests {
         assert_eq!(crop, Crop { left: 0.1, top: film.top, right: 0.0, bottom: film.bottom });
         assert_eq!(without_bars(None, std::iter::empty()), None);
         assert_eq!(without_bars(None, [Crop::default()].into_iter()), None);
+        // A crop that keeps the right third, and a bar beside it, would leave no picture: the crop stays.
+        let right = Crop { left: 0.7, ..Crop::default() };
+        assert_eq!(without_bars(Some(right), [Crop { right: 0.34, ..Crop::default() }].into_iter()), Some(right));
     }
 
     /// A wide clip of `file` in tmp-test on a 16:9 project, reframed to 9:16, and the face models.
