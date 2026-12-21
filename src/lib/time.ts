@@ -42,9 +42,10 @@ export function formatLength(us: number): string {
   return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${s}` : `${m}:${s}`;
 }
 
-/** A length in seconds under a minute (4.8 s), and as a video's length beyond it (1:01). */
+/** A length in seconds under a minute (4.8 s), and as a video's length beyond it (1:01); never 0.0 s for what lasts. */
 export function formatDuration(us: number): string {
   const s = us / US;
+  if (s > 0 && s < 0.05) return "<0.1 s";
   return s < 60 ? `${s.toFixed(1)} s` : formatLength(us);
 }
 
