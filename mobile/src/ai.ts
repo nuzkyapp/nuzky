@@ -23,10 +23,10 @@ import type { ModelKind, ModelQuestion } from '../../src/lib/types';
 import { listen } from '../modules/nuzky-engine';
 import {
   acceptLate,
+  cacheDir,
   call,
   latestJob,
   loadProjects,
-  localPath,
   message,
   openProject,
   result,
@@ -351,7 +351,18 @@ export function answerConsent(provider: AiProvider, agreed: boolean) {
 /** The conversation belongs to one project: another project starts with none, until its last chat opens. */
 export function followProject(epoch: string | null) {
   if (!epoch || useAi.getState().epoch === epoch) return;
-  set({ ...NO_CHAT, epoch, chats: null, turn: null, stopping: null, demo: false, dropSelection: false, dropPlayhead: false, frame: false });
+  set({
+    ...NO_CHAT,
+    epoch,
+    chats: null,
+    turn: null,
+    stopping: null,
+    startedAt: null,
+    demo: false,
+    dropSelection: false,
+    dropPlayhead: false,
+    frame: false,
+  });
 }
 
 useEngine.subscribe((s, before) => {
@@ -846,10 +857,8 @@ export async function undoRun(runId: string) {
   set((s) => ({ items: s.items.map((it) => (it.kind === 'run' && it.runId === runId ? { ...it, undone: true } : it)) }));
 }
 
-const exportsFolder = () => new Directory(Paths.cache, 'nuzky', 'exports');
-
 /** Where the AI's exports wait for the user, a week at most (`forget_exports` in crates/mobile/src/assistant.rs). */
-export const exportedPath = (name: string) => `${localPath(exportsFolder().uri).replace(/\/$/, '')}/${name}`;
+export const exportedPath = (name: string) => `${cacheDir()}/exports/${name}`;
 
 /** Shows a file the AI exported in the thread. */
 function onExport({ epoch, kind: what, ...file }: Omit<AiFile, 'what'> & { epoch: string; kind: AiFile['what'] }) {
@@ -864,7 +873,7 @@ export async function exportRecap(runId: string): Promise<AiFile | null> {
   if (useAi.getState().recap || !snapshot) return null;
   set({ recap: { runId, job: null } });
   try {
-    exportsFolder().create({ intermediates: true, idempotent: true });
+    new Directory(Paths.cache, 'nuzky', 'exports').create({ intermediates: true, idempotent: true });
     const name = `${fileName(snapshot.project.name).replace(/[#?%]/g, ' ')} ${Date.now()} recap.mp4`;
     const id = await startJob('exportRecap', { path: exportedPath(name), runId });
     set({ recap: { runId, job: id } });

@@ -34,6 +34,7 @@ import {
   newChat,
   providerOf,
   providerReady,
+  signIn,
   tryAgain,
   undoRun,
   useAi,
@@ -56,6 +57,8 @@ const CHATGPT_USAGE = 'https://chatgpt.com/settings/usage';
 const CLAUDE_CONSOLE = 'https://platform.claude.com';
 
 const tell = (e: unknown) => useEngine.setState({ error: message(e) });
+
+const signInAgain = () => signIn().then((why) => why && useEngine.setState({ error: why }), tell);
 
 /** A small button in a card, as wide as its label; `reason`: why it cannot act, which pressing it says. */
 export function CardButton({
@@ -410,7 +413,7 @@ export function ErrorCard({ item, about, last }: { item: Extract<ChatItem, { kin
             provider === 'claude' ? 'Claude needs a working API key' : "ChatGPT isn't signed in",
             kept,
             <>
-              {main(provider === 'claude' ? 'API key' : 'Sign in', () => router.push(provider === 'claude' ? '/claude-key' : '/ai-picker'))}
+              {provider === 'claude' ? main('API key', () => router.push('/claude-key')) : main('Sign in', signInAgain)}
               {retry}
               {instead}
             </>,

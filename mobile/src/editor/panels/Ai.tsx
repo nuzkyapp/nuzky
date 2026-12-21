@@ -11,8 +11,20 @@ import {
   WifiOff,
   type LucideIcon,
 } from 'lucide-react-native';
-import { Fragment, useCallback, useEffect, useRef, useState, type ComponentRef, type ReactNode } from 'react';
-import { Animated, Image, PanResponder, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { Fragment, memo, useCallback, useEffect, useRef, useState, type ComponentRef, type ReactNode } from 'react';
+import {
+  Animated,
+  Image,
+  PanResponder,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+  useWindowDimensions,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
+} from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { create } from 'zustand';
 
@@ -344,12 +356,18 @@ function Thread({
   const still = useReducedMotion();
   const scroll = useRef<ComponentRef<typeof ScrollView>>(null);
   const atEnd = useRef(true);
-  const size = useRef({ view: 0, content: 0 });
+  /** The finger scrolls, or its swipe still does: only that leaves the end, not the thread's own scrolling to it. */
+  const byHand = useRef(false);
   const [up, setUp] = useState(false);
   const toEnd = (animated: boolean) => scroll.current?.scrollToEnd({ animated: animated && !still });
   const pin = (on: boolean) => {
     atEnd.current = on;
+    if (on) byHand.current = false;
     setUp(!on);
+  };
+  const scrolled = ({ nativeEvent: { contentOffset, contentSize, layoutMeasurement } }: NativeSyntheticEvent<NativeScrollEvent>) => {
+    const on = contentSize.height - contentOffset.y - layoutMeasurement.height < AT_END_PT;
+    if (on !== atEnd.current && (on || byHand.current)) pin(on);
   };
   useEffect(() => pin(true), [chat]);
 
@@ -375,17 +393,10 @@ function Thread({
         contentContainerStyle={[styles.thread, narrow && styles.narrow]}
         keyboardShouldPersistTaps="handled"
         scrollEventThrottle={32}
-        onScroll={({ nativeEvent: { contentOffset, contentSize, layoutMeasurement } }) => {
-          // A size that changed scrolls by itself below, and is no wish to read further up.
-          if (contentSize.height !== size.current.content) return;
-          const on = contentSize.height - contentOffset.y - layoutMeasurement.height < AT_END_PT;
-          if (on !== atEnd.current) pin(on);
-        }}
+        onScrollBeginDrag={() => (byHand.current = true)}
+        onScroll={scrolled}
         onLayout={() => atEnd.current && toEnd(false)}
-        onContentSizeChange={(_, height) => {
-          size.current.content = height;
-          if (atEnd.current) toEnd(true);
-        }}>
+        onContentSizeChange={() => atEnd.current && toEnd(true)}>
         {children}
         {items.map((item, i) => {
           const date = dates.get(i);
@@ -424,19 +435,10 @@ function Thread({
   );
 }
 
-function Item({
-  item,
-  about,
-  past,
-  last,
-  collapsed,
-}: {
-  item: ChatItem;
-  about: AiAbout;
-  past: boolean;
-  last: boolean;
-  collapsed: boolean;
-}) {
+type ItemProps = { item: ChatItem; about: AiAbout; past: boolean; last: boolean; collapsed: boolean };
+
+/** Only the item the AI writes now is drawn again with each word. */
+const Item = memo(function Item({ item, about, past, last, collapsed }: ItemProps) {
   switch (item.kind) {
     case 'user':
       return (
@@ -467,7 +469,7 @@ function Item({
     case 'error':
       return <ErrorCard item={item} about={about} last={last} />;
   }
-}
+});
 
 /** What went with a message, as small pictures. */
 function Attached({ attachments }: { attachments: Attachment[] }) {

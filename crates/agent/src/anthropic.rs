@@ -91,7 +91,7 @@ fn run(req: &ClaudeRequest, stop: &Arc<AtomicBool>, inbox: &Waiting, emit: &mut 
     {
         end = failure(
             ErrorCode::AgentFailed,
-            &format!("Nuzky couldn't finish Claude's edits. Use Stop and edit in the top bar.\n{error:#}"),
+            &format!("Nuzky couldn't finish Claude's edits. Press Stop to edit yourself.\n{error:#}"),
         );
     }
     let kept = if answered {

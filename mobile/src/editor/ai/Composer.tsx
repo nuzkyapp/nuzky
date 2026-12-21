@@ -220,7 +220,8 @@ export function Composer({ about, narrow }: { about: AiAbout; narrow: boolean })
 /** What the AI does while it answers, or what it left running after that, with how far it is and Stop. */
 export function Doing() {
   const turn = useAi((s) => s.turn);
-  const stopping = useAi((s) => !!s.stopping);
+  const started = useAi((s) => s.startedAt);
+  const stopping = useAi((s) => !!s.stopping && s.stopping === s.turn);
   const failed = useAi((s) => s.failedJob);
   const asking = useAsking();
   const editing = useEngine((s) => !!s.snapshot?.openRunLabel);
@@ -250,7 +251,7 @@ export function Doing() {
           : 'Working';
   return (
     <Bar label={label} progress={progress} lock={editing} still={asking}>
-      {turn && !asking && !stopping && <Elapsed />}
+      {turn && started && !asking && !stopping && <Elapsed start={started} />}
     </Bar>
   );
 }
@@ -288,8 +289,7 @@ function Bar({
 }
 
 /** How long the AI has worked on the message. */
-function Elapsed() {
-  const start = useAi((s) => s.startedAt) ?? Date.now();
+function Elapsed({ start }: { start: number }) {
   const [, tick] = useState(0);
   useEffect(() => {
     const timer = setInterval(() => tick((n) => n + 1), 1000);

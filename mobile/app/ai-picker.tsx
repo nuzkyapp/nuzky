@@ -91,7 +91,7 @@ export default function AiPicker() {
     showActionSheet({ options, cancelButtonIndex: options.length - 1, destructiveButtonIndex: options.indexOf('Sign out'), title }, pick);
   };
 
-  const chooseModel = () => {
+  const openModels = () => {
     if (!choices.length) return;
     const labels = choices.map((m) => m.displayName);
     const pick = (i: number) => i < choices.length && chooseModel(choices[i].slug);
@@ -149,7 +149,7 @@ export default function AiPicker() {
           accessibilityRole="button"
           accessibilityLabel="Model"
           disabled={!choices.length}
-          onPress={chooseModel}
+          onPress={openModels}
           style={[styles.modelRow, !choices.length && styles.dim]}>
           <Text style={styles.modelLabel}>Model</Text>
           <View style={styles.modelValue}>
