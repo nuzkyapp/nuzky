@@ -46,7 +46,7 @@ type EngineState = {
   jobs: Record<string, Job>;
   /** Counts what changes the transcript without an edit: words recognised and sound prepared. */
   heard: number;
-  /** Every project, the one changed last first; `null` until the first list came. */
+  /** Every project, the one opened or changed last first; `null` until the first list came. */
   projects: HomeProject[] | null;
   collections: Collection[];
   /** Why the projects could not be listed, until a list comes. */

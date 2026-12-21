@@ -208,7 +208,7 @@ export default function Home() {
   };
 
   const more = () => {
-    const sorts = sort === 'name' ? 'Sort by date' : 'Sort by name';
+    const sorts = sort === 'name' ? 'Sort by last opened' : 'Sort by name';
     const options = [...(projects?.length ? [sorts, 'Select projects'] : []), 'New collection…', 'Trash', 'Cancel'];
     showActionSheet({ options, cancelButtonIndex: options.length - 1, userInterfaceStyle: 'dark' }, (i) => {
       if (options[i] === sorts) setSettings({ projectSort: sort === 'name' ? 'recent' : 'name' });

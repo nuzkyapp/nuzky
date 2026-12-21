@@ -51,7 +51,7 @@ export function matches(p: HomeProject, query: string, collections: Collection[]
 const DAY = 86_400_000;
 const startOfDay = (ms: number) => new Date(ms).setHours(0, 0, 0, 0);
 
-/** The group a project falls in when sorted by when it was last changed, as on the desktop. */
+/** The group a project falls in when sorted by when it was last opened or changed, as on the desktop. */
 export function periodOf(ms: number, now = Date.now()): string {
   const days = Math.round((startOfDay(now) - startOfDay(ms)) / DAY);
   if (days <= 0) return 'Today';
