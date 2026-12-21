@@ -46,7 +46,7 @@ const EDGE = 12;
 /**
  * The cover as it exports, with its parts under the fingers: a tap selects the topmost one, or lets the selected one go;
  * one finger moves the selected part or the text or image it starts on, and two scale and turn the selected part, else the
- * picture itself. One gesture is one undo step.
+ * picture itself. What moves is selected with it, and one gesture is one undo step.
  */
 export function CoverStage({
   cover,
@@ -127,6 +127,7 @@ export function CoverStage({
     if (!g) return;
     if (touches.length !== g.touches.length) return void Object.assign(g, { base: g.now, from: g.live, touches });
     if (!g.moved && !touches.some((t, i) => dist(t, g.touches[i]) > MOVED_PT)) return;
+    if (!g.moved && now.current.selected !== g.part) choose(g.part);
     g.moved = true;
     const { k, w, h } = now.current;
     const { live, guides, snapped, now: place } = draggedLayer(g.base, g.from, travelled(g.touches, touches, k), [w, h], k);
@@ -136,17 +137,14 @@ export function CoverStage({
     showCover(placedPart(g.part, patchOf(g)));
   };
 
-  /** What a finger that starts to move takes: the selected part it holds, else the text or image under it, selected with it.
-   * The picture fills the cover, so it moves only once it is selected, or with two fingers. */
+  /** What a finger that starts to move takes: the selected part it holds, else the text or image under it. The picture
+   * fills the cover, so it moves only once it is selected, or with two fingers. */
   const grab = (p: NonNullable<typeof press.current>, touches: Pt[]): Gesture | null => {
     const { selected } = now.current;
     const start = touches.length === 1 ? [p.at] : touches;
     if (touches.length >= 2) return held.current(selected ?? 'frame', start);
     if (p.holds && selected !== null) return held.current(selected, start);
-    if (!p.hit || p.hit.part === 'frame') return null;
-    const g = held.current(p.hit.part, start);
-    if (g) choose(p.hit.part);
-    return g;
+    return p.hit && p.hit.part !== 'frame' ? held.current(p.hit.part, start) : null;
   };
 
   const end = (e: GestureResponderEvent | null) => {

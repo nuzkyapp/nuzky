@@ -66,57 +66,59 @@ function Editor({ project, onBack }: { project: Project; onBack: () => void }) {
   const done = useExport((s) => s.done);
   return (
     <View style={styles.screen}>
-      <View style={[styles.top, { paddingTop: insets.top }]}>
-        <GlassButton Icon={ChevronLeft} label="Back to the editor" onPress={onBack} />
-        <PanelTabs
-          tabs={COVER_FORMATS.map((f) => ({ id: f.id, label: f.id === 'cover_9x16' ? f.short : 'YouTube' }))}
-          value={format}
-          onChange={showFormat}
-          label="Cover format"
-          style={styles.formats}
-        />
-        <History lock={lock} />
-        <GlassButton
-          Icon={ArrowUpFromLine}
-          iconSize={20}
-          label={format === 'cover_9x16' ? 'Export the cover' : 'Export the YouTube thumbnail'}
-          reason={lock}
-          onPress={() => keepTyped().then(askExport)}
-        />
-      </View>
-      <View style={styles.middle}>
-        <CoverStage cover={cover} drawn={drawn} current={key} error={error} />
-        <View pointerEvents="box-none" style={styles.status}>
-          <Status cutting={cutting} />
+      <View style={styles.screen} accessibilityElementsHidden={!!done} importantForAccessibility={done ? 'no-hide-descendants' : 'auto'}>
+        <View style={[styles.top, { paddingTop: insets.top }]}>
+          <GlassButton Icon={ChevronLeft} label="Back to the editor" onPress={onBack} />
+          <PanelTabs
+            tabs={COVER_FORMATS.map((f) => ({ id: f.id, label: f.id === 'cover_9x16' ? f.short : 'YouTube' }))}
+            value={format}
+            onChange={showFormat}
+            label="Cover format"
+            style={styles.formats}
+          />
+          <History lock={lock} />
+          <GlassButton
+            Icon={ArrowUpFromLine}
+            iconSize={20}
+            label={format === 'cover_9x16' ? 'Export the cover' : 'Export the YouTube thumbnail'}
+            reason={lock}
+            onPress={() => keepTyped().then(askExport)}
+          />
         </View>
-      </View>
-      {run && <RunPill label={run} />}
-      <View style={styles.panel}>
-        <Dimmed why={lock}>
-          {tool === 'frame' && <FrameTool project={project} cover={cover} made={made} thumbs={thumbs} />}
-          {tool === 'text' && <TextTool project={project} cover={cover} hidden={drawn?.format === format ? drawn.hidden : []} />}
-          {tool === 'image' && <ImageTool project={project} cover={cover} />}
-          {tool === 'behind' && <BehindTool cover={cover} />}
-        </Dimmed>
-      </View>
-      <View accessibilityRole="tablist" style={[styles.toolbar, { paddingBottom: Math.max(insets.bottom, 8) }]}>
-        {TOOLS.map(({ id, label, Icon }) => {
-          const on = id === tool;
-          const adds = id === 'text' && cover.texts.length === 0 && !lock;
-          return (
-            <Pressable
-              key={id}
-              accessibilityRole="tab"
-              accessibilityState={{ selected: on }}
-              onPress={() => (adds ? addText() : openTool(id, cover))}
-              style={styles.tool}>
-              <Icon size={22} color={on ? color.accent : color.fg} />
-              <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={[styles.toolLabel, on && styles.toolLabelOn]}>
-                {label}
-              </Text>
-            </Pressable>
-          );
-        })}
+        <View style={styles.middle}>
+          <CoverStage cover={cover} drawn={drawn} current={key} error={error} />
+          <View pointerEvents="box-none" style={styles.status}>
+            <Status cutting={cutting} />
+          </View>
+        </View>
+        {run && <RunPill label={run} />}
+        <View style={styles.panel}>
+          <Dimmed why={lock}>
+            {tool === 'frame' && <FrameTool project={project} cover={cover} made={made} thumbs={thumbs} />}
+            {tool === 'text' && <TextTool project={project} cover={cover} hidden={drawn?.format === format ? drawn.hidden : []} />}
+            {tool === 'image' && <ImageTool project={project} cover={cover} />}
+            {tool === 'behind' && <BehindTool cover={cover} />}
+          </Dimmed>
+        </View>
+        <View accessibilityRole="tablist" style={[styles.toolbar, { paddingBottom: Math.max(insets.bottom, 8) }]}>
+          {TOOLS.map(({ id, label, Icon }) => {
+            const on = id === tool;
+            const adds = id === 'text' && cover.texts.length === 0 && !lock;
+            return (
+              <Pressable
+                key={id}
+                accessibilityRole="tab"
+                accessibilityState={{ selected: on }}
+                onPress={() => (adds ? addText() : openTool(id, cover))}
+                style={styles.tool}>
+                <Icon size={22} color={on ? color.accent : color.fg} />
+                <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={[styles.toolLabel, on && styles.toolLabelOn]}>
+                  {label}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
       </View>
       {done && (
         <ExportDone

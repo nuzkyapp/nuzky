@@ -77,7 +77,8 @@ export function useCutOut(drawn: Drawn | null, onCut: () => void) {
   const lacks = useModels((s) => s.vision?.mask.missing);
   const [failed, setFailed] = useState<{ source: string; why: string } | null>(null);
   const [tried, setTried] = useState<string[]>([]);
-  const working = useRef(false);
+  const [working, setWorking] = useState(false);
+  const busy = useRef(false);
   const missing = !!drawn?.maskMissing;
   const source = drawn?.source;
 
@@ -86,11 +87,12 @@ export function useCutOut(drawn: Drawn | null, onCut: () => void) {
   }, []);
 
   const cutOut = async () => {
-    if (!drawn || working.current) return;
+    if (!drawn || busy.current) return;
     const { timeUs, image }: Thumbnail = JSON.parse(drawn.of);
     const { source } = drawn;
     const epoch = sessionEpoch();
-    working.current = true;
+    busy.current = true;
+    setWorking(true);
     setTried((all) => [...all, source]);
     setFailed(null);
     try {
@@ -101,12 +103,13 @@ export function useCutOut(drawn: Drawn | null, onCut: () => void) {
     } catch (e) {
       setFailed({ source, why: message(e) });
     } finally {
-      working.current = false;
+      busy.current = false;
+      setWorking(false);
     }
   };
   const latest = useRef(cutOut);
   latest.current = cutOut;
-  const soon = missing && !lock && (lacks === 0 || (!!lacks && person)) && !tried.includes(source ?? '');
+  const soon = missing && !working && !lock && (lacks === 0 || (!!lacks && person)) && !tried.includes(source ?? '');
   useEffect(() => {
     if (!soon) return;
     const timer = setTimeout(() => latest.current(), SETTLED_MS);
