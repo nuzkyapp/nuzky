@@ -306,7 +306,9 @@ const rank = (tool: ItemTool) => {
   return at < 0 ? ORDER.indexOf('deleteLeft') - 0.5 : at;
 };
 
-function filling(widths: (number | undefined)[], room: number) {
+/** How many tools fit whole in a row `room` wide, and what each of them gets more to fill it; 0 while all fit or their
+ * widths are not known. */
+export function filling(widths: (number | undefined)[], room: number) {
   if (!room || widths.some((w) => w === undefined)) return { count: 0, extra: 0 };
   let count = 0;
   let sum = 0;
