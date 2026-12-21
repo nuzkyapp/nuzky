@@ -3,7 +3,7 @@ import { Gauge, RotateCcw, Trash2, ZoomIn } from "lucide-react";
 import { keyAsText, keyLine, markKeyWords, onKey, type CaptionWordRef } from "../../lib/keywords";
 import { followPointer } from "../../lib/drag";
 import { restoreCuts, useWordPick } from "../../lib/speech";
-import { MAX_WORD_CHARS, cutCount, cutLabel, distinctCuts, layout, sentenceAt, speedText, takeIssues, takeRows, tokenAt, tokenCounts, type Block, type Run, type TakeRows, type Token } from "../../lib/transcript";
+import { MAX_WORD_CHARS, cutCount, cutLabel, distinctCuts, layout, sameShape, sentenceAt, speedText, takeIssues, takeRows, tokenAt, tokenCounts, type Block, type Run, type TakeRows, type Token } from "../../lib/transcript";
 import { aiLocked, useEditor } from "../../lib/store";
 import { formatDuration, formatTime } from "../../lib/time";
 import type { TakeGroup } from "../../lib/types";
@@ -321,9 +321,6 @@ function TakeChoice({
     </div>
   );
 }
-
-/** Same tokens at the same places: only the text of a word changed, so indices still hold. */
-const sameShape = (a: Token[], b: Token[]) => a.length === b.length && a.every((t, n) => t.kind === b[n].kind && t.startUs === b[n].startUs);
 
 /**
  * The transcript as text. Click a word to jump there, drag or Shift-click to select a range,

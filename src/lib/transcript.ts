@@ -219,6 +219,9 @@ export function tokenize(view: TranscriptView, cuts = false): Token[] {
   return [...words, ...pauses, ...hesitations, ...sped, ...struck].sort((a, b) => a.startUs - b.startUs || Number(b.kind === "cut") - Number(a.kind === "cut"));
 }
 
+/** Same tokens at the same places: only the text of a word changed, so indices still hold. */
+export const sameShape = (a: Token[], b: Token[]) => a.length === b.length && a.every((t, n) => t.kind === b[n].kind && t.startUs === b[n].startUs);
+
 /** The cut tokens once each: the pieces of one cut are one cut to count and bring back. */
 export const distinctCuts = <T extends { cut: TranscriptCutView }>(tokens: T[]): T[] => tokens.filter((t, n) => tokens.findIndex((o) => o.cut.id === t.cut.id) === n);
 
@@ -266,8 +269,8 @@ export function paragraphs(tokens: Token[]): [number, number][] {
   return out;
 }
 
-/** Index of the token playing at `t`, or -1. A word stays current through a short gap after it. */
-export function tokenAt(tokens: Token[], t: number): number {
+/** Index of the last token that started by `t`, or -1. */
+export function startedAt(tokens: Token[], t: number): number {
   let lo = 0;
   let hi = tokens.length - 1;
   let found = -1;
@@ -278,6 +281,12 @@ export function tokenAt(tokens: Token[], t: number): number {
       lo = mid + 1;
     } else hi = mid - 1;
   }
+  return found;
+}
+
+/** Index of the token playing at `t`, or -1. A word stays current through a short gap after it. */
+export function tokenAt(tokens: Token[], t: number): number {
+  let found = startedAt(tokens, t);
   // A cut takes no time, so what plays is around it.
   while (found >= 0 && tokens[found].kind === "cut") found--;
   if (found < 0) return -1;
