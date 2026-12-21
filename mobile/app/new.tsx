@@ -45,6 +45,7 @@ type Pick = {
   path: string | null;
   picture: string | null;
   durationUs: number;
+  sound?: boolean;
 };
 
 type Access = 'asking' | 'all' | 'limited' | 'denied';
@@ -70,7 +71,15 @@ async function picked(asset: Asset): Promise<Pick> {
             () => null,
           );
   const durationUs = asset.kind === 'image' ? PHOTO_US : asset.durationUs;
-  return { key: asset.path, source: { uri: asset.path }, path: asset.path, picture, durationUs };
+  return { key: asset.path, source: { uri: asset.path }, path: asset.path, picture, durationUs, sound: asset.kind === 'audio' };
+}
+
+/** How long the project gets: its videos and photos one after another, with the sounds under them from the start. */
+function lengthOf(picks: Pick[]) {
+  const shown = picks.filter((pick) => !pick.sound);
+  return shown.length > 0
+    ? shown.reduce((sum, pick) => sum + pick.durationUs, 0)
+    : picks.reduce((longest, pick) => Math.max(longest, pick.durationUs), 0);
 }
 
 /** The import that runs, those whose files wait in Nuzky's folder for the project, and whether the screen was closed. */
@@ -221,8 +230,6 @@ export default function NewProject() {
     }
   };
 
-  const total = chosen.reduce((sum, pick) => sum + pick.durationUs, 0);
-
   return (
     <View style={[styles.screen, { paddingTop: insets.top }]}>
       <NavBar
@@ -329,7 +336,7 @@ export default function NewProject() {
               ))}
             </ScrollView>
             <View style={styles.total}>
-              <Text style={styles.totalLength}>{time(total)}</Text>
+              <Text style={styles.totalLength}>{time(lengthOf(chosen))}</Text>
               <Text style={styles.totalCount}>{chosen.length === 1 ? '1 clip' : `${chosen.length} clips`}</Text>
             </View>
           </View>
