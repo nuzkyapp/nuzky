@@ -138,7 +138,8 @@ export async function closeProject() {
     snapshot: null,
     transport: { tUs: 0, playing: false },
     saveFailed: false,
-    error: s.error === NOT_SAVED ? null : s.error,
+    previewError: null,
+    error: s.error === NOT_SAVED || s.error === s.previewError ? null : s.error,
   }));
 }
 
