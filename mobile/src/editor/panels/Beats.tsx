@@ -1,6 +1,6 @@
 import { Check, Scissors, TriangleAlert } from 'lucide-react-native';
 import { useEffect, useState, type ReactNode } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { RHYTHMS, consequences, describe, madeText, plural, songName, tempo } from '../../../../src/lib/beatText';
 import type { BeatPlans, RhythmPlan } from '../../../../src/lib/types';
@@ -143,7 +143,7 @@ export function BeatsPanel({ project, item }: { project: Project; item: Item }) 
             );
           })}
         </View>
-        <ScrollView style={styles.said} contentContainerStyle={styles.saidInside} showsVerticalScrollIndicator>
+        <View style={styles.said}>
           {current ? (
             <>
               <Text style={styles.line}>
@@ -159,7 +159,7 @@ export function BeatsPanel({ project, item }: { project: Project; item: Item }) 
           ) : (
             plan && <Consequences plan={plan} plans={plans} song={song} keepSound={keepSound} />
           )}
-        </ScrollView>
+        </View>
         <SwitchRow
           label="Keep the videos' own sound"
           value={keepSound}
@@ -211,7 +211,6 @@ const styles = StyleSheet.create({
   rhythmLabel: { color: color.fg, fontFamily: font.medium, fontSize: 13 },
   rhythmLabelOn: { fontFamily: font.semibold },
   count: { color: color.muted, fontFamily: font.mono, fontSize: 11 },
-  said: { maxHeight: 104, flexGrow: 0 },
-  saidInside: { gap: 6 },
+  said: { gap: 6 },
   off: { opacity: 0.4 },
 });
