@@ -512,6 +512,23 @@ mod tests {
     }
 
     #[test]
+    fn a_microphone_that_stops_giving_sound_is_lost_once_and_only_after_it_gave_some() {
+        let (mut sink, source) = rtrb::RingBuffer::<f32>::new(4_800);
+        let (stop, told) = (Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(0)));
+        let (ends, count) = (stop.clone(), told.clone());
+        let lost = move || *count.lock().unwrap() += 1;
+        let silence = Some(Duration::from_millis(60));
+        let metering = std::thread::spawn(move || meter(source, 48_000, Arc::default(), ends, |_| {}, lost, silence));
+        std::thread::sleep(Duration::from_millis(150));
+        assert_eq!(*told.lock().unwrap(), 0, "a Bluetooth microphone still starting is not lost");
+        sink.push(0.1).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        stop.store(true, Ordering::Release);
+        metering.join().unwrap();
+        assert_eq!(*told.lock().unwrap(), 1);
+    }
+
+    #[test]
     fn a_finished_take_is_a_wav_that_ffmpeg_reads_at_its_length() {
         let dir = std::env::temp_dir().join(format!("nuzky-voiceover-{}", new_id()));
         std::fs::create_dir_all(&dir).unwrap();
