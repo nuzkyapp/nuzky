@@ -3,7 +3,7 @@ import { create } from 'zustand';
 
 import { SPEECH_LANGUAGES } from '../../src/lib/transcript';
 import { showActionSheet } from './ActionSheet';
-import { call, message, runJob, startJob, useEngine } from './engine';
+import { call, message, runJob, startJob, useEngine, waitJob } from './engine';
 import { setSettings, useSettings } from './settings';
 import type { SpeechModels, VisionModels, VisionSet } from './types';
 import { megabytes } from './ui';
@@ -144,12 +144,18 @@ export async function downloadVision(cellular: boolean) {
   }
 }
 
-/** Gets the model that finds the person in a clip, asking first over mobile data; resolves whether it is on the phone. */
-export async function getPersonModel(cellular: boolean) {
-  if (!(await allowVision('background', cellular))) return false;
-  if (useModels.getState().vision?.background.missing === 0) return true;
-  const job = await runJob('downloadVisionModels', { set: 'background' });
+const gettingVision = () => Object.values(useEngine.getState().jobs).find((job) => job.kind === 'vision-models' && !job.done);
+
+/** Gets the models of `set`, after a download that already runs and asking first over mobile data; resolves whether they
+ * are on the phone. */
+export async function getVision(set: VisionSet, cellular: boolean) {
+  const running = gettingVision();
+  if (running) await waitJob(running.id);
+  if (!(await allowVision(set, cellular))) return false;
+  if (useModels.getState().vision?.[set].missing === 0) return true;
+  const job = await runJob('downloadVisionModels', { set });
   if (job.error && !job.cancelled) throw new Error(job.error);
+  await refreshVision();
   return !job.error;
 }
 

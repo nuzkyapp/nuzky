@@ -2,12 +2,12 @@ import { create } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import { api, errorText, plainError } from "./api";
 import { closeSource, sourceOpen, toggleSourcePlay } from "./source";
-import { DEFAULT_TRANSITION_US, TRANSITIONS, canvasUnit } from "./presets";
-import { LIMITS } from "./limits";
-import { US } from "./time";
+import { transformAtPlayhead } from "./keyframes";
+import { DEFAULT_TRANSITION_US, canvasUnit } from "./presets";
+import { cutsToMatch, mainCuts, onAllCuts, type Cut } from "./transitions";
 import { soundStart } from "./soundPlace";
 import { clipAssets } from "./usage";
-import type { Animation, Asset, Background, Clip, CopiedClip, Delivery, EditCmd, Filmstrip, JobEvent, Project, ProjectVersion, ShapeKind, Snapshot, ModelQuestion, Track, Transform, Transition, TransitionKind, ZoomsApplied } from "./types";
+import type { Animation, Asset, Background, Clip, CopiedClip, Delivery, EditCmd, Filmstrip, JobEvent, Project, ProjectVersion, ShapeKind, Snapshot, ModelQuestion, Track, Transform, TransitionKind, ZoomsApplied } from "./types";
 import { keysOf } from "./keys";
 import { allClips, attributeTargets, copiesOf, duplicateEdits, findClip, isFreeze, lookNames, mainClips, MIN_ZOOM, onVideoTrack, perProject, projectDuration, rotateEdits, sideEdits, splitBlocker, splitEdits, splitTargets, transformEdit, type TransformPatch } from "./project";
 import { usePreview } from "./preview";
@@ -16,7 +16,8 @@ import { keyWordEdits, type CaptionWordRef } from "./keywords";
 
 export * from "./project";
 export * from "./textStyle";
-export { transformAtPlayhead } from "./keyframes";
+export * from "./transitions";
+export { transformAtPlayhead };
 
 export interface Toast {
   id: number;
@@ -693,14 +694,6 @@ export function soundStartUs(): number {
   return snap ? soundStart(snap.project, timeUs) : timeUs;
 }
 
-/** Cuts between main-track clips; each belongs to the clip after it. */
-export const mainCuts: (project: Project) => { clipId: string; atUs: number; transition: Transition | null }[] = perProject((project) =>
-  mainClips(project)
-    .slice(1)
-    .map((c) => ({ clipId: c.id, atUs: c.startUs, transition: c.transitionIn })),
-);
-
-export type Cut = ReturnType<typeof mainCuts>[number];
 
 /**
  * Cut that transition presets apply to: the selected cut, else the cut before the selected
@@ -714,8 +707,6 @@ export function transitionTarget(project: Project, selection: string[], cut: str
   if (own) return own;
   return cuts.reduce((best, c) => (Math.abs(c.atUs - timeUs) < Math.abs(best.atUs - timeUs) ? c : best));
 }
-
-export const transitionName = (kind: TransitionKind) => TRANSITIONS.find((t) => t.kind === kind)?.label ?? kind;
 
 /** Selects the cut before `clipId` and opens the Transitions tab on it. */
 export function openCut(clipId: string) {
@@ -748,30 +739,6 @@ export function kindsInUse(project: Project): TransitionKind[] {
   return [...new Set(mainCuts(project).flatMap((c) => (c.transition ? [c.transition.kind] : [])))];
 }
 
-/** The cuts that "Apply to all cuts" would change: every cut without this kind at this length, capped as the engine caps it. */
-function cutsToMatch(project: Project, clipId: string) {
-  const clips = mainClips(project);
-  const cuts = mainCuts(project);
-  const t = cuts.find((c) => c.clipId === clipId)?.transition;
-  if (!t) return { transition: null, cuts: [] };
-  const frame = Math.ceil(US / project.canvas.fps);
-  const differ = cuts.filter((c, i) => {
-    // As SetTransition caps it, then the engine's timing pass again to the shorter clip, even below a frame.
-    const shortest = Math.min(clips[i].durationUs, clips[i + 1].durationUs);
-    const capped = Math.min(Math.max(frame, Math.min(t.durationUs, LIMITS.maxTransitionUs, shortest)), shortest);
-    return c.transition?.kind !== t.kind || c.transition.durationUs !== capped;
-  });
-  return { transition: t, cuts: differ };
-}
-
-/** Why "Apply to all cuts" cannot change anything for the cut before `clipId`, or null. */
-export function applyToAllBlocker(project: Project, clipId: string): string | null {
-  if (mainCuts(project).length < 2) return "There is only one cut on the main track";
-  const { transition, cuts } = cutsToMatch(project, clipId);
-  if (!transition) return "Pick a transition for this cut first";
-  return cuts.length ? null : `Every cut already has ${transitionName(transition.kind)}`;
-}
-
 /** Gives every cut on the main track the kind and length of the cut before `clipId`, as one step, and says so. */
 export async function applyTransitionToAll(clipId: string) {
   const { edit, toast } = useEditor.getState();
@@ -779,8 +746,7 @@ export async function applyTransitionToAll(clipId: string) {
   const snap = await edit((project) => {
     const { transition, cuts } = cutsToMatch(project, clipId);
     if (!transition || cuts.length === 0) return null;
-    const count = mainCuts(project).length;
-    said = `${transitionName(transition.kind)} on ${count === 2 ? "both" : `all ${count}`} cuts`;
+    said = onAllCuts(project, transition.kind);
     return cuts.map((c) => ({ type: "setTransition", clipId: c.clipId, transition }) satisfies EditCmd);
   });
   if (snap) toast({ kind: "info", text: said, action: undoAction(snap) });

@@ -12,11 +12,13 @@ use serde_json::{Value, json};
 
 mod ai;
 mod args;
+mod colour;
 mod home;
 mod jobs;
 mod look;
 mod media;
 mod open;
+mod picture;
 mod platform;
 mod prepare;
 mod reels;
@@ -35,7 +37,17 @@ static LISTENER: Mutex<Option<Listener>> = Mutex::new(None);
 static APP: Mutex<Option<App>> = Mutex::new(None);
 
 /// The parts of the app that answer calls of their own.
-const AREAS: &[Area] = &[look::AREA, platform::AREA, home::AREA, sound::AREA, words::AREA, timeline::AREA, text::AREA];
+const AREAS: &[Area] = &[
+    look::AREA,
+    platform::AREA,
+    home::AREA,
+    sound::AREA,
+    words::AREA,
+    timeline::AREA,
+    picture::AREA,
+    colour::AREA,
+    text::AREA,
+];
 
 pub(crate) struct App {
     cache: PathBuf,
@@ -343,5 +355,5 @@ fn setup(data: PathBuf, cache: PathBuf) -> Result<Value> {
         home::start(&library, &cache);
         *app = Some(App { cache, open: None, library });
     }
-    Ok(json!({ "dataDir": data, "version": env!("CARGO_PKG_VERSION") }))
+    Ok(json!({ "dataDir": data, "version": env!("CARGO_PKG_VERSION"), "limits": nuzky_engine::edit::LIMITS }))
 }

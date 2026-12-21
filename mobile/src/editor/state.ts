@@ -78,6 +78,8 @@ export const TEXT_EDIT = 'textEdit';
 
 /** The panel with a selected caption's words. */
 export const CAPTION_EDIT = 'captionText';
+/** The panel of a motion graphic's words and numbers, also typed with the keyboard up. */
+export const GRAPHIC_EDIT = 'graphicEdit';
 
 /** Reports the height of what sits over the screen's bottom, `offset` above it. */
 export const coverBottom = (offset: number) => (e: LayoutChangeEvent) =>

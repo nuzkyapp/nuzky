@@ -37,7 +37,9 @@ import { ExportDone, exportFacts, saveToPhotos, type Exported } from '../src/edi
 import { ExportSheet, format, outputSize } from '../src/editor/ExportSheet';
 import type { Quality } from '../src/editor/exportQuality';
 import { useFaces } from '../src/editor/faces';
+import { Compare, useComparing } from '../src/editor/Compare';
 import { FullScreen } from '../src/editor/FullScreen';
+import { useLookIssues, type Without } from '../src/editor/looks';
 import { Preparing } from '../src/editor/Preparing';
 import { AiPanel, RunPill, useAiPanelHeight } from '../src/editor/panels/Ai';
 import { FacesBar } from '../src/editor/panels/Faces';
@@ -45,12 +47,22 @@ import { PickPanel, PickToolbar } from '../src/editor/panels/Pick';
 import type { Project } from '../src/types';
 import { fileName } from '../../src/lib/importText';
 import type { Asset as MediaAsset, ThumbnailFormat } from '../../src/lib/types';
-import { CAPTION_EDIT, TEXT_EDIT, coverBottom, openPanel, projectDuration, select, selected, useEditor } from '../src/editor/state';
+import {
+  CAPTION_EDIT,
+  GRAPHIC_EDIT,
+  TEXT_EDIT,
+  coverBottom,
+  openPanel,
+  projectDuration,
+  select,
+  selected,
+  useEditor,
+} from '../src/editor/state';
 import { goTo, goToEdge, stepPlayhead, tellStep } from '../src/editor/steps';
 import { NOTHING_YET, Timeline } from '../src/editor/Timeline';
 import { findLost, lostAssets, lostKind, useFinding } from '../src/editor/missing';
 import { Tour } from '../src/editor/Tour';
-import { LayerGestures } from '../src/editor/panels/Transform';
+import { LayerGestures } from '../src/editor/LayerGestures';
 import { VoiceoverGuard } from '../src/editor/panels/Voiceover';
 import { DOCK_TOOLS, ITEM_TOOLS, ItemToolbar } from '../src/editor/tools';
 import { closeVoiceover } from '../src/editor/voiceover';
@@ -131,8 +143,9 @@ export default function Editor() {
   const missing = lost[0] ?? null;
   const finding = useFinding((s) => s.assetId !== null);
   const [skipped, setSkipped] = useState<string | null>(null);
-  const typing = useKeyboardHeight() > 0 && (panel === TEXT_EDIT || panel === CAPTION_EDIT);
+  const typing = useKeyboardHeight() > 0 && (panel === TEXT_EDIT || panel === CAPTION_EDIT || panel === GRAPHIC_EDIT);
   const faces = useFaces((s) => s.found !== null);
+  const comparing = useComparing() && !fullScreen;
   const lock = useLock();
 
   useEffect(() => {
@@ -147,6 +160,7 @@ export default function Editor() {
   }, [hasProject, box.width, box.height, fullScreen]);
 
   useSpeechAfterDownload();
+  useLookIssues();
   useEffect(() => {
     if (!snapshot?.recovery) return;
     const ask = (failed?: string) =>
@@ -170,7 +184,7 @@ export default function Editor() {
       if (!exportJob.cancelled || expired === exportJob.id) setStopped(exportJob.error.startsWith('NO_SPACE') ? 'space' : 'failed');
       return;
     }
-    finishExport(exportJob.result.path, exportJob.result.bytes, exportJob.result.codec).finally(() => setSaving(false));
+    finishExport(exportJob.result).finally(() => setSaving(false));
   });
   useEffect(() => exportEnded(), [exportJob?.done]);
 
@@ -209,7 +223,7 @@ export default function Editor() {
     }
   }
 
-  async function finishExport(path: string, bytes: number, codec: string) {
+  async function finishExport({ path, bytes, codec, without }: { path: string; bytes: number; codec: string; without: Without }) {
     let photo: string | undefined;
     try {
       photo = await saveToPhotos(path);
@@ -221,7 +235,7 @@ export default function Editor() {
     setExtras(await call<typeof extras>('exportExtras').catch(() => ({ cover: null, recap: false })));
     setExporting(false);
     const [w, h] = outputSize(project!, side);
-    setExported({ path, photo, meta: exportFacts(w, h, durationUs, fps, codec, bytes), aspect: width / height, durationUs });
+    setExported({ path, photo, without, meta: exportFacts(w, h, durationUs, fps, codec, bytes), aspect: width / height, durationUs });
   }
 
   function closeExported(files: string[]) {
@@ -389,6 +403,8 @@ export default function Editor() {
     </View>
   );
   const compactPreview = !!panel && !wide;
+  const layers =
+    comparing && video ? <Compare project={project} frame={video} /> : <LayerGestures project={project} item={item} box={box} />;
   const timeline = (
     <Timeline
       project={project}
@@ -453,7 +469,7 @@ export default function Editor() {
                 <View style={[styles.sidePreview, { paddingTop: Math.max(insets.top, 10) }]}>
                   <View style={styles.sideVideo} onLayout={(e) => setBox(e.nativeEvent.layout)}>
                     <Preview style={StyleSheet.absoluteFill} />
-                    <LayerGestures project={project} item={item} box={box} />
+                    {layers}
                     {missingFrame || emptyFrame}
                   </View>
                   {snapshot.openRunLabel ? (
@@ -550,7 +566,7 @@ export default function Editor() {
                     <View style={styles.cardRim} />
                   </View>
                 )}
-                <LayerGestures project={project} item={item} box={box} />
+                {layers}
                 {missingFrame || emptyFrame}
                 {!panel && video && !empty && (
                   <Pressable

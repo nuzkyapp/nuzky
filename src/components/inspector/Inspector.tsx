@@ -96,7 +96,7 @@ function ClipInspector({ clip, kind, asset, music, chosen, onChoose }: { clip: C
           {(tab === "video" || tab === "transform") && <TransformSection clip={clip} asset={asset} caption={kind === "caption"} fold={tab === "video"} follow={asset?.kind === "video"} />}
           {tab === "video" && c.type === "media" && (
             <>
-              <ShapeSection clip={clip} content={c} asset={asset} />
+              <ShapeSection clip={clip} content={c} />
               {asset && <MaskSection clip={clip} asset={asset} />}
               <BackgroundSection clips={[clip]} fold />
               {asset?.kind === "video" && <EyeContactSection clips={[clip]} fold />}

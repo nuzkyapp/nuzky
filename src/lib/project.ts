@@ -1,4 +1,6 @@
-import { clipOffset, keyframeTolerance, ownTransform, transformAt, upsertKeyframe } from "./keyframes";
+import { clipOffset, cropAndMask, keyframeTolerance, ownTransform, transformAt, transformAtPlayhead, upsertKeyframe } from "./keyframes";
+import { LIMITS } from "./limits";
+import { DEFAULT_TRANSFORM } from "./presets";
 import { US } from "./time";
 import type { Clip, CopiedClip, EditCmd, Project, TimeRange, Track, Transform } from "./types";
 
@@ -153,6 +155,9 @@ export const FADE_STEP_US = US / 10;
 /** The longest sound fade at each end of a clip: half its length, at most 10 s, on a whole step. */
 export const maxFadeUs = (durationUs: number) => Math.min(10 * US, Math.floor(durationUs / 2 / FADE_STEP_US) * FADE_STEP_US);
 
+/** The longest entry or exit animation of a clip: its length, at most 5 s, in whole steps of 0.1 s. */
+export const maxAnimationUs = (durationUs: number) => Math.max(0.1, Math.min(5, Math.floor((durationUs / US) * 10) / 10)) * US;
+
 /** The kinds of clips a look copied from `clipboard` goes onto: "a text clip or an audio clip". */
 export function lookNames(clipboard: CopiedClip[]): string {
   const names = { text: "a text clip", video: "a video or image clip", audio: "an audio clip", shape: "a shape", adjustment: "an adjustment layer", graphic: "a graphic" };
@@ -212,6 +217,19 @@ export function rotateEdits(clip: Clip, track: Track): EditCmd[] | null {
   if (clip.keyframes.length > 0)
     cmds.push({ type: "setKeyframes", clipId: clip.id, keyframes: clip.keyframes.map((k) => ({ ...k, transform: { ...k.transform, rotation: k.transform.rotation + turn } })) });
   return cmds;
+}
+
+/**
+ * The edits that put a picture or text back where a new one goes and take its keyframes off. New text is centred;
+ * captions sit low in the frame, where the engine puts them. The crop and mask at `timeUs` stay: they have sections and
+ * resets of their own.
+ */
+export function resetEdits(clip: Clip, track: Track, timeUs: number): EditCmd[] {
+  const transform = { ...DEFAULT_TRANSFORM, y: isCaptionTrack(track) ? LIMITS.captionY : 0, ...cropAndMask(transformAtPlayhead(clip, timeUs)) };
+  return [
+    { type: "updateClip", clipId: clip.id, transform },
+    { type: "setKeyframes", clipId: clip.id, keyframes: [] },
+  ];
 }
 
 /**

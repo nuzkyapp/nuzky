@@ -32,13 +32,16 @@ import { useChapterList } from '../transcript';
 import { Button, GlassButton, NavBar, Segmented } from '../ui';
 import { useBack } from '../useBack';
 import { fileSize, fit } from './ExportSheet';
+import { withoutText, type Without } from './looks';
+import { Note } from './parts';
 import type { ThumbnailFormat } from '../../../src/lib/types';
 
 type Target = 'tiktok' | 'instagram' | 'shorts' | 'more';
 
 type Made = { path: string; photo?: string; meta: string; aspect: number; durationUs?: number };
 
-export type Exported = Made;
+/** `without`: the effects and LUTs the video went without. */
+export type Exported = Made & { without: Without };
 
 type Tab = 'video' | 'cover' | 'recap';
 type Making = { state: 'making'; progress: number } | { state: 'failed'; error: string } | ({ state: 'done' } & Made);
@@ -251,9 +254,11 @@ export function ExportDone({ result, title, cover, recap, onBack, onKeepEditing 
     </View>
   );
 
+  const lacking = tab === 'video' && withoutText(result.without, 'was exported');
   const body = (
     <View style={[styles.body, { paddingBottom: Math.max(insets.bottom, 20) }, sideways && styles.sideBody]}>
       {saved}
+      {!!lacking && <Note text={lacking} />}
       <View style={styles.targets}>
         {target('tiktok', 'TikTok', BRAND.tiktok, <BrandIcon name="tiktok" />, (f) => post('tiktok', f).catch(() => {}))}
         {target('instagram', 'Instagram', BRAND.instagram, <BrandIcon name="instagram" />, (f) => post('instagram', f).catch(() => {}))}

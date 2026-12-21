@@ -2,7 +2,8 @@ import { Paths } from 'expo-file-system';
 import { create } from 'zustand';
 
 import { call, listen } from '../modules/nuzky-engine';
-import type { MicLevel } from '../../src/lib/types';
+import { setLimits } from '../../src/lib/limits';
+import type { Limits, MicLevel } from '../../src/lib/types';
 import { plain } from './errors';
 import type { Collection, HomeProject, Job, Snapshot } from './types';
 import { leaveWork, stoppedOutside, tellEnd } from './work';
@@ -52,6 +53,8 @@ type EngineState = {
   expired: string | null;
   /** What the preview last failed with, cleared when it draws again. */
   previewError: string | null;
+  /** The effects the preview draws without now, by name. */
+  skipped: string[];
 };
 
 export const useEngine = create<EngineState>(() => ({
@@ -74,13 +77,14 @@ export const useEngine = create<EngineState>(() => ({
   crashed: false,
   expired: null,
   previewError: null,
+  skipped: [],
 }));
 
 /** What the open microphone hears, 20 times a second, in a store of its own, and how often it went away. */
 export const useMic = create<{ level: MicLevel | null; lost: number }>(() => ({ level: null, lost: 0 }));
 
 /** The state without an open project. */
-const NO_PROJECT = { snapshot: null, transport: { tUs: 0, playing: false }, saveFailed: false, previewError: null };
+const NO_PROJECT = { snapshot: null, transport: { tUs: 0, playing: false }, saveFailed: false, previewError: null, skipped: [] };
 
 const set = useEngine.setState;
 const waiting = new Map<string, (job: Job) => void>();
@@ -127,7 +131,8 @@ export async function startEngine() {
     else if (kind === 'previewError') {
       const said = value.message ? message(value.message) : null;
       set((s) => (said ? { error: said, previewError: said } : { previewError: null, error: s.error === s.previewError ? null : s.error }));
-    } else if (kind === 'backgroundExpired')
+    } else if (kind === 'effectsSkipped') set({ skipped: value.names });
+    else if (kind === 'backgroundExpired')
       set((s) => {
         const job = s.jobs[value.id];
         return { expired: value.id, info: job?.label && job.kind !== 'export' ? stoppedOutside(job) : s.info };
@@ -148,7 +153,8 @@ export async function startEngine() {
       }
     }
   });
-  const { version } = await call<{ version: string }>('setup', { dataDir: dataDir(), cacheDir: cacheDir() });
+  const { version, limits } = await call<{ version: string; limits: Limits }>('setup', { dataDir: dataDir(), cacheDir: cacheDir() });
+  setLimits(limits);
   set({ ready: true, version });
   tellSetAside();
   call<boolean>('closedUnexpectedly')

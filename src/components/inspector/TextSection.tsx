@@ -3,6 +3,7 @@ import { ownTransform } from "../../lib/keyframes";
 import { create } from "zustand";
 import { AlignCenter, AlignLeft, AlignRight, Ban, RotateCcw } from "lucide-react";
 import { LIMITS } from "../../lib/limits";
+import { parseNumber } from "../../lib/numbers";
 import { BOX_RADIUS, KEYWORD_COLOR, KEYWORD_PICKS, TEXT_GROUPS, TEXT_PRESETS, isLook, sameStyle, scaleStyle, weightOf } from "../../lib/presets";
 import { ALL_WEIGHTS, BOX, CASES, DEFAULT_FONT, HIGHLIGHT, SHADOW, WEIGHT_NAMES, across, boxColorPatch, boxOpacity, boxOpacityPatch, builtInStyles, captionLookEdits, forTrack, keyColorPatch, keyPickPatch, markedByHand, nearestWeight, shadowPatch, sizeRange, titleCmds, unlitReason } from "../../lib/textStyle";
 import { languageName } from "../../lib/transcript";
@@ -13,7 +14,7 @@ import { Select } from "../panel/SpeechControls";
 import { useSpeechLanguage } from "../panel/CaptionLanguages";
 import { MyStyles, StyleTile, useMyStyles, useRestyleSource, type Tile } from "./CaptionStyles";
 import { useFontWeights } from "../../lib/fonts";
-import { Button, Checkbox, Chip, ColorInput, Disclosure, LockReason, PictureGrid, PresetTile, Section, Segmented, Slider, lockedProps, parseNumber, useLockReason } from "../ui";
+import { Button, Checkbox, Chip, ColorInput, Disclosure, LockReason, PictureGrid, PresetTile, Section, Segmented, Slider, lockedProps, useLockReason } from "../ui";
 import { captionKeys, keyAsText } from "../../lib/keywords";
 
 /** Which text folds are open and whether a caption's inspector styles every caption, for this session, wherever they show. */

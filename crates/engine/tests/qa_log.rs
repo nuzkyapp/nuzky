@@ -6,7 +6,7 @@ mod qa_support;
 use std::path::{Path, PathBuf};
 
 use nuzky_engine::color::{self, Lut3d};
-use nuzky_engine::model::{ClipContent, LogProfile, Lut, Project};
+use nuzky_engine::model::{Adjust, Clip, ClipContent, LogProfile, Lut, Project};
 use nuzky_engine::{Renderer, Wait};
 use qa_support::*;
 
@@ -211,10 +211,15 @@ fn a_lut_mixes_over_the_log_conversion_at_its_strength() {
 
     // A LUT that is not on this computer leaves the clip as its profile makes it, and says so by name.
     let elsewhere = Lut::File { id: "ffffffffffffffff".into(), name: "Teal and orange".into(), strength: 1.0 };
-    let missing = with_color(project.clone(), LogProfile::AppleLog, elsewhere);
+    let missing = with_color(project.clone(), LogProfile::AppleLog, elsewhere.clone());
     assert_eq!(
         render(&mut renderer, &missing),
         render(&mut renderer, &with_color(project, LogProfile::AppleLog, Lut::None))
     );
     assert_eq!(color::missing_luts(&missing, Some(&luts)), ["Teal and orange"]);
+    let layer = missing.tracks[0].clips[0].clone();
+    let mut layered = missing;
+    layered.tracks[0].clips =
+        vec![Clip { content: ClipContent::Adjustment { adjust: Adjust::default(), lut: elsewhere }, ..layer }];
+    assert_eq!(color::missing_luts(&layered, Some(&luts)), ["Teal and orange"]);
 }

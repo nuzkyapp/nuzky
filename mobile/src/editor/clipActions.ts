@@ -10,7 +10,7 @@ import {
   sideEdits,
   splitEdits,
 } from '../../../src/lib/project';
-import { edit, isOpen, useEngine, seek } from '../engine';
+import { edit, isOpen, message, undo, useEngine, seek, type Offer } from '../engine';
 import { say } from '../Messages';
 import type { EditCmd, Project, Snapshot } from '../types';
 import { showEdits } from './previewEdits';
@@ -139,6 +139,17 @@ export function pickTracks(project: Project, ids: string[]) {
   useEditor.setState({ picked, selection: null, panel: null, cut: null });
 }
 
+/** Undo for a message about the step that made `done`; once something else changed the project it says so instead. */
+export const undoOffer = (done: Pick<Snapshot, 'revision' | 'sessionEpoch'>): Offer => ({
+  label: 'Undo',
+  run: () => {
+    const now = useEngine.getState().snapshot;
+    const newest = now?.sessionEpoch === done.sessionEpoch && now.revision === done.revision;
+    if (!newest || now.openRunLabel) return useEngine.setState({ error: 'The project changed since. Undo goes back step by step.' });
+    undo().catch((e) => useEngine.setState({ error: message(e) }));
+  },
+});
+
 /** The edits a setting makes to one clip of several, or null when it leaves the clip as it is. */
 export type Change = (item: Item, project: Project) => EditCmd | EditCmd[] | null;
 
@@ -147,10 +158,17 @@ function editsOf(ids: string[], change: Change): EditCmd[] {
   return itemsOf(project, ids).flatMap((item) => change(item, project) ?? []);
 }
 
-/** Changes the clips `ids` as one undo step, each from what the project has for it now. */
-export async function changeClips(ids: string[], change: Change, key?: string) {
-  const cmds = editsOf(ids, change);
-  if (cmds.length > 0) await edit(cmds, key);
+let turn: Promise<void> = Promise.resolve();
+
+/** Changes the clips `ids` as one undo step, each from what the project has for it now. Changes wait for one another, so
+ * a quick second one starts from what the first left. */
+export function changeClips(ids: string[], change: Change, key?: string): Promise<void> {
+  const run = async () => {
+    const cmds = editsOf(ids, change);
+    if (cmds.length > 0) await edit(cmds, key);
+  };
+  turn = turn.then(run, run);
+  return turn;
 }
 
 /** Shows the change in the preview while a control still moves. */
