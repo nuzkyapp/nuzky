@@ -93,6 +93,22 @@ export function spaceText(detail: string) {
   return `This needs ${amount(need)}, and the phone has ${amount(free)} free. Free up ${amount(need - free)}, then try again.`;
 }
 
+/** What starts anew when the engine keeps a damaged settings file aside, by what it calls the settings. */
+const ANEW: Record<string, string> = {
+  'How tight transcript cuts are':
+    'The setting for how tight cuts are was damaged and is back at its default. Choose it again in Transcript.',
+  'Your saved names': 'Your saved names were damaged, so their list starts empty. Add them again in Settings, Captions model.',
+  'Your caption styles': 'Your caption styles were damaged, so their list starts empty.',
+  'Your list of LUTs': 'The list of your LUTs was damaged, so it starts empty. Import them again.',
+  'Your sound library settings': 'The settings of the sound library were damaged and are back at their defaults.',
+};
+
+/** The engine's word about settings it kept aside, without the file's name. */
+export function startedAnew(said: string) {
+  const what = said.split(' could not be read.')[0];
+  return ANEW[what] ?? `${what} could not be read and started anew.`;
+}
+
 const FULL_DISK = /os error 28\b|No space left on device|ENOSPC/;
 
 /**

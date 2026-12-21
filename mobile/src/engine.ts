@@ -5,7 +5,7 @@ import { create } from 'zustand';
 import { call, listen } from '../modules/nuzky-engine';
 import { setLimits } from '../../src/lib/limits';
 import type { Limits, MicLevel } from '../../src/lib/types';
-import { plain } from './errors';
+import { plain, startedAnew } from './errors';
 import type { Collection, HomeProject, Job, Snapshot } from './types';
 import { endText, lower, projectWork, stoppedOutside } from './work';
 
@@ -177,10 +177,10 @@ export async function startEngine() {
 /** Deleting what is no longer needed reads every project, so it waits until the app has started. */
 const TIDY_AFTER_MS = 8000;
 
-/** Tells which settings files could not be read and were kept aside. */
+/** Tells which settings could not be read, so they start anew; the log names the files kept aside. */
 function tellSetAside() {
   call<string[]>('settingsSetAside')
-    .then((said) => said.length > 0 && set({ info: said.join(' '), offer: null, infoStays: true }))
+    .then((said) => said.length > 0 && set({ info: said.map(startedAnew).join(' '), offer: null, infoStays: true }))
     .catch(() => {});
 }
 
