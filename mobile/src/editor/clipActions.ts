@@ -100,8 +100,10 @@ export async function pasteLook(ids: string[]) {
   const why = lookBlocker(project, ids);
   if (why) throw new Error(why);
   const groups = attributeTargets(project, ids, useEditor.getState().clipboard);
-  await edit(groups.map(({ source, clipIds }) => ({ type: 'pasteAttributes', source, clipIds })));
+  const was = useEngine.getState().snapshot?.revision;
+  const done = await edit(groups.map(({ source, clipIds }) => ({ type: 'pasteAttributes', source, clipIds })));
   const pasted = groups.reduce((n, g) => n + g.clipIds.length, 0);
+  if (done.revision === was) return say(pasted === 1 ? 'The clip already looks like that' : 'The clips already look like that');
   const left = ids.length - pasted;
   say(
     `Look pasted to ${clips(pasted)}${left > 0 ? `; ${clips(left)} of another kind left as ${left === 1 ? 'it was' : 'they were'}` : ''}`,
