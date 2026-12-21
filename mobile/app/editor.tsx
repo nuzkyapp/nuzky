@@ -194,7 +194,6 @@ export default function Editor() {
 
   useBack(() => {
     if (fullScreen) setFullScreen(false);
-    else if (exported) closeExported([]);
     else if (exporting) {
       if (!saving) setExporting(false);
     } else if (panel) openPanel(null);
