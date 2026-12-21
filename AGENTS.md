@@ -9,10 +9,10 @@ Nuzky is an open-source desktop video editor (GPL-3.0-or-later). The Rust worksp
 
 ## Hazards no check catches
 
-- Drive the app only through `scripts/repro.py`: it isolates the user's data and keeps windows off their desktop. A busy port 1420 or 4444 means another session; wait, and stop only your own processes.
-- Use your checkout's own `target/`; never point two checkouts at one. Every target directory is a full build of several gigabytes.
-- A new network destination, or new data sent to one, is the maintainer's decision (`scripts/repo-rules.test.mjs`).
-- A pull request does not have to be up to date with `main` to merge; rebase only when it conflicts or `main` changed the same files since its last green run.
+- Drive the app only through `scripts/repro.py`: it isolates the user's data and, except on Windows, keeps windows off their desktop. A busy port 1420 or 4444 means another session; wait, and stop only your own processes.
+- Use your checkout's own `target/`; never point two checkouts at one. `scripts/seed-target.sh` starts a new checkout's `target/` from another worktree's build; without it, the first build is a full one of several gigabytes.
+- A new network destination, or new data sent to one, is the maintainer's decision. `scripts/repo-rules.test.mjs` catches only a new file that reaches the network, not a new address or new data in a file it already lists.
+- Rebase before you open a pull request. After that it does not have to be up to date with `main` to merge; rebase only when it conflicts or `main` changed the same files since its last green run.
 
 ## Reach every surface
 
