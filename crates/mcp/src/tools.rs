@@ -1806,6 +1806,7 @@ impl Backend {
         };
         let link = args.link;
         let cache = self.host.cache_dir.clone();
+        let speech = self.phone.as_ref().map(|phone| phone.speech);
         let job = self.host.start_job(&self.client.id, None, "template", state.stamp.clone(), move |cancel, progress| {
             if let (Err(_), Some(ask)) = (transcript::models(transcript::best_model()), transcript::ask_for_model()) {
                 ask(&cancel, &progress)?;
@@ -1821,9 +1822,17 @@ impl Backend {
                 }
                 (None, None) => anyhow::bail!("INVALID_ARGUMENTS: give one of path, asset_id or link"),
             };
+            let mut hearing = crate::style::Hearing::default();
+            if let Some(speech) = speech.map(|speech| speech()) {
+                hearing.timing = speech.timing;
+                if transcript::models(&speech.model).is_ok() {
+                    hearing.model = speech.model;
+                }
+            }
             let measured = crate::style::measure(
                 &path,
                 name.as_deref(),
+                &hearing,
                 &cache,
                 &cancel,
                 |stage| match stage {

@@ -36,6 +36,7 @@ fn refused(kind: &str) -> &'static str {
     match kind {
         "export" | "exportReels" => "An export is already running",
         "captions" | "transcribe" => "Speech recognition is already running",
+        "style" | "template" => "Speech is already being recognised. Try again when it is done.",
         "vision-models" => "The models are already downloading",
         "signIn" => "A sign-in page is already open. Finish there or close it first.",
         "faces" => "Nuzky is already looking for faces",
@@ -54,6 +55,8 @@ fn lasting(kind: &str) -> Option<(&'static str, bool)> {
         "recap" => ("Making the recap", true),
         "captions" => ("Adding captions", true),
         "transcribe" => ("Transcribing", true),
+        "style" => ("Learning your style", true),
+        "template" => ("Measuring the video", true),
         "reframe" => ("Following the face", false),
         "faces" => ("Looking for faces", false),
         "follow" => ("Following", true),
@@ -211,7 +214,7 @@ pub fn ai_ended(turn: &str, stopped: bool) {
 }
 
 /// The jobs that do not belong to a project and go on when it closes.
-const APP_JOBS: [&str; 10] = [
+const APP_JOBS: [&str; 12] = [
     "models",
     "speech-model",
     "vision-models",
@@ -222,6 +225,8 @@ const APP_JOBS: [&str; 10] = [
     "soundPreview",
     "library",
     "account",
+    "style",
+    "template",
 ];
 
 /// The short calls Nuzky makes of itself, which say nothing of what the person used.

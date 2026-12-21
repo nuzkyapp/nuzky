@@ -25,6 +25,7 @@ mod platform;
 mod prepare;
 mod reels;
 mod sound;
+mod style;
 mod text;
 mod timeline;
 mod trash;
@@ -51,6 +52,7 @@ const AREAS: &[Area] = &[
     text::AREA,
     assistant::AREA,
     account::AREA,
+    style::AREA,
 ];
 
 pub(crate) struct App {
@@ -171,11 +173,6 @@ fn call(method: &str, args: &Value) -> Result<Value> {
         "aiModels" => return ai::models(),
         "cutLevel" => return Ok(serde_json::to_value(nuzky_mcp::cut_level::current()?)?),
         "setCutLevel" => return Ok(serde_json::to_value(nuzky_mcp::cut_level::set(level()?)?)?),
-        "styleView" => return Ok(serde_json::to_value(nuzky_mcp::style::Store::default().view()?)?),
-        "styleAct" => {
-            let action = given.read("action")?;
-            return Ok(serde_json::to_value(nuzky_mcp::style::Store::default().act(action)?)?);
-        }
         _ => {}
     }
     if let Some(answer) = AREAS.iter().find_map(|area| (area.free)(method, &given)) {

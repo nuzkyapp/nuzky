@@ -479,6 +479,7 @@ pub fn start_vision_models(app: AppHandle, repair: Option<bool>, set: Option<Str
 }
 
 pub(crate) use nuzky_core::speech::{CaptionRequest, SpeechRequest};
+use nuzky_mcp::style::Hearing;
 use nuzky_mcp::transcript::Timing;
 
 /// The project a job was started for, as the job reaches it on the desktop: while it is still the open one.
@@ -679,6 +680,7 @@ pub fn start_style_learning(app: &AppHandle, pairs: Vec<StylePair>) -> Result<St
                 nuzky_core::style::learn_pairs(
                     &job_id,
                     &pairs,
+                    &Hearing::default(),
                     &cache,
                     &cancel,
                     &mut |p, phase| rep.progress(p, phase),
@@ -769,7 +771,8 @@ fn measure_template(
     cancel: &AtomicBool,
     rep: &mut Reporter,
 ) -> anyhow::Result<()> {
-    nuzky_core::style::template_model(cancel, &mut |p, phase| rep.progress(p, phase))?;
+    let hearing = Hearing::default();
+    nuzky_core::style::template_model(&hearing, cancel, &mut |p, phase| rep.progress(p, phase))?;
     let (path, name, fetched) = match (path, link) {
         (Some(path), _) => (PathBuf::from(path), None, false),
         (None, Some(link)) => {
@@ -783,7 +786,7 @@ fn measure_template(
     };
     let start = if fetched { 0.3 } else { 0.05 };
     let measured =
-        nuzky_core::style::measure_template(&path, name.as_deref(), start, cache, cancel, &mut |p, phase| {
+        nuzky_core::style::measure_template(&path, name.as_deref(), start, &hearing, cache, cancel, &mut |p, phase| {
             rep.progress(p, phase)
         });
     if fetched {

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
-use nuzky_mcp::style::{self, Evidence};
+use nuzky_mcp::style::{self, Evidence, Hearing};
 use nuzky_mcp::transcript::{self, download_speech};
 use nuzky_session::transcripts::TranscriptStore;
 use serde::{Deserialize, Serialize};
@@ -58,17 +58,18 @@ pub struct TimelineLessons {
     pub version: u64,
 }
 
-/// Learns from 1 to 3 pairs of job `job_id`, keeping what each teaches; a pair that does not match is skipped and
-/// `pair` hears why.
+/// Learns from 1 to 3 pairs of job `job_id`, heard as `hearing` says, keeping what each teaches; a pair that does not
+/// match is skipped and `pair` hears why.
 pub fn learn_pairs(
     job_id: &str,
     pairs: &[StylePair],
+    hearing: &Hearing,
     cache: &Path,
     cancel: &AtomicBool,
     report: Report,
     pair_ended: &mut dyn FnMut(&StylePairResult),
 ) -> anyhow::Result<()> {
-    download_speech(transcript::best_model(), cancel, |value, phase| report(value, Some(phase)))?;
+    download_speech(&hearing.model, cancel, |value, phase| report(value, Some(phase)))?;
     let transcripts = TranscriptStore::open()?;
     let store = style::Store::default();
     let mut learned = 0;
@@ -79,7 +80,7 @@ pub fn learn_pairs(
             let mut video = |path: &str, from: f32, to: f32| {
                 let half = (to - from) / 2.0;
                 report(at(from), Some("Recognising speech"));
-                style::video(Path::new(path), "auto", &transcripts, cache, cancel, |stage| match stage {
+                style::video(Path::new(path), "auto", hearing, &transcripts, cache, cancel, |stage| match stage {
                     transcript::Stage::Waiting => report(at(from), Some("Waiting for another transcription")),
                     transcript::Stage::Recognising(part) => report(at(from + part * half), Some("Recognising speech")),
                     transcript::Stage::DownloadingAligner(_) => {
@@ -121,7 +122,8 @@ pub fn learn_timelines(
     report: Report,
     timeline_ended: &mut dyn FnMut(&StyleTimelineResult),
 ) -> anyhow::Result<TimelineLessons> {
-    download_speech(transcript::best_model(), cancel, |value, phase| report(value, Some(phase)))?;
+    let hearing = Hearing::default();
+    download_speech(&hearing.model, cancel, |value, phase| report(value, Some(phase)))?;
     let transcripts = TranscriptStore::open()?;
     let store = style::Store::default();
     let mut kept = Vec::new();
@@ -144,7 +146,7 @@ pub fn learn_timelines(
                     let half = 0.5 / count / paths.len() as f32;
                     read += 1;
                     report(at, Some("Recognising speech"));
-                    style::video(media, "auto", &transcripts, cache, cancel, |stage| match stage {
+                    style::video(media, "auto", &hearing, &transcripts, cache, cancel, |stage| match stage {
                         transcript::Stage::Waiting => report(at, Some("Waiting for another transcription")),
                         transcript::Stage::Recognising(part) => report(at + part * half, Some("Recognising speech")),
                         transcript::Stage::DownloadingAligner(_) => {
@@ -180,17 +182,18 @@ pub fn learn_timelines(
 }
 
 /// Gets the speech model measuring a template reads, as the first 5% of its job.
-pub fn template_model(cancel: &AtomicBool, report: Report) -> anyhow::Result<()> {
-    download_speech(transcript::best_model(), cancel, |value, phase| report(value * 0.05, Some(phase)))?;
+pub fn template_model(hearing: &Hearing, cancel: &AtomicBool, report: Report) -> anyhow::Result<()> {
+    download_speech(&hearing.model, cancel, |value, phase| report(value * 0.05, Some(phase)))?;
     Ok(())
 }
 
-/// Measures the finished video at `path` as a template, called `name` when it came from a link, reporting from
-/// `start` of the job on.
+/// Measures the finished video at `path` as a template, called `name` when it came from a link and heard as `hearing`
+/// says, reporting from `start` of the job on.
 pub fn measure_template(
     path: &Path,
     name: Option<&str>,
     start: f32,
+    hearing: &Hearing,
     cache: &Path,
     cancel: &AtomicBool,
     report: Report,
@@ -199,6 +202,7 @@ pub fn measure_template(
     style::measure(
         path,
         name,
+        hearing,
         cache,
         cancel,
         |stage| {

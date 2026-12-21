@@ -2,18 +2,19 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, ensure};
 use nuzky_core::library::key;
+use nuzky_core::style::{LEARN_AFTER, learn_edits};
 use nuzky_engine::edit::{EditCmd, new_id};
 use nuzky_engine::model::Project;
 use nuzky_mcp::{Access, Backend, Client};
 use nuzky_preview::{Engine, Events, FLAG_PLAYING, FrameSink, Msg, Transport};
 use nuzky_session::host::Host;
-use nuzky_session::{Expect, RecoveryAction, SessionEvent, store};
+use nuzky_session::{Expect, Origin, RecoveryAction, SessionEvent, store};
 use serde_json::{Value, json};
 
 use crate::prepare::{self, Skipped};
@@ -33,6 +34,8 @@ pub struct Shared {
     alive: AtomicBool,
     saved: AtomicU64,
     pub skipped: Arc<Skipped>,
+    /// When the style learns from what the user changed in the AI's cut, a while after their last edit.
+    learn_at: Mutex<Option<Instant>>,
 }
 
 /// Projects that were closed, each until its jobs let go of it and its lock is free.
@@ -90,6 +93,7 @@ pub fn open(app: &mut App, path: &Path) -> Result<Value> {
         alive: AtomicBool::new(true),
         saved: AtomicU64::new(host.session.state()?.stamp.revision),
         skipped: Arc::default(),
+        learn_at: Mutex::default(),
     });
     let engine = Arc::new(Engine::start(
         Shell(shared.clone()),
@@ -118,6 +122,9 @@ pub fn close(app: &mut App) {
         crate::colour::forget_tiles();
         CLOSING.lock().unwrap().push((open.path.clone(), Arc::downgrade(&open.host)));
         open.shared.alive.store(false, Ordering::Release);
+        if open.shared.learn_at.lock().unwrap().take().is_some() {
+            learn_edits(&open.host);
+        }
         open.backend.disconnect().ok();
         open.engine.send(Msg::Pause);
         if let Err(error) = open.host.retire() {
@@ -197,17 +204,38 @@ fn snapshot(host: &Host, shared: &Shared) -> Result<Value> {
 }
 
 /// Turns the session's events into the shell's: the project after every change, from the editor, a job or an
-/// agent, what is saved, and the agents' jobs.
+/// agent, what is saved, and the agents' jobs. Has the style learn from the user's edits once they rest.
 fn pump(rx: Receiver<SessionEvent>, host: Weak<Host>, engine: Arc<Engine>, shared: Arc<Shared>) {
     let spawned = std::thread::Builder::new().name("session-events".into()).spawn(move || {
         let mut run = None;
-        while let Ok(event) = rx.recv() {
+        loop {
+            let due = *shared.learn_at.lock().unwrap();
+            let next = match due {
+                Some(at) => rx.recv_timeout(at.saturating_duration_since(Instant::now())),
+                None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            };
             let Some(host) = host.upgrade() else { break };
+            let event = match next {
+                Ok(event) => event,
+                Err(RecvTimeoutError::Disconnected) => break,
+                Err(RecvTimeoutError::Timeout) => {
+                    // Closing the project may have taken it meanwhile.
+                    if shared.learn_at.lock().unwrap().take().is_some() {
+                        learn_edits(&host);
+                    }
+                    continue;
+                }
+            };
             if !shared.alive.load(Ordering::Acquire) {
                 continue;
             }
             if let SessionEvent::Run(Some(begun)) = &event {
                 run = Some(begun.clone());
+            }
+            if let SessionEvent::Changed { origin, .. } = &event
+                && matches!(origin, Origin::User | Origin::Undo | Origin::Redo | Origin::Restore)
+            {
+                *shared.learn_at.lock().unwrap() = Some(Instant::now() + LEARN_AFTER);
             }
             match event {
                 SessionEvent::Changed { .. } | SessionEvent::Run(_) => {

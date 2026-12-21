@@ -6,7 +6,7 @@ use std::process::{Command, Output};
 use std::sync::atomic::AtomicBool;
 
 use nuzky_analysis::style::Piece;
-use nuzky_mcp::style;
+use nuzky_mcp::style::{self, Hearing};
 use nuzky_session::transcripts::TranscriptStore;
 use serde_json::{Value, json};
 
@@ -463,7 +463,9 @@ fn learns_from_a_timeline_cut_in_another_editor() {
     let store = TranscriptStore::at(data().join("nuzky/transcripts")).unwrap();
     let cache = dir.join("cache");
     let taught = style::timeline_lessons(&otio, &store, &|| false, |path| {
-        style::video(path, "auto", &store, &cache, &AtomicBool::new(false), |_| panic!("the words are stored"))
+        style::video(path, "auto", &Hearing::default(), &store, &cache, &AtomicBool::new(false), |_| {
+            panic!("the words are stored")
+        })
     })
     .unwrap();
     let names: Vec<&str> = taught.iter().map(|(name, _)| name.as_str()).collect();
@@ -598,7 +600,9 @@ fn learns_from_a_capcut_draft() {
     let store = TranscriptStore::at(data().join("nuzky/transcripts")).unwrap();
     let cache = dir.join("cache");
     let taught = style::timeline_lessons(&draft, &store, &|| false, |path| {
-        style::video(path, "auto", &store, &cache, &AtomicBool::new(false), |_| panic!("the words are stored"))
+        style::video(path, "auto", &Hearing::default(), &store, &cache, &AtomicBool::new(false), |_| {
+            panic!("the words are stored")
+        })
     })
     .unwrap();
     assert_eq!(taught.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["talk.mp4", "song.wav"]);

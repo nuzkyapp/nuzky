@@ -564,6 +564,14 @@ impl Store {
         self.show(&versions)
     }
 
+    /// EDIT.md as version `index` has it, none for a version without a style.
+    pub fn version_text(&self, index: u64) -> Result<Option<String>> {
+        let _lock = self.lock()?;
+        let versions = self.synced()?;
+        let version = versions.into_iter().find(|v| v.index == index);
+        Ok(version.with_context(|| format!("UNKNOWN_VERSION: version {index} is not kept"))?.text)
+    }
+
     /// Keeps what was learned from one video. Suggestions are worked out only when the style is
     /// shown, so learning in the background stays cheap.
     pub fn keep_evidence(&self, mut evidence: Evidence) -> Result<()> {
@@ -1377,24 +1385,40 @@ pub struct Video {
     pub record: Record,
 }
 
+/// How a video whose words are not stored is recognised: with which speech model, and where the word timing model comes
+/// from.
+#[derive(Clone, Debug)]
+pub struct Hearing {
+    pub model: String,
+    pub timing: Timing,
+}
+
+/// The best installed model, or the one the app offers, and the word timing model downloaded on first use.
+impl Default for Hearing {
+    fn default() -> Self {
+        Self { model: best_model().into(), timing: Timing::Download }
+    }
+}
+
 /// Reads a video and its words the way `nuzky style` always has: stored words when they are in
-/// `language` (any for "auto"), else recognised with the best installed model.
+/// `language` (any for "auto"), else recognised as `hearing` says.
 pub fn video(
     path: &Path,
     language: &str,
+    hearing: &Hearing,
     store: &TranscriptStore,
     cache: &Path,
     cancel: &AtomicBool,
     stage: impl FnMut(Stage),
 ) -> Result<Video> {
     let asset = nuzky_engine::media::probe(path, stable_id(path)?)
-        .with_context(|| format!("Cannot read {}", path.display()))?;
-    ensure!(nuzky_engine::audio::has_audio(&asset), "{} has no sound", path.display());
+        .with_context(|| format!("Cannot read {}", file_name(path)))?;
+    ensure!(nuzky_engine::audio::has_audio(&asset), "{} has no sound", file_name(path));
     // Nuzky hears speech in videos only; a sound file on the timeline is music.
     ensure!(
         asset.kind == AssetKind::Video,
         "{} has no picture: style learns from and scores video recordings",
-        path.display()
+        file_name(path)
     );
     // A language asked for explicitly corrects a recognition stored in another one.
     if let Some(record) = store.get(&asset)?
@@ -1402,18 +1426,19 @@ pub fn video(
     {
         return Ok(Video { asset, record });
     }
-    let model = best_model();
-    let record = recognise(store, &asset, cache, model, &models(model)?, language, Timing::Download, cancel, stage)?;
+    let Hearing { model, timing } = hearing;
+    let record = recognise(store, &asset, cache, model, &models(model)?, language, *timing, cancel, stage)?;
     Ok(Video { asset, record })
 }
 
-/// Measures the finished video at `path` for a template, all on this computer: its words with the best installed
-/// speech model when it has sound (`stage` as `video` reports it), then its picture (`progress`, 0 to 1) and sound.
+/// Measures the finished video at `path` for a template, all on this computer: its words as `hearing` says when it has
+/// sound (`stage` as `video` reports it), then its picture (`progress`, 0 to 1) and sound.
 /// `name` is what the template is called, the file's name without it. Its words and sound are worked on in a folder
 /// of their own in `cache`, which goes when measuring ends however it ends, so nothing of the video stays.
 pub fn measure(
     path: &Path,
     name: Option<&str>,
+    hearing: &Hearing,
     cache: &Path,
     cancel: &AtomicBool,
     stage: impl FnMut(Stage),
@@ -1426,7 +1451,7 @@ pub fn measure(
     let measured = (|| {
         let words = if nuzky_engine::audio::has_audio(&asset) {
             let store = TranscriptStore::at(scratch.join("transcripts"))?;
-            video(path, "auto", &store, &scratch, cancel, stage)?.record.words
+            video(path, "auto", hearing, &store, &scratch, cancel, stage)?.record.words
         } else {
             Vec::new()
         };

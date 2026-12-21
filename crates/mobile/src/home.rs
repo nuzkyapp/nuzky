@@ -96,6 +96,7 @@ fn app(method: &str, args: &Args, app: &mut App) -> Option<Result<Value>> {
             let cache = app.cache.clone();
             job(move || usage(&cache))
         }
+        "freeMedia" => free_media(args, app),
         "tidy" => {
             let (open, cache) = (app.open.as_ref().map(|open| open.host.clone()), app.cache.clone());
             job(move || {
@@ -223,6 +224,17 @@ fn usage(cache: &Path) -> Result<Value> {
         "models": models,
         "cache": storage::size(cache),
     }))
+}
+
+/// Deletes the copied videos in `folders` of `media` that were needed only once, such as those the style was learned
+/// from, unless a project uses one meanwhile.
+fn free_media(args: &Args, app: &App) -> Result<Value> {
+    let folders = args.read("folders")?;
+    let open = app.open.as_ref().map(|open| open.host.clone());
+    job(move || {
+        save(open.as_deref())?;
+        trash::free(&store::data_dir(), folders).map(|_| Value::Null)
+    })
 }
 
 /// The folders of copied videos there were when the app started. What came since may belong to a clip that is not
