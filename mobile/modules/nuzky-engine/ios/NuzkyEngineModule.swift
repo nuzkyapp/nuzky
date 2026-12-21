@@ -35,6 +35,10 @@ public class NuzkyEngineModule: Module {
 
     AsyncFunction("copyText") { (text: String) in UIPasteboard.general.string = text }
 
+    Function("clock24") { () -> Bool in
+      !(DateFormatter.dateFormat(fromTemplate: "j", options: 0, locale: .current) ?? "").contains("a")
+    }
+
     AsyncFunction("microphone") { (on: Bool, promise: Promise) in
       let ready = { (granted: Bool) in
         Sound.shared.record(on && granted) { answer in

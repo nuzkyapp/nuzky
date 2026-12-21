@@ -8,6 +8,7 @@ const native = requireNativeModule<{
   call(method: string, args: string): Promise<string>;
   share(uri: string, type: string, apps: string[]): Promise<void>;
   copyText(text: string): Promise<void>;
+  clock24(): boolean;
   microphone(on: boolean): Promise<{ granted: boolean; name?: string } | null>;
   importMedia(id: string, folder: string, token: string): Promise<string>;
   pickMedia(media: string, folder: string, token: string): Promise<string[]>;
@@ -26,6 +27,9 @@ export async function call<T = unknown>(method: string, args: object = {}): Prom
 export const share = (uri: string, type: string, apps: string[] = []) => native.share(uri, type, apps);
 
 export const copyText = (text: string) => native.copyText(text);
+
+/** Whether the phone shows the time of day as 23:33 rather than 11:33 PM, which its language does not tell. */
+export const clock24 = () => native.clock24();
 
 /** Asks the user for the microphone the first time and readies the phone's sound for recording, or `on` false for playing
  * only. Names the microphone where the system does; fails when iOS does not ready the sound in 5 s. */

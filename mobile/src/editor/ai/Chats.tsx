@@ -3,6 +3,7 @@ import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from
 
 import { NAMES, loadChats, openChat, useAi } from '../../ai';
 import { useEngine } from '../../engine';
+import { hourCycle } from '../../phone';
 import { color, font } from '../../theme';
 import { useBack } from '../../useBack';
 
@@ -12,7 +13,7 @@ export function dayAndTime(ms: number) {
   const day = (back: number) => new Date(Date.now() - back * 86_400_000).toDateString();
   const date = new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short' }).format(at);
   const name = at.toDateString() === day(0) ? 'Today' : at.toDateString() === day(1) ? 'Yesterday' : date;
-  return `${name} ${new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' }).format(at)}`;
+  return `${name} ${new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit', hourCycle: hourCycle() }).format(at)}`;
 }
 
 /** The chats the project keeps, newest first, in the conversation's place: one opens to read and to go on with. */

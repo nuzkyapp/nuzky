@@ -7,6 +7,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { when } from '../../src/lib/time';
 import type { ProjectVersion } from '../../src/lib/types';
 import { useLock } from '../src/editor/state';
+import { hourCycle } from '../src/phone';
 import { acceptSnapshot, call, isOpen, message, useEngine } from '../src/engine';
 import { say } from '../src/Messages';
 import { color, font } from '../src/theme';
@@ -24,6 +25,7 @@ export default function Versions() {
   const lock = useLock();
   const [versions, setVersions] = useState<ProjectVersion[] | null>(null);
   const [busy, setBusy] = useState(false);
+  const clock = hourCycle();
 
   useEffect(() => {
     let live = true;
@@ -66,7 +68,7 @@ export default function Versions() {
           <Pressable
             key={version.index}
             accessibilityRole="button"
-            accessibilityLabel={`${version.label}${version.runId ? ', by the AI' : ''}, ${when(version.atMs)}`}
+            accessibilityLabel={`${version.label}${version.runId ? ', by the AI' : ''}, ${when(version.atMs, clock)}`}
             accessibilityHint={version.current ? undefined : (lock ?? 'Restores this version')}
             accessibilityState={{ selected: version.current, disabled: !!lock || busy }}
             onPress={() => restore(version)}
@@ -75,7 +77,7 @@ export default function Versions() {
             <Text numberOfLines={2} style={styles.label}>
               {version.label}
             </Text>
-            <Text style={styles.time}>{when(version.atMs)}</Text>
+            <Text style={styles.time}>{when(version.atMs, clock)}</Text>
             <View style={styles.mark}>{version.current && <Check size={16} color={color.fg} />}</View>
           </Pressable>
         ))}
