@@ -188,8 +188,9 @@ class NuzkyEngineModule : Module() {
 
 /** The page of a sign-in, ChatGPT's or the Nuzky account's, and the account's own page, one at a time in a browser tab
  * over Nuzky; the engine's listener on 127.0.0.1 gets the redirect, so the address, which can hold the last ID token,
- * never reaches JavaScript, and `WorkService` keeps Nuzky from being frozen meanwhile. When the engine is done, Nuzky closes the tab and the user is back in the app. Closing the tab first sends
- * `signInClosed`, which cancels the sign-in. */
+ * never reaches JavaScript, and `WorkService` keeps Nuzky from being frozen meanwhile. When the engine is done, Nuzky
+ * closes the tab and the user is back in the app. Closing the tab first sends `signInClosed`, which cancels the
+ * sign-in. */
 object SignIn {
   private const val REQUEST = 0x4e49
   private var opener: WeakReference<Activity>? = null

@@ -1,11 +1,11 @@
 //! Keeps Your style and My caption styles the same on every computer and phone signed in to the same Nuzky
 //! account; what is said of a computer here holds for a phone too. A computer sends its change to the account a few
 //! seconds after it, and looks for the others' changes when Nuzky starts, when its window comes to the front, when
-//! Settings › Account shows and every five minutes. A phone rests in the background (`rest`). When both changed the style meanwhile the newer change wins, and
-//! the older one stays in Versions on the computer it was made on. Caption styles merge by name:
-//! one added, changed or deleted on either side stays so, and when both changed the same style
-//! this computer's wins. The account keeps every revision with the computer it came from, which
-//! the History dialog lists and restores.
+//! Settings › Account shows and every five minutes. A phone rests in the background (`rest`). When both changed the
+//! style meanwhile the newer change wins, and the older one stays in Versions on the computer it was made on. Caption
+//! styles merge by name: one added, changed or deleted on either side stays so, and when both changed the same style
+//! this computer's wins. The account keeps every revision with the computer it came from, which the History dialog
+//! lists and restores.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;

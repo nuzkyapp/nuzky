@@ -27,7 +27,10 @@ export default function Account() {
   const status = useAccount((s) => s.status);
   useFocusEffect(
     useCallback(() => {
-      checkAccount(true).catch((e) => useEngine.setState({ error: message(e) }));
+      checkAccount(true).catch((e) => {
+        useEngine.setState({ error: message(e) });
+        useAccount.setState((s) => ({ status: s.status ?? { state: 'signedOut', email: null, notice: null } }));
+      });
     }, []),
   );
   return (
