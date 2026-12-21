@@ -7,11 +7,11 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use anyhow::{Context, Result, bail, ensure};
 use nuzky_analysis::models_dir;
 use nuzky_core::export::Export;
-use nuzky_core::library::{Library, Shell, UNTITLED, key};
+use nuzky_core::library::{Library, Shell, UNTITLED, key, poster_time};
 use nuzky_core::storage;
 use nuzky_engine::edit::{EditCmd, new_id};
 use nuzky_engine::export::{ExportOptions, Quality, export_size, hardware_bits_per_pixel, hardware_hevc};
-use nuzky_engine::model::{Asset, Project, ThumbnailFormat};
+use nuzky_engine::model::{Asset, ClipContent, Project, ThumbnailFormat};
 use nuzky_engine::recap::RecapOptions;
 use nuzky_engine::render::{Pending, Renderer, Wait};
 use nuzky_session::host::Host;
@@ -86,7 +86,8 @@ pub fn projects(library: &Arc<Library>, open: Option<&Path>) -> Result<Value> {
         }
         let file = library.poster_file(&entry);
         let draft = file.with_extension("draft.png");
-        if !broken && !file.exists() && entry.duration_us > 0 && entry.missing == 0 && !library.poster_failed(&entry) {
+        let drawable = !broken && !file.exists() && entry.duration_us > 0 && !library.poster_failed(&entry);
+        if drawable && (entry.missing == 0 || starts_here(Path::new(&entry.path))) {
             undrawn.push((PathBuf::from(&entry.path), draft.clone()));
         }
         let poster = [file, draft].into_iter().find(|f| !broken && f.exists());
@@ -121,6 +122,18 @@ pub fn projects(library: &Arc<Library>, open: Option<&Path>) -> Result<Value> {
         }
     }
     Ok(json!({ "projects": list, "collections": listing.collections, "notice": listing.notice }))
+}
+
+/// Whether the clip a project's picture is of still has its file, in a project that lost others.
+fn starts_here(path: &Path) -> bool {
+    let Ok(project) = store::load(path) else { return false };
+    let at = poster_time(&project);
+    let main = project.tracks.iter().filter(|track| track.id == nuzky_engine::edit::MAIN_TRACK);
+    let clip = main.flat_map(|track| &track.clips).find(|clip| (clip.start_us..clip.end_us()).contains(&at));
+    clip.is_some_and(|clip| match &clip.content {
+        ClipContent::Media { asset_id, .. } => project.asset(asset_id).is_some_and(|a| Path::new(&a.path).exists()),
+        _ => true,
+    })
 }
 
 fn write_draft(file: &Path, png: &[u8]) -> Result<()> {

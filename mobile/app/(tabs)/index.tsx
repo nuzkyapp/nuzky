@@ -104,11 +104,12 @@ function usePicture(project: HomeProject | undefined, box: Box) {
   const path = project?.path;
   const [pw, ph] = [project?.width ?? 0, project?.height ?? 0];
   const key = `${path}:${project?.modifiedMs}:${box.width}x${box.height}`;
-  const wanted = !!project && !project.missing && project.durationUs > 0;
-  const cover = project?.cover && project.poster ? project.poster : null;
+  /** The picture of its card, when that is a cover or when a file is gone and the frame itself could be black. */
+  const still = project && (project.cover || project.missing) ? project.poster : null;
+  const wanted = !!project && project.durationUs > 0 && (!project.missing || !!still);
   const [, redraw] = useState(0);
   useEffect(() => {
-    if (!wanted || !path || cover || pictures.has(key)) return;
+    if (!wanted || !path || still || pictures.has(key)) return;
     let live = true;
     (async () => {
       const area = await pictured(path).catch(() => WHOLE);
@@ -128,13 +129,15 @@ function usePicture(project: HomeProject | undefined, box: Box) {
     return () => {
       live = false;
     };
-  }, [key, wanted, cover, path, pw, ph, box]);
+  }, [key, wanted, still, path, pw, ph, box]);
   // The file is gone once the cache was cleared: it is drawn again.
   const onError = () => {
     if (pictures.delete(key)) redraw((n) => n + 1);
   };
-  if (wanted && cover)
-    return { uri: `file://${cover}`, style: covering(WHOLE, project.cover === 'cover_9x16' ? 9 / 16 : 16 / 9, box), onError };
+  if (wanted && still) {
+    const ratio = project.cover ? (project.cover === 'cover_9x16' ? 9 / 16 : 16 / 9) : pw / ph;
+    return { uri: `file://${still}`, style: covering(WHOLE, ratio, box), onError };
+  }
   const picture = pictures.get(key);
   if (!wanted || !picture) return null;
   const uri = picture.uri ?? (project.poster ? `file://${project.poster}` : null);
@@ -243,7 +246,7 @@ export default function Home() {
               onLongPress={() => projectMenu(last)}
               style={styles.resume}>
               {resume && <Image source={{ uri: resume.uri }} onError={resume.onError} style={[styles.picture, resume.style]} />}
-              {last.missing && <Lost label="Media missing" />}
+              {last.missing && <Lost label="Media missing" over={!!resume} />}
               <View pointerEvents="none" style={styles.scrim} />
               <View style={styles.resumeInfo}>
                 <View style={styles.resumeText}>
@@ -420,11 +423,12 @@ function ListError({ why }: { why: string }) {
   );
 }
 
-function Lost({ label }: { label: string }) {
+/** What is wrong with a project's files, `over` its picture when it still has one. */
+function Lost({ label, over }: { label: string; over: boolean }) {
   return (
-    <View style={styles.missing}>
-      <FileX size={22} color={color.muted} />
-      <Text style={styles.missingText}>{label}</Text>
+    <View style={[styles.missing, over && styles.missingOver]}>
+      <FileX size={22} color={over ? color.fg : color.muted} />
+      <Text style={[styles.missingText, over && styles.missingTextOver]}>{label}</Text>
     </View>
   );
 }
@@ -454,10 +458,8 @@ function Card({
       onLongPress={selected === null ? menu : undefined}
       style={[styles.card, { width }]}>
       <View style={styles.thumb}>
-        {project.poster && !project.missing && (
-          <Image source={{ uri: `file://${project.poster}` }} style={StyleSheet.absoluteFill} resizeMode="cover" />
-        )}
-        {(project.missing || broken) && <Lost label={broken ? 'Damaged file' : 'Media missing'} />}
+        {project.poster && <Image source={{ uri: `file://${project.poster}` }} style={StyleSheet.absoluteFill} resizeMode="cover" />}
+        {(project.missing || broken) && <Lost label={broken ? 'Damaged file' : 'Media missing'} over={!!project.poster} />}
         {project.durationUs > 0 && (
           <View style={styles.duration}>
             <Text style={styles.durationLabel}>{time(project.durationUs)}</Text>
@@ -520,7 +522,9 @@ const styles = StyleSheet.create({
   continue: { height: 40, paddingHorizontal: 16, gap: 6, flexDirection: 'row', alignItems: 'center' },
   continueLabel: { color: '#fff', fontFamily: font.semibold, fontSize: 15 },
   missing: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center', gap: 8 },
+  missingOver: { backgroundColor: '#00000080' },
   missingText: { color: color.muted, fontFamily: font.medium, fontSize: 13 },
+  missingTextOver: { color: color.fg },
   reels: {
     height: 60,
     borderRadius: 18,

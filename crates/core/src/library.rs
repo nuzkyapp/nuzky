@@ -1032,11 +1032,14 @@ fn poster_size(width: u32, height: u32) -> (u32, u32) {
     (side(width), side(height))
 }
 
+/// The moment a poster without a cover shows: just after the start, past a fade in, still the opening shot.
+pub fn poster_time(project: &Project) -> i64 {
+    (project.duration_us() / 10).min(1_500_000)
+}
+
 fn draw_frame(renderer: &mut Renderer, project: &Project) -> Result<Vec<u8>> {
     let (width, height) = poster_size(project.canvas.width, project.canvas.height);
-    // Just after the start: past a fade in, still the opening shot.
-    let t = (project.duration_us() / 10).min(1_500_000);
-    let rgba = renderer.render(project, t, width, height, Wait::Exact, false)?;
+    let rgba = renderer.render(project, poster_time(project), width, height, Wait::Exact, false)?;
     let mut png = Vec::new();
     {
         let mut encoder = png::Encoder::new(&mut png, width, height);
