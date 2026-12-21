@@ -1,7 +1,7 @@
-import { useFocusEffect, useRouter } from 'expo-router';
+import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { ChevronLeft } from 'lucide-react-native';
 import { useCallback, useMemo, useState } from 'react';
-import { ActivityIndicator, FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Alert, FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import {
@@ -15,12 +15,14 @@ import {
   dayLabel,
   entryKey,
   newestFirst,
+  withKept,
   type HistoryEntry,
   type HistoryKind,
 } from '../../src/lib/revisions';
-import type { SyncRevision } from '../../src/lib/types';
-import { useAccount } from '../src/account';
+import type { StyleView, SyncRevision } from '../../src/lib/types';
+import { checkAccount, useAccount } from '../src/account';
 import { message, result } from '../src/engine';
+import { changeStyle, loadStyle, useStyle } from '../src/style';
 import { color, font } from '../src/theme';
 import { Button, GlassButton, NavBar, Segmented } from '../src/ui';
 
@@ -29,25 +31,39 @@ const TABS = HISTORY_TABS.map(({ id, label }) => ({ value: id, label }));
 const load = () =>
   Promise.all(SYNCED_KINDS.map(async (kind) => (await result<SyncRevision[]>('syncHistory', { kind })).map((rev) => ({ kind, rev }))));
 
-/** Every version of Your style and My caption styles the account keeps, from every computer and phone, the newest first. */
+/** Every version of Your style this phone keeps and, signed in, those of it and of My caption styles the account keeps from
+ * every computer and phone, in one list, the newest first. */
 export default function SyncHistory() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
-  const [tab, setTab] = useState<HistoryKind>('all');
-  const [entries, setEntries] = useState<HistoryEntry[] | null>(null);
+  const params = useLocalSearchParams<{ kind?: HistoryKind }>();
+  const status = useAccount((s) => s.status);
+  const signedIn = status?.state === 'signedIn';
+  const view = useStyle((s) => s.view);
+  const unread = useStyle((s) => (s.view ? null : s.error));
+  const [chosen, setTab] = useState<HistoryKind>(params.kind ?? 'all');
+  const [synced, setSynced] = useState<HistoryEntry[][] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const tab = signedIn ? chosen : 'style';
 
   const refresh = useCallback(() => {
+    if (!signedIn) return () => {};
     let live = true;
     setError(null);
     load().then(
-      (lists) => live && setEntries(newestFirst(lists)),
+      (lists) => live && setSynced(lists),
       (e) => live && setError(message(e)),
     );
     return () => {
       live = false;
     };
-  }, []);
+  }, [signedIn]);
+  useFocusEffect(
+    useCallback(() => {
+      checkAccount().catch(() => {});
+      loadStyle();
+    }, []),
+  );
   // What a restore or another device changed joins the list once it synced.
   useFocusEffect(
     useCallback(() => {
@@ -64,11 +80,20 @@ export default function SyncHistory() {
     }, [refresh]),
   );
 
-  const shown = useMemo(() => (entries ?? []).filter((e) => tab === 'all' || e.kind === tab), [entries, tab]);
-  const current = useMemo(() => currentOnes(entries ?? []), [entries]);
+  const entries = useMemo(() => {
+    const [style = [], captions = []] = signedIn ? (synced ?? []) : [];
+    return newestFirst([withKept(style, view?.versions ?? [], 'This phone'), captions]);
+  }, [signedIn, synced, view]);
+  const shown = useMemo(() => entries.filter((e) => tab === 'all' || e.kind === tab), [entries, tab]);
+  const current = useMemo(() => {
+    const now = currentOnes(entries);
+    const here = entries.find((e) => e.kind === 'style' && e.version !== undefined && e.version === view?.version);
+    return here ? new Set([...now].filter((key) => !key.startsWith('style:')).concat(entryKey(here))) : now;
+  }, [entries, view]);
+  const waiting = !view || (signedIn && !synced && !error);
 
   const row = ({ item, index }: { item: HistoryEntry; index: number }) => {
-    const { rev, kind } = item;
+    const { rev, kind, version } = item;
     const day = dayLabel(rev.atMs);
     const now = current.has(entryKey(item));
     const from = `${rev.computer}${rev.mine ? ', this phone' : ''} · ${clockLabel(rev.atMs)}${now ? ' · now' : ''}`;
@@ -83,7 +108,10 @@ export default function SyncHistory() {
           accessibilityRole="button"
           accessibilityLabel={`${SYNCED_NAME[kind]}, ${changeLabel(item)}, ${from}`}
           onPress={() =>
-            router.push({ pathname: '/sync-version', params: { kind, revision: rev.revision, at: rev.atMs, now: now ? '1' : '' } })
+            router.push({
+              pathname: '/sync-version',
+              params: { kind, revision: rev.revision, at: rev.atMs, now: now ? '1' : '', version: version ?? '' },
+            })
           }
           style={styles.row}>
           <Text numberOfLines={2} style={styles.label}>
@@ -99,17 +127,19 @@ export default function SyncHistory() {
   return (
     <View style={[styles.screen, { paddingTop: insets.top }]}>
       <NavBar left={<GlassButton Icon={ChevronLeft} label="Back" onPress={() => router.back()} />} title="History" />
-      <View style={styles.tabs}>
-        <Segmented label="Show" options={TABS} value={tab} onChange={setTab} fill segmentStyle={styles.tab} />
-      </View>
-      {error && !entries ? (
+      {signedIn && (
+        <View style={styles.tabs}>
+          <Segmented label="Show" options={TABS} value={tab} onChange={setTab} fill segmentStyle={styles.tab} />
+        </View>
+      )}
+      {unread ? (
         <View style={styles.state}>
           <Text accessibilityRole="alert" style={styles.text}>
-            {error}
+            Your style couldn't be read. {unread}
           </Text>
-          <Button kind="raised" label="Try again" onPress={refresh} />
+          <Button kind="raised" height={44} label="Try again" onPress={loadStyle} />
         </View>
-      ) : !entries ? (
+      ) : waiting ? (
         <ActivityIndicator accessibilityLabel="Loading the history" color={color.muted} style={styles.state} />
       ) : (
         <FlatList
@@ -117,9 +147,46 @@ export default function SyncHistory() {
           keyExtractor={entryKey}
           renderItem={row}
           contentContainerStyle={{ paddingBottom: insets.bottom + 24 }}
-          ListEmptyComponent={<Text style={[styles.text, styles.state]}>{HISTORY_EMPTY[tab]}</Text>}
+          ListHeaderComponent={
+            signedIn && error && !synced ? (
+              <View style={styles.state}>
+                <Text accessibilityRole="alert" style={styles.text}>
+                  {error}
+                </Text>
+                <Button kind="raised" height={44} label="Try again" onPress={refresh} />
+              </View>
+            ) : undefined
+          }
+          ListEmptyComponent={error ? undefined : <Text style={[styles.text, styles.state]}>{HISTORY_EMPTY[tab]}</Text>}
+          ListFooterComponent={tab === 'style' ? <BackToDefault view={view} /> : undefined}
         />
       )}
+    </View>
+  );
+}
+
+/** Asks, then removes the style and forgets what was learned; the versions above bring the style back. */
+function BackToDefault({ view }: { view: StyleView }) {
+  const busy = useStyle((s) => s.busy);
+  const ask = () =>
+    Alert.alert(
+      'Go back to the default style?',
+      "Your AI goes back to Nuzky's defaults. What was learned from your videos is forgotten; your rules and the style itself come back from History.",
+      [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Back to default', style: 'destructive', onPress: () => changeStyle({ type: 'reset' }, 'Your style is the default now') },
+      ],
+    );
+  return (
+    <View style={styles.state}>
+      <Button
+        kind="raised"
+        danger
+        label="Back to default"
+        disabled={busy}
+        reason={view.text === null && view.sources.length === 0 ? 'Your style is the default already.' : null}
+        onPress={ask}
+      />
     </View>
   );
 }

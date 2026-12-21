@@ -1,26 +1,38 @@
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { ChevronLeft } from 'lucide-react-native';
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { ActivityIndicator, FlatList, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { CAPTION_CHANGE, SYNCED_NAME, backAgain, lineDiff, whenChanged, type DiffLine, type SyncedKind } from '../../src/lib/revisions';
+import { CAPTION_CHANGE, SYNCED_NAME, backAgain, whenChanged, type SyncedKind } from '../../src/lib/revisions';
 import type { CaptionChange, RevisionView } from '../../src/lib/types';
-import { restoreVersion } from '../src/account';
-import { message, result } from '../src/engine';
+import { restoreVersion, useAccount } from '../src/account';
+import { StyleDiff } from '../src/components/StyleDiff';
+import { call, message, result } from '../src/engine';
+import { changeStyle, useStyle } from '../src/style';
 import { color, font } from '../src/theme';
 import { Button, GlassButton, NavBar } from '../src/ui';
 
 const TONE: Record<CaptionChange, string> = { back: color.ok, goes: color.danger, changes: color.fg, same: color.muted };
 
-/** One version of Your style or My caption styles the account keeps, what restoring it would change, and Restore. */
+/** One version of Your style or My caption styles, what restoring it would change, and Restore. A version of the style
+ * this phone keeps itself is read and restored here, without the network. */
 export default function SyncVersion() {
-  const insets = useSafeAreaInsets();
+  const { kind, revision, at, now, version } = useLocalSearchParams<{
+    kind: SyncedKind;
+    revision: string;
+    at: string;
+    now: string;
+    version: string;
+  }>();
+  const shown = { kind, at: Number(at), now: !!now };
+  return version ? <Kept {...shown} index={Number(version)} /> : <Synced {...shown} revision={Number(revision)} />;
+}
+
+type Shown = { kind: SyncedKind; at: number; now: boolean };
+
+function Synced({ kind, at, now, revision }: Shown & { revision: number }) {
   const router = useRouter();
-  const params = useLocalSearchParams<{ kind: SyncedKind; revision: string; at: string; now: string }>();
-  const { kind } = params;
-  const revision = Number(params.revision);
-  const at = Number(params.at);
   const [view, setView] = useState<RevisionView | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
@@ -45,7 +57,7 @@ export default function SyncVersion() {
     setRestoring(true);
     setFailed(null);
     try {
-      await restoreVersion(kind, revision, view.seen, `${backAgain(kind, at)} Your other devices get it too.`);
+      await restoreVersion(kind, revision, view.seen, `${backAgain(kind, at)} ${EVERYWHERE}`);
       router.back();
     } catch (e) {
       setFailed(message(e));
@@ -54,8 +66,96 @@ export default function SyncVersion() {
     }
   };
 
-  const same = !!params.now || !!view?.same;
-  const reason = same ? 'This is how it is now.' : !view && !error ? 'This version is still loading.' : null;
+  return (
+    <Screen
+      kind={kind}
+      at={at}
+      error={error}
+      onAgain={load}
+      failed={failed}
+      restoring={restoring}
+      reason={now || view?.same ? NOW : !view && !error ? LOADING : null}
+      onRestore={restore}>
+      {view && (kind === 'style' ? <StyleChanges then={view.text} now={view.nowText} /> : <CaptionChanges changes={view.captionStyles} />)}
+    </Screen>
+  );
+}
+
+/** Version `index` of the style as this phone keeps it, compared with the style as it is while this shows. */
+function Kept({ kind, at, index }: Shown & { index: number }) {
+  const router = useRouter();
+  const view = useStyle((s) => s.view);
+  const busy = useStyle((s) => s.busy);
+  const signedIn = useAccount((s) => s.status?.state === 'signedIn');
+  const [then, setThen] = useState<{ text: string | null } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(() => {
+    let live = true;
+    setError(null);
+    call<{ text: string | null }>('styleVersion', { index }).then(
+      (then) => live && setThen(then),
+      (e) => live && setError(message(e)),
+    );
+    return () => {
+      live = false;
+    };
+  }, [index]);
+  useEffect(load, [load]);
+
+  const restore = async () => {
+    const said = backAgain(kind, at);
+    if (await changeStyle({ type: 'restore', index }, signedIn ? `${said} ${EVERYWHERE}` : said)) router.back();
+  };
+
+  const loading = !then || !view;
+  return (
+    <Screen
+      kind={kind}
+      at={at}
+      error={error}
+      onAgain={load}
+      restoring={busy}
+      reason={view?.version === index ? NOW : loading && !error ? LOADING : null}
+      onRestore={restore}>
+      {!loading &&
+        (then.text === view.text && view.version !== index ? (
+          <Head>The rules read the same now. Restoring brings back what learning may change in them.</Head>
+        ) : (
+          <StyleChanges then={then.text} now={view.text} />
+        ))}
+    </Screen>
+  );
+}
+
+const EVERYWHERE = 'Your other devices get it too.';
+const NOW = 'This is how it is now.';
+const LOADING = 'This version is still loading.';
+
+/** A version with its time, what restoring it changes (`children`, once it is read) and Restore. */
+function Screen({
+  kind,
+  at,
+  error,
+  onAgain,
+  failed,
+  restoring,
+  reason,
+  onRestore,
+  children,
+}: {
+  kind: SyncedKind;
+  at: number;
+  error: string | null;
+  onAgain: () => void;
+  failed?: string | null;
+  restoring: boolean;
+  reason: string | null;
+  onRestore: () => void;
+  children: ReactNode;
+}) {
+  const insets = useSafeAreaInsets();
+  const router = useRouter();
   return (
     <View style={[styles.screen, { paddingTop: insets.top }]}>
       <NavBar
@@ -68,14 +168,12 @@ export default function SyncVersion() {
           <Text accessibilityRole="alert" style={styles.text}>
             {error}
           </Text>
-          <Button kind="raised" label="Try again" onPress={load} />
+          <Button kind="raised" label="Try again" onPress={onAgain} />
         </View>
-      ) : !view ? (
-        <ActivityIndicator accessibilityLabel="Loading this version" color={color.muted} style={styles.state} />
-      ) : kind === 'style' ? (
-        <StyleChanges then={view.text} now={view.nowText} />
       ) : (
-        <CaptionChanges changes={view.captionStyles} />
+        <View style={styles.well}>
+          {children || <ActivityIndicator accessibilityLabel="Loading this version" color={color.muted} style={styles.state} />}
+        </View>
       )}
       {!error && (
         <View style={[styles.footer, { paddingBottom: Math.max(insets.bottom, 16) }]}>
@@ -84,7 +182,7 @@ export default function SyncVersion() {
               {failed}
             </Text>
           )}
-          <Button label={restoring ? 'Restoring…' : 'Restore this version'} reason={reason} disabled={restoring} onPress={restore} />
+          <Button label={restoring ? 'Restoring…' : 'Restore this version'} reason={reason} disabled={restoring} onPress={onRestore} />
         </View>
       )}
     </View>
@@ -94,33 +192,13 @@ export default function SyncVersion() {
 const Head = ({ children }: { children: ReactNode }) => <Text style={[styles.text, styles.head]}>{children}</Text>;
 
 function StyleChanges({ then, now }: { then: string | null; now: string | null }) {
-  const lines = useMemo(() => lineDiff(then ?? '', now ?? ''), [then, now]);
-  const shown: DiffLine[] = lines ?? (then ?? '').split('\n').map((text) => ({ kind: 'same', text }));
   if (then === null && now === null) return <Head>No style, then or now. The AI edits as it does by itself.</Head>;
-  return (
-    <FlatList
-      data={shown}
-      keyExtractor={(_, i) => String(i)}
-      style={styles.well}
-      contentContainerStyle={styles.lines}
-      ListHeaderComponent={
-        <Head>
-          {then === null
-            ? 'There was no style then. Restoring removes yours, and the AI edits as it does by itself.'
-            : lines === null
-              ? 'It is too long to compare line by line. This is the version as it was.'
-              : 'Green lines come back, red ones go away.'}
-        </Head>
-      }
-      renderItem={({ item }) => (
-        <Text
-          accessibilityLabel={`${item.kind === 'back' ? 'Comes back: ' : item.kind === 'goes' ? 'Goes away: ' : ''}${item.text}`}
-          style={[styles.line, item.kind === 'back' && styles.back, item.kind === 'goes' && styles.goes]}>
-          {item.text || ' '}
-        </Text>
-      )}
-    />
-  );
+  const head =
+    then === null
+      ? 'There was no style then. Restoring removes yours, and the AI edits as it does by itself.'
+      : 'Green lines come back, red ones go away.';
+  const long = then === null ? head : 'It is too long to compare line by line. This is the version as it was.';
+  return <StyleDiff then={then} now={now} head={head} long={long} />;
 }
 
 /** The caption styles that change, then how many stay as they are. */
@@ -154,10 +232,6 @@ const styles = StyleSheet.create({
   text: { color: color.muted, fontFamily: font.regular, fontSize: 15, lineHeight: 21 },
   head: { paddingHorizontal: 20, paddingVertical: 8 },
   well: { flex: 1 },
-  lines: { paddingBottom: 16 },
-  line: { color: color.fg, fontFamily: font.mono, fontSize: 13, lineHeight: 19, paddingHorizontal: 20 },
-  back: { backgroundColor: '#30d15826' },
-  goes: { backgroundColor: '#ff453a26', textDecorationLine: 'line-through' },
   caption: { minHeight: 52, flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 20 },
   name: { flex: 1, color: color.fg, fontFamily: font.medium, fontSize: 15 },
   change: { fontFamily: font.regular, fontSize: 13 },
