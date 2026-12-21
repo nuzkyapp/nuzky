@@ -3932,6 +3932,7 @@ mod transcript_tests {
             vision_refused: Arc::default(),
             scene_refused: Arc::default(),
             answer_within: None,
+            phone: None,
         };
         (dir, backend, project)
     }
