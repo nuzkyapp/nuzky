@@ -1,5 +1,4 @@
 import { Directory, File, Paths } from 'expo-file-system';
-import * as ImagePicker from 'expo-image-picker';
 import { useRouter } from 'expo-router';
 import { ArrowUpFromLine, ChevronLeft, FileX, HardDrive, Maximize2, Pause, Play, Redo2, Undo2, VideoOff } from 'lucide-react-native';
 import { useEffect, useEffectEvent, useMemo, useState } from 'react';
@@ -29,17 +28,20 @@ import { AiPanel, RunPill, useAiPanelHeight } from '../src/editor/panels/Ai';
 import { useCaptionsAfterDownload } from '../src/editor/panels/Captions';
 import { PickBar } from '../src/editor/panels/Edit';
 import type { Project } from '../src/types';
+import { fileName } from '../../src/lib/importText';
 import type { Asset as MediaAsset, ThumbnailFormat } from '../../src/lib/types';
 import { TEXT_EDIT, coverBottom, mainClips, openPanel, projectDuration, select, selected, useEditor } from '../src/editor/state';
 import { Timeline } from '../src/editor/Timeline';
-import { PhotosNotice, keep } from '../src/editor/panels/Media';
+import { findLost, lostAssets, lostKind, useFinding } from '../src/editor/missing';
+import { PhotosNotice } from '../src/editor/panels/Media';
 import { LayerGestures } from '../src/editor/panels/Transform';
+import { VoiceoverGuard } from '../src/editor/panels/Voiceover';
 import { DOCK_TOOLS, ITEM_TOOLS, ItemToolbar } from '../src/editor/tools';
+import { closeVoiceover } from '../src/editor/voiceover';
 import {
   Preview,
   call,
   closeProject,
-  edit,
   latestJob,
   localPath,
   message,
@@ -113,7 +115,6 @@ export default function Editor() {
   const [extras, setExtras] = useState<{ cover: ThumbnailFormat | null; recap: boolean }>({ cover: null, recap: false });
   const [stopped, setStopped] = useState<'failed' | 'space' | 'photos' | null>(null);
   const [fullScreen, setFullScreen] = useState(false);
-  const [finding, setFinding] = useState(false);
   const [box, setBox] = useState({ width: 0, height: 0 });
   const [middle, setMiddle] = useState(0);
   const window = useWindowDimensions();
@@ -123,8 +124,9 @@ export default function Editor() {
   const hasProject = project !== null;
   const canvasWidth = project?.canvas.width ?? 0;
   const canvasHeight = project?.canvas.height ?? 0;
-  const lost = useMemo(() => (project ? missingAssets(project) : []), [project]);
+  const lost = useMemo(() => (snapshot ? lostAssets(snapshot, true) : []), [snapshot]);
   const missing = lost[0] ?? null;
+  const finding = useFinding((s) => s.assetId !== null);
   const [skipped, setSkipped] = useState<string | null>(null);
   const [keyboard, setKeyboard] = useState(false);
   const typing = keyboard && panel === TEXT_EDIT;
@@ -254,54 +256,18 @@ export default function Editor() {
 
   const askExport = () => {
     if (lost.length === 0) return setExporting(true);
-    const kind = lost.every((a) => a.kind === 'image') ? 'photo' : lost.every((a) => a.kind !== 'image') ? 'video' : 'file';
-    const title = lost.length === 1 ? `${fileName(lost[0].path)} is missing` : `${lost.length} ${kind}s are missing`;
-    const find = { text: lost[0].kind === 'image' ? 'Find photo' : 'Find video', isPreferred: true, onPress: () => findVideo(lost[0]) };
-    Alert.alert(
-      title,
-      `Nuzky needs ${lost.length === 1 ? 'it' : 'them'} to export the video. Find ${lost.length === 1 ? 'it' : 'them'} first.`,
-      [{ text: 'Cancel', style: 'cancel' }, find],
-    );
+    const kinds = [...new Set(lost.map(lostKind))];
+    const title =
+      lost.length === 1 ? `${fileName(lost[0].path)} is missing` : `${lost.length} ${kinds.length === 1 ? kinds[0] : 'file'}s are missing`;
+    const find = { text: `Find ${lostKind(lost[0])}`, isPreferred: true, onPress: () => findLost(lost[0]) };
+    const it = lost.length === 1 ? 'it' : 'them';
+    Alert.alert(title, `Nuzky needs ${it} to export the video. Find ${it} first.`, [{ text: 'Cancel', style: 'cancel' }, find]);
   };
 
   async function leave() {
+    await closeVoiceover();
     await closeProject().catch(() => {});
     router.back();
-  }
-
-  async function findVideo(asset: MediaAsset) {
-    setFinding(true);
-    try {
-      const picked = await ImagePicker.launchImageLibraryAsync({
-        mediaTypes: [asset.kind === 'image' ? 'images' : 'videos'],
-        preferredAssetRepresentationMode: ImagePicker.UIImagePickerPreferredAssetRepresentationMode.Current,
-        videoExportPreset: ImagePicker.VideoExportPreset.Passthrough,
-      });
-      const chosen = picked.assets?.[0];
-      if (picked.canceled || !chosen) return;
-      const source = new File(chosen.uri);
-      const probed = await call<{ assets: MediaAsset[] }>('probe', { paths: [keep(source, chosen.fileName ?? source.name)] });
-      const found = probed.assets[0];
-      if (!found) throw new Error(`${fileName(missing!.path)} could not be read. Pick the same video again.`);
-      const clips = project!.tracks.flatMap((t) => t.clips).filter((c) => c.content.type === 'media' && c.content.assetId === asset.id);
-      await edit([
-        { type: 'addAssets', assets: [found] },
-        ...clips.flatMap((clip) => [
-          { type: 'replaceClip', clipId: clip.id, assetId: found.id },
-          {
-            type: 'trimClip',
-            clipId: clip.id,
-            startUs: clip.startUs,
-            durationUs: clip.durationUs,
-            sourceInUs: clip.content.type === 'media' ? clip.content.sourceInUs : null,
-          },
-        ]),
-      ]);
-    } catch (e) {
-      useEngine.setState({ error: message(e) });
-    } finally {
-      setFinding(false);
-    }
   }
 
   const metaText = `${time(durationUs)} · ${format(project)}`;
@@ -322,7 +288,7 @@ export default function Editor() {
     </View>
   );
   const missingFrame = missing && missing.path === skipped && (
-    <MissingFrame project={project} assets={lost} finding={finding} onFind={(asset) => !finding && findVideo(asset)} />
+    <MissingFrame project={project} assets={lost.filter((a) => a.kind !== 'audio')} finding={finding} onFind={findLost} />
   );
 
   const back = (
@@ -447,6 +413,7 @@ export default function Editor() {
                   );
                 })}
               </ScrollView>
+              <VoiceoverGuard quiet />
             </View>
             <EditorWidth.Provider value={middle || null}>
               <View style={styles.middle} onLayout={(e) => setMiddle(e.nativeEvent.layout.width)}>
@@ -474,6 +441,7 @@ export default function Editor() {
                   )}
                 </View>
                 {!full && timeline}
+                <VoiceoverGuard />
                 {(item || picking || (panel && panel !== 'ai')) && bottom}
               </View>
             </EditorWidth.Provider>
@@ -492,6 +460,7 @@ export default function Editor() {
                   </View>
                 }
               />
+              <VoiceoverGuard quiet />
             </View>
           </View>
         ) : (
@@ -581,6 +550,7 @@ export default function Editor() {
             </View>
             {!full && !typing && timeline}
             {liquidGlass && <View style={[styles.underDock, { height: dockBottom }]} />}
+            <VoiceoverGuard />
             {bottom}
           </>
         )}
@@ -621,10 +591,10 @@ export default function Editor() {
       {missing && missing.path !== skipped && !exporting && !exported && !fullScreen && (
         <Notice
           Icon={FileX}
-          title={missing.kind === 'image' ? 'A photo is missing' : 'A video is missing'}
-          text={`${fileName(missing.path)} was moved or deleted. Pick the same ${missing.kind === 'image' ? 'photo' : 'video'} again to put the clip back.`}
-          action={finding ? 'Finding…' : missing.kind === 'image' ? 'Find photo' : 'Find video'}
-          onAction={() => !finding && findVideo(missing)}
+          title={`A ${lostKind(missing)} is missing`}
+          text={`${fileName(missing.path)} was moved or deleted. Pick the same ${lostKind(missing)} again to put the clip back.`}
+          action={finding ? 'Finding…' : `Find ${lostKind(missing)}`}
+          onAction={() => findLost(missing)}
           onClose={() => setSkipped(missing.path)}
         />
       )}
@@ -633,9 +603,9 @@ export default function Editor() {
           Icon={VideoOff}
           title="Export stopped"
           text={
-            Platform.OS === 'ios'
-              ? 'iOS closed Nuzky while it was saving. Your project is safe. Keep Nuzky open until the export finishes.'
-              : 'Nuzky could not finish the export. Your project is safe.'
+            exportJob && expired === exportJob.id
+              ? `${Platform.OS === 'ios' ? 'iOS' : 'Android'} closed Nuzky while it was saving. Your project is safe. Keep Nuzky open until the export finishes.`
+              : `${exportError(exportJob?.error)} Your project is safe.`
           }
           action="Try again"
           onAction={() => startExport()}
@@ -663,13 +633,11 @@ export default function Editor() {
   );
 }
 
-const fileName = (path: string) => path.split('/').pop() ?? path;
-
-/** The videos and photos on the timeline whose files are gone. */
-function missingAssets(project: Project): MediaAsset[] {
-  const used = new Set(project.tracks.flatMap((t) => t.clips.flatMap((c) => (c.content.type === 'media' ? [c.content.assetId] : []))));
-  return project.assets.filter((a) => a.kind !== 'audio' && used.has(a.id) && !new File(encodeURI(`file://${a.path}`)).exists);
-}
+/** Why an export failed, a sentence with a file's name in place of its path. */
+const exportError = (error = 'Nuzky could not finish the export') =>
+  message(error)
+    .replace(/Cannot open .*\/([^/]+): /, 'Cannot open $1: ')
+    .replace(/\.?$/, '.');
 
 /** Over a preview that is black because the clip under the playhead has lost its file: which file, and Find. */
 function MissingFrame({
@@ -700,7 +668,7 @@ function MissingFrame({
         {fileName(lost.path)} is missing
       </Text>
       <Pressable accessibilityRole="button" onPress={() => onFind(lost)} style={styles.missingButton}>
-        <Text style={styles.missingButtonLabel}>{finding ? 'Finding…' : lost.kind === 'image' ? 'Find photo' : 'Find video'}</Text>
+        <Text style={styles.missingButtonLabel}>{finding ? 'Finding…' : `Find ${lostKind(lost)}`}</Text>
       </Pressable>
     </View>
   );

@@ -20,6 +20,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { showActionSheet } from '../src/ActionSheet';
 import { Notice } from '../src/components/Notice';
+import { probe } from '../src/editor/panels/Media';
 import { createProject, localPath, message, useEngine } from '../src/engine';
 import { color, font, gallery, time } from '../src/theme';
 import { Button, GlassButton, NavBar, Segmented } from '../src/ui';
@@ -106,6 +107,7 @@ export default function NewProject() {
       const paths = [];
       for (const item of chosen) paths.push(await copyIn(item.id));
       await createProject(paths, format);
+      probe(paths).catch(() => {});
       router.dismiss();
       router.push('/editor');
     } catch (e) {

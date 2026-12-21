@@ -6,8 +6,12 @@ import { ImageOff } from 'lucide-react-native';
 import { Linking, Pressable, StyleSheet } from 'react-native';
 import { create } from 'zustand';
 
+import { importFailures, withoutSound } from '../../../../src/lib/importText';
+import { soundStart } from '../../../../src/lib/soundPlace';
+import { clipsOf, removedText } from '../../../../src/lib/usage';
 import { Notice } from '../../components/Notice';
 import { call, edit, localPath, useEngine } from '../../engine';
+import { say } from '../../Messages';
 import { gallery } from '../../theme';
 import type { Project } from '../../types';
 import { MAIN_TRACK, type Selection } from '../state';
@@ -40,48 +44,84 @@ export function PhotosNotice() {
   );
 }
 
-/**
- * Copies a picked file into a folder of its own in Nuzky's folder, under its own name, so the project keeps working
- * after Photos or Files change.
- */
-export function keep(source: File, name: string) {
+/** Where Nuzky keeps the files the user picked, a folder for each. */
+export const MEDIA = '/nuzky/media/';
+
+const newFolder = () => {
   const folder = new Directory(Paths.document, 'nuzky', 'media', `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`);
   folder.create({ intermediates: true });
-  const target = new File(folder, name.replace(/[/\\:]/g, '-'));
-  source.copySync(target);
-  return localPath(target.uri);
-}
+  return folder;
+};
 
-async function probe(paths: string[]) {
-  const result = await call<{ assets: Asset[]; failed: { path: string }[] }>('probe', { paths });
-  if (result.failed.length > 0) {
-    const names = result.failed.map((f) => f.path.split('/').pop()!);
-    useEngine.setState({
-      error: `${names.join(', ')} ${names.length === 1 ? 'is not a video, audio or image file' : 'are not video, audio or image files'}`,
-    });
+type Picked = { uri: string; name?: string | null };
+
+/**
+ * Takes picked files into Nuzky's folder under their own names, so the project keeps working after Photos or Files
+ * change: each into a folder of its own, or all into one with `together`, where two of one name still get two. The
+ * copy a picker made is moved, so a long video needs its size only once.
+ */
+export async function keep(picked: Picked[], together = false): Promise<string[]> {
+  const paths: string[] = [];
+  let shared: Directory | null = null;
+  for (const { uri, name } of picked) {
+    const source = new File(uri);
+    const own = (name ?? source.name).replace(/[/\\:]/g, '-');
+    const folder: Directory = together && shared && !new File(shared, own).exists ? shared : newFolder();
+    shared ??= folder;
+    const target = new File(folder, own);
+    if (source.uri.startsWith(Paths.cache.uri)) await source.move(target);
+    else await source.copy(target);
+    paths.push(localPath(new File(folder, own).uri));
   }
-  return result.assets;
+  return paths;
 }
 
-/** Videos and pictures chosen in Photos, probed and kept in Nuzky's folder; null when Photos refused. */
-export async function pickPhotos(): Promise<Asset[] | null> {
+/** Reads files kept in Nuzky's folder, and says which are no media and which videos come without their sound. */
+export async function probe(paths: string[]) {
+  type Why = { path: string; error: string };
+  const { assets, failed, silent } = await call<{ assets: Asset[]; failed: Why[]; silent: Why[] }>('probe', { paths });
+  if (failed.length > 0) useEngine.setState({ error: importFailures(failed) });
+  if (silent.length > 0) say(withoutSound(silent).join(' '));
+  return assets;
+}
+
+/** The files chosen in Photos, of `kinds`; null when Photos refused. */
+export async function choosePhotos(kinds: ('images' | 'videos')[]): Promise<Picked[] | null> {
   const permission = await requestPermissionsAsync();
   if (!permission.granted) return null;
   const picked = await launchImageLibraryAsync({
-    mediaTypes: ['images', 'videos'],
+    mediaTypes: kinds,
     allowsMultipleSelection: true,
     selectionLimit: 0,
     preferredAssetRepresentationMode: UIImagePickerPreferredAssetRepresentationMode.Current,
   });
-  if (picked.canceled) return [];
-  return probe(picked.assets.map((item) => keep(new File(item.uri), item.fileName ?? new File(item.uri).name)));
+  return (picked.assets ?? []).map(({ uri, fileName }) => ({ uri, name: fileName }));
+}
+
+/** The files chosen in Files, of the MIME types `types`. */
+export async function chooseFiles(types: string[]): Promise<Picked[]> {
+  const picked = await getDocumentAsync({ type: types, multiple: true, copyToCacheDirectory: true });
+  return picked.assets ?? [];
+}
+
+/** Videos and pictures chosen in Photos, probed and kept in Nuzky's folder; null when Photos refused. */
+export async function pickPhotos(): Promise<Asset[] | null> {
+  const picked = await choosePhotos(['images', 'videos']);
+  return picked && probe(await keep(picked));
 }
 
 /** Videos, pictures and sounds chosen in Files, probed and kept in Nuzky's folder. */
-export async function pickFiles(): Promise<Asset[]> {
-  const picked = await getDocumentAsync({ type: ['video/*', 'image/*', 'audio/*'], multiple: true, copyToCacheDirectory: true });
-  if (picked.canceled) return [];
-  return probe(picked.assets.map((item) => keep(new File(item.uri), item.name)));
+export const pickFiles = async (types = ['video/*', 'image/*', 'audio/*']) => probe(await keep(await chooseFiles(types)));
+
+/** Deletes kept files the project did not take. */
+export function discard(paths: string[]) {
+  for (const path of paths) {
+    const file = new File(encodeURI(`file://${path}`));
+    const folder = file.parentDirectory;
+    if (!path.includes(MEDIA) || !file.exists) continue;
+    file.delete();
+    if (folder.list().length === 0) folder.delete();
+  }
 }
 
 const lengthOf = (asset: Asset) => (asset.kind === 'image' ? IMAGE_US : asset.durationUs);
@@ -96,38 +136,61 @@ function newAssets(project: Project, assets: Asset[]) {
  * Puts each asset on the timeline at the playhead as one undo step: videos and pictures one after another into the
  * main track at the cut the playhead is nearest, sound on a sound track.
  */
-export async function addAtPlayhead(project: Project, assets: Asset[], tUs: number) {
+export async function addAtPlayhead(project: Project, assets: Asset[], tUs: number, step?: string) {
   const main = project.tracks.find((t) => t.id === MAIN_TRACK)?.clips ?? [];
   const after = [...main].sort((a, b) => a.startUs - b.startUs).find((c) => c.startUs + c.durationUs / 2 > tUs);
   let at = after ? after.startUs : Math.max(0, ...main.map((c) => c.startUs + c.durationUs));
   const cmds: object[] = newAssets(project, assets);
   for (const asset of assets) {
     if (asset.kind === 'audio') {
-      cmds.push({ type: 'addClip', assetId: asset.id, startUs: Math.round(tUs), trackId: null });
+      cmds.push({ type: 'addClip', assetId: asset.id, startUs: soundStart(project, Math.round(tUs)), trackId: null });
     } else {
       cmds.push({ type: 'addClip', assetId: asset.id, startUs: at, trackId: MAIN_TRACK });
       at += lengthOf(asset);
     }
   }
-  return place(cmds);
+  return place(cmds, step);
 }
 
 /** Puts each video or picture over the main track from the playhead, as one undo step. */
-export function addOverlays(project: Project, assets: Asset[], tUs: number) {
+export function addOverlays(project: Project, assets: Asset[], tUs: number, step?: string) {
   const visual = assets.filter((a) => a.kind !== 'audio');
-  return place([
-    ...newAssets(project, visual),
-    ...visual.map((a) => ({ type: 'addOverlay', assetId: a.id, startUs: Math.round(tUs), durationUs: null })),
-  ]);
+  const cmds = visual.map((a) => ({ type: 'addOverlay', assetId: a.id, startUs: Math.round(tUs), durationUs: null }));
+  return place([...newAssets(project, visual), ...cmds], step);
 }
 
 /** Shows `asset` in the selected clip instead of its own media, keeping the clip's place and length. */
-export function replaceClip(project: Project, selection: Selection, asset: Asset) {
-  return place([...newAssets(project, [asset]), { type: 'replaceClip', clipId: selection.clipId, assetId: asset.id }]);
+export function replaceClip(project: Project, selection: Selection, asset: Asset, step?: string) {
+  return place([...newAssets(project, [asset]), { type: 'replaceClip', clipId: selection.clipId, assetId: asset.id }], step);
 }
 
-async function place(cmds: object[]): Promise<Selection[]> {
-  const after = await edit(cmds);
+/**
+ * Brings new assets into the project without putting them on the timeline. Placing them next with the same `step` makes
+ * both one undo step. Files the project refuses are not kept.
+ */
+export async function importAssets(assets: Asset[], step: string) {
+  if (assets.length === 0) return;
+  await edit([{ type: 'addAssets', assets }], step).catch((e) => {
+    discard(assets.map((a) => a.path));
+    throw e;
+  });
+}
+
+/** Removes assets and their clips, as one undo step. Their files stay, as Undo and other projects may need them. */
+export async function removeAssets(project: Project, assets: Asset[]) {
+  const clips = assets.reduce((n, a) => n + clipsOf(project, a.id), 0);
+  await edit(assets.map((a) => ({ type: 'removeAsset', assetId: a.id })));
+  say(removedText(assets.length === 1 ? assets[0].name : `${assets.length} files`, clips));
+}
+
+/** What removing assets takes with it, for the button that does it. */
+export function removeLabel(project: Project, assets: Asset[]) {
+  const clips = assets.reduce((n, a) => n + clipsOf(project, a.id), 0);
+  return `Remove from the project${clips > 0 ? ` with ${clips === 1 ? 'its clip' : `${clips} clips`}` : ''}`;
+}
+
+async function place(cmds: object[], step?: string): Promise<Selection[]> {
+  const after = await edit(cmds, step);
   return selections(after.project, after.select);
 }
 

@@ -5,7 +5,8 @@ import { create } from 'zustand';
 
 import { send, stop, useAi } from './ai';
 import { projectDuration } from './editor/state';
-import { call, createProject, edit, localPath, message, openProject, startJob, useEngine } from './engine';
+import { offerCredits } from './credits';
+import { call, createProject, edit, localPath, message, openProject, startJob, useEngine, waitJob } from './engine';
 import { share } from '../modules/nuzky-engine';
 import { useSettings } from './settings';
 import { gallery } from './theme';
@@ -176,8 +177,10 @@ export async function exportReels(reels: Reel[], onProgress: (index: number, pro
   if (toAlbum && !(await requestPermissionsAsync(true)).granted) return `Allow Nuzky to add to ${gallery} in Settings, then try again.`;
   const dir = new Directory(Paths.cache, 'exports');
   if (!dir.exists) dir.create({ intermediates: true });
+  const credits: string[] = [];
   for (const [index, reel] of reels.entries()) {
     await openProject(reel.path);
+    const needed = await call<string | null>('credits').catch(() => null);
     const out = `${localPath(dir.uri)}/${reel.title.replace(/[/\\:]/g, ' ')} ${Date.now()}.mp4`;
     onProgress(index, 0);
     const id = await startJob('export', { path: out, resolution: useSettings.getState().exportResolution, fps: 30 });
@@ -190,19 +193,12 @@ export async function exportReels(reels: Reel[], onProgress: (index: number, pro
       new File(`file://${out}`).delete();
     } else if (Platform.OS === 'android') await share(new File(`file://${out}`).contentUri, 'video/mp4');
     else await Share.share({ url: `file://${out}` });
+    if (needed) {
+      credits.push(needed);
+      const beside = new File(encodeURI(`file://${out.replace(/\.mp4$/, '.credits.txt')}`));
+      if (beside.exists) beside.delete();
+    }
   }
+  if (credits.length > 0) offerCredits(credits);
   return null;
-}
-
-/** A job the engine already started, until it ends. */
-function waitJob(id: string) {
-  return new Promise<NonNullable<ReturnType<typeof useEngine.getState>['jobs'][string]>>((resolve) => {
-    const check = (jobs: ReturnType<typeof useEngine.getState>['jobs']) => {
-      if (!jobs[id]?.done) return false;
-      resolve(jobs[id]);
-      return true;
-    };
-    if (check(useEngine.getState().jobs)) return;
-    const unsubscribe = useEngine.subscribe((s) => check(s.jobs) && unsubscribe());
-  });
 }
