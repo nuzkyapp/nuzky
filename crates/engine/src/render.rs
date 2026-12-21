@@ -300,7 +300,7 @@ fn frame_on(project: &Project, clip: &Clip, size: (f32, f32), t_us: i64) -> [f32
         let at = corners.map(|corner| along(to, corner));
         let (from, until) = (at.into_iter().fold(f32::INFINITY, f32::min), at.into_iter().fold(f32::MIN, f32::max));
         let length = (until - from).min(high - low);
-        (from.clamp(low, high - length), length)
+        (from.min(high - length).max(low), length)
     };
     let ((left, width), (top, height)) = (side(right, crop[0], crop[2]), side(down, crop[1], crop[3]));
     [left, top, width, height]
@@ -1724,6 +1724,31 @@ mod tests {
                 }
                 let (first, round) = (shown(0).unwrap().0, shown(1_000_000).unwrap().0);
                 assert!(first.iter().flatten().zip(round.iter().flatten()).all(|(a, b)| (a - b).abs() < 0.1));
+            }
+        }
+    }
+
+    /// Effects are placed on every video and picture, whatever its crop: `high - (high - low)` can round to just under
+    /// `low`, which an ordinary crop of a few percent met.
+    #[test]
+    fn the_part_a_frame_shows_lies_in_the_crop_whatever_the_crop() {
+        let mut project = Project::new("crops");
+        (project.canvas.width, project.canvas.height) = (1920, 1080);
+        let content = serde_json::json!({"type": "media", "assetId": "v", "sourceInUs": 0});
+        let mut clip = Clip::new("c".into(), 0, 1_000_000, serde_json::from_value(content).unwrap());
+        for (near, far) in (0..=45).flat_map(|near| (0..=45).map(move |far| (near as f32 / 100.0, far as f32 / 100.0)))
+        {
+            for (x, scale) in [(0.0, 1.0), (-0.9, 1.0), (0.3, 0.35), (1.5, 2.0)] {
+                let ClipContent::Media { transform, .. } = &mut clip.content else { unreachable!() };
+                let crop = Some(Crop { left: near, top: far, right: far, bottom: near });
+                *transform = Transform { x, scale, crop, ..Transform::default() };
+                let [left, top, width, height] = frame_on(&project, &clip, (1920.0, 1080.0), 0);
+                for (from, length, low, high) in [(left, width, near, 1.0 - far), (top, height, far, 1.0 - near)] {
+                    assert!(
+                        length > 0.0 && from >= low && from + length <= high + 1e-5,
+                        "{near} {far}: {from} {length}"
+                    );
+                }
             }
         }
     }
