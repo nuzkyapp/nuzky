@@ -43,9 +43,7 @@ export default function Report() {
 
   const Fold = shown ? ChevronUp : ChevronDown;
   return (
-    <KeyboardAvoidingView
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-      style={[styles.screen, { paddingTop: insets.top }]}>
+    <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={[styles.screen, { paddingTop: insets.top }]}>
       <NavBar left={<GlassButton Icon={ChevronLeft} label="Back" onPress={() => router.back()} />} title="Report a problem" />
       <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.content}>
         <TextInput
@@ -81,7 +79,12 @@ export default function Report() {
       </ScrollView>
       <View style={[styles.footer, { paddingBottom: typing ? 16 : Math.max(insets.bottom, 16) }]}>
         <Button Icon={ShareIcon} label="Share the report" disabled={busy} onPress={() => send(byShare)} />
-        <Button kind="raised" label="Open the form on GitHub" disabled={busy} onPress={() => send(({ url }) => Linking.openURL(url))} />
+        <Button
+          kind="raised"
+          label="Report on GitHub (needs an account)"
+          disabled={busy}
+          onPress={() => send(({ url }) => Linking.openURL(url))}
+        />
       </View>
     </KeyboardAvoidingView>
   );

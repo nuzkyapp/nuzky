@@ -50,9 +50,7 @@ export default function ReportAnswerScreen() {
         ? 'Leave the part of the answer you want to report.'
         : null;
   return (
-    <KeyboardAvoidingView
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-      style={[styles.screen, { paddingTop: insets.top }]}>
+    <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={[styles.screen, { paddingTop: insets.top }]}>
       <NavBar left={<GlassButton Icon={ChevronLeft} label="Back" onPress={() => router.back()} />} title="Report this answer" />
       <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.content}>
         <View accessibilityRole="radiogroup" accessibilityLabel="What is wrong with it" style={styles.reasons}>
