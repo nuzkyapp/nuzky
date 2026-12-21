@@ -1,5 +1,5 @@
 import { Paths } from 'expo-file-system';
-import { Platform } from 'react-native';
+import { Alert, Platform } from 'react-native';
 import { create } from 'zustand';
 
 import { call, listen } from '../modules/nuzky-engine';
@@ -7,7 +7,7 @@ import { setLimits } from '../../src/lib/limits';
 import type { Limits, MicLevel } from '../../src/lib/types';
 import { plain } from './errors';
 import type { Collection, HomeProject, Job, Snapshot } from './types';
-import { leaveWork, stoppedOutside, tellEnd } from './work';
+import { endText, lower, projectWork, stoppedOutside } from './work';
 
 export { call, Preview } from '../modules/nuzky-engine';
 
@@ -131,7 +131,6 @@ export async function startEngine() {
     else if (kind === 'micLost') useMic.setState((s) => ({ lost: s.lost + 1 }));
     else if (kind === 'error') set({ error: message(value.message) });
     else if (kind === 'transcripts') set((s) => ({ heard: s.heard + 1 }));
-    else if (kind === 'setAside') set({ error: value.text });
     else if (kind === 'previewError') {
       const said = value.message ? message(value.message) : null;
       set((s) => (said ? { error: said, previewError: said } : { previewError: null, error: s.error === s.previewError ? null : s.error }));
@@ -151,8 +150,9 @@ export async function startEngine() {
     } else if (kind === 'job') {
       set((s) => ({ jobs: { ...s.jobs, [value.id]: { ...s.jobs[value.id], ...value } } }));
       if (value.done) {
-        tellEnd(useEngine.getState().jobs[value.id]);
         const { jobs, projects } = useEngine.getState();
+        const failed = endText(jobs[value.id]);
+        if (failed) set({ error: failed });
         if ((value.kind === 'posters' && value.result?.drawn) || (jobs[value.id].lasting && projects)) loadProjects().catch(() => {});
         if (value.kind === 'audio' && !value.error) set((s) => ({ heard: s.heard + 1 }));
         waiting.get(value.id)?.(useEngine.getState().jobs[value.id]);
@@ -275,6 +275,33 @@ export async function loadProjects() {
     set({ listError: message(e) });
     throw e;
   }
+}
+
+/** Stops a job as the user asked; its end says it stopped. */
+export const stopWork = (job: Job) => call('cancel', { id: job.id }).catch((e) => set({ error: message(e) }));
+
+/** The session whose work the user agreed to end, so one answer is enough to leave it. */
+let agreed: string | null = null;
+
+/** Asks once before another project ends the work on the open one. When the user lets it go on it throws an error without
+ * a message: they know why nothing opened. */
+export async function leaveWork() {
+  const { snapshot, jobs } = useEngine.getState();
+  const work = projectWork({ jobs });
+  if (!work || !snapshot || agreed === snapshot.sessionEpoch) return;
+  const stop = await new Promise<boolean>((resolve) =>
+    Alert.alert(
+      `Stop ${lower(work.label ?? 'the work')} in ${snapshot.project.name}?`,
+      'Nuzky works on one project at a time. Opening another one ends this.',
+      [
+        { text: 'Keep going', style: 'cancel', onPress: () => resolve(false) },
+        { text: 'Stop and open', style: 'destructive', onPress: () => resolve(true) },
+      ],
+      { cancelable: true, onDismiss: () => resolve(false) },
+    ),
+  );
+  if (!stop) throw new Error('');
+  agreed = snapshot.sessionEpoch;
 }
 
 /** Whether two paths name one project. All of them are in one folder, which the system writes in more than one way. */

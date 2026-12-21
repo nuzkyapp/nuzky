@@ -5,7 +5,7 @@ import { create } from 'zustand';
 
 import { picturedClips, reframedText } from '../../../../src/lib/framing';
 import { canvasSize } from '../../../../src/lib/presets';
-import { FRAME_RATES, RESOLUTIONS, resolutionName } from '../../../../src/lib/quality';
+import { FRAME_RATES, RESOLUTIONS, resolutionName } from '../../../../src/lib/exportOptions';
 import { call, edit, latestJob, runJob, sessionEpoch, undo, useEngine } from '../../engine';
 import { allowVision } from '../../models';
 import { say } from '../../Messages';
@@ -14,8 +14,8 @@ import { FIXED_TEXT, color, font, time } from '../../theme';
 import type { Job, Project } from '../../types';
 import { Toggle } from '../../ui';
 import { Dimmed, fail } from '../controls';
-import { useExportEstimate } from '../exportQuality';
-import { fileSize } from '../ExportSheet';
+import { fileSize } from '../export/size';
+import { useAnswer, type Estimate } from '../exportQuality';
 import { ColorRow, LockNote, PanelFrame, PanelHead, PanelTabs, SliderRow } from '../parts';
 import { endEdits, showEdits } from '../previewEdits';
 import { MAIN_TRACK, projectDuration, type Item } from '../state';
@@ -246,7 +246,8 @@ function Quality({ project }: { project: Project }) {
   const { canvas } = project;
   const short = Math.min(canvas.width, canvas.height);
   const durationUs = projectDuration(project);
-  const estimate = useExportEstimate(short, canvas.fps, durationUs);
+  const asked = { options: { resolution: short, fps: canvas.fps, quality: 'recommended' }, epoch: sessionEpoch() };
+  const estimate = useAnswer<Estimate>('exportEstimate', asked).answer;
   const choose = (side: number, fps: number) => {
     const now = useEngine.getState().snapshot?.project.canvas;
     if (!now || (side === Math.min(now.width, now.height) && fps === now.fps)) return;
@@ -268,7 +269,9 @@ function Quality({ project }: { project: Project }) {
   );
   const facts = [
     `${canvas.width}×${canvas.height}`,
-    ...(durationUs > 0 && estimate ? [time(durationUs), `about ${fileSize(estimate.bytes.recommended)}`] : []),
+    ...(durationUs > 0 && estimate
+      ? [time(durationUs), `about ${fileSize((estimate.bytesPerSecond.recommended * durationUs) / 1e6)}`]
+      : []),
   ];
   return (
     <View style={styles.body}>

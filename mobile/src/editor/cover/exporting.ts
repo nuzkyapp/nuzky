@@ -8,8 +8,8 @@ import { fileName } from '../../files';
 import { allowVision } from '../../models';
 import { onCellular } from '../../settings';
 import { fail } from '../controls';
-import { photosError, saveToPhotos, type Exported } from '../ExportDone';
-import { fileSize } from '../ExportSheet';
+import { fileSize } from '../export/size';
+import { saveToPhotos, type Exported } from '../ExportDone';
 import { makeOffered, useCover } from './state';
 
 /** The export of a cover: running, or finished and shown until it is closed. */
@@ -42,7 +42,7 @@ async function exportCover(kind: 'png' | 'jpg') {
   const mine = ++turn;
   const left = () => mine !== turn || epoch !== sessionEpoch();
   const folder = new Directory(Paths.cache, 'exports', `cover-${Date.now()}`);
-  let kept = false;
+  let shown = false;
   useExport.setState({ busy: true });
   try {
     await makeOffered(format);
@@ -56,12 +56,12 @@ async function exportCover(kind: 'png' | 'jpg') {
     const { error, cancelled, result } = await runJob('exportCover', { format, path, epoch });
     if (error && !cancelled && !left()) useEngine.setState({ error: message(error) });
     if (error || left()) return;
-    const photo = await saveToPhotos(path).catch((e) => void useEngine.setState({ error: photosError(e) }));
+    const kept = await saveToPhotos(path);
     if (left()) return;
-    kept = true;
-    useExport.setState({ done: { path, photo, meta: `${width} × ${height}  ·  ${fileSize(result.bytes, 1)}`, aspect: width / height } });
+    shown = true;
+    useExport.setState({ done: { path, ...kept, meta: `${width} × ${height}  ·  ${fileSize(result.bytes, 1)}`, aspect: width / height } });
   } finally {
-    if (!kept && folder.exists) folder.delete();
+    if (!shown && folder.exists) folder.delete();
     if (mine === turn) useExport.setState({ busy: false });
   }
 }

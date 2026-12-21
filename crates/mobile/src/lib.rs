@@ -16,6 +16,7 @@ mod args;
 mod assistant;
 mod colour;
 mod cover;
+mod export;
 mod home;
 mod jobs;
 mod look;
@@ -53,6 +54,7 @@ const AREAS: &[Area] = &[
     assistant::AREA,
     account::AREA,
     cover::AREA,
+    export::AREA,
 ];
 
 pub(crate) struct App {
@@ -282,19 +284,7 @@ fn call(method: &str, args: &Value) -> Result<Value> {
                 }
                 "pause" => open.preview(nuzky_preview::Msg::Pause),
                 "seek" => open.preview(nuzky_preview::Msg::Seek(int("tUs")?)),
-                "export" => work::export(&open.host, cache, PathBuf::from(text("path")?), given.export_settings()?),
-                "exportEstimate" => work::export_estimate(
-                    &open.host,
-                    args["resolution"].as_u64().map(|v| v as u32),
-                    args["fps"].as_u64().map(|v| v as u32),
-                ),
                 "exportExtras" => work::export_extras(&open.host),
-                "exportRecap" => work::export_recap(
-                    open.host.clone(),
-                    cache,
-                    PathBuf::from(text("path")?),
-                    given.maybe_text("runId"),
-                ),
                 "makeReels" => {
                     open.check_epoch(given.epoch())?;
                     reels::make(&open.host, &app.library, given.read("ids")?, given.read("finish")?)
@@ -344,14 +334,10 @@ fn setup(data: PathBuf, cache: PathBuf, phone: &str) -> Result<Value> {
     // SAFETY: the shell calls setup once, before anything in the engine reads the environment.
     unsafe { std::env::set_var("NUZKY_DATA_DIR", &data) };
     nuzky_engine::text::set_added_fonts(data.join("fonts"));
+    nuzky_session::show_set_aside();
+    nuzky_session::on_set_aside(|| emit("setAside", &Value::Null, &[]));
     account::init(phone);
     nuzky_core::diagnostics::init(&cache, None);
-    nuzky_session::show_set_aside();
-    nuzky_session::on_set_aside(|| {
-        for text in nuzky_session::take_set_aside() {
-            emit("setAside", &json!({ "text": text }), &[]);
-        }
-    });
     platform::hear_sound();
     assistant::start();
     let mut app = APP.lock().unwrap();

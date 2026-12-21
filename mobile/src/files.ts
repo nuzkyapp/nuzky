@@ -11,13 +11,8 @@ export async function saveToFolder(
   type: string,
   write: (target: File, folder: Directory, name: string) => Promise<unknown>,
 ): Promise<boolean> {
-  let folder: Directory;
-  try {
-    folder = await Directory.pickDirectoryAsync();
-  } catch (e) {
-    if (/cancel/i.test(message(e))) return false;
-    throw e;
-  }
+  const folder = await pickFolder();
+  if (!folder) return false;
   const name = freeName(folder, file);
   const target = folder.createFile(name, type);
   try {
@@ -29,9 +24,19 @@ export async function saveToFolder(
   return true;
 }
 
+/** A folder the user chooses in Files, or null when they chose none. */
+export async function pickFolder(): Promise<Directory | null> {
+  try {
+    return await Directory.pickDirectoryAsync();
+  } catch (e) {
+    if (/cancel/i.test(message(e))) return null;
+    throw e;
+  }
+}
+
 /** `file`, numbered when the folder has one of that name. */
 export function freeName(folder: Directory, file: string) {
-  const dot = file.lastIndexOf('.');
+  const dot = file.includes('.') ? file.lastIndexOf('.') : file.length;
   const taken = new Set(folder.list().map((f) => f.name));
   let name = file;
   for (let n = 2; taken.has(name); n++) name = `${file.slice(0, dot)} ${n}${file.slice(dot)}`;

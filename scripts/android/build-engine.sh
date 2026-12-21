@@ -6,7 +6,7 @@ API=26
 SDK="$HOME/Library/Android/sdk"
 NDK="${ANDROID_NDK_HOME:-$SDK/ndk/27.1.12297006}"
 TOOLCHAIN="$NDK/toolchains/llvm/prebuilt/darwin-x86_64"
-FFMPEG="$HOME/.cache/nuzky/deps/ffmpeg-android-8.1.3-dav1d/arm64-v8a"
+FFMPEG="$HOME/.cache/nuzky/deps/ffmpeg-android-8.1.3-dav1d-lame/arm64-v8a"
 MODULE=mobile/modules/nuzky-engine/android
 OUT="$MODULE/src/main/jniLibs/arm64-v8a"
 [ -f "$FFMPEG/lib/libavcodec.a" ] || bash scripts/android/build-ffmpeg.sh
@@ -31,7 +31,7 @@ mkdir -p "$STUB"
 # missing here from failing only when the phone loads the engine. Google Play needs 16 KB pages.
 FFMPEG_DIR="$FFMPEG" ORT_LIB_PATH="$(dirname "$ORT")" ORT_PREFER_DYNAMIC_LINK=1 RUSTFLAGS="-L native=$PWD/$STUB" \
   env -u SDKROOT cargo rustc --release --target aarch64-linux-android -p nuzky-mobile --crate-type cdylib -- \
-  -l z -l mediandk -L native="$FFMPEG/lib" -l static=dav1d -C link-arg=-Wl,--no-undefined -C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-soname,libnuzky.so
+  -l z -l mediandk -L native="$FFMPEG/lib" -l static=dav1d -l static=mp3lame -C link-arg=-Wl,--no-undefined -C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-soname,libnuzky.so
 
 mkdir -p "$OUT"
 cp target/aarch64-linux-android/release/libnuzky_mobile.so "$OUT/libnuzky.so"

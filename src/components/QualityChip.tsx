@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { ChevronDown } from "lucide-react";
+import { FRAME_RATES, RESOLUTIONS, outputSize, resolutionName } from "../lib/exportOptions";
 import { canvasSize } from "../lib/presets";
-import { FRAME_RATES, RESOLUTIONS, resolutionName } from "../lib/quality";
 import { AI_EDITING, projectDuration, useAiLocked, useEditor } from "../lib/store";
 import { formatLength } from "../lib/time";
-import { QUALITIES, estimateBytes, formatBytes, loadOptions, outputSize } from "./ExportDialog";
+import { QUALITIES, estimateBytes, formatBytes, loadOptions } from "./ExportDialog";
 import { AiLock, Button, Segmented } from "./ui";
 
 /**

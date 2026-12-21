@@ -126,7 +126,6 @@ function Editor({ project, onBack }: { project: Project; onBack: () => void }) {
           result={done}
           title={project.name}
           cover={null}
-          recap={false}
           back="Back to the cover"
           onBack={closeExport}
           onKeepEditing={closeExport}
