@@ -21,6 +21,7 @@ const PLAIN: Record<string, string | ((detail: string) => string)> = {
   EPOCH_CHANGED: 'Another project was opened meanwhile, so this did not happen.',
   HISTORY_CORRUPT: 'That version could not be read, so the project is unchanged.',
   INVALID_PROJECT: (detail) => `That change would break the project (${detail}), so it was not made.`,
+  INVALID_KEY: 'A Freesound API key has only letters and digits. Copy it again from Freesound.',
   JOB_FAILED: 'It stopped unexpectedly. Try again.',
   KEYCHAIN_UNAVAILABLE: "Nuzky could not use the phone's secure storage. Unlock the phone, then try again.",
   MEDIA_MISSING: (detail) => `${detail.split('/').pop()} is missing. Find it again, then try again.`,

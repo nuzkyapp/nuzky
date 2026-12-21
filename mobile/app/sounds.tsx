@@ -595,7 +595,7 @@ function SoundRow({
         )}
       </View>
       {playing && <Playback row={row} progress={progress} />}
-      {(playing || chosen) && !!url?.startsWith('https://') && (
+      {(playing || chosen) && row.online && !!url?.startsWith('https://') && (
         <Pressable
           accessibilityRole="link"
           accessibilityLabel={`${licence}, open ${row.title} at ${row.provider}`}

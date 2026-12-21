@@ -105,13 +105,14 @@ export async function importAssets(assets: Asset[], step: string) {
 export async function removeAssets(project: Project, assets: Asset[]) {
   const clips = assets.reduce((n, a) => n + clipsOf(project, a.id), 0);
   await edit(assets.map((a) => ({ type: 'removeAsset', assetId: a.id })));
-  say(removedText(assets.length === 1 ? assets[0].name : `${assets.length} files`, clips));
+  const several = assets.length > 1;
+  say(removedText(several ? `${assets.length} files` : assets[0].name, clips, several));
 }
 
 /** What removing assets takes with it, for the button that does it. */
 export function removeLabel(project: Project, assets: Asset[]) {
   const clips = assets.reduce((n, a) => n + clipsOf(project, a.id), 0);
-  return `Remove from the project${clips > 0 ? ` with ${clips === 1 ? 'its clip' : `${clips} clips`}` : ''}`;
+  return `Remove from the project${clips > 0 ? ` with ${clips === 1 ? `${assets.length > 1 ? 'their' : 'its'} clip` : `${clips} clips`}` : ''}`;
 }
 
 async function place(cmds: object[], step?: string): Promise<Selection[]> {

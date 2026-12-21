@@ -24,8 +24,9 @@ export const clipsOf = (project: Project, assetId: string) =>
     .flatMap((t) => t.clips)
     .filter((c) => (c.content.type === "media" && c.content.assetId === assetId) || (c.content.type === "graphic" && sceneImages(c.content.scene).includes(assetId))).length;
 
-/** What was removed, with how many clips went with it. */
-export const removedText = (name: string, clips: number) => (clips > 0 ? `Removed ${name} and its ${clips === 1 ? "clip" : `${clips} clips`}` : `Removed ${name}`);
+/** What was removed, one item by its name or `several`, with how many clips went with it. */
+export const removedText = (name: string, clips: number, several = false) =>
+  clips > 0 ? `Removed ${name} and ${several ? "their" : "its"} ${clips === 1 ? "clip" : `${clips} clips`}` : `Removed ${name}`;
 
 /** What on the timeline needs credit in the video's description, by kind: "1 video and 2 sounds need credit"; null when nothing does. */
 export function creditsNeeded(project: Project): string | null {
