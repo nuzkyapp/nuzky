@@ -51,7 +51,7 @@ import { useSettings } from '../../settings';
 import { color, font, gallery, time } from '../../theme';
 import { addToPhotos, creditsOf, photosError, post, saveToFiles } from '../ExportDone';
 import { select, useEditor } from '../state';
-import { madeFacts, madeName, openMade } from './made';
+import { madeName, madeSize, openMade } from './made';
 
 const CHATGPT_USAGE = 'https://chatgpt.com/settings/usage';
 const CLAUDE_CONSOLE = 'https://platform.claude.com';
@@ -350,7 +350,7 @@ export function FileCard({ file }: { file: AiFile }) {
     <View style={styles.card}>
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={`${madeName(file.name)}, ${madeFacts(file)}`}
+        accessibilityLabel={`${madeName(file.name)}, ${madeSize(file)}`}
         accessibilityState={{ disabled: !here || sound }}
         disabled={!here || sound}
         onPress={() => openMade(file)}
@@ -363,7 +363,7 @@ export function FileCard({ file }: { file: AiFile }) {
             {madeName(file.name)}
           </Text>
           <Text numberOfLines={1} style={[styles.detail, styles.tabular]}>
-            {here ? madeFacts(file) : 'No longer kept. Ask the AI to export it again.'}
+            {here ? madeSize(file) : 'No longer kept. Ask the AI to export it again.'}
           </Text>
         </View>
         {here && !sound && <ChevronRight size={16} color={color.subtle} />}

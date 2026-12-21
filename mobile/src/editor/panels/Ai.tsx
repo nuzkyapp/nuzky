@@ -242,7 +242,7 @@ function Head({ about, listing, onList, narrow }: { about: AiAbout; listing: boo
   const busy = working ? 'Wait for the answer, or stop it.' : null;
   if (listing)
     return (
-      <View style={[styles.head, narrow && styles.headNarrow]}>
+      <View style={[styles.head, styles.headBack]}>
         <HeadButton Icon={ArrowLeft} label="Back to the chat" onPress={() => onList(false)} />
         <Text accessibilityRole="header" style={[styles.title, styles.flex]}>
           Past chats
@@ -559,6 +559,7 @@ const styles = StyleSheet.create({
   grabber: { width: 36, height: 5, borderRadius: 3, backgroundColor: '#ffffff40' },
   head: { flexDirection: 'row', alignItems: 'center', minHeight: 36, paddingLeft: 20, paddingRight: 12 },
   headNarrow: { paddingLeft: 14, paddingRight: 6 },
+  headBack: { paddingLeft: 6 },
   headButton: { width: 44, height: 36, alignItems: 'center', justifyContent: 'center' },
   title: { color: color.fg, fontFamily: font.semibold, fontSize: 17 },
   picker: { flexDirection: 'row', alignItems: 'center', gap: 6 },
@@ -618,7 +619,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   thumbPicture: { width: 64, height: 64 },
-  copy: { alignSelf: 'flex-start', width: 28, height: 28, alignItems: 'center', justifyContent: 'center', marginTop: -4 },
+  copy: { alignSelf: 'flex-start', width: 28, height: 28, alignItems: 'center', justifyContent: 'center', marginTop: -4, marginLeft: -6 },
   starters: { flexGrow: 0 },
   chips: { gap: 8, paddingHorizontal: 16, paddingBottom: 10 },
   chipsWrap: { flexDirection: 'row', flexWrap: 'wrap', paddingHorizontal: 14 },

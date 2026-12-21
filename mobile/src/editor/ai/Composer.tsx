@@ -279,9 +279,11 @@ function Bar({
           </Text>
           {children}
         </View>
-        <View style={styles.track}>
-          {progress ? <View style={[styles.bar, { width: `${Math.min(1, progress) * 100}%` }]} /> : !still && <Sweep />}
-        </View>
+        {!still && (
+          <View style={styles.track}>
+            {progress ? <View style={[styles.bar, { width: `${Math.min(1, progress) * 100}%` }]} /> : <Sweep />}
+          </View>
+        )}
       </View>
       <StopButton height={40} />
     </View>

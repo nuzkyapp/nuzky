@@ -109,7 +109,7 @@ function Asked({ kind }: { kind: ModelKind }) {
 
 const styles = StyleSheet.create({
   text: { color: color.muted, fontFamily: font.regular, fontSize: 13, lineHeight: 18 },
-  buttons: { flexDirection: 'row', gap: 8 },
+  buttons: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   bar: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   percent: { color: color.muted, fontFamily: font.regular, fontSize: 12, fontVariant: ['tabular-nums'] },
 });
