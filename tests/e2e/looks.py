@@ -93,7 +93,7 @@ def looks(r):
     r.s.run("window.__nuzky.store.setState({panelTab: 'transitions'})")
     r.s.run('window.__nuzky.store.getState().selectCut(arguments[0])', second['id'])
     wanted = ['Slide right', 'Slide down', 'Wipe right', 'Wipe up', 'Wipe down', 'Zoom out', 'Spin', 'Circle', 'Split',
-              'Cross zoom', 'Whip left', 'Whip right', 'Glitch', 'Whip up', 'Whip down', 'Flip', 'Mosaic', 'Clock', 'Film burn']
+              'Cross zoom', 'Whip left', 'Whip right', 'Glitch', 'Whip up', 'Whip down', 'Mosaic', 'Film burn']
     r.check('the Transitions tab offers the newer transitions', wait(lambda: all(t in (r.s.run(TILES) or []) for t in wanted), 5),
             r.s.run(TILES))
     both_sizes(r, 'transitions-tab', f'{LIBRARY} button[aria-pressed]:last-of-type')

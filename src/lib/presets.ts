@@ -213,9 +213,7 @@ export const TRANSITIONS: { kind: TransitionKind; label: string }[] = [
   { kind: "whipUp", label: "Whip up" },
   { kind: "whipDown", label: "Whip down" },
   { kind: "glitch", label: "Glitch" },
-  { kind: "flip", label: "Flip" },
   { kind: "mosaic", label: "Mosaic" },
-  { kind: "clock", label: "Clock" },
   { kind: "filmBurn", label: "Film burn" },
 ];
 

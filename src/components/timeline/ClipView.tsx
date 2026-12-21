@@ -3,7 +3,7 @@ import { AudioLines, Film, Gauge, Image as ImageIcon, Layers, Rewind, Shapes, Sl
 import { retime, type Timing } from "../../lib/retime";
 import { graphicName } from "../../lib/graphics";
 import { shapeName } from "../../lib/shapes";
-import { MAIN_TRACK, isCaptionTrack, useEditor } from "../../lib/store";
+import { adjustmentName, MAIN_TRACK, isCaptionTrack, useEditor } from "../../lib/store";
 import { US, formatDuration } from "../../lib/time";
 import { PEEK_WORDS, type PeekMark } from "../../lib/peek";
 import type { Animation, Asset, Clip, Filmstrip, Project, Track } from "../../lib/types";
@@ -165,7 +165,7 @@ export const ClipView = memo(function ClipView({
   const bg = c.type === "adjustment" ? "bg-clip-adjustment" : c.type === "shape" ? "bg-clip-shape" : c.type === "graphic" ? "bg-clip-graphic" : c.type === "text" ? (isCaption ? (selected ? "bg-clip-captions" : "bg-clip-captions/55 caption-edge") : "bg-clip-title") : sound ? "bg-clip-audio" : asset?.kind === "image" ? "bg-clip-image" : "bg-clip-video";
   const speed = c.type === "media" ? c.speed : 1;
   const Icon = c.type === "adjustment" ? SlidersHorizontal : c.type === "shape" ? Shapes : c.type === "graphic" ? Layers : c.type === "text" ? Type : sound ? AudioLines : asset?.kind === "image" ? ImageIcon : speed === 0 ? Snowflake : Film;
-  const label = c.type === "text" ? c.text : c.type === "adjustment" ? "Adjustment" : c.type === "shape" ? shapeName(c.kind) : c.type === "graphic" ? graphicName(c.scene) : (asset?.name ?? "Missing media");
+  const label = c.type === "text" ? c.text : c.type === "adjustment" ? adjustmentName(clip) : c.type === "shape" ? shapeName(c.kind) : c.type === "graphic" ? graphicName(c.scene) : (asset?.name ?? "Missing media");
   // A caption shows the words that fit whole, else a small dot, never a cut word; every caption keeps the same fill and top
   // edge, so the row reads as one band whatever room a block has for its text.
   const captionText = isCaption ? (fitWords(label, width - 8) ?? "") : "";

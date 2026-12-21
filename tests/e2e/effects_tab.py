@@ -18,8 +18,10 @@ TILES = """return [...document.querySelectorAll(arguments[0] + ' button[aria-pre
 TAB = "[...document.querySelectorAll(arguments[0] + ' [role=tab]')].find((t) => t.textContent.trim() === arguments[1])?.click()"
 SLOT = """const b = [...document.querySelectorAll(arguments[0] + ' [data-seg]')].find((b) => b.textContent.trim().startsWith(arguments[1]));
 b?.click(); return !!b;"""
-LOOKS = ['Blur', 'Zoom blur', 'Shake', 'Glitch', 'RGB split', 'Pixelate', 'Film grain', 'VHS', 'Old film', 'Glow', 'Focus',
-         'Fisheye', 'Mirror', 'Comic']
+LOOKS = ['VHS', 'Glow', 'Old film', 'RGB split', 'Focus', 'Film grain', 'Mirror', 'Comic', 'Fisheye', 'Glitch', 'Shake',
+         'Pixelate', 'Blur', 'Zoom blur']
+ON = "return [...document.querySelectorAll(arguments[0] + ' [data-effects-on] button')].map((b) => b.textContent.trim())"
+OFF = "document.querySelector(`${arguments[0]} [data-effects-on] button[aria-label='Remove ${arguments[1]}']`).click()"
 HITS = ['Flash', 'Punch in', 'Light leak', 'Shake', 'Glitch', 'Zoom blur']
 LOOPS = ['Pulse', 'Bounce', 'Float', 'Sway', 'Shake', 'Jelly', 'Blink', 'Spin']
 
@@ -126,7 +128,7 @@ def effects_tab(r):
     other = picture(r, LIBRARY, 'Pixelate')
     r.s.run(CLICK, LIBRARY, 'Mirror')
     r.check('a click puts the look on the clip with its default settings', wait(lambda: main_clip(r).get('effects') == [
-        {'plugin': 'nuzky', 'effect': 'mirror', 'name': 'Mirror', 'version': '1', 'params': {'upright': True}}], 5), main_clip(r).get('effects'))
+        {'plugin': 'nuzky', 'effect': 'mirror', 'name': 'Mirror', 'version': '1', 'params': {'beside': True, 'position': 0.5}}], 5), main_clip(r).get('effects'))
     r.check('its tile is marked', wait(lambda: any(t['label'] == 'Mirror' and t['selected'] for t in tiles(r, LIBRARY)), 5))
     r.check('the inspector shows its settings', wait(lambda: r.s.run(f"return !!document.querySelector(`{INSPECTOR} [data-effect='nuzky/mirror']`)"), 5))
     r.check('in view', wait(lambda: r.s.run(f"""const e = document.querySelector(`{INSPECTOR} [data-effect='nuzky/mirror']`)?.getBoundingClientRect();
@@ -151,8 +153,11 @@ def effects_tab(r):
         wait(lambda: len(main_clip(r).get('effects') or []) == i + 1, 5)
     full = next(t for t in tiles(r, LIBRARY) if t['label'] == 'Comic')
     r.check('a clip with four effects takes no fifth and the tile says why', full['disabled'] and 'at most 4' in full['title'], full)
-    r.s.run(CLICK, LIBRARY, 'None')
-    r.check('None takes them all off', wait(lambda: not main_clip(r).get('effects'), 5), main_clip(r).get('effects'))
+    r.check('the row over the tiles names what is on', wait(lambda: r.s.run(ON, LIBRARY) == ['VHS', 'Glow', 'Focus', 'Fisheye'], 5), r.s.run(ON, LIBRARY))
+    shot(r, 'effects-four-on')
+    for look in ('Glow', 'VHS', 'Fisheye', 'Focus'):
+        r.s.run(OFF, LIBRARY, look)
+        r.check(f'its cross takes {look} off', wait(lambda: look not in r.s.run(ON, LIBRARY), 5), r.s.run(ON, LIBRARY))
 
     # A hit at the playhead.
     r.s.run(SLOT, LIBRARY, 'At the playhead')
@@ -164,9 +169,13 @@ def effects_tab(r):
     hit = wait(layers, 5)
     r.check('Flash is a layer of half a second at the playhead', hit and (hit[0]['startUs'], hit[0]['durationUs']) == (2_000_000, 500_000)
             and hit[0]['effects'][0]['effect'] == 'flash', hit)
+    r.check('the hit goes by its effect in the inspector', wait(lambda: r.s.run(f"return document.querySelector('{INSPECTOR}').innerText").startswith('Flash'), 5))
     r.seek(2_060_000)
     time.sleep(1)
     shot(r, 'effects-hit')
+    r.s.run(SLOT, LIBRARY, 'Whole clip')
+    r.check('with the hit selected, Whole clip still works on the video', wait(lambda: VIDEO.name in r.s.run(f"return document.querySelector('{LIBRARY} [data-effects-on]')?.innerText ?? ''"), 5))
+    r.s.run(SLOT, LIBRARY, 'At the playhead')
     r.s.run(UNDO)
     r.check('one undo takes the hit away', wait(lambda: not layers(), 5), layers())
 

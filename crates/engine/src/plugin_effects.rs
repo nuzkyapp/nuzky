@@ -27,7 +27,8 @@ pub const MAX_SOURCE_READS: usize = 16;
 /// The largest value an effect's own code may hold, so no shader asks the GPU for megabytes per pixel.
 const MAX_VARIABLE_BYTES: u32 = 1024;
 /// Nuzky's functions an effect may call; the others are its own parts, such as the texel read `nuzky_source` counts.
-const HELPERS: [&str; 5] = ["nuzky_source", "nuzky_hash", "nuzky_random", "nuzky_noise", "nuzky_duration"];
+const HELPERS: [&str; 6] =
+    ["nuzky_source", "nuzky_hash", "nuzky_random", "nuzky_noise", "nuzky_duration", "nuzky_frame"];
 const MAX_MANIFEST_BYTES: u64 = 64 << 10;
 
 /// An effect's setting, the same shapes as a plugin's number, toggle and colour inputs.
@@ -209,6 +210,7 @@ struct nuzky_uniforms {
     info: vec4<f32>,
     clip: vec4<f32>,
     seed: vec4<u32>,
+    frame: vec4<f32>,
     params: array<vec4<f32>, 4>,
 };
 @group(0) @binding(0) var<uniform> nuzky_effect: nuzky_uniforms;
@@ -254,6 +256,10 @@ fn nuzky_hash(v: vec3<u32>) -> u32 {
 
 fn nuzky_duration() -> f32 {
     return nuzky_effect.clip.x;
+}
+
+fn nuzky_frame() -> vec4<f32> {
+    return nuzky_effect.frame;
 }
 
 fn nuzky_random(v: vec3<u32>) -> f32 {
@@ -723,9 +729,10 @@ const BUILT_IN_SOURCES: [(&str, &str); 17] = [
     ("halftone", include_str!("../../../assets/effects/halftone.wgsl")),
 ];
 /// What transitions draw over the whole frame, by how far each has got; not effects for a clip, so no list offers them.
-const TRANSITION_SOURCES: [(&str, &str); 2] = [
+const TRANSITION_SOURCES: [(&str, &str); 3] = [
     ("mosaic", include_str!("../../../assets/effects/mosaic.wgsl")),
     ("film-burn", include_str!("../../../assets/effects/film-burn.wgsl")),
+    ("whip", include_str!("../../../assets/effects/whip.wgsl")),
 ];
 
 static BUILT_INS: LazyLock<Vec<Arc<Loaded>>> = LazyLock::new(|| {

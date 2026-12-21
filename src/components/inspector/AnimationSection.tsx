@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { TileSource } from "../../lib/tiles";
 import { Ban } from "lucide-react";
 import { ANIMATIONS, LOOPS, LOOP_ROUND_US } from "../../lib/presets";
@@ -10,6 +10,7 @@ import { PictureGrid, PresetTile, Section, Segmented, Slider } from "../ui";
 type Slot = "in" | "out" | "loop";
 
 const DEFAULT_US = 500_000;
+const NONE = "No animation";
 
 /**
  * How far through each animation its tile's still is drawn, so no two tiles look alike when still: Pop at its
@@ -17,7 +18,7 @@ const DEFAULT_US = 500_000;
  */
 const SHOWN: Partial<Record<AnimationKind, number>> = { pop: 0.6, blur: 0.25, rise: 0.2, wipe: 0.2, bounce: 0.25, swing: 0.3, spin: 0.35, flip: 0.15 };
 /** The same for a loop, in rounds: at its farthest from rest. */
-const LOOP_SHOWN: Record<LoopKind, number> = { pulse: 0.5, bounce: 0.5, float: 0.25, sway: 0.25, shake: 0.1, jelly: 0.25, blink: 0.4, spin: 0.08 };
+const LOOP_SHOWN: Record<LoopKind, number> = { pulse: 0.5, bounce: 0.5, float: 0.25, sway: 0.25, shake: 0.07, jelly: 0.25, blink: 0.55, spin: 0.08 };
 /** A tile plays its animation with this much of the clip still around it, so the move reads as one. */
 const HOLD_US = 600_000;
 /** A loop's tile plays whole rounds up to this long, so it goes round without a jump. */
@@ -28,9 +29,11 @@ export function AnimationSection({ clip }: { clip: Clip }) {
   const text = clip.content.type === "text";
   const dot = (set: boolean) => (set ? <span aria-label="set" className="ml-1 inline-block h-1.5 w-1.5 rounded-full bg-accent align-middle" /> : null);
   const named = (kind: AnimationKind) => ANIMATIONS.find((a) => a.kind === kind)?.label;
-
-  return (
-    <Section title="Animation">
+  const section = useRef<HTMLElement>(null);
+  useEffect(() => {
+    section.current?.querySelector(`[aria-pressed="true"]:not([data-seg]):not([title="${NONE}"])`)?.scrollIntoView({ block: "nearest" });
+  }, [slot, clip.id]);
+  const choice = (
       <Segmented
         label="Animation slot"
         value={slot}
@@ -45,14 +48,22 @@ export function AnimationSection({ clip }: { clip: Clip }) {
           },
         ]}
       />
-      {slot === "loop" ? <LoopPresets clip={clip} /> : <EndPresets clip={clip} slot={slot} presets={ANIMATIONS.filter((a) => text || !a.textOnly)} />}
+  );
+  return (
+    <Section title="Animation" ref={section}>
+      {slot === "loop" ? <LoopPresets clip={clip} choice={choice} /> : <EndPresets clip={clip} slot={slot} presets={ANIMATIONS.filter((a) => text || !a.textOnly)} choice={choice} />}
     </Section>
   );
 }
 
+/** The slot and its duration, which stay in view over the scrolling presets. */
+function Pinned({ children }: { children: ReactNode }) {
+  return <div className="sticky top-0 z-10 -mx-4 flex flex-col gap-2.5 bg-panel px-4 pb-2.5">{children}</div>;
+}
+
 function None({ selected, onClick }: { selected: boolean; onClick: () => void }) {
   return (
-    <PresetTile label="None" selected={selected} onClick={onClick} title="No animation" canvas>
+    <PresetTile label="None" selected={selected} onClick={onClick} title={NONE} canvas>
       <span className="absolute inset-0 flex items-center justify-center text-muted">
         <Ban size={18} />
       </span>
@@ -70,7 +81,7 @@ function usePicture(clip: Clip) {
   });
 }
 
-function EndPresets({ clip, slot, presets }: { clip: Clip; slot: "in" | "out"; presets: typeof ANIMATIONS }) {
+function EndPresets({ clip, slot, presets, choice }: { clip: Clip; slot: "in" | "out"; presets: typeof ANIMATIONS; choice: ReactNode }) {
   const edit = useEditor((s) => s.edit);
   const picture = usePicture(clip);
   const current = slot === "in" ? clip.animIn : clip.animOut;
@@ -88,38 +99,41 @@ function EndPresets({ clip, slot, presets }: { clip: Clip; slot: "in" | "out"; p
   };
   return (
     <>
+      <Pinned>
+        {choice}
+        <Slider
+          label="Duration"
+          value={durationUs / US}
+          min={0.1}
+          max={maxS}
+          step={0.1}
+          unit="s"
+          format={(v) => v.toFixed(1)}
+          disabled={!current}
+          title={current ? undefined : "Pick an animation first"}
+          onChange={(v) =>
+            editClip(
+              clip.id,
+              (c) => {
+                const anim = slot === "in" ? c.animIn : c.animOut;
+                return anim ? { type: "setAnimation", clipId: c.id, slot, animation: { ...anim, durationUs: Math.round(v * US) } } : null;
+              },
+              `${clip.id}:anim-${slot}`,
+            )
+          }
+        />
+      </Pinned>
       <PictureGrid>
         <None selected={!current} onClick={() => edit(set(null))} />
         {presets.map((a) => (
           <PresetTile key={a.kind} label={a.label} selected={current?.kind === a.kind} onClick={() => edit(set(a.kind))} picture={shown(a.kind)} />
         ))}
       </PictureGrid>
-      <Slider
-        label="Duration"
-        value={durationUs / US}
-        min={0.1}
-        max={maxS}
-        step={0.1}
-        unit="s"
-        format={(v) => v.toFixed(1)}
-        disabled={!current}
-        title={current ? undefined : "Pick an animation first"}
-        onChange={(v) =>
-          editClip(
-            clip.id,
-            (c) => {
-              const anim = slot === "in" ? c.animIn : c.animOut;
-              return anim ? { type: "setAnimation", clipId: c.id, slot, animation: { ...anim, durationUs: Math.round(v * US) } } : null;
-            },
-            `${clip.id}:anim-${slot}`,
-          )
-        }
-      />
     </>
   );
 }
 
-function LoopPresets({ clip }: { clip: Clip }) {
+function LoopPresets({ clip, choice }: { clip: Clip; choice: ReactNode }) {
   const edit = useEditor((s) => s.edit);
   const picture = usePicture(clip);
   const current = clip.animLoop ?? null;
@@ -143,26 +157,29 @@ function LoopPresets({ clip }: { clip: Clip }) {
   };
   return (
     <>
+      <Pinned>
+        {choice}
+        <Slider
+          label="Each round"
+          value={(current?.durationUs ?? DEFAULT_US) / US}
+          min={min / US}
+          max={max / US}
+          step={0.1}
+          unit="s"
+          format={(v) => v.toFixed(1)}
+          disabled={!current}
+          title={current ? undefined : "Pick an animation first"}
+          onChange={(v) =>
+            editClip(clip.id, (c) => (c.animLoop ? { type: "setLoop", clipId: c.id, loop: { ...c.animLoop, durationUs: Math.round(v * US) } } : null), `${clip.id}:anim-loop`)
+          }
+        />
+      </Pinned>
       <PictureGrid>
         <None selected={!current} onClick={() => edit(set(null))} />
         {LOOPS.map((l) => (
           <PresetTile key={l.kind} label={l.label} selected={current?.kind === l.kind} onClick={() => edit(set(l))} picture={shown(l)} />
         ))}
       </PictureGrid>
-      <Slider
-        label="Duration"
-        value={(current?.durationUs ?? DEFAULT_US) / US}
-        min={min / US}
-        max={max / US}
-        step={0.1}
-        unit="s"
-        format={(v) => v.toFixed(1)}
-        disabled={!current}
-        title={current ? "How long one round takes" : "Pick an animation first"}
-        onChange={(v) =>
-          editClip(clip.id, (c) => (c.animLoop ? { type: "setLoop", clipId: c.id, loop: { ...c.animLoop, durationUs: Math.round(v * US) } } : null), `${clip.id}:anim-loop`)
-        }
-      />
     </>
   );
 }

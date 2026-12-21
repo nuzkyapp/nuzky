@@ -3,7 +3,7 @@ import { useShallow } from "zustand/react/shallow";
 import { api, errorText, plainError } from "./api";
 import { closeSource, sourceOpen, toggleSourcePlay } from "./source";
 import { clipOffset, keyframeTolerance, ownTransform, transformAt, upsertKeyframe } from "./keyframes";
-import { DEFAULT_TRANSITION_US, TRANSITIONS, canvasUnit, scaleStyle } from "./presets";
+import { DEFAULT_TRANSITION_US, TRANSITIONS, canvasUnit, scaleStyle, NO_ADJUST, sameAdjust } from "./presets";
 import { LIMITS } from "./limits";
 import { US, lastFrame } from "./time";
 import type { Animation, Asset, Background, Clip, CopiedClip, Delivery, EditCmd, Effect, Filmstrip, JobEvent, Project, ProjectVersion, ShapeKind, Snapshot, ModelQuestion, TextStyle, TimeRange, Track, Transform, Transition, TransitionKind, ZoomsApplied } from "./types";
@@ -804,13 +804,13 @@ export function transitionTarget(project: Project, selection: string[], cut: str
 }
 
 /**
- * The clip the Effects tab works on: the one selected video, image or adjustment clip, else the main-track clip at
- * `timeUs`, else the last one before it.
+ * The clip Whole clip in the Effects tab works on: the one selected video or picture, else the main-track clip at
+ * `timeUs`, else the last one before it. Never an adjustment layer: one just added as a hit is selected, and the next
+ * look is meant for the video.
  */
 export function effectTarget(project: Project, selection: string[], timeUs: number): Clip | null {
-  const picture = (c: Clip, track?: Track) => c.content.type === "adjustment" || (c.content.type === "media" && track?.kind !== "audio");
   const own = selection.length === 1 ? findClip(project, selection[0]) : null;
-  if (own && picture(own.clip, own.track)) return own.clip;
+  if (own?.clip.content.type === "media" && own.track.kind !== "audio") return own.clip;
   return mainClips(project).findLast((c) => c.startUs <= timeUs) ?? null;
 }
 
@@ -1272,6 +1272,12 @@ export function addShape(kind: ShapeKind) {
 export function addAdjustmentLayer() {
   const { edit, timeUs } = useEditor.getState();
   return edit({ type: "addAdjustment", startUs: Math.round(timeUs), durationUs: null, adjust: null });
+}
+
+/** What an adjustment layer is called: its effects when they are all it does, as a hit is, else Adjustment. */
+export function adjustmentName({ content: c, effects }: Clip): string {
+  const only = c.type === "adjustment" && !!effects?.length && sameAdjust(c.adjust, NO_ADJUST) && c.lut?.type !== "file";
+  return only ? effects.map((e) => e.name).join(", ") : "Adjustment";
 }
 
 /** How long a hit added from the Effects tab lasts. */

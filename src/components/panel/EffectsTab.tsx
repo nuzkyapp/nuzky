@@ -1,13 +1,13 @@
 import { useEffect } from "react";
 import { create } from "zustand";
 import { useShallow } from "zustand/react/shallow";
-import { Aperture, Ban } from "lucide-react";
+import { Aperture, X } from "lucide-react";
 import { BUILT_IN_EFFECTS, EFFECTS_FULL, MAX_EFFECTS, effectOf, installedEffects, loadPlugins, plainDetail, sameEffect, usePlugins, type PluginEffect } from "../../lib/plugins";
 import { editClip, effectTarget, hitEdit, projectDuration, useEditor } from "../../lib/store";
 import { useRestingPlayhead, type TileSource } from "../../lib/tiles";
 import type { Clip, Effect, Snapshot } from "../../lib/types";
 import { showAdjust } from "../inspector/Inspector";
-import { LockReason, PictureGrid, PresetTile, Segmented } from "../ui";
+import { LockReason, PictureGrid, PresetTile, Segmented, lockedProps, useLockReason } from "../ui";
 
 /** How much of a look its tile plays, and how much of the video around a hit. */
 const PLAYED_US = 2_000_000;
@@ -28,7 +28,10 @@ const HITS: Effect[] = [
   effectOf(builtIn("zoom-blur"), { amount: 0.8, fade: true }),
 ];
 
-const LOOKS = BUILT_IN_EFFECTS.filter((e) => !MOMENTS.includes(e.id));
+/** The looks short videos use most come first; one the list does not name yet comes last. */
+const ORDER = ["vhs", "glow", "old-film", "rgb-split", "focus", "grain", "mirror", "halftone", "fisheye", "glitch", "shake", "pixelate", "blur", "zoom-blur"];
+const rank = (e: PluginEffect) => (ORDER.indexOf(e.id) + ORDER.length + 1) % (ORDER.length + 1);
+const LOOKS = BUILT_IN_EFFECTS.filter((e) => !MOMENTS.includes(e.id)).sort((a, b) => rank(a) - rank(b));
 
 /** Scrolls the inspector to the settings of an effect just added, which can sit under its lower edge. */
 function showSettings(snap: Snapshot | null, e: { plugin: string; effect: string }) {
@@ -44,7 +47,7 @@ export function EffectsTab() {
   const target = useEditor(useShallow((s) => (s.snap ? effectTarget(s.snap.project, s.selection, at) : null)));
   const name = useEditor((s) => {
     const c = target?.content;
-    return c?.type === "adjustment" ? "Adjustment layer" : c?.type === "media" ? (s.snap?.project.assets.find((a) => a.id === c.assetId)?.name ?? "") : "";
+    return c?.type === "media" ? (s.snap?.project.assets.find((a) => a.id === c.assetId)?.name ?? "Missing media") : "";
   });
   const list = usePlugins((s) => s.list);
   useEffect(() => {
@@ -66,6 +69,7 @@ function Effects({ clip, name, atUs, plugins }: { clip: Clip; name: string; atUs
   const epoch = useEditor((s) => s.snap?.sessionEpoch);
   const revision = useEditor((s) => s.snap?.revision);
   const view = useView((s) => s.view);
+  const lock = useLockReason();
   const on = clip.effects ?? [];
   const end = clip.startUs + clip.durationUs;
   const shownUs = atUs >= clip.startUs && atUs < end ? atUs : clip.startUs + clip.durationUs / 2;
@@ -79,6 +83,7 @@ function Effects({ clip, name, atUs, plugins }: { clip: Clip; name: string; atUs
       scene: () => ({ type: "edits", cmds: [{ type: "setEffects", clipId: clip.id, effects }], atUs: shownUs, fromUs, untilUs: Math.min(end, fromUs + PLAYED_US) }),
     };
   };
+  const remove = (index: number) => void editClip(clip.id, (c) => ({ type: "setEffects", clipId: c.id, effects: (c.effects ?? []).filter((_, i) => i !== index) }));
   const toggle = (e: PluginEffect) => {
     showAdjust();
     useEditor.getState().select([clip.id]);
@@ -117,7 +122,7 @@ function Effects({ clip, name, atUs, plugins }: { clip: Clip; name: string; atUs
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="px-3.5 pt-3.5 pb-2">
+      <div className="flex flex-col gap-2 px-3.5 pt-3.5 pb-2">
         {/* It only changes what the list shows, so it stays open while an agent edits. */}
         <LockReason.Provider value={null}>
           <Segmented
@@ -125,11 +130,30 @@ function Effects({ clip, name, atUs, plugins }: { clip: Clip; name: string; atUs
             value={view}
             onChange={(v) => useView.setState({ view: v })}
             options={[
-              { id: "clip", label: "Whole clip", title: `Effects on ${name}` },
+              { id: "clip", label: "Whole clip", title: "Effects on for a whole clip" },
               { id: "moment", label: "At the playhead", title: "Effects that hit for half a second" },
             ]}
           />
         </LockReason.Provider>
+        {view === "clip" && (
+          <div className="flex min-h-6 flex-wrap items-center gap-1.5 text-[12px]" data-effects-on>
+            <span className="max-w-full truncate text-muted">{on.length > 0 ? `On ${name}:` : name}</span>
+            {on.map((e, i) => (
+              <button
+                key={`${i}:${e.plugin}/${e.effect}`}
+                type="button"
+                aria-label={`Remove ${e.name}`}
+                title={lock ?? `Remove ${e.name}`}
+                {...lockedProps(lock)}
+                onClick={lock ? undefined : () => remove(i)}
+                className="flex h-6 items-center gap-1 rounded-[7px] bg-white/[.08] pr-1.5 pl-2 text-fg transition-colors duration-[120ms] ease-out hover:bg-white/[.14] aria-disabled:cursor-not-allowed aria-disabled:opacity-40"
+              >
+                {e.name}
+                <X size={12} className="text-muted" />
+              </button>
+            ))}
+          </div>
+        )}
       </div>
       {/* A list of its own scroll, so the other one opens at its top. */}
       <div key={view} className="scroll-shown flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-3.5 pt-1.5 pb-3.5">
@@ -148,14 +172,7 @@ function Effects({ clip, name, atUs, plugins }: { clip: Clip; name: string; atUs
           </PictureGrid>
         ) : (
           <>
-            <PictureGrid>
-              <PresetTile label="None" selected={on.length === 0} onClick={() => edit({ type: "setEffects", clipId: clip.id, effects: [] })} title="No effects" canvas>
-                <span className="absolute inset-0 flex items-center justify-center text-muted">
-                  <Ban size={18} />
-                </span>
-              </PresetTile>
-              {LOOKS.map(tile)}
-            </PictureGrid>
+            <PictureGrid>{LOOKS.map(tile)}</PictureGrid>
             {plugins.length > 0 && (
               <section className="flex flex-col gap-2" aria-label="From plugins">
                 <h3 className="text-[13px] font-semibold text-fg">From plugins</h3>

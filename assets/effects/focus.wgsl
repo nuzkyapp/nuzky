@@ -1,4 +1,4 @@
-// Everything but the middle of the picture out of focus, as through a lens opened wide: the pixel and 15 samples on a
+// Everything but the middle of what the frame shows out of focus, as through a lens opened wide: the pixel and 15 samples on a
 // spiral that grows towards the edges, turned a little per pixel so they blend.
 fn tap(p: Pixel, i: f32, turn: f32, radius: f32) -> vec4<f32> {
     let a = i * 2.39996 + turn;
@@ -8,8 +8,10 @@ fn tap(p: Pixel, i: f32, turn: f32, radius: f32) -> vec4<f32> {
 }
 
 fn effect(p: Pixel) -> vec4<f32> {
-    let shorter = min(p.size.x, p.size.y);
-    let off = length((p.uv - vec2<f32>(0.5)) * p.size / vec2<f32>(shorter, mix(shorter, p.size.y, 0.5)));
+    let frame = nuzky_frame();
+    let shown = frame.zw * p.size;
+    let shorter = min(shown.x, shown.y);
+    let off = length(((p.uv - frame.xy) / frame.zw - vec2<f32>(0.5)) * shown / vec2<f32>(shorter, mix(shorter, shown.y, 0.8)));
     let sharp = p.params[1] * 0.5;
     let radius = p.params[0] * shorter * 0.035 * smoothstep(sharp, sharp + 0.35, off);
     if radius < 0.25 {

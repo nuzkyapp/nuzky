@@ -10,12 +10,11 @@ use anyhow::{Result, bail};
 
 use crate::color::{self, Lut3d};
 use crate::effects::{
-    Pose, loop_headroom, max_animation_scale, pose_at, source_time, transform_at, transition_at, transition_window,
+    Pose, framing_at, loop_headroom, max_animation_scale, pose_at, source_time, transform_at, transition_at,
+    transition_window,
 };
 use crate::eyes::{Eyes, Found};
-use crate::gpu::{
-    ClipColor, Draw, EffectPass, Fill, Gpu, GpuFault, Image, Layer, Mask, Matte, Reveal, RevealShape, Texels, Vector,
-};
+use crate::gpu::{ClipColor, Draw, EffectPass, Fill, Gpu, GpuFault, Image, Layer, Mask, Matte, Reveal, Texels, Vector};
 use crate::matte::Mattes;
 use crate::media::{RgbaFrame, Transfer, VideoDecoder, decode_size, file_key, orient};
 use crate::model::{
@@ -272,6 +271,28 @@ fn fitted(project: &Project, asset: &Asset) -> (f32, f32) {
     let canvas = &project.canvas;
     let fit = (canvas.width as f32 / asset.width as f32).min(canvas.height as f32 / asset.height as f32);
     (asset.width as f32 * fit, asset.height as f32 * fit)
+}
+
+/// The part of a clip of `size` canvas pixels that the canvas shows where the clip rests, its animations apart, so a lens
+/// or a frame an effect draws stays on the screen while they move the clip: left, top, width and height, 0..1.
+fn frame_on(project: &Project, clip: &Clip, size: (f32, f32), t_us: i64) -> [f32; 4] {
+    let t = framing_at(clip, t_us);
+    let (w, h) = (project.canvas.width as f32, project.canvas.height as f32);
+    let [origin, right, _, down] = quad(&t, (size.0 * t.scale, size.1 * t.scale), w, h, 1.0);
+    let along = |to: [f32; 2], at: [f32; 2]| {
+        let (axis, off) = ([to[0] - origin[0], to[1] - origin[1]], [at[0] - origin[0], at[1] - origin[1]]);
+        (axis[0] * off[0] + axis[1] * off[1]) / (axis[0] * axis[0] + axis[1] * axis[1]).max(1e-6)
+    };
+    let corners = [[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]];
+    let crop = Crop::visible(t.crop);
+    let side = |to: [f32; 2], low: f32, high: f32| {
+        let at = corners.map(|corner| along(to, corner));
+        let (from, until) = (at.into_iter().fold(f32::INFINITY, f32::min), at.into_iter().fold(f32::MIN, f32::max));
+        let (from, until) = (from.clamp(low, high), until.clamp(low, high));
+        if until - from < 1e-3 { (low, high - low) } else { (from, until - from) }
+    };
+    let ((left, width), (top, height)) = (side(right, crop[0], crop[2]), side(down, crop[1], crop[3]));
+    [left, top, width, height]
 }
 
 /// How much larger a video or picture is drawn for its loop: 1 without one, and while the canvas shows around it
@@ -534,12 +555,14 @@ impl Renderer {
     }
 
     /// The clip's effects that draw on this computer; the others are skipped by name. `size` is the clip's in canvas
-    /// pixels, `scale` its transform's, and `k` output pixels per canvas pixel.
+    /// pixels, `frame` the part of it the canvas shows, `scale` its transform's, and `k` output pixels per canvas pixel.
+    #[allow(clippy::too_many_arguments)]
     fn effect_passes(
         &mut self,
         clip: &Clip,
         transition: Option<Effect>,
         size: (f32, f32),
+        frame: [f32; 4],
         scale: f32,
         k: f32,
         t_us: i64,
@@ -573,6 +596,7 @@ impl Renderer {
                 time: (t_us - clip.start_us).max(0) as f32 / 1e6,
                 duration: clip.duration_us.max(0) as f32 / 1e6,
                 seed: plugin_effects::seed(&clip.id),
+                frame,
                 params: loaded.def.pack(&effect.params),
             });
             self.frame_effects.push((loaded.key, name, format!("effects/{}.wgsl", effect.effect)));
@@ -942,7 +966,7 @@ impl Renderer {
             return None;
         }
         let canvas = (project.canvas.width as f32, project.canvas.height as f32);
-        let effects = self.effect_passes(clip, None, canvas, 1.0, k, t_us);
+        let effects = self.effect_passes(clip, None, canvas, [0.0, 0.0, 1.0, 1.0], 1.0, k, t_us);
         let color = ClipColor { log: None, lut: self.lut(lut) };
         if *adjust == Adjust::default() && color.lut.is_none() && effects.is_empty() {
             return None;
@@ -1024,7 +1048,8 @@ impl Renderer {
                 }
                 let image = Image { texels: frame.texels, ..Image::new(frame.width, frame.height, frame.data) };
                 let glitch = visible.transition.and_then(transition_glitch);
-                effects = self.effect_passes(clip, glitch, size, transform.scale, k, t_us);
+                let on_canvas = frame_on(project, clip, size, t_us);
+                effects = self.effect_passes(clip, glitch, size, on_canvas, transform.scale, k, t_us);
                 color = ClipColor { log: color::log_conversion(*log), lut: self.lut(lut) };
                 // A log profile says how the picture encodes light, whatever its file's metadata claims.
                 let transfer = if log.is_none() { frame.transfer } else { Transfer::Sdr };
@@ -1284,25 +1309,20 @@ fn transition_geometry(
             scale = 1.0 - 0.3 * (std::f32::consts::PI * p).sin();
         }
         CrossZoom => alpha = ((weight - 0.5) * 4.0 + 0.5).clamp(0.0, 1.0),
-        Glitch | Flip => alpha = if incoming == (p >= 0.5) { 1.0 } else { 0.0 },
+        Glitch => alpha = if incoming == (p >= 0.5) { 1.0 } else { 0.0 },
         // The clips blend while the blocks over them are largest and the light covers most of them (`over_transition`).
         Mosaic | FilmBurn => alpha = ((weight - 0.5) * 5.0 + 0.5).clamp(0.0, 1.0),
         // The outgoing clip shows around the incoming one until it covers the frame.
-        Circle | Split | Clock => alpha = if incoming || p < 1.0 { 1.0 } else { 0.0 },
+        Circle | Split => alpha = if incoming || p < 1.0 { 1.0 } else { 0.0 },
         WipeLeft | WipeRight | WipeUp | WipeDown => {}
     }
     let cx = (corners[0][0] + corners[2][0]) / 2.0;
     let cy = (corners[0][1] + corners[2][1]) / 2.0;
     let (sin, cos) = turn.sin_cos();
-    // A flip turns the whole frame about its middle, wherever in it the clip sits.
-    let turned = (std::f32::consts::PI * p).cos().abs().max(1e-3);
     for point in &mut corners {
         let (dx, dy) = ((point[0] - cx) * scale, (point[1] - cy) * scale);
         point[0] = dx * cos - dy * sin + cx + x * w;
         point[1] = dx * sin + dy * cos + cy + y * h;
-        if kind == Flip {
-            point[0] = w / 2.0 + (point[0] - w / 2.0) * turned;
-        }
     }
     // The part of the frame each clip shows: the incoming one takes the side it enters from.
     let split = |edge: f32, along_x: bool, incoming_first: bool| {
@@ -1323,19 +1343,12 @@ fn transition_geometry(
             // smoothed pixel shows neither clip there.
             let reach = if band { w / 2.0 } else { w.hypot(h) / 2.0 };
             let radius = p * (reach + 1.0) - 0.5;
-            let shape = if band { RevealShape::Band } else { RevealShape::Circle };
-            reveal = Some(Reveal { centre, radius, shape, outside: !incoming });
+            reveal = Some(Reveal { centre, radius, band, outside: !incoming });
             // The rectangle keeps the half pixel the edge is smoothed over, so the two clips still add up there.
             let edge = radius + 0.5;
             let (top, bottom) = if band { (0.0, h) } else { (centre[1] - edge, centre[1] + edge) };
             incoming.then_some([centre[0] - edge, top, centre[0] + edge, bottom])
         }
-        Clock => {
-            reveal =
-                Some(Reveal { centre: [w / 2.0, h / 2.0], radius: p, shape: RevealShape::Clock, outside: !incoming });
-            (incoming && p <= 0.0).then_some([0.0; 4])
-        }
-        Flip => Some([w / 2.0 * (1.0 - turned), 0.0, w / 2.0 * (1.0 + turned), h]),
         _ => None,
     };
     (corners, opacity * alpha, clip, reveal)
@@ -1347,11 +1360,7 @@ fn apply_transition(layer: &mut Layer, kind: TransitionKind, p: f32, incoming: b
     match kind {
         TransitionKind::Blur => layer.blur = if incoming { 1.0 - p } else { p } * 12.0,
         // Strongest at the cut and a share of the picture, so a smaller preview blurs it as much as the export.
-        TransitionKind::CrossZoom
-        | TransitionKind::WhipLeft
-        | TransitionKind::WhipRight
-        | TransitionKind::WhipUp
-        | TransitionKind::WhipDown => {
+        TransitionKind::CrossZoom | TransitionKind::WhipLeft | TransitionKind::WhipRight => {
             layer.blur = (std::f32::consts::PI * p).sin().powi(2) * TRANSITION_BLUR * long_side(layer);
         }
         _ => {}
@@ -1376,6 +1385,7 @@ fn over_transition(kind: TransitionKind, progress: f32, t_us: i64) -> Option<Cli
     let effect = match kind {
         TransitionKind::Mosaic => own_effect("mosaic", "Mosaic", "progress", progress),
         TransitionKind::FilmBurn => own_effect("film-burn", "Film burn", "progress", progress),
+        TransitionKind::WhipUp | TransitionKind::WhipDown => own_effect("whip", "Whip", "progress", progress),
         _ => return None,
     };
     let content = ClipContent::Adjustment { adjust: Adjust::default(), lut: Lut::None };
@@ -1583,10 +1593,7 @@ mod tests {
         let r = 0.25 * (100f32.hypot(200.0) / 2.0 + 1.0) - 0.5;
         let e = r + 0.5;
         assert_eq!(at(Circle, true).2, Some([50.0 - e, 100.0 - e, 50.0 + e, 100.0 + e]), "a circle from the middle");
-        assert_eq!(
-            at(Circle, false).3,
-            Some(Reveal { centre: [50.0, 100.0], radius: r, shape: RevealShape::Circle, outside: true })
-        );
+        assert_eq!(at(Circle, false).3, Some(Reveal { centre: [50.0, 100.0], radius: r, band: false, outside: true }));
         assert_eq!(at(Split, true).2, Some([37.25, 0.0, 62.75, 200.0]), "a band down the middle");
         assert!(at(WhipRight, true).0[0][0] < -90.0, "a whip starts slower than a slide");
         assert_eq!(at(CrossZoom, true).0, at(ZoomOut, true).0, "the incoming clip of a cross zoom starts larger");

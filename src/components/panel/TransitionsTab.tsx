@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { ArrowDown, ArrowDownToLine, ArrowLeft, ArrowRight, ArrowUp, ArrowUpToLine, Ban, Blend, ChevronsDown, ChevronsLeft, ChevronsRight, ChevronsUp, Circle, Clock, Droplet, FastForward, Flame, FlipHorizontal2, Focus, Grid2x2, Moon, Rewind, RotateCw, Sun, Trash2, UnfoldHorizontal, Zap, ZoomIn, ZoomOut, type LucideIcon } from "lucide-react";
+import { ArrowDown, ArrowDownToLine, ArrowLeft, ArrowRight, ArrowUp, ArrowUpToLine, Ban, Blend, ChevronsDown, ChevronsLeft, ChevronsRight, ChevronsUp, Circle, Droplet, FastForward, Flame, Focus, Grid2x2, Moon, Rewind, RotateCw, Sun, Trash2, UnfoldHorizontal, Zap, ZoomIn, ZoomOut, type LucideIcon } from "lucide-react";
 import { LIMITS } from "../../lib/limits";
 import { DEFAULT_TRANSITION_US, TRANSITIONS } from "../../lib/presets";
 import { applyToAllBlocker, applyTransitionToAll, deleteSelection, editClip, mainClips, mainCuts, transitionTarget, useEditor, type Cut } from "../../lib/store";
@@ -34,9 +34,7 @@ export const TRANSITION_ICONS: Record<TransitionKind, LucideIcon> = {
   whipUp: ArrowUpToLine,
   whipDown: ArrowDownToLine,
   glitch: Zap,
-  flip: FlipHorizontal2,
   mosaic: Grid2x2,
-  clock: Clock,
   filmBurn: Flame,
 };
 

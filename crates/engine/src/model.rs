@@ -779,7 +779,7 @@ pub enum LoopKind {
     Shake,
     /// Turns clockwise all the way round.
     Spin,
-    /// Fades nearly out and back.
+    /// Goes off and comes back on.
     Blink,
     /// Squashes and stretches.
     Jelly,
@@ -914,18 +914,14 @@ pub enum TransitionKind {
     Glitch,
     WhipUp,
     WhipDown,
-    /// The frame turns over like a card, with the incoming clip on its back.
-    Flip,
     /// The picture breaks into blocks that grow until the cut and shrink after it.
     Mosaic,
-    /// The incoming clip is uncovered clockwise, as by the hand of a clock.
-    Clock,
     /// Warm light floods the outgoing clip as on burnt film and clears over the incoming one.
     FilmBurn,
 }
 
 impl TransitionKind {
-    pub const ALL: [TransitionKind; 27] = [
+    pub const ALL: [TransitionKind; 25] = [
         TransitionKind::Dissolve,
         TransitionKind::FadeBlack,
         TransitionKind::FadeWhite,
@@ -949,9 +945,7 @@ impl TransitionKind {
         TransitionKind::Glitch,
         TransitionKind::WhipUp,
         TransitionKind::WhipDown,
-        TransitionKind::Flip,
         TransitionKind::Mosaic,
-        TransitionKind::Clock,
         TransitionKind::FilmBurn,
     ];
 }

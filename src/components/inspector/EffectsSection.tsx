@@ -56,7 +56,7 @@ export function EffectsSection({ clip }: { clip: Clip }) {
           <div
             key={`${index}:${effect.plugin}/${effect.effect}`}
             data-effect={`${effect.plugin}/${effect.effect}`}
-            className={`flex flex-col gap-3 ${index > 0 ? "border-t border-white/[.07] pt-3" : ""}`}
+            className={`flex scroll-mb-5 flex-col gap-3 ${index > 0 ? "border-t border-white/[.07] pt-3" : ""}`}
           >
             <div className="flex min-h-6 items-center justify-between gap-2">
               <span className="truncate text-[12px] font-medium text-fg/80">{effect.name}</span>

@@ -9,7 +9,7 @@ const SWING: f32 = 35.0;
 /// The strongest blur of an entry or exit, as a share of the picture's longer side.
 const ANIMATION_BLUR: f32 = 0.02;
 const PULSE: f32 = 0.08;
-const JELLY: f32 = 0.07;
+const JELLY: f32 = 0.1;
 
 /// How a clip is drawn at a moment: its own transform with its animations, and what they do that a transform cannot.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -87,7 +87,7 @@ fn reach(kind: LoopKind) -> Reach {
         LoopKind::Bounce => Reach { y: 0.05, ..still },
         LoopKind::Float => Reach { x: 0.006, y: 0.02, ..still },
         LoopKind::Sway => Reach { turn: 4.0, ..still },
-        LoopKind::Shake => Reach { x: 0.012, y: 0.012, turn: 1.0, ..still },
+        LoopKind::Shake => Reach { x: 0.02, y: 0.02, turn: 2.0, ..still },
         LoopKind::Jelly => Reach { squash: JELLY, ..still },
         LoopKind::Pulse | LoopKind::Spin | LoopKind::Blink => still,
     }
@@ -306,7 +306,8 @@ fn repeat(pose: &mut Pose, kind: LoopKind, phase: f32) {
             t.rotation += turn * wave(2.0);
         }
         LoopKind::Spin => t.rotation += 360.0 * phase,
-        LoopKind::Blink => t.opacity *= 1.0 - 0.85 * swell,
+        // On for three fifths of a round, with a short fade so it does not flicker between two frames.
+        LoopKind::Blink => t.opacity *= 1.0 - ((phase - 0.55) / 0.05).min((1.0 - phase) / 0.05).clamp(0.0, 1.0),
         LoopKind::Jelly => {
             pose.stretch[0] *= 1.0 + squash * wave;
             pose.stretch[1] *= 1.0 - squash * wave;
