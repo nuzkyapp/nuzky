@@ -212,6 +212,9 @@ function History({ lock }: { lock: string | null }) {
   );
 }
 
+/** The height of most tools, so the cover above them seldom changes its size between them. */
+const PANEL = 206;
+
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: color.bg },
   top: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 16, paddingBottom: 8 },
@@ -222,6 +225,7 @@ const styles = StyleSheet.create({
   middle: { flex: 1 },
   status: { position: 'absolute', top: 8, left: 0, right: 0, alignItems: 'center' },
   panel: {
+    minHeight: PANEL,
     backgroundColor: color.panel,
     borderTopWidth: 1,
     borderTopColor: color.rim,
