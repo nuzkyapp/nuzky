@@ -1,7 +1,7 @@
 import { Image } from 'expo-image';
-import { Copy, Plus, Trash2, TriangleAlert, type LucideIcon } from 'lucide-react-native';
+import { Check, Copy, Plus, Trash2, type LucideIcon } from 'lucide-react-native';
 import { useEffect, useRef, useState, type ComponentRef } from 'react';
-import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Keyboard, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { COVERED_TOO_MUCH, COVER_PRESETS, coverLook, maxTextSize, presetText, textX } from '../../../../src/lib/coverParts';
 import { DEFAULT_TRANSFORM, sameStyle } from '../../../../src/lib/presets';
@@ -68,8 +68,16 @@ export function TextTool({ project, cover, hidden }: { project: Project; cover: 
         <>
           <View style={styles.words}>
             <WordsField key={`${cover.format}:${index}`} format={cover.format} index={index} text={text.text} onWriting={setWriting} />
-            <IconButton Icon={Copy} label="Duplicate text" onPress={() => keepTyped().then(() => copyText(index))} />
-            <IconButton Icon={Trash2} label="Remove text" onPress={() => keepTyped().then(() => removePart(index))} />
+            {writing ? (
+              <Pressable accessibilityRole="button" accessibilityLabel="Done" hitSlop={4} onPress={Keyboard.dismiss} style={styles.done}>
+                <Check size={18} color="#000" strokeWidth={2.5} />
+              </Pressable>
+            ) : (
+              <>
+                <IconButton Icon={Copy} label="Duplicate text" onPress={() => copyText(index)} />
+                <IconButton Icon={Trash2} label="Remove text" onPress={() => removePart(index)} />
+              </>
+            )}
           </View>
           {!writing && (
             <>
@@ -271,7 +279,7 @@ function WordsField({
 
 const NEW_TEXT = presetText('cover_9x16', COVER_PRESETS[0]).text;
 
-export function IconButton({ Icon, label, onPress }: { Icon: LucideIcon; label: string; onPress: () => void }) {
+function IconButton({ Icon, label, onPress }: { Icon: LucideIcon; label: string; onPress: () => void }) {
   return (
     <Pressable
       accessibilityRole="button"
@@ -313,6 +321,7 @@ const styles = StyleSheet.create({
     fontFamily: font.regular,
     fontSize: 15,
   },
+  done: { width: 38, height: 38, borderRadius: 19, backgroundColor: color.fg, alignItems: 'center', justifyContent: 'center' },
   icon: { width: 38, height: 38, borderRadius: 19, backgroundColor: color.raised, alignItems: 'center', justifyContent: 'center' },
   looks: { flexDirection: 'row', gap: 8 },
   look: {

@@ -2,7 +2,7 @@ import * as Haptics from 'expo-haptics';
 import { Image } from 'expo-image';
 import { CircleAlert } from 'lucide-react-native';
 import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, PanResponder, Pressable, StyleSheet, Text, View, type GestureResponderEvent } from 'react-native';
+import { ActivityIndicator, Keyboard, PanResponder, Pressable, StyleSheet, Text, View, type GestureResponderEvent } from 'react-native';
 
 import { coverFormat } from '../../../../src/lib/coverParts';
 import type { Pt } from '../../../../src/lib/hit';
@@ -96,6 +96,7 @@ export function CoverStage({
   held.current = hold;
 
   const begin = (e: GestureResponderEvent) => {
+    Keyboard.dismiss();
     const { layers, selected, k, ox, oy } = now.current;
     const touches = touchesOf(e);
     if (touches.length >= 2) {
