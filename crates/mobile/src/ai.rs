@@ -204,6 +204,11 @@ pub fn stop(host: &Arc<Host>, turn: Option<&str>) -> Result<Value> {
     Ok(Value::Null)
 }
 
+/// Whether the AI works on a message.
+pub fn working() -> bool {
+    PANEL.working()
+}
+
 /// Ends the conversation, e.g. when its project closes: its message and its jobs stop.
 pub fn stop_all() {
     PANEL.end(|_| true);

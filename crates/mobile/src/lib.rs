@@ -14,12 +14,14 @@ use serde_json::{Value, json};
 
 mod ai;
 mod args;
+mod home;
 mod jobs;
 mod look;
 mod media;
 mod open;
 mod reels;
 mod transcript;
+mod trash;
 mod vision;
 mod work;
 
@@ -29,7 +31,7 @@ static LISTENER: Mutex<Option<Listener>> = Mutex::new(None);
 static APP: Mutex<Option<App>> = Mutex::new(None);
 
 /// The parts of the app that answer calls of their own.
-const AREAS: &[Area] = &[look::AREA];
+const AREAS: &[Area] = &[look::AREA, home::AREA];
 
 pub(crate) struct App {
     cache: PathBuf,
@@ -131,6 +133,7 @@ fn call(method: &str, args: &Value) -> Result<Value> {
             let on = given.flag("on");
             log::info!("background {on}");
             nuzky_analysis::hold_recognition(on);
+            home::in_front(!on);
             return Ok(Value::Null);
         }
         "chatgptStatus" => return ai::status(given.flag("renew")),
@@ -214,12 +217,7 @@ fn call(method: &str, args: &Value) -> Result<Value> {
             media::preview(source, cache)
         }
         "assetThumb" => media::thumb(given.read("asset")?, &cache),
-        "cacheSize" => Ok(json!(nuzky_core::storage::size(&cache))),
-        "clearCache" => {
-            anyhow::ensure!(app.open.is_none(), "Close the project first.");
-            work::clear_cache(&cache)?;
-            Ok(Value::Null)
-        }
+        "clearCache" => work::clear_cache(cache, app.open.as_ref().map(|open| open.host.clone())),
         _ => {
             let open = app.open.as_ref().context("No project is open")?;
             if let Some(answer) = AREAS.iter().find_map(|area| (area.project)(method, &given, open, &cache)) {
@@ -348,7 +346,7 @@ fn call(method: &str, args: &Value) -> Result<Value> {
                 }
                 "makeReels" => {
                     open.check_epoch(given.epoch())?;
-                    reels::make(&open.host, given.read("ids")?, given.read("finish")?)
+                    reels::make(&open.host, &app.library, given.read("ids")?, given.read("finish")?)
                 }
                 "frame" => {
                     let project = match args.get("project") {
@@ -397,6 +395,7 @@ fn setup(data: PathBuf, cache: PathBuf) -> Result<Value> {
     let mut app = APP.lock().unwrap();
     if app.is_none() {
         let library = std::sync::Arc::new(work::library(cache.clone()));
+        home::start(&library, &cache);
         *app = Some(App { cache, open: None, library });
     }
     Ok(json!({ "dataDir": data, "version": env!("CARGO_PKG_VERSION") }))

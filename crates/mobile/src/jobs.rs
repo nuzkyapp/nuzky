@@ -51,14 +51,16 @@ pub fn spawn_as(
 ) -> Result<Value> {
     let cancel = JOBS.register(&key).ok_or_else(|| anyhow!(refused(kind)))?;
     let (job, slot) = (id.clone(), key.clone());
-    log::info!("{id} started");
+    // The library's calls are many and short, and searches among them come with every few letters typed.
+    let level = if kind == "library" { log::Level::Debug } else { log::Level::Info };
+    log::log!(level, "{id} started");
     let spawned = std::thread::Builder::new().name(kind.into()).spawn(move || {
         let started = Instant::now();
         let (mut last, mut last_phase) = (-1.0f32, String::new());
         let mut report = |progress: f32, phase: &str| {
             if progress - last >= 0.005 || phase != last_phase {
                 if phase != last_phase {
-                    log::info!("{job} {phase}");
+                    log::log!(level, "{job} {phase}");
                 }
                 (last, last_phase) = (progress, phase.to_owned());
                 emit("job", &json!({ "id": job, "kind": kind, "progress": progress, "phase": phase }), &[]);
@@ -74,7 +76,8 @@ pub fn spawn_as(
                 json!({ "id": job, "kind": kind, "done": true, "cancelled": cancelled, "error": format!("{error:#}"), "seconds": seconds })
             }
         };
-        log::info!("{job} ended after {seconds:.1} s{}", end["error"].as_str().map(|e| format!(": {e}")).unwrap_or_default());
+        let level = if end["error"].is_string() { log::Level::Info } else { level };
+        log::log!(level, "{job} ended after {seconds:.1} s{}", end["error"].as_str().map(|e| format!(": {e}")).unwrap_or_default());
         JOBS.unregister(&slot);
         emit("job", &end, &[]);
         then();
@@ -87,7 +90,7 @@ pub fn spawn_as(
 }
 
 /// The jobs that do not belong to a project and go on when it closes.
-const APP_JOBS: [&str; 6] = ["models", "vision-models", "signIn", "posters", "soundSearch", "soundPreview"];
+const APP_JOBS: [&str; 7] = ["models", "vision-models", "signIn", "posters", "soundSearch", "soundPreview", "library"];
 
 /// Stops the jobs of the project that is closing, so none keeps it locked after it.
 pub fn cancel_project() {

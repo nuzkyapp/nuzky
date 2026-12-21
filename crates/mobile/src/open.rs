@@ -70,6 +70,8 @@ pub fn open(app: &mut App, path: &Path) -> Result<Value> {
     let host = Arc::new(Host::new(session, app.cache.clone())?);
     let backend = Backend::shared(host.clone(), path, Client { id: new_id(), access: Access::Write })?;
     let project = Arc::new(host.session.state()?.project);
+    log::info!(target: "action", "open project");
+    nuzky_core::telemetry::forget_names(&project);
     let engine = Arc::new(Engine::start(
         Shell,
         Arc::new(Shell),
