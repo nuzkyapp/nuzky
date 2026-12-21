@@ -6,7 +6,7 @@ import { check as checkChatGpt, planReady, useChatGpt } from "./chatgpt";
 import { forgetChatGptModels, loadModels as loadAgentModels, resolved, useModels } from "./models";
 import { downloadModels, loadModels, useCover } from "./cover";
 import { useDock } from "./dock";
-import { languageName } from "./speech";
+import { languageName } from "./transcript";
 import { formatTime } from "./time";
 import { useEditor } from "./store";
 import type { Snapshot } from "./types";

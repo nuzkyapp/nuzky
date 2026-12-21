@@ -602,7 +602,7 @@ pub struct Track {
 pub const CAPTIONS_TRACK: &str = "Captions";
 
 /// The languages captions can be translated into, the ones speech is recognised in (`SPEECH_LANGUAGES` in
-/// `src/lib/speech.ts`).
+/// `src/lib/transcript.ts`).
 pub const CAPTION_LANGUAGES: [(&str, &str); 9] = [
     ("cs", "Czech"),
     ("sk", "Slovak"),

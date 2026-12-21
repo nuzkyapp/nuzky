@@ -3,7 +3,7 @@ import { useEffect, useId, useState } from "react";
 import { agentName, loadAgents, stop, translateBlocked, translateCaptions, useAgent } from "../../lib/agent";
 import { api } from "../../lib/api";
 import { useChatGpt } from "../../lib/chatgpt";
-import { languageName } from "../../lib/speech";
+import { languageName } from "../../lib/transcript";
 import { undoAction, useEditor } from "../../lib/store";
 import type { Track } from "../../lib/types";
 import { Button, IconButton, LockReason, Menu, useLockReason } from "../ui";
