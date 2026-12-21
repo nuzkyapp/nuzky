@@ -20,6 +20,7 @@ import { ActivityIndicator, FlatList, Linking, Pressable, ScrollView, StyleSheet
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { heardUs, soundStart } from '../../src/lib/soundPlace';
+import { formatDuration } from '../../src/lib/time';
 import type { Sound, SoundPage, SoundSettings } from '../../src/lib/types';
 import { creditsNeeded } from '../../src/lib/usage';
 import { showActionSheet } from '../src/ActionSheet';
@@ -68,6 +69,10 @@ const MOODS = ['Upbeat', 'Cinematic', 'Lo-fi'];
 const SHORT = 'Under 1 min';
 /** Each search counts against the service's limit, so typing waits for a pause. */
 const PAUSE_MS = 600;
+
+/** Sounds under this length show it in tenths of a second, as most effects would all say 0:01. */
+const SHORT_US = 10e6;
+const lengthOf = (us: number) => (us < SHORT_US ? formatDuration(us) : time(Math.ceil(us / 1e6) * 1e6));
 
 const isMood = (word: string) => MOODS.some((m) => m.toLowerCase() === word);
 
@@ -508,7 +513,7 @@ function SoundRow({
 }) {
   const licence = row.license === 'by' ? 'CC BY' : row.license === 'cc0' ? 'CC0' : '';
   const byline = row.missing ? 'Missing' : [licence, row.author].filter(Boolean).join(' · ');
-  const length = row.durationUs > 0 ? time(Math.ceil(row.durationUs / 1e6) * 1e6) : '';
+  const length = row.durationUs > 0 ? lengthOf(row.durationUs) : '';
   const Icon = action === 'Add' ? Plus : Replace;
   const { url } = row;
   return (
@@ -649,8 +654,10 @@ function Playback({ row, progress }: { row: Row; progress: number }) {
         {width > 0 && <View style={[styles.position, { left: Math.min(width - 2, progress * width) }]} />}
       </View>
       <View style={styles.times}>
-        <Text style={styles.elapsed}>{time(progress * row.durationUs)}</Text>
-        <Text style={styles.total}>{time(Math.ceil(row.durationUs / 1e6) * 1e6)}</Text>
+        <Text style={styles.elapsed}>
+          {row.durationUs < SHORT_US ? formatDuration(progress * row.durationUs) : time(progress * row.durationUs)}
+        </Text>
+        <Text style={styles.total}>{lengthOf(row.durationUs)}</Text>
       </View>
     </View>
   );
