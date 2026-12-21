@@ -27,7 +27,7 @@ import { copyCredits } from '../src/credits';
 import { acceptLate, ask, call, edit, message, startJob, useEngine, waitJob } from '../src/engine';
 import { findLost, useFinding } from '../src/editor/missing';
 import { stopSound } from '../src/editor/panels/Sound';
-import { importAssets, pickFiles, removeAssets, removeLabel, selections, type Asset } from '../src/editor/panels/Media';
+import { discard, importAssets, pickFiles, removeAssets, removeLabel, selections, type Asset } from '../src/editor/panels/Media';
 import { select, selected, useEditor, useLock } from '../src/editor/state';
 import { useOnline } from '../src/settings';
 import { color, font, liquidGlass, time } from '../src/theme';
@@ -111,6 +111,7 @@ export default function Sounds() {
   const addJob = useEngine((s) => (adding?.job ? s.jobs[adding.job] : undefined));
   const shown = useRef(true);
   const searches = useRef(0);
+  const asked = useRef('');
   const typing = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const freesound = useRef<boolean | null>(null);
   // What is imported and added in one visit is one undo step.
@@ -130,8 +131,10 @@ export default function Sounds() {
   }, []);
 
   useEffect(() => {
-    if (progress?.done) setPlaying(null);
-  }, [progress?.done]);
+    if (!progress?.done) return;
+    setPlaying(null);
+    if (progress.error && !progress.cancelled) useEngine.setState({ error: message(progress.error) });
+  }, [progress]);
 
   const categories = useMemo(
     () => [...new Set(library.filter((s) => s.kind === 'effect' && s.category).map((s) => s.category!))],
@@ -143,6 +146,7 @@ export default function Sounds() {
     clearTimeout(typing.current);
     const mine = ++searches.current;
     const terms = text.trim();
+    asked.current = terms;
     if (kind === 'project' || !online || !terms) return setFound(null);
     const before: Found =
       found && page > 1 ? found : { kind, query: terms, sounds: [], page: 0, more: false, service: null, loading: true, error: null };
@@ -166,7 +170,7 @@ export default function Sounds() {
           const now = settings.freesound && settings.hasKey;
           const changed = freesound.current !== null && freesound.current !== now;
           freesound.current = now;
-          if (changed && shown.current) setFound((before) => (before?.kind === 'effect' ? null : before));
+          if (changed && shown.current) latest.current(asked.current);
         })
         .catch(() => {});
     }, []),
@@ -237,7 +241,10 @@ export default function Sounds() {
     try {
       const picked = await pickFiles(['audio/*']);
       const sounds = picked.filter((a) => a.kind === 'audio');
-      if (picked.length > sounds.length) useEngine.setState({ error: 'Choose a sound file, such as MP3, M4A or WAV.' });
+      if (picked.length > sounds.length) {
+        useEngine.setState({ error: 'Choose a sound file, such as MP3, M4A or WAV.' });
+        discard(picked.filter((a) => a.kind !== 'audio').map((a) => a.path));
+      }
       if (sounds.length === 0) return;
       await importAssets(sounds, step);
       setChosen(`asset:${sounds[0].id}`);
@@ -730,7 +737,7 @@ const styles = StyleSheet.create({
   byline: { color: color.muted, fontFamily: font.regular, fontSize: 12 },
   lost: { color: color.danger },
   more: { width: 28, height: 32, alignItems: 'center', justifyContent: 'center' },
-  page: { flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-start', gap: 4, paddingLeft: 48 },
+  page: { minHeight: 28, flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-start', gap: 4, paddingLeft: 48 },
   pageText: { color: color.accent, fontFamily: font.medium, fontSize: 12 },
   length: { color: color.fg, fontFamily: font.medium, fontSize: 13, fontVariant: ['tabular-nums'] },
   add: {

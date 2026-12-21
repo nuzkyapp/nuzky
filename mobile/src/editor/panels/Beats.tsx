@@ -37,7 +37,7 @@ function Consequences({ plan, plans, song, keepSound }: { plan: RhythmPlan; plan
       ))}
       <Text style={styles.line}>{describe(plan, plans, song)}</Text>
       {open && details.map((text) => <Text key={text} style={styles.line}>{`•  ${text}`}</Text>)}
-      <Pressable accessibilityRole="button" accessibilityState={{ expanded: open }} hitSlop={12} onPress={() => setOpen(!open)}>
+      <Pressable accessibilityRole="button" accessibilityState={{ expanded: open }} hitSlop={14} onPress={() => setOpen(!open)}>
         <Text style={styles.link}>{open ? 'Fewer details' : 'Details'}</Text>
       </Pressable>
     </>

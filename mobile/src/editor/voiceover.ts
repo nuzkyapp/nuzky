@@ -2,7 +2,7 @@ import { AppState } from 'react-native';
 import { create } from 'zustand';
 
 import { microphone } from '../../modules/nuzky-engine';
-import { atPictureEnd, pictureEndUs, videoEndReason } from '../../../src/lib/soundPlace';
+import { pictureEndUs, videoEndReason } from '../../../src/lib/soundPlace';
 import type { VoiceoverState } from '../../../src/lib/types';
 import { acceptLate, ask, call, message, useEngine, useMic } from '../engine';
 import { say } from '../Messages';
@@ -44,9 +44,13 @@ const get = useVoiceover.getState;
 const COUNT_FROM = 3;
 /** The longest the sound takes to start, wireless earphones included. */
 const START_MS = 1500;
+/** How far before the end the last frame told may be when playback stops there. */
+const LAST_US = 200_000;
 const TAKEN = 'The microphone stopped, as when a call or another app takes it.';
 
 let timer: ReturnType<typeof setTimeout> | undefined;
+/** Counts the presses of Record, so a cancelled one that still waits for the sound does not start the next. */
+let presses = 0;
 /** The session the take was started in, so it never lands in another project opened meanwhile. */
 let takeEpoch: string | undefined;
 /** The take being stopped, which closing waits for. */
@@ -123,6 +127,7 @@ export function startCountdown() {
   const { snapshot, transport } = useEngine.getState();
   if (get().phase !== 'ready' || !snapshot || snapshot.openRunLabel || recordReason(snapshot.project, transport.tUs, get())) return;
   if (transport.playing) call('pause').catch(() => {});
+  presses++;
   set({ phase: 'countdown', count: COUNT_FROM, startUs: Math.round(transport.tUs) });
   const tick = (n: number) => {
     timer = setTimeout(() => {
@@ -156,7 +161,8 @@ function until(ok: () => boolean, ms: number) {
 
 async function begin() {
   const { startUs } = get();
-  const counting = () => get().phase === 'countdown';
+  const press = presses;
+  const counting = () => press === presses && get().phase === 'countdown';
   const project = useEngine.getState().snapshot?.project;
   if (!project) return cancelCountdown();
   // The microphone would hear the video from the speaker.
@@ -178,8 +184,9 @@ async function begin() {
   try {
     await call('voiceoverStart', { startUs: from, epoch: takeEpoch });
   } catch (e) {
+    const wanted = counting();
     giveUp();
-    if (!counting()) return;
+    if (!wanted) return;
     set({ phase: 'ready' });
     return useEngine.setState({ error: message(e) });
   }
@@ -198,9 +205,9 @@ function watch() {
     if (get().phase !== 'recording') return unsubscribe();
     if (!before.transport.playing || s.transport.playing || !s.snapshot) return;
     const { project } = s.snapshot;
-    const ended = atPictureEnd(project, s.transport.tUs);
+    const ended = s.transport.tUs >= endUs(project) - LAST_US;
     // Sound alone ends where its last clip does; the take goes on past it.
-    if (!ended && s.transport.tUs >= endUs(project) - frameUs(project)) return;
+    if (ended && pictureEndUs(project) === 0) return;
     unsubscribe();
     stopVoiceover(true, ended ? 'The video ended, so the voiceover stopped there.' : 'Playback stopped, so the voiceover stopped there.');
   });
