@@ -6,7 +6,8 @@ import { AI_EDITING, useAi } from './ai';
 import { call, closeProject, edit, loadProjects, message, openProject, result, useEngine } from './engine';
 import { say } from './Messages';
 import { useReels } from './reels';
-import type { Collection, DeletedCollection, HomeProject } from './types';
+import type { Collection, DeletedCollection, HomeProject, Snapshot } from './types';
+import { projectWork } from './work';
 
 type LibraryState = {
   /** The collection Home shows, or `null` for all projects. */
@@ -30,6 +31,16 @@ useEngine.subscribe((s, before) => {
   if (selection?.some((path) => !s.projects?.some((p) => p.path === path)))
     useLibrary.setState({ selection: selection.filter((path) => s.projects?.some((p) => p.path === path)) });
 });
+
+/** Whether the open project is as New project made it, with nothing picked: no step to undo, and no work or AI on it. */
+export const nothingIn = ({ project, canUndo, canRedo, openRunLabel }: Snapshot) =>
+  project.name === 'Untitled project' &&
+  project.assets.length === 0 &&
+  project.tracks.every((t) => t.clips.length === 0) &&
+  !canUndo &&
+  !canRedo &&
+  !openRunLabel &&
+  !projectWork(useEngine.getState());
 
 /** Why a project cannot be opened, or null. */
 export const damaged = (p: HomeProject) =>

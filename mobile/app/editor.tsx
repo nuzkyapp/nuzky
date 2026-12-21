@@ -70,6 +70,7 @@ import { closeVoiceover } from '../src/editor/voiceover';
 import {
   Preview,
   call,
+  closeProject,
   latestJob,
   localPath,
   message,
@@ -82,7 +83,7 @@ import {
   type Step,
 } from '../src/engine';
 import { Glass } from '../src/Glass';
-import { renameOpen } from '../src/library';
+import { nothingIn, renameOpen } from '../src/library';
 import { refreshModels } from '../src/models';
 import { useKeyboardHeight } from '../src/phone';
 import { useSettings } from '../src/settings';
@@ -260,10 +261,12 @@ export default function Editor() {
     Alert.alert(title, `Nuzky needs ${it} to export the video. Find ${it} first.`, [{ text: 'Cancel', style: 'cancel' }, find]);
   };
 
-  /** The project stays open with its work, as on the computer; only playback and a voiceover stop. */
+  /** The project stays open with its work, as on the computer; only playback and a voiceover stop. One with nothing in
+   * it is closed, so it goes instead of standing on Home. */
   async function leave() {
     await closeVoiceover();
-    call('pause').catch(() => {});
+    if (nothingIn(snapshot!)) await closeProject(true).catch(() => {});
+    else call('pause').catch(() => {});
     router.back();
   }
 

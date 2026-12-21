@@ -327,8 +327,9 @@ export async function createProject(media: string[], format: string) {
   return snapshot;
 }
 
-export async function closeProject() {
-  await call('close');
+/** Closes the open project; with `wait` only once nothing holds its file any more. */
+export async function closeProject(wait = false) {
+  await call('close', { wait });
   set((s) => ({ ...NO_PROJECT, error: s.error === NOT_SAVED || s.error === s.previewError ? null : s.error }));
 }
 
