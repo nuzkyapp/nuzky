@@ -20,7 +20,8 @@ const CARD: Record<TourStep, { title: string; text: string }> = {
   export: { title: "Export when it's ready", text: 'Export, at the top, makes a video you can post anywhere.' },
 };
 
-/** The tour's card over the editor, at the top while a panel is open under it and above the dock otherwise. */
+/** The tour's card over the editor: over the video while a panel is open under it, and over the dock and the timeline
+ * where the step is about the video or what is beside it. */
 export function Tour() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
@@ -80,7 +81,7 @@ export function Tour() {
   };
 
   return (
-    <View pointerEvents="box-none" style={[styles.wrap, low ? { bottom: insets.bottom + 90 } : { top: insets.top + 58 }]}>
+    <View pointerEvents="box-none" style={[styles.wrap, low ? { bottom: Math.max(insets.bottom, 12) } : { top: insets.top + 58 }]}>
       <Glass radius={20} fill style={styles.glass}>
         <View style={styles.card}>
           <Text accessibilityRole="header" accessibilityLiveRegion="polite" style={styles.title}>

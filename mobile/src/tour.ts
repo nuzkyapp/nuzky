@@ -40,13 +40,19 @@ export const useTour = create<TourState>(() => NO_TOUR);
 /** The project as the scripted edit left it, to tell Undo from other edits. */
 let edited: string | null = null;
 
+let opening = false;
+
 /** Opens the sample as a new project and starts the tour on it; resolves whether it is open. */
 export async function openTour(): Promise<boolean> {
+  if (opening) return false;
+  opening = true;
   try {
     await openProject(await call<string>('sampleProject'));
   } catch (e) {
     useEngine.setState({ error: message(e) });
     return false;
+  } finally {
+    opening = false;
   }
   const epoch = useEngine.getState().snapshot!.sessionEpoch;
   followProject(epoch);

@@ -57,6 +57,7 @@ export function Stopped({
   total,
   onAgain,
   onClose,
+  bottom,
 }: {
   what: string;
   error: string;
@@ -64,6 +65,7 @@ export function Stopped({
   total: number;
   onAgain: () => void;
   onClose: () => void;
+  bottom?: number;
 }) {
   const full = error.startsWith('NO_SPACE') || /os error 28\b/.test(error);
   const at = `The ${what} stopped at ${Math.round(done / 1024 ** 2)} of ${megabytes(total)}.`;
@@ -75,10 +77,12 @@ export function Stopped({
       action="Try again"
       onAction={onAgain}
       onClose={onClose}
+      bottom={bottom}
     />
   );
 }
 
+/** Shows that the captions model stopped downloading, and continues it where it stopped. */
 export function DownloadStopped() {
   const { error, done, total } = useSpeechDownload();
   const { cellular } = useOnline();

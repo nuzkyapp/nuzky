@@ -30,7 +30,7 @@ export function VisionProgress() {
 }
 
 /** Shows that the download stopped, and continues it where it stopped. */
-export function VisionStopped() {
+export function VisionStopped({ bottom }: { bottom?: number }) {
   const { error, done, total } = useVisionDownload();
   const { cellular } = useOnline();
   if (!error) return null;
@@ -42,6 +42,7 @@ export function VisionStopped() {
       total={total}
       onAgain={() => downloadVision(cellular)}
       onClose={() => useModels.setState({ visionDownload: null })}
+      bottom={bottom}
     />
   );
 }

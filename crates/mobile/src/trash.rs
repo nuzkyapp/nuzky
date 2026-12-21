@@ -22,6 +22,10 @@ const NOTE: &str = "trashed.json";
 const NAME_NO_MEDIA: [&str; 9] =
     ["media", "models", "fonts", "samples", "transcripts", "sounds", "secrets", "style", "luts"];
 
+/// One change at a time: a project on its way into the Trash or out of it must not slip past the look for what projects
+/// name, or its videos would be freed.
+static CHANGING: Mutex<()> = Mutex::new(());
+
 /// What the project file does not say about a deleted project.
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -68,6 +72,7 @@ pub fn take(project: &Path, path: &Path) -> Result<()> {
 /// Moves projects to the Trash at once, but those that are gone already; answers the ids `restore` takes and what
 /// failed, in words.
 pub fn put(library: &Library, mut paths: Vec<String>, current: &str) -> Result<(Vec<String>, Vec<String>)> {
+    let _changing = CHANGING.lock().unwrap();
     let data = store::data_dir();
     paths.retain(|path| Path::new(path).exists());
     let mut noted = Vec::new();
@@ -156,6 +161,7 @@ pub fn list(data: &Path) -> Vec<Trashed> {
 
 /// Puts projects back among the others, each into the collection it was in while that still exists.
 pub fn restore(library: &Library, ids: &[String]) -> Result<()> {
+    let _changing = CHANGING.lock().unwrap();
     let data = store::data_dir();
     for id in ids {
         let folder = resting(&data, id)?;
@@ -198,6 +204,7 @@ fn resting(data: &Path, id: &str) -> Result<PathBuf> {
 /// Deletes projects of the Trash for good, all of them without `ids`, with the videos only they used; answers the bytes
 /// that came free.
 pub fn delete(data: &Path, ids: Option<&[String]>) -> Result<u64> {
+    let _changing = CHANGING.lock().unwrap();
     let ids = ids.map_or_else(|| list(data).into_iter().map(|t| t.id).collect(), <[String]>::to_vec);
     let mut media = BTreeSet::new();
     let mut freed = 0;
@@ -207,7 +214,7 @@ pub fn delete(data: &Path, ids: Option<&[String]>) -> Result<u64> {
         freed += size(&folder);
         std::fs::remove_dir_all(&folder).context("Deleting the project")?;
     }
-    Ok(freed + free(data, media)?)
+    Ok(freed + free_unnamed(data, media)?)
 }
 
 /// Deletes the projects whose time in the Trash is over.
@@ -260,6 +267,11 @@ pub fn media_folders(data: &Path) -> BTreeSet<String> {
 /// no project being made holds; answers the bytes that came free. A file that cannot be read stops it, as it may name
 /// any of them.
 pub fn free(data: &Path, folders: BTreeSet<String>) -> Result<u64> {
+    let _changing = CHANGING.lock().unwrap();
+    free_unnamed(data, folders)
+}
+
+fn free_unnamed(data: &Path, folders: BTreeSet<String>) -> Result<u64> {
     let held = HELD.lock().unwrap();
     let mut freed = 0;
     for name in unnamed(data, folders, false)? {

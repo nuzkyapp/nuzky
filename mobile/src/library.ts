@@ -220,8 +220,20 @@ export function projectMenu(p: HomeProject) {
   );
 }
 
-/** Opens a project, or says why it cannot be; resolves whether it is open. */
+let opening = false;
+
+/** Opens a project, or says why it cannot be; resolves whether it is open. A second tap meanwhile does nothing. */
 export async function open(p: HomeProject): Promise<boolean> {
+  if (opening) return false;
+  opening = true;
+  try {
+    return await tryOpen(p);
+  } finally {
+    opening = false;
+  }
+}
+
+async function tryOpen(p: HomeProject): Promise<boolean> {
   const why = damaged(p);
   if (why) {
     useEngine.setState({ error: why });

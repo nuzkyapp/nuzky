@@ -181,7 +181,7 @@ export default function Settings() {
           <Row Icon={Info} label="Version" value={version.split('-')[0]} />
         </Group>
       </ScrollView>
-      <VisionStopped />
+      <VisionStopped bottom={Math.max(insets.bottom, 16) + 62 + 12} />
     </SafeAreaView>
   );
 }

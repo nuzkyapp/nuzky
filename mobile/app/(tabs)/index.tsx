@@ -340,6 +340,7 @@ export default function Home() {
             router.push('/report');
           }}
           onClose={() => useEngine.setState({ crashed: false })}
+          bottom={tabTop + 12}
         />
       )}
     </SafeAreaView>
