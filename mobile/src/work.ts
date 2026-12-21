@@ -51,7 +51,7 @@ export const stoppedOutside = (job: Job) => `${job.label?.startsWith('AI ') ? 'T
 const LEFT: Record<string, string> = {
   audio: 'The clip plays without it.',
   proxy: 'The preview plays the original file, which can stutter.',
-  matte: 'The clip shows as recorded; turn Cut out off to export it.',
+  matte: 'The clip shows as recorded; choose None in Background to export it.',
   eyes: 'The clip shows as recorded; turn Eye contact off to export it.',
 };
 

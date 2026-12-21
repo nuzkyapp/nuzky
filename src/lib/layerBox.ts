@@ -144,11 +144,13 @@ export function stretchDrag({ edge, corners, frame, base, from: start }: EdgeDra
   const side = across ? shape.width : shape.height;
   const length = Math.max(1, Math.min(LIMITS.maxShapeSide * Math.min(...size), Math.round(side * f)));
   f = length / side;
-  const box = cropQuad(stretched(f), crop);
+  const whole = stretched(f);
+  const box = cropQuad(whole, crop);
   return {
     patch: { x: base.x + (shift(f) * axis[0]) / size[0], y: base.y + (shift(f) * axis[1]) / size[1] },
     size: (across ? { width: length } : { height: length }) as Partial<ShapeSize>,
     corners: box,
+    frame: whole,
     guides: guidesOf(box, vel, size, false),
   };
 }

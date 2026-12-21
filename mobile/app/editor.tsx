@@ -48,7 +48,7 @@ import { goTo, goToEdge, stepPlayhead, tellStep } from '../src/editor/steps';
 import { NOTHING_YET, Timeline } from '../src/editor/Timeline';
 import { findLost, lostAssets, lostKind, useFinding } from '../src/editor/missing';
 import { Tour } from '../src/editor/Tour';
-import { LayerGestures } from '../src/editor/panels/Transform';
+import { LayerGestures } from '../src/editor/LayerGestures';
 import { VoiceoverGuard } from '../src/editor/panels/Voiceover';
 import { DOCK_TOOLS, ITEM_TOOLS, ItemToolbar } from '../src/editor/tools';
 import { closeVoiceover } from '../src/editor/voiceover';

@@ -117,6 +117,15 @@ export class Import {
     }
   }
 
+  /** Copies one picture chosen in the system's picker. */
+  async pickPicture(onProgress: (progress: Progress) => void): Promise<string[]> {
+    const picked = await launchImageLibraryAsync({ mediaTypes: ['images'] });
+    return this.run(
+      (picked.assets ?? []).map((item) => ({ uri: item.uri, name: item.fileName })),
+      onProgress,
+    );
+  }
+
   /** Copies the videos, pictures and sounds chosen in Files. Android hands over only their addresses, as a copy made by
    * its picker would show no progress. */
   async pickFiles(onProgress: (progress: Progress) => void, type = ['video/*', 'image/*', 'audio/*']): Promise<string[]> {

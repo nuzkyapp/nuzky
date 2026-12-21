@@ -2,7 +2,8 @@ import { Paths } from 'expo-file-system';
 import { create } from 'zustand';
 
 import { call, listen } from '../modules/nuzky-engine';
-import type { MicLevel } from '../../src/lib/types';
+import { setLimits } from '../../src/lib/limits';
+import type { Limits, MicLevel } from '../../src/lib/types';
 import { plain } from './errors';
 import type { Collection, HomeProject, Job, Snapshot } from './types';
 import { leaveWork, stoppedOutside, tellEnd } from './work';
@@ -148,7 +149,8 @@ export async function startEngine() {
       }
     }
   });
-  const { version } = await call<{ version: string }>('setup', { dataDir: dataDir(), cacheDir: cacheDir() });
+  const { version, limits } = await call<{ version: string; limits: Limits }>('setup', { dataDir: dataDir(), cacheDir: cacheDir() });
+  setLimits(limits);
   set({ ready: true, version });
   tellSetAside();
   call<boolean>('closedUnexpectedly')

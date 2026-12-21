@@ -13,7 +13,7 @@ import type { Clip, Project } from '../../types';
 import { PanelTabs, SideRow } from '../parts';
 import { useLock, type Item } from '../state';
 import { ToolPanel } from '../ToolPanel';
-import { FrameTiles, framed } from './Format';
+import { Framing, framed } from './Format';
 import { LayoutTile, type Cell } from './LayoutTile';
 
 const fail = (e: unknown) => useEngine.setState({ error: message(e) });
@@ -158,7 +158,7 @@ export function SeveralLayout({ project, items }: { project: Project; items: Ite
         />
       )}
       {tab === 'each' ? (
-        <FrameTiles project={project} clipIds={pictures} />
+        <Framing project={project} clipIds={pictures} />
       ) : (
         <>
           <View style={styles.tiles}>
