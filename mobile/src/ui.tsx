@@ -169,7 +169,11 @@ export function Row({ Icon, label, detail, value, onPress, disabled, toggle, rig
         <Text style={styles.rowLabel}>{label}</Text>
         {detail && <Text style={styles.rowDetail}>{detail}</Text>}
       </View>
-      {value !== undefined && <Text style={styles.rowValue}>{value}</Text>}
+      {value !== undefined && (
+        <Text numberOfLines={1} style={styles.rowValue}>
+          {value}
+        </Text>
+      )}
       {right}
       {toggle && <Toggle value={toggle.value} onChange={toggle.onChange} disabled={disabled} label={label} />}
       {onPress && !toggle && <ChevronRight size={14} color={color.subtle} />}
@@ -357,7 +361,7 @@ const styles = StyleSheet.create({
   rowText: { flex: 1, gap: 2 },
   rowLabel: { color: color.fg, fontFamily: font.medium, fontSize: 15 },
   rowDetail: { color: color.muted, fontFamily: font.regular, fontSize: 12 },
-  rowValue: { color: color.muted, fontFamily: font.regular, fontSize: 15 },
+  rowValue: { maxWidth: '70%', color: color.muted, fontFamily: font.regular, fontSize: 15 },
   dimmed: { opacity: 0.4 },
   switch: { width: 44, height: 26, borderRadius: 13, padding: 2, backgroundColor: color.raised, justifyContent: 'center' },
   switchLarge: { width: 51, height: 31, borderRadius: 16 },

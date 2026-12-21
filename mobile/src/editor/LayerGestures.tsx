@@ -5,18 +5,7 @@ import Svg, { ClipPath, Defs, Polygon } from 'react-native-svg';
 
 import { alongQuad, onLayer, shapeHit, type Pt } from '../../../src/lib/hit';
 import { transformAtPlayhead } from '../../../src/lib/keyframes';
-import {
-  EDGE_CORNERS,
-  centreOf,
-  cropDrag,
-  guidesOf,
-  rotateAbout,
-  snapBy,
-  stretchDrag,
-  type Edge,
-  type Guides,
-  type ShapeSize,
-} from '../../../src/lib/layerBox';
+import { EDGE_CORNERS, cropDrag, stretchDrag, type Edge, type Guides, type ShapeSize } from '../../../src/lib/layerBox';
 import { maskOutline } from '../../../src/lib/mask';
 import { findClip, transformEdit } from '../../../src/lib/project';
 import { isLine } from '../../../src/lib/shapes';
@@ -32,47 +21,31 @@ import { FollowBox, useFollowBox } from './panels/Follow';
 import { MASK } from './panels/Mask';
 import { SHAPE } from './panels/Shape';
 import { transformOf } from './panels/Transform';
+import {
+  Frame,
+  GuideLines,
+  MOVED_PT,
+  SLOP_PT,
+  SNAP_PT,
+  angleOf,
+  dist,
+  draggedLayer,
+  middle,
+  near,
+  nearQuad,
+  toSegment,
+  travelled,
+  turned,
+  type Shown,
+} from './placing';
 import { endEdits, showEdits } from './previewEdits';
 import { CAPTION_EDIT, MAIN_TRACK, TEXT_EDIT, clipKind, isCaptionTrack, openPanel, select, useEditor, useLock, type Item } from './state';
 
-const SNAP_PT = 8;
-const SLOP_PT = 14;
-const MOVED_PT = 4;
 /** A line or an arrow thinner than this still catches a finger this wide. */
 const FINGER_PT = 28;
 /** How far from an edge a finger still takes it, while a panel lets the edges be dragged. */
 const EDGE_PT = 24;
-const ROTATE_SNAP = 4;
 const MASK_SNAP = 0.02;
-
-const dist = (a: Pt, b: Pt) => Math.hypot(b[0] - a[0], b[1] - a[1]);
-const angleOf = (a: Pt, b: Pt) => (Math.atan2(b[1] - a[1], b[0] - a[0]) * 180) / Math.PI;
-const middle = (a: Pt, b: Pt): Pt => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
-const near = (v: number, to: number, by: number) => (Math.abs(v - to) < by ? to : v);
-/** An angle in −180 to 180, pulled onto the quarter turn it is almost at. */
-function turned(angle: number, snap: boolean) {
-  const kept = ((((angle + 180) % 360) + 360) % 360) - 180;
-  return snap ? near(kept, Math.round(kept / 90) * 90, ROTATE_SNAP) : kept;
-}
-
-function toSegment(p: Pt, a: Pt, b: Pt) {
-  const len = dist(a, b) ** 2 || 1;
-  const t = Math.max(0, Math.min(1, ((p[0] - a[0]) * (b[0] - a[0]) + (p[1] - a[1]) * (b[1] - a[1])) / len));
-  return dist(p, [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])]);
-}
-
-/** Whether `p` is inside the convex quad or within `slop` of its edges, so a finger finds a thin text. */
-function nearQuad(p: Pt, q: Pt[], slop: number) {
-  let sign = 0;
-  let inside = true;
-  for (let i = 0; i < 4; i++) {
-    const [a, b] = [q[i], q[(i + 1) % 4]];
-    const cross = Math.sign((b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]));
-    if (cross !== 0 && sign !== 0 && cross !== sign) inside = false;
-    if (cross !== 0) sign = cross;
-  }
-  return inside || q.some((a, i) => toSegment(p, a, q[(i + 1) % 4]) <= slop);
-}
 
 /** What the fingers change of the selected layer: its place, or while the panel for it is open an edge of its crop or
  * of a shape, or its mask. */
@@ -84,9 +57,6 @@ function modeOf(clip: Clip | null, panel: string | null, mask: boolean): Mode {
   if (panel === SHAPE && c?.type === 'shape' && !isLine(c.kind)) return 'stretch';
   return panel === MASK && mask ? 'mask' : 'place';
 }
-
-/** Where a layer is, as the engine drew it or as the fingers have it: the visible part and the whole of it. */
-type Shown = { corners: Pt[]; frame: Pt[] };
 
 type Gesture = {
   mode: Mode;
@@ -335,47 +305,14 @@ function Layers({ project, item, box }: { project: Project; item: Item | null; b
     g.snapped = snapped;
   };
 
-  /** How far the fingers went: along the canvas, how much further apart they are, and by which angle they turned. */
-  const travel = (g: Gesture, touches: Pt[]) => {
-    const { k } = now.current;
-    const two = touches.length >= 2;
-    const [m, m0] = two ? [middle(touches[0], touches[1]), middle(g.touches[0], g.touches[1])] : [touches[0], g.touches[0]];
-    return {
-      two,
-      dx: (m[0] - m0[0]) / k,
-      dy: (m[1] - m0[1]) / k,
-      ratio: two ? dist(touches[0], touches[1]) / Math.max(1, dist(g.touches[0], g.touches[1])) : 1,
-      angle: two ? angleOf(touches[0], touches[1]) - angleOf(g.touches[0], g.touches[1]) : 0,
-    };
-  };
+  const travel = (g: Gesture, touches: Pt[]) => travelled(g.touches, touches, now.current.k);
 
   const dragLayer = (g: Gesture, touches: Pt[]): Guides => {
     const { k, cw, ch } = now.current;
-    const { two, ratio, angle, ...by } = travel(g, touches);
-    const scale = Math.max(0.1, Math.min(10, g.base.scale * ratio));
-    const rotation = turned(g.base.rotation + angle, two);
-    const pivot: Pt = [cw * (0.5 + g.base.x), ch * (0.5 + g.base.y)];
-    const grown = scale / g.base.scale;
-    const place = (dx: number, dy: number) => (p: Pt) => {
-      const scaled: Pt = [pivot[0] + (p[0] - pivot[0]) * grown, pivot[1] + (p[1] - pivot[1]) * grown];
-      const [x, y] = rotateAbout(scaled, pivot, rotation - g.base.rotation);
-      return [x + dx, y + dy] as Pt;
-    };
-    const size: Pt = [cw, ch];
-    const each = (v: Pt) => g.from.corners.map(() => v);
-    const at = g.from.corners.map(place(by.dx, by.dy));
-    const dx = by.dx + snapBy(at, each([1, 0]), size, SNAP_PT / k, true);
-    const dy = by.dy + snapBy(at, each([0, 1]), size, SNAP_PT / k, true);
-    g.live = { corners: g.from.corners.map(place(dx, dy)), frame: g.from.frame.map(place(dx, dy)) };
-    const guides = guidesOf(g.live.corners, each([1, 1]), size, true);
-    tick(g, guides.x.length + guides.y.length > 0 || (two && rotation % 90 === 0 && rotation !== g.base.rotation));
-    g.now = {
-      ...g.base,
-      x: Math.round((g.base.x + dx / cw) * 10000) / 10000,
-      y: Math.round((g.base.y + dy / ch) * 10000) / 10000,
-      scale: Math.round(scale * 1000) / 1000,
-      rotation: Math.round(rotation * 10) / 10,
-    };
+    const { live, guides, snapped, now: place } = draggedLayer(g.base, g.from, travel(g, touches), [cw, ch], k);
+    g.live = live;
+    g.now = place;
+    tick(g, snapped);
     return guides;
   };
 
@@ -498,35 +435,7 @@ function Layers({ project, item, box }: { project: Project; item: Item | null; b
       ) : (
         outline
       )}
-      {live?.guides.x.map((x) => (
-        <View key={`x${x}`} pointerEvents="none" style={[styles.guide, { left: ox + x * k - 0.5, top: oy, width: 1, height: ch * k }]} />
-      ))}
-      {live?.guides.y.map((y) => (
-        <View key={`y${y}`} pointerEvents="none" style={[styles.guide, { top: oy + y * k - 0.5, left: ox, height: 1, width: cw * k }]} />
-      ))}
-    </View>
-  );
-}
-
-/** A white outline with a handle at each corner, turned as the clip is; `plain` leaves the handles out. */
-function Frame({ corners, plain }: { corners: Pt[]; plain?: boolean }) {
-  const [cx, cy] = centreOf(corners);
-  const width = dist(corners[0], corners[1]);
-  const height = dist(corners[0], corners[3]);
-  const handles = [
-    { left: -5, top: -5 },
-    { right: -5, top: -5 },
-    { left: -5, bottom: -5 },
-    { right: -5, bottom: -5 },
-  ];
-  return (
-    <View
-      pointerEvents="none"
-      style={[
-        styles.box,
-        { left: cx - width / 2, top: cy - height / 2, width, height, transform: [{ rotate: `${angleOf(corners[0], corners[1])}deg` }] },
-      ]}>
-      {!plain && handles.map((corner, i) => <View key={i} style={[styles.handle, corner]} />)}
+      {live && <GuideLines guides={live.guides} size={[cw, ch]} k={k} ox={ox} oy={oy} />}
     </View>
   );
 }
@@ -579,16 +488,6 @@ const BAR_HEIGHT = 6;
 const styles = StyleSheet.create({
   area: { overflow: 'hidden' },
   canvas: { position: 'absolute', overflow: 'hidden' },
-  box: { position: 'absolute', borderWidth: 1.5, borderColor: color.fg },
-  handle: {
-    position: 'absolute',
-    width: 10,
-    height: 10,
-    borderRadius: 5,
-    backgroundColor: '#fff',
-    borderWidth: 1,
-    borderColor: '#00000055',
-  },
   bar: {
     position: 'absolute',
     width: BAR,
@@ -598,5 +497,4 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: '#00000055',
   },
-  guide: { position: 'absolute', backgroundColor: color.warn },
 });

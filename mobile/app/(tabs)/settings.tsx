@@ -44,10 +44,11 @@ import type { StorageUsage } from '../../src/types';
 import { color, font } from '../../src/theme';
 import { Group, Row, ScreenTitle, megabytes } from '../../src/ui';
 import { useUnread } from '../../src/whatsNew';
+import { RESOLUTIONS } from '../../../src/lib/exportOptions';
 import type { StyleSettings } from '../../../src/lib/types';
 
-const QUALITIES = [720, 1080, 2160];
-const quality = (side: number) => (side === 2160 ? '4K' : `${side}p`);
+const QUALITIES = [{ id: null, label: 'As in project' }, ...RESOLUTIONS];
+const quality = (side: number | null) => QUALITIES.find((q) => q.id === side)?.label;
 /** The address on nuzky.app/privacy. */
 const SUPPORT = 'mailto:tomades1@gmail.com?subject=Nuzky';
 
@@ -89,8 +90,8 @@ export default function Settings() {
   );
 
   const chooseQuality = () => {
-    const labels = QUALITIES.map(quality);
-    const pick = (i: number) => i < QUALITIES.length && setSettings({ exportResolution: QUALITIES[i] });
+    const labels = QUALITIES.map((q) => q.label);
+    const pick = (i: number) => i < QUALITIES.length && setSettings({ exportResolution: QUALITIES[i].id });
     showActionSheet({ options: [...labels, 'Cancel'], cancelButtonIndex: labels.length }, pick);
   };
 

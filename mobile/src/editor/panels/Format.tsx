@@ -1,20 +1,24 @@
 import { ScanFace } from 'lucide-react-native';
-import { useRef } from 'react';
+import { useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { create } from 'zustand';
 
 import { picturedClips, reframedText } from '../../../../src/lib/framing';
+import { canvasSize } from '../../../../src/lib/presets';
+import { FRAME_RATES, RESOLUTIONS, resolutionName } from '../../../../src/lib/exportOptions';
 import { call, edit, latestJob, runJob, sessionEpoch, undo, useEngine } from '../../engine';
 import { allowVision } from '../../models';
 import { say } from '../../Messages';
 import { useOnline } from '../../settings';
-import { FIXED_TEXT, color, font } from '../../theme';
+import { FIXED_TEXT, color, font, time } from '../../theme';
 import type { Job, Project } from '../../types';
 import { Toggle } from '../../ui';
 import { Dimmed, fail } from '../controls';
+import { fileSize } from '../export/size';
+import { useAnswer, type Estimate } from '../exportQuality';
 import { ColorRow, LockNote, PanelFrame, PanelHead, PanelTabs, SliderRow } from '../parts';
 import { endEdits, showEdits } from '../previewEdits';
-import { MAIN_TRACK, type Item } from '../state';
+import { MAIN_TRACK, projectDuration, type Item } from '../state';
 import { useLock } from '../styles';
 import { ToolPanel } from '../ToolPanel';
 import { followOffer } from './Follow';
@@ -237,8 +241,60 @@ export function FramePanel({ project, item }: { project: Project; item: Item }) 
   );
 }
 
-/** The canvas format, and what fills the space a picture of another shape leaves. */
+/** The project's resolution and frame rate, which the preview plays and every export starts from, each choice one undo step. */
+function Quality({ project }: { project: Project }) {
+  const { canvas } = project;
+  const short = Math.min(canvas.width, canvas.height);
+  const durationUs = projectDuration(project);
+  const asked = { options: { resolution: short, fps: canvas.fps, quality: 'recommended' }, epoch: sessionEpoch() };
+  const estimate = useAnswer<Estimate>('exportEstimate', asked).answer;
+  const choose = (side: number, fps: number) => {
+    const now = useEngine.getState().snapshot?.project.canvas;
+    if (!now || (side === Math.min(now.width, now.height) && fps === now.fps)) return;
+    edit([{ type: 'setCanvas', ...canvasSize(now, side), fps }]).catch(fail);
+  };
+  const row = (label: string, value: number, items: { id: number; label: string }[], onPick: (id: number) => void) => (
+    <View style={styles.spaceHead}>
+      <Text maxFontSizeMultiplier={FIXED_TEXT} style={styles.spaceLabel}>
+        {label}
+      </Text>
+      <PanelTabs
+        label={label}
+        value={String(value)}
+        onChange={(id) => onPick(Number(id))}
+        tabs={items.map((item) => ({ id: String(item.id), label: item.label }))}
+        style={styles.spaceTabs}
+      />
+    </View>
+  );
+  const facts = [
+    `${canvas.width}×${canvas.height}`,
+    ...(durationUs > 0 && estimate
+      ? [time(durationUs), `about ${fileSize((estimate.bytesPerSecond.recommended * durationUs) / 1e6)}`]
+      : []),
+  ];
+  return (
+    <View style={styles.body}>
+      {row(
+        'Resolution',
+        short,
+        RESOLUTIONS.map(({ id }) => ({ id, label: resolutionName(id) })),
+        (side) => choose(side, canvas.fps),
+      )}
+      {row(
+        'Frame rate',
+        canvas.fps,
+        FRAME_RATES.map((fps) => ({ id: fps, label: String(fps) })),
+        (fps) => choose(short, fps),
+      )}
+      <Text style={styles.facts}>{facts.join(' · ')}</Text>
+    </View>
+  );
+}
+
+/** The canvas format and what fills the space a picture of another shape leaves, and the project's quality. */
 export function FormatTool({ project }: { project: Project }) {
+  const [tab, setTab] = useState<'shape' | 'quality'>('shape');
   const lock = useLock();
   const { cellular } = useOnline();
   const { why } = usePlacing();
@@ -266,10 +322,33 @@ export function FormatTool({ project }: { project: Project }) {
       .catch(fail)
       .finally(endEdits);
 
+  const head = (
+    <>
+      <PanelHead title="Format" detail={was === formatLabel(canvas) ? undefined : `Was ${was}`} />
+      <PanelTabs
+        label="Format"
+        value={tab}
+        onChange={setTab}
+        tabs={[
+          { id: 'shape', label: 'Shape' },
+          { id: 'quality', label: 'Quality' },
+        ]}
+      />
+      <LockNote reason={lock} />
+    </>
+  );
+  if (tab === 'quality')
+    return (
+      <PanelFrame>
+        {head}
+        <Dimmed why={lock ?? why}>
+          <Quality project={project} />
+        </Dimmed>
+      </PanelFrame>
+    );
   return (
     <PanelFrame>
-      <PanelHead title="Format" detail={was === formatLabel(canvas) ? undefined : `Was ${was}`} />
-      <LockNote reason={lock} />
+      {head}
       <View pointerEvents={lock ? 'none' : 'auto'} style={[styles.body, lock && styles.off]}>
         <Dimmed why={why}>
           <View style={styles.row}>
@@ -375,4 +454,5 @@ const styles = StyleSheet.create({
   spaceHead: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingLeft: 2 },
   spaceLabel: { width: 88, color: color.fg, fontFamily: font.regular, fontSize: 14 },
   spaceTabs: { flex: 1 },
+  facts: { paddingLeft: 2, color: color.muted, fontFamily: font.regular, fontSize: 12, fontVariant: ['tabular-nums'] },
 });

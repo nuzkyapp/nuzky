@@ -15,6 +15,8 @@ mod ai;
 mod args;
 mod assistant;
 mod colour;
+mod cover;
+mod export;
 mod home;
 mod jobs;
 mod look;
@@ -52,6 +54,8 @@ const AREAS: &[Area] = &[
     assistant::AREA,
     account::AREA,
     reels::AREA,
+    cover::AREA,
+    export::AREA,
 ];
 
 pub(crate) struct App {
@@ -274,35 +278,14 @@ fn call(method: &str, args: &Value) -> Result<Value> {
                     let size = (int("width")? as u32, int("height")? as u32);
                     vision::reframe(open.host.clone(), size, given.read("clipIds")?)
                 }
-                "coverMask" => {
-                    open.check_epoch(given.epoch())?;
-                    let image = args["image"].as_str().map(str::to_owned);
-                    vision::cover_mask(open.project()?, int("timeUs")?, image, cache)
-                }
-                "coverPick" => {
-                    open.check_epoch(given.epoch())?;
-                    vision::cover_pick(open.project()?, given.read("format")?, cache)
-                }
                 "view" => open.preview(nuzky_preview::Msg::Resize(int("width")? as u32, int("height")? as u32)),
-                "play" => open.preview(nuzky_preview::Msg::Play),
+                "play" => {
+                    let rate = args["rate"].as_f64();
+                    open.preview(rate.map_or(nuzky_preview::Msg::Play, nuzky_preview::Msg::PlayAt))
+                }
                 "pause" => open.preview(nuzky_preview::Msg::Pause),
                 "seek" => open.preview(nuzky_preview::Msg::Seek(int("tUs")?)),
-                "export" => work::export(&open.host, cache, PathBuf::from(text("path")?), given.export_settings()?),
-                "exportEstimate" => work::export_estimate(
-                    &open.host,
-                    args["resolution"].as_u64().map(|v| v as u32),
-                    args["fps"].as_u64().map(|v| v as u32),
-                ),
-                "exportCover" => {
-                    work::export_cover(open.project()?, given.read("format")?, PathBuf::from(text("path")?), cache)
-                }
                 "exportExtras" => work::export_extras(&open.host),
-                "exportRecap" => work::export_recap(
-                    open.host.clone(),
-                    cache,
-                    PathBuf::from(text("path")?),
-                    given.maybe_text("runId"),
-                ),
                 "frame" => {
                     let project = match args.get("project") {
                         Some(project) if !project.is_null() => serde_json::from_value(project.clone())?,
@@ -348,14 +331,10 @@ fn setup(data: PathBuf, cache: PathBuf, phone: &str) -> Result<Value> {
     // SAFETY: the shell calls setup once, before anything in the engine reads the environment.
     unsafe { std::env::set_var("NUZKY_DATA_DIR", &data) };
     nuzky_engine::text::set_added_fonts(data.join("fonts"));
+    nuzky_session::show_set_aside();
+    nuzky_session::on_set_aside(|| emit("setAside", &Value::Null, &[]));
     account::init(phone);
     nuzky_core::diagnostics::init(&cache, None);
-    nuzky_session::show_set_aside();
-    nuzky_session::on_set_aside(|| {
-        for text in nuzky_session::take_set_aside() {
-            emit("setAside", &json!({ "text": text }), &[]);
-        }
-    });
     platform::hear_sound();
     assistant::start();
     let mut app = APP.lock().unwrap();

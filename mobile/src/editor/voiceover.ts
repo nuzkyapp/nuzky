@@ -6,6 +6,7 @@ import { pictureEndUs, videoEndReason } from '../../../src/lib/soundPlace';
 import type { VoiceoverState } from '../../../src/lib/types';
 import { acceptLate, result, call, message, useEngine, useMic } from '../engine';
 import { say } from '../Messages';
+import { useSettings } from '../settings';
 import { timecode } from '../theme';
 import type { Project, Snapshot } from '../types';
 import { projectDuration, useEditor } from './state';
@@ -67,7 +68,8 @@ const inTurn = <T>(work: () => Promise<T>) => {
 const epochNow = () => useEngine.getState().snapshot?.sessionEpoch;
 const frameUs = (project: Project) => 1e6 / project.canvas.fps;
 const endUs = (project: Project) => pictureEndUs(project) || projectDuration(project);
-const mute = (on: boolean) => call('previewMuted', { on }).catch(() => {});
+/** Silences the preview for a take; after it the preview is as loud as the user keeps it. */
+const mute = (on: boolean) => call('previewMuted', { on: on || useSettings.getState().previewMuted }).catch(() => {});
 
 /** Opens the microphone for the voiceover's meter, asking the user for it the first time. */
 async function open() {

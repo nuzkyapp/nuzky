@@ -13,9 +13,7 @@ export { ANIMATIONS, canvasUnit, scaleStyle } from '../../../src/lib/presets';
 export { AI_EDITING, useLock } from './state';
 export type { CaptionPreset, TextPreset, TextStyle };
 
-export type CoverPreset = { name: string; behind: boolean; style: TextStyle };
-
-type Presets = { texts: TextPreset[]; captions: CaptionPreset[]; covers: CoverPreset[] };
+type Presets = { texts: TextPreset[]; captions: CaptionPreset[] };
 
 const usePresetStore = create<{ presets: Presets | null; fonts: string[] | null; weights: Record<string, number[]> }>(() => ({
   presets: null,

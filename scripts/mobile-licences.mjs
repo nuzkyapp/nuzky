@@ -111,11 +111,12 @@ const ffmpeg = (() => {
   const script = read(path.join(root, 'scripts/ios/build-ffmpeg.sh'));
   const version = script.match(/^VERSION=(.+)$/m)[1];
   const built = [['ios', 'ios-arm64'], ['android', 'arm64-v8a']].map(([system, slice]) =>
-    path.join(depsDir(), `ffmpeg-${system}-${version}-dav1d`, slice, 'licenses/ffmpeg/COPYING.LGPLv2.1'));
-  const licence = built.find(existsSync);
-  if (!licence) throw new Error(`FFmpeg ${version} is not built yet: run scripts/ios/build-ffmpeg.sh or scripts/android/build-ffmpeg.sh first.`);
-  return { version, licence };
+    path.join(depsDir(), `ffmpeg-${system}-${version}-dav1d-lame`, slice, 'licenses'));
+  const licences = built.find(existsSync);
+  if (!licences) throw new Error(`FFmpeg ${version} is not built yet: run scripts/ios/build-ffmpeg.sh or scripts/android/build-ffmpeg.sh first.`);
+  return { version, licence: path.join(licences, 'ffmpeg/COPYING.LGPLv2.1'), lame: path.join(licences, 'lame/COPYING') };
 })();
+const lameVersion = read(path.join(root, 'scripts/build-lame.sh')).match(/^VERSION=(.+)$/m)[1];
 const ort = ['ios', 'android'].map((name) => path.join(depsDir(), `onnxruntime-${name}-${ORT_VERSION}`)).find(existsSync);
 if (!ort) throw new Error('ONNX Runtime is not here yet: run node scripts/fetch-onnxruntime.mjs ios');
 
@@ -136,6 +137,7 @@ const groups = [
     title: 'Video, sound and speech',
     items: [
       fromFiles({ name: 'FFmpeg', version: ffmpeg.version, licence: 'LGPL-2.1-or-later', url: 'https://ffmpeg.org' }, [ffmpeg.licence]),
+      fromFiles({ name: 'LAME', version: lameVersion, licence: 'LGPL-2.0-or-later', url: 'https://lame.sourceforge.io' }, [ffmpeg.lame]),
       fromFiles({ name: 'whisper.cpp', licence: 'MIT', url: 'https://github.com/ggml-org/whisper.cpp' }, [path.join(whisper, 'LICENSE')]),
       fromFiles({ name: 'ONNX Runtime', version: ORT_VERSION, licence: 'MIT', url: 'https://github.com/microsoft/onnxruntime' }, [
         path.join(ort, 'LICENSE'),

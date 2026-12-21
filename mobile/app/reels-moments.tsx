@@ -10,14 +10,13 @@ import { showActionSheet } from '../src/ActionSheet';
 import { ProgressRow } from '../src/components/ProgressRow';
 import { findLost, lostAssets, lostKind } from '../src/editor/missing';
 import { Note } from '../src/editor/parts';
-import { call, latestJob, loadProjects, message, sameProject, seek, useEngine } from '../src/engine';
+import { call, latestJob, loadProjects, message, sameProject, seek, stopWork, useEngine } from '../src/engine';
 import { say } from '../src/Messages';
 import { isRunning, makeReels, moments, openSource, setStatus, useMadeReels, useReels, useReelsLock, type Reel } from '../src/reels';
 import { useSettings } from '../src/settings';
 import { color, font, time } from '../src/theme';
 import { useTranscript } from '../src/transcript';
 import { Button, GlassButton } from '../src/ui';
-import { stopWork } from '../src/work';
 
 const THUMB = { width: 56, height: 76 };
 const MARK = 11;

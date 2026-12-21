@@ -224,15 +224,15 @@ pub fn run_ended(host: &Arc<Host>, run: RunInfo, changes: Vec<RunChange>) {
     });
 }
 
-/// The folder of what the AI exported, in the cache: the user saves or shares what they want to keep.
+/// The folder of what the user and the AI exported, in the cache: the user saves or shares what they want to keep.
 fn exports(cache: &Path) -> PathBuf {
     cache.join("exports")
 }
 
-/// How long a file the AI exported waits for the user.
+/// How long an exported file waits for the user.
 const EXPORT_KEPT: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
-/// Deletes what the AI exported long ago.
+/// Deletes what was exported long ago.
 pub fn forget_exports(cache: &Path) {
     let files = std::fs::read_dir(exports(cache)).into_iter().flatten().flatten();
     for file in files {
@@ -241,8 +241,9 @@ pub fn forget_exports(cache: &Path) {
             .and_then(|meta| meta.modified())
             .ok()
             .and_then(|at| SystemTime::now().duration_since(at).ok());
+        let path = file.path();
         if old.is_some_and(|age| age > EXPORT_KEPT)
-            && let Err(error) = std::fs::remove_file(file.path())
+            && let Err(error) = if path.is_dir() { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) }
         {
             log::warn!("an old export stays: {error}");
         }

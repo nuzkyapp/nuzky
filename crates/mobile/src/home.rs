@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 
 use crate::args::{Area, Args};
 use crate::open::{Open, wait_released};
-use crate::{App, emit, jobs, trash};
+use crate::{App, jobs, trash};
 
 pub const AREA: Area = Area { free, app, project };
 
@@ -349,8 +349,6 @@ pub fn in_front(on: bool) {
 
 /// Runs once as the app starts, before anything reads settings or adds media.
 pub fn start(library: &Library) {
-    nuzky_session::show_set_aside();
-    nuzky_session::on_set_aside(|| emit("setAside", &Value::Null, &[]));
     *MEDIA_AT_START.lock().unwrap() = trash::media_folders(&store::data_dir());
     if let Err(error) = follow_data_dir(library) {
         log::warn!("moving the collections: {error:#}");

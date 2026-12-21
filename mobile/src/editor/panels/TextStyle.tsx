@@ -42,6 +42,8 @@ export type StyleProps = Restyle & {
   texts: DrawnText[];
   /** The `canvasUnit` of the picture the texts are on: sizes are its pixels. */
   unit: number;
+  /** The largest size they are drawn at, times `unit`, when not the timeline's. */
+  maxSize?: number;
 };
 
 /** Every control of a text's style, its parts chosen by the chips on top. */
@@ -251,7 +253,7 @@ const ALIGNS = [
 ] as const;
 
 /** The font, the weights it has, and how big the text is drawn: its font size times its scale. */
-function FontRows({ texts, unit, onMove, onChange }: StyleProps) {
+function FontRows({ texts, unit, maxSize, onMove, onChange }: StyleProps) {
   const [{ style, scale }] = texts;
   const { differ } = across(
     style,
@@ -266,6 +268,7 @@ function FontRows({ texts, unit, onMove, onChange }: StyleProps) {
     scale,
     texts.map((t) => t.scale),
     unit,
+    maxSize,
   );
   return (
     <>

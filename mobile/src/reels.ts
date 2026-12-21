@@ -15,6 +15,7 @@ import {
   call,
   createProject,
   latestJob,
+  leaveWork,
   loadProjects,
   localPath,
   message,
@@ -33,7 +34,6 @@ import { useSettings } from './settings';
 import { speechArgs, speechMessage } from './speech';
 import { gallery } from './theme';
 import type { Project, Snapshot } from './types';
-import { leaveWork } from './work';
 
 /** The long video's project as it was open last: `candidates` are its moments and the reels made of it. */
 export type Source = {
@@ -318,7 +318,6 @@ export async function exportReels(reels: { path: string; title: string }[]): Pro
   const id = await startJob('exportReels', {
     reels: reels.map((reel, i) => ({ path: reel.path, out: outs[i] })),
     resolution: useSettings.getState().exportResolution,
-    fps: 30,
   });
   const job = await waitJob(id);
   const credits: string[] = [];

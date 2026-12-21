@@ -9,9 +9,6 @@ import type { CoverView, LayerBounds, Snapshot, Thumbnail, ThumbnailFormat, Tran
 import { LayerBox, type LayerSource } from "../preview/LayerOverlay";
 import { Button, Segmented } from "../ui";
 
-/** A text the person covers more of than this gets a warning: the hook should still read at a glance. */
-export const COVERED_TOO_MUCH = 0.3;
-
 /** The cover being edited: the project's, or the one the editor offers at the playhead before there is any. */
 export function useShownCover(format: ThumbnailFormat): { cover: Thumbnail; draft: boolean } | null {
   const project = useEditor((s) => s.snap?.project);

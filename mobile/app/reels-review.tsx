@@ -6,12 +6,11 @@ import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
 
 import { Note } from '../src/editor/parts';
 import { select } from '../src/editor/state';
-import { Preview, call, latestJob, message, openProject, sameProject, useEngine } from '../src/engine';
+import { Preview, call, latestJob, message, openProject, sameProject, stopWork, useEngine } from '../src/engine';
 import { exportReels, useMadeReels, useReels, type Reel } from '../src/reels';
 import { color, font, time } from '../src/theme';
 import { Glass } from '../src/Glass';
 import { Button, GlassButton, NavBar } from '../src/ui';
-import { stopWork } from '../src/work';
 
 /** A reel whose project is on this phone. */
 type Here = Reel & { path: string };

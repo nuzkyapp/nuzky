@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { maxAnimationUs } from '../../../../src/lib/project';
 import type { AnimationKind } from '../../../../src/lib/types';
 import { edit } from '../../engine';
-import type { Project } from '../../types';
+import type { Clip, Project } from '../../types';
 import { Slide, fail } from '../controls';
 import { PanelTabs } from '../parts';
 import type { Item } from '../state';
@@ -16,10 +16,15 @@ const SLOTS = [
   { id: 'out', label: 'Out' },
 ] as const;
 
-/** How a picture or a shape comes in and goes out, each kind playing on the clip itself, and how long it takes. */
-export function AnimationPanel({ project, item }: { project: Project; item: Item }) {
+export const AnimationPanel = ({ project, item }: { project: Project; item: Item }) => (
+  <ToolPanel title="Animation">
+    <Animations project={project} clip={item.clip} />
+  </ToolPanel>
+);
+
+/** How a clip comes in and goes out, each kind playing on the clip itself, and how long it takes. */
+export function Animations({ project, clip }: { project: Project; clip: Clip }) {
   const [slot, setSlot] = useState<'in' | 'out'>('in');
-  const { clip } = item;
   const field = slot === 'in' ? 'animIn' : 'animOut';
   const set = clip[field];
   const longest = maxAnimationUs(clip.durationUs);
@@ -27,7 +32,7 @@ export function AnimationPanel({ project, item }: { project: Project; item: Item
   const pick = (kind: AnimationKind | null) =>
     edit([{ type: 'setAnimation', clipId: clip.id, slot, animation: kind && { kind, durationUs } }]).catch(fail);
   return (
-    <ToolPanel title="Animation">
+    <>
       <PanelTabs label="Animation" value={slot} onChange={setSlot} tabs={[...SLOTS]} />
       <AnimationTiles project={project} clip={clip} slot={slot} durationUs={durationUs} onPick={pick} />
       {set && (
@@ -50,6 +55,6 @@ export function AnimationPanel({ project, item }: { project: Project; item: Item
             }}
         />
       )}
-    </ToolPanel>
+    </>
   );
 }
