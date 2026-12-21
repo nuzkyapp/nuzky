@@ -90,14 +90,15 @@ let visits = 0;
 export default function Sounds() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const asReplace = useLocalSearchParams<{ as?: string }>().as === 'replace';
+  const params = useLocalSearchParams<{ as?: string; tab?: Tab }>();
+  const asReplace = params.as === 'replace';
   const project = useEngine((s) => s.snapshot?.project);
   const missing = useEngine((s) => s.snapshot?.missing);
   const selection = useEditor((s) => s.selection);
   const lock = useLock();
   const { online } = useOnline();
   const finding = useFinding((s) => s.assetId);
-  const [tab, setTab] = useState<Tab>('music');
+  const [tab, setTab] = useState<Tab>(params.tab ?? 'music');
   const [library, setLibrary] = useState<Sound[]>([]);
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState<string | null>(null);
