@@ -336,6 +336,16 @@ wide_head() {
     -c:v libx264 -preset veryfast -crf 20 -pix_fmt yuv420p "$1"
 }
 media wide-head.mp4 wide_head
+# The same wide interview letterboxed as a film is, with a hard cut (crates/vision/src/reframe.rs): 8 s at 1920x1080
+# and 30 fps whose picture is 804 rows tall between black bars, her face a third of the way across for 4 s, then
+# mirrored, at two thirds.
+wide_cut() {
+  local shot="scale=1920:1080:flags=lanczos,crop=1280:720:x=541:y=120,scale=1920:1080:flags=lanczos,crop=1920:804:0:0"
+  ff -ss 1 -t 4 -i "$(epps_mp4)" -ss 1 -t 4 -i "$(epps_mp4)" -an \
+    -filter_complex "[0:v]$shot,fps=30[a];[1:v]$shot,hflip,fps=30[b];[a][b]concat=n=2:v=1:a=0,pad=1920:1080:0:138:black,format=yuv420p" \
+    -c:v libx264 -preset veryfast -crf 20 -r 30 -force_key_frames 0,4 "$1"
+}
+media wide-cut.mp4 wide_cut
 # Twelve seconds at 30 fps in 3 s segments the tests rely on: [0,3) open eyes under a strong blur, [3,6) the
 # blink, [6,12) sharp open eyes (two segments of identical frames). A keyframe starts every segment.
 face_thumb() {

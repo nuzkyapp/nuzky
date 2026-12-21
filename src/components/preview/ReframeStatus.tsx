@@ -1,8 +1,9 @@
 import { useRef, type ReactNode } from "react";
 import { Loader2 } from "lucide-react";
 import { api } from "../../lib/api";
+import { NO_ROOM, clipToFollow, roomToFollow, startPicking } from "../../lib/follow";
 import { useReframe } from "../../lib/reframe";
-import { undoAction, useEditor } from "../../lib/store";
+import { findClip, transformAtPlayhead, undoAction, useEditor } from "../../lib/store";
 import type { Snapshot } from "../../lib/types";
 import { Button } from "../ui";
 
@@ -23,7 +24,22 @@ export function ChipButton({ children, ...rest }: { onClick: () => void; childre
  * then what it did with Undo while it is still the newest step, and Done. The chip goes away under the keyboard's
  * focus; `back` names the control that started the job, which gets the focus instead.
  */
-export function JobChip({ id, working, done, close, back }: { id: string | null; working: string; done: { snap: Snapshot; text: string } | null; close: () => void; back: string }) {
+export function JobChip({
+  id,
+  working,
+  done,
+  close,
+  back,
+  action,
+}: {
+  id: string | null;
+  working: string;
+  done: { snap: Snapshot; text: string } | null;
+  close: () => void;
+  back: string;
+  /** What to do next with the result, before Undo. */
+  action?: ReactNode;
+}) {
   const job = useEditor((s) => (id ? s.jobs[id] : undefined));
   // Undo applies only while the job's step is the newest; any later edit hides it.
   useEditor((s) => s.snap);
@@ -61,6 +77,7 @@ export function JobChip({ id, working, done, close, back }: { id: string | null;
       <span className="truncate" title={done.text}>
         {done.text}
       </span>
+      {action}
       <ChipButton
         onClick={() => {
           finish();
@@ -74,9 +91,34 @@ export function JobChip({ id, working, done, close, back }: { id: string | null;
   );
 }
 
-/** The reframe's chip; closing it by keyboard returns focus to Ratio, where Reframe was chosen. */
+/**
+ * The reframe's chip; closing it by keyboard returns focus to Ratio, where Reframe was chosen. After Fill it offers
+ * Follow for the video at the playhead, for when the face it followed is not the one to keep in the frame.
+ */
 export function ReframeStatus() {
   const id = useReframe((s) => s.job);
   const done = useReframe((s) => s.done);
-  return <JobChip id={id} working="Following the face" done={done} close={() => useReframe.setState({ done: null })} back="[data-ratio]" />;
+  const clipId = useEditor((s) => (done?.follow && s.snap ? clipToFollow(s.snap.project, s.timeUs) : null));
+  const room = useEditor((s) => {
+    const clip = clipId && s.snap ? findClip(s.snap.project, clipId)?.clip : undefined;
+    const assetId = clip?.content.type === "media" ? clip.content.assetId : null;
+    const asset = s.snap?.project.assets.find((a) => a.id === assetId);
+    return !!clip && !!asset && roomToFollow(asset, s.snap!.project.canvas, transformAtPlayhead(clip, s.timeUs));
+  });
+  const why = !clipId ? "Move the playhead over a video clip" : !room ? NO_ROOM : undefined;
+  const action = done?.follow && (
+    <ChipButton
+      disabled={!!why}
+      disabledReason={why}
+      title="Box a person or a thing in the preview, and the picture keeps it in the frame through the clip"
+      onClick={() => {
+        if (!clipId) return;
+        useEditor.getState().select([clipId]);
+        startPicking(clipId);
+      }}
+    >
+      Choose what to follow
+    </ChipButton>
+  );
+  return <JobChip id={id} working="Following the face" done={done} close={() => useReframe.setState({ done: null })} back="[data-ratio]" action={action} />;
 }

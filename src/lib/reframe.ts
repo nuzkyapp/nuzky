@@ -6,8 +6,8 @@ import type { JobEvent, Layout, Project, Snapshot } from "./types";
 
 interface ReframeState {
   job: string | null;
-  /** What the last reframe did, offered for Undo while it is the newest step. */
-  done: { snap: Snapshot; text: string } | null;
+  /** What the last reframe or layout did, offered for Undo while it is the newest step; `follow` after Fill. */
+  done: { snap: Snapshot; text: string; follow?: boolean } | null;
 }
 
 export const useReframe = create<ReframeState>(() => ({ job: null, done: null }));
@@ -81,7 +81,7 @@ export function onReframeJob(job: JobEvent) {
     const clips = out.followed + out.centred;
     const text = `Reframed ${clips} clip${clips === 1 ? "" : "s"}` + (out.centred > 0 ? `, ${out.centred} had no face` : "");
     // The project-changed event of the edit came before the job's end; a later edit already moved past it.
-    if (snap && snap.revision === out.revision && snap.sessionEpoch === out.sessionEpoch) useReframe.setState({ done: { snap, text } });
+    if (snap && snap.revision === out.revision && snap.sessionEpoch === out.sessionEpoch) useReframe.setState({ done: { snap, text, follow: true } });
   }
   if (job.status === "failed") {
     const message = job.message ?? "";

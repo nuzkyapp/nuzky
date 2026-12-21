@@ -76,8 +76,10 @@ export function clipOffset(clip: Clip, timeUs: number) {
   return Math.round(Math.max(0, Math.min(clip.durationUs, timeUs - clip.startUs)));
 }
 
+/** The keyframe at `offsetUs`: of two a cut apart, such as Reframe writes at a cut inside a clip, the one shown there. */
 export function keyframeIndexAt(clip: Clip, offsetUs: number, tol: number) {
-  return clip.keyframes.findIndex((k) => Math.abs(k.tUs - offsetUs) <= tol);
+  const shown = clip.keyframes.findLastIndex((k) => k.tUs <= offsetUs && offsetUs - k.tUs <= tol);
+  return shown >= 0 ? shown : clip.keyframes.findIndex((k) => Math.abs(k.tUs - offsetUs) <= tol);
 }
 
 /**
