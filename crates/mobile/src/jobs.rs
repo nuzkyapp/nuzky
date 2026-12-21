@@ -100,8 +100,9 @@ pub fn spawn_as(
         JOBS.unregister(key);
     };
     let (job, slot) = (id.clone(), key.clone());
-    // The library's calls are many and short, and searches among them come with every few letters typed.
-    let level = if kind == "library" { log::Level::Debug } else { log::Level::Info };
+    // The library's calls and the tiles' are many and short: searches come with every few letters typed, and tiles are
+    // drawn as they scroll into view.
+    let level = if matches!(kind, "library" | "tiles") { log::Level::Debug } else { log::Level::Info };
     log::log!(level, "{id} started");
     announce(&id, kind);
     if let Some((_, subject)) = key.split_once(':').filter(|_| key != id) {

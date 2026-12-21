@@ -115,6 +115,7 @@ pub fn close(app: &mut App) {
         emit("closed", &json!({ "epoch": open.host.session.stamp().session_epoch }), &[]);
         crate::ai::stop_all();
         jobs::cancel_project();
+        crate::colour::forget_tiles();
         CLOSING.lock().unwrap().push((open.path.clone(), Arc::downgrade(&open.host)));
         open.shared.alive.store(false, Ordering::Release);
         open.backend.disconnect().ok();
