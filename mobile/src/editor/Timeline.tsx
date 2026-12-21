@@ -2,6 +2,7 @@ import { EyeOff, Image as ImageIcon, Plus, VolumeX } from 'lucide-react-native';
 import * as Haptics from 'expo-haptics';
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
 import {
+  Animated,
   PanResponder,
   Pressable,
   ScrollView,
@@ -9,6 +10,8 @@ import {
   Text,
   View,
   type GestureResponderEvent,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
   type ScrollViewInstance,
 } from 'react-native';
 import { router } from 'expo-router';
@@ -99,6 +102,10 @@ type Props = {
   onScrubbing: (scrubbing: boolean) => void;
 };
 
+/** Where a finger left the lanes with no panel open: they go back there after a panel, which may also take the whole
+ * timeline away. */
+let lanesLeft: { place: string; tracks: string; y: number } | null = null;
+
 const useLanesShown = create<{ bottom: number }>(() => ({ bottom: Infinity }));
 
 const gapUnder = (kind: ClipKind, compact?: boolean) => (compact ? COMPACT_GAP : kind === 'caption' ? CAPTION_GAP : LANE_GAP);
@@ -129,7 +136,8 @@ export function Timeline({ project, bottomInset, compact, missing, onMissing, on
   const lanes = useRef<ScrollViewInstance>(null);
   const visible = useRef(0);
   const scrolled = useRef(0);
-  const centeredFor = useRef('');
+  const [lanesY] = useState(() => new Animated.Value(0));
+  const placedFor = useRef('');
   const dragging = useRef(false);
   const zoom = useEditor((s) => s.zoom);
   const selection = useEditor((s) => s.selection);
@@ -486,11 +494,13 @@ export function Timeline({ project, bottomInset, compact, missing, onMissing, on
     })(),
   ).current;
 
-  const layout = `${tracks.map((t) => t.id).join()} ${bottomInset}`;
+  const trackIds = tracks.map((t) => t.id).join();
+  const layout = `${trackIds} ${bottomInset}`;
   const room = () => visible.current - (compact ? TOP_PAD : 1) - bottomInset;
   /**
-   * With more tracks than fit, the timeline opens with the main track in the middle of what shows above the dock; a
-   * selected clip's track is scrolled into that room instead, with the main track when both fit.
+   * With more tracks than fit, the timeline opens with the main track and the sound under it right above the dock. A
+   * panel scrolls the main track into the room it leaves, and once it closes the lanes go back to where a finger left
+   * them. A selected clip's track is scrolled into view instead, with the main track when both fit.
    */
   const place = () => {
     const main = rows.get(MAIN_TRACK);
@@ -501,14 +511,28 @@ export function Timeline({ project, bottomInset, compact, missing, onMissing, on
     if (!visible.current) return;
     if (row) return reveal(row, main);
     const key = `${layout} ${visible.current}`;
-    if (!main || centeredFor.current === key) return;
-    centeredFor.current = key;
-    const fits = main.top + main.height + REVEAL_MARGIN <= room();
-    lanes.current?.scrollTo({ y: fits ? 0 : Math.max(0, main.top + main.height / 2 - room() / 2), animated: false });
+    if (!main || placedFor.current === key) return;
+    placedFor.current = key;
+    if (panel) return reveal(main);
+    const [from, to] = span(main);
+    const was = lanesLeft?.place === placeName() ? lanesLeft : null;
+    const stays = was && (was.tracks === trackIds || (from >= was.y && to <= was.y + room()));
+    scrolled.current = stays ? was.y : opening(main);
+    lanes.current?.scrollTo({ y: scrolled.current, animated: false });
+  };
+  /** The open project, upright or sideways, where the lanes have other heights. */
+  const placeName = () => `${sessionEpoch()} ${!!compact}`;
+  /** The room a lane takes on the screen, the ruler that stays over the lanes included. */
+  const span = (r: Row) => [Math.max(0, r.top - (compact ? 0 : RULER) - REVEAL_MARGIN), r.top + r.height + REVEAL_MARGIN];
+  const opening = (main: Row) => {
+    const [from, to] = span(main);
+    if (to <= room()) return 0;
+    const sound = rows.get(tracks.find((t) => t.kind === 'audio')?.id ?? '');
+    const end = sound ? span(sound)[1] : to;
+    return Math.max(0, (end - from <= room() ? end : to) - room());
   };
   const reveal = (row: Row, main?: Row) => {
     const [top, space] = [scrolled.current, room()];
-    const span = (r: Row) => [r.top - REVEAL_MARGIN, r.top + r.height + REVEAL_MARGIN];
     const [from, to] = span(row);
     if (to - from > space || (from >= top && to <= top + space)) return;
     let y = from < top ? from : to - space;
@@ -527,6 +551,11 @@ export function Timeline({ project, bottomInset, compact, missing, onMissing, on
   };
   const showLanesNow = useEffectEvent(showLanes);
   useEffect(() => showLanesNow(), [bottomInset]);
+
+  /** The finger let the lanes go. */
+  const rest = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
+    if (!useEditor.getState().panel) lanesLeft = { place: placeName(), tracks: trackIds, y: Math.max(0, e.nativeEvent.contentOffset.y) };
+  };
 
   const scrub = (offset: number) => onSeek(Math.round((Math.max(0, offset) / zoom) * 1e6));
   /** The scroll came to rest: the playhead goes on to an edge near it, else to the frame it is on. */
@@ -555,13 +584,18 @@ export function Timeline({ project, bottomInset, compact, missing, onMissing, on
         place();
         showLanes();
       }}>
-      <ScrollView
+      <Animated.ScrollView
         ref={lanes}
-        scrollEventThrottle={32}
-        onScroll={(e) => {
-          scrolled.current = e.nativeEvent.contentOffset.y;
-          showLanes();
-        }}
+        scrollEventThrottle={1}
+        onScroll={Animated.event([{ nativeEvent: { contentOffset: { y: lanesY } } }], {
+          useNativeDriver: true,
+          listener: (e: NativeSyntheticEvent<NativeScrollEvent>) => {
+            scrolled.current = e.nativeEvent.contentOffset.y;
+            showLanes();
+          },
+        })}
+        onScrollEndDrag={rest}
+        onMomentumScrollEnd={rest}
         scrollEnabled={still}
         alwaysBounceVertical={false}
         showsVerticalScrollIndicator={false}
@@ -586,7 +620,6 @@ export function Timeline({ project, bottomInset, compact, missing, onMissing, on
             accessible={false}
             onPress={() => useEditor.getState().picked === null && select(null)}
             style={[styles.content, { minHeight: bottom + (compact ? 0 : (hasSound ? 1 : 2) * (GHOST + LANE_GAP)) }]}>
-            {!compact && <Ruler zoom={zoom} origin={half} view={view} onZoom={zoomTo} onFit={fit} />}
             {chapters && (
               <View style={styles.chapters}>
                 <ChapterBand x={x} durationUs={durationUs} />
@@ -657,6 +690,11 @@ export function Timeline({ project, bottomInset, compact, missing, onMissing, on
                 onPress={() => openPanel('text')}
               />
             )}
+            {!compact && (
+              <Animated.View pointerEvents="box-none" style={[styles.rulerPlace, { transform: [{ translateY: lanesY }] }]}>
+                <Ruler zoom={zoom} origin={half} view={view} height={chapters ? RULER / 2 : RULER} onZoom={zoomTo} onFit={fit} />
+              </Animated.View>
+            )}
             <MoveLayer project={project} x={x} zoom={zoom} rows={rows} view={view} laneGap={laneGap} compact={compact} />
             <TrimLayer x={x} rows={rows} contentWidth={contentWidth} />
           </Pressable>
@@ -665,7 +703,7 @@ export function Timeline({ project, bottomInset, compact, missing, onMissing, on
           const row = rows.get(track.id);
           return row && (track.hidden || track.muted) && <TrackFlag key={track.id} track={track} row={row} />;
         })}
-      </ScrollView>
+      </Animated.ScrollView>
       <View pointerEvents="none" style={[styles.playhead, compact && styles.playheadCompact, { left: half - 1, bottom: bottomInset }]} />
       {!compact && <View pointerEvents="none" style={[styles.playheadGrip, { left: half - 6 }]} />}
       <RecordingClip playhead={half} bottom={bottomInset} pxPerSecond={zoom} />
@@ -678,12 +716,15 @@ function Ruler({
   zoom,
   origin,
   view,
+  height,
   onZoom,
   onFit,
 }: {
   zoom: number;
   origin: number;
   view: [number, number];
+  /** How much of it takes a finger: the chapters under it reach into its lower half. */
+  height: number;
   onZoom: (zoom: number) => void;
   onFit: () => void;
 }) {
@@ -722,7 +763,7 @@ function Ruler({
         if (twice) onFit();
         else if (useEditor.getState().picked === null) select(null);
       }}
-      style={[styles.ruler, { left: view[0], width: view[1] - view[0] }]}>
+      style={[styles.ruler, { left: view[0], width: view[1] - view[0], height }]}>
       <View pointerEvents="none" style={{ left: -view[0] }}>
         {marks}
       </View>
@@ -918,7 +959,8 @@ const styles = StyleSheet.create({
   compact: { flex: 0, height: 128, paddingTop: TOP_PAD, borderTopWidth: 0 },
   lanes: { flexGrow: 1 },
   content: { flex: 1 },
-  ruler: { position: 'absolute', top: 0, height: RULER },
+  rulerPlace: { position: 'absolute', top: 0, left: 0, right: 0, height: RULER, backgroundColor: color.well },
+  ruler: { position: 'absolute', top: 0 },
   chapters: { position: 'absolute', top: RULER, left: 0, right: 0 },
   tick: { position: 'absolute', top: 5, width: TICK_LABEL, textAlign: 'center' },
   dot: { position: 'absolute', top: 10, width: 2, height: 2, borderRadius: 1, backgroundColor: color.subtle },
