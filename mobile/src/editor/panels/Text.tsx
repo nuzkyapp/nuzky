@@ -1,13 +1,17 @@
 import { Image } from 'expo-image';
-import { useEffect, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Search, X } from 'lucide-react-native';
+import { useEffect, useMemo, useState } from 'react';
+import { Keyboard, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { create } from 'zustand';
 
-import { call, edit, message, useEngine } from '../../engine';
-import { color, font, timecode } from '../../theme';
-import type { Project } from '../../types';
+import { TONES, toned, type SkinTone } from '../../../../src/lib/emoji';
 import type { StickerCatalog, StickerItem } from '../../../../src/lib/types';
-import { LockNote, PanelFrame, PanelHead, PanelTabs } from '../parts';
+import { acceptLate, call, edit, message, sessionEpoch, useEngine } from '../../engine';
+import { setSettings, useSettings } from '../../settings';
+import { color, font, timecode } from '../../theme';
+import type { Project, Snapshot } from '../../types';
+import { selectMade } from '../clipActions';
+import { KeyboardRoom, LockNote, PanelFrame, PanelHead, PanelTabs } from '../parts';
 import { TEXT_EDIT, openPanel, select } from '../state';
 import { canvasUnit, scaleStyle, useLock, usePresets, useSamples, type TextPreset } from '../styles';
 
@@ -30,11 +34,23 @@ function loadCatalog() {
     );
 }
 
+const drawing = new Set<string>();
+/** How many pictures one call draws, so the first ones of a long group show at once and other calls get their turn. */
+const DRAWN = 40;
+
 async function loadThumbs(keys: string[], px: number) {
-  const missing = keys.filter((k) => !useStickers.getState().thumbs[`${k}@${px}`]);
-  if (!missing.length) return;
-  const urls = await call<string[]>('stickerThumbs', { keys: missing, px });
-  useStickers.setState((s) => ({ thumbs: { ...s.thumbs, ...Object.fromEntries(missing.map((k, i) => [`${k}@${px}`, urls[i]])) } }));
+  const of = (key: string) => `${key}@${px}`;
+  const missing = keys.filter((k) => !useStickers.getState().thumbs[of(k)] && !drawing.has(of(k)));
+  missing.forEach((k) => drawing.add(of(k)));
+  try {
+    for (let i = 0; i < missing.length; i += DRAWN) {
+      const some = missing.slice(i, i + DRAWN);
+      const urls = await call<string[]>('stickerThumbs', { keys: some, px });
+      useStickers.setState((s) => ({ thumbs: { ...s.thumbs, ...Object.fromEntries(some.map((k, j) => [of(k), urls[j]])) } }));
+    }
+  } finally {
+    missing.forEach((k) => drawing.delete(of(k)));
+  }
 }
 
 const playhead = () => useEngine.getState().transport.tUs;
@@ -64,10 +80,23 @@ async function addText(preset: TextPreset, project: Project) {
   openPanel(TEXT_EDIT);
 }
 
-const addSticker = (key: string) =>
-  call('addSticker', { key, startUs: playhead(), epoch: useEngine.getState().snapshot?.sessionEpoch })
-    .then(() => {})
-    .catch(fail);
+let adding = false;
+
+/** Adds the sticker or emoji at the playhead and selects it. */
+async function addSticker(key: string) {
+  if (adding) return;
+  adding = true;
+  try {
+    const done = await call<Snapshot>('addSticker', { key, startUs: playhead(), epoch: sessionEpoch() });
+    if (!acceptLate(done)) return;
+    Keyboard.dismiss();
+    selectMade(done);
+  } catch (e) {
+    fail(e);
+  } finally {
+    adding = false;
+  }
+}
 
 export function TextTool({ project }: { project: Project }) {
   const [tab, setTab] = useState<Tab>('text');
@@ -166,48 +195,130 @@ function StickerGrid() {
   );
 }
 
+/** Emoji to add: those found by name or keyword, or one group at a time, in the skin tone chosen last. */
 function EmojiGrid() {
-  const groups = useStickers((s) => s.catalog)?.groups.slice(1) ?? [];
+  const catalog = useStickers((s) => s.catalog);
+  const tone = useSettings((s) => s.skinTone);
+  const groups = useMemo(() => catalog?.groups.filter((g) => g.items.some((i) => i.emoji !== null)) ?? [], [catalog]);
+  const byKey = useMemo(() => new Map(groups.flatMap((g) => g.items.map((i) => [i.key, i] as const))), [groups]);
   const [group, setGroup] = useState(0);
-  const items = groups[group]?.items;
+  const [query, setQuery] = useState('');
+  const [found, setFound] = useState<StickerItem[] | null>(null);
+  const [toning, setToning] = useState(false);
+  const asked = query.trim();
+  useEffect(() => {
+    if (!asked) return setFound(null);
+    let live = true;
+    call<string[]>('searchStickers', { query: asked }).then(
+      (keys) => live && setFound(keys.flatMap((k) => byKey.get(k) ?? [])),
+      (e) => live && fail(e),
+    );
+    return () => {
+      live = false;
+    };
+  }, [asked, byKey]);
+  const items = asked ? found : groups[group]?.items;
   useEffect(() => {
     if (items?.length)
       loadThumbs(
-        items.map((i) => i.key),
-        72,
+        items.map((i) => toned(i, tone)),
+        EMOJI_PX,
       ).catch(() => {});
-  }, [items]);
+  }, [items, tone]);
   return (
     <>
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chips}>
-        {groups.map((g, i) => (
-          <Pressable
-            key={g.name}
-            accessibilityRole="tab"
-            accessibilityState={{ selected: i === group }}
-            onPress={() => setGroup(i)}
-            style={[styles.chip, i === group && styles.chipOn]}>
-            <Text style={[styles.chipLabel, i === group && styles.chipLabelOn]}>{g.name}</Text>
-          </Pressable>
-        ))}
-      </ScrollView>
-      <ScrollView style={styles.emoji} contentContainerStyle={styles.wrap} showsVerticalScrollIndicator={false}>
+      <View style={styles.find}>
+        <View style={styles.search}>
+          <Search size={16} color={color.muted} />
+          <TextInput
+            accessibilityLabel="Search emoji"
+            value={query}
+            onChangeText={setQuery}
+            placeholder="Search emoji"
+            placeholderTextColor={color.muted}
+            autoCorrect={false}
+            returnKeyType="search"
+            keyboardAppearance="dark"
+            selectionColor={color.accent}
+            style={styles.searchField}
+          />
+          {query !== '' && (
+            <Pressable accessibilityRole="button" accessibilityLabel="Clear the search" hitSlop={14} onPress={() => setQuery('')}>
+              <X size={16} color={color.muted} />
+            </Pressable>
+          )}
+        </View>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`Skin tone, ${TONES[tone].name}`}
+          accessibilityState={{ expanded: toning }}
+          hitSlop={4}
+          onPress={() => setToning(!toning)}
+          style={[styles.toneButton, toning && styles.toneOpen]}>
+          <View style={[styles.tone, { backgroundColor: TONES[tone].color }]} />
+        </Pressable>
+      </View>
+      {toning ? (
+        <View accessibilityRole="radiogroup" accessibilityLabel="Skin tone" style={styles.tones}>
+          {TONES.map(({ name, color: fill }, i) => (
+            <Pressable
+              key={name}
+              accessibilityRole="radio"
+              accessibilityLabel={name}
+              accessibilityState={{ selected: i === tone }}
+              onPress={() => {
+                setSettings({ skinTone: i as SkinTone });
+                setToning(false);
+              }}
+              style={styles.toneChoice}>
+              <View style={[styles.toneRing, i === tone && styles.toneRingOn]}>
+                <View style={[styles.tone, { backgroundColor: fill }]} />
+              </View>
+            </Pressable>
+          ))}
+        </View>
+      ) : (
+        !asked && (
+          <ScrollView
+            horizontal
+            keyboardShouldPersistTaps="handled"
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.chips}>
+            {groups.map((g, i) => (
+              <Pressable
+                key={g.name}
+                accessibilityRole="tab"
+                accessibilityState={{ selected: i === group }}
+                hitSlop={{ top: 7, bottom: 7 }}
+                onPress={() => setGroup(i)}
+                style={[styles.chip, i === group && styles.chipOn]}>
+                <Text style={[styles.chipLabel, i === group && styles.chipLabelOn]}>{g.name}</Text>
+              </Pressable>
+            ))}
+          </ScrollView>
+        )
+      )}
+      <ScrollView
+        keyboardShouldPersistTaps="handled"
+        style={styles.emoji}
+        contentContainerStyle={styles.wrap}
+        showsVerticalScrollIndicator={false}>
         {items?.map((item) => (
-          <Emoji key={item.key} item={item} />
+          <Emoji key={item.key} name={item.name} emoji={toned(item, tone)} />
         ))}
+        {items?.length === 0 && <Text style={styles.nothing}>No emoji match “{asked}”.</Text>}
       </ScrollView>
+      <KeyboardRoom />
     </>
   );
 }
 
-function Emoji({ item }: { item: StickerItem }) {
-  const url = useStickers((s) => s.thumbs[`${item.key}@72`]);
+const EMOJI_PX = 72;
+
+function Emoji({ name, emoji }: { name: string; emoji: string }) {
+  const url = useStickers((s) => s.thumbs[`${emoji}@${EMOJI_PX}`]);
   return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={`Add ${item.name}`}
-      onPress={() => addSticker(item.key)}
-      style={styles.emojiTile}>
+    <Pressable accessibilityRole="button" accessibilityLabel={`Add ${name}`} onPress={() => addSticker(emoji)} style={styles.emojiTile}>
       {url && <Image source={{ uri: url }} contentFit="contain" style={styles.emojiPicture} />}
     </Pressable>
   );
@@ -241,7 +352,35 @@ const styles = StyleSheet.create({
   chipOn: { backgroundColor: color.fg },
   chipLabel: { color: color.fg, fontFamily: font.medium, fontSize: 12 },
   chipLabelOn: { color: '#000' },
-  emoji: { maxHeight: 176 },
+  emoji: { height: 176 },
   emojiTile: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center' },
+  find: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  search: {
+    flex: 1,
+    minHeight: 36,
+    borderRadius: 18,
+    paddingHorizontal: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: color.raised,
+  },
+  searchField: { flex: 1, paddingVertical: 8, color: color.fg, fontFamily: font.regular, fontSize: 15 },
+  toneButton: { width: 36, height: 36, borderRadius: 18, backgroundColor: color.raised, alignItems: 'center', justifyContent: 'center' },
+  toneOpen: { backgroundColor: '#2997ff26' },
+  tone: { width: 20, height: 20, borderRadius: 10 },
+  tones: { height: 30, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  toneChoice: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
+  toneRing: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    borderWidth: 2,
+    borderColor: 'transparent',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  toneRingOn: { borderColor: color.fg },
+  nothing: { paddingTop: 12, color: color.muted, fontFamily: font.regular, fontSize: 13 },
   emojiPicture: { width: 30, height: 30 },
 });

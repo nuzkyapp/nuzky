@@ -2,6 +2,7 @@ import { File, Paths } from 'expo-file-system';
 import { NetworkStateType, getNetworkStateAsync, useNetworkState, type NetworkState } from 'expo-network';
 import { create } from 'zustand';
 
+import { skinTone, type SkinTone } from '../../src/lib/emoji';
 import { readLayouts, type SavedLayout } from '../../src/lib/layoutParts';
 import { SPEECH_LANGUAGES } from '../../src/lib/transcript';
 
@@ -23,6 +24,8 @@ export type Settings = {
   recentColors: string[];
   /** Places and edges of clips the user saved to use again. */
   layouts: SavedLayout[];
+  /** The skin tone of the emoji that have one, as `SkinTone` counts them. */
+  skinTone: SkinTone;
   /** How Home sorts the projects. */
   projectSort: 'recent' | 'name';
 };
@@ -39,6 +42,7 @@ const DEFAULTS: Settings = {
   aiModel: null,
   recentColors: [],
   layouts: [],
+  skinTone: 0,
   projectSort: 'recent',
 };
 
@@ -53,7 +57,7 @@ function phoneLanguage() {
 function read(): Settings {
   try {
     const kept = JSON.parse(file().textSync());
-    return { ...DEFAULTS, ...kept, layouts: readLayouts(kept.layouts) };
+    return { ...DEFAULTS, ...kept, layouts: readLayouts(kept.layouts), skinTone: skinTone(kept.skinTone) };
   } catch {
     return { ...DEFAULTS, speechLanguage: phoneLanguage() };
   }

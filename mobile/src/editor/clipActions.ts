@@ -27,7 +27,7 @@ const latest = () => {
 const clips = (n: number) => (n === 1 ? '1 clip' : `${n} clips`);
 
 /** Selects the clips an edit made: the one alone, or all of them picked. */
-function selectMade(done: Snapshot) {
+export function selectMade(done: Snapshot) {
   if (!isOpen(done)) return;
   const { project, select: ids } = done;
   const made = ids.filter((id) => findClip(project, id));
