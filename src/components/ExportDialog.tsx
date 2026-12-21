@@ -3,6 +3,7 @@ import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { AlertCircle, AlertTriangle, AudioLines, CheckCircle2, ChevronDown, Sun, X } from "lucide-react";
 import { api, errorText, plainError } from "../lib/api";
 import { formatLabel } from "../lib/presets";
+import { FRAME_RATES, RESOLUTIONS } from "../lib/quality";
 import { closeExport, useCover } from "../lib/cover";
 import { askExportPath } from "../lib/exportFolder";
 import { useChapterList } from "../lib/chapters";
@@ -16,13 +17,6 @@ import { US, clock, formatTime, lengthText, parseClock } from "../lib/time";
 import type { AudioLoudness, Canvas, Delivery, ExportModels, ExportRequest, Project, RecapInfo, TimeRange } from "../lib/types";
 import { Button, Checkbox, IconButton, Menu, type MenuEntry, Notice, NumberInput, ProgressBar, Segmented, trapTab } from "./ui";
 
-export const RESOLUTIONS = [
-  { id: 720, label: "720p" },
-  { id: 1080, label: "1080p" },
-  { id: 1440, label: "1440p" },
-  { id: 2160, label: "4K" },
-];
-export const FRAME_RATES = [24, 25, 30, 50, 60];
 export const QUALITIES: { id: ExportRequest["quality"]; label: string; bitsPerPixel: number }[] = [
   { id: "high", label: "High", bitsPerPixel: 0.12 },
   { id: "recommended", label: "Recommended", bitsPerPixel: 0.07 },
