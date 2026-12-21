@@ -19,7 +19,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, FlatList, Linking, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { soundStart } from '../../src/lib/soundPlace';
+import { heardUs, soundStart } from '../../src/lib/soundPlace';
 import type { Sound, SoundPage, SoundSettings } from '../../src/lib/types';
 import { creditsNeeded } from '../../src/lib/usage';
 import { showActionSheet } from '../src/ActionSheet';
@@ -257,7 +257,7 @@ export default function Sounds() {
   const add = async (row: Row) => {
     if (lock) return useEngine.setState({ error: lock });
     if (adding) return useEngine.setState({ error: 'Another sound is being added. Stop it first.' });
-    const neededUs = target?.content.type === 'media' ? target.durationUs * target.content.speed : 0;
+    const neededUs = target?.content.type === 'media' ? heardUs(project, target) * target.content.speed : 0;
     if (row.durationUs > 0 && row.durationUs < neededUs - 1e5)
       return useEngine.setState({
         error: `${row.title} is ${(row.durationUs / 1e6).toFixed(1)} s and the clip needs ${(neededUs / 1e6).toFixed(1)} s. Pick a longer sound or shorten the clip first.`,

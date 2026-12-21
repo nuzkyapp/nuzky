@@ -495,7 +495,8 @@ pub enum EditCmd {
     /// Puts other media in a clip. The clip keeps its id, place, length, speed, size, position, keyframes,
     /// animations and effects, and reads the new media from its start, or from the part the user chose.
     /// A video track takes a video or an image, an audio track a file with sound. Media shorter than the
-    /// clip at its speed is refused. Sound settings drop off when the new media has no sound.
+    /// clip at its speed is refused, except a sound that lasts until the video ends: the clip then ends with it.
+    /// Sound settings drop off when the new media has no sound.
     ReplaceClip {
         clip_id: String,
         asset_id: String,
@@ -2057,13 +2058,20 @@ impl Project {
                     ),
                     _ => ensure!(crate::audio::has_audio(&asset), "This media has no sound for an audio clip"),
                 }
-                let needed = (clip.duration_us as f64 * speed as f64).round() as i64;
+                let plays = |duration_us: i64| (duration_us as f64 * speed as f64).round() as i64;
+                let available = asset.duration_us;
+                let reaches = |needed: i64| needed as f64 <= available as f64 + min as f64 * speed as f64;
+                let mut needed = plays(clip.duration_us);
+                // Music past the end of the video is not heard, so a shorter song may end there too.
+                let shorter = self.tracks[ti].kind == TrackKind::Audio && !reaches(needed);
+                if shorter {
+                    needed = plays((self.duration_us() - clip.start_us).clamp(min, clip.duration_us));
+                }
                 let source_in = if asset.kind == AssetKind::Image {
                     0
                 } else {
-                    let available = asset.duration_us;
                     ensure!(
-                        needed as f64 <= available as f64 + min as f64 * speed as f64,
+                        reaches(needed),
                         "This media is {:.1} s and the clip needs {:.1} s{}. Pick longer media or shorten the clip first.",
                         available as f64 / 1e6,
                         needed as f64 / 1e6,
@@ -2071,6 +2079,10 @@ impl Project {
                     );
                     source_span(&asset).0.min(available - needed).max(0)
                 };
+                if shorter {
+                    let left = ((available - source_in) as f64 / speed as f64).floor() as i64;
+                    self.tracks[ti].clips[ci].duration_us = left.max(min);
+                }
                 let sound = crate::audio::has_audio(&asset);
                 if let ClipContent::Media {
                     asset_id: a,
@@ -4416,6 +4428,28 @@ mod tests {
         let halves = EditCmd::SplitScreen { clip_ids: vec![camera.clone(), main], layout: SplitLayout::TopAndBottom };
         p.apply(halves).unwrap();
         assert_eq!(media(&p, &camera).2, Some(plain), "the window's corners and shadow stay in the corner");
+    }
+
+    #[test]
+    fn a_shorter_song_replaces_one_that_runs_past_the_video() {
+        let mut p = project();
+        p.apply(EditCmd::AddAssets {
+            assets: vec![asset("song", AssetKind::Audio, 12), asset("jingle", AssetKind::Audio, 4)],
+        })
+        .unwrap();
+        p.apply(EditCmd::AddClip { asset_id: "a".into(), start_us: None, track_id: None }).unwrap();
+        let add = EditCmd::AddClip { asset_id: "m".into(), start_us: Some(0), track_id: None };
+        let music = p.apply(add).unwrap().select[0].clone();
+        let replace = |id: &str| EditCmd::ReplaceClip { clip_id: music.clone(), asset_id: id.into() };
+        let too_short = p.clone().apply(replace("jingle")).unwrap_err().to_string();
+        assert!(too_short.contains("is 4.0 s and the clip needs 5.0 s"), "{too_short}");
+        p.apply(replace("song")).unwrap();
+        let clip = &p.tracks[1].clips[0];
+        assert_eq!((clip.start_us, clip.duration_us), (0, 12_000_000));
+        // Sound alone is the whole project, so all of it is needed.
+        let main = p.tracks[0].clips[0].id.clone();
+        p.apply(EditCmd::DeleteClips { clip_ids: vec![main] }).unwrap();
+        assert!(p.apply(replace("jingle")).is_err());
     }
 
     fn project() -> Project {
