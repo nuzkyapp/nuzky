@@ -5,6 +5,7 @@ import {
   Captions,
   Compass,
   Film,
+  Gift,
   HardDrive,
   Images,
   Info,
@@ -23,6 +24,7 @@ import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
 
 import { showActionSheet } from '../../src/ActionSheet';
 import { aiReady, loadStatus, providerName, useAi } from '../../src/ai';
+import { AccountRow } from '../../src/components/SignIn';
 import { VisionStopped, useVisionDownload } from '../../src/components/VisionDownload';
 import { call, message, result, useEngine } from '../../src/engine';
 import { amount } from '../../src/errors';
@@ -41,6 +43,7 @@ import { startTour } from '../../src/tour';
 import type { StorageUsage } from '../../src/types';
 import { color, font } from '../../src/theme';
 import { Group, Row, ScreenTitle, megabytes } from '../../src/ui';
+import { useUnread } from '../../src/whatsNew';
 import type { StyleSettings } from '../../../src/lib/types';
 
 const QUALITIES = [720, 1080, 2160];
@@ -69,6 +72,7 @@ export default function Settings() {
       .then((saved) => setLearns(saved.learnFromEdits))
       .catch(fail);
   const ready = useAi(aiReady);
+  const unread = useUnread();
 
   useFocusEffect(
     useCallback(() => {
@@ -121,6 +125,9 @@ export default function Settings() {
             <Text style={styles.offlineText}>You're offline. AI and model downloads come back when you connect.</Text>
           </View>
         )}
+        <Group>
+          <AccountRow />
+        </Group>
         <Group title="AI">
           <Row
             Icon={Sparkles}
@@ -178,6 +185,7 @@ export default function Settings() {
         <Group title="About">
           <Row Icon={Shield} label="Privacy" onPress={() => router.push('/privacy')} />
           <Row Icon={Scale} label="Licences" onPress={() => router.push('/licences')} />
+          <Row Icon={Gift} label="What's new" value={unread ? 'New' : undefined} onPress={() => router.push('/whats-new')} />
           <Row Icon={Info} label="Version" value={version.split('-')[0]} />
         </Group>
       </ScrollView>

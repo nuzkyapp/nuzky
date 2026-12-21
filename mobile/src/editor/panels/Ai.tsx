@@ -34,6 +34,7 @@ import {
   type Step,
 } from '../../ai';
 import { ChatGptMark, ClaudeMark } from '../../components/AiMarks';
+import { ReportAnswer } from '../../components/ReportAnswer';
 import { message, useEngine } from '../../engine';
 import { Glass } from '../../Glass';
 import { useKeyboardHeight, useReducedMotion } from '../../phone';
@@ -385,7 +386,13 @@ function Item({ item, about, onRetry }: { item: ChatItem; about: AiAbout; onRetr
         </View>
       </View>
     );
-  if (item.kind === 'agent') return <Answer text={item.text.trim()} />;
+  if (item.kind === 'agent')
+    return (
+      <View>
+        <Answer text={item.text.trim()} />
+        <ReportAnswer text={item.text.trim()} />
+      </View>
+    );
   if (item.kind === 'steps')
     return (
       <View style={styles.card}>

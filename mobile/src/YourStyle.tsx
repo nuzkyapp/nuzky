@@ -18,6 +18,7 @@ import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-nati
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { prompt, showActionSheet } from './ActionSheet';
+import { SignInCard } from './components/SignIn';
 import { message } from './engine';
 import { changeStyle, loadStyle, useStyle } from './style';
 import { color, font } from './theme';
@@ -85,6 +86,7 @@ export function YourStyle({ bottom, onTalk }: { bottom: number; onTalk?: () => v
           </View>
           <Text style={styles.intro}>The AI follows your rules every time it edits.</Text>
         </View>
+        <SignInCard styled={!!view && view.rules.length + view.own.length > 0} />
         {view && view.suggestions.length > 0 && (
           <View style={styles.section}>
             <View style={styles.sectionHead}>

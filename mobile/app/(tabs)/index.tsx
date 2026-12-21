@@ -1,28 +1,15 @@
 import { File } from 'expo-file-system';
 import { Redirect, useFocusEffect, useRouter } from 'expo-router';
-import {
-  Check,
-  ChevronRight,
-  CircleAlert,
-  Ellipsis,
-  FileX,
-  FolderInput,
-  Play,
-  Plus,
-  Scissors,
-  Trash2,
-  X,
-  type LucideIcon,
-} from 'lucide-react-native';
+import { Check, ChevronRight, Ellipsis, FileX, FolderInput, Play, Plus, Scissors, Trash2, X, type LucideIcon } from 'lucide-react-native';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Image, PixelRatio, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { showActionSheet } from '../../src/ActionSheet';
-import { Notice } from '../../src/components/Notice';
 import { StopWork, WorkLine, useWorking } from '../../src/components/WorkLine';
 import { call, sameProject, useEngine } from '../../src/engine';
 import { Glass } from '../../src/Glass';
+import { CrashNotice, useGreeting } from '../../src/greet';
 import {
   byName,
   collectionMenu,
@@ -172,7 +159,6 @@ export default function Home() {
   const projects = useEngine((s) => s.projects);
   const collections = useEngine((s) => s.collections);
   const listError = useEngine((s) => s.listError);
-  const crashed = useEngine((s) => s.crashed);
   const { collection, selection } = useLibrary();
   const setUp = useSettings((s) => s.setUp);
   const sort = useSettings((s) => s.projectSort);
@@ -198,6 +184,7 @@ export default function Home() {
       refresh();
     }, []),
   );
+  useGreeting();
   useBack(() => {
     if (!selecting) return false;
     useLibrary.setState({ selection: null });
@@ -339,20 +326,7 @@ export default function Home() {
           style={[styles.newProject, { bottom: tabTop + 22 }]}
         />
       )}
-      {crashed && (
-        <Notice
-          Icon={CircleAlert}
-          title="Nuzky closed unexpectedly"
-          text="Your projects are saved. A report of what happened helps to fix it."
-          action="Report the problem"
-          onAction={() => {
-            useEngine.setState({ crashed: false });
-            router.push('/report');
-          }}
-          onClose={() => useEngine.setState({ crashed: false })}
-          bottom={tabTop + 12}
-        />
-      )}
+      <CrashNotice bottom={tabTop + 12} />
     </SafeAreaView>
   );
 }

@@ -15,13 +15,16 @@ import { AppState, Platform, Text, View } from 'react-native';
 import { ActionSheetHost } from '../src/ActionSheet';
 import { ColorPickerHost } from '../src/ColorPicker';
 import { call, message, startEngine, useEngine } from '../src/engine';
+import { greet } from '../src/greet';
 import { MessageHost } from '../src/Messages';
+import { noteError, watchErrors } from '../src/telemetry';
 import { color, font, liquidGlass } from '../src/theme';
 import { Button } from '../src/ui';
 
 /** In place of a screen that broke. */
 export function ErrorBoundary({ error, retry }: ErrorBoundaryProps) {
   const saveFailed = useEngine((s) => s.saveFailed);
+  useEffect(() => noteError(error), [error]);
   return (
     <View style={{ flex: 1, backgroundColor: color.bg, justifyContent: 'center', gap: 16, padding: 32 }}>
       <Text accessibilityRole="header" style={{ color: color.fg, fontFamily: font.bold, fontSize: 22 }}>
@@ -51,7 +54,10 @@ export default function Root() {
   const error = useEngine((s) => s.error);
 
   useEffect(() => {
-    startEngine().catch((e) => useEngine.setState({ error: message(e) }));
+    watchErrors();
+    startEngine()
+      .then(greet)
+      .catch((e) => useEngine.setState({ error: message(e) }));
     const sub = AppState.addEventListener('change', (state) => {
       if (state === 'background' && useEngine.getState().ready) call('flush').catch(() => {});
     });
@@ -76,6 +82,7 @@ export default function Root() {
         <Stack.Screen name="add-media" options={sheet(0.72)} />
         <Stack.Screen name="sounds" options={sheet(SOUNDS_HEIGHT)} />
         <Stack.Screen name="versions" options={sheet(0.72)} />
+        <Stack.Screen name="improve" options={sheet(0.92)} />
         <Stack.Screen name="sound-sources" options={fitted} />
         <Stack.Screen name="reels-review" options={{ gestureEnabled: false }} />
         <Stack.Screen name="ai-picker" options={fitted} />

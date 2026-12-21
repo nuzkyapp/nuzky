@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 
 import { listen } from '../modules/nuzky-engine';
-import { call, latestJob, loadProjects, message, openProject, runJob, useEngine } from './engine';
+import { call, loadProjects, message, openProject, runJob, useEngine } from './engine';
 import { selected, useEditor } from './editor/state';
 import { setSettings, useSettings } from './settings';
 
@@ -252,10 +252,6 @@ function onAgent(e: AgentEvent) {
 
 listen((kind, value) => {
   if (kind === 'agent') onAgent(value);
-  else if (kind === 'signInClosed') {
-    const job = latestJob('signIn')(useEngine.getState());
-    if (job && !job.done) call('cancel', { id: job.id }).catch(() => {});
-  }
 });
 
 /** Bookkeeping calls that are not steps for the user. */

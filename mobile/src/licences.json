@@ -3797,13 +3797,13 @@
     },
     {
      "name": "getrandom",
-     "version": "0.3.4",
+     "version": "0.4.3",
      "licence": "MIT OR Apache-2.0",
      "url": "https://github.com/rust-random/getrandom",
      "texts": [
       {
        "by": [
-        "Copyright (c) 2018-2025 The rust-random Project Developers",
+        "Copyright (c) 2018-2026 The rust-random Project Developers",
         "Copyright (c) 2014 The Rust Project Developers"
        ],
        "text": 23
@@ -3812,13 +3812,13 @@
     },
     {
      "name": "getrandom",
-     "version": "0.4.3",
+     "version": "0.3.4",
      "licence": "MIT OR Apache-2.0",
      "url": "https://github.com/rust-random/getrandom",
      "texts": [
       {
        "by": [
-        "Copyright (c) 2018-2026 The rust-random Project Developers",
+        "Copyright (c) 2018-2025 The rust-random Project Developers",
         "Copyright (c) 2014 The Rust Project Developers"
        ],
        "text": 23

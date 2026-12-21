@@ -1,4 +1,5 @@
 import { Paths } from 'expo-file-system';
+import { Platform } from 'react-native';
 import { create } from 'zustand';
 
 import { call, listen } from '../modules/nuzky-engine';
@@ -15,6 +16,9 @@ export const cacheDir = () => localPath(Paths.cache.uri) + 'nuzky';
 
 /** The message an error shows a person, in plain words instead of the engine's codes. */
 export const message = (error: unknown) => plain(String(error instanceof Error ? error.message : error));
+
+/** What the history of the Nuzky account calls this phone. iOS tells an app no more of its name. */
+const phoneName = () => (Platform.OS === 'android' ? Platform.constants.Model : 'iPhone');
 
 const NOT_SAVED = 'Nuzky could not save this project. Free up space on the phone, then edit again: every edit tries to save.';
 
@@ -136,7 +140,10 @@ export async function startEngine() {
     else if (kind === 'hot') set({ info: 'The phone is hot, so Nuzky works slower until it cools down.' });
     else if (kind === 'closed') set((s) => (s.snapshot?.sessionEpoch === value.epoch ? NO_PROJECT : {}));
     else if (kind === 'setAside') tellSetAside();
-    else if (kind === 'job') {
+    else if (kind === 'signInClosed') {
+      const job = latestJob('signIn')(useEngine.getState());
+      if (job && !job.done) call('cancel', { id: job.id }).catch(() => {});
+    } else if (kind === 'job') {
       set((s) => ({ jobs: { ...s.jobs, [value.id]: { ...s.jobs[value.id], ...value } } }));
       if (value.done) {
         tellEnd(useEngine.getState().jobs[value.id]);
@@ -148,7 +155,7 @@ export async function startEngine() {
       }
     }
   });
-  const { version } = await call<{ version: string }>('setup', { dataDir: dataDir(), cacheDir: cacheDir() });
+  const { version } = await call<{ version: string }>('setup', { dataDir: dataDir(), cacheDir: cacheDir(), phone: phoneName() });
   set({ ready: true, version });
   tellSetAside();
   call<boolean>('closedUnexpectedly')
