@@ -23,3 +23,10 @@ export const withoutSound = (silent: { path: string; error: string }[]) =>
     const names = silent.filter((f) => f.error === reason).map((f) => fileName(f.path));
     return `${names.join(", ")} ${names.length === 1 ? "is" : "are"} added without sound. ${reason}.`;
   });
+
+/** What a relink found: the picked file, `more` lost ones beside it, and how many are `left`. */
+export function relinkedText(name: string, more: number, left: number) {
+  const found = more > 0 ? ` and found ${more} more missing ${more === 1 ? "file" : "files"} there` : "";
+  const still = left > 0 ? ` ${left} ${left === 1 ? "file is" : "files are"} still missing.` : "";
+  return `Relinked ${name}${found}.${still}`;
+}

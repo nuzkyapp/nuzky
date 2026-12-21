@@ -35,6 +35,7 @@ The iPhone 6.9" size (1320 × 2868) is what the iPhone 17 Pro Max simulator capt
 
 - No account is needed. Everything except AI works offline after the speech and face models download from Settings.
 - AI needs the reviewer's own Anthropic API key (Settings › AI for editing › Claude) or a ChatGPT sign-in. The app explains before the first use what it sends to the provider. Provide a key with a small spending limit in the review notes; never commit it.
+- The microphone records a voiceover: in a project, Voiceover in the dock asks for it, and it is open only while that panel is. The recording stays on the phone, so it is no collected data on either store.
 - Background export uses `BGContinuedProcessingTask` with the GPU entitlement `com.apple.developer.background-tasks.continued-processing.gpu`. The App ID has Background GPU Access, so the distribution profile EAS makes carries it.
 
 ## Before submitting

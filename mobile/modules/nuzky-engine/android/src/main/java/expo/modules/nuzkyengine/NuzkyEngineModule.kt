@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -21,6 +22,7 @@ import android.view.View
 import android.view.ViewOutlineProvider
 import android.view.WindowManager
 import android.widget.ImageView
+import expo.modules.interfaces.permissions.Permissions
 import expo.modules.kotlin.AppContext
 import expo.modules.kotlin.Promise
 import expo.modules.kotlin.functions.Queues
@@ -115,6 +117,15 @@ class NuzkyEngineModule : Module() {
       }
       activity.startActivityForResult(Intent.createChooser(send, null), SHARE)
     }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("copyText") { text: String ->
+      Engine.context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Nuzky", text))
+    }
+
+    AsyncFunction("microphone") { on: Boolean, promise: Promise ->
+      if (!on) return@AsyncFunction promise.resolve(null)
+      Permissions.askForPermissionsWithPermissionsManager(appContext.permissions, promise, Manifest.permission.RECORD_AUDIO)
+    }
 
     OnActivityResult { _, payload ->
       if (payload.requestCode == SHARE) {

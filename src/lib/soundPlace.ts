@@ -2,7 +2,7 @@ import { US, lastFrame } from "./time";
 import type { Asset, MicWarning, Project } from "./types";
 
 /** Where the last picture or text ends; sound after it is not exported. */
-const pictureEndUs = (project: Project) => project.tracks.filter((t) => t.kind !== "audio").reduce((m, t) => t.clips.reduce((n, c) => Math.max(n, c.startUs + c.durationUs), m), 0);
+export const pictureEndUs = (project: Project) => project.tracks.filter((t) => t.kind !== "audio").reduce((m, t) => t.clips.reduce((n, c) => Math.max(n, c.startUs + c.durationUs), m), 0);
 
 /** Where sound added at the playhead `timeUs` starts: there, or at the start of the video while the playhead stands at its end. */
 export function soundStart(project: Project, timeUs: number): number {

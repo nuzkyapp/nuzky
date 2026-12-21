@@ -13,8 +13,7 @@ public class NuzkyEngineModule: Module {
 
     OnCreate {
       NuzkyEngineModule.current = self
-      try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
-      try? AVAudioSession.sharedInstance().setActive(true)
+      try? useSound(recording: false)
       nz_listen(listener)
       let center = NotificationCenter.default
       center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: nil) { _ in
@@ -39,10 +38,38 @@ public class NuzkyEngineModule: Module {
       return "unavailable"
     }
 
+    AsyncFunction("copyText") { (text: String) in UIPasteboard.general.string = text }
+
+    AsyncFunction("microphone") { (on: Bool, promise: Promise) in
+      let ready = { (granted: Bool) in
+        do {
+          try useSound(recording: on && granted)
+          var answer: [String: Any] = ["granted": granted]
+          answer["name"] = AVAudioSession.sharedInstance().currentRoute.inputs.first?.portName
+          promise.resolve(answer)
+        } catch {
+          promise.reject(error)
+        }
+      }
+      if on { AVAudioApplication.requestRecordPermission(completionHandler: ready) } else { ready(true) }
+    }
+
     View(PreviewView.self) {
       Prop("ambient") { (view: PreviewView, ambient: Bool) in view.setAmbient(ambient) }
     }
   }
+}
+
+/// What the app's sound is for. While it records, playback stays on the speaker instead of the earpiece, and wireless
+/// earphones keep their full sound while the phone's own microphone listens.
+private func useSound(recording: Bool) throws {
+  let session = AVAudioSession.sharedInstance()
+  if recording {
+    try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetoothA2DP])
+  } else {
+    try session.setCategory(.playback, mode: .moviePlayback)
+  }
+  try session.setActive(true)
 }
 
 private let listener: NzListener = { kind, json, data, len in

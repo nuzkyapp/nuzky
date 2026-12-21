@@ -4,7 +4,7 @@ import { api, errorText } from "../../lib/api";
 import { zoomPlaced } from "../../lib/clicks";
 import { followPointer } from "../../lib/drag";
 import { runAutomatically } from "../../lib/plugins";
-import { fileName, importFailures, withoutSound } from "../../lib/importText";
+import { fileName, importFailures, relinkedText, withoutSound } from "../../lib/importText";
 import { MAIN_TRACK, aiLocked, currentEpoch, findClip, soundStartUs, undoAction, useEditor } from "../../lib/store";
 import type { Asset, EditCmd } from "../../lib/types";
 import { clipsOf, removedText } from "../../lib/usage";
@@ -190,11 +190,7 @@ async function relink(assetId: string, path: string, epoch: string | undefined) 
     setSnap(snapshot);
     if (currentEpoch() !== epoch) return;
     const name = snapshot.project.assets.find((a) => a.id === assetId)?.name ?? fileName(path);
-    const more = relinked.length - 1;
-    const left = snapshot.missing.length;
-    const found = more > 0 ? ` and found ${more} more missing ${more === 1 ? "file" : "files"} there` : "";
-    const still = left > 0 ? ` ${left} ${left === 1 ? "file is" : "files are"} still missing.` : "";
-    toast({ kind: "info", text: `Relinked ${name}${found}.${still}`, action: undoAction(snapshot) });
+    toast({ kind: "info", text: relinkedText(name, relinked.length - 1, snapshot.missing.length), action: undoAction(snapshot) });
   } catch (e) {
     const text = errorText(e);
     if (!text.startsWith("EPOCH_CHANGED")) toast({ kind: "error", text });

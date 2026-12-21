@@ -21,8 +21,7 @@ use crate::jobs;
 /// The sound preview playing now, by its job id.
 static PREVIEW: Mutex<Option<String>> = Mutex::new(None);
 
-/// Probes the files the user picked, without adding them: the editor adds each with the edit that places it, so
-/// adding is one undo step. `silent` names the videos whose sound Nuzky cannot play, with why.
+/// Probes the files the user picked, without adding them, which is an edit of the editor's. `silent` names the videos whose sound Nuzky cannot play, with why.
 pub fn probe(paths: Vec<String>) -> Value {
     let (mut assets, mut failed, mut silent) = (Vec::new(), Vec::new(), Vec::new());
     for path in paths {

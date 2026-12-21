@@ -2,6 +2,7 @@ import { Paths } from 'expo-file-system';
 import { create } from 'zustand';
 
 import { call, listen } from '../modules/nuzky-engine';
+import type { MicLevel } from '../../src/lib/types';
 import type { Job, ProjectSummary, Snapshot } from './types';
 
 export { call, Preview } from '../modules/nuzky-engine';
@@ -53,6 +54,9 @@ export const useEngine = create<EngineState>(() => ({
   previewError: null,
 }));
 
+/** What the open microphone hears, 20 times a second, in a store of its own, and how often it went away. */
+export const useMic = create<{ level: MicLevel | null; lost: number }>(() => ({ level: null, lost: 0 }));
+
 const set = useEngine.setState;
 const waiting = new Map<string, (job: Job) => void>();
 
@@ -73,6 +77,8 @@ export async function startEngine() {
               error: s.error === NOT_SAVED ? null : s.error,
             },
       );
+    else if (kind === 'micLevel') useMic.setState({ level: value });
+    else if (kind === 'micLost') useMic.setState((s) => ({ lost: s.lost + 1 }));
     else if (kind === 'error') set({ error: message(value.message) });
     else if (kind === 'previewError') {
       const said = value.message ? message(value.message) : null;
@@ -102,6 +108,34 @@ export async function runJob(method: string, args: object = {}): Promise<Job> {
   const id = await startJob(method, args);
   const job = useEngine.getState().jobs[id];
   return job.done ? job : new Promise((resolve) => waiting.set(id, resolve));
+}
+
+/** Runs a job for its answer alone, which the store of jobs then lets go of. */
+export async function ask<T>(method: string, args: object = {}): Promise<T> {
+  const { id, error, result } = await runJob(method, args);
+  set((s) => ({ jobs: Object.fromEntries(Object.entries(s.jobs).filter(([other]) => other !== id)) }));
+  if (error) throw new Error(error);
+  return result;
+}
+
+/** A job the engine already started, until it ends. */
+export function waitJob(id: string): Promise<Job> {
+  return new Promise((resolve) => {
+    const check = () => {
+      const job = useEngine.getState().jobs[id];
+      if (job?.done) resolve(job);
+      return !!job?.done;
+    };
+    if (check()) return;
+    const unsubscribe = useEngine.subscribe(() => check() && unsubscribe());
+  });
+}
+
+/** Takes the snapshot a job ended with, unless its project is not the open one any more; answers whether it did. */
+export function acceptLate(snapshot: Snapshot) {
+  const mine = useEngine.getState().snapshot?.sessionEpoch === snapshot.sessionEpoch;
+  if (mine) acceptSnapshot(snapshot);
+  return mine;
 }
 
 /** A job's kind is the start of its id, as the engine names it: `export:…`, `still:…`. */
