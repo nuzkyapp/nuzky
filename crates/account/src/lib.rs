@@ -25,6 +25,8 @@ const TOKEN: &str = "/api/auth/oauth2/token";
 const REVOKE: &str = "/api/auth/oauth2/revoke";
 const USERINFO: &str = "/api/auth/oauth2/userinfo";
 const SYNC: &str = "/api/auth/sync";
+/// Tells the server's pages that the phone app opened them.
+const ON_PHONE: (&str, &str) = ("app", "phone");
 /// The server keeps each document under 256 KB; the answer holds every kind.
 const MAX_DOCUMENTS: u64 = 4 << 20;
 /// Whose sign-in the keychain entry and the messages name.
@@ -148,22 +150,30 @@ pub struct Account {
     /// Holds `account.json` (this computer's host id and the account signed in to) and the lock.
     dir: PathBuf,
     vault: Vault,
+    phone: bool,
 }
 
 impl Account {
     /// account.nuzky.app, with the tokens in the system keychain.
     pub fn new(dir: PathBuf) -> Self {
-        Self { issuer: ISSUER.into(), dir, vault: Vault::Keychain }
+        Self { issuer: ISSUER.into(), dir, vault: Vault::Keychain, phone: false }
     }
 
     /// Another server and vault, for tests.
     pub fn with(issuer: String, dir: PathBuf, vault: Vault) -> Self {
-        Self { issuer, dir, vault }
+        Self { issuer, dir, vault, phone: false }
+    }
+
+    /// The account of the phone app. Its pages offer no Google: an app that signs in with another company's account
+    /// owes the App Store one that can hide the email address too (guideline 4.8).
+    pub fn on_phone(self) -> Self {
+        Self { phone: true, ..self }
     }
 
     /// Where the user changes their name or password or deletes the account, in the browser.
     pub fn manage_url(&self) -> String {
-        format!("{}/account", self.issuer)
+        let page = self.url("/account");
+        if self.phone { nuzky_oauth::with_query(&page, &[ON_PHONE]) } else { page }
     }
 
     /// The account as stored; with `renew`, its tokens renewed first when they expire within five
@@ -244,6 +254,9 @@ impl Account {
         }
         if another_account || provider == Provider::Google {
             query.push(("prompt", "login"));
+        }
+        if self.phone {
+            query.push(ON_PHONE);
         }
         if open(&nuzky_oauth::with_query(&self.url(AUTHORIZE), &query)).is_err() {
             bail!("SIGN_IN_FAILED: Could not open the browser");
