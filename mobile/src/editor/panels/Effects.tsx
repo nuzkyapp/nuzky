@@ -62,7 +62,7 @@ function Effects({ project, item, dock }: { project: Project; item: Item; dock?:
   const apply = (to: (effects: Effect[]) => Effect[] | null, key?: string) =>
     changeClips([clip.id], change(to), key)
       .catch((e) => useEngine.setState({ error: message(e) }))
-      .finally(endEdits);
+      .finally(() => key && endEdits());
 
   const only = pictureOnly(project, item);
   const sceneOf = (effect: Effect): Scene => {

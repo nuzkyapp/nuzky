@@ -74,6 +74,7 @@ function Field({ clipId, input }: { clipId: string; input: GraphicInput }) {
     setTyped(text);
     const value = typedValue(input, text);
     if (value !== null) showEdits(edits(value));
+    else endEdits();
   };
   return (
     <View style={styles.row}>

@@ -157,7 +157,7 @@ function Row({ label, project, tiles, frames, moving = frames }: Props) {
   const pictures = usePictures(tiles, Math.round(frame.width * 3), !!moving && !still, (i) => i >= shown.first && i <= shown.last);
   const several = tiles.some((t) => t.checked !== undefined);
   return (
-    <View accessibilityLabel={label}>
+    <View accessibilityRole={several ? undefined : 'radiogroup'} accessibilityLabel={label}>
       <SideRow onView={look}>
         {(reveal) =>
           tiles.map((tile) => {
@@ -184,7 +184,7 @@ function Row({ label, project, tiles, frames, moving = frames }: Props) {
                   ) : motion && motion.frames > 1 ? (
                     <Motion motion={motion} frame={frame} size={size} />
                   ) : picture ? (
-                    <Image source={{ uri: picture.url }} contentFit="cover" style={StyleSheet.absoluteFill} />
+                    <Image source={{ uri: picture.url }} cachePolicy="memory" contentFit="cover" style={StyleSheet.absoluteFill} />
                   ) : (
                     Icon && <Icon size={20} color={on ? color.accent : tile.adds ? color.muted : color.fg} />
                   )}
@@ -227,7 +227,7 @@ function Motion({ motion, frame, size }: { motion: TileFrame; frame: Size; size:
   const place = { left: (size.width - frame.width) / 2, top: (size.height - frame.height) / 2 };
   return (
     <Animated.View style={[styles.strip, place, { width: frame.width * frames, height: frame.height, transform: [{ translateX }] }]}>
-      <Image source={{ uri: url }} contentFit="fill" style={StyleSheet.absoluteFill} />
+      <Image source={{ uri: url }} cachePolicy="memory" contentFit="fill" style={StyleSheet.absoluteFill} />
     </Animated.View>
   );
 }

@@ -31,7 +31,7 @@ import { CompareButton, useCompareWhileOpen } from '../Compare';
 import { importLut, loadLuts, removeLut, useIssues, useLuts } from '../looks';
 import { Action, LockNote, Note, PanelFrame, PanelHead, PanelTabs, SideRow, SliderRow } from '../parts';
 import { endEdits } from '../previewEdits';
-import { MAIN_TRACK, assetName, itemsOf, mainClips, openPanel, select, useEditor, useLock, type Item } from '../state';
+import { MAIN_TRACK, assetName, itemsOf, mainClips, openPanel, projectDuration, select, useEditor, useLock, type Item } from '../state';
 import { TileRow, type Scene, type Tile } from '../Tiles';
 
 const ICONS: Record<keyof Adjust, LucideIcon> = {
@@ -114,7 +114,11 @@ export function pictureOnly(project: Project, { clip, track }: Item): EditCmd[] 
   const asset = project.assets.find((a) => a.id === assetId);
   const [sx, sy] = asset?.width && asset.height ? [project.canvas.width / asset.width, project.canvas.height / asset.height] : [1, 1];
   const transform = { ...DEFAULT_TRANSFORM, scale: Math.max(sx, sy) / Math.min(sx, sy) };
-  return [...hide, { type: 'setKeyframes', clipId: clip.id, keyframes: [] }, { type: 'updateClip', clipId: clip.id, transform, shape: NO_SHAPE }];
+  return [
+    ...hide,
+    { type: 'setKeyframes', clipId: clip.id, keyframes: [] },
+    { type: 'updateClip', clipId: clip.id, transform, shape: NO_SHAPE },
+  ];
 }
 
 /** Whether the clip has colour of its own to change: a video, a picture or an adjustment layer. */
@@ -200,7 +204,8 @@ export function LookPanels({ project, items, dock }: { project: Project; items: 
 type Props = { project: Project; items: Item[] };
 type Patch = Omit<Extract<EditCmd, { type: 'updateClip' }>, 'type' | 'clipId'>;
 
-/** Changes the look of every clip from what each has now; `show` does it in the preview while a slider still moves. */
+/** Changes the look of every clip from what each has now; `show` does it in the preview while a slider still moves, whose
+ * `key` the edit then has. */
 function useLooks(items: Item[]) {
   const ids = items.map((i) => i.clip.id);
   const change =
@@ -211,7 +216,10 @@ function useLooks(items: Item[]) {
     };
   return {
     looks: items.map((i) => lookIn(i.clip)),
-    apply: (to: (look: Look) => Patch, key?: string) => changeClips(ids, change(to), key).catch(fail).finally(endEdits),
+    apply: (to: (look: Look) => Patch, key?: string) =>
+      changeClips(ids, change(to), key)
+        .catch(fail)
+        .finally(() => key && endEdits()),
     show: (to: (look: Look) => Patch) => showChange(ids, change(to)),
   };
 }
@@ -324,7 +332,7 @@ function Luts({ project, items }: Props) {
   const chosen = same ? luts[0] : null;
   const lost = chosen && list && !list.some((l) => l.id === chosen.id) && missing.includes(chosen.name);
   const off = () => apply(() => ({ lut: { type: 'none' } }));
-  const add = () => importLut(items.map((i) => i.clip.id));
+  const add = () => (lock ? useEngine.setState({ error: lock }) : importLut(items.map((i) => i.clip.id)));
   const strength =
     (v: number) =>
     ({ lut }: Look): Patch =>
@@ -472,7 +480,7 @@ function LookActions({ project, items, tab, dock }: Props & { tab: Tab; dock?: b
       />
     ),
     dock && tab === 'filters' && (
-      <Action key="layer" label="Adjustment layer" Icon={Plus} why={lock} onPress={() => addLayer().catch(fail)} />
+      <Action key="layer" label="Adjustment layer" Icon={Plus} why={lock} onPress={() => addLayer(project).catch(fail)} />
     ),
   ].filter(Boolean);
   return actions.length > 0 ? <SideRow>{() => actions}</SideRow> : null;
@@ -481,10 +489,14 @@ function LookActions({ project, items, tab, dock }: Props & { tab: Tab; dock?: b
 /** The tool that opens the look of the selected clip. */
 export const LOOK_TOOL = 'clipLook';
 
-/** Adds an adjustment layer at the playhead, selects it and opens its look. */
-async function addLayer() {
-  const startUs = Math.round(useEngine.getState().transport.tUs);
-  const done = await edit([{ type: 'addAdjustment', startUs, durationUs: null, adjust: null }]);
+const LAYER_US = 3_000_000;
+
+/** Adds an adjustment layer at the playhead, selects it and opens its look. Near the video's end it covers the last seconds
+ * instead, as a layer past the end would make the video longer. */
+async function addLayer(project: Project) {
+  const end = projectDuration(project);
+  const startUs = Math.round(Math.max(0, Math.min(useEngine.getState().transport.tUs, end - LAYER_US)));
+  const done = await edit([{ type: 'addAdjustment', startUs, durationUs: Math.min(LAYER_US, end), adjust: null }]);
   const [added] = isOpen(done) ? itemsOf(done.project, done.select) : [];
   if (!added) return;
   select({ trackId: added.track.id, clipId: added.clip.id });
