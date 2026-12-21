@@ -11,6 +11,7 @@ use anyhow::{Error, Result, anyhow, ensure};
 use nuzky_core::beats::{self, BeatCuts, Rhythm};
 use nuzky_core::voiceover::Recorder;
 use nuzky_engine::edit::EditCmd;
+use nuzky_engine::model::{Asset, AssetKind};
 use serde_json::{Value, json};
 
 use crate::args::{Area, Args};
@@ -88,16 +89,29 @@ fn credits(_: &Args, open: &Open, _: &Path) -> Result<Value> {
 }
 
 /// Points lost media at the file the user picked, and the project's other lost media at files of their names beside
-/// it, as one undo step. The job ends with the project after it and the media found, the picked one first.
+/// it, as one undo step. The job ends with the project after it and the media found, the picked one first. A file that
+/// is another recording changes nothing until `sure`: the job then ends with that file as `other`.
 fn relink(args: &Args, open: &Open, _: &Path) -> Result<Value> {
     let (host, project, epoch) = (open.host.clone(), open.project()?, owned_epoch(args));
-    let (asset_id, path) = (args.text("assetId")?, PathBuf::from(args.text("path")?));
+    let (asset_id, path, sure) = (args.text("assetId")?, PathBuf::from(args.text("path")?), args.flag("sure"));
     jobs::spawn("relink", move |_, _| {
         let assets = nuzky_session::relink(&project, &asset_id, &path)?;
+        if let (false, Some(lost), Some(picked)) = (sure, project.asset(&asset_id), assets.first())
+            && another(lost, picked)
+        {
+            return Ok(json!({ "other": picked }));
+        }
         let relinked: Vec<String> = assets.iter().map(|a| a.id.clone()).collect();
         let snapshot = media::place(&host, epoch.as_deref(), vec![EditCmd::RelinkAssets { assets }])?;
         Ok(json!({ "snapshot": snapshot, "relinked": relinked }))
     })
+}
+
+/// Whether a picked file has another length or shape than the lost one, as a copy Photos made smaller has not.
+fn another(lost: &Asset, picked: &Asset) -> bool {
+    let shape = |a: &Asset| a.width as f64 / a.height.max(1) as f64;
+    let timed = lost.kind != AssetKind::Image && (lost.duration_us - picked.duration_us).abs() > 500_000;
+    timed || (lost.kind != AssetKind::Audio && (shape(lost) - shape(picked)).abs() > 0.02 * shape(lost))
 }
 
 fn said(error: Error) -> Error {
