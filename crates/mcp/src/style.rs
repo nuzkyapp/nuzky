@@ -26,7 +26,7 @@ use nuzky_session::ProjectSession;
 use nuzky_session::transcripts::{Record, TranscriptStore};
 use serde::{Deserialize, Serialize};
 
-use crate::transcript::{Stage, best_model, models, recognise};
+use crate::transcript::{Stage, Timing, best_model, models, recognise};
 
 /// Versions kept.
 const MAX_VERSIONS: usize = 100;
@@ -1403,7 +1403,7 @@ pub fn video(
         return Ok(Video { asset, record });
     }
     let model = best_model();
-    let record = recognise(store, &asset, cache, model, &models(model)?, language, cancel, stage)?;
+    let record = recognise(store, &asset, cache, model, &models(model)?, language, Timing::Download, cancel, stage)?;
     Ok(Video { asset, record })
 }
 

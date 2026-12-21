@@ -11,7 +11,7 @@ use nuzky_engine::edit::{CaptionPreset, TimeRange};
 use nuzky_engine::model::{Animation, Asset, Project, TextStyle};
 use nuzky_mcp::model_download::{self, Integrity, huggingface};
 use nuzky_mcp::transcript::{
-    self, MODELS, VAD_INTEGRITY, download_failed, download_speech, missing_model_bytes, model_path,
+    self, MODELS, Timing, VAD_INTEGRITY, download_failed, download_speech, missing_model_bytes, model_path,
 };
 use nuzky_session::transcripts::TranscriptStore;
 use serde::{Deserialize, Serialize};
@@ -337,6 +337,7 @@ pub struct SpeechRequest {
     pub language: String,
     /// Recognise every heard file again, not only those without a transcript.
     pub refresh: bool,
+    pub timing: Timing,
     pub captions: Option<CaptionRequest>,
 }
 
@@ -368,6 +369,13 @@ impl SpeechRequest {
         }
         Ok(project.assets.into_iter().filter(|a| heard.contains(&a.id)).collect())
     }
+
+    /// The files of `assets` the job recognises: every one with `refresh`, else those without a transcript. One that
+    /// cannot be read is left out, and the transcript says why.
+    pub fn unheard(&self, store: &TranscriptStore, mut assets: Vec<Asset>) -> Vec<Asset> {
+        assets.retain(|asset| store.get(asset).is_ok_and(|stored| self.refresh || stored.is_none()));
+        assets
+    }
 }
 
 /// Checks the model and the language of a recognition job before anything else.
@@ -389,16 +397,14 @@ pub fn run_speech(
     report: Report,
 ) -> anyhow::Result<Option<String>> {
     const SWITCHED: &str = "Another project was opened, so the speech recognition result was not applied.";
-    let mut missing = Vec::new();
-    for asset in assets {
-        if store.get(&asset).is_ok_and(|stored| request.refresh || stored.is_none()) {
-            missing.push(asset);
-        }
-    }
-    let estimated = recognise(store, cache, missing, request, cancel, &mut *report)?;
+    let estimated = recognise(store, cache, request.unheard(store, assets), request, cancel, &mut *report)?;
     check_cancelled(cancel)?;
     // Recognition goes on without the word timing model, for example offline; say so.
-    let note = if estimated { ". Word times are estimated: the word timing model could not be loaded" } else { "" };
+    let note = match request.timing {
+        _ if !estimated => "",
+        Timing::Installed => ". Word times are estimated: the word timing model is not downloaded",
+        _ => ". Word times are estimated: the word timing model could not be loaded",
+    };
     let (view, derived) = open.read(SWITCHED, &mut |host| {
         let view = host.session.state()?;
         let derived = transcript::derive(&view.project, &host.transcripts)?;
@@ -440,7 +446,7 @@ pub fn run_speech(
 }
 
 /// Recognises each file once, in its own time, storing every transcript as soon as it is ready.
-/// True when a file's words could have been measured but kept Whisper's estimates.
+/// True when a file's words were to be measured but kept Whisper's estimates.
 fn recognise(
     store: &TranscriptStore,
     cache: &Path,
@@ -456,6 +462,7 @@ fn recognise(
     let mut estimated = false;
     let models = download_speech(&request.model, cancel, |value, phase| report(value, Some(phase)))?;
     let mut recognised = HashSet::new();
+    let heard = if request.timing == Timing::Off { 1.0 } else { 0.5 };
     let total = assets.iter().map(|asset| asset.duration_us.max(1) as f64).sum::<f64>();
     let mut done = 0.0;
     for asset in &assets {
@@ -470,15 +477,20 @@ fn recognise(
         report(fraction(0.0), Some("Recognising speech"));
         let stage = |stage| match stage {
             transcript::Stage::Waiting => report(fraction(0.0), Some("Waiting for another transcription")),
-            transcript::Stage::Recognising(part) => report(fraction(part * 0.5), Some("Recognising speech")),
+            transcript::Stage::Recognising(part) => report(fraction(part * heard), Some("Recognising speech")),
             transcript::Stage::DownloadingAligner(_) => report(fraction(0.5), Some("Downloading word timing model")),
-            transcript::Stage::Aligning(part) => report(fraction(0.5 + part * 0.5), Some("Measuring word times")),
+            transcript::Stage::Aligning(part) => {
+                report(fraction(heard + part * (1.0 - heard)), Some("Measuring word times"))
+            }
         };
+        let (language, timing) = (&request.language, request.timing);
         let record =
-            transcript::recognise(store, asset, cache, &request.model, &models, &request.language, cancel, stage)
+            transcript::recognise(store, asset, cache, &request.model, &models, language, timing, cancel, stage)
                 .with_context(|| format!("Transcribing {}", asset.name))?;
         done += weight;
-        estimated |= record.alignment.is_none() && nuzky_analysis::align_model(&record.language).is_some();
+        estimated |= timing != Timing::Off
+            && record.alignment.is_none()
+            && nuzky_analysis::align_model(&record.language).is_some();
     }
     Ok(estimated)
 }
@@ -515,6 +527,31 @@ mod tests {
             "statvfs available: {measured} bytes, df available: {} bytes",
             available_kb * 1024
         );
+    }
+
+    #[test]
+    fn recognition_takes_files_without_words_or_every_readable_one_again() {
+        use crate::transcript::fixtures::{file, store_words};
+        use nuzky_engine::model::AssetKind;
+        let dir = std::env::temp_dir().join(format!("speech-unheard-{}", nuzky_engine::edit::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = TranscriptStore::at(dir.join("transcripts")).unwrap();
+        let files = ["heard", "new", "gone"].map(|id| file(&dir, id, AssetKind::Video));
+        store_words(&store, &files[0]);
+        std::fs::remove_file(dir.join("gone")).unwrap();
+        let taken = |refresh| {
+            let request = SpeechRequest {
+                model: "small".into(),
+                language: "auto".into(),
+                refresh,
+                timing: Timing::Installed,
+                captions: None,
+            };
+            request.unheard(&store, files.to_vec()).into_iter().map(|a| a.id).collect::<Vec<_>>()
+        };
+        assert_eq!(taken(false), ["new"]);
+        assert_eq!(taken(true), ["heard", "new"]);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -502,6 +502,7 @@ pub fn start_vision_models(app: AppHandle, repair: Option<bool>, set: Option<Str
 }
 
 pub(crate) use nuzky_core::speech::{CaptionRequest, SpeechRequest};
+use nuzky_mcp::transcript::Timing;
 
 /// The project a job was started for, as the job reaches it on the desktop: while it is still the open one.
 pub(crate) struct Opened {
@@ -648,7 +649,7 @@ pub fn start_captions(
     let (model, language) = (request.model.clone(), request.language.clone());
     start_speech(
         app,
-        SpeechRequest { model, language, refresh: false, captions: Some(request) },
+        SpeechRequest { model, language, refresh: false, timing: Timing::Download, captions: Some(request) },
         expected_epoch.as_deref(),
     )
 }
@@ -661,7 +662,8 @@ pub fn start_transcript(
     refresh: bool,
     expected_epoch: Option<String>,
 ) -> Result<String, String> {
-    start_speech(app, SpeechRequest { model, language, refresh, captions: None }, expected_epoch.as_deref())
+    let timing = Timing::Download;
+    start_speech(app, SpeechRequest { model, language, refresh, timing, captions: None }, expected_epoch.as_deref())
 }
 
 fn start_speech(app: AppHandle, request: SpeechRequest, expected_epoch: Option<&str>) -> Result<String, String> {
