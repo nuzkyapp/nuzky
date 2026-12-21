@@ -2,20 +2,21 @@ import { create } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import { api, errorText, plainError } from "./api";
 import { closeSource, sourceOpen, toggleSourcePlay } from "./source";
-import { transformAtPlayhead } from "./keyframes";
-import { DEFAULT_TRANSITION_US, TRANSITIONS, canvasUnit, scaleStyle } from "./presets";
+import { DEFAULT_TRANSITION_US, TRANSITIONS, canvasUnit } from "./presets";
 import { LIMITS } from "./limits";
 import { US } from "./time";
 import { soundStart } from "./soundPlace";
 import { clipAssets } from "./usage";
-import type { Animation, Asset, Background, Clip, CopiedClip, Delivery, EditCmd, Filmstrip, JobEvent, Project, ProjectVersion, ShapeKind, Snapshot, ModelQuestion, TextStyle, Track, Transform, Transition, TransitionKind, ZoomsApplied } from "./types";
-import type { CaptionLook } from "./speech";
+import type { Animation, Asset, Background, Clip, CopiedClip, Delivery, EditCmd, Filmstrip, JobEvent, Project, ProjectVersion, ShapeKind, Snapshot, ModelQuestion, Track, Transform, Transition, TransitionKind, ZoomsApplied } from "./types";
 import { keysOf } from "./keys";
-import { allClips, attributeTargets, copiesOf, duplicateEdits, findClip, isCaptionTrack, isFreeze, lookNames, mainClips, MIN_ZOOM, onVideoTrack, perProject, projectDuration, rotateEdits, sideEdits, splitBlocker, splitEdits, splitTargets, transformEdit, type TransformPatch } from "./project";
+import { allClips, attributeTargets, copiesOf, duplicateEdits, findClip, isFreeze, lookNames, mainClips, MIN_ZOOM, onVideoTrack, perProject, projectDuration, rotateEdits, sideEdits, splitBlocker, splitEdits, splitTargets, transformEdit, type TransformPatch } from "./project";
 import { usePreview } from "./preview";
+import { captionLookCmds, captionTrack, restyleCaptionEdits, textScale, type CaptionLook, type StylePatch } from "./textStyle";
+import { keyWordEdits, type CaptionWordRef } from "./keywords";
 
 export * from "./project";
-export { transformAtPlayhead };
+export * from "./textStyle";
+export { transformAtPlayhead } from "./keyframes";
 
 export interface Toast {
   id: number;
@@ -692,11 +693,6 @@ export function soundStartUs(): number {
   return snap ? soundStart(snap.project, timeUs) : timeUs;
 }
 
-/** Captions made from the transcript, not a translation of them (`Track.translation`). */
-export function isSpeechCaptionTrack(track: Track) {
-  return isCaptionTrack(track) && !track.translation;
-}
-
 /** Cuts between main-track clips; each belongs to the clip after it. */
 export const mainCuts: (project: Project) => { clipId: string; atUs: number; transition: Transition | null }[] = perProject((project) =>
   mainClips(project)
@@ -788,11 +784,6 @@ export async function applyTransitionToAll(clipId: string) {
     return cuts.map((c) => ({ type: "setTransition", clipId: c.clipId, transition }) satisfies EditCmd);
   });
   if (snap) toast({ kind: "info", text: said, action: undoAction(snap) });
-}
-
-/** How many times larger than its font size the renderer draws a text at the playhead. */
-export function textScale(clip: Clip, timeUs: number): number {
-  return transformAtPlayhead(clip, timeUs).scale;
 }
 
 /** `textScale` of each clip, following the playhead only while one of them has keyframes. */
@@ -1108,42 +1099,6 @@ export function useJobs(kind: string, keys: string[]) {
   );
 }
 
-/** A change to a style, or one worked out from the style as it is when the edit goes out. */
-export type StylePatch = Partial<TextStyle> | ((style: TextStyle, scale: number) => Partial<TextStyle>);
-
-/** A function patch also gets the text's `textScale`. */
-export function patched(style: TextStyle, patch: StylePatch, scale = 1): TextStyle {
-  return { ...style, ...(typeof patch === "function" ? patch(style, scale) : patch) };
-}
-
-/**
- * `preset` over `style`: a preset brings a whole look, but one without its own font or case keeps the text's,
- * so a font or capitals picked separately survive it. The text keeps where it wraps. `unit` is the canvas's `canvasUnit`.
- */
-export function presetOver(preset: TextStyle, style: TextStyle, unit: number): TextStyle {
-  return { ...scaleStyle(preset, unit), fontFamily: preset.fontFamily ?? style.fontFamily, letterCase: preset.letterCase ?? style.letterCase, maxWidth: style.maxWidth };
-}
-
-/** The captions track `trackId`, or the captions of the speech. */
-const captionTrack = (project: Project, trackId?: string) => (trackId ? project.tracks.find((t) => t.id === trackId) : project.tracks.find(isSpeechCaptionTrack));
-
-/**
- * The edits that give every caption of the track the look, made for 1080p, its style as `presetOver` puts it and its
- * animations; with `only`, the captions it keeps alone.
- */
-export function captionLookCmds(project: Project, look: CaptionLook, trackId?: string, only?: (clip: Clip) => boolean): EditCmd[] | null {
-  return (
-    captionTrack(project, trackId)?.clips.flatMap((c): EditCmd[] => {
-      if (c.content.type !== "text" || (only && !only(c))) return [];
-      return [
-        { type: "updateClip", clipId: c.id, style: presetOver(look.style, c.content.style, canvasUnit(project.canvas)) },
-        { type: "setAnimation", clipId: c.id, slot: "in", animation: look.animIn },
-        { type: "setAnimation", clipId: c.id, slot: "out", animation: look.animOut },
-      ];
-    }) ?? null
-  );
-}
-
 /** Gives every caption the look named `name` as one undo step, and offers Undo: one click changes every caption, karaoke included. */
 export async function applyCaptionLook(look: CaptionLook, name: string, trackId?: string) {
   const snap = await useEditor.getState().edit((project) => captionLookCmds(project, look, trackId));
@@ -1235,18 +1190,17 @@ export function showPastEntry(startUs: number, animIn: Animation | null | undefi
   if (animIn && timeUs >= startUs && timeUs < startUs + animIn.durationUs) seek(startUs + animIn.durationUs);
 }
 
-/**
- * Changes part of every caption's style, keeping the rest of each, as one undo step. A patch worked out from
- * the style is worked out for each caption, so one shadow setting leaves the rest of each caption's shadow.
- */
+/** Changes part of every caption's style, keeping the rest of each (`restyleCaptionEdits`), as one undo step. */
 export function restyleCaptions(patch: StylePatch, coalesce?: string, trackId?: string) {
-  return useEditor.getState().edit((project): EditCmd | EditCmd[] | null => {
+  return useEditor.getState().edit((project) => {
     const track = captionTrack(project, trackId);
-    if (!track) return null;
-    if (typeof patch !== "function") return { type: "restyleTrack", trackId: track.id, style: patch };
-    const timeUs = useEditor.getState().timeUs;
-    return track.clips.flatMap((c): EditCmd[] => (c.content.type === "text" ? [{ type: "updateClip", clipId: c.id, style: patched(c.content.style, patch, textScale(c, timeUs)) }] : []));
+    return track ? restyleCaptionEdits(track, patch, useEditor.getState().timeUs) : null;
   }, coalesce);
+}
+
+/** Makes the words key, or plain, as one undo step (`keyWordEdits`). */
+export function markKeyWords(words: CaptionWordRef[], key: boolean) {
+  if (words.length) void useEditor.getState().edit(keyWordEdits(words, key));
 }
 
 /** Moves, scales, turns or fades every caption the same way, as one undo step; captions with keyframes keep theirs. */

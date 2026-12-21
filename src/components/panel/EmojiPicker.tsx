@@ -1,6 +1,7 @@
 import { Car, Coffee, Flag, Lightbulb, PartyPopper, PawPrint, Shapes, Smile, User, type LucideIcon } from "lucide-react";
 import { memo, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
-import { addSticker, loadCatalog, loadThumbs, searchStickers, setTone, thumbKey, toned, useStickers, type SkinTone } from "../../lib/stickers";
+import { TONES, toned, type SkinTone } from "../../lib/emoji";
+import { addSticker, loadCatalog, loadThumbs, searchStickers, setTone, thumbKey, useStickers } from "../../lib/stickers";
 import type { StickerGroup, StickerItem } from "../../lib/types";
 import { Menu, SearchField, gridKeys, lockedProps, useLockReason } from "../ui";
 
@@ -18,16 +19,6 @@ const GROUP_ICONS: Record<string, LucideIcon> = {
   Symbols: Shapes,
   Flags: Flag,
 };
-
-/** Noto's own skin colours, so the swatch matches the emoji it picks. */
-const TONES: { name: string; color: string }[] = [
-  { name: "Default", color: "#fcc21b" },
-  { name: "Light", color: "#fadcbc" },
-  { name: "Medium-light", color: "#e0bb95" },
-  { name: "Medium", color: "#bf8f68" },
-  { name: "Medium-dark", color: "#9b643d" },
-  { name: "Dark", color: "#70534a" },
-];
 
 const Swatch = ({ tone }: { tone: SkinTone }) => (
   <span className="h-3.5 w-3.5 rounded-full shadow-[inset_0_0_0_1px_rgb(255_255_255/.18)]" style={{ background: TONES[tone].color }} />

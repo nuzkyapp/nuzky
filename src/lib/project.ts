@@ -73,6 +73,11 @@ export function isCaptionTrack(track: Track) {
   return track.kind === "text" && track.name === "Captions";
 }
 
+/** Captions made from the transcript, not a translation of them (`Track.translation`). */
+export function isSpeechCaptionTrack(track: Track) {
+  return isCaptionTrack(track) && !track.translation;
+}
+
 export function mainClips(project: Project): Clip[] {
   return project.tracks.find((t) => t.id === MAIN_TRACK)?.clips ?? [];
 }

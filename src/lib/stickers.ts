@@ -1,15 +1,12 @@
 import { create } from "zustand";
 import { api, errorText } from "./api";
+import { skinTone, type SkinTone } from "./emoji";
 import { aiLocked, enqueue, useEditor } from "./store";
-import type { StickerCatalog, StickerItem } from "./types";
+import type { StickerCatalog } from "./types";
 
 export type TextTab = "text" | "stickers" | "emoji" | "shapes";
 
-/** 0 is the yellow default; 1–5 light to dark, the order of `StickerItem.tones`. */
-export type SkinTone = 0 | 1 | 2 | 3 | 4 | 5;
-
 const TONE_KEY = "nuzky.skinTone";
-const tone = (n: number) => (Number.isInteger(n) && n >= 0 && n <= 5 ? n : 0) as SkinTone;
 
 type State = {
   tab: TextTab;
@@ -27,14 +24,11 @@ export const useStickers = create<State>(() => ({
   tab: "text",
   catalog: null,
   thumbs: {},
-  tone: tone(Number(localStorage.getItem(TONE_KEY))),
+  tone: skinTone(Number(localStorage.getItem(TONE_KEY))),
   query: "",
   results: null,
   adding: [],
 }));
-
-/** The key that `item` shows with the chosen skin tone. */
-export const toned = (item: StickerItem, tone: SkinTone) => (tone && item.tones ? item.tones[tone - 1] : item.key);
 
 export function setTone(tone: SkinTone) {
   localStorage.setItem(TONE_KEY, String(tone));

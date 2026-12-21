@@ -9,7 +9,8 @@ import { CAPTION_STYLES } from "./presets";
 import { loadNames, rememberName, useNames } from "./names";
 import { DEFAULT_CUT_LEVEL, PAUSE_SPEEDS, SPEECH_LANGUAGES, SPEECH_MODEL_IDS, nameToSave, recommendSpeechModel, sameView } from "./transcript";
 import { formatDuration } from "./time";
-import type { Animation, CutLevelSource, SpeechSetup, TakeChosen, TextStyle, TranscriptCut, TranscriptView, WordsCorrected } from "./types";
+import type { CaptionLook } from "./textStyle";
+import type { CutLevelSource, SpeechSetup, TakeChosen, TranscriptCut, TranscriptView, WordsCorrected } from "./types";
 
 /** Characters per caption when captions show 1–3 words, like reels. */
 export const SHORT_CAPTION_CHARS = 15;
@@ -188,9 +189,6 @@ export function useTranscriptView(): { view: TranscriptView | null; error: strin
   // Another project's transcript never shows, not even until the new one arrives.
   return state.epoch === epoch ? state : { view: null, error: null };
 }
-
-/** How captions look: their style with its font, and the entry and exit animation of every caption. */
-export type CaptionLook = { style: TextStyle; animIn: Animation | null; animOut: Animation | null };
 
 /** What each transcript or captions job was asked for and in which project, so Try again repeats that job there. */
 const asked = new Map<string, { captions: CaptionLook | null; refresh: boolean; clipIds: string[] | null; epoch: string | undefined }>();
