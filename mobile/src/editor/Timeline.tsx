@@ -572,7 +572,10 @@ export function Timeline({ project, bottomInset, compact, missing, onMissing, on
 
   const still = !trimming && !moving && !pinching;
   const mainRow = rows.get(MAIN_TRACK);
-  const mainEnd = x(mainClips(project).reduce((end, c) => Math.max(end, c.startUs + c.durationUs), 0));
+  const lastMain = mainClips(project).reduce<Clip | null>((last, c) => (last && last.startUs > c.startUs ? last : c), null);
+  const mainEnd = x(lastMain ? lastMain.startUs + lastMain.durationUs : 0);
+  /** Clear of the trim handle of a selected last clip. */
+  const plusLeft = mainEnd + (lastMain && lastMain.id === selection?.clipId ? 28 : 3);
   const drawn = (at: number, wide: number) => at + wide > view[0] && at < view[1];
   return (
     <View
@@ -673,7 +676,7 @@ export function Timeline({ project, bottomInset, compact, missing, onMissing, on
                 accessibilityLabel="Add media at the end"
                 hitSlop={4}
                 onPress={() => router.push({ pathname: '/add-media', params: { at: 'end' } })}
-                style={[styles.addMedia, { left: mainEnd + 3, top: mainRow.top + 10 }]}>
+                style={[styles.addMedia, { left: plusLeft, top: mainRow.top + 10 }]}>
                 <Plus size={20} color="#000" />
               </Pressable>
             )}
