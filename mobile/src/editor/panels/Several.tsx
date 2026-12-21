@@ -4,9 +4,9 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { useShallow } from 'zustand/react/shallow';
 
 import { cropAndMask, ownTransform, transformAtPlayhead } from '../../../../src/lib/keyframes';
-import { DEFAULT_TRANSFORM, NO_ADJUST, sameAdjust } from '../../../../src/lib/presets';
+import { DEFAULT_TRANSFORM } from '../../../../src/lib/presets';
 import { clipFacts } from '../../../../src/lib/project';
-import type { Adjust, EditCmd, Mono, TextStyle, Transform } from '../../../../src/lib/types';
+import type { EditCmd, Mono, TextStyle, Transform } from '../../../../src/lib/types';
 import { message, useEngine } from '../../engine';
 import { getPersonModel } from '../../models';
 import { useOnline } from '../../settings';
@@ -19,7 +19,7 @@ import { endEdits } from '../previewEdits';
 import { MAIN_TRACK, useLock, type Item } from '../state';
 import { canvasUnit, presetOver, usePresets, useSamples } from '../styles';
 import { ToolPanel } from '../ToolPanel';
-import { ADJUSTS, Chips } from './Look';
+import { LookPanels } from './Look';
 import { BEHIND, BEHIND_COLORS, backgroundOf, type Background } from './Overlay';
 import { SpeedDial } from './Speed';
 import { COLORS, Fonts } from './TextEdit';
@@ -302,30 +302,7 @@ export function SeveralSound({ items }: Props) {
   );
 }
 
-export function SeveralLook({ items }: Props) {
-  const ids = idsOf(items);
-  const [key, setKey] = useState<keyof Adjust>('brightness');
-  const adjusts = items.map(({ clip }) => mediaOf(clip)?.adjust ?? NO_ADJUST);
-  const row = ADJUSTS.find((a) => a.key === key)!;
-  const touched = adjusts.some((a) => !sameAdjust(a, NO_ADJUST));
-  return (
-    <ToolPanel
-      title="Look"
-      right={touched && <HeadButton label="Reset" onPress={() => changeClips(ids, setMedia({ adjust: NO_ADJUST })).catch(fail)} />}>
-      <Chips current={key} onPick={setKey} />
-      <Slide
-        key={key}
-        ids={ids}
-        label={row.label}
-        values={adjusts.map((a) => a[key])}
-        min={row.min}
-        max={100}
-        format={String}
-        change={(v) => (item, project) => setMedia({ adjust: { ...(mediaOf(item.clip)?.adjust ?? NO_ADJUST), [key]: v } })(item, project)}
-      />
-    </ToolPanel>
-  );
-}
+export const SeveralLook = ({ project, items }: Props) => <LookPanels project={project} items={items} />;
 
 export function SeveralBackground({ items }: Props) {
   const lock = useLock();

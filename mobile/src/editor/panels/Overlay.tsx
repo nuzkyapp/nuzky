@@ -1,4 +1,5 @@
 import { ArrowDownToLine, Blend, Crop, LayoutTemplate, Move, ScanFace } from 'lucide-react-native';
+import { useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { isPip, placedIn, rotated, splitsFor } from '../../../../src/lib/splitScreen';
@@ -7,10 +8,11 @@ import { getPersonModel } from '../../models';
 import { useOnline } from '../../settings';
 import { color, font } from '../../theme';
 import type { Clip, Project } from '../../types';
-import { ChipRow, PanelTabs, SliderRow } from '../parts';
+import { PanelTabs, SliderRow } from '../parts';
 import { MAIN_TRACK, select, useLock } from '../state';
 import type { Item, ItemTool } from '../tools';
 import { ToolPanel } from '../ToolPanel';
+import { AnimationTiles } from './AnimationTiles';
 import { CropPanel } from './Crop';
 import { LayoutTile, type Cell } from './LayoutTile';
 import { MyLayouts, SwapButton } from './Layouts';
@@ -77,37 +79,25 @@ function LookPanel({ item }: { project: Project; item: Item }) {
   );
 }
 
-const ANIMATIONS: { kind: AnimationKind | null; label: string }[] = [
-  { kind: null, label: 'None' },
-  { kind: 'fade', label: 'Fade' },
-  { kind: 'zoomIn', label: 'Zoom in' },
-  { kind: 'zoomOut', label: 'Zoom out' },
-  { kind: 'slideUp', label: 'Slide up' },
-  { kind: 'slideDown', label: 'Slide down' },
-  { kind: 'slideLeft', label: 'Slide left' },
-  { kind: 'slideRight', label: 'Slide right' },
-  { kind: 'pop', label: 'Pop' },
-];
-
-function AnimationPanel({ item }: { project: Project; item: Item }) {
-  const lock = useLock();
-  const pick = (slot: 'in' | 'out', kind: AnimationKind | null) => {
-    const current = slot === 'in' ? item.clip.animIn : item.clip.animOut;
-    const durationUs = Math.min(current?.durationUs ?? 500_000, Math.max(100_000, Math.floor(item.clip.durationUs / 2)));
-    edit([{ type: 'setAnimation', clipId: item.clip.id, slot, animation: kind ? { kind, durationUs } : null }]).catch(fail);
-  };
+function AnimationPanel({ project, item }: { project: Project; item: Item }) {
+  const [slot, setSlot] = useState<'in' | 'out'>('in');
+  const { clip } = item;
+  const current = slot === 'in' ? clip.animIn : clip.animOut;
+  const durationUs = Math.min(current?.durationUs ?? 500_000, Math.max(100_000, Math.floor(clip.durationUs / 2)));
+  const pick = (kind: AnimationKind | null) =>
+    edit([{ type: 'setAnimation', clipId: clip.id, slot, animation: kind ? { kind, durationUs } : null }]).catch(fail);
   return (
     <ToolPanel title="Animation">
-      {(['in', 'out'] as const).map((slot) => (
-        <ChipRow
-          key={slot}
-          label={slot === 'in' ? 'In' : 'Out'}
-          items={ANIMATIONS.map((a) => ({ id: a.kind, label: a.label }))}
-          current={(slot === 'in' ? item.clip.animIn?.kind : item.clip.animOut?.kind) ?? null}
-          disabled={!!lock}
-          onPick={(kind) => pick(slot, kind)}
-        />
-      ))}
+      <PanelTabs
+        label="Animation"
+        value={slot}
+        onChange={setSlot}
+        tabs={[
+          { id: 'in', label: 'In' },
+          { id: 'out', label: 'Out' },
+        ]}
+      />
+      <AnimationTiles project={project} clip={clip} slot={slot} durationUs={durationUs} onPick={pick} />
     </ToolPanel>
   );
 }

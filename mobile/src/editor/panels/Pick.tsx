@@ -108,7 +108,7 @@ export function PickToolbar({ project, active }: { project: Project; active: str
     (canSplit(project, items) || framed(project, items).length > 0) && { id: 'pickLayout', label: 'Layout', Icon: LayoutTemplate },
     { id: 'split', label: 'Split', Icon: Scissors, why: outside, run: () => splitClips(ids) },
     facts.transform && { id: 'pickTransform', label: 'Transform', Icon: Move },
-    facts.adjust && { id: 'pickLook', label: 'Look', Icon: SlidersHorizontal },
+    facts.adjust && { id: 'pickLook', label: 'Adjust', Icon: SlidersHorizontal },
     facts.adjust && { id: 'pickBackground', label: 'Cut out', Icon: ScanFace },
     detachable(project, ids).length > 0 && { id: 'detach', label: 'Detach', Icon: Unlink, run: () => detachSounds(ids) },
     ids.some((id) => canRotate(project, id)) && { id: 'rotate', label: 'Rotate', Icon: RotateCwSquare, run: () => rotateClips(ids) },

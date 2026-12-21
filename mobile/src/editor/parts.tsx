@@ -173,11 +173,14 @@ export function SideRow({
   label,
   inset = EDGE,
   fade,
+  onView,
   children,
 }: {
   label?: string;
   inset?: number;
   fade?: boolean;
+  /** Hears which part of the row is on screen, in points from its start. */
+  onView?: (from: number, to: number) => void;
   children: (reveal: (e: LayoutChangeEvent) => void) => ReactNode;
 }) {
   const scroll = useRef<ComponentRef<typeof ScrollView>>(null);
@@ -197,8 +200,14 @@ export function SideRow({
       ref={scroll}
       horizontal
       showsHorizontalScrollIndicator={false}
+      scrollEventThrottle={100}
+      onScroll={
+        onView &&
+        (({ nativeEvent: { contentOffset, layoutMeasurement } }) => onView(contentOffset.x, contentOffset.x + layoutMeasurement.width))
+      }
       onLayout={(e) => {
         seen.current.width = e.nativeEvent.layout.width;
+        onView?.(0, seen.current.width);
         show();
       }}
       style={label ? { flex: 1, marginRight: -inset } : { flexGrow: 0, marginHorizontal: -inset }}

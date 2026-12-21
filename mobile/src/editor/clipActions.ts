@@ -147,10 +147,17 @@ function editsOf(ids: string[], change: Change): EditCmd[] {
   return itemsOf(project, ids).flatMap((item) => change(item, project) ?? []);
 }
 
-/** Changes the clips `ids` as one undo step, each from what the project has for it now. */
-export async function changeClips(ids: string[], change: Change, key?: string) {
-  const cmds = editsOf(ids, change);
-  if (cmds.length > 0) await edit(cmds, key);
+let turn: Promise<void> = Promise.resolve();
+
+/** Changes the clips `ids` as one undo step, each from what the project has for it now. Changes wait for one another, so
+ * a quick second one starts from what the first left. */
+export function changeClips(ids: string[], change: Change, key?: string): Promise<void> {
+  const run = async () => {
+    const cmds = editsOf(ids, change);
+    if (cmds.length > 0) await edit(cmds, key);
+  };
+  turn = turn.then(run, run);
+  return turn;
 }
 
 /** Shows the change in the preview while a control still moves. */
