@@ -68,10 +68,14 @@ pub fn preview(source: Source, cache: PathBuf) -> Result<Value> {
         };
         let (project, duration_us) = nuzky_core::sounds::preview_project(&path, &cache, cancel)?;
         let duration_us = duration_us.max(1);
-        let out =
-            AudioOut::start(Arc::new(Mutex::new(Arc::new(project))), 0, 1.0, cache, Arc::new(AtomicBool::new(false)));
+        let project = Arc::new(Mutex::new(Arc::new(project)));
+        let play = |at| AudioOut::start(project.clone(), at, 1.0, cache.clone(), Arc::new(AtomicBool::new(false)));
+        let mut out = play(0);
         while !cancel.load(Ordering::Relaxed) && out.now_us() < duration_us + 150_000 {
             report((out.now_us() as f32 / duration_us as f32).min(1.0), "Playing");
+            if out.lost() {
+                out = play(out.now_us());
+            }
             std::thread::sleep(Duration::from_millis(50));
         }
         Ok(Value::Null)
