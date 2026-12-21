@@ -5,7 +5,8 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Image, PixelRatio, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { call, loadProjects, message, openProject, useEngine } from '../../src/engine';
+import { StopWork, WorkLine, useWorking } from '../../src/components/WorkLine';
+import { call, loadProjects, message, openProject, sameProject, useEngine } from '../../src/engine';
 import { Glass } from '../../src/Glass';
 import { useSettings } from '../../src/settings';
 import type { Project, ProjectSummary } from '../../src/types';
@@ -127,7 +128,10 @@ export default function Home() {
   const window = useWindowDimensions();
   const projects = useEngine((s) => s.projects) as HomeProject[] | null;
   const setUp = useSettings((s) => s.setUp);
-  const [last, ...others] = projects ?? [];
+  const working = useWorking();
+  const openPath = useEngine((s) => s.snapshot?.path);
+  const last = (working && projects?.find((p) => sameProject(p.path, openPath))) || projects?.[0];
+  const others = (projects ?? []).filter((p) => p !== last);
   const resumeBox = useMemo(() => ({ width: window.width - 2 * EDGE, height: RESUME_HEIGHT }), [window.width]);
   const resume = usePicture(last, resumeBox);
   const tile = (window.width - 2 * EDGE - (COLUMNS - 1) * GAP) / COLUMNS;
@@ -162,35 +166,42 @@ export default function Home() {
           <ScreenTitle large>Projects</ScreenTitle>
         </View>
         {last && (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={`Continue ${last.name}`}
-            onPress={() => open(last.path)}
-            style={styles.resume}>
-            {resume && <Image source={{ uri: resume.uri }} style={[styles.picture, resume.style]} />}
-            {last.missing && <Missing />}
-            <View pointerEvents="none" style={styles.scrim} />
-            <View style={styles.resumeInfo}>
-              <View style={styles.resumeText}>
-                <Text numberOfLines={1} style={styles.resumeTitle}>
-                  {last.name}
-                </Text>
-                <Text numberOfLines={1} style={styles.resumeMeta}>
-                  {time(last.durationUs)}
-                  {'  ·  '}
-                  {aspect(last)}
-                  {'  ·  '}
-                  {when(last.modifiedMs)}
-                </Text>
+          <View>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`Continue ${last.name}`}
+              onPress={() => open(last.path)}
+              style={styles.resume}>
+              {resume && <Image source={{ uri: resume.uri }} style={[styles.picture, resume.style]} />}
+              {last.missing && <Missing />}
+              <View pointerEvents="none" style={styles.scrim} />
+              <View style={styles.resumeInfo}>
+                <View style={styles.resumeText}>
+                  <Text numberOfLines={1} style={styles.resumeTitle}>
+                    {last.name}
+                  </Text>
+                  {working ? (
+                    <WorkLine />
+                  ) : (
+                    <Text numberOfLines={1} style={styles.resumeMeta}>
+                      {time(last.durationUs)}
+                      {'  ·  '}
+                      {aspect(last)}
+                      {'  ·  '}
+                      {when(last.modifiedMs)}
+                    </Text>
+                  )}
+                </View>
+                <Glass radius={20} tint="#26262a80" shadow={false}>
+                  <Pressable accessible={false} onPress={() => open(last.path)} style={styles.continue}>
+                    <Play size={15} color="#fff" />
+                    <Text style={styles.continueLabel}>Continue</Text>
+                  </Pressable>
+                </Glass>
               </View>
-              <Glass radius={20} tint="#26262a80" shadow={false}>
-                <Pressable accessible={false} onPress={() => open(last.path)} style={styles.continue}>
-                  <Play size={15} color="#fff" />
-                  <Text style={styles.continueLabel}>Continue</Text>
-                </Pressable>
-              </Glass>
-            </View>
-          </Pressable>
+            </Pressable>
+            {working && <StopWork />}
+          </View>
         )}
         <Pressable accessibilityRole="button" onPress={() => router.push('/reels-from-video')} style={styles.reels}>
           <View style={styles.reelsIcon}>

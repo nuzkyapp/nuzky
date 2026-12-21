@@ -23,6 +23,7 @@ import { Notice } from '../src/components/Notice';
 import { createProject, localPath, message, useEngine } from '../src/engine';
 import { color, font, gallery, time } from '../src/theme';
 import { Button, GlassButton, NavBar, Segmented } from '../src/ui';
+import { leaveWork } from '../src/work';
 
 const FILTERS = ['All', 'Videos', 'Photos', 'Favorites'] as const;
 const FORMATS = [
@@ -103,6 +104,7 @@ export default function NewProject() {
   const create = async () => {
     setCreating(true);
     try {
+      await leaveWork();
       const paths = [];
       for (const item of chosen) paths.push(await copyIn(item.id));
       await createProject(paths, format);

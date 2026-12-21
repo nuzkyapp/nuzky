@@ -49,6 +49,11 @@ object Engine {
 
   fun call(method: String, args: String) = String(call(method.toByteArray(), args.toByteArray()))
 
+  /** Calls the engine for the phone itself; only JavaScript reads answers. */
+  fun tell(method: String, args: JSONObject = JSONObject()) {
+    call(method, args.toString())
+  }
+
   @JvmStatic
   fun event(kind: String, json: ByteArray, pixels: ByteBuffer?) {
     val text = String(json)
@@ -57,8 +62,13 @@ object Engine {
       return
     }
     if (kind == "frame" && pixels != null) PreviewView.show(text, pixels)
-    if (kind == "job") WorkService.report(context, text)
-    NuzkyEngineModule.current?.get()?.sendEvent("onEngine", mapOf("kind" to kind, "json" to text))
+    if (kind == "sound") {
+      Sound.heard(context, text)
+      NuzkyEngineModule.sounding = JSONObject(text).optBoolean("on")
+      NuzkyEngineModule.keepAwake()
+    }
+    if (kind == "job") WorkService.report(context, text, NuzkyEngineModule::keepAwake)
+    NuzkyEngineModule.send(kind, text)
   }
 }
 
@@ -72,31 +82,23 @@ class NuzkyEngineModule : Module() {
       val context = requireNotNull(appContext.reactContext).applicationContext
       Engine.context = context
       Engine.start(context)
+      if (!watched) Health.watch(context)
+      watched = true
     }
 
     OnActivityEntersForeground {
-      Engine.call("background", "{\"on\":false}")
-      appContext.currentActivity?.let { activity ->
-        activity.runOnUiThread { activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
-      }
+      Engine.tell("background", JSONObject().put("on", false))
+      keepAwake()
       SignIn.returned()
     }
 
     OnActivityEntersBackground {
-      Engine.call("background", "{\"on\":true}")
+      Engine.tell("background", JSONObject().put("on", true).put("gpu", true))
     }
 
-    AsyncFunction("call") { method: String, args: String -> Engine.call(method, args) }
-
-    Function("continueInBackground") { job: String, title: String ->
-      val activity = appContext.currentActivity
-      if (Build.VERSION.SDK_INT >= 33 && activity != null &&
-        activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-      ) {
-        activity.runOnUiThread { activity.requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 0) }
-      }
-      WorkService.export(Engine.context, job, title)
-      "service"
+    AsyncFunction("call") { method: String, args: String ->
+      if (method == "setup") Secrets.unlock(Engine.context)
+      Engine.call(method, args)
     }
 
     AsyncFunction("share") { uri: String, type: String, apps: List<String>, promise: Promise ->
@@ -130,8 +132,31 @@ class NuzkyEngineModule : Module() {
 
   companion object {
     var current: WeakReference<NuzkyEngineModule>? = null
+    @Volatile var sounding = false
     private const val SHARE = 0x4e53
     private var share: Promise? = null
+    private var watched = false
+    private var asked = false
+
+    fun send(kind: String, json: String) {
+      current?.get()?.sendEvent("onEngine", mapOf("kind" to kind, "json" to json))
+    }
+
+    /** The screen stays on while Nuzky shows and something plays or works. The first work also asks whether Android may
+     * show it in a notification. */
+    fun keepAwake() {
+      val activity = current?.get()?.appContext?.currentActivity ?: return
+      activity.runOnUiThread {
+        val on = sounding || WorkService.working
+        if (on) activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        else activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        if (!WorkService.working || asked || Build.VERSION.SDK_INT < 33) return@runOnUiThread
+        asked = true
+        if (activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+          activity.requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 0)
+        }
+      }
+    }
   }
 }
 
@@ -151,7 +176,7 @@ object SignIn {
       opener = null
       pending = false
       shown?.finishActivity(REQUEST)
-      WorkService.stop("signIn")
+      WorkService.signIn(Engine.context, false)
       if (kind != "signIn") return@post
       val url = runCatching { JSONObject(json).getString("url") }.getOrNull() ?: return@post
       val activity = NuzkyEngineModule.current?.get()?.appContext?.currentActivity ?: return@post closed()
@@ -161,7 +186,7 @@ object SignIn {
         activity.startActivityForResult(tab, REQUEST)
         opener = WeakReference(activity)
         pending = true
-        WorkService.signIn(Engine.context)
+        WorkService.signIn(Engine.context, true)
       } catch (_: ActivityNotFoundException) {
         closed()
       }
@@ -176,8 +201,8 @@ object SignIn {
   private fun closed() {
     opener = null
     pending = false
-    WorkService.stop("signIn")
-    NuzkyEngineModule.current?.get()?.sendEvent("onEngine", mapOf("kind" to "signInClosed", "json" to "null"))
+    WorkService.signIn(Engine.context, false)
+    NuzkyEngineModule.send("signInClosed", "null")
   }
 }
 

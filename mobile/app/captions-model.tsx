@@ -5,6 +5,7 @@ import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { DownloadProgress, DownloadStopped, useSpeechDownload } from '../src/components/SpeechDownload';
+import { useEngine } from '../src/engine';
 import { SPEECH_CHOICES, choiceBytes, chooseSpeech, downloadSpeech, missingBytes, refreshModels, useModels } from '../src/models';
 import { useOnline, useSettings } from '../src/settings';
 import { color, font } from '../src/theme';
@@ -35,19 +36,21 @@ export default function CaptionsModel() {
           {SPEECH_CHOICES.map((choice) => {
             const model = speech?.models.find((m) => m.id === choice.id);
             const on = choice.id === speechModel;
+            const lacks = model?.needsGb && !model.installed ? `Needs a phone with ${model.needsGb} GB of memory` : null;
+            const detail = lacks ?? (model?.installed ? `${choice.detail} · On this phone` : choice.detail);
             return (
               <Pressable
                 key={choice.id}
                 accessibilityRole="radio"
-                accessibilityState={{ selected: on, disabled: running }}
-                accessibilityLabel={`${choice.label}, ${choice.detail}`}
+                accessibilityState={{ selected: on, disabled: running || !!lacks }}
+                accessibilityLabel={`${choice.label}, ${detail}`}
                 disabled={running}
-                onPress={() => chooseSpeech({ speechModel: choice.id })}>
-                <View style={styles.choice}>
+                onPress={() => (lacks ? useEngine.setState({ error: `${lacks}.` }) : chooseSpeech({ speechModel: choice.id }))}>
+                <View style={[styles.choice, !!lacks && styles.off]}>
                   <View style={[styles.radio, on && styles.radioOn]}>{on && <Check size={12} color={color.accent} strokeWidth={3} />}</View>
                   <View style={styles.choiceText}>
                     <Text style={styles.choiceLabel}>{choice.label}</Text>
-                    <Text style={styles.choiceDetail}>{model?.installed ? `${choice.detail} · On this phone` : choice.detail}</Text>
+                    <Text style={styles.choiceDetail}>{detail}</Text>
                   </View>
                   {model && <Text style={styles.size}>{megabytes(model.bytes)}</Text>}
                 </View>
@@ -89,6 +92,7 @@ const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: color.bg },
   content: { paddingTop: 8, paddingHorizontal: 20, gap: 20 },
   choice: { minHeight: 60, flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 16, paddingVertical: 8 },
+  off: { opacity: 0.4 },
   radio: {
     width: 22,
     height: 22,
