@@ -64,6 +64,7 @@ export function CropPanel({ item }: { project: Project; item: Item }) {
               label={`Crop ${label.toLowerCase()}`}
               knob={22}
               value={crop[key] / MAX}
+              text={`${Math.round(crop[key] * 100)} %`}
               disabled={!!lock}
               onChange={(v) => setCrop(withEdge(key, opposite, v))}
               onDone={(v) => {

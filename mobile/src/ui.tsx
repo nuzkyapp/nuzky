@@ -4,7 +4,7 @@ import { Pressable, StyleSheet, Text, View, type StyleProp, type TextStyle, type
 
 import { useEngine } from './engine';
 import { Glass } from './Glass';
-import { color, font } from './theme';
+import { FIXED_TEXT, color, font } from './theme';
 
 const tellWhy = (reason: string) => useEngine.setState({ error: reason });
 
@@ -39,12 +39,12 @@ export function NavBar({
       <View style={styles.navSide}>{left}</View>
       <View style={styles.navTitles}>
         {title && (
-          <Text numberOfLines={1} accessibilityRole="header" style={styles.navTitle}>
+          <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} accessibilityRole="header" style={styles.navTitle}>
             {title}
           </Text>
         )}
         {subtitle && (
-          <Text numberOfLines={1} style={styles.navSubtitle}>
+          <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={styles.navSubtitle}>
             {subtitle}
           </Text>
         )}
@@ -161,8 +161,9 @@ type RowProps = {
 };
 
 export function Row({ Icon, label, detail, value, onPress, disabled, toggle, right, style }: RowProps) {
+  const plain = !onPress && !toggle && !right;
   const body = (
-    <View style={[styles.row, detail ? styles.rowTall : null, disabled && styles.dimmed, style]}>
+    <View accessible={plain} style={[styles.row, detail ? styles.rowTall : null, disabled && styles.dimmed, style]}>
       {Icon && <Icon size={18} color={color.muted} />}
       <View style={styles.rowText}>
         <Text style={styles.rowLabel}>{label}</Text>
@@ -176,7 +177,14 @@ export function Row({ Icon, label, detail, value, onPress, disabled, toggle, rig
   );
   if (!onPress || toggle) return body;
   return (
-    <Pressable accessibilityRole="button" accessibilityLabel={label} disabled={disabled} onPress={onPress}>
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      accessibilityValue={value ? { text: value } : undefined}
+      accessibilityHint={detail}
+      accessibilityState={{ disabled }}
+      disabled={disabled}
+      onPress={onPress}>
       {body}
     </Pressable>
   );
@@ -246,7 +254,10 @@ export function Segmented<T extends string | number>({
             onPress={() => onChange(option.value)}
             style={[styles.segment, fill && styles.segmentFill, segmentStyle, on && [styles.segmentOn, onStyle]]}>
             {option.icon?.(on)}
-            <Text numberOfLines={1} style={[styles.segmentLabel, labelStyle, on && styles.segmentLabelOn]}>
+            <Text
+              numberOfLines={1}
+              maxFontSizeMultiplier={FIXED_TEXT}
+              style={[styles.segmentLabel, labelStyle, on && styles.segmentLabelOn]}>
               {option.label}
             </Text>
           </Pressable>
@@ -288,7 +299,7 @@ export function Button({
       onPress={() => (reason ? tellWhy(reason) : onPress())}
       style={({ pressed }) => [
         styles.button,
-        { height, borderRadius: height / 2 },
+        { minHeight: height, borderRadius: height / 2 },
         styles[kind],
         kind === 'prominent' && !quiet && styles.glow,
         quiet && styles.quiet,
@@ -321,7 +332,7 @@ const styles = StyleSheet.create({
   screenTitleLarge: { fontSize: 34, letterSpacing: -0.8 },
   back: { flexDirection: 'row', alignItems: 'center', gap: 2, alignSelf: 'flex-start', marginLeft: -6 },
   backLabel: { color: color.accent, fontFamily: font.regular, fontSize: 17 },
-  navBar: { height: 52, paddingHorizontal: 16, flexDirection: 'row', alignItems: 'center', gap: 8 },
+  navBar: { minHeight: 52, paddingHorizontal: 16, flexDirection: 'row', alignItems: 'center', gap: 8 },
   navSide: { minWidth: 44, flexDirection: 'row', alignItems: 'center' },
   navRight: { justifyContent: 'flex-end' },
   navTitles: { flex: 1, alignItems: 'center', gap: 1 },
@@ -353,7 +364,7 @@ const styles = StyleSheet.create({
   knobOn: { alignSelf: 'flex-end' },
   segmented: { flexDirection: 'row', backgroundColor: color.well, borderRadius: 12, padding: 3, gap: 2 },
   segment: {
-    height: 30,
+    minHeight: 30,
     paddingHorizontal: 12,
     borderRadius: 9,
     borderWidth: 1,

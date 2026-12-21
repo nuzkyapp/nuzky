@@ -32,8 +32,8 @@ export function FadePanel({ item }: { project: Project; item: Item }) {
       max={Math.max(1, steps)}
       disabled={!!lock || steps === 0}
       format={(v) => `${(v / 10).toFixed(1)} s`}
-      onDone={(v) =>
-        edit([{ type: 'updateClip', clipId: item.clip.id, [field]: v * FADE_STEP_US }]).catch((e) =>
+      onDone={(v, key) =>
+        edit([{ type: 'updateClip', clipId: item.clip.id, [field]: v * FADE_STEP_US }], key).catch((e) =>
           useEngine.setState({ error: message(e) }),
         )
       }

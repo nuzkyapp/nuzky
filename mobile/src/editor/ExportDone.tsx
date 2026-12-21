@@ -95,7 +95,10 @@ async function saveToFiles(made: Made): Promise<boolean> {
     if (/cancel/i.test(message(e))) return false;
     throw e;
   }
-  const file = made.path.split('/').pop()!.replace(/ \d{13}(?=( cover| recap)?\.\w+$)/, '');
+  const file = made.path
+    .split('/')
+    .pop()!
+    .replace(/ \d{13}(?=( cover| recap)?\.\w+$)/, '');
   const dot = file.lastIndexOf('.');
   const taken = new Set(folder.list().map((f) => f.name));
   let name = file;
@@ -206,9 +209,7 @@ export function ExportDone({ result, title, cover, recap, onBack, onKeepEditing 
           <View pointerEvents="none" style={styles.cardRim} />
         </View>
       )}
-      {card && done && tab !== 'cover' && (
-        <Player key={done.path} path={done.path} durationUs={done.durationUs} size={card} />
-      )}
+      {card && done && tab !== 'cover' && <Player key={done.path} path={done.path} durationUs={done.durationUs} size={card} />}
       {current?.state === 'making' && <ActivityIndicator color={color.fg} />}
       {current?.state === 'failed' && <Text style={styles.failed}>{current.error}</Text>}
     </View>
@@ -257,7 +258,9 @@ export function ExportDone({ result, title, cover, recap, onBack, onKeepEditing 
   );
 
   return (
-    <View style={[StyleSheet.absoluteFill, styles.screen, { paddingTop: insets.top, paddingLeft: insets.left, paddingRight: insets.right }]}>
+    <View
+      accessibilityViewIsModal
+      style={[StyleSheet.absoluteFill, styles.screen, { paddingTop: insets.top, paddingLeft: insets.left, paddingRight: insets.right }]}>
       <NavBar
         left={<GlassButton Icon={ChevronLeft} label="Back to export settings" onPress={() => onBack(files.current)} />}
         title={title}

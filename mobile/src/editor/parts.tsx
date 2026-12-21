@@ -1,7 +1,6 @@
 import { Check } from 'lucide-react-native';
 import { useEffect, useRef, useState, type ComponentRef, type ReactNode } from 'react';
 import {
-  Keyboard,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -17,7 +16,8 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { prompt } from '../ActionSheet';
 import { pickColor } from '../ColorPicker';
 import { Glass } from '../Glass';
-import { color, font, liquidGlass } from '../theme';
+import { useKeyboardHeight } from '../phone';
+import { FIXED_TEXT, color, font, liquidGlass } from '../theme';
 import { Slider } from './panels/Slider';
 import { coverBottom, openPanel, useEditorWidth } from './state';
 
@@ -73,7 +73,9 @@ export function PanelHead({
 }) {
   return (
     <View style={styles.head}>
-      <Text style={styles.title}>{title}</Text>
+      <Text maxFontSizeMultiplier={FIXED_TEXT} accessibilityRole="header" style={styles.title}>
+        {title}
+      </Text>
       <Text numberOfLines={1} style={[styles.detail, mono && styles.detailMono, !done && !right && styles.detailEnd]}>
         {detail}
       </Text>
@@ -118,7 +120,9 @@ export function PanelTabs<T extends string>({
             hitSlop={{ top: 4, bottom: 4 }}
             onPress={() => onChange(tab.id)}
             style={[styles.tab, on && styles.tabOn]}>
-            <Text style={[styles.tabLabel, on && styles.tabLabelOn]}>{tab.label}</Text>
+            <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={[styles.tabLabel, on && styles.tabLabelOn]}>
+              {tab.label}
+            </Text>
           </Pressable>
         );
       })}
@@ -151,7 +155,7 @@ export function Chip({
       onPress={onPress}
       onLayout={onLayout}
       style={[styles.chip, on && styles.chipOn, disabled && styles.off, style]}>
-      <Text numberOfLines={1} style={[styles.chipLabel, on && styles.chipLabelOn]}>
+      <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={[styles.chipLabel, on && styles.chipLabelOn]}>
         {label}
       </Text>
     </Pressable>
@@ -222,7 +226,9 @@ export function SideRow({
   if (!label) return row;
   return (
     <View style={styles.sideRow}>
-      <Text style={styles.sideLabel}>{label}</Text>
+      <Text numberOfLines={2} maxFontSizeMultiplier={FIXED_TEXT} style={styles.sideLabel}>
+        {label}
+      </Text>
       {row}
     </View>
   );
@@ -266,6 +272,8 @@ export function LockNote({ reason }: { reason: string | null }) {
 }
 
 let drags = 0;
+/** How soon after one swipe of a screen reader the next one still belongs to the same edit. */
+const STEPS_MS = 4000;
 
 /**
  * A labelled slider that shows each value as it moves (`onMove`) and keeps the last one when let go (`onDone`), with
@@ -294,6 +302,7 @@ export function SliderRow({
 }) {
   const [drag, setDrag] = useState<number | null>(null);
   const key = useRef('');
+  const steps = useRef({ key: '', at: 0 });
   const shown = drag ?? value;
   const near = (v: number) => Number((Math.round(Math.min(max, Math.max(min, v)) / step) * step).toFixed(6));
   const at = (share: number) => near(min + share * (max - min));
@@ -315,7 +324,9 @@ export function SliderRow({
     );
   return (
     <View style={[styles.sliderRow, disabled && styles.off]}>
-      <Text style={styles.sliderLabel}>{label}</Text>
+      <Text numberOfLines={2} maxFontSizeMultiplier={FIXED_TEXT} style={styles.sliderLabel}>
+        {label}
+      </Text>
       <View style={styles.slider}>
         <Slider
           label={label}
@@ -333,6 +344,12 @@ export function SliderRow({
             setDrag(null);
             onDone(at(share), key.current);
           }}
+          onStep={(share) => {
+            const { key, at: last } = steps.current;
+            const now = Date.now();
+            steps.current = { key: now - last < STEPS_MS ? key : `slider:${label}:${++drags}`, at: now };
+            onDone(at(share), steps.current.key);
+          }}
         />
       </View>
       <Pressable
@@ -342,7 +359,9 @@ export function SliderRow({
         disabled={disabled}
         hitSlop={10}
         onPress={type}>
-        <Text style={styles.sliderValue}>{format(shown)}</Text>
+        <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={styles.sliderValue}>
+          {format(shown)}
+        </Text>
       </Pressable>
     </View>
   );
@@ -413,23 +432,14 @@ export function ColorRow({
  */
 export function KeyboardRoom() {
   const { height } = useWindowDimensions();
+  const keyboard = useKeyboardHeight();
   const ref = useRef<ComponentRef<typeof View>>(null);
-  const below = useRef(0);
-  const [room, setRoom] = useState(0);
+  const [below, setBelow] = useState<number | null>(null);
   useEffect(() => {
-    const show = Keyboard.addListener('keyboardWillShow', (e) => {
-      ref.current?.measureInWindow((_x, y) => {
-        below.current = room === 0 ? height - y : below.current;
-        setRoom(Math.max(0, e.endCoordinates.height - below.current));
-      });
-    });
-    const hide = Keyboard.addListener('keyboardWillHide', () => setRoom(0));
-    return () => {
-      show.remove();
-      hide.remove();
-    };
-  }, [height, room]);
-  return <View ref={ref} style={{ height: room }} />;
+    if (keyboard === 0) setBelow(null);
+    else ref.current?.measureInWindow((_x, y) => setBelow((was) => was ?? height - y));
+  }, [keyboard, height]);
+  return <View ref={ref} style={{ height: below === null ? 0 : Math.max(0, keyboard - below) }} />;
 }
 
 const EDGE = 16;
@@ -453,12 +463,12 @@ const styles = StyleSheet.create({
   detailMono: { fontFamily: font.mono },
   detailEnd: { textAlign: 'right' },
   check: { width: 30, height: 30, borderRadius: 15, backgroundColor: '#ffffff', alignItems: 'center', justifyContent: 'center' },
-  tabs: { height: 32, flexDirection: 'row', backgroundColor: '#ffffff0d', borderRadius: 9, padding: 2, gap: 2 },
+  tabs: { minHeight: 32, flexDirection: 'row', backgroundColor: '#ffffff0d', borderRadius: 9, padding: 2, gap: 2 },
   tab: { flex: 1, borderRadius: 7, borderTopWidth: 1, borderColor: 'transparent', alignItems: 'center', justifyContent: 'center' },
   tabOn: { backgroundColor: '#ffffff26', borderColor: '#ffffff1a' },
   tabLabel: { color: color.muted, fontFamily: font.medium, fontSize: 13 },
   tabLabelOn: { color: color.fg, fontFamily: font.semibold },
-  chip: { height: 36, paddingHorizontal: 14, borderRadius: 18, backgroundColor: color.raised, justifyContent: 'center' },
+  chip: { minHeight: 36, paddingHorizontal: 14, borderRadius: 18, backgroundColor: color.raised, justifyContent: 'center' },
   chipOn: { backgroundColor: '#2997ff26' },
   chipLabel: { color: color.fg, fontFamily: font.medium, fontSize: 12 },
   chipLabelOn: { color: color.accent },
@@ -474,7 +484,7 @@ const styles = StyleSheet.create({
   colorFill: { width: 26, height: 26, borderRadius: 13, borderWidth: 1, borderColor: color.rim },
   colorFillOn: { width: 20, height: 20, borderRadius: 10, borderWidth: 0 },
   colorAny: { backgroundImage: 'conic-gradient(#ff453a, #ffd60a, #30d158, #64d2ff, #0a84ff, #bf5af2, #ff453a)' },
-  sliderRow: { flexDirection: 'row', alignItems: 'center', gap: 12, height: 28, paddingLeft: 2 },
+  sliderRow: { flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 28, paddingLeft: 2 },
   sliderLabel: { width: LABEL, color: color.fg, fontFamily: font.regular, fontSize: 14 },
   slider: { flex: 1 },
   sliderValue: { width: 40, textAlign: 'right', color: color.muted, fontFamily: font.regular, fontSize: 12, fontVariant: ['tabular-nums'] },

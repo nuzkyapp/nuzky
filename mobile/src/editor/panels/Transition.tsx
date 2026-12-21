@@ -125,6 +125,7 @@ export function TransitionTool({ project }: { project: Project }) {
             label="Duration"
             knob={22}
             value={span > 0 ? (durationUs - MIN_US) / span : 1}
+            text={`${(durationUs / 1e6).toFixed(1)} s`}
             disabled={!!lock || span <= 0}
             onChange={(v) => setDurationUs(roundUs(MIN_US + v * span))}
             onDone={(v) => {

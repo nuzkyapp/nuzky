@@ -192,12 +192,15 @@ export function ExportSheet(p: Props) {
           onPress={p.onExport}
         />
       )}
+      {running && !p.saving && p.job?.staysOpen && <Text style={styles.stay}>Keep Nuzky open until the export finishes.</Text>}
       {p.job?.error && !p.job.cancelled && <Text style={styles.error}>{p.job.error}</Text>}
     </View>
   );
 
   return (
-    <View style={[StyleSheet.absoluteFill, styles.screen, { paddingTop: insets.top, paddingLeft: insets.left, paddingRight: insets.right }]}>
+    <View
+      accessibilityViewIsModal
+      style={[StyleSheet.absoluteFill, styles.screen, { paddingTop: insets.top, paddingLeft: insets.left, paddingRight: insets.right }]}>
       <NavBar left={back} title="Export" style={styles.nav} />
       {sideways ? (
         <View style={styles.sideways}>
@@ -273,6 +276,7 @@ const styles = StyleSheet.create({
   progressLabel: { flexShrink: 1, color: '#fff', fontFamily: font.semibold, fontSize: 16, fontVariant: ['tabular-nums'] },
   cancel: { height: 52, borderRadius: 26, paddingHorizontal: 20, backgroundColor: color.raised, justifyContent: 'center' },
   cancelLabel: { color: color.fg, fontFamily: font.semibold, fontSize: 16 },
+  stay: { color: color.muted, fontFamily: font.regular, fontSize: 13, textAlign: 'center' },
   error: { color: color.danger, fontFamily: font.regular, fontSize: 13, textAlign: 'center' },
   sideways: { flex: 1, flexDirection: 'row' },
   side: { width: 390, flexGrow: 0 },
