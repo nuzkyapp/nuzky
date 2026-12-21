@@ -12,11 +12,13 @@ type Props = {
   text: string;
   action: string;
   onAction: () => void;
+  /** A second thing to do, such as reporting what failed. */
+  more?: { label: string; onPress: () => void };
   onClose?: () => void;
 };
 
 /** The short error overlay at the bottom of a screen: what happened and the one thing to do next. */
-export function Notice({ Icon, title, text, action, onAction, onClose }: Props) {
+export function Notice({ Icon, title, text, action, onAction, more, onClose }: Props) {
   const insets = useSafeAreaInsets();
   return (
     <>
@@ -33,6 +35,7 @@ export function Notice({ Icon, title, text, action, onAction, onClose }: Props) 
             <Text style={styles.text}>{text}</Text>
             <View style={styles.buttons}>
               <Button label={action} onPress={onAction} />
+              {more && <Button label={more.label} kind="raised" onPress={more.onPress} />}
               {onClose && <Button label="Not now" kind="raised" onPress={onClose} />}
             </View>
           </View>

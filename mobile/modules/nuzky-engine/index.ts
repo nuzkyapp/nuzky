@@ -9,6 +9,7 @@ const native = requireNativeModule<{
   continueInBackground(job: string, title: string): string;
   share(uri: string, type: string, apps: string[]): Promise<void>;
   importMedia(id: string, folder: string, token: string): Promise<string>;
+  pickMedia(media: string, folder: string, token: string): Promise<string[]>;
   stopImport(token: string): void;
   addListener(name: 'onEngine', listener: (event: EngineEvent) => void): EventSubscription;
 }>('NuzkyEngine');
@@ -29,6 +30,9 @@ export const share = (uri: string, type: string, apps: string[] = []) => native.
 /** Copies a video or photo of the library, or on Android any content URI, into `folder` and answers its path; `import`
  * events carry `token` and how far it is. */
 export const importMedia = (id: string, folder: string, token: string) => native.importMedia(id, folder, token);
+/** iOS: opens the system's picker and copies each picked file into a folder of its own in `media`, named `folder` and its
+ * number; answers their paths. `import` events also say which of how many files it is. */
+export const pickMedia = (media: string, folder: string, token: string) => native.pickMedia(media, folder, token);
 export const stopImport = (token: string) => native.stopImport(token);
 
 export function listen(handler: (kind: string, value: any) => void): EventSubscription {

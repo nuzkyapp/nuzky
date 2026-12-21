@@ -51,6 +51,7 @@ import {
 } from '../src/engine';
 import { Glass } from '../src/Glass';
 import { keep } from '../src/importMedia';
+import { renameOpen } from '../src/library';
 import { refreshModels } from '../src/models';
 import { useSettings } from '../src/settings';
 import { color, font, gallery, liquidGlass, time, timecode, type } from '../src/theme';
@@ -308,6 +309,13 @@ export default function Editor() {
   const metaText = `${time(durationUs)} · ${format(project)}`;
   const saveState = saveFailed ? 'Not saved' : saved ? 'Saved' : 'Saving…';
   const meta = `${metaText} · ${saveState}`;
+  const renaming = {
+    accessibilityRole: 'button' as const,
+    accessibilityLabel: `${project.name}, ${lock ? 'AI is editing' : meta}`,
+    accessibilityHint: lock ?? 'Renames the project',
+    accessibilityState: { disabled: !!lock },
+    onPress: () => (lock ? useEngine.setState({ error: lock }) : renameOpen(project.name)),
+  };
   const metaRow = lock ? (
     <View style={styles.meta} accessible accessibilityLabel="AI is editing">
       <View style={styles.liveDot} />
@@ -483,12 +491,12 @@ export default function Editor() {
               <AiPanel
                 header={
                   <View style={styles.aiHeader}>
-                    <View style={styles.aiTitleGroup}>
-                      <Text numberOfLines={1} style={styles.aiTitle}>
+                    <Pressable {...renaming} style={styles.aiTitleGroup}>
+                      <Text numberOfLines={1} style={[styles.aiTitle, lock && styles.dimmed]}>
                         {project.name}
                       </Text>
                       {metaRow}
-                    </View>
+                    </Pressable>
                     {exportButton}
                   </View>
                 }
@@ -518,12 +526,12 @@ export default function Editor() {
               <View style={{ height: insets.top }} />
               <View style={styles.topBar}>
                 {back}
-                <View style={styles.titleGroup}>
-                  <Text numberOfLines={1} style={styles.projectTitle}>
+                <Pressable {...renaming} style={styles.titleGroup}>
+                  <Text numberOfLines={1} style={[styles.projectTitle, lock && styles.dimmed]}>
                     {project.name}
                   </Text>
                   {metaRow}
-                </View>
+                </Pressable>
                 {exportButton}
               </View>
               <View
@@ -640,6 +648,7 @@ export default function Editor() {
           }
           action="Try again"
           onAction={() => startExport()}
+          more={{ label: 'Report the problem', onPress: () => router.push('/report') }}
         />
       )}
       {stopped === 'space' && (
@@ -828,7 +837,7 @@ const styles = StyleSheet.create({
   sideExport: { height: 32, borderRadius: 16, paddingHorizontal: 12, gap: 5 },
   sideExportEdge: { borderRadius: 16 },
   sideExportLabel: { fontSize: 13 },
-  titleGroup: { flex: 1, alignItems: 'center', gap: 1 },
+  titleGroup: { flex: 1, height: 44, alignItems: 'center', justifyContent: 'center', gap: 1 },
   projectTitle: { color: color.fg, fontFamily: font.semibold, fontSize: 15 },
   meta: { flexDirection: 'row', alignItems: 'center', gap: 5 },
   metaText: { flexShrink: 1, color: color.muted, fontFamily: font.medium, fontSize: 12 },

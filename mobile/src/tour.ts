@@ -182,15 +182,18 @@ export async function sendRequest() {
   );
   follow();
   if (!live()) return;
-  const stopped = !!ended.why?.startsWith('CANCELLED');
+  if (ended.why && !ended.why.startsWith('CANCELLED')) {
+    // The card asks again, with the request ready to send.
+    useEngine.setState({ error: `The sample edit didn't run. ${message(ended.why)}` });
+    useAi.setState({ items: [], turn: null });
+    return useTour.getState().step === 'watch' ? show('ask') : endDemo();
+  }
+  const status = ended.done ? 'done' : 'stopped';
   const items = useAi.getState().items.map((item): ChatItem => {
     if (item.kind !== 'steps') return item;
-    const status = ended.done ? 'done' : stopped ? 'stopped' : 'failed';
     return { ...item, steps: item.steps.map((s) => (s.status === 'running' ? { ...s, status } : s)) };
   });
-  if (ended.done) items.push({ kind: 'agent', text: reply(ended.done) });
-  else if (stopped) items.push({ kind: 'stopped' });
-  else items.push({ kind: 'error', message: `The sample edit didn't run. ${message(ended.why)}` });
+  items.push(ended.done ? { kind: 'agent', text: reply(ended.done) } : { kind: 'stopped' });
   useAi.setState({ items, turn: null });
   const project = useEngine.getState().snapshot!.project;
   edited = JSON.stringify(project) === JSON.stringify(start) ? null : JSON.stringify(project);
@@ -200,12 +203,13 @@ export async function sendRequest() {
 }
 
 useEngine.subscribe((s, before) => {
+  if (s.snapshot === before.snapshot) return;
+  // Another project, or none: the scripted conversation goes with its project, also after the tour was skipped.
+  const ai = useAi.getState();
+  if (ai.demo && s.snapshot?.sessionEpoch !== ai.epoch) useAi.setState({ demo: false, items: [], turn: ai.turn === TURN ? null : ai.turn });
   const { step, epoch } = useTour.getState();
-  if (!step || s.snapshot === before.snapshot) return;
-  if (s.snapshot?.sessionEpoch !== epoch) {
-    useAi.setState((ai) => (ai.demo ? { demo: false, items: [], turn: ai.turn === TURN ? null : ai.turn } : {}));
-    return endTour();
-  }
+  if (!step) return;
+  if (s.snapshot?.sessionEpoch !== epoch) return endTour();
   const { project, canRedo } = s.snapshot;
   if (step === 'undo' && edited) useTour.setState({ undone: canRedo && JSON.stringify(project) !== edited });
   if (step === 'transcript' && before.snapshot && projectDuration(project) < projectDuration(before.snapshot.project)) show('song');

@@ -1,8 +1,9 @@
+import { Alert } from 'react-native';
 import { create } from 'zustand';
 
 import { prompt, showActionSheet } from './ActionSheet';
 import { AI_EDITING, useAi } from './ai';
-import { call, closeProject, loadProjects, message, openProject, result, useEngine } from './engine';
+import { call, closeProject, edit, loadProjects, message, openProject, result, useEngine } from './engine';
 import { say } from './Messages';
 import { useReels } from './reels';
 import type { Collection, DeletedCollection, HomeProject } from './types';
@@ -65,23 +66,29 @@ export const byName = (a: HomeProject, b: HomeProject) => a.name.localeCompare(b
 /** The one project in quotes, or how many. */
 const named = (projects: HomeProject[]) => (projects.length === 1 ? `“${projects[0].name}”` : `${projects.length} projects`);
 
-export function renameProject(p: HomeProject) {
-  const rename = async (typed?: string) => {
-    const name = typed?.trim();
-    if (!name || name === p.name) return;
-    await result('renameProject', { path: p.path, name }).catch(fail);
-    refresh();
+/** Asks for a name, on one line, and gives it to `take` unless it stays the same. */
+function askName(title: string, name: string, label: string, take: (name: string) => Promise<unknown>) {
+  const done = (typed?: string) => {
+    const next = typed?.replace(/\s+/g, ' ').trim();
+    if (next && next !== name) take(next).catch(fail);
   };
   prompt(
-    'Rename the project',
+    title,
     undefined,
     [
       { text: 'Cancel', style: 'cancel' },
-      { text: 'Rename', isPreferred: true, onPress: rename },
+      { text: label, isPreferred: true, onPress: done },
     ],
-    p.name,
+    name,
   );
 }
+
+export const renameProject = (p: HomeProject) =>
+  askName('Rename the project', p.name, 'Rename', (name) => result('renameProject', { path: p.path, name }).finally(refresh));
+
+/** Renames the project in the editor, as an edit that Undo takes back. */
+export const renameOpen = (name: string) =>
+  askName('Rename the project', name, 'Rename', (next) => edit([{ type: 'renameProject', name: next }]));
 
 export async function duplicateProject(p: HomeProject) {
   try {
@@ -164,31 +171,16 @@ export function moveToCollection(projects: HomeProject[]) {
 }
 
 /** Asks for the name of a new collection and puts `projects` in it. */
-export function newCollection(projects: HomeProject[] = []) {
-  const add = async (name?: string) => {
-    if (!name?.trim()) return;
-    try {
-      const collection = await call<Collection>('createCollection', { name });
-      if (projects.length > 0) return move(projects, collection);
-      await loadProjects();
-      useLibrary.setState({ collection: collection.id });
-    } catch (e) {
-      fail(e);
-    }
-  };
-  prompt('New collection', undefined, [
-    { text: 'Cancel', style: 'cancel' },
-    { text: 'Add', isPreferred: true, onPress: add },
-  ]);
-}
+export const newCollection = (projects: HomeProject[] = []) =>
+  askName('New collection', '', 'Add', async (name) => {
+    const collection = await call<Collection>('createCollection', { name });
+    if (projects.length > 0) return move(projects, collection);
+    await loadProjects();
+    useLibrary.setState({ collection: collection.id });
+  });
 
 export function collectionMenu(collection: Collection) {
-  const rename = async (typed?: string) => {
-    const name = typed?.trim();
-    if (!name || name === collection.name) return;
-    await call('renameCollection', { id: collection.id, name }).catch(fail);
-    refresh();
-  };
+  const rename = (name: string) => call('renameCollection', { id: collection.id, name }).finally(refresh);
   const remove = async () => {
     try {
       const deleted = await call<DeletedCollection>('deleteCollection', { id: collection.id });
@@ -202,16 +194,7 @@ export function collectionMenu(collection: Collection) {
   const options = ['Rename', 'Delete collection', 'Cancel'];
   showActionSheet({ title: collection.name, options, cancelButtonIndex: 2, destructiveButtonIndex: 1, userInterfaceStyle: 'dark' }, (i) => {
     if (i === 1) remove();
-    if (i === 0)
-      prompt(
-        'Rename the collection',
-        undefined,
-        [
-          { text: 'Cancel', style: 'cancel' },
-          { text: 'Rename', isPreferred: true, onPress: rename },
-        ],
-        collection.name,
-      );
+    if (i === 0) askName('Rename the collection', collection.name, 'Rename', rename);
   });
 }
 
@@ -248,9 +231,29 @@ export async function open(p: HomeProject): Promise<boolean> {
     await openProject(p.path);
     return true;
   } catch (e) {
+    if (String(e).includes('NEWER_PROJECT:')) return openCopy(p, message(e));
     fail(e);
     return false;
   }
+}
+
+/** A project a newer Nuzky saved stays as it is; a copy of what this one understands can be edited. */
+function openCopy(p: HomeProject, why: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    const copy = async () => {
+      try {
+        await openProject(await result<string>('duplicateProject', { path: p.path }));
+        resolve(true);
+      } catch (e) {
+        fail(e);
+        resolve(false);
+      }
+    };
+    Alert.alert('Saved by a newer Nuzky', why, [
+      { text: 'Cancel', style: 'cancel', onPress: () => resolve(false) },
+      { text: 'Edit a copy', isPreferred: true, onPress: copy },
+    ]);
+  });
 }
 
 /** A project just made while Home shows a collection belongs to it. */

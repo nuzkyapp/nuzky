@@ -18,7 +18,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { showActionSheet } from '../src/ActionSheet';
 import { ImportProgress } from '../src/components/ProgressRow';
 import { call, closeProject, createProject, message, result, useEngine } from '../src/engine';
-import { Import, Stopped, pickFromFiles, pickFromPhotos, type Progress, type Source } from '../src/importMedia';
+import { Import, Stopped, type Progress, type Source } from '../src/importMedia';
 import { joinShownCollection } from '../src/library';
 import { color, font, gallery, time } from '../src/theme';
 import type { Project } from '../src/types';
@@ -149,12 +149,12 @@ export default function NewProject() {
   const toggle = (pick: Pick) =>
     setChosen((all) => (all.some((x) => x.key === pick.key) ? all.filter((x) => x.key !== pick.key) : [...all, pick]));
 
-  /** Copies `sources` with the button as its progress; answers the paths, or `null` when it was stopped or failed. */
-  const bringIn = async (sources: Source[]) => {
+  /** Lets `copy` bring files in with the button as its progress; answers their paths, or `null` when it was stopped or failed. */
+  const bringIn = async (copy: (running: Import) => Promise<string[]>) => {
     const running = new Import();
     files.running = running;
     try {
-      const paths = await running.run(sources, setProgress);
+      const paths = await copy(running);
       if (files.closed) throw new Stopped();
       files.waiting.push(running);
       return paths;
@@ -168,13 +168,12 @@ export default function NewProject() {
     }
   };
 
-  const addFiles = async (choose: () => Promise<Source[]>) => {
+  const addFiles = async (from: 'pickPhotos' | 'pickFiles') => {
     if (busy) return;
     setPicking(true);
     try {
-      const sources = await choose();
-      const paths = sources.length > 0 && !files.closed ? await bringIn(sources) : null;
-      if (!paths) return;
+      const paths = await bringIn((running) => running[from](setProgress));
+      if (!paths?.length) return;
       const probed = await call<{ assets: Asset[]; failed: { path: string }[] }>('probe', { paths });
       if (probed.failed.length > 0) {
         const names = probed.failed.map((f) => f.path.split('/').pop()).join(', ');
@@ -193,7 +192,15 @@ export default function NewProject() {
     if (busy) return;
     setCreating(true);
     const copied = chosen.filter((pick) => !pick.path);
-    const copies = copied.length > 0 ? await bringIn(copied.map((pick) => pick.source)) : [];
+    const copies =
+      copied.length > 0
+        ? await bringIn((running) =>
+            running.run(
+              copied.map((pick) => pick.source),
+              setProgress,
+            ),
+          )
+        : [];
     if (!copies) return setCreating(false);
     try {
       const { path } = await createProject(
@@ -225,8 +232,8 @@ export default function NewProject() {
       {access === 'denied' ? (
         <View style={styles.denied}>
           <Text style={styles.deniedText}>Nuzky can't see your library. Pick what this project needs:</Text>
-          <Button kind="raised" Icon={Images} label={`Pick from ${gallery}`} disabled={busy} onPress={() => addFiles(pickFromPhotos)} />
-          <Button kind="raised" Icon={Folder} label="Import from Files" disabled={busy} onPress={() => addFiles(pickFromFiles)} />
+          <Button kind="raised" Icon={Images} label={`Pick from ${gallery}`} disabled={busy} onPress={() => addFiles('pickPhotos')} />
+          <Button kind="raised" Icon={Folder} label="Import from Files" disabled={busy} onPress={() => addFiles('pickFiles')} />
           <Pressable accessibilityRole="button" onPress={() => Linking.openSettings()} style={styles.link}>
             <Text style={styles.linkLabel}>Allow access in Settings</Text>
           </Pressable>
@@ -268,7 +275,7 @@ export default function NewProject() {
                     accessibilityRole="button"
                     accessibilityLabel="Import from Files"
                     disabled={busy}
-                    onPress={() => addFiles(pickFromFiles)}
+                    onPress={() => addFiles('pickFiles')}
                     style={[styles.tile, styles.files, { width: tile, height: tile }]}>
                     <Folder size={22} color={color.fg} />
                     <Text style={styles.filesLabel}>Files</Text>

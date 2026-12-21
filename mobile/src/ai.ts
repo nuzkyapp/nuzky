@@ -127,7 +127,7 @@ export const modelName = (models: AiModel[] | null, slug: string | null) => mode
 
 /** The conversation belongs to one project: another project starts with an empty one. */
 export function followProject(epoch: string | null) {
-  if (epoch && useAi.getState().epoch !== epoch) set({ epoch, items: [], turn: null });
+  if (epoch && useAi.getState().epoch !== epoch) set({ epoch, items: [], turn: null, demo: false });
 }
 
 /** What a message is about: the open project, or from Your style, how the AI edits every video. */

@@ -88,13 +88,30 @@ pub fn put(library: &Library, mut paths: Vec<String>, current: &str) -> Result<(
     let moved = library.trash_now(&paths, current);
     let mut ids = Vec::new();
     for (path, folder) in noted {
-        if Path::new(path).exists() {
+        let path = Path::new(path);
+        if path.exists() {
             std::fs::remove_dir_all(&folder).ok();
-        } else if let Some(id) = folder.file_name() {
-            ids.push(id.to_string_lossy().into_owned());
+            continue;
         }
+        if let Err(error) = take_rest(path) {
+            log::warn!("a file beside a deleted project stays: {error:#}");
+        }
+        ids.extend(folder.file_name().map(|id| id.to_string_lossy().into_owned()));
     }
     Ok((ids, moved?))
+}
+
+/// Takes along what else is named after `project`, such as its copy from before a newer format, which would keep its
+/// videos from being freed.
+fn take_rest(project: &Path) -> Result<()> {
+    let start = format!("{}.", project.file_name().unwrap_or_default().to_string_lossy());
+    for entry in std::fs::read_dir(project.parent().context("The project has no folder")?)?.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with(&start) && !name.ends_with(".lock") {
+            take(project, &entry.path())?;
+        }
+    }
+    Ok(())
 }
 
 /// The projects in the Trash, the one deleted last first.
@@ -144,7 +161,7 @@ pub fn restore(library: &Library, ids: &[String]) -> Result<()> {
         let folder = resting(&data, id)?;
         let file = format!("{id}.{}", store::EXTENSION);
         let project = store::projects_dir().join(&file);
-        ensure!(nuzky_session::vacant(&project), "Another project took its place, so it stays in the Trash.");
+        ensure!(!project.exists(), "Another project took its place, so it stays in the Trash.");
         std::fs::create_dir_all(store::projects_dir())?;
         for entry in std::fs::read_dir(&folder)?.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();

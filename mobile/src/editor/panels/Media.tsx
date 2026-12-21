@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 
 import { call, edit, useEngine } from '../../engine';
-import { Import, Stopped, pickFromFiles, pickFromPhotos, type Progress, type Source } from '../../importMedia';
+import { Import, Stopped, type Progress } from '../../importMedia';
 import type { Project } from '../../types';
 import { MAIN_TRACK, type Selection } from '../state';
 
@@ -20,13 +20,16 @@ async function probe(paths: string[]) {
   return result.assets;
 }
 
-/** Copies what was picked into Nuzky's folder and probes it; `picking` can stop it. */
-async function bringIn(sources: Source[]): Promise<Asset[]> {
-  if (sources.length === 0) return [];
+/** The import of what is being picked, and how far it is once the picker is closed. */
+export const picking = create<{ running: Import | null; progress: Progress | null }>(() => ({ running: null, progress: null }));
+
+/** Lets `pick` copy files into Nuzky's folder and probes them; `picking` can stop it. */
+async function bringIn(pick: (running: Import, onProgress: (progress: Progress) => void) => Promise<string[]>): Promise<Asset[]> {
   const running = new Import();
-  picking.setState({ running, progress: { index: 0, of: sources.length, part: 0 } });
+  picking.setState({ running, progress: null });
   try {
-    const assets = await probe(await running.run(sources, (progress) => picking.setState({ progress })));
+    const paths = await pick(running, (progress) => picking.setState({ progress }));
+    const assets = paths.length > 0 ? await probe(paths) : [];
     running.done();
     return assets;
   } catch (e) {
@@ -38,14 +41,11 @@ async function bringIn(sources: Source[]): Promise<Asset[]> {
   }
 }
 
-/** The import of what was picked last, while it runs, and how far it is. */
-export const picking = create<{ running: Import | null; progress: Progress | null }>(() => ({ running: null, progress: null }));
-
 /** Videos and pictures chosen in Photos, probed and kept in Nuzky's folder. */
-export const pickPhotos = () => pickFromPhotos().then(bringIn);
+export const pickPhotos = () => bringIn((running, onProgress) => running.pickPhotos(onProgress));
 
 /** Videos, pictures and sounds chosen in Files, probed and kept in Nuzky's folder. */
-export const pickFiles = () => pickFromFiles().then(bringIn);
+export const pickFiles = () => bringIn((running, onProgress) => running.pickFiles(onProgress));
 
 const lengthOf = (asset: Asset) => (asset.kind === 'image' ? IMAGE_US : asset.durationUs);
 

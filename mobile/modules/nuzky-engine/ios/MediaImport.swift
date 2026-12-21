@@ -1,5 +1,7 @@
 import AVFoundation
-import Photos
+import PhotosUI
+import UIKit
+import UniformTypeIdentifiers
 
 /// Copies videos and photos of the library into Nuzky's folder: gets those kept in iCloud first and draws slow motion
 /// as Photos plays it, with how far each is. A copy has another name until it is whole, so a stopped one is never
@@ -88,6 +90,56 @@ final class MediaImport {
     return try finish(movie, "mov")
   }
 
+  /// Copies files picked in the system's picker, each into a folder of its own in `media` whose name starts with
+  /// `folder`. When one fails or the copy is stopped, none stays. `progress` hears which file it is and how far.
+  func copy(_ items: [NSItemProvider], to media: URL, folder: String, token: String, progress: @escaping (Int, Double) -> Void)
+    async throws -> [String]
+  {
+    defer {
+      lock.withLock {
+        stopped.remove(token)
+        running[token] = nil
+      }
+    }
+    var folders: [URL] = []
+    do {
+      var paths: [String] = []
+      for (index, item) in items.enumerated() {
+        progress(index, 0)
+        let own = media.appendingPathComponent("\(folder)\(index)")
+        folders.append(own)
+        try FileManager.default.createDirectory(at: own, withIntermediateDirectories: true)
+        paths.append(try await file(of: item, in: own, token) { progress(index, $0) })
+      }
+      return paths
+    } catch {
+      for own in folders { try? FileManager.default.removeItem(at: own) }
+      throw error
+    }
+  }
+
+  private func file(of item: NSItemProvider, in folder: URL, _ token: String, _ progress: @escaping (Double) -> Void) async throws
+    -> String
+  {
+    let types = item.registeredTypeIdentifiers
+    // A Live Photo offers its picture and its video; it is a photo.
+    let type = [UTType.image, .movie].lazy.compactMap { kind in types.first { UTType($0)?.conforms(to: kind) == true } }.first
+    guard let type else { throw Failure.unreadable }
+    return try await answer(token) { reply in
+      let loading = item.loadFileRepresentation(forTypeIdentifier: type) { url, error in
+        guard let url else { return reply(.failure(error ?? Failure.unreadable)) }
+        // The system removes the file once this returns.
+        let target = folder.appendingPathComponent(url.lastPathComponent)
+        reply(Result { try FileManager.default.moveItem(at: url, to: target) }.map { target.path })
+      }
+      let watch = loading.observe(\.fractionCompleted) { now, _ in progress(now.fractionCompleted) }
+      return {
+        watch.invalidate()
+        loading.cancel()
+      }
+    }
+  }
+
   /// Runs `start`, which answers how to stop it, and waits for its first answer; a stop answers at once.
   private func answer<T>(_ token: String, _ start: (@escaping (Result<T, Error>) -> Void) -> () -> Void) async throws -> T {
     let once = Once()
@@ -158,6 +210,43 @@ final class MediaImport {
       }
       return { exporter.cancelExport() }
     }
+  }
+}
+
+/// The system's picker of videos and photos, which needs no access to the library.
+final class MediaPicker: NSObject, PHPickerViewControllerDelegate, UIAdaptivePresentationControllerDelegate {
+  static let shared = MediaPicker()
+  private var picked: (([NSItemProvider]) -> Void)?
+
+  /// What was picked, in that order; nothing when the picker was closed.
+  @MainActor
+  func pick(over screen: UIViewController) async -> [NSItemProvider] {
+    var configuration = PHPickerConfiguration()
+    configuration.filter = .any(of: [.videos, .images])
+    configuration.selectionLimit = 0
+    configuration.selection = .ordered
+    configuration.preferredAssetRepresentationMode = .current
+    let picker = PHPickerViewController(configuration: configuration)
+    picker.delegate = self
+    answer([])
+    return await withCheckedContinuation { continuation in
+      picked = { continuation.resume(returning: $0) }
+      screen.present(picker, animated: true)
+      picker.presentationController?.delegate = self
+    }
+  }
+
+  func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+    picker.dismiss(animated: true)
+    answer(results.map(\.itemProvider))
+  }
+
+  func presentationControllerDidDismiss(_ presentationController: UIPresentationController) { answer([]) }
+
+  private func answer(_ items: [NSItemProvider]) {
+    let reply = picked
+    picked = nil
+    reply?(items)
   }
 }
 

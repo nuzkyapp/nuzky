@@ -42,8 +42,17 @@ public class NuzkyEngineModule: Module {
     AsyncFunction("importMedia") { (id: String, folder: String, token: String) async throws -> String in
       let identifier = id.replacingOccurrences(of: "ph://", with: "")
       return try await MediaImport.shared.copy(identifier, to: URL(fileURLWithPath: folder), token: token) { part in
-        let json = "{\"token\":\"\(token)\",\"progress\":\(part)}"
-        NuzkyEngineModule.current?.sendEvent("onEngine", ["kind": "import", "json": json])
+        importing(["token": token, "progress": part])
+      }
+    }
+
+    AsyncFunction("pickMedia") { (media: String, folder: String, token: String) async throws -> [String] in
+      let screen = await MainActor.run { NuzkyEngineModule.current?.appContext?.utilities?.currentViewController() }
+      guard let screen else { return [] }
+      let items = await MediaPicker.shared.pick(over: screen)
+      let media = URL(fileURLWithPath: media)
+      return try await MediaImport.shared.copy(items, to: media, folder: folder, token: token) { index, part in
+        importing(["token": token, "progress": part, "index": index, "of": items.count])
       }
     }
 
@@ -53,6 +62,12 @@ public class NuzkyEngineModule: Module {
       Prop("ambient") { (view: PreviewView, ambient: Bool) in view.setAmbient(ambient) }
     }
   }
+}
+
+/// Tells JavaScript how far an import is.
+private func importing(_ state: [String: Any]) {
+  guard let json = try? JSONSerialization.data(withJSONObject: state) else { return }
+  NuzkyEngineModule.current?.sendEvent("onEngine", ["kind": "import", "json": String(decoding: json, as: UTF8.self)])
 }
 
 private let listener: NzListener = { kind, json, data, len in

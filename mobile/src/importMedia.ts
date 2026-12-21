@@ -1,9 +1,9 @@
 import { getDocumentAsync } from 'expo-document-picker';
 import { Directory, File, Paths } from 'expo-file-system';
-import { launchImageLibraryAsync, UIImagePickerPreferredAssetRepresentationMode, VideoExportPreset } from 'expo-image-picker';
+import { launchImageLibraryAsync } from 'expo-image-picker';
 import { Platform } from 'react-native';
 
-import { importMedia as copyIn, listen, stopImport } from '../modules/nuzky-engine';
+import { importMedia as copyIn, listen, pickMedia, stopImport } from '../modules/nuzky-engine';
 import { call, localPath } from './engine';
 
 /** A video or photo to copy into Nuzky's folder: one of the library by its id, a file a picker already copied for
@@ -21,9 +21,11 @@ export class Stopped extends Error {
 
 const media = () => new Directory(Paths.document, 'nuzky', 'media');
 
+const freshName = () => `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+
 /** A new folder of `media`, one for each file, so files of the same name do not meet. */
 function freshFolder() {
-  const folder = new Directory(media(), `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`);
+  const folder = new Directory(media(), freshName());
   folder.create({ intermediates: true });
   return folder;
 }
@@ -68,6 +70,49 @@ export class Import {
     }
   }
 
+  /**
+   * Copies the videos and photos chosen in the system's picker, which needs no access to the library, and answers their
+   * paths; none when nothing was chosen. Android's picker says nothing of how far it is.
+   */
+  async pickPhotos(onProgress: (progress: Progress) => void): Promise<string[]> {
+    if (Platform.OS === 'android') {
+      const picked = await launchImageLibraryAsync({
+        mediaTypes: ['images', 'videos'],
+        allowsMultipleSelection: true,
+        selectionLimit: 0,
+        orderedSelection: true,
+      });
+      return this.run(
+        (picked.assets ?? []).map((item) => ({ uri: item.uri, name: item.fileName })),
+        onProgress,
+      );
+    }
+    const hearing = listen((kind, value) => {
+      if (kind === 'import' && value.token === this.token) onProgress({ index: value.index, of: value.of, part: value.progress });
+    });
+    try {
+      const paths = await pickMedia(localPath(media().uri).replace(/\/$/, ''), freshName(), this.token);
+      this.made.push(...paths.map((path) => new File(encodeURI(`file://${path}`)).parentDirectory));
+      this.check();
+      return paths;
+    } catch (e) {
+      throw this.stopped ? new Stopped() : e;
+    } finally {
+      hearing.remove();
+    }
+  }
+
+  /** Copies the videos, pictures and sounds chosen in Files. Android hands over only their addresses, as a copy made by
+   * its picker would show no progress. */
+  async pickFiles(onProgress: (progress: Progress) => void): Promise<string[]> {
+    const type = ['video/*', 'image/*', 'audio/*'];
+    const picked = await getDocumentAsync({ type, multiple: true, copyToCacheDirectory: Platform.OS === 'ios' });
+    return this.run(
+      (picked.assets ?? []).map((item) => ({ uri: item.uri, name: item.name })),
+      onProgress,
+    );
+  }
+
   private check() {
     if (this.stopped) throw new Stopped();
   }
@@ -107,25 +152,4 @@ export class Import {
     for (const folder of this.made) if (folder.exists) folder.delete();
     this.done();
   }
-}
-
-/** Videos and photos chosen in the system's picker, which needs no access to the library; Nuzky gets a copy of each. */
-export async function pickFromPhotos(): Promise<Source[]> {
-  const picked = await launchImageLibraryAsync({
-    mediaTypes: ['images', 'videos'],
-    allowsMultipleSelection: true,
-    selectionLimit: 0,
-    orderedSelection: true,
-    videoExportPreset: VideoExportPreset.Passthrough,
-    preferredAssetRepresentationMode: UIImagePickerPreferredAssetRepresentationMode.Current,
-  });
-  return (picked.assets ?? []).map((item) => ({ uri: item.uri, name: item.fileName }));
-}
-
-/** Videos, pictures and sounds chosen in Files. Android hands over only their addresses, as a copy made by the picker
- * would show no progress. */
-export async function pickFromFiles(): Promise<Source[]> {
-  const types = ['video/*', 'image/*', 'audio/*'];
-  const picked = await getDocumentAsync({ type: types, multiple: true, copyToCacheDirectory: Platform.OS === 'ios' });
-  return (picked.assets ?? []).map((item) => ({ uri: item.uri, name: item.name }));
 }
