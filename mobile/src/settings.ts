@@ -5,6 +5,8 @@ import { create } from 'zustand';
 import { skinTone, type SkinTone } from '../../src/lib/emoji';
 import { readLayouts, type SavedLayout } from '../../src/lib/layoutParts';
 import { SPEECH_LANGUAGES } from '../../src/lib/transcript';
+import type { AudioFormat, SavedOptions } from '../../src/lib/exportOptions';
+import type { AudioLoudness, TimelineFormat } from '../../src/lib/types';
 
 export type AiProvider = 'claude' | 'chatgpt';
 
@@ -18,7 +20,14 @@ export type Settings = {
   pauseSpeed: number | null;
   /** Cut words stay in the transcript, struck through. */
   showCuts: boolean;
-  exportResolution: number;
+  /** The short side exports start at; null is the project's own. */
+  exportResolution: number | null;
+  /** The rest of what the last export of a video chose, and of the sound alone. */
+  exportOptions: Omit<SavedOptions, 'resolution'>;
+  exportSound: { format: AudioFormat; loudness: AudioLoudness };
+  exportTimeline: TimelineFormat;
+  /** A recap ends with Nuzky's card. */
+  recapEndCard: boolean;
   saveToAlbum: boolean;
   /** The model the AI edits with now, Claude's or ChatGPT's. */
   aiModel: string | null;
@@ -49,7 +58,11 @@ const DEFAULTS: Settings = {
   exactTiming: true,
   pauseSpeed: null,
   showCuts: true,
-  exportResolution: 1080,
+  exportResolution: null,
+  exportOptions: {},
+  exportSound: { format: 'wav', loudness: 'project' },
+  exportTimeline: 'xml',
+  recapEndCard: true,
   saveToAlbum: true,
   aiModel: null,
   aiChoices: {},

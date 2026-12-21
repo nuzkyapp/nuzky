@@ -1,8 +1,20 @@
 import { useEvent } from 'expo';
-import { Directory, File, Paths } from 'expo-file-system';
+import { File } from 'expo-file-system';
 import { Asset, requestPermissionsAsync } from 'expo-media-library/next';
 import { useVideoPlayer, VideoView } from 'expo-video';
-import { Captions, ChevronLeft, CircleCheck, Copy, Folder, ListVideo, Play, Scissors, Share as ShareIcon } from 'lucide-react-native';
+import {
+  AudioLines,
+  Captions,
+  ChevronLeft,
+  CircleCheck,
+  Copy,
+  Folder,
+  ListVideo,
+  Pause,
+  Play,
+  Scissors,
+  Share as ShareIcon,
+} from 'lucide-react-native';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   ActivityIndicator,
@@ -24,26 +36,39 @@ import { share } from '../../modules/nuzky-engine';
 import { saveCaptions } from '../captionFiles';
 import { BrandIcon } from '../components/BrandIcons';
 import { copyCredits } from '../credits';
-import { localPath, message, runJob, useEngine } from '../engine';
-import { saveToFolder } from '../files';
-import { useSettings } from '../settings';
+import { message, runJob, useEngine } from '../engine';
+import { freeName, saveToFolder } from '../files';
 import { color, font, gallery, time } from '../theme';
 import { useChapterList } from '../transcript';
 import { Button, GlassButton, NavBar, Segmented } from '../ui';
 import { useBack } from '../useBack';
-import { fileSize, fit } from './ExportSheet';
+import { fileSize, fit } from './export/size';
 import { withoutText, type Without } from './looks';
 import { Note } from './parts';
 import type { ThumbnailFormat } from '../../../src/lib/types';
 
 type Target = 'tiktok' | 'instagram' | 'shorts' | 'more';
 
-type Made = { path: string; photo?: string; meta: string; aspect: number; durationUs?: number };
+type Made = {
+  path: string;
+  photo?: string;
+  meta: string;
+  aspect: number;
+  durationUs?: number;
+  /** The captions, chapters and credits written beside it. */
+  beside?: string[];
+};
 
-/** `without`: the effects and LUTs the video went without, unknown for a file the AI made. */
-export type Exported = Made & { without?: Without };
+export type Exported = Made & {
+  /** The effects and LUTs the video went without, unknown for a file the AI made. */
+  without?: Without;
+  /** Why it is not in Photos, where it was to be saved. */
+  photoError?: string;
+  /** It is the recap of the cut, not the video. */
+  recap?: boolean;
+};
 
-type Tab = 'video' | 'cover' | 'recap';
+type Tab = 'video' | 'cover';
 type Making = { state: 'making'; progress: number } | { state: 'failed'; error: string } | ({ state: 'done' } & Made);
 
 type Props = {
@@ -51,14 +76,11 @@ type Props = {
   title: string;
   /** The cover the Cover tab exports, or null without one the phone can draw. */
   cover: ThumbnailFormat | null;
-  recap: boolean;
   /** Where Back leads, when not to the export's settings. */
   back?: string;
   onBack: (files: string[]) => void;
   onKeepEditing: (files: string[]) => void;
 };
-
-const exportsDir = () => new Directory(Paths.cache, 'exports');
 
 const BRAND = { tiktok: '#000000', instagram: '#d62976', youtube: '#ff0033' };
 const DOT = '  ·  ';
@@ -66,12 +88,6 @@ const NOTE_MS = 3000;
 
 export const exportFacts = (width: number, height: number, durationUs: number, fps: number, codec: string, bytes: number) =>
   [`${width} × ${height}`, time(durationUs), `${fps} fps`, codec, fileSize(bytes, 1)].join(DOT);
-
-/** Saves a finished file to Photos when the settings say so, and answers its Photos item. */
-export async function saveToPhotos(path: string): Promise<string | undefined> {
-  if (!useSettings.getState().saveToAlbum) return undefined;
-  return addToPhotos(path);
-}
 
 export async function addToPhotos(path: string): Promise<string> {
   const permission = await requestPermissionsAsync(true);
@@ -96,8 +112,13 @@ const TYPES: Record<string, string> = {
   mp3: 'audio/mpeg',
   wav: 'audio/wav',
   flac: 'audio/flac',
+  zip: 'application/zip',
+  srt: 'application/x-subrip',
+  txt: 'text/plain',
 };
 const typeOf = (path: string) => TYPES[path.split('.').pop()!.toLowerCase()] ?? 'image/jpeg';
+/** Whether it is the sound alone, which Photos and the video apps do not take. */
+const isSound = (path: string) => typeOf(path).startsWith('audio/');
 
 /** Hands a finished file to an app, or to the share sheet. */
 export async function post(target: Target, made: Pick<Made, 'path' | 'photo'>) {
@@ -109,32 +130,40 @@ export async function post(target: Target, made: Pick<Made, 'path' | 'photo'>) {
   return Share.share({ url });
 }
 
-/** The credits the engine wrote beside an exported video that uses CC BY sounds or footage. */
+const stem = (path: string) => path.replace(/\.\w+$/, '');
+const creditsFile = (path: string) => new File(encodeURI(`file://${stem(path)}.credits.txt`));
+
+/** The credits the engine wrote beside an exported video or sound that uses CC BY sounds or footage. */
 export function creditsOf(path: string) {
-  if (!path.endsWith('.mp4')) return null;
-  const file = new File(encodeURI(`file://${path.replace(/\.mp4$/, '.credits.txt')}`));
+  const file = creditsFile(path);
   return file.exists ? file.textSync() : null;
 }
 
-export function saveToFiles(made: Pick<Made, 'path'>): Promise<boolean> {
-  const file = made.path
+/** Copies a finished file into a folder the user picks, and the captions, chapters and credits with it under its name. */
+export function saveToFiles({ path, beside }: Pick<Made, 'path' | 'beside'>): Promise<boolean> {
+  const file = path
     .split('/')
     .pop()!
     .replace(/ \d{13}(?=( cover| recap)?\.\w+$)/, '');
-  return saveToFolder(file, typeOf(made.path), async (target, folder, name) => {
-    await new File(`file://${made.path}`).copy(target, { overwrite: true });
-    const credits = creditsOf(made.path);
-    if (credits) folder.createFile(name.replace(/\.mp4$/, '.credits.txt'), 'text/plain').write(credits);
+  return saveToFolder(file, typeOf(path), async (target, folder, name) => {
+    await new File(`file://${path}`).copy(target, { overwrite: true });
+    const texts = beside ?? (creditsFile(path).exists ? [`${stem(path)}.credits.txt`] : []);
+    for (const text of texts) {
+      const beside = freeName(folder, stem(name) + text.slice(stem(path).length));
+      folder.createFile(beside, typeOf(text)).write(new File(encodeURI(`file://${text}`)).textSync());
+    }
   });
 }
 
-export function ExportDone({ result, title, cover, recap, back = 'Back to export settings', onBack, onKeepEditing }: Props) {
+export function ExportDone({ result, title, cover, back = 'Back to export settings', onBack, onKeepEditing }: Props) {
   const window = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const sideways = window.width > window.height;
   const [tab, setTab] = useState<Tab>('video');
   const [made, setMade] = useState<Partial<Record<Tab, Making>>>({ video: { state: 'done', ...result } });
-  const [adding, setAdding] = useState<{ tab: Tab; error?: string } | null>(null);
+  const [adding, setAdding] = useState<{ tab: Tab; error?: string } | null>(
+    result.photoError ? { tab: 'video', error: result.photoError } : null,
+  );
   const [note, setNote] = useState<{ tab: Tab; text: string; failed: boolean } | null>(null);
   useEffect(() => {
     if (!note || note.failed) return;
@@ -153,31 +182,20 @@ export function ExportDone({ result, title, cover, recap, back = 'Back to export
   const chapters = useChapterList();
   const current = made[tab];
   const done = current?.state === 'done' ? current : null;
-  const tabs: Tab[] = ['video', ...(cover ? (['cover'] as const) : []), ...(recap ? (['recap'] as const) : [])];
+  const tabs: Tab[] = ['video', ...(cover ? (['cover'] as const) : [])];
+  const sound = isSound(result.path);
 
   const make = async (next: Tab) => {
     setTab(next);
     if (next === 'video' || made[next]) return;
     setMade((m) => ({ ...m, [next]: { state: 'making', progress: 0 } }));
     try {
-      const dir = exportsDir();
-      if (!dir.exists) dir.create({ intermediates: true });
-      const base = `${localPath(dir.uri)}/${result.path
-        .split('/')
-        .pop()!
-        .replace(/\.mp4$/, '')}`;
-      const job =
-        next === 'cover'
-          ? await runJob('exportCover', { format: cover, path: `${base} cover.jpg` })
-          : await runJob('exportRecap', { path: `${base} recap.mp4` });
+      const job = await runJob('exportCover', { format: cover, path: `${stem(result.path)} cover.jpg` });
       if (job.error) throw new Error(job.error);
       files.current.push(job.result.path);
-      const meta =
-        next === 'cover'
-          ? [`${job.result.width} × ${job.result.height}`, fileSize(job.result.bytes, 1)].join(DOT)
-          : ['Your recording shrinking to the final cut', time(job.result.durationUs), fileSize(job.result.bytes, 1)].join(DOT);
-      const aspect = next === 'cover' ? job.result.width / job.result.height : 9 / 16;
-      setMade((m) => ({ ...m, [next]: { state: 'done', path: job.result.path, meta, aspect, durationUs: job.result.durationUs } }));
+      const meta = [`${job.result.width} × ${job.result.height}`, fileSize(job.result.bytes, 1)].join(DOT);
+      const aspect = job.result.width / job.result.height;
+      setMade((m) => ({ ...m, [next]: { state: 'done', path: job.result.path, meta, aspect } }));
     } catch (e) {
       setMade((m) => ({ ...m, [next]: { state: 'failed', error: photosError(e) } }));
     }
@@ -222,7 +240,7 @@ export function ExportDone({ result, title, cover, recap, back = 'Back to export
   );
 
   const below = sideways ? Math.max(insets.bottom, 16) : 0;
-  const still = !!done && !done.path.endsWith('.mp4');
+  const still = !!done && typeOf(done.path).startsWith('image/');
   const card = box && fit(done?.aspect ?? result.aspect, Math.min(box.width - 40, 358), Math.min(box.height - 4 - below, 398));
   const hero = (
     <View style={[styles.hero, { paddingBottom: below }]} onLayout={(e) => setBox(e.nativeEvent.layout)}>
@@ -232,7 +250,7 @@ export function ExportDone({ result, title, cover, recap, back = 'Back to export
           <View pointerEvents="none" style={styles.cardRim} />
         </View>
       )}
-      {card && done && !still && <Player key={done.path} path={done.path} durationUs={done.durationUs} size={card} />}
+      {card && done && !still && <Player key={done.path} path={done.path} durationUs={done.durationUs} size={card} sound={sound} />}
       {current?.state === 'making' && <ActivityIndicator color={color.fg} />}
       {current?.state === 'failed' && <Text style={styles.failed}>{current.error}</Text>}
     </View>
@@ -243,7 +261,7 @@ export function ExportDone({ result, title, cover, recap, back = 'Back to export
   const line = failedAdding ?? shownNote?.text ?? done?.meta ?? '';
   const saved = (
     <View style={styles.saved}>
-      {done?.photo ? (
+      {sound ? null : done?.photo ? (
         <View style={styles.savedLine}>
           <CircleCheck size={20} color={color.ok} />
           <Text style={styles.savedTitle}>Saved to {gallery}</Text>
@@ -272,19 +290,26 @@ export function ExportDone({ result, title, cover, recap, back = 'Back to export
     <View style={[styles.body, { paddingBottom: Math.max(insets.bottom, 20) }, sideways && styles.sideBody]}>
       {saved}
       {!!lacking && <Note text={lacking} />}
-      <View style={styles.targets}>
-        {target('tiktok', 'TikTok', BRAND.tiktok, <BrandIcon name="tiktok" />, (f) => post('tiktok', f).catch(() => {}))}
-        {target('instagram', 'Instagram', BRAND.instagram, <BrandIcon name="instagram" />, (f) => post('instagram', f).catch(() => {}))}
-        {target('shorts', 'YouTube Shorts', BRAND.youtube, <BrandIcon name="youtubeShorts" />, (f) => post('shorts', f).catch(() => {}))}
-        {target('files', 'Save to Files', color.raised, <Folder size={28} color="#fff" strokeWidth={1.75} />, toFiles)}
-      </View>
+      {sound ? (
+        <View style={styles.beside}>
+          <Button label="Save to Files" Icon={Folder} onPress={() => toFiles(result)} style={styles.half} />
+          <Button label="Share" kind="raised" Icon={ShareIcon} onPress={() => post('more', result).catch(() => {})} style={styles.half} />
+        </View>
+      ) : (
+        <View style={styles.targets}>
+          {target('tiktok', 'TikTok', BRAND.tiktok, <BrandIcon name="tiktok" />, (f) => post('tiktok', f).catch(() => {}))}
+          {target('instagram', 'Instagram', BRAND.instagram, <BrandIcon name="instagram" />, (f) => post('instagram', f).catch(() => {}))}
+          {target('shorts', 'YouTube Shorts', BRAND.youtube, <BrandIcon name="youtubeShorts" />, (f) => post('shorts', f).catch(() => {}))}
+          {target('files', 'Save to Files', color.raised, <Folder size={28} color="#fff" strokeWidth={1.75} />, toFiles)}
+        </View>
+      )}
       {credits && (
         <View style={styles.credits}>
           <Text style={styles.creditsText}>The description needs credits</Text>
           <Button label="Copy credits" kind="raised" Icon={Copy} height={44} onPress={() => copyCredits(credits)} />
         </View>
       )}
-      {(captioned || chapters) && (
+      {!sound && !result.recap && (captioned || chapters) && (
         <View style={styles.beside}>
           {captioned && (
             <Button
@@ -320,7 +345,11 @@ export function ExportDone({ result, title, cover, recap, back = 'Back to export
       <NavBar
         left={<GlassButton Icon={ChevronLeft} label={back} onPress={() => onBack(files.current)} />}
         title={title}
-        right={<GlassButton Icon={ShareIcon} label="Share" disabled={!done} onPress={() => done && post('more', done).catch(() => {})} />}
+        right={
+          !sound && (
+            <GlassButton Icon={ShareIcon} label="Share" disabled={!done} onPress={() => done && post('more', done).catch(() => {})} />
+          )
+        }
       />
       {tabs.length > 1 && (
         <View style={styles.tabs}>
@@ -348,9 +377,20 @@ export function ExportDone({ result, title, cover, recap, back = 'Back to export
   );
 }
 
-function Player({ path, durationUs, size }: { path: string; durationUs?: number; size: { width: number; height: number } }) {
+/** Plays the finished video, or the sound alone behind its icon. */
+function Player({
+  path,
+  durationUs,
+  size,
+  sound,
+}: {
+  path: string;
+  durationUs?: number;
+  size: { width: number; height: number };
+  sound: boolean;
+}) {
   const player = useVideoPlayer(`file://${path}`, (p) => {
-    p.loop = true;
+    p.loop = !sound;
     p.timeUpdateEventInterval = 0.1;
   });
   const { currentTime } = useEvent(player, 'timeUpdate', {
@@ -369,7 +409,13 @@ function Player({ path, durationUs, size }: { path: string; durationUs?: number;
         accessibilityLabel={isPlaying ? 'Pause' : 'Play'}
         onPress={() => (isPlaying ? player.pause() : player.play())}
         style={styles.cardInside}>
-        <VideoView player={player} nativeControls={false} contentFit="contain" style={StyleSheet.absoluteFill} />
+        {sound ? (
+          <View style={styles.soundIcon}>
+            <AudioLines size={48} color={color.muted} strokeWidth={1.5} />
+          </View>
+        ) : (
+          <VideoView player={player} nativeControls={false} contentFit="contain" style={StyleSheet.absoluteFill} />
+        )}
         <View style={styles.pill}>
           <Text style={styles.pillLabel}>{time(length)}</Text>
         </View>
@@ -380,9 +426,19 @@ function Player({ path, durationUs, size }: { path: string; durationUs?: number;
         )}
       </Pressable>
       <View pointerEvents="none" style={styles.cardRim} />
-      {!isPlaying && (
+      {(!isPlaying || sound) && (
         <View pointerEvents="box-none" style={styles.center}>
-          <GlassButton Icon={Play} label="Play" size={56} iconSize={24} onPress={() => player.play()} />
+          <GlassButton
+            Icon={isPlaying ? Pause : Play}
+            label={isPlaying ? 'Pause' : 'Play'}
+            size={56}
+            iconSize={24}
+            onPress={() => {
+              if (isPlaying) return player.pause();
+              if (sound && played >= 0.99) player.currentTime = 0;
+              player.play();
+            }}
+          />
         </View>
       )}
     </View>
@@ -398,6 +454,7 @@ const styles = StyleSheet.create({
   card: { borderRadius: 26, backgroundColor: color.raised, boxShadow: '0px 16px 40px #00000099' },
   cardInside: { ...StyleSheet.absoluteFill, borderRadius: 26, overflow: 'hidden' },
   cardRim: { ...StyleSheet.absoluteFill, borderRadius: 26, borderWidth: 1, borderColor: '#ffffff1a' },
+  soundIcon: { flex: 1, paddingTop: 20, alignItems: 'center' },
   center: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center' },
   pill: {
     position: 'absolute',

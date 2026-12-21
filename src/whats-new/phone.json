@@ -6,7 +6,7 @@
     "Speed pauses up instead of cutting them": "**Speed pauses up instead of cutting them.** In the same place, choose 2x, 3x, 4x or 6x instead of Cut, and Remove pauses and Remove retakes and pauses play the pauses that much faster, with the sound at the same pitch, so the picture never jumps. Captions, overlays and a voiceover stay over the same picture.",
     "Cut like a video you like": false,
     "Zoom on clicks in screen recordings": false,
-    "Finish the cut in Premiere Pro": false,
+    "Finish the cut in Premiere Pro": "**Finish the cut in Premiere Pro, Final Cut Pro or DaVinci Resolve.** Export has a new Timeline choice that saves the cut for Premiere Pro (`.xml`), Final Cut Pro and DaVinci Resolve (`.fcpxml`) or OpenTimelineIO (`.otio`), with copies of your media and the captions as `.srt` beside it. Save the folder to Files or share it as one file. The tracks, cuts, speed and freeze frames come over, and to Premiere Pro, Final Cut Pro and Resolve also the volume and fades. Before saving, Export lists what stays in Nuzky, such as titles, effects and zooms.",
     "Lighter AI edits": "**Lighter AI edits.** With ChatGPT, cutting a real 6-minute recording takes about 56 % fewer input tokens than before, so your plan's limit lasts longer. The AI gets its tools only when it needs them and makes a rough cut in one call.",
     "Faster transcription and preview copies": false,
     "When one file of a project is missing": "When one file of a project is missing, such as a voiceover, the Transcript keeps the other files' words and your corrected words and says which file is missing, with Find video to bring its words back. Before, the whole transcript was gone and transcribing again failed.",

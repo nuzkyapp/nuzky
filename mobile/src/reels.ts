@@ -177,7 +177,6 @@ export async function exportReels(reels: Reel[]): Promise<string | null> {
   const id = await startJob('exportReels', {
     reels: reels.map((reel, i) => ({ path: reel.path, out: outs[i] })),
     resolution: useSettings.getState().exportResolution,
-    fps: 30,
   });
   const job = await waitJob(id);
   const credits: string[] = [];

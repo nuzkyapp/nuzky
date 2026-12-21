@@ -1,10 +1,8 @@
-import { Directory, File, Paths } from 'expo-file-system';
 import { useRouter } from 'expo-router';
 import {
   ArrowUpFromLine,
   ChevronLeft,
   FileX,
-  HardDrive,
   Maximize2,
   Pause,
   Play,
@@ -13,41 +11,29 @@ import {
   StepBack,
   StepForward,
   Undo2,
-  VideoOff,
 } from 'lucide-react-native';
-import { useEffect, useEffectEvent, useMemo, useRef, useState, type ReactNode } from 'react';
-import {
-  AccessibilityInfo,
-  Alert,
-  Linking,
-  PixelRatio,
-  Platform,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  View,
-  useWindowDimensions,
-} from 'react-native';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { AccessibilityInfo, Alert, PixelRatio, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { AI_EDITING, EditorWidth, useLock } from '../src/editor/state';
 import { Notice } from '../src/components/Notice';
-import { ExportDone, exportFacts, saveToPhotos, type Exported } from '../src/editor/ExportDone';
-import { ExportSheet, format, outputSize } from '../src/editor/ExportSheet';
-import type { Quality } from '../src/editor/exportQuality';
+import { ExportDone } from '../src/editor/ExportDone';
+import { format } from '../src/editor/ExportSheet';
+import { Exports } from '../src/editor/export/Exports';
+import { openExport, useExportCovers } from '../src/editor/export/exporting';
 import { closeMade, useMade } from '../src/editor/ai/made';
 import { useFaces } from '../src/editor/faces';
 import { Compare, useComparing } from '../src/editor/Compare';
 import { FullScreen } from '../src/editor/FullScreen';
-import { useLookIssues, type Without } from '../src/editor/looks';
+import { useLookIssues } from '../src/editor/looks';
 import { Preparing } from '../src/editor/Preparing';
 import { AiPanel, RunPill, useAiPanelHeight } from '../src/editor/panels/Ai';
 import { FacesBar } from '../src/editor/panels/Faces';
 import { PickPanel, PickToolbar } from '../src/editor/panels/Pick';
 import type { Project } from '../src/types';
 import { fileName } from '../../src/lib/importText';
-import type { Asset as MediaAsset, ThumbnailFormat } from '../../src/lib/types';
+import type { Asset as MediaAsset } from '../../src/lib/types';
 import {
   CAPTION_EDIT,
   GRAPHIC_EDIT,
@@ -67,31 +53,15 @@ import { LayerGestures } from '../src/editor/LayerGestures';
 import { VoiceoverGuard } from '../src/editor/panels/Voiceover';
 import { DOCK_TOOLS, ITEM_TOOLS, ItemToolbar } from '../src/editor/tools';
 import { closeVoiceover } from '../src/editor/voiceover';
-import {
-  Preview,
-  call,
-  latestJob,
-  localPath,
-  message,
-  redo,
-  seek,
-  startJob,
-  undo,
-  useEngine,
-  resolveRecovery,
-  type Step,
-} from '../src/engine';
+import { Preview, call, message, redo, seek, undo, useEngine, resolveRecovery, type Step } from '../src/engine';
 import { Glass } from '../src/Glass';
 import { renameOpen } from '../src/library';
 import { refreshModels } from '../src/models';
 import { useKeyboardHeight } from '../src/phone';
-import { useSettings } from '../src/settings';
 import { useSpeechAfterDownload } from '../src/speech';
-import { FIXED_TEXT, color, font, gallery, liquidGlass, time, timecode, type } from '../src/theme';
+import { FIXED_TEXT, color, font, liquidGlass, time, timecode, type } from '../src/theme';
 import { Button, GlassButton } from '../src/ui';
 import { useBack } from '../src/useBack';
-
-const exportsDir = () => new Directory(Paths.cache, 'exports');
 
 const DOCK = 62;
 const DOCK_ROOM = 90;
@@ -114,22 +84,12 @@ export default function Editor() {
   const playing = useEngine((s) => s.transport.playing);
   const saved = useEngine((s) => s.saved);
   const saveFailed = useEngine((s) => s.saveFailed);
-  const expired = useEngine((s) => s.expired);
-  const settings = useSettings();
-  const exportJob = useEngine(latestJob('export'));
+  const exports = useExportCovers();
   const panel = useEditor((s) => s.panel);
   const covered = useEditor((s) => s.covered);
   const selection = useEditor((s) => s.selection);
   const picking = useEditor((s) => s.picked !== null);
   const full = DOCK_TOOLS.some((t) => t.id === panel && t.full);
-  const [exporting, setExporting] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [side, setSide] = useState(settings.exportResolution);
-  const [fps, setFps] = useState(30);
-  const [quality, setQuality] = useState<Quality>('recommended');
-  const [exported, setExported] = useState<Exported | null>(null);
-  const [extras, setExtras] = useState<{ cover: ThumbnailFormat | null; recap: boolean }>({ cover: null, recap: false });
-  const [stopped, setStopped] = useState<'failed' | 'space' | 'photos' | null>(null);
   const [fullScreen, setFullScreen] = useState(false);
   const [undone, setUndone] = useState<string | null>(null);
   const undoneFor = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -179,25 +139,11 @@ export default function Editor() {
   }, [snapshot?.sessionEpoch, snapshot?.recovery]);
   useEffect(() => () => select(null), []);
 
-  const exportEnded = useEffectEvent(() => {
-    if (!exportJob?.done || !saving || !project) return;
-    if (exportJob.error) {
-      setSaving(false);
-      if (!exportJob.cancelled || expired === exportJob.id) setStopped(exportJob.error.startsWith('NO_SPACE') ? 'space' : 'failed');
-      return;
-    }
-    finishExport(exportJob.result).finally(() => setSaving(false));
-  });
-  useEffect(() => exportEnded(), [exportJob?.done]);
-
   const item = selected(project, selection);
 
   useBack(() => {
     if (fullScreen) setFullScreen(false);
-    else if (stopped) setStopped(null);
-    else if (exporting) {
-      if (!saving) setExporting(false);
-    } else if (panel) openPanel(null);
+    else if (panel) openPanel(null);
     else if (selection || picking) select(null);
     else leave();
     return true;
@@ -211,47 +157,8 @@ export default function Editor() {
   const dockBottom = liquidGlass ? Math.max(insets.bottom - 8, 12) : 0;
   const video = fitted(box, project.canvas.width / project.canvas.height);
 
-  async function startExport() {
-    setSaving(true);
-    setStopped(null);
-    try {
-      const dir = exportsDir();
-      if (!dir.exists) dir.create({ intermediates: true });
-      const out = `${localPath(dir.uri)}/${project!.name.replace(/[/\\:]/g, ' ')} ${Date.now()}.mp4`;
-      await startJob('export', { path: out, resolution: side, fps, quality });
-    } catch (e) {
-      setSaving(false);
-      useEngine.setState({ error: message(e) });
-    }
-  }
-
-  async function finishExport({ path, bytes, codec, without }: { path: string; bytes: number; codec: string; without: Without }) {
-    let photo: string | undefined;
-    try {
-      photo = await saveToPhotos(path);
-    } catch {
-      setStopped('photos');
-      return;
-    }
-    const { width, height } = project!.canvas;
-    setExtras(await call<typeof extras>('exportExtras').catch(() => ({ cover: null, recap: false })));
-    setExporting(false);
-    const [w, h] = outputSize(project!, side);
-    setExported({ path, photo, without, meta: exportFacts(w, h, durationUs, fps, codec, bytes), aspect: width / height, durationUs });
-  }
-
-  function closeExported(files: string[]) {
-    for (const path of [exported?.path, ...files]) {
-      if (!path) continue;
-      new File(`file://${path}`).delete();
-      const credits = new File(`file://${path.replace(/\.mp4$/, '.credits.txt')}`);
-      if (credits.exists) credits.delete();
-    }
-    setExported(null);
-  }
-
   const askExport = () => {
-    if (lost.length === 0) return setExporting(true);
+    if (lost.length === 0) return openExport();
     const kinds = [...new Set(lost.map(lostKind))];
     const title =
       lost.length === 1 ? `${fileName(lost[0].path)} is missing` : `${lost.length} ${kinds.length === 1 ? kinds[0] : 'file'}s are missing`;
@@ -432,8 +339,8 @@ export default function Editor() {
     />
   );
 
-  const lostNotice = !!missing && missing.path !== skipped && !exporting && !exported && !fullScreen;
-  const covering = fullScreen || exporting || !!exported || !!made || lostNotice || !!stopped;
+  const lostNotice = !!missing && missing.path !== skipped && !exports && !fullScreen;
+  const covering = fullScreen || exports || !!made || lostNotice;
   return (
     <View style={styles.screen}>
       <View
@@ -628,46 +535,13 @@ export default function Editor() {
       </View>
       {!covering && <Tour />}
       {fullScreen && <FullScreen durationUs={durationUs} onClose={() => setFullScreen(false)} />}
-      {exporting && (
-        <ExportSheet
-          project={project}
-          durationUs={durationUs}
-          side={side}
-          fps={fps}
-          quality={quality}
-          job={saving && !exportJob?.done ? { id: '', kind: 'export', phase: 'Starting', ...exportJob } : exportJob}
-          saving={saving && !!exportJob?.done}
-          onSide={setSide}
-          onFps={setFps}
-          onQuality={setQuality}
-          onExport={() => startExport()}
-          onCancel={() => exportJob && call('cancel', { id: exportJob.id })}
-          onClose={() => {
-            setStopped(null);
-            setExporting(false);
-          }}
-        />
-      )}
-      {exported && (
-        <ExportDone
-          result={exported}
-          title={project.name}
-          cover={extras.cover}
-          recap={extras.recap}
-          onBack={(files) => {
-            closeExported(files);
-            setExporting(true);
-          }}
-          onKeepEditing={closeExported}
-        />
-      )}
+      <Exports project={project} />
       {made && (
         <ExportDone
           key={made.path}
           result={made}
           title={project.name}
           cover={null}
-          recap={false}
           back="Back to the editor"
           onBack={closeMade}
           onKeepEditing={closeMade}
@@ -683,47 +557,9 @@ export default function Editor() {
           onClose={() => setSkipped(missing.path)}
         />
       )}
-      {stopped === 'failed' && (
-        <Notice
-          Icon={VideoOff}
-          title="Export stopped"
-          text={
-            exportJob && expired === exportJob.id
-              ? `${Platform.OS === 'ios' ? 'iOS' : 'Android'} closed Nuzky while it was saving. Your project is safe. Keep Nuzky open until the export finishes.`
-              : `${exportError(exportJob?.error)} Your project is safe.`
-          }
-          action="Try again"
-          onAction={() => startExport()}
-          more={{ label: 'Report the problem', onPress: () => router.push('/report') }}
-        />
-      )}
-      {stopped === 'space' && (
-        <Notice
-          Icon={HardDrive}
-          title="Not enough space"
-          text={spaceText(exportJob?.error)}
-          action="Try again"
-          onAction={() => startExport()}
-        />
-      )}
-      {stopped === 'photos' && (
-        <Notice
-          Icon={VideoOff}
-          title="Nuzky can't see your photos"
-          text={`Allow access to ${gallery} in Settings to save the export there.`}
-          action="Open Settings"
-          onAction={() => Linking.openSettings()}
-        />
-      )}
     </View>
   );
 }
-
-/** Why an export failed, a sentence with a file's name in place of its path. */
-const exportError = (error = 'Nuzky could not finish the export') =>
-  message(error)
-    .replace(/Cannot open .*\/([^/]+): /, 'Cannot open $1: ')
-    .replace(/\.?$/, '.');
 
 /** Over a preview that is black because the clip under the playhead has lost its file: which file, and Find. */
 function MissingFrame({
@@ -783,13 +619,6 @@ function fitted(box: { width: number; height: number }, aspect: number) {
   const left = (box.width - width) / 2;
   return { top: (box.height - height) / 2, left, right: left, width, height };
 }
-
-const spaceText = (error?: string) => {
-  const [need, free] = (error?.match(/\d+/g) ?? []).map(Number);
-  if (!need) return 'Free up some space on the phone, then try again.';
-  const mb = (b: number) => (b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : `${Math.round(b / 1e6)} MB`);
-  return `This export needs ${mb(need)}, and the phone has ${mb(free)} free. Free up ${mb(need - free)}, then try again.`;
-};
 
 /** The dock, an open tool's panel, or the toolbar of the selected item or the picked clips with its open tool's panel above it. */
 function Bottom({

@@ -3,7 +3,7 @@ import { create } from 'zustand';
 import { exportedPath, type AiFile } from '../../ai';
 import { time } from '../../theme';
 import { exportFacts, type Exported } from '../ExportDone';
-import { fileSize } from '../ExportSheet';
+import { fileSize } from '../export/size';
 
 /** The file the AI made that is open over the editor, as a finished export is. */
 export const useMade = create<{ open: Exported | null }>(() => ({ open: null }));
