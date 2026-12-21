@@ -16,6 +16,7 @@ use serde::Serialize;
 pub use audio_out::AudioOut;
 
 mod audio_out;
+pub mod microphone;
 pub const FLAG_PLAYING: u32 = 1;
 
 pub trait FrameSink: Send + Sync + 'static {
