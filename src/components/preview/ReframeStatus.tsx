@@ -1,9 +1,9 @@
 import { useRef, type ReactNode } from "react";
 import { Loader2 } from "lucide-react";
 import { api } from "../../lib/api";
-import { clipToFollow, startPicking } from "../../lib/follow";
+import { NO_ROOM, clipToFollow, roomToFollow, startPicking } from "../../lib/follow";
 import { useReframe } from "../../lib/reframe";
-import { undoAction, useEditor } from "../../lib/store";
+import { findClip, readoutTime, transformAtPlayhead, undoAction, useEditor } from "../../lib/store";
 import type { Snapshot } from "../../lib/types";
 import { Button } from "../ui";
 
@@ -99,10 +99,17 @@ export function ReframeStatus() {
   const id = useReframe((s) => s.job);
   const done = useReframe((s) => s.done);
   const clipId = useEditor((s) => (done?.follow && s.snap ? clipToFollow(s.snap.project, s.timeUs) : null));
+  const room = useEditor((s) => {
+    const clip = clipId && s.snap ? findClip(s.snap.project, clipId)?.clip : undefined;
+    const assetId = clip?.content.type === "media" ? clip.content.assetId : null;
+    const asset = s.snap?.project.assets.find((a) => a.id === assetId);
+    return !!clip && !!asset && roomToFollow(asset, s.snap!.project.canvas, transformAtPlayhead(clip, readoutTime(s)));
+  });
+  const why = !clipId ? "Move the playhead over a video clip" : !room ? NO_ROOM : undefined;
   const action = done?.follow && (
     <ChipButton
-      disabled={!clipId}
-      disabledReason="Move the playhead over a video clip"
+      disabled={!!why}
+      disabledReason={why}
       title="Box a person or a thing in the preview, and the picture keeps it in the frame through the clip"
       onClick={() => {
         if (!clipId) return;

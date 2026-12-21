@@ -1,5 +1,5 @@
 import { Crosshair } from "lucide-react";
-import { roomToFollow, startPicking, stopPicking, useFollow } from "../../lib/follow";
+import { NO_ROOM, roomToFollow, startPicking, stopPicking, useFollow } from "../../lib/follow";
 import { useReframe } from "../../lib/reframe";
 import { readoutTime, transformAtPlayhead, useEditor } from "../../lib/store";
 import type { Asset, Clip } from "../../lib/types";
@@ -19,7 +19,7 @@ export function FollowButton({ clip, asset }: { clip: Clip; asset: Asset }) {
     : reframing
       ? "Wait for the reframe to finish"
       : !room
-        ? "The picture just fills the frame, so it can't move. Change the Ratio or zoom in on the clip first."
+        ? NO_ROOM
         : undefined;
   return (
     <Button

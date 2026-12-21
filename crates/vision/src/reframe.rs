@@ -12,6 +12,7 @@ use nuzky_engine::{
     Project, Renderer, Wait,
     check::picture_difference,
     edit::EditCmd,
+    effects::framing_at,
     layout::{self, base, covering, fitted},
     model::{Asset, AssetKind, Background, Canvas, Clip, ClipContent, Crop, Ease, Keyframe, Transform},
     pointer::Pointer,
@@ -20,7 +21,7 @@ use nuzky_engine::{
 use crate::clicks;
 use crate::frame::Frame;
 use crate::models;
-use crate::nets::Yunet;
+use crate::nets::{Yunet, check_cancel};
 use crate::thumbnails::in_parallel;
 
 /// One look every half second; a longer timeline is looked at more sparsely instead of for longer.
@@ -74,72 +75,89 @@ pub fn reframe(
     let solos: Vec<_> = clips.iter().map(|(clip, asset)| solo(project, clip, asset, LOOK_SIDE)).collect();
     // A screen recording follows the pointer it kept, not a face.
     let pointers: Vec<Option<Pointer>> = clips.iter().map(|(_, asset)| Pointer::of(asset)).collect();
-    // Each look also draws small frames of the stretch since the look before, which its decoder reads on the way
-    // anyway, so a cut between two looks is found without seeking again.
-    let looks: Vec<(usize, i64, Option<i64>)> = clips
+    // Each look also draws the frames its decoder reads on the way from the look before, from the clip's start for
+    // the first and on to its end for the last, so a cut anywhere is found without seeking again.
+    let steps: Vec<i64> = clips.iter().map(|(_, asset)| frame_step(asset, every)).collect();
+    let looks: Vec<(usize, i64, i64, i64)> = clips
         .iter()
         .enumerate()
         .filter(|(i, _)| pointers[*i].is_none())
         .flat_map(|(i, (clip, asset))| {
             let times = times(clip, asset, every);
-            let since: Vec<Option<i64>> = std::iter::once(None).chain(times.iter().copied().map(Some)).collect();
-            times.into_iter().zip(since).map(move |(u, since)| (i, u, since))
+            let (step, last) = (steps[i], times.len() - 1);
+            let from: Vec<i64> = std::iter::once(0).chain(times.iter().map(|u| u + step)).collect();
+            let still = asset.kind == AssetKind::Image;
+            times.into_iter().enumerate().map(move |(k, u)| match still {
+                true => (i, u, u, u + 1),
+                false => (i, u, from[k], if k == last { clip.duration_us } else { u + 1 }),
+            })
         })
         .collect();
-    let steps: Vec<i64> = clips.iter().map(|(_, asset)| frame_step(asset, every)).collect();
     let found = in_parallel(
         &looks,
         cancel,
-        &mut |p| progress(p * 0.95),
+        &mut |p| progress(p * 0.9),
         || Ok((Renderer::new().context("Starting frame renderer")?, Yunet::load(models_dir)?)),
-        |(renderer, yunet), &(i, u, since), cancel| {
-            let (solo, (w, h)) = &solos[i];
-            // Drawn at the look's size, as the decoder keeps its frames at one size and seeks again for another.
-            let mut draw = |t: i64| -> Result<Frame> {
-                let rgba = renderer.render(solo, t, *w, *h, Wait::Exact, false).context("Rendering a clip")?;
-                Ok(Frame { width: *w, height: *h, rgba })
-            };
+        |(renderer, yunet), &(i, u, from, until), cancel| {
+            let (solo, size) = &solos[i];
             let mut frames = Vec::new();
-            if let Some(since) = since {
-                for t in (since + steps[i]..u).step_by(steps[i] as usize) {
-                    frames.push((t, draw(t)?.resized(THUMB.0, THUMB.1).rgba));
-                }
+            for t in (from..u).step_by(steps[i] as usize) {
+                frames.push((t, small(renderer, solo, *size, t, cancel)?));
             }
-            let frame = draw(u)?;
+            let (look, frame) = look_at(renderer, yunet, solo, *size, u, cancel)?;
             frames.push((u, frame.resized(THUMB.0, THUMB.1).rgba));
-            let (fw, fh) = (*w as f32, *h as f32);
-            let faces = yunet
-                .detect(&frame, cancel)?
-                .iter()
-                .map(|d| Face {
-                    at: [(d.rect[0] + d.rect[2] / 2.0) / fw, (d.rect[1] + d.rect[3] / 2.0) / fh],
-                    area: d.rect[2] * d.rect[3] / (fw * fh),
-                })
-                .collect();
-            Ok(Look { faces, bars: bars(&frame), frames })
+            for t in (u + steps[i]..until).step_by(steps[i] as usize) {
+                frames.push((t, small(renderer, solo, *size, t, cancel)?));
+            }
+            Ok((look, frames))
         },
     )?;
-    let looks: Vec<(usize, i64)> = looks.into_iter().map(|(i, u, _)| (i, u)).collect();
-    // Where each cut is between two of the small frames, then to a tenth of a millisecond.
+    // Where each cut is between two of the small frames, then to the microsecond.
     let rough: Vec<(usize, i64, i64)> = (0..clips.len())
         .flat_map(|i| {
             let frames: Vec<&(i64, Vec<u8>)> =
-                looks.iter().zip(&found).filter(|((c, _), _)| *c == i).flat_map(|(_, l)| &l.frames).collect();
+                looks.iter().zip(&found).filter(|((c, ..), _)| *c == i).flat_map(|(_, (_, f))| f).collect();
             cuts(&frames).into_iter().map(move |(a, b)| (i, a, b))
         })
         .collect();
     let narrowed = in_parallel(
         &rough,
         cancel,
-        &mut |p| progress(0.95 + p * 0.05),
+        &mut |p| progress(0.9 + p * 0.07),
         || Renderer::new().context("Starting frame renderer"),
-        |renderer, &(i, a, b), _| {
-            let (solo, (w, h)) = &solos[i];
-            narrow(a, b, &mut |u| {
-                let rgba = renderer.render(solo, u, *w, *h, Wait::Exact, false).context("Rendering a clip")?;
-                Ok(Frame { width: *w, height: *h, rgba }.resized(THUMB.0, THUMB.1).rgba)
-            })
+        |renderer, &(i, a, b), cancel| {
+            let (solo, size) = &solos[i];
+            narrow(a, b, &mut |u| small(renderer, solo, *size, u, cancel))
         },
+    )?;
+    // A shot too short for any look between its cuts gets one of its own.
+    let shots: Vec<Vec<(i64, i64)>> = (0..clips.len())
+        .map(|i| {
+            let cuts: Vec<i64> =
+                rough.iter().zip(&narrowed).filter(|((c, ..), _)| *c == i).map(|(_, cut)| cut.1).collect();
+            let ends = cuts.iter().copied().chain([clips[i].0.duration_us]);
+            std::iter::once(0).chain(cuts.iter().copied()).zip(ends).collect()
+        })
+        .collect();
+    let extra: Vec<(usize, i64)> = shots
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| pointers[*i].is_none())
+        .flat_map(|(i, shots)| {
+            let looked: Vec<i64> = looks.iter().filter(|l| l.0 == i).map(|l| l.1).collect();
+            shots
+                .iter()
+                .filter(move |(start, end)| !looked.iter().any(|u| (start..end).contains(&u)))
+                .map(move |(start, end)| (i, start + (end - start) / 2))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let extra_found = in_parallel(
+        &extra,
+        cancel,
+        &mut |p| progress(0.97 + p * 0.03),
+        || Ok((Renderer::new().context("Starting frame renderer")?, Yunet::load(models_dir)?)),
+        |(renderer, yunet), &(i, u), cancel| Ok(look_at(renderer, yunet, &solos[i].0, solos[i].1, u, cancel)?.0),
     )?;
     let mut out = Reframe {
         commands: [
@@ -165,29 +183,31 @@ pub fn reframe(
             out.followed.push(clip.id.clone());
             continue;
         }
-        let cuts: Vec<(i64, i64)> =
-            rough.iter().zip(&narrowed).filter(|((c, ..), _)| *c == i).map(|(_, cut)| *cut).collect();
-        let mine: Vec<(i64, &Look)> =
-            looks.iter().zip(&found).filter(|((c, _), _)| *c == i).map(|((_, u), l)| (*u, l)).collect();
+        let mut mine: Vec<(i64, &Look)> = looks
+            .iter()
+            .zip(&found)
+            .filter(|((c, ..), _)| *c == i)
+            .map(|((_, u, ..), (l, _))| (*u, l))
+            .chain(extra.iter().zip(&extra_found).filter(|((c, _), _)| *c == i).map(|((_, u), l)| (*u, l)))
+            .collect();
+        mine.sort_by_key(|(u, _)| *u);
         let mut keyframes: Vec<Keyframe> = Vec::new();
         let mut first: Option<Transform> = None;
         let mut held: Option<(Transform, [f32; 2])> = None;
         let mut any_face = false;
-        for shot in 0..=cuts.len() {
-            // The new framing starts right after the last time the shot before shows, so the first frame of a shot,
-            // drawn at its own time as an export draws it, is never in the old framing.
-            let start = if shot == 0 { 0 } else { cuts[shot - 1].0 + 1 };
-            let end = cuts.get(shot).map_or(i64::MAX, |c| c.0 + 1);
+        // A shot starts with its first frame, so it is never drawn in the old framing, as an export draws it at its
+        // own time.
+        for &(start, end) in &shots[i] {
             let shot_looks: Vec<&(i64, &Look)> = mine.iter().filter(|(u, _)| (start..end).contains(u)).collect();
-            if shot_looks.is_empty() {
-                continue;
-            }
+            let Some(&&(look, _)) = shot_looks.first() else { continue };
+            // The shot's own framing: after a reframe each shot has its own crop and zoom, which a second one keeps.
+            let own = if clip.keyframes.is_empty() { base } else { framing_at(clip, clip.start_us + look) };
             // Black bars around the picture are left out, as is what the clip's crop leaves out. A shot too dark to
             // tell its bars from its picture takes the narrowest of the clip's.
             let bars: Vec<Crop> = shot_looks.iter().filter_map(|(_, l)| l.bars).collect();
             let bars = if bars.is_empty() { mine.iter().filter_map(|(_, l)| l.bars).collect() } else { bars };
-            let crop = without_bars(base.crop, bars.into_iter());
-            let placement = Placement::cropped(&project.canvas, &canvas, asset, &base, crop);
+            let crop = without_bars(own.crop, bars.into_iter());
+            let placement = Placement::cropped(&project.canvas, &canvas, asset, &own, crop);
             // Only the faces the crop leaves can be followed.
             let [left, top, right, bottom] = placement.visible;
             let shown = |f: &&Face| (left..=right).contains(&f.at[0]) && (top..=bottom).contains(&f.at[1]);
@@ -209,7 +229,7 @@ pub fn reframe(
             match held {
                 None => first = Some(at(from)),
                 Some((before, _)) if before != at(from) => {
-                    keyframes.push(Keyframe { t_us: cuts[shot - 1].0, transform: before, ease: Ease::Smooth });
+                    keyframes.push(Keyframe { t_us: start - 1, transform: before, ease: Ease::Smooth });
                     keyframes.push(Keyframe { t_us: start, transform: at(from), ease: Ease::Smooth });
                 }
                 Some(_) => {}
@@ -230,12 +250,44 @@ pub fn reframe(
     Ok(out)
 }
 
-/// What one look at a clip found: the faces, the black bars around the picture, and small frames from the look
-/// before up to this one, to tell one shot from the next.
+/// What one look at a clip found: the faces and the black bars around the picture.
 struct Look {
     faces: Vec<Face>,
     bars: Option<Crop>,
-    frames: Vec<(i64, Vec<u8>)>,
+}
+
+/// A look at the clip `solo` at `u`, its picture drawn `size`, and that picture.
+fn look_at(
+    renderer: &mut Renderer,
+    yunet: &mut Yunet,
+    solo: &Project,
+    (w, h): (u32, u32),
+    u: i64,
+    cancel: &AtomicBool,
+) -> Result<(Look, Frame)> {
+    let frame = Frame {
+        width: w,
+        height: h,
+        rgba: renderer.render(solo, u, w, h, Wait::Exact, false).context("Rendering a clip")?,
+    };
+    let (fw, fh) = (w as f32, h as f32);
+    let faces = yunet
+        .detect(&frame, cancel)?
+        .iter()
+        .map(|d| Face {
+            at: [(d.rect[0] + d.rect[2] / 2.0) / fw, (d.rect[1] + d.rect[3] / 2.0) / fh],
+            area: d.rect[2] * d.rect[3] / (fw * fh),
+        })
+        .collect();
+    Ok((Look { faces, bars: bars(&frame) }, frame))
+}
+
+/// The clip `solo` at `t` as a small frame to find cuts in, drawn at the looks' `size`, as the decoder keeps its frames
+/// at one size and seeks again for another.
+fn small(renderer: &mut Renderer, solo: &Project, (w, h): (u32, u32), t: i64, cancel: &AtomicBool) -> Result<Vec<u8>> {
+    check_cancel(cancel)?;
+    let rgba = renderer.render(solo, t, w, h, Wait::Exact, false).context("Rendering a clip")?;
+    Ok(Frame { width: w, height: h, rgba }.resized(THUMB.0, THUMB.1).rgba)
 }
 
 /// The size of the copies that are compared to find cuts, as a scene cut is found (`picture_difference`).
@@ -243,8 +295,9 @@ const THUMB: (u32, u32) = (64, 36);
 /// How different two frames in a row must be at least to be a cut: below a hard cut between two shots, above what
 /// motion changes from one frame to the next.
 const CUT: f32 = 0.12;
-/// How close the last time of the shot before a cut and the first of the shot after it are found.
-const CUT_PRECISION_US: i64 = 100;
+/// How close the last time of the shot before a cut and the first of the shot after it are found: next to each
+/// other, so no time an export draws falls between them.
+const CUT_PRECISION_US: i64 = 1;
 
 /// How far apart the small frames that find cuts are, in clip time: every frame of the file, as its decoder reads them
 /// anyway between two looks half a second apart, or 30 between two looks further apart.
@@ -661,7 +714,7 @@ mod tests {
     }
 
     #[test]
-    fn a_cut_is_found_to_a_tenth_of_a_millisecond_and_a_camera_move_or_a_fade_is_none() {
+    fn a_cut_is_found_to_the_microsecond_and_a_camera_move_or_a_fade_is_none() {
         // At 30 fps a frame lasts 33 333 µs; the 120th, at 4 s, starts the next shot.
         let frame = |u: i64| u * 30 / 1_000_000;
         let shots = |u: i64| if frame(u) < 120 { waves(frame(u) as f32, 0.3) } else { waves(20.0, 0.7) };
@@ -673,7 +726,7 @@ mod tests {
         let found = cuts(&frames.iter().collect::<Vec<_>>());
         assert_eq!(found, [(3_950_000, 4_000_000)]);
         let (last, first) = narrow(3_950_000, 4_000_000, &mut |u| Ok(shots(u))).unwrap();
-        assert!(last < 4_000_000 && first >= 4_000_000 && first - last <= CUT_PRECISION_US, "{last} {first}");
+        assert_eq!((last, first), (3_999_999, 4_000_000));
         // A camera move across a third of the picture in a second changes it as much as the cut, a frame at a time.
         let moving = |u: i64| waves(frame(u) as f32 * 0.7, 0.5);
         assert!(picture_difference(&moving(3_500_000), &moving(4_450_000)) >= CUT);
@@ -778,7 +831,7 @@ mod tests {
         let clip = &project.tracks[0].clips[0];
         let keys: Vec<i64> = clip.keyframes.iter().map(|k| k.t_us).collect();
         assert_eq!(keys.len(), 2, "one jump at the cut: {keys:?}");
-        assert!(keys[0] < 4_000_000 && keys[1] == keys[0] + 1 && 4_000_000 - keys[0] <= CUT_PRECISION_US, "{keys:?}");
+        assert!(keys[1] == keys[0] + 1 && (keys[1] - 4_000_000).abs() < 1_000, "{keys:?}");
         let crop = clip.keyframes[0].transform.crop.expect("the bars are cropped");
         assert!((crop.top - 138.0 / 1080.0).abs() < 0.01 && (crop.bottom - 138.0 / 1080.0).abs() < 0.01, "{crop:?}");
 

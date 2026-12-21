@@ -26,6 +26,9 @@ useEditor.subscribe((s, prev) => {
   if (prev.snap && s.snap?.sessionEpoch !== prev.snap.sessionEpoch) useFollow.setState({ picking: null, job: null });
 });
 
+/** Why Follow can't move a picture that just fills the frame. */
+export const NO_ROOM = "The picture just fills the frame, so it can't move. Change the Ratio or zoom in on the clip first.";
+
 /**
  * Whether the picture, filling the frame at its zoom beyond filling it, can move to keep something in the frame, as
  * the engine places it (`Placement::has_room`).
