@@ -19,6 +19,7 @@ mod look;
 mod media;
 mod open;
 mod reels;
+mod sound;
 mod transcript;
 mod vision;
 mod work;
@@ -29,7 +30,7 @@ static LISTENER: Mutex<Option<Listener>> = Mutex::new(None);
 static APP: Mutex<Option<App>> = Mutex::new(None);
 
 /// The parts of the app that answer calls of their own.
-const AREAS: &[Area] = &[look::AREA];
+const AREAS: &[Area] = &[look::AREA, sound::AREA];
 
 pub(crate) struct App {
     cache: PathBuf,
@@ -284,15 +285,7 @@ fn call(method: &str, args: &Value) -> Result<Value> {
                 ),
                 "aiStop" => ai::stop(&open.host, args["turn"].as_str()),
                 "peek" => open.preview(nuzky_preview::Msg::Project(std::sync::Arc::new(peeked(open, args)?))),
-                "addSound" => media::add_sound(
-                    open.host.clone(),
-                    given.epoch().map(str::to_owned),
-                    text("id")?,
-                    int("startUs")?,
-                    cache,
-                ),
                 "peaks" => media::peaks(&open.project()?, &text("assetId")?, &cache),
-                "beats" => media::beats(&open.project()?, &text("clipId")?, cache),
                 "reframe" => {
                     open.check_epoch(given.epoch())?;
                     vision::reframe(open.host.clone(), int("width")? as u32, int("height")? as u32)

@@ -44,9 +44,14 @@ fn call(method: &str, args: &Value) -> Value {
     }
 }
 
+/// `export:3f2a…`, unlike a path or a text that has a colon in it.
+fn job_id(text: &str) -> bool {
+    text.contains(':') && !text.contains(|c: char| c.is_whitespace() || c == '/')
+}
+
 /// The last state of the job `answer` names, once it ends; anything else as it is.
 fn finished(answer: Value) -> Value {
-    let Some(id) = answer["ok"].as_str().filter(|id| id.contains(':')).map(str::to_owned) else { return answer };
+    let Some(id) = answer["ok"].as_str().filter(|id| job_id(id)).map(str::to_owned) else { return answer };
     let ended = ENDED.lock().unwrap();
     let (mut ended, _) = CHANGED
         .wait_timeout_while(ended, Duration::from_secs(1800), |jobs| {

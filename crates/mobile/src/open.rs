@@ -9,9 +9,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Result, ensure};
 use nuzky_core::prepare::People;
-use nuzky_engine::audio::{chains, has_audio};
 use nuzky_engine::edit::{EditCmd, new_id};
-use nuzky_engine::model::{ClipContent, Project};
+use nuzky_engine::model::Project;
 use nuzky_mcp::{Access, Backend, Client};
 use nuzky_preview::{Engine, Events, FLAG_PLAYING, FrameSink, Msg, Transport};
 use nuzky_session::host::Host;
@@ -33,7 +32,6 @@ pub struct Open {
 struct Shared {
     alive: AtomicBool,
     saved: AtomicU64,
-    preparing: Mutex<HashSet<PathBuf>>,
     /// The files whose person could not be found, by path.
     matte_failed: Mutex<HashSet<String>>,
 }
@@ -80,10 +78,9 @@ pub fn open(app: &mut App, path: &Path) -> Result<Value> {
     let shared = Arc::new(Shared {
         alive: AtomicBool::new(true),
         saved: AtomicU64::new(host.session.state()?.stamp.revision),
-        preparing: Mutex::default(),
         matte_failed: Mutex::default(),
     });
-    prepare_sound(&shared, &project, &app.cache);
+    crate::sound::prepare(&project, &app.cache);
     prepare_mattes(&shared, &engine, &project, &app.cache);
     pump(rx, Arc::downgrade(&host), engine.clone(), shared.clone(), app.cache.clone());
     let open = Open { host, path: path.to_owned(), backend, engine, shared };
@@ -160,6 +157,11 @@ impl Open {
         self.engine.send(msg);
         Ok(Value::Null)
     }
+
+    /// Silences playback while its clock runs on; the project and the export keep their sound.
+    pub fn mute(&self, on: bool) {
+        self.engine.muted.store(on, Ordering::Relaxed);
+    }
 }
 
 fn snapshot(host: &Host, shared: &Shared) -> Result<Value> {
@@ -182,7 +184,7 @@ fn pump(rx: Receiver<SessionEvent>, host: Weak<Host>, engine: Arc<Engine>, share
                 SessionEvent::Changed { .. } | SessionEvent::Run(_) => {
                     if let Ok(state) = host.session.state() {
                         let project = Arc::new(state.project);
-                        prepare_sound(&shared, &project, &cache);
+                        crate::sound::prepare(&project, &cache);
                         mattes_of_open();
                         if !shared.alive.load(Ordering::Acquire) {
                             continue;
@@ -224,33 +226,6 @@ fn pump(rx: Receiver<SessionEvent>, host: Weak<Host>, engine: Arc<Engine>, share
     });
     if let Err(error) = spawned {
         log::warn!("session events: {error}");
-    }
-}
-
-/// Decodes the sound of each file on the timeline once into the cache, which playback and export mix from, with
-/// Clean voice and Reduce echo where a clip asks for them; playback uses the plain sound until they are made.
-fn prepare_sound(shared: &Arc<Shared>, project: &Project, cache: &Path) {
-    for clip in project.tracks.iter().flat_map(|t| &t.clips) {
-        let ClipContent::Media { asset_id, .. } = &clip.content else { continue };
-        let Some(asset) = project.asset(asset_id).filter(|a| has_audio(a) && Path::new(&a.path).is_file()) else {
-            continue;
-        };
-        for chain in chains(clip).0 {
-            let target = chain.path(cache, asset);
-            if target.exists() || !shared.preparing.lock().unwrap().insert(target.clone()) {
-                continue;
-            }
-            let (asset, cache, shared) = (asset.clone(), cache.to_path_buf(), shared.clone());
-            jobs::spawn("audio", move |cancel, report| {
-                let result = chain.ensure(&cache, &asset, |part| {
-                    report(part, "Preparing sound");
-                    jobs::check(cancel)
-                });
-                shared.preparing.lock().unwrap().remove(&target);
-                result.map(|_| Value::Null)
-            })
-            .ok();
-        }
     }
 }
 
