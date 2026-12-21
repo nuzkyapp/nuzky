@@ -3,7 +3,7 @@ import { api, errorText, plainError } from "./api";
 import { NO_CROP } from "./presets";
 import { useReframe } from "./reframe";
 import { aiLocked, currentEpoch, findClip, useEditor, whenIdle } from "./store";
-import type { Asset, Canvas, JobEvent, Snapshot, Transform } from "./types";
+import type { Asset, Canvas, JobEvent, Project, Snapshot, Transform } from "./types";
 
 /** Left, top, width and height. */
 export type Box = [number, number, number, number];
@@ -38,6 +38,17 @@ export function roomToFollow(asset: Asset, canvas: Canvas, t: Transform): boolea
   const filling = Math.max(canvas.width / Math.max(w * shown[0], 1e-3), canvas.height / Math.max(h * shown[1], 1e-3));
   const scale = filling * Math.max(1, t.scale / filling);
   return w * scale * shown[0] - canvas.width > 1 || h * scale * shown[1] - canvas.height > 1;
+}
+
+/** The top-most video clip at `timeUs` that a layout places, which Follow can move; layer copies keep their framing. */
+export function clipToFollow(project: Project, timeUs: number): string | null {
+  const video = new Set(project.assets.filter((a) => a.kind === "video").map((a) => a.id));
+  const clip = project.tracks
+    .filter((t) => t.kind === "video" && !t.hidden)
+    .flatMap((t) => t.clips)
+    .filter((c) => c.content.type === "media" && video.has(c.content.assetId) && !c.layer)
+    .findLast((c) => c.startUs <= timeUs && timeUs < c.startUs + c.durationUs);
+  return clip?.id ?? null;
 }
 
 /**
