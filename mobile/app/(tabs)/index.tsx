@@ -1,24 +1,46 @@
 import { File } from 'expo-file-system';
 import { Redirect, useFocusEffect, useRouter } from 'expo-router';
-import { ChevronRight, FileX, Play, Plus, Scissors } from 'lucide-react-native';
+import {
+  Check,
+  ChevronRight,
+  CircleAlert,
+  Ellipsis,
+  FileX,
+  FolderInput,
+  Play,
+  Plus,
+  Scissors,
+  Trash2,
+  X,
+  type LucideIcon,
+} from 'lucide-react-native';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Image, PixelRatio, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { call, loadProjects, message, openProject, useEngine } from '../../src/engine';
+import { showActionSheet } from '../../src/ActionSheet';
+import { Notice } from '../../src/components/Notice';
+import { call, useEngine } from '../../src/engine';
 import { Glass } from '../../src/Glass';
-import { useSettings } from '../../src/settings';
-import type { Project, ProjectSummary } from '../../src/types';
+import {
+  byName,
+  collectionMenu,
+  damaged,
+  moveToCollection,
+  newCollection,
+  open,
+  periodOf,
+  projectMenu,
+  refresh,
+  trashProjects,
+  useLibrary,
+} from '../../src/library';
+import { setSettings, useSettings } from '../../src/settings';
+import { startTour } from '../../src/tour';
+import type { Collection, HomeProject, Project } from '../../src/types';
 import { color, font, time } from '../../src/theme';
-import { Button, ScreenTitle } from '../../src/ui';
-
-export type HomeProject = ProjectSummary & {
-  width: number;
-  height: number;
-  poster: string | null;
-  cover: string | null;
-  missing: boolean;
-};
+import { Button, GlassButton, ScreenTitle } from '../../src/ui';
+import { useBack } from '../../src/useBack';
 
 const when = (ms: number) => {
   const minutes = Math.round((Date.now() - ms) / 60000);
@@ -47,6 +69,8 @@ const RESUME_HEIGHT = 232;
 const TAB_BAR = 62;
 const NEW_PROJECT = 48;
 const LONGEST = 1920;
+/** From this many on, projects sorted by date show under titles such as Today. */
+const GROUPED_FROM = 12;
 
 type Area = { x: number; y: number; width: number; height: number };
 type Box = { width: number; height: number };
@@ -114,44 +138,90 @@ function usePicture(project: HomeProject | undefined, box: Box) {
       live = false;
     };
   }, [key, wanted, cover, path, pw, ph, box]);
-  if (wanted && cover) return { uri: `file://${cover}`, style: { left: 0, top: 0, width: box.width, height: box.height } };
+  // The file is gone once the cache was cleared: it is drawn again.
+  const onError = () => {
+    if (pictures.delete(key)) redraw((n) => n + 1);
+  };
+  if (wanted && cover) return { uri: `file://${cover}`, style: { left: 0, top: 0, width: box.width, height: box.height }, onError };
   const picture = pictures.get(key);
   if (!wanted || !picture) return null;
   const uri = picture.uri ?? (project.poster ? `file://${project.poster}` : null);
-  return uri ? { uri, style: covering(picture.area, pw / ph, box) } : null;
+  return uri ? { uri, style: covering(picture.area, pw / ph, box), onError } : null;
+}
+
+type Section = { title: string; projects: HomeProject[] };
+
+/** The projects under their titles: by date when there are many, in one section otherwise. */
+function sectionsOf(projects: HomeProject[], byDate: boolean, title: string): Section[] {
+  if (projects.length === 0) return [];
+  if (!byDate || projects.length < GROUPED_FROM) return [{ title, projects }];
+  const sections: Section[] = [];
+  for (const project of projects) {
+    const period = periodOf(project.modifiedMs);
+    if (sections.at(-1)?.title === period) sections.at(-1)!.projects.push(project);
+    else sections.push({ title: period, projects: [project] });
+  }
+  return sections;
 }
 
 export default function Home() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const window = useWindowDimensions();
-  const projects = useEngine((s) => s.projects) as HomeProject[] | null;
+  const projects = useEngine((s) => s.projects);
+  const collections = useEngine((s) => s.collections);
+  const listError = useEngine((s) => s.listError);
+  const crashed = useEngine((s) => s.crashed);
+  const { collection, selection } = useLibrary();
   const setUp = useSettings((s) => s.setUp);
-  const [last, ...others] = projects ?? [];
+  const sort = useSettings((s) => s.projectSort);
+  const selecting = selection !== null;
+  const whole = !selecting && collection === null;
+  const last = projects?.find((p) => !damaged(p));
   const resumeBox = useMemo(() => ({ width: window.width - 2 * EDGE, height: RESUME_HEIGHT }), [window.width]);
-  const resume = usePicture(last, resumeBox);
-  const tile = (window.width - 2 * EDGE - (COLUMNS - 1) * GAP) / COLUMNS;
+  const resume = usePicture(whole ? last : undefined, resumeBox);
+  const tile = Math.floor((window.width - 2 * EDGE - (COLUMNS - 1) * GAP) / COLUMNS);
   const tabTop = Math.max(insets.bottom, 16) + TAB_BAR;
+  const shown = useMemo(() => {
+    const some = (projects ?? []).filter((p) => (collection === null ? !whole || p !== last : p.collection === collection));
+    return sort === 'name' ? [...some].sort(byName) : some;
+  }, [projects, collection, whole, last, sort]);
+  const sections = useMemo(() => sectionsOf(shown, sort === 'recent', sort === 'name' ? 'By name' : 'Recent'), [shown, sort]);
+  const count = collection === null ? (projects?.length ?? 0) : shown.length;
+  const chosen = (projects ?? []).filter((p) => selection?.includes(p.path));
 
   useFocusEffect(
     useCallback(() => {
-      loadProjects().catch((e) => useEngine.setState({ error: message(e) }));
+      refresh();
     }, []),
   );
+  useBack(() => {
+    if (!selecting) return false;
+    useLibrary.setState({ selection: null });
+    return true;
+  });
 
-  const open = async (path: string) => {
-    try {
-      await openProject(path);
-      router.push('/editor');
-    } catch (e) {
-      useEngine.setState({ error: message(e) });
+  const press = async (project: HomeProject) => {
+    if (selection) {
+      const { path } = project;
+      const others = selection.filter((x) => x !== path);
+      return useLibrary.setState({ selection: others.length < selection.length ? others : [...selection, path] });
     }
+    if (await open(project)) router.push('/editor');
+  };
+
+  const more = () => {
+    const sorts = sort === 'name' ? 'Sort by date' : 'Sort by name';
+    const options = [...(projects?.length ? [sorts, 'Select projects'] : []), 'New collection…', 'Trash', 'Cancel'];
+    showActionSheet({ options, cancelButtonIndex: options.length - 1, userInterfaceStyle: 'dark' }, (i) => {
+      if (options[i] === sorts) setSettings({ projectSort: sort === 'name' ? 'recent' : 'name' });
+      else if (options[i] === 'Select projects') useLibrary.setState({ selection: [] });
+      else if (options[i] === 'New collection…') newCollection();
+      else if (options[i] === 'Trash') router.push('/trash');
+    });
   };
 
   if (!setUp) return <Redirect href="/setup" />;
-
-  const rows: HomeProject[][] = [];
-  for (let i = 0; i < others.length; i += COLUMNS) rows.push(others.slice(i, i + COLUMNS));
 
   return (
     <SafeAreaView edges={['top']} style={styles.screen}>
@@ -159,16 +229,26 @@ export default function Home() {
         contentInsetAdjustmentBehavior="never"
         contentContainerStyle={[styles.content, { paddingBottom: tabTop + 22 + NEW_PROJECT + 24 }]}>
         <View style={styles.titleRow}>
-          <ScreenTitle large>Projects</ScreenTitle>
+          <ScreenTitle large>{selection ? `${selection.length} selected` : 'Projects'}</ScreenTitle>
+          {selecting ? (
+            <GlassButton Icon={X} label="Stop selecting" onPress={() => useLibrary.setState({ selection: null })} />
+          ) : (
+            <GlassButton Icon={Ellipsis} label="More" onPress={more} />
+          )}
         </View>
-        {last && (
+        {collections.length > 0 && <Collections collections={collections} current={collection} />}
+        {projects === null && (listError ? <ListError why={listError} /> : <Loading tile={tile} />)}
+        {whole && last && (
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={`Continue ${last.name}`}
-            onPress={() => open(last.path)}
+            accessibilityActions={MENU}
+            onAccessibilityAction={() => projectMenu(last)}
+            onPress={() => press(last)}
+            onLongPress={() => projectMenu(last)}
             style={styles.resume}>
-            {resume && <Image source={{ uri: resume.uri }} style={[styles.picture, resume.style]} />}
-            {last.missing && <Missing />}
+            {resume && <Image source={{ uri: resume.uri }} onError={resume.onError} style={[styles.picture, resume.style]} />}
+            {last.missing && <Lost label="Media missing" />}
             <View pointerEvents="none" style={styles.scrim} />
             <View style={styles.resumeInfo}>
               <View style={styles.resumeText}>
@@ -184,7 +264,7 @@ export default function Home() {
                 </Text>
               </View>
               <Glass radius={20} tint="#26262a80" shadow={false}>
-                <Pressable accessible={false} onPress={() => open(last.path)} style={styles.continue}>
+                <Pressable accessible={false} onPress={() => press(last)} style={styles.continue}>
                   <Play size={15} color="#fff" />
                   <Text style={styles.continueLabel}>Continue</Text>
                 </Pressable>
@@ -192,59 +272,211 @@ export default function Home() {
             </View>
           </Pressable>
         )}
-        <Pressable accessibilityRole="button" onPress={() => router.push('/reels-from-video')} style={styles.reels}>
-          <View style={styles.reelsIcon}>
-            <Scissors size={18} color={color.fg} />
-          </View>
-          <Text style={styles.reelsLabel}>Make reels from a long video</Text>
-          <ChevronRight size={18} color={color.subtle} />
-        </Pressable>
-        {others.length > 0 && (
-          <View style={styles.recentHeader}>
-            <Text style={styles.recent}>Recent</Text>
-            <Text style={styles.count}>{projects!.length === 1 ? '1 project' : `${projects!.length} projects`}</Text>
+        {projects?.length === 0 && (
+          <View style={styles.empty}>
+            <Text style={styles.recent}>Start your first video</Text>
+            <Button kind="raised" Icon={Play} label="Try the sample video" onPress={() => startTour(router)} />
           </View>
         )}
-        {rows.map((row) => (
-          <View key={row[0].path} style={styles.row}>
-            {row.map((project) => (
-              <Card key={project.path} project={project} width={tile} onPress={() => open(project.path)} />
-            ))}
+        {whole && projects !== null && (
+          <Pressable accessibilityRole="button" onPress={() => router.push('/reels-from-video')} style={styles.reels}>
+            <View style={styles.reelsIcon}>
+              <Scissors size={18} color={color.fg} />
+            </View>
+            <Text style={styles.reelsLabel}>Make reels from a long video</Text>
+            <ChevronRight size={18} color={color.subtle} />
+          </Pressable>
+        )}
+        {collection !== null && shown.length === 0 && (
+          <View style={styles.empty}>
+            <Text style={styles.emptyText}>No projects here yet. Touch and hold a project to move it here, or start a new one.</Text>
+            <Button kind="raised" label="Show all projects" onPress={() => useLibrary.setState({ collection: null })} />
+          </View>
+        )}
+        {sections.map((section, i) => (
+          <View key={section.title} style={styles.section}>
+            <View style={styles.recentHeader}>
+              <Text accessibilityRole="header" style={styles.recent}>
+                {section.title}
+              </Text>
+              {i === 0 && <Text style={styles.count}>{count === 1 ? '1 project' : `${count} projects`}</Text>}
+            </View>
+            <View style={styles.grid}>
+              {section.projects.map((project) => (
+                <Card
+                  key={project.path}
+                  project={project}
+                  width={tile}
+                  selected={selection ? selection.includes(project.path) : null}
+                  onPress={() => press(project)}
+                />
+              ))}
+            </View>
           </View>
         ))}
       </ScrollView>
-      <Button
-        Icon={Plus}
-        label="New project"
-        height={NEW_PROJECT}
-        onPress={() => router.push('/new')}
-        style={[styles.newProject, { bottom: tabTop + 22 }]}
-      />
+      {selecting ? (
+        <View style={[styles.actions, { bottom: tabTop + 22 }]}>
+          <Act Icon={FolderInput} label="Move" projects={chosen} run={moveToCollection} />
+          <Act Icon={Trash2} label="Delete" projects={chosen} run={trashProjects} />
+        </View>
+      ) : (
+        <Button
+          Icon={Plus}
+          label="New project"
+          height={NEW_PROJECT}
+          onPress={() => router.push('/new')}
+          style={[styles.newProject, { bottom: tabTop + 22 }]}
+        />
+      )}
+      {crashed && (
+        <Notice
+          Icon={CircleAlert}
+          title="Nuzky closed unexpectedly"
+          text="Your projects are saved. A report of what happened helps to fix it."
+          action="Report the problem"
+          onAction={() => {
+            useEngine.setState({ crashed: false });
+            router.push('/report');
+          }}
+          onClose={() => useEngine.setState({ crashed: false })}
+        />
+      )}
     </SafeAreaView>
   );
 }
 
-function Missing() {
+const MENU = [{ name: 'menu', label: 'Rename, duplicate, move or delete' }];
+
+/** All projects, then each collection; touching and holding one renames or deletes it. */
+function Collections({ collections, current }: { collections: Collection[]; current: string | null }) {
+  const chips: { id: string | null; name: string; collection?: Collection }[] = [
+    { id: null, name: 'All' },
+    ...collections.map((c) => ({ id: c.id, name: c.name, collection: c })),
+  ];
   return (
-    <View style={styles.missing}>
-      <FileX size={22} color={color.muted} />
-      <Text style={styles.missingText}>Media missing</Text>
+    <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chipRow} contentContainerStyle={styles.chips}>
+      {chips.map(({ id, name, collection }) => {
+        const on = id === current;
+        const menu = collection && (() => collectionMenu(collection));
+        return (
+          <Pressable
+            key={id ?? 'all'}
+            accessibilityRole="radio"
+            accessibilityState={{ selected: on }}
+            accessibilityActions={menu && [{ name: 'menu', label: 'Rename or delete' }]}
+            onAccessibilityAction={menu}
+            hitSlop={{ top: 4, bottom: 4 }}
+            onPress={() => useLibrary.setState({ collection: id, selection: null })}
+            onLongPress={menu}
+            style={[styles.chip, on && styles.chipOn]}>
+            <Text numberOfLines={1} style={[styles.chipLabel, on && styles.chipLabelOn]}>
+              {name}
+            </Text>
+          </Pressable>
+        );
+      })}
+    </ScrollView>
+  );
+}
+
+/** What the selected projects can have done to them at once, off with the reason while none is selected. */
+function Act({
+  Icon,
+  label,
+  projects,
+  run,
+}: {
+  Icon: LucideIcon;
+  label: string;
+  projects: HomeProject[];
+  run: (p: HomeProject[]) => void;
+}) {
+  const movable = label === 'Move' ? projects.filter((p) => !damaged(p)) : projects;
+  const reason = projects.length === 0 ? 'Choose projects first.' : movable.length === 0 ? "A damaged file can't be moved." : null;
+  return (
+    <Button
+      kind="raised"
+      danger={label === 'Delete'}
+      Icon={Icon}
+      label={label}
+      height={NEW_PROJECT}
+      reason={reason}
+      onPress={() => run(movable)}
+      style={styles.act}
+    />
+  );
+}
+
+function Loading({ tile }: { tile: number }) {
+  return (
+    <View accessible accessibilityLabel="Loading projects" style={styles.section}>
+      <View style={styles.resume} />
+      <View style={styles.grid}>
+        {[0, 1, 2].map((i) => (
+          <View key={i} style={[styles.thumb, { width: tile }]} />
+        ))}
+      </View>
     </View>
   );
 }
 
-function Card({ project, width, onPress }: { project: HomeProject; width: number; onPress: () => void }) {
+function ListError({ why }: { why: string }) {
   return (
-    <Pressable accessibilityRole="button" accessibilityLabel={`Open ${project.name}`} onPress={onPress} style={[styles.card, { width }]}>
+    <View style={styles.empty}>
+      <Text style={styles.recent}>Your projects couldn't be listed</Text>
+      <Text style={styles.emptyText}>{why}</Text>
+      <Button kind="raised" label="Try again" onPress={refresh} />
+    </View>
+  );
+}
+
+function Lost({ label }: { label: string }) {
+  return (
+    <View style={styles.missing}>
+      <FileX size={22} color={color.muted} />
+      <Text style={styles.missingText}>{label}</Text>
+    </View>
+  );
+}
+
+function Card({
+  project,
+  width,
+  selected,
+  onPress,
+}: {
+  project: HomeProject;
+  width: number;
+  /** Whether it is selected, or `null` while nothing is being selected. */
+  selected: boolean | null;
+  onPress: () => void;
+}) {
+  const broken = !!damaged(project);
+  const menu = () => projectMenu(project);
+  return (
+    <Pressable
+      accessibilityRole={selected === null ? 'button' : 'checkbox'}
+      accessibilityState={selected === null ? undefined : { checked: selected }}
+      accessibilityLabel={selected === null ? `Open ${project.name}` : project.name}
+      accessibilityActions={selected === null ? MENU : undefined}
+      onAccessibilityAction={menu}
+      onPress={onPress}
+      onLongPress={selected === null ? menu : undefined}
+      style={[styles.card, { width }]}>
       <View style={styles.thumb}>
         {project.poster && !project.missing && (
           <Image source={{ uri: `file://${project.poster}` }} style={StyleSheet.absoluteFill} resizeMode="cover" />
         )}
-        {project.missing && <Missing />}
+        {(project.missing || broken) && <Lost label={broken ? 'Damaged file' : 'Media missing'} />}
         {project.durationUs > 0 && (
           <View style={styles.duration}>
             <Text style={styles.durationLabel}>{time(project.durationUs)}</Text>
           </View>
+        )}
+        {selected && <View pointerEvents="none" style={styles.picked} />}
+        {selected !== null && (
+          <View style={[styles.select, selected && styles.selectOn]}>{selected && <Check size={14} color="#fff" strokeWidth={3} />}</View>
         )}
       </View>
       <View style={styles.caption}>
@@ -264,7 +496,15 @@ const tabular = { fontVariant: ['tabular-nums' as const] };
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: color.bg },
   content: { paddingTop: 4, paddingHorizontal: EDGE, gap: 16 },
-  titleRow: { minHeight: 44, flexDirection: 'row', alignItems: 'center' },
+  titleRow: { minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  chipRow: { flexGrow: 0, marginHorizontal: -EDGE },
+  chips: { gap: 8, paddingHorizontal: EDGE },
+  chip: { height: 36, maxWidth: 200, borderRadius: 18, paddingHorizontal: 14, justifyContent: 'center', backgroundColor: '#ffffff14' },
+  chipOn: { backgroundColor: color.fg },
+  chipLabel: { color: color.muted, fontFamily: font.medium, fontSize: 13 },
+  chipLabelOn: { color: '#000' },
+  empty: { gap: 12, paddingVertical: 8 },
+  emptyText: { color: color.muted, fontFamily: font.regular, fontSize: 15, lineHeight: 21 },
   resume: { height: RESUME_HEIGHT, borderRadius: 24, overflow: 'hidden', backgroundColor: color.raised },
   picture: { position: 'absolute' },
   scrim: {
@@ -307,7 +547,8 @@ const styles = StyleSheet.create({
   recentHeader: { paddingTop: 4, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   recent: { color: color.fg, fontFamily: font.bold, fontSize: 20, letterSpacing: -0.3 },
   count: { color: color.muted, fontFamily: font.medium, fontSize: 13, ...tabular },
-  row: { flexDirection: 'row', gap: GAP },
+  section: { gap: 16 },
+  grid: { flexDirection: 'row', flexWrap: 'wrap', columnGap: GAP, rowGap: 16 },
   card: { gap: 6 },
   thumb: {
     aspectRatio: 9 / 16,
@@ -323,5 +564,22 @@ const styles = StyleSheet.create({
   caption: { gap: 1 },
   name: { color: color.fg, fontFamily: font.semibold, fontSize: 13 },
   date: { color: color.muted, fontFamily: font.medium, fontSize: 12 },
+  picked: { ...StyleSheet.absoluteFill, borderRadius: 14, borderWidth: 3, borderColor: color.accent, backgroundColor: '#00000040' },
+  select: {
+    position: 'absolute',
+    top: 6,
+    right: 6,
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    borderWidth: 1.5,
+    borderColor: '#ffffffd0',
+    backgroundColor: '#00000040',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  selectOn: { backgroundColor: color.accentStrong, borderColor: '#fff' },
   newProject: { position: 'absolute', right: EDGE, width: 160 },
+  actions: { position: 'absolute', left: EDGE, right: EDGE, flexDirection: 'row', gap: 10 },
+  act: { flex: 1 },
 });

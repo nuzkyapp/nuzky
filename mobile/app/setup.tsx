@@ -7,7 +7,6 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { aiReady as canEdit, isClaude, loadStatus, useAi } from '../src/ai';
 import { DownloadProgress, DownloadStopped, describe, useSpeechDownload } from '../src/components/SpeechDownload';
 import { VisionProgress, VisionStopped, useVisionDownload } from '../src/components/VisionDownload';
-import { call, message, openProject, useEngine } from '../src/engine';
 import {
   choiceBytes,
   downloadSpeech,
@@ -20,6 +19,7 @@ import {
 } from '../src/models';
 import { setSettings, useOnline, useSettings } from '../src/settings';
 import { color, font } from '../src/theme';
+import { openTour } from '../src/tour';
 import { Button, ScreenTitle, megabytes } from '../src/ui';
 
 export default function Setup() {
@@ -50,16 +50,10 @@ export default function Setup() {
 
   const sample = async () => {
     setOpening(true);
-    try {
-      const path = await call<string>('sampleProject');
-      setSettings({ setUp: true });
-      await openProject(path);
-      router.replace('/');
-      router.push('/editor');
-    } catch (e) {
-      useEngine.setState({ error: message(e) });
-      setOpening(false);
-    }
+    if (!(await openTour())) return setOpening(false);
+    setSettings({ setUp: true });
+    router.replace('/');
+    router.push('/editor');
   };
 
   return (

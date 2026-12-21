@@ -260,6 +260,7 @@ export function Button({
   label,
   onPress,
   kind = 'prominent',
+  danger,
   Icon,
   disabled,
   reason,
@@ -269,6 +270,8 @@ export function Button({
   label: string;
   onPress: () => void;
   kind?: 'prominent' | 'raised';
+  /** The label of a raised button that deletes. */
+  danger?: boolean;
   Icon?: LucideIcon;
   disabled?: boolean;
   reason?: string | null;
@@ -277,7 +280,7 @@ export function Button({
 }) {
   const off = disabled || !!reason;
   const quiet = off && kind === 'prominent';
-  const fg = quiet ? '#f2f2f580' : kind === 'raised' ? color.fg : '#fff';
+  const fg = quiet ? '#f2f2f580' : danger ? color.danger : kind === 'raised' ? color.fg : '#fff';
   return (
     <Pressable
       accessibilityRole="button"

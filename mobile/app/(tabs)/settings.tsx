@@ -1,20 +1,52 @@
 import { useFocusEffect, useRouter } from 'expo-router';
-import { Captions, Compass, Film, HardDrive, Images, Info, ScanFace, Sparkles, WifiOff } from 'lucide-react-native';
+import {
+  AtSign,
+  Bug,
+  Captions,
+  Compass,
+  Film,
+  HardDrive,
+  Images,
+  Info,
+  Lightbulb,
+  Mail,
+  Scale,
+  ScanFace,
+  Shield,
+  Sparkles,
+  SwatchBook,
+  WifiOff,
+} from 'lucide-react-native';
 import { useCallback, useState } from 'react';
-import { Alert, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Alert, Linking, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { showActionSheet } from '../../src/ActionSheet';
 import { aiReady, loadStatus, providerName, useAi } from '../../src/ai';
 import { VisionStopped, useVisionDownload } from '../../src/components/VisionDownload';
-import { call, message, openProject, useEngine } from '../../src/engine';
-import { cancelVisionDownload, choiceBytes, choiceLabel, downloadVision, modelReady, refreshModels, refreshVision, useModels } from '../../src/models';
+import { call, message, result, useEngine } from '../../src/engine';
+import { amount } from '../../src/errors';
+import {
+  cancelVisionDownload,
+  choiceBytes,
+  choiceLabel,
+  downloadVision,
+  modelReady,
+  refreshModels,
+  refreshVision,
+  useModels,
+} from '../../src/models';
 import { setSettings, useOnline, useSettings } from '../../src/settings';
+import { startTour } from '../../src/tour';
+import type { StorageUsage } from '../../src/types';
 import { color, font } from '../../src/theme';
 import { Group, Row, ScreenTitle, megabytes } from '../../src/ui';
+import type { StyleSettings } from '../../../src/lib/types';
 
 const QUALITIES = [720, 1080, 2160];
 const quality = (side: number) => (side === 2160 ? '4K' : `${side}p`);
+/** The address on nuzky.app/privacy. */
+const SUPPORT = 'mailto:tomades1@gmail.com?subject=Nuzky';
 
 export default function Settings() {
   const insets = useSafeAreaInsets();
@@ -23,14 +55,19 @@ export default function Settings() {
   const speech = useModels((s) => s.speech);
   const { online, cellular } = useOnline();
   const faces = useVisionDownload();
-  const [cache, setCache] = useState<number | null>(null);
+  const [usage, setUsage] = useState<StorageUsage | null>(null);
+  const [learns, setLearns] = useState<boolean | null>(null);
   const version = useEngine((s) => s.version);
-
-  const tour = () =>
-    call<string>('sampleProject')
-      .then(openProject)
-      .then(() => router.push('/editor'))
-      .catch((e) => useEngine.setState({ error: message(e) }));
+  const fail = (e: unknown) => useEngine.setState({ error: message(e) });
+  const visit = (url: string) => Linking.openURL(url).catch(fail);
+  const feedback = (kind: 'idea' | 'message') =>
+    call<{ url: string }>('feedback', { kind })
+      .then(({ url }) => visit(url))
+      .catch(fail);
+  const learn = (learnFromEdits: boolean) =>
+    call<StyleSettings>('setStyleSettings', { settings: { learnFromEdits } })
+      .then((saved) => setLearns(saved.learnFromEdits))
+      .catch(fail);
   const ready = useAi(aiReady);
 
   useFocusEffect(
@@ -38,8 +75,11 @@ export default function Settings() {
       loadStatus().catch(() => {});
       refreshModels().catch(() => {});
       refreshVision().catch(() => {});
-      call<number>('cacheSize')
-        .then(setCache)
+      result<StorageUsage>('storageUsage')
+        .then(setUsage)
+        .catch(() => {});
+      call<StyleSettings>('styleSettings')
+        .then((settings) => setLearns(settings.learnFromEdits))
         .catch(() => {});
     }, []),
   );
@@ -49,19 +89,6 @@ export default function Settings() {
     const pick = (i: number) => i < QUALITIES.length && setSettings({ exportResolution: QUALITIES[i] });
     showActionSheet({ options: [...labels, 'Cancel'], cancelButtonIndex: labels.length }, pick);
   };
-
-  const clearCache = () =>
-    Alert.alert('Clear the cache?', 'Nuzky makes it again from your videos when it needs it. Your projects and videos stay.', [
-      { text: 'Cancel', style: 'cancel' },
-      {
-        text: 'Clear',
-        style: 'destructive',
-        onPress: () =>
-          call('clearCache')
-            .then(() => call<number>('cacheSize').then(setCache))
-            .catch((e) => Alert.alert('Could not clear the cache', message(e))),
-      },
-    ]);
 
   const installed = modelReady(speech, settings.speechModel, settings.exactTiming);
   const modelValue = installed
@@ -102,6 +129,12 @@ export default function Settings() {
             disabled={!online}
             onPress={() => router.push('/ai-picker')}
           />
+          <Row
+            Icon={SwatchBook}
+            label="Learn from my edits"
+            disabled={learns === null}
+            toggle={{ value: learns ?? true, onChange: learn }}
+          />
         </Group>
         <Group title="On this phone">
           <Row
@@ -120,7 +153,12 @@ export default function Settings() {
             disabled={!faces.ready && !faces.running && !online}
             onPress={faces.ready ? undefined : faces.running ? stopFaces : askFaces}
           />
-          <Row Icon={HardDrive} label="Cache" value={cache === null ? '' : megabytes(cache)} onPress={clearCache} />
+          <Row
+            Icon={HardDrive}
+            label="Storage"
+            value={usage ? amount(usage.projects + usage.trash + usage.models + usage.cache) : ''}
+            onPress={() => router.push('/storage')}
+          />
         </Group>
         <Group title="Export">
           <Row Icon={Film} label="Default quality" value={quality(settings.exportResolution)} onPress={chooseQuality} />
@@ -130,8 +168,16 @@ export default function Settings() {
             toggle={{ value: settings.saveToAlbum, onChange: (saveToAlbum) => setSettings({ saveToAlbum }) }}
           />
         </Group>
-        <Group>
-          <Row Icon={Compass} label="Take the tour" onPress={tour} />
+        <Group title="Help">
+          <Row Icon={Compass} label="Take the tour" onPress={() => startTour(router)} />
+          <Row Icon={Bug} label="Report a problem" onPress={() => router.push('/report')} />
+          <Row Icon={Lightbulb} label="Share an idea" onPress={() => feedback('idea')} />
+          <Row Icon={Mail} label="Write an email" onPress={() => visit(SUPPORT)} />
+          <Row Icon={AtSign} label="Message me on X" onPress={() => feedback('message')} />
+        </Group>
+        <Group title="About">
+          <Row Icon={Shield} label="Privacy" onPress={() => router.push('/privacy')} />
+          <Row Icon={Scale} label="Licences" onPress={() => router.push('/licences')} />
           <Row Icon={Info} label="Version" value={version.split('-')[0]} />
         </Group>
       </ScrollView>

@@ -2,7 +2,8 @@ import { Paths } from 'expo-file-system';
 import { create } from 'zustand';
 
 import { call, listen } from '../modules/nuzky-engine';
-import type { Job, ProjectSummary, Snapshot } from './types';
+import { plain } from './errors';
+import type { Collection, HomeProject, Job, Snapshot } from './types';
 
 export { call, Preview } from '../modules/nuzky-engine';
 
@@ -10,12 +11,14 @@ export const localPath = (uri: string) => decodeURI(uri.replace(/^file:\/\//, ''
 export const dataDir = () => localPath(Paths.document.uri) + 'nuzky';
 export const cacheDir = () => localPath(Paths.cache.uri) + 'nuzky';
 
-/** The message an error shows a person: without the code the engine puts in front of it. */
-export const message = (error: unknown) => String(error instanceof Error ? error.message : error).replace(/^[A-Z_]{4,}: /, '');
+/** The message an error shows a person, in plain words instead of the engine's codes. */
+export const message = (error: unknown) => plain(String(error instanceof Error ? error.message : error));
 
 const NOT_SAVED = 'Nuzky could not save this project. Free up space on the phone, then edit again: every edit tries to save.';
 
 type Transport = { tUs: number; playing: boolean };
+
+export type Offer = { label: string; run: () => void };
 
 type EngineState = {
   ready: boolean;
@@ -23,6 +26,10 @@ type EngineState = {
   error: string | null;
   /** What happened, or why something cannot happen now, when nothing failed. */
   info: string | null;
+  /** What can be done about `info`, such as Undo. */
+  offer: Offer | null;
+  /** `info` stays until it is closed. */
+  infoStays: boolean;
   snapshot: Snapshot | null;
   transport: Transport;
   scrubbing: boolean;
@@ -30,7 +37,13 @@ type EngineState = {
   /** The last write of the project failed; the next edit tries again. */
   saveFailed: boolean;
   jobs: Record<string, Job>;
-  projects: ProjectSummary[] | null;
+  /** Every project, the one changed last first; `null` until the first list came. */
+  projects: HomeProject[] | null;
+  collections: Collection[];
+  /** Why the projects could not be listed, until a list comes. */
+  listError: string | null;
+  /** The Nuzky before this one ended while the user was in it, and nobody was asked to report it yet. */
+  crashed: boolean;
   /** The export iOS stopped in the background. */
   expired: string | null;
   /** What the preview last failed with, cleared when it draws again. */
@@ -42,6 +55,8 @@ export const useEngine = create<EngineState>(() => ({
   version: '',
   error: null,
   info: null,
+  offer: null,
+  infoStays: false,
   snapshot: null,
   transport: { tUs: 0, playing: false },
   scrubbing: false,
@@ -49,6 +64,9 @@ export const useEngine = create<EngineState>(() => ({
   saveFailed: false,
   jobs: {},
   projects: null,
+  collections: [],
+  listError: null,
+  crashed: false,
   expired: null,
   previewError: null,
 }));
@@ -78,6 +96,7 @@ export async function startEngine() {
       const said = value.message ? message(value.message) : null;
       set((s) => (said ? { error: said, previewError: said } : { previewError: null, error: s.error === s.previewError ? null : s.error }));
     } else if (kind === 'backgroundExpired') set({ expired: value.id });
+    else if (kind === 'setAside') tellSetAside();
     else if (kind === 'job') {
       set((s) => ({ jobs: { ...s.jobs, [value.id]: { ...s.jobs[value.id], ...value } } }));
       if (value.done) {
@@ -89,6 +108,21 @@ export async function startEngine() {
   });
   const { version } = await call<{ version: string }>('setup', { dataDir: dataDir(), cacheDir: cacheDir() });
   set({ ready: true, version });
+  tellSetAside();
+  call<boolean>('closedUnexpectedly')
+    .then((crashed) => crashed && set({ crashed }))
+    .catch(() => {});
+  setTimeout(() => result('tidy').catch(() => {}), TIDY_AFTER_MS);
+}
+
+/** Deleting what is no longer needed reads every project, so it waits until the app has started. */
+const TIDY_AFTER_MS = 8000;
+
+/** Tells which settings files could not be read and were kept aside. */
+function tellSetAside() {
+  call<string[]>('settingsSetAside')
+    .then((said) => said.length > 0 && set({ info: said.join(' '), offer: null, infoStays: true }))
+    .catch(() => {});
 }
 
 export function acceptSnapshot(snapshot: Snapshot) {
@@ -102,6 +136,14 @@ export async function runJob(method: string, args: object = {}): Promise<Job> {
   const id = await startJob(method, args);
   const job = useEngine.getState().jobs[id];
   return job.done ? job : new Promise((resolve) => waiting.set(id, resolve));
+}
+
+/** Runs a job and resolves with its result; throws why it failed. Nothing else follows it, so the store forgets it. */
+export async function result<T = void>(method: string, args: object = {}): Promise<T> {
+  const { id, error, result } = await runJob(method, args);
+  set((s) => ({ jobs: Object.fromEntries(Object.entries(s.jobs).filter(([other]) => other !== id)) }));
+  if (error) throw new Error(error);
+  return result;
 }
 
 /** A job's kind is the start of its id, as the engine names it: `export:…`, `still:…`. */
@@ -118,8 +160,24 @@ export const latestJob = (kind: string) => (s: EngineState) =>
     .filter((job) => job.kind === kind)
     .at(-1) ?? null;
 
+let noticed = false;
+
 export async function loadProjects() {
-  set({ projects: await call<ProjectSummary[]>('projects') });
+  try {
+    const { projects, collections, notice } = await call<{
+      projects: HomeProject[];
+      collections: Collection[];
+      notice: string | null;
+    }>('projects');
+    set({ projects, collections, listError: null });
+    if (notice && !noticed) {
+      noticed = true;
+      set({ info: notice, offer: null, infoStays: true });
+    }
+  } catch (e) {
+    set({ listError: message(e) });
+    throw e;
+  }
 }
 
 export async function openProject(path: string) {

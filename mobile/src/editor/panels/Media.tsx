@@ -1,56 +1,13 @@
-import { getDocumentAsync } from 'expo-document-picker';
-import { Directory, File, Paths } from 'expo-file-system';
-import { launchImageLibraryAsync, UIImagePickerPreferredAssetRepresentationMode } from 'expo-image-picker';
-import { requestPermissionsAsync } from 'expo-media-library/next';
-import { ImageOff } from 'lucide-react-native';
-import { Linking, Pressable, StyleSheet } from 'react-native';
 import { create } from 'zustand';
 
-import { Notice } from '../../components/Notice';
-import { call, edit, localPath, useEngine } from '../../engine';
-import { gallery } from '../../theme';
+import { call, edit, useEngine } from '../../engine';
+import { Import, Stopped, pickFromFiles, pickFromPhotos, type Progress, type Source } from '../../importMedia';
 import type { Project } from '../../types';
 import { MAIN_TRACK, type Selection } from '../state';
 
 export type Asset = Project['assets'][number];
 
 const IMAGE_US = 3_000_000;
-
-/** Whether Photos refused Nuzky, which the editor says over itself once the sheet has closed. */
-export const usePhotosDenied = create<{ denied: boolean }>(() => ({ denied: false }));
-
-export function PhotosNotice() {
-  const denied = usePhotosDenied((s) => s.denied);
-  if (!denied) return null;
-  const close = () => usePhotosDenied.setState({ denied: false });
-  return (
-    <>
-      <Pressable accessibilityRole="button" accessibilityLabel="Close" onPress={close} style={styles.dim} />
-      <Notice
-        Icon={ImageOff}
-        title="Nuzky can't see your photos"
-        text={`Allow access to ${gallery} in Settings to add videos from your library.`}
-        action="Open Settings"
-        onAction={() => {
-          close();
-          Linking.openSettings();
-        }}
-      />
-    </>
-  );
-}
-
-/**
- * Copies a picked file into a folder of its own in Nuzky's folder, under its own name, so the project keeps working
- * after Photos or Files change.
- */
-export function keep(source: File, name: string) {
-  const folder = new Directory(Paths.document, 'nuzky', 'media', `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`);
-  folder.create({ intermediates: true });
-  const target = new File(folder, name.replace(/[/\\:]/g, '-'));
-  source.copySync(target);
-  return localPath(target.uri);
-}
 
 async function probe(paths: string[]) {
   const result = await call<{ assets: Asset[]; failed: { path: string }[] }>('probe', { paths });
@@ -63,26 +20,32 @@ async function probe(paths: string[]) {
   return result.assets;
 }
 
-/** Videos and pictures chosen in Photos, probed and kept in Nuzky's folder; null when Photos refused. */
-export async function pickPhotos(): Promise<Asset[] | null> {
-  const permission = await requestPermissionsAsync();
-  if (!permission.granted) return null;
-  const picked = await launchImageLibraryAsync({
-    mediaTypes: ['images', 'videos'],
-    allowsMultipleSelection: true,
-    selectionLimit: 0,
-    preferredAssetRepresentationMode: UIImagePickerPreferredAssetRepresentationMode.Current,
-  });
-  if (picked.canceled) return [];
-  return probe(picked.assets.map((item) => keep(new File(item.uri), item.fileName ?? new File(item.uri).name)));
+/** Copies what was picked into Nuzky's folder and probes it; `picking` can stop it. */
+async function bringIn(sources: Source[]): Promise<Asset[]> {
+  if (sources.length === 0) return [];
+  const running = new Import();
+  picking.setState({ running, progress: { index: 0, of: sources.length, part: 0 } });
+  try {
+    const assets = await probe(await running.run(sources, (progress) => picking.setState({ progress })));
+    running.done();
+    return assets;
+  } catch (e) {
+    running.discard();
+    if (e instanceof Stopped) return [];
+    throw e;
+  } finally {
+    picking.setState({ running: null, progress: null });
+  }
 }
 
+/** The import of what was picked last, while it runs, and how far it is. */
+export const picking = create<{ running: Import | null; progress: Progress | null }>(() => ({ running: null, progress: null }));
+
+/** Videos and pictures chosen in Photos, probed and kept in Nuzky's folder. */
+export const pickPhotos = () => pickFromPhotos().then(bringIn);
+
 /** Videos, pictures and sounds chosen in Files, probed and kept in Nuzky's folder. */
-export async function pickFiles(): Promise<Asset[]> {
-  const picked = await getDocumentAsync({ type: ['video/*', 'image/*', 'audio/*'], multiple: true, copyToCacheDirectory: true });
-  if (picked.canceled) return [];
-  return probe(picked.assets.map((item) => keep(new File(item.uri), item.name)));
-}
+export const pickFiles = () => pickFromFiles().then(bringIn);
 
 const lengthOf = (asset: Asset) => (asset.kind === 'image' ? IMAGE_US : asset.durationUs);
 
@@ -144,5 +107,3 @@ export async function loadThumb(asset: Asset) {
   const uri = asset.kind === 'image' ? `file://${asset.path}` : `file://${await call<string>('assetThumb', { asset })}`;
   useThumbs.setState({ [asset.path]: uri });
 }
-
-const styles = StyleSheet.create({ dim: { ...StyleSheet.absoluteFill, backgroundColor: '#00000099' } });

@@ -5,6 +5,7 @@ import { useEffect, useEffectEvent, useState } from 'react';
 import { ActivityIndicator, FlatList, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { ImportProgress } from '../src/components/ProgressRow';
 import { message, useEngine } from '../src/engine';
 import {
   addAtPlayhead,
@@ -12,8 +13,8 @@ import {
   loadThumb,
   pickFiles,
   pickPhotos,
+  picking,
   replaceClip,
-  usePhotosDenied,
   useThumbs,
   type Asset,
 } from '../src/editor/panels/Media';
@@ -34,6 +35,8 @@ export default function AddMedia() {
   const [picked, setPicked] = useState<Asset[]>([]);
   const [chosen, setChosen] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
+  const progress = picking((s) => s.progress);
+  useEffect(() => () => picking.getState().running?.stop(), []);
   const tile = (width - 32 - 16) / 3;
 
   if (!project) return null;
@@ -55,13 +58,10 @@ export default function AddMedia() {
     }
   };
 
-  const fromSource = (pick: () => Promise<Asset[] | null>) =>
+  const fromSource = (pick: () => Promise<Asset[]>) =>
     run(async () => {
       const assets = await pick();
-      if (assets === null) {
-        usePhotosDenied.setState({ denied: true });
-        return router.back();
-      }
+      if (assets.length === 0) return;
       setPicked((all) => [...assets, ...all]);
       setChosen(assets.map((a) => a.id));
     });
@@ -105,7 +105,9 @@ export default function AddMedia() {
         )}
       />
       {lock && <Text style={styles.lock}>{lock}</Text>}
-      {chosenAssets.length === 0 ? (
+      {progress ? (
+        <ImportProgress progress={progress} onCancel={() => picking.getState().running?.stop()} />
+      ) : chosenAssets.length === 0 ? (
         <Text style={styles.hint}>Pick photos or videos</Text>
       ) : (
         <View style={styles.actions}>
@@ -134,7 +136,7 @@ export default function AddMedia() {
           )}
         </View>
       )}
-      {busy && <ActivityIndicator style={StyleSheet.absoluteFill} color={color.fg} />}
+      {busy && !progress && <ActivityIndicator style={StyleSheet.absoluteFill} color={color.fg} />}
     </View>
   );
 }

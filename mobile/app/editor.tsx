@@ -32,7 +32,7 @@ import type { Project } from '../src/types';
 import type { Asset as MediaAsset, ThumbnailFormat } from '../../src/lib/types';
 import { TEXT_EDIT, coverBottom, mainClips, openPanel, projectDuration, select, selected, useEditor } from '../src/editor/state';
 import { Timeline } from '../src/editor/Timeline';
-import { PhotosNotice, keep } from '../src/editor/panels/Media';
+import { Tour } from '../src/editor/Tour';
 import { LayerGestures } from '../src/editor/panels/Transform';
 import { DOCK_TOOLS, ITEM_TOOLS, ItemToolbar } from '../src/editor/tools';
 import {
@@ -50,6 +50,7 @@ import {
   resolveRecovery,
 } from '../src/engine';
 import { Glass } from '../src/Glass';
+import { keep } from '../src/importMedia';
 import { refreshModels } from '../src/models';
 import { useSettings } from '../src/settings';
 import { color, font, gallery, liquidGlass, time, timecode, type } from '../src/theme';
@@ -280,7 +281,7 @@ export default function Editor() {
       const chosen = picked.assets?.[0];
       if (picked.canceled || !chosen) return;
       const source = new File(chosen.uri);
-      const probed = await call<{ assets: MediaAsset[] }>('probe', { paths: [keep(source, chosen.fileName ?? source.name)] });
+      const probed = await call<{ assets: MediaAsset[] }>('probe', { paths: [await keep(source, chosen.fileName ?? source.name)] });
       const found = probed.assets[0];
       if (!found) throw new Error(`${fileName(missing!.path)} could not be read. Pick the same video again.`);
       const clips = project!.tracks.flatMap((t) => t.clips).filter((c) => c.content.type === 'media' && c.content.assetId === asset.id);
@@ -585,6 +586,7 @@ export default function Editor() {
           </>
         )}
       </View>
+      {!covering && <Tour />}
       {fullScreen && <FullScreen durationUs={durationUs} onClose={() => setFullScreen(false)} />}
       {exporting && (
         <ExportSheet
@@ -617,7 +619,6 @@ export default function Editor() {
           onKeepEditing={closeExported}
         />
       )}
-      <PhotosNotice />
       {missing && missing.path !== skipped && !exporting && !exported && !fullScreen && (
         <Notice
           Icon={FileX}

@@ -23,11 +23,15 @@ import android.view.WindowManager
 import android.widget.ImageView
 import expo.modules.kotlin.AppContext
 import expo.modules.kotlin.Promise
+import expo.modules.kotlin.functions.Coroutine
 import expo.modules.kotlin.functions.Queues
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import expo.modules.kotlin.views.ExpoView
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.io.File
 import java.lang.ref.WeakReference
 import java.nio.ByteBuffer
 import java.util.Collections
@@ -115,6 +119,17 @@ class NuzkyEngineModule : Module() {
       }
       activity.startActivityForResult(Intent.createChooser(send, null), SHARE)
     }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("importMedia") Coroutine { uri: String, folder: String, token: String ->
+      withContext(Dispatchers.IO) {
+        MediaImport.copy(Engine.context, Uri.parse(uri), File(folder), token) { part ->
+          val json = JSONObject().put("token", token).put("progress", part).toString()
+          current?.get()?.sendEvent("onEngine", mapOf("kind" to "import", "json" to json))
+        }
+      }
+    }
+
+    Function("stopImport") { token: String -> MediaImport.stop(token) }
 
     OnActivityResult { _, payload ->
       if (payload.requestCode == SHARE) {

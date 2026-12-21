@@ -1,27 +1,27 @@
 import { Image } from 'expo-image';
-import { Directory, File, Paths } from 'expo-file-system';
-import { Album, Asset, AssetField, MediaType, Query, requestPermissionsAsync, type AssetMetadata } from 'expo-media-library/next';
-import { useRouter } from 'expo-router';
-import { ImageOff, Images, Scan, X } from 'lucide-react-native';
-import { useCallback, useEffect, useState } from 'react';
 import {
-  ActivityIndicator,
-  FlatList,
-  Linking,
-  Platform,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  View,
-  useWindowDimensions,
-} from 'react-native';
+  addListener,
+  Album,
+  AssetField,
+  MediaType,
+  presentPermissionsPicker,
+  Query,
+  requestPermissionsAsync,
+  type AssetMetadata,
+} from 'expo-media-library/next';
+import { useRouter } from 'expo-router';
+import { AudioLines, Folder, Images, Scan, X } from 'lucide-react-native';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { FlatList, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { showActionSheet } from '../src/ActionSheet';
-import { Notice } from '../src/components/Notice';
-import { createProject, localPath, message, useEngine } from '../src/engine';
+import { ImportProgress } from '../src/components/ProgressRow';
+import { call, closeProject, createProject, message, result, useEngine } from '../src/engine';
+import { Import, Stopped, pickFromFiles, pickFromPhotos, type Progress, type Source } from '../src/importMedia';
+import { joinShownCollection } from '../src/library';
 import { color, font, gallery, time } from '../src/theme';
+import type { Project } from '../src/types';
 import { Button, GlassButton, NavBar, Segmented } from '../src/ui';
 
 const FILTERS = ['All', 'Videos', 'Photos', 'Favorites'] as const;
@@ -36,38 +36,77 @@ const COLUMNS = 4;
 const PHOTO_US = 3_000_000;
 const LIBRARY = Platform.OS === 'ios' ? 'Recents' : 'All photos';
 
-async function copyIn(id: string) {
-  const asset = new Asset(id);
-  const source = new File(await asset.getUri());
-  const folder = new Directory(Paths.document, 'nuzky', 'media', id.replace(/[^A-Za-z0-9]/g, ''));
-  if (!folder.exists) folder.create({ intermediates: true });
-  const target = new File(folder, source.name);
-  if (!target.exists) await source.copy(target);
-  return localPath(target.uri);
+/** Something the project will be made of, in the order it was picked: an item of the library, copied when the project is
+ * made, or a file that is in Nuzky's folder already, at `path`. */
+type Pick = {
+  key: string;
+  source: Source;
+  path: string | null;
+  picture: string | null;
+  durationUs: number;
+};
+
+type Access = 'asking' | 'all' | 'limited' | 'denied';
+
+const fromLibrary = (item: AssetMetadata): Pick => ({
+  key: item.id,
+  source: { uri: item.id, modified: item.modificationTime },
+  path: null,
+  picture: item.id,
+  durationUs: item.mediaType === MediaType.VIDEO ? (item.duration ?? 0) * 1000 : PHOTO_US,
+});
+
+type Asset = Project['assets'][number];
+
+async function picked(asset: Asset): Promise<Pick> {
+  const picture =
+    asset.kind === 'audio'
+      ? null
+      : asset.kind === 'image'
+        ? encodeURI(`file://${asset.path}`)
+        : await call<string>('assetThumb', { asset }).then(
+            (path) => `file://${path}`,
+            () => null,
+          );
+  const durationUs = asset.kind === 'image' ? PHOTO_US : asset.durationUs;
+  return { key: asset.path, source: { uri: asset.path }, path: asset.path, picture, durationUs };
 }
 
-const length = (item: AssetMetadata) => (item.mediaType === MediaType.VIDEO ? (item.duration ?? 0) * 1000 : PHOTO_US);
+/** The import that runs, those whose files wait in Nuzky's folder for the project, and whether the screen was closed. */
+const NO_FILES = () => ({ running: null as Import | null, waiting: [] as Import[], closed: false });
 
 export default function NewProject() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const { width } = useWindowDimensions();
-  const [access, setAccess] = useState<'asking' | 'granted' | 'denied'>('asking');
+  const [access, setAccess] = useState<Access>('asking');
   const [filter, setFilter] = useState<(typeof FILTERS)[number]>('All');
   const [items, setItems] = useState<AssetMetadata[]>([]);
   const [done, setDone] = useState(false);
-  const [chosen, setChosen] = useState<AssetMetadata[]>([]);
+  const [chosen, setChosen] = useState<Pick[]>([]);
   const [format, setFormat] = useState<string>('9:16');
+  const [progress, setProgress] = useState<Progress | null>(null);
   const [creating, setCreating] = useState(false);
+  /** A picker is open, or still getting what was picked in it. */
+  const [picking, setPicking] = useState(false);
   const [album, setAlbum] = useState<{ album: Album; title: string } | null>(null);
+  const files = useRef(NO_FILES()).current;
   const tile = (width - (COLUMNS - 1) * 2) / COLUMNS;
   const narrow = width < 390;
+  const busy = creating || picking || progress !== null;
+  const sees = access === 'all' || access === 'limited';
 
   useEffect(() => {
+    files.closed = false;
     requestPermissionsAsync()
-      .then((p) => setAccess(p.granted ? 'granted' : 'denied'))
+      .then((p) => setAccess(!p.granted ? 'denied' : p.accessPrivileges === 'limited' ? 'limited' : 'all'))
       .catch(() => setAccess('denied'));
-  }, []);
+    return () => {
+      files.closed = true;
+      files.running?.stop();
+      for (const waiting of files.waiting) waiting.discard();
+    };
+  }, [files]);
 
   const load = useCallback(
     async (offset: number) => {
@@ -85,8 +124,13 @@ export default function NewProject() {
   );
 
   useEffect(() => {
-    if (access === 'granted') load(0).catch((e) => useEngine.setState({ error: message(e) }));
-  }, [access, load]);
+    if (!sees) return;
+    const reload = () => load(0).catch((e) => useEngine.setState({ error: message(e) }));
+    reload();
+    if (access !== 'limited') return;
+    const changes = addListener(reload);
+    return () => changes.remove();
+  }, [sees, access, load]);
 
   const chooseAlbum = async () => {
     const albums = await Album.getAll();
@@ -97,81 +141,182 @@ export default function NewProject() {
     });
   };
 
-  const toggle = (item: AssetMetadata) =>
-    setChosen((all) => (all.some((x) => x.id === item.id) ? all.filter((x) => x.id !== item.id) : [...all, item]));
+  const allowMore = () =>
+    presentPermissionsPicker()
+      .then(() => load(0))
+      .catch((e) => useEngine.setState({ error: message(e) }));
+
+  const toggle = (pick: Pick) =>
+    setChosen((all) => (all.some((x) => x.key === pick.key) ? all.filter((x) => x.key !== pick.key) : [...all, pick]));
+
+  /** Copies `sources` with the button as its progress; answers the paths, or `null` when it was stopped or failed. */
+  const bringIn = async (sources: Source[]) => {
+    const running = new Import();
+    files.running = running;
+    try {
+      const paths = await running.run(sources, setProgress);
+      if (files.closed) throw new Stopped();
+      files.waiting.push(running);
+      return paths;
+    } catch (e) {
+      running.discard();
+      if (!(e instanceof Stopped)) useEngine.setState({ error: message(e) });
+      return null;
+    } finally {
+      files.running = null;
+      setProgress(null);
+    }
+  };
+
+  const addFiles = async (choose: () => Promise<Source[]>) => {
+    if (busy) return;
+    setPicking(true);
+    try {
+      const sources = await choose();
+      const paths = sources.length > 0 && !files.closed ? await bringIn(sources) : null;
+      if (!paths) return;
+      const probed = await call<{ assets: Asset[]; failed: { path: string }[] }>('probe', { paths });
+      if (probed.failed.length > 0) {
+        const names = probed.failed.map((f) => f.path.split('/').pop()).join(', ');
+        useEngine.setState({ error: `Nuzky can't open ${names}. Choose a video, a photo or a sound.` });
+      }
+      const picks = await Promise.all(probed.assets.map(picked));
+      setChosen((all) => [...all, ...picks]);
+    } catch (e) {
+      useEngine.setState({ error: message(e) });
+    } finally {
+      setPicking(false);
+    }
+  };
 
   const create = async () => {
+    if (busy) return;
     setCreating(true);
+    const copied = chosen.filter((pick) => !pick.path);
+    const copies = copied.length > 0 ? await bringIn(copied.map((pick) => pick.source)) : [];
+    if (!copies) return setCreating(false);
     try {
-      const paths = [];
-      for (const item of chosen) paths.push(await copyIn(item.id));
-      await createProject(paths, format);
+      const { path } = await createProject(
+        chosen.map((pick) => pick.path ?? copies[copied.indexOf(pick)]),
+        format,
+      );
+      if (files.closed) return await undoCreate(path);
+      for (const waiting of files.waiting.splice(0)) waiting.done();
+      await joinShownCollection(path).catch((e) => useEngine.setState({ error: message(e) }));
       router.dismiss();
       router.push('/editor');
     } catch (e) {
+      if (files.closed) return;
       useEngine.setState({ error: message(e) });
       setCreating(false);
     }
   };
 
-  const total = chosen.reduce((sum, item) => sum + length(item), 0);
+  const total = chosen.reduce((sum, pick) => sum + pick.durationUs, 0);
 
   return (
     <View style={[styles.screen, { paddingTop: insets.top }]}>
       <NavBar
         left={<GlassButton Icon={X} label="Close" onPress={() => router.back()} />}
         title="New project"
-        subtitle={album?.title ?? LIBRARY}
-        right={<GlassButton Icon={Images} label="Choose an album" onPress={chooseAlbum} />}
+        subtitle={sees ? (album?.title ?? LIBRARY) : undefined}
+        right={sees ? <GlassButton Icon={Images} label="Choose an album" onPress={chooseAlbum} /> : undefined}
       />
-      <View style={styles.filterWrap}>
-        <Segmented
-          label="Show"
-          fill
-          value={filter}
-          options={FILTERS.map((name) => ({ value: name, label: name }))}
-          onChange={setFilter}
-          style={styles.filter}
-          segmentStyle={styles.filterSegment}
-          onStyle={styles.plate}
-        />
-      </View>
-      <FlatList
-        data={items}
-        numColumns={COLUMNS}
-        keyExtractor={(item) => item.id}
-        columnWrapperStyle={styles.gridRow}
-        contentContainerStyle={styles.grid}
-        onEndReached={() => !done && load(items.length).catch(() => {})}
-        renderItem={({ item }) => {
-          const order = chosen.findIndex((x) => x.id === item.id);
-          const on = order >= 0;
-          return (
-            <Pressable
-              accessibilityRole="checkbox"
-              accessibilityState={{ checked: on }}
-              accessibilityLabel={item.filename ?? 'Item'}
-              onPress={() => toggle(item)}
-              style={[styles.tile, { width: tile, height: tile }]}>
-              <Image source={{ uri: item.id }} style={StyleSheet.absoluteFill} contentFit="cover" recyclingKey={item.id} />
-              {on && <View pointerEvents="none" style={styles.picked} />}
-              <View style={[styles.select, on && styles.selectOn]}>{on && <Text style={styles.order}>{order + 1}</Text>}</View>
-              {item.mediaType === MediaType.VIDEO && item.duration !== null && (
-                <Text style={[styles.duration, { top: tile - 20 }]}>{time(item.duration * 1e3)}</Text>
-              )}
-            </Pressable>
-          );
-        }}
-      />
+      {access === 'denied' ? (
+        <View style={styles.denied}>
+          <Text style={styles.deniedText}>Nuzky can't see your library. Pick what this project needs:</Text>
+          <Button kind="raised" Icon={Images} label={`Pick from ${gallery}`} disabled={busy} onPress={() => addFiles(pickFromPhotos)} />
+          <Button kind="raised" Icon={Folder} label="Import from Files" disabled={busy} onPress={() => addFiles(pickFromFiles)} />
+          <Pressable accessibilityRole="button" onPress={() => Linking.openSettings()} style={styles.link}>
+            <Text style={styles.linkLabel}>Allow access in Settings</Text>
+          </Pressable>
+        </View>
+      ) : (
+        <>
+          <View style={styles.filterWrap}>
+            <Segmented
+              label="Show"
+              fill
+              value={filter}
+              options={FILTERS.map((name) => ({ value: name, label: name }))}
+              onChange={setFilter}
+              style={styles.filter}
+              segmentStyle={styles.filterSegment}
+              onStyle={styles.plate}
+            />
+          </View>
+          {access === 'limited' && (
+            <View style={styles.limited}>
+              <Text style={styles.limitedText}>Nuzky sees only what you allowed.</Text>
+              <Pressable accessibilityRole="button" onPress={allowMore} style={styles.link}>
+                <Text style={styles.linkLabel}>Allow more</Text>
+              </Pressable>
+            </View>
+          )}
+          <FlatList<AssetMetadata | null>
+            data={sees ? [null, ...items] : []}
+            style={styles.flex}
+            numColumns={COLUMNS}
+            keyExtractor={(item) => item?.id ?? 'files'}
+            columnWrapperStyle={styles.gridRow}
+            contentContainerStyle={styles.grid}
+            onEndReached={() => !done && load(items.length).catch(() => {})}
+            renderItem={({ item }) => {
+              if (!item)
+                return (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Import from Files"
+                    disabled={busy}
+                    onPress={() => addFiles(pickFromFiles)}
+                    style={[styles.tile, styles.files, { width: tile, height: tile }]}>
+                    <Folder size={22} color={color.fg} />
+                    <Text style={styles.filesLabel}>Files</Text>
+                  </Pressable>
+                );
+              const order = chosen.findIndex((x) => x.key === item.id);
+              const on = order >= 0;
+              return (
+                <Pressable
+                  accessibilityRole="checkbox"
+                  accessibilityState={{ checked: on }}
+                  accessibilityLabel={item.filename ?? 'Item'}
+                  disabled={busy}
+                  onPress={() => toggle(fromLibrary(item))}
+                  style={[styles.tile, { width: tile, height: tile }]}>
+                  <Image source={{ uri: item.id }} style={StyleSheet.absoluteFill} contentFit="cover" recyclingKey={item.id} />
+                  {on && <View pointerEvents="none" style={styles.picked} />}
+                  <View style={[styles.select, on && styles.selectOn]}>{on && <Text style={styles.order}>{order + 1}</Text>}</View>
+                  {item.mediaType === MediaType.VIDEO && item.duration !== null && (
+                    <Text style={[styles.duration, { top: tile - 20 }]}>{time(item.duration * 1e3)}</Text>
+                  )}
+                </Pressable>
+              );
+            }}
+          />
+        </>
+      )}
       <View style={[styles.panel, { paddingBottom: Math.max(insets.bottom, 20) }]}>
         {chosen.length > 0 && (
           <View style={styles.strip}>
             <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.flex} contentContainerStyle={styles.thumbs}>
-              {chosen.map((item, i) => (
-                <View key={item.id} style={styles.thumb}>
-                  <Image source={{ uri: item.id }} style={StyleSheet.absoluteFill} contentFit="cover" recyclingKey={item.id} />
+              {chosen.map((pick, i) => (
+                <Pressable
+                  key={pick.key}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Remove clip ${i + 1}`}
+                  disabled={busy}
+                  onPress={() => toggle(pick)}
+                  style={styles.thumb}>
+                  {pick.picture ? (
+                    <Image source={{ uri: pick.picture }} style={StyleSheet.absoluteFill} contentFit="cover" recyclingKey={pick.key} />
+                  ) : (
+                    <View style={styles.sound}>
+                      <AudioLines size={18} color={color.fg} />
+                    </View>
+                  )}
                   <Text style={styles.thumbOrder}>{i + 1}</Text>
-                </View>
+                </Pressable>
               ))}
             </ScrollView>
             <View style={styles.total}>
@@ -185,6 +330,7 @@ export default function NewProject() {
           <Segmented
             label="Format"
             value={format}
+            disabled={busy}
             options={FORMATS.map((f) => ({
               value: f.value,
               label: 'label' in f ? f.label : f.value,
@@ -201,20 +347,21 @@ export default function NewProject() {
             onStyle={styles.plate}
           />
         </View>
-        <Button label={creating ? 'Creating…' : 'Create project'} disabled={creating} onPress={create} />
+        {progress ? (
+          <ImportProgress progress={progress} onCancel={() => files.running?.stop()} />
+        ) : (
+          <Button label={creating ? 'Creating…' : picking ? 'Getting them…' : 'Create project'} disabled={busy} onPress={create} />
+        )}
       </View>
-      {creating && <ActivityIndicator style={StyleSheet.absoluteFill} color={color.fg} />}
-      {access === 'denied' && (
-        <Notice
-          Icon={ImageOff}
-          title="Nuzky can't see your photos"
-          text={`Allow access to ${gallery} in Settings to add videos from your library.`}
-          action="Open Settings"
-          onAction={() => Linking.openSettings()}
-        />
-      )}
     </View>
   );
+}
+
+/** Takes back a project that was made after New project was closed: nobody saw it, so it does not go to the Trash. */
+async function undoCreate(path: string) {
+  await closeProject();
+  const { ids } = await result<{ ids: string[] }>('trashProjects', { paths: [path] });
+  await result('deleteTrashed', { ids });
 }
 
 const tabular = { fontVariant: ['tabular-nums' as const] };
@@ -222,6 +369,15 @@ const tabular = { fontVariant: ['tabular-nums' as const] };
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: color.bg },
   flex: { flex: 1 },
+  denied: { flex: 1, justifyContent: 'center', gap: 12, paddingHorizontal: 20 },
+  deniedText: { color: color.fg, fontFamily: font.regular, fontSize: 15, lineHeight: 21, paddingBottom: 4 },
+  link: { minHeight: 44, justifyContent: 'center', alignItems: 'center' },
+  linkLabel: { color: color.accent, fontFamily: font.semibold, fontSize: 14 },
+  limited: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12, paddingHorizontal: 16 },
+  limitedText: { flexShrink: 1, color: color.muted, fontFamily: font.regular, fontSize: 13 },
+  files: { alignItems: 'center', justifyContent: 'center', gap: 6 },
+  filesLabel: { color: color.fg, fontFamily: font.medium, fontSize: 13 },
+  sound: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center' },
   filterWrap: { paddingTop: 4, paddingHorizontal: 16, paddingBottom: 12 },
   filter: { height: 36, borderRadius: 18, backgroundColor: color.panel, gap: 0 },
   filterSegment: { borderRadius: 15 },

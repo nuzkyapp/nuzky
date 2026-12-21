@@ -6,6 +6,7 @@ import { create } from 'zustand';
 import { send, stop, useAi } from './ai';
 import { projectDuration } from './editor/state';
 import { call, createProject, edit, localPath, message, openProject, startJob, useEngine } from './engine';
+import { keep } from './importMedia';
 import { share } from '../modules/nuzky-engine';
 import { useSettings } from './settings';
 import { gallery } from './theme';
@@ -54,20 +55,17 @@ export const moments = (candidates: ReelCandidate[] | undefined) =>
 
 /** Makes the long video a project of its own, as the desktop opens a long video before finding reels in it. */
 export async function chooseSource(file: string, name: string) {
-  const folder = new Directory(Paths.document, 'nuzky', 'media', `reels-${Date.now()}`);
-  folder.create({ intermediates: true });
-  const target = new File(folder, name);
-  await new File(file).copy(target);
-  const snapshot = await createProject([localPath(target.uri)], 'original');
+  const path = await keep(new File(file), name);
+  const snapshot = await createProject([path], 'original');
   const { width, height } = snapshot.project.canvas;
   set({
     source: {
       path: snapshot.path,
-      name: snapshot.project.name,
+      name: name.replace(/\.\w+$/, ''),
       durationUs: projectDuration(snapshot.project),
       width,
       height,
-      bytes: target.size ?? 0,
+      bytes: new File(encodeURI(`file://${path}`)).size ?? 0,
     },
     phase: 'idle',
   });

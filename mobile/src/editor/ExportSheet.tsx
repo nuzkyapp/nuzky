@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Image, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { call, useEngine } from '../engine';
+import { call, message, useEngine } from '../engine';
 import { Glass } from '../Glass';
 import { useSettings } from '../settings';
 import type { Job, Project } from '../types';
@@ -192,12 +192,13 @@ export function ExportSheet(p: Props) {
           onPress={p.onExport}
         />
       )}
-      {p.job?.error && !p.job.cancelled && <Text style={styles.error}>{p.job.error}</Text>}
+      {p.job?.error && !p.job.cancelled && <Text style={styles.error}>{message(p.job.error)}</Text>}
     </View>
   );
 
   return (
-    <View style={[StyleSheet.absoluteFill, styles.screen, { paddingTop: insets.top, paddingLeft: insets.left, paddingRight: insets.right }]}>
+    <View
+      style={[StyleSheet.absoluteFill, styles.screen, { paddingTop: insets.top, paddingLeft: insets.left, paddingRight: insets.right }]}>
       <NavBar left={back} title="Export" style={styles.nav} />
       {sideways ? (
         <View style={styles.sideways}>

@@ -97,7 +97,8 @@ export function AiPanel({ about = 'project', onClose, header }: { about?: AiAbou
   const window = useWindowDimensions();
   const keyboard = useKeyboard();
   const fullHeight = useAiPanelHeight();
-  const { online } = useOnline();
+  const demo = useAi((s) => s.demo);
+  const online = useOnline().online || demo;
   const epoch = useEngine((s) => s.snapshot?.sessionEpoch ?? null);
   const status = useAi((s) => s.status);
   const claude = useAi((s) => s.claude);
@@ -164,12 +165,13 @@ export function AiPanel({ about = 'project', onClose, header }: { about?: AiAbou
             <View style={styles.grabber} />
           </Pressable>
           <View style={styles.head}>
+            {demo && <Text style={styles.pickerLabel}>Sample edit, no AI runs</Text>}
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="Choose who edits"
               hitSlop={8}
               onPress={() => router.push('/ai-picker')}
-              style={[styles.picker, !online && styles.dim]}>
+              style={[styles.picker, !online && styles.dim, demo && styles.gone]}>
               <View style={[styles.agentMark, { backgroundColor: isClaude(model) ? '#d97757' : '#10a37f' }]}>
                 {isClaude(model) ? <ClaudeMark size={14} /> : <ChatGptMark size={15} />}
               </View>
@@ -193,7 +195,7 @@ export function AiPanel({ about = 'project', onClose, header }: { about?: AiAbou
             contentContainerStyle={[styles.thread, !!header && styles.columnThread]}
             keyboardShouldPersistTaps="handled"
             onContentSizeChange={() => thread.current?.scrollToEnd({ animated: true })}>
-            {!ready && status && (
+            {!ready && status && !demo && (
               <View style={styles.signIn}>
                 <Text style={styles.agentText}>
                   {status.state === 'signedIn' && !status.plan
@@ -219,7 +221,7 @@ export function AiPanel({ about = 'project', onClose, header }: { about?: AiAbou
           </ScrollView>
           <View pointerEvents="none" style={[styles.fade, { backgroundImage: `linear-gradient(to bottom, ${fadeFrom}, ${fadeFrom}00)` }]} />
         </View>
-        {ready && !turn && !items.length && about === 'project' && (
+        {ready && !demo && !turn && !items.length && about === 'project' && (
           <ScrollView
             horizontal={!header}
             scrollEnabled={!header}
@@ -237,7 +239,7 @@ export function AiPanel({ about = 'project', onClose, header }: { about?: AiAbou
           style={[styles.composerWrap, { paddingBottom: header ? keyboard + 14 : keyboard ? 10 : liquidGlass ? 16 : insets.bottom + 8 }]}>
           {turn ? (
             <EditingBar job={job} editing={editing} />
-          ) : ready ? (
+          ) : ready && !demo ? (
             <View style={styles.composer}>
               <TextInput
                 value={draft}
@@ -529,6 +531,7 @@ const styles = StyleSheet.create({
   grabber: { width: 36, height: 5, borderRadius: 3, backgroundColor: '#ffffff40' },
   head: { flexDirection: 'row', alignItems: 'center', minHeight: 30, paddingLeft: 20, paddingRight: 16 },
   picker: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  gone: { display: 'none' },
   agentMark: { width: 24, height: 24, borderRadius: 7, alignItems: 'center', justifyContent: 'center', marginRight: 4 },
   pickerLabel: { color: color.fg, fontFamily: font.semibold, fontSize: 17 },
   offline: {

@@ -39,6 +39,16 @@ public class NuzkyEngineModule: Module {
       return "unavailable"
     }
 
+    AsyncFunction("importMedia") { (id: String, folder: String, token: String) async throws -> String in
+      let identifier = id.replacingOccurrences(of: "ph://", with: "")
+      return try await MediaImport.shared.copy(identifier, to: URL(fileURLWithPath: folder), token: token) { part in
+        let json = "{\"token\":\"\(token)\",\"progress\":\(part)}"
+        NuzkyEngineModule.current?.sendEvent("onEngine", ["kind": "import", "json": json])
+      }
+    }
+
+    Function("stopImport") { (token: String) in MediaImport.shared.stop(token) }
+
     View(PreviewView.self) {
       Prop("ambient") { (view: PreviewView, ambient: Bool) in view.setAmbient(ambient) }
     }

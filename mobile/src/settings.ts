@@ -12,6 +12,8 @@ export type Settings = {
   aiModel: string | null;
   /** Colours picked lately, the last one first, as `#rrggbb`. */
   recentColors: string[];
+  /** How Home sorts the projects. */
+  projectSort: 'recent' | 'name';
 };
 
 const DEFAULTS: Settings = {
@@ -22,6 +24,7 @@ const DEFAULTS: Settings = {
   saveToAlbum: true,
   aiModel: null,
   recentColors: [],
+  projectSort: 'recent',
 };
 
 const file = () => new File(Paths.document, 'nuzky', 'settings.json');

@@ -8,6 +8,8 @@ const native = requireNativeModule<{
   call(method: string, args: string): Promise<string>;
   continueInBackground(job: string, title: string): string;
   share(uri: string, type: string, apps: string[]): Promise<void>;
+  importMedia(id: string, folder: string, token: string): Promise<string>;
+  stopImport(token: string): void;
   addListener(name: 'onEngine', listener: (event: EngineEvent) => void): EventSubscription;
 }>('NuzkyEngine');
 
@@ -23,6 +25,11 @@ export const continueInBackground = (job: string, title: string) => native.conti
 /** Android: hands a content URI to the first of `apps` that is installed, else to the share sheet; resolves when the
  * user comes back. */
 export const share = (uri: string, type: string, apps: string[] = []) => native.share(uri, type, apps);
+
+/** Copies a video or photo of the library, or on Android any content URI, into `folder` and answers its path; `import`
+ * events carry `token` and how far it is. */
+export const importMedia = (id: string, folder: string, token: string) => native.importMedia(id, folder, token);
+export const stopImport = (token: string) => native.stopImport(token);
 
 export function listen(handler: (kind: string, value: any) => void): EventSubscription {
   return native.addListener('onEngine', (event) => handler(event.kind, JSON.parse(event.json)));
