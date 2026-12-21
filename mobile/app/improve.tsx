@@ -24,6 +24,7 @@ export default function Improve() {
   );
 
   const share = async () => {
+    if (shared.current) return;
     shared.current = true;
     if (!(await setTelemetry(problems, conversations))) return void (shared.current = false);
     say('Thank you! Change it any time in Settings, Privacy.');

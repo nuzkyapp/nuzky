@@ -19,6 +19,7 @@ import {
   type HistoryKind,
 } from '../../src/lib/revisions';
 import type { SyncRevision } from '../../src/lib/types';
+import { useAccount } from '../src/account';
 import { message, result } from '../src/engine';
 import { color, font } from '../src/theme';
 import { Button, GlassButton, NavBar, Segmented } from '../src/ui';
@@ -47,7 +48,21 @@ export default function SyncHistory() {
       live = false;
     };
   }, []);
-  useFocusEffect(refresh);
+  // What a restore or another device changed joins the list once it synced.
+  useFocusEffect(
+    useCallback(() => {
+      let stop = refresh();
+      const unsubscribe = useAccount.subscribe((s, before) => {
+        if (s.sync?.syncedMs === before.sync?.syncedMs) return;
+        stop();
+        stop = refresh();
+      });
+      return () => {
+        stop();
+        unsubscribe();
+      };
+    }, [refresh]),
+  );
 
   const shown = useMemo(() => (entries ?? []).filter((e) => tab === 'all' || e.kind === tab), [entries, tab]);
   const current = useMemo(() => currentOnes(entries ?? []), [entries]);

@@ -26,11 +26,11 @@ pub(crate) fn phone() -> Option<&'static str> {
 /// tokens in a file (`NUZKY_TEST_ACCOUNT_KEYCHAIN`), as the end-to-end flow does; release builds
 /// always use account.nuzky.app and the system keychain.
 pub fn account() -> Account {
-    let account = known_account();
+    let account = server_account();
     if phone().is_some() { account.on_phone() } else { account }
 }
 
-fn known_account() -> Account {
+fn server_account() -> Account {
     let dir = nuzky_session::store::data_dir();
     #[cfg(debug_assertions)]
     if let Ok(issuer) = std::env::var("NUZKY_ACCOUNT_ISSUER")

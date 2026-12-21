@@ -57,7 +57,7 @@ export async function signIn(anotherAccount = false): Promise<string | null> {
 }
 
 /** Opens the account's page inside the app, where the user changes the password or, further down, deletes the account. */
-export async function openAccountPage(part?: 'delete') {
+export async function openAccountPage(part?: '#delete') {
   if (useAccount.getState().action) return;
   set({ action: 'page' });
   try {

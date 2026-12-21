@@ -88,7 +88,7 @@ function SignedInAccount({ status }: { status: SignedIn }) {
       "You delete it on Nuzky's account page, which opens now. Your email, your synced style and caption styles and their history go for good. Everything on this phone stays.",
       [
         { text: 'Cancel', style: 'cancel' },
-        { text: 'Continue', style: 'destructive', onPress: () => openAccountPage('delete') },
+        { text: 'Continue', style: 'destructive', onPress: () => openAccountPage('#delete') },
       ],
     );
 

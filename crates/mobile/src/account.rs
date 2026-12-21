@@ -145,12 +145,12 @@ const PAGE_OPEN: Duration = Duration::from_secs(30 * 60);
 const LOOK_EVERY: Duration = Duration::from_millis(200);
 
 /// Shows the account's page, where the user changes the password or deletes the account, as a job that ends when they
-/// close it; `part` is the section it opens at. Then the server says whether the account is still there.
+/// close it; `part` is the section it opens at, as `#delete`. Then the server says whether the account is still there.
 fn page(part: String) -> Result<Value> {
     jobs::spawn("signIn", move |cancel, _| {
         let account = account();
         shown("", |show| {
-            show(&format!("{}#{part}", account.manage_url()))?;
+            show(&(account.manage_url() + &part))?;
             let opened = std::time::Instant::now();
             while !cancel.load(Ordering::Relaxed) && opened.elapsed() < PAGE_OPEN {
                 std::thread::sleep(LOOK_EVERY);

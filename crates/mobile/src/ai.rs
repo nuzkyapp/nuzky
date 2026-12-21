@@ -151,7 +151,9 @@ pub fn send(host: &Arc<Host>, path: &Path, cache: &Path, send: Send) -> Result<V
     let turn = send.turn.clone();
     let events = turn.clone();
     let chat = host.session.stamp().session_epoch;
-    let mut telemetry = AiTurn::new(agent.name(), Some(&send.model), &chat, &send.text);
+    // Claude on the user's key, which is not Claude Code as on the computer.
+    let name = if agent == AgentId::Claude { "Claude" } else { agent.name() };
+    let mut telemetry = AiTurn::new(name, Some(&send.model), &chat, &send.text);
     let not_started = telemetry.clone();
     let emit = move |event: AgentEvent| {
         if let Some(turn) = &mut telemetry {
