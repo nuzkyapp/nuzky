@@ -5,6 +5,8 @@ import { create } from 'zustand';
 import { readLayouts, type SavedLayout } from '../../src/lib/layoutParts';
 import { SPEECH_LANGUAGES } from '../../src/lib/transcript';
 
+export type AiProvider = 'claude' | 'chatgpt';
+
 export type Settings = {
   setUp: boolean;
   speechModel: string;
@@ -17,8 +19,12 @@ export type Settings = {
   showCuts: boolean;
   exportResolution: number;
   saveToAlbum: boolean;
-  /** The ChatGPT model the AI panel edits with. */
+  /** The model the AI edits with now, Claude's or ChatGPT's. */
   aiModel: string | null;
+  /** The model and the effort picked last for each. */
+  aiChoices: Partial<Record<AiProvider, { model?: string; effort?: string }>>;
+  /** Whose AI the user agreed to send the transcript and the frames to. */
+  aiConsent: Partial<Record<AiProvider, boolean>>;
   /** Colours picked lately, the last one first, as `#rrggbb`. */
   recentColors: string[];
   /** Places and edges of clips the user saved to use again. */
@@ -37,6 +43,8 @@ const DEFAULTS: Settings = {
   exportResolution: 1080,
   saveToAlbum: true,
   aiModel: null,
+  aiChoices: {},
+  aiConsent: {},
   recentColors: [],
   layouts: [],
   projectSort: 'recent',

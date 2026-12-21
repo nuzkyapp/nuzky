@@ -16,12 +16,15 @@ type Props = {
   /** A second thing to do, such as reporting what failed. */
   more?: { label: string; onPress: () => void };
   onClose?: () => void;
+  /** It asks, and nothing failed. */
+  asks?: boolean;
   /** How far above the screen's end it stands, on a tab above the tab bar. */
   bottom?: number;
 };
 
-/** The short error overlay at the bottom of a screen: what happened and the one thing to do next. */
-export function Notice({ Icon, title, text, action, onAction, more, onClose, bottom }: Props) {
+/** The short error overlay at the bottom of a screen: what happened and the one thing to do next; or with `asks`, a
+ * question that comes by itself. */
+export function Notice({ Icon, title, text, action, onAction, more, onClose, asks, bottom }: Props) {
   const insets = useSafeAreaInsets();
   useAnnounced(`${title}. ${text}`);
   return (
@@ -31,8 +34,8 @@ export function Notice({ Icon, title, text, action, onAction, more, onClose, bot
         <Glass radius={20} fill style={styles.card}>
           <View style={styles.inner}>
             <View style={styles.head}>
-              <View style={styles.icon}>
-                <Icon size={18} color={color.danger} />
+              <View style={[styles.icon, asks && styles.asks]}>
+                <Icon size={18} color={asks ? color.accent : color.danger} />
               </View>
               <Text style={styles.title}>{title}</Text>
             </View>
@@ -56,6 +59,7 @@ const styles = StyleSheet.create({
   inner: { padding: 20, gap: 14, borderRadius: 20, backgroundColor: '#18181bf0' },
   head: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   icon: { width: 36, height: 36, borderRadius: 18, backgroundColor: '#ff453a26', alignItems: 'center', justifyContent: 'center' },
+  asks: { backgroundColor: '#2997ff26' },
   title: { flex: 1, color: color.fg, fontFamily: font.semibold, fontSize: 17 },
   text: { color: color.muted, fontFamily: font.regular, fontSize: 15, lineHeight: 21 },
   buttons: { gap: 10, marginTop: 4 },

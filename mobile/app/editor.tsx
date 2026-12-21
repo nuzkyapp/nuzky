@@ -36,6 +36,7 @@ import { Notice } from '../src/components/Notice';
 import { ExportDone, exportFacts, saveToPhotos, type Exported } from '../src/editor/ExportDone';
 import { ExportSheet, format, outputSize } from '../src/editor/ExportSheet';
 import type { Quality } from '../src/editor/exportQuality';
+import { closeMade, useMade } from '../src/editor/ai/made';
 import { FullScreen } from '../src/editor/FullScreen';
 import { Preparing } from '../src/editor/Preparing';
 import { AiPanel, RunPill, useAiPanelHeight } from '../src/editor/panels/Ai';
@@ -130,6 +131,7 @@ export default function Editor() {
   const finding = useFinding((s) => s.assetId !== null);
   const [skipped, setSkipped] = useState<string | null>(null);
   const typing = useKeyboardHeight() > 0 && panel === TEXT_EDIT;
+  const made = useMade((s) => s.open);
   const lock = useLock();
 
   useEffect(() => {
@@ -401,11 +403,18 @@ export default function Editor() {
     />
   );
   const bottom = (
-    <Bottom project={project} panel={panel} item={item} picking={picking} dockBottom={dockBottom} safeBottom={insets.bottom} />
+    <Bottom
+      project={project}
+      panel={sideways && panel === 'ai' ? null : panel}
+      item={item}
+      picking={picking}
+      dockBottom={dockBottom}
+      safeBottom={insets.bottom}
+    />
   );
 
   const lostNotice = !!missing && missing.path !== skipped && !exporting && !exported && !fullScreen;
-  const covering = fullScreen || exporting || !!exported || lostNotice || !!stopped;
+  const covering = fullScreen || exporting || !!exported || !!made || lostNotice || !!stopped;
   return (
     <View style={styles.screen}>
       <View
@@ -629,6 +638,18 @@ export default function Editor() {
           onKeepEditing={closeExported}
         />
       )}
+      {made && (
+        <ExportDone
+          key={made.path}
+          result={made}
+          title={project.name}
+          cover={null}
+          recap={false}
+          back="Back to the editor"
+          onBack={closeMade}
+          onKeepEditing={closeMade}
+        />
+      )}
       {missing && lostNotice && (
         <Notice
           Icon={FileX}
@@ -764,7 +785,7 @@ function Bottom({
   safeBottom: number;
 }) {
   const locked = useEngine((s) => !!s.snapshot?.openRunLabel);
-  if (item || picking) {
+  if ((item || picking) && panel !== 'ai') {
     const tool = item && ITEM_TOOLS.find((t) => t.id === panel && t.Panel);
     return (
       <View

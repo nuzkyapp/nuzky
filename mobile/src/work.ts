@@ -4,7 +4,7 @@ import { call, message, useEngine } from './engine';
 import type { Job } from './types';
 
 /** Lasting work that belongs to the phone or has its own copy of the project, and goes on when another one opens. */
-const OF_THE_APP = new Set(['models', 'vision-models', 'export', 'exportReels']);
+const OF_THE_APP = new Set(['models', 'speech-model', 'vision-models', 'scene-model', 'export', 'exportReels']);
 
 /** The work on the open project that ends with it, the newest one: captions, a transcript, Reframe or the AI. */
 export const projectWork = (s: { jobs: Record<string, Job> }): Job | null =>

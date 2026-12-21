@@ -19,12 +19,14 @@ import {
   Type,
   Unlink,
   Volume2,
+  WandSparkles,
   type LucideIcon,
 } from 'lucide-react-native';
 import { useEffect, type ComponentType } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { canSplitClip, onVideoTrack } from '../../../../src/lib/project';
+import { askAi } from '../../ai';
 import { edit, message, useEngine } from '../../engine';
 import { color, font, time } from '../../theme';
 import type { Project } from '../../types';
@@ -107,6 +109,7 @@ export function PickToolbar({ project, active }: { project: Project; active: str
     facts.text && { id: 'pickStyle', label: 'Style', Icon: Type },
     (canSplit(project, items) || framed(project, items).length > 0) && { id: 'pickLayout', label: 'Layout', Icon: LayoutTemplate },
     { id: 'split', label: 'Split', Icon: Scissors, why: outside, run: () => splitClips(ids) },
+    { id: 'ask', label: 'Ask AI', Icon: WandSparkles, always: true, run: askAi },
     facts.transform && { id: 'pickTransform', label: 'Transform', Icon: Move },
     facts.adjust && { id: 'pickLook', label: 'Look', Icon: SlidersHorizontal },
     facts.adjust && { id: 'pickBackground', label: 'Cut out', Icon: ScanFace },

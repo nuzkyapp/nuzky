@@ -85,7 +85,7 @@ export const modelReady = (speech: SpeechModels | null, model: string, exactTimi
   speech !== null && missingBytes(speech, model, exactTiming) === 0;
 
 /** Asks once before a download over mobile data; resolves whether to go ahead now. */
-function confirmCellular(bytes: number): Promise<boolean> {
+export function confirmCellular(bytes: number): Promise<boolean> {
   return new Promise((resolve) =>
     Alert.alert(
       `Download ${megabytes(bytes)} on mobile data?`,

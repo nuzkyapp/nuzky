@@ -30,6 +30,7 @@ import {
 import { useEffect, useRef, useState, type ComponentType } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View, type ScrollViewInstance } from 'react-native';
 
+import { askAi } from '../ai';
 import { edit, message, useEngine } from '../engine';
 import { FIXED_TEXT, color, font, liquidGlass } from '../theme';
 import type { Clip, Project } from '../types';
@@ -137,6 +138,14 @@ export const ITEM_TOOLS: ItemTool[] = [
     },
   },
   {
+    id: 'ask',
+    label: 'Ask AI',
+    Icon: WandSparkles,
+    kinds: ['video', 'overlay', 'audio', 'text', 'caption'],
+    always: true,
+    run: async () => askAi(),
+  },
+  {
     id: 'deleteLeft',
     label: 'Delete left',
     Icon: PanelLeftClose,
@@ -240,6 +249,7 @@ const ORDER = [
   'frame',
   'look',
   'split',
+  'ask',
   'crop',
   'overlayCrop',
   'replace',

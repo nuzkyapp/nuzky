@@ -46,6 +46,8 @@ type Props = {
   /** The cover the Cover tab exports, or null without one the phone can draw. */
   cover: ThumbnailFormat | null;
   recap: boolean;
+  /** Where Back leads, when not to the export's settings. */
+  back?: string;
   onBack: (files: string[]) => void;
   onKeepEditing: (files: string[]) => void;
 };
@@ -65,13 +67,14 @@ export async function saveToPhotos(path: string): Promise<string | undefined> {
   return addToPhotos(path);
 }
 
-async function addToPhotos(path: string): Promise<string> {
+export async function addToPhotos(path: string): Promise<string> {
   const permission = await requestPermissionsAsync(true);
   if (!permission.granted) throw new Error('PHOTOS');
   return (await Asset.create(encodeURI(`file://${path}`))).id;
 }
 
-const photosError = (e: unknown) => (message(e) === 'PHOTOS' ? `Allow access to ${gallery} in Settings to save it there.` : message(e));
+export const photosError = (e: unknown) =>
+  message(e) === 'PHOTOS' ? `Allow access to ${gallery} in Settings to save it there.` : message(e);
 
 /** The apps each target hands the file to on Android, in order, before the share sheet. */
 const ANDROID_APPS: Partial<Record<Target, string[]>> = {
@@ -80,10 +83,20 @@ const ANDROID_APPS: Partial<Record<Target, string[]>> = {
   shorts: ['com.google.android.youtube'],
 };
 
-async function post(target: Target, made: Made) {
-  const video = made.path.endsWith('.mp4');
+const TYPES: Record<string, string> = {
+  mp4: 'video/mp4',
+  png: 'image/png',
+  m4a: 'audio/mp4',
+  mp3: 'audio/mpeg',
+  wav: 'audio/wav',
+  flac: 'audio/flac',
+};
+const typeOf = (path: string) => TYPES[path.split('.').pop()!.toLowerCase()] ?? 'image/jpeg';
+
+/** Hands a finished file to an app, or to the share sheet. */
+export async function post(target: Target, made: Pick<Made, 'path' | 'photo'>) {
   const url = Platform.OS === 'android' ? new File(`file://${made.path}`).contentUri : `file://${made.path}`;
-  if (Platform.OS === 'android') return share(url, video ? 'video/mp4' : 'image/jpeg', ANDROID_APPS[target]);
+  if (Platform.OS === 'android') return share(url, typeOf(made.path), ANDROID_APPS[target]);
   if (target === 'instagram' && made.photo && (await Linking.canOpenURL('instagram://app'))) {
     return Linking.openURL(`instagram://library?LocalIdentifier=${encodeURIComponent(made.photo)}`);
   }
@@ -91,26 +104,25 @@ async function post(target: Target, made: Made) {
 }
 
 /** The credits the engine wrote beside an exported video that uses CC BY sounds or footage. */
-function creditsOf(path: string) {
+export function creditsOf(path: string) {
   if (!path.endsWith('.mp4')) return null;
   const file = new File(encodeURI(`file://${path.replace(/\.mp4$/, '.credits.txt')}`));
   return file.exists ? file.textSync() : null;
 }
 
-function saveToFiles(made: Made): Promise<boolean> {
+export function saveToFiles(made: Pick<Made, 'path'>): Promise<boolean> {
   const file = made.path
     .split('/')
     .pop()!
     .replace(/ \d{13}(?=( cover| recap)?\.\w+$)/, '');
-  const type = made.path.endsWith('.mp4') ? 'video/mp4' : 'image/jpeg';
-  return saveToFolder(file, type, async (target, folder, name) => {
+  return saveToFolder(file, typeOf(made.path), async (target, folder, name) => {
     await new File(`file://${made.path}`).copy(target, { overwrite: true });
     const credits = creditsOf(made.path);
     if (credits) folder.createFile(name.replace(/\.mp4$/, '.credits.txt'), 'text/plain').write(credits);
   });
 }
 
-export function ExportDone({ result, title, cover, recap, onBack, onKeepEditing }: Props) {
+export function ExportDone({ result, title, cover, recap, back = 'Back to export settings', onBack, onKeepEditing }: Props) {
   const window = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const sideways = window.width > window.height;
@@ -202,16 +214,17 @@ export function ExportDone({ result, title, cover, recap, onBack, onKeepEditing 
   );
 
   const below = sideways ? Math.max(insets.bottom, 16) : 0;
+  const still = !!done && !done.path.endsWith('.mp4');
   const card = box && fit(done?.aspect ?? result.aspect, Math.min(box.width - 40, 358), Math.min(box.height - 4 - below, 398));
   const hero = (
     <View style={[styles.hero, { paddingBottom: below }]} onLayout={(e) => setBox(e.nativeEvent.layout)}>
-      {card && done && tab === 'cover' && (
+      {card && still && (
         <View style={[styles.card, card]}>
           <Image resizeMode="cover" source={{ uri: `file://${done.path}` }} style={styles.cardInside} />
           <View pointerEvents="none" style={styles.cardRim} />
         </View>
       )}
-      {card && done && tab !== 'cover' && <Player key={done.path} path={done.path} durationUs={done.durationUs} size={card} />}
+      {card && done && !still && <Player key={done.path} path={done.path} durationUs={done.durationUs} size={card} />}
       {current?.state === 'making' && <ActivityIndicator color={color.fg} />}
       {current?.state === 'failed' && <Text style={styles.failed}>{current.error}</Text>}
     </View>
@@ -270,7 +283,7 @@ export function ExportDone({ result, title, cover, recap, onBack, onKeepEditing 
       accessibilityViewIsModal
       style={[StyleSheet.absoluteFill, styles.screen, { paddingTop: insets.top, paddingLeft: insets.left, paddingRight: insets.right }]}>
       <NavBar
-        left={<GlassButton Icon={ChevronLeft} label="Back to export settings" onPress={() => onBack(files.current)} />}
+        left={<GlassButton Icon={ChevronLeft} label={back} onPress={() => onBack(files.current)} />}
         title={title}
         right={<GlassButton Icon={ShareIcon} label="Share" disabled={!done} onPress={() => done && post('more', done).catch(() => {})} />}
       />
