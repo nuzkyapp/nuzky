@@ -490,6 +490,7 @@ fn recognise(
         done += weight;
         estimated |= timing != Timing::Off
             && record.alignment.is_none()
+            && !record.words.is_empty()
             && nuzky_analysis::align_model(&record.language).is_some();
     }
     Ok(estimated)
