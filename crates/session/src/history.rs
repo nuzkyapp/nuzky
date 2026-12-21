@@ -541,7 +541,7 @@ impl ProjectSession {
         };
         let read = |json: &str| {
             format::read_with(json.as_bytes(), migrations)
-                .map(|opened| opened.project)
+                .and_then(|opened| with_moved_media(json, opened.project, migrations))
                 .context("RUN_UNAVAILABLE: the run's project cannot be read")
         };
         Ok((read(&versions.0)?, read(&versions.1)?))
@@ -560,8 +560,8 @@ impl ProjectSession {
         let mut assets: Vec<nuzky_engine::model::Asset> = Vec::new();
         for json in versions {
             let project = format::read_with(json.as_bytes(), migrations)
-                .context("HISTORY_CORRUPT: a kept project cannot be read")?
-                .project;
+                .and_then(|opened| with_moved_media(&json, opened.project, migrations))
+                .context("HISTORY_CORRUPT: a kept project cannot be read")?;
             for clip in project.tracks.iter().filter(|t| t.id == nuzky_engine::edit::MAIN_TRACK).flat_map(|t| &t.clips)
             {
                 if let nuzky_engine::model::ClipContent::Media { asset_id, .. } = &clip.content
@@ -591,13 +591,7 @@ impl ProjectSession {
                 version.index
             );
         }
-        // The media may have moved since the version was kept.
-        let project = match store::moved_media(&opened.project) {
-            Some((before, here)) => {
-                format::read_with(version.json.replace(&before, &here).as_bytes(), inner.migrations)?.project
-            }
-            None => opened.project,
-        };
+        let project = with_moved_media(&version.json, opened.project, inner.migrations)?;
         let revision = inner.editor.revision;
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             inner.editor.replace_project_checked(project, None, validate)
@@ -615,6 +609,14 @@ impl ProjectSession {
         }
         inner.flush()?;
         Ok(Restored { stamp: inner.stamp(), restored: version.info(), changed })
+    }
+}
+
+/// `project`, read from the kept version `json`, with its media where Nuzky's folder is now: iOS may have moved it since.
+fn with_moved_media(json: &str, project: Project, migrations: &[Migration]) -> Result<Project> {
+    match store::moved_media(&project) {
+        Some((before, here)) => Ok(format::read_with(json.replace(&before, &here).as_bytes(), migrations)?.project),
+        None => Ok(project),
     }
 }
 

@@ -74,16 +74,20 @@ pub(crate) fn escape(text: &str) -> String {
     out
 }
 
-/// A local file as an address: file:///Users/me/My%20Talk.mov, or file:///C:/… on Windows.
+/// A local file as an address: file:///Users/me/My%20Talk.mov, file:///C:/… on Windows, or one from the timeline's
+/// folder as Media/My%20Talk.mov.
 pub(crate) fn file_url(path: &std::path::Path) -> String {
     let text = path.to_string_lossy().replace('\\', "/");
-    let text = if text.starts_with('/') { text } else { format!("/{text}") };
-    let drive = text.as_bytes().get(1).is_some_and(u8::is_ascii_alphabetic) && text.as_bytes().get(2) == Some(&b':');
-    let mut out = String::from("file://");
+    let drive = text.as_bytes().first().is_some_and(u8::is_ascii_alphabetic) && text.as_bytes().get(1) == Some(&b':');
+    let mut out = String::from(match (text.starts_with('/'), drive) {
+        (true, _) => "file://",
+        (_, true) => "file:///",
+        _ => "",
+    });
     for (i, byte) in text.bytes().enumerate() {
         match byte {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'-' | b'_' | b'.' | b'~' => out.push(byte as char),
-            b':' if drive && i == 2 => out.push(':'),
+            b':' if drive && i == 1 => out.push(':'),
             byte => out.push_str(&format!("%{byte:02X}")),
         }
     }
@@ -102,6 +106,7 @@ mod tests {
         assert_eq!(file_url(Path::new("/Users/me/My Talk #1.mov")), "file:///Users/me/My%20Talk%20%231.mov");
         assert_eq!(file_url(Path::new("/Users/me/čau.mov")), "file:///Users/me/%C4%8Dau.mov");
         assert_eq!(file_url(Path::new(r"C:\Users\me\a.mov")), "file:///C:/Users/me/a.mov");
+        assert_eq!(file_url(Path::new("Media/My Talk.mov")), "Media/My%20Talk.mov");
         assert_eq!(
             crate::local_path(&file_url(Path::new("/Users/me/My Talk #1.mov")), Path::new("/")),
             Some("/Users/me/My Talk #1.mov".into()),

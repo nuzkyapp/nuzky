@@ -38,7 +38,7 @@ impl Phone {
 }
 
 /// `options` as the phone's encoder writes them: HEVC where it opens.
-pub(crate) fn in_hardware(project: &Project, options: ExportOptions) -> Result<ExportOptions> {
+pub fn in_hardware(project: &Project, options: ExportOptions) -> Result<ExportOptions> {
     let (width, height) = export_size(project, &options)?;
     let hevc = !options.audio_only && !options.hdr && hardware_hevc((width, height, export_fps(project, &options)));
     Ok(ExportOptions { hevc, ..options })
@@ -46,7 +46,13 @@ pub(crate) fn in_hardware(project: &Project, options: ExportOptions) -> Result<E
 
 /// What the finished file is, when the tool's description, written for a computer, says otherwise.
 pub(crate) fn codec(options: &ExportOptions) -> &'static str {
-    if options.hevc { "HEVC, from the phone's hardware encoder" } else { "H.264, from the phone's hardware encoder" }
+    if options.hdr {
+        "HEVC HDR, from the phone's hardware encoder"
+    } else if options.hevc {
+        "HEVC, from the phone's hardware encoder"
+    } else {
+        "H.264, from the phone's hardware encoder"
+    }
 }
 
 #[cfg(test)]
