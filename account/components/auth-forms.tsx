@@ -186,7 +186,7 @@ function CodeStep({ email, password, flow }: { flow: Flow; email: string; passwo
       <button
         type="button"
         onClick={sendAgain}
-        className="self-center text-xs text-accent hover:underline focus-visible:underline focus-visible:outline-none"
+        className="self-center pointer-coarse:px-3 pointer-coarse:py-3.5 text-xs text-accent hover:underline focus-visible:underline focus-visible:outline-none"
       >
         Send a new code
       </button>
