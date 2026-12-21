@@ -257,7 +257,7 @@ export async function signIn(anotherAccount = false): Promise<string | null> {
   const job = await runJob('chatgptSignIn', { anotherAccount });
   if (job.error) return job.cancelled || job.error.startsWith('CANCELLED') ? null : message(job.error);
   account++;
-  set({ status: job.result, models: null });
+  set((s) => ({ status: job.result, models: null, gone: s.gone === 'notSetUp' ? null : s.gone }));
   if (isClaude(useSettings.getState().aiModel)) setSettings({ aiModel: null });
   loadModels().catch(() => {});
   return null;
@@ -464,6 +464,7 @@ export async function openChat(id: string) {
     const opened = await result<{ id: string; agent: AiProvider; items: ChatItem[] | null; remembered: boolean }>('aiChatOpen', {
       chat: id,
     });
+    if (!useAi.getState().status) await loadStatus().catch(() => {});
     if (useAi.getState().turn || epoch !== sessionEpoch()) return;
     const ready = providerReady(opened.agent);
     const { chat, draft, attachments } = useAi.getState();
@@ -572,16 +573,19 @@ export async function send(given?: Message, about: AiAbout = 'project'): Promise
   const { draft, attachments, cover } = useAi.getState();
   const message = given ?? { text: draft.trim(), ...(attachments.length > 0 ? { attachments } : {}), ...(cover ? { cover } : {}) };
   if (sending || (!message.text && !message.attachments?.length && !message.cover)) return false;
-  const blocked = sendBlocked();
-  if (blocked) {
-    say(blocked);
-    return false;
-  }
+  const context = contextNow(about, message, !given);
+  const started = sessionEpoch();
   sending = true;
   try {
+    const { turn, models } = useAi.getState();
+    if (!turn && !models) await loadModels();
+    const blocked = sendBlocked();
+    if (blocked) {
+      say(blocked);
+      return false;
+    }
     if (about === 'style' && !useEngine.getState().snapshot && !(await openForStyle())) return false;
-    const epoch = sessionEpoch();
-    const context = contextNow(about, message, !given);
+    const epoch = started ?? sessionEpoch();
     if (!(await askConsent(providerOf(useSettings.getState().aiModel)))) return false;
     if (epoch !== sessionEpoch() || sendBlocked()) return false;
     followProject(epoch ?? null);
@@ -936,8 +940,8 @@ export async function makeCover() {
   select(null);
   openPanel('ai');
   set({ cover: true });
+  if (!useAi.getState().status) await loadStatus().catch(() => {});
   if (!aiReady(useAi.getState())) return;
-  if (!useAi.getState().models) await loadModels();
   await send({ text: '', cover: true });
   if (useAi.getState().turn) set({ cover: false });
 }
