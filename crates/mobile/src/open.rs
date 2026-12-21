@@ -264,6 +264,10 @@ impl Events for Shell {
     fn error(&self, error: Option<&str>) {
         emit("previewError", &json!({ "message": error }), &[]);
     }
+
+    fn effects_skipped(&self, names: &[String]) {
+        emit("effectsSkipped", &json!({ "names": names }), &[]);
+    }
 }
 
 impl FrameSink for Shell {

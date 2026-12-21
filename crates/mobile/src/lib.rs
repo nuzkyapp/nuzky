@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 
 mod ai;
 mod args;
+mod colour;
 mod home;
 mod jobs;
 mod look;
@@ -34,7 +35,8 @@ static LISTENER: Mutex<Option<Listener>> = Mutex::new(None);
 static APP: Mutex<Option<App>> = Mutex::new(None);
 
 /// The parts of the app that answer calls of their own.
-const AREAS: &[Area] = &[look::AREA, platform::AREA, home::AREA, sound::AREA, words::AREA, timeline::AREA];
+const AREAS: &[Area] =
+    &[look::AREA, platform::AREA, home::AREA, sound::AREA, words::AREA, timeline::AREA, colour::AREA];
 
 pub(crate) struct App {
     cache: PathBuf,
