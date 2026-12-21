@@ -1,11 +1,19 @@
 import { File, Paths } from 'expo-file-system';
-import { NetworkStateType, useNetworkState } from 'expo-network';
+import { NetworkStateType, getNetworkStateAsync, useNetworkState, type NetworkState } from 'expo-network';
 import { create } from 'zustand';
+
+import { SPEECH_LANGUAGES } from '../../src/lib/transcript';
 
 export type Settings = {
   setUp: boolean;
   speechModel: string;
+  /** The language spoken in the videos as Whisper names it, or `auto`. */
+  speechLanguage: string;
   exactTiming: boolean;
+  /** How many times faster pauses play instead of being cut; null cuts them. */
+  pauseSpeed: number | null;
+  /** Cut words stay in the transcript, struck through. */
+  showCuts: boolean;
   exportResolution: number;
   saveToAlbum: boolean;
   /** The ChatGPT model the AI panel edits with. */
@@ -17,7 +25,10 @@ export type Settings = {
 const DEFAULTS: Settings = {
   setUp: false,
   speechModel: 'small',
+  speechLanguage: 'auto',
   exactTiming: true,
+  pauseSpeed: null,
+  showCuts: true,
   exportResolution: 1080,
   saveToAlbum: true,
   aiModel: null,
@@ -26,11 +37,17 @@ const DEFAULTS: Settings = {
 
 const file = () => new File(Paths.document, 'nuzky', 'settings.json');
 
+/** The phone's language when speech can be recognised in it, else detection. */
+function phoneLanguage() {
+  const language = Intl.DateTimeFormat().resolvedOptions().locale.slice(0, 2).toLowerCase();
+  return SPEECH_LANGUAGES.some(([code]) => code === language) ? language : 'auto';
+}
+
 function read(): Settings {
   try {
     return { ...DEFAULTS, ...JSON.parse(file().textSync()) };
   } catch {
-    return DEFAULTS;
+    return { ...DEFAULTS, speechLanguage: phoneLanguage() };
   }
 }
 
@@ -44,9 +61,13 @@ export function setSettings(change: Partial<Settings>) {
   target.write(JSON.stringify(useSettings.getState()));
 }
 
-/** Whether the phone is online, and whether that is over mobile data. */
-export function useOnline() {
-  const state = useNetworkState();
+function network(state: NetworkState) {
   const online = state.isInternetReachable ?? state.isConnected ?? true;
   return { online, cellular: online && state.type === NetworkStateType.CELLULAR };
 }
+
+/** Whether the phone is online, and whether that is over mobile data. */
+export const useOnline = () => network(useNetworkState());
+
+/** Whether a download now would use mobile data. */
+export const onCellular = async () => network(await getNetworkStateAsync()).cellular;

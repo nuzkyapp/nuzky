@@ -149,6 +149,25 @@ export async function send(text: string, about: AiAbout = 'project') {
   }
 }
 
+/**
+ * Sends a request and waits until the AI has answered it; resolves to its last words or its error, empty when it said
+ * nothing, and null when it was stopped.
+ */
+export async function request(text: string): Promise<string | null> {
+  await send(text);
+  await new Promise<void>((resolve) => {
+    if (!useAi.getState().turn) return resolve();
+    const unsubscribe = useAi.subscribe((s) => {
+      if (s.turn) return;
+      unsubscribe();
+      resolve();
+    });
+  });
+  const last = useAi.getState().items.at(-1);
+  if (last?.kind === 'stopped') return null;
+  return last?.kind === 'error' ? last.message : last?.kind === 'agent' ? last.text.trim() : '';
+}
+
 /** The AI works through a project's tools, so talking about the style opens the newest project behind the page. */
 async function openForStyle() {
   try {

@@ -22,7 +22,11 @@ export type VisionSet = 'all' | 'reframe' | 'frames' | 'mask' | 'background';
 export type VisionModels = Record<VisionSet, { bytes: number; missing: number }>;
 
 export type SpeechModels = {
-  models: { id: string; label: string; bytes: number; installed: boolean }[];
+  /** Recognition runs on the phone's graphics chip. */
+  gpu: boolean;
+  /** `kept` is how much of the model is on the phone, also of one only partly downloaded, in bytes. */
+  models: { id: string; label: string; bytes: number; kept: number; installed: boolean }[];
   voiceDetector: { bytes: number; installed: boolean };
-  wordTiming: { bytes: number; installed: boolean };
+  /** Null for a language without a word timing model. */
+  wordTiming: { bytes: number; installed: boolean } | null;
 };

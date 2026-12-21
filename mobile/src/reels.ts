@@ -3,11 +3,12 @@ import { Asset, requestPermissionsAsync } from 'expo-media-library/next';
 import { Platform, Share } from 'react-native';
 import { create } from 'zustand';
 
-import { send, stop, useAi } from './ai';
+import { request, stop } from './ai';
 import { projectDuration } from './editor/state';
 import { call, createProject, edit, localPath, message, openProject, startJob, useEngine } from './engine';
 import { share } from '../modules/nuzky-engine';
 import { useSettings } from './settings';
+import { speechArgs, speechMessage } from './speech';
 import { gallery } from './theme';
 import type { MadeReel, ReelCandidate, ReelFinish } from '../../src/lib/types';
 
@@ -82,15 +83,14 @@ export async function openSource() {
 /** Recognises the long video's speech on the phone, which finding moments needs; resolves with why not, or null. */
 export async function transcribe(): Promise<string | null> {
   await openSource();
-  const { speechModel, exactTiming } = useSettings.getState();
   const epoch = useEngine.getState().snapshot?.sessionEpoch;
   set({ phase: 'transcribing' });
   try {
-    const id = await startJob('transcribe', { model: speechModel, measureWords: exactTiming, epoch });
+    const id = await startJob('transcribe', { ...(await speechArgs()), epoch });
     set({ transcribing: id });
     const job = await waitJob(id);
     set({ phase: 'idle', transcribing: null });
-    if (job.error) return job.cancelled ? null : message(job.error);
+    if (job.error) return job.cancelled ? null : speechMessage(job.error);
     set({ transcribed: useReels.getState().source?.path ?? null });
     return null;
   } catch (e) {
@@ -113,25 +113,14 @@ export async function findMoments(): Promise<string | null> {
     `Propose up to ${count} reels, each at most ${lengthS} s long (max_duration_us ${lengthS * 1_000_000}).`,
     topic.trim() ? `They should be about: ${topic.trim()}` : '',
   ].join(' ');
-  await send(prompt.trim());
-  await new Promise<void>((resolve) => {
-    if (!useAi.getState().turn) return resolve();
-    const unsubscribe = useAi.subscribe((s) => {
-      if (!s.turn) {
-        unsubscribe();
-        resolve();
-      }
-    });
-  });
+  const said = await request(prompt.trim());
   set({ phase: 'idle' });
   const found = moments(useEngine.getState().snapshot?.project.reelCandidates);
   if (found.length > 0) {
     await pickBest(found, count);
     return null;
   }
-  const last = useAi.getState().items.at(-1);
-  if (last?.kind === 'stopped') return null;
-  return last?.kind === 'error' ? last.message : last?.kind === 'agent' ? last.text.trim() : 'No moments were found. Try another topic.';
+  return said === null ? null : said || 'No moments were found. Try another topic.';
 }
 
 /** Checks the best `count` moments, as one undo step, when none is checked yet. */

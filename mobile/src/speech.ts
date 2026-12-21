@@ -1,0 +1,93 @@
+import { useEffect, useEffectEvent } from 'react';
+import { Alert } from 'react-native';
+import { router } from 'expo-router';
+import { create } from 'zustand';
+
+import { languageName } from '../../src/lib/transcript';
+import type { CaptionPreset } from './editor/styles';
+import { message, runJob, sessionEpoch, useEngine } from './engine';
+import { say } from './Messages';
+import { choiceLabel, downloadSpeech, refreshModels, useModels } from './models';
+import { onCellular, useSettings } from './settings';
+
+/**
+ * What captions are made in: a style by its name, or the look of the captions they replace, and the most words in
+ * one caption, 0 for whole phrases.
+ */
+export type CaptionRequest = { preset: string; look?: CaptionPreset; maxWords: number };
+
+/** Recognises the timeline's speech, every file again with `refresh`, and makes `captions` from it when given. */
+export type SpeechRequest = { captions?: CaptionRequest; refresh?: boolean };
+
+/** Speech recognition waits for a model download that started for it, also after its panel closed. */
+export const useWaitingSpeech = create<{ request: SpeechRequest | null; epoch?: string }>(() => ({ request: null }));
+
+/** The engine says how a desktop user brings a file back; the phone's button is Find video. */
+const onPhone = (text: string) => text.replace('Relink it to', 'Find it to');
+
+/** What the engine says about recognition that ended, for this phone. */
+export const speechMessage = (error: unknown) => onPhone(message(error));
+
+/** How the settings recognise speech. Over mobile data the word timing model is used only when it is here already. */
+export async function speechArgs() {
+  const { speechModel, speechLanguage, exactTiming } = useSettings.getState();
+  const timing = !exactTiming ? 'off' : (await onCellular()) ? 'installed' : 'download';
+  return { model: speechModel, language: speechLanguage, timing };
+}
+
+/** Starts recognition, after downloading the model when the phone lacks it; its job says how far it is. */
+export async function startSpeech(request: SpeechRequest) {
+  const epoch = sessionEpoch();
+  const { captions, refresh } = request;
+  const args = { ...(await speechArgs()), refresh, epoch };
+  try {
+    const job = await (captions ? runJob('captions', { ...args, ...captions }) : runJob('transcribe', args));
+    const note: string | undefined = job.result?.note;
+    if (note?.includes('. ')) say(onPhone(note));
+  } catch (e) {
+    if (!String(e).includes('MODEL_MISSING')) throw e;
+    await refreshModels();
+    useWaitingSpeech.setState({ request, epoch });
+    if (!(await downloadSpeech(await onCellular()))) useWaitingSpeech.setState({ request: null });
+  }
+}
+
+/** Starts the recognition that waited for a model download, wherever the editor is then. */
+export function useSpeechAfterDownload() {
+  const downloadId = useModels((s) => s.download);
+  const download = useEngine((s) => (downloadId ? s.jobs[downloadId] : undefined));
+  const downloadEnded = useEffectEvent(() => {
+    const { request, epoch } = useWaitingSpeech.getState();
+    if (!download?.done || request === null) return;
+    useWaitingSpeech.setState({ request: null });
+    if (epoch !== sessionEpoch() || download.cancelled) return;
+    if (download.error)
+      useEngine.setState({ error: 'The captions model stopped downloading. Check your connection and free space, then try again.' });
+    else startSpeech(request).catch((e) => useEngine.setState({ error: speechMessage(e) }));
+  });
+  useEffect(() => downloadEnded(), [download?.done]);
+}
+
+export const openModels = (from: string) => router.push({ pathname: '/captions-model', params: { from } });
+
+/** Asks before recognising every file again with the chosen model and language, from the panel `from`. */
+export function askAgain(request: SpeechRequest, from: string) {
+  const { speechModel, speechLanguage } = useSettings.getState();
+  const language = speechLanguage === 'auto' ? 'language detected' : languageName(speechLanguage);
+  const captions = request.captions
+    ? 'The captions are made again, and ones you changed by hand go back to what was said.'
+    : 'Captions keep their words until you make them again.';
+  Alert.alert(
+    `Transcribe again with ${choiceLabel(speechModel)}, ${language}?`,
+    `Words you corrected keep their correction only where they come out the same. ${captions}`,
+    [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Model and language', onPress: () => openModels(from) },
+      {
+        text: 'Transcribe again',
+        isPreferred: true,
+        onPress: () => startSpeech({ ...request, refresh: true }).catch((e) => useEngine.setState({ error: speechMessage(e) })),
+      },
+    ],
+  );
+}

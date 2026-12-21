@@ -30,6 +30,8 @@ type EngineState = {
   /** The last write of the project failed; the next edit tries again. */
   saveFailed: boolean;
   jobs: Record<string, Job>;
+  /** Counts what changes the transcript without an edit: words recognised and sound prepared. */
+  heard: number;
   projects: ProjectSummary[] | null;
   /** The export iOS stopped in the background. */
   expired: string | null;
@@ -48,6 +50,7 @@ export const useEngine = create<EngineState>(() => ({
   saved: true,
   saveFailed: false,
   jobs: {},
+  heard: 0,
   projects: null,
   expired: null,
   previewError: null,
@@ -74,6 +77,8 @@ export async function startEngine() {
             },
       );
     else if (kind === 'error') set({ error: message(value.message) });
+    else if (kind === 'transcripts') set((s) => ({ heard: s.heard + 1 }));
+    else if (kind === 'setAside') set({ error: value.text });
     else if (kind === 'previewError') {
       const said = value.message ? message(value.message) : null;
       set((s) => (said ? { error: said, previewError: said } : { previewError: null, error: s.error === s.previewError ? null : s.error }));
@@ -82,6 +87,7 @@ export async function startEngine() {
       set((s) => ({ jobs: { ...s.jobs, [value.id]: { ...s.jobs[value.id], ...value } } }));
       if (value.done) {
         if (value.kind === 'posters' && value.result?.drawn) loadProjects().catch(() => {});
+        if (value.kind === 'audio' && !value.error) set((s) => ({ heard: s.heard + 1 }));
         waiting.get(value.id)?.(useEngine.getState().jobs[value.id]);
         waiting.delete(value.id);
       }
@@ -94,14 +100,37 @@ export async function startEngine() {
 export function acceptSnapshot(snapshot: Snapshot) {
   const current = useEngine.getState().snapshot;
   if (current && current.sessionEpoch === snapshot.sessionEpoch && current.revision > snapshot.revision) return;
+  if (current?.sessionEpoch !== snapshot.sessionEpoch) forgetRecognition();
   set({ snapshot, saved: snapshot.saved ?? false });
 }
+
+/** Lets go of how recognition ended, so another project does not show why it failed in this one. */
+const forgetRecognition = () =>
+  set((s) => ({
+    jobs: Object.fromEntries(Object.entries(s.jobs).filter(([, job]) => !job.done || !['captions', 'transcribe'].includes(job.kind))),
+  }));
 
 /** Starts a job and resolves when it ends, with its last state. */
 export async function runJob(method: string, args: object = {}): Promise<Job> {
   const id = await startJob(method, args);
   const job = useEngine.getState().jobs[id];
   return job.done ? job : new Promise((resolve) => waiting.set(id, resolve));
+}
+
+/** Runs a job for its answer alone, which stays with the caller instead of the store. */
+export async function ask<T>(method: string, args: object = {}): Promise<T> {
+  const { id, error, result } = await runJob(method, args);
+  set((s) => ({ jobs: Object.fromEntries(Object.entries(s.jobs).filter(([other]) => other !== id)) }));
+  if (error) throw new Error(error);
+  return result;
+}
+
+export const sessionEpoch = () => useEngine.getState().snapshot?.sessionEpoch;
+
+/** Moves the playhead. */
+export function seek(tUs: number) {
+  set((s) => ({ transport: { ...s.transport, tUs } }));
+  call('seek', { tUs }).catch(() => {});
 }
 
 /** A job's kind is the start of its id, as the engine names it: `export:…`, `still:…`. */
