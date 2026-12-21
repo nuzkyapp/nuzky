@@ -33,7 +33,7 @@ pub fn models() -> Value {
     };
     json!({
         "all": sizes(models::ALL), "reframe": sizes(models::REFRAME), "frames": sizes(models::FRAMES),
-        "mask": sizes(models::MASK), "background": sizes(models::BACKGROUND),
+        "mask": sizes(models::MASK), "background": sizes(models::BACKGROUND), "eyes": sizes(models::EYES),
     })
 }
 
@@ -44,14 +44,16 @@ fn get(set: &[Model], cancel: &AtomicBool, report: Report) -> Result<()> {
         .map_err(|error| download_failed(error, "face models"))
 }
 
-/// Downloads the models of `name` (`all` or `background`) that are missing, each checked against its pinned
-/// SHA-256, continuing where a download stopped.
+/// Downloads the models of `name` (`all`, `background` or `eyes`) that are missing, each checked against its pinned
+/// SHA-256, continuing where a download stopped. What the open project's clips waited for them to find starts then.
 pub fn download(name: &str) -> Result<Value> {
     let set = nuzky_core::vision::set(Some(name));
-    jobs::spawn("vision-models", move |cancel, report| {
+    let id = format!("vision-models:{}", new_id());
+    let work = move |cancel: &AtomicBool, report: Report| {
         get(set, cancel, report)?;
         Ok(models())
-    })
+    };
+    jobs::spawn_as(id.clone(), id, "vision-models", work, crate::prepare::go_on)
 }
 
 /// The open project, as a job started for it reaches it: while it is still the open one.
