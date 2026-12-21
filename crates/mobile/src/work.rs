@@ -202,6 +202,18 @@ pub fn speech_models() -> Value {
     })
 }
 
+/// Fails with `NO_SPACE: <needed> <free>` when what is left to download of `files`, each named with its size, does not
+/// fit on the phone.
+pub fn check_room(files: impl IntoIterator<Item = (PathBuf, u64)>) -> Result<()> {
+    let need: u64 = files.into_iter().map(|(path, size)| transcript::missing_model_bytes(&path, size)).sum();
+    if let Some(free) = nuzky_core::speech::free_bytes(&models_dir())
+        && free < need
+    {
+        bail!("NO_SPACE: {need} {free}");
+    }
+    Ok(())
+}
+
 /// Downloads the speech models `ids`, the voice detector and, with `word_timing`, the word timing model, each checked
 /// against its pinned SHA-256 and continuing a download that stopped.
 pub fn download_models(ids: Vec<String>, word_timing: bool) -> Result<Value> {
@@ -227,6 +239,7 @@ pub fn download_models(ids: Vec<String>, word_timing: bool) -> Result<Value> {
     }
     files.retain(|(_, path, integrity)| !installed(path, integrity.size));
     jobs::spawn("models", move |cancel, report| {
+        check_room(files.iter().map(|(_, path, integrity)| (path.clone(), integrity.size)))?;
         let total: u64 = files.iter().map(|(_, _, integrity)| integrity.size).sum::<u64>().max(1);
         let mut done = 0;
         for (url, path, integrity) in &files {
