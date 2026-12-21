@@ -1,10 +1,62 @@
-use crate::model::{AnimationKind, Clip, ClipContent, Crop, Mask, Track, Transform, Transition};
+use crate::model::{AnimationKind, Clip, ClipContent, Crop, LoopKind, Mask, Track, Transform, Transition};
 
 const ZOOM_MAX_SCALE: f32 = 1.5;
 const POP_MAX_SCALE: f32 = 1.1;
+/// How far a slide and a bounce travel, as a share of the canvas.
+const SLIDE: f32 = 0.3;
+/// How far a swing hangs to the side when it starts, in degrees.
+const SWING: f32 = 35.0;
+/// The strongest blur of an entry or exit, as a share of the picture's longer side.
+const ANIMATION_BLUR: f32 = 0.02;
+const PULSE: f32 = 0.08;
+const JELLY: f32 = 0.07;
 
+/// How a clip is drawn at a moment: its own transform with its animations, and what they do that a transform cannot.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pose {
+    pub transform: Transform,
+    /// The share of a text a typewriter has written.
+    pub reveal: f32,
+    /// Width and height, times the transform's scale.
+    pub stretch: [f32; 2],
+    /// Offset in shares of the layer's own width and height, along its own axes.
+    pub shift: [f32; 2],
+    /// Degrees clockwise about the middle of the layer's top edge.
+    pub hinge: f32,
+    /// The part of what the crop leaves that shows: left, top, right and bottom, 0..1.
+    pub window: [f32; 4],
+    /// A share of the picture's longer side.
+    pub blur: f32,
+}
+
+impl Pose {
+    fn still(transform: Transform) -> Self {
+        Self {
+            transform,
+            reveal: 1.0,
+            stretch: [1.0; 2],
+            shift: [0.0; 2],
+            hinge: 0.0,
+            window: [0.0, 0.0, 1.0, 1.0],
+            blur: 0.0,
+        }
+    }
+
+    /// Nothing of the layer shows.
+    pub fn hidden(&self) -> bool {
+        let [left, top, right, bottom] = self.window;
+        self.transform.opacity <= 0.0
+            || self.transform.scale <= 0.0
+            || self.reveal <= 0.0
+            || self.stretch.iter().any(|s| *s < 1e-3)
+            || right - left < 1e-3
+            || bottom - top < 1e-3
+    }
+}
+
+/// The most the clip's animations enlarge it, so its frames are decoded large enough for the largest.
 pub fn max_animation_scale(clip: &Clip) -> f32 {
-    [(clip.anim_in, false), (clip.anim_out, true)]
+    let ends: f32 = [(clip.anim_in, false), (clip.anim_out, true)]
         .into_iter()
         .map(|(animation, exiting)| match animation.filter(|a| a.duration_us > 0).map(|a| a.kind) {
             Some(AnimationKind::ZoomIn) if exiting => ZOOM_MAX_SCALE,
@@ -12,7 +64,45 @@ pub fn max_animation_scale(clip: &Clip) -> f32 {
             Some(AnimationKind::Pop) => POP_MAX_SCALE,
             _ => 1.0,
         })
-        .product()
+        .product();
+    ends * match clip.anim_loop.map(|l| l.kind) {
+        Some(LoopKind::Pulse) => 1.0 + PULSE,
+        Some(LoopKind::Jelly) => 1.0 + JELLY,
+        _ => 1.0,
+    }
+}
+
+/// How far a loop moves a layer from where it rests: across and down in shares of the canvas, in degrees either way,
+/// and the share it is squashed by.
+struct Reach {
+    x: f32,
+    y: f32,
+    turn: f32,
+    squash: f32,
+}
+
+fn reach(kind: LoopKind) -> Reach {
+    let still = Reach { x: 0.0, y: 0.0, turn: 0.0, squash: 0.0 };
+    match kind {
+        LoopKind::Bounce => Reach { y: 0.05, ..still },
+        LoopKind::Float => Reach { x: 0.006, y: 0.02, ..still },
+        LoopKind::Sway => Reach { turn: 4.0, ..still },
+        LoopKind::Shake => Reach { x: 0.012, y: 0.012, turn: 1.0, ..still },
+        LoopKind::Jelly => Reach { squash: JELLY, ..still },
+        LoopKind::Pulse | LoopKind::Spin | LoopKind::Blink => still,
+    }
+}
+
+/// How much larger a layer that covers a `width` × `height` canvas is drawn while it loops, so that its edges stay
+/// outside the frame wherever the loop takes it.
+pub fn loop_headroom(kind: LoopKind, width: f32, height: f32) -> f32 {
+    let Reach { x, y, turn, squash } = reach(kind);
+    let (sin, cos) = turn.to_radians().sin_cos();
+    let side = |along: f32, across: f32, move_along: f32, move_across: f32| {
+        (cos * (along + 2.0 * move_along * along) + sin * (across + 2.0 * move_across * across)) / along
+    };
+    let needed = side(width, height, x, y).max(side(height, width, y, x));
+    needed / (1.0 - squash)
 }
 
 pub use crate::retime::source_time;
@@ -48,10 +138,19 @@ pub fn framing_at(clip: &Clip, t_us: i64) -> Transform {
     keyframed(clip, t_us - clip.start_us).unwrap_or(base)
 }
 
+/// The clip's transform at a timeline time with its animations, and the share of its text a typewriter has written.
 pub fn transform_at(clip: &Clip, t_us: i64) -> (Transform, f32) {
+    let pose = pose_at(clip, t_us);
+    (pose.transform, pose.reveal)
+}
+
+pub fn pose_at(clip: &Clip, t_us: i64) -> Pose {
     let u = t_us - clip.start_us;
-    let mut transform = framing_at(clip, t_us);
-    let mut reveal = 1.0;
+    let mut pose = Pose::still(framing_at(clip, t_us));
+    if let Some(looped) = clip.anim_loop {
+        let looped = looped.bounded();
+        repeat(&mut pose, looped.kind, looped.later(u).offset_us as f32 / looped.duration_us as f32);
+    }
     for (animation, exiting) in [(clip.anim_in, false), (clip.anim_out, true)] {
         let Some(animation) = animation.filter(|a| a.duration_us > 0) else { continue };
         let duration = animation.duration_us.min(clip.duration_us).max(1);
@@ -60,12 +159,12 @@ pub fn transform_at(clip: &Clip, t_us: i64) -> (Transform, f32) {
         let eased = if exiting { progress.powi(3) } else { 1.0 - (1.0 - progress).powi(3) };
         let visible = if exiting { 1.0 - eased } else { eased };
         if animation.kind == AnimationKind::Typewriter && matches!(clip.content, ClipContent::Text { .. }) {
-            reveal *= visible;
+            pose.reveal *= visible;
         } else {
-            animate(&mut transform, animation.kind, eased, exiting);
+            animate(&mut pose, animation.kind, progress, eased, exiting);
         }
     }
-    (transform, reveal)
+    pose
 }
 
 fn keyframed(clip: &Clip, u: i64) -> Option<Transform> {
@@ -116,27 +215,30 @@ fn keyframed(clip: &Clip, u: i64) -> Option<Transform> {
     clip.keyframes.last().map(|k| k.transform)
 }
 
-fn animate(t: &mut Transform, kind: AnimationKind, p: f32, exiting: bool) {
+/// Puts `kind` on the pose at `progress` of its time and `p` of its way, both 0..=1.
+fn animate(pose: &mut Pose, kind: AnimationKind, progress: f32, p: f32, exiting: bool) {
     use AnimationKind::*;
     let visible = if exiting { 1.0 - p } else { p };
-    t.opacity *= visible;
-    let scale = match kind {
-        ZoomIn => {
-            if exiting {
-                1.0 + (ZOOM_MAX_SCALE - 1.0) * p
-            } else {
-                0.5 + 0.5 * p
-            }
-        }
-        ZoomOut => {
-            if exiting {
-                1.0 - 0.5 * p
-            } else {
-                ZOOM_MAX_SCALE - (ZOOM_MAX_SCALE - 1.0) * p
-            }
-        }
+    let away = 1.0 - visible;
+    // How much of the time is left before the layer rests, or has passed since it did.
+    let left = if exiting { progress } else { 1.0 - progress };
+    if left <= 0.0 {
+        return;
+    }
+    let t = &mut pose.transform;
+    let opaque_after = |share: f32| ((1.0 - left) / share).clamp(0.0, 1.0);
+    t.opacity *= match kind {
+        Wipe | Rise => 1.0,
+        Flip | Swing | Bounce | Spin => opaque_after(0.3),
+        _ => visible,
+    };
+    let side = if exiting { -1.0 } else { 1.0 };
+    match kind {
+        Fade | Typewriter => {}
+        ZoomIn => t.scale *= if exiting { 1.0 + (ZOOM_MAX_SCALE - 1.0) * p } else { 0.5 + 0.5 * p },
+        ZoomOut => t.scale *= if exiting { 1.0 - 0.5 * p } else { ZOOM_MAX_SCALE - (ZOOM_MAX_SCALE - 1.0) * p },
         Pop => {
-            if p < 0.7 {
+            t.scale *= if p < 0.7 {
                 let start = if exiting { 1.0 } else { 0.0 };
                 start + (POP_MAX_SCALE - start) * p / 0.7
             } else {
@@ -144,23 +246,78 @@ fn animate(t: &mut Transform, kind: AnimationKind, p: f32, exiting: bool) {
                 POP_MAX_SCALE + (end - POP_MAX_SCALE) * (p - 0.7) / 0.3
             }
         }
-        _ => 1.0,
-    };
-    t.scale *= scale;
-    let distance = if exiting { -0.3 * p } else { 0.3 * (1.0 - p) };
+        SlideUp => t.y += side * SLIDE * away,
+        SlideDown => t.y -= side * SLIDE * away,
+        SlideLeft => t.x += side * SLIDE * away,
+        SlideRight => t.x -= side * SLIDE * away,
+        Blur => pose.blur += ANIMATION_BLUR * away,
+        Spin => {
+            t.rotation -= side * 180.0 * away;
+            t.scale *= visible;
+        }
+        // Two and a half swings that die away.
+        Swing => pose.hinge += SWING * left * left * (2.5 * std::f32::consts::TAU * (1.0 - left)).cos(),
+        Bounce => t.y -= SLIDE * drop(left),
+        Flip => pose.stretch[0] *= (std::f32::consts::FRAC_PI_2 * visible).sin(),
+        Wipe => pose.window = if exiting { [away, 0.0, 1.0, 1.0] } else { [0.0, 0.0, visible, 1.0] },
+        Rise => {
+            pose.window = if exiting { [0.0, away, 1.0, 1.0] } else { [0.0, 0.0, 1.0, visible] };
+            pose.shift[1] += side * away;
+        }
+    }
+}
+
+/// How high above the ground something dropped from 1 is with `left` of its time to go: it lands three times, each
+/// bounce lower.
+fn drop(left: f32) -> f32 {
+    const FALL: f32 = 7.5625;
+    let t = 1.0 - left;
+    let bounce = |middle: f32, top: f32| top - FALL * (t - middle).powi(2);
+    if t < 1.0 / 2.75 {
+        1.0 - FALL * t * t
+    } else if t < 2.0 / 2.75 {
+        bounce(1.5 / 2.75, 0.25)
+    } else if t < 2.5 / 2.75 {
+        bounce(2.25 / 2.75, 0.0625)
+    } else {
+        bounce(2.625 / 2.75, 0.015625)
+    }
+}
+
+/// Puts a loop on the pose at `phase` of its round, 0..1. Every loop is at rest at 0, so a clip starts as it is.
+fn repeat(pose: &mut Pose, kind: LoopKind, phase: f32) {
+    let wave = (std::f32::consts::TAU * phase).sin();
+    let swell = (1.0 - (std::f32::consts::TAU * phase).cos()) / 2.0;
+    let Reach { x, y, turn, squash } = reach(kind);
+    let t = &mut pose.transform;
     match kind {
-        SlideUp => t.y += distance,
-        SlideDown => t.y -= distance,
-        SlideLeft => t.x += distance,
-        SlideRight => t.x -= distance,
-        _ => {}
+        LoopKind::Pulse => t.scale *= 1.0 + PULSE * swell,
+        LoopKind::Bounce => t.y -= y * 4.0 * phase * (1.0 - phase),
+        LoopKind::Float => {
+            t.y -= y * wave;
+            t.x += x * (2.0 * std::f32::consts::TAU * phase).sin();
+        }
+        LoopKind::Sway => t.rotation += turn * wave,
+        // Waves of whole numbers a round, so the end of one meets the start of the next.
+        LoopKind::Shake => {
+            let wave = |n: f32| (n * std::f32::consts::TAU * phase).sin();
+            t.x += x * (wave(3.0) + wave(5.0)) / 2.0;
+            t.y += y * (wave(4.0) - wave(7.0)) / 2.0;
+            t.rotation += turn * wave(2.0);
+        }
+        LoopKind::Spin => t.rotation += 360.0 * phase,
+        LoopKind::Blink => t.opacity *= 1.0 - 0.85 * swell,
+        LoopKind::Jelly => {
+            pose.stretch[0] *= 1.0 + squash * wave;
+            pose.stretch[1] *= 1.0 - squash * wave;
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Animation, Ease, Keyframe, MaskKind, TransitionKind};
+    use crate::model::{Animation, Ease, Keyframe, LoopAnimation, MaskKind, TransitionKind};
 
     fn clip() -> Clip {
         Clip::new(
@@ -295,9 +452,94 @@ mod tests {
                 }
             }
         }
-        let mut t = Transform::default();
-        animate(&mut t, Pop, 0.7, false);
-        assert!((t.scale - 1.1).abs() < 1e-6);
+        let mut pose = Pose::still(Transform::default());
+        animate(&mut pose, Pop, 0.7, 0.7, false);
+        assert!((pose.transform.scale - 1.1).abs() < 1e-6);
+    }
+
+    /// Every entry ends and every exit starts on the clip as it is, every entry starts and every exit ends with nothing
+    /// of it showing, and past them the clip is still.
+    #[test]
+    fn every_animation_starts_from_nothing_and_rests_on_the_clip() {
+        for kind in AnimationKind::ALL {
+            for exiting in [false, true] {
+                let mut c = clip();
+                let animation = Some(Animation { kind, duration_us: 1_000_000 });
+                let (gone, rest) = if exiting {
+                    c.anim_out = animation;
+                    (c.end_us(), c.end_us() - 1_000_000)
+                } else {
+                    c.anim_in = animation;
+                    (c.start_us, c.start_us + 1_000_000)
+                };
+                let still = Pose::still(Transform::default());
+                let pose = pose_at(&c, rest);
+                assert!((pose.transform.y - still.transform.y).abs() < 1e-5, "{kind:?} exiting {exiting}: {pose:?}");
+                let settled = Pose { transform: still.transform, ..pose };
+                assert!(settled == still && (pose.transform.scale - 1.0).abs() < 1e-5, "{kind:?} {exiting}: {pose:?}");
+                assert_eq!(pose_at(&c, c.start_us + c.duration_us / 2), still, "{kind:?} is still in the middle");
+                assert!(pose_at(&c, gone).hidden(), "{kind:?} exiting {exiting} still shows at its far end");
+                let mid = if exiting { c.end_us() - 500_000 } else { c.start_us + 500_000 };
+                assert!(!pose_at(&c, mid).hidden() && pose_at(&c, mid) != still, "{kind:?} moves half way");
+            }
+        }
+    }
+
+    #[test]
+    fn a_loop_starts_at_rest_repeats_and_goes_on_across_a_split() {
+        let near = |a: Pose, b: Pose| {
+            let values = |p: Pose| {
+                [p.transform.x, p.transform.y, p.transform.scale, p.transform.opacity, p.stretch[0], p.stretch[1]]
+            };
+            let turn = (a.transform.rotation - b.transform.rotation).rem_euclid(360.0);
+            turn.min(360.0 - turn) < 0.05 && values(a).iter().zip(values(b)).all(|(x, y)| (x - y).abs() < 1e-3)
+        };
+        for kind in LoopKind::ALL {
+            let mut c = clip();
+            let looped = LoopAnimation { kind, duration_us: 1_200_000, offset_us: 0 };
+            c.anim_loop = Some(looped);
+            let at = |c: &Clip, u: i64| pose_at(c, c.start_us + u);
+            assert!(near(at(&c, 0), Pose::still(Transform::default())), "{kind:?} starts at rest");
+            assert!(!near(at(&c, 0), at(&c, 400_000)), "{kind:?} moves");
+            assert!(near(at(&c, 400_000), at(&c, 1_600_000)), "{kind:?} repeats");
+            assert!(near(at(&c, 1_199_999), at(&c, 1_200_001)), "{kind:?} joins its rounds");
+            let mut second = c.clone();
+            second.start_us += 1_700_000;
+            second.anim_loop = Some(looped.later(1_700_000));
+            for u in [0, 333_333, 900_000] {
+                assert!(near(at(&second, u), at(&c, 1_700_000 + u)), "{kind:?} jumps at a split");
+            }
+        }
+        // A file edited by hand to a round of nothing still draws.
+        let mut c = clip();
+        c.anim_loop = Some(LoopAnimation { kind: LoopKind::Spin, duration_us: 0, offset_us: -5 });
+        assert!(pose_at(&c, 1_300_000).transform.rotation.is_finite());
+    }
+
+    /// The corners of the canvas stay inside a layer that covered it, wherever its loop takes it.
+    #[test]
+    fn a_loop_never_shows_the_edges_of_a_layer_that_covers_the_canvas() {
+        for (w, h) in [(1080.0_f32, 1920.0_f32), (1920.0, 1080.0), (1080.0, 1080.0)] {
+            for kind in LoopKind::ALL.into_iter().filter(|k| *k != LoopKind::Spin) {
+                let mut c = clip();
+                c.anim_loop = Some(LoopAnimation { kind, duration_us: 1_000_000, offset_us: 0 });
+                let room = loop_headroom(kind, w, h);
+                assert!((1.0..1.2).contains(&room), "{kind:?} on {w} × {h} enlarges {room} times");
+                for step in 0..200 {
+                    let pose = pose_at(&c, c.start_us + step * 5_000);
+                    let t = pose.transform;
+                    let (sin, cos) = t.rotation.to_radians().sin_cos();
+                    for (x, y) in [(-0.5, -0.5), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)] {
+                        let (dx, dy) = ((x - t.x) * w, (y - t.y) * h);
+                        let own = [(dx * cos + dy * sin) / w, (dy * cos - dx * sin) / h];
+                        for (axis, at) in own.into_iter().enumerate() {
+                            let half = 0.5 * room * t.scale * pose.stretch[axis];
+                            assert!(at.abs() <= half + 1e-4, "{kind:?} on {w} × {h} shows an edge at step {step}");
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]

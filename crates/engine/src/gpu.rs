@@ -181,7 +181,8 @@ struct Layer {
     vector_fill: vec4<f32>, // premultiplied
     vector_stroke: vec4<f32>, // premultiplied
     // Output pixels: the centre and radius of the part a transition shows; 1 inside a circle, 2 outside it, 3 inside a
-    // band down the centre, 4 outside it, 0 everywhere
+    // band down the centre, 4 outside it, 5 what a clock's hand has passed, its share of a round in place of the
+    // radius, 6 what it has not, 0 everywhere
     reveal: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> layer: Layer;
@@ -419,6 +420,27 @@ fn fill_at(uv: vec2<f32>, layer_uv: vec2<f32>) -> vec4<f32> {
     return f;
 }
 
+// How much of a pixel `off` from the middle the hand of a clock has passed after the share `turned` of a round from the
+// top, its edge smoothed over a pixel.
+fn clock_hand(off: vec2<f32>, turned: f32) -> f32 {
+    let round = 6.2831853;
+    let at = fract(atan2(off.x, -off.y) / round + 1.0);
+    let hand = turned * round;
+    // Across the hand's edge and across the top one, where the round starts.
+    let edge = dot(off, vec2<f32>(cos(hand), sin(hand)));
+    if turned <= 0.0 || turned >= 1.0 {
+        return select(0.0, 1.0, turned >= 1.0);
+    }
+    let ahead = dot(off, vec2<f32>(sin(hand), -cos(hand))) > 0.0;
+    let passed = select(0.0, 1.0, at < turned);
+    let near_hand = ahead && abs(edge) < 0.5;
+    let near_top = off.y < 0.0 && abs(off.x) < 0.5;
+    if near_hand {
+        return 0.5 - edge;
+    }
+    return select(passed, 0.5 + off.x, near_top);
+}
+
 @fragment
 fn fs(in: VsOut) -> @location(0) vec4<f32> {
     if in.pos.x < layer.clip.x || in.pos.y < layer.clip.y || in.pos.x >= layer.clip.z || in.pos.y >= layer.clip.w {
@@ -578,8 +600,11 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
     }
     if layer.reveal.w > 0.5 {
         let off = in.pos.xy - layer.reveal.xy;
-        let inside = clamp(layer.reveal.z - select(length(off), abs(off.x), layer.reveal.w > 2.5) + 0.5, 0.0, 1.0);
-        color *= select(inside, 1.0 - inside, layer.reveal.w == 2.0 || layer.reveal.w == 4.0);
+        var inside = clamp(layer.reveal.z - select(length(off), abs(off.x), layer.reveal.w > 2.5) + 0.5, 0.0, 1.0);
+        if layer.reveal.w > 4.5 {
+            inside = clock_hand(off, layer.reveal.z);
+        }
+        color *= select(inside, 1.0 - inside, layer.reveal.w == 2.0 || layer.reveal.w == 4.0 || layer.reveal.w == 6.0);
     }
     return color * layer.opacity.x;
 }
@@ -612,14 +637,23 @@ struct LayerUniform {
     reveal: [f32; 4],
 }
 
-/// The part of the output a layer shows during a transition: within `radius` output pixels of `centre`, measured
-/// both ways (a circle) or only across (a band down the centre), or only beyond it when `outside`.
+/// The part of the output a layer shows during a transition, or everything but it when `outside`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Reveal {
     pub centre: [f32; 2],
+    /// Output pixels; of a clock, the share of a round its hand has gone.
     pub radius: f32,
-    pub band: bool,
+    pub shape: RevealShape,
     pub outside: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RevealShape {
+    Circle,
+    /// Down the centre, `radius` to each side.
+    Band,
+    /// What a hand going clockwise from the top has passed.
+    Clock,
 }
 
 /// A shape a layer draws instead of its image, filling the layer's whole quad.
@@ -1435,7 +1469,12 @@ impl Gpu {
             vector_fill,
             vector_stroke,
             reveal: layer.reveal.map_or([0.0; 4], |r| {
-                [r.centre[0], r.centre[1], r.radius, [[1.0, 2.0], [3.0, 4.0]][r.band as usize][r.outside as usize]]
+                let shape = match r.shape {
+                    RevealShape::Circle => 1.0,
+                    RevealShape::Band => 3.0,
+                    RevealShape::Clock => 5.0,
+                };
+                [r.centre[0], r.centre[1], r.radius, shape + r.outside as u8 as f32]
             }),
         };
         let buffer = self.uniform_buffer("layer", bytemuck::bytes_of(&uniform));
