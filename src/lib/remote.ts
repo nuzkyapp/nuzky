@@ -31,7 +31,8 @@ import {
 } from "./store";
 import { toggleReelPlay, useReels } from "./reels";
 import { importPaths } from "../components/panel/assets";
-import { exportVideo, loadOptions, outputSize } from "../components/ExportDialog";
+import { exportVideo, loadOptions } from "../components/ExportDialog";
+import { outputSize } from "./exportOptions";
 
 /**
  * Share: a phone or another computer on the same network works on the open project through a web page that
