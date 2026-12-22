@@ -5,7 +5,7 @@ Move between the wide framing and a tighter one, so the lines that matter land c
 ### Where
 
 - On a key claim or a punchline, from its first word to the end of the thought.
-- Across a jump cut, where a cut took something out of one take so the picture jumps (main-track clips of the same file one after another, with part of the file between them cut out): a zoom from the first word after the cut to the end of its sentence. Cuts close together can share one.
+- Where the speaker jumps at a cut: `edit_transcript` gives these as `cuts.hide_jumps`, ready for `apply_zooms`, and rough_cut makes them itself.
 
 ### How long
 

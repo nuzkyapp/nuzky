@@ -52,6 +52,8 @@ import { Button, Segmented, SheetHeader } from '../src/ui';
 /** A row of the list: a sound of the library, or one the project has, played from its file. */
 type Row = Pick<Sound, 'id' | 'title' | 'author' | 'durationUs' | 'license'> & {
   category?: string | null;
+  /** What a built-in song feels like. */
+  mood?: string | null;
   provider?: string;
   /** Its page at its source, where its licence can be checked. */
   url?: string;
@@ -204,7 +206,7 @@ export default function Sounds() {
   const typed = query.trim().toLowerCase();
   const words = typed.split(/\s+/).filter(Boolean);
   const mood = MOODS.find((m) => words.includes(m.toLowerCase())) ?? null;
-  const matches = (s: Row) => !typed || [s.title, s.author, s.category ?? ''].some((t) => t.toLowerCase().includes(typed));
+  const matches = (s: Row) => !typed || [s.title, s.author, s.category ?? '', s.mood ?? ''].some((t) => t.toLowerCase().includes(typed));
   const fits = (s: Row) => !short || tab !== 'music' || (s.durationUs > 0 && s.durationUs < 60e6);
   const results = found?.kind === tab ? found : null;
   const rows: Row[] = (
@@ -533,7 +535,8 @@ function SoundRow({
   onMore?: () => void;
 }) {
   const licence = row.license === 'by' ? 'CC BY' : row.license === 'cc0' ? 'CC0' : '';
-  const byline = row.missing ? 'Missing' : [licence, row.author].filter(Boolean).join(' · ');
+  const mood = row.mood ? row.mood[0].toUpperCase() + row.mood.slice(1) : '';
+  const byline = row.missing ? 'Missing' : [mood, licence, row.author].filter(Boolean).join(' · ');
   const length = row.durationUs > 0 ? lengthOf(row.durationUs) : '';
   const Icon = action === 'Add' ? Plus : Replace;
   const { url } = row;

@@ -105,6 +105,9 @@ pub const DEFAULT_PAUSE_US: i64 = 300_000;
 /// shorten one only when that takes out at least this much silence.
 pub const MIN_PAUSE_CUT_US: i64 = 250_000;
 
+/// The silence an agent's cut keeps after the last word of the video.
+const END_US: i64 = 350_000;
+
 /// Pauses longer than `keep_us` lose their middle down to it, except a pause between two words of
 /// one clip that would lose less than `min_cut_us`. A pause after a word that ends a sentence keeps
 /// up to `sentence_us`, when that is longer.
@@ -113,17 +116,30 @@ pub struct PauseCut {
     pub keep_us: i64,
     pub min_cut_us: i64,
     pub sentence_us: i64,
+    /// Around `keep_us`, each pause keeps what its place in the sentence asks for (`pacing::keep_us`).
+    pub by_meaning: bool,
 }
 
 impl PauseCut {
     /// Every pause longer than `keep_us`, as the transcript tab shortens them.
     pub fn every(keep_us: i64) -> Self {
-        Self { keep_us, min_cut_us: 0, sentence_us: keep_us }
+        Self { keep_us, min_cut_us: 0, sentence_us: keep_us, by_meaning: false }
     }
 
     /// The pauses worth a jump cut, as agents and reels shorten them.
     pub fn worth_a_cut(keep_us: i64) -> Self {
-        Self { keep_us, min_cut_us: MIN_PAUSE_CUT_US, sentence_us: keep_us }
+        Self { min_cut_us: MIN_PAUSE_CUT_US, ..Self::every(keep_us) }
+    }
+
+    /// What stays of the pause after word `a`.
+    fn keep(&self, words: &[TimelineWord], a: usize) -> i64 {
+        if self.by_meaning {
+            crate::pacing::keep_us(words, a, self.keep_us)
+        } else if ends_sentence(&words[a].text) {
+            self.keep_us.max(self.sentence_us)
+        } else {
+            self.keep_us
+        }
     }
 }
 
@@ -1020,6 +1036,24 @@ pub(crate) fn speech_cut(
     shaped_cut(project, derived, delete, keep, pause, hesitations, padding, SHAPE)
 }
 
+/// As `speech_cut`, keeping `margins` before and after a word beside a cut, which unlike `padding` limit no pause.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn paced_cut(
+    project: &Project,
+    derived: &Derived,
+    delete: Option<&[[usize; 2]]>,
+    keep: Option<&[[usize; 2]]>,
+    pause: Option<PauseCut>,
+    hesitations: &[Hesitation],
+    padding: [Option<i64>; 2],
+    margins: [i64; 2],
+) -> Result<Vec<TimeRange>> {
+    // Half of the longest pause kept lies on each side of its cut, and is no clip of its own beside a join.
+    let longest = pause.map_or(0, |p| if p.by_meaning { p.keep_us * 2 } else { p.keep_us.max(p.sentence_us) });
+    let shape = Shape { margins, sliver_us: SLIVER_US.max(longest - longest / 2 + 1) };
+    Ok(shaped_cut(project, derived, delete, keep, pause, hesitations, padding, shape)?.0)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn shaped_cut(
     project: &Project,
@@ -1419,7 +1453,6 @@ fn deletion_ranges_with_padding(
     let after = keep_after.unwrap_or(margin_after);
     let pause = pause_cut.map(|p| p.keep_us);
     let min_cut = pause_cut.map_or(0, |p| p.min_cut_us);
-    let sentence_pause = pause_cut.map_or(0, |p| p.sentence_us);
     ensure!(delete.is_none() || keep.is_none(), "INVALID_SELECTION: use delete OR keep");
     ensure!(pause.is_none_or(|p| p >= 0), "INVALID_PAUSE: shorten_pauses_us must be nonnegative");
     let (Some(first_span), Some(last_span)) = (speech.first(), speech.last()) else {
@@ -1467,7 +1500,7 @@ fn deletion_ranges_with_padding(
             let after = after.min((gone_start - gap_start).max(0) / 2);
             let before = before.min((gap_end - gone_end).max(0) / 2);
             add(gap_start + after, gap_end - before);
-        } else if let Some(pause) = pause.map(|p| if ends_sentence(&words[a].text) { p.max(sentence_pause) } else { p })
+        } else if let Some(pause) = pause_cut.map(|p| p.keep(words, a))
             && gap_end - gap_start > pause
             && !sped_in(gap_start, gap_end)
         {
@@ -1478,6 +1511,9 @@ fn deletion_ranges_with_padding(
             }
         }
     }
+    // The last word rings out before the video ends.
+    let rings_out = keep_after.is_none() && pause_cut.is_some_and(|p| p.by_meaning);
+    let after = if rings_out { after.max(END_US) } else { after };
     if last + 1 < words.len() {
         let (gone_start, _) = gone(&words[last + 1..], words[last].end_us, end).unwrap_or_default();
         add(words[last].end_us + after.min((gone_start - words[last].end_us).max(0) / 2), end);
@@ -1485,7 +1521,7 @@ fn deletion_ranges_with_padding(
         && (end - words[last].end_us > p || keep_after.is_some_and(|k| end - words[last].end_us > k))
         && !sped_in(words[last].end_us, end)
     {
-        add(words[last].end_us + after.min(pause.unwrap_or(after)), end);
+        add(words[last].end_us + if rings_out { after } else { after.min(p) }, end);
     }
     let ranges: Vec<_> = ranges
         .into_iter()

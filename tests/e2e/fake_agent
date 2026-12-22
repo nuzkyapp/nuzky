@@ -871,15 +871,15 @@ elif 'what is in the clips' in message:
     meta = call('clip_metadata', {})['assets'][0]
     call('frame_sheet', {'clip_id': clip, 'count': 4})
     quiet = sound('quiet_point', {'time_us': 2_000_000})
-    spectrum = sound('audio_spectrum', {'clip_id': clip})
+    voice = call('mix_sound', {})['voice']
     described = done(call('describe_clip', {'clip_id': clip, 'max_shots': 1}))
     tracked = done(call('track_object', {'clip_id': clip, 'words': 'dog', 'every_us': 2_000_000}))
     with open(LOG / 'inputs.json', 'w') as f:
-        json.dump({'meta': meta, 'quiet': quiet, 'spectrum': spectrum, 'described': described, 'tracked': tracked}, f)
+        json.dump({'meta': meta, 'quiet': quiet, 'voice': voice, 'described': described, 'tracked': tracked}, f)
     place = meta['location']
     say(f"Natočeno {meta['recorded_at'][:10]} na {meta['device']}, {place['latitude']:.2f} N {place['longitude']:.2f} E. "
         f"{described['shots'][0]['description']} Pes je v záběru v {tracked['found'] * 100:.0f} % pohledů, "
-        f"brum {'je' if spectrum['hum'] else 'není'} slyšet.")
+        f"brum {'je' if 'hum' in json.dumps(voice) else 'není'} slyšet.")
 elif 'two runs' in message:
     try:
         call('analyze', {'kind': 'retakes'})
