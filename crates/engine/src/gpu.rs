@@ -1120,18 +1120,22 @@ fn gpu_name(info: &wgpu::AdapterInfo) -> String {
     format!("{} ({})", info.name, info.backend)
 }
 
-/// How many of the first adapters act as if their device did not open, in a debug build, to see the others used.
+/// How many of the first adapters act as if their device did not open in a debug build, to see the others used:
+/// `NUZKY_TEST_REFUSE_GPUS`, or the file it names, so a test can change it while Nuzky runs.
 fn refused_adapters() -> usize {
-    let asked = || std::env::var("NUZKY_TEST_REFUSE_GPUS").ok()?.parse().ok();
-    if cfg!(debug_assertions) { asked().unwrap_or(0) } else { 0 }
+    if !cfg!(debug_assertions) {
+        return 0;
+    }
+    let Ok(asked) = std::env::var("NUZKY_TEST_REFUSE_GPUS") else { return 0 };
+    std::fs::read_to_string(&asked).unwrap_or(asked).trim().parse().unwrap_or(0)
 }
 
 /// Opens the first of `adapters`, each with its name, that `open` can.
 fn open_first<A, T>(adapters: impl Iterator<Item = (String, A)>, open: impl Fn(A) -> Result<T>) -> Result<T> {
     let mut failed = false;
+    let refused = refused_adapters();
     for (index, (name, adapter)) in adapters.enumerate() {
-        let opened =
-            if index < refused_adapters() { Err(anyhow!("NUZKY_TEST_REFUSE_GPUS refuses it")) } else { open(adapter) };
+        let opened = if index < refused { Err(anyhow!("NUZKY_TEST_REFUSE_GPUS refuses it")) } else { open(adapter) };
         match opened {
             Ok(opened) => {
                 if failed {
@@ -1146,7 +1150,7 @@ fn open_first<A, T>(adapters: impl Iterator<Item = (String, A)>, open: impl Fn(A
     if !failed {
         log_once(log::Level::Warn, "No GPU adapter found".into());
     }
-    bail!("Nuzky cannot draw with any graphics driver on this computer. Update the graphics driver, then try again.")
+    bail!("Nuzky cannot draw with any graphics driver on this computer. Update the graphics driver.")
 }
 
 impl Gpu {
