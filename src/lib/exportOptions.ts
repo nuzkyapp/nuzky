@@ -158,8 +158,8 @@ export function rememberOptions(canvas: Canvas, next: ExportRequest, patch: Part
   return { resolution, quality: next.quality, preset: next.preset ?? null, srt: next.srt, chapters: next.chapters, hdr: next.hdr };
 }
 
-/** What Export downloads before it renders, as the clips' backgrounds and eye contact need it. */
+/** What Export downloads before it renders, as the clips' backgrounds, a person in a 3D graphic and eye contact need it. */
 export function downloadNote({ background, eyes, sizeMb }: ExportModels) {
-  const what = background && eyes ? "the person and face models the backgrounds and eye contact need" : background ? "the person model the backgrounds need" : "the face models eye contact needs";
+  const what = background && eyes ? "the person and face models the video needs" : background ? "the person model the video needs" : "the face models eye contact needs";
   return `Export first downloads ${what} (${sizeMb} MB, once).`;
 }

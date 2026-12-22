@@ -3,6 +3,7 @@
 use anyhow::{Context, Result};
 use std::fs::{self, File, OpenOptions};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 const LOCK: &str = "in-use.lock";
 
@@ -38,8 +39,15 @@ impl Drop for Copies {
     fn drop(&mut self) {
         // Windows removes no file that is open.
         self.lock.take();
-        if let Err(error) = fs::remove_dir_all(&self.path) {
-            log::warn!("Cannot remove the agents' copies in {}: {error}", self.path.display());
+        // A copy that closes at this moment can still write its file into the folder.
+        for left in (0..40).rev() {
+            match fs::remove_dir_all(&self.path) {
+                Err(_) if left > 0 && self.path.exists() => std::thread::sleep(Duration::from_millis(50)),
+                Err(error) if self.path.exists() => {
+                    log::warn!("Cannot remove the agents' copies in {}: {error}", self.path.display());
+                }
+                _ => break,
+            }
         }
     }
 }
