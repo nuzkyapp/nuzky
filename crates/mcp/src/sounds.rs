@@ -72,6 +72,10 @@ pub struct Sound {
     /// The group of a built-in sound, such as "Whoosh".
     #[cfg_attr(feature = "ts", ts(optional = nullable))]
     pub category: Option<String>,
+    /// What a built-in song feels like, such as "calm".
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mood: Option<String>,
     /// What gets downloaded, or the built-in file's name.
     #[serde(skip)]
     file: String,
@@ -231,6 +235,7 @@ pub fn built_in(query: &str) -> Vec<Sound> {
             url: p.source.clone(),
             provider: "Built in".into(),
             category: Some(p.category.clone()),
+            mood: p.mood.clone(),
             file: p.file.clone(),
             filetype: None,
         })
@@ -480,6 +485,7 @@ fn from_openverse(audio: OpenverseAudio, kind: Kind) -> Option<Sound> {
         url: line(Some(&url), 2048),
         provider: provider_name(audio.source.as_deref().unwrap_or("Openverse")),
         category: None,
+        mood: None,
         file,
         filetype: audio.filetype,
     })
@@ -570,6 +576,7 @@ fn from_freesound(sound: FreesoundSound) -> Option<Sound> {
         url: line(Some(&url), 2048),
         provider: "Freesound".into(),
         category: None,
+        mood: None,
         file,
         filetype: None,
     })
@@ -632,6 +639,7 @@ fn saved_youtube(id: &str) -> Option<Sound> {
         url: crate::youtube::watch_url(id),
         provider: YOUTUBE.into(),
         category: None,
+        mood: None,
         file: crate::youtube::watch_url(id),
         filetype: Path::new(&details.file).extension().and_then(|e| e.to_str()).map(str::to_owned),
     };
@@ -680,6 +688,7 @@ fn youtube_sound(id: &str) -> Result<Sound> {
         url: crate::youtube::watch_url(id),
         provider: YOUTUBE.into(),
         category: None,
+        mood: None,
         file: crate::youtube::watch_url(id),
         filetype: video.ext,
     };

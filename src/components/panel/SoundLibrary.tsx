@@ -54,7 +54,11 @@ function SoundRow({ sound, inProject, showKind = true }: { sound: Sound; inProje
       <div className="flex min-w-0 flex-1 flex-col gap-0.5">
         <span className="truncate text-[13px] text-fg">{sound.title}</span>
         {(online || showKind) && (
-          <span className="truncate text-[12px] text-muted">{online || sound.kind === "music" ? `${sound.author} · ${sound.provider}` : sound.category}</span>
+          <span className="truncate text-[12px] text-muted">
+            {sound.mood && <span className="inline-block first-letter:uppercase">{sound.mood}</span>}
+            {sound.mood && " · "}
+            {online || sound.kind === "music" ? `${sound.author} · ${sound.provider}` : sound.category}
+          </span>
         )}
       </div>
       {licensed && (
@@ -459,7 +463,7 @@ function Music() {
     loadDownloaded().catch((e) => useEditor.getState().toast({ kind: "error", text: `The songs from YouTube could not be read: ${errorText(e)}` }));
   }, [assets]);
   const words = query.trim().toLowerCase();
-  const matching = (s: Sound) => !words || [s.title, s.author].some((t) => t.toLowerCase().includes(words));
+  const matching = (s: Sound) => !words || [s.title, s.author, s.mood ?? ""].some((t) => t.toLowerCase().includes(words));
   const songs = builtIn.filter((s) => s.kind === "music" && matching(s));
   const shown = downloaded.filter((s) => s.id !== linked && matching(s));
   return (
