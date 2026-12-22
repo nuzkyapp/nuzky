@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
-import { Image, PanResponder, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Image, PanResponder, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { MIN_PART_US, fitPart } from '../../../../src/lib/exportOptions';
 import { US, clock, lengthText, nearestFrame, parseClock } from '../../../../src/lib/time';
 import type { TimeRange } from '../../../../src/lib/types';
 import { prompt } from '../../ActionSheet';
-import { result, useEngine } from '../../engine';
+import { result } from '../../engine';
 import { FIXED_TEXT, color, font } from '../../theme';
 import type { Project } from '../../types';
 import { useExporting } from './exporting';
@@ -109,22 +109,26 @@ export function RangePicker({ project, durationUs, part, onChange, onShow }: Pro
     onChange(next);
     onShow(next[end]);
   };
-  const type = (label: string, end: 'startUs' | 'endUs') =>
+  const type = (label: string, end: 'startUs' | 'endUs', again = false) =>
     prompt(
       label,
-      `0:00.00 to ${clock(durationUs, 2)}`,
+      again ? 'Type a time as 0:12.40 or 12.4.' : `${clock(part[end], 2)} now, 0:00.00 to ${clock(durationUs, 2)}`,
       [
         { text: 'Cancel', style: 'cancel' },
         {
           text: 'Set',
+          isPreferred: true,
           onPress: (typed?: string) => {
-            const tUs = parseClock((typed ?? '').replace(',', '.'));
-            if (Number.isNaN(tUs)) useEngine.setState({ error: 'Type a time as 0:12.40 or 12.4.' });
+            if (!typed?.trim()) return;
+            const tUs = parseClock(typed.replace(',', '.'));
+            if (Number.isNaN(tUs)) type(label, end, true);
             else set(end, tUs);
           },
         },
       ],
-      clock(part[end], 2),
+      '',
+      // Android's number keyboard has no colon.
+      Platform.OS === 'ios' ? 'numbers-and-punctuation' : undefined,
     );
   const end = (label: string, name: 'startUs' | 'endUs') => (
     <Pressable
