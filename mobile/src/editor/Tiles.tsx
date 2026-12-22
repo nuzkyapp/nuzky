@@ -175,7 +175,12 @@ function Row({ label, project, tiles, frames, moving = frames }: Props) {
                 accessibilityRole={tile.adds ? 'button' : several ? 'checkbox' : 'radio'}
                 accessibilityLabel={tile.name ?? tile.label}
                 accessibilityHint={why ?? undefined}
-                accessibilityState={{ selected: on, checked: several ? !!tile.checked : on, disabled: !!why, busy: tile.busy }}
+                accessibilityState={{
+                  selected: on,
+                  checked: tile.adds ? undefined : several ? !!tile.checked : on,
+                  disabled: !!why,
+                  busy: tile.busy,
+                }}
                 accessibilityActions={hold && [{ name: 'activate' }, { name: 'longpress', label: hold.label }]}
                 onAccessibilityAction={(e) => (e.nativeEvent.actionName === 'longpress' ? hold?.run() : tile.onPress())}
                 onPress={() => (why ? sayWhy(why) : tile.onPress())}
