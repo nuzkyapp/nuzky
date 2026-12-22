@@ -26,12 +26,22 @@ impl Drawn<'_> {
                 Some(Ok(self.lines(room)))
             }
             Kind::Number if spec.value.is_some() => Some(Ok(self.figure(room))),
+            Kind::Title if spec.title.is_some() && spec.size != Some(Size::Set) => Some(Ok(self.headed_page(room))),
             _ => None,
         }
     }
 
     fn hair(&self, w: f32, at: &str) -> Value {
         json!({"type": "box", "w": w, "h": HAIR, "fill": self.colors.ink, "enter": {"preset": "grow", "from": "left", "at": at, "dur": 0.9, "ease": "swift"}})
+    }
+
+    /// A picture as a line drawing, or somebody when it says so.
+    fn outlined(&self, icon: &str, size: f32, color: &str) -> Value {
+        // Hair would fill its lines in.
+        let icon = &icon.replace("woman", "man");
+        let mut node = self.pen.picture(icon, size / self.style.pictures, "transparent");
+        node["color"] = json!(color);
+        node
     }
 
     /// Ticks at the corners and a line along the bottom that runs as long as the graphic lasts.
@@ -64,7 +74,12 @@ impl Drawn<'_> {
         }
         let bottom = room.h - room.pad[2] * if room.wide { 0.9 } else { 1.0 };
         let n = items.len() as f32;
-        let high = ((bottom - top) / n).min(if room.wide { 150.0 } else { 210.0 });
+        let high = ((bottom - top) / n).min(match (spec.kind, room.wide) {
+            (Kind::Compare, true) => 200.0,
+            (Kind::Compare, false) => 340.0,
+            (_, true) => 150.0,
+            _ => 210.0,
+        });
         // Lines stand on the bottom, where the eye ends.
         let top = if room.wide { top } else { bottom - high * n };
         let best = items.iter().filter_map(|i| i.value).fold(0.0f64, f64::max).max(1e-9);
@@ -78,7 +93,7 @@ impl Drawn<'_> {
         if !valued {
             let first = later(&self.times.items[0], -0.25);
             let grow = json!({"preset": "grow", "from": "left", "at": first, "dur": 0.6, "ease": "swift"});
-            let tint = json!({"type": "box", "w": iw + 48.0, "h": high - 10.0, "fill": format!("{}38", self.colors.accent), "enter": grow});
+            let tint = json!({"type": "box", "w": iw + 48.0, "h": high - 10.0, "fill": format!("{}30", self.colors.accent), "enter": grow});
             let bar = json!({"type": "box", "w": 12, "h": high - 10.0, "fill": self.colors.accent, "enter": {"preset": "grow", "from": "top", "at": first, "dur": 0.4}});
             out.push(with(
                 group(iw + 48.0, high - 10.0, vec![tint, bar]),
@@ -93,15 +108,15 @@ impl Drawn<'_> {
                 json!({"x": left, "y": y}),
             ));
             let next = self.times.items.get(i + 1);
-            let size = (high * 0.36).clamp(42.0, 68.0);
+            let size = if valued { (high * 0.2).clamp(40.0, 60.0) } else { (high * 0.36).clamp(42.0, 68.0) };
             let mut x = left;
+            // A comparison has the words over the figure, a list has them beside the picture.
+            let line = if valued { high * 0.36 } else { high };
             if let Some(icon) = &item.icon {
-                let s = high * 0.52;
-                let drawn =
-                    |color: &str| json!({"type": "icon", "name": icon, "w": s, "color": color, "fill": "transparent"});
+                let s = if valued { high * 0.28 } else { high * 0.52 };
                 out.push(with(
-                    drawn(&self.colors.ink),
-                    json!({"x": x, "y": y + (high - s) / 2.0, "enter": {"preset": "wipe", "at": at, "dur": 0.5}}),
+                    self.outlined(icon, s, &self.colors.ink),
+                    json!({"x": x, "y": y + (line - s) / 2.0 + if valued { high * 0.05 } else { 0.0 }, "enter": {"preset": "wipe", "at": at, "dur": 0.5}}),
                 ));
                 x += s + 26.0;
             }
@@ -115,20 +130,21 @@ impl Drawn<'_> {
                 let value = item.value.unwrap_or(0.0);
                 let unit = spec.unit.as_deref().map_or(String::new(), |u| format!(" {u}"));
                 out.push(with(
-                    stack(0.0, vec![with(words(ink, &id, 1), json!({}))]),
-                    json!({"x": x, "y": y + high * 0.2, "w": room_left}),
+                    group(room_left, line, vec![with(words(ink, &id, 1), json!({"place": "left"}))]),
+                    json!({"x": x, "y": y + high * 0.05}),
                 ));
+                let decimals = spec.decimals.unwrap_or(0);
+                let long = format!("{value:.*}{unit}", decimals as usize).chars().count() as f32 + 0.4;
+                let figure = (iw / (long * self.style.display.digit)).min(high * 0.36);
                 let number = with(
-                    self.pen.number(&format!("value{}", i + 1), value, spec.decimals.unwrap_or(0), size * 1.25, at),
-                    json!({"suffix": unit}),
+                    self.pen.number(&format!("value{}", i + 1), value, decimals, figure, at),
+                    json!({"suffix": unit, "color": if value >= best - 1e-9 { &self.colors.accent } else { ink }}),
                 );
-                out.push(with(
-                    stack(0.0, vec![number]),
-                    json!({"x": left, "y": y + high * 0.17, "w": iw, "align": "end"}),
-                ));
+                out.push(with(stack(0.0, vec![number]), json!({"x": left, "y": y + high * 0.43, "w": iw})));
                 let track = iw * (value / best) as f32;
-                out.push(json!({"type": "box", "w": iw, "h": HAIR, "fill": self.colors.faint, "x": left, "y": y + high * 0.76}));
-                out.push(json!({"type": "box", "w": track, "h": 16, "fill": if value >= best - 1e-9 { &self.colors.accent } else { &self.colors.ink }, "x": left, "y": y + high * 0.76 - 7.0,
+                let foot = y + high * 0.86;
+                out.push(json!({"type": "box", "w": iw, "h": HAIR, "fill": self.colors.faint, "x": left, "y": foot}));
+                out.push(json!({"type": "box", "w": track, "h": 18, "fill": if value >= best - 1e-9 { &self.colors.accent } else { &self.colors.ink }, "x": left, "y": foot - 8.0,
                     "enter": {"preset": "grow", "from": "left", "at": at, "dur": 1.1, "ease": "swift"}}));
             } else {
                 let said = with(words(ink, &id, 2), json!({"place": "left"}));
@@ -143,6 +159,45 @@ impl Drawn<'_> {
         out
     }
 
+    /// A claim at the foot of the page under a drawing of what it is about.
+    fn headed_page(&self, room: Room) -> Vec<Value> {
+        let spec = self.spec;
+        let title = spec.title.as_deref().unwrap_or("");
+        let (iw, ih) = room.inner();
+        let left = room.pad[3];
+        let at = &self.times.at;
+        let digit = self.style.display.digit;
+        let mut out = self.margins(room);
+        let beside = room.wide && spec.icon.is_some();
+        let column = if beside { iw * 0.7 } else { iw };
+        let longest = title.split_whitespace().map(|w| w.chars().count()).max().unwrap_or(1) as f32;
+        let size = (column / (longest.max(7.0) * digit * 1.02)).min(ih * 0.18).clamp(56.0, 170.0);
+        let lines = (title.chars().count() as f32 * size * digit / column * 1.12).ceil().clamp(1.0, 4.0);
+        let note = if spec.note.is_some() { 96.0 } else { 0.0 };
+        let y = room.h - room.pad[2] - note - lines * size * self.style.display.leading;
+        if let Some(icon) = &spec.icon {
+            let (s, x, iy) = if beside {
+                let s = (iw * 0.28).min(ih * 0.7);
+                (s, left + iw - s, room.pad[0])
+            } else {
+                let s = (y - room.pad[0] - 70.0).clamp(80.0, iw * 0.6);
+                (s, left - s * 0.06, room.pad[0])
+            };
+            out.push(with(
+                self.outlined(icon, s, &self.colors.accent),
+                json!({"x": x, "y": iy, "enter": {"preset": "wipe", "at": self.soon(0.4), "dur": 1.0}}),
+            ));
+        }
+        out.push(with(self.hair(column, &self.soon(0.55)), json!({"x": left, "y": y - 34.0})));
+        let words = self.pen.words("title", title, self.style.display, size, lines as usize + 1, at);
+        out.push(with(stack(0.0, vec![words]), json!({"x": left, "y": y, "w": column})));
+        if let Some(text) = &spec.note {
+            let words = self.pen.words("note", text, self.style.text, 40.0, 2, &later(at, 0.35));
+            out.push(with(stack(0.0, vec![words]), json!({"x": left, "y": room.h - room.pad[2] - 58.0, "w": iw})));
+        }
+        out
+    }
+
     /// The figure over a scale it is set against, with nothing else to look at.
     fn figure(&self, room: Room) -> Vec<Value> {
         let spec = self.spec;
@@ -151,7 +206,7 @@ impl Drawn<'_> {
         let value = spec.value.unwrap_or(0.0);
         let decimals = spec.decimals.unwrap_or(0);
         let digits = format!("{:.*}", decimals as usize, value.abs()).len() as f32 + 0.35;
-        let size = (iw / (digits * self.style.display.digit)).min(ih * 0.42);
+        let size = (iw / (digits * self.style.display.digit)).min(ih * if room.wide { 0.34 } else { 0.42 });
         let at = &self.times.at;
         let mut out = self.margins(room);
         if let Some(title) = spec.title.as_deref() {
@@ -165,36 +220,47 @@ impl Drawn<'_> {
             );
             out.push(with(stack(0.0, vec![words]), json!({"x": left, "y": room.pad[0], "w": iw})));
         }
-        let y = if room.wide { room.h * 0.46 } else { room.h * 0.56 };
-        if let Some(icon) = &spec.icon {
-            let s = if room.wide { 120.0 } else { 190.0 };
-            out.push(json!({"type": "icon", "name": icon, "w": s, "color": self.colors.accent, "fill": "transparent", "x": if room.wide { left + iw - s } else { left }, "y": y - s - if room.wide { -30.0 } else { 60.0 },
-                "enter": {"preset": "wipe", "at": self.soon(0.6), "dur": 0.7}}));
+        let y = if room.wide { (room.h * 0.5).min(room.h - room.pad[2] - size * 0.76 - 150.0) } else { room.h * 0.6 };
+        // What it counts, one stroke for each, drawn as the digits turn.
+        let (each, strokes) = tally(value.abs());
+        let rows = if strokes > 25 && !room.wide { 2 } else { 1 };
+        let across = strokes.div_ceil(rows);
+        let step = iw / across.max(12) as f32;
+        let tall = if room.wide { 46.0 } else { 78.0 };
+        let top = y - rows as f32 * (tall + 16.0) - 20.0;
+        for row in 0..rows {
+            let n = across.min(strokes - row * across);
+            let d: String = (0..n).map(|k| format!("M{:.1} 0 V{tall} ", step * (k as f32 + 0.3))).collect();
+            let begins = later(at, row as f64 * 0.5);
+            out.push(json!({"type": "path", "d": d, "stroke": self.colors.accent, "strokeWidth": (step * 0.42).min(14.0), "cap": "butt", "x": left, "y": top + row as f32 * (tall + 16.0),
+                "enter": {"preset": "wipe", "at": begins, "dur": if rows == 2 { 0.55 } else { 0.95 }, "ease": "linear"}}));
         }
-        // A rule with its divisions, and a pointer that runs along it as the digits turn.
-        let ticks: String = (0..=40)
-            .map(|k| {
-                format!(
-                    "M{:.1} 0 V{} ",
-                    iw * k as f32 / 40.0,
-                    if k % 10 == 0 {
-                        30
-                    } else if k % 5 == 0 {
-                        20
-                    } else {
-                        12
-                    }
-                )
-            })
-            .collect();
+        if let Some(icon) = &spec.icon {
+            let head = room.pad[0] + if spec.title.is_some() { if room.wide { 66.0 } else { 110.0 } } else { 0.0 };
+            let s = (top - head - 40.0).min(if room.wide { 130.0 } else { 250.0 });
+            if s >= 70.0 {
+                out.push(with(
+                    self.outlined(icon, s, &self.colors.ink),
+                    json!({"x": left - s * 0.06, "y": top - s - 24.0, "enter": {"preset": "wipe", "at": self.soon(0.6), "dur": 0.7}}),
+                ));
+            }
+        }
+        if each > 1.0 || spec.unit.is_some() {
+            let unit = spec.unit.as_deref().unwrap_or("");
+            let key = format!("= {} {unit}", spaced(each));
+            let words = with_color(
+                self.pen.words("key", key.trim(), self.style.text, 34.0, 1, &later(at, 0.6)),
+                &self.colors.ink,
+            );
+            let wide = key.chars().count() as f32 * 34.0 * 0.6;
+            out.push(json!({"type": "path", "d": format!("M0 0 V30"), "stroke": self.colors.accent, "strokeWidth": (step * 0.42).min(14.0), "cap": "butt", "x": left + iw - wide - 24.0, "y": top - 46.0,
+                "enter": {"preset": "fade", "at": later(at, 0.6)}}));
+            out.push(with(stack(0.0, vec![words]), json!({"x": left + iw - wide, "y": top - 48.0, "w": wide})));
+        }
         out.push(with(self.hair(iw, &self.soon(0.5)), json!({"x": left, "y": y})));
-        out.push(json!({"type": "path", "d": ticks, "stroke": self.colors.ink, "strokeWidth": HAIR, "x": left, "y": y, "enter": {"preset": "wipe", "at": self.soon(0.6), "dur": 0.9, "ease": "swift"}}));
-        out.push(json!({"type": "path", "d": "M0 0 L22 -34 H-22 Z", "fill": self.colors.accent, "y": y - 6.0,
-            "x": [{"at": self.soon(0.6), "value": left, "ease": "hold"}, {"at": at, "value": left, "ease": "hold"}, {"at": later(at, 1.15), "value": left + iw * 0.78, "ease": "outQuint"}],
-            "enter": {"preset": "fade", "at": self.soon(0.8)}}));
         out.push(with(
             stack(0.0, vec![self.pen.number("value", value, decimals, size, at)]),
-            json!({"x": left, "y": y + 66.0}),
+            json!({"x": left, "y": y + 40.0}),
         ));
         let mut under = Vec::new();
         under.extend(
@@ -205,9 +271,38 @@ impl Drawn<'_> {
         under.extend(
             spec.note.as_deref().map(|n| self.pen.words("note", n, self.style.text, 42.0, 2, &later(at, 0.25))),
         );
-        out.push(json!({"type": "row", "gap": 18, "align": "end", "children": under, "x": left, "y": y + 66.0 + size * 0.76 + 34.0}));
+        out.push(json!({"type": "row", "gap": 18, "align": "end", "children": under, "x": left, "y": y + 40.0 + size * 0.76 + 34.0}));
         out
     }
+}
+
+/// How much one stroke stands for so that there are some dozens of them, and how many there are.
+fn tally(value: f64) -> (f64, usize) {
+    if value < 1.0 {
+        return (1.0, 1);
+    }
+    let mut each = 1.0;
+    'found: for power in 0..12 {
+        for step in [1.0, 2.0, 5.0] {
+            each = step * 10f64.powi(power);
+            if value / each <= 50.0 {
+                break 'found;
+            }
+        }
+    }
+    (each, (value / each).round().clamp(1.0, 50.0) as usize)
+}
+
+fn spaced(value: f64) -> String {
+    let digits = format!("{value:.0}");
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push('\u{a0}');
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// `keys` moved by `by`.

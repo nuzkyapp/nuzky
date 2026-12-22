@@ -74,7 +74,7 @@ A size may be a share of numbers, so a chart keeps true proportions when the use
 
 `"blend": "multiply"` on a box, ellipse or path mixes its fill and stroke with what the graphic drew under it, so a yellow highlighter over a screenshot leaves the text dark and readable; `"screen"` lightens instead. It mixes only with the graphic itself, never with the footage, so put the highlighter in the same container as the image.
 
-**Icon** `{"type": "icon", "name": "piggy-bank", "w": 300, "color": "ink", "fill": "accent"}`: a picture of what `name` says in English, its lines in `color`, its area in `fill`. **Person** `{"type": "person", "name": "person worried left", "w": 300}`: moods happy, sad, worried, angry, surprised, asleep; looks left, right, up, down; blinks by itself.
+**Icon** `{"type": "icon", "name": "tent", "w": 300, "color": "ink", "fill": "accent"}`: a picture of what `name` says in English, its lines in `color`, its area in `fill`. **Person** `{"type": "person", "name": "person worried left", "w": 300}`: moods happy, sad, worried, angry, surprised, asleep; looks left, right, up, down; blinks by itself.
 
 **Finish**, on a box, ellipse, icon, person, filled path, container or text: `"block": 20`, a solid side that deep (u), or `{"depth": 20, "color": "#…"}`; `"print": "dots"` or `"grain"` on a fill (not on text). `"fade": "right"` on a box or container thins its fill out towards that side, to darken footage under text.
 

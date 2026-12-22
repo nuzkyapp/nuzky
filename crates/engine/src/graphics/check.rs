@@ -1056,7 +1056,9 @@ pub fn findings(project: &Project, clip: &Clip) -> Vec<Finding> {
 
 fn of_its_kind(clip: &Clip, mut found: Vec<Finding>) -> Vec<Finding> {
     if Parts::of(clip).is_some_and(|parts| parts.scene.get("kit").is_some()) {
-        found.retain(|f| OF_A_KIT.contains(&f.kind));
+        // A page lies under the captions; what is said on it must not.
+        let ground = |f: &Finding| f.kind == "covers_captions" && f.node.starts_with("root");
+        found.retain(|f| OF_A_KIT.contains(&f.kind) && !ground(f));
     }
     found
 }

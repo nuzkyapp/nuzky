@@ -26,6 +26,8 @@ use crate::plugin_effects::{self, Lookup};
 use crate::text::{TextRenderer, TextStats};
 use crate::worker::{Missed, Patience, STALL, VideoWorker};
 
+/// How blurred the video is that fills the room a graphic leaves when it moves it.
+const PUSHED_BLUR: f32 = 0.6;
 const BACKGROUND_SIZE: f32 = 96.0;
 /// Samples per block side when shrinking a frame for the background blur.
 const BLOCK_SAMPLES: usize = 4;
@@ -855,11 +857,16 @@ impl Renderer {
                 }
             } else if let Some(layer) = self.layer_for(project, first, t_us, k, wait, playing, stop)? {
                 // The blurred copy would bring back the screen a key took out.
-                if track.id == crate::edit::MAIN_TRACK && canvas.background_blur > 0.0 && layer.key.is_none() {
+                let blur = if canvas.background_blur > 0.0 || !crate::graphics::filled(project, t_us) {
+                    canvas.background_blur
+                } else {
+                    PUSHED_BLUR
+                };
+                if track.id == crate::edit::MAIN_TRACK && blur > 0.0 && layer.key.is_none() {
                     draws.push(Draw::Layer(self.background(
                         &layer,
                         Crop::visible(framing_at(first.clip, t_us).crop),
-                        canvas.background_blur,
+                        blur,
                         out_w,
                         out_h,
                         &mut blur_used,
@@ -1102,6 +1109,10 @@ impl Renderer {
         playing: bool,
         stop: &AtomicBool,
     ) -> Result<Option<Layer>> {
+        // A renderer no outlines were given to only measures the picture.
+        if self.mattes.is_none() {
+            return Ok(None);
+        }
         let Some(main) = project.tracks.iter().find(|t| t.id == crate::edit::MAIN_TRACK) else { return Ok(None) };
         // In a transition, whoever shows more.
         let part =

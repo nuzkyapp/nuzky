@@ -215,7 +215,7 @@ fn a_new_number_keeps_a_chart_in_proportion_and_an_edited_name_keeps_its_place()
     });
     let widths = |values: BTreeMap<String, GraphicValue>| {
         let parts = Parts { scene: &chart, values: &values, cues: &[], scene_us: 3_000_000, offset_us: 0 };
-        let (spec, moves) = spec(parts).unwrap();
+        let (spec, moves) = spec(parts, false).unwrap();
         let laid = layout::lay_out_scene(
             &mut state().fonts,
             &spec,
@@ -462,7 +462,7 @@ fn a_new_scene_keeps_the_values_it_still_takes() {
 fn laid(scene: &Value) -> layout::Laid {
     let values = BTreeMap::new();
     let parts = Parts { scene, values: &values, cues: &[], scene_us: 4_000_000, offset_us: 0 };
-    let (spec, moves) = spec(parts).unwrap();
+    let (spec, moves) = spec(parts, false).unwrap();
     layout::lay_out_scene(
         &mut state().fonts,
         &spec,
@@ -572,7 +572,7 @@ fn vertical() -> Project {
 fn laid_on(p: &Project, scene: &Value) -> layout::Laid {
     let values = BTreeMap::new();
     let parts = Parts { scene, values: &values, cues: &[], scene_us: 5_000_000, offset_us: 0 };
-    let (spec, moves) = spec(parts).unwrap();
+    let (spec, moves) = spec(parts, false).unwrap();
     layout::lay_out_scene(&mut state().fonts, &spec, &moves, &p.canvas, &BTreeMap::new(), 5.0, &Default::default())
         .unwrap()
 }
@@ -767,7 +767,7 @@ fn every_bundled_font_draws_its_own_spaces_and_digits_at_every_weight() {
 fn laid_with_pictures(p: &Project, scene: &Value) -> layout::Laid {
     let values = BTreeMap::new();
     let parts = Parts { scene, values: &values, cues: &[], scene_us: 4_000_000, offset_us: 0 };
-    let (spec, moves) = spec(parts).unwrap();
+    let (spec, moves) = spec(parts, false).unwrap();
     let images = image::sizes(p, scene);
     layout::lay_out_scene(&mut state().fonts, &spec, &moves, &p.canvas, &BTreeMap::new(), 4.0, &images).unwrap()
 }

@@ -432,6 +432,15 @@ pub fn pushed(project: &Project, clip: &Clip, t_us: i64) -> [f32; 3] {
         .fold([0.0, 0.0, 1.0], |[x, y, scale], by| [x + by[0], y + by[1], scale * by[2]])
 }
 
+/// Whether a graphic that moves the video at `t_us` wants the room it leaves filled with the video itself, blurred.
+pub fn filled(project: &Project, t_us: i64) -> bool {
+    let fills = |clip: &Clip| {
+        let ClipContent::Graphic { scene, .. } = &clip.content else { return false };
+        scene.get("push").and_then(|push| push.get("fill")) == Some(&Value::Bool(true))
+    };
+    project.tracks.iter().filter(|t| !t.hidden).flat_map(|t| &t.clips).any(|c| c.contains(t_us) && fills(c))
+}
+
 /// How far to the side the caption `clip` goes with the video at `t_us`, and how wide it may be then, in canvas pixels:
 /// centred on the whole picture it would run under the panel. `None` for another text, and while nothing moves aside.
 pub fn caption_aside(project: &Project, clip: &Clip, t_us: i64) -> Option<(f32, f32)> {
@@ -465,8 +474,16 @@ pub fn only_push(scene: &mut Value) -> bool {
     let nothing = || serde_json::json!({"type": "box", "w": 1, "h": 1, "fill": "transparent"});
     let moves = scene.get("push").is_some();
     scene["root"] = nothing();
-    if let Some(root) = scene.get_mut("portrait").and_then(|p| p.get_mut("root")) {
-        *root = nothing();
+    // Its 3D part and what it puts before or behind who speaks would need them cut out.
+    let drawn = ["three", "front", "behind"];
+    if let Some(fields) = scene.as_object_mut() {
+        fields.retain(|key, _| !drawn.contains(&key.as_str()));
+    }
+    if let Some(portrait) = scene.get_mut("portrait").and_then(Value::as_object_mut) {
+        portrait.retain(|key, _| !drawn.contains(&key.as_str()));
+        if portrait.contains_key("root") {
+            portrait.insert("root".into(), nothing());
+        }
     }
     moves
 }

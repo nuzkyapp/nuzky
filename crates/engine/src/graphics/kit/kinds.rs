@@ -15,7 +15,7 @@ pub const EDGE: f32 = 14.0;
 /// How far down who speaks stands on a vertical set, so there is room over their head, and how high the counter in
 /// front of them is.
 const SET_DOWN: f32 = 380.0;
-const COUNTER: f32 = 270.0;
+const COUNTER: f32 = 170.0;
 /// When the first words come in, once the ground has mostly arrived.
 const TITLE_S: f64 = 0.4;
 
@@ -53,7 +53,9 @@ struct Place {
 fn place(spec: &Spec, style: &Style, vertical: bool, canvas: (f32, f32)) -> Place {
     let left = spec.side.unwrap_or_default() == Side::Left;
     // Lettering in the shot has nothing behind it, so it stays beside who speaks.
-    let full = spec.size == Some(Size::Full) && style.ground != Ground::Shot;
+    // On a vertical picture a list or a figure over all of it would leave half a page empty and nobody to look at.
+    let whole = !vertical || matches!(spec.kind, Kind::Title | Kind::Quote | Kind::Proof);
+    let full = spec.size == Some(Size::Full) && style.ground != Ground::Shot && whole;
     let (cw, ch) = if vertical { (864.0, 1536.0) } else { canvas };
     let tall = cw < ch * 1.4;
     if spec.size == Some(Size::Set) {
@@ -97,8 +99,23 @@ fn place(spec: &Spec, style: &Style, vertical: bool, canvas: (f32, f32)) -> Plac
             set: None,
         };
     }
+    if tall && style.ground == Ground::Shot && spec.kind != Kind::Proof {
+        // Over the head, in the room the video leaves as it moves down: never on a chin, a neck or a hand.
+        let (top, end, push) = if vertical { (130.0, 560.0, 400.0) } else { (44.0, 420.0, 330.0) };
+        let room = Room { w: cw, h: ch, pad: [top, 48.0, ch - end, 48.0], wide: true, edged: false };
+        return Place { room, anchor: "center", from: -1.0, down: true, push, set: None };
+    }
     if tall {
-        let (w, h) = (cw, if vertical { 640.0 } else { 520.0 });
+        let (w, h) = (
+            cw,
+            if vertical {
+                640.0
+            } else if style.ground == Ground::Sheet {
+                600.0
+            } else {
+                520.0
+            },
+        );
         let pad = [if vertical { 72.0 } else { 56.0 }, 56.0, 44.0, 56.0];
         let push = if style.ground == Ground::Shot { 0.0 } else { h * 0.84 };
         return Place {
@@ -158,7 +175,8 @@ fn stand(place: &Place, style: &Style, colors: &Palette, wait: f64, content: Vec
     let mut push = json!({});
     if place.push > 0.0 {
         push[axis] = travel_push(-place.from * place.push, 0.0, wait);
-        if style.ground == Ground::Shot {
+        push["fill"] = json!(style.ground == Ground::Shot);
+        if style.ground == Ground::Shot && !place.down {
             // Nothing covers the edge the video leaves, so it grows by as much as it moves.
             push["scale"] = travel_push(1.0 + 2.0 * place.push / 1920.0, 1.0, wait);
         }
@@ -182,10 +200,16 @@ fn travel_push(to: f32, rest: f32, wait: f64) -> Value {
         {"at": "end-0.6", "value": to, "ease": "hold"}, {"at": "end", "value": rest, "ease": "swift"}])
 }
 
+/// As `travel_push`, back in its place before the set around who speaks is gone.
+fn settle(to: f32, wait: f64) -> Value {
+    json!([{"at": wait, "value": 0}, {"at": wait + COME_S, "value": to, "ease": "swift"},
+        {"at": "end-0.8", "value": to, "ease": "hold"}, {"at": "end-0.25", "value": 0, "ease": "swift"}])
+}
+
 /// What stands in front of who speaks on a vertical set: a counter, which also covers where their picture ends.
 fn counter(colors: &Palette, wait: f64) -> Value {
     let rise = |off: f32, after: f64| {
-        json!([{"at": wait + after, "value": off}, {"at": wait + after + COME_S, "value": 0, "ease": "swift"},
+        json!([{"at": wait + after - 0.12, "value": off}, {"at": wait + after + 0.3, "value": 0, "ease": "outQuint"},
         {"at": "end-0.6", "value": 0, "ease": "hold"}, {"at": "end", "value": off, "ease": "swift"}])
     };
     let slab = |h: f32, fill: &str, after: f64| {
@@ -214,10 +238,18 @@ pub fn scene(
     }
     let (portrait_board, portrait_root, portrait_push) = built.pop().expect("two were built");
     let (artboard, root, push) = built.pop().expect("two were built");
-    let named = [("title", "title"), ("value", "value"), ("unit", "unit"), ("note", "note")]
-        .into_iter()
-        .map(|(name, id)| (name.to_owned(), id.to_owned()))
-        .chain((1..=spec.items.len()).flat_map(|i| [format!("item{i}"), format!("value{i}")].map(|n| (n.clone(), n))));
+    let named = [
+        ("title", "title"),
+        ("title2", "title2"),
+        ("title3", "title3"),
+        ("title4", "title4"),
+        ("value", "value"),
+        ("unit", "unit"),
+        ("note", "note"),
+    ]
+    .into_iter()
+    .map(|(name, id)| (name.to_owned(), id.to_owned()))
+    .chain((1..=spec.items.len()).flat_map(|i| [format!("item{i}"), format!("value{i}")].map(|n| (n.clone(), n))));
     let has = |id: &str| holds(&root, id);
     let inputs: serde_json::Map<String, Value> =
         named.filter(|(_, id)| has(id)).map(|(name, id)| (name, json!(id))).collect();
@@ -248,7 +280,7 @@ pub fn set(spec: &Spec, style: &Style, colors: &Palette, times: &Times) -> Resul
     let name = spec.title.as_deref().or(spec.items.first().map(|i| i.text.as_str())).unwrap_or("Graphic");
     let name: String = name.replace('*', "").chars().take(48).collect();
     let left = spec.side.unwrap_or_default() == Side::Left;
-    let texts = ["title", "title2", "title3", "value", "note"].map(str::to_owned).into_iter();
+    let texts = ["title", "title2", "title3", "value", "unit", "note"].map(str::to_owned).into_iter();
     let texts = texts.chain((1..=spec.items.len()).flat_map(|i| [format!("item{i}"), format!("value{i}")]));
     let inputs: serde_json::Map<String, Value> =
         texts.filter(|id| holds(&json!({"children": wide["objects"]}), id)).map(|id| (id.clone(), json!(id))).collect();
@@ -257,7 +289,9 @@ pub fn set(spec: &Spec, style: &Style, colors: &Palette, times: &Times) -> Resul
         "theme": {"accent": colors.accent, "ink": colors.ink, "text": colors.ink, "separator": " "},
         "artboard": {"anchor": "center", "area": "canvas"}, "three": wide, "front": nothing,
         "push": {"x": travel_push(if left { 400.0 } else { -400.0 }, 0.0, times.wait)},
-        "portrait": {"artboard": {"anchor": "center", "area": "canvas"}, "three": tall, "front": counter(colors, times.wait), "push": {}}}))
+        "portrait": {"artboard": {"anchor": "center", "area": "canvas"}, "three": tall, "front": counter(colors, times.wait),
+            // The video itself moves down, so a head cut off by a zoom is whole again under the words.
+            "push": {"y": settle(SET_DOWN, times.wait + 0.3)}}}))
 }
 
 fn holds(node: &Value, id: &str) -> bool {
@@ -283,6 +317,7 @@ impl Drawn<'_> {
         }
         let own = match self.style.ground {
             Ground::Sheet => self.collage(room),
+            Ground::Shot => self.stickers(room),
             Ground::Field if !self.style.world => self.ledger(room),
             _ => None,
         };
@@ -484,7 +519,12 @@ impl Drawn<'_> {
         let columns = if room.wide {
             total.min(if total > 6 { total.div_ceil(2) } else { 6 })
         } else {
-            total.min(if total <= 4 { 2 } else { 4 })
+            match total {
+                0..=4 => total.min(2),
+                5 | 10 => 5,
+                6 | 9 => 3,
+                _ => 4,
+            }
         };
         let lines = total.div_ceil(columns);
         let side = (iw / columns as f32).min(ih * if room.wide { 0.5 } else { 0.58 } / lines as f32);
@@ -658,7 +698,7 @@ impl Drawn<'_> {
                 .as_deref()
                 .map(|n| self.pen.words("note", n, self.style.text, 42.0, 2, &later(&self.times.at, 0.35))),
         );
-        let words = with(stack(30.0, words), json!({"w": room_w}));
+        let words = with(stack(30.0 + size * 0.22, words), json!({"w": room_w}));
         out.push(self.filled(room, "end", 0.0, vec![words]));
         Ok(out)
     }

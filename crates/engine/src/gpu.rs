@@ -1952,7 +1952,22 @@ impl Gpu {
                             target
                         }
                         // Without an outline the whole picture stands there, so the speaker is never gone.
-                        None => below.clone(),
+                        None => match frame.uncut {
+                            Some([l, t, r, b]) => {
+                                let target = self.adjusted_target(adjusted_index, w, h);
+                                adjusted_index += 1;
+                                let (w_px, h_px) = (w as f32, h as f32);
+                                let part =
+                                    Layer { clip: Some([l * w_px, t * h_px, r * w_px, b * h_px]), ..plain.clone() };
+                                let textures =
+                                    self.layer_textures(&part, Some(&below), &mut used, &mut encoder, &mut 0, &mut 0)?;
+                                let group = self.bind(&part, textures.each_ref(), w, h, true);
+                                let view = target.create_view(&Default::default());
+                                self.draw_pass(&mut encoder, &view, [0.0; 4], &[group], false);
+                                target
+                            }
+                            None => below.clone(),
+                        },
                     };
                     *drawn = Some(self.draw_three(
                         &mut encoder,

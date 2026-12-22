@@ -35,6 +35,23 @@ pub enum Act {
 
 const PIECES: usize = 6;
 
+/// What falls into, out of or around `icon` when nothing is named.
+pub fn usual(icon: &str) -> &'static str {
+    const MONEY: [&str; 13] = [
+        "wallet", "piggy", "bank", "money", "coin", "coins", "cash", "safe", "vault", "receipt", "hand", "currency",
+        "credit",
+    ];
+    const SAD: [&str; 5] = ["heart", "sad", "cloud", "umbrella", "plant"];
+    let has = |words: &[&str]| icon.to_lowercase().split([' ', '-']).any(|part| words.contains(&part));
+    if has(&MONEY) {
+        "coin-vertical"
+    } else if has(&SAD) {
+        "drop"
+    } else {
+        "star-four"
+    }
+}
+
 /// A number from 0 to 1 that is the same for the same place, so a scattered thing stays where it was drawn.
 pub fn chance(i: usize, salt: usize) -> f32 {
     let mut x = (i as u32).wrapping_mul(0x9E37_79B9) ^ (salt as u32).wrapping_mul(0x85EB_CA6B) ^ 0x5bd1_e995;
@@ -60,7 +77,7 @@ fn key(at: String, value: f32, ease: &str) -> Value {
 pub fn play(pen: &Pen, actor: &Actor, fill: &str) -> Value {
     let Actor { icon, act, size, at, .. } = *actor;
     let other = actor.other.unwrap_or(match act {
-        Some(Act::Fill | Act::Pile | Act::Spill | Act::Rain) => "coin-vertical",
+        Some(Act::Fill | Act::Pile | Act::Spill | Act::Rain) => usual(icon),
         Some(Act::Watch) => "person",
         Some(Act::Cut) => "scissors",
         Some(Act::Fly) => "airplane-tilt",
@@ -107,10 +124,10 @@ pub fn play(pen: &Pen, actor: &Actor, fill: &str) -> Value {
                 let s = 0.7 + i as f64 * 0.34;
                 let x = size * (0.38 + (chance(i, 1) - 0.5) * 0.12);
                 let mut piece = small(0.24, x, 0.0);
-                piece["y"] = json!([key(t(s - 0.42), -size * 0.95, "hold"), key(t(s), size * 0.12, "in")]);
+                piece["y"] = json!([key(t(s - 0.42), -size * 0.5, "hold"), key(t(s), size * 0.12, "in")]);
                 piece["opacity"] = json!([
                     key(t(s - 0.43), 0.0, "hold"),
-                    key(t(s - 0.42), 1.0, "linear"),
+                    key(t(s - 0.3), 1.0, "linear"),
                     key(t(s + 0.02), 0.0, "hold")
                 ]);
                 piece["rotation"] =
@@ -244,8 +261,14 @@ pub fn play(pen: &Pen, actor: &Actor, fill: &str) -> Value {
         Some(Act::Rain) => {
             for i in 0..PIECES + 2 {
                 let s = 0.4 + 0.22 * i as f64;
-                let mut piece = small(0.2 + 0.08 * chance(i, 6), size * (chance(i, 7) * 2.0 - 0.6), 0.0);
-                piece["y"] = json!([key(t(s), -size * 1.4, "hold"), key(t(s + 1.5), size * 1.4, "linear")]);
+                let mut piece = small(0.2 + 0.08 * chance(i, 6), size * (chance(i, 7) * 1.7 - 0.45), 0.0);
+                piece["y"] = json!([key(t(s), -size * 0.35, "hold"), key(t(s + 1.1), size * 1.05, "linear")]);
+                piece["opacity"] = json!([
+                    key(t(s), 0.0, "hold"),
+                    key(t(s + 0.15), 1.0, "linear"),
+                    key(t(s + 0.9), 1.0, "hold"),
+                    key(t(s + 1.1), 0.0, "linear")
+                ]);
                 piece["rotation"] =
                     json!([key(t(s), 0.0, "hold"), key(t(s + 1.5), 260.0 * (chance(i, 8) - 0.5), "linear")]);
                 if i % 2 == 0 { back.push(piece) } else { front.push(piece) }

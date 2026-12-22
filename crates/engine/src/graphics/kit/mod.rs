@@ -174,6 +174,14 @@ pub(super) struct Times {
     last: f64,
 }
 
+impl Times {
+    /// Whether each of `items` stays long enough to be read before the next takes its place.
+    pub fn unhurried(&self, items: &[Item]) -> bool {
+        let longest = items.iter().map(|i| i.text.chars().count()).max().unwrap_or(0);
+        items.len() < 2 || self.pace >= 1.15 + longest as f64 / READ_CHARS_PER_S
+    }
+}
+
 /// Seconds after the graphic starts that what has no word of its own comes in, and between two such items.
 const FIRST_S: f64 = 0.5;
 /// How long before the first thing on it the ground starts to come in.
@@ -269,7 +277,12 @@ pub fn make(
         let [l, t, r, b] = spec.crop.unwrap_or([0.0; 4]);
         asset.width as f32 * (1.0 - l - r).max(0.05) / (asset.height as f32 * (1.0 - t - b).max(0.05))
     });
-    let built = matches!(spec.kind, Kind::Number | Kind::Compare | Kind::Title | Kind::List | Kind::Scene);
+    let built = match spec.kind {
+        Kind::Proof => false,
+        // A long one has to be read more than looked at.
+        Kind::Quote => spec.title.as_deref().is_some_and(|t| t.chars().count() <= 64),
+        _ => true,
+    };
     let mut scene = if look == Look::Studio && built {
         kinds::set(&spec, &style, &colors, &times)?
     } else {
@@ -354,7 +367,7 @@ mod tests {
     use crate::edit::EditCmd;
     use crate::graphics::check::findings;
 
-    const LOOKS: [&str; 4] = ["poster", "shot", "clean", "paper"];
+    const LOOKS: [&str; 5] = ["poster", "studio", "shot", "clean", "paper"];
 
     fn project(size: (u32, u32)) -> Project {
         let mut project = Project::new("kits");
@@ -432,7 +445,8 @@ mod tests {
     #[test]
     fn a_text_twice_as_long_is_never_cut() {
         for size in [(1920, 1080), (1080, 1920)] {
-            for mut scene in kinds() {
+            for (mut scene, look) in kinds().into_iter().flat_map(|scene| LOOKS.map(|look| (scene.clone(), look))) {
+                scene["look"] = json!(look);
                 for field in ["title", "note"] {
                     if let Some(text) = scene[field].as_str().filter(|_| scene["kind"] != "quote") {
                         scene[field] = json!(format!("{text} {text}"));

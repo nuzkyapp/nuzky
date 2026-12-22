@@ -31,8 +31,13 @@ impl Drawn<'_> {
         let spec = self.spec;
         let pictured = !spec.items.is_empty() && spec.items.iter().all(|i| i.icon.is_some());
         match spec.kind {
-            Kind::List if pictured => Some(Ok(self.journey(room))),
-            Kind::Scene if pictured && spec.size != Some(Size::Set) && spec.layout == Some(super::Layout::Row) => {
+            Kind::List if pictured && self.times.unhurried(&spec.items) => Some(Ok(self.journey(room))),
+            Kind::Scene
+                if pictured
+                    && self.times.unhurried(&spec.items)
+                    && spec.size != Some(Size::Set)
+                    && spec.layout == Some(super::Layout::Row) =>
+            {
                 Some(Ok(self.journey(room)))
             }
             Kind::Number => Some(self.monument(room)),
@@ -172,9 +177,17 @@ impl Drawn<'_> {
         };
         let small = if room.wide { 46.0 } else { 48.0 };
         let under = spec.note.is_some() || (value && spec.unit.is_some());
-        let told = letters * 0.76 * lines as f32
-            + if lines > 1 { (lines - 1) as f32 * letters * 0.2 } else { 0.0 }
-            + if under { small * 2.0 } else { 0.0 };
+        let told = |letters: f32| {
+            letters * 0.76 * lines as f32
+                + if lines > 1 { (lines - 1) as f32 * letters * 0.2 } else { 0.0 }
+                + if under { small * 2.0 } else { 0.0 }
+        };
+        // Its picture keeps a third of the height, however long the words are.
+        let mut letters = letters;
+        while !beside && letters > 60.0 && told(letters) > (room.h - room.pad[2]) * 0.5 {
+            letters *= 0.94;
+        }
+        let told = told(letters);
         let floor = if beside { room.h * 0.74 } else { (room.h - room.pad[2] - told - 60.0).min(room.h * 0.72) };
         let stops = vec![(0.0, at.clone())];
         let world = self.world(room, floor, &stops);
@@ -216,7 +229,7 @@ impl Drawn<'_> {
         if !line.is_empty() {
             words.push(json!({"type": "row", "gap": 18, "align": "end", "children": line}));
         }
-        let mut block = with(stack(letters * 0.2, words), json!({"x": pl, "w": column}));
+        let mut block = with(stack(letters * if value { 0.2 } else { 0.42 }, words), json!({"x": pl, "w": column}));
         let y =
             if on_floor { floor + room.h * 0.05 + 40.0 } else { (floor - told) / 2.0 + if value { 60.0 } else { 0.0 } };
         block["y"] = json!(y.min(room.h - room.pad[2] * 0.6 - told).max(room.pad[0]));

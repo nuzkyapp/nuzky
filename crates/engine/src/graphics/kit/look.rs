@@ -7,7 +7,7 @@ use serde::Deserialize;
 pub const LEAVE_S: f64 = 0.6;
 
 /// What a graphic gets when neither the agent nor the video's other graphics say otherwise.
-const DEFAULT: Look = Look::Poster;
+const DEFAULT: Look = Look::Studio;
 
 #[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -206,20 +206,39 @@ pub struct Palette {
 
 /// `c` with its hue turned by `degrees`, at `saturation` and `value`.
 fn turned(c: Rgb, degrees: f32, saturation: f32, value: f32) -> Rgb {
+    let hue = (hue(c) + degrees).rem_euclid(360.0) / 60.0;
+    [5.0, 3.0, 1.0].map(|n: f32| {
+        let k = (n + hue).rem_euclid(6.0);
+        value - value * saturation * k.min(4.0 - k).clamp(0.0, 1.0)
+    })
+}
+
+fn hue(c: Rgb) -> f32 {
     let (max, min) = (c[0].max(c[1]).max(c[2]), c[0].min(c[1]).min(c[2]));
     let d = (max - min).max(1e-6);
-    let hue = if max == c[0] {
+    let sixth = if max == c[0] {
         (c[1] - c[2]) / d
     } else if max == c[1] {
         (c[2] - c[0]) / d + 2.0
     } else {
         (c[0] - c[1]) / d + 4.0
     };
-    let hue = (hue * 60.0 + degrees).rem_euclid(360.0) / 60.0;
-    [5.0, 3.0, 1.0].map(|n: f32| {
-        let k = (n + hue).rem_euclid(6.0);
-        value - value * saturation * k.min(4.0 - k).clamp(0.0, 1.0)
-    })
+    (sixth * 60.0).rem_euclid(360.0)
+}
+
+/// The third colour: a hue away from both the ground's and the accent's, and not the olive a dark yellow turns into.
+fn third(ground: Rgb, accent: Rgb) -> Rgb {
+    let (from, other) = (hue(ground), hue(accent));
+    let apart = |a: f32, b: f32| (a - b).rem_euclid(360.0).min((b - a).rem_euclid(360.0));
+    let grey = accent.iter().copied().fold(f32::MIN, f32::max) - accent.iter().copied().fold(f32::MAX, f32::min) < 0.12;
+    let score = |by: f32| {
+        let h = (from + by).rem_euclid(360.0);
+        let olive = if (42.0..88.0).contains(&h) { 90.0 } else { 0.0 };
+        apart(h, from).min(if grey { 180.0 } else { apart(h, other) * 1.3 }) - olive
+    };
+    let best =
+        [165.0, 195.0, 140.0, 220.0, 115.0, 245.0].into_iter().reduce(|a, b| if score(b) > score(a) { b } else { a });
+    turned(ground, best.unwrap_or(165.0), 0.62, 0.8)
 }
 
 fn ink_on(ground: Rgb) -> Rgb {
@@ -265,7 +284,7 @@ pub fn palette(style: &Style, color: &str, accent: Option<&str>) -> Result<Palet
             marks_behind: contrast(color, fill) >= 3.0,
             shadow: pale,
             ground_light: write(mix(fill, side, 0.4)),
-            second: write(turned(color, 165.0, 0.62, 0.78)),
+            second: write(third(color, fill)),
             accent_ink: write(ink_on(fill)),
             shade: write(mix(color, [0.0; 3], 0.13)),
             sun: write(mix(color, [1.0, 0.97, 0.9], 0.4)),
@@ -291,10 +310,11 @@ pub fn palette(style: &Style, color: &str, accent: Option<&str>) -> Result<Palet
         accent: write(accent),
         side: write(deeper),
         faint: write(mix(ground, ink, 0.28)),
-        marks_behind: contrast(ink, accent) >= 3.0,
+        // A quiet page is underlined, not marked over.
+        marks_behind: style.grain && contrast(ink, accent) >= 3.0,
         shadow: false,
         ground_light: write(if light(ground) > 0.35 { mix(ground, [1.0; 3], 0.55) } else { mix(ground, PALE, 0.42) }),
-        second: write(turned(ground, 165.0, 0.62, 0.78)),
+        second: write(third(if style.ground == Ground::Sheet { color } else { ground }, accent)),
         accent_ink: write(ink_on(accent)),
         shade: write(mix(ground, [0.0; 3], 0.13)),
         sun: write(mix(ground, [1.0, 0.97, 0.9], 0.4)),

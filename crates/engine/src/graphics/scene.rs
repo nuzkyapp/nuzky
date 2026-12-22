@@ -311,6 +311,9 @@ pub struct PushSpec {
     /// How large it is drawn, about the middle of the picture's bottom edge.
     #[serde(default)]
     pub scale: Option<AnimSpec>,
+    /// Whether the room it leaves is filled with the video, blurred. Said once, for every canvas.
+    #[serde(default)]
+    pub fill: bool,
 }
 
 /// What a scene changes on vertical canvases.

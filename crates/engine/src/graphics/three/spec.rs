@@ -44,6 +44,9 @@ pub struct ThreeSpec {
     pub view: Option<[f32; 4]>,
     /// Who stays in front of the scene: the person in the main footage.
     pub front: Option<Front>,
+    /// What of the picture stands in for the person until they are cut out: left, top, right and bottom as shares of
+    /// the frame. All of it when nothing is said.
+    pub uncut: Option<[f32; 4]>,
     pub feather: Option<f32>,
 }
 
