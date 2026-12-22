@@ -1579,6 +1579,7 @@ pub fn sandbox_main() -> Result<()> {
         let limit = libc::rlimit { rlim_cur: MEMORY_LIMIT, rlim_max: MEMORY_LIMIT };
         // SAFETY: setrlimit only reads the structure given.
         unsafe { libc::setrlimit(libc::RLIMIT_DATA, &limit) };
+        disable_core_dump();
     }
     // Should the app die without killing it.
     std::thread::spawn(move || {
@@ -1614,6 +1615,12 @@ pub fn sandbox_main() -> Result<()> {
     let mut out = std::io::BufWriter::new(std::io::stdout().lock());
     serde_json::to_writer(&mut out, &answer)?;
     Ok(out.flush()?)
+}
+
+#[cfg(target_os = "linux")]
+fn disable_core_dump() {
+    // SAFETY: prctl only changes a setting of this process.
+    unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0) };
 }
 
 #[cfg(target_os = "linux")]
