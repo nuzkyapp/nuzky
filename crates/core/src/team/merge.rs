@@ -366,6 +366,7 @@ mod tests {
     }
 
     fn asset(id: &str, kind: &str, path: &str) -> Value {
+        let path = format!("{}{path}", if cfg!(windows) { "C:" } else { "" });
         json!({"id": id, "name": id, "path": path, "kind": kind, "durationUs": 100 * S, "width": if kind == "audio" { 0 } else { 1080 },
             "height": if kind == "audio" { 0 } else { 1920 }, "fps": if kind == "audio" { 0.0 } else { 30.0 }, "hasAudio": true})
     }

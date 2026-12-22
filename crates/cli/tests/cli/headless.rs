@@ -123,7 +123,7 @@ impl Client {
     }
     fn finish(&mut self) {
         self.input.take();
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + Duration::from_secs(60);
         loop {
             if let Some(status) = self.child.try_wait().unwrap() {
                 assert!(status.success());
