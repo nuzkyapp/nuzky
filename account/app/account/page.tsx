@@ -46,7 +46,7 @@ export default async function AccountPage({ searchParams }: { searchParams: Sear
         <Section title={hasPassword ? "Change password" : "Password"}>
           <PasswordForm email={user.email} hasPassword={hasPassword} />
         </Section>
-        <Section title="This browser">
+        <Section title={phone ? "This page" : "This browser"}>
           <SignOutButton phone={phone} />
         </Section>
         <Section id="delete" title="Delete account">
