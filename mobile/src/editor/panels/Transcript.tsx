@@ -348,6 +348,7 @@ function WordsEditor({
   const showCuts = useSettings((s) => s.showCuts);
   const speed = useSettings((s) => s.pauseSpeed);
   const level = useCutLevel((s) => s.level) ?? view.level;
+  const pacesAi = useCutLevel((s) => s.chosen);
   const preparing = useEngine((s) => Object.values(s.jobs).some((job) => job.kind === 'audio' && !job.done));
   const names = useNames((s) => s.names);
   const [picked, setPicked] = useState<Selection | null>(null);
@@ -557,6 +558,7 @@ function WordsEditor({
       {tight && (
         <View style={styles.tight}>
           <ChipRow label="Cuts" items={LEVELS} current={level} onPick={setCutLevel} />
+          {pacesAi && <Text style={styles.aiToo}>AI cuts this way too</Text>}
           <ChipRow label="Pauses" items={SPEEDS} current={speed ?? 0} onPick={(x) => setSettings({ pauseSpeed: x || null })} />
           <View style={styles.pauses}>
             <Action
@@ -643,6 +645,7 @@ const styles = StyleSheet.create({
   nothing: { height: 32, flexDirection: 'row', alignItems: 'center', gap: 6, paddingRight: 4 },
   nothingLabel: { color: color.muted, fontFamily: font.regular, fontSize: 12 },
   tight: { gap: 8 },
+  aiToo: { color: color.muted, fontFamily: font.regular, fontSize: 12 },
   pauses: { flexDirection: 'row', justifyContent: 'flex-end' },
   restore: {
     height: 40,
