@@ -787,7 +787,8 @@ impl Backend {
             }
             Ok(())
         };
-        let mixed = mix::plan(&project, &words, &self.host.cache_dir, &args, &going)?;
+        let ready = |missing: Vec<mix::Missing>| self.prepare_mix(missing, state);
+        let mixed = mix::plan(&project, &words, &self.host.cache_dir, &args, &going, &ready)?;
         let mut answer = mixed.answer;
         if let Some(run) = args.run_id.as_ref().filter(|_| !mixed.edits.is_empty()) {
             let expect = Expect { revision: Some(state.stamp.revision), speech_layout_key: None };
@@ -795,6 +796,36 @@ impl Backend {
             answer["revision"] = json!(result.stamp.revision);
         }
         Ok(answer)
+    }
+
+    /// Makes the sounds a mix plays as a job, waited for here while a client is sure to wait too.
+    fn prepare_mix(&self, missing: Vec<mix::Missing>, state: &SessionState) -> Result<()> {
+        const WAIT: std::time::Duration = std::time::Duration::from_secs(20);
+        if missing.is_empty() {
+            return Ok(());
+        }
+        let cache = self.host.cache_dir.clone();
+        let job = self.host.start_job(
+            &self.client.id,
+            state.open_run.as_ref().map(|run| run.run_id.as_str()),
+            "analysis",
+            state.stamp.clone(),
+            move |cancel, progress| {
+                mix::make(&missing, &cache, &|| check_cancel(&cancel), |done| {
+                    progress.set("preparing_audio", Some(done));
+                })?;
+                Ok(json!({"prepared": missing.len()}))
+            },
+        )?;
+        let id = job["job_id"].as_str().unwrap_or_default();
+        let job = self.host.jobs.wait_for(&self.client.id, id, self.answer_within.unwrap_or(WAIT), &self.closed)?;
+        match (job["status"].as_str(), job["error"].as_str()) {
+            (Some("done"), _) => Ok(()),
+            (_, Some(error)) => anyhow::bail!("{error}"),
+            _ => anyhow::bail!(
+                "AUDIO_NOT_READY: preparing the voice as job {id}; wait with job action wait until done, then call mix_sound again with the same arguments"
+            ),
+        }
     }
 
     fn describe_clip(&self, args: DescribeClip, state: &SessionState) -> Result<Value> {
@@ -2376,7 +2407,10 @@ impl Backend {
         let ended = self.host.session.end_run(&run, end);
         let mut answer = made?;
         ended?;
-        if let Some(path) = &args.path {
+        if args.path.is_some() && answer["sound"]["error"].is_string() {
+            answer["export_error"] =
+                json!("NOT_EXPORTED: mix the sound with mix_sound in a run first, then export_video");
+        } else if let Some(path) = &args.path {
             // The cut is kept by now, so a failed start of the export comes back beside it rather than instead of it.
             match self.export(parse(json!({"path": path, "preset": args.preset}))?, &self.host.session.state()?) {
                 Ok(mut job) => {
@@ -2453,7 +2487,11 @@ impl Backend {
             self.going()?;
             let music = Some(asked.clone()).filter(|asked| asked != "voice");
             let mix = MixSound { run_id: Some(run.to_owned()), music, ..Default::default() };
-            sound = self.mix_sound(mix, &self.host.session.state()?)?;
+            // The cut is good without its sound, so a mix that failed or waits for a job is said beside it.
+            sound = self
+                .mix_sound(mix, &self.host.session.state()?)
+                .unwrap_or_else(|error| json!({"error": format!("{error:#}")}));
+            self.going()?;
         }
         let project = self.media_project(&self.host.session.state()?.project);
         Ok(json!({

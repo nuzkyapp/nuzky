@@ -5,7 +5,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result, bail, ensure};
 use nuzky_analysis::{BandLevels, Beats, Hum, VoiceCheck, clarity, voice_check};
-use nuzky_engine::audio::{Mixer, Pcm, chains, has_audio, pcm_path, sound_only_in, us_to_samples};
+use nuzky_engine::audio::{Chain, Mixer, Pcm, chains, has_audio, pcm_path, sound_only_in, us_to_samples};
 use nuzky_engine::edit::{CopiedClip, EditCmd, Editor, new_id};
 use nuzky_engine::level::{self, Block, integrated_lufs, power_lufs};
 use nuzky_engine::loudness::db_to_gain;
@@ -83,7 +83,15 @@ struct Voice {
 }
 
 /// Plans the sound of `project`, whose media have full paths; with `ask.run_id` it also changes it.
-pub fn plan(project: &Project, words: &[TimelineWord], cache: &Path, ask: &MixSound, going: Going) -> Result<Mixed> {
+/// `ready` makes the sounds that are missing, or fails when that takes longer than a call may.
+pub fn plan(
+    project: &Project,
+    words: &[TimelineWord],
+    cache: &Path,
+    ask: &MixSound,
+    going: Going,
+    ready: &dyn Fn(Vec<Missing>) -> Result<()>,
+) -> Result<Mixed> {
     let length = length_us(project);
     ensure!(length > 0, "INVALID_PROJECT: the timeline is empty");
     ensure!(
@@ -98,7 +106,7 @@ pub fn plan(project: &Project, words: &[TimelineWord], cache: &Path, ask: &MixSo
     }
     let mut trial = Trial { project: project.clone(), edits: Vec::new() };
     let changing = ask.run_id.is_some();
-    prepare(&trial.project, cache, going)?;
+    ready(missing(&trial.project, cache))?;
     let mut voices = voices(&trial.project, cache, going)?;
     if let Some(wanted) = &ask.voice {
         let wanted: Vec<String> = wanted.iter().map(name).collect();
@@ -110,7 +118,7 @@ pub fn plan(project: &Project, words: &[TimelineWord], cache: &Path, ask: &MixSo
         let edits = voice_edits(&trial.project, &voices)?;
         if !edits.is_empty() {
             trial.apply(edits)?;
-            prepare(&trial.project, cache, going)?;
+            ready(missing(&trial.project, cache))?;
         }
     }
     let speakers: Vec<&str> = voices.iter().map(|voice| voice.asset.as_str()).collect();
@@ -270,15 +278,38 @@ fn last_word(words: &[TimelineWord], length: i64) -> i64 {
     words.last().map_or(length, |word| word.end_us)
 }
 
-/// Makes every cache the timeline plays.
-fn prepare(project: &Project, cache: &Path, going: Going) -> Result<()> {
+/// The sound of a file as a clip plays it, not made yet; for a long recording that takes minutes.
+pub struct Missing {
+    asset: Asset,
+    chain: Chain,
+    measured: bool,
+}
+
+/// Every cache the timeline plays that is not there.
+fn missing(project: &Project, cache: &Path) -> Vec<Missing> {
+    let mut found: Vec<Missing> = Vec::new();
     for (_, clip, asset) in sounding(project) {
         let (chains, measured) = chains(clip);
         for chain in chains {
-            let path = chain.ensure(cache, asset, |_| going())?;
-            if measured {
-                level::ensure_blocks(&path, |_| going())?;
+            let path = chain.path(cache, asset);
+            let there = path.exists() && (!measured || level::blocks_path(&path).exists());
+            if !there && !found.iter().any(|m| (&m.asset.id, m.chain, m.measured) == (&asset.id, chain, measured)) {
+                found.push(Missing { asset: asset.clone(), chain, measured });
             }
+        }
+    }
+    found
+}
+
+/// Makes `missing`, reporting how far it is from 0 to 1.
+pub fn make(missing: &[Missing], cache: &Path, going: Going, progress: impl Fn(f32)) -> Result<()> {
+    for (index, sound) in missing.iter().enumerate() {
+        let path = sound.chain.ensure(cache, &sound.asset, |done| {
+            progress((index as f32 + done) / missing.len() as f32);
+            going()
+        })?;
+        if sound.measured {
+            level::ensure_blocks(&path, |_| going())?;
         }
     }
     Ok(())
