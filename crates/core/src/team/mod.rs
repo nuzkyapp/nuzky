@@ -1,0 +1,652 @@
+//! Several agents of the AI panel on one message. The first works in the open project, as the panel's agent always
+//! does, and makes what all of them share. The others go on from its conversation at the same time, each on a copy of
+//! the project in Nuzky's own data. Then either their work comes together in the project, which the first agent looks
+//! over, or each copy is a version the user picks from. The open project takes changes only through its own runs, so
+//! it is one undo step whatever the agents did, and it stays locked while they work.
+
+pub mod copies;
+pub mod merge;
+pub mod plan;
+
+use copies::Copies;
+use merge::{Part, merge};
+pub use plan::{Ask, Mode, Plan};
+
+use crate::agent_panel::AgentPanel;
+use nuzky_agent::{AgentEvent, ErrorCode, Message, Turn};
+use nuzky_engine::Project;
+use nuzky_session::host::Host;
+use nuzky_session::turns::{Queue, Turns};
+use nuzky_session::{EndAction, Mode as Open, ProjectSession, Target};
+use serde::Serialize;
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, Weak, mpsc};
+use std::time::{Duration, Instant};
+
+/// A copy's run ends with its agent; it only has to outlast a wait for the other agents' work.
+const COPY_IDLE: Duration = Duration::from_secs(3600);
+/// How often the open project's run hears that the agents still work, well inside its idle timeout.
+const TOUCH: Duration = Duration::from_secs(20);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum State {
+    Working,
+    /// Its work waits while the device does another agent's.
+    Waiting,
+    Done,
+    Stopped,
+    Limit,
+    Failed,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemberInfo {
+    pub name: String,
+    pub task: String,
+}
+
+/// A version an agent made, kept among the project's versions.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Look {
+    pub member: usize,
+    pub name: String,
+    /// What sets it apart, in a few words.
+    pub about: String,
+    /// Its place among the project's versions (`list_history`).
+    pub version: u64,
+    /// The conversation of the agent that made it, for the chat to go on with once the user picks it.
+    pub session: String,
+    /// The agent finished it; false when it was stopped or failed half way.
+    pub finished: bool,
+}
+
+/// What the panel hears about a team, besides the events of a single agent's turn.
+#[derive(Clone, Debug, Serialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum TeamEvent {
+    Team {
+        mode: Mode,
+        members: Vec<MemberInfo>,
+    },
+    Member {
+        member: usize,
+        event: AgentEvent,
+    },
+    #[serde(rename_all = "camelCase")]
+    MemberState {
+        member: usize,
+        state: State,
+        message: Option<String>,
+    },
+    Looks {
+        looks: Vec<Look>,
+    },
+    /// The agents' work is together in the project.
+    Together,
+}
+
+/// Puts the kept version `version` in place of the open project. It joins the undo step of what the first agent did for
+/// the same message while nothing came between, so one undo takes back all the message did.
+pub fn use_look(host: &Arc<Host>, panel: &AgentPanel, version: u64) -> anyhow::Result<()> {
+    let target = Target::Index(version);
+    let project = host.session.kept(&target)?;
+    let label = host.session.list_history(usize::MAX)?.versions.into_iter().find(|v| v.index == version);
+    let label = label.map_or_else(|| format!("Version {version}"), |version| version.label);
+    let run = host.session.begin_panel_run(label, None, &panel.owner(host))?.run_id;
+    let replaced = host.session.replace_in_run(&run, project);
+    host.session.end_run(&run, if replaced.is_ok() { EndAction::Keep } else { EndAction::Discard })?;
+    replaced.map(drop)
+}
+
+/// How a kept version looks: its frame at `at_us` as a JPEG data URL, about 320 pixels on the long side. Without a time
+/// it is the middle of its first motion graphic or title, which tells looks apart better than the footage does.
+pub fn look_still(host: &Host, version: u64, at_us: Option<i64>) -> anyhow::Result<String> {
+    use base64::Engine as _;
+    use nuzky_engine::model::ClipContent;
+    let project = host.session.kept(&Target::Index(version))?;
+    let clips = |wanted: fn(&ClipContent) -> bool| {
+        let clips = project.tracks.iter().filter(|t| !t.hidden && !t.is_captions()).flat_map(|t| &t.clips);
+        clips.filter(move |clip| wanted(&clip.content)).min_by_key(|clip| clip.start_us)
+    };
+    let telling = clips(|content| matches!(content, ClipContent::Graphic { .. }))
+        .or_else(|| clips(|content| matches!(content, ClipContent::Text { .. })))
+        .map_or(project.duration_us() / 3, |clip| clip.start_us + clip.duration_us / 2);
+    let at = at_us.unwrap_or(telling).clamp(0, (project.duration_us() - 1).max(0));
+    let (w, h) = (project.canvas.width.max(1) as f32, project.canvas.height.max(1) as f32);
+    let k = 320.0 / w.max(h);
+    let side = |v: f32| ((v * k).round() as u32).max(16) & !1;
+    let mut renderer = nuzky_engine::Renderer::new()?;
+    renderer.use_mattes(host.cache_dir.clone(), nuzky_engine::Pending::Original);
+    let rgba = renderer.render(&project, at, side(w), side(h), nuzky_engine::Wait::Exact, false)?;
+    let jpeg = nuzky_engine::thumbnail::jpeg(&rgba, side(w), side(h), 3)?;
+    Ok(format!("data:image/jpeg;base64,{}", base64::engine::general_purpose::STANDARD.encode(jpeg)))
+}
+
+/// What an agent on a copy starts with.
+pub struct Start {
+    /// The copy, open in the app, and its file.
+    pub host: Arc<Host>,
+    pub project: PathBuf,
+    /// Owns the jobs it starts.
+    pub owner: String,
+    /// The agent's own conversation, which goes on from the first agent's, `fork_of`, and leaves that one as it is.
+    pub session: String,
+    pub fork_of: String,
+    pub prompt: Message,
+}
+
+/// An agent at work on its copy, with what only it needs meanwhile, such as the socket its tools reach the copy by.
+pub struct Started {
+    pub turn: Turn,
+    pub with: Option<Box<dyn Send>>,
+}
+
+/// What the app does for a team. How an agent runs is its matter alone: as a program with Nuzky's bridge, or in the app
+/// with a copy of the first agent's conversation. The panel keeps a team after its message, so a shell holds the open
+/// project's `Host` only weakly: it could not be opened again otherwise.
+pub trait Shell: Send + Sync {
+    /// How many agents work at once; the others start as those end.
+    fn at_once(&self) -> usize {
+        plan::MOST_AGENTS
+    }
+    fn start(&self, start: Start, emit: Box<dyn FnMut(AgentEvent) + Send>) -> Result<Started, String>;
+    /// Has the first agent go on in its own conversation, in the open project, as part of the same message.
+    fn go_on(&self, prompt: Message) -> Result<(), String>;
+    fn emit(&self, event: TeamEvent);
+    /// Ends the message: its last event.
+    fn end(&self, event: AgentEvent);
+}
+
+struct Member {
+    share: plan::Share,
+    session: String,
+    host: Arc<Host>,
+    started: Option<Started>,
+    /// Its last words, for the first agent.
+    said: String,
+    ended: Option<State>,
+}
+
+struct Work {
+    host: Arc<Host>,
+    /// The open project's run that keeps it locked.
+    run: String,
+    base: Project,
+    members: Vec<Member>,
+    looks: Vec<Look>,
+    copies: Copies,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Phase {
+    /// The first agent works, or goes on after the others: the panel's own turn.
+    First,
+    Copies,
+    Over,
+}
+
+pub struct Team {
+    pub ask: Ask,
+    shell: Box<dyn Shell>,
+    phase: Mutex<Phase>,
+    work: Mutex<Option<Work>>,
+    stopped: AtomicBool,
+    reader: Mutex<plan::Reader>,
+    /// The first agent asked the user something, which comes before any other agent starts.
+    asked: AtomicBool,
+    together: AtomicBool,
+    /// Lets go of the copies after the agents ended.
+    leaving: Mutex<Option<std::thread::JoinHandle<()>>>,
+}
+
+fn new_id() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
+
+impl Team {
+    pub fn new(ask: Ask, shell: Box<dyn Shell>) -> Result<Arc<Self>, String> {
+        if !(2..=plan::MOST_AGENTS).contains(&ask.agents) {
+            return Err(format!("Choose 2 to {} agents.", plan::MOST_AGENTS));
+        }
+        Ok(Arc::new(Self {
+            ask,
+            shell,
+            phase: Mutex::new(Phase::First),
+            work: Mutex::default(),
+            stopped: AtomicBool::new(false),
+            reader: Mutex::default(),
+            asked: AtomicBool::new(false),
+            together: AtomicBool::new(false),
+            leaving: Mutex::default(),
+        }))
+    }
+
+    pub fn running(&self) -> bool {
+        *self.phase.lock().unwrap() != Phase::Over
+    }
+
+    /// Whether agents work on copies now, rather than the first one in the open project.
+    pub fn on_copies(&self) -> bool {
+        *self.phase.lock().unwrap() == Phase::Copies
+    }
+
+    pub fn over(&self) {
+        *self.phase.lock().unwrap() = Phase::Over;
+    }
+
+    /// The first agent's event as the panel shows it; None when it is not for the panel, or when the message goes on
+    /// with the other agents: then `copies` starts them.
+    pub fn see(self: &Arc<Self>, event: AgentEvent, copies: impl FnOnce(Option<String>)) -> Vec<AgentEvent> {
+        match event {
+            AgentEvent::Text { text } => {
+                let shown = self.reader.lock().unwrap().read(&text);
+                if shown.is_empty() { Vec::new() } else { vec![AgentEvent::Text { text: shown }] }
+            }
+            AgentEvent::Tool { ref name, .. } => {
+                if name.ends_with("suggest_options") {
+                    self.asked.store(true, Ordering::Release);
+                }
+                vec![event]
+            }
+            AgentEvent::Session { .. } => vec![event],
+            AgentEvent::Done { stopped: false } if !self.together.load(Ordering::Acquire) => {
+                let (held, plan) = self.reader.lock().unwrap().finish();
+                let mut shown: Vec<_> =
+                    (!held.is_empty()).then_some(AgentEvent::Text { text: held }).into_iter().collect();
+                if (self.asked.load(Ordering::Acquire) && plan.is_none()) || self.stopped.load(Ordering::Acquire) {
+                    self.over();
+                    shown.push(AgentEvent::Done { stopped: self.stopped.load(Ordering::Acquire) });
+                } else {
+                    copies(plan);
+                }
+                shown
+            }
+            AgentEvent::Done { .. } | AgentEvent::Error { .. } => {
+                self.over();
+                vec![event]
+            }
+        }
+    }
+
+    /// Sends the other agents off on copies of the project as the first one left it, `first` its conversation, and
+    /// waits for them. Runs on a thread of its own.
+    pub fn work(self: Arc<Self>, host: Arc<Host>, owner: String, first: String, written: Option<String>) {
+        if let Err(error) = self.clone().try_work(host, &owner, &first, written.as_deref()) {
+            log::warn!(target: "agent", "The agents' copies: {error:#}");
+            self.finish();
+            self.over();
+            self.shell.end(AgentEvent::Error { code: ErrorCode::AgentFailed, message: format!("{error:#}") });
+        }
+    }
+
+    fn try_work(
+        self: Arc<Self>,
+        host: Arc<Host>,
+        owner: &str,
+        first: &str,
+        written: Option<&str>,
+    ) -> anyhow::Result<()> {
+        *self.phase.lock().unwrap() = Phase::Copies;
+        let label = match self.ask.mode {
+            Mode::Split => format!("{} agents share the work", self.ask.agents),
+            Mode::Looks => format!("Making {} versions", self.ask.agents),
+        };
+        let run = host.session.begin_panel_run(label, None, owner)?.run_id;
+        let base = host.session.state()?.project;
+        let plan = plan::plan(written, self.ask, &base);
+        let queue = Queue::for_this_computer();
+        let work = Copies::new().and_then(|copies| {
+            let members = plan
+                .shares
+                .iter()
+                .enumerate()
+                .map(|(i, share)| self.member(i, share, &base, &copies.path, &host, &queue))
+                .collect::<anyhow::Result<Vec<_>>>()?;
+            Ok(Work { host: host.clone(), run: run.clone(), base: base.clone(), members, looks: Vec::new(), copies })
+        });
+        let work = match work {
+            Ok(work) => work,
+            Err(error) => {
+                host.session.end_run(&run, EndAction::Discard).ok();
+                return Err(error);
+            }
+        };
+        let starts: Vec<_> = work
+            .members
+            .iter()
+            .enumerate()
+            .map(|(i, member)| {
+                let owner = new_id();
+                member.host.jobs.begin_conversation(&owner);
+                Start {
+                    host: member.host.clone(),
+                    project: member.host.session.path(),
+                    owner,
+                    session: member.session.clone(),
+                    fork_of: first.to_owned(),
+                    prompt: Message::from(plan::share_prompt(self.ask, &plan, i).as_str()),
+                }
+            })
+            .collect();
+        *self.work.lock().unwrap() = Some(work);
+        self.shell.emit(TeamEvent::Team {
+            mode: self.ask.mode,
+            members: plan
+                .shares
+                .iter()
+                .map(|share| MemberInfo { name: share.name.clone(), task: share.task.clone() })
+                .collect(),
+        });
+        let (tell, ends) = mpsc::channel();
+        let mut left = starts.len();
+        let mut waiting: VecDeque<_> = starts.into_iter().enumerate().collect();
+        let mut failed = None;
+        let mut touched = Instant::now();
+        while left > 0 && !self.stopped.load(Ordering::Acquire) {
+            while left - waiting.len() < self.shell.at_once().max(1)
+                && !self.stopped.load(Ordering::Acquire)
+                && let Some((i, start)) = waiting.pop_front()
+            {
+                self.start(i, start, &tell);
+            }
+            if touched.elapsed() >= TOUCH {
+                touched = Instant::now();
+                host.session.touch_run(None, |id| id == run).ok();
+            }
+            // Stop and edit revokes the run without asking the team.
+            if host.session.check_run(&run).is_err() {
+                self.stopped.store(true, Ordering::Release);
+                break;
+            }
+            let Ok((i, event)) = ends.recv_timeout(Duration::from_millis(250)) else { continue };
+            left -= 1;
+            if let AgentEvent::Error { .. } = &event {
+                failed = Some(event.clone());
+            }
+            self.member_ended(i, &event);
+        }
+        if self.stopped.load(Ordering::Acquire) {
+            self.finish();
+            self.over();
+            self.shell.end(AgentEvent::Done { stopped: true });
+            return Ok(());
+        }
+        let Some(done) = self.finish() else { return Ok(()) };
+        if done.made == 0 {
+            self.over();
+            self.shell.end(failed.unwrap_or(AgentEvent::Done { stopped: false }));
+            return Ok(());
+        }
+        match self.ask.mode {
+            Mode::Looks => {
+                self.over();
+                self.shell.end(AgentEvent::Done { stopped: false });
+            }
+            Mode::Split => {
+                self.together.store(true, Ordering::Release);
+                *self.phase.lock().unwrap() = Phase::First;
+                let prompt = plan::last_prompt(&done.said, &done.left_out);
+                if let Err(message) = self.shell.go_on(Message::from(prompt.as_str())) {
+                    self.over();
+                    self.shell.end(AgentEvent::Error { code: ErrorCode::AgentFailed, message });
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn start(self: &Arc<Self>, i: usize, start: Start, tell: &mpsc::Sender<(usize, AgentEvent)>) {
+        // Stopped before it began.
+        if self.work.lock().unwrap().as_ref().is_none_or(|work| work.members[i].ended.is_some()) {
+            tell.send((i, AgentEvent::Done { stopped: true })).ok();
+            return;
+        }
+        self.shell.emit(TeamEvent::MemberState { member: i, state: State::Working, message: None });
+        let (team, ended) = (Arc::downgrade(self), tell.clone());
+        let emit = Box::new(move |event: AgentEvent| {
+            if let Some(team) = team.upgrade() {
+                team.member_event(i, &event);
+            }
+            if let AgentEvent::Done { .. } | AgentEvent::Error { .. } = event {
+                ended.send((i, event)).ok();
+            }
+        });
+        match self.shell.start(start, emit) {
+            Ok(started) => match self.work.lock().unwrap().as_mut() {
+                Some(work) if work.members[i].ended.is_none() => work.members[i].started = Some(started),
+                _ => started.turn.stop(),
+            },
+            Err(message) => {
+                tell.send((i, AgentEvent::Error { code: ErrorCode::AgentFailed, message })).ok();
+            }
+        }
+    }
+
+    fn member(
+        self: &Arc<Self>,
+        i: usize,
+        share: &plan::Share,
+        base: &Project,
+        folder: &Path,
+        host: &Arc<Host>,
+        queue: &Arc<Queue>,
+    ) -> anyhow::Result<Member> {
+        let path = folder.join(format!("{}.nuzky", i + 1));
+        nuzky_session::store::create(&path, base)?;
+        let session = ProjectSession::open_with_idle_timeout(&path, Open::Write, COPY_IDLE, None)?;
+        let team = Arc::downgrade(self);
+        let turns = Turns::new(queue.clone(), move |waits| {
+            if let Some(team) = team.upgrade() {
+                let state = if waits { State::Waiting } else { State::Working };
+                team.shell.emit(TeamEvent::MemberState { member: i, state, message: None });
+            }
+        });
+        let copy = Arc::new(Host::copy(session, host.cache_dir.clone(), turns)?);
+        Ok(Member {
+            share: share.clone(),
+            session: new_id(),
+            host: copy,
+            started: None,
+            said: String::new(),
+            ended: None,
+        })
+    }
+
+    fn member_event(&self, i: usize, event: &AgentEvent) {
+        match event {
+            AgentEvent::Text { text } => {
+                if let Some(work) = self.work.lock().unwrap().as_mut() {
+                    work.members[i].said.push_str(text);
+                }
+            }
+            // The words before a tool are not its last ones.
+            AgentEvent::Tool { .. } => {
+                if let Some(work) = self.work.lock().unwrap().as_mut() {
+                    work.members[i].said.clear();
+                }
+            }
+            // It ends with its state.
+            AgentEvent::Session { .. } | AgentEvent::Done { .. } | AgentEvent::Error { .. } => return,
+        }
+        self.shell.emit(TeamEvent::Member { member: i, event: event.clone() });
+    }
+
+    fn member_ended(&self, i: usize, event: &AgentEvent) {
+        let (state, message) = match event {
+            AgentEvent::Done { stopped: false } => (State::Done, None),
+            AgentEvent::Error { code: ErrorCode::UsageLimit, message } => (State::Limit, Some(message.clone())),
+            AgentEvent::Error { message, .. } => (State::Failed, Some(message.clone())),
+            _ => (State::Stopped, None),
+        };
+        if let Some(work) = self.work.lock().unwrap().as_mut() {
+            work.members[i].ended = Some(state);
+            // Kept at once, so a crash while the others work does not lose it.
+            if self.ask.mode == Mode::Looks {
+                work.keep_look(i);
+            }
+        }
+        self.shell.emit(TeamEvent::MemberState { member: i, state, message });
+    }
+
+    /// Stops one agent. What it did so far stays: a version not finished, or its part of the video.
+    pub fn stop_member(&self, i: usize) {
+        if let Some(work) = self.work.lock().unwrap().as_mut()
+            && let Some(member) = work.members.get_mut(i)
+        {
+            match &member.started {
+                Some(started) => started.turn.stop(),
+                None => member.ended = Some(State::Stopped),
+            }
+        }
+    }
+
+    /// Stops them all. What they did so far is in the project, or among its versions, when this returns, and the
+    /// project is unlocked.
+    pub fn stop(&self) {
+        self.stopped.store(true, Ordering::Release);
+        self.finish();
+    }
+
+    /// As `stop`, and waits until nothing of the team is left on this computer, for an app that quits.
+    pub fn quit(&self) {
+        self.stop();
+        let leaving = self.leaving.lock().unwrap().take();
+        if let Some(leaving) = leaving {
+            leaving.join().ok();
+        }
+    }
+
+    /// A message the user sends while the agents work goes to each of them; false when none can take it.
+    pub fn steer(&self, prompt: &Message) -> bool {
+        let work = self.work.lock().unwrap();
+        let turns = work.iter().flat_map(|work| &work.members).filter_map(|member| member.started.as_ref());
+        // Counted, so every one of them gets it, not only the first that takes it.
+        turns.filter(|started| started.turn.steer(prompt)).count() > 0
+    }
+
+    /// Ends the work on copies, once: stops who still works, puts together what there is and unlocks the project.
+    fn finish(&self) -> Option<Finished> {
+        let mut work = self.work.lock().unwrap().take()?;
+        for member in &mut work.members {
+            if let Some(started) = &member.started {
+                started.turn.stop();
+            }
+            // Its late calls are refused, so what is read below is all it did.
+            member.host.stop_run().ok();
+        }
+        let finished = work.collect(self.ask.mode);
+        if let Err(error) = work.host.session.end_run(&work.run, EndAction::Keep) {
+            log::info!(target: "agent", "The agents' run had ended: {error:#}");
+        }
+        match self.ask.mode {
+            Mode::Looks if !work.looks.is_empty() => self.shell.emit(TeamEvent::Looks { looks: work.looks.clone() }),
+            Mode::Split if finished.made > 0 => self.shell.emit(TeamEvent::Together),
+            _ => {}
+        }
+        *self.leaving.lock().unwrap() =
+            std::thread::Builder::new().name("nuzky-team-end".into()).spawn(move || work.leave()).ok();
+        Some(finished)
+    }
+}
+
+#[derive(Default)]
+struct Finished {
+    /// How many agents changed something.
+    made: usize,
+    said: Vec<(String, String)>,
+    left_out: Vec<String>,
+}
+
+impl Work {
+    fn project(&self, i: usize) -> Option<Project> {
+        self.members[i].host.session.state().ok().map(|state| state.project).filter(|project| *project != self.base)
+    }
+
+    fn keep_look(&mut self, i: usize) {
+        if self.looks.iter().any(|look| look.member == i) {
+            return;
+        }
+        let Some(project) = self.project(i) else { return };
+        let member = &self.members[i];
+        let label = format!("Version {} · {}", i + 1, member.share.name);
+        match self.host.session.keep_beside(&project, &label) {
+            Ok(version) => self.looks.push(Look {
+                member: i,
+                name: member.share.name.clone(),
+                about: member.share.about.clone(),
+                version: version.index,
+                session: member.session.clone(),
+                finished: member.ended == Some(State::Done),
+            }),
+            Err(error) => log::error!("Keeping {label}: {error:#}"),
+        }
+    }
+
+    fn collect(&mut self, mode: Mode) -> Finished {
+        if mode == Mode::Looks {
+            (0..self.members.len()).for_each(|i| self.keep_look(i));
+            self.looks.sort_by_key(|look| look.member);
+            return Finished { made: self.looks.len(), ..Finished::default() };
+        }
+        let parts: Vec<Part> = (0..self.members.len())
+            .filter_map(|i| {
+                let share = &self.members[i].share;
+                Some(Part { name: share.name.clone(), range: share.range, project: self.project(i)? })
+            })
+            .collect();
+        if parts.is_empty() {
+            return Finished::default();
+        }
+        let merged = merge(&self.base, &parts)
+            .and_then(|merged| self.host.session.replace_in_run(&self.run, merged.project).map(|_| merged.left_out));
+        match merged {
+            Ok(left_out) => Finished {
+                made: parts.len(),
+                said: self
+                    .members
+                    .iter()
+                    .filter(|member| !member.said.trim().is_empty())
+                    .map(|member| (member.share.name.clone(), member.said.clone()))
+                    .collect(),
+                left_out,
+            },
+            Err(error) => {
+                log::error!("Putting the agents' work together: {error:#}");
+                Finished::default()
+            }
+        }
+    }
+
+    /// Lets go of the copies: their agents and jobs first, then their files.
+    fn leave(self) {
+        let Work { members, copies, .. } = self;
+        let mut hosts: Vec<Weak<Host>> = Vec::new();
+        let turns: Vec<Turn> = members
+            .into_iter()
+            .filter_map(|member| {
+                member.host.jobs.begin_shutdown();
+                hosts.push(Arc::downgrade(&member.host));
+                member.started.map(|Started { turn, with }| {
+                    drop(with);
+                    turn
+                })
+            })
+            .collect();
+        std::thread::scope(|scope| {
+            for turn in &turns {
+                scope.spawn(|| turn.end());
+            }
+        });
+        // A session writes its file as it closes, which must not come after the folder is gone.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while hosts.iter().any(|host| host.strong_count() > 0) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        drop(copies);
+    }
+}

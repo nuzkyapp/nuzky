@@ -3,11 +3,12 @@
 //! what it does to the UI as `agent` events. The conversations themselves are `nuzky_core::agent_panel`'s.
 
 use crate::{AppState, CmdResult, chatgpt, connect, err, store};
-use nuzky_agent::{AgentEvent, AgentId, AgentInfo, ChatGptRequest, McpServer, Turn, TurnRequest};
+use nuzky_agent::{AgentEvent, AgentId, AgentInfo, ChatGptRequest, McpServer, Message, Turn, TurnRequest};
 use nuzky_chatgpt::Model as AgentModel;
 use nuzky_core::agent_panel::{
     self as shared, ChatSummary, OpenedChat, PromptContext, project_to_edit, validate_chat_id, validate_model_effort,
 };
+use nuzky_core::team::{self, Team, TeamEvent};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -294,8 +295,9 @@ pub async fn agent_send(
     context: PromptContext,
     model: Option<String>,
     effort: Option<String>,
+    team: Option<team::Ask>,
 ) -> CmdResult<()> {
-    tauri::async_runtime::spawn_blocking(move || send(&app, agent, chat, turn, &text, &context, model, effort))
+    tauri::async_runtime::spawn_blocking(move || send(&app, agent, chat, turn, &text, &context, model, effort, team))
         .await
         .map_err(err)?
 }
@@ -322,6 +324,7 @@ fn send(
     context: &PromptContext,
     model: Option<String>,
     effort: Option<String>,
+    team: Option<team::Ask>,
 ) -> CmdResult<()> {
     validate_model_effort(model.as_deref(), effort.as_deref())?;
     validate_chat_id(&chat)?;
@@ -334,7 +337,28 @@ fn send(
         let current = state.session.lock().unwrap();
         (project_to_edit(&current.host, " in the top bar")?, current.path.clone(), current.host.clone())
     };
+    let opened = host.clone();
     let conversation = panel.conversation(&host, &path, &chat, agent, model.as_deref(), agent == AgentId::ChatGpt);
+    let mut prompt = shared::message(&store::cache_dir(), text, context, &project)?;
+    let team = match team {
+        Some(ask) if agent == AgentId::Claude => {
+            prompt.text.push_str(&format!("\n\n{}", team::plan::first_prompt(ask)));
+            let desk = Desk {
+                app: app.clone(),
+                host: std::sync::Arc::downgrade(&host),
+                path: path.clone(),
+                chat: chat.clone(),
+                turn: turn.clone(),
+                owner: conversation.owner.clone(),
+                model: model.clone(),
+                effort: effort.clone(),
+            };
+            Some(Team::new(ask, Box::new(desk))?)
+        }
+        Some(_) => return Err(format!("Several agents work only with Claude Code, not with {}.", agent.name())),
+        None => None,
+    };
+    panel.set_team(team.clone());
     let id = chat;
     let request = if agent == AgentId::ChatGpt {
         Start::ChatGpt(ChatGptRequest {
@@ -343,43 +367,30 @@ fn send(
             effort,
             guide: nuzky_mcp::instructions(),
             tools: nuzky_mcp::tool_list().map_err(err)?,
-            prompt: shared::message(&store::cache_dir(), text, context, &project)?,
+            prompt,
             history: conversation.history,
             token: std::sync::Arc::new(|renew| chatgpt::chatgpt().access_token(renew)),
-            run: shared::in_app_tools(host, &path, conversation.owner, None).map_err(err)?,
+            run: shared::in_app_tools(host, &path, conversation.owner.clone(), None).map_err(err)?,
         })
     } else {
-        let info = nuzky_agent::find(agent);
-        let exe = info.path.ok_or_else(|| format!("NOT_INSTALLED: {} is not installed.", agent.name()))?;
-        // The bridge attaches to this window's project by its path: `--current` names whatever project
-        // the window opened last made current, which may be another Nuzky window's.
-        let bridge = connect::Command::this_app().map_err(err)?;
-        let args = vec!["mcp".into(), "--project".into(), path.to_string_lossy().into_owned(), "--allow-write".into()];
-        // The agent's own `nuzky mcp` reads the creator's style itself, so it needs the same data folder.
-        let mut env: Vec<_> = ["XDG_RUNTIME_DIR", "NUZKY_DATA_DIR"]
-            .into_iter()
-            .filter_map(|var| std::env::var(var).ok().map(|value| (var.to_owned(), value)))
-            .collect();
-        env.push((nuzky_mcp::bridge::CONVERSATION_VAR.to_owned(), conversation.owner));
-        let tools = if agent == AgentId::Antigravity { nuzky_mcp::tool_list().map_err(err)? } else { Value::Null };
-        let instructions = if agent == AgentId::Antigravity { nuzky_mcp::instructions() } else { String::new() };
-        Start::Cli(TurnRequest {
+        Start::Cli(cli_request(
             agent,
-            exe,
-            session: conversation.session,
-            resume: conversation.resumable,
-            model,
-            effort,
-            prompt: shared::message(&store::cache_dir(), text, context, &project)?,
-            cwd: work_dir(),
-            mcp: McpServer { command: bridge.program.into(), args, env, tools, instructions },
-        })
+            &path,
+            conversation.owner.clone(),
+            (conversation.session, conversation.resumable, None),
+            (model, effort),
+            prompt,
+        )?)
     };
     if panel.cancelled(&turn) {
+        if let Some(team) = &team {
+            team.over();
+        }
         app.emit("agent", PanelEvent { chat: &id, event: &AgentEvent::Done { stopped: true } }).ok();
         return Ok(());
     }
     let (handle, chat_id) = (app.clone(), id.clone());
+    let (working, owner, project) = (team.clone(), conversation.owner, std::sync::Arc::downgrade(&opened));
     let mut telemetry = crate::telemetry::AiTurn::new(agent.name(), telemetry_model.as_deref(), &id, text);
     let not_started = telemetry.clone();
     // Kept by the turn's reader, which ends with the turn.
@@ -392,8 +403,10 @@ fn send(
         if let Some(turn) = &mut telemetry {
             turn.see(&event);
         }
-        if handle.state::<AgentPanel>().on_event(&chat_id, &event) {
-            handle.emit("agent", PanelEvent { chat: &chat_id, event: &event }).ok();
+        let Some(team) = &working else { return show(&handle, &chat_id, &event) };
+        let copies = |plan| work_on_copies(&handle, team, &project, (&chat_id, &owner), plan);
+        for event in team.see(event, copies) {
+            show(&handle, &chat_id, &event);
         }
     };
     let started = match request {
@@ -401,6 +414,9 @@ fn send(
         Start::ChatGpt(request) => Turn::chatgpt(request, emit),
     }
     .map_err(|error| {
+        if let Some(team) = &team {
+            team.over();
+        }
         let reason = start_reason(&error);
         log::warn!(target: "agent", "{} could not start: {reason}", agent.name());
         if let Some(turn) = &not_started {
@@ -410,6 +426,195 @@ fn send(
     })?;
     panel.started(turn, started, stops);
     Ok(())
+}
+
+/// Shows an event of the panel's agent, once its chat has noted it.
+fn show(app: &AppHandle, chat: &str, event: &AgentEvent) {
+    if app.state::<AgentPanel>().on_event(chat, event) {
+        app.emit("agent", PanelEvent { chat, event }).ok();
+    }
+}
+
+/// How `agent` runs as a program on the project at `path`: in the conversation `(id, whether it goes on, the one it
+/// forks)`, with the model and effort the user chose.
+fn cli_request(
+    agent: AgentId,
+    path: &Path,
+    owner: String,
+    (session, resume, fork_of): (String, bool, Option<String>),
+    (model, effort): (Option<String>, Option<String>),
+    prompt: Message,
+) -> CmdResult<TurnRequest> {
+    let info = nuzky_agent::find(agent);
+    let exe = info.path.ok_or_else(|| format!("NOT_INSTALLED: {} is not installed.", agent.name()))?;
+    // The bridge attaches to this window's project by its path: `--current` names whatever project
+    // the window opened last made current, which may be another Nuzky window's.
+    let bridge = connect::Command::this_app().map_err(err)?;
+    let args = vec!["mcp".into(), "--project".into(), path.to_string_lossy().into_owned(), "--allow-write".into()];
+    // The agent's own `nuzky mcp` reads the creator's style itself, so it needs the same data folder.
+    let mut env: Vec<_> = ["XDG_RUNTIME_DIR", "NUZKY_DATA_DIR"]
+        .into_iter()
+        .filter_map(|var| std::env::var(var).ok().map(|value| (var.to_owned(), value)))
+        .collect();
+    env.push((nuzky_mcp::bridge::CONVERSATION_VAR.to_owned(), owner));
+    let tools = if agent == AgentId::Antigravity { nuzky_mcp::tool_list().map_err(err)? } else { Value::Null };
+    let instructions = if agent == AgentId::Antigravity { nuzky_mcp::instructions() } else { String::new() };
+    Ok(TurnRequest {
+        agent,
+        exe,
+        session,
+        resume,
+        fork_of,
+        model,
+        effort,
+        prompt,
+        cwd: work_dir(),
+        mcp: McpServer { command: bridge.program.into(), args, env, tools, instructions },
+    })
+}
+
+/// Sends the other agents off once the first one is done, on a thread of their own: this one is its reader, which ends.
+fn work_on_copies(
+    app: &AppHandle,
+    team: &std::sync::Arc<Team>,
+    project: &std::sync::Weak<nuzky_session::host::Host>,
+    (chat, owner): (&str, &str),
+    plan: Option<String>,
+) {
+    // Its project closed as the first agent ended, which stopped the team.
+    let Some(host) = project.upgrade() else { return team.over() };
+    let (app, team, chat, owner) = (app.clone(), team.clone(), chat.to_owned(), owner.to_owned());
+    std::thread::spawn(move || {
+        let first = app.state::<AgentPanel>().conversation_now(&chat, &owner).map(|c| c.session).unwrap_or_default();
+        let _awake = crate::awake::hold();
+        team.work(host, owner, first, plan);
+    });
+}
+
+/// The app for several agents on one message.
+struct Desk {
+    app: AppHandle,
+    host: std::sync::Weak<nuzky_session::host::Host>,
+    path: PathBuf,
+    chat: String,
+    turn: String,
+    owner: String,
+    model: Option<String>,
+    effort: Option<String>,
+}
+
+#[derive(Serialize, Clone)]
+struct DeskEvent<'a> {
+    chat: &'a str,
+    #[serde(flatten)]
+    event: &'a TeamEvent,
+}
+
+impl team::Shell for Desk {
+    fn start(&self, start: team::Start, emit: Box<dyn FnMut(AgentEvent) + Send>) -> Result<team::Started, String> {
+        let listener = nuzky_mcp::ipc::Listener::for_copy(start.host).map_err(err)?;
+        let conversation = (start.session, false, Some(start.fork_of));
+        let model = (self.model.clone(), self.effort.clone());
+        let request = cli_request(AgentId::Claude, &start.project, start.owner, conversation, model, start.prompt)?;
+        let turn = Turn::start(request, emit).map_err(|error| start_reason(&error))?;
+        Ok(team::Started { turn, with: Some(Box::new(listener)) })
+    }
+
+    fn go_on(&self, prompt: Message) -> Result<(), String> {
+        let panel = self.app.state::<AgentPanel>();
+        // Another project opening meanwhile must stop it, as it does a message that starts.
+        let stops = panel.stops();
+        let host = self.app.state::<AppState>().session.lock().unwrap().host.clone();
+        if !self.host.ptr_eq(&std::sync::Arc::downgrade(&host)) {
+            return Err("Another project is open.".into());
+        }
+        let now = panel.conversation_now(&self.chat, &self.owner).ok_or("The chat is gone.")?;
+        let model = (self.model.clone(), self.effort.clone());
+        let conversation = (now.session, now.resumable, None);
+        let request = cli_request(AgentId::Claude, &self.path, now.owner, conversation, model, prompt)?;
+        let (app, chat, awake) = (self.app.clone(), self.chat.clone(), crate::awake::hold());
+        let emit = move |event| {
+            let _ = &awake;
+            if matches!(event, AgentEvent::Done { .. } | AgentEvent::Error { .. }) {
+                app.state::<AgentPanel>().set_team(None);
+            }
+            show(&app, &chat, &event);
+        };
+        let turn = Turn::start(request, emit).map_err(|error| start_reason(&error))?;
+        panel.started(self.turn.clone(), turn, stops);
+        Ok(())
+    }
+
+    fn emit(&self, event: TeamEvent) {
+        self.app.emit("agent", DeskEvent { chat: &self.chat, event: &event }).ok();
+    }
+
+    fn end(&self, event: AgentEvent) {
+        show(&self.app, &self.chat, &event);
+    }
+}
+
+/// Stops one of the agents that work on copies; the others go on.
+#[tauri::command]
+pub fn agent_stop_member(panel: State<'_, AgentPanel>, member: usize) {
+    panel.stop_member(member);
+}
+
+/// Shows a kept version in the preview in place of the project, which stays as it is; None shows the project again.
+/// Answers how long the version is.
+#[tauri::command]
+pub fn agent_show_look(state: State<'_, AppState>, version: Option<u64>, expected_epoch: String) -> CmdResult<i64> {
+    let current = crate::lock_session(&state.session, Some(&expected_epoch))?;
+    let session = &current.host.session;
+    let project = match version {
+        Some(version) => session.kept(&nuzky_session::Target::Index(version)).map_err(err)?,
+        None => session.state().map_err(err)?.project,
+    };
+    let duration = project.duration_us();
+    // Its music and effects are not in the project, so their sound may not be prepared yet.
+    crate::jobs::prepare_media(&state, &project);
+    state.engine.send(crate::engine::Msg::Project(std::sync::Arc::new(project)));
+    Ok(duration)
+}
+
+#[tauri::command]
+pub async fn agent_look_still(app: AppHandle, version: u64, expected_epoch: String) -> CmdResult<String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let host = crate::lock_session(&state.session, Some(&expected_epoch))?.host.clone();
+        team::look_still(&host, version, None).map_err(err)
+    })
+    .await
+    .map_err(err)?
+}
+
+/// Puts a version an agent made in place of the project, as one undo step with what the first agent did for the same
+/// message when nothing came between. The chat goes on with the agent that made it.
+#[tauri::command]
+pub async fn agent_use_look(
+    app: AppHandle,
+    chat: String,
+    version: u64,
+    session: Option<String>,
+    expected_epoch: String,
+) -> CmdResult<crate::Snapshot> {
+    validate_chat_id(&chat)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let panel = app.state::<AgentPanel>();
+        if panel.working() {
+            return Err("Wait for the answer, or stop it".into());
+        }
+        let host = crate::lock_session(&state.session, Some(&expected_epoch))?.host.clone();
+        team::use_look(&host, &panel, version).map_err(err)?;
+        if let Some(session) = session {
+            validate_chat_id(&session)?;
+            panel.follow(&chat, &session);
+        }
+        crate::lock_session(&state.session, Some(&expected_epoch))?.snapshot(Vec::new())
+    })
+    .await
+    .map_err(err)?
 }
 
 /// A message the user sends while the agent works on `turn`: "taken" in this turn, or "next" when the panel

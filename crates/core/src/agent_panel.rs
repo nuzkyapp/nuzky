@@ -4,6 +4,7 @@
 //! turn itself and passes its events through `AgentPanel::on_event`.
 
 use crate::attachments::{Attachment, AttachmentKind, model_image};
+use crate::team::Team;
 use nuzky_agent::{AgentEvent, AgentId, Message, Tools, Turn, forget_thinking};
 use nuzky_mcp::{Access, Backend, Client, phone::Phone};
 use nuzky_session::host::Host;
@@ -261,13 +262,79 @@ pub struct AgentPanel {
     /// each turn, so the agent can ask the user and read them in its next turn. Weak, as the host
     /// holds its project's lock.
     jobs: Mutex<Option<(String, Weak<Host>)>>,
+    /// The several agents on the message, when the user asked for more than one.
+    team: Mutex<Option<Arc<Team>>>,
+    /// What the agents that run in Nuzky said on their copies, by their conversations' ids, until another chat opens.
+    forks: Mutex<HashMap<String, Arc<Mutex<Vec<Value>>>>>,
 }
 
 impl AgentPanel {
+    fn team(&self) -> Option<Arc<Team>> {
+        self.team.lock().unwrap().clone().filter(|team| team.running())
+    }
+
+    /// Has `team` work on the message about to start.
+    pub fn set_team(&self, team: Option<Arc<Team>>) {
+        self.forks.lock().unwrap().clear();
+        *self.team.lock().unwrap() = team;
+    }
+
+    /// Stops one of the agents that work on copies.
+    pub fn stop_member(&self, member: usize) {
+        if let Some(team) = self.team() {
+            team.stop_member(member);
+        }
+    }
+
+    /// Stops what the panel's agents do and waits until nothing of a team is left, for an app that quits.
+    pub fn quit(&self) {
+        let team = self.team.lock().unwrap().clone();
+        if let Some(team) = team {
+            team.quit();
+        }
+        self.stop();
+    }
+
+    /// The conversation of the chat as it is now: an agent on a copy goes on from it, and so does the first agent once
+    /// the others are done, as part of the same message. None when the agent kept none.
+    pub fn conversation_now(&self, chat: &str, owner: &str) -> Option<Conversation> {
+        let chats = self.chats.lock().unwrap();
+        let chat = chats.get(chat)?;
+        Some(Conversation {
+            owner: owner.to_owned(),
+            session: chat.session.clone(),
+            resumable: chat.resumable,
+            history: chat.history.clone(),
+        })
+    }
+
+    /// A conversation `session` of an agent that runs in Nuzky, which goes on from the chat's and leaves that as it is.
+    pub fn fork(&self, chat: &str, session: &str) -> Arc<Mutex<Vec<Value>>> {
+        let said = self.chats.lock().unwrap().get(chat).map(|chat| chat.history.lock().unwrap().clone());
+        let fork = Arc::new(Mutex::new(said.unwrap_or_default()));
+        self.forks.lock().unwrap().insert(session.to_owned(), fork.clone());
+        fork
+    }
+
+    /// The chat goes on with the agent whose version the user picked, which knows what it made. An agent in Nuzky that
+    /// this run of the app no longer remembers leaves the chat with the first one.
+    pub fn follow(&self, chat: &str, session: &str) {
+        let mut chats = self.chats.lock().unwrap();
+        let Some(chat) = chats.get_mut(chat) else { return };
+        if let Some(fork) = self.forks.lock().unwrap().get(session) {
+            chat.history = Arc::new(Mutex::new(fork.lock().unwrap().clone()));
+        } else if chat.resumable {
+            chat.session = session.to_owned();
+        }
+    }
+
     /// Stops the panel's agent, e.g. for Stop and edit in the top bar or when another project opens,
     /// also one whose message is still starting.
     pub fn stop(&self) {
         self.stops.fetch_add(1, Ordering::AcqRel);
+        if let Some(team) = self.team() {
+            team.stop();
+        }
         if let Some((_, turn)) = self.active.lock().unwrap().as_ref().filter(|(_, turn)| turn.running()) {
             turn.stop();
             // Between turns Stop and edit is about another agent, so what the panel's agent left running stays.
@@ -277,7 +344,7 @@ impl AgentPanel {
 
     /// Whether the agent is working on a message.
     pub fn working(&self) -> bool {
-        self.active.lock().unwrap().as_ref().is_some_and(|(_, turn)| turn.running())
+        self.active.lock().unwrap().as_ref().is_some_and(|(_, turn)| turn.running()) || self.team().is_some()
     }
 
     /// Stops the jobs the conversation started; its next turn starts them under a new owner.
@@ -316,6 +383,16 @@ impl AgentPanel {
             return Err(BUSY.into());
         }
         Ok(stops)
+    }
+
+    /// The count of stops so far, as `begin` gives it, for the first agent going on after the others.
+    pub fn stops(&self) -> u64 {
+        self.stops.load(Ordering::Acquire)
+    }
+
+    /// The owner of the conversation's jobs, whose runs for one message are one undo step.
+    pub fn owner(&self, host: &Arc<Host>) -> String {
+        self.job_owner(host)
     }
 
     /// The chat `chat` with `agent` on the project at `path` for the user's next message, new when it was with another
@@ -408,6 +485,9 @@ impl AgentPanel {
     /// this turn's it is "stopped" for it: its run ends first, as when its bridge disconnects, so the jobs it
     /// started go on.
     pub fn steer(&self, host: &Host, turn: &str, prompt: &Message) -> Result<&'static str, String> {
+        if let Some(team) = self.team().filter(|team| team.on_copies()) {
+            return Ok(if team.steer(prompt) { "taken" } else { "next" });
+        }
         let this = |(id, started): &&(String, Turn)| id == turn && started.running();
         let resumable = match self.active.lock().unwrap().as_ref().filter(this) {
             None => return Ok("next"),
@@ -437,6 +517,10 @@ impl AgentPanel {
     /// which is how a new conversation ends the old one's.
     pub fn stop_turn(&self, host: impl FnOnce() -> Arc<Host>, turn: Option<&str>) -> Result<(), String> {
         self.stop_jobs();
+        if let Some(team) = self.team().filter(|team| team.on_copies()) {
+            team.stop();
+            return Ok(());
+        }
         {
             let active = self.active.lock().unwrap();
             if !active.as_ref().is_some_and(|(id, started)| Some(id.as_str()) == turn && started.running()) {

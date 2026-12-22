@@ -5,6 +5,7 @@ pub mod jobs;
 mod snapshot;
 pub mod store;
 pub mod summary;
+pub mod turns;
 pub use snapshot::{Snapshot, snapshot_project};
 pub mod transcripts;
 
@@ -161,6 +162,13 @@ impl ProjectSession {
             // The project as it opens is a version, unless it already is the newest one.
             history.tip = Some(Tip::user("Opened"));
             writer = Some(Writer::start(path.clone(), editor.revision, events.clone(), history.broken.clone())?);
+        }
+        // A run that ended with the app before it changed anything leaves nothing to ask about.
+        if mode == Mode::Write
+            && checkpoint.exists()
+            && recovery::is_unchanged(&checkpoint, &editor.project, migrations)
+        {
+            fs::remove_file(&checkpoint).context("Removing run checkpoint")?;
         }
         let mut inner = Inner {
             writer,

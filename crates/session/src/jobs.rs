@@ -7,7 +7,7 @@ use std::sync::{
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use crate::{SessionEvent, Stamp};
+use crate::{SessionEvent, Stamp, turns::Turns};
 use anyhow::{Context, Result, ensure};
 use nuzky_engine::edit::new_id;
 use serde_json::{Value, json};
@@ -114,9 +114,21 @@ pub struct Jobs {
     workers: Mutex<Vec<JoinHandle<()>>>,
     started: AtomicU64,
     events: Option<Sender<SessionEvent>>,
+    turns: Option<Turns>,
 }
 
 impl Jobs {
+    /// The jobs of a copy one of several agents works on, which take turns with the other copies' work.
+    pub fn taking_turns(mut self, turns: Turns) -> Self {
+        self.turns = Some(turns);
+        self
+    }
+
+    /// The line this copy's heavy work waits in; none for a project that is not such a copy.
+    pub fn turns(&self) -> Option<&Turns> {
+        self.turns.as_ref()
+    }
+
     pub fn with_events(mut self, events: Option<Sender<SessionEvent>>) -> Self {
         self.events = events;
         self
@@ -179,12 +191,21 @@ impl Jobs {
             state.json()
         };
         let owned = state.clone();
+        let turns = self.turns.clone();
         let worker = std::thread::Builder::new()
             .name(format!("nuzky-{kind}"))
             .spawn(move || {
                 let cancel = owned.lock().unwrap().cancel.clone();
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    work(cancel.clone(), Progress(owned.clone()))
+                    let progress = Progress(owned.clone());
+                    let _turn = match &turns {
+                        Some(turns) => {
+                            progress.set("waiting_for_other_agents", None);
+                            Some(turns.take(|| cancel.load(Ordering::Relaxed)).context("CANCELLED: job cancelled")?)
+                        }
+                        None => None,
+                    };
+                    work(cancel.clone(), progress)
                 }));
                 let result = result.unwrap_or_else(|_| Err(anyhow::anyhow!("JOB_FAILED: worker panicked")));
                 let mut state = owned.lock().unwrap();

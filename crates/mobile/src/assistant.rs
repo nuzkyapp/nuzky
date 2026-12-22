@@ -14,9 +14,11 @@ use nuzky_engine::media;
 use nuzky_engine::model::AssetKind;
 use nuzky_mcp::phone::{Phone, Speech};
 use nuzky_mcp::transcript::{Timing, best_model};
+use nuzky_preview::Msg;
 use nuzky_session::host::Host;
 use nuzky_session::store;
 use nuzky_session::summary::RunChange;
+use nuzky_session::Target;
 use serde_json::{Value, json};
 
 use crate::ai::PANEL;
@@ -56,6 +58,13 @@ fn project(method: &str, args: &Args, open: &Open, cache: &Path) -> Option<Resul
         }
         "aiSteer" => steer(args, open, cache),
         "undoRun" => undo(args, open),
+        "aiStopMember" => args.int("member").map(|member| {
+            PANEL.stop_member(member.max(0) as usize);
+            Value::Null
+        }),
+        "aiUseLook" => use_look(args, open),
+        "aiShowLook" => show_look(args, open, cache),
+        "aiLookStill" => look_still(args, open),
         _ => return None,
     })
 }
@@ -120,6 +129,35 @@ fn undo(args: &Args, open: &Open) -> Result<Value> {
     open.check_epoch(args.epoch())?;
     open.host.session.undo_answer(&args.text("runId")?)?;
     open.snapshot()
+}
+
+fn use_look(args: &Args, open: &Open) -> Result<Value> {
+    open.check_epoch(args.epoch())?;
+    let version = u64::try_from(args.int("version")?).context("version is not a version")?;
+    crate::ai::use_look(&open.host, &args.text("chat")?, version, args.maybe_text("session"))?;
+    open.snapshot()
+}
+
+/// Shows a version an agent made in the preview in place of the project, or without one the project again; answers how
+/// long it is.
+fn show_look(args: &Args, open: &Open, cache: &Path) -> Result<Value> {
+    open.check_epoch(args.epoch())?;
+    let project = match args.0["version"].as_u64() {
+        Some(version) => open.host.session.kept(&Target::Index(version))?,
+        None => open.project()?,
+    };
+    let duration = project.duration_us();
+    // Its music and effects are not in the project, so their sound may not be prepared yet.
+    prepare::start(&open.shared.skipped, &open.engine, &project, cache);
+    open.preview(Msg::Project(Arc::new(project)))?;
+    Ok(json!(duration))
+}
+
+fn look_still(args: &Args, open: &Open) -> Result<Value> {
+    open.check_epoch(args.epoch())?;
+    let version = u64::try_from(args.int("version")?).context("version is not a version")?;
+    let host = open.host.clone();
+    jobs::spawn("lookStill", move |_, _| Ok(json!(nuzky_core::team::look_still(&host, version, None)?)))
 }
 
 /// How the settings recognise speech, as the shell last said with a message or an answer.

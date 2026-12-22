@@ -46,6 +46,34 @@ A run groups one agent turn. There is one linear history: a run is one entry in 
 - On open, a leftover checkpoint means a run did not finish: the app asks to keep the AI changes or restore the version before, as an undoable edit. Headless mode refuses writes until that is resolved.
 - Agents never set the user's selection.
 
+## Several agents on one message
+
+`nuzky_core::team` runs them; how an agent runs is the shell's (`team::Shell`): Claude Code as a program with Nuzky's bridge on the desktop (`Desk` in `src-tauri/src/agent_panel.rs`), Claude in the app on the phone (`Pocket` in `crates/mobile/src/ai.rs`).
+
+- **The first agent** answers in the open project as the panel's agent always does, with lines added to the message (`plan::first_prompt`): make only what all share, and end the reply with a plan in a ` ```nuzky-plan ` block, which `plan::Reader` takes out of the stream. A message for one agent carries nothing of this, no tool describes it and no request grows by it. A missing or broken plan is made up (`plan::plan`): looks far apart, or parts of equal length that meet at cuts.
+- **The others go on from its conversation**, each in one of its own: Claude Code with `--resume <first> --fork-session --session-id <new>`, in the app with a copy of the history. They know the transcript, the guide's topics and the plan without reading them again, and the provider's cache serves what they share.
+- **Each works on a copy** of the project in `<data>/agent-copies/<id>/`, a session and Host of its own in the app, reached over a socket that `--current` never names (`Listener::for_copy`). A copy refuses what would leave it or the user's settings (`rules::NOT_ON_A_COPY`), exports among them. The folder holds a lock and goes when the agents end; `copies::sweep` removes at the next start what a crash left.
+- **The project stays locked** by a run of the app's own, in the same conversation as the first agent's, so all of it is one undo step (Runs and undo). It changes nothing until the end; a crash meanwhile leaves the project as the first agent left it, and a checkpoint equal to the project asks nothing.
+- **Nothing outlives the app.** Stop, another project and quitting end the agents, and quitting waits for them. After a crash each agent's bridge finds the connection gone and ends its agent's process group (`end_with_app`; this holds for one agent too). Windows has no such group, so there an agent ends once its tools answer `APP_CLOSED`.
+- **Heavy work takes turns** (`nuzky_session::turns`): rendering frames, listening and every job of the copies wait in one line, two at a time from 16 threads on and one below. The open project's own work does not wait. On a phone at most two agents work at once (`AT_ONCE`).
+- **Split the work** comes together in `merge`: each copy is compared with the shared base. Changed, split and added clips come over inside the agent's part, and of a clip two agents changed in place both changes, such as its look and its position; the cut, what another agent changed too and anything outside the part stay out and are listed for the first agent, which goes on in its own conversation to look over the whole. New tracks of a kind join, a file added twice is one asset, and a part that would make the project invalid is left out whole.
+- **Different looks** are kept as versions of the project that it never was (`keep_beside`, `beside` in the history file), each as soon as its agent ends. Using one puts it in the project in a run of the same message, and the panel's chat goes on in that agent's conversation.
+
+What it costs, measured on 22 Dec 2026 in the app with Claude Code 2.1.355 and Claude Opus 5.6 at medium effort, one run each: a wide talking head and "Turn this into an engaging Instagram reel. Add captions, graphics that show what I am talking about, music and some effects." Claude Code reports a forked conversation's cost with what it goes on from, so the first agent's is taken off every other one's.
+
+| | API price | against one agent | time |
+|---|---|---|---|
+| 27 s, one agent | $1.68 | 1× | 3:20 |
+| 27 s, split the work, 3 agents | $3.08 | 1.8× | 2:45 |
+| 27 s, split the work, 5 agents | $3.59 | 2.1× | 2:55 |
+| 27 s, different looks, 3 agents, two runs | $4.37, $5.45 | 2.6×, 3.2× | 4:41, not timed |
+| 61 s, one agent | $2.48 | 1× | 6:33 |
+| 61 s, split the work, 3 agents | $3.48 | 1.4× | 4:56 |
+
+Splitting the work saves time only where there is enough to split: half a minute on 27 s of video, a quarter of the time on 61 s, where the agents also exported the video and the one agent did not. The first agent's part and its last look over the whole take the same time however many work between them. Longer videos were not measured.
+
+Five agents and their bridges took 1.3 GB of memory together, and the app about one core of 16.
+
 ## Transcripts
 
 - A transcript belongs to a media file, not to a timeline: words with times in the file's own (source) time, stored once in `<data dir>/nuzky/transcripts/<fingerprint>.json`. The same file in several projects is recognised once and a moved file keeps its transcript.

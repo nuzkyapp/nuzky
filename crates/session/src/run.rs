@@ -172,6 +172,35 @@ impl ProjectSession {
         Ok(result)
     }
 
+    /// Puts `project` in place of the open project as part of the run, such as what agents made on copies of it.
+    pub fn replace_in_run(&self, run_id: &str, project: Project) -> Result<Stamp> {
+        let mut inner = self.inner.lock().unwrap();
+        inner.writable()?;
+        inner.not_stopped(run_id)?;
+        inner.expire()?;
+        inner.owns_run(run_id)?;
+        inner.touch()?;
+        let origin = inner.run_origin()?;
+        let Origin::Run { label, .. } = &origin else { unreachable!("a run has a run's origin") };
+        let label = label.clone();
+        let (key, revision) = (run_key(run_id), inner.editor.revision);
+        if inner.editor.coalescing() != Some(key.as_str()) {
+            inner.record();
+        }
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            inner.editor.replace_project_checked(project, Some(key), validate)
+        }))
+        .map_err(|_| anyhow::anyhow!("EDIT_REJECTED: engine failed while replacing the project; project unchanged"))?
+        .map_err(|error| anyhow::anyhow!("EDIT_REJECTED: {error:#}"))?;
+        if inner.editor.revision != revision {
+            inner.editor.name_step(&label);
+            inner.history.tip = Some(Tip::new(label, Some(run_id.to_owned())));
+            inner.changed(origin);
+        }
+        inner.flush()?;
+        Ok(inner.stamp())
+    }
+
     pub fn end_run(&self, run_id: &str, action: EndAction) -> Result<RunResult> {
         let mut inner = self.inner.lock().unwrap();
         inner.writable()?;
