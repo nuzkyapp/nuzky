@@ -631,12 +631,11 @@ pub fn summarize(before: &Project, after: &Project) -> Vec<RunChange> {
             ThumbnailFormat::Cover9x16 => "the 9:16 cover",
             ThumbnailFormat::Youtube16x9 => "the YouTube thumbnail",
         };
-        // Cuts before its frame move the frame's time with the picture; showing the same moment, it is the same cover.
+        // Cuts before its frame move the frame's time with the picture; showing the same moment, or none as before once
+        // the frame was cut out of the video, it is the same cover.
         let moved_with_cut = |old: &Thumbnail, new: &Thumbnail| {
             Thumbnail { time_us: new.time_us, ..old.clone() } == *new
-                && (new.image.is_some()
-                    || shown_source(before, old.time_us)
-                        .is_some_and(|shown| Some(shown) == shown_source(after, new.time_us)))
+                && (new.image.is_some() || shown_source(before, old.time_us) == shown_source(after, new.time_us))
         };
         let verb = match (before.thumbnail(format), after.thumbnail(format)) {
             (None, Some(_)) => "Made",
@@ -829,6 +828,13 @@ mod tests {
             texts(&summarize(&before, &e.project)),
             ["Shortened the video from 20.0 s to 19.0 s", "Cut out 1 passage, 1.0 s in total"]
         );
+        // Nor when the frame was cut out of the video before.
+        let mut gone = Editor::new(before.clone());
+        apply(&mut gone, cover(20_000_000, 0.0));
+        let broken = gone.project.clone();
+        apply(&mut gone, cut.clone());
+        assert_ne!(gone.project.thumbnails[0].time_us, 20_000_000);
+        assert_eq!(texts(&summarize(&broken, &gone.project)).len(), 2);
         // A cut together with a frame chosen elsewhere is a change.
         let mut other = Editor::new(before.clone());
         apply(&mut other, cut);
