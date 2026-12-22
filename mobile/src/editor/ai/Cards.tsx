@@ -17,7 +17,7 @@ import {
   type LucideIcon,
 } from 'lucide-react-native';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { Animated, Easing, Linking, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Animated, Easing, Image, Linking, Pressable, StyleSheet, Text, View } from 'react-native';
 import Svg, { Circle } from 'react-native-svg';
 
 import { grouped, rowDetail, type RunChange, type Step } from '../../../../src/lib/agentSteps';
@@ -356,7 +356,11 @@ export function FileCard({ file }: { file: AiFile }) {
         onPress={() => openMade(file)}
         style={styles.file}>
         <View style={styles.fileIcon}>
-          <Icon size={18} color={color.fg} />
+          {here && file.what === 'cover' ? (
+            <Image source={{ uri: encodeURI(`file://${path}`) }} style={StyleSheet.absoluteFill} resizeMode="cover" />
+          ) : (
+            <Icon size={18} color={color.fg} />
+          )}
         </View>
         <View style={styles.flex}>
           <Text numberOfLines={1} style={styles.cardTitle}>
@@ -565,5 +569,13 @@ const styles = StyleSheet.create({
   changeText: { flex: 1, color: color.fg, fontFamily: font.regular, fontSize: 13, lineHeight: 18 },
   at: { color: color.muted, fontFamily: font.mono, fontSize: 12 },
   file: { flexDirection: 'row', alignItems: 'center', gap: 12 },
-  fileIcon: { width: 36, height: 36, borderRadius: 10, backgroundColor: color.raised, alignItems: 'center', justifyContent: 'center' },
+  fileIcon: {
+    width: 36,
+    height: 36,
+    borderRadius: 10,
+    overflow: 'hidden',
+    backgroundColor: color.raised,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
 });
