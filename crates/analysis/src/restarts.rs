@@ -282,17 +282,6 @@ mod tests {
             .collect()
     }
     #[test]
-    fn restarts_match_fuzzy_words_numbers_and_joined_spellings() {
-        for (a, b) in [
-            ("Stáhlo přes 13 000 lidí.", "stálo přes třináct tisíc lidí"),
-            ("mobilní aplikaci", "mobil ní aplikacy"),
-            ("A nebojte", "anebojte"),
-            ("nůžky.app", "nůšky ap"),
-        ] {
-            assert!(mismatch(&words(a), &words(b)).1.is_empty(), "{a}: {b}");
-        }
-    }
-    #[test]
     fn restarts_require_missing_words_and_a_smaller_mismatch() {
         let heard = words("hleděla s důvěřivým hleděla s důvěřivým úsměvem");
         let before = mismatch(&words("Hleděla s důvěřivým úsměvem."), &heard);

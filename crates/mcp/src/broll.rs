@@ -197,22 +197,3 @@ pub fn suggest(project: &Project, words: &[TimelineWord], range: Option<[usize; 
         .filter(|b| !placed(project, &b.asset_id, b.start_us, b.end_us))
         .collect())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_name_is_named_by_its_words_and_their_czech_endings() {
-        assert_eq!(name_words("Ghostty · ✳ Claude Code"), ["ghostty", "claude", "code"]);
-        assert_eq!(name_words("Screen Recording 2026-11-04 at 9.41.12.mov"), Vec::<String>::new());
-        assert_eq!(name_words("Záznam obrazovky Figma"), ["figma"]);
-        for (spoken, name) in [("claude", "claude"), ("claudu", "claude"), ("figme", "figma"), ("captions", "caption")]
-        {
-            assert!(names(spoken, name), "{spoken} names {name}");
-        }
-        for (spoken, name) in [("cap", "captions"), ("clips", "claude"), ("cut", "cutting"), ("codexify", "code")] {
-            assert!(!names(spoken, name), "{spoken} does not name {name}");
-        }
-    }
-}

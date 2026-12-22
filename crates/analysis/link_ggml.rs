@@ -2,7 +2,6 @@
 /// loads ggml's backends from the same directory. `dir` is where the build put them and `installed` where an install
 /// keeps them, relative to the binary. The build scripts of every crate with such binaries include this file.
 fn link_ggml(dir: Option<String>, installed: Option<&str>) {
-    println!("cargo::rerun-if-changed={}", concat!(env!("CARGO_MANIFEST_DIR"), "/../analysis/link_ggml.rs"));
     let Some(dir) = dir else { return };
     let debug = std::env::var("PROFILE").is_ok_and(|profile| profile == "debug");
     if std::env::var("CARGO_CFG_TARGET_ENV").is_ok_and(|env| env == "msvc") {

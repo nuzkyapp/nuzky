@@ -185,9 +185,9 @@ def transcript_range(r):
     r.shot('sentence')
     press('Delete')
     cut = wait(lambda: r.s.run(LENGTH) < length - 500_000, 5)
-    after = ' '.join(w['text'] for w in words())
-    r.check('Delete cuts the whole sentence from the timeline and the transcript', cut and text not in after,
-            {'before': length, 'after': r.s.run(LENGTH), 'transcript': after})
+    left = lambda: ' '.join(w['text'] for w in words())
+    r.check('Delete cuts the whole sentence from the timeline and the transcript', cut and wait(lambda: text not in left(), 5),
+            {'before': length, 'after': r.s.run(LENGTH), 'transcript': left()})
     r.shot('sentence-cut')
     r.s.run("window.__nuzky.store.getState().undo()")
     r.check('one undo brings the whole sentence back', wait(lambda: r.s.run(LENGTH) == length and text in ' '.join(w['text'] for w in words()), 5),

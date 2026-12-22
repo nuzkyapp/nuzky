@@ -4,7 +4,12 @@ import json, re, time
 
 from e2e.graphics import SAMPLE, STAGE, without_models
 from e2e.harness import Bridge, flow, wait
-from e2e.vision_models import dialog, DIALOG
+
+DIALOG = 'dialog[aria-labelledby="vision-model-title"]'
+
+
+def dialog(r):
+    return r.s.run("const d = document.querySelector(arguments[0]); return {open: !!d?.open, text: d?.innerText ?? ''};", DIALOG)
 
 
 def ask(bridge, tool, arguments, within=70):

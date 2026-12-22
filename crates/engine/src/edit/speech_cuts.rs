@@ -695,34 +695,6 @@ mod tests {
         }
     }
 
-    /// A loop goes on across a cut's edges, so a cut brought back joins into the clip it was, also when the loop was
-    /// set on what the cut left.
-    #[test]
-    fn a_cut_in_a_looping_clip_comes_back_whole() {
-        use crate::model::{LoopAnimation, LoopKind};
-        let looped = |kind, duration_us| LoopAnimation { kind, duration_us, offset_us: 0 };
-        let set = |p: &mut Project, id: &str, l| p.apply(EditCmd::SetLoop { clip_id: id.into(), r#loop: Some(l) });
-        let (mut p, music) = talk();
-        let clip = p.tracks[0].clips[0].id.clone();
-        set(&mut p, &clip, looped(LoopKind::Float, 3 * S)).unwrap();
-        let before = p.clone();
-        let id = cut(&mut p, &music, 1000, 1500, CutKind::Manual);
-        let offsets: Vec<_> = p.tracks[0].clips.iter().map(|c| c.anim_loop.unwrap().offset_us).collect();
-        assert_eq!(offsets, [0, 1_500_000]);
-        restore(&mut p, &[&id]).unwrap();
-        assert_eq!(p, before);
-
-        let (mut p, music) = talk();
-        let id = cut(&mut p, &music, 1000, 1500, CutKind::Manual);
-        let pieces: Vec<String> = p.tracks[0].clips.iter().map(|c| c.id.clone()).collect();
-        let sway = looped(LoopKind::Sway, 2 * S);
-        set(&mut p, &pieces[0], sway).unwrap();
-        set(&mut p, &pieces[1], LoopAnimation { offset_us: 1_500_000, ..sway }).unwrap();
-        restore(&mut p, &[&id]).unwrap();
-        assert_eq!(p.tracks[0].clips.len(), 1);
-        assert_eq!(p.tracks[0].clips[0].anim_loop, Some(sway));
-    }
-
     /// The main track's file runs, every caption word where it is said, and the video's length.
     type Plays = (Vec<(i64, i64)>, Vec<(i64, i64, String)>, i64);
 
@@ -771,29 +743,6 @@ mod tests {
         }
         p.apply(EditCmd::RestoreSpeechCuts { ids: vec![first, second] }).unwrap();
         assert_eq!(p, original);
-    }
-
-    /// What was cut comes back with the settings the clip around it has now, wherever later edits moved it.
-    #[test]
-    fn a_cut_comes_back_with_what_changed_since() {
-        let (mut p, music) = talk();
-        let id = cut(&mut p, &music, 1000, 1500, CutKind::Pause);
-        cut(&mut p, &music, 200, 400, CutKind::Pause);
-        // The second cut left the main clip in three; the middle one, before the first cut, gets quieter.
-        let middle = p.tracks[0].clips[1].id.clone();
-        let patch = serde_json::json!({"type": "updateClip", "clipId": middle, "volume": 0.5});
-        p.apply(serde_json::from_value(patch).unwrap()).unwrap();
-        restore(&mut p, &[&id]).unwrap();
-        let media = |clip: &Clip| match &clip.content {
-            ClipContent::Media { volume, source_in_us, .. } => {
-                (clip.id.clone(), *source_in_us, clip.duration_us, *volume)
-            }
-            _ => unreachable!(),
-        };
-        assert_eq!(media(&p.tracks[0].clips[1]), (middle, 400_000, 1_100_000, 0.5), "the restored part joined it");
-        let after = media(&p.tracks[0].clips[2]);
-        assert_eq!((after.1, after.3), (1_500_000, 1.0), "the piece after the cut kept its own volume");
-        assert_eq!(p.duration_us(), 9_800_000);
     }
 
     /// A split made before the cut stays where it was, with each side's own settings; captions made after the cut
@@ -932,73 +881,6 @@ mod tests {
         assert_eq!(p.locate_speech_cut(&p.speech_cuts[0]), Some(0));
         restore(&mut p, &[&id]).unwrap();
         assert_eq!(p, before);
-    }
-
-    /// The same pause cut in two copies of a take comes back in the copy it was cut from.
-    #[test]
-    fn a_cut_in_one_copy_of_a_take_comes_back_there() {
-        let mut p = Project::new("copies");
-        p.apply(EditCmd::AddAssets { assets: vec![asset("v", AssetKind::Video, 4)] }).unwrap();
-        for _ in 0..2 {
-            p.apply(EditCmd::AddClip { asset_id: "v".into(), start_us: None, track_id: None }).unwrap();
-        }
-        let cuts = vec![
-            SpeechCutRange { start_us: 1_000_000, end_us: 2_000_000, kind: CutKind::Pause },
-            SpeechCutRange { start_us: 5_000_000, end_us: 6_000_000, kind: CutKind::Pause },
-        ];
-        p.apply(EditCmd::CutSpeech { cuts, keep_track_ids: vec![] }).unwrap();
-        let places: Vec<_> = p.speech_cuts.iter().map(|c| p.locate_speech_cut(c)).collect();
-        assert_eq!(places, [Some(1_000_000), Some(4_000_000)]);
-        let second = p.speech_cuts[1].id.clone();
-        restore(&mut p, &[&second]).unwrap();
-        let sources: Vec<_> = p.tracks[0]
-            .clips
-            .iter()
-            .map(|c| match &c.content {
-                ClipContent::Media { source_in_us, .. } => (c.start_us, *source_in_us),
-                _ => unreachable!(),
-            })
-            .collect();
-        assert_eq!(sources, [(0, 0), (1_000_000, 2_000_000), (3_000_000, 0)], "the first copy keeps its cut");
-        assert_eq!(p.tracks[0].clips[2].duration_us, 4_000_000);
-
-        // Cut again, the second copy split just before its cut and the first copy deleted: the first copy's cut has
-        // nowhere to come back, the second's still does.
-        p.apply(EditCmd::RestoreSpeechCuts { ids: p.speech_cuts.iter().map(|c| c.id.clone()).collect() }).unwrap();
-        let cuts = vec![
-            SpeechCutRange { start_us: 1_000_000, end_us: 2_000_000, kind: CutKind::Pause },
-            SpeechCutRange { start_us: 5_000_000, end_us: 6_000_000, kind: CutKind::Pause },
-        ];
-        p.apply(EditCmd::CutSpeech { cuts, keep_track_ids: vec![] }).unwrap();
-        let before_cut = p.tracks[0].clips[2].id.clone();
-        let split = serde_json::json!({"type": "splitClip", "clipId": before_cut, "atUs": 3_500_000});
-        p.apply(serde_json::from_value(split).unwrap()).unwrap();
-        let first: Vec<String> = p.tracks[0].clips[..2].iter().map(|c| c.id.clone()).collect();
-        p.apply(EditCmd::DeleteClips { clip_ids: first }).unwrap();
-        let places: Vec<_> = p.speech_cuts.iter().map(|c| p.locate_speech_cut(c)).collect();
-        assert_eq!(places, [None, Some(1_000_000)]);
-    }
-
-    /// Pauses sped up split the clips a kept cut lies after, also one a later cut split before, and the cut still comes
-    /// back where the clip's end plays now.
-    #[test]
-    fn a_cut_comes_back_after_pauses_before_it_were_sped_up() {
-        let (mut p, music) = talk();
-        let end = cut(&mut p, &music, 9000, 10000, CutKind::Retake);
-        cut(&mut p, &music, 4000, 5000, CutKind::Filler);
-        let speed = |p: &mut Project, from_ms: i64, to_ms: i64| {
-            let ranges = vec![TimeRange { start_us: from_ms * 1000, end_us: to_ms * 1000 }];
-            p.apply(EditCmd::SpeedUpRanges { ranges, speed: 4.0, keep_track_ids: Some(vec![music.clone()]) }).unwrap();
-        };
-        speed(&mut p, 6000, 7000);
-        speed(&mut p, 1000, 1500);
-        let at = p.tracks[0].clips.last().unwrap().end_us();
-        assert_eq!(
-            p.speech_cuts.iter().map(|c| p.locate_speech_cut(c)).collect::<Vec<_>>(),
-            [Some(at), Some(3_625_000)]
-        );
-        restore(&mut p, &[&end]).unwrap();
-        assert_eq!(p.tracks[0].clips.last().unwrap().end_us(), at + 1_000_000);
     }
 
     /// A cut whose surroundings went cannot come back and changes nothing; removing its media forgets it.

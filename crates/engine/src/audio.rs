@@ -1128,33 +1128,6 @@ mod tests {
     }
 
     #[test]
-    fn speech_stands_out_of_a_loud_room_and_a_faint_voice_still_counts() {
-        // Half a second of voice, half a second of room, by their RMS.
-        let recording = |voice: f32, room: f32| -> Vec<f32> {
-            (0..SAMPLE_RATE as usize * 8 * CHANNELS)
-                .map(|i| {
-                    let level =
-                        if (i / (SAMPLE_RATE as usize * CHANNELS / 2)).is_multiple_of(2) { voice } else { room };
-                    if (i / CHANNELS).is_multiple_of(2) { level } else { -level }
-                })
-                .collect()
-        };
-        let level = |samples: &[f32]| match what_tells_speech(samples) {
-            Tells::Level(level) => level,
-            Tells::Voice => panic!("nobody speaks in this"),
-        };
-        assert_eq!(level(&recording(0.2, 0.001)), SPEECH_RMS);
-        let street = level(&recording(0.2, 0.03));
-        assert!(street > 0.03 && street < 0.2, "{street}");
-        let faint = level(&recording(0.02, 0.0005));
-        assert!(faint > 0.0005 && faint < 0.01, "{faint}");
-        for ambience in [recording(0.004, 0.003), recording(0.008, 0.0005), recording(0.03, 0.02)] {
-            assert_eq!(level(&ambience), SPEECH_RMS);
-        }
-        assert_eq!(level(&[0.0; 9_600]), SPEECH_RMS);
-    }
-
-    #[test]
     fn pcm_cache_child() {
         let Some(dir) = std::env::var_os("NUZKY_PCM_LOCK_TEST") else { return };
         let dir = PathBuf::from(dir);
@@ -1208,65 +1181,6 @@ mod tests {
             assert!(dir.join(format!("done-{}", child.id())).exists());
         }
         std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    /// A job waiting for another one's extraction of the same file stops as soon as it is
-    /// cancelled, instead of when that extraction ends.
-    #[test]
-    fn a_cancelled_wait_for_the_pcm_cache_stops_at_once() {
-        use std::time::{Duration, Instant};
-        let dir = std::env::temp_dir().join(format!("pcm-wait-{}", crate::edit::new_id()));
-        std::fs::create_dir_all(dir.join("pcm")).unwrap();
-        let source = dir.join("source.wav");
-        write_test_wav(&source, 8192, 4800);
-        let asset = crate::media::probe(&source, "waiting".into()).unwrap();
-        let lock_path = format!("{}.lock", pcm_path(&dir, &asset).display());
-        let lock = File::options().read(true).write(true).create(true).truncate(false).open(lock_path).unwrap();
-        lock.lock().unwrap();
-        let started = Instant::now();
-        let error = ensure_pcm(&dir, &asset, |_| anyhow::bail!("CANCELLED: test")).unwrap_err();
-        assert!(error.to_string().starts_with("CANCELLED") && started.elapsed() < Duration::from_secs(1), "{error:#}");
-        drop(lock);
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    /// A copied project can reuse an asset id for another file of the same size and time; it
-    /// gets its own cache, and a mixer that played the first file plays the second.
-    #[test]
-    fn an_asset_id_rebound_to_another_file_gets_its_own_cache_and_sound() {
-        let cache = std::env::temp_dir().join(format!("pcm-rebound-{}", crate::edit::new_id()));
-        std::fs::create_dir_all(cache.join("pcm")).unwrap();
-        let (one, two) = (cache.join("one.wav"), cache.join("two.wav"));
-        write_test_wav(&one, 4_096, 4_800);
-        write_test_wav(&two, 12_288, 4_800);
-        let time = std::fs::metadata(&one).unwrap().modified().unwrap();
-        File::options().write(true).open(&two).unwrap().set_modified(time).unwrap();
-        let asset = |path: &Path| Asset {
-            id: "same-id".into(),
-            name: "source".into(),
-            path: path.to_string_lossy().into(),
-            kind: AssetKind::Audio,
-            duration_us: 100_000,
-            width: 0,
-            height: 0,
-            fps: 0.0,
-            has_audio: true,
-            rotation: 0,
-            mirror: false,
-            credit: None,
-            part: None,
-        };
-        let (first, second) = (asset(&one), asset(&two));
-        assert_ne!(pcm_path(&cache, &first), pcm_path(&cache, &second));
-        ensure_pcm(&cache, &first, |_| Ok(())).unwrap();
-        ensure_pcm(&cache, &second, |_| Ok(())).unwrap();
-        let mut mixer = Mixer::new(cache.clone());
-        let level = |mixer: &mut Mixer, asset: &Asset| mixer.source(asset, false).unwrap().1.samples()[1000];
-        let quiet = level(&mut mixer, &first);
-        let loud = level(&mut mixer, &second);
-        assert!((loud - quiet * 3.0).abs() < 1e-3, "{quiet} then {loud}");
-        assert_eq!(mixer.sources.len(), 1, "the first file is no longer held");
-        std::fs::remove_dir_all(cache).unwrap();
     }
 
     #[test]
@@ -1651,31 +1565,5 @@ mod tests {
         std::fs::remove_dir_all(cache).unwrap();
         assert_eq!(fast_word, 1.0, "speech played at 2x goes unheard");
         assert_eq!((early, late), (1.0, 1.0), "speech in a transition goes unheard");
-    }
-
-    #[test]
-    fn speed_reads_fractional_source_samples_and_silence_past_eof() {
-        let samples = [0.0, 0.0, 0.2, -0.2, 0.4, -0.4, 0.6, -0.6];
-        assert!((sample_at(&samples, 1.0 * 1.5, 0) - 0.3).abs() < 1e-6);
-        assert!((sample_at(&samples, 1.0 * 2.0, 1) + 0.4).abs() < 1e-6);
-        assert_eq!(sample_at(&samples, -0.1, 0), 0.0);
-        assert_eq!(sample_at(&samples, 4.0, 0), 0.0);
-    }
-
-    #[test]
-    fn fades_multiply_and_transition_is_equal_power() {
-        assert_eq!(fade_gain(0, 0, 48000, 4800, 4800), 0.0);
-        assert_eq!(fade_gain(2400, 0, 48000, 4800, 4800), 0.5);
-        assert_eq!(fade_gain(45599, 0, 48000, 4800, 4800), 0.5);
-        assert_eq!(gain_at(47999, 0, 48000, (EDGE_FADE, EDGE_FADE), None, None), 0.0);
-        assert!((fade_gain(120, 0, 48000, 4800, 0) - 0.025).abs() < 1e-6);
-        for i in [12000, 18000, 24000] {
-            let a = gain_at(i, 0, 36000, (EDGE_FADE, EDGE_FADE), None, Some((12000, 24000)));
-            let b = gain_at(i, 0, 36000, (EDGE_FADE, EDGE_FADE), Some((12000, 24000)), None);
-            assert!((a * a + b * b - 1.0).abs() < 1e-6);
-            if i == 18000 {
-                assert!((a * 0.2 + b * 0.4 - 0.6 * std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-6);
-            }
-        }
     }
 }

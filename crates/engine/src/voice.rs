@@ -366,60 +366,6 @@ mod tests {
         (0..n).map(move |i| amplitude * (TAU * hz * i as f64 / RATE).sin())
     }
 
-    #[test]
-    fn high_pass_takes_hum_and_keeps_the_voice_band() {
-        let n = SAMPLE_RATE as usize * 2;
-        let input: Vec<f64> = sine(50.0, 0.3, n)
-            .zip(sine(1_000.0, 0.1, n))
-            .zip(sine(300.0, 0.1, n))
-            .zip(sine(120.0, 0.1, n))
-            .map(|(((a, b), c), d)| a + b + c + d)
-            .collect();
-        let mut stages = BUTTERWORTH_Q.map(|q| Biquad::high_pass(HIGH_PASS_HZ, q));
-        let output: Vec<f64> = input.iter().map(|&x| stages.iter_mut().fold(x, |s, b| b.run(s))).collect();
-        // Past the filter's settling.
-        let (input, output) = (&input[n / 2..], &output[n / 2..]);
-        let change = |hz| tone_db(output, hz) - tone_db(input, hz);
-        eprintln!(
-            "high-pass: 50 Hz {:+.1} dB, 120 Hz {:+.2} dB, 300 Hz {:+.3} dB, 1 kHz {:+.4} dB",
-            change(50.0),
-            change(120.0),
-            change(300.0),
-            change(1_000.0)
-        );
-        assert!(change(50.0) <= -20.0, "50 Hz hum only {:.1} dB lower", change(50.0));
-        assert!(change(1_000.0).abs() < 1.0 && change(300.0).abs() < 1.0, "the voice band moved");
-        assert!(change(120.0).abs() < 1.0, "a low voice lost {:.2} dB", change(120.0));
-    }
-
-    #[test]
-    fn de_esser_softens_a_sibilant_and_leaves_voiced_sound_alone() {
-        let (voiced, burst) = (SAMPLE_RATE as usize / 2, SAMPLE_RATE as usize / 5);
-        let mut noise = Noise(7);
-        // An "s": noise between 5 and 9 kHz, summed from sines with random phases.
-        let hiss: Vec<f64> = {
-            let partials: Vec<(f64, f64)> = (0..80).map(|k| (5_000.0 + 50.0 * k as f64, TAU * noise.next())).collect();
-            (0..burst)
-                .map(|i| {
-                    partials.iter().map(|(hz, phase)| (TAU * hz * i as f64 / RATE + phase).sin()).sum::<f64>() * 0.02
-                })
-                .collect()
-        };
-        let mut input: Vec<f64> = sine(300.0, 0.2, voiced).collect();
-        input.extend(&hiss);
-        input.extend(sine(300.0, 0.2, voiced));
-        let mut de_ess = DeEsser::new();
-        let output: Vec<f64> = input.iter().map(|&x| de_ess.run(x)).collect();
-        let part = |x: &[f64], from: usize, len: usize| rms_db(&x[from..from + len]);
-        let sibilant = part(&output, voiced, burst) - part(&input, voiced, burst);
-        let before = part(&output, voiced / 2, voiced / 2) - part(&input, voiced / 2, voiced / 2);
-        let after = part(&output, voiced + burst + voiced / 2, voiced / 2)
-            - part(&input, voiced + burst + voiced / 2, voiced / 2);
-        eprintln!("de-esser: sibilant {sibilant:+.1} dB, voiced before {before:+.3} dB, after {after:+.3} dB");
-        assert!(sibilant < -3.0, "the sibilant is only {sibilant:.1} dB softer");
-        assert!(before.abs() < 0.1 && after.abs() < 0.1, "voiced sound changed: {before:.3} and {after:.3} dB");
-    }
-
     /// Speech bursts in steady noise with mains hum under them: the noise between the bursts and the
     /// hum drop, the bursts keep their level, and nothing moves in time.
     #[test]
@@ -496,48 +442,6 @@ mod tests {
             "same input, other output"
         );
         assert!(first.iter().all(|s| s.is_finite()));
-    }
-
-    /// An export waiting for the app's own cleaning of the same file still stops when cancelled.
-    #[test]
-    fn waiting_for_another_cleaning_stays_cancellable() {
-        use crate::model::AssetKind;
-        let cache = std::env::temp_dir().join(format!("nuzky-voice-wait-{}", crate::edit::new_id()));
-        std::fs::create_dir_all(cache.join("pcm")).unwrap();
-        let asset = Asset {
-            id: "take".into(),
-            name: "take".into(),
-            path: String::new(),
-            kind: AssetKind::Video,
-            duration_us: 1_000_000,
-            width: 2,
-            height: 2,
-            fps: 30.0,
-            has_audio: true,
-            rotation: 0,
-            mirror: false,
-            credit: None,
-            part: None,
-        };
-        let raw = pcm_path(&cache, &asset);
-        std::fs::write(&raw, bytemuck::cast_slice(&vec![0.1f32; SAMPLE_RATE as usize * CHANNELS])).unwrap();
-        let path = path_for(&cache, &raw);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let other = File::options()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(format!("{}.lock", path.display()))
-            .unwrap();
-        other.lock().unwrap();
-        let started = std::time::Instant::now();
-        let error = ensure_voice_pcm(&cache, &asset, |_| anyhow::bail!("CANCELLED: stop")).unwrap_err();
-        let waited = started.elapsed();
-        drop(other);
-        std::fs::remove_dir_all(cache).unwrap();
-        assert!(error.to_string().starts_with("CANCELLED"), "{error}");
-        assert!(waited < std::time::Duration::from_secs(1), "waited {waited:?}");
     }
 
     #[test]

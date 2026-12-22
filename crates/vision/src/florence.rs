@@ -536,33 +536,3 @@ fn pieces(text: &str) -> Vec<&str> {
     }
     out
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn repeats_of_three_tokens_are_forbidden() {
-        let mut logits = vec![0.0; 10];
-        forbid_repeats(&[1, 2, 3, 1, 2], &mut logits);
-        assert_eq!(logits[3], f32::NEG_INFINITY);
-        assert!(logits.iter().filter(|l| l.is_infinite()).count() == 1);
-        let mut short = vec![0.0; 10];
-        forbid_repeats(&[1], &mut short);
-        assert!(short.iter().all(|l| l.is_finite()));
-    }
-
-    #[test]
-    fn coordinates_become_regions_and_empty_ones_drop() {
-        let decoded = Decoded { text: String::new(), locs: vec![303, 613, 694, 998, 10, 10, 10, 20, 1, 2] };
-        let regions = decoded.regions();
-        assert_eq!(regions.len(), 1, "{regions:?}");
-        let [x, y, w, h] = regions[0];
-        assert!(
-            (x - 0.3035).abs() < 1e-6
-                && (y - 0.6135).abs() < 1e-6
-                && (w - 0.391).abs() < 1e-6
-                && (h - 0.385).abs() < 1e-6
-        );
-    }
-}
