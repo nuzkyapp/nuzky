@@ -339,6 +339,7 @@ fn setup(data: PathBuf, cache: PathBuf, phone: &str) -> Result<Value> {
     account::init(phone);
     nuzky_core::diagnostics::init(&cache, None);
     platform::hear_sound();
+    platform::limit_looking();
     assistant::start();
     let mut app = APP.lock().unwrap();
     if app.is_none() {

@@ -344,8 +344,11 @@ fn connection(
         return send(&mut stream, &json!({"ok":true}));
     }
     // Only a conversation the app began: any other client's jobs end with its connection.
-    let id = hello.conversation.filter(|id| host.jobs.in_conversation(id)).unwrap_or_else(new_id);
-    let backend = Arc::new(Backend::shared(host, project, Client { id, access: hello.access })?);
+    let conversation = hello.conversation.filter(|id| host.jobs.in_conversation(id));
+    let of_the_panel = conversation.is_some();
+    let id = conversation.unwrap_or_else(new_id);
+    let backend = Backend::shared(host, project, Client { id, access: hello.access })?;
+    let backend = Arc::new(if of_the_panel { backend.answering_jobs() } else { backend });
     send(&mut stream, &json!({"ok":true,"session_epoch":backend.host.session.stamp().session_epoch}))?;
     // On the copy that reads: on Windows each copy of a socket keeps its own timeout.
     reader.get_ref().set_read_timeout(None)?;

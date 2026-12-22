@@ -13,6 +13,8 @@ use nuzky_engine::edit::new_id;
 use serde_json::{Value, json};
 
 const MAX_ACTIVE: usize = 4;
+/// Looking at the files for the agent, which starts by itself beside the jobs an agent asks for.
+pub const MAP: &str = "map";
 /// Results of the most recent finished jobs stay readable; older ones are forgotten.
 const MAX_FINISHED: usize = 32;
 
@@ -139,7 +141,13 @@ impl Jobs {
         );
         let mut entries = self.entries.lock().unwrap();
         ensure!(
-            entries.values().filter(|j| j.lock().unwrap().status == "running").count() < MAX_ACTIVE,
+            kind == MAP
+                || entries
+                    .values()
+                    .map(|j| j.lock().unwrap())
+                    .filter(|j| j.status == "running" && j.kind != MAP)
+                    .count()
+                    < MAX_ACTIVE,
             "JOB_LIMIT: wait for or cancel an active job"
         );
         let mut finished: Vec<_> = entries
@@ -264,6 +272,16 @@ impl Jobs {
             .map(|s| s.id.clone())
     }
 
+    /// Stops the running jobs of `kind`, whoever started them.
+    pub fn cancel_kind(&self, kind: &str) {
+        for state in self.entries.lock().unwrap().values() {
+            let state = state.lock().unwrap();
+            if state.kind == kind && state.status == "running" {
+                state.cancel.store(true, Ordering::Relaxed);
+            }
+        }
+    }
+
     /// Kinds of the jobs that are still running.
     pub fn running(&self) -> Vec<&'static str> {
         let entries = self.entries.lock().unwrap();
@@ -362,6 +380,31 @@ pub fn check_cancel(cancel: &AtomicBool) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn looking_at_the_files_takes_no_place_of_an_agents_jobs_and_stops_alone() {
+        let jobs = Jobs::default();
+        let start = |kind| {
+            jobs.start("client", None, kind, Stamp { revision: 1, session_epoch: "e".into() }, |cancel, _| {
+                while !cancel.load(Ordering::Relaxed) {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Ok(json!({}))
+            })
+        };
+        start(MAP).unwrap();
+        for _ in 0..MAX_ACTIVE {
+            start("test").unwrap();
+        }
+        assert!(start("test").unwrap_err().to_string().contains("JOB_LIMIT"));
+        jobs.cancel_kind(MAP);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while jobs.running_id(MAP).is_some() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(jobs.running(), ["test"; MAX_ACTIVE]);
+        jobs.cancel_owner("client");
+    }
 
     #[test]
     fn job_wait_timeout_completion_and_stop() {

@@ -131,6 +131,12 @@ impl TranscriptStore {
         Ok(Some(record))
     }
 
+    /// When the transcript of `asset` was stored.
+    pub fn stored_at(&self, asset: &Asset) -> Option<SystemTime> {
+        let path = self.directory.join(format!("{}.json", self.fingerprint(asset).ok()?));
+        fs::metadata(path).ok()?.modified().ok()
+    }
+
     pub fn put(&self, asset: &Asset, record: &Record) -> Result<()> {
         let fingerprint = self.fingerprint(asset)?;
         ensure!(

@@ -43,7 +43,9 @@ fn answer(result: Result<Result<CallToolResult>, tokio::task::JoinError>) -> Cal
     }
 }
 
-/// Set by the AI panel for its bridge: the conversation the app began, which owns the jobs its turns start.
+/// Set by the AI panel for its bridge: the conversation the app began, which owns the jobs its turns start and whose
+/// tools answer with a job once it is done (`Backend::answering_jobs`). Headless, any value only does the latter, so a
+/// measurement sees what the panel's agent does.
 pub const CONVERSATION_VAR: &str = "NUZKY_CONVERSATION";
 
 /// Set by the app's check that an agent's own `--current` command reaches it: the server first hands
@@ -94,7 +96,9 @@ pub fn run(project: &Path, allow_write: bool, cache: PathBuf) -> Result<()> {
     if let Some(remote) = crate::ipc::Remote::connect(project, allow_write, false)? {
         return serve(Target::App(Arc::new(remote)));
     }
-    serve(Target::Local(Arc::new(Backend::open(project, allow_write, cache)?)))
+    let backend = Backend::open(project, allow_write, cache)?;
+    let of_the_panel = std::env::var_os(CONVERSATION_VAR).is_some();
+    serve(Target::Local(Arc::new(if of_the_panel { backend.answering_jobs() } else { backend })))
 }
 
 fn serve(target: Target) -> Result<()> {
