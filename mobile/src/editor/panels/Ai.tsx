@@ -82,6 +82,30 @@ export function useAiPanelHeight() {
   return empty && fitted > 0 ? Math.min(full, fitted) : full;
 }
 
+/** The room around the floating sheet. */
+const EDGE = liquidGlass ? 16 : 0;
+/** The editor's bar with Back and Export, which the sheet leaves in view. */
+const TOP_BAR = 54;
+/** The row with Play under the video. */
+const PLAYBACK = 48;
+/** What stays of the video over the sheet and the keyboard, with the bar over it, also where the sheet then covers some. */
+const TYPING_ROOM = 160;
+
+const mostOver = (keyboard: number, window: number, top: number) =>
+  keyboard ? window - keyboard - top - 24 : window - top - TOP_BAR - EDGE;
+
+/** How much of the window the editor keeps over the AI sheet. With the keyboard up the row with Play goes under the sheet,
+ * so the video has all of the little room there is. */
+export function useRoomOverAi() {
+  const { height } = useWindowDimensions();
+  const insets = useSafeAreaInsets();
+  const keyboard = useKeyboardHeight();
+  const sheet = useAiPanelHeight();
+  if (!keyboard) return height - sheet - EDGE;
+  const room = height - keyboard - Math.min(sheet, mostOver(keyboard, height, insets.top)) - EDGE;
+  return Math.max(room, insets.top + TYPING_ROOM) + PLAYBACK;
+}
+
 export function AiTool() {
   return <AiPanel />;
 }
@@ -223,7 +247,7 @@ export function AiPanel({ about = 'project', onClose, header }: { about?: AiAbou
   if (!liquidGlass)
     return <Animated.View style={[styles.solid, moved, { bottom: keyboard, height: fit ? undefined : height }]}>{body}</Animated.View>;
   return (
-    <Animated.View style={[styles.floating, moved, { bottom: keyboard, height: fit ? undefined : height + 16 }]}>
+    <Animated.View style={[styles.floating, moved, { bottom: keyboard, height: fit ? undefined : height + EDGE }]}>
       <Glass radius={40} tint={SHEET_TINT} shadow={SHEET_SHADOW} fill style={styles.full}>
         {body}
       </Glass>

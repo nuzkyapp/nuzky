@@ -30,7 +30,7 @@ import { useLookIssues } from '../src/editor/looks';
 import { Preparing } from '../src/editor/Preparing';
 import { togglePlay, useMutedPreview } from '../src/editor/playback';
 import { PreviewButtons, SafeZone } from '../src/editor/PreviewButtons';
-import { AiPanel, RunPill, useAiPanelHeight } from '../src/editor/panels/Ai';
+import { AiPanel, RunPill, useRoomOverAi } from '../src/editor/panels/Ai';
 import { FacesBar } from '../src/editor/panels/Faces';
 import { PickPanel, PickToolbar } from '../src/editor/panels/Pick';
 import type { Project } from '../src/types';
@@ -103,7 +103,7 @@ export default function Editor() {
   const [middle, setMiddle] = useState(0);
   const window = useWindowDimensions();
   const sideways = window.width > window.height;
-  const aiHeight = useAiPanelHeight();
+  const roomOverAi = useRoomOverAi();
   const project = snapshot?.project ?? null;
   const lost = useMemo(() => (snapshot ? lostAssets(snapshot, true) : []), [snapshot]);
   const missing = lost[0] ?? null;
@@ -489,7 +489,7 @@ export default function Editor() {
                 {
                   height:
                     panel === 'ai'
-                      ? window.height - aiHeight - (liquidGlass ? 16 : 0)
+                      ? roomOverAi
                       : typing && covered
                         ? window.height - covered
                         : panel && covered && !full
