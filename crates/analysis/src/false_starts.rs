@@ -1,9 +1,9 @@
 //! Clauses broken off after a few words and begun again with the same word: "Because in reality, because of the
 //! spotlight effect, they…", "protože to, protože jsem…". Lists, questions and echoes repeat words the same way
-//! ("because it's fun, because it's easy", "Who are we, who are they?"), so what counts is what a cut would leave. One
-//! is sure only when the words given up are said again and the clause still opens where it did, or when it stops on a
-//! word no clause ends on. In one case more words go that were said once: "because" with a preposition and its noun,
-//! which has no verb yet. The rest stays, for a stammer left in does less harm than a sentence that lost its sense.
+//! ("because it's fun, because it's easy", "Who are we, who are they?"), so what is found here is only ever
+//! listed for review, and only when the sentence would keep its sense without it: the words given up are said again and
+//! the clause still opens where it did, or it stops on a word no clause ends on. In one case it holds words said once:
+//! "because" with a preposition and its noun, which has no verb yet.
 
 use nuzky_engine::speech::TimelineWord;
 
@@ -91,7 +91,7 @@ pub(crate) struct FalseStart {
     pub from: usize,
     pub to: usize,
     /// The sentence keeps its sense without it. Else the new start says something else, so a person or an agent decides.
-    pub sure: bool,
+    pub said_again: bool,
 }
 
 /// The clauses of `words` given up, in order and apart from each other.
@@ -108,9 +108,9 @@ pub(crate) fn false_starts(words: &[TimelineWord]) -> Vec<FalseStart> {
         let free = found.last().map_or(0, |f| said.partition_point(|s| s.at <= f.to));
         // The longest stretch given up wins: "and because in, and because of".
         let start = (free.max(again.saturating_sub(GIVEN_UP_WORDS))..again)
-            .find_map(|k| given_up(&said, k, again).map(|sure| (k, sure)));
-        if let Some((k, sure)) = start {
-            found.push(FalseStart { from: said[k].at, to: said[again].at - 1, sure });
+            .find_map(|k| given_up(&said, k, again).map(|said_again| (k, said_again)));
+        if let Some((k, said_again)) = start {
+            found.push(FalseStart { from: said[k].at, to: said[again].at - 1, said_again });
         }
     }
     found
@@ -250,7 +250,7 @@ mod tests {
     fn cut(text: &str) -> Vec<String> {
         let words = said(text);
         let given_up = |f: &FalseStart| words[f.from..=f.to].iter().map(|w| w.text.as_str()).collect::<Vec<_>>();
-        false_starts(&words).iter().filter(|f| f.sure).map(|f| given_up(f).join(" ")).collect()
+        false_starts(&words).iter().filter(|f| f.said_again).map(|f| given_up(f).join(" ")).collect()
     }
 
     #[test]
@@ -277,7 +277,7 @@ mod tests {
     #[test]
     fn a_new_start_that_says_something_else_is_only_for_review() {
         let words = said("The whole point of uploading to YouTube The whole reason why I decided to upload is fun.");
-        assert_eq!(false_starts(&words), [FalseStart { from: 0, to: 6, sure: false }]);
+        assert_eq!(false_starts(&words), [FalseStart { from: 0, to: 6, said_again: false }]);
     }
 
     #[test]

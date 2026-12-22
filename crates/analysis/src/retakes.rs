@@ -214,8 +214,10 @@ pub struct Filler {
 }
 
 /// Two consecutive sentences that would be one restarted sentence, but differ in a negation, a
-/// number or a content word, or a sentence and the last clause of the one before it that it says
-/// again. They are not a group and nothing of them is in `suggested_delete`.
+/// number or a content word, a sentence and the last clause of the one before it that it says
+/// again, a clause broken off and begun again, or attempts at a sentence with only pieces of it
+/// between them. They are not a group and nothing of them is in `suggested_delete`: only their
+/// meaning tells a slip from a list or an echo.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Review {
     pub sentences: Vec<Attempt>,
@@ -311,12 +313,13 @@ pub fn retakes(words: &[TimelineWord], languages: &HashMap<String, String>) -> R
             pairs.push((sentences.len() - 1, s, reason));
         }
     }
-    let mut groups = across_fragments(&sentences[..said], groups, words);
     groups.sort_by_key(|members| members[0]);
+    let mut joined = across_fragments(&sentences[..said], groups.clone(), words);
+    joined.retain(|members| !groups.contains(members));
     pairs.retain(|(a, b, _)| {
         let whole =
             |k: usize| if k < said { k } else { sentences[..said].partition_point(|s| s.to < sentences[k].from) };
-        !groups.iter().any(|g| g.contains(&whole(*a)) && g.contains(&whole(*b)))
+        !groups.iter().chain(&joined).any(|g| g.contains(&whole(*a)) && g.contains(&whole(*b)))
     });
     let mut groups: Vec<RetakeGroup> = groups
         .iter()
@@ -338,26 +341,25 @@ pub fn retakes(words: &[TimelineWord], languages: &HashMap<String, String>) -> R
         reviews_within.extend(review);
     }
     groups.sort_by_key(|g| g.sentences[0].from);
-    // Clauses broken off after a few words, too short for the comparisons above. They come after the other groups, so
-    // where one lies inside an attempt of those, the panel draws the takes of the whole sentence.
-    for FalseStart { from, to, sure } in false_starts(words) {
-        if groups.iter().flat_map(|g| &g.delete).any(|&[a, b]| a <= to && from <= b) {
+    reviews_within.extend(joined.iter().map(|members| Review {
+        sentences: attempts(members, &sentences, words, &filler),
+        reason: "attempts at one sentence with only pieces of it between them".into(),
+    }));
+    let given_up = joined.iter().flat_map(|members| &members[..members.len() - 1]);
+    let given_up: Vec<[usize; 2]> = given_up.map(|&k| [sentences[k].from, sentences[k].to]).collect();
+    // Clauses broken off after a few words, too short for the comparisons above.
+    for FalseStart { from, to, said_again } in false_starts(words) {
+        if groups.iter().flat_map(|g| &g.delete).chain(&given_up).any(|&[a, b]| a <= to && from <= b) {
             continue;
         }
         let end = sentences[..said].iter().map(|s| s.to).find(|&end| end > to).unwrap_or(words.len() - 1);
         let sentences =
             vec![Attempt::new(words, &filler, from, to, false), Attempt::new(words, &filler, to + 1, end, true)];
-        if sure {
-            groups.push(RetakeGroup {
-                sentences,
-                keep: 1,
-                why: "only whole take".to_owned(),
-                delete: vec![[from, to]],
-            });
-        } else {
+        if !said_again {
             reviews_within.retain(|r: &Review| r.sentences.iter().all(|s| s.to < from || to < s.from));
-            reviews_within.push(Review { sentences, reason: "a sentence begun again with other words".into() });
         }
+        let reason = if said_again { "broken off and begun again" } else { "a sentence begun again with other words" };
+        reviews_within.push(Review { sentences, reason: reason.into() });
     }
     let mut review: Vec<Review> = pairs
         .into_iter()
@@ -1515,7 +1517,7 @@ mod tests {
 
     /// A sentence tried again and again, some of the tries only a piece of it.
     #[test]
-    fn attempts_with_pieces_of_the_sentence_between_them_are_one_group() {
+    fn attempts_with_pieces_of_the_sentence_between_them_are_for_review() {
         let found = one(&[
             ("Když v listopadu vyšla GPT-62 Astra,", 2_500_000),
             ("Když z listopadu vyšla GPT-62 Astra,", 2_200_000),
@@ -1528,8 +1530,23 @@ mod tests {
             ("vyšla GPT-63 Astra.", 6_600_000),
             ("No a v pátek, ani ne o měsíc později, vyšla GPT-63 Astra a lidi se můžou zbláznit.", 600_000),
         ]);
-        assert_eq!(found.groups.iter().map(|g| (g.sentences.len(), g.keep)).collect::<Vec<_>>(), [(4, 3), (6, 5)]);
-        assert_eq!(found.suggested_delete, [[0, 16], [27, 53]], "{found:#?}");
+        let joined = found.review.iter().filter(|r| r.reason.starts_with("attempts at one sentence"));
+        let spans: Vec<_> = joined.map(|r| (r.sentences.len(), r.sentences[0].from, r.sentences.last())).collect();
+        let whole = |s: Option<&Attempt>| s.map(|s| (s.from, s.complete));
+        assert!(spans.iter().any(|&(n, from, last)| (n, from, whole(last)) == (6, 27, Some((54, true)))), "{found:#?}");
+        assert!(!found.suggested_delete.iter().any(|&[a, b]| a <= 53 && 51 <= b), "{found:#?}");
+    }
+
+    #[test]
+    fn a_clause_broken_off_and_begun_again_is_never_deleted_by_itself() {
+        let found = one(&[
+            ("You feel as empowered.", 600_000),
+            ("Because in reality, because of the spotlight effect, they do not notice.", 600_000),
+        ]);
+        assert!(found.groups.is_empty() && found.suggested_delete.is_empty(), "{found:#?}");
+        let review = &found.review[0];
+        assert_eq!((review.sentences[0].from, review.sentences[0].to), (4, 6), "{found:#?}");
+        assert_eq!(review.reason, "broken off and begun again");
     }
 
     /// "Moment." is said only once, so it stays when the attempts on both sides of it join a later one.
