@@ -402,7 +402,11 @@ impl Backend {
                         error
                     }
                 })?;
+                let lies_over = self.lies_over(&applied);
                 let mut result = serde_json::to_value(applied)?;
+                if !lies_over.is_empty() {
+                    result["lies_over"] = json!(lies_over);
+                }
                 self.rejected.lock().unwrap().take();
                 // A speaker standing in a 3D scene is found now, not when a frame of it is asked for.
                 if result["graphics"].as_array().is_some_and(|graphics| !graphics.is_empty())
@@ -1409,12 +1413,25 @@ impl Backend {
         let result = self.host.session.apply_edits(&args.run_id, &request_id, prepared.edits, expect)?;
         let clip = result.clips.iter().find(|c| matches!(&c.clip.content, nuzky_engine::model::ClipContent::Media { asset_id, .. } if asset_id == &prepared.asset_id)).context("Added sticker is missing")?;
         let nuzky_engine::model::ClipContent::Media { transform, .. } = &clip.clip.content else { unreachable!() };
-        Ok(json!({
+        let mut answer = json!({
             "revision": result.stamp.revision, "session_epoch": result.stamp.session_epoch,
             "asset_id": prepared.asset_id, "clip_id": clip.clip.id, "track_id": clip.track_id,
             "start_us": clip.clip.start_us, "duration_us": clip.clip.duration_us, "transform": transform,
             "sticker": {"key": pick.key, "emoji": pick.emoji, "name": pick.name},
-        }))
+        });
+        let lies_over = self.lies_over(&result);
+        if !lies_over.is_empty() {
+            answer["lies_over"] = json!(lies_over);
+        }
+        Ok(answer)
+    }
+
+    /// Which clips an edit added or changed now lie over a title, graphic, emoji or the captions, in words.
+    fn lies_over(&self, edited: &nuzky_session::EditResult) -> Vec<String> {
+        let changed: Vec<&str> = edited.clips.iter().map(|c| c.clip.id.as_str()).collect();
+        let Ok(state) = self.host.session.state() else { return Vec::new() };
+        let mut text = nuzky_engine::text::TextRenderer::new();
+        nuzky_vision::covered::Overlays::of(&state.project, &mut text).collisions(&changed, &mut text)
     }
 
     fn analyze(&self, args: Analyze, state: &SessionState) -> Result<Value> {

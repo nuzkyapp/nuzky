@@ -8,7 +8,10 @@ use anyhow::{Context, Result};
 use nuzky_engine::{
     Project, Renderer, Wait,
     edit::{EditCmd, MAIN_TRACK},
-    graphics::{self, check::solid_parts},
+    graphics::{
+        self,
+        check::{solid_parts, three_view},
+    },
     matte::without_backgrounds,
     model::{AssetKind, Clip, ClipContent, Keyframe, TrackKind, Transform},
     render::layer_bounds,
@@ -173,6 +176,158 @@ type Quad = [[f32; 2]; 4];
 
 const STICKER: &str = "sticker";
 const GRAPHIC: &str = "graphic";
+const SHAPE: &str = "shape";
+const CAPTION: &str = "caption";
+
+/// Everything put over the picture and where it lies: the one rule for what takes a place, which new captions, the
+/// video map and the answers of edits share. B-roll and full-screen cards take the whole picture on purpose, so only
+/// what a card holds counts.
+pub struct Overlays<'a> {
+    project: &'a Project,
+    layers: Vec<Layer<'a>>,
+}
+
+/// One of them at one moment.
+pub struct Overlay<'a> {
+    pub clip: &'a Clip,
+    pub kind: &'static str,
+    pub label: &'a str,
+    pub rects: Vec<Rect>,
+}
+
+impl<'a> Overlays<'a> {
+    pub fn of(project: &'a Project, text: &mut TextRenderer) -> Self {
+        let mut layers = layers(project, text);
+        for track in project.tracks.iter().filter(|t| !t.hidden) {
+            for clip in &track.clips {
+                let (kind, label) = match &clip.content {
+                    ClipContent::Shape { .. } => (SHAPE, SHAPE.to_owned()),
+                    ClipContent::Graphic { scene, .. } => (GRAPHIC, graphics::name(scene).chars().take(60).collect()),
+                    _ => continue,
+                };
+                if !layers.iter().any(|l| l.clip.id == clip.id) {
+                    layers.push(Layer { clip, kind, label });
+                }
+            }
+        }
+        Self { project, layers }
+    }
+
+    pub(crate) fn clips(&self) -> impl Iterator<Item = &Clip> {
+        self.layers.iter().map(|l| l.clip)
+    }
+
+    /// All but the captions, each with the box around it in the middle of its time.
+    pub fn placed(&self, text: &mut TextRenderer) -> Vec<(Overlay<'_>, Rect)> {
+        let things = self.layers.iter().filter(|l| l.kind != CAPTION);
+        things
+            .filter_map(|layer| {
+                let middle = layer.clip.start_us + layer.clip.duration_us / 2;
+                let rects = self.rects(layer, middle, &layer_bounds(self.project, middle, text));
+                let parts: Vec<Part> = rects.iter().map(|&rect| Part { rect, moving: false }).collect();
+                (!parts.is_empty()).then(|| {
+                    (Overlay { clip: layer.clip, kind: layer.kind, label: &layer.label, rects }, around(&parts))
+                })
+            })
+            .collect()
+    }
+
+    /// Those that show at `t`, given the `layer_bounds` of the project then.
+    pub fn at(&self, t: i64, bounds: &[(String, Quad, Quad)]) -> Vec<Overlay<'_>> {
+        let shown = self.layers.iter().filter(|l| l.clip.start_us <= t && t < l.clip.end_us());
+        shown
+            .filter_map(|layer| {
+                let rects = self.small(self.rects(layer, t, bounds));
+                let overlay = Overlay { clip: layer.clip, kind: layer.kind, label: &layer.label, rects };
+                (!overlay.rects.is_empty()).then_some(overlay)
+            })
+            .collect()
+    }
+
+    /// Where `layer` lies at `t`, its parts on their way in or out left out once others rest.
+    fn rects(&self, layer: &Layer, t: i64, bounds: &[(String, Quad, Quad)]) -> Vec<Rect> {
+        let parts = covers(self.project, layer, t, bounds).unwrap_or_default();
+        let rests = parts.iter().any(|p| !p.moving);
+        let flat = parts.iter().filter(|p| !(p.moving && rests)).map(|p| p.rect);
+        flat.chain(three_view(self.project, layer.clip)).collect()
+    }
+
+    /// Those of `rects` that leave most of the canvas free.
+    fn small(&self, mut rects: Vec<Rect>) -> Vec<Rect> {
+        let most = STICKER_MAX_AREA * (self.project.canvas.width * self.project.canvas.height) as f32;
+        rects.retain(|r| r[2] * r[3] < most);
+        rects
+    }
+
+    /// The clips of `changed` that lie on another thing, each pair once and in words, at most `MAX_COLLISIONS`. What is
+    /// there on purpose is left out: a shape marks what is under it, a text whole on a plate or in the set of a graphic
+    /// is its label, and a title behind the speaker lies under a picture as large as the canvas.
+    pub fn collisions(&self, changed: &[&str], text: &mut TextRenderer) -> Vec<String> {
+        let mut found: Vec<String> = Vec::new();
+        let mut on_captions: Vec<&str> = Vec::new();
+        let marks = |l: &Layer| l.kind == SHAPE;
+        for layer in self.layers.iter().filter(|l| changed.contains(&l.clip.id.as_str()) && l.kind != CAPTION) {
+            for other in self.layers.iter().filter(|o| o.clip.id != layer.clip.id) {
+                let (from, to) =
+                    (layer.clip.start_us.max(other.clip.start_us), layer.clip.end_us().min(other.clip.end_us()));
+                let twice = changed.contains(&other.clip.id.as_str()) && other.clip.id < layer.clip.id;
+                let told = other.kind == CAPTION && on_captions.contains(&layer.clip.id.as_str());
+                if marks(layer) || marks(other) || to - from < SHORTEST_COLLISION_US || twice || told {
+                    continue;
+                }
+                let meet = [2, 1, 3].map(|quarter| from + (to - from) * quarter / 4).into_iter().any(|t| {
+                    let bounds = layer_bounds(self.project, t, text);
+                    let rects = |l: &Layer| self.small(self.rects(l, t, &bounds));
+                    let above = |l: &Layer| bounds.iter().position(|(id, ..)| *id == l.clip.id);
+                    let (a, b) = (rects(layer), rects(other));
+                    let (first, second) = if above(layer) > above(other) { (&a, &b) } else { (&b, &a) };
+                    let plate = if above(layer) > above(other) { other } else { layer };
+                    first.iter().any(|p| second.iter().any(|q| meets(*p, *q) && !(plate.kind == GRAPHIC && on(*p, *q))))
+                });
+                if !meet {
+                    continue;
+                }
+                if found.len() == MAX_COLLISIONS {
+                    return found;
+                }
+                let name = |l: &Layer| format!("{} \"{}\" ({})", l.kind, l.label, l.clip.id);
+                let seconds = |t: i64| t as f64 / 1e6;
+                found.push(if other.kind == CAPTION {
+                    on_captions.push(&layer.clip.id);
+                    format!("{} lies on the captions from {:.1} s", name(layer), seconds(from))
+                } else {
+                    let (from, to) = (seconds(from), seconds(to));
+                    format!("{} lies on {} from {from:.1} to {to:.1} s", name(layer), name(other))
+                });
+            }
+        }
+        found
+    }
+}
+
+const MAX_COLLISIONS: usize = 8;
+/// Two things that pass in a shorter time than this are one going as the other comes.
+const SHORTEST_COLLISION_US: i64 = 200_000;
+/// Share of the smaller of two things that must be under the other for them to collide.
+const MEETS: f32 = 0.1;
+
+fn size(r: Rect) -> f32 {
+    r[2] * r[3]
+}
+
+fn meets(a: Rect, b: Rect) -> bool {
+    shared(a, b) > MEETS * size(a).min(size(b))
+}
+
+/// Whether `a` lies whole on the larger `b`.
+fn on(a: Rect, b: Rect) -> bool {
+    shared(a, b) > 0.95 * size(a) && size(b) > 1.5 * size(a)
+}
+
+fn shared(a: Rect, b: Rect) -> f32 {
+    let side = |i: usize| ((a[i] + a[i + 2]).min(b[i] + b[i + 2]) - a[i].max(b[i])).max(0.0);
+    side(0) * side(1)
+}
 
 struct Sample {
     t: i64,
@@ -215,7 +370,7 @@ fn layers<'a>(project: &'a Project, text: &mut TextRenderer) -> Vec<Layer<'a>> {
             let layer = match (&clip.content, track.kind) {
                 (ClipContent::Text { text, .. }, TrackKind::Text) => Layer {
                     clip,
-                    kind: if track.is_captions() { "caption" } else { "text" },
+                    kind: if track.is_captions() { CAPTION } else { "text" },
                     label: text.chars().take(60).collect(),
                 },
                 (ClipContent::Media { asset_id, .. }, TrackKind::Video) if track.id != MAIN_TRACK => {
@@ -401,6 +556,59 @@ mod tests {
             Sample { t: 1, parts: vec![part(plate, false), part(title, false)], faces: vec![face], others: Vec::new() };
         let d = place(&[sliding(false), resting], area, true, &project).unwrap();
         assert!(d[0] >= 40.0, "resting past the edge, it moves inside: {d:?}");
+    }
+
+    #[test]
+    fn everything_over_the_picture_takes_its_place_and_says_what_it_lies_on() {
+        use nuzky_engine::edit::EditCmd;
+        let mut project = Project::new("over");
+        let mut add = |edit: serde_json::Value| {
+            let edit: EditCmd = serde_json::from_value(edit).unwrap();
+            project.apply(edit).unwrap().select[0].clone()
+        };
+        let style = serde_json::to_value(&nuzky_engine::edit::caption_presets()[0].style).unwrap();
+        let text = |start: i64, text: &str| serde_json::json!({"type": "addText", "startUs": start, "text": text, "style": style});
+        let title = add(text(0, "The spotlight effect"));
+        let other = add(text(1_000_000, "Another one"));
+        let later = add(text(20_000_000, "Much later"));
+        let plate = add(serde_json::json!({"type": "addGraphic", "startUs": 40_000_000, "durationUs": 4_000_000,
+            "scene": {"name": "Plate", "artboard": {"anchor": "top"},
+                "root": {"type": "box", "fill": "#202020", "padding": 40, "w": 600, "h": 200}}}));
+        let add_at = |project: &mut Project, start: i64, y: f32| {
+            let added = project.apply(serde_json::from_value::<EditCmd>(text(start, "A label")).unwrap()).unwrap();
+            let id = added.select[0].clone();
+            let place = Transform { y, ..Transform::default() };
+            project.apply(update(&id, place)).unwrap();
+            id
+        };
+        let mut text = TextRenderer::new();
+        let overlays = Overlays::of(&project, &mut text);
+        let said = overlays.collisions(&[&title], &mut text);
+        assert!(said.len() == 1 && said[0].contains("\"Another one\"") && said[0].contains(&other), "{said:?}");
+        assert_eq!(overlays.collisions(&[&title, &other], &mut text).len(), 1, "each pair once");
+        assert!(overlays.collisions(&[&later], &mut text).is_empty(), "nothing else shows then");
+        let placed = overlays.placed(&mut text);
+        let (_, [_, top, wide, high]) = *placed.iter().find(|(o, _)| o.clip.id == plate).unwrap();
+        assert!(wide > 700.0 && high > 200.0 && top > 100.0, "{top} {wide} {high}");
+        let at = 41_000_000;
+        assert_eq!(overlays.at(at, &layer_bounds(&project, at, &mut text)).len(), 1);
+        // A title on the plate is its label; one that hangs over its edge is not.
+        let share = |y: f32| y / project.canvas.height as f32 - 0.5;
+        let (middle, bottom) = (share(top + high / 2.0), share(top + high));
+        let label = add_at(&mut project, 41_000_000, middle);
+        let overlays = Overlays::of(&project, &mut text);
+        assert!(overlays.collisions(&[&label], &mut text).is_empty(), "a label on purpose");
+        let edge = add_at(&mut project, 43_200_000, bottom);
+        let overlays = Overlays::of(&project, &mut text);
+        assert_eq!(overlays.collisions(&[&edge], &mut text).len(), 1, "half in and half out");
+        let scene = serde_json::json!({"type": "addGraphic", "startUs": 60_000_000, "durationUs": 4_000_000, "scene": {
+            "name": "Set", "three": {"view": [0.0, 0.0, 1.0, 0.42], "background": "#101018",
+                "objects": [{"type": "sphere", "color": "#ff5040"}]}}});
+        let set = project.apply(serde_json::from_value::<EditCmd>(scene).unwrap()).unwrap().select[0].clone();
+        let overlays = Overlays::of(&project, &mut text);
+        let placed = overlays.placed(&mut text);
+        let (_, view) = placed.iter().find(|(o, _)| o.clip.id == set).unwrap();
+        assert_eq!(view.map(f32::round), [0.0, 0.0, 1080.0, 806.0], "a 3D scene takes the part it is drawn in");
     }
 
     #[test]

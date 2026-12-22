@@ -1143,6 +1143,15 @@ pub fn solid_parts(project: &Project, clip: &Clip, t_us: i64) -> Vec<Solid> {
     .unwrap_or_default()
 }
 
+/// The part of the canvas the 3D scene of the graphic `clip` is drawn in, if it has one: left, top, width and height in
+/// canvas pixels.
+pub fn three_view(project: &Project, clip: &Clip) -> Option<[f32; 4]> {
+    let three = Parts::of(clip)?.scene.get("three").filter(|t| !t.is_null())?;
+    let share = |i: usize, whole: f32| three["view"][i].as_f64().map_or(whole, |v| v as f32);
+    let [w, h] = super::canvas_size(project);
+    Some([share(0, 0.0) * w, share(1, 0.0) * h, share(2, 1.0) * w, share(3, 1.0) * h])
+}
+
 /// Findings, motion numbers at `times_us` and the texts of the graphic `clip`, or `None` when it draws nothing.
 pub fn inspect(project: &Project, clip: &Clip, times_us: &[i64]) -> Option<Inspection> {
     let parts = Parts::of(clip)?;

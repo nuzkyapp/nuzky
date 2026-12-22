@@ -37,7 +37,7 @@ Where a picture or a video the user gave you fits what is said, use it before an
 
 ### Where things go
 
-Find the empty part of the frame first, such as the wall above a head on a vertical video, and give pictures and graphics that place, inside the safe area. The face, the eyes and the mouth stay clear, and so do the captions. What has to be read must be readable on a phone: crop a screenshot to the lines that matter (`transform.crop`) rather than showing a page.
+Give pictures and graphics a place the `map` calls `free`, such as the wall above a head on a vertical video. When an edit answers `lies_over`, move the thing or change its time, unless the user wants it there; the map says what lies where and when. What has to be read must be readable on a phone: crop a screenshot to the lines that matter (`transform.crop`).
 
 ### Check it
 
