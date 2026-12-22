@@ -40,10 +40,9 @@ export function BackgroundSection({ clips, fold = false }: { clips: Clip[]; fold
     return project.assets.filter((a) => a.id === assetId).map((a) => a.path);
   });
   const job = useJobs("matte", paths);
-  const nobody = useEditor((s) => paths.some((p) => s.jobs[`matte:${p}`]?.output === "nobody"));
   const on = backgrounds.some((b) => b.type !== "none");
   const models = usePersonModel();
-  const waiting = useWaiting(paths, on && !!models?.downloaded && !job);
+  const { waiting, nobody } = usePerson(paths, on && !!models?.downloaded && !job);
   const [menu, setMenu] = useState<{ x: number; y: number; keyboard: boolean } | null>(null);
   const picker = useRef<HTMLButtonElement>(null);
 
@@ -212,9 +211,10 @@ export function BackgroundSection({ clips, fold = false }: { clips: Clip[]; fold
   );
 }
 
-/** Whether these files wait for the person to be found while no job runs for them yet, as when another file is first. */
-function useWaiting(paths: string[], wanted: boolean) {
-  const [missing, setMissing] = useState<string[]>([]);
+/** Whether these files wait for the person to be found while no job runs for them yet, as when another file is first, and
+ * whether one of them was found to have nobody in it. */
+function usePerson(paths: string[], wanted: boolean) {
+  const [[missing, empty], setFound] = useState<[string[], string[]]>([[], []]);
   const finished = useEditor((s) => Object.values(s.jobs).filter((j) => j.kind === "matte" && j.status !== "running").length);
   const key = paths.join("\n");
   useEffect(() => {
@@ -222,13 +222,14 @@ function useWaiting(paths: string[], wanted: boolean) {
     let current = true;
     api
       .mattesMissing()
-      .then((m) => current && setMissing(m))
-      .catch(() => current && setMissing([]));
+      .then((found) => current && setFound(found))
+      .catch(() => current && setFound([[], []]));
     return () => {
       current = false;
     };
   }, [wanted, key, finished]);
-  return wanted && paths.some((p) => missing.includes(p));
+  const some = (files: string[]) => wanted && paths.some((p) => files.includes(p));
+  return { waiting: some(missing), nobody: some(empty) };
 }
 
 /** Whether the person model can run and is installed, and how far its download is; checked again after one and after an export. */

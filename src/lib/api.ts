@@ -38,7 +38,8 @@ export const api = {
   /** Restores a kept version as one undo step. */
   restoreVersion: (index: number, epoch: Epoch) => invoke<Snapshot>("restore_version", { index, expectedEpoch: epoch }),
   /** Paths of files whose clips with a background still wait for the person to be found. */
-  mattesMissing: () => invoke<string[]>("mattes_missing"),
+  /** The files that wait for their person, and those no person was found in. */
+  mattesMissing: () => invoke<[string[], string[]]>("mattes_missing"),
   eyesMissing: () => invoke<string[]>("eyes_missing"),
   importMedia: (paths: string[], epoch: Epoch) =>
     invoke<{ snapshot: Snapshot; added: string[]; failed: { path: string; error: string }[]; silent: { path: string; error: string }[] }>("import_media", { paths, expectedEpoch: epoch }),

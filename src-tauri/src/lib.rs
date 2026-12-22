@@ -1224,11 +1224,16 @@ async fn filmstrip(app: AppHandle, asset_id: String) -> CmdResult<Option<Filmstr
     .map_err(err)?
 }
 
-/// Files of the open project whose clips with a background still wait for the person to be found in them.
+/// Files of the open project with a background: those that still wait for the person to be found in them, and those no
+/// person was found in.
 #[tauri::command]
-fn mattes_missing(state: State<'_, AppState>) -> CmdResult<Vec<String>> {
+fn mattes_missing(state: State<'_, AppState>) -> CmdResult<(Vec<String>, Vec<String>)> {
     let project = state.project()?;
-    Ok(nuzky_engine::matte::missing(&state.cache_dir, &project).into_iter().map(|(asset, _)| asset.path).collect())
+    let missing = nuzky_engine::matte::missing(&state.cache_dir, &project);
+    let mut nobody = nuzky_engine::matte::needed(&project);
+    nobody.retain(|(asset, _)| nuzky_engine::matte::nobody(&state.cache_dir, &asset.path));
+    let paths = |files: Vec<(nuzky_engine::model::Asset, _)>| files.into_iter().map(|(asset, _)| asset.path).collect();
+    Ok((paths(missing), paths(nobody)))
 }
 
 /// Files of the open project whose clips with eye contact still wait for their eyes to be measured.
