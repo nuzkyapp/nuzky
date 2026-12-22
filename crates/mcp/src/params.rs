@@ -270,6 +270,48 @@ pub struct AddSound {
     /// true only after the user agreed that the rights to music from YouTube links are theirs to check.
     pub rights_confirmed: Option<bool>,
 }
+#[derive(Clone, Copy, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum VoiceFix {
+    CleanVoice,
+    Dereverb,
+    Normalize,
+    Leveler,
+    Mono,
+}
+#[derive(Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MixSound {
+    /// Your run; left out, it only listens.
+    pub run_id: Option<String>,
+    /// The only voice settings it may use; [] keeps the voice raw. Left out, all it needs.
+    pub voice: Option<Vec<VoiceFix>>,
+    /// "calm", "inspiring", "playful", "tense" or "upbeat", or a sound or asset id. Left out, only music already there is mixed.
+    pub music: Option<String>,
+    /// How far under the voice it plays where nobody speaks: 2 prominent, 8 usual, 15 barely heard.
+    pub music_under_db: Option<f64>,
+    /// How much further it goes down under speech: 0 stays, 12 usual.
+    pub duck_db: Option<f32>,
+    /// Where it starts and ends; left out, the whole video.
+    pub music_range_us: Option<[i64; 2]>,
+    #[serde(default)]
+    pub effects: Vec<EffectAt>,
+    /// Also at most this many a minute on what already moves (transitions, hits, graphics, pictures and titles coming in): 4 sparse, 10 usual, 25 many.
+    pub auto_effects: Option<f64>,
+    /// Only these kinds of auto_effects.
+    #[serde(default)]
+    pub effect_kinds: Vec<String>,
+    /// Louder or quieter than usual.
+    pub effects_db: Option<f64>,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EffectAt {
+    /// When it happens in the picture, not when the file starts.
+    pub at_us: i64,
+    /// "whoosh", "swish", "pop", "click", "hit", "boom", "glitch" or "ding", or a sound id.
+    pub sound: String,
+}
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AddYoutubeVideo {
@@ -692,6 +734,8 @@ pub struct RoughCut {
     pub captions: Option<bool>,
     /// A short title of the video in its language, at most 80 characters, as build_captions takes it.
     pub project_name: Option<String>,
+    /// Mixes the sound too, as mix_sound does, only when the user asked for it: "voice" for the voice alone, or the music.
+    pub sound: Option<String>,
     /// A NEW file to export to once the run is kept, with preset; relative paths resolve beside the project.
     pub path: Option<String>,
     pub preset: Option<Delivery>,
@@ -837,16 +881,6 @@ pub struct QuietPoint {
     pub times_us: Option<Vec<i64>>,
     /// How far either side to listen, 20000 to 5000000, default 300000.
     pub within_us: Option<i64>,
-}
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct AudioSpectrum {
-    /// A clip with sound; the part of its file it plays is read.
-    pub clip_id: Option<String>,
-    /// Instead of clip_id: a file of get_state assets.
-    pub asset_id: Option<String>,
-    /// Half-open range in the file's own microseconds, at least 0.5 s.
-    pub range_us: Option<[i64; 2]>,
 }
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
