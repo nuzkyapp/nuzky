@@ -360,6 +360,18 @@ mod tests {
     }
 
     #[test]
+    fn a_range_of_numbers_stays_in_one_caption() {
+        for (speech, whole) in [
+            ("Podle mě tím ušetříte zhruba 10 až 15 procent všech nákladů.", "10 až 15 procent"),
+            ("Celé to trvá většinou od 5 do 10 minut denně.", "5 do 10 minut"),
+            ("It usually takes me something like 10 to 15 minutes every day.", "10 to 15 minutes"),
+        ] {
+            let captions = texts(&said(speech), CaptionGrouping::default());
+            assert!(captions.iter().any(|c| c.contains(whole)), "{captions:?}");
+        }
+    }
+
+    #[test]
     fn numbers_stay_whole_and_with_their_word() {
         let grouping = CaptionGrouping { max_words: 2, max_chars: 13, ..TWO };
         assert_eq!(texts(&said("mám 300 lidí"), grouping), ["mám", "300 lidí"]);

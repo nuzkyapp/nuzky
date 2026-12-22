@@ -3742,8 +3742,9 @@ impl Project {
                     continue;
                 }
                 (ClipContent::Text { style, transform, .. }, ClipContent::Text { style: s, transform: t, .. }) => {
-                    let max_width = if caption { s.max_width } else { style.max_width };
-                    *s = TextStyle { max_width, ..style.clone() };
+                    let (max_width, even_lines) =
+                        if caption { (s.max_width, s.even_lines) } else { (style.max_width, style.even_lines) };
+                    *s = TextStyle { max_width, even_lines, ..style.clone() };
                     *t = *transform;
                     clip.keyframes = from.keyframes.iter().map(|k| Keyframe { t_us: stretch(k.t_us), ..*k }).collect();
                 }
@@ -3999,6 +4000,7 @@ fn caption_clips(
     if style.max_width.is_none() {
         style.max_width = safe_caption_width(canvas, transform.scale);
     }
+    style.even_lines = true;
     segments.retain(|s| s.end_us > s.start_us && !s.text.trim().is_empty());
     segments.sort_by_key(|s| s.start_us);
     let mut merged: Vec<CaptionSegment> = Vec::with_capacity(segments.len());
@@ -5308,6 +5310,7 @@ mod tests {
             align: TextAlign::Center,
             box_radius: BOX_RADIUS,
             max_lines: None,
+            even_lines: false,
         };
         let seg =
             |start_us, end_us, text: &str| CaptionSegment { start_us, end_us, text: text.into(), words: Vec::new() };
@@ -7273,6 +7276,7 @@ mod tests {
             align: TextAlign::Center,
             box_radius: BOX_RADIUS,
             max_lines: None,
+            even_lines: false,
         };
         let seg = |s, e, t: &str| CaptionSegment { start_us: s, end_us: e, text: t.into(), words: Vec::new() };
         p.apply(EditCmd::AddCaptions {
@@ -7465,6 +7469,7 @@ mod tests {
             align: TextAlign::Center,
             box_radius: BOX_RADIUS,
             max_lines: None,
+            even_lines: false,
         };
         let seg = |s, e, t: &str| CaptionSegment { start_us: s, end_us: e, text: t.into(), words: Vec::new() };
         let clips = caption_clips(
@@ -7519,6 +7524,7 @@ mod tests {
             align: TextAlign::Center,
             box_radius: BOX_RADIUS,
             max_lines: None,
+            even_lines: false,
         };
         p.apply(EditCmd::AddText { start_us: 2_000_000, text: "hi".into(), style }).unwrap();
         let music = p.tracks.iter().find(|t| t.kind == TrackKind::Audio).unwrap().id.clone();
@@ -7572,6 +7578,7 @@ mod tests {
             align: TextAlign::Center,
             box_radius: BOX_RADIUS,
             max_lines: None,
+            even_lines: false,
         };
         let seg = CaptionSegment { start_us: 1_000_000, end_us: 3_000_000, text: "jsem se".into(), words: Vec::new() };
         p.apply(EditCmd::AddCaptions {
@@ -7627,6 +7634,7 @@ mod tests {
                 align: TextAlign::Center,
                 box_radius: BOX_RADIUS,
                 max_lines: None,
+                even_lines: false,
             };
             p.apply(EditCmd::AddCaptions {
                 segments: vec![CaptionSegment {
@@ -8014,6 +8022,7 @@ mod tests {
             align: TextAlign::Center,
             box_radius: BOX_RADIUS,
             max_lines: None,
+            even_lines: false,
         };
         p.apply(EditCmd::AddText { start_us: 500_000, text: "Title".into(), style }).unwrap();
         let first = p.tracks[0].clips[0].id.clone();

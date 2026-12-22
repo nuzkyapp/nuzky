@@ -4151,6 +4151,7 @@ mod tests {
             align: nuzky_engine::model::TextAlign::Center,
             box_radius: nuzky_engine::model::BOX_RADIUS,
             max_lines: None,
+            even_lines: false,
         };
         project
             .apply(EditCmd::AddText { start_us: 0, text: "A very long unrelated title".into(), style: style.clone() })

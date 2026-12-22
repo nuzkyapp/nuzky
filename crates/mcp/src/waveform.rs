@@ -215,6 +215,7 @@ pub fn draw(
             align: TextAlign::Center,
             box_radius: BOX_RADIUS,
             max_lines: None,
+            even_lines: false,
         };
         let image = fonts.render(span.text.trim(), &style, 1.0, 10_000.0).image;
         rows[row] = x0 + f64::from(image.width) + 2.0;
