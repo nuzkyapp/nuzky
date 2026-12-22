@@ -948,6 +948,25 @@ fn reels_preset_writes_the_platform_format_at_minus_14_lufs() {
     }
 }
 
+/// Without a preset the levels stay the project's, but an overdriven recording or a mix over full scale does not leave
+/// the file over it.
+#[test]
+fn an_export_without_a_preset_keeps_the_levels_and_holds_the_peaks() {
+    if !available() {
+        return;
+    }
+    let d = dir("plain-peaks");
+    for (name, level, most_lower) in [("quiet", "volume=0.1", 0.2), ("loud", "volume=3,asoftclip=type=tanh", 2.0)] {
+        let input = d.join(format!("{name}.mkv"));
+        talking_head(&input, 4, level, (108, 192), 30);
+        let out = d.join(format!("{name}.mp4"));
+        export(&reels_project(&input, 4), &d.join("cache"), &out, &options(), &AtomicBool::new(false), |_| {}).unwrap();
+        let ((was, over), (lufs, peak)) = (ebur128(&input), ebur128(&out));
+        eprintln!("QA plain {name}: source {was} LUFS {over} dBTP, export {lufs} LUFS {peak} dBTP");
+        assert!((-0.2..=most_lower).contains(&(was - lufs)) && peak < 0.0, "{name}: {lufs} LUFS, {peak} dBTP");
+    }
+}
+
 #[test]
 fn reels_preset_keeps_silence_silent() {
     if !available() {

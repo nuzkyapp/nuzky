@@ -2232,6 +2232,10 @@ export type Sound = {
    * The group of a built-in sound, such as "Whoosh".
    */
   category?: string | null,
+  /**
+   * What a built-in song feels like, such as "calm".
+   */
+  mood?: string | null,
 };
 
 export type SoundKind = "music" | "effect";
