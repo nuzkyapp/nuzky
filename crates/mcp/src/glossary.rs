@@ -33,6 +33,11 @@ fn same(a: &str, b: &str) -> bool {
     a.to_lowercase() == b.to_lowercase()
 }
 
+/// When the names last changed, none when none were ever saved.
+pub(crate) fn changed_at() -> Option<std::time::SystemTime> {
+    std::fs::metadata(path().ok()?).ok()?.modified().ok()
+}
+
 /// The saved names, oldest first.
 pub fn list() -> Result<Vec<String>> {
     read(&path()?)
