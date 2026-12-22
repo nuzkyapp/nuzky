@@ -867,7 +867,7 @@ pub struct Export {
     /// hdr. "software" makes much smaller hevc and av1 files, slower. One that is missing or fails partway is replaced by
     /// software, which the result's warning says.
     pub encoder: Option<EncoderChoice>,
-    /// Average bit rate of the picture in megabits per second, 0.1 to 500, in place of quality, when the user names a bit
+    /// Average bit rate of the picture in megabits per second, 0.1 to 500, av1 up to 100, in place of quality, when the user names a bit
     /// rate or a file size (size in megabytes * 8 / seconds, less 0.2 for the sound). Not with ProRes.
     pub bitrate_mbps: Option<f64>,
     /// Timeline ranges [start_us, end_us) left out of this file only, cut as rippleDeleteRanges cuts them, such

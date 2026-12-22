@@ -12,7 +12,7 @@ import {
   FORMATS,
   FRAME_RATES,
   LOUDNESS,
-  MBPS,
+  MIN_MBPS,
   MIN_PART_US,
   NO_SOUND,
   PRESETS,
@@ -20,6 +20,7 @@ import {
   RESOLUTIONS,
   type AudioFormat,
   type SavedOptions,
+  bitrateFor,
   changeOptions,
   codecOf,
   defaultPart,
@@ -31,6 +32,7 @@ import {
   heard,
   inHardware,
   isProres,
+  maxMbps,
   outputSize,
   partName,
   presetOf,
@@ -388,6 +390,14 @@ export function ExportDialog() {
     setSavedCaptions(null);
   }, [open]);
 
+  // An export that starts again after its hardware encoder failed counts its time left from there.
+  const shownProgress = useRef(0);
+  const progress = job?.progress ?? 0;
+  useEffect(() => {
+    if (progress < shownProgress.current) startedAt.current = Date.now();
+    shownProgress.current = progress;
+  }, [progress]);
+
   const ready = open && options !== null;
   useEffect(() => {
     if (!ready) return;
@@ -435,7 +445,8 @@ export function ExportDialog() {
   };
   // A format this computer cannot write at this size, such as a remembered one, goes out in H.264 instead.
   const cannot = picked?.unavailable && codecOf({ ...options, hdr }) !== "h264" && !hdr ? picked.unavailable : null;
-  const made: ExportRequest = { ...options, hdr, ...(hdr && { codec: "hevc" }), ...(cannot && { codec: "h264", encoder: "auto" }) };
+  const codec = cannot ? "h264" : codecOf({ ...options, hdr });
+  const made: ExportRequest = { ...options, hdr, codec, bitrate: bitrateFor(codec, options.bitrate), ...(cannot && { encoder: "auto" }) };
   const offer = cannot ? offers?.find((o) => o.codec === "h264") : picked;
   const format = formatOf(made.codec);
   const hardware = inHardware(made, offer);
@@ -481,7 +492,7 @@ export function ExportDialog() {
     if (jobId && !running) useEditor.setState({ exportJobId: null });
   };
   const setByHand = (byHand: boolean) => {
-    const mbps = Math.min(MBPS.max, Math.max(MBPS.min, Math.round(videoBps(size.w, size.h, made, offer) / 1e5) / 10));
+    const mbps = Math.min(maxMbps(codec), Math.max(MIN_MBPS, Math.round(videoBps(size.w, size.h, made, offer) / 1e5) / 10));
     setOption({ bitrate: byHand ? Math.round(mbps * 1e6) : null });
   };
   const formatItems: MenuEntry[] = FORMATS.map((f) => ({
@@ -953,8 +964,8 @@ export function ExportDialog() {
                       <NumberInput
                         label="Bit rate in megabits per second"
                         value={made.bitrate / 1e6}
-                        min={MBPS.min}
-                        max={MBPS.max}
+                        min={MIN_MBPS}
+                        max={maxMbps(codec)}
                         step={1}
                         format={(v) => `${Math.round(v * 10) / 10}`}
                         onChange={(v) => setOption({ bitrate: Math.round(v * 10) * 1e5 })}

@@ -53,8 +53,11 @@ export const formatOf = (id: VideoCodec) => FORMATS.find((f) => f.id === id)!;
 export const isProres = (id: VideoCodec) => formatOf(id).ext === "mov";
 /** The flavour of ProRes 422 each quality writes. */
 export const PRORES_422: Record<ExportRequest["quality"], string> = { high: "ProRes 422 HQ", recommended: "ProRes 422", small: "ProRes 422 LT" };
-/** The least and the most megabits per second the bit rate is set to, as `BITRATES` in the engine's export.rs. */
-export const MBPS = { min: 0.1, max: 500 };
+/** The least and the most megabits per second the bit rate is set to, as the engine's `check_options` takes it. */
+export const MIN_MBPS = 0.1;
+export const maxMbps = (id: VideoCodec) => (id === "av1" ? 100 : 500);
+/** The bit rate set by hand as the format `id` takes it; null where it sets its own. */
+export const bitrateFor = (id: VideoCodec, bitrate: number | null | undefined) => (bitrate && !isProres(id) ? Math.min(bitrate, maxMbps(id) * 1e6) : null);
 
 /** The format the video goes out in: HDR is always HEVC. */
 export const codecOf = (options: Pick<ExportRequest, "codec" | "hdr">): VideoCodec => (options.hdr ? "hevc" : options.codec);
@@ -68,7 +71,8 @@ export function inHardware(options: Pick<ExportRequest, "codec" | "hdr" | "encod
 /** Bits per second of the picture: those set by hand, else what the format typically takes. */
 export function videoBps(w: number, h: number, options: Pick<ExportRequest, "fps" | "quality" | "codec" | "hdr" | "encoder" | "bitrate">, offer?: FormatOffer) {
   const codec = codecOf(options);
-  if (options.bitrate && !isProres(codec)) return options.bitrate;
+  const byHand = bitrateFor(codec, options.bitrate);
+  if (byHand) return byHand;
   return w * h * options.fps * formatOf(codec)[inHardware(options, offer) ? "hardware" : "software"][options.quality];
 }
 

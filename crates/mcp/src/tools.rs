@@ -3495,7 +3495,7 @@ impl Backend {
                     let phase = match p.phase {
                         ExportPhase::Loudness => "measuring_loudness",
                         ExportPhase::Rendering => "exporting",
-                        ExportPhase::RenderingAgain => "exporting_in_software",
+                        ExportPhase::RenderingAgain => "exporting_again",
                     };
                     progress.set(phase, Some(p.fraction * EXPORT_SHARE))
                 })?;

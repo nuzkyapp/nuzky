@@ -118,7 +118,7 @@ def export_formats(r):
     offered = save(r, target)
     r.check('Export… offers a .mov', offered and offered.endswith('.mov'), offered)
     if hardware:
-        r.check('the progress says that the hardware encoder failed', wait(lambda: 'rendering in software' in r.s.run(DIALOG), 60), r.s.run(DIALOG))
+        r.check('the progress says that the hardware encoder failed', wait(lambda: 'Hardware encoder failed, rendering again' in r.s.run(DIALOG), 60), r.s.run(DIALOG))
         r.shot('formats-again')
     job = exported(r)
     r.check('the export finishes', job.get('status') == 'done', job)

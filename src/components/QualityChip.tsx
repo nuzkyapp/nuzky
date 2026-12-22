@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { ChevronDown } from "lucide-react";
-import { FRAME_RATES, RESOLUTIONS, estimateBytes, outputSize, resolutionName } from "../lib/exportOptions";
+import { FRAME_RATES, RESOLUTIONS, bitrateFor, estimateBytes, outputSize, resolutionName } from "../lib/exportOptions";
 import { canvasSize } from "../lib/presets";
 import { AI_EDITING, projectDuration, useAiLocked, useEditor } from "../lib/store";
 import { formatLength } from "../lib/time";
@@ -53,6 +53,7 @@ export function QualityChip() {
   if (!canvas || !options) return null;
   const size = outputSize(canvas, options.resolution);
   const name = resolutionName(options.resolution);
+  const byHand = bitrateFor(options.codec, options.bitrate);
   const quality = QUALITIES.find((q) => q.id === options.quality)!.label;
   const fileSize = (resolution: number, fps: number) => {
     const { w, h } = outputSize(canvas, resolution);
@@ -123,7 +124,7 @@ export function QualityChip() {
           <div
             className="tabular mt-1 flex items-baseline justify-between gap-3 border-t border-white/[.08] pt-3 text-[12px] text-muted"
             aria-live="polite"
-            title={duration > 0 ? options.bitrate ? `Estimate at ${options.bitrate / 1e6} Mbps` : `Estimate at ${quality} quality; scenes with a lot of motion come out larger` : undefined}
+            title={duration > 0 ? byHand ? `Estimate at ${byHand / 1e6} Mbps` : `Estimate at ${quality} quality; scenes with a lot of motion come out larger` : undefined}
           >
             {duration > 0 ? (
               <>

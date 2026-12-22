@@ -244,7 +244,7 @@ pub struct ExportOptions {
     /// Delivery preset; `resolution` and `fps` must then be `None` or the preset's own values.
     pub delivery: Option<Delivery>,
     /// HDR: 10-bit HEVC in HLG BT.2020, as iPhones record HDR, keeping the light and colour of HDR footage. The video
-    /// needs HDR footage (`hdr_footage`) and FFmpeg the libx265 encoder or a hardware one.
+    /// needs HDR footage (`hdr_footage`) and FFmpeg the libx265 encoder or VideoToolbox.
     pub hdr: bool,
     /// The format of the video; HDR is always HEVC. Another one than H.264 takes only the size, the frame rate and the
     /// loudness of a delivery preset.
@@ -304,6 +304,8 @@ impl ExportOptions {
 
 /// The least and the most bits per second a video may be asked for.
 pub const BITRATES: std::ops::RangeInclusive<u32> = 100_000..=500_000_000;
+/// The most SVT-AV1 opens with.
+const AV1_BITRATE: u32 = 100_000_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -320,7 +322,7 @@ impl ExportPhase {
         match self {
             Self::Loudness => "Measuring loudness",
             Self::Rendering => "Rendering",
-            Self::RenderingAgain => "Hardware encoder failed, rendering in software",
+            Self::RenderingAgain => "Hardware encoder failed, rendering again",
         }
     }
 }
@@ -648,8 +650,10 @@ pub fn check_options(project: &Project, options: &ExportOptions) -> Result<()> {
         if options.codec.is_prores() {
             bail!("ProRes sets its own bit rate; leave the bit rate out");
         }
-        if !BITRATES.contains(&bitrate) {
-            bail!("The bit rate goes from {} to {} Mbps", *BITRATES.start() as f64 / 1e6, BITRATES.end() / 1_000_000);
+        let most = if options.video_codec() == VideoCodec::Av1 { AV1_BITRATE } else { *BITRATES.end() };
+        if !(*BITRATES.start()..=most).contains(&bitrate) {
+            let label = options.video_codec().label();
+            bail!("The bit rate of {label} goes from {} to {} Mbps", *BITRATES.start() as f64 / 1e6, most / 1_000_000);
         }
     }
     if options.video_codec() != VideoCodec::H264 && !options.hdr {
@@ -704,13 +708,11 @@ pub fn hdr_footage(project: &Project) -> Vec<String> {
     names
 }
 
-/// The HEVC encoder an HDR export writes with: libx265, or without it a hardware one, as on an iPhone. FFmpeg gives
+/// The HEVC encoder an HDR export writes with: libx265, or without it Apple's own, as on an iPhone. FFmpeg gives
 /// Android's encoders only 8-bit frames. Phones and platforms play 10-bit HEVC in HLG as HDR.
 fn hdr_encoder() -> Option<ff::Codec> {
     init();
-    ["libx265", "hevc_videotoolbox", "hevc_nvenc", "hevc_qsv", "hevc_amf"]
-        .into_iter()
-        .find_map(ff::encoder::find_by_name)
+    ["libx265", "hevc_videotoolbox"].into_iter().find_map(ff::encoder::find_by_name)
 }
 
 const NO_HDR_ENCODER: &str = if cfg!(target_os = "android") {

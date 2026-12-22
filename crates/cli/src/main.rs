@@ -32,7 +32,8 @@ const USAGE: &str = "Usage:
       [--quality high|recommended|small] [--bitrate <Mbps>] [--encoder auto|hardware|software] [--hdr] [--range <from> <to>]
       --codec: h264 (the default), hevc, av1, prores_422 or prores_4444, which has a transparent background; ProRes is
       saved as .mov, in 422 HQ, 422 or 422 LT by the quality
-      --bitrate: the picture's average bit rate in megabits per second, in place of the quality; not for ProRes
+      --bitrate: the picture's average bit rate in megabits per second, in place of the quality, up to 500, or 100
+      for av1; not for ProRes
       --encoder: auto, the default, takes the hardware encoder for hevc, av1 and ProRes where the computer has one, and
       software for h264 and HDR; one that fails is replaced by software
       --hdr: 10-bit HEVC in HLG, keeping the light of HDR footage; the project needs HDR footage
