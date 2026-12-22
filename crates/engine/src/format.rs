@@ -30,8 +30,8 @@ pub const MIGRATIONS: &[Migration] = &[];
 
 /// Formats that only add what files of the format before leave out, so those files read as they are: 2 adds unlinked
 /// tracks (`Project::unlinked`), 3 layer copies (`Clip::layer`), 4 transcript cuts kept to restore
-/// (`Project::speech_cuts`), 5 looping animations (`Clip::anim_loop`).
-const ADDS_ONLY: &[u32] = &[2, 3, 4, 5];
+/// (`Project::speech_cuts`), 5 looping animations (`Clip::anim_loop`), 6 chroma keys (`ClipContent::Media::chroma_key`).
+const ADDS_ONLY: &[u32] = &[2, 3, 4, 5, 6];
 
 /// The formats from `version` on that a step brings a file up from.
 fn steps(version: u32) -> impl Iterator<Item = u32> {

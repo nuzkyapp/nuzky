@@ -44,6 +44,8 @@ pub enum Msg {
     Fonts,
     /// The share of the width, from the left, drawn without the clips' adjustments; `None` ends the comparison.
     Compare(Option<f32>),
+    /// The clip drawn without its chroma key while its screen's colour is picked; `None` once it is.
+    Unkeyed(Option<String>),
 }
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -81,6 +83,7 @@ trait Frames {
         &[]
     }
     fn compare(&mut self, _split: Option<f32>) {}
+    fn unkeyed(&mut self, _clip_id: Option<String>) {}
     fn reverse(&mut self, _reverse: bool) {}
     fn reload_fonts(&mut self) {}
 }
@@ -96,6 +99,10 @@ impl Frames for Renderer {
 
     fn compare(&mut self, split: Option<f32>) {
         self.set_compare(split);
+    }
+
+    fn unkeyed(&mut self, clip_id: Option<String>) {
+        self.set_unkeyed(clip_id);
     }
 
     fn reload_fonts(&mut self) {
@@ -190,6 +197,7 @@ struct State {
     /// The last paused frame was still decoding, so it is asked for again.
     decoding: bool,
     compare: Option<f32>,
+    unkeyed: Option<String>,
     /// The timeline time of the last frame drawn while playing, which may be ahead of the sound.
     drawn: Option<i64>,
     /// Microseconds since `PACE_START` minus the sound's time over the speed, smoothed over the frames drawn while
@@ -241,6 +249,7 @@ fn run<F: Frames>(
         dirty: true,
         decoding: false,
         compare: None,
+        unkeyed: None,
         drawn: None,
         pace: None,
         generation: 0,
@@ -356,6 +365,10 @@ fn run<F: Frames>(
                         st.compare = split;
                         st.dirty = true;
                     }
+                    Msg::Unkeyed(clip_id) => {
+                        st.unkeyed = clip_id;
+                        st.dirty = true;
+                    }
                 }
             }
 
@@ -411,6 +424,7 @@ fn run<F: Frames>(
                 let started = Instant::now();
                 st.decoding = false;
                 renderer.compare(st.compare);
+                renderer.unkeyed(st.unkeyed.clone());
                 match renderer.frame(&st.project, last_frame_at_end(&st.project, t_us), w, h, wait, playing) {
                     Ok(rgba) => {
                         let flags = if playing { FLAG_PLAYING } else { 0 };

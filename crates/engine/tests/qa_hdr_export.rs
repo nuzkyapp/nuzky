@@ -52,12 +52,16 @@ fn has_x265() -> bool {
 
 /// A phone's HDR clip of the patches side by side, 10-bit HEVC with the given transfer.
 fn phone_clip(d: &Path, transfer: &str) -> std::path::PathBuf {
+    phone_clip_of(d, transfer, &PATCHES)
+}
+
+fn phone_clip_of(d: &Path, transfer: &str, patches: &[[f64; 3]; 8]) -> std::path::PathBuf {
     let pq = transfer == "smpte2084";
     let source = d.join(format!("{transfer}.ppm"));
     let mut ppm = format!("P6\n{W} {H}\n65535\n").into_bytes();
     for _ in 0..H {
         for x in 0..W as usize {
-            let patch = if pq { hlg_to_pq(PATCHES[x / 80]) } else { PATCHES[x / 80] };
+            let patch = if pq { hlg_to_pq(patches[x / 80]) } else { patches[x / 80] };
             ppm.extend(patch.iter().flat_map(|v| ((v * 65535.0).round() as u16).to_be_bytes()));
         }
     }
@@ -189,6 +193,43 @@ fn hdr_export_keeps_the_light_of_hlg_and_pq_and_puts_sdr_at_reference_white() {
     assert!((white[1] - 0.75).abs() < 0.002, "SDR white is HDR reference white, 75 % HLG: {white:?}");
     let (got, want) = (around(&f, 60, H / 2), sdr_to_hlg([128; 3]));
     assert!(off(got, want) <= 0.012, "the canvas colour: {got:.3?}, want {want:.3?}");
+}
+
+/// A green screen filmed in HDR goes in an SDR and in an HDR export alike, and what stays keeps its light.
+#[test]
+fn a_green_screen_in_hdr_footage_goes_and_the_subject_keeps_its_light() {
+    if !available() || !has_x265() {
+        return;
+    }
+    let d = dir("hdr-key");
+    let screen = sdr_to_hlg([56, 161, 87]);
+    let mut patches = PATCHES;
+    (patches[0], patches[1]) = (screen, screen.map(|v| v * 0.88));
+    for transfer in ["arib-std-b67", "smpte2084"] {
+        let mut p = Project::new("HDR key");
+        (p.canvas.width, p.canvas.height, p.canvas.fps) = (W, H, 30);
+        p.canvas.background = "#808080".into();
+        p.assets.push(probe(&phone_clip_of(&d, transfer, &patches), "phone".into()).unwrap());
+        p.tracks[0].clips.push(clip("phone", "phone", 0, 1_000_000));
+        let color = nuzky_engine::key::pick_color(&d.join("cache"), &p, "phone", 0, [0.06, 0.5]).unwrap();
+        let ClipContent::Media { chroma_key, .. } = &mut p.tracks[0].clips[0].content else { panic!() };
+        *chroma_key = ChromaKey::Color { color, strength: 0.5, softness: 0.5, spill: 0.5 };
+
+        let mut renderer = nuzky_engine::Renderer::new().unwrap();
+        let sdr = renderer.render(&p, 500_000, W, H, nuzky_engine::Wait::Exact, false).unwrap();
+        for x in [40, 120] {
+            let at = ((H / 2 * W + x) * 4) as usize;
+            assert!(sdr[at..at + 3].iter().all(|v| v.abs_diff(128) <= 3), "{transfer}: {:?} at {x}", &sdr[at..at + 3]);
+        }
+        let out = d.join(format!("{transfer}.mp4"));
+        export(&p, &d.join("cache"), &out, &hdr_options(), &AtomicBool::new(false), |_| {}).unwrap();
+        let f = frame(&out, 0.5);
+        let grey = sdr_to_hlg([128; 3]);
+        for (i, patch) in patches.iter().enumerate() {
+            let (got, want) = (around(&f, i as u32 * 80 + 40, H / 2), if i < 2 { grey } else { *patch });
+            assert!(off(got, want) <= 0.02, "{transfer} patch {i}: {got:.3?}, want {want:.3?}");
+        }
+    }
 }
 
 #[test]

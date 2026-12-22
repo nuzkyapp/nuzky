@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 /// The newest project format this Nuzky reads and writes. A project's file says the oldest format that holds it
 /// (`Project::format`), so Nuzky 0.1.15, which reads format 1 only, still opens every project that needs nothing newer.
-pub const PROJECT_VERSION: u32 = 5;
+pub const PROJECT_VERSION: u32 = 6;
 pub const SAMPLE_RATE: u32 = 48_000;
 pub const CHANNELS: usize = 2;
 
@@ -1097,6 +1097,10 @@ pub enum ClipContent {
         /// the adjustments.
         #[serde(default, skip_serializing_if = "Lut::is_none")]
         lut: Lut,
+        /// Chroma key: takes a green or blue screen out of the picture (video and image clips), so the tracks below
+        /// show through, or the colour or image of `background`, which then needs no person's outline.
+        #[serde(default, skip_serializing_if = "ChromaKey::is_none")]
+        chroma_key: ChromaKey,
     },
     #[serde(rename_all = "camelCase")]
     Text {
@@ -1583,6 +1587,41 @@ impl Background {
     }
 }
 
+/// What a chroma key takes out of a video or image clip (`crate::key`).
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum ChromaKey {
+    /// The picture as recorded.
+    #[default]
+    None,
+    /// The screen's colour as recorded, `#rrggbb`, with its lighter and darker shades.
+    Color {
+        color: String,
+        /// How far from the colour still goes, 0 to 1: more clears shadows and folds of the screen, less keeps
+        /// clothes and hair close to its colour.
+        #[serde(default = "half")]
+        strength: f32,
+        /// How gradually the edge fades, 0 (hard) to 1.
+        #[serde(default = "half")]
+        softness: f32,
+        /// How much of the screen's light on the subject goes, 0 (as recorded) to 1 (every trace of its hue).
+        #[serde(default = "half")]
+        spill: f32,
+    },
+}
+
+fn half() -> f32 {
+    0.5
+}
+
+impl ChromaKey {
+    pub fn is_none(&self) -> bool {
+        *self == ChromaKey::None
+    }
+}
+
 /// The log profile a camera recorded in. Its picture looks grey and flat until it is turned into normal colour
 /// (`crate::color`), which is what the camera makers' Log to Rec.709 conversions do.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -1956,11 +1995,15 @@ impl Project {
         }
     }
 
-    /// The oldest format that holds the project: 5 while a clip loops an animation, else 4 while it keeps transcript
-    /// cuts, else 3 while a clip is a layer copy, else 2 once its tracks are unlinked, else 1.
+    /// The oldest format that holds the project: 6 while a clip has a chroma key, else 5 while one loops an animation,
+    /// else 4 while it keeps transcript cuts, else 3 while a clip is a layer copy, else 2 once its tracks are unlinked, else 1.
     pub fn format(&self) -> u32 {
         let kept = self.speech_cuts.iter().flat_map(|c| &c.tracks).map(|t| &t.track);
-        if self.tracks.iter().chain(kept).any(|t| t.clips.iter().any(|c| c.anim_loop.is_some())) {
+        let clips = || self.tracks.iter().chain(kept.clone()).flat_map(|t| &t.clips);
+        let keyed = |c: &Clip| matches!(&c.content, ClipContent::Media { chroma_key, .. } if !chroma_key.is_none());
+        if clips().any(keyed) {
+            6
+        } else if clips().any(|c| c.anim_loop.is_some()) {
             5
         } else if !self.speech_cuts.is_empty() {
             4

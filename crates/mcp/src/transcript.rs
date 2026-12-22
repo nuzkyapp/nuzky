@@ -1638,6 +1638,7 @@ pub fn plan_correction(
         mono: None,
         background: None,
         eye_contact: None,
+        chroma_key: None,
         log: None,
         lut: None,
         shape_style: None,

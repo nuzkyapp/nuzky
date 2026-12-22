@@ -906,6 +906,12 @@ fn set_preview_compare(state: State<'_, AppState>, split: Option<f32>) {
     state.engine.send(Msg::Compare(split));
 }
 
+/// The clip shown with its screen while the user picks the screen's colour.
+#[tauri::command]
+fn set_preview_unkeyed(state: State<'_, AppState>, clip_id: Option<String>) {
+    state.engine.send(Msg::Unkeyed(clip_id));
+}
+
 #[tauri::command]
 fn set_preview_muted(state: State<'_, AppState>, muted: bool) {
     state.engine.muted.store(muted, Ordering::Relaxed);
@@ -1207,6 +1213,47 @@ async fn layer_bounds(app: AppHandle, t_us: i64) -> CmdResult<Vec<LayerBounds>> 
     })
     .await
     .map_err(err)
+}
+
+/// The colour of the green or blue screen of each clip, `null` where none is found.
+#[tauri::command]
+async fn find_screens(
+    app: AppHandle,
+    clip_ids: Vec<String>,
+    expected_epoch: Option<String>,
+) -> CmdResult<Vec<Option<String>>> {
+    look_at_screens(app, expected_epoch, move |cache_dir, project| {
+        clip_ids.iter().map(|id| nuzky_engine::key::find_screen(cache_dir, project, id)).collect()
+    })
+    .await
+}
+
+/// The colour of a clip as recorded around `at`, a point of its whole upright picture from 0 to 1 each way.
+#[tauri::command]
+async fn pick_screen_color(
+    app: AppHandle,
+    clip_id: String,
+    t_us: i64,
+    at: [f32; 2],
+    expected_epoch: Option<String>,
+) -> CmdResult<String> {
+    look_at_screens(app, expected_epoch, move |cache_dir, project| {
+        nuzky_engine::key::pick_color(cache_dir, project, &clip_id, t_us, at)
+    })
+    .await
+}
+
+async fn look_at_screens<T: Send + 'static>(
+    app: AppHandle,
+    expected_epoch: Option<String>,
+    look: impl FnOnce(&Path, &Project) -> anyhow::Result<T> + Send + 'static,
+) -> CmdResult<T> {
+    let (cache_dir, project) = {
+        let state = app.state::<AppState>();
+        let current = lock_session(&state.session, expected_epoch.as_deref())?;
+        (state.cache_dir.clone(), current.host.session.state().map_err(err)?.project)
+    };
+    tauri::async_runtime::spawn_blocking(move || look(&cache_dir, &project)).await.map_err(err)?.map_err(err)
 }
 
 #[tauri::command]
@@ -1541,6 +1588,7 @@ pub fn run() {
             preview_window::set_preview_window_box,
             preview_window::preview_window_action,
             set_preview_compare,
+            set_preview_unkeyed,
             set_preview_muted,
             list_projects,
             list_fonts,
@@ -1574,6 +1622,8 @@ pub fn run() {
             recap::start_recap,
             filmstrip,
             layer_bounds,
+            find_screens,
+            pick_screen_color,
             cancel_job,
             jobs::start_captions,
             jobs::start_reframe,

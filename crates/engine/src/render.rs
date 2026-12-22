@@ -15,6 +15,7 @@ use crate::effects::{
 };
 use crate::eyes::{Eyes, Found};
 use crate::gpu::{ClipColor, Draw, EffectPass, Fill, Gpu, GpuFault, Image, Layer, Mask, Matte, Reveal, Texels, Vector};
+use crate::key::Key;
 use crate::matte::Mattes;
 use crate::media::{RgbaFrame, Transfer, VideoDecoder, decode_size, file_key, orient};
 use crate::model::{
@@ -127,6 +128,8 @@ pub struct Renderer {
     skipped_ever: Vec<String>,
     /// The share of the frame's width, from the left, drawn without the clips' adjustments; `None` for none.
     compare: Option<f32>,
+    /// The clip drawn with its screen while the user picks the screen's colour from it.
+    unkeyed: Option<String>,
     /// The preview plays the timeline backwards, so each clip reads its file the other way.
     reverse: bool,
 }
@@ -537,6 +540,7 @@ impl Renderer {
             skipped: Vec::new(),
             skipped_ever: Vec::new(),
             compare: None,
+            unkeyed: None,
             reverse: false,
         })
     }
@@ -550,6 +554,12 @@ impl Renderer {
     /// shows the picture before and after them side by side. Only the preview sets it; an export never does.
     pub fn set_compare(&mut self, split: Option<f32>) {
         self.compare = split.filter(|s| s.is_finite()).map(|s| s.clamp(0.0, 1.0));
+    }
+
+    /// Draws this clip without its chroma key, so the user can pick the screen's colour from the picture. Only the
+    /// preview sets it; an export never does.
+    pub fn set_unkeyed(&mut self, clip_id: Option<String>) {
+        self.unkeyed = clip_id;
     }
 
     /// Where the plugins whose effects clips name are; Nuzky's own data folder unless set.
@@ -795,10 +805,10 @@ impl Renderer {
                 }
                 if canvas.background_blur > 0.0 {
                     let backgrounds = [0, 1].map(|i| match &pair[i] {
-                        Some(layer) => {
+                        Some(layer) if layer.key.is_none() => {
                             self.background(layer, crops[i], canvas.background_blur, out_w, out_h, &mut blur_used)
                         }
-                        None => solid(&self.solids[0], out_w, out_h),
+                        _ => solid(&self.solids[0], out_w, out_h),
                     });
                     draws.push(Draw::Transition(backgrounds));
                 }
@@ -820,7 +830,8 @@ impl Renderer {
                     draws.push(Draw::Adjustment(layer));
                 }
             } else if let Some(layer) = self.layer_for(project, first, t_us, k, wait, playing, stop)? {
-                if track.id == crate::edit::MAIN_TRACK && canvas.background_blur > 0.0 {
+                // The blurred copy would bring back the screen a key took out.
+                if track.id == crate::edit::MAIN_TRACK && canvas.background_blur > 0.0 && layer.key.is_none() {
                     draws.push(Draw::Layer(self.background(
                         &layer,
                         Crop::visible(framing_at(first.clip, t_us).crop),
@@ -852,7 +863,7 @@ impl Renderer {
             })
             .filter_map(|layer| {
                 let matte = layer.matte.as_ref().filter(|m| matches!(m.fill, Fill::Footage(_)))?;
-                Some((Arc::as_ptr(&layer.image.data) as usize, Arc::as_ptr(&matte.alpha.data) as usize))
+                Some((Arc::as_ptr(&layer.image.data) as usize, Arc::as_ptr(&matte.alpha.as_ref()?.data) as usize))
             })
             .collect();
         self.behind.retain(|key, _| behind_used.contains(&(key.0, key.1)));
@@ -955,6 +966,7 @@ impl Renderer {
             mask,
             shape_mask: None,
             matte: None,
+            key: None,
             effects: Vec::new(),
             color: layer.color.clone(),
             vector: None,
@@ -1055,8 +1067,9 @@ impl Renderer {
         let mut effects = Vec::new();
         let mut color = ClipColor::default();
         let mut vector = None;
+        let mut key = None;
         let (image, (rotation, mirror), adjust, transfer) = match &clip.content {
-            ClipContent::Media { asset_id, adjust, background, eye_contact, log, lut, .. } => {
+            ClipContent::Media { asset_id, adjust, background, eye_contact, log, lut, chroma_key, .. } => {
                 let Some(asset) = project.asset(asset_id) else { return Ok(None) };
                 // A stable conversion size avoids flushing the decoder queue on every animation frame.
                 let decoded = decode_resolution(project, clip, asset, k, self.gpu.max_texture_dimension());
@@ -1103,7 +1116,13 @@ impl Renderer {
                 if *eye_contact && asset.kind == AssetKind::Video {
                     frame = self.eyes_for(project, asset, source_t, frame)?;
                 }
-                if !background.is_none() {
+                if self.unkeyed.as_ref() != Some(&clip.id) {
+                    key = Key::of(chroma_key);
+                }
+                if key.is_some() {
+                    let fill = self.fill_for(project, asset, background, size)?;
+                    matte = fill.map(|fill| Box::new(Matte { alpha: None, fill }));
+                } else if !background.is_none() && Key::of(chroma_key).is_none() {
                     matte = self.matte_for(project, asset, source_t, &frame, background, size)?;
                 }
                 let image = Image { texels: frame.texels, ..Image::new(frame.width, frame.height, frame.data) };
@@ -1157,7 +1176,15 @@ impl Renderer {
             effects,
             color,
             vector,
+            key,
         };
+        // Under the picture, a shadow would darken the track below wherever the key took the screen out.
+        if layer.key.is_some()
+            && layer.matte.is_none()
+            && let Some(mask) = &mut layer.mask
+        {
+            mask.shadow = 0.0;
+        }
         // A shape is drawn, not sampled, so there is no picture to blur and it only fades.
         if layer.vector.is_none() {
             layer.blur = blur * long_side(&layer);
@@ -1241,7 +1268,6 @@ impl Renderer {
             );
         };
         let fill = match background {
-            Background::None => return Ok(None),
             Background::Blur { strength } => {
                 let radius = (1.0 + strength.clamp(0.0, 1.0) * (BEHIND_MAX_RADIUS - 1.0)).round() as usize;
                 let key = (Arc::as_ptr(&frame.data) as usize, Arc::as_ptr(&alpha.data) as usize, radius);
@@ -1252,7 +1278,25 @@ impl Renderer {
                     .or_insert_with(|| (image.clone(), alpha.clone(), behind_person(&image, &alpha, radius)));
                 Fill::Footage(behind.2.clone())
             }
-            Background::Color { color } => Fill::Color(parse_color(color)),
+            Background::None | Background::Color { .. } | Background::Image { .. } => {
+                let Some(fill) = self.fill_for(project, asset, background, size)? else { return Ok(None) };
+                fill
+            }
+        };
+        Ok(Some(Box::new(Matte { alpha: Some(alpha), fill })))
+    }
+
+    /// The colour or image picked to show behind the subject of a layer of upright `size`; `None` for the others.
+    fn fill_for(
+        &mut self,
+        project: &Project,
+        asset: &Asset,
+        background: &Background,
+        size: (f32, f32),
+    ) -> Result<Option<Fill>> {
+        Ok(match background {
+            Background::None | Background::Blur { .. } => None,
+            Background::Color { color } => Some(Fill::Color(parse_color(color))),
             Background::Image { asset_id } => {
                 let picture = project.asset(asset_id).and_then(|picture| self.picture(picture));
                 match picture {
@@ -1260,14 +1304,15 @@ impl Renderer {
                     Some(image) => {
                         let (layer, picture) = (size.0 / size.1.max(1e-3), image.width as f32 / image.height as f32);
                         let scale = if picture > layer { [layer / picture, 1.0] } else { [1.0, picture / layer] };
-                        Fill::Picture { image, scale }
+                        Some(Fill::Picture { image, scale })
                     }
-                    None if original => Fill::Color(parse_color(&project.canvas.background)),
+                    None if matches!(self.mattes, Some((_, Pending::Original))) => {
+                        Some(Fill::Color(parse_color(&project.canvas.background)))
+                    }
                     None => bail!("Cannot decode the background image of {}", asset.name),
                 }
             }
-        };
-        Ok(Some(Box::new(Matte { alpha, fill })))
+        })
     }
 
     /// Forgets the decoded images `project` no longer shows behind a person or on a cover. The images on covers stay
@@ -1483,6 +1528,7 @@ pub(crate) fn solid(image: &Image, w: u32, h: u32) -> Layer {
         mask: None,
         shape_mask: None,
         matte: None,
+        key: None,
         effects: Vec::new(),
         color: Default::default(),
         vector: None,
@@ -1945,6 +1991,7 @@ mod tests {
                     mono: Default::default(),
                     background: Default::default(),
                     eye_contact: false,
+                    chroma_key: Default::default(),
                     log: Default::default(),
                     lut: Default::default(),
                     reverse: false,
