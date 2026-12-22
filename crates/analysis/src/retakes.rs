@@ -401,7 +401,7 @@ const FRAGMENTS: usize = 6;
 
 /// The `groups` with attempts joined that lie further apart: "No a v pátek vyšla…" "vyšla astra…" "vyšla GPT-63
 /// Astra." "No a v pátek vyšla GPT-63 Astra a lidi…". Every sentence between the first attempt and the whole one must
-/// be a piece of the whole one, so nothing said only there goes.
+/// be a piece of the whole one, so nothing is listed that is said only there.
 fn across_fragments(sentences: &[Sentence], mut groups: Vec<Vec<usize>>, words: &[TimelineWord]) -> Vec<Vec<usize>> {
     let mut s = sentences.len();
     while s > 1 {
@@ -444,6 +444,9 @@ fn fragment(part: &Sentence, whole: &Sentence, words: &[TimelineWord]) -> bool {
     let (part, tokens) = (part.tokens(), whole.tokens());
     let more = part.len().div_ceil(3);
     let ends_clause = |k: usize| words[whole.words[k].0].text.trim_end().ends_with([',', ';', ':', '.', '!', '?', '…']);
+    // "GPT-62" and "GPT-63" are a letter apart.
+    let same_digits =
+        |a: &str, b: &str| a.chars().filter(char::is_ascii_digit).eq(b.chars().filter(char::is_ascii_digit));
     // Only a hesitation sound.
     part.is_empty()
         || (0..tokens.len()).any(|from| {
@@ -455,9 +458,9 @@ fn fragment(part: &Sentence, whole: &Sentence, words: &[TimelineWord]) -> bool {
             part.iter().enumerate().all(|(k, word)| {
                 let cut_short = k + 1 == part.len() && word.chars().count() >= 2 && !word.contains(char::is_numeric);
                 let reach = if k == 0 { 1 } else { left + 1 };
-                let found = (at..tokens.len())
-                    .take(reach)
-                    .find(|&j| alike(word, tokens[j]) || cut_short && tokens[j].starts_with(word));
+                let found = (at..tokens.len()).take(reach).find(|&j| {
+                    alike(word, tokens[j]) && same_digits(word, tokens[j]) || cut_short && tokens[j].starts_with(word)
+                });
                 match found {
                     Some(j) if tokens[at..j].iter().any(|w| numeric(w) || negates(w)) => return false,
                     Some(j) => (at, left) = (j + 1, left - (j - at)),
@@ -867,10 +870,6 @@ fn alike(a: &str, b: &str) -> bool {
     }
     // "nikdy" and "někdy" are a letter apart and mean the opposite.
     if numeric(a) || numeric(b) || negated(a, b) || NEGATIONS.contains(&a) || NEGATIONS.contains(&b) {
-        return false;
-    }
-    // "GPT-62" and "GPT-63" are a letter apart too.
-    if !a.chars().filter(char::is_ascii_digit).eq(b.chars().filter(char::is_ascii_digit)) {
         return false;
     }
     let allowed = match a.chars().count().min(b.chars().count()) {

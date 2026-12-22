@@ -90,7 +90,7 @@ const NO_VERB: &[&str] = &[
 pub(crate) struct FalseStart {
     pub from: usize,
     pub to: usize,
-    /// The sentence keeps its sense without it. Else the new start says something else, so a person or an agent decides.
+    /// The new start says the same words again. Else it says something else.
     pub said_again: bool,
 }
 
@@ -151,7 +151,7 @@ impl Said<'_> {
     }
 }
 
-/// Whether the words from `start` were given up for the ones from `again`, and if so, whether they can go by themselves.
+/// Whether the words from `start` were given up for the ones from `again`, and if so, whether those say them again.
 fn given_up(said: &[Said], start: usize, again: usize) -> Option<bool> {
     let (first, last, next) = (&said[start], &said[again - 1], &said[again]);
     // Given up in one go: a sentence end inside belongs to something said whole.
@@ -254,7 +254,7 @@ mod tests {
     }
 
     #[test]
-    fn a_clause_broken_off_and_begun_again_goes() {
+    fn a_clause_broken_off_and_begun_again_is_found() {
         for (text, given_up) in [
             ("as empowered. Because in reality, | because of the spotlight effect, they aren't", "Because in reality,"),
             ("Nejde to, protože to, protože jsem to nezkusil.", "protože to,"),
