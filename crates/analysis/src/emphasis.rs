@@ -19,7 +19,7 @@ use nuzky_engine::{
 };
 use serde::Serialize;
 
-use crate::phrasing::{Language, ends_sentence};
+use crate::phrasing::{Language, core, ends_sentence};
 
 /// A pause this long ends a sentence, as in get_transcript and the retake analysis.
 const SENTENCE_GAP_US: i64 = 600_000;
@@ -260,7 +260,10 @@ fn select_paced(words: &[TimelineWord], energy: &[Energy], timeline_us: i64, pun
 /// too close together. A range such as "10 to 15 percent" stands out whole.
 pub fn key_words(words: &[TimelineWord], energy: &[Energy]) -> Vec<bool> {
     let language = Language::of(words.iter().map(|w| w.text.as_str()));
-    let number = |w: &TimelineWord| w.text.chars().any(|c| c.is_ascii_digit()) || language.is_number(&w.text);
+    // "GPT-6" is a name.
+    let number = |w: &TimelineWord| {
+        w.text.chars().find(|c| c.is_alphanumeric()).is_some_and(|c| c.is_ascii_digit()) || language.is_number(&w.text)
+    };
     let names = names(words, language);
     let name = |i: usize| names.iter().copied().find(|&(first, _)| first == i);
     let candidate = |i: usize| number(&words[i]) || name(i).is_some();
@@ -309,7 +312,7 @@ pub fn key_words(words: &[TimelineWord], energy: &[Energy]) -> Vec<bool> {
         };
         let range = ranges.iter().copied().find(|&(a, b)| (a..=b).contains(&i));
         let (first, last) = range.or(name(i)).unwrap_or_else(|| whole_number(&texts, i));
-        let written = texts[first..=last].concat().to_lowercase();
+        let written: Vec<String> = texts[first..=last].iter().map(|text| core(text)).collect();
         if picked.iter().all(apart) && (number(&words[i]) || said.insert(written)) {
             picked.push(i);
             key[first..=last].fill(true);
@@ -338,33 +341,40 @@ fn whole_number(texts: &[&str], i: usize) -> (usize, usize) {
     (first, last + usize::from(unit))
 }
 
-/// The names in `words` as inclusive ranges, "Elon Musk" whole: capitals inside a sentence, only in languages known not to
-/// give one to other words there. One right behind the word a sentence starts with may begin with that word, so it is left
-/// out unless that word is a small one, as is what may start a quotation.
+/// The names in `words` as inclusive ranges, "New York" whole: runs of capitals inside a sentence, only in languages known
+/// not to give one to other words there. A run right behind the first word of a sentence or a quotation may begin with that
+/// word, and one with a pause in it may be two, so both are left out.
 fn names(words: &[TimelineWord], language: Language) -> Vec<(usize, usize)> {
     let mut out: Vec<(usize, usize)> = Vec::new();
     for (from, to) in sentences(words) {
-        let mut unsure = !language.is_weak(&words[from].text);
+        let mut unsure = true;
         for i in from + 1..=to {
             let (before, word) = (&words[i - 1], &words[i]);
-            let joined = word.clip_id == before.clip_id && word.start_us - before.end_us < MAX_NAME_GAP_US;
+            let capital = language.is_capital(&word.text);
+            let goes_on = capital
+                && !before.text.trim_end().ends_with(',')
+                && out.last().is_some_and(|&(first, last)| last + 1 == i && first > from);
+            let apart = word.clip_id != before.clip_id || word.start_us - before.end_us >= MAX_NAME_GAP_US;
             let starts = ends_sentence(&before.text)
                 || before.text.trim_end().ends_with(':')
                 || word.text.trim_start().starts_with(['"', '„', '“', '”', '«', '»']);
-            if !joined || starts {
-                unsure = true;
-            } else if language.is_name(&word.text) {
-                match out.last_mut() {
-                    _ if unsure => {}
-                    Some(last) if last.1 + 1 == i && !before.text.trim_end().ends_with(',') => last.1 = i,
-                    _ => out.push((i, i)),
+            if apart || starts {
+                if goes_on {
+                    out.pop();
                 }
-            } else {
+                unsure = true;
+            } else if !capital {
                 unsure = false;
+            } else if goes_on {
+                out.last_mut().expect("a name goes on").1 = i;
+            } else if !unsure {
+                out.push((i, i));
             }
         }
     }
-    out
+    // "YouTube The" is a name and a sentence begun again.
+    let small = |i: usize| language.is_weak(&words[i].text);
+    out.into_iter().filter_map(|(first, last)| Some((first, (first..=last).rev().find(|&i| !small(i))?))).collect()
 }
 
 /// Inclusive word ranges of sentences. They end at . ! ? …, at a pause of `SENTENCE_GAP_US` and
@@ -608,6 +618,16 @@ mod tests {
             ("Potom řekl: Pojď sem na 21,5 °C nebo na 3,5 % z toho.", CALM, 900_000),
         ]);
         assert_eq!(keys(&words, &key_words(&words, &energy)), ["Elon", "Musk", "21,5", "°C", "3,5", "%"]);
+        let (words, energy) = timeline(&[
+            ("People say that I moved to New York, just last year.", CALM, 900_000),
+            ("New York is loud and they tell me that New York never sleeps.", CALM, 900_000),
+        ]);
+        assert_eq!(keys(&words, &key_words(&words, &energy)), ["New", "York,"], "whole, once, whatever ends it");
+        let (words, energy) = timeline(&[
+            ("The point of my YouTube The whole point of it is that GPT-6 came.", CALM, 900_000),
+            ("Then they said that with GPT-6 it is all over.", CALM, 900_000),
+        ]);
+        assert_eq!(keys(&words, &key_words(&words, &energy)), ["YouTube", "GPT-6"]);
         let (words, energy) = timeline(&[("Und dann kam der Hund mit dem Ball nach Hause", CALM, 900_000)]);
         assert!(key_words(&words, &energy).iter().all(|key| !key), "nouns of another language are no names");
     }

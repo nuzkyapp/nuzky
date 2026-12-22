@@ -778,16 +778,22 @@ impl Graphic<'_> {
             }
         }
         let middle = |b: &[f32; 4]| (b[0] + b[2]) / 2.0;
-        // Where it comes closest, so neither a move in or out nor a wipe counts.
-        let beside = moments.iter().enumerate().filter_map(|(i, t)| {
-            let root = seen[i][laid.root.index].filter(|s| s.opacity >= 0.5)?;
-            let caption = middle(captions[i].first()?);
-            Some((*t, caption - middle(&boxes(&laid.root, &root).0), caption))
-        });
-        let closest = beside.min_by(|a, b| a.1.abs().total_cmp(&b.1.abs()));
+        // A move in or out or a wipe may pass the middle or only come near it, so both where it comes closest and where it is
+        // halfway through count.
+        let beside: Vec<(f64, f32, f32)> = moments
+            .iter()
+            .enumerate()
+            .filter_map(|(i, t)| {
+                let root = seen[i][laid.root.index].filter(|s| s.opacity >= 0.5)?;
+                let caption = middle(captions[i].first()?);
+                Some((*t, caption - middle(&boxes(&laid.root, &root).0), caption))
+            })
+            .collect();
+        let near = beside.iter().any(|b| b.1.abs() <= SLACK);
         let fills = laid.artboard[2] - laid.artboard[0] >= safe[2] - safe[0] - SLACK;
-        if let Some((at, by, caption)) = closest
+        if let Some(&(at, by, caption)) = beside.get(beside.len() / 2)
             && laid.centred
+            && !near
             && !fills
             && by.abs() > SLACK
             && by.abs() <= MAX_NEAR_MISS_U

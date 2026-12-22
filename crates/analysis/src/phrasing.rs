@@ -139,7 +139,7 @@ const WEAK_CZECH: &str = "třeba možná asi vlastně prostě určitě samozřej
 
 const DASHES: [&str; 3] = ["-", "–", "—"];
 
-fn core(text: &str) -> String {
+pub(crate) fn core(text: &str) -> String {
     text.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase().replace('’', "'")
 }
 
@@ -268,13 +268,10 @@ impl Language {
         ranges
     }
 
-    /// Whether `text` inside a sentence reads as a name: a capital, in a language that gives one to few other words there.
-    pub(crate) fn is_name(self, text: &str) -> bool {
-        self != Self::Other
-            && starts_upper(text)
-            && core(text).chars().count() > 1
-            && !self.is_weak(text)
-            && !core(text).starts_with("i'")
+    /// Whether `text` has a capital that inside a sentence only a name gets, in a language known not to give one to others.
+    pub(crate) fn is_capital(self, text: &str) -> bool {
+        let word = core(text);
+        self != Self::Other && starts_upper(text) && word != "i" && !word.starts_with("i'")
     }
 
     /// Whether `text` says too little to stand out in a caption, however loud: a small word or one that only fills or

@@ -107,6 +107,8 @@ pub const MIN_PAUSE_CUT_US: i64 = 250_000;
 
 /// The silence an agent's cut keeps after the last word of the video, so what it ends on can be seen.
 const END_US: i64 = 1_000_000;
+/// A picture this much longer than the speech does not follow it.
+const FRAME_US: i64 = 50_000;
 /// The same before a picture that follows the speech, such as an end card.
 const RING_US: i64 = 350_000;
 
@@ -1157,9 +1159,14 @@ fn shaped_cut(
     let sped: Vec<_> =
         sped_pauses(project, derived).iter().map(|s| TimeRange { start_us: s.start_us, end_us: s.end_us }).collect();
     let speech = merge_ranges(speech.into_iter().chain(sped.iter().copied()).collect());
-    let shown_to =
-        project.tracks.iter().filter(|t| t.kind == TrackKind::Video).flat_map(|t| &t.clips).map(Clip::end_us).max();
-    let more = speech.last().zip(shown_to).is_some_and(|(speech, shown)| shown > speech.end_us);
+    let shown_to = project
+        .tracks
+        .iter()
+        .filter(|t| t.kind == TrackKind::Video && !t.hidden)
+        .flat_map(|t| &t.clips)
+        .map(Clip::end_us)
+        .max();
+    let more = speech.last().zip(shown_to).is_some_and(|(speech, shown)| shown - speech.end_us > FRAME_US);
     let gaps = Gaps { hesitations: &hesitations, sped: &sped, ring_us: if more { RING_US } else { END_US } };
     let mut ranges = deletion_ranges_with_padding(&bounds, &speech, delete, keep, pause, gaps, padding, shape.margins)?;
     // A surviving fragment whose midpoint was cut away has no selectable index. Keep it audible.
