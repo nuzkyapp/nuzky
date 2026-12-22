@@ -2,7 +2,7 @@
 //! places and faults, the moments when something comes into the picture, the sentences said loudest, and the files not
 //! used yet. The looks come from `nuzky_vision::looks`, taken once per file in the background; this places them on the
 //! timeline as it is now, so the map holds after cuts, speed changes and reframing without looking again.
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -232,12 +232,45 @@ pub(crate) fn start(host: &Arc<Host>, client: &str, project: &Project, state: &S
     if ready(project, &host.cache_dir, &models) {
         return None;
     }
+    let pictures = picture_keys(project.assets.iter());
     let (project, cache) = (project.clone(), host.cache_dir.clone());
     let job = host.start_job(client, None, JOB, state.stamp.clone(), move |cancel, progress| {
         prepare(&project, &cache, &models, &cancel, &mut |phase, done| progress.set(phase, Some(done)))?;
         Ok(json!({}))
     });
-    job.ok()?["job_id"].as_str().map(str::to_owned)
+    let id = job.ok()?["job_id"].as_str()?.to_owned();
+    if let Ok(mut all) = PICTURES_OF.lock() {
+        // Jobs run one at a time in a project, so the older ones have ended.
+        if all.len() >= 16 {
+            all.clear();
+        }
+        all.insert(id.clone(), pictures);
+    }
+    Some(id)
+}
+
+/// The pictures of the project each job was started with, by job.
+static PICTURES_OF: Mutex<BTreeMap<String, BTreeSet<String>>> = Mutex::new(BTreeMap::new());
+
+fn picture_keys<'a>(pictures: impl Iterator<Item = &'a Asset>) -> BTreeSet<String> {
+    pictures.filter(|a| a.kind == AssetKind::Image).map(|a| nuzky_engine::media::file_key(&a.path)).collect()
+}
+
+/// Stops a running job that was started before a picture was added which the agent waits for now. What it saw is kept,
+/// and the next job goes on from there.
+fn make_way(host: &Host, project: &Project) {
+    let Some(running) = host.jobs.running_id(JOB) else { return };
+    let eyes = Eyes::installed(&nuzky_analysis::models_dir());
+    let wanted = picture_keys(unread(project, &host.cache_dir, eyes).into_iter());
+    let known = PICTURES_OF.lock().ok().and_then(|all| all.get(&running).cloned()).unwrap_or_default();
+    if wanted.is_subset(&known) {
+        return;
+    }
+    host.jobs.cancel_kind(JOB);
+    let until = Instant::now() + Duration::from_secs(5);
+    while host.jobs.running_id(JOB).is_some() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 /// The map for get_transcript, with what could be looked at within a few seconds.
@@ -252,6 +285,7 @@ pub(crate) fn answer(
 ) -> Option<String> {
     let deadline = Instant::now() + ANSWER_WITHIN;
     let running = |job: &String| host.jobs.get(job, false).is_ok_and(|job| job["status"] == "running");
+    make_way(host, project);
     let job = start(host, client, project, state);
     let models = nuzky_analysis::models_dir();
     let unread = || !unread(project, &host.cache_dir, Eyes::installed(&models)).is_empty();
@@ -293,6 +327,9 @@ pub(crate) fn prepare(
     let mut teller = Teller::new();
     // Then the pictures: an agent places them early, and what a video shows it can find out later.
     for asset in unread(project, cache, eyes) {
+        if !Eyes::installed(models).words {
+            break;
+        }
         progress("reading_pictures", 0.0);
         let result = looks::look(asset, &[0], cache, models, eyes, cancel, &mut |_| {});
         nuzky_session::jobs::check_cancel(cancel)?;
@@ -301,6 +338,8 @@ pub(crate) fn prepare(
             Err(error) => give_up(asset, &error),
         }
     }
+    // The scene model's memory is not held while the videos are looked at.
+    drop(teller);
     let needed = needed(project);
     let total: usize = needed.iter().map(|(_, times)| times.len()).sum();
     let mut done = 0;
@@ -317,6 +356,7 @@ pub(crate) fn prepare(
         done += times.len();
     }
     if eyes.words {
+        let mut teller = Teller::new();
         let wanted = to_describe(project, cache);
         for (i, (id, t)) in wanted.iter().enumerate() {
             progress("describing", i as f32 / wanted.len() as f32);
