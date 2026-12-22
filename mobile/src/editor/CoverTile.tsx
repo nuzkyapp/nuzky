@@ -1,11 +1,11 @@
 import { Image } from 'expo-image';
 import { router, useIsFocused } from 'expo-router';
-import { Image as ImageIcon } from 'lucide-react-native';
+import { Image as ImageIcon, TriangleAlert } from 'lucide-react-native';
 import { useEffect } from 'react';
 import { PixelRatio, Pressable, StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native';
 import { create } from 'zustand';
 
-import { firstFormat, thumbnailOf } from '../../../src/lib/coverParts';
+import { firstFormat, frameGone, thumbnailOf } from '../../../src/lib/coverParts';
 import type { CoverView } from '../../../src/lib/types';
 import { result, useEngine } from '../engine';
 import { sayWhy } from '../Messages';
@@ -18,8 +18,8 @@ const SETTLED_MS = 600;
 /** The tile's picture, and the project's state it shows; it outlives the tile, which goes when it scrolls out of sight. */
 const useDrawn = create<{ epoch?: string; at: string; path: string | null }>(() => ({ at: '', path: null }));
 
-/** The cover as it exports, cut to a square tile at the start of the main track, or an empty one until there is a cover. It
- * opens the cover editor; `why` says why it cannot. */
+/** The cover as it exports, cut to a square tile at the start of the main track, an empty one until there is a cover, or a
+ * warning once its frame was cut out of the video. It opens the cover editor; `why` says why it cannot. */
 export function CoverTile({
   project,
   size,
@@ -57,11 +57,13 @@ export function CoverTile({
     };
   }, [cover, inFront, size, epoch, at]);
 
-  const picture = cover && drawn.epoch === epoch ? drawn.path : null;
+  const gone = !!cover && frameGone(project, cover);
+  const picture = cover && !gone && drawn.epoch === epoch ? drawn.path : null;
+  const Icon = gone ? TriangleAlert : ImageIcon;
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={cover ? 'Edit the cover' : 'Make a cover'}
+      accessibilityLabel={gone ? 'Edit the cover, which needs another frame' : cover ? 'Edit the cover' : 'Make a cover'}
       accessibilityHint={why ?? undefined}
       accessibilityState={{ disabled: !!why }}
       hitSlop={{ top: 4, bottom: 4 }}
@@ -79,7 +81,7 @@ export function CoverTile({
         </>
       ) : (
         <>
-          <ImageIcon size={16} color={color.muted} />
+          <Icon size={16} color={gone ? color.warn : color.muted} />
           <Text maxFontSizeMultiplier={FIXED_TEXT} style={styles.label}>
             Cover
           </Text>

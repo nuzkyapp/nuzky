@@ -41,6 +41,9 @@ export const firstFormat = (project: Project | undefined): ThumbnailFormat =>
 /** The last frame time a cover can have: the frame shown when the playhead rests on the end. */
 export const lastCoverFrame = (project: Project) => Math.max(0, projectDuration(project) - Math.ceil(US / project.canvas.fps));
 
+/** Whether the cover's frame was cut out of the video, so there is none to draw until another is chosen. */
+export const frameGone = (project: Project, cover: Thumbnail) => !cover.image && cover.timeUs >= projectDuration(project);
+
 /** The frame a cover at the playhead `timeUs` takes, for the draft shown and the cover made from it alike. */
 export const frameAt = (project: Project, timeUs: number) => Math.round(Math.min(timeUs, lastCoverFrame(project)));
 

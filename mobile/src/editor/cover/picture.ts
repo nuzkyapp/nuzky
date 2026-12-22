@@ -57,7 +57,6 @@ export function useDrawnCover(cover: Thumbnail, again: number) {
 
 /** Why a cover cannot be drawn, with what to do; a missing image on it can also be taken off. */
 function coverError(e: unknown, cover: Thumbnail) {
-  if (String(e).includes('past the end of the video')) return 'This frame was cut out of the video. Choose another one.';
   const name = /MEDIA_MISSING: (.+)$/.exec(String(e))?.[1].split('/').pop();
   const assets = useEngine.getState().snapshot?.project.assets;
   const onCover = !!name && cover.overlays?.some((o) => assets?.find((a) => a.id === o.assetId)?.name === name);

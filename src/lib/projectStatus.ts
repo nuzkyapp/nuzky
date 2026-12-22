@@ -1,3 +1,4 @@
+import { COVER_FORMATS, frameGone, thumbnailOf } from "./coverParts";
 import { CAPTION_STYLES, canvasUnit, isLook } from "./presets";
 import { isCaptionTrack, mainClips } from "./project";
 import { isRecordedVoiceover } from "./soundPlace";
@@ -62,6 +63,15 @@ export function zoomedClips(project: Project) {
   const scaleOf = (c: Clip) => (c.content.type === "media" ? c.content.transform.scale : 1);
   const base = Math.min(...clips.filter((c) => !c.keyframes.length).map(scaleOf));
   return clips.filter((c) => c.keyframes.length || scaleOf(c) > base + 0.005).length;
+}
+
+/** The formats that have a cover, and whether each still has its frame, which a cut can take out of the video. */
+export function coversOf(project: Project) {
+  const formats = COVER_FORMATS.filter((f) => thumbnailOf(project, f.id));
+  const gone = formats.filter((f) => frameGone(project, thumbnailOf(project, f.id)!));
+  const names = (of: typeof formats) => of.map((f) => f.short).join(" and ");
+  const detail = gone.length ? `${names(gone)} ${gone.length > 1 ? "need" : "needs"} another frame` : names(formats) || "None";
+  return { formats, done: formats.length > 0 && gone.length === 0, detail };
 }
 
 /** The song a beat cut goes to: a sound on a music track, the one an agent's cut_to_beats would take when it is alone. */

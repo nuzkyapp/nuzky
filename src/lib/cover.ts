@@ -17,7 +17,7 @@ import { useSetup } from "./setup";
 import { aiLocked, currentEpoch, openExport, projectDuration, undoAction, useEditor } from "./store";
 import type { CoverCandidate, CoverPick, JobEvent, Project, Thumbnail, ThumbnailFormat, ThumbnailOverlay, ThumbnailText, VisionModels } from "./types";
 
-export { COVER_FORMATS, COVER_PRESETS, COVERED_TOO_MUCH, MAX_OVERLAYS, NO_FACE, candidateReason, coverFormat, coverLook, duplicateText, frameAt, lookOf, lookPatch, maxTextSize, newOutline, overlayPlace, presetText, thumbnailOf, type CoverLook } from "./coverParts";
+export { COVER_FORMATS, COVER_PRESETS, COVERED_TOO_MUCH, MAX_OVERLAYS, NO_FACE, candidateReason, coverFormat, coverLook, duplicateText, frameAt, frameGone, lookOf, lookPatch, maxTextSize, newOutline, overlayPlace, presetText, thumbnailOf, type CoverLook } from "./coverParts";
 
 interface CoverState {
   /** The cover editor shows this format in place of the video; null shows the video. */

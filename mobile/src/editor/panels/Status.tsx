@@ -3,8 +3,16 @@ import { Captions, Check, ImagePlus, Music2, Scissors, ZoomIn, type LucideIcon }
 import { useMemo } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
-import { COVER_FORMATS, thumbnailOf } from '../../../../src/lib/coverParts';
-import { captionsOf, counted, musicClipOf, soundsOf, speechStatus, transcribed, zoomedClips } from '../../../../src/lib/projectStatus';
+import {
+  captionsOf,
+  counted,
+  coversOf,
+  musicClipOf,
+  soundsOf,
+  speechStatus,
+  transcribed,
+  zoomedClips,
+} from '../../../../src/lib/projectStatus';
 import { formatLength } from '../../../../src/lib/time';
 import { sayWhy } from '../../Messages';
 import { FIXED_TEXT, color, font } from '../../theme';
@@ -32,7 +40,7 @@ export function StatusTool({ project }: { project: Project }) {
     [project],
   );
   const speech = speechStatus(project, view, error);
-  const covers = COVER_FORMATS.filter((f) => thumbnailOf(project, f.id));
+  const covers = coversOf(project);
   const durationUs = projectDuration(project);
   return (
     <PanelFrame gap={6}>
@@ -99,12 +107,12 @@ export function StatusTool({ project }: { project: Project }) {
       <Step
         Icon={ImagePlus}
         title="Cover"
-        done={covers.length > 0}
-        detail={covers.length ? covers.map((f) => f.short).join(' and ') : 'None'}
+        done={covers.done}
+        detail={covers.detail}
         actions={[
           {
-            label: covers.length ? 'Edit' : 'Make',
-            name: covers.length ? 'Edit the cover' : 'Make a cover',
+            label: covers.formats.length ? 'Edit' : 'Make',
+            name: covers.formats.length ? 'Edit the cover' : 'Make a cover',
             why: durationUs > 0 ? null : 'Add a video or photo first.',
             run: () => router.push('/cover'),
           },
