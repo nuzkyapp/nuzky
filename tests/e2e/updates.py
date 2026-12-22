@@ -805,9 +805,10 @@ def update_over_video_map(r):
                 busy and r.s.run(looking) == 'running' and button and button['label'] == 'Restart to update' and not button['disabled'] and not waiting,
                 (r.s.run(looking), button, waiting))
         r.shot('restart-over-video-map')
+        package = r.installed / 'installed'
         r.s.run("document.querySelector('[data-update-button]')?.click()")
         r.check('which installs the update and restarts while it still looks',
-                wait(lambda: r.note.exists(), 10) and (r.installed / 'installed').read_bytes() == server.package and r.s.run(looking) == 'running',
+                wait(lambda: r.note.exists() and package.exists() and package.read_bytes() == server.package, 10) and r.s.run(looking) == 'running',
                 (r.s.run(INSTALL), r.s.run(looking), toasts(r)))
 
         leave_editor(r)
