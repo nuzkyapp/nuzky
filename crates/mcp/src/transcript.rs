@@ -2090,7 +2090,10 @@ pub fn caption_edit_in(
 /// `place` with what it leaves out from the captions of the speech there, when they were moved off their layout.
 fn placed(place: TransformPatch, project: &Project) -> TransformPatch {
     let track = project.tracks.iter().find(|t| t.is_speech_captions());
-    let Some(was) = track.and_then(placement).filter(|was| !crate::caption_choices::unmoved(was)) else { return place };
+    let Some(was) = track.and_then(placement).filter(|was| !crate::caption_choices::unmoved(was, &project.canvas))
+    else {
+        return place;
+    };
     TransformPatch {
         x: place.x.or(was.x),
         y: place.y.or(was.y),
@@ -2162,6 +2165,25 @@ pub(crate) fn keep_clear(edit: &mut EditCmd, project: &Project, asked: bool, can
     }
     false
 }
+
+/// The texts of the captions `edit` makes, one after another, so an agent need not read the project to see them; the
+/// start of them when they are long.
+pub(crate) fn caption_texts(edit: &EditCmd) -> String {
+    let (EditCmd::AddCaptions { segments, .. } | EditCmd::ReplaceCaptions { segments, .. }) = edit else {
+        return String::new();
+    };
+    let mut texts = String::new();
+    for segment in segments {
+        if texts.len() + segment.text.len() > MOST_TEXT {
+            return texts + " | …";
+        }
+        texts += if texts.is_empty() { "" } else { " | " };
+        texts += &segment.text;
+    }
+    texts
+}
+
+const MOST_TEXT: usize = 2_000;
 
 const PLACE_WITHIN: std::time::Duration = std::time::Duration::from_secs(6);
 

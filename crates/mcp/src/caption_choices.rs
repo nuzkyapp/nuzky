@@ -3,7 +3,7 @@
 
 use anyhow::Result;
 use nuzky_analysis::CaptionGrouping;
-use nuzky_engine::edit::{CAPTION_LAYOUTS, CaptionPreset, TransformPatch, caption_layout};
+use nuzky_engine::edit::{CAPTION_LAYOUTS, CaptionLayouts, CaptionPreset, TransformPatch, caption_layout};
 use nuzky_engine::model::{Animation, Canvas, Clip, ClipContent, Project, TextStyle};
 
 use crate::params::{Captions, default_look};
@@ -62,15 +62,16 @@ pub fn grouping(project: &Project, max_words: Option<usize>, max_chars: Option<u
     CaptionGrouping::of(max_words, max_chars, layout)
 }
 
-/// Whether captions sit where a layout puts them, so on a canvas of another shape they go where that one does.
-pub fn unmoved(place: &TransformPatch) -> bool {
+/// Whether captions sit where a layout put them, so made again they go where the layout of the canvas has them now. Those
+/// at the vertical layout's place on another canvas stay: captions of every shape went there before there were layouts.
+pub fn unmoved(place: &TransformPatch, canvas: &Canvas) -> bool {
     let near = |a: Option<f32>, b: f32| a.is_none_or(|a| (a - b).abs() < 1e-3);
-    let layouts = &*CAPTION_LAYOUTS;
+    let CaptionLayouts { vertical, wide, other } = *CAPTION_LAYOUTS;
+    let own = *caption_layout(canvas);
+    let made = if own == vertical { [vertical, wide, other] } else { [own, wide, other] };
     near(place.x, 0.0)
         && near(place.rotation, 0.0)
-        && [layouts.vertical, layouts.wide, layouts.other]
-            .iter()
-            .any(|layout| near(place.y, layout.y) && near(place.scale, layout.scale))
+        && made.iter().any(|layout| near(place.y, layout.y) && near(place.scale, layout.scale))
 }
 
 /// What `build_captions` was asked for over what the project and the creator's style have.
@@ -221,8 +222,11 @@ mod tests {
 
     #[test]
     fn a_layouts_place_follows_the_canvas_and_a_chosen_one_stays() {
-        let wide = CAPTION_LAYOUTS.wide;
-        assert!(unmoved(&TransformPatch { y: Some(wide.y), scale: Some(wide.scale), ..Default::default() }));
-        assert!(!unmoved(&TransformPatch { y: Some(-0.3), scale: Some(wide.scale), ..Default::default() }));
+        let CaptionLayouts { vertical, wide, .. } = *CAPTION_LAYOUTS;
+        let at = |y, scale| TransformPatch { y: Some(y), scale: Some(scale), ..Default::default() };
+        let (tall, broad) = (project(1080, 1920).canvas, project(1920, 1080).canvas);
+        assert!(unmoved(&at(wide.y, wide.scale), &broad) && unmoved(&at(wide.y, wide.scale), &tall));
+        assert!(!unmoved(&at(-0.3, wide.scale), &broad));
+        assert!(!unmoved(&at(vertical.y, vertical.scale), &broad), "where older projects have them");
     }
 }

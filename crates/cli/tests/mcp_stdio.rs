@@ -1744,7 +1744,10 @@ fn restyle_track_changes_every_caption_in_place_over_stdio() {
     let run = c.call("begin_run", json!({"label": "captions"}));
     let place = json!([{"type": "addAssets", "assets": [asset]}, {"type": "addClip", "assetId": "take"}]);
     c.call("apply_edits", json!({"run_id": run["run_id"], "request_id": "place", "edits": place}));
-    c.call("build_captions", json!({"run_id": run["run_id"], "max_words": 2, "transform": {"y": 0.125, "scale": 1.25}}));
+    c.call(
+        "build_captions",
+        json!({"run_id": run["run_id"], "max_words": 2, "transform": {"y": 0.125, "scale": 1.25}}),
+    );
     let built = captions(&mut c);
     assert!(built["clips"].as_array().unwrap().len() > 1, "{built}");
     for clip in built["clips"].as_array().unwrap() {
@@ -2936,7 +2939,7 @@ fn the_creators_settings_fill_in_what_an_agent_leaves_out_over_stdio() {
     let built = plain.call("build_captions", json!({"run_id": plain_run}));
     let mut fields: Vec<&String> = built.as_object().unwrap().keys().collect();
     fields.sort();
-    assert_eq!(fields, ["caption_count", "revision", "session_epoch"]);
+    assert_eq!(fields, ["caption_count", "captions", "revision", "session_epoch"]);
     let state = plain.call("get_state", json!({}));
     let captions = captions_of(&state["tracks"]);
     assert_eq!((most_words(&captions), most_chars(&captions) <= 26), (3, true), "{captions:?}");

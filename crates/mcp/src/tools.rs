@@ -2477,6 +2477,7 @@ impl Backend {
         let (mut edit, from) =
             caption_plan(&args, &state.project, &media, (&self.host.transcripts, &self.host.cache_dir), &|| false)?;
         let moved = transcript::keep_clear(&mut edit, &media, args.transform.is_some(), &self.closed);
+        let texts = transcript::caption_texts(&edit);
         let warnings = crate::fonts::warnings(crate::fonts::edit_families(&edit));
         let named = untitled_name(&state.project, args.project_name.as_deref())?;
         let mut edits = vec![edit];
@@ -2487,7 +2488,7 @@ impl Backend {
             edits,
             Expect { revision: Some(state.stamp.revision), speech_layout_key: None },
         )?;
-        let mut answer = json!({"revision": result.stamp.revision, "session_epoch": result.stamp.session_epoch, "caption_count": result.outcome.created.len()});
+        let mut answer = json!({"revision": result.stamp.revision, "session_epoch": result.stamp.session_epoch, "caption_count": result.outcome.created.len(), "captions": texts});
         if let Some(name) = named {
             answer["project_named"] = json!(name);
         }
