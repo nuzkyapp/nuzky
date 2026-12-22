@@ -791,4 +791,42 @@ mod tests {
         drop(host);
         std::fs::remove_dir_all(dir).unwrap();
     }
+
+    #[test]
+    fn a_saved_transcript_reads_as_the_panel_shows_it_with_corrections_and_cuts() {
+        let (dir, host) = fixture();
+        host.session
+            .edit(
+                vec![EditCmd::AddClip { asset_id: "talk".into(), start_us: None, track_id: None }],
+                None,
+                Expect::default(),
+            )
+            .unwrap();
+        let first = view_at(&host, PAUSES, None).unwrap();
+        correct(&host, &first.key, &[(3, "tři.".into(), Some("w3".into()))]).unwrap();
+        let corrected = view_at(&host, PAUSES, None).unwrap();
+        cut(&host, &corrected.key, Target::Words { delete: vec![[5, 5]], hesitations: vec![] }, PAUSES, None).unwrap();
+        let shown = view_at(&host, PAUSES, None).unwrap();
+        let texts: Vec<&str> = shown.words.iter().map(|w| w.text.as_str()).collect();
+        assert_eq!(texts[..7], ["w0", "w1", "w2", "tři.", "w4", "w6", "w7"]);
+        assert_eq!(texts[7..], ["w0", "w1", "w2", "tři.", "w4", "w5", "w6", "w7"]);
+
+        let path = dir.join("transcript.txt");
+        save(&host, path.clone(), false, false).unwrap();
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(saved, "w0 w1 w2 tři. w4 w6 w7\n\nw0 w1 w2 tři. w4 w5 w6 w7\n");
+        assert_eq!(saved.split_whitespace().collect::<Vec<_>>(), texts);
+
+        assert!(format!("{:#}", save(&host, path.clone(), true, false).unwrap_err()).contains("OUTPUT_EXISTS"));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), saved);
+        save(&host, path.clone(), true, true).unwrap();
+        let second = timecode(shown.words[7].start_us);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            format!("00:00 w0 w1 w2 tři. w4 w6 w7\n\n{second} w0 w1 w2 tři. w4 w5 w6 w7\n")
+        );
+        assert_eq!((timecode(59_999_999), timecode(3_723_000_000)), ("00:59".into(), "1:02:03".into()));
+        drop(host);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

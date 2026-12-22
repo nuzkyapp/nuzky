@@ -762,4 +762,20 @@ mod tests {
         assert_eq!(locate([empty, installed.clone()]), Some(installed.join(name)));
         std::fs::remove_dir_all(root).ok();
     }
+
+    /// Downloads the real yt-dlp from GitHub as Download yt-dlp does, into a folder of its own, and runs it.
+    #[test]
+    #[ignore]
+    fn downloads_yt_dlp_from_its_releases() {
+        let dir = std::env::temp_dir().join(format!("nuzky-ytdlp-{}", new_id()));
+        let path = own_copy_in(&dir);
+        let mut steps = Vec::new();
+        install_in(&dir, &AtomicBool::new(false), |p| steps.push(p)).unwrap();
+        let version = Command::new(&path).arg("--version").output().unwrap();
+        eprintln!("yt-dlp {} at {path:?}", String::from_utf8_lossy(&version.stdout).trim());
+        assert!(version.status.success() && steps.last() == Some(&1.0), "{version:?} {:?}", steps.last());
+        assert!(executable(&path));
+        install_in(&dir, &AtomicBool::new(false), |_| panic!("an up-to-date copy is downloaded again")).unwrap();
+        std::fs::remove_dir_all(dir).ok();
+    }
 }

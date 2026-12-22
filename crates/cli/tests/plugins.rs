@@ -17,6 +17,22 @@ use nuzky_session::{Expect, Mode, ProjectSession, host::Host};
 use serde_json::{Map, Value, json};
 
 /// Nuzky's data folder for this test binary, so plugins and transcripts never touch the user's.
+fn edit(host: &Host, edit: Value) {
+    host.session.edit(vec![serde_json::from_value(edit).unwrap()], None, Expect::default()).unwrap();
+}
+
+/// Within one window of the silence finder.
+fn near(actual: i64, expected: i64) -> bool {
+    (actual - expected).abs() <= 10_000
+}
+
+fn source_in(clip: &nuzky_engine::model::Clip) -> i64 {
+    match &clip.content {
+        ClipContent::Media { source_in_us, .. } => *source_in_us,
+        _ => panic!("not media"),
+    }
+}
+
 fn data() -> &'static Path {
     static DIR: OnceLock<PathBuf> = OnceLock::new();
     DIR.get_or_init(|| {
@@ -792,4 +808,51 @@ fn stop_ends_a_plugin_while_its_tools_run() {
     let state = f.host.session.state().unwrap();
     assert!(state.open_run.is_none());
     assert_eq!(state.project, before);
+}
+
+/// The guide's Remove pauses on a take with a 1 s pause at 1.5 s and a 0.3 s one at 3.3 s of the file, whose first
+/// 0.5 s is trimmed off: the silences arrive in timeline time, so the plugin cuts the long pause where the timeline
+/// has it, keeping 0.1 s on each side, and leaves the short one. The preview finds nothing before the app has
+/// prepared the sound; the run prepares it itself, as part of its job.
+#[test]
+fn remove_pauses_cuts_the_silences_where_the_timeline_has_them() {
+    let f = with_sound("0.5*sin(2*PI*440*t)*(lt(t\\,1.5)+between(t\\,2.5\\,3.3)+gte(t\\,3.6))", 6, "pcm_s16le");
+    let clip = main(&f.host)[0].id.clone();
+    edit(
+        &f.host,
+        json!({"type": "trimClip", "clipId": clip, "startUs": 0, "durationUs": 5_500_000, "sourceInUs": 500_000}),
+    );
+    install("remove-pauses");
+    let before = f.host.session.state().unwrap().project;
+
+    let early = plugins::dry_run_in_app(&f.host, "remove-pauses", &Map::new(), vec![], 0, Arc::default()).unwrap_err();
+    assert!(format!("{early:#}").starts_with("AUDIO_NOT_READY: "), "{early:#}");
+
+    let job = plugins::run_in_app(&f.host, "remove-pauses", &Map::new(), None, vec![], 0, None).unwrap();
+    let done = finish(&f.host, &job, Duration::from_secs(20));
+    assert_eq!(done["status"], "done", "{done}");
+    assert_eq!(done["result"]["message"], "Removed 1 pause, 0.8\u{a0}s in all.");
+    // The pause is 1.0-2.0 s of the timeline, so 1.1-1.9 s goes.
+    let clips = main(&f.host);
+    assert_eq!(clips.len(), 2, "{clips:?}");
+    assert!(near(clips[0].duration_us, 1_100_000) && source_in(&clips[0]) == 500_000, "{clips:?}");
+    assert!(near(clips[1].start_us, 1_100_000) && near(source_in(&clips[1]), 2_400_000), "{clips:?}");
+    assert!(near(clips[1].end_us(), 4_700_000), "{clips:?}");
+    assert_eq!(f.host.session.list_history(1).unwrap().versions[0].label, "Plugin: Remove pauses");
+    f.host.session.undo().unwrap();
+    assert_eq!(f.host.session.state().unwrap().project, before);
+
+    // The sound is prepared now, so the preview finds both pauses when asked for short ones.
+    let short = inputs(json!({"minSeconds": 0.2, "keepSeconds": 0}));
+    let both = plugins::dry_run_in_app(&f.host, "remove-pauses", &short, vec![], 0, Arc::default()).unwrap();
+    let ranges = both["edits"][0]["ranges"].as_array().unwrap().clone();
+    let at = |i: usize, key: &str| ranges[i][key].as_i64().unwrap();
+    assert_eq!(ranges.len(), 2, "{ranges:?}");
+    assert!(near(at(0, "startUs"), 1_000_000) && near(at(0, "endUs"), 2_000_000), "{ranges:?}");
+    assert!(near(at(1, "startUs"), 2_800_000) && near(at(1, "endUs"), 3_100_000), "{ranges:?}");
+
+    // A cut in the middle of the long pause gives one silence per clip; it is still one pause.
+    edit(&f.host, json!({"type": "splitClip", "clipId": clip, "atUs": 1_500_000}));
+    let split = plugins::dry_run_in_app(&f.host, "remove-pauses", &Map::new(), vec![], 0, Arc::default()).unwrap();
+    assert_eq!(split["message"], "Removed 1 pause, 0.8\u{a0}s in all.", "{split}");
 }

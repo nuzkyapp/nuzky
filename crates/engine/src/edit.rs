@@ -6716,4 +6716,136 @@ mod tests {
         let gone = before.tracks[0].clips.iter().find(|c| c.id == b).unwrap().id.clone();
         assert!(p.apply(EditCmd::PasteClips { clips: vec![copied(&before, &gone)], at_us: 0 }).is_err());
     }
+
+    #[test]
+    fn set_canvas_scales_text_and_shape_pixels_with_short_side() {
+        let mut p = project();
+        p.apply(EditCmd::AddClip { asset_id: "a".into(), start_us: None, track_id: None }).unwrap();
+        let ClipContent::Media { shape, .. } = &mut p.tracks[0].clips[0].content else { panic!() };
+        *shape = Some(Shape { border_width: 6.0, ..Shape::default() });
+        let style: TextStyle = serde_json::from_value(serde_json::json!({
+            "fontSize": 95.0, "strokeWidth": 7.5, "maxWidth": 800.0, "color": "#ffffff"
+        }))
+        .unwrap();
+        p.apply(EditCmd::AddText { start_us: 0, text: "Title".into(), style }).unwrap();
+        for (width, height, k) in [(2160, 3840, 2.0), (3840, 2160, 2.0), (1080, 1920, 1.0)] {
+            p.apply(EditCmd::SetCanvas { width, height, background: None, background_blur: None, fps: None }).unwrap();
+            let ClipContent::Text { style, .. } = &p.tracks[1].clips[0].content else { panic!() };
+            assert_eq!(style.font_size, 95.0 * k);
+            assert_eq!(style.stroke_width, 7.5 * k);
+            assert_eq!(style.max_width, Some(800.0 * k));
+            let ClipContent::Media { shape, .. } = &p.tracks[0].clips[0].content else { panic!() };
+            assert_eq!(shape.as_ref().unwrap().border_width, 6.0 * k);
+        }
+    }
+
+    #[test]
+    fn duplicate_as_layer_copies_clips_onto_a_new_track_right_above_their_own() {
+        let mut p = project();
+        let add = |p: &mut Project, cmd| p.apply(cmd).unwrap().select[0].clone();
+        let first = add(&mut p, EditCmd::AddClip { asset_id: "a".into(), start_us: None, track_id: None });
+        let second = add(&mut p, EditCmd::AddClip { asset_id: "b".into(), start_us: None, track_id: None });
+        let pip_cmd = EditCmd::AddPictureInPicture { asset_id: "b".into(), start_us: 1_000_000, duration_us: None };
+        let pip = add(&mut p, pip_cmd);
+        let style: TextStyle =
+            serde_json::from_value(serde_json::json!({"fontSize": 60.0, "color": "#ffffff"})).unwrap();
+        let title = add(&mut p, EditCmd::AddText { start_us: 0, text: "Hi".into(), style });
+        let before = p.clone();
+        assert!(p.apply(EditCmd::DuplicateAsLayer { clip_ids: vec![first.clone(), title] }).is_err());
+        assert_eq!(p, before);
+
+        let out = p.apply(EditCmd::DuplicateAsLayer { clip_ids: vec![pip, first.clone(), second] }).unwrap();
+        let silent = |clip: &Clip| {
+            let mut clip = Clip { layer: true, ..clip.clone() };
+            if let ClipContent::Media { volume, .. } = &mut clip.content {
+                *volume = 0.0;
+            }
+            clip
+        };
+        let copies = |track: &Track, originals: &[Clip]| {
+            track.clips.len() == originals.len()
+                && track.clips.iter().zip(originals).all(|(copy, original)| {
+                    let copy = Clip { id: original.id.clone(), ..copy.clone() };
+                    copy != *original && copy == silent(original)
+                })
+        };
+        assert_eq!(p.tracks.len(), 5);
+        assert_eq!(
+            [&p.tracks[0], &p.tracks[2], &p.tracks[4]],
+            [&before.tracks[0], &before.tracks[1], &before.tracks[2]]
+        );
+        assert!(copies(&p.tracks[1], &before.tracks[0].clips) && copies(&p.tracks[3], &before.tracks[1].clips));
+        assert!([1, 3].iter().all(|&i| p.tracks[i].kind == TrackKind::Video));
+        let selected: Vec<&String> = [3, 1].iter().flat_map(|&i| p.tracks[i].clips.iter().map(|c| &c.id)).collect();
+        assert_eq!(out.select.iter().collect::<Vec<_>>(), selected);
+        // A layout replaces the clip's Stack copy, never a layer the user made of it, and leaves the layers as they are:
+        // it never places them, and refuses when only layers are chosen.
+        assert!(crate::layout::stack_copies(&p, std::slice::from_ref(&first)).is_empty());
+        p.apply(EditCmd::SetLayout {
+            width: 1080,
+            height: 1920,
+            clip_ids: Some(vec![first.clone()]),
+            layout: Layout::Stack,
+        })
+        .unwrap();
+        let stack = crate::layout::stack_copies(&p, std::slice::from_ref(&first));
+        let layer = add(&mut p, EditCmd::DuplicateAsLayer { clip_ids: vec![first.clone()] });
+        assert_eq!(crate::layout::stack_copies(&p, std::slice::from_ref(&first)), stack);
+        assert!(crate::layout::targets(&p, None).unwrap().iter().all(|(c, _)| !c.layer));
+        let laid = p.clone();
+        let only_layer =
+            EditCmd::SetLayout { width: 1080, height: 1920, clip_ids: Some(vec![layer]), layout: Layout::Stack };
+        assert!(p.apply(only_layer).unwrap_err().to_string().contains("A layout leaves layer copies as they are"));
+        assert_eq!(p, laid);
+        let shape_cmd = EditCmd::AddShape {
+            start_us: 0,
+            duration_us: None,
+            kind: ShapeKind::Rectangle,
+            style: None,
+            transform: None,
+        };
+        let shape = add(&mut p, shape_cmd);
+        let shape_layer = add(&mut p, EditCmd::DuplicateAsLayer { clip_ids: vec![shape] });
+        let fade = EditCmd::SetLayout {
+            width: 1080,
+            height: 1920,
+            clip_ids: Some(vec![shape_layer, first.clone()]),
+            layout: Layout::Fade,
+        };
+        p.apply(fade).unwrap();
+
+        // Layer copies need format 3, which Nuzky 0.1.15 does not open, so it never saves them without the mark.
+        let saved = serde_json::to_vec(&crate::format::Saved::new(&p)).unwrap();
+        let opened = crate::format::read(&saved).unwrap();
+        assert_eq!((opened.version, opened.project.version, opened.newer()), (3, 3, false));
+        let layers: Vec<String> =
+            p.tracks.iter().flat_map(|t| &t.clips).filter(|c| c.layer).map(|c| c.id.clone()).collect();
+        p.apply(EditCmd::DeleteClips { clip_ids: layers }).unwrap();
+        assert_eq!(p.version, 1);
+    }
+
+    #[test]
+    fn a_template_is_one_undo_step_and_stays_within_its_limits() {
+        let mut editor = Editor::new(Project::new("talk"));
+        let template = |name: &str, text: &str| ProjectTemplate {
+            name: name.into(),
+            summaries: vec!["A new shot every 1.6 s".into()],
+            text: text.into(),
+        };
+        let set = |t: Option<ProjectTemplate>| EditCmd::SetTemplate { template: t };
+        editor.apply(set(Some(template("reel.mp4", "# Template: reel.mp4\n"))), None).unwrap();
+        assert_eq!(editor.project.template.as_ref().map(|t| t.name.as_str()), Some("reel.mp4"));
+        editor.apply(set(None), None).unwrap();
+        assert!(editor.project.template.is_none());
+        editor.undo();
+        assert_eq!(editor.project.template.as_ref().map(|t| t.name.as_str()), Some("reel.mp4"));
+        let long = "a".repeat(crate::model::MAX_TEMPLATE_CHARS + 1);
+        assert!(editor.apply(set(Some(template("reel.mp4", &long))), None).is_err());
+        assert!(editor.apply(set(Some(template("", "# T\n"))), None).is_err());
+        assert!(editor.apply(set(Some(template("a\nb", "# T\n"))), None).is_err());
+        let json = serde_json::to_string(&editor.project).unwrap();
+        assert!(json.contains("\"template\":{\"name\":\"reel.mp4\""), "{json}");
+        let without = serde_json::to_string(&Project::new("talk")).unwrap();
+        assert!(!without.contains("template"), "a project without one saves as before: {without}");
+    }
 }
