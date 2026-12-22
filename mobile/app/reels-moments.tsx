@@ -1,5 +1,5 @@
 import { useFocusEffect, useNavigation, useRouter } from 'expo-router';
-import { ArrowDownWideNarrow, Check, ChevronLeft, ChevronRight, Clapperboard, TriangleAlert } from 'lucide-react-native';
+import { ArrowDownWideNarrow, Check, ChevronLeft, ChevronRight, Clapperboard, Sparkles, TriangleAlert } from 'lucide-react-native';
 import { useCallback, useEffect, useEffectEvent, useMemo, useState } from 'react';
 import { Alert, Image, PixelRatio, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -13,6 +13,7 @@ import { Note } from '../src/editor/parts';
 import { call, latestJob, loadProjects, message, sameProject, stopWork, useEngine } from '../src/engine';
 import { say } from '../src/Messages';
 import {
+  findMoments,
   isRunning,
   makeReels,
   moments,
@@ -64,6 +65,8 @@ export default function ReelsMoments() {
   const pickedUs = picked.reduce((sum, c) => sum + c.durationUs, 0);
   const durationUs = source?.durationUs || 1;
   const making = isRunning(job) ? job : null;
+  const finding = useReels((s) => s.phase !== 'idle');
+  const outOfDate = found.length > 0 && found.every((c) => stale(c) || c.status === 'rejected') && found.some(stale);
 
   useFocusEffect(
     useCallback(() => {
@@ -117,6 +120,14 @@ export default function ReelsMoments() {
     } finally {
       setStarting(false);
     }
+  };
+
+  const findAgain = async () => {
+    const failed = (why: string) => Alert.alert('No moments found', why);
+    await findMoments().then(
+      ({ why }) => why && failed(why),
+      (e) => message(e) && failed(message(e)),
+    );
   };
 
   const listen = async (c: ReelCandidate) => {
@@ -251,6 +262,14 @@ export default function ReelsMoments() {
           </View>
           {making ? (
             <ProgressRow label={making.phase || 'Making reels'} part={making.progress ?? 0} onCancel={() => stopWork(making)} />
+          ) : outOfDate || finding ? (
+            <Button
+              Icon={Sparkles}
+              label={finding ? 'Finding moments…' : 'Find again'}
+              disabled={finding || !open}
+              reason={finding ? null : lock}
+              onPress={findAgain}
+            />
           ) : (
             <Button
               Icon={Clapperboard}
