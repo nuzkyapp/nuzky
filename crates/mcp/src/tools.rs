@@ -2402,7 +2402,7 @@ impl Backend {
             })?;
         }
         self.going()?;
-        if args.jumps != Some(Jumps::Keep) {
+        if args.jumps != Some(Jumps::Keep) && (args.jumps.is_some() || self.punch(&state.project).is_some()) {
             self.get_face_models(state)?;
         }
         let run = self.begin_run("Rough cut".into(), None)?.run_id;

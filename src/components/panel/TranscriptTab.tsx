@@ -147,6 +147,7 @@ function CutLevelSlider({ view }: { view: TranscriptView }) {
  */
 function CutSettings({ view, children, pauseButton }: { view: TranscriptView; children: ReactNode; pauseButton: ReactNode }) {
   const level = useSpeech((s) => s.cutLevel) ?? view.level;
+  const source = useSpeech((s) => s.cutLevelSource);
   const speed = useSpeech((s) => s.pauseSpeed);
   const [open, setOpen] = useState<{ keyboard: boolean } | null>(null);
   const box = useRef<HTMLDivElement>(null);
@@ -202,7 +203,7 @@ function CutSettings({ view, children, pauseButton }: { view: TranscriptView; ch
           className="overlay overlay-solid menu-in absolute inset-x-0 top-full z-50 mt-1 flex origin-top flex-col gap-3 rounded-xl p-3"
         >
           <CutLevelSlider view={view} />
-          <p className="text-[12px] text-muted">AI cuts this way too, unless you ask it otherwise</p>
+          {source === "chosen" && <p className="text-[12px] text-muted">AI cuts this way too</p>}
           <div className="flex flex-wrap items-center justify-end gap-x-2 gap-y-2">
             <span className="tabular mr-auto whitespace-nowrap text-[12px] text-muted">Pauses over {formatDuration(view.tightness.pauseUs)}</span>
             <PauseSpeed />

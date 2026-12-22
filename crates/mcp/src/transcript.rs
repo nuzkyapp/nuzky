@@ -1046,7 +1046,10 @@ pub(crate) fn paced_cut(
     padding: [Option<i64>; 2],
     margins: [i64; 2],
 ) -> Result<Vec<TimeRange>> {
-    Ok(shaped_cut(project, derived, delete, keep, pause, hesitations, padding, Shape { margins, ..SHAPE })?.0)
+    // Half of the longest pause kept lies on each side of its cut, and is no clip of its own beside a join.
+    let longest = pause.map_or(0, |p| if p.by_meaning { p.keep_us * 2 } else { p.keep_us.max(p.sentence_us) });
+    let shape = Shape { margins, sliver_us: SLIVER_US.max(longest - longest / 2 + 1) };
+    Ok(shaped_cut(project, derived, delete, keep, pause, hesitations, padding, shape)?.0)
 }
 
 #[allow(clippy::too_many_arguments)]

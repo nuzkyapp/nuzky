@@ -347,7 +347,6 @@ pub fn retakes(words: &[TimelineWord], languages: &HashMap<String, String>) -> R
         let end = sentences[..said].iter().map(|s| s.to).find(|&end| end > to).unwrap_or(words.len() - 1);
         let sentences =
             vec![Attempt::new(words, &filler, from, to, false), Attempt::new(words, &filler, to + 1, end, true)];
-        reviews_within.retain(|r: &Review| r.sentences.iter().all(|s| s.to < from || to < s.from));
         if sure {
             groups.push(RetakeGroup {
                 sentences,
@@ -356,6 +355,7 @@ pub fn retakes(words: &[TimelineWord], languages: &HashMap<String, String>) -> R
                 delete: vec![[from, to]],
             });
         } else {
+            reviews_within.retain(|r: &Review| r.sentences.iter().all(|s| s.to < from || to < s.from));
             reviews_within.push(Review { sentences, reason: "a sentence begun again with other words".into() });
         }
     }
@@ -434,20 +434,26 @@ fn across_fragments(sentences: &[Sentence], mut groups: Vec<Vec<usize>>, words: 
     groups
 }
 
-/// Every word of `part` is said in `whole`, in one run with at most one in three words more between them; in a longer
-/// part a word of a letter or two may be misheard.
+/// Every word of `part` is said in `whole` in the same order, with at most one in three words more between them. Its
+/// last word may be broken off, and in a longer part one word of a letter or two may be misheard.
 fn fragment(part: &Sentence, whole: &Sentence) -> bool {
     let (part, whole) = (part.tokens(), whole.tokens());
+    let more = part.len().div_ceil(3);
     // Only a hesitation sound.
-    let heard = |t: &&str| t.chars().count() <= 2 || whole.iter().any(|w| alike(t, w));
     part.is_empty()
-        || part.iter().all(heard)
-            && (0..whole.len()).any(|from| {
-                let found = prefix_match(&part, &whole[from..]);
-                found.matched + usize::from(part.len() > 3) >= part.len()
-                    && found.meaning.is_empty()
-                    && found.edits <= part.len().div_ceil(3)
+        || (0..whole.len()).any(|from| {
+            let (mut at, mut left, mut misheard) = (from, more, part.len() > 3);
+            part.iter().enumerate().all(|(k, word)| {
+                let broken_off = |w: &str| k + 1 == part.len() && word.chars().count() >= 2 && w.starts_with(word);
+                let found = (at..whole.len()).take(left + 1).find(|&j| alike(word, whole[j]) || broken_off(whole[j]));
+                match found {
+                    Some(j) => (at, left) = (j + 1, left - (j - at)),
+                    None if misheard && word.chars().count() <= 2 => misheard = false,
+                    None => return false,
+                }
+                true
             })
+        })
 }
 
 /// The fillers a cut can take without a piece of a word that stays: at least CLEAN_CUT_GAP_US of silence, a frame or

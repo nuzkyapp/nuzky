@@ -21,19 +21,25 @@ const BREAK_US: i64 = 200_000;
 const SPAN_US: i64 = 6_000_000;
 
 /// Words that need another after them, which the word the speaker starts again with cannot be: "to the, to the shop".
-const NEVER_LAST: &[&str] = &["the", "a", "an", "your", "our", "their", "i", "we", "they"];
+const NEVER_LAST: &[&str] = &["the", "a", "an", "your", "our", "their"];
+/// Words that end a clause as often as they open one ("Who are we, who are they?"), so nothing but the whole of it said
+/// again gives it up, and alone only where a clause opens ("So do I, I love it" keeps both). "My" is Czech for "we".
+const PRONOUNS: &[&str] = &["i", "we", "they", "you", "he", "she", "my", "ja", "ty", "vy", "on", "ona", "oni"];
 /// So do these, told from "were", "well" and "ill" by their apostrophe.
 const CONTRACTIONS: &[&str] = &[
     "im", "ive", "id", "ill", "youre", "youve", "youll", "were", "weve", "well", "theyre", "theyve", "theyll", "its",
     "thats", "theres",
 ];
 /// Words that tie what follows to what was said, which so may start with the same word: "on the fritz or the station",
-/// "the name of the company". Given up only when all of it is said again, as after "my", which is Czech for "we" too.
+/// "the name of the company". Given up only when all of it is said again.
 const LINKS: &[&str] = &[
-    "my", "and", "or", "but", "because", "if", "when", "that", "than", "of", "from", "into", "to", "in", "on", "for",
-    "with", "at", "about", "a", "i", "ale", "nebo", "protoze", "ze", "aby", "kdyz", "jestli", "pokud", "nez", "v",
-    "ve", "z", "s", "k", "ke", "do", "na", "pro", "pri", "od", "bez", "mezi", "pred", "nad", "pod", "pres", "o", "u",
-    "po", "za",
+    "and", "or", "but", "because", "if", "when", "that", "than", "of", "from", "into", "to", "in", "on", "for", "with",
+    "at", "about", "a", "i", "ale", "nebo", "protoze", "ze", "aby", "kdyz", "jestli", "pokud", "nez", "v", "ve", "z",
+    "s", "k", "ke", "do", "na", "pro", "pri", "od", "bez", "mezi", "pred", "nad", "pod", "pres", "o", "u", "po", "za",
+];
+/// Words a clause opens after.
+const JOINS: &[&str] = &[
+    "and", "or", "but", "because", "if", "when", "that", "a", "ale", "nebo", "protoze", "ze", "kdyz", "jestli", "aby",
 ];
 /// Words a clause may end on, though more often it goes on: given up only when all of it is said again.
 const SELDOM_LAST: &[&str] = &[
@@ -159,7 +165,7 @@ fn begun_again(words: &[TimelineWord], said: &[(usize, String)], start: usize, a
     }
     let weak = |k: usize| {
         let t = said[k].1.as_str();
-        (never_last(words, &said[k]) || SELDOM_LAST.contains(&t)) && !LINKS.contains(&t)
+        PRONOUNS.contains(&t) || (never_last(words, &said[k]) || SELDOM_LAST.contains(&t)) && !LINKS.contains(&t)
     };
     if same >= 4 && (same == length || same + 1 == length && weak(again - 1)) {
         return Some(true);
@@ -193,16 +199,18 @@ fn given_up(words: &[TimelineWord], said: &[(usize, String)], start: usize, agai
     }
     let tokens: Vec<&str> = said[start..again].iter().map(|(_, t)| t.as_str()).collect();
     let end = tokens[length - 1];
-    // The Czech "a" and "i" are links, the English ones an article and a pronoun, told apart by nothing but language.
-    let link = LINKS.contains(&end);
-    let never = never_last(words, &said[again - 1]);
-    if same == length && (link || never || length >= 2 && SELDOM_LAST.contains(&end)) || never && !link {
+    // The Czech "a" is a link, the English one an article, told apart by nothing but language.
+    let (link, never) = (LINKS.contains(&end), never_last(words, &said[again - 1]));
+    let pronoun = PRONOUNS.contains(&end);
+    let opens = start == 0 || stops(word(start - 1), first) || JOINS.contains(&said[start - 1].1.as_str());
+    if same == length {
+        let unfinished = link || never || pronoun || SELDOM_LAST.contains(&end);
+        return if length == 1 { never || (if pronoun { opens } else { link }) } else { unfinished };
+    }
+    if never && !link {
         return true;
     }
-    let opens = start == 0
-        || stops(word(start - 1), first)
-        || matches!(said[start - 1].1.as_str(), "and" | "a" | "but" | "ale");
-    opens && NEEDS_VERB.contains(&tokens[0]) && length >= 2 && verbless(&tokens[1..])
+    opens && !pronoun && NEEDS_VERB.contains(&tokens[0]) && length >= 2 && verbless(&tokens[1..])
 }
 
 /// No word of a clause so far can be its verb: every one is a pronoun or an adverb, or a noun with its preposition.
@@ -334,6 +342,13 @@ mod tests {
             "It works well, it works fast and it is cheap.",
             "Be proud of who you were, who you are and who you will be.",
             "He was ill, he was tired and he went home.",
+            "Who are we, who are they and what do they want?",
+            "Where were they, where did they go after that?",
+            "How are they, how are the kids doing today?",
+            "Neither do we, neither do they want this.",
+            "So do I, I love it.",
+            "To jsme my, my jsme tady doma.",
+            "Protože já, protože ty a protože všichni.",
             "Víme, kdo jsme byli my, kdo jsme dneska my všichni.",
             "The best camera for beginners | The best camera for professionals costs more.",
         ] {
