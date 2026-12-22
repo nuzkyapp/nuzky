@@ -831,6 +831,18 @@ impl Maker<'_> {
             self.beam(&mut beat, title, note);
             return Ok(beat);
         }
+        // Straight halves given by their corners get the layout made for halves.
+        let straight = shape.and_then(|v| <[[f32; 2]; 4]>::deserialize(v).ok()).and_then(|[a, b, c, d]| {
+            let near = |p: [f32; 2], q: [f32; 2]| (p[0] - q[0]).abs() + (p[1] - q[1]).abs() < 0.02;
+            let whole = near(c, [1.0, 1.0]) && near(d, [a[0], 1.0]) && near(b, [1.0, a[1]]);
+            if self.tall() {
+                (whole && a[0] < 0.01 && a[1] > 0.05).then_some(1.0 - a[1])
+            } else {
+                (whole && self.left && a[1] < 0.01 && a[0] > 0.05).then_some(1.0 - a[0])
+            }
+        });
+        let straight = straight.map(|share| serde_json::json!(share));
+        let shape = straight.as_ref().or(shape);
         let share = match shape {
             None => None,
             Some(Value::Number(n)) => Some((n.as_f64().unwrap_or(0.5) as f32).clamp(0.0, 1.0)),
@@ -2021,5 +2033,147 @@ impl Built {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn made(fields: Value, canvas: [f32; 2]) -> Built {
+        let cues = BTreeMap::from([("two".to_owned(), 3.0), ("then".to_owned(), 6.0)]);
+        build(&fields, &cues, 10.0, canvas, &mut Fonts::bundled()).unwrap()
+    }
+
+    fn story(beats: Value) -> Value {
+        json!({"colors": ["#14213A", "#8E6BA8", "#C9783F"], "font": "Literata", "head": [0.5, 0.1, 0.3], "beats": beats})
+    }
+
+    const SHAPES: [[f32; 2]; 3] = [[1080.0, 1920.0], [1920.0, 1080.0], [1080.0, 1080.0]];
+
+    #[test]
+    fn a_beat_changes_only_what_it_names() {
+        let states = states(&[
+            json!({"title": "Nine", "things": [{"id": "form", "count": 9, "draw": "document"}]}),
+            json!({"at": 1, "title": "Two", "things": [{"id": "form", "count": 2}]}),
+            json!({"at": 2, "things": [{"id": "pen", "draw": "key"}]}),
+            json!({"at": 3, "clear": true, "things": [{"id": "pen", "count": 3}]}),
+        ]);
+        assert_eq!(states[1]["things"], json!([{"id": "form", "count": 2, "draw": "document"}]));
+        assert_eq!(states[2]["things"].as_array().unwrap().len(), 2);
+        assert_eq!(states[2]["title"], "Two");
+        assert_eq!(states[3]["things"], json!([{"id": "pen", "draw": "key", "count": 3}]));
+        assert!(states[3].get("title").is_none());
+    }
+
+    #[test]
+    fn words_twice_as_long_stay_whole_inside_their_fields_and_off_the_head() {
+        let long = "Každý zaměstnanec stráví vyplňováním formulářů průměrně devět pracovních dní v roce";
+        let scenes = [
+            json!([{"title": long}]),
+            json!([{"title": long, "note": "Průzkum mezi 1 200 firmami", "things": [{"draw": "document", "count": 9}]}]),
+            json!([{"title": long, "cells": [{"text": "Delší otevírací doba ve všech pobočkách"},
+                {"text": "Reklamace vyřídíme nejpozději do tří dnů"}, {"text": "Jedna faktura za celý měsíc"}]}]),
+            json!([{"title": "Cena", "cells": [{"value": 26540, "suffix": " Kč", "text": "dosavadní cena jedné objednávky"},
+                {"value": 6130, "suffix": " Kč", "text": "nová cena"}]}]),
+            json!([{"video": "beam", "title": "Rozhoduje jenom jeden člověk z celé firmy"}]),
+        ];
+        for canvas in SHAPES {
+            for scene in &scenes {
+                let built = made(story(scene.clone()), canvas);
+                for told in built.told() {
+                    assert!(!told.cut, "{canvas:?} {told:?}");
+                    let [left, top, right, bottom] = told.rect;
+                    assert!(
+                        left >= 0.0 && top >= 0.0 && right <= canvas[0] && bottom <= canvas[1],
+                        "{canvas:?} {told:?}"
+                    );
+                    let beat = &built.beats[1];
+                    let head = beat.aim.map_or(canvas[1], |aim| aim.head[1]);
+                    assert!(
+                        canvas[1] < canvas[0] || bottom <= head + 1.0,
+                        "{canvas:?} {told:?} over the head at {head}"
+                    );
+                    let cells = beat.cells.iter().filter(|c| c.text == told.text && !c.text.is_empty());
+                    for cell in cells {
+                        assert!(right <= cell.rect[2] && bottom <= cell.rect[3], "{canvas:?} {told:?} {:?}", cell.rect);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn words_read_on_every_field_of_any_brand() {
+        for colors in [
+            ["#2A1B3D", "#8E6BA8", "#C9783F"],
+            ["#000000", "#FFFFFF", "#FF0000"],
+            ["#777777", "#808080", "#7F7F7F"],
+            ["#FFD400", "#00C2A8", "#F2A93B"],
+        ] {
+            let palette = Palette::of(&colors.map(str::to_owned)).unwrap();
+            for field in [palette.dark, palette.main, palette.accent, palette.light] {
+                let ratio = contrast(palette.on(field), field);
+                assert!(ratio >= CONTRAST, "{colors:?}: {ratio}");
+            }
+        }
+    }
+
+    /// The footage has to reach every edge of the video at each moment, or the frame under it shows.
+    #[test]
+    fn the_video_fills_its_field_while_it_moves() {
+        let beats = json!([{"title": "Teď"}, {"at": "two", "video": "beam", "title": "Světlo"},
+            {"at": "then", "clear": true, "title": "A dál", "cells": [{"text": "a", "draw": "clock"}, {"text": "b", "draw": "cup"}]}]);
+        for canvas in SHAPES {
+            let built = made(story(beats.clone()), canvas);
+            for frame in 0..300 {
+                let t = frame as f64 / 30.0;
+                let [x, y, scale] = built.push(t, [0.0, 0.0, canvas[0], canvas[1]]);
+                let own = [x, y, x + canvas[0] * scale, y + canvas[1] * scale];
+                let shares = built.shares(t);
+                let video = built.mixed::<8>(&shares, |b| b.video.as_flattened().try_into().unwrap());
+                let [room] = built.mixed(&shares, |b| [b.room]);
+                let left = video[0].min(video[6]).max(0.0);
+                let right = video[2].max(video[4]).min(canvas[0]);
+                assert!(own[0] <= left + 1.0 && own[2] >= right - 1.0, "{canvas:?} {t}: {own:?} {left} {right}");
+                assert!(own[1] <= room.max(0.0) + 1.0 && own[3] >= canvas[1] - 1.0, "{canvas:?} {t}: {own:?} {room}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_wrong_scene_says_what_is_wrong_where() {
+        let cues = BTreeMap::from([("two".to_owned(), 3.0)]);
+        let refused = |beats: Value| {
+            build(&story(beats), &cues, 10.0, SHAPES[0], &mut Fonts::bundled()).err().expect("it is refused")
+        };
+        for (beats, why) in [
+            (json!([]), "takes 1 to"),
+            (json!([{"titel": "x"}]), "fields.beats[0]: unknown field `titel`"),
+            (json!([{"title": "x"}, {"title": "y"}]), "fields.beats[1]: needs at"),
+            (json!([{"things": [{"draw": "unicorn"}]}]), "no drawing \"unicorn\""),
+            (json!([{"things": [{"draw": [{"rect": [1, 2]}]}]}]), "fields.beats[0].things[0].draw[0]: rect is"),
+            (json!([{"video": "beam", "cells": [{"text": "x"}]}]), "cells need fields beside the video"),
+        ] {
+            let error = refused(beats);
+            assert!(error.contains(why), "{error}");
+        }
+    }
+
+    #[test]
+    fn the_users_words_and_numbers_go_into_their_beat() {
+        let mut fields = story(json!([{"title": "Old"}, {"at": "two", "cells": [{"value": 5, "text": "a"}]}]));
+        let values = BTreeMap::from([
+            ("title 1".to_owned(), GraphicValue::Text("New".into())),
+            ("number 2.1".to_owned(), GraphicValue::Number(7.0)),
+        ]);
+        assert!(values.iter().all(|(name, value)| takes(&fields, name, value)));
+        assert!(!takes(&fields, "title 2", &values["title 1"]) && !takes(&fields, "title 1", &values["number 2.1"]));
+        apply_values(&mut fields, &values).unwrap();
+        assert_eq!(
+            (&fields["beats"][0]["title"], &fields["beats"][1]["cells"][0]["value"]),
+            (&json!("New"), &json!(7.0))
+        );
     }
 }

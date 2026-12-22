@@ -84,6 +84,9 @@ function fieldInputs(fields: Node, values?: Record<string, GraphicValue>): Graph
   return found;
 }
 
+/** Whether the graphic is the whole frame, with nothing to move: colour fields, of which the video is one. */
+export const fillsFrame = (scene: unknown) => isNode(scene) && isNode(scene.fields);
+
 /** The models that find the speaker for the graphic: with what they hold in a 3D scene, their outline before colour fields, none otherwise. */
 export function personModels(scene: unknown): "person" | "background" | null {
   if (!isNode(scene)) return null;

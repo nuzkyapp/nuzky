@@ -1,6 +1,6 @@
 ## Motion graphics
 
-For a calm, elegant or corporate look read the colour-fields topic instead. This one is a small animated graphic that belongs to this video: a name, a number that counts, a list that ticks, a chart, a quote, a word underlined as it is said. You write it as a **scene**, plain JSON that Nuzky lays out, animates and draws over the footage, the same in the preview and the export. You never place pixels: layout, type roles, the theme and the motion presets decide spacing, hierarchy and timing; your work is the content, the structure and the timing against the speech. It has to look like a motion designer made it for this video. Look at it, fix it, look again.
+For a calm, elegant or corporate look read the colour-fields topic instead. This one is for a small animated graphic: a name, a number that counts, a list that ticks, a chart, a quote, a word underlined as it is said. You write it as a **scene**, plain JSON that Nuzky lays out, animates and draws over the footage, the same in the preview and the export. You never place pixels: layout, type roles, the theme and the motion presets decide spacing, hierarchy and timing; your work is the content, the structure and the timing against the speech.
 
 ### Workflow
 
@@ -8,10 +8,10 @@ For a calm, elegant or corporate look read the colour-fields topic instead. This
 2. `inspect_frames` where it goes, on the video's canvas: where faces, hands and what a screen recording shows are, and how bright the background is.
    For a screenshot as evidence, `inspect_image` it at its full size first: find where the sentence the speaker reads out sits, as shares of the picture's width and height, to aim the zoom and the highlighter at it.
 3. Inside a run, `apply_edits` `{"type":"addGraphic","startUs":…,"durationUs":…,"scene":{…},"cues":[{"name":"price","timeUs":<start_us of the word>}]}`. The result names the new clip in `select` and lists its `findings` in `graphics` (below). A scene Nuzky cannot draw is refused with `GRAPHIC_BROKEN` and the node's path; fix it and send it again.
-4. `inspect_frames` with `clip_id` of the graphic, and `safe_area: true` on a vertical video: a contact sheet across the whole graphic over its footage, or at your `times_us`, with its findings, the contrast of each text and how each node moves (below). Judge it as a person would publish it: spacing, alignment, what it covers, whether its text reads over the footage. Stills hide easing, so read the motion numbers too. On a vertical video, also run `analyze(kind: "covered_faces")`: it finds a graphic over the speaker's eyes or mouth (`kind` `graphic`, `label` the scene's name) and suggests a place clear of the face; move it there only after the user agrees, as the reframe topic says.
+4. `inspect_frames` with `clip_id` of the graphic, and `safe_area: true` on a vertical video: a contact sheet across the whole graphic over its footage, or at your `times_us`, with its findings, the contrast of each text and how each node moves (below). Judge it as a person would publish it. Stills hide easing, so read the motion numbers too. On a vertical video, also run `analyze(kind: "covered_faces")`: it finds a graphic over the speaker's eyes or mouth (`kind` `graphic`, `label` the scene's name) and suggests a place clear of the face; move it there only after the user agrees, as the reframe topic says.
 5. Fix every finding and change it with `{"type":"updateGraphic","clipId":…,"scene":{…}}` until it is right, then inspect it again. `get_state` lists in `graphic_issues` a graphic that draws nothing, a text cut short because it does not fit and a cue whose word was cut.
 
-The user may later change the graphic's inputs, trim it, split it, cut words under it or switch the video between 16:9 and 9:16. Trimming keeps its entrance and exit, a split carries its motion on, a cut under it keeps it one clip, and cues follow their words. Make it survive a name twice as long and a number with three more digits.
+The user may later change its inputs, trim or split it, cut words under it or switch the video between 16:9 and 9:16; its entrance, exit and cues follow. Make it survive a name twice as long and a number with three more digits.
 
 ### Units, canvas, safe area
 
@@ -122,15 +122,14 @@ A property is a constant or keyframes: `"y": [{"at": 0, "value": 40}, {"at": 0.6
 
 - One idea per graphic, supporting what is said then. Short words and a real hierarchy: one big thing, one small thing, at most three roles.
 - One accent colour, for the one thing that matters: the number, the key word, the tick.
-- Choose the look from the creator's style and the footage, not from habit: a plate, text with an outline or shadow straight on calm footage, a block of colour, type set large over an empty part of the frame. A plate is for text over busy or bright footage; ten graphics on the same dark plate read as a template. Over sky, a wall, a desk or an empty corner, start without a plate; then read each text's `contrast` against its size (4.5, or 3 for title sizes and up) and add a darker colour, a shadow or a plate where it falls short.
+- Choose the look from the creator's style and the footage, not from habit: a plate, text with an outline or shadow straight on calm footage, a block of colour, type set large over an empty part of the frame. A plate is for text over busy or bright footage; ten graphics on the same dark plate read as a template. Over sky, a wall, a desk or an empty corner, start without one and add a darker colour, a shadow or a plate where the text's `contrast` falls short.
 - Plan for longer inputs: give `maxLines: 1` only to a name that must stay on one line. List items, stops, buttons and quotes keep two or more lines, so a longer value wraps instead of shrinking into an ellipsis. Text straight on the footage beside a face gets an artboard `w` that ends before the face, so a longer value wraps instead of running over it.
 - Plan for the other orientation: a graphic beside a face on 16:9 lands on the face on 9:16, and a wide row is too wide for it. Give such a graphic a `portrait` artboard, and root when it needs another layout, for vertical videos, with the same ids for its inputs in both, so the user's values reach both layouts.
-- Align everything to one edge or the centre; keep inner spacing on the 8 u grid; let a plate's padding come from its text.
+- Align everything to one edge or the centre; let a plate's padding come from its text.
 - Never over a face, eyes or mouth, or what a screen recording shows. A lower third goes bottom left, or bottom right when the person is on the left.
 - Enter on or just before the word (`"price-0.1"`), leave when the idea is over. Entrances 300 to 600 ms with ease-out or a gentle spring, exits 200 to 400 ms with ease-in, 80 to 120 ms between items, never linear for a move. Hold long enough to read: 0.4 s plus a second for every 17 characters, at least a second.
-- Two or three kinds of motion per graphic: a plate wipes in, its text rises after it, a tick draws on its word. A plate enters with its content, never empty before it.
-- Depth sparingly. A card may `flip` or `focus` in; at rest it is flat or tilted 8° at most, so its text reads. Blur only in motion, never on a text that is there to be read. Over calm footage, a light card with `"shadow": true` lifts off the picture better than a dark plate laid on it.
-- Lists and charts come in item by item on the words that name them.
+- Two or three kinds of motion per graphic. A plate enters with its content, never empty before it.
+- Depth sparingly. A card may `flip` or `focus` in; at rest it is flat or tilted 8° at most, so its text reads. Blur only in motion, never on a text that is there to be read.
 - A screenshot as evidence is a card, not a sticker: rounded corners, a slow push in on the part that matters, and a highlighter drawn over the one sentence on the word that says it. Zoom a container that holds the image and its highlighter, inside a clipped window, so the mark stays on its words and the card keeps its edges.
 
 ### Findings and motion numbers
@@ -138,8 +137,8 @@ A property is a constant or keyframes: `"y": [{"at": 0, "value": 40}, {"at": 0.6
 `apply_edits` answers every graphic it adds or changes in `graphics: [{clip_id, findings}]`: `kind`, `node` (its id, else its path such as `root.children[1]`), `at` (scene seconds) and a `message` that says what is wrong and by how much, from words outside the safe area, cut, too small, covering captions or gone before they are read to a plate that stands empty and a move that jumps. Fix each. `largely_empty` is a plate with room for items that have not come in: `"grow": true` sizes it to what has.
 
 `inspect_frames` with `clip_id` adds:
-- `contrast` of each text against what is behind it, at `time_us` in the middle of the longest time it shows whole, as a WCAG ratio: `contrast`, the median over the pixels behind it, and `lowest`, the ratio the tenth of them that contrast least stay under. Aim for 4.5 or more, 3 for title sizes and up; its shadow is not counted, so a shadowed text over busy footage may read better than its number.
-- `motion` of each node that moves: `enter` and `settle`, the scene seconds its first move starts and comes to rest; `overshoot`, how far past rest it goes in percent of the move (`outBack` about 10, `spring` about 7); `peak_speed` in u/s, `peak_scale` in percent a second, `peak_turn` in degrees a second and `peak_tilt`, the fastest of `tiltX` and `tiltY`, in degrees a second; and at each frame of the sheet `trim` [start, end] of a path, `reveal`, the share of its words or its wipe shown, and `value` of a number.
+- `contrast` of each text against what is behind it, as a WCAG ratio: `contrast`, the median, and `lowest`, that of the worst tenth. Aim for 4.5 or more, 3 for title sizes and up; its shadow is not counted.
+- `motion` of each node that moves: `enter` and `settle`, the scene seconds its first move starts and comes to rest; `overshoot` in percent of the move (`outBack` about 10, `spring` about 7); `peak_speed` in u/s, `peak_scale` in percent, `peak_turn` and `peak_tilt` in degrees a second; and at each frame of the sheet `trim` of a path, `reveal`, the share of its words or its wipe shown, and `value` of a number.
 
 ### Examples
 
@@ -155,7 +154,7 @@ A lower third: the plate wipes in, an accent bar grows, the name and role rise f
        {"type": "text", "id": "role", "role": "label", "text": "Founder", "color": "muted"}]}]}]}}
 ```
 
-A number that counts on the word that says it, with what it counts under it:
+A number that counts on its word:
 
 ```json
 {"name": "Customers", "inputs": {"count": "count", "label": "label"}, "artboard": {"anchor": "center"},

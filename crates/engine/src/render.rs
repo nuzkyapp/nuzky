@@ -412,6 +412,10 @@ pub(crate) fn as_looped(project: &Project, clip: &Clip, asset: &Asset, shown: Tr
 pub fn layer_bounds(project: &Project, t_us: i64, text: &mut TextRenderer) -> Vec<(String, Quad, Quad)> {
     let mut bounds = Vec::new();
     for visible in project.tracks.iter().flat_map(|track| visible_clips(track, t_us)) {
+        // Colour fields are the frame itself: there is nothing to take hold of and move.
+        if crate::graphics::has_fields(visible.clip) {
+            continue;
+        }
         let Some(place) = placement(project, visible, t_us, 1.0, text) else { continue };
         let mut corners = placement_quad(project, &place, 1.0);
         if let ClipContent::Graphic { .. } = visible.clip.content
