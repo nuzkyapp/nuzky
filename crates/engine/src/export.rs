@@ -769,7 +769,7 @@ fn encode(
             let gain = plan_gain(project, cache_dir, samples, delivery.loudness(), cancel, report)?;
             Sound::Leveled(Box::new(Leveled::new(cache_dir, project, gain, first_sample)))
         }
-        None => Sound::Mix(Box::new(Mixer::new(cache_dir.to_path_buf()))),
+        None => Sound::Leveled(Box::new(Leveled::held(cache_dir, project, first_sample))),
     };
     let mut mp4 = if options.hdr && vcodec.name() != "libx265" {
         Mp4Writer::create(out, vcodec, (w, h, fps), options.crf, &[], true)?
@@ -840,6 +840,9 @@ fn write_sound(
             };
             let gain = plan_gain(project, cache_dir, first..first + total, target, cancel, report)?;
             (SOUND_LOUDNESS_SHARE, Sound::Leveled(Box::new(Leveled::new(cache_dir, project, gain, first))))
+        }
+        None if matches!(format, AudioFormat::M4a | AudioFormat::Mp3) => {
+            (0.0, Sound::Leveled(Box::new(Leveled::held(cache_dir, project, first))))
         }
         None => (0.0, Sound::Mix(Box::new(Mixer::new(cache_dir.to_path_buf())))),
     };
@@ -1257,6 +1260,9 @@ fn to_yuv(w: u32, h: u32, yuv: Pixel) -> Result<Scaler> {
 /// up to 1.6 dB for limited bursts of broadband noise such as claps (qa_export
 /// `reels_true_peak_survives_aac_on_hard_material`), so -3 keeps all of them under -1 dBTP.
 pub(crate) const LIMITER_CEILING_DB: f64 = -3.0;
+/// Ceiling in dBTP of an export that keeps the project's levels: only peaks a lossy encoder would lift over full scale
+/// are held, such as those of a recording that is overdriven already.
+const KEPT_CEILING_DB: f64 = -1.0;
 /// The most a quiet timeline is raised, so near silence never turns into loud noise.
 const MAX_GAIN_DB: f64 = 24.0;
 /// Close enough to the target to stop measuring; AAC moves the level by about as much.
@@ -1277,8 +1283,8 @@ const SOUND_LOUDNESS_SHARE: f32 = 0.5;
 /// Audio between cancellation checks in the loudness passes, in frames (one second).
 const MEASURE_CHUNK: usize = SAMPLE_RATE as usize;
 
-/// The sound that goes into the file: the project mix as it plays, or for a delivery preset that
-/// mix at the planned gain through the true-peak limiter.
+/// The sound that goes into the file: the project mix as it plays for a lossless file, else that mix through the
+/// true-peak limiter, for a delivery preset at the planned gain.
 enum Sound {
     Mix(Box<Mixer>),
     Leveled(Box<Leveled>),
@@ -1311,14 +1317,23 @@ struct Leveled {
 impl Leveled {
     /// Starting at timeline frame `from`.
     fn new(cache_dir: &Path, project: &Project, gain_db: f64, from: i64) -> Self {
+        Self::under(LIMITER_CEILING_DB, cache_dir, project, gain_db, from)
+    }
+
+    /// The project's own levels, with only their peaks held.
+    fn held(cache_dir: &Path, project: &Project, from: i64) -> Self {
+        Self::under(KEPT_CEILING_DB, cache_dir, project, 0.0, from)
+    }
+
+    fn under(ceiling_db: f64, cache_dir: &Path, project: &Project, gain_db: f64, from: i64) -> Self {
         let mut leveled = Self {
             mixer: Mixer::new(cache_dir.to_path_buf()),
             gain: db_to_gain(gain_db),
-            limiter: Limiter::new(db_to_gain(LIMITER_CEILING_DB)),
+            limiter: Limiter::new(db_to_gain(ceiling_db)),
             read: from,
             input: vec![0.0; Limiter::latency() * CHANNELS],
         };
-        leveled.mixer.mix(project, from, &mut leveled.input);
+        leveled.mixer.mix_unclipped(project, from, &mut leveled.input);
         leveled.read = from + Limiter::latency() as i64;
         for frame in leveled.input.as_chunks::<CHANNELS>().0 {
             let early = leveled.limiter.push(std::array::from_fn(|c| frame[c] * leveled.gain));
@@ -1330,7 +1345,7 @@ impl Leveled {
     /// The next `out.len() / CHANNELS` frames of the timeline.
     fn fill(&mut self, project: &Project, out: &mut [f32]) {
         self.input.resize(out.len(), 0.0);
-        self.mixer.mix(project, self.read, &mut self.input);
+        self.mixer.mix_unclipped(project, self.read, &mut self.input);
         self.read += (out.len() / CHANNELS) as i64;
         for (out, frame) in out.as_chunks_mut::<CHANNELS>().0.iter_mut().zip(self.input.as_chunks::<CHANNELS>().0) {
             let gain = self.gain;

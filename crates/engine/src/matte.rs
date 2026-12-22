@@ -27,6 +27,8 @@ use ffmpeg_next as ff;
 
 /// Raised whenever mattes are made differently, so ones made before are made again.
 pub const MATTE_VERSION: &str = "m2";
+/// How what a person holds is told from them; another version makes it again.
+const HELD_VERSION: &str = "h2";
 /// The longer side of a matte at most: about the size the preview shows a clip at, and half of a 1080p export's,
 /// which the GPU's filtering fills in smoothly.
 pub const LONG_SIDE: u32 = 960;
@@ -176,7 +178,7 @@ pub fn held_outline(asset: &Asset, look: i64) -> i64 {
 
 /// What the person of a file holds in the middle of a look; empty when nothing was looked for or found.
 fn held_path(dir: &Path, key: &str, look: i64) -> PathBuf {
-    dir.join("held").join(format!("{key}.{look}.{MATTE_VERSION}.bin"))
+    dir.join("held").join(format!("{key}.{look}.{HELD_VERSION}.bin"))
 }
 
 /// Looks this process could not take for want of the subject model or of memory for it: nothing waits for them, and they
@@ -316,7 +318,44 @@ fn solid_beside(all: &[u8], person: &[u8], size: (u32, u32)) -> Vec<u8> {
     let beside: Vec<u8> = all.iter().zip(&inner).map(|(&a, &p)| (a as u16 * (255 - p) as u16 / 255) as u8).collect();
     let cores = eroded(&beside, size, part(60));
     let grown = inverse(&eroded(&inverse(&cores), size, part(48)));
-    beside.iter().zip(grown).map(|(&a, g)| a.min(g)).collect()
+    let mut kept: Vec<u8> = beside.iter().zip(grown).map(|(&a, g)| a.min(g)).collect();
+    // The outline of a hand in the dog's fur comes and goes: what the person and the dog enclose is theirs.
+    let both: Vec<u8> = kept.iter().zip(person).map(|(&a, &p)| a.max(p)).collect();
+    for k in small_holes(&kept, size).into_iter().chain(small_holes(&both, size)) {
+        kept[k] = kept[k].max(all[k]);
+    }
+    kept
+}
+
+/// The pixels of gaps in `shape` that it closes all round and that take up to a fiftieth of the picture each.
+fn small_holes(shape: &[u8], (w, h): (u32, u32)) -> Vec<usize> {
+    const SOLID: u8 = 230;
+    let (w, h) = (w as usize, h as usize);
+    let mut seen: Vec<bool> = shape.iter().map(|&a| a >= SOLID).collect();
+    let mut holes = Vec::new();
+    for start in 0..w * h {
+        if seen[start] {
+            continue;
+        }
+        seen[start] = true;
+        let (mut gap, mut next, mut open) = (vec![start], 0, false);
+        while let Some(&k) = gap.get(next) {
+            next += 1;
+            let (x, y) = (k % w, k / w);
+            open |= x == 0 || y == 0 || x + 1 == w || y + 1 == h;
+            let around =
+                [(x > 0, k.wrapping_sub(1)), (x + 1 < w, k + 1), (y > 0, k.wrapping_sub(w)), (y + 1 < h, k + w)];
+            for (_, to) in around.into_iter().filter(|(inside, _)| *inside) {
+                if !std::mem::replace(&mut seen[to], true) {
+                    gap.push(to);
+                }
+            }
+        }
+        if !open && gap.len() <= w * h / 50 {
+            holes.append(&mut gap);
+        }
+    }
+    holes
 }
 
 /// `alpha` with its edge moved in by `by` pixels.
@@ -753,5 +792,28 @@ mod tests {
         let shown = |f: &dyn Fn(i32, i32) -> bool| kept.iter().zip(at(f)).filter(|(k, a)| **k > 127 && *a > 0).count();
         assert_eq!(shown(&|_, y| y < 150), 0, "the rim round the head is gone");
         assert!(shown(&dog) > 90 * 60 * 95 / 100, "{}", shown(&dog));
+    }
+
+    #[test]
+    fn a_hand_lost_in_the_fur_is_filled_and_a_gap_beside_the_arm_is_not() {
+        let size = (200u32, 320u32);
+        let at = |f: &dyn Fn(i32, i32) -> bool| -> Vec<u8> {
+            (0..200 * 320).map(|k| if f(k % 200, k / 200) { 255 } else { 0 }).collect()
+        };
+        let body = |x: i32, y: i32| (40..160).contains(&x) && y > 60;
+        let dog = |x: i32, y: i32| (60..150).contains(&x) && (200..290).contains(&y);
+        let hand = |x: i32, y: i32| (90..110).contains(&x) && (240..252).contains(&y);
+        let gap = |x: i32, y: i32| (50..60).contains(&x) && (120..150).contains(&y);
+        let person = at(&|x, y| body(x, y) && !dog(x, y) && !gap(x, y));
+        let mut half_seen = person.clone();
+        (0..200 * 320).filter(|&k| hand(k % 200, k / 200)).for_each(|k| half_seen[k as usize] = 200);
+        let all = at(&|x, y| body(x, y) && !gap(x, y));
+        let kept = solid_beside(&all, &half_seen, size);
+        let least = |f: &dyn Fn(i32, i32) -> bool| {
+            (0..200 * 320).filter(|k| f(k % 200, k / 200)).map(|k| kept[k as usize]).min().unwrap()
+        };
+        let most = (0..200 * 320).filter(|k| gap(k % 200, k / 200)).map(|k| kept[k as usize]).max().unwrap();
+        assert!(least(&hand) > 230, "{}", least(&hand));
+        assert_eq!(most, 0);
     }
 }

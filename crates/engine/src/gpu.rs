@@ -952,6 +952,8 @@ pub struct Gpu {
     layout: wgpu::BindGroupLayout,
     effect_layout: wgpu::BindGroupLayout,
     effect_pipelines: HashMap<u64, wgpu::RenderPipeline>,
+    /// The shaders of the effects prepared so far, for a device that takes over in the middle of a frame.
+    pub effect_shaders: HashMap<u64, Arc<str>>,
     shrink: wgpu::RenderPipeline,
     /// Draws a layer's chroma key (`crate::key`).
     key: wgpu::RenderPipeline,
@@ -1266,6 +1268,7 @@ impl Gpu {
             layout,
             effect_layout,
             effect_pipelines: HashMap::new(),
+            effect_shaders: HashMap::new(),
             shrink,
             key,
             keyed: Vec::new(),
@@ -1662,6 +1665,7 @@ impl Gpu {
             return Err(format!("the GPU cannot build it: {error}"));
         }
         self.effect_pipelines.insert(key, pipeline);
+        self.effect_shaders.entry(key).or_insert_with(|| shader.into());
         Ok(())
     }
 
@@ -1799,6 +1803,11 @@ impl Gpu {
             self.effect_targets.push(targets);
         } else {
             self.effect_targets[slot] = targets;
+        }
+        for effect in &layer.effects {
+            if let Some(shader) = self.effect_shaders.get(&effect.key).cloned() {
+                self.prepare_effect(effect.key, &shader).map_err(anyhow::Error::msg)?;
+            }
         }
         let EffectTargets { passes, shrunk } = &self.effect_targets[slot];
         let (passes, shrunk) = (passes.clone(), shrunk.clone());

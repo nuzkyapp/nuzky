@@ -341,7 +341,7 @@ whisper.cpp and ggml are MIT. The Linux and Windows installers carry them as sep
 
 ### Bundled sounds
 
-The sound effects and songs in `assets/sounds/` are built into every binary. Each is CC0 1.0 (the legal code is `assets/sounds/CC0-1.0.txt`); `assets/sounds/manifest.json` names its author, source page, the pinned download it came from and what was changed. The sources are Kenney's audio packs, OpenGameArt, BigSoundBank and Freesound, each page stating CC0, and for the song "Dancing" by HoliznaCC0, Free Music Archive. `scripts/build-sounds.py` makes the pack again from those pinned sources; `python3 -I scripts/build-sounds.py <id>` builds only that sound, since another FFmpeg encodes the others to other bytes. CC0 needs no notice; the manifest keeps the provenance. Sounds that people find online in the app are downloaded on their computer, never shipped.
+The sound effects and songs in `assets/sounds/` are built into every binary. Each is CC0 1.0 (the legal code is `assets/sounds/CC0-1.0.txt`); `assets/sounds/manifest.json` names its author, source page, the pinned download it came from and what was changed. The sources are Kenney's audio packs, OpenGameArt, BigSoundBank and Freesound, each page stating CC0, and for the songs, by HoliznaCC0, Free Music Archive. A song's `mood` is what `mix_sound` chooses it by. `scripts/build-sounds.py` makes the pack again from those pinned sources; `python3 -I scripts/build-sounds.py <id>` builds only that sound, since another FFmpeg encodes the others to other bytes. CC0 needs no notice; the manifest keeps the provenance. Sounds that people find online in the app are downloaded on their computer, never shipped.
 
 ### Bundled sample video
 

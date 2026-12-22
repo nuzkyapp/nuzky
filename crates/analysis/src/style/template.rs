@@ -979,7 +979,7 @@ fn write(facts: Facts) -> Template {
                         "Music under the voice",
                         format!("Music under the voice, {under:.0} dB quieter"),
                         format!(
-                            "{what} plays under the speech about {under:.0} dB quieter than the voice{tempo}. Put music the user has the rights to under the speech at that level (add_sound, then its volume), never the template's."
+                            "{what} plays under the speech about {under:.0} dB quieter than the voice{tempo}. Put music the user has the rights to under the speech at that level (mix_sound, music_under_db {under:.0} and duck_db 0), never the template's."
                         ),
                         Vec::new(),
                         vec![Choice::text("Music", "yes"), Choice::number("Under the voice", format!("{under:.0} dB"), under, 3.0)],
