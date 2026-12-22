@@ -6,7 +6,7 @@ import { useAgentCursor } from "../../lib/agentCursor";
 import { useCover } from "../../lib/cover";
 import { useGallery } from "../../lib/gallery";
 import { usePlugins } from "../../lib/plugins";
-import { findClip, isCaptionTrack, isFreeze, mainCuts, useEditor } from "../../lib/store";
+import { adjustmentName, findClip, isCaptionTrack, isFreeze, mainCuts, useEditor } from "../../lib/store";
 import { formatDuration, formatTime } from "../../lib/time";
 import { graphicInputs, graphicName } from "../../lib/graphics";
 import { shapeName } from "../../lib/shapes";
@@ -66,6 +66,9 @@ const useChosen = create<Chosen>(() => ({}));
 /** Shows a caption's Text tab, where its style is, the next time a caption is in the inspector. */
 export const showCaptionText = () => useChosen.setState({ caption: "text" });
 
+/** Shows a clip's Adjust tab, where its effects' settings are, the next time a video or picture is in the inspector. */
+export const showAdjust = () => useChosen.setState({ video: "adjust", image: "adjust" });
+
 function ClipInspector({ clip, kind, asset, music, chosen, onChoose }: { clip: Clip; kind: Kind; asset?: Asset; /** A song on a music track, which the video can be cut to. */ music: boolean; chosen: Chosen; onChoose: (c: Chosen) => void }) {
   const c = clip.content;
   const hasSound = kind === "video" && !!asset?.hasAudio;
@@ -73,7 +76,8 @@ function ClipInspector({ clip, kind, asset, music, chosen, onChoose }: { clip: C
   const inputs = c.type === "graphic" ? graphicInputs(c) : [];
   const tabs = tabsFor(kind, hasSound, freeze, inputs.length > 0);
   const tab = tabs.find((t) => t.id === chosen[kind])?.id ?? tabs[0].id;
-  const title = kind === "caption" ? "Caption" : kind === "text" ? "Text" : kind === "adjustment" ? "Adjustment layer" : c.type === "shape" ? shapeName(c.kind) : c.type === "graphic" ? graphicName(c.scene) : (asset?.name ?? "Missing media");
+  const layer = adjustmentName(clip);
+  const title = kind === "caption" ? "Caption" : kind === "text" ? "Text" : kind === "adjustment" ? (layer === "Adjustment" ? "Adjustment layer" : layer) : c.type === "shape" ? shapeName(c.kind) : c.type === "graphic" ? graphicName(c.scene) : (asset?.name ?? "Missing media");
   // A YouTube video's hidden footage stays hidden: until the clip reaches into it, times count within the part.
   const part = asset?.part;
   const within = !!part && c.type === "media" && c.sourceInUs >= part.startUs && c.sourceInUs + clip.durationUs * c.speed <= part.endUs + 1000;
