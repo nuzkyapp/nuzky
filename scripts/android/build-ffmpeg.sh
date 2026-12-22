@@ -58,7 +58,9 @@ else
   )
   mkdir -p "$PREFIX/licenses/ffmpeg"
   cp "$WORK/COPYING.LGPLv2.1" "$PREFIX/licenses/ffmpeg/"
+  cp "$WORK/libavcodec/codec_list.c" "$PREFIX/"
+  rm -rf "$WORK"
   echo "arm64-v8a built in $(( $(date +%s) - START )) seconds"
 fi
 
-grep -E 'ff_(h264|hevc)(_mediacodec)?_(decoder|encoder)|ff_(aac|flac|libmp3lame)_encoder|ff_libdav1d_decoder' "$WORK/libavcodec/codec_list.c"
+grep -E 'ff_(h264|hevc)(_mediacodec)?_(decoder|encoder)|ff_(aac|flac|libmp3lame)_encoder|ff_libdav1d_decoder' "$PREFIX/codec_list.c"

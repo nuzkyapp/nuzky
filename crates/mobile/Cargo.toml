@@ -6,9 +6,6 @@ edition.workspace = true
 license.workspace = true
 publish = false
 
-[lib]
-crate-type = ["staticlib", "rlib"]
-
 [dependencies]
 nuzky-engine.workspace = true
 nuzky-session.workspace = true
