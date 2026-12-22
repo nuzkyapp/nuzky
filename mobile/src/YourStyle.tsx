@@ -26,6 +26,7 @@ import type { StyleConfidence, StyleView, Suggestion } from '../../src/lib/types
 import { prompt } from './ActionSheet';
 import { SignInCard } from './components/SignIn';
 import { useEngine } from './engine';
+import { hourCycle } from './phone';
 import { changeStyle, learningRuns, loadStyle, openLearning, useStyle } from './style';
 import { useTemplate } from './template';
 import { color, font, type } from './theme';
@@ -439,10 +440,11 @@ function NotLearned({ view }: { view: StyleView }) {
 }
 
 function LearnedFrom({ view }: { view: StyleView }) {
+  const clock = hourCycle();
   return (
     <Fold title="Learned from" count={view.sources.length}>
       {view.sources.map((source, i) => (
-        <Row key={i} label={source.title} detail={sourceText(source)} />
+        <Row key={i} label={source.title} detail={sourceText(source, clock)} />
       ))}
     </Fold>
   );

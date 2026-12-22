@@ -1,5 +1,5 @@
 import { plural } from "./beatText";
-import { formatLength, when } from "./time";
+import { formatLength, when, type HourCycle } from "./time";
 import type { StyleConfidence, StyleFrozen, StyleRuleState, StyleSource, StyleView, TemplatePreview, TemplateView } from "./types";
 
 /** What Your style and Cut like a video say, on the computer and the phone. */
@@ -32,9 +32,9 @@ export const revertedText = (title: string, now: StyleView | null) =>
 export const REASON: Record<StyleFrozen, string> = { rejected: "Rejected", removed: "Removed", reverted: "Put back by you", edited: "Changed by you" };
 
 /** What a video taught from, and when. */
-export function sourceText(s: StyleSource) {
+export function sourceText(s: StyleSource, hourCycle?: HourCycle) {
   if (s.kind === "pair") return `Your recording and finished video · matched ${Math.round((s.matched ?? 0) * 100)}%`;
-  return s.kind === "timeline" ? `Your cut in another editor · ${when(s.atMs)}` : `Your edit of this project · ${when(s.atMs)}`;
+  return s.kind === "timeline" ? `Your cut in another editor · ${when(s.atMs, hourCycle)}` : `Your edit of this project · ${when(s.atMs, hourCycle)}`;
 }
 
 /** The rules that changed between two versions of the style, as "own:<text>" and "rule:<title>". */
