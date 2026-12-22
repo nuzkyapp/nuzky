@@ -23,9 +23,9 @@ import { tokenAt, type Token } from '../../src/lib/transcript';
 import type { ReelCandidate, TakeGroup } from '../../src/lib/types';
 import { Action, Actions, Note } from '../src/editor/parts';
 import { Words, type WordAction } from '../src/editor/panels/Words';
-import { Preview, call, message, redo, sameProject, seek, undo, useEngine, type Step } from '../src/engine';
+import { Preview, call, message, sameProject, seek, useEngine } from '../src/engine';
 import { say } from '../src/Messages';
-import { setBounds, setStatus, settled, useReels, useReelsLock } from '../src/reels';
+import { setBounds, setStatus, stepMoment, useMomentSteps, useReels, useReelsLock } from '../src/reels';
 import { useSettings } from '../src/settings';
 import { color, font, time, timecode, type } from '../src/theme';
 import { useTranscript } from '../src/transcript';
@@ -60,7 +60,7 @@ export default function ReelTrim() {
   const c = candidateOf(project, id);
   const gone = !!project && !c;
 
-  // Undo, or the AI finding again, can take the moment away.
+  // The AI finding again takes the moment away.
   useEffect(() => {
     if (gone) router.back();
   }, [gone, router]);
@@ -194,8 +194,7 @@ function Stage({ project, c, startUs, endUs }: { project: Project; c: ReelCandid
   const window = useWindowDimensions();
   const epoch = useEngine((s) => s.snapshot?.sessionEpoch);
   const playing = useEngine((s) => s.transport.playing);
-  const canUndo = useEngine((s) => !!s.snapshot?.canUndo);
-  const canRedo = useEngine((s) => !!s.snapshot?.canRedo);
+  const { canUndo, canRedo } = useMomentSteps();
   const lock = useReelsLock();
   const crop = useSettings((s) => s.reelFraming) === 'crop';
   const aspect = project.canvas.width / project.canvas.height;
@@ -232,11 +231,10 @@ function Stage({ project, c, startUs, endUs }: { project: Project; c: ReelCandid
     seek(Math.max(startUs, endUs - ENDING_US));
     if (!playing) run('play');
   };
-  const step = (verb: string, take: () => Promise<Step | null>) => async () => {
+  const step = (verb: string, way: 'undo' | 'redo') => async () => {
     if (lock) return tell(lock);
     try {
-      await settled();
-      const done = await take();
+      const done = await stepMoment(way);
       if (done) say(`${verb} ${done.ai ? 'AI run' : done.label}`);
     } catch (e) {
       tell(message(e));
@@ -261,8 +259,8 @@ function Stage({ project, c, startUs, endUs }: { project: Project; c: ReelCandid
         </Pressable>
         <Round Icon={SkipForward} label="Hear the ending" onPress={playEnding} />
         <View style={[styles.side, styles.right]}>
-          <Round Icon={Undo2} label="Undo" off={!canUndo} why={lock} onPress={step('Undid', undo)} />
-          <Round Icon={Redo2} label="Redo" off={!canRedo} why={lock} onPress={step('Redid', redo)} />
+          <Round Icon={Undo2} label="Undo" off={!canUndo} why={lock} onPress={step('Undid', 'undo')} />
+          <Round Icon={Redo2} label="Redo" off={!canRedo} why={lock} onPress={step('Redid', 'redo')} />
         </View>
       </View>
     </>

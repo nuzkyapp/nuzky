@@ -10,9 +10,20 @@ import { showActionSheet } from '../src/ActionSheet';
 import { ProgressRow } from '../src/components/ProgressRow';
 import { findLost, lostAssets, lostKind } from '../src/editor/missing';
 import { Note } from '../src/editor/parts';
-import { call, latestJob, loadProjects, message, sameProject, seek, stopWork, useEngine } from '../src/engine';
+import { call, latestJob, loadProjects, message, sameProject, stopWork, useEngine } from '../src/engine';
 import { say } from '../src/Messages';
-import { isRunning, makeReels, moments, openSource, setStatus, useMadeReels, useReels, useReelsLock, type Reel } from '../src/reels';
+import {
+  isRunning,
+  makeReels,
+  moments,
+  openMoment,
+  openSource,
+  setStatus,
+  useMadeReels,
+  useReels,
+  useReelsLock,
+  type Reel,
+} from '../src/reels';
 import { useSettings } from '../src/settings';
 import { color, font, time } from '../src/theme';
 import { useTranscript } from '../src/transcript';
@@ -110,8 +121,7 @@ export default function ReelsMoments() {
 
   const listen = async (c: ReelCandidate) => {
     try {
-      await openSource();
-      seek(c.startUs);
+      await openMoment(c);
       router.push({ pathname: '/reel-trim', params: { id: c.id } });
     } catch (e) {
       if (message(e)) tell(message(e));

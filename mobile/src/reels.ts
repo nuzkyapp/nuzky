@@ -20,13 +20,17 @@ import {
   localPath,
   message,
   openProject,
+  redo,
   result,
   runJob,
   sameProject,
+  seek,
   sessionEpoch,
   startJob,
+  undo,
   useEngine,
   waitJob,
+  type Step,
 } from './engine';
 import { keep } from './importMedia';
 import { onScreen } from './phone';
@@ -54,6 +58,9 @@ export type Reel = { id: string; path: string | null; title: string; durationUs:
 /** The first and the last word of a moment. */
 type Bounds = { from: number; to: number };
 
+/** How many changes of the moment on screen Undo and Redo go through, while the project is at `revision`. */
+type Steps = { revision: number | undefined; done: number; undone: number };
+
 type ReelsState = {
   /** The long video's project, which the reels are made from and saved beside. */
   source: Source | null;
@@ -67,6 +74,7 @@ type ReelsState = {
   transcribed: string | null;
   /** The words moments were moved to while the engine measures them, by moment, so they show at once. */
   trims: Record<string, Bounds>;
+  steps: Steps;
   /** The made reels Review shows, and the one it opens on. */
   review: { ids: string[]; at: string };
   /** What was left out of each reel made since Nuzky started, and why. */
@@ -82,6 +90,7 @@ export const useReels = create<ReelsState>(() => ({
   transcribing: null,
   transcribed: null,
   trims: {},
+  steps: { revision: undefined, done: 0, undone: 0 },
   review: { ids: [], at: '' },
   leftOut: {},
 }));
@@ -222,13 +231,20 @@ export function useReelsLock() {
 
 export const isRunning = (job: { done?: boolean } | null) => !!job && !job.done;
 
+const revisionNow = () => useEngine.getState().snapshot?.revision;
+
 /** Changes the moments `ids` as one undo step, each as the edit before left it; a made one stays as it is. */
-const update = (ids: string[], change: (c: ReelCandidate) => ReelCandidate) =>
-  editNext((project) =>
-    (project.reelCandidates ?? [])
+async function update(ids: string[], change: (c: ReelCandidate) => ReelCandidate) {
+  let before: number | undefined;
+  const changed = await editNext((project) => {
+    before = revisionNow();
+    return (project.reelCandidates ?? [])
       .filter((c) => ids.includes(c.id) && c.status !== 'made')
-      .map((c) => ({ type: 'updateReelCandidate', candidate: change(c) })),
-  );
+      .map((c) => ({ type: 'updateReelCandidate', candidate: change(c) }));
+  });
+  if (changed)
+    set(({ steps }) => ({ steps: { revision: changed.revision, done: steps.revision === before ? steps.done + 1 : 1, undone: 0 } }));
+}
 
 /** Checks, unchecks, rejects or restores moments, as one undo step. */
 export async function setStatus(ids: string[], status: Exclude<ReelStatus, 'made'>) {
@@ -240,6 +256,38 @@ export async function setStatus(ids: string[], status: Exclude<ReelStatus, 'made
   const taken = status === 'rejected' ? undefined : ids.map(why).find(Boolean);
   if (taken) return useEngine.setState({ error: taken });
   await update(ids, (c) => ({ ...c, status })).catch(fail);
+}
+
+/** Opens the long video at a moment, with no change of the moment to undo yet. */
+export async function openMoment({ startUs }: ReelCandidate) {
+  await openSource();
+  seek(startUs);
+  set({ steps: { revision: revisionNow(), done: 0, undone: 0 } });
+}
+
+/** Whether the moment on screen was changed since it was opened, for Undo, and whether that was undone, for Redo. */
+export function useMomentSteps() {
+  const { revision, done, undone } = useReels((s) => s.steps);
+  const current = useEngine((s) => s.snapshot?.revision === revision);
+  return { canUndo: current && done > 0, canRedo: current && undone > 0 };
+}
+
+let stepped: Promise<unknown> = Promise.resolve();
+
+/** Undoes the last change of the moment on screen, or makes it again, never one from before it was opened; resolves with
+ * what it was. */
+export function stepMoment(way: 'undo' | 'redo'): Promise<Step | null> {
+  const next = stepped.then(async () => {
+    await settled();
+    const { revision, done, undone } = useReels.getState().steps;
+    if (revision !== revisionNow() || (way === 'undo' ? done : undone) === 0) return null;
+    const step = await (way === 'undo' ? undo() : redo());
+    const by = way === 'undo' ? -1 : 1;
+    if (step) set({ steps: { revision: revisionNow(), done: done + by, undone: undone - by } });
+    return step;
+  });
+  stepped = next.catch(() => {});
+  return next;
 }
 
 /** The bounds being measured, which Make waits for. */
