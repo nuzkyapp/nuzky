@@ -881,7 +881,8 @@ export async function exportRecap(runId: string): Promise<AiFile | null> {
   try {
     new Directory(Paths.cache, 'nuzky', 'exports').create({ intermediates: true, idempotent: true });
     const name = `${fileName(snapshot.project.name).replace(/[#?%]/g, ' ')} ${Date.now()} recap.mp4`;
-    const id = await startJob('exportRecap', { path: exportedPath(name), runId });
+    const { recapEndCard: endCard } = useSettings.getState();
+    const id = await startJob('exportRecap', { path: exportedPath(name), runId, endCard, epoch: snapshot.sessionEpoch });
     set({ recap: { runId, job: id } });
     const job = await waitJob(id);
     if (job.error && !job.cancelled) throw new Error(job.error);

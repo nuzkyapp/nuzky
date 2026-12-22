@@ -1,79 +1,139 @@
 import { Directory, File, Paths } from 'expo-file-system';
 import { Asset, requestPermissionsAsync } from 'expo-media-library/next';
+import { useMemo } from 'react';
 import { Platform, Share } from 'react-native';
 import { create } from 'zustand';
 
-import { request, stop } from './ai';
-import { projectDuration } from './editor/state';
-import { offerCredits } from './credits';
-import { call, createProject, edit, localPath, message, openProject, sameProject, startJob, useEngine, waitJob } from './engine';
-import { keep } from './importMedia';
+import { FIND_REELS, leftOut, whyNoReels } from '../../src/lib/reelRules';
+import type { MadeReel, ReelCandidate, ReelStatus } from '../../src/lib/types';
 import { share } from '../modules/nuzky-engine';
+import { request, stop } from './ai';
+import { offerCredits } from './credits';
+import { mainClips, projectDuration, useLock } from './editor/state';
+import { editNext } from './editor/styles';
+import {
+  call,
+  createProject,
+  latestJob,
+  leaveWork,
+  loadProjects,
+  localPath,
+  message,
+  openProject,
+  result,
+  runJob,
+  sameProject,
+  sessionEpoch,
+  startJob,
+  useEngine,
+  waitJob,
+} from './engine';
+import { keep } from './importMedia';
 import { onScreen } from './phone';
 import { useSettings } from './settings';
 import { speechArgs, speechMessage } from './speech';
 import { gallery } from './theme';
-import { leaveWork } from './work';
-import type { MadeReel, ReelCandidate, ReelFinish } from '../../src/lib/types';
+import type { Project, Snapshot } from './types';
 
-/** What Find moments asks ChatGPT, as the desktop's Find reels asks its agent (`src/lib/reels.ts`). */
-const FIND_REELS =
-  "Find the moments in this video that work as reels on their own and propose them for me to pick. Transcribe it first if it has no transcript. Don't change the video itself.";
+/** The long video's project as it was open last: `candidates` are its moments and the reels made of it. */
+export type Source = {
+  path: string;
+  name: string;
+  durationUs: number;
+  width: number;
+  height: number;
+  bytes: number;
+  candidates: ReelCandidate[];
+  /** Some picture of it is not 9:16, so a reel has to crop it or put it over a blurred copy. */
+  reframed: boolean;
+};
 
-export type Source = { path: string; name: string; durationUs: number; width: number; height: number; bytes: number };
-export type Reel = { path: string; title: string; durationUs: number; startUs: number; endUs: number };
+/** A reel made of the long video, as its own project is now; `path` is null when that project is not on this phone. */
+export type Reel = { id: string; path: string | null; title: string; durationUs: number; poster: string | null };
+
+/** The first and the last word of a moment. */
+type Bounds = { from: number; to: number };
 
 type ReelsState = {
   /** The long video's project, which the reels are made from and saved beside. */
   source: Source | null;
   count: number;
   lengthS: number;
-  finish: ReelFinish;
   topic: string;
-  /** Find moments: recognising the speech, then ChatGPT looking for moments. */
+  /** Find moments: recognising the speech, then the AI looking for moments. */
   phase: 'idle' | 'transcribing' | 'finding';
   transcribing: string | null;
   /** The long video whose speech is recognised. */
   transcribed: string | null;
-  /** The reels made last, in the order they play in the long video. */
-  made: Reel[];
+  /** The words moments were moved to while the engine measures them, by moment, so they show at once. */
+  trims: Record<string, Bounds>;
+  /** The made reels Review shows, and the one it opens on. */
+  review: { ids: string[]; at: string };
+  /** What was left out of each reel made since Nuzky started, and why. */
+  leftOut: Record<string, string[]>;
 };
 
 export const useReels = create<ReelsState>(() => ({
   source: null,
   count: 4,
   lengthS: 30,
-  finish: { clean: true, captions: true, zooms: true },
   topic: '',
   phase: 'idle',
   transcribing: null,
   transcribed: null,
-  made: [],
+  trims: {},
+  review: { ids: [], at: '' },
+  leftOut: {},
 }));
 
 const set = useReels.setState;
+const fail = (e: unknown) => useEngine.setState({ error: message(e) });
+const fileAt = (path: string) => new File(encodeURI(`file://${path}`));
 
 /** Moments not made yet, in the order they are said. */
 export const moments = (candidates: ReelCandidate[] | undefined) =>
   [...(candidates ?? [])].filter((c) => c.status !== 'made').sort((a, b) => a.startUs - b.startUs);
 
+/** The file of its first video for a project nobody named yet. */
+function nameOf(project: Project) {
+  const content = mainClips(project)[0]?.content;
+  const asset = content?.type === 'media' ? project.assets.find((a) => a.id === content.assetId) : undefined;
+  return project.name === 'Untitled project' && asset ? asset.name.replace(/\.\w+$/, '') : project.name;
+}
+
+const sourceOf = ({ path, project }: Snapshot, bytes: number): Source => ({
+  path,
+  name: nameOf(project),
+  durationUs: projectDuration(project),
+  width: project.canvas.width,
+  height: project.canvas.height,
+  bytes,
+  candidates: project.reelCandidates ?? [],
+  reframed: mainClips(project).some(({ content }) => {
+    const asset = content.type === 'media' ? project.assets.find((a) => a.id === content.assetId) : undefined;
+    return !!asset?.width && !!asset.height && Math.abs(asset.width / asset.height - 9 / 16) > 0.01;
+  }),
+});
+
+useEngine.subscribe(({ snapshot }, before) => {
+  const { source } = useReels.getState();
+  if (snapshot && source && snapshot !== before.snapshot && sameProject(snapshot.path, source.path))
+    set({ source: sourceOf(snapshot, source.bytes) });
+});
+
+/** Makes the open project the long video reels are found in. */
+export function chooseOpen() {
+  const { snapshot } = useEngine.getState();
+  if (!snapshot || sameProject(useReels.getState().source?.path, snapshot.path)) return;
+  const bytes = snapshot.project.assets.reduce((sum, a) => sum + (fileAt(a.path).size ?? 0), 0);
+  set({ source: sourceOf(snapshot, bytes), phase: 'idle' });
+}
+
 /** Makes the long video a project of its own, as the desktop opens a long video before finding reels in it. */
 export async function chooseSource(file: string, name: string) {
   await leaveWork();
-  const path = await keep(new File(file), name);
-  const snapshot = await createProject([path], 'original');
-  const { width, height } = snapshot.project.canvas;
-  set({
-    source: {
-      path: snapshot.path,
-      name: name.replace(/\.\w+$/, ''),
-      durationUs: projectDuration(snapshot.project),
-      width,
-      height,
-      bytes: new File(encodeURI(`file://${path}`)).size ?? 0,
-    },
-    phase: 'idle',
-  });
+  await createProject([await keep(new File(file), name)], 'original');
+  chooseOpen();
 }
 
 /** The long video is the open project again, after a reel was opened to play or export it. */
@@ -101,37 +161,50 @@ export async function transcribe(): Promise<string | null> {
   }
 }
 
-/** Asks ChatGPT for the moments, after recognising the speech when that has not run; resolves with why none came, or null. */
-export async function findMoments(): Promise<string | null> {
+/**
+ * Asks the AI for the moments, after recognising the speech when that has not run. They replace the ones not made yet.
+ * Resolves with how many new ones it proposed and, without any, why; no reason when the user stopped it.
+ */
+export async function findMoments(): Promise<{ found: number; why: string | null }> {
   const { count, lengthS, topic, source, transcribed } = useReels.getState();
-  if (transcribed !== source?.path) {
+  if (!source) return { found: 0, why: null };
+  if (transcribed !== source.path) {
     const why = await transcribe();
-    if (why || useReels.getState().transcribed !== source?.path) return why;
+    if (why || useReels.getState().transcribed !== source.path) return { found: 0, why };
   }
   await openSource();
-  set({ phase: 'finding' });
+  const known = new Set(useReels.getState().source?.candidates.map((c) => c.id));
   const prompt = [
     FIND_REELS,
     `Propose up to ${count} reels, each at most ${lengthS} s long (max_duration_us ${lengthS * 1_000_000}).`,
     topic.trim() ? `They should be about: ${topic.trim()}` : '',
   ].join(' ');
-  const said = await request(prompt.trim());
-  set({ phase: 'idle' });
-  const snapshot = useEngine.getState().snapshot;
-  if (!sameProject(snapshot?.path, source?.path)) return null;
-  const found = moments(snapshot?.project.reelCandidates);
+  set({ phase: 'finding' });
+  let said: string | null;
+  try {
+    said = await request(prompt.trim());
+  } finally {
+    set({ phase: 'idle' });
+  }
+  const now = useReels.getState().source;
+  if (!sameProject(now?.path, source.path) || !sameProject(useEngine.getState().snapshot?.path, source.path))
+    return { found: 0, why: null };
+  const found = moments(now?.candidates).filter((c) => !known.has(c.id));
   if (found.length > 0) {
     await pickBest(found, count);
-    return null;
+    return { found: found.length, why: null };
   }
-  return said === null ? null : said || 'No moments were found. Try another topic.';
+  return { found: 0, why: said === null ? null : said || 'No moments were found. Try another topic.' };
 }
 
 /** Checks the best `count` moments, as one undo step, when none is checked yet. */
 async function pickBest(found: ReelCandidate[], count: number) {
   if (found.some((c) => c.status === 'picked')) return;
   const best = [...found].sort((a, b) => b.score - a.score).slice(0, count);
-  await edit(best.map((c) => ({ type: 'updateReelCandidate', candidate: { ...c, status: 'picked' } })));
+  await setStatus(
+    best.map((c) => c.id),
+    'picked',
+  );
 }
 
 export async function cancelFinding() {
@@ -140,34 +213,102 @@ export async function cancelFinding() {
   if (phase === 'finding') await stop();
 }
 
-export function setPicked(c: ReelCandidate, picked: boolean) {
-  return edit([{ type: 'updateReelCandidate', candidate: { ...c, status: picked ? 'picked' : 'proposed' } }]);
+/** Why the moments cannot change now, or null: the AI holds the project, or reels are being made of them. */
+export function useReelsLock() {
+  const lock = useLock();
+  const making = useEngine((s) => isRunning(latestJob('reels')(s)));
+  return lock ?? (making ? 'Reels are being made. Cancel that to change the moments.' : null);
 }
 
-/** Makes a project beside the long video of each checked moment; resolves with why it did not, or null. */
-export async function makeReels(): Promise<string | null> {
-  const snapshot = useEngine.getState().snapshot;
-  const picked = moments(snapshot?.project.reelCandidates).filter((c) => c.status === 'picked');
-  if (!snapshot || picked.length === 0) return null;
-  const { finish } = useReels.getState();
-  const id = await startJob('makeReels', { ids: picked.map((c) => c.id), finish, epoch: snapshot.sessionEpoch });
-  const job = await waitJob(id);
-  if (job.error) return job.cancelled ? null : message(job.error);
+export const isRunning = (job: { done?: boolean } | null) => !!job && !job.done;
+
+/** Changes the moments `ids` as one undo step, each as the edit before left it; a made one stays as it is. */
+const update = (ids: string[], change: (c: ReelCandidate) => ReelCandidate) =>
+  editNext((project) =>
+    (project.reelCandidates ?? [])
+      .filter((c) => ids.includes(c.id) && c.status !== 'made')
+      .map((c) => ({ type: 'updateReelCandidate', candidate: change(c) })),
+  );
+
+/** Checks, unchecks or rejects moments, as one undo step. */
+export const setStatus = (ids: string[], status: Exclude<ReelStatus, 'made'>) => update(ids, (c) => ({ ...c, status })).catch(fail);
+
+/** The bounds being measured, which Make waits for. */
+let measuring: Promise<unknown> = Promise.resolve();
+
+/** Moves the moment to start at word `from` and end at word `to` as one undo step, once the engine measured how long it is
+ * then once cut. */
+export function setBounds(id: string, from: number, to: number) {
+  measuring = Promise.all([measuring, measure(id, { from, to })]);
+}
+
+async function measure(id: string, bounds: Bounds) {
+  const { from, to } = bounds;
+  const epoch = sessionEpoch();
+  const newest = () => useReels.getState().trims[id] === bounds;
+  // A newer move starts from the words this one shows, so only the last one is kept; another project has other words.
+  const dropped = () => !newest() || epoch !== sessionEpoch();
+  set((s) => ({ trims: { ...s.trims, [id]: bounds } }));
+  try {
+    const { startUs, endUs, hook, durationUs } = await result<ReelCandidate>('reelBounds', { id, from, to, epoch });
+    if (!dropped()) await update([id], (c) => ({ ...c, from, to, startUs, endUs, hook, durationUs }));
+  } catch (e) {
+    if (!dropped()) fail(e);
+  } finally {
+    if (newest()) set(({ trims: { [id]: _, ...trims } }) => ({ trims }));
+  }
+}
+
+/** Resolves once every change asked for so far is in the project, so what follows builds on it. */
+export async function settled() {
+  let waited: Promise<unknown>;
+  do {
+    waited = measuring;
+    await waited;
+  } while (waited !== measuring);
+  await editNext(() => []);
+}
+
+/** Makes a project beside the long video of each moment in `ids`; resolves with those made, or with why none were. */
+export async function makeReels(ids: string[]): Promise<{ made: string[]; why: string | null }> {
+  const epoch = sessionEpoch();
+  await settled();
+  if (epoch !== sessionEpoch()) return { made: [], why: null };
+  const { reelFinish: finish, reelFraming: framing } = useSettings.getState();
+  const job = await runJob('makeReels', { ids, finish, framing, epoch });
+  if (job.error) return { made: [], why: job.cancelled ? null : (whyNoReels(job.error) ?? message(job.error)) };
   const made: MadeReel[] = job.result.reels;
-  set({
-    made: made.map((reel) => {
-      const c = picked.find((p) => p.id === reel.id)!;
-      return { path: reel.path, title: c.title, durationUs: reel.durationUs, startUs: c.startUs, endUs: c.endUs };
-    }),
-  });
-  return null;
+  set((s) => ({ leftOut: { ...s.leftOut, ...Object.fromEntries(made.map((reel) => [reel.id, leftOut([reel])])) } }));
+  loadProjects().catch(() => {});
+  return { made: made.map((reel) => reel.id), why: null };
+}
+
+/** The reels made of the long video, in the order they play in it. They lie beside its project. */
+export function useMadeReels(): Reel[] {
+  const source = useReels((s) => s.source);
+  const projects = useEngine((s) => s.projects);
+  return useMemo(() => {
+    const made = (source?.candidates ?? []).filter((c) => c.status === 'made').sort((a, b) => a.startUs - b.startUs);
+    const folder = source?.path.replace(/[^/]+$/, '');
+    return made.map((c) => {
+      const path = `${folder}${c.projectPath?.split('/').pop()}`;
+      const now = projects?.find((p) => sameProject(p.path, path));
+      return {
+        id: c.id,
+        path: fileAt(path).exists ? path : null,
+        title: now?.name ?? c.title,
+        durationUs: now?.durationUs ?? c.durationUs,
+        poster: now?.poster ?? null,
+      };
+    });
+  }, [source, projects]);
 }
 
 /**
  * Exports the reels as one job, which goes on outside Nuzky, then puts them in Photos, or shares each when saving to
  * Photos is off. The ones finished before a stop or a failure are kept too.
  */
-export async function exportReels(reels: Reel[]): Promise<string | null> {
+export async function exportReels(reels: { path: string; title: string }[]): Promise<string | null> {
   const toAlbum = useSettings.getState().saveToAlbum;
   if (toAlbum && !(await requestPermissionsAsync(true)).granted) return `Allow Nuzky to add to ${gallery} in Settings, then try again.`;
   const dir = new Directory(Paths.cache, 'exports');
@@ -177,14 +318,13 @@ export async function exportReels(reels: Reel[]): Promise<string | null> {
   const id = await startJob('exportReels', {
     reels: reels.map((reel, i) => ({ path: reel.path, out: outs[i] })),
     resolution: useSettings.getState().exportResolution,
-    fps: 30,
   });
   const job = await waitJob(id);
   const credits: string[] = [];
   for (const out of outs) {
-    const file = new File(encodeURI(`file://${out}`));
+    const file = fileAt(out);
     if (!file.exists) continue;
-    const beside = new File(encodeURI(`file://${out.replace(/\.mp4$/, '.credits.txt')}`));
+    const beside = fileAt(out.replace(/\.mp4$/, '.credits.txt'));
     if (beside.exists) {
       credits.push(await beside.text());
       beside.delete();

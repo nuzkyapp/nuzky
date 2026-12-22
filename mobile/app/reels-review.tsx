@@ -1,20 +1,22 @@
 import { useRouter } from 'expo-router';
 import { Pause, Play, SlidersHorizontal, X } from 'lucide-react-native';
-import { useEffect, useEffectEvent, useState } from 'react';
+import { useEffect, useEffectEvent, useMemo, useState } from 'react';
 import { Alert, FlatList, Image, PixelRatio, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { Preview, call, latestJob, message, openProject, useEngine } from '../src/engine';
-import { exportReels, useReels, type Reel } from '../src/reels';
+import { Note } from '../src/editor/parts';
+import { select } from '../src/editor/state';
+import { Preview, call, latestJob, message, openProject, sameProject, stopWork, useEngine } from '../src/engine';
+import { exportReels, useMadeReels, useReels, type Reel } from '../src/reels';
 import { color, font, time } from '../src/theme';
 import { Glass } from '../src/Glass';
 import { Button, GlassButton, NavBar } from '../src/ui';
-import { stopWork } from '../src/work';
 
-const STRIP = 7;
+/** A reel whose project is on this phone. */
+type Here = Reel & { path: string };
 
 /** Draws a picture of a reel's project, which does not have to be open. */
-const still = (reel: Reel, tUs: number, width: number, height: number) =>
+const still = (reel: Here, tUs: number, width: number, height: number) =>
   call<string>('projectFrame', { path: reel.path, tUs: Math.round(tUs), width: width & ~1, height: height & ~1 }).then(
     (p) => `file://${p}`,
   );
@@ -23,17 +25,25 @@ export default function ReelsReview() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const window = useWindowDimensions();
-  const reels = useReels((s) => s.made);
+  const { ids, at } = useReels((s) => s.review);
+  const made = useMadeReels();
+  const reels = useMemo(() => made.filter((r): r is Here => r.path !== null && ids.includes(r.id)), [made, ids]);
   const playing = useEngine((s) => s.transport.playing);
   const openPath = useEngine((s) => s.snapshot?.path);
-  const [index, setIndex] = useState(0);
+  const [index, setIndex] = useState(() =>
+    Math.max(
+      0,
+      reels.findIndex((r) => r.id === at),
+    ),
+  );
   const [area, setArea] = useState(0);
   const [stills, setStills] = useState<Record<string, string>>({});
-  const [strip, setStrip] = useState<Record<string, string[]>>({});
   const [live, setLive] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
   const batch = useEngine(latestJob('exportReels'));
   const reel = reels[index];
+  const leftOut = useReels((s) => s.leftOut);
+  const without = leftOut[reel?.id ?? ''] ?? [];
   const cardH = Math.max(0, Math.min(area - 56, ((window.width * 262) / 390) * (16 / 9)));
   const cardW = Math.round((cardH * 9) / 16);
 
@@ -52,15 +62,6 @@ export default function ReelsReview() {
     };
   }, [reels]);
 
-  const drawStrip = useEffectEvent(() => {
-    if (!reel || strip[reel.path]) return;
-    const times = Array.from({ length: STRIP }, (_, i) => ((i + 0.5) / STRIP) * reel.durationUs);
-    Promise.all(times.map((t) => still(reel, t, 104, 88)))
-      .then((paths) => setStrip((all) => ({ ...all, [reel.path]: paths })))
-      .catch(() => {});
-  });
-  useEffect(() => drawStrip(), [reel?.path]);
-
   const show = (i: number) => {
     if (i === index) return;
     if (live) call('pause').catch(() => {});
@@ -72,7 +73,7 @@ export default function ReelsReview() {
     if (!reel) return;
     try {
       if (live === reel.path) return void (await call(playing ? 'pause' : 'play'));
-      if (openPath !== reel.path) await openProject(reel.path);
+      if (!sameProject(openPath, reel.path)) await openProject(reel.path);
       setLive(reel.path);
       await call('seek', { tUs: 0 });
       await call('play');
@@ -81,7 +82,7 @@ export default function ReelsReview() {
     }
   };
 
-  const exportSome = async (some: Reel[]) => {
+  const exportSome = async (some: Here[]) => {
     if (live) await call('pause').catch(() => {});
     setLive(null);
     setExporting(true);
@@ -95,14 +96,21 @@ export default function ReelsReview() {
     try {
       if (live) await call('pause').catch(() => {});
       setLive(null);
-      if (openPath !== reel.path) await openProject(reel.path);
+      if (!sameProject(openPath, reel.path)) await openProject(reel.path);
+      select(null);
       router.push('/editor');
     } catch (e) {
       if (message(e)) Alert.alert("Couldn't open the reel", message(e));
     }
   };
 
-  if (!reel) return <View style={styles.screen} />;
+  const close = <GlassButton Icon={X} label="Close" onPress={() => router.back()} />;
+  if (!reel)
+    return (
+      <SafeAreaView edges={['top']} style={styles.screen}>
+        <NavBar left={close} />
+      </SafeAreaView>
+    );
   const running = batch && !batch.done ? batch : null;
   const busy = exporting || !!running;
   const progress = running && [running.phase, `${Math.round((running.progress ?? 0) * 100)}%`].filter(Boolean).join(' · ');
@@ -111,7 +119,7 @@ export default function ReelsReview() {
   return (
     <SafeAreaView edges={['top']} style={styles.screen}>
       <NavBar
-        left={<GlassButton Icon={X} label="Close" onPress={() => router.back()} />}
+        left={close}
         title={`Reel ${index + 1} of ${reels.length}`}
         subtitle={`${reel.title} · ${time(reel.durationUs)}`}
         right={
@@ -140,6 +148,8 @@ export default function ReelsReview() {
             decelerationRate="fast"
             disableIntervalMomentum
             contentContainerStyle={{ paddingHorizontal: (window.width - cardW) / 2, alignItems: 'center' }}
+            initialScrollIndex={index}
+            getItemLayout={(_, i) => ({ length: cardW, offset: cardW * i, index: i })}
             onMomentumScrollEnd={(e) => show(Math.round(e.nativeEvent.contentOffset.x / cardW))}
             renderItem={({ item, index: i }) => {
               const current = i === index;
@@ -179,18 +189,9 @@ export default function ReelsReview() {
           <View key={r.path} style={[styles.dot, i === index && styles.dotOn]} />
         ))}
       </View>
-      <View style={styles.trim}>
-        <View style={styles.strip}>
-          {(strip[reel.path] ?? []).map((uri, i) => (
-            <Image key={i} source={{ uri }} style={styles.stripFrame} />
-          ))}
-          <View style={styles.window} />
-        </View>
-        <View style={styles.trimLabels}>
-          <Text style={styles.trimLabel}>Start {time(reel.startUs, true)}</Text>
-          <Text style={styles.trimLabel}>End {time(reel.endUs, true)}</Text>
-        </View>
-      </View>
+      {reels.some((r) => leftOut[r.id]?.length) && (
+        <View style={styles.without}>{without.length > 0 && <Note text={`Left out: ${without.join('; ')}.`} />}</View>
+      )}
       <View style={[styles.footer, { paddingBottom: Math.max(insets.bottom, 16) + 14 }]}>
         <Button kind="raised" Icon={SlidersHorizontal} label="Edit in editor" disabled={busy} onPress={editInEditor} style={styles.flex} />
         <Button label={exportLabel} disabled={busy} onPress={() => exportSome([reel])} style={styles.flex} />
@@ -223,23 +224,7 @@ const styles = StyleSheet.create({
   dots: { flexDirection: 'row', gap: 6, justifyContent: 'center', paddingTop: 4, paddingBottom: 12 },
   dot: { width: 6, height: 6, borderRadius: 3, backgroundColor: '#ffffff40' },
   dotOn: { width: 18, backgroundColor: color.fg },
-  trim: { gap: 6, paddingHorizontal: 16 },
-  strip: { height: 44, borderRadius: 8, overflow: 'hidden', backgroundColor: color.video, flexDirection: 'row' },
-  stripFrame: { flex: 1, height: 44, opacity: 0.7 },
-  window: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-    right: 0,
-    bottom: 0,
-    borderRadius: 6,
-    borderColor: '#ffd60a',
-    borderTopWidth: 2,
-    borderBottomWidth: 2,
-    borderLeftWidth: 10,
-    borderRightWidth: 10,
-  },
-  trimLabels: { flexDirection: 'row', justifyContent: 'space-between' },
-  trimLabel: { color: color.muted, fontFamily: font.medium, fontSize: 12, fontVariant: ['tabular-nums'] },
+  // The same height for every reel, so the cards stay in place while swiping between them.
+  without: { height: 60, justifyContent: 'center', paddingHorizontal: 16 },
   footer: { flexDirection: 'row', gap: 10, paddingTop: 16, paddingHorizontal: 16 },
 });

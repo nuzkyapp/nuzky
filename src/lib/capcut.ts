@@ -119,11 +119,3 @@ export function loadCover(draft: CapCutDraft) {
 export function plural(n: number, one: string, many = `${one}s`) {
   return `${n} ${n === 1 ? one : many}`;
 }
-
-/** A line of what did not come over, its count apart: "Text shadows (12 times)" is ["Text shadows", "12"]. */
-export function leftOutLine(line: string): { what: string; count: string | null; missing: boolean } {
-  const counted = /^(.*) \((\d+) (?:times|clips)\)$/.exec(line);
-  const what = counted ? counted[1] : line;
-  const missing = /^(Missing media|Media Nuzky cannot open|Media that is not a file on this computer|A picture Nuzky cannot show):/.test(what);
-  return { what, count: counted ? (line.endsWith("clips)") ? `${counted[2]} clips` : `${counted[2]}×`) : null, missing };
-}

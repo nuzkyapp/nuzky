@@ -6,6 +6,30 @@ import { formatLabel } from "../lib/presets";
 import { closeExport, useCover } from "../lib/cover";
 import { askExportPath } from "../lib/exportFolder";
 import { useChapterList } from "../lib/chapters";
+import {
+  AUDIO_FORMATS,
+  FRAME_RATES,
+  LOUDNESS,
+  MIN_PART_US,
+  NO_SOUND,
+  PRESETS,
+  RESOLUTIONS,
+  type AudioFormat,
+  type SavedOptions,
+  changeOptions,
+  defaultPart,
+  downloadNote,
+  fitPart,
+  fits,
+  heard,
+  outputSize,
+  partName,
+  presetOf,
+  presetOptions,
+  presetSize,
+  rememberOptions,
+  startOptions,
+} from "../lib/exportOptions";
 import { cancelExport, copyError, failedText, ranText, runBeforeExport, skippedText, usePlugins, type PassReport } from "../lib/plugins";
 import { currentEpoch, projectDuration, stopAiRun, useEditor } from "../lib/store";
 import { CoverExport } from "./cover/CoverExport";
@@ -13,16 +37,9 @@ import { TimelineExport } from "./TimelineExport";
 import { LogsButton } from "./Feedback";
 import { FormatShape } from "./home/Home";
 import { US, clock, formatTime, lengthText, parseClock } from "../lib/time";
-import type { AudioLoudness, Canvas, Delivery, ExportModels, ExportRequest, Project, RecapInfo, TimeRange } from "../lib/types";
+import type { AudioLoudness, Canvas, Delivery, ExportModels, ExportRequest, RecapInfo, TimeRange } from "../lib/types";
 import { Button, Checkbox, IconButton, Menu, type MenuEntry, Notice, NumberInput, ProgressBar, Segmented, trapTab } from "./ui";
 
-export const RESOLUTIONS = [
-  { id: 720, label: "720p" },
-  { id: 1080, label: "1080p" },
-  { id: 1440, label: "1440p" },
-  { id: 2160, label: "4K" },
-];
-export const FRAME_RATES = [24, 25, 30, 50, 60];
 export const QUALITIES: { id: ExportRequest["quality"]; label: string; bitsPerPixel: number }[] = [
   { id: "high", label: "High", bitsPerPixel: 0.12 },
   { id: "recommended", label: "Recommended", bitsPerPixel: 0.07 },
@@ -35,27 +52,6 @@ const STORAGE_KEY = "nuzky.export";
 const NO_CAPTIONS = "No captions yet. Make them in the Captions tab first.";
 const NO_CHAPTERS = "No chapters yet. Suggest them in the Transcript tab first.";
 const WHOLE_ONLY = "Saved only with the whole video.";
-/** A part starts this long, from the playhead, when no clip is selected. */
-const PART_US = 10 * US;
-/** The shortest part, a few frames at any frame rate the dialog offers. */
-const MIN_PART_US = 100_000;
-const NO_SOUND = "Nothing on the timeline makes a sound. Unmute a track or add a clip with sound.";
-/**
- * The files the sound alone goes into, as `AudioFormat` in the engine's export.rs writes them, named by the extension.
- * `bytesPerSecond` is exact for WAV; FLAC keeps about 60 % of it for speech and music, M4A and MP3 are 192 kbps.
- */
-const AUDIO_FORMATS = [
-  { id: "wav", label: "WAV", facts: "WAV · 24-bit · 48 kHz stereo", file: "WAV audio", bytesPerSecond: 48_000 * 2 * 3, exact: true },
-  { id: "flac", label: "FLAC", facts: "FLAC · 24-bit · 48 kHz stereo", file: "FLAC audio", bytesPerSecond: 48_000 * 2 * 3 * 0.6, exact: false },
-  { id: "m4a", label: "M4A", facts: "M4A · AAC 192 kbps · 48 kHz stereo", file: "M4A audio", bytesPerSecond: 192_000 / 8, exact: false },
-  { id: "mp3", label: "MP3", facts: "MP3 · 192 kbps · 48 kHz stereo", file: "MP3 audio", bytesPerSecond: 192_000 / 8, exact: false },
-] as const;
-type AudioFormat = (typeof AUDIO_FORMATS)[number]["id"];
-const LOUDNESS: { id: AudioLoudness; label: string; title?: string }[] = [
-  { id: "project", label: "As in project" },
-  { id: "podcast", label: "Podcast −16", title: "Levelled to −16 LUFS, as podcast apps expect" },
-  { id: "social", label: "Social −14", title: "Levelled to −14 LUFS, where YouTube, Instagram and TikTok play" },
-];
 const AUDIO_KEY = "nuzky.export.audio";
 
 /** The format and loudness the last export of the sound alone used. */
@@ -79,41 +75,11 @@ const namesChapters = (names: string, video: string) => {
 
 /** "off" when the recap ends without its nuzky.app card. */
 const RECAP_END_CARD_KEY = "nuzky.recap.endCard";
-/**
- * What each preset fixes, as `Delivery` in the engine's export.rs, which refuses anything else with it. `fps: null`
- * keeps the frame rate free, starting from the project's: YouTube wants the rate the video was shot at.
- */
-const PRESETS: { id: Delivery; label: string; ratio: [number, number]; resolution: number; fps: number | null }[] = [
-  { id: "reels", label: "Reels & TikTok", ratio: [9, 16], resolution: 1080, fps: 30 },
-  { id: "shorts", label: "YouTube Shorts", ratio: [9, 16], resolution: 1080, fps: null },
-  { id: "youtube_1080p", label: "YouTube 1080p", ratio: [16, 9], resolution: 1080, fps: null },
-  { id: "youtube_4k", label: "YouTube 4K", ratio: [16, 9], resolution: 2160, fps: null },
-  { id: "instagram_feed", label: "Instagram feed", ratio: [4, 5], resolution: 1080, fps: 30 },
-  { id: "square", label: "Square", ratio: [1, 1], resolution: 1080, fps: 30 },
-];
-const presetOf = (id: Delivery) => PRESETS.find((p) => p.id === id)!;
-const fits = (id: Delivery, canvas: Canvas) => {
-  const [w, h] = presetOf(id).ratio;
-  return canvas.width * h === canvas.height * w;
-};
 function blockedReason(id: Delivery | null | undefined, canvas: Canvas) {
   if (!id || fits(id, canvas)) return null;
   const { label, ratio } = presetOf(id);
   return `${label} needs a ${ratio.join(":")} video. Switch Ratio under the preview to ${ratio.join(":")}.`;
 }
-/** The settings a preset sets when picked: its own size and frame rate, the project's rate where it keeps one. */
-function presetOptions(id: Delivery, canvas: Canvas): Partial<ExportRequest> {
-  const { resolution, fps } = presetOf(id);
-  return { resolution, fps: fps ?? (FRAME_RATES.includes(canvas.fps) ? canvas.fps : 30), quality: "recommended", preset: id };
-}
-
-/** Output size for a short side, keeping the canvas aspect and even dimensions. */
-export function outputSize(canvas: Canvas, shortSide: number) {
-  const short = Math.min(canvas.width, canvas.height);
-  const long = Math.round((Math.max(canvas.width, canvas.height) * shortSide) / short / 2) * 2;
-  return canvas.width <= canvas.height ? { w: shortSide, h: long } : { w: long, h: shortSide };
-}
-
 /** Typical H.264 bitrates at these CRFs, and HEVC's for HDR; real size depends on how much the picture moves. */
 export function estimateBytes(w: number, h: number, fps: number, quality: ExportRequest["quality"], durationUs: number, hdr = false) {
   const bpp = QUALITIES.find((q) => q.id === quality)!.bitsPerPixel * (hdr ? HDR_BITS : 1);
@@ -125,36 +91,6 @@ const fileName = (path: string) => path.split(/[\\/]/).pop() || path;
 const safeName = (name: string) => name.replace(/[\\/:*?"<>|]+/g, "-").trim() || "Nuzky export";
 /** 0:12.40: the part's ends in hundredths, so a typed hundredth is not dropped. */
 const partTime = (us: number) => clock(us, 2);
-/** 1m05s, a time in a file name. */
-const stamp = (us: number) => `${Math.floor(us / US / 60)}m${String(Math.floor(us / US) % 60).padStart(2, "0")}s`;
-
-/** `part` inside a video `duration` long, at least `MIN_PART_US` where the video is. */
-function fitPart(part: TimeRange, duration: number): TimeRange {
-  const endUs = Math.min(part.endUs, duration);
-  const startUs = Math.max(0, Math.min(part.startUs, endUs - MIN_PART_US));
-  return { startUs, endUs: Math.min(duration, Math.max(endUs, startUs + MIN_PART_US)) };
-}
-
-/** What the part starts as: the time the selected clips take on the timeline, else 10 s from the playhead. */
-function defaultPart(project: Project, selection: string[], timeUs: number): TimeRange {
-  const duration = projectDuration(project);
-  const picked = project.tracks.flatMap((t) => t.clips).filter((c) => selection.includes(c.id));
-  if (picked.length) {
-    return fitPart({ startUs: Math.min(...picked.map((c) => c.startUs)), endUs: Math.max(...picked.map((c) => c.startUs + c.durationUs)) }, duration);
-  }
-  const startUs = Math.max(0, Math.min(timeUs, duration - PART_US));
-  return fitPart({ startUs, endUs: startUs + PART_US }, duration);
-}
-
-/** Whether a clip with sound plays inside the timeline on an unmuted track above zero volume, as the engine's `heard_clips` asks. */
-function heard(project: Project) {
-  const end = projectDuration(project);
-  const withSound = new Set(project.assets.filter((a) => a.hasAudio && a.kind !== "image").map((a) => a.id));
-  const plays = (c: Project["tracks"][number]["clips"][number]) =>
-    c.content.type === "media" && c.content.volume > 0 && withSound.has(c.content.assetId) && c.startUs < end && c.startUs + c.durationUs > 0;
-  return project.tracks.some((t) => !t.muted && t.kind !== "text" && t.clips.some(plays));
-}
-
 export function formatBytes(b: number) {
   if (b >= 1e9) return `${(b / 1e9).toFixed(1)} GB`;
   return `${Math.max(1, Math.round(b / 1e6))} MB`;
@@ -162,51 +98,14 @@ export function formatBytes(b: number) {
 
 function savedOptions() {
   try {
-    return JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "null") as Partial<ExportRequest> | null;
+    return JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "null") as SavedOptions | null;
   } catch {
     return null;
   }
 }
 
-/**
- * A canvas that exports at its own resolution: one whose quality someone chose in the top bar, or one above 1080p,
- * when an export resolution matches it.
- */
-function ownResolution(canvas: Canvas) {
-  const short = Math.min(canvas.width, canvas.height);
-  return (canvas.qualityChosen || short > 1080) && RESOLUTIONS.some((r) => r.id === short);
-}
-
-/** The settings the last export used, or the project's own; `asked`'s preset where the video fits it. */
-export function loadOptions(canvas: Canvas, asked: Delivery | null): ExportRequest {
-  const short = Math.min(canvas.width, canvas.height);
-  // The .srt and chapters files are the dialog's own choice, so the export from the phone stays the video alone.
-  const fallback: ExportRequest = {
-    resolution: RESOLUTIONS.some((r) => r.id === short) ? short : 1080,
-    fps: FRAME_RATES.includes(canvas.fps) ? canvas.fps : 30,
-    quality: "recommended",
-    preset: null,
-    srt: false,
-    chapters: false,
-    hdr: false,
-    audioOnly: false,
-    audioLoudness: "project",
-  };
-  try {
-    const saved = savedOptions();
-    // A project made in 4K, or whose quality was chosen, exports at it: the remembered resolution, and a preset of
-    // another resolution or frame rate, are for the others.
-    const own = ownResolution(canvas);
-    const options = { ...fallback, ...(!own && saved?.resolution && { resolution: saved.resolution }), ...(saved?.quality && { quality: saved.quality }) };
-    // The preset comes back where it applies; a project in another format starts from its own settings.
-    const preset =
-      asked ??
-      PRESETS.find((p) => p.id === saved?.preset && (!own || (p.resolution === short && (!canvas.qualityChosen || p.fps === null || p.fps === canvas.fps))))?.id;
-    return preset && fits(preset, canvas) ? { ...options, ...presetOptions(preset, canvas), quality: options.quality } : options;
-  } catch {
-    return fallback;
-  }
-}
+/** `startOptions` from what this computer remembers. */
+export const loadOptions = (canvas: Canvas, asked: Delivery | null) => startOptions(canvas, savedOptions(), asked);
 
 /**
  * Export… after the save panel: the plugins the user turned on for export run first, then the video exports what they
@@ -242,12 +141,6 @@ function useExportModels(asked: boolean) {
   }, [asked, project, ended]);
   const models = asked && known.epoch === epoch ? known.models : null;
   return models?.background || models?.eyes ? models : null;
-}
-
-/** What Export downloads before it renders, as the clips' backgrounds and eye contact need it. */
-function downloadNote({ background, eyes, sizeMb }: ExportModels) {
-  const what = background && eyes ? "the person and face models the backgrounds and eye contact need" : background ? "the person model the backgrounds need" : "the face models eye contact needs";
-  return `Export first downloads ${what} (${sizeMb} MB, once).`;
 }
 
 function usePluginBeforeExport() {
@@ -493,26 +386,19 @@ export function ExportDialog() {
   const length = span ? span.endUs - span.startUs : duration;
   const size = outputSize(project.canvas, options.resolution);
   const setOption = (patch: Partial<ExportRequest>) => {
-    const next = { ...options, ...patch };
-    // Another resolution or a frame rate the preset fixes is no longer the preset; quality may change within it.
-    const preset = next.preset && presetOf(next.preset);
-    if (preset && (next.resolution !== preset.resolution || (preset.fps !== null && next.fps !== preset.fps))) next.preset = null;
+    const next = changeOptions(options, patch);
     setOptions(next);
-    // A project's own resolution (4K, or the quality chosen in the top bar) is not a choice to remember for the others;
-    // one picked here is.
-    const resolution = patch.resolution ?? (ownResolution(project.canvas) ? savedOptions()?.resolution : next.resolution);
-    localStorage.setItem(STORAGE_KEY, JSON.stringify({ resolution, quality: next.quality, preset: next.preset ?? null, srt: next.srt, chapters: next.chapters, hdr: next.hdr }));
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(rememberOptions(project.canvas, next, patch, savedOptions())));
   };
   // A remembered HDR applies only to a video that can export in HDR.
   const hdr = options.hdr && hdrUnavailable === null;
   const blocked = blockedReason(options.preset, project.canvas);
   const presetItem = (p: (typeof PRESETS)[number]): MenuEntry => {
     const reason = blockedReason(p.id, project.canvas);
-    const size = outputSize({ ...project.canvas, width: p.ratio[0], height: p.ratio[1] }, p.resolution);
     return {
       label: p.label,
       icon: <FormatShape width={p.ratio[0]} height={p.ratio[1]} size={14} />,
-      shortcut: reason ? `Needs ${p.ratio.join(":")}` : `${size.w}×${size.h}${p.fps ? ` · ${p.fps} fps` : ""}`,
+      shortcut: reason ? `Needs ${p.ratio.join(":")}` : presetSize(p),
       checked: options.preset === p.id,
       disabled: reason,
       run: () => options.preset !== p.id && setOption(presetOptions(p.id, project.canvas)),
@@ -595,7 +481,7 @@ export function ExportDialog() {
   const pickAndRun = async () => {
     const epoch = currentEpoch();
     const ext = what === "audio" ? audio.format : "mp4";
-    const named = span ? `${safeName(project.name)} ${stamp(span.startUs)}-${stamp(span.endUs)}` : safeName(project.name);
+    const named = partName(safeName(project.name), span);
     const name = what === "recap" ? `${safeName(project.name)} recap.mp4` : `${named}.${ext}`;
     const picked = await askExportPath(name, [what === "audio" ? { name: audioFormat.file, extensions: [audio.format] } : { name: "MP4 video", extensions: ["mp4"] }]);
     if (!picked) return;

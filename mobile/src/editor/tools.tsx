@@ -9,6 +9,7 @@ import {
   Layers,
   Layers2,
   LayoutTemplate,
+  ListChecks,
   Mic,
   Music2,
   Paintbrush,
@@ -42,6 +43,7 @@ import { EditTool, deleteSide, freezable, freezeFrame } from './panels/Edit';
 import { EffectsPanel, EffectsTool } from './panels/Effects';
 import { GRAPHIC_TOOLS } from './panels/Graphic';
 import { SpeedPanel } from './panels/Speed';
+import { StatusTool } from './panels/Status';
 import { TrackPanel } from './panels/Track';
 import { TranscriptTool } from './panels/Transcript';
 import { TransitionTool } from './panels/Transition';
@@ -70,6 +72,8 @@ export type DockTool = {
   open?: () => void;
   hidden?: boolean;
   full?: boolean;
+  /** Whether it opens while the AI edits, as what changes nothing does. */
+  always?: boolean;
 };
 
 /** A tool in a selected item's toolbar: it acts at once, or opens its panel above the toolbar. */
@@ -92,8 +96,9 @@ export type ItemTool = {
 };
 
 export const DOCK_TOOLS: DockTool[] = [
-  { id: 'ai', label: 'AI', Icon: WandSparkles, Panel: AiTool },
+  { id: 'ai', label: 'AI', Icon: WandSparkles, Panel: AiTool, always: true },
   { id: 'edit', label: 'Edit', Icon: Scissors, Panel: EditTool },
+  { id: 'project', label: 'Project', Icon: ListChecks, Panel: StatusTool, always: true },
   { id: 'audio', label: 'Audio', Icon: Music2, open: () => router.push('/sounds') },
   { id: VOICEOVER, label: 'Voiceover', Icon: Mic, Panel: VoiceoverTool },
   { id: 'text', label: 'Text', Icon: Type, Panel: TextTool },

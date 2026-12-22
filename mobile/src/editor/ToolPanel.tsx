@@ -2,14 +2,13 @@ import { useState, type ReactNode } from 'react';
 import { ScrollView, StyleSheet, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { LockNote, PanelFrame, PanelHead } from './parts';
+import { LockNote, PREVIEW_SIDEWAYS, PanelFrame, PanelHead } from './parts';
 import { useLock } from './state';
 
 /** What stands around the controls of a panel over the item toolbar: its head and edges, and the toolbar under it. */
 const AROUND = 132;
-/** The least the preview with Play keeps, upright and with the phone held sideways. */
+/** The least the preview with Play keeps with the phone upright. */
 const PREVIEW = 260;
-const PREVIEW_SIDEWAYS = 130;
 
 /** How tall the controls of a panel over the item toolbar may be, so the preview and the toolbar stay on the screen. */
 function useRoom() {

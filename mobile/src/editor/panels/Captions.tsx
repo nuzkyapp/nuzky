@@ -1,5 +1,5 @@
 import { Captions, Ellipsis, Eye, EyeOff, Paintbrush, Plus, Type, type LucideIcon } from 'lucide-react-native';
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { CAPTION_STYLES } from '../../../../src/lib/presets';
@@ -143,12 +143,20 @@ export function CaptionsTool({ project }: { project: Project }) {
       </PanelFrame>
     );
   }
-  return (
-    <PanelFrame>
-      {track ? <Made project={project} track={track} busy={!!running} /> : <Start project={project} busy={!!running} />}
+  const work = (
+    <>
       {running && <SpeechProgress job={running} />}
       {captionsJob?.error && !captionsJob.cancelled && !running && <Text style={styles.error}>{speechMessage(captionsJob.error)}</Text>}
-    </PanelFrame>
+    </>
+  );
+  return track ? (
+    <Made project={project} track={track} busy={!!running}>
+      {work}
+    </Made>
+  ) : (
+    <Start project={project} busy={!!running}>
+      {work}
+    </Start>
   );
 }
 
@@ -177,7 +185,7 @@ function ForRow({ chosen, clipIds }: { chosen: string[]; clipIds: string[] | nul
 }
 
 /** Before there are captions of the speech: their style, language, model and words, then Make captions. */
-function Start({ project, busy }: { project: Project; busy: boolean }) {
+function Start({ project, busy, children }: { project: Project; busy: boolean; children: ReactNode }) {
   const settings = useSettings();
   const lock = useLock();
   const { chosen, clipIds } = useChosenClips(project);
@@ -190,7 +198,7 @@ function Start({ project, busy }: { project: Project; busy: boolean }) {
     makeCaptions({ preset: FIRST_STYLE.name, look: { name, ...scaled }, maxWords: perCaption, clipIds });
   };
   return (
-    <>
+    <PanelFrame>
       <PanelHead title="Captions" />
       <LockNote reason={lock} />
       <View pointerEvents={lock || busy ? 'none' : 'auto'} style={[styles.body, lock && styles.off]}>
@@ -213,7 +221,8 @@ function Start({ project, busy }: { project: Project; busy: boolean }) {
           {!facesBlocker(project) && <FaceCheckRow why={lock} />}
         </>
       )}
-    </>
+      {children}
+    </PanelFrame>
   );
 }
 
@@ -222,7 +231,7 @@ const NO_CLIPS: Clip[] = [];
 const FIRST_STYLE = CAPTION_STYLES.find((p) => p.name === 'Karaoke') ?? CAPTION_STYLES[0];
 
 /** Captions that are there: their languages, how they look, and making those of the speech again. */
-function Made({ project, track, busy }: { project: Project; track: Track; busy: boolean }) {
+function Made({ project, track, busy, children }: { project: Project; track: Track; busy: boolean; children: ReactNode }) {
   const lock = useLock();
   const { chosen, clipIds } = useChosenClips(project);
   const { language, uncaptioned } = useCaptionFacts(project);
@@ -270,7 +279,7 @@ function Made({ project, track, busy }: { project: Project; track: Track; busy: 
     </>
   );
   return (
-    <>
+    <PanelFrame>
       <PanelHead title="Captions" detail={facts.filter(Boolean).join(' · ')} />
       <Languages project={project} track={track} language={language} />
       {uncaptioned.length > 0 && !busy && !track.translation && (
@@ -288,7 +297,8 @@ function Made({ project, track, busy }: { project: Project; track: Track; busy: 
         wordRows={wordRows}
         placeRows={<FaceCheckRow why={facesBlocker(project)} />}
       />
-    </>
+      {children}
+    </PanelFrame>
   );
 }
 

@@ -18,13 +18,12 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { showActionSheet } from '../src/ActionSheet';
 import { ImportProgress } from '../src/components/ProgressRow';
 import { probe } from '../src/editor/panels/Media';
-import { call, closeProject, createProject, message, result, useEngine } from '../src/engine';
+import { call, closeProject, createProject, leaveWork, message, result, useEngine } from '../src/engine';
 import { Import, Stopped, type Progress, type Source } from '../src/importMedia';
 import { joinShownCollection } from '../src/library';
 import { color, font, gallery, time } from '../src/theme';
 import type { Project } from '../src/types';
 import { Button, GlassButton, NavBar, Segmented } from '../src/ui';
-import { leaveWork } from '../src/work';
 
 const FILTERS = ['All', 'Videos', 'Photos', 'Favorites'] as const;
 const FORMATS = [

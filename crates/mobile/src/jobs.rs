@@ -34,7 +34,7 @@ pub fn check(cancel: &AtomicBool) -> Result<()> {
 /// Why a job of `kind` did not start: one like it is running.
 fn refused(kind: &str) -> &'static str {
     match kind {
-        "export" | "exportReels" => "An export is already running",
+        "export" | "exportSound" | "exportReels" => "An export is already running",
         "captions" | "transcribe" => "Speech recognition is already running",
         "style" | "template" => "Speech is already being recognised. Try again when it is done.",
         "vision-models" => "The models are already downloading",
@@ -51,6 +51,8 @@ fn refused(kind: &str) -> &'static str {
 fn lasting(kind: &str) -> Option<(&'static str, bool)> {
     Some(match kind {
         "export" => ("Exporting", true),
+        "exportSound" => ("Exporting the sound", false),
+        "timelineFile" => ("Packing the timeline", false),
         "exportReels" => ("Exporting reels", true),
         "recap" => ("Making the recap", true),
         "captions" => ("Adding captions", true),
@@ -121,9 +123,14 @@ pub fn run(
         JOBS.unregister(key);
     };
     let (job, slot) = (id.clone(), key.clone());
-    // The account's calls, the library's and the tiles' are many and short: searches come with every few letters typed,
-    // and tiles are drawn as they scroll into view.
-    let level = if matches!(kind, "library" | "tiles" | "account") { log::Level::Debug } else { log::Level::Info };
+    // These are many and short: the account's calls, the library's searches that come with every few letters typed,
+    // tiles drawn as they scroll into view, a cover drawn while a finger moves over it, and the size each setting of an
+    // export asks for.
+    let level = if matches!(kind, "library" | "tiles" | "account" | "cover" | "exportFacts") {
+        log::Level::Debug
+    } else {
+        log::Level::Info
+    };
     log::log!(level, "{id} started");
     if !UNTOLD.contains(&kind) {
         log::info!(target: "action", "job {kind} started");
@@ -230,7 +237,7 @@ const APP_JOBS: [&str; 12] = [
 ];
 
 /// The short calls Nuzky makes of itself, which say nothing of what the person used.
-const UNTOLD: [&str; 4] = ["library", "account", "posters", "tiles"];
+const UNTOLD: [&str; 6] = ["library", "account", "posters", "tiles", "cover", "exportFacts"];
 
 /// Stops the jobs of the project that is closing, so none keeps it locked after it. An export has its own copy of the
 /// project and goes on.

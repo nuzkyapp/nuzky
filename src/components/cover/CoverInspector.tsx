@@ -2,17 +2,24 @@ import { useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { AlertTriangle, Copy, Download, Image as ImageIcon, ImagePlus, Plus, RotateCcw, Trash2, Type } from "lucide-react";
 import {
+  COVERED_TOO_MUCH,
   COVER_PRESETS,
   MAX_OVERLAYS,
   addOverlay,
   addText,
   coverFormat,
+  coverLook,
   deleteOverlay,
   deleteText,
   downloadModels,
+  duplicateText,
   editCover,
   editOverlay,
   editText,
+  lookOf,
+  lookPatch,
+  maxTextSize,
+  newOutline,
   overlayPlace,
   presetText,
   selectOverlay,
@@ -20,6 +27,7 @@ import {
   selectedOverlay,
   thumbnailOf,
   useCover,
+  type CoverLook,
 } from "../../lib/cover";
 import { DEFAULT_TRANSFORM, sameStyle } from "../../lib/presets";
 import { aiLocked, patched, undoAction, useEditor, type StylePatch } from "../../lib/store";
@@ -28,7 +36,7 @@ import { InspectorHeader } from "../inspector/Header";
 import { MainStyle, MoreStyleFold } from "../inspector/TextSection";
 import { IMAGE_EXTENSIONS, importPaths } from "../panel/assets";
 import { AiLock, Button, ColorInput, Disclosure, IconButton, Menu, PresetTile, Section, Segmented, Slider, Switch, TextSwatch, useLockReason } from "../ui";
-import { COVERED_TOO_MUCH, useShownCover } from "./CoverStage";
+import { useShownCover } from "./CoverStage";
 import { useKeyLabels } from "../../lib/keys";
 
 const CANNOT_CUT_OUT = "Cutting out the person doesn't work on this computer";
@@ -130,9 +138,6 @@ function AddImage({ format, count }: { format: ThumbnailFormat; count: number })
   );
 }
 
-/** What is behind the person: the frame as filmed or blurred, or a colour. Blurred and Color need the person cut out. */
-type Look = "filmed" | "blurred" | "color";
-
 function CoverSettings({ format, cover, draft }: { format: ThumbnailFormat; cover: Thumbnail; draft: boolean }) {
   const f = coverFormat(format);
   const hidden = useCoverHidden();
@@ -151,11 +156,11 @@ function CoverSettings({ format, cover, draft }: { format: ThumbnailFormat; cove
     if (snap) useEditor.getState().toast({ kind: "info", text: `${title} removed`, action: undoAction(snap) });
   };
   const b = cover.background;
-  const look: Look = !b.picture ? "color" : b.blur > 0 || b.dim > 0 ? "blurred" : "filmed";
+  const look = lookOf(b);
   const missing = !!models && !models.downloaded && !models.unavailable;
-  const chooseLook = (id: Look) => {
+  const chooseLook = (id: CoverLook) => {
     if (id === look) return;
-    void background(id === "filmed" ? { picture: true, blur: 0, dim: 0 } : id === "blurred" ? { picture: true, blur: 1, dim: 0.2 } : { picture: false }, "look");
+    void background(lookPatch(id), "look");
     if (id !== "filmed" && missing) void downloadModels();
   };
   const zoomOpen = zoom || frameSelected;
@@ -214,7 +219,7 @@ function CoverSettings({ format, cover, draft }: { format: ThumbnailFormat; cove
             </>
           )}
           {look === "color" && <ColorInput label="Color" value={b.color} onChange={(color) => void background({ color }, "color")} />}
-          <PersonSwitch label="Line around person" checked={!!cover.outline} onChange={(on) => void set({ outline: on ? { color: "#ffffff", width: format === "youtube_16x9" ? 10 : 14 } : null }, "outline")} />
+          <PersonSwitch label="Line around person" checked={!!cover.outline} onChange={(on) => void set({ outline: on ? newOutline(format) : null }, "outline")} />
           {cover.outline && (
             <>
               <ColorInput label="Line color" value={cover.outline.color} onChange={(color) => void set({ outline: { ...cover.outline!, color } }, "outlineColor")} />
@@ -327,7 +332,7 @@ function TextInspector({ format, index }: { format: ThumbnailFormat; index: numb
   const setTransform = (patch: Partial<Thumbnail["frame"]>, key: string) => void editText(format, index, (t) => ({ ...t, transform: { ...t.transform, ...patch } }), `transform:${key}`);
   const remove = () => deleteText(format, index);
   const duplicate = async () => {
-    const snap = await editCover(format, (c) => (c ? { ...c, texts: [...c.texts, { ...c.texts[index], transform: { ...c.texts[index].transform, y: c.texts[index].transform.y + 0.06 } }] } : null));
+    const snap = await editCover(format, (c) => (c ? duplicateText(c, index) : null));
     const count = thumbnailOf(snap?.project, format)?.texts.length ?? 0;
     if (snap) useCover.setState({ selected: count - 1 });
   };
@@ -358,7 +363,7 @@ function TextInspector({ format, index }: { format: ThumbnailFormat; index: numb
                   selected={sameStyle(look, text.style)}
                   title={`Apply the ${p.name} look`}
                   // A look keeps the text's font, case and where it wraps, as text presets do.
-                  onClick={() => void editText(format, index, (x) => ({ ...x, style: { ...look, fontFamily: x.style.fontFamily, letterCase: look.letterCase ?? x.style.letterCase, maxWidth: x.style.maxWidth } }))}
+                  onClick={() => void editText(format, index, (x) => ({ ...x, style: coverLook(format, p, x.style) }))}
                 >
                   <PresetLook preset={p} />
                 </PresetTile>
@@ -374,7 +379,7 @@ function TextInspector({ format, index }: { format: ThumbnailFormat; index: numb
           )}
         </Section>
         <Section>
-          <MainStyle style={text.style} setStyle={setStyle} scale={text.transform.scale} maxSize={format === "cover_9x16" ? 400 : 300} />
+          <MainStyle style={text.style} setStyle={setStyle} scale={text.transform.scale} maxSize={maxTextSize(format)} />
         </Section>
         <MoreStyleFold style={text.style} setStyle={setStyle} />
         <Disclosure title="Position" summary="Scale, rotation, opacity" open={position} onToggle={() => setPosition(!position)}>

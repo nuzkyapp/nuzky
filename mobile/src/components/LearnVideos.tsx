@@ -5,12 +5,11 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import type { StylePairResult } from '../../../src/lib/types';
 import { showActionSheet } from '../ActionSheet';
-import { message, useEngine } from '../engine';
+import { message, stopWork, useEngine } from '../engine';
 import { pickVideo, stopCopying, useCopying } from '../picked';
 import { MAX_PAIRS, addPair, choose, clearPairs, learn, learningRuns, openStyle, removePair, useStyle, type Pair } from '../style';
 import { color, font, gallery } from '../theme';
 import { Button, Group } from '../ui';
-import { stopWork } from '../work';
 import { ImportProgress, ProgressRow } from './ProgressRow';
 
 const SIDES: { side: keyof Pair; label: string }[] = [

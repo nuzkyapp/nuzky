@@ -19,6 +19,7 @@ const PLAIN: Record<string, string | ((detail: string) => string)> = {
     return `${sentence(what)}. The project is unchanged.`;
   },
   EPOCH_CHANGED: 'Another project was opened meanwhile, so this did not happen.',
+  HDR_UNAVAILABLE: (detail) => detail,
   HISTORY_CORRUPT: 'That version could not be read, so the project is unchanged.',
   INVALID_PROJECT: (detail) => `That change would break the project (${detail}), so it was not made.`,
   JOB_FAILED: 'It stopped unexpectedly. Try again.',
@@ -29,6 +30,7 @@ const PLAIN: Record<string, string | ((detail: string) => string)> = {
   MODEL_IN_USE: (detail) => detail,
   MODEL_MISSING: (detail) =>
     detail.startsWith('Download') ? detail : 'This needs a model that is not on the phone yet. Download it in Settings.',
+  MP3_UNAVAILABLE: 'This Nuzky cannot write MP3. Export as M4A instead.',
   NAME_TAKEN: (detail) => `${sentence(detail)}.`,
   NAMES_UNREADABLE: 'Your saved names could not be read. Transcription goes on without them.',
   NAMES_UNWRITABLE: 'Your names could not be saved. Free up space on the phone, then try again.',
@@ -39,6 +41,7 @@ const PLAIN: Record<string, string | ((detail: string) => string)> = {
   NEWER_NUZKY: 'A newer Nuzky saved that version. Update Nuzky to see or restore it.',
   NEWER_PROJECT: (detail) => detail,
   NOTHING_KEPT: 'Turn on at least one thing.',
+  NOTHING_TO_EXPORT: (detail) => `${sentence(detail)}.`,
   NOTHING_TO_REVERT: 'That rule has not changed, so there is nothing to put back.',
   NOTHING_TO_UNDO: 'A later restore replaced this one. Restore from History instead.',
   NOT_KEPT: 'That version is no longer kept.',
@@ -102,6 +105,9 @@ export function spaceText(detail: string) {
 const PATH_AGAIN = /: Cannot open \/[\s\S]*$/;
 
 const FULL_DISK = /os error 28\b|No space left on device|ENOSPC/;
+
+/** Whether the phone has too little space for it, asked of the error itself. */
+export const outOfSpace = (error: string) => /NO_SPACE: /.test(error) || FULL_DISK.test(error);
 
 /**
  * An error in plain words: a known code becomes what it means, wherever it sits in the text, and one Nuzky has no words

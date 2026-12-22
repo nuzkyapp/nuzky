@@ -13,7 +13,8 @@ import type { Clip, Project } from '../../types';
 import { KeyboardRoom, LockNote, PanelBody } from '../parts';
 import { openPanel, useEditorWidth, type Item } from '../state';
 import { canvasUnit, changing, editNext, useDrawnTexts, useLock, usePresets, useSamples, type TextPreset, type TextStyle } from '../styles';
-import { AnimationRows, PlaceRows, placingClip, useKeyedWhy, usePlace, type Place } from './TextPlace';
+import { Animations } from './Animation';
+import { PlaceRows, placingClip, useKeyedWhy, usePlace, type Place } from './TextPlace';
 import { STYLE_PARTS, StyleRows, type StylePart } from './TextStyle';
 
 type Tab = StylePart | 'style' | 'animation' | 'position';
@@ -84,7 +85,7 @@ export function TextEditPanel({ project, item }: { project: Project; item: Item 
           {tab === 'style' ? (
             <Styles project={project} clip={clip} style={style} />
           ) : tab === 'animation' ? (
-            <AnimationRows clips={[clip]} />
+            <Animations project={project} clip={clip} />
           ) : tab === 'position' ? (
             <PlaceTab clip={clip} />
           ) : (

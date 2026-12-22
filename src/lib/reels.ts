@@ -3,18 +3,11 @@ import { api, errorText, plainError } from "./api";
 import { anyAgent, send, sendBlocked, useAgent } from "./agent";
 import { useDock } from "./dock";
 import { openProject, refreshLibrary } from "./library";
-import { MAIN_TRACK, aiLocked, currentEpoch, projectDuration, useEditor, whenIdle } from "./store";
-import { US } from "./time";
+import { ENDING_US, FIND_REELS, candidateOf, leftOut, moved, whyNoReels } from "./reelRules";
+import { aiLocked, currentEpoch, useEditor, whenIdle } from "./store";
 import type { JobEvent, MadeReel, Project, ReelCandidate, ReelFinish, ReelFraming, TranscriptWord } from "./types";
 
-/** From this length on the Transcript tab offers Reels from a long video. */
-export const LONG_VIDEO_US = 180 * US;
-/** The longest reel propose_reels suggests; a longer one gets a warning but can still be made. */
-export const REEL_LIMIT_US = 60 * US;
-
-/** What Find reels asks the AI panel's agent; the guide it reads tells it how. */
-export const FIND_REELS =
-  "Find the moments in this video that work as reels on their own and propose them for me to pick. Transcribe it first if it has no transcript. Don't change the video itself.";
+export { REEL_LIMIT_US, candidateOf, moved, offersReels, pictureAspect } from "./reelRules";
 
 const FRAMING_KEY = "nuzky.reelFraming";
 const FINISH_KEY = "nuzky.reelFinish";
@@ -70,20 +63,6 @@ export function candidates(project: Project | undefined): ReelCandidate[] {
   return [...(project?.reelCandidates ?? [])].sort((a, b) => b.score - a.score || a.startUs - b.startUs);
 }
 
-export const candidateOf = (project: Project | undefined, id: string | null) => project?.reelCandidates?.find((c) => c.id === id);
-
-/** Width over height of the picture the reel starts on, which Center crop cuts to 9:16; 0 when there is none. */
-export function pictureAspect(project: Project | undefined, id: string | null): number {
-  const c = candidateOf(project, id);
-  const clip = c && project?.tracks.find((t) => t.id === MAIN_TRACK)?.clips.find((k) => k.startUs <= c.startUs && c.startUs < k.startUs + k.durationUs);
-  const asset = clip?.content.type === "media" ? project?.assets.find((a) => clip.content.type === "media" && a.id === clip.content.assetId) : undefined;
-  return asset && asset.width > 0 && asset.height > 0 ? asset.width / asset.height : 0;
-}
-
-/** A cut made since the reel was found moved its words, so making it would cut others. */
-export const moved = (c: ReelCandidate, words: TranscriptWord[] | null) =>
-  !!words && c.status !== "made" && !(words[c.from]?.startUs === c.startUs && words[c.to]?.endUs === c.endUs);
-
 /** Opens the mode on the best candidate; the playhead and selection come back on close. */
 export function openReels() {
   const { snap, playing, timeUs, selection } = useEditor.getState();
@@ -135,7 +114,7 @@ export function playEnding() {
   const { playing, snap, seek } = useEditor.getState();
   const c = candidateOf(snap?.project, useReels.getState().current);
   if (!c) return;
-  seek(Math.max(c.startUs, c.endUs - 3 * US));
+  seek(Math.max(c.startUs, c.endUs - ENDING_US));
   if (!playing) void api.play();
 }
 
@@ -276,8 +255,8 @@ export async function makeReels() {
 
 /** What went wrong in words that say what to do next. */
 function makeError(text: string): string {
-  if (text.includes("SPEECH_CHANGED")) return "The video changed since these reels were found. Use Find again.";
-  if (text.includes("RUN_ACTIVE")) return "The AI started editing, so no reels were made. Try again when it's done.";
+  const known = whyNoReels(text);
+  if (known) return known;
   if (text.includes("os error")) return "Couldn't save the reels beside the long video. Free some space, or check that its folder can be written to.";
   return `Couldn't make the reels: ${plainError(text)}`;
 }
@@ -288,7 +267,7 @@ export function onReelsJob(job: JobEvent) {
   if (job.status !== "done") return;
   const { reels, unlisted } = JSON.parse(job.output ?? "{}") as { reels: MadeReel[]; unlisted: string | null };
   const made = reels.length === 1 ? "Made 1 reel" : `Made ${reels.length} reels`;
-  const skipped = [...new Set(reels.flatMap((reel) => reel.skipped.map((step) => step.replace(/\.$/, ""))))];
+  const skipped = leftOut(reels);
   const left = skipped.length ? ` Left out: ${skipped.join("; ")}.` : "";
   if (unlisted)
     useEditor.getState().toast({ kind: "warning", text: `${made} beside the long video, but your projects list could not be updated (${unlisted}). Open them with Open file… on the home screen.${left}` });
@@ -314,6 +293,3 @@ export function openReelsToFind() {
   openReels();
   window.setTimeout(() => document.querySelector<HTMLElement>("[data-find-reels]")?.focus(), 0);
 }
-
-/** Long enough to look for reels in, or already holding some. */
-export const offersReels = (project: Project) => projectDuration(project) >= LONG_VIDEO_US || (project.reelCandidates?.length ?? 0) > 0;
