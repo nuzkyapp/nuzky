@@ -2,17 +2,15 @@ import { useMemo } from 'react';
 import { create } from 'zustand';
 
 import {
-  OUTLINED,
-  besidePerson,
   coverDraft,
   duplicateText,
   firstFormat,
   frameAt,
   goodFrames,
   lastCoverFrame,
+  newText,
   otherFormat,
   overlayPlace,
-  presetText,
   thumbnailOf,
 } from '../../../../src/lib/coverParts';
 import type { CoverPick, Thumbnail, ThumbnailFormat, ThumbnailText, Transform } from '../../../../src/lib/types';
@@ -195,10 +193,7 @@ const textsIn = (after: Snapshot | null, format: ThumbnailFormat) =>
 /** Adds a text ready to type over, in front of the person, and selects it. */
 export async function addText() {
   const { format } = useCover.getState();
-  const after = await editCover((cover, project) => ({
-    ...cover,
-    texts: [...cover.texts, presetText(format, OUTLINED, besidePerson(format, project))],
-  }));
+  const after = await editCover((cover, project) => ({ ...cover, texts: [...cover.texts, newText(cover, project)] }));
   const count = textsIn(after, format);
   if (count === 0) return;
   choose(count - 1);
