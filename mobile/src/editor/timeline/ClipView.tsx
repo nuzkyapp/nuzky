@@ -143,7 +143,7 @@ export const ClipView = memo(function ClipView({
   const height = (compact ? COMPACT : HEIGHT)[kind];
   const content = clip.content.type === 'media' ? clip.content : null;
   const asset = assetOf(project, clip);
-  const pictured = !missing && !compact && !!asset && (kind === 'video' || kind === 'overlay');
+  const pictured = !missing && !!asset && (kind === 'video' || (kind === 'overlay' && !compact));
   const strip = useStrips((s) => (pictured ? s[asset.path] : undefined));
   useEffect(() => {
     if (pictured) loadStrip(asset);
