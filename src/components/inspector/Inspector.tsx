@@ -9,7 +9,7 @@ import { usePlugins } from "../../lib/plugins";
 import { adjustmentName } from "../../lib/effects";
 import { findClip, isCaptionTrack, isFreeze, mainCuts, useEditor } from "../../lib/store";
 import { formatDuration, formatTime } from "../../lib/time";
-import { graphicInputs, graphicName } from "../../lib/graphics";
+import { graphicDesign, graphicInputs, graphicName } from "../../lib/graphics";
 import { shapeName } from "../../lib/shapes";
 import { isRecordedVoiceover } from "../../lib/soundPlace";
 import type { Asset, Clip } from "../../lib/types";
@@ -76,7 +76,8 @@ function ClipInspector({ clip, kind, asset, music, chosen, onChoose }: { clip: C
   const hasSound = kind === "video" && !!asset?.hasAudio;
   const freeze = isFreeze(clip);
   const inputs = c.type === "graphic" ? graphicInputs(c) : [];
-  const tabs = tabsFor(kind, hasSound, freeze, inputs.length > 0);
+  const design = c.type === "graphic" ? graphicDesign(c) : null;
+  const tabs = tabsFor(kind, hasSound, freeze, inputs.length > 0 || !!design);
   const tab = tabs.find((t) => t.id === chosen[kind])?.id ?? tabs[0].id;
   const layer = adjustmentName(clip);
   const title = kind === "caption" ? "Caption" : kind === "text" ? "Text" : kind === "adjustment" ? (layer === "Adjustment" ? "Adjustment layer" : layer) : c.type === "shape" ? shapeName(c.kind) : c.type === "graphic" ? graphicName(c.scene) : (asset?.name ?? "Missing media");
@@ -112,7 +113,7 @@ function ClipInspector({ clip, kind, asset, music, chosen, onChoose }: { clip: C
           )}
           {tab === "text" && c.type === "text" && <TextSection clip={clip} text={c.text} style={c.style} caption={kind === "caption"} />}
           {tab === "shape" && c.type === "shape" && <ShapeStyleSection clip={clip} content={c} />}
-          {tab === "graphic" && <GraphicSection clipId={clip.id} inputs={inputs} />}
+          {tab === "graphic" && <GraphicSection clipId={clip.id} inputs={inputs} design={design} />}
           {tab === "adjust" && (c.type === "media" || c.type === "adjustment") && (
             <>
               <ColorSection clip={clip} content={c} />

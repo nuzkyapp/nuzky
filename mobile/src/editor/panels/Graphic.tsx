@@ -2,18 +2,21 @@ import { Type } from 'lucide-react-native';
 import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import { Platform, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
-import { LARGEST_INPUT, graphicInputs, graphicName, inputLabel, readInput, type GraphicInput } from '../../../../src/lib/graphics';
+import { GRAPHIC_LOOKS, LARGEST_INPUT, graphicDesign, graphicInputs, graphicName, inputLabel, readInput, type GraphicDesign, type GraphicInput } from '../../../../src/lib/graphics';
 import type { EditCmd, GraphicValue } from '../../../../src/lib/types';
 import { edit, message, sessionEpoch, useEngine } from '../../engine';
 import { color, font } from '../../theme';
 import type { Clip, Project } from '../../types';
-import { KeyboardRoom } from '../parts';
+import { ChipRow, ColorRow, KeyboardRoom } from '../parts';
 import { endEdits, showEdits } from '../previewEdits';
 import { GRAPHIC_EDIT, useLock, type Item } from '../state';
 import type { ItemTool } from '../tools';
 import { ToolPanel } from '../ToolPanel';
+import { COLORS } from './TextStyle';
 
 const inputsOf = ({ content }: Clip) => (content.type === 'graphic' ? graphicInputs(content) : []);
+
+const designed = ({ content }: Clip) => content.type === 'graphic' && graphicDesign(content) !== null;
 
 const shownAs = (input: GraphicInput) => (input.kind === 'text' ? input.value : input.value.toFixed(input.decimals));
 
@@ -25,10 +28,11 @@ function typedValue(input: GraphicInput, typed: string): GraphicValue | null {
   return Number.isFinite(number) ? Math.max(-LARGEST_INPUT, Math.min(LARGEST_INPUT, number)) : null;
 }
 
-/** The words and numbers the scene of a motion graphic lets the user change, in the order the graphic shows them. */
+/** What the user can change in a motion graphic: its words and numbers in the order it shows them, then its look. */
 function GraphicPanel({ item: { clip } }: { project: Project; item: Item }) {
   const { content } = clip;
   if (content.type !== 'graphic') return null;
+  const design = graphicDesign(content);
   return (
     <View>
       <ToolPanel title={graphicName(content.scene)}>
@@ -36,10 +40,28 @@ function GraphicPanel({ item: { clip } }: { project: Project; item: Item }) {
           {inputsOf(clip).map((input) => (
             <Field key={`${clip.id}:${input.name}`} clipId={clip.id} input={input} />
           ))}
+          {design && <Design clipId={clip.id} design={design} />}
         </ScrollView>
       </ToolPanel>
       <KeyboardRoom />
     </View>
+  );
+}
+
+/** The look and colours of a graphic Nuzky designed. A colour shows in the preview while the finger moves. */
+function Design({ clipId, design }: { clipId: string; design: GraphicDesign }) {
+  const lock = useLock();
+  const edits = (field: keyof GraphicDesign, value: string): EditCmd[] => [{ type: 'updateGraphic', clipId, scene: { [field]: value } }];
+  const keep = (field: keyof GraphicDesign, value: string) =>
+    void edit(edits(field, value))
+      .catch((e) => useEngine.setState({ error: message(e) }))
+      .finally(endEdits);
+  return (
+    <>
+      <ChipRow label="Look" items={GRAPHIC_LOOKS} current={design.look} disabled={!!lock} onPick={(look) => keep('look', look)} />
+      <ColorRow label="Color" colors={COLORS} value={design.color} disabled={!!lock} onMove={(c) => showEdits(edits('color', c))} onPick={(c) => keep('color', c)} />
+      <ColorRow label="Accent" colors={COLORS} value={design.accent} disabled={!!lock} onMove={(c) => showEdits(edits('accent', c))} onPick={(c) => keep('accent', c)} />
+    </>
   );
 }
 
@@ -100,7 +122,7 @@ function Field({ clipId, input }: { clipId: string; input: GraphicInput }) {
 }
 
 export const GRAPHIC_TOOLS: ItemTool[] = [
-  { id: GRAPHIC_EDIT, label: 'Edit', Icon: Type, kinds: ['overlay'], when: ({ clip }) => inputsOf(clip).length > 0, Panel: GraphicPanel },
+  { id: GRAPHIC_EDIT, label: 'Edit', Icon: Type, kinds: ['overlay'], when: ({ clip }) => inputsOf(clip).length > 0 || designed(clip), Panel: GraphicPanel },
 ];
 
 const styles = StyleSheet.create({

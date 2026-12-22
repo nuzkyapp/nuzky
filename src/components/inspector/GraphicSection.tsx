@@ -1,8 +1,8 @@
 import { useLayoutEffect, useRef, useState } from "react";
-import { LARGEST_INPUT, inputLabel, readInput, type GraphicInput } from "../../lib/graphics";
+import { GRAPHIC_LOOKS, LARGEST_INPUT, inputLabel, readInput, type GraphicDesign, type GraphicInput } from "../../lib/graphics";
 import { editClip } from "../../lib/store";
 import type { GraphicValue } from "../../lib/types";
-import { NumberInput, Section, useLockReason } from "../ui";
+import { ColorInput, NumberInput, Section, Segmented, useLockReason } from "../ui";
 import { FieldRow } from "./TextSection";
 
 const TALLEST_FIELD = 104;
@@ -69,13 +69,31 @@ function NumberRow({ input, save }: { input: Extract<GraphicInput, { kind: "numb
   );
 }
 
-/** The words and numbers a graphic's scene lets the user change, each saved as one step. */
-export function GraphicSection({ clipId, inputs }: { clipId: string; inputs: GraphicInput[] }) {
+/** The look and colours of a graphic Nuzky designed: a change designs it again with the same words. */
+function DesignSection({ clipId, design }: { clipId: string; design: GraphicDesign }) {
+  const change = (field: keyof GraphicDesign, value: string) =>
+    void editClip(clipId, (c) => (c.content.type === "graphic" ? { type: "updateGraphic", clipId: c.id, scene: { [field]: value } } : null), `${clipId}:design:${field}`);
+  return (
+    <Section title="Look">
+      <Segmented compact label="Look" options={GRAPHIC_LOOKS.map(({ id, label }) => ({ id: id as string, label }))} value={design.look} onChange={(look) => change("look", look)} />
+      <ColorInput label="Color" value={design.color} onChange={(color) => change("color", color)} />
+      <ColorInput label="Accent" value={design.accent} onChange={(accent) => change("accent", accent)} />
+    </Section>
+  );
+}
+
+/** What a graphic lets the user change: its words and numbers, each saved as one step, and its look. */
+export function GraphicSection({ clipId, inputs, design }: { clipId: string; inputs: GraphicInput[]; design: GraphicDesign | null }) {
   const save: Save = (name, value) =>
     editClip(clipId, (c) => (c.content.type === "graphic" ? { type: "updateGraphic", clipId: c.id, values: { [name]: value } } : null), `${clipId}:input:${name}`);
   return (
-    <Section>
-      {inputs.map((input) => (input.kind === "text" ? <TextInput key={input.name} input={input} save={save} /> : <NumberRow key={input.name} input={input} save={save} />))}
-    </Section>
+    <>
+      {inputs.length > 0 && (
+        <Section>
+          {inputs.map((input) => (input.kind === "text" ? <TextInput key={input.name} input={input} save={save} /> : <NumberRow key={input.name} input={input} save={save} />))}
+        </Section>
+      )}
+      {design && <DesignSection clipId={clipId} design={design} />}
+    </>
   );
 }

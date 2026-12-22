@@ -3,7 +3,8 @@ on the timeline with its name, in the inspector with its inputs and its Transfor
 artboard anchors it. The user rewrites the name in the inspector with the keyboard, the preview changes only in the
 graphic's corner, and Undo brings the old name back; while an agent works the field is locked and says why. A split at
 the playhead leaves two clips that carry its motion on and keep their own values. A counter's new number shows in the
-preview once it has counted."""
+preview once it has counted. A graphic Nuzky designed has its words and its Look in the inspector: another look and
+colour design it again with the same words, each undone in one step."""
 import time
 
 from e2e.harness import AI_EDITING, ROOT, Bridge, changed_share, flow, press, preview_crop, preview_rect, wait
@@ -29,6 +30,10 @@ GUIDE_COUNTER = {
         {'type': 'number', 'id': 'count', 'value': 12400, 'color': 'accent', 'enter': {'preset': 'count', 'at': 'twelve'}},
         {'type': 'text', 'id': 'label', 'role': 'label', 'text': 'customers in a year', 'color': 'muted'}]},
 }
+
+
+DESIGNED = {'kind': 'number', 'title': 'Customers', 'value': 12400, 'unit': 'people', 'icon': 'users', 'look': 'studio',
+            'color': '#2B3FA0', 'accent': '#FF7A45'}
 
 
 def graphics(r):
@@ -68,7 +73,12 @@ def agent_edits(r, label, edits):
 
 def type_into(r, field, text):
     """Selects the field's text, as Ctrl+A does, and types over it key by key."""
-    r.s.run(f'{field}.select()')
+    def selected():
+        r.s.run(f'{field}.select()')
+        time.sleep(0.15)
+        return r.s.run(f'return {field}.selectionEnd - {field}.selectionStart === {field}.value.length')
+    # Taking the keyboard, a field may still put its caret at the end after the text was selected.
+    wait(selected, 3)
     for key in text:
         press('space' if key == ' ' else key)
 
@@ -77,7 +87,10 @@ def keyboard_to(r, label, presses=4):
     """Tab from the inspector's chosen tab until the field named `label` has the keyboard."""
     r.s.run("document.querySelector('[role=tablist][aria-label=\"Clip settings\"] [aria-selected=true]').focus()")
     for _ in range(presses):
+        r.s.run('window.__left = document.activeElement')
         press('Tab')
+        # On a busy machine the key arrives later, and a field that takes the keyboard drops what was selected in it.
+        wait(lambda: r.s.run('return document.activeElement !== window.__left'), 3)
         if r.s.run('return document.activeElement?.getAttribute("aria-label")') == label:
             return True
     return False
@@ -85,7 +98,7 @@ def keyboard_to(r, label, presses=4):
 
 @flow('graphics', 'An agent\'s lower third shows at once on the timeline, in the inspector with its inputs and in the preview at the '
       'bottom left; a longer name typed in the inspector changes only that corner and undoes in one step, the field locks '
-      'while an agent works, a split keeps each half\'s values, and a counter shows its new number')
+      'while an agent works, a split keeps each half\'s values, and a counter shows its new number; a graphic Nuzky designed takes another look and colour')
 def graphics_flow(r):
     r.import_media(SAMPLE)
     r.add_clip(SAMPLE.name)
@@ -219,3 +232,27 @@ def graphics_flow(r):
     r.check('after counting, the preview shows another number in the middle and nothing else changes',
             changed_share(counted.crop(middle), recounted.crop(middle)) > 0.005 and changed_share(counted.crop(far), recounted.crop(far)) < 0.002,
             (changed_share(counted.crop(middle), recounted.crop(middle)), changed_share(counted.crop(far), recounted.crop(far))))
+
+    done = agent_edits(r, 'Add a designed number', [{'type': 'addGraphic', 'startUs': 8_000_000, 'durationUs': 5_000_000, 'scene': DESIGNED}])
+    designed = done['select'][0]
+    kit = lambda: next(c['content']['scene']['kit'] for c in graphics(r) if c['id'] == designed)
+    r.s.run('window.__nuzky.store.getState().select(arguments[0])', [designed])
+    inputs = wait(lambda: fields(r), 5)
+    r.check('a graphic built in 3D has its words and number as fields',
+            [f['label'] for f in inputs or []] == ['Title', 'Value', 'Unit', 'Color', 'Accent'], inputs)
+    r.seek(11_000_000)
+    time.sleep(2)
+    built = preview(r)
+    r.shot('graphic-designed-studio')
+    look = f"[...document.querySelectorAll('{INSPECTOR} [role=group][aria-label=Look] button')]"
+    r.check('Look offers the looks with its own chosen',
+            r.s.run(f"return {look}.map((b) => [b.dataset.seg, b.getAttribute('aria-pressed')])")
+            == [['studio', 'true'], ['poster', 'false'], ['paper', 'false'], ['clean', 'false'], ['shot', 'false']])
+    r.s.run(f"{look}.find((b) => b.dataset.seg === 'paper').click()")
+    r.check('another look designs it again with the same words', wait(lambda: kit()['look'] == 'paper', 5) and kit()['title'] == 'Customers', kit())
+    time.sleep(2)
+    paper = preview(r)
+    r.shot('graphic-designed-paper')
+    r.check('and the preview shows it', changed_share(built, paper) > 0.2, changed_share(built, paper))
+    r.key('z', ctrlKey=True)
+    r.check('one Undo brings the look back', wait(lambda: kit()['look'] == 'studio', 5), kit())
