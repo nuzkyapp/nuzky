@@ -4,7 +4,7 @@ import { useEffect, useEffectEvent, useMemo, useState, type ReactNode } from 're
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { captionKeys, keyAsText, keyWordEdits } from '../../../../src/lib/keywords';
-import { KEYWORD_COLOR, KEYWORD_PICKS, isLook } from '../../../../src/lib/presets';
+import { CAPTION_STYLES, KEYWORD_COLOR, KEYWORD_PICKS, isLook } from '../../../../src/lib/presets';
 import { captionPlace, findClip } from '../../../../src/lib/project';
 import {
   across,
@@ -35,8 +35,9 @@ import { canvasUnit, changing, distinct, editNext, scaleStyle, useDrawnTexts, us
 import { AnimationRows, PlaceRows, placingClip, useKeyedWhy, usePlace, usePlaces, type Place } from './TextPlace';
 import { StyleControls } from './TextStyle';
 
-/** The engine's caption styles in the design's order: its four first, under the names it gives them. */
+/** The engine's caption styles in the design's order: the one new captions start in, then its four, under the names it gives them. */
 const FIRST: [string, string][] = [
+  [CAPTION_STYLES[0].name, CAPTION_STYLES[0].name],
   ['Pop art', 'Pop'],
   ['Box', 'Box'],
   ['Karaoke', 'Karaoke'],
@@ -44,7 +45,9 @@ const FIRST: [string, string][] = [
 ];
 
 const HIGHLIGHTS = ['#ffffff', '#ffe14d', '#30d158', '#ff6482', '#64d2ff'];
-const KEY_COLORS = [KEYWORD_COLOR, '#ffffff', '#30d158', '#ff6482', '#64d2ff'];
+const START_COLOR = CAPTION_STYLES[0].style.keywords?.color ?? KEYWORD_COLOR;
+/** One yellow: that of new captions, or the engine's for captions that have it. */
+const keyColors = (value: string) => [value.toLowerCase() === KEYWORD_COLOR ? KEYWORD_COLOR : START_COLOR, '#ffffff', '#30d158', '#ff6482', '#64d2ff'];
 
 const PLACES = [
   { label: 'Top', y: -0.3 },
@@ -194,7 +197,7 @@ export function CaptionLookTabs({
               {(all((s) => !!s.keywords?.pick) || markedByHand(clips)) && (
                 <ColorRow
                   label="Key word color"
-                  colors={KEY_COLORS}
+                  colors={keyColors(style.keywords?.color ?? KEYWORD_COLOR)}
                   value={differ((s) => s.keywords?.color ?? KEYWORD_COLOR) ? null : (style.keywords?.color ?? KEYWORD_COLOR)}
                   onMove={(c) => restyle.onMove(keyColorPatch(c))}
                   onPick={(c, key) => restyle.onChange(keyColorPatch(c), key)}

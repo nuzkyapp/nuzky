@@ -218,22 +218,21 @@ impl Language {
 pub(crate) fn break_costs(words: &[&Word], cuts: &[i64], language: Language) -> Vec<i32> {
     let cores: Vec<String> = words.iter().map(|w| core(&w.text)).collect();
     let mut roles: Vec<Role> = cores.iter().map(|w| language.role(w)).collect();
-    // "iPhone 17 Pro": the number and what follows it are the name's, not a quantity and the Czech "pro".
-    let mut named = vec![false; words.len()];
+    let mut part_of_name = vec![false; words.len()];
     for i in 1..words.len() {
         let before = words[i - 1].text.trim();
-        named[i] = has_digit(&words[i].text) && roles[i - 1] == Role::Plain && before.contains(char::is_uppercase);
+        part_of_name[i] =
+            has_digit(&words[i].text) && roles[i - 1] == Role::Plain && before.contains(char::is_uppercase);
         if has_digit(before) && starts_upper(&words[i].text) && !ends_sentence(before) {
             roles[i] = Role::Plain;
         }
     }
     let mut costs = Vec::with_capacity(words.len());
-    // An enclitic right after the word that opens the clause leaves the clause as open as it was: "že se | snažím".
-    let mut open = true;
+    let mut clause_open = true;
     for i in 0..words.len().saturating_sub(1) {
         let (word, next) = (words[i].text.trim(), words[i + 1].text.trim());
         let (role, next_role) = (roles[i], roles[i + 1]);
-        open = role == Role::Opens || (role == Role::Follows && open);
+        clause_open = role == Role::Opens || (role == Role::Follows && clause_open);
         let cut = cuts.iter().any(|&at| words[i].start_us < at && at <= words[i + 1].start_us);
         let gap = if cut { MOST_FOR_PAUSE } else { (words[i + 1].start_us - words[i].end_us) / 10_000 };
         let pause = gap.clamp(0, MOST_FOR_PAUSE) as i32;
@@ -242,7 +241,7 @@ pub(crate) fn break_costs(words: &[&Word], cuts: &[i64], language: Language) -> 
         let pair = PAIRS.split('|').any(|p| p.split_once(' ') == Some((&cores[i], &cores[i + 1])));
         let cost = if ends_clause(word) {
             AFTER_COMMA
-        } else if has_digit(word) && !small && (!named[i] || starts_upper(next)) {
+        } else if has_digit(word) && !small && (!part_of_name[i] || starts_upper(next)) {
             NUMBER_AND_UNIT
         } else if starts_upper(next)
             && !cores[i + 1].starts_with("i'")
@@ -254,7 +253,7 @@ pub(crate) fn break_costs(words: &[&Word], cuts: &[i64], language: Language) -> 
             LEADS_TO_NEXT
         } else if next_role == Role::Follows || (last && small && role != Role::Leads && next_role != Role::Opens) {
             LEANS_BACK
-        } else if named[i + 1] {
+        } else if part_of_name[i + 1] {
             NUMBER_AND_UNIT
         } else if role == Role::Plain && !small && word.contains(char::is_uppercase) && starts_upper(next) {
             NAME
@@ -264,7 +263,7 @@ pub(crate) fn break_costs(words: &[&Word], cuts: &[i64], language: Language) -> 
                 Role::Leads | Role::Opens if small => LEADS_TO_SMALL,
                 Role::Leads => LEADS_TO_NEXT,
                 Role::Opens => OPENS_NEXT,
-                Role::Follows if open => SUBJECT_AND_VERB,
+                Role::Follows if clause_open => SUBJECT_AND_VERB,
                 _ if next_role == Role::Opens => BEFORE_CLAUSE,
                 Role::Subject => SUBJECT_AND_VERB,
                 Role::Helps => HELPS_NEXT,

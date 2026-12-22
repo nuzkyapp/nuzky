@@ -2547,7 +2547,6 @@ fn caption_style_packages_over_stdio() {
     let mut own = caption_preset("neon_blue").unwrap().clone();
     own.name = "My neon".into();
     own.anim_out = own.anim_in;
-    // Saved before Nuzky had a style of that name.
     let same_name = nuzky_engine::edit::CaptionPreset { name: "Nuzky".into(), ..own.clone() };
     let saved = serde_json::to_vec(&vec![&own, &same_name]).unwrap();
     std::fs::write(c.dir.join("data/nuzky/caption-styles.json"), saved).unwrap();
@@ -3008,7 +3007,6 @@ fn the_creators_settings_fill_in_what_an_agent_leaves_out_over_stdio() {
         "{captions:?}"
     );
 
-    // Made again without a word about the look, they keep the one chosen for this video.
     let again = styled.call("build_captions", json!({"run_id": run}));
     assert!(again["from_style"].get("style").is_none(), "{again}");
     let state = styled.call("get_state", json!({}));

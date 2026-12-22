@@ -130,11 +130,10 @@ impl Fit {
         let Some(wrap) = wrap else {
             return Self { widths: Vec::new(), space: 0.0, max_width: 0.0, max_lines: usize::MAX };
         };
-        // The outline and the box go around the line once, not around each word of it.
-        let around = 2.0 * (wrap.width)("n") - (wrap.width)("nn");
+        let outline_and_box = 2.0 * (wrap.width)("n") - (wrap.width)("nn");
         let space = ((wrap.width)("n n") - (wrap.width)("nn")).max(0.0);
-        let widths = words.iter().map(|w| (wrap.width)(w.text.trim()) - around).collect();
-        Self { widths, space, max_width: wrap.max_width - around, max_lines: wrap.max_lines }
+        let widths = words.iter().map(|w| (wrap.width)(w.text.trim()) - outline_and_box).collect();
+        Self { widths, space, max_width: wrap.max_width - outline_and_box, max_lines: wrap.max_lines }
     }
 
     /// Whether the words from `start` to `end` wrap into no more lines than allowed.
@@ -165,7 +164,6 @@ fn phrases<'a>(
     let words: Vec<&Word> = words.iter().collect();
     let breaks = break_costs(&words, cuts, language);
     let count = words.len();
-    // The least cost of the words up to each, and where its last caption starts.
     let mut best: Vec<(i64, usize)> = vec![(0, 0)];
     for end in 1..=count {
         let mut least = (i64::MAX, end - 1);
@@ -377,7 +375,6 @@ mod tests {
             [word(0, 400, "Ahoj"), word(420, 800, "světe."), word(1400, 1800, "Jdeme."), word(4000, 4400, "Konec")];
         let captions = made(&words, CaptionGrouping::default());
         let times: Vec<_> = captions.iter().map(|c| (c.start_us / 1000, c.end_us / 1000)).collect();
-        // 600 ms of silence would leave the screen empty for a blink; after 2.2 s it is empty until the next word.
         assert_eq!(times, [(0, 1400), (1400, 2200), (4000, 4800)]);
     }
 

@@ -460,8 +460,8 @@ impl TextRenderer {
             }
             text_h = text_h.max(run.line_top + size * 1.2);
         }
-        // Lines typed by hand stay, so only the wrapped ones count against the limit.
-        let most = style.max_lines.map_or(usize::MAX, |most| usize::from(most).max(buffer.lines.len()));
+        let typed_lines = buffer.lines.len();
+        let most = style.max_lines.map_or(usize::MAX, |most| usize::from(most).max(typed_lines));
         // A word never breaks inside: one wider than the wrap width shrinks the whole text until it fits.
         let fit = (wrap / line_w).min(if buffer.layout_runs().count() > most { 0.95 } else { 1.0 });
         if fit < 0.999 && size * fit >= 1.0 {
@@ -1271,7 +1271,6 @@ mod tests {
         look.letter_case = LetterCase::None;
         let wanted = renderer.render_spoken("FIX IT", &look, 1.0, 4000.0, Some(4..6), &[]).image.data;
         assert_eq!(lit, wanted);
-        // The same on a line of its own, whose start moved with the line above it.
         look.letter_case = LetterCase::Upper;
         let lit = renderer.render_spoken("ﬁx\nit", &look, 1.0, 4000.0, Some(5..7), &[]).image.data;
         look.letter_case = LetterCase::None;

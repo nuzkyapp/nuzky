@@ -36,6 +36,8 @@ const GAP: f32 = 0.015;
 /// What hiding something for the whole video costs beside moving the captions across the whole height.
 const FACE: f32 = 12.0;
 const TEXT: f32 = 6.0;
+/// A chin may stay under a caption, but one a little lower is better: less than a jump over the whole face costs.
+const CHIN: f32 = 0.5;
 /// Above the middle, captions are where nobody looks for them.
 const ABOVE_MIDDLE: f32 = 0.35;
 
@@ -106,7 +108,9 @@ pub fn caption_height(
             let (now, before) = (frame(t)?, frame((t - APART_US).max(0))?);
             let mut hidden: Vec<(Rect, f32)> = Vec::new();
             if let Some(yunet) = yunet {
-                hidden.extend(yunet.detect(&now, cancel)?.iter().map(|d| (eyes_to_mouth(&d.scaled(k)), FACE)));
+                for face in yunet.detect(&now, cancel)?.iter().map(|d| d.scaled(k)) {
+                    hidden.extend([(eyes_to_mouth(&face), FACE), (face.rect, CHIN)]);
+                }
             }
             hidden.extend(text_in(&now, &before).into_iter().map(|r| (r.map(|v| v * k), TEXT)));
             let mut captions = Vec::new();
@@ -286,6 +290,11 @@ mod tests {
         assert_eq!(clearest(&[look(usual, &[])], &project), None);
         let face = [800.0, 200.0, 300.0, 300.0];
         assert_eq!(clearest(&[look(usual, &[(face, FACE)])], &project), None);
+        let chin = [700.0, 300.0, 500.0, 580.0];
+        let lower = clearest(&[look(usual, &[(face, FACE), (chin, CHIN)])], &project).unwrap();
+        assert!(lower > caption_layout(&project.canvas).y, "just under the chin: {lower}");
+        let whole_face = [0.0, 100.0, 1920.0, 940.0];
+        assert_eq!(clearest(&[look(usual, &[(whole_face, CHIN)])], &project), None, "no jump to the top");
         let lower_third = [200.0, 880.0, 900.0, 90.0];
         let y = clearest(&[look(usual, &[(lower_third, TEXT), (face, FACE)])], &project).unwrap();
         let moved = shifted(usual, [0.0, (y - caption_layout(&project.canvas).y) * 1080.0]);

@@ -25,7 +25,6 @@ fn captions(project: &Project) -> impl Iterator<Item = (&Clip, &str, &TextStyle)
 
 /// The look most captions of the project have, wrapping where this canvas wants it when their width no longer fits.
 fn kept_look(project: &Project) -> Option<CaptionPreset> {
-    // Captions mostly share one look, so few are ever compared.
     let mut looks: Vec<(usize, &TextStyle, Option<Animation>, Option<Animation>)> = Vec::new();
     for (clip, _, style) in captions(project) {
         match looks.iter_mut().find(|l| (l.1, l.2, l.3) == (style, clip.anim_in, clip.anim_out)) {
@@ -96,7 +95,6 @@ pub(crate) fn choose(args: &Captions, project: &Project, from: &mut Defaults) ->
         (None, Some(kept)) => kept,
         (None, None) => match from.caption_style((canvas.width, canvas.height)) {
             Some(style) => {
-                // Its size is the one the creator's captions are drawn at.
                 place.scale = place.scale.or(Some(1.0));
                 CaptionPreset { name: String::new(), style, anim_in: None, anim_out: None }
             }
