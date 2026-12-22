@@ -779,7 +779,7 @@ elif 'logo of the company' in message and not CODEX:
     say(f'Hotovo: logo Acme z {site.split("/")[2]} je ve videu od 2 do 5 s a titulky mají jeho barvu {brand}.')
 elif 'work as reels' in message:
     transcript = call('get_transcript', {})
-    words = transcript['words']
+    words = [dict(zip(('i', 'start_us', 'end_us', 'text'), word)) for word in transcript['words']]
 
     def ends(i):
         return words[i]['text'].rstrip().endswith(('.', '!', '?', '…')) or i + 1 == len(words) \
@@ -805,7 +805,7 @@ elif 'work as reels' in message:
     say(f'Našel jsem {len(found)} momenty. Vyber si, které z nich udělat.')
 elif 'youtube chapters' in message:
     transcript = call('get_transcript', {})
-    words = transcript['words']
+    words = [dict(zip(('i', 'start_us', 'end_us', 'text'), word)) for word in transcript['words']]
     starts = [i for i in range(len(words)) if i == 0 or words[i - 1]['text'].rstrip().endswith(('.', '!', '?', '…'))
               or words[i]['start_us'] - words[i - 1]['end_us'] >= 600_000]
     # The opening and the sentences that start nearest a third and two thirds of the way through; Nuzky times them.
@@ -1077,7 +1077,7 @@ elif message in ('wait and continue', 'stop the export'):
         time.sleep(0.3)
     say(f"Job {job}: {state['status']}" + (f" {Path(state['result']['path']).name}" if state['status'] == 'done' else ''))
 elif 'transcribe' in message:
-    again = {'asset_ids': [a['id'] for a in call('get_state', {})['assets']]} if 'again' in message else {}
+    again = {'asset_ids': [a['id'] for a in call('get_state', {})['assets']], 'again': True} if 'again' in message else {}
     job = call('transcribe', {'model': 'small', **again})
     say('Přepisuju.')
     status = job
