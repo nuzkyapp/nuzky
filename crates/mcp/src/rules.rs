@@ -155,6 +155,25 @@ pub(crate) const TOOLS: &[Rules] = &[
 pub(crate) const ONLINE: &[&str] =
     &["search_sounds", "add_sound", "mix_sound", "add_youtube_video", "import_web_image", "measure_template"];
 
+/// What an agent on a copy of the project may not do: what it would leave outside the copy, or with the project the
+/// user has open. The copies' work comes together in that project, and exporting it comes after.
+pub(crate) const NOT_ON_A_COPY: &[&str] = &[
+    "rough_cut",
+    "export_video",
+    "export_timeline",
+    "export_thumbnail",
+    "make_reels",
+    "change_style",
+    "set_cut_level",
+    "save_plugin",
+    "suggest_options",
+];
+
+/// Tools that render or decode themselves while the agent waits, which on copies take turns. Jobs take theirs too, so a
+/// tool whose work is a job, such as activity, describe_clip or track_object, takes none beside it.
+pub(crate) const HEAVY: &[&str] =
+    &["inspect_frames", "inspect_thumbnail", "get_waveform", "frame_sheet", "zoom_on_clicks"];
+
 pub(crate) fn find(name: &str) -> Option<&'static Rules> {
     TOOLS.iter().find(|rules| rules.name == name)
 }
@@ -174,6 +193,13 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::collections::BTreeSet;
+
+    #[test]
+    fn what_copies_refuse_and_queue_names_real_tools() {
+        for name in NOT_ON_A_COPY.iter().chain(HEAVY) {
+            assert!(find(name).is_some(), "{name}");
+        }
+    }
 
     #[test]
     fn every_tool_is_classified_once_and_rules_are_unchanged() {
