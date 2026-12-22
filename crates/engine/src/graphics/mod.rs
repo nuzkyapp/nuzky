@@ -22,6 +22,7 @@ mod layout;
 mod person;
 pub mod scene;
 mod text;
+pub mod three;
 
 use std::collections::{BTreeMap, HashMap};
 use std::hash::{Hash, Hasher};
@@ -44,6 +45,7 @@ const MAX_LAYOUTS: usize = 64;
 struct State {
     fonts: text::Fonts,
     layouts: HashMap<u64, Arc<Result<layout::Laid, String>>>,
+    threes: HashMap<u64, Arc<three::Built>>,
     texts: draw::TextCache,
     pictures: HashMap<(u64, u64, u32), Image>,
     picture_bytes: usize,
@@ -53,6 +55,7 @@ static STATE: LazyLock<Mutex<State>> = LazyLock::new(|| {
     Mutex::new(State {
         fonts: text::Fonts::bundled(),
         layouts: HashMap::new(),
+        threes: HashMap::new(),
         texts: draw::TextCache::default(),
         pictures: HashMap::new(),
         picture_bytes: 0,
@@ -170,6 +173,12 @@ fn spec(parts: Parts) -> Result<(scene::SceneSpec, scene::SpanMoves), String> {
     if spec.api.unwrap_or(API) > API {
         return Err(format!("the graphic needs a newer Nuzky (scene format {})", spec.api.unwrap_or(API)));
     }
+    if spec.root.is_null() {
+        if spec.three.is_none() {
+            return Err("scene: missing field `root`".into());
+        }
+        spec.root = serde_json::json!({"type": "group"});
+    }
     let mut moves = scene::apply_values(&mut spec.root, &spec.inputs, parts.values, true)?;
     if let Some(root) = spec.portrait.as_mut().and_then(|p| p.root.as_mut()) {
         moves.extend(scene::apply_values(root, &spec.inputs, parts.values, false)?);
@@ -200,13 +209,22 @@ fn laid_in(
     if let Some(laid) = state.layouts.get(&key) {
         return (key, laid.clone());
     }
-    let laid = spec(parts).and_then(|(spec, moves)| {
+    let made = spec(parts).and_then(|(spec, moves)| {
         let duration = parts.scene_us as f64 / 1e6;
-        layout::lay_out_scene(&mut state.fonts, &spec, &moves, &project.canvas, cues, duration, &images)
+        let laid = layout::lay_out_scene(&mut state.fonts, &spec, &moves, &project.canvas, cues, duration, &images)?;
+        let built = spec.three.as_ref().map(|t| three::build(t, &spec.theme, cues, duration, &mut state.fonts));
+        Ok((laid, built.transpose()?))
     });
     if state.layouts.len() >= MAX_LAYOUTS {
         state.layouts.clear();
+        state.threes.clear();
     }
+    let laid = made.map(|(laid, built)| {
+        if let Some(built) = built {
+            state.threes.insert(key, Arc::new(built));
+        }
+        laid
+    });
     let laid = Arc::new(laid);
     state.layouts.insert(key, laid.clone());
     (key, laid)
@@ -271,8 +289,59 @@ pub struct Frame {
     pub margin: f32,
 }
 
-/// Where the graphic's picture goes, artboard and margin; `None` when it cannot be drawn.
+/// Where the graphic goes; `None` when it cannot be drawn. One with a 3D part takes the whole canvas.
 pub fn frame(project: &Project, clip: &Clip) -> Option<Frame> {
+    let board = board(project, clip)?;
+    if !has_three(clip) {
+        return Some(board);
+    }
+    let size = (project.canvas.width as f32, project.canvas.height as f32);
+    Some(Frame { centre: [size.0 / 2.0, size.1 / 2.0], size, margin: 0.0 })
+}
+
+pub fn has_three(clip: &Clip) -> bool {
+    Parts::of(clip).is_some_and(|parts| parts.scene.get("three").is_some_and(|t| !t.is_null()))
+}
+
+/// Whether the person in the main footage stands in front of the graphic, or of its 3D part.
+pub fn behind_person(clip: &Clip) -> bool {
+    let front = |scene: &Value| scene.pointer("/three/front").and_then(Value::as_str) == Some("person");
+    behind(clip) || matches!(&clip.content, ClipContent::Graphic { scene, .. } if front(scene))
+}
+
+/// The graphic's 3D part at timeline time `t_us` with its flat picture over it; `None` for a graphic without one.
+pub fn three_at(project: &Project, clip: &Clip, t_us: i64, scale: f32, samples: u32) -> Option<three::Frame> {
+    let parts = Parts::of(clip).filter(|_| has_three(clip))?;
+    let cues = cue_times(project, clip);
+    let mut frame = {
+        let mut state = state();
+        let (key, _) = laid_in(&mut state, project, parts, &cues);
+        let built = state.threes.get(&key)?.clone();
+        built.frame(&mut state.fonts, scene_time(clip, parts.offset_us, t_us))
+    };
+    frame.samples = samples;
+    if frame.batches.iter().any(|b| b.picture.is_some()) {
+        frame.pictures = image::load_all(project, &image::versions(project, parts.scene));
+    }
+    if parts.scene.get("root").is_some_and(|root| !root.is_null())
+        && let (Some(image), Some(board)) = (picture(project, clip, t_us, scale), board(project, clip))
+    {
+        let canvas = [project.canvas.width as f32, project.canvas.height as f32];
+        frame.overlay = Some((
+            image,
+            [
+                (board.centre[0] - board.size.0 / 2.0) / canvas[0],
+                (board.centre[1] - board.size.1 / 2.0) / canvas[1],
+                board.size.0 / canvas[0],
+                board.size.1 / canvas[1],
+            ],
+        ));
+    }
+    Some(frame)
+}
+
+/// Where the graphic's flat picture goes, artboard and margin; `None` when it cannot be drawn.
+pub fn board(project: &Project, clip: &Clip) -> Option<Frame> {
     let parts = Parts::of(clip)?;
     let cues = cue_times(project, clip);
     let (_, laid) = laid_in(&mut state(), project, parts, &cues);
@@ -458,6 +527,9 @@ pub fn check(project: &Project, parts: Parts, duration_us: i64) -> Result<(), St
     let mut state = state();
     let duration = parts.scene_us as f64 / 1e6;
     layout::lay_out_scene(&mut state.fonts, &spec, &moves, &project.canvas, &cues, duration, &images)?;
+    if let Some(three) = &spec.three {
+        three::build(three, &spec.theme, &cues, duration, &mut state.fonts)?;
+    }
     if images.len() > image::MAX_PICTURES {
         return Err(format!("a scene shows at most {} pictures", image::MAX_PICTURES));
     }
@@ -510,6 +582,9 @@ fn shift_times(scene: &mut Value, from: f64, by: f64) {
     match scene {
         Value::Object(map) => {
             for (key, value) in map.iter_mut() {
+                if key == "three" {
+                    three::shift_expressions(value, &shift);
+                }
                 if key == "at" {
                     match value {
                         Value::Number(n) => {

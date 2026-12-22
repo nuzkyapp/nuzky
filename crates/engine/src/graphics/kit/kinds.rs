@@ -241,6 +241,24 @@ pub fn scene(
     Ok(scene)
 }
 
+/// The scene of a set in three dimensions, for a `vertical` picture or a wide one.
+pub fn set(spec: &Spec, style: &Style, colors: &Palette, times: &Times, vertical: bool) -> Result<Value, String> {
+    let kind = Drawn { spec, shot: None, style, pen: Pen { style, colors }, colors, times };
+    let three = kind.studio(vertical)?;
+    let name = spec.title.as_deref().or(spec.items.first().map(|i| i.text.as_str())).unwrap_or("Graphic");
+    let name: String = name.replace('*', "").chars().take(48).collect();
+    let left = spec.side.unwrap_or_default() == Side::Left;
+    let push = if vertical {
+        json!({"y": travel_push(SET_DOWN, 0.0, times.wait)})
+    } else {
+        json!({"x": travel_push(if left { 400.0 } else { -400.0 }, 0.0, times.wait)})
+    };
+    Ok(
+        json!({"name": name, "api": 2, "theme": {"accent": colors.accent, "ink": colors.ink, "text": colors.ink, "separator": " "},
+        "artboard": {"anchor": "center"}, "three": three, "push": push}),
+    )
+}
+
 fn holds(node: &Value, id: &str) -> bool {
     node.get("id").and_then(Value::as_str) == Some(id)
         || node.get("children").and_then(Value::as_array).is_some_and(|c| c.iter().any(|n| holds(n, id)))

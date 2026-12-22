@@ -1332,6 +1332,9 @@ impl Backend {
         if matches!(args.kind, AnalysisKind::ThumbnailFrames) {
             return self.thumbnail_frames(args, state);
         }
+        if matches!(args.kind, AnalysisKind::Still) {
+            return self.still_parts(args, state);
+        }
         let asset_id = args.asset_id.context("INVALID_ARGUMENTS: asset_id is required for this kind")?;
         let mut asset = state.project.asset(&asset_id).with_context(|| format!("UNKNOWN_ASSET: {asset_id}"))?.clone();
         asset.path = self.resolve(&asset.path).to_string_lossy().into_owned();
@@ -1371,13 +1374,32 @@ impl Backend {
                     json!({"ranges": nuzky_analysis::filler_words(&t, &t.language), "hesitations": hesitations})
                 }
                 AnalysisKind::Beats => serde_json::to_value(nuzky_analysis::beats_cancellable(&asset, &cache, || cancel.load(Ordering::Relaxed))?)?,
-                AnalysisKind::Retakes | AnalysisKind::Emphasis | AnalysisKind::ThumbnailFrames | AnalysisKind::CoveredFaces => {
+                AnalysisKind::Retakes | AnalysisKind::Emphasis | AnalysisKind::ThumbnailFrames | AnalysisKind::CoveredFaces | AnalysisKind::Still => {
                     anyhow::bail!("This kind is not an asset analysis")
                 }
             };
             check_cancel(&cancel)?;
             Ok(json!({"asset_id": asset.id, "time_basis": "source", "analysis": result}))
         })
+    }
+
+    /// Where the videos of the main track stay still, in timeline time, as a job.
+    fn still_parts(&self, args: Analyze, state: &SessionState) -> Result<Value> {
+        ensure!(args.asset_id.is_none(), "INVALID_ARGUMENTS: still reads the main track; omit asset_id");
+        let project = self.media_project(&state.project);
+        crate::still::check(&project)?;
+        self.host.start_job(
+            &self.client.id,
+            state.open_run.as_ref().map(|run| run.run_id.as_str()),
+            "analysis",
+            state.stamp.clone(),
+            move |cancel, progress| {
+                let cancelled = || cancel.load(Ordering::Relaxed);
+                let found = crate::still::find(&project, &cancelled, &|done| progress.set("analyzing", Some(done)))?;
+                check_cancel(&cancel)?;
+                Ok(json!({"time_basis": "timeline", "analysis": found}))
+            },
+        )
     }
 
     /// Renders the timeline without text and scores frames for a cover, as a job.

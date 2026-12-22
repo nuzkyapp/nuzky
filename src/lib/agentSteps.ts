@@ -106,6 +106,7 @@ const ANALYSES: Record<string, string> = {
   silences: "Finding pauses",
   loudness: "Measuring loudness",
   scenes: "Finding scene changes",
+  still: "Finding where nothing moves",
   fillers: "Finding filler words",
   retakes: "Finding retakes",
   emphasis: "Finding sentences to zoom",

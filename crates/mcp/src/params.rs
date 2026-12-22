@@ -393,6 +393,8 @@ pub enum AnalysisKind {
     CoveredFaces,
     /// Tempo, beats, bars, drops and sections of a song, as a job.
     Beats,
+    /// Where the picture of the main track stays the same, in timeline time, as a job.
+    Still,
 }
 #[derive(Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -411,7 +413,7 @@ pub struct AnalysisParams {
 #[serde(deny_unknown_fields)]
 pub struct Analyze {
     pub kind: AnalysisKind,
-    /// Required for silences, loudness, scenes and beats; with fillers it reads that asset only. Omit for retakes, emphasis, thumbnail_frames and covered_faces.
+    /// Required for silences, loudness, scenes and beats; with fillers it reads that asset only. Omit for retakes, emphasis, thumbnail_frames, covered_faces and still.
     pub asset_id: Option<String>,
     #[serde(default)]
     pub params: AnalysisParams,

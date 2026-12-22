@@ -20,7 +20,7 @@ use anyhow::{Context as _, Result, bail};
 
 use crate::audio::lock_cache;
 use crate::gpu::{Texels, texture_uv};
-use crate::matte::{CHUNK_US, chunk_of, remove_others, shown_chunks, upright_pixels};
+use crate::matte::{CHUNK_US, WHOLE_CLIP, chunk_of, remove_others, shown_chunks, upright_pixels};
 use crate::media::{RgbaFrame, VideoDecoder, file_key};
 use crate::model::{Asset, AssetKind, ClipContent, Project};
 
@@ -145,8 +145,10 @@ fn chunk_path(dir: &Path, key: &str, chunk: i64) -> PathBuf {
 
 /// Each video file a drawn clip with eye contact shows, with the chunks of it that clips show.
 pub fn needed(project: &Project) -> Vec<(Asset, BTreeSet<i64>)> {
-    shown_chunks(project, |content, asset| {
-        asset.kind == AssetKind::Video && matches!(content, ClipContent::Media { eye_contact: true, .. })
+    shown_chunks(project, |clip, asset| {
+        let shown =
+            asset.kind == AssetKind::Video && matches!(clip.content, ClipContent::Media { eye_contact: true, .. });
+        if shown { WHOLE_CLIP.to_vec() } else { Vec::new() }
     })
 }
 

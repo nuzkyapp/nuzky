@@ -277,6 +277,12 @@ impl Default for Theme {
     }
 }
 
+impl Default for ArtboardSpec {
+    fn default() -> Self {
+        ArtboardSpec { anchor: "center".into(), area: None, w: None, h: None, offset: None }
+    }
+}
+
 #[derive(Deserialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct ArtboardSpec {
@@ -340,13 +346,19 @@ pub struct SceneSpec {
     /// Input name to the id of the text or number node it changes.
     #[serde(default)]
     pub inputs: BTreeMap<String, String>,
+    #[serde(default)]
     pub artboard: ArtboardSpec,
     #[serde(default)]
     pub portrait: Option<Portrait>,
     /// Moves the video on the tracks below; a scene with a `portrait` layout says there how it moves on vertical canvases.
     #[serde(default)]
     pub push: Option<PushSpec>,
+    /// The flat part; a scene without one has a `three`.
+    #[serde(default)]
     pub root: Value,
+    /// Its 3D part, under the flat one (`crate::graphics::three`).
+    #[serde(default)]
+    pub three: Option<Value>,
 }
 
 pub fn parse_node(v: &Value, path: &str) -> Result<NodeSpec, String> {
@@ -387,11 +399,20 @@ pub fn images(scene: &Value) -> std::collections::BTreeSet<String> {
             walk(c, out);
         }
     }
+    fn maps(v: &Value, out: &mut std::collections::BTreeSet<String>) {
+        for object in v.as_array().into_iter().flatten() {
+            if let Some(id) = object.get("map").and_then(Value::as_str) {
+                out.insert(id.to_owned());
+            }
+            maps(object.get("children").unwrap_or(&Value::Null), out);
+        }
+    }
     let mut out = std::collections::BTreeSet::new();
     let roots = [scene.get("root"), scene.get("portrait").and_then(|p| p.get("root"))];
     for root in roots.into_iter().flatten() {
         walk(root, &mut out);
     }
+    maps(scene.get("three").and_then(|t| t.get("objects")).unwrap_or(&Value::Null), &mut out);
     out
 }
 

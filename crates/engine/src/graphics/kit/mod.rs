@@ -9,6 +9,7 @@ mod kinds;
 mod look;
 mod nodes;
 mod poster;
+mod studio;
 mod world;
 
 use serde::Deserialize;
@@ -266,7 +267,12 @@ pub fn make(
         let [l, t, r, b] = spec.crop.unwrap_or([0.0; 4]);
         asset.width as f32 * (1.0 - l - r).max(0.05) / (asset.height as f32 * (1.0 - t - b).max(0.05))
     });
-    let mut scene = kinds::scene(&spec, &style, &colors, &times, (canvas, shot))?;
+    let built = matches!(spec.kind, Kind::Number | Kind::Compare | Kind::Title | Kind::List | Kind::Scene);
+    let mut scene = if look == Look::Studio && built {
+        kinds::set(&spec, &style, &colors, &times, project.canvas.safe_area().is_some())?
+    } else {
+        kinds::scene(&spec, &style, &colors, &times, (canvas, shot))?
+    };
     let fields = kit.as_object_mut().expect("read above");
     fields.insert("look".into(), json!(look.name()));
     fields.entry("color").or_insert_with(|| json!(color));

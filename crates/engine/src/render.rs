@@ -137,6 +137,9 @@ pub struct Renderer {
 type LutStamp = (u64, Option<std::time::SystemTime>);
 
 /// How long a frame without effects may take on the GPU before the device counts as stuck.
+/// Pictures averaged into one of a 3D scene: fewer while the preview plays, so it keeps up.
+const THREE_PLAYING: u32 = 8;
+const THREE_STILL: u32 = 32;
 const FRAME_LIMIT: Duration = Duration::from_secs(60);
 /// The least a frame drawn again without effects may take, on a new device that uploads its textures anew.
 const RETRY_LIMIT: Duration = Duration::from_secs(2);
@@ -705,10 +708,14 @@ impl Renderer {
             plugin_effects::mark_broken(key, &format!("{file}: {error}"));
             self.skip(name);
         }
+        let plain = |layer: &mut Layer| {
+            layer.effects.clear();
+            layer.three = None;
+        };
         for draw in draws.iter_mut() {
             match draw {
-                Draw::Layer(layer) | Draw::Adjustment(layer) => layer.effects.clear(),
-                Draw::Transition(pair) => pair.iter_mut().for_each(|layer| layer.effects.clear()),
+                Draw::Layer(layer) | Draw::Adjustment(layer) => plain(layer),
+                Draw::Transition(pair) => pair.iter_mut().for_each(plain),
             }
         }
         // A GPU still stuck must not hold the preview or the export either.
@@ -858,15 +865,17 @@ impl Renderer {
                         &mut blur_used,
                     )));
                 }
+                let person = if crate::graphics::behind_person(first.clip) {
+                    self.person_in_front(project, t_us, k, wait, playing, stop)?
+                } else {
+                    None
+                };
                 draws.push(Draw::Layer(layer));
-                if crate::graphics::behind(first.clip) {
-                    let person = self.person_at(project, t_us, k, wait, playing, stop)?;
-                    draws.extend(person.map(Draw::Layer));
-                    if let Some(front) = crate::graphics::front(first.clip) {
-                        let visible = VisibleClip { clip: &front, transition: None };
-                        let layer = self.layer_for(project, visible, t_us, k, wait, playing, stop)?;
-                        draws.extend(layer.map(Draw::Layer));
-                    }
+                draws.extend(person.map(Draw::Layer));
+                if let Some(front) = crate::graphics::front(first.clip) {
+                    let visible = VisibleClip { clip: &front, transition: None };
+                    let layer = self.layer_for(project, visible, t_us, k, wait, playing, stop)?;
+                    draws.extend(layer.map(Draw::Layer));
                 }
             }
         }
@@ -936,41 +945,6 @@ impl Renderer {
         }
     }
 
-    /// Who is on the main track at `t_us` without what is behind them, for a graphic they stand in front of; `None`
-    /// while their outline is not made, when the renderer may draw without it.
-    fn person_at(
-        &mut self,
-        project: &Project,
-        t_us: i64,
-        k: f32,
-        wait: Wait,
-        playing: bool,
-        stop: &AtomicBool,
-    ) -> Result<Option<Layer>> {
-        let main = project.tracks.iter().find(|track| track.id == crate::edit::MAIN_TRACK);
-        let shown = main.into_iter().flat_map(|track| visible_clips(track, t_us));
-        let Some(visible) = shown.max_by(|a, b| {
-            let part =
-                |v: &VisibleClip| v.transition.map_or(1.0, |t| if t.incoming { t.progress } else { 1.0 - t.progress });
-            part(a).total_cmp(&part(b))
-        }) else {
-            return Ok(None);
-        };
-        let mut clip = visible.clip.clone();
-        let ClipContent::Media { background, chroma_key, .. } = &mut clip.content else { return Ok(None) };
-        if Key::of(chroma_key).is_none() {
-            *background = Background::Color { color: "#00000000".into() };
-        }
-        let visible = VisibleClip { clip: &clip, transition: None };
-        let layer = self.layer_for(project, visible, t_us, k, wait, playing, stop)?;
-        Ok(layer.filter(|layer| layer.matte.is_some() || layer.key.is_some()).map(|mut layer| {
-            if let Some(alpha) = layer.matte.as_mut().and_then(|matte| matte.alpha.as_mut()) {
-                *alpha = trimmed(alpha);
-            }
-            layer
-        }))
-    }
-
     /// The blurred copy of `layer` behind it, of the part of it `rect` its own crop leaves. An entry or exit that uncovers
     /// the layer brings the copy in as much as it shows of it, rather than moving it along.
     fn background(
@@ -1031,6 +1005,7 @@ impl Renderer {
             effects: Vec::new(),
             color: layer.color.clone(),
             vector: None,
+            three: None,
         }
     }
 
@@ -1109,6 +1084,37 @@ impl Renderer {
         Some(layer)
     }
 
+    /// The person of the main footage cut out of it, to draw again over a graphic they stand in front of; `None`
+    /// where nobody was found, and while their outline is not made, when the renderer may.
+    fn person_in_front(
+        &mut self,
+        project: &Project,
+        t_us: i64,
+        k: f32,
+        wait: Wait,
+        playing: bool,
+        stop: &AtomicBool,
+    ) -> Result<Option<Layer>> {
+        let Some(main) = project.tracks.iter().find(|t| t.id == crate::edit::MAIN_TRACK) else { return Ok(None) };
+        // In a transition, whoever shows more.
+        let part =
+            |v: &VisibleClip| v.transition.map_or(1.0, |t| if t.incoming { t.progress } else { 1.0 - t.progress });
+        let Some(shown) = visible_clips(main, t_us).max_by(|a, b| part(a).total_cmp(&part(b))) else { return Ok(None) };
+        let mut clip = shown.clip.clone();
+        let ClipContent::Media { background, chroma_key, .. } = &mut clip.content else { return Ok(None) };
+        if Key::of(chroma_key).is_none() {
+            *background = Background::Color { color: "#00000000".into() };
+        }
+        let layer =
+            self.layer_for(project, VisibleClip { clip: &clip, transition: None }, t_us, k, wait, playing, stop)?;
+        Ok(layer.filter(|layer| layer.matte.is_some() || layer.key.is_some()).map(|mut layer| {
+            if let Some(alpha) = layer.matte.as_mut().and_then(|matte| matte.alpha.as_mut()) {
+                *alpha = trimmed(alpha);
+            }
+            layer
+        }))
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn layer_for(
         &mut self,
@@ -1122,12 +1128,13 @@ impl Renderer {
     ) -> Result<Option<Layer>> {
         let clip = visible.clip;
         let Some(place) = placement(project, visible, t_us, k, &mut self.text) else { return Ok(None) };
-        let corners = placement_quad(project, &place, k);
+        let mut corners = placement_quad(project, &place, k);
         let Placement { pose: Pose { transform, blur, .. }, size, text } = place;
         let mut matte = None;
         let mut effects = Vec::new();
         let mut color = ClipColor::default();
         let mut vector = None;
+        let mut three = None;
         let mut key = None;
         let (image, (rotation, mirror), adjust, transfer) = match &clip.content {
             ClipContent::Media { asset_id, adjust, background, eye_contact, log, lut, chroma_key, .. } => {
@@ -1199,11 +1206,39 @@ impl Renderer {
                 let Some(text) = text else { return Ok(None) };
                 (text, (0, false), Adjust::default(), Transfer::Sdr)
             }
-            ClipContent::Graphic { .. } => {
+            ClipContent::Graphic { scene, .. } => {
                 let wanted = 2.0_f32.powf((k * transform.scale).clamp(1.0 / 64.0, MAX_TEXT_SCALE).log2().ceil());
                 let fits = (self.gpu.max_texture_dimension() - 1) as f32 / size.0.max(size.1).max(1.0);
-                let Some(image) = crate::graphics::picture(project, clip, t_us, wanted.min(fits)) else {
-                    return Ok(None);
+                let scale = wanted.min(fits);
+                let image = if crate::graphics::has_three(clip) {
+                    let samples = if playing && !matches!(wait, Wait::Exact) { THREE_PLAYING } else { THREE_STILL };
+                    let Some(frame) = crate::graphics::three_at(project, clip, t_us, scale, samples) else {
+                        return Ok(None);
+                    };
+                    let name = format!("the 3D part of {}", crate::graphics::name(scene));
+                    let key = plugin_effects::seed(&format!("{name}{scene}")) as u64;
+                    let ready = match plugin_effects::broken(key) {
+                        Some(why) => Err(why),
+                        None => self.gpu.prepare_three(&frame),
+                    };
+                    match ready {
+                        Ok(()) => {
+                            self.frame_effects.push((key, name, "three".into()));
+                            three = Some(Arc::new(frame));
+                            self.solids[0].clone()
+                        }
+                        Err(why) => {
+                            plugin_effects::mark_broken(key, &why);
+                            self.skip(name);
+                            // The flat part still says what the graphic is about.
+                            let Some((image, [x, y, w, h])) = frame.overlay else { return Ok(None) };
+                            corners = sub_quad(&corners, [x, y, x + w, y + h]);
+                            image
+                        }
+                    }
+                } else {
+                    let Some(image) = crate::graphics::picture(project, clip, t_us, scale) else { return Ok(None) };
+                    image
                 };
                 (image, (0, false), Adjust::default(), Transfer::Sdr)
             }
@@ -1237,6 +1272,7 @@ impl Renderer {
             effects,
             color,
             vector,
+            three,
             key,
         };
         // Under the picture, a shadow would darken the track below wherever the key took the screen out.
@@ -1593,6 +1629,7 @@ pub(crate) fn solid(image: &Image, w: u32, h: u32) -> Layer {
         effects: Vec::new(),
         color: Default::default(),
         vector: None,
+        three: None,
     }
 }
 

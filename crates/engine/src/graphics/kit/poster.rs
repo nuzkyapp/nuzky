@@ -73,6 +73,7 @@ impl Drawn<'_> {
         let size = (floor + room.h * 0.05 - top).min(w * 0.6);
         let foot = floor + room.h * 0.055;
         let mut things = Vec::new();
+        let mut said = Vec::new();
         for (i, s) in stations.iter().enumerate() {
             let middle = w / 2.0 + i as f32 * apart;
             things.push(self.shadow(middle, foot, size, &s.at));
@@ -101,12 +102,13 @@ impl Drawn<'_> {
                         "enter": {"preset": "draw", "at": later(&s.at, 0.9), "dur": 0.35}}));
                 }
                 let band = room.h - foot - 14.0;
-                things.push(with(group(w * 0.88, band, told), json!({"x": middle - w * 0.44, "y": foot + 14.0})));
+                said.push(with(group(w * 0.88, band, told), json!({"x": middle - w * 0.44, "y": foot + 14.0})));
             }
         }
         let mut out = world.back();
         out.push(with(group(w, room.h, things), json!({"x": self.along(&stops)})));
         out.extend(world.front());
+        out.push(with(group(w, room.h, said), json!({"x": self.along(&stops)})));
         out.extend(self.sign(room, w));
         out
     }

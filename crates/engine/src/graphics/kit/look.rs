@@ -14,6 +14,8 @@ const DEFAULT: Look = Look::Poster;
 pub enum Look {
     /// A field of colour to the edge of the picture, thick printed pictures and heavy condensed type.
     Poster,
+    /// A built set in three dimensions around who speaks: a wall, solid things and letters, a lamp.
+    Studio,
     /// Lettering and pictures straight in the shot, large, beside who speaks.
     Shot,
     /// A quiet field, thin rules and plain type, for a company or a calm voice.
@@ -78,6 +80,7 @@ impl Look {
     pub fn name(self) -> &'static str {
         match self {
             Look::Poster => "poster",
+            Look::Studio => "studio",
             Look::Shot => "shot",
             Look::Clean => "clean",
             Look::Paper => "paper",
@@ -86,7 +89,7 @@ impl Look {
 
     pub fn style(self) -> Style {
         match self {
-            Look::Poster => Style {
+            Look::Poster | Look::Studio => Style {
                 ground: Ground::Field,
                 display: cut("Archivo Condensed", 0.47, 850, -0.015, 0.96),
                 text: cut("Archivo", 0.6, 700, -0.01, 1.1),

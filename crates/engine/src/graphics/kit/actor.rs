@@ -176,6 +176,7 @@ pub fn play(pen: &Pen, actor: &Actor, fill: &str) -> Value {
             ]);
             flying["rotation"] =
                 json!([key(t(0.45), -30.0, "hold"), key(t(0.75), 0.0, "in"), key(t(1.2), -24.0, "out")]);
+            flying["opacity"] = shows(&t(0.45), &t(1.2));
             front.push(flying);
             turn.extend([
                 key(t(0.74), 0.0, "hold"),
@@ -195,6 +196,7 @@ pub fn play(pen: &Pen, actor: &Actor, fill: &str) -> Value {
             flying["x"] = along(|p| p.1, size);
             flying["y"] = along(|p| p.2, size);
             flying["rotation"] = along(|p| p.3, 1.0);
+            flying["opacity"] = shows(&t(0.5), &t(1.9));
             let trail = json!({"type": "path", "d": format!("M{} {} C{} {} {} {} {} {}", -size * 0.95, size * 0.4, -size * 0.4, -size * 0.5, size * 0.6, -size * 0.6, size * 1.5, 0.0),
                 "stroke": pen.colors.ink, "strokeWidth": size * 0.018, "dash": [size * 0.04, size * 0.05], "enter": {"preset": "draw", "at": t(0.6), "dur": 1.3}});
             back.push(trail);
@@ -260,10 +262,8 @@ pub fn play(pen: &Pen, actor: &Actor, fill: &str) -> Value {
                     other.to_owned()
                 };
                 let mut piece = with(pen.picture(&name, size * k, &pen.colors.ground_light), json!({"x": size * x}));
-                piece["y"] = json!([
-                    key(t(0.45 + i as f64 * 0.13), size * 1.6, "hold"),
-                    key(t(0.95 + i as f64 * 0.13), size * y, "outBack")
-                ]);
+                piece["y"] = json!(size * y);
+                piece["enter"] = json!({"preset": "pop", "at": t(0.45 + i as f64 * 0.13), "dur": 0.55});
                 back.push(piece);
             }
         }
@@ -287,6 +287,12 @@ fn drop_null(mut node: Value) -> Value {
         fields.retain(|_, v| !v.is_null());
     }
     node
+}
+
+/// There from `from` to `to`, and not before or after.
+fn shows(from: &str, to: &str) -> Value {
+    json!([{"at": later(from, -0.02), "value": 0, "ease": "hold"}, {"at": from, "value": 1, "ease": "hold"},
+        {"at": later(to, -0.08), "value": 1, "ease": "hold"}, {"at": to, "value": 0, "ease": "linear"}])
 }
 
 /// Short strokes out from a point, as something is struck there.
