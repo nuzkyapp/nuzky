@@ -605,6 +605,13 @@ fn median<T: Copy>(values: &mut [T], order: impl Fn(&T, &T) -> std::cmp::Orderin
     values.get(values.len().saturating_sub(1) / 2).copied()
 }
 
+/// Whether two pictures lie at about the same place of a canvas `width` pixels wide and are about as large.
+fn framed_alike(width: f32, a: &Quad, b: &Quad) -> bool {
+    let (from, to) = (at(a, 0.5, 0.5), at(b, 0.5, 0.5));
+    let size = (area(b) / area(a).max(1.0)).sqrt();
+    (0.8..1.25).contains(&size) && (from[0] - to[0]).hypot(from[1] - to[1]) < width * 0.15
+}
+
 /// Whether one description does for both looks: a person who talks on in one framing changes the colours of the picture
 /// by up to a twentieth or so, a graphic that comes over it by more.
 fn looks_the_same(a: &Look, b: &Look) -> bool {
@@ -633,16 +640,17 @@ impl Shots {
         let mut drifted = u8::MAX;
         for (i, sample) in samples.iter().enumerate() {
             let Some((layer, look)) = sample.picture().and_then(|l| Some((l, l.look?))) else {
-                // Not seen yet, it belongs to the view before it until it is.
-                last = last.filter(|_| sample.picture().is_some());
+                // Not seen yet, a moment of the same clip belongs to the view before it until it is; another file's
+                // faces and free places are never its own.
+                last = last.filter(|(_, before, _)| {
+                    sample
+                        .picture()
+                        .is_some_and(|l| l.asset.id == before.asset.id && framed_alike(width, &before.whole, &l.whole))
+                });
                 of.push(last.map(|(setup, ..)| setup));
                 continue;
             };
-            let framed = |place: &Quad| {
-                let (a, b) = (at(place, 0.5, 0.5), at(&layer.whole, 0.5, 0.5));
-                let size = (area(&layer.whole) / area(place).max(1.0)).sqrt();
-                (0.8..1.25).contains(&size) && (a[0] - b[0]).hypot(a[1] - b[1]) < width * 0.15
-            };
+            let framed = |place: &Quad| framed_alike(width, place, &layer.whole);
             let goes_on = last.filter(|&(_, before, seen)| {
                 let near = layer.source_us.abs_diff(before.source_us) <= 4 * looks::EVERY_US as u64;
                 before.asset.id == layer.asset.id && near && framed(&before.whole) && !cut_between(drifted, seen, look)
@@ -1831,6 +1839,18 @@ mod tests {
         known.0.get_mut("talk").unwrap().looks.retain(|t, _| t % 2_000_000 == 0);
         let whole = lines(&project(&asset, vec![clip("a", &asset, 0, 20_000_000, 0, 1.0, 1.0)]), &known);
         assert_eq!(whole.len(), 2, "{whole:?}");
+    }
+
+    #[test]
+    fn a_file_not_seen_yet_gets_no_view_of_the_one_before_it() {
+        let (seen, unseen) = (footage("talk", 10), footage("other", 10));
+        let known = known(&seen, |_| 40);
+        let clips =
+            vec![clip("a", &seen, 0, 10_000_000, 0, 1.0, 1.0), clip("b", &unseen, 10_000_000, 10_000_000, 0, 1.0, 1.0)];
+        let mut project = project(&seen, clips);
+        project.assets.push(unseen);
+        let found = lines(&project, &known);
+        assert!(found.len() == 1 && found[0].starts_with("A 0-10: "), "{found:?}");
     }
 
     #[test]
