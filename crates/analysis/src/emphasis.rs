@@ -63,6 +63,8 @@ const NUMBER_WEIGHT: f64 = 0.5;
 const MIN_KEY_SCORE: i64 = 40;
 /// Time between the starts of two key words, so a caption never has a row of them.
 const MIN_KEY_SPACING_US: i64 = 2_500_000;
+/// The same between two numbers, which are often compared: "I had zero, now I have three".
+const MIN_NUMBER_SPACING_US: i64 = 1_200_000;
 /// Words this short are mostly little words and never key, unless they are numbers.
 const MIN_KEY_LETTERS: usize = 4;
 
@@ -293,11 +295,15 @@ pub fn key_words(words: &[TimelineWord], energy: &[Energy]) -> Vec<bool> {
     // The highest first, the earlier of two equal ones.
     scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
     let mut key = vec![false; words.len()];
-    let mut picked: Vec<i64> = Vec::new();
+    let mut picked: Vec<usize> = Vec::new();
     for (_, i) in scored {
-        let start = words[i].start_us;
-        if picked.iter().all(|&other| (start - other).abs() >= MIN_KEY_SPACING_US) {
-            picked.push(start);
+        let apart = |&other: &usize| {
+            let numbers = number(&words[i]) && number(&words[other]);
+            let spacing = if numbers { MIN_NUMBER_SPACING_US } else { MIN_KEY_SPACING_US };
+            (words[i].start_us - words[other].start_us).abs() >= spacing
+        };
+        if picked.iter().all(apart) {
+            picked.push(i);
             key[i] = true;
         }
     }
@@ -545,10 +551,10 @@ mod tests {
 
     #[test]
     fn key_words_keep_apart() {
-        // Five numbers 0.4 s apart: only one per 2.5 s, the earliest of equal scores.
+        // Five numbers 0.4 s apart: only one per 1.2 s, the earliest of equal scores.
         let (words, energy) = timeline(&[("1 2 3 4 5 6 7 8", CALM, 900_000)]);
         let key = key_words(&words, &energy);
-        assert_eq!(keys(&words, &key), ["1", "8"]);
+        assert_eq!(keys(&words, &key), ["1", "4", "7"]);
         assert!(key_words(&[], &[]).is_empty());
     }
 
