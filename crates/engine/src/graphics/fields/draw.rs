@@ -25,6 +25,8 @@ struct Uniform {
     over: [f32; 4],
     ink: [f32; 4],
     ground: [f32; 4],
+    footage_top: [f32; 4],
+    footage_foot: [f32; 4],
     fields: [FieldUniform; MAX_FIELDS],
 }
 
@@ -95,6 +97,9 @@ impl Fields {
         hlg: bool,
     ) {
         let [video_top, video_foot] = corners(frame.video);
+        let past = [frame.canvas[0] + 9.0, frame.canvas[1] + 9.0];
+        let whole = [[-9.0, -9.0], [past[0], -9.0], past, [-9.0, past[1]]];
+        let [footage_top, footage_foot] = corners(frame.footage.unwrap_or(whole));
         let mut fields = [FieldUniform::zeroed(); MAX_FIELDS];
         for (into, field) in fields.iter_mut().zip(&frame.fields) {
             let [top, foot] = corners(field.corners);
@@ -103,7 +108,7 @@ impl Fields {
                 top,
                 foot,
                 color: with(field.color, f32::from(u8::from(field.lit))),
-                on: with(field.on, 1.0),
+                on: with(field.on, frame.apart),
             };
         }
         // The part of the footage a canvas shows, enlarged and without stretching it.
@@ -127,6 +132,8 @@ impl Fields {
                 f32::from(u8::from(from.ground.is_some())),
                 frame.fields.len().min(MAX_FIELDS) as f32,
             ],
+            footage_top,
+            footage_foot,
             fields,
         };
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {

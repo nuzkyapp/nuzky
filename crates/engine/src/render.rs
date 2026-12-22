@@ -965,7 +965,13 @@ impl Renderer {
                         fields.without_person();
                     }
                     let soft = if fields.close > 0.42 { 2 } else { 1 };
-                    fields.ground = self.ground(project, soft, t_us, k, wait, playing, stop, &mut blur_used)?;
+                    if let Some((ground, corners)) =
+                        self.ground(project, soft, t_us, k, wait, playing, stop, &mut blur_used)?
+                    {
+                        fields.ground = Some(ground);
+                        fields.footage =
+                            (canvas.background_blur <= 0.0).then(|| corners.map(|corner| corner.map(|v| v / k)));
+                    }
                 }
                 if held || layer.fields.is_some() {
                     layer.person = person.take().map(Box::new);
@@ -1181,7 +1187,8 @@ impl Renderer {
         Some(layer)
     }
 
-    /// The picture of the main footage at `t_us`, small, blurred and upright, for the texture of colour fields.
+    /// The picture of the main footage at `t_us`, small, blurred and upright, for the texture of colour fields, and the
+    /// corners of the footage on the output.
     #[allow(clippy::too_many_arguments)]
     fn ground(
         &mut self,
@@ -1193,7 +1200,7 @@ impl Renderer {
         playing: bool,
         stop: &AtomicBool,
         used: &mut Vec<(usize, usize)>,
-    ) -> Result<Option<Image>> {
+    ) -> Result<Option<(Image, Quad)>> {
         let main = project.tracks.iter().find(|t| t.id == crate::edit::MAIN_TRACK);
         let Some(shown) = main.and_then(|main| visible_clips(main, t_us).next()) else { return Ok(None) };
         let ClipContent::Media { asset_id, .. } = &shown.clip.content else { return Ok(None) };
@@ -1211,7 +1218,7 @@ impl Renderer {
             let (data, width, height) = orient(&small.data, small.width, small.height, asset);
             (layer.image.clone(), Image::new(width, height, Arc::new(data)))
         });
-        Ok(Some(kept.1.clone()))
+        Ok(Some((kept.1.clone(), layer.corners)))
     }
 
     /// The person of the main footage cut out of it, to draw again over a 3D scene they stand in front of; `None`

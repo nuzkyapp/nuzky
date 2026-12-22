@@ -3540,8 +3540,9 @@ impl Backend {
         let cache = self.host.cache_dir.clone();
         let ranges: Vec<(i64, i64)> = wanted.iter().map(|(_, range)| *range).collect();
         let missing = || nuzky_engine::matte::missing_in(&cache, &project, &ranges);
-        if !missing().is_empty() && vision_models::check(nuzky_vision::models::BACKGROUND, &self.vision_refused).is_ok()
-        {
+        // Asking the user for the model takes as long as they do; `lay_out_round_speakers` then does this later.
+        let models = nuzky_vision::models::missing(nuzky_vision::models::BACKGROUND, &nuzky_analysis::models_dir());
+        if !missing().is_empty() && models.is_empty() && nuzky_vision::runtime::require().is_ok() {
             if let Some(job) = self.host.jobs.running_id("matte") {
                 self.host.jobs.wait_for(&self.client.id, &job, MATTES_WITHIN, &self.closed).ok();
             }

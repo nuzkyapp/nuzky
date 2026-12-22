@@ -2,7 +2,7 @@ struct Field {
     top: vec4<f32>, // the top left and top right corners, canvas pixels
     foot: vec4<f32>, // the bottom right and bottom left ones
     color: vec4<f32>, // and whether it darkens with the footage
-    on: vec4<f32>, // the colour of words on it
+    on: vec4<f32>, // the colour of words on it, and how far the video has left the frame it had to itself
 };
 struct Scene {
     size: vec4<f32>, // the canvas, output pixels per canvas pixel, seconds
@@ -13,6 +13,8 @@ struct Scene {
     over: vec4<f32>,
     ink: vec4<f32>,
     ground: vec4<f32>, // how much of the small footage a canvas shows, whether there is one, the number of fields
+    footage_top: vec4<f32>,
+    footage_foot: vec4<f32>,
     fields: array<Field, 32>,
 };
 @group(0) @binding(0) var<uniform> scene: Scene;
@@ -123,7 +125,10 @@ fn fs(in: Whole) -> @location(0) vec4<f32> {
     }
     color = framed(color * mix(vec3<f32>(1.0), shade, lit));
     let room = scene.light.x;
-    let shown = min(
+    // Bars round the footage turn into the field round it as soon as the video moves.
+    let bars = covered(p, scene.footage_top, scene.footage_foot);
+    let own_part = mix(1.0, bars, clamp(scene.fields[0].on.w * 12.0, 0.0, 1.0));
+    let shown = own_part * min(
         covered(p, scene.video_top, scene.video_foot),
         clamp((p.y - room) * scene.size.z + 0.5, 0.0, 1.0),
     );

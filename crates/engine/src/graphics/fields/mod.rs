@@ -508,6 +508,10 @@ pub struct Frame {
     pub ink: Option<(Image, Rect)>,
     /// The footage, small and blurred, for the texture of the fields.
     pub ground: Option<Image>,
+    /// How far the video has left the frame it had to itself, 0 to 1.
+    pub apart: f32,
+    /// Where the footage is: the bars round it belong to the fields. `None` when something else shows round it.
+    pub footage: Option<Quad>,
 }
 
 impl Frame {
@@ -873,7 +877,7 @@ impl Maker<'_> {
     fn beside(&self, edge: f32, over: f32) -> Option<Aim> {
         let [w, h] = self.canvas;
         let lift = if over > 0.0 { -over } else { 10.0 * self.u() };
-        Some(Aim { head: [w / 2.0, edge + lift], height: 0.36 * (h - edge), cover: [0.0, edge, w, h] })
+        Some(Aim { head: [w / 2.0, edge + lift], height: 0.46 * (h - edge), cover: [0.0, edge, w, h] })
     }
 
     fn lay_out(
@@ -1595,6 +1599,10 @@ impl Built {
     pub fn push(&self, t: f64, shown: Rect, shot: Option<Option<[f32; 3]>>) -> [f32; 3] {
         // A shot without a head shows its middle.
         let faceless = shot == Some(None);
+        // Where no head asks for room, what the edit cropped away stays away.
+        let [w, h] = self.canvas;
+        let shown =
+            if faceless { [shown[0].max(0.0), shown[1].max(0.0), shown[2].min(w), shown[3].min(h)] } else { shown };
         let [cx, top, height] = match shot {
             Some(Some(head)) => head,
             None => self.head,
@@ -1724,6 +1732,8 @@ impl Built {
             over: cropped(over, px),
             ink: ink.image(),
             ground: None,
+            apart: self.beats.iter().zip(&shares).filter(|(b, _)| b.aim.is_some()).map(|(_, s)| s).sum(),
+            footage: None,
         })
     }
 
