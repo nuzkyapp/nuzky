@@ -314,10 +314,7 @@ fn push(project: &Project, clip: &Clip, t_us: i64, transform: &mut Transform, si
     let own = quad(&place, (size.0 * place.scale, size.1 * place.scale), w, h, 1.0);
     let [corner, _, far, _] = sub_quad(&own, Crop::visible(place.crop));
     let main = project.tracks.iter().find(|t| t.id == crate::edit::MAIN_TRACK);
-    let (across, down) = ((far[0] - corner[0]) / w, (far[1] - corner[1]) / h);
-    let is_footage = main.is_some_and(|t| t.clips.iter().any(|c| c.id == clip.id));
-    let covers_footage = across.max(down) > 0.98 && across.min(down) > 0.2;
-    if !is_footage && !covers_footage {
+    if !main.is_some_and(|t| t.clips.iter().any(|c| c.id == clip.id)) && !stands_in(project, transform, size) {
         return;
     }
     // Footage smaller than the canvas grows into its field, unless it is blurred behind itself.
@@ -326,11 +323,46 @@ fn push(project: &Project, clip: &Clip, t_us: i64, transform: &mut Transform, si
     } else {
         [corner[0], corner[1], far[0], far[1]]
     };
-    if let Some([x, y, scale]) = crate::graphics::pushed(project, clip, t_us, shown) {
+    let whole = [own[0][0], own[0][1], own[2][0], own[2][1]];
+    if let Some([x, y, scale]) = crate::graphics::pushed(project, clip, t_us, whole, shown) {
         transform.scale *= scale;
         transform.x = ((0.5 + transform.x) * w * scale + x) / w - 0.5;
         transform.y = ((0.5 + transform.y) * h * scale + y) / h - 0.5;
     }
+}
+
+/// Whether a video or picture over the footage is as large as it, so it is seen in its place, unlike a logo in a corner.
+fn stands_in(project: &Project, transform: &Transform, size: (f32, f32)) -> bool {
+    let (w, h) = (project.canvas.width.max(1) as f32, project.canvas.height.max(1) as f32);
+    let place = Transform { rotation: 0.0, ..*transform };
+    let own = quad(&place, (size.0 * place.scale, size.1 * place.scale), w, h, 1.0);
+    let [corner, _, far, _] = sub_quad(&own, Crop::visible(place.crop));
+    let (across, down) = ((far[0] - corner[0]) / w, (far[1] - corner[1]) / h);
+    across.max(down) > 0.98 && across.min(down) > 0.2
+}
+
+/// Whether another video or picture is seen in place of the main footage under the graphic `over` at `t_us`.
+fn footage_hidden(project: &Project, over: &Clip, t_us: i64) -> bool {
+    let below = project.tracks.iter().take_while(|t| !t.clips.iter().any(|c| c.id == over.id));
+    below.filter(|t| t.id != crate::edit::MAIN_TRACK).flat_map(|t| visible_clips(t, t_us)).any(|shown| {
+        let ClipContent::Media { asset_id, .. } = &shown.clip.content else { return false };
+        let Some(asset) = project.asset(asset_id) else { return false };
+        stands_in(project, &framing_at(shown.clip, t_us), fitted(project, asset))
+    })
+}
+
+/// How near `t_us` is to a transition of the footage, 1 all through it: nobody is cut out of a mix of two shots, so what
+/// the head stands over goes away before it and comes back after it.
+fn near_transition(project: &Project, t_us: i64) -> f32 {
+    const EASE_US: f32 = 300_000.0;
+    let main = project.tracks.iter().find(|t| t.id == crate::edit::MAIN_TRACK);
+    let joins = main.map_or(&[][..], |t| t.clips.get(1..).unwrap_or_default());
+    let near = joins.iter().filter_map(transition_window).map(|(from, to)| {
+        let away = (from - t_us).max(t_us - to).max(0) as f32;
+        let near = (1.0 - away / EASE_US).max(0.0);
+        near * near * (3.0 - 2.0 * near)
+    });
+    near.fold(0.0, f32::max)
 }
 
 /// The size of a video or picture fitted inside the canvas, in canvas pixels.
@@ -968,10 +1000,17 @@ impl Renderer {
                     let fields = Arc::make_mut(fields);
                     // The texture leaves the speaker out: their head would show in the fields as a ghost.
                     let outline = person.as_ref().and_then(|p| p.matte.as_ref()?.alpha.clone());
-                    if fields.faceless || fields.overhang < 1.0 {
+                    if fields.overhang < 1.0 {
                         person = None;
-                    } else if person.is_none() {
-                        fields.without_person();
+                    } else if footage_hidden(project, first.clip, t_us) {
+                        person = None;
+                        fields.raise_room(1.0);
+                    } else {
+                        let alone = person.is_none() && !fields.faceless;
+                        fields.raise_room(if alone { 1.0 } else { near_transition(project, t_us) });
+                        if fields.faceless {
+                            person = None;
+                        }
                     }
                     let soft = if fields.close > 0.42 { 2 } else { 1 };
                     if let Some((ground, corners)) =
@@ -1896,11 +1935,14 @@ fn head_in(project: &Project, mattes: &mut Mattes, text: &mut TextRenderer, t_us
         (0.0..=1.0).contains(&((left + right) / 2.0)) && (bottom - top) / 0.6 > 0.12 * own.min(1.0)
     });
     let least = (project.canvas.width as f32 / (place.size.0 * scale)).min(1.0);
+    let wide_own = place.size.0 * scale / project.canvas.width.max(1) as f32;
+    let (from_x, from_y) = (0.5 + place.pose.transform.x - wide_own / 2.0, 0.5 + place.pose.transform.y - own / 2.0);
     Some(found.map(|[left, top, right, bottom]| Head {
         x: (left + right) / 2.0,
         top,
         height: (bottom - top) / 0.6,
         least,
+        within: [((left + right) / 2.0 - from_x) / wide_own, (top - from_y) / own, (bottom - top) / 0.6 / own],
     }))
 }
 

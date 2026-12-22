@@ -45,6 +45,15 @@ const MAX_CLIPS_CHARS: usize = 8_000;
 const MAX_STATE_CHARS: usize = 45_000;
 const MAX_TRANSCRIPT_CHARS: usize = 45_000;
 const MAX_CUTS_CHARS: usize = 45_000;
+/// An error of a batch that `added` edits were put before, telling the edit by its place in what the agent sent.
+fn as_sent(why: String, added: usize) -> String {
+    let place = why.split_once("edits[").and_then(|(before, rest)| Some((before, rest.split_once(']')?)));
+    match place.and_then(|(before, (k, rest))| Some((before, k.parse::<usize>().ok()?.checked_sub(added)?, rest))) {
+        Some((before, k, rest)) => format!("{before}edits[{k}]{rest}"),
+        None => why,
+    }
+}
+
 /// How long a tool that answers with a picture waits for a person's outline.
 const MATTES_WITHIN: std::time::Duration = std::time::Duration::from_secs(45);
 /// inspect_frames of a graphic shows this many frames across it unless times_us gives them.
@@ -98,6 +107,8 @@ pub struct Backend {
     vision_refused: vision_models::Refused,
     /// The edits of the last batch that was refused, so its `fix` need not send them again.
     rejected: Mutex<Option<Value>>,
+    /// The run whose wide footage could not be made to fill a tall frame, so its next batches do not wait for it again.
+    unfilled: Mutex<Option<String>>,
     /// The scene model is asked for apart from the face and person models, so declining one keeps the other.
     scene_refused: vision_models::Refused,
     /// How long a job this client's tool starts, or the sound it prepares, is waited for before the tool answers: the
@@ -148,6 +159,7 @@ impl Backend {
             model_refused: Arc::default(),
             vision_refused: Arc::default(),
             rejected: Mutex::default(),
+            unfilled: Mutex::default(),
             scene_refused: Arc::default(),
             answer_within: None,
             phone: None,
@@ -387,17 +399,24 @@ impl Backend {
                 let mut a: Apply = parse(sent)?;
                 ensure!(a.fix.is_none(), "INVALID_ARGUMENTS: fix maps paths to values");
                 check_new_assets(&a.edits)?;
-                self.find_screens(&mut a.edits)?;
-                let filled = self.fill_tall_frame(&a.run_id, &mut a.edits).unwrap_or_else(|error| {
-                    log::warn!("The wide footage under the colour fields keeps its bars: {error:#}");
-                    false
-                });
-                self.find_heads(&a.run_id, &mut a.edits)?;
+                let sent = serde_json::to_value(&a.edits)?;
+                let mut fill = Vec::new();
+                if !self.host.session.applied(&a.run_id, &a.request_id) {
+                    self.find_screens(&mut a.edits)?;
+                    fill = self.fill_tall_frame(&a.run_id, &a.edits).unwrap_or_else(|error| {
+                        log::warn!("The wide footage under the colour fields keeps its bars: {error:#}");
+                        Vec::new()
+                    });
+                    self.find_heads(&a.run_id, &fill, &mut a.edits)?;
+                }
                 let warnings = crate::fonts::warnings(a.edits.iter().flat_map(crate::fonts::edit_families));
                 let expect = Expect { revision: a.expected_revision, speech_layout_key: a.expected_speech_layout_key };
                 let asked = a.edits.clone();
-                let applied = self.host.session.apply_edits(&a.run_id, &a.request_id, a.edits, expect).map_err(|error| {
-                    let why = format!("{error:#}");
+                let filled = fill.len();
+                let edits = fill.into_iter().chain(a.edits).collect();
+                let session = &self.host.session;
+                let applied = session.apply_prepared(&a.run_id, &a.request_id, sent, edits, expect).map_err(|error| {
+                    let why = as_sent(format!("{error:#}"), filled);
                     if why.contains("GRAPHIC_BROKEN") {
                         let others = self.broken_graphics(&asked, &why);
                         anyhow!(
@@ -410,7 +429,7 @@ impl Backend {
                     }
                 })?;
                 let mut result = serde_json::to_value(applied)?;
-                if filled {
+                if filled > 0 {
                     result["filled"] =
                         json!("the wide footage left bars, so it now fills the frame and follows the face");
                 }
@@ -3577,13 +3596,15 @@ impl Backend {
         Ok(())
     }
 
-    /// Before the first colour fields of a tall video, lets its wide footage fill the frame and follow the face, in the same
-    /// batch, and says whether it did: under fields a letterboxed speaker is tiny. Footage that anyone placed or cropped,
-    /// and one blurred behind itself, stays as it is, as does all of it without the face model.
-    fn fill_tall_frame(&self, run_id: &str, edits: &mut Vec<EditCmd>) -> Result<bool> {
+    /// The edits that let the wide footage of a tall video fill the frame and follow the face before its first colour
+    /// fields, for the same batch: under fields a letterboxed speaker is tiny. Footage that anyone placed or cropped, and
+    /// one blurred behind itself, stays as it is, as does all of it without the face model.
+    fn fill_tall_frame(&self, run_id: &str, edits: &[EditCmd]) -> Result<Vec<EditCmd>> {
         const WITHIN: std::time::Duration = std::time::Duration::from_secs(90);
-        if !edits.iter().any(|e| matches!(e, EditCmd::AddGraphic { scene, .. } if graphics::wants_head(scene))) {
-            return Ok(false);
+        if !edits.iter().any(|e| matches!(e, EditCmd::AddGraphic { scene, .. } if graphics::wants_head(scene)))
+            || self.unfilled.lock().unwrap().as_deref() == Some(run_id)
+        {
+            return Ok(Vec::new());
         }
         let state = self.host.session.state()?;
         let revision = state.stamp.revision;
@@ -3594,7 +3615,7 @@ impl Backend {
         }
         let (width, height) = (then.canvas.width, then.canvas.height);
         if width >= height || then.canvas.background_blur > 0.0 {
-            return Ok(false);
+            return Ok(Vec::new());
         }
         let main = |p: &Project| {
             p.tracks
@@ -3625,8 +3646,10 @@ impl Backend {
             || !nuzky_vision::models::missing(nuzky_vision::models::REFRAME, &models).is_empty()
             || nuzky_vision::runtime::require().is_err()
         {
-            return Ok(false);
+            return Ok(Vec::new());
         }
+        *self.unfilled.lock().unwrap() = Some(run_id.to_owned());
+        ensure!(self.host.jobs.running_id("reframe").is_none(), "another reframe is running");
         let found = Arc::new(Mutex::new(Vec::new()));
         let into = found.clone();
         let started =
@@ -3644,20 +3667,21 @@ impl Backend {
                 Ok(json!({"format": "9:16"}))
             })?;
         let job = started["job_id"].as_str().unwrap_or_default();
-        self.host.jobs.wait_for(&self.client.id, job, WITHIN, &self.closed)?;
+        let ended = self.host.jobs.wait_for(&self.client.id, job, WITHIN, &self.closed)?;
+        if ended["status"] == "running" {
+            self.host.jobs.get_for(Some(&self.client.id), job, true)?;
+            anyhow::bail!("following the face took too long");
+        }
         let commands = std::mem::take(&mut *found.lock().unwrap());
         let unchanged_meanwhile = self.host.session.state()?.stamp.revision == revision;
-        let filled = !commands.is_empty() && unchanged_meanwhile;
-        if !filled {
-            return Ok(false);
-        }
-        edits.splice(0..0, commands);
-        Ok(filled)
+        ensure!(unchanged_meanwhile, "the project changed while following the face");
+        *self.unfilled.lock().unwrap() = None;
+        Ok(commands)
     }
 
     /// Writes into new colour fields where the speaker's head is, which their layout and their crop of the footage follow.
     /// Without the person model they keep a usual place for it. The outlines are made here, so inspect_frames finds them.
-    fn find_heads(&self, run_id: &str, edits: &mut [EditCmd]) -> Result<()> {
+    fn find_heads(&self, run_id: &str, fill: &[EditCmd], edits: &mut [EditCmd]) -> Result<()> {
         /// How long an answer waits for the heads.
         const HEADS_WITHIN: std::time::Duration = std::time::Duration::from_secs(120);
         let wants = |e: &EditCmd| matches!(e, EditCmd::AddGraphic { scene, .. } if graphics::wants_head(scene));
@@ -3666,6 +3690,9 @@ impl Backend {
         }
         let state = self.host.session.state()?;
         let mut project = self.media_project(&state.project);
+        for edit in fill {
+            project.apply(edit.clone())?;
+        }
         let mut wanted: Vec<(usize, (i64, i64))> = Vec::new();
         for (k, edit) in edits.iter().enumerate() {
             if let EditCmd::AddGraphic { start_us, duration_us, .. } = edit
@@ -3693,14 +3720,17 @@ impl Backend {
                     Ok(json!({"prepared": true}))
                 });
             let until = std::time::Instant::now() + HEADS_WITHIN;
-            while started.is_ok()
-                && self.host.jobs.running_id("matte").is_some()
-                && !missing().is_empty()
-                && !self.closed.load(Ordering::Acquire)
-                && std::time::Instant::now() < until
-            {
-                std::thread::sleep(std::time::Duration::from_millis(200));
-            }
+            let closed = || self.closed.load(Ordering::Acquire);
+            nuzky_session::turns::let_go(closed, || {
+                while started.is_ok()
+                    && self.host.jobs.running_id("matte").is_some()
+                    && !missing().is_empty()
+                    && !closed()
+                    && std::time::Instant::now() < until
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                }
+            });
         }
         for (k, range) in wanted {
             let EditCmd::AddGraphic { scene, .. } = &mut edits[k] else { continue };
@@ -4609,6 +4639,7 @@ mod transcript_tests {
             model_refused: Arc::default(),
             vision_refused: Arc::default(),
             rejected: Mutex::default(),
+            unfilled: Mutex::default(),
             scene_refused: Arc::default(),
             answer_within: None,
             phone: None,

@@ -2119,6 +2119,7 @@ impl Project {
                 }
                 if let Some(mut scene) = scene {
                     crate::graphics::keep_head(was, &mut scene);
+                    crate::graphics::settle_values(was, &mut scene, kept);
                     kept.retain(|name, value| crate::graphics::scene::takes(&scene, name, value));
                     *was = scene;
                 }

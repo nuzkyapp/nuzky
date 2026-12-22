@@ -154,6 +154,25 @@ impl ProjectSession {
         cmds: Vec<EditCmd>,
         expect: Expect,
     ) -> Result<EditResult> {
+        let asked = serde_json::to_value(&cmds).context("Serializing edit request")?;
+        self.apply_prepared(run_id, request_id, asked, cmds, expect)
+    }
+
+    /// Whether this request of the run was applied before, so its edits need no preparing again.
+    pub fn applied(&self, run_id: &str, request_id: &str) -> bool {
+        self.inner.lock().unwrap().requests.contains_key(&(run_id.to_owned(), request_id.to_owned()))
+    }
+
+    /// `apply_edits` for edits that something was added to since the agent asked for them: a retry is known by `asked`,
+    /// the edits as they were sent.
+    pub fn apply_prepared(
+        &self,
+        run_id: &str,
+        request_id: &str,
+        asked: serde_json::Value,
+        cmds: Vec<EditCmd>,
+        expect: Expect,
+    ) -> Result<EditResult> {
         let mut inner = self.inner.lock().unwrap();
         inner.writable()?;
         inner.not_stopped(run_id)?;
@@ -166,10 +185,9 @@ impl ProjectSession {
             "RUN_ENDING: retry ending the run before editing"
         );
         let key = (run_id.to_owned(), request_id.to_owned());
-        let content = serde_json::to_value(&cmds).context("Serializing edit request")?;
         if let Some(previous) = inner.requests.get(&key) {
             ensure!(
-                previous.content == content && previous.expect == expect,
+                previous.content == asked && previous.expect == expect,
                 "REQUEST_CONFLICT: request_id was used with different content"
             );
             // A failed save must never cause the batch to execute twice on retry.
@@ -189,7 +207,7 @@ impl ProjectSession {
                 findings: nuzky_engine::graphics::check::findings(project, &change.clip),
             })
             .collect();
-        inner.requests.insert(key, Request { content, expect, result: result.clone() });
+        inner.requests.insert(key, Request { content: asked, expect, result: result.clone() });
         inner.flush()?;
         Ok(result)
     }

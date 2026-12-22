@@ -353,6 +353,14 @@ pub(crate) fn keep_head(was: &Value, scene: &mut Value) {
     }
 }
 
+/// Settles what the user typed into colour fields before `scene` takes their place: their words belong to a beat by its
+/// number, which would put them over newer words or into another beat.
+pub(crate) fn settle_values(was: &Value, scene: &mut Value, values: &mut BTreeMap<String, GraphicValue>) {
+    let (Some(were), Some(now)) = (was.get("fields"), scene.get_mut("fields")) else { return };
+    fields::carry_values(were, now, values);
+    values.clear();
+}
+
 fn fields_of(project: &Project, clip: &Clip) -> Option<Arc<fields::Built>> {
     let parts = Parts::of(clip).filter(|_| has_fields(clip))?;
     let cues = cue_times(project, clip);
@@ -375,7 +383,7 @@ pub fn fields_at(project: &Project, clip: &Clip, t_us: i64, px: f32) -> Option<f
     Some(frame)
 }
 
-/// The speaker's head in the shot `clip` shows at `t_us`, as `fields::Built::shot` tells it.
+/// The speaker's head in the shot `clip` shows at `t_us`, as shares of the footage (`fields::Built::shot`).
 fn shot_of(built: &fields::Built, clip: &Clip, t_us: i64) -> Option<Option<[f32; 3]>> {
     let ClipContent::Media { asset_id, .. } = &clip.content else { return None };
     built.shot(asset_id, crate::retime::source_time(clip, t_us))
@@ -388,12 +396,16 @@ fn fields_above<'a>(project: &'a Project, clip: &'a Clip, t_us: i64) -> impl Ite
 }
 
 /// How the colour fields above `clip` move it at `t_us`: by how many canvas pixels, after drawing the whole canvas that
-/// many times as large. `shown` is the part of the canvas it covers on its own.
-pub fn pushed(project: &Project, clip: &Clip, t_us: i64, shown: [f32; 4]) -> Option<[f32; 3]> {
+/// many times as large. `whole` is where all of its picture is on its own, `shown` the part of that left by its crop.
+pub fn pushed(project: &Project, clip: &Clip, t_us: i64, whole: [f32; 4], shown: [f32; 4]) -> Option<[f32; 3]> {
     fields_above(project, clip, t_us).next().and_then(|graphic| {
         let built = fields_of(project, graphic)?;
         let t = scene_time(graphic, Parts::of(graphic)?.offset_us, t_us);
-        Some(built.push(t, shown, shot_of(&built, clip, t_us)))
+        let [left, top, right, bottom] = whole;
+        let (w, h) = (right - left, bottom - top);
+        let on_canvas = |[x, y, high]: [f32; 3]| [left + x * w, top + y * h, high * h];
+        let shot = shot_of(&built, clip, t_us).map(|head| head.map(on_canvas));
+        Some(built.push(t, shown, shot))
     })
 }
 

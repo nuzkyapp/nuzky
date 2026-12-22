@@ -39,6 +39,7 @@ const MAX_THINGS: usize = 24;
 const MAX_COPIES: usize = 60;
 /// How many times larger footage with bars round it may be drawn to fill its field.
 const LARGEST: f32 = 2.5;
+const MOST_DECIMALS: usize = 6;
 /// The least contrast between a field and its words.
 const CONTRAST: f32 = 4.5;
 
@@ -317,7 +318,7 @@ struct Counted {
 
 impl Counted {
     fn text(&self, value: f64) -> String {
-        let shown = format!("{value:.*}", self.decimals);
+        let shown = format!("{value:.*}", self.decimals.min(MOST_DECIMALS));
         let (whole, rest) = shown.split_once('.').unwrap_or((&shown, ""));
         let (sign, digits) = whole.strip_prefix('-').map_or(("", whole), |d| ("-", d));
         let mut grouped = String::new();
@@ -367,6 +368,8 @@ pub struct Head {
     pub top: f32,
     pub height: f32,
     pub least: f32,
+    /// The same middle, top and height as shares of the footage, which stay true when the edit moves or zooms it.
+    pub within: [f32; 3],
 }
 
 impl Head {
@@ -379,7 +382,12 @@ impl Head {
             values.get(values.len() / 2).copied()
         };
         let top = heads.iter().map(|h| h.top).reduce(f32::min)?;
-        Some(Head { x: middle(|h| h.x)?, top, height: middle(|h| h.height)?, least: middle(|h| h.least)? })
+        let within = [
+            middle(|h| h.within[0])?,
+            heads.iter().map(|h| h.within[1]).reduce(f32::min)?,
+            middle(|h| h.within[2])?,
+        ];
+        Some(Head { x: middle(|h| h.x)?, top, height: middle(|h| h.height)?, least: middle(|h| h.least)?, within })
     }
 }
 
@@ -402,9 +410,11 @@ pub fn keep_shots(fields: &mut Value, shots: &[Shot]) {
     if let Some(head) = main.and_then(|s| s.head.as_ref()) {
         map.insert("head".into(), told(head));
     }
-    if shots.iter().any(|s| s.head != shots[0].head) || main.is_none() && !shots.is_empty() {
+    if !shots.is_empty() {
         let shots = shots.iter().map(|s| match &s.head {
-            Some(head) => serde_json::json!({"asset": s.asset_id, "us": s.source_us, "head": told(head)}),
+            Some(head) => {
+                serde_json::json!({"asset": s.asset_id, "us": s.source_us, "head": head.within.map(short)})
+            }
             None => serde_json::json!({"asset": s.asset_id, "us": s.source_us}),
         });
         map.insert("shots".into(), Value::Array(shots.collect()));
@@ -416,7 +426,7 @@ pub fn keep_shots(fields: &mut Value, shots: &[Shot]) {
 struct ShotSpec {
     asset: String,
     us: i64,
-    head: Option<[f32; 4]>,
+    head: Option<[f32; 3]>,
 }
 
 /// One beat laid out, in canvas pixels.
@@ -516,9 +526,9 @@ pub struct Frame {
 }
 
 impl Frame {
-    /// Leaves nothing above the room when nobody was cut out of it.
-    pub fn without_person(&mut self) {
-        self.room -= self.overhang;
+    /// Raises the room over a `share` of the head, all of it when nobody was cut out to stand before the fields.
+    pub fn raise_room(&mut self, share: f32) {
+        self.room -= self.overhang * share;
     }
 }
 
@@ -596,11 +606,11 @@ fn states(beats: &[Value]) -> Vec<Value> {
             }
         }
         // Things join the ones there are; cells are a new set unless one of them is known.
-        if let (Some(Value::Array(were)), Some(Value::Array(things))) = (state.get("things"), beat.get("things")) {
-            if !named(were, things) {
-                let joined: Vec<Value> = were.iter().chain(things).cloned().collect();
-                beat["things"] = Value::Array(joined);
-            }
+        if let (Some(Value::Array(were)), Some(Value::Array(things))) = (state.get("things"), beat.get("things"))
+            && !named(were, things)
+        {
+            let joined: Vec<Value> = were.iter().chain(things).cloned().collect();
+            beat["things"] = Value::Array(joined);
         }
         if let Some(map) = beat.as_object_mut() {
             map.remove("clear");
@@ -631,6 +641,35 @@ fn input_mut<'a>(fields: &'a mut Value, name: &str) -> Option<(&'a mut Value, bo
 /// Whether the beats have the word or number `name` that takes `value`.
 pub fn takes(fields: &Value, name: &str, value: &GraphicValue) -> bool {
     input_mut(&mut fields.clone(), name).is_some_and(|(_, number)| number == matches!(value, GraphicValue::Number(_)))
+}
+
+/// The names of all inputs of the beats.
+fn inputs(fields: &Value) -> Vec<String> {
+    let beats = fields.get("beats").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
+    let named = beats.iter().enumerate().flat_map(|(k, beat)| {
+        let cells = beat.get("cells").and_then(Value::as_array).map_or(0, Vec::len);
+        let own = ["title", "note"].map(|kind| format!("{kind} {}", k + 1));
+        let of_cells = (1..=cells).flat_map(move |c| ["text", "number"].map(|kind| format!("{kind} {}.{c}", k + 1)));
+        own.into_iter().chain(of_cells)
+    });
+    named.collect()
+}
+
+/// Writes the user's words and numbers into fields written anew, wherever what they replaced is still there; what was
+/// rewritten since then is newer than theirs.
+pub fn carry_values(was: &Value, now: &mut Value, values: &BTreeMap<String, GraphicValue>) {
+    let read = |fields: &Value, name: &str| input_mut(&mut fields.clone(), name).map(|(value, _)| value.clone());
+    let names = inputs(now);
+    let before = now.clone();
+    for (name, value) in values {
+        let Some(replaced) = read(was, name) else { continue };
+        let kind = name.split(' ').next();
+        let same = |other: &&String| other.split(' ').next() == kind && read(&before, other).as_ref() == Some(&replaced);
+        let to = names.iter().find(|other| *other == name && same(other)).or_else(|| names.iter().find(same));
+        if let Some(to) = to {
+            apply_values(now, &BTreeMap::from([(to.clone(), value.clone())])).ok();
+        }
+    }
 }
 
 /// Puts the user's words and numbers into the beats.
@@ -1671,12 +1710,12 @@ impl Built {
         })
     }
 
-    /// The head in the shot of the file `asset_id` at `source_us`, in canvas pixels: `Some(None)` in one without a head, and
-    /// `None` where the shots were not told apart.
+    /// The head in the shot of the file `asset_id` at `source_us`, as shares of the footage: `Some(None)` in one without a
+    /// head, and `None` where nobody looked.
     pub fn shot(&self, asset_id: &str, source_us: i64) -> Option<Option<[f32; 3]>> {
-        let of = self.shots.iter().filter(|s| s.asset == asset_id && s.us <= source_us + 1);
-        let [w, h] = self.canvas;
-        of.max_by_key(|s| s.us).map(|s| s.head.map(|[x, top, high, _]| [x * w, top * h, high * h]))
+        let of = || self.shots.iter().filter(|s| s.asset == asset_id);
+        let now = of().filter(|s| s.us <= source_us + 1).max_by_key(|s| s.us);
+        now.or_else(|| of().min_by_key(|s| s.us)).map(|s| s.head)
     }
 
     /// How far to the side the middle of the video is from the middle of the picture, and how wide the video is.
@@ -2084,7 +2123,7 @@ impl Built {
         let size = (0.19 * w - line as f32 * 0.03 * w).max(0.09 * w).min(step * 1.35);
         // Over the light by a tip at most; the frame's own edge may cut it.
         let aside = |room: f32| (room * 0.5).min(room + 0.014 * w - size * 0.5);
-        if i % 2 == 0 { [aside(edge(y, 0)), y, size] } else { [w - aside(w - edge(y, 1)), y, size] }
+        if i.is_multiple_of(2) { [aside(edge(y, 0)), y, size] } else { [w - aside(w - edge(y, 1)), y, size] }
     }
 
     fn things(&self, fonts: &mut Fonts, shares: &[f32], t: f64, px: f32, base: Rgb, over: &mut Pixmap) {

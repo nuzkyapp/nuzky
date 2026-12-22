@@ -2065,7 +2065,7 @@ fn a_creator_style_reaches_the_agent_and_without_one_nothing_changes() {
     let rules = plain.init["result"]["instructions"].as_str().unwrap().to_owned();
     assert!(rules.starts_with("# Edit with Nuzky\n") && rules.len() <= 4096 && !rules.contains("\n## "), "{rules}");
     assert!(rules.contains("`begin_run` once per request") && rules.contains("MODEL_DECLINED"), "{rules}");
-    assert!(rules.ends_with("read it with get_guide(topics), several in one call: cut, cut-steps, caption-looks, restore, translate, capcut, footage, clips, cut-list, reframe, cover, reels, chapters, hooks, moment, editors, zoom, titles, transitions, broll, shapes, layout, brand, music, beats, headless, voiceover, edits, plugins, style, template, ask, copy, sound, look, speed, fit-length, asides, speed-through-waits, cold-open, punch-in, choosing-transitions, color-match, frame-screen, sponsor-segue, motion-graphics, graphics-3d, visual-plan."), "{rules}");
+    assert!(rules.ends_with("read it with get_guide(topics), several in one call: cut, cut-steps, caption-looks, restore, translate, capcut, footage, clips, cut-list, reframe, cover, reels, chapters, hooks, moment, editors, zoom, titles, transitions, broll, shapes, layout, brand, music, beats, headless, voiceover, edits, plugins, style, template, ask, copy, sound, look, speed, fit-length, asides, speed-through-waits, cold-open, punch-in, choosing-transitions, color-match, frame-screen, sponsor-segue, motion-graphics, graphics-3d, colour-fields, visual-plan."), "{rules}");
     assert_eq!(plain.rpc("resources/list", json!({}))["result"]["resources"].as_array().unwrap().len(), 3);
     assert_eq!(plain.rpc("resources/read", json!({"uri":"nuzky://guide"}))["result"]["contents"][0]["text"], guide);
     assert!(
@@ -2086,7 +2086,7 @@ fn a_creator_style_reaches_the_agent_and_without_one_nothing_changes() {
     assert!(instructions.starts_with("This creator has their own editing style"), "{instructions}");
     assert!(at(&instructions, "read it whole with get_style") < at(&instructions, "# Edit with Nuzky"));
     assert!(
-        at(&instructions, "sponsor-segue, motion-graphics, graphics-3d, visual-plan.") < at(&instructions, style)
+        at(&instructions, "sponsor-segue, motion-graphics, graphics-3d, colour-fields, visual-plan.") < at(&instructions, style)
             && at(&instructions, style) < 4096
     );
     assert!(instructions.ends_with(style) && !instructions.contains("\n## "), "{instructions}");
