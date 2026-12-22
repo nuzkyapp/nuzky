@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useShallow } from 'zustand/react/shallow';
 
+import { isKeyed } from '../../../../src/lib/screenKey';
 import type { Background } from '../../../../src/lib/types';
 import { call, edit, latestJob, sessionEpoch, useEngine } from '../../engine';
 import { getVision, refreshVision, useModels } from '../../models';
@@ -177,7 +178,7 @@ export function BackgroundPanel({ project, items }: Props) {
   const kind: Kind | 'mixed' = all.every((b) => b.type === first.type) ? first.type : 'mixed';
   const paths = assetsOf(
     project,
-    clips.filter((c) => backgroundOf(c).type !== 'none'),
+    clips.filter((c) => backgroundOf(c).type !== 'none' && !isKeyed(c)),
   ).map((a) => a.path);
   const finding = useFinding('matte', paths);
   const after = useAfterModels(ids, finding);
@@ -186,14 +187,15 @@ export function BackgroundPanel({ project, items }: Props) {
   // A picture is not put behind itself.
   const pictures = project.assets.filter((a) => a.kind === 'image' && !own.includes(a));
 
-  const set = (background: Background, key?: string) => after(setMedia({ background }), background.type !== 'none', key);
+  const set = (background: Background, key?: string) =>
+    after(setMedia({ background }), background.type !== 'none' && !clips.every(isKeyed), key);
   const addPicture = async () => {
     if (importing) return;
     setImporting(true);
     const epoch = sessionEpoch();
     try {
       const asset = await pickPicture();
-      if (!asset || !(await finding.get()) || epoch !== sessionEpoch()) return;
+      if (!asset || !(clips.every(isKeyed) || (await finding.get())) || epoch !== sessionEpoch()) return;
       const now = useEngine.getState().snapshot!.project;
       const background: Background = { type: 'image', assetId: asset.id };
       await edit([...newAssets(now, [asset]), ...ids.map((clipId) => ({ type: 'updateClip', clipId, background }))]);
@@ -275,6 +277,9 @@ export function BackgroundPanel({ project, items }: Props) {
             )}
           </SideRow>
         </Dimmed>
+      )}
+      {clips.some((c) => backgroundOf(c).type === 'blur' && isKeyed(c)) && (
+        <Note text="Chroma key already takes out what Blur would blur. Choose Color or Image." />
       )}
       <FindingNote finding={finding} off="choose None" />
     </ToolPanel>
