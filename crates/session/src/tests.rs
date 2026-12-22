@@ -1552,7 +1552,8 @@ fn a_version_kept_beside_the_project_goes_in_later_and_one_undo_takes_the_messag
     drop(s);
     let s = f.open();
     assert_eq!(s.kept(&Target::Index(looks[1].index)).unwrap().name, "Paper", "also after a restart");
-    assert_eq!(s.run_versions().unwrap().unwrap().0.name, "Neon");
+    let (put_in, before) = s.run_versions().unwrap().unwrap();
+    assert_eq!((put_in.name.as_str(), before.unwrap().name.as_str()), ("Paper", "Later"));
 }
 
 #[test]
