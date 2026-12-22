@@ -1533,6 +1533,39 @@ ODD = """const p = [...document.querySelectorAll('aside[aria-label=AI] p')].find
 return p && {text: p.textContent, links: [...p.querySelectorAll('button')].map((b) => [b.textContent, b.title])};"""
 
 
+STEPS = "return window.__nuzky.agent.getState().items.flatMap((i) => i.kind === 'steps' ? i.steps.map((s) => [s.title, s.status]) : [])"
+
+
+@flow('ai_panel_two_runs', "All an agent does for one message is one card and one Undo, also when it takes two runs, and a "
+      'step is marked as failed only when the agent never made up for it', before=setup)
+def ai_panel_two_runs(r):
+    r.s.run('document.body.focus()')
+    r.key('j', ctrlKey=True)
+    wait(lambda: panel(r) and r.s.run('return window.__nuzky.agent.getState().agents'), 10)
+    r.check('the panel promises one Undo for a message', 'One Undo takes back all it did for a message, unless you edit in between.' in panel(r)['text'], panel(r)['text'])
+    before = r.state()['tracks']
+    send(r, 'Tighten it in two runs')
+    r.check('while the agent works, a step that did not work is not marked as failed',
+            wait(lambda: ['Editing', 'retrying'] in r.s.run(STEPS), 15) and "Didn't work yet" in panel(r)['text'], r.s.run(STEPS))
+    r.shot('retrying')
+    wait(lambda: idle(r), 30)
+    r.s.run("[...document.querySelectorAll('aside[aria-label=AI] button')].filter((b) => /^\\d+ steps?$/.test(b.textContent.trim())).forEach((b) => b.click())")
+    r.check('once it did the work after all, only the step it never managed is left as failed, and each has a plain title',
+            r.s.run(STEPS) == [['Finding retakes', 'failed'], ['Listening to the sound', 'done'], ['Editing', 'done'], ['Editing', 'done']], r.s.run(STEPS))
+    text = panel(r)['text']
+    r.check('one card, under the first run\'s name, lists what both runs changed',
+            agent(r)['kinds'].count('run') == 1 and 'Rough cut' in text and 'Cut out 1 passage, 2.0 s in total' in text and 'Added 1 caption' in text, text)
+    r.shot('two-runs')
+    after = r.state()['tracks']
+    r.s.run('document.activeElement?.blur()')
+    r.key('z', ctrlKey=True)
+    r.check('one Undo takes back both runs', wait(lambda: r.state()['tracks'] == before, 10), r.state()['tracks'])
+    r.shot('undone')
+    r.key('z', ctrlKey=True, shiftKey=True)
+    r.check('one Redo brings both back', wait(lambda: r.state()['tracks'] == after, 10), r.state()['tracks'])
+    r.check('no error toast', not r.errors(), r.errors())
+
+
 @flow('ai_panel_links', "A file the agent links in its answer shows as the link's text, which shows the file in its folder, "
       'and a missing one says so', before=setup)
 def ai_panel_links(r):

@@ -266,7 +266,7 @@ export function VideoExport({ project, page, setPage }: PageProps) {
             <Row
               label="Preset"
               value={preset?.label ?? 'Custom'}
-              detail={preset ? 'Sound levelled to −14 LUFS' : undefined}
+              detail={preset ? 'Sound levelled up to −14 LUFS' : undefined}
               disabled={busy}
               onPress={choosePreset}
             />

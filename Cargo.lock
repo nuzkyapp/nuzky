@@ -3953,6 +3953,7 @@ dependencies = [
  "imagesize",
  "libc",
  "log",
+ "nuzky-agent",
  "nuzky-analysis",
  "nuzky-engine",
  "nuzky-interchange",

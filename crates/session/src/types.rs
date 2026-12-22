@@ -128,6 +128,9 @@ pub enum SessionEvent {
     RunSummary {
         run_id: String,
         changes: Vec<crate::summary::RunChange>,
+        /// The first run of the undo step it is part of, itself unless it joined an earlier run for the same message:
+        /// `changes` count from there.
+        step: String,
     },
     Saved {
         revision: u64,

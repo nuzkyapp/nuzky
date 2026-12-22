@@ -352,7 +352,7 @@ pub fn start_again(app: &AppHandle) {
         return;
     }
     let Some(appimage) = std::env::var_os("APPIMAGE") else { return };
-    let mut command = std::process::Command::new(appimage);
+    let mut command = nuzky_agent::user_command(appimage);
     command.args(std::env::args_os().skip(1)).current_dir("/");
     // Only a system call between fork and exec. Without close_range (Linux before 5.11) the pipe stays, as before.
     unsafe {
@@ -361,28 +361,9 @@ pub fn start_again(app: &AppHandle) {
             Ok(())
         })
     };
-    if let Ok(mount) = std::env::var("APPDIR")
-        && mount.len() > 1
-    {
-        for (key, value) in std::env::vars_os() {
-            let Some(value) = value.to_str().filter(|value| value.contains(&mount)) else { continue };
-            match without_mount(value, &mount) {
-                Some(kept) => command.env(key, kept),
-                None => command.env_remove(key),
-            };
-        }
-    }
     if let Err(error) = command.spawn() {
         log::error!("Cannot start the updated Nuzky: {error}");
     }
-}
-
-/// A list of paths without those in `mount`; None when none is left.
-#[cfg(target_os = "linux")]
-fn without_mount(value: &str, mount: &str) -> Option<String> {
-    let inside = |path: &str| path.strip_prefix(mount).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
-    let kept: Vec<&str> = value.split(':').filter(|path| !inside(path)).collect();
-    kept.iter().any(|path| !path.is_empty()).then(|| kept.join(":"))
 }
 
 /// Left by the Nuzky that restarted to update, for the one it started. Its project is saved, and its view, the version
@@ -523,11 +504,30 @@ pub(crate) fn open(app: &AppHandle, target: &str) -> CmdResult<()> {
         let mut file = std::fs::OpenOptions::new().create(true).append(true).open(path).map_err(err)?;
         return writeln!(file, "{target}").map_err(err);
     }
-    if target.starts_with("https://") {
-        app.opener().open_url(target, None::<&str>).map_err(err)
-    } else {
-        app.opener().open_path(target, None::<&str>).map_err(err)
+    open_outside(app, target).map_err(err)
+}
+
+/// Opens a web page or a folder in the user's own program for it.
+pub(crate) fn open_outside(app: &AppHandle, target: &str) -> anyhow::Result<()> {
+    let page = target.starts_with("https://");
+    // The opener would give the program the AppImage's environment.
+    #[cfg(target_os = "linux")]
+    if nuzky_agent::in_appimage() && (page || std::path::Path::new(target).exists()) {
+        use std::process::Stdio;
+        let mut command = nuzky_agent::user_command("xdg-open");
+        command.arg(target).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
+        if let Ok(mut child) = command.spawn() {
+            std::thread::spawn(move || child.wait());
+            return Ok(());
+        }
     }
+    if page {
+        app.opener().open_url(target, None::<&str>)?
+    } else {
+        app.opener().open_path(target, None::<&str>)?
+    }
+    Ok(())
 }
 
 /// Opens a prefilled issue form or the X profile in the browser; the person reads and submits the issue there.
@@ -617,24 +617,6 @@ mod tests {
         assert_eq!(work(&["vision-models"]), Some("the model download"));
         assert_eq!(work(&["style"]), Some("learning your style"));
         assert_eq!(work(&["proxy", "cover-mask"]), Some("the analysis"));
-    }
-
-    /// The paths AppRun put into the old mount go; the system's and the new mount's stay.
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn the_restarted_appimage_forgets_the_old_mount() {
-        let old = "/tmp/.mount_NuzkyAB";
-        assert_eq!(
-            without_mount("/tmp/.mount_NuzkyCD/usr/share/:/tmp/.mount_NuzkyAB/usr/share/:/usr/share", old).as_deref(),
-            Some("/tmp/.mount_NuzkyCD/usr/share/:/usr/share")
-        );
-        assert_eq!(without_mount("/tmp/.mount_NuzkyAB//usr/lib/gtk-3.0", old), None);
-        assert_eq!(
-            without_mount("/tmp/.mount_NuzkyAB/usr/share/perl5/:/tmp/.mount_NuzkyAB/usr/lib/perl5/:", old),
-            None
-        );
-        assert_eq!(without_mount("/tmp/.mount_NuzkyAB", old), None);
-        assert_eq!(without_mount("/tmp/.mount_NuzkyABC/usr/bin", old).as_deref(), Some("/tmp/.mount_NuzkyABC/usr/bin"));
     }
 
     fn check(json: &str, current: &str) -> Option<String> {

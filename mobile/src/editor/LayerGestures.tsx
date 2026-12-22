@@ -18,6 +18,7 @@ import type { Clip, Project } from '../types';
 import { captionAt, editedCaptions, useCaptionUi } from './captions';
 import { fail } from './controls';
 import { placeCanvas, useLayers } from './layers';
+import { ScreenPicker, usePickingScreen } from './panels/ChromaKey';
 import { CROP } from './panels/Crop';
 import { FollowBox, useFollowBox } from './panels/Follow';
 import { MASK } from './panels/Mask';
@@ -171,6 +172,8 @@ function editsOf(project: Project, g: Gesture): EditCmd[] {
  */
 export function LayerGestures({ project, item, box }: { project: Project; item: Item | null; box: Box }) {
   const following = useFollowBox(project, item);
+  const pickingScreen = usePickingScreen();
+  if (pickingScreen) return <ScreenPicker project={project} box={box} />;
   if (following && item) return <FollowBox project={project} clip={item.clip} box={box} />;
   return <Layers project={project} item={item} box={box} />;
 }

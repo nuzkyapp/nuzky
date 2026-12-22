@@ -156,6 +156,22 @@ pub fn project_from_media(name: &str, assets: Vec<nuzky_engine::model::Asset>) -
     Ok(project)
 }
 
+/// The canvas that a project still empty and in the format it was created with takes from its first recording.
+pub fn first_canvas(project: &Project, first: &nuzky_engine::model::Asset) -> Option<EditCmd> {
+    let created = Project::new("").canvas;
+    let untouched = project.assets.is_empty()
+        && project.tracks.iter().all(|track| track.clips.is_empty())
+        && (project.canvas.width, project.canvas.height) == (created.width, created.height);
+    let (width, height) = canvas_for(first.width, first.height);
+    (untouched && first.width > 0 && (width, height) != (created.width, created.height)).then_some(EditCmd::SetCanvas {
+        width,
+        height,
+        background: None,
+        background_blur: None,
+        fps: None,
+    })
+}
+
 /// The canvas for a picture of this size: a common format of the same shape, or 1080 on its short side.
 pub fn canvas_for(width: u32, height: u32) -> (u32, u32) {
     const FORMATS: [(u32, u32); 4] = [(1080, 1920), (1920, 1080), (1080, 1080), (1080, 1350)];

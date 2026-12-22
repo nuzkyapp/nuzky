@@ -271,6 +271,15 @@ impl Backend {
         Ok(CallToolResult::structured(value))
     }
 
+    /// All the runs the AI panel's agent makes for one message are one undo step; another client's run is one by itself.
+    fn begin_run(&self, label: String, agent: Option<String>) -> Result<nuzky_session::RunResult> {
+        if self.host.jobs.in_conversation(&self.client.id) {
+            self.host.session.begin_panel_run(label, agent, &self.client.id)
+        } else {
+            self.host.session.begin_run_as(label, agent)
+        }
+    }
+
     fn dispatch(&self, name: &str, arguments: Value, state: &SessionState) -> Result<Value> {
         match name {
             "get_state" => {
@@ -297,7 +306,7 @@ impl Backend {
             }
             "begin_run" => {
                 let a: Begin = parse(arguments)?;
-                Ok(serde_json::to_value(self.host.session.begin_run_as(a.label, a.agent)?)?)
+                Ok(serde_json::to_value(self.begin_run(a.label, a.agent)?)?)
             }
             "resolve_recovery" => {
                 let a: Recovery = parse(arguments)?;
@@ -1325,6 +1334,9 @@ impl Backend {
         if matches!(args.kind, AnalysisKind::ThumbnailFrames) {
             return self.thumbnail_frames(args, state);
         }
+        if matches!(args.kind, AnalysisKind::Still) {
+            return self.still_parts(args, state);
+        }
         let asset_id = args.asset_id.context("INVALID_ARGUMENTS: asset_id is required for this kind")?;
         let mut asset = state.project.asset(&asset_id).with_context(|| format!("UNKNOWN_ASSET: {asset_id}"))?.clone();
         asset.path = self.resolve(&asset.path).to_string_lossy().into_owned();
@@ -1364,13 +1376,32 @@ impl Backend {
                     json!({"ranges": nuzky_analysis::filler_words(&t, &t.language), "hesitations": hesitations})
                 }
                 AnalysisKind::Beats => serde_json::to_value(nuzky_analysis::beats_cancellable(&asset, &cache, || cancel.load(Ordering::Relaxed))?)?,
-                AnalysisKind::Retakes | AnalysisKind::Emphasis | AnalysisKind::ThumbnailFrames | AnalysisKind::CoveredFaces => {
+                AnalysisKind::Retakes | AnalysisKind::Emphasis | AnalysisKind::ThumbnailFrames | AnalysisKind::CoveredFaces | AnalysisKind::Still => {
                     anyhow::bail!("This kind is not an asset analysis")
                 }
             };
             check_cancel(&cancel)?;
             Ok(json!({"asset_id": asset.id, "time_basis": "source", "analysis": result}))
         })
+    }
+
+    /// Where the videos of the main track stay still, in timeline time, as a job.
+    fn still_parts(&self, args: Analyze, state: &SessionState) -> Result<Value> {
+        ensure!(args.asset_id.is_none(), "INVALID_ARGUMENTS: still reads the main track; omit asset_id");
+        let project = self.media_project(&state.project);
+        crate::still::check(&project)?;
+        self.host.start_job(
+            &self.client.id,
+            state.open_run.as_ref().map(|run| run.run_id.as_str()),
+            "analysis",
+            state.stamp.clone(),
+            move |cancel, progress| {
+                let cancelled = || cancel.load(Ordering::Relaxed);
+                let found = crate::still::find(&project, &cancelled, &|done| progress.set("analyzing", Some(done)))?;
+                check_cancel(&cancel)?;
+                Ok(json!({"time_basis": "timeline", "analysis": found}))
+            },
+        )
     }
 
     /// Renders the timeline without text and scores frames for a cover, as a job.
@@ -2323,7 +2354,7 @@ impl Backend {
             })?;
         }
         self.going()?;
-        let run = self.host.session.begin_run_as("Rough cut".into(), None)?.run_id;
+        let run = self.begin_run("Rough cut".into(), None)?.run_id;
         let made = self.rough_cut_in(&run, &args);
         let end = if made.is_ok() { nuzky_session::EndAction::Keep } else { nuzky_session::EndAction::Discard };
         let ended = self.host.session.end_run(&run, end);
@@ -4016,6 +4047,37 @@ mod transcript_tests {
             json!([{"t_us": 4_750_000, "split_words": ["word4"], "kept_words": ["word4"]}])
         );
         drop(backend);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_panels_agent_leaves_one_undo_step_for_a_message_and_another_agent_one_per_run() {
+        let (dir, backend, project) = fixture();
+        let host = backend.host.clone();
+        let two_runs = |id: &str| {
+            let agent = Backend::shared(
+                host.clone(),
+                &dir.join("project.nuzky"),
+                Client { id: id.into(), access: Access::Write },
+            )
+            .unwrap();
+            for name in ["First", "Second"] {
+                let run = agent.call("begin_run", json!({"label": name})).unwrap().structured_content.unwrap();
+                let edit = json!({"run_id": run["run_id"], "request_id": name, "edits": [{"type": "renameProject", "name": format!("{id} {name}")}]});
+                agent.call("apply_edits", edit).unwrap();
+                agent.call("end_run", json!({"run_id": run["run_id"], "action": "keep"})).unwrap();
+            }
+        };
+        let name = || host.session.state().unwrap().project.name;
+        host.jobs.begin_conversation("chat");
+        two_runs("chat");
+        assert_eq!(name(), "chat Second");
+        host.session.undo().unwrap();
+        assert_eq!(name(), project.name);
+        two_runs("terminal");
+        host.session.undo().unwrap();
+        assert_eq!(name(), "terminal First");
+        drop((backend, host));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

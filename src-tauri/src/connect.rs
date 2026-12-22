@@ -348,7 +348,7 @@ pub fn verify(agent: Agent, program: &Path, home: &Path) -> std::result::Result<
         let config: Value = serde_json::from_str(&text).map_err(|_| missing)?;
         let env: std::collections::BTreeMap<String, String> =
             serde_json::from_value(config["mcpServers"][NAME]["env"].clone()).unwrap_or_default();
-        let mut command = std::process::Command::new(found.program);
+        let mut command = nuzky_agent::user_command(found.program);
         command.args(found.args).envs(env).current_dir(home);
         command
     } else {
@@ -389,12 +389,12 @@ pub fn verify(agent: Agent, program: &Path, home: &Path) -> std::result::Result<
             "POWERSHELL",
             "PWSH",
         ];
-        let mut command = std::process::Command::new(command);
+        let mut command = nuzky_agent::user_command(command);
         command.args(args).env_clear().current_dir(cwd.as_deref().unwrap_or(home));
         for name in
             DEFAULT_ENV.iter().copied().chain(env_vars.as_deref().unwrap_or_default().iter().map(String::as_str))
         {
-            if let Some(value) = std::env::var_os(name) {
+            if let Some(value) = nuzky_agent::user_var(name) {
                 command.env(name, value);
             }
         }

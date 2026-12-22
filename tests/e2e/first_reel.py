@@ -294,7 +294,7 @@ def first_reel(r):
     r.shot('export-dialog')
     dialog = r.s.run("return document.querySelector('[role=dialog]')?.textContent ?? ''")
     r.check('the export dialog offers Reels & TikTok at 1080x1920 with Reels loudness, ready to export',
-            enabled(r, 'Export…') and '1080×1920' in dialog and 'Loudness −14 LUFS' in dialog, dialog[:300])
+            enabled(r, 'Export…') and '1080×1920' in dialog and 'Loudness up to −14 LUFS' in dialog, dialog[:300])
     options = json.loads(r.s.run("return localStorage.getItem('nuzky.export')"))
     r.key('Escape')
     out = r.work / 'first-reel.mp4'

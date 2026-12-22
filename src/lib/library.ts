@@ -3,6 +3,7 @@ import { create } from "zustand";
 import { open as pickFiles } from "@tauri-apps/plugin-dialog";
 import { api, errorText, plainError } from "./api";
 import { runAutomatically } from "./plugins";
+import { pickedFormat } from "./screen";
 import { allClips, blobUrl, stopAiRun, switchProject, useEditor } from "./store";
 import { daysAgo } from "./time";
 import type { Collection, Library, LibraryProject, Project, Said, Snapshot } from "./types";
@@ -320,10 +321,11 @@ export function newProject(width: number, height: number) {
   if (snap && !aiRun && !snap.readOnly && pristine(snap.project)) {
     const filter = useLibrary.getState().filter;
     void edit({ type: "setCanvas", width, height });
+    pickedFormat();
     if (filter !== "all") void api.setCollection([snap.path], filter).then(() => refreshLibrary(), failed);
     return showEditor();
   }
-  switchTo({ what: "start a new project", verb: "start", run: () => api.newProject(width, height) });
+  switchTo({ what: "start a new project", verb: "start", run: () => api.newProject(width, height), then: pickedFormat });
 }
 
 /** A project of these videos, in this order, in the format of the first one. */

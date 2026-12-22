@@ -97,7 +97,7 @@ cargo run -p nuzky-analysis --bin nuzky-analyze -- clip.mp4 words --lang cs \
   --model /path/ggml-small.bin --vad-model /path/ggml-silero-v5.1.2.bin
 ```
 
-Commands: `loudness`, `silences`, `scenes`, `beats`, `words`, `fillers`. `words` prints Whisper's
+Commands: `loudness`, `silences`, `scenes`, `still`, `beats`, `words`, `fillers`. `words` prints Whisper's
 own estimates, before `align_to_sound`. Output is one compact
 JSON value on stdout; errors and native diagnostics go to stderr. Loudness reports
 100 ms RMS windows plus `integrated_lufs` (null for silence) and `true_peak_dbtp`. `--cache` selects
