@@ -30,7 +30,8 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::{
-    activity, chapters, cuts, inputs, media, params::*, phone, reels, transcript, translate, vision_models, waveform,
+    activity, chapters, cuts, inputs, media, params::*, phone, reels, transcript, translate, video_map, vision_models,
+    waveform,
 };
 
 const PREVIEW_CHARS: usize = 400;
@@ -301,6 +302,7 @@ impl Backend {
                 }
                 if unfiltered {
                     omit_clips_over(&mut value, MAX_STATE_CHARS);
+                    video_map::start(&self.host, &self.client.id, &self.media_project(&state.project), state);
                 }
                 Ok(value)
             }
@@ -1973,11 +1975,13 @@ impl Backend {
             }
         }
         let full = !matches!(args.detail, Some(TranscriptDetail::Sentences));
-        for word in result["words"].as_array_mut().unwrap() {
-            if let Some(p) = word["p"].as_f64() {
-                word["p"] = json!((p * 100.0).round() / 100.0);
-            }
-        }
+        transcript::compact_words(result["words"].as_array_mut().unwrap());
+        let project = self.media_project(&state.project);
+        let map = args.cursor.is_none().then(|| {
+            video_map::answer(&self.host, &self.client.id, &project, state, &derived, args.range_us, &self.closed)
+        });
+        let map = map.flatten();
+        let room = MAX_TRANSCRIPT_CHARS - map.as_ref().map_or(0, String::len).min(MAX_TRANSCRIPT_CHARS / 2);
         let from = match &args.cursor {
             Some(cursor) => {
                 let (word, cursor_key) = cursor
@@ -1993,11 +1997,12 @@ impl Backend {
             None => 0,
         };
         let index = |entry: &Value, field: &str| entry[field].as_u64().unwrap();
+        let word = |entry: &Value| entry.get(0).unwrap_or(&entry["after_word"]).as_u64().unwrap();
         let mut sizes = std::collections::BTreeMap::new();
         if full {
-            for (field, number) in [("words", "i"), ("pauses", "after_word")] {
+            for field in ["words", "pauses"] {
                 for entry in result[field].as_array().unwrap() {
-                    *sizes.entry(index(entry, number)).or_insert(0) += entry.to_string().len() + 1;
+                    *sizes.entry(word(entry)).or_insert(0) += entry.to_string().len() + 1;
                 }
             }
         }
@@ -2007,7 +2012,7 @@ impl Backend {
         for sentence in sentences.iter() {
             size += sentence.to_string().len() + 1;
             size += sizes.range(index(sentence, "from")..=index(sentence, "to")).map(|(_, size)| size).sum::<usize>();
-            if fits > 0 && size > MAX_TRANSCRIPT_CHARS {
+            if fits > 0 && size > room {
                 break;
             }
             fits += 1;
@@ -2025,11 +2030,11 @@ impl Backend {
             sentences.truncate(count);
             let span =
                 sentences.first().zip(sentences.last()).map(|(first, last)| (index(first, "from"), index(last, "to")));
-            for (field, number) in [("words", "i"), ("pauses", "after_word")] {
+            for field in ["words", "pauses"] {
                 result[field]
                     .as_array_mut()
                     .unwrap()
-                    .retain(|entry| span.is_some_and(|(a, b)| (a..=b).contains(&index(entry, number))));
+                    .retain(|entry| span.is_some_and(|(a, b)| (a..=b).contains(&word(entry))));
             }
         }
         result["next_cursor"] = json!(next);
@@ -2053,6 +2058,9 @@ impl Backend {
                 result["names"] = json!([]);
                 result["names_error"] = json!(format!("{error:#}"));
             }
+        }
+        if let Some(map) = map {
+            result["map"] = json!(map);
         }
         Ok(result)
     }
@@ -4233,7 +4241,7 @@ mod transcript_tests {
         let shown = caption(&backend);
         assert!(shown.contains("fixed") && !shown.contains("word3"), "{shown}");
         let after = call("get_transcript", json!({})).unwrap();
-        assert_eq!(after["words"][3]["text"], "fixed");
+        assert_eq!(after["words"][3][3], "fixed");
         assert_eq!(after["transcript_key"], fixed["transcript_key"]);
         // The old key numbers words that read differently now.
         let stale = json!({"run_id": run_id, "transcript_key": key, "corrections": [{"i": 4, "text": "x"}]});

@@ -880,6 +880,21 @@ pub fn summary(derived: &Derived, range: Option<[i64; 2]>) -> Result<Value> {
     )
 }
 
+/// The words of `summary` as an agent reads them: [i, start_us, end_us, text], with the probability after them only
+/// when recognition was unsure. An object a word took most of what a transcript costs an agent.
+pub(crate) fn compact_words(words: &mut [Value]) {
+    for word in words {
+        let mut row = vec![word["i"].take(), word["start_us"].take(), word["end_us"].take()];
+        row.push(json!(word["text"].as_str().unwrap_or_default().trim()));
+        if let Some(p) = word["p"].as_f64().filter(|p| *p < UNSURE) {
+            row.push(json!((p * 100.0).round() / 100.0));
+        }
+        *word = json!(row);
+    }
+}
+
+const UNSURE: f64 = 0.6;
+
 struct WordFragment {
     timeline: TimeRange,
     source_start: f64,
