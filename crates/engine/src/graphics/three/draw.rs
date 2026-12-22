@@ -686,7 +686,7 @@ impl Three {
         let (device, queue) = (on.device, on.queue);
         let [_, _, vw, vh] = frame.view;
         let wanted = [(on.size.0 as f32 * vw).max(1.0), (on.size.1 as f32 * vh).max(1.0)];
-        let k = (MAX_PIXELS / (wanted[0] * wanted[1])).sqrt().min(1.0);
+        let k = (MAX_PIXELS / (wanted[0] * wanted[1])).sqrt().min(1.0) * frame.detail;
         let size = wanted.map(|v| ((v * k).round() as u32).max(8));
         let t = self.target((size[0], size[1]), device);
         let maps = 1 + frame.lights.iter().filter(|l| l.shadow).count() as u32;

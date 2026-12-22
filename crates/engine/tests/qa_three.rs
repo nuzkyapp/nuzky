@@ -45,7 +45,7 @@ fn busy() -> Value {
 fn frame(p: &Project, t_us: i64, (w, h): (u32, u32), wait: Wait, playing: bool) -> Vec<u8> {
     let mut renderer = Renderer::new().unwrap();
     // The first frames of playback settle how much the GPU keeps up with.
-    for _ in 0..if playing { 3 } else { 0 } {
+    for _ in 0..if playing { 4 } else { 0 } {
         renderer.render(p, t_us, w, h, wait, playing).unwrap();
     }
     let out = renderer.render(p, t_us, w, h, wait, playing).unwrap();

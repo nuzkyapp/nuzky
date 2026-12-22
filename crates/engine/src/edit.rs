@@ -1607,6 +1607,12 @@ impl Project {
     /// Ties a graphic's cues to the words they name and checks the graphic.
     fn settle_graphic(&self, clip: &mut Clip) -> Result<()> {
         crate::graphics::settle_cues(self, clip);
+        // A Nuzky from before 3D then says it is too old instead of naming a field it does not know.
+        if crate::graphics::has_three(clip)
+            && let ClipContent::Graphic { scene, .. } = &mut clip.content
+        {
+            scene["api"] = crate::graphics::API.into();
+        }
         let parts = crate::graphics::Parts::of(clip).expect("a graphic");
         crate::graphics::check(self, parts, clip.duration_us).map_err(|why| anyhow!("GRAPHIC_BROKEN: {why}"))
     }

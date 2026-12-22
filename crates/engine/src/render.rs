@@ -103,8 +103,8 @@ pub struct Renderer {
     mattes: Option<(Mattes, Pending)>,
     /// The person drawn now stands in a 3D scene and brings what they hold.
     holding: bool,
-    /// Pictures a playing 3D scene is averaged from on this GPU, and whether this frame has such a scene.
-    three_samples: u32,
+    /// The step of `THREE_PLAYING` this GPU keeps up with, and whether this frame has such a scene.
+    three_level: usize,
     three_live: bool,
     /// Each frame's copy blurred behind its person, by frame, matte and radius, kept while the frame is drawn.
     behind: HashMap<(usize, usize, usize), (Image, Image, Image)>,
@@ -141,13 +141,15 @@ pub struct Renderer {
 
 type LutStamp = (u64, Option<std::time::SystemTime>);
 
-/// How long a frame without effects may take on the GPU before the device counts as stuck.
-/// Pictures averaged into one of a 3D scene: fewer while the preview plays, so it keeps up.
-const THREE_PLAYING: [u32; 2] = [2, 8];
-const THREE_STILL: u32 = 32;
-/// A 3D frame that takes longer while playing gets fewer pictures next time, and one well under it more.
+/// How a playing 3D scene is drawn, simplest first: the pictures averaged into one, the share of the view's sides it is
+/// drawn at and the side of its shadow maps. A paused frame and an export always take `THREE_STILL`.
+const THREE_PLAYING: [(u32, f32, u32); 5] =
+    [(2, 0.5, 1024), (2, 0.75, 1024), (2, 1.0, 1024), (4, 1.0, 1024), (8, 1.0, 2048)];
+const THREE_STILL: (u32, f32, u32) = (32, 1.0, 2048);
+/// A 3D frame that takes longer while playing is drawn more simply next time, and one well under it in more detail.
 const THREE_SLOW: Duration = Duration::from_millis(24);
 const THREE_QUICK: Duration = Duration::from_millis(9);
+/// How long a frame without effects may take on the GPU before the device counts as stuck.
 const FRAME_LIMIT: Duration = Duration::from_secs(60);
 /// The least a frame drawn again without effects may take, on a new device that uploads its textures anew.
 const RETRY_LIMIT: Duration = Duration::from_secs(2);
@@ -538,7 +540,7 @@ impl Renderer {
             proxies: None,
             mattes: None,
             holding: false,
-            three_samples: 4,
+            three_level: 3,
             three_live: false,
             behind: HashMap::new(),
             eyes: None,
@@ -692,15 +694,12 @@ impl Renderer {
             Err(error) if error.downcast_ref::<GpuFault>().is_some() => error,
             done => {
                 if self.three_live {
-                    let [least, most] = THREE_PLAYING;
-                    let (took, now) = (started.elapsed(), self.three_samples);
-                    self.three_samples = if took > THREE_SLOW {
-                        (now / 2).max(least)
+                    let took = started.elapsed();
+                    if took > THREE_SLOW {
+                        self.three_level = self.three_level.saturating_sub(1);
                     } else if took < THREE_QUICK {
-                        (now * 2).min(most)
-                    } else {
-                        now
-                    };
+                        self.three_level = (self.three_level + 1).min(THREE_PLAYING.len() - 1);
+                    }
                 }
                 return done;
             }
@@ -1219,14 +1218,13 @@ impl Renderer {
                 let scale = wanted.min(fits);
                 let image = if crate::graphics::has_three(clip) {
                     let live = playing && !matches!(wait, Wait::Exact);
-                    let samples = if live { self.three_samples } else { THREE_STILL };
+                    let (samples, detail, shadow_side) =
+                        if live { THREE_PLAYING[self.three_level] } else { THREE_STILL };
                     self.three_live = live;
                     let Some(mut frame) = crate::graphics::three_at(project, clip, t_us, scale, samples) else {
                         return Ok(None);
                     };
-                    if live && samples < THREE_PLAYING[1] {
-                        frame.shadow_side = 1024;
-                    }
+                    (frame.detail, frame.shadow_side) = (detail, shadow_side);
                     let name = format!("the 3D part of {}", crate::graphics::name(scene));
                     let key = plugin_effects::seed(&format!("{name}{scene}")) as u64;
                     let ready = match plugin_effects::broken(key) {

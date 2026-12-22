@@ -326,6 +326,8 @@ pub struct Frame {
     pub samples: u32,
     /// Pixels along a side of its shadow maps.
     pub shadow_side: u32,
+    /// The share of the view's sides it is drawn at; the layer shows it at full size.
+    pub detail: f32,
 }
 
 impl Frame {
@@ -1166,6 +1168,7 @@ impl Built {
             marks: g.marks,
             samples: 16,
             shadow_side: 2048,
+            detail: 1.0,
         }
     }
 }
