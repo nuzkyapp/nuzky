@@ -11,6 +11,7 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Outline
+import android.graphics.Rect
 import android.graphics.RenderEffect
 import android.graphics.Shader
 import android.net.Uri
@@ -143,6 +144,14 @@ class NuzkyEngineModule : Module() {
     AsyncFunction("copyText") { text: String ->
       Engine.context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Nuzky", text))
     }
+
+    AsyncFunction("holdSides") { top: Double, bottom: Double ->
+      val window = appContext.currentActivity?.window?.decorView ?: return@AsyncFunction
+      if (Build.VERSION.SDK_INT < 29) return@AsyncFunction
+      val k = window.resources.displayMetrics.density
+      val held = Rect(0, (top * k).toInt(), window.width, (bottom * k).toInt())
+      window.systemGestureExclusionRects = if (held.isEmpty) emptyList() else listOf(held)
+    }.runOnQueue(Queues.MAIN)
 
     Function("clock24") { DateFormat.is24HourFormat(Engine.context) }
 
