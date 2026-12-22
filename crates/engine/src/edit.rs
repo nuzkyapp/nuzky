@@ -566,7 +566,7 @@ pub enum EditCmd {
     },
     /// Splits the sound of a clip into two clips on audio tracks: the voice, and the background with everything else,
     /// such as music or the street. A video clip is silenced, as after `DetachAudio`; a sound clip becomes the voice.
-    /// Together they play as the clip did. Both follow the picture when it is cut or changes speed, and each has its
+    /// Together they play as the clip did, but for its Voice settings, which only the voice keeps. Both follow the picture when it is cut or changes speed, and each has its
     /// own volume. The outcome's `select` is the voice, then the background. Agents split with `split_voice`, which
     /// first finds the voice in the file.
     #[cfg_attr(feature = "schema", schemars(skip))]

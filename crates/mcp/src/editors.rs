@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
-use nuzky_engine::model::{Asset, AssetKind, ClipContent, Project, TrackKind, Transform};
+use nuzky_engine::model::{Asset, AssetKind, ClipContent, Project, Stem, TrackKind, Transform};
 pub use nuzky_interchange::Format;
 use nuzky_interchange::{self as timeline, ImportedTimeline, Media, MediaClip};
 
@@ -211,7 +211,16 @@ fn neutral(project: &Project, folder: &Path, format: Format, probe: bool, left: 
     };
     let asset = |id: &str| project.assets.iter().find(|a| a.id == id);
     let mut used: Vec<&Asset> = Vec::new();
-    let mut whole = std::collections::HashSet::new();
+    // The voices heard, by file and time: each is written as the whole sound of its file, so the background under it is not.
+    let heard = project.tracks.iter().filter(|t| !t.muted).flat_map(|t| &t.clips);
+    let voices: Vec<(&str, i64, i64)> = heard
+        .filter_map(|c| match &c.content {
+            ClipContent::Media { asset_id, stem: Stem::Voice, volume, .. } if *volume > 0.0 => {
+                Some((asset_id.as_str(), c.start_us, c.end_us()))
+            }
+            _ => None,
+        })
+        .collect();
     for (index, track) in project.tracks.iter().enumerate() {
         if track.kind == TrackKind::Text {
             // Captions go beside the timeline as .srt files.
@@ -266,8 +275,10 @@ fn neutral(project: &Project, folder: &Path, format: Format, probe: bool, left: 
             let Some(asset) = asset(asset_id) else { continue };
             if !stem.is_full() {
                 left.kinds.add("The split of sound into voice and background, whole there");
-                // The other part of the same sound would play the file a second time.
-                if !whole.insert((asset_id, clip.start_us, *source_in_us)) {
+                let under = |&(id, start, end): &(&str, i64, i64)| {
+                    id == asset_id && clip.start_us < end && start < clip.end_us()
+                };
+                if *stem == Stem::Background && voices.iter().any(under) {
                     continue;
                 }
             }

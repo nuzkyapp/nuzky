@@ -8,7 +8,7 @@ use std::sync::atomic::AtomicBool;
 use nuzky_analysis::models_dir;
 use nuzky_engine::audio::has_audio;
 use nuzky_engine::edit::EditCmd;
-use nuzky_engine::model::{Clip, ClipContent, Project, Stem, Track};
+use nuzky_engine::model::{Asset, Clip, ClipContent, Project, Stem, Track};
 use nuzky_mcp::transcript::download_failed;
 use nuzky_mcp::vision_models::download_models;
 use nuzky_session::{Expect, SessionState, Stamp};
@@ -57,12 +57,22 @@ pub fn get_model(cancel: &AtomicBool, report: Report) -> anyhow::Result<()> {
         .map_err(|error| download_failed(error, &label.to_lowercase()))
 }
 
-/// Gets the model an export of `project` needs to split sound that is not split on this computer yet.
-pub fn get_model_for(project: &Project, cache: &Path, cancel: &AtomicBool, report: Report) -> anyhow::Result<()> {
-    match nuzky_engine::stems::missing(cache, project).is_empty() {
-        true => Ok(()),
-        false => get_model(cancel, report),
+/// Splits the sound an export of `project` plays split and that is not split on this computer yet.
+pub fn split_missing(project: &Project, cache: &Path, cancel: &AtomicBool, report: Report) -> anyhow::Result<()> {
+    let files = nuzky_engine::stems::missing(cache, project);
+    if files.is_empty() { Ok(()) } else { split_files(&files, cache, cancel, report) }
+}
+
+fn split_files(files: &[&Asset], cache: &Path, cancel: &AtomicBool, report: Report) -> anyhow::Result<()> {
+    get_model(cancel, &mut *report)?;
+    for (index, asset) in files.iter().enumerate() {
+        nuzky_engine::stems::ensure_stem(cache, asset, Stem::Voice, |part| {
+            check_cancelled(cancel)?;
+            report((index as f32 + part) / files.len() as f32, Some("Splitting voice and background"));
+            Ok(())
+        })?;
     }
+    check_cancelled(cancel)
 }
 
 /// Splits the sound of the clips `clip_ids` of the project of `view` into clips of the voice and the background.
@@ -82,15 +92,7 @@ pub fn split_sound(
         .collect();
     let files: Vec<_> = view.project.assets.iter().filter(|a| has_audio(a) && files.contains(a.id.as_str())).collect();
     anyhow::ensure!(!files.is_empty(), "This clip has no sound to split");
-    get_model(cancel, &mut *report)?;
-    for (index, asset) in files.iter().enumerate() {
-        nuzky_engine::stems::ensure_stem(cache, asset, Stem::Voice, |part| {
-            check_cancelled(cancel)?;
-            report((index as f32 + part) / files.len() as f32, Some("Splitting voice and background"));
-            Ok(())
-        })?;
-    }
-    check_cancelled(cancel)?;
+    split_files(&files, cache, cancel, report)?;
     let edited = open.edit("Another project was opened, so the sound was not split.", &mut |host| {
         let clips = to_split(&view.project, clip_ids, &host.session.state()?.project);
         anyhow::ensure!(!clips.is_empty(), "The clip is no longer there, so its sound was not split");

@@ -311,7 +311,7 @@ export function MultiInspector({ ids }: { ids: string[] }) {
         {all("adjust") && <AdjustRows found={found} coalesce={coalesce} />}
         {all("speed") && <SpeedRows found={found} coalesce={coalesce} />}
         {all("sound") && <VolumeRow found={found} coalesce={coalesce} />}
-        {all("sound") && <VoiceSection clips={found.map((f) => f.clip)} coalesce={coalesce} />}
+        {all("sound") && found.every((f) => f.clip.content.type !== "media" || f.clip.content.stem !== "background") && <VoiceSection clips={found.map((f) => f.clip)} coalesce={coalesce} />}
       </div>
     </>
   );

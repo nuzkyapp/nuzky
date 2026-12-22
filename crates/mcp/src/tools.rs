@@ -3442,6 +3442,9 @@ impl Backend {
         let queue = self.export_queue.clone();
         let refused = self.vision_refused.clone();
         let separation_refused = self.separation_refused.clone();
+        if !nuzky_engine::stems::missing(&cache, &project).is_empty() {
+            nuzky_engine::stems::available()?;
+        }
         // What the creator's cut teaches, checked against the project as exported. This state may
         // hide another client's open run, so the session is asked too.
         let run_open = state.open_run.is_some() || self.host.session.state()?.open_run.is_some();

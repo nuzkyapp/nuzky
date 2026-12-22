@@ -739,12 +739,13 @@ impl Mixer {
         let (asset_before, asset_after) = (project.asset(id_before)?, project.asset(id_after)?);
         let (source_after, speed_before, speed_after) = (*source_after, *speed_before as f64, *speed_after as f64);
         let stop = source_before + (before.duration_us as f64 * speed_before).round() as i64;
-        if !has_audio(asset_before) || !has_audio(asset_after) {
-            return None;
-        }
-        // A cache still being made is measured again once it is there.
-        let (_, path_before, pcm_before) = self.source(asset_before, *stem_before, false)?;
-        let (_, path_after, pcm_after) = self.source(asset_after, *stem_after, false)?;
+        // A cache still being made is measured again once it is there; a picture has none.
+        let mut file = |asset: &Asset, stem: Stem| match has_audio(asset) {
+            true => self.source(asset, stem, false).map(|(_, path, pcm)| (path, Some(pcm))),
+            false => Some((pcm_path(&self.cache_dir, asset), None)),
+        };
+        let (path_before, pcm_before) = file(asset_before, *stem_before)?;
+        let (path_after, pcm_after) = file(asset_after, *stem_after)?;
         let key = (
             path_before,
             stop,
@@ -759,12 +760,10 @@ impl Mixer {
                 // How much of each file lies past the cut, in its own time.
                 let ahead = ((CUT_FADE_US as f64 * speed_after) as i64).min(source_after).max(0);
                 let behind = ((CUT_FADE_US as f64 * speed_before) as i64).min(asset_before.duration_us - stop).max(0);
-                let early = quiet(
-                    &pcm_after,
-                    (source_after - ahead, source_after),
-                    (source_after, source_after + KEPT_CONTEXT_US),
-                );
-                let late = quiet(&pcm_before, (stop, stop + behind), (stop - KEPT_CONTEXT_US, stop));
+                let kept_after = (source_after, source_after + KEPT_CONTEXT_US);
+                let early = pcm_after.is_some_and(|pcm| quiet(&pcm, (source_after - ahead, source_after), kept_after));
+                let kept_before = (stop - KEPT_CONTEXT_US, stop);
+                let late = pcm_before.is_some_and(|pcm| quiet(&pcm, (stop, stop + behind), kept_before));
                 let reach = (
                     if early && ahead > 0 { (ahead as f64 / speed_after) as i64 } else { 0 },
                     if late && behind > 0 { (behind as f64 / speed_before) as i64 } else { 0 },

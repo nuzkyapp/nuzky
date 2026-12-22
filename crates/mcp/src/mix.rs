@@ -541,7 +541,7 @@ fn voices(project: &Project, asked: Option<&str>, cache: &Path, going: Going) ->
         } else {
             continue;
         };
-        let matched = sounding(project).filter(|(_, clip, _)| asset_of(clip) == voice.asset);
+        let matched = sounding(project).filter(|(_, clip, _)| asset_of(clip) == voice.asset && !is_background(clip));
         if !matched.map(|(_, clip, _)| clip).all(|clip| has(clip, "normalize")) {
             voice.problems.push(why);
             voice.set.insert("normalize".into(), json!(true));
@@ -615,10 +615,16 @@ fn needs(check: &VoiceCheck, only_in: Option<Mono>) -> (Vec<String>, serde_json:
     (problems, set)
 }
 
+/// The music or noise split from a voice, which its voice settings would bring up to the voice's level.
+fn is_background(clip: &Clip) -> bool {
+    matches!(clip.content, ClipContent::Media { stem: Stem::Background, .. })
+}
+
 fn voice_edits(project: &Project, voices: &[Voice]) -> Result<Vec<EditCmd>> {
     let mut edits = Vec::new();
     for voice in voices.iter().filter(|voice| !voice.set.is_empty()) {
-        for (_, clip, _) in sounding(project).filter(|(_, clip, _)| asset_of(clip) == voice.asset && !ducks(clip)) {
+        let speaks = |clip: &Clip| asset_of(clip) == voice.asset && !ducks(clip) && !is_background(clip);
+        for (_, clip, _) in sounding(project).filter(|(_, clip, _)| speaks(clip)) {
             let missing: serde_json::Map<String, Value> =
                 voice.set.iter().filter(|(name, _)| !has(clip, name)).map(|(n, v)| (n.clone(), v.clone())).collect();
             if !missing.is_empty() {
