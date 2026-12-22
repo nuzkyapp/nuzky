@@ -13,7 +13,7 @@ import { FrameTool, useStrip } from '../src/editor/cover/Frame';
 import { ImageTool } from '../src/editor/cover/Images';
 import { useCutOut, useDrawnCover } from '../src/editor/cover/picture';
 import { CoverStage, StatusChip } from '../src/editor/cover/Stage';
-import { coverOf, openCover, openTool, showFormat, useCover, useShownCover, type Tool } from '../src/editor/cover/state';
+import { openCover, openTool, showFormat, useCover, useShownCover, type Tool } from '../src/editor/cover/state';
 import { TextTool, keepTyped } from '../src/editor/cover/Text';
 import { ExportDone } from '../src/editor/ExportDone';
 import { RunPill } from '../src/editor/panels/Ai';
@@ -173,10 +173,10 @@ function Status({ cutting }: { cutting: ReturnType<typeof useCutOut> }) {
 function History({ lock }: { lock: string | null }) {
   const canUndo = useEngine((s) => !!s.snapshot?.canUndo);
   const canRedo = useEngine((s) => !!s.snapshot?.canRedo);
-  /** The cover of `format` as the screen shows it, and the other one, which it does not. */
+  /** The project's cover of `format`, not the one only offered in its place, which follows the other one, and that other one. */
   const covers = (format: ThumbnailFormat) => {
     const project = useEngine.getState().snapshot?.project;
-    return [project && coverOf(project, format), thumbnailOf(project, otherFormat(format))].map((c) => JSON.stringify(c));
+    return [format, otherFormat(format)].map((f) => JSON.stringify(thumbnailOf(project, f)));
   };
   const step = (verb: string, what: () => Promise<Step | null>) => async () => {
     if (lock) return useEngine.setState({ error: lock });
