@@ -91,7 +91,6 @@ def reframe(r):
     r.check('a 16:9 project with the wide talking head cut at 7 s', wide, wide and wide['canvas'])
     r.s.run('window.__nuzky.store.getState().select([])')
     r.seek(2_000_000)
-    time.sleep(1)
     r.shot('reframe-before')
 
     # Layout's Fill beside 9:16, by keyboard: the menu opens on 16:9, ↑ reaches the Layout of the row above, and Enter
@@ -107,7 +106,6 @@ def reframe(r):
     fill = wait(lambda: r.s.run("""const a = document.activeElement;
         return a?.closest('[data-layouts]') && a.textContent.trim() === 'Fill'"""), 5)
     r.check('Enter opens the styles with the keyboard on Fill', fill)
-    time.sleep(0.3)
     r.shot('reframe-menu')
     press('Return')
     running = wait(lambda: next((j for j in r.state()['jobs'] if j['kind'] == 'reframe'), None), 10)

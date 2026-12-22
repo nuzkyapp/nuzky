@@ -1,14 +1,12 @@
 #!/usr/bin/env python3
-"""A stand-in for `claude -p`, `codex exec` and `opencode run` in the AI panel flows, so they never spend anyone's subscription.
+"""A stand-in for `claude -p` and `codex exec` in the AI panel flows, so they never spend anyone's subscription.
 
 It takes the same arguments, refuses to run unless Nuzky passed every flag that keeps the agent to
-Nuzky's tools and its own web search, and answers in Claude Code's stream-json, Codex's or OpenCode's JSON lines. It is a real MCP client
-of the bridge from --mcp-config, -c or OPENCODE_CONFIG_CONTENT, so its edits go through Nuzky like a real agent's. Claude reads
-stream-json user messages from stdin while it works; Codex and OpenCode read one prompt up to EOF. The message picks what it does:
+Nuzky's tools and its own web search, and answers in Claude Code's stream-json or Codex's JSON lines. It is a real MCP client
+of the bridge from --mcp-config or -c, so its edits go through Nuzky like a real agent's. Claude reads
+stream-json user messages from stdin while it works; Codex reads one prompt up to EOF. The message picks what it does:
   "cut"      reads the project and its activity, says a message before and after opening its run, cuts 1-3 s out,
              adds two captions and answers
-  "two runs" asks for retakes before the speech is transcribed and sends an edit Nuzky refuses, then cuts 1-3 s out in one
-             run and adds a caption in another, as an agent does that fixes something after rough_cut
   "discard"  cuts 1-3 s out in a run and discards it; "keep one, discard one" first adds a caption in a run it keeps
   "take it back"  adds a caption in a run it keeps and then takes that run back with undo_run; "fix, then take it back"
              first cuts 1-3 s out in a run that stays
@@ -16,33 +14,21 @@ stream-json user messages from stdin while it works; Codex and OpenCode read one
   "options"  offers two takes with suggest_options
   "translate the captions into English"  (Translate in the Captions tab) reads the sentences with translate_captions,
              waits a second and writes them in English in one run, sentence by sentence from a fixed list
-  "search the web"  searches the web twice with the agent's own search, in its own format, and answers
-  "logo of the company"  (Claude, a brand deal) follows the guide's "A brand's logo and its colours" for Acme, whose site
-             is at $NUZKY_WEB_TEST_URL/acme: searches, imports the page and then its first picture, reads the colours
-             with inspect_image, puts the logo in from 2 s for 3 s and recolours the Captions track in one run
   "numbered list"  answers with loose Markdown lists: numbered from 1, numbered on from 4, and bullets
   "as a table"  answers with a Markdown table right under a paragraph, with aligned columns, bold, code, an escaped pipe,
              short rows and a bullet with a pipe right under it
-  "link the file"  answers with Markdown links to a file with spaces in its name, to a missing file and to a web page
-  "odd links"  answers with links to a network share, as a path and as a file:// URL, and to a file with brackets in its name
   "work as reels"  (Find reels) proposes four reels of at least 15 s from the transcript
-  "youtube chapters"  (Suggest chapters) proposes three chapters at the sentences nearest the start, a third and two
-             thirds of the transcript, and answers with the list Nuzky timed
   "slow"     opens a run, splits the clip and keeps working until stopped
   "steer me" splits at 2 s, waits for another message and splits at 4 s if it says "split", in the same run;
              Codex keeps working until stopped, like "slow"
-  "long job" starts an export (into LOG/folder when the message says "folder") and ends its turn asking whether to wait; "Wait and continue" then reads that job
+  "long job" starts an export and ends its turn asking whether to wait; "Wait and continue" then reads that job
              (from $NUZKY_FAKE_AGENT_LOG/job.json) until it ends, "Stop the export" cancels it first
   "transcribe" transcribes with the small model and waits on the job until it ends; "transcribe again" recognises
              the files anew
   "keep: …"  sent from Your style: reads the style and keeps the rest of the message as the creator's rule
   the `thumbnail` prompt (Make a thumbnail): sets both covers in one run with the hook from "Hook: …" in the wishes,
              looks at the cover with inspect_thumbnail, waiting for its mask, and exports nothing
-  "think first"  Codex says nothing for 2 s, then echoes it; OpenCode emits only step_start and waits until Stop
-  "image gen" (Codex) makes the 9:16 cover from a generated orange PNG: looks at a frame, imports the PNG and sets the
-             cover's image with the hook GROKBOT in front, as the guide's cover from a generated picture says
-  "image"    (Codex) generates an orange PNG into a Codex home of its own (generated_images/<thread>/) as Codex's image_gen does, imports it with
-             import_media and shows it as a picture in picture from 0, as Nuzky's instructions ask
+  "think first"  Codex says nothing for 2 s, then echoes it
   a message for several agents (Claude): the first cuts 1-3 s out and ends with the plan, whose fence the panel hides; an
              agent on a copy puts a title named after its version in, looks at it and says so. With "one runs out" in the
              message the last agent hits its usage limit after its edit; with "take long" each one works until it is stopped, and
@@ -55,23 +41,14 @@ bridges.jsonl, and each message Claude got while working to steered.jsonl; sessi
 With $NUZKY_FAKE_AGENT_LOG/vanish, `--version` takes this executable's execute bit away (on Windows its .cmd), so the
 turn cannot start.
 `auth status` (Claude) and `login status` (Codex) answer as the real ones, signed out with FAKE_AGENT_SIGNED_OUT=1.
-As `fake_agy` (or a link named `agy`), it is Antigravity CLI 1.5.21 in print mode: it refuses to run unless Nuzky started it
-without a PATH as its custom agent nuzky-panel, from the agent file in its working folder (no built-in tools but agy's web
-search, none of the user's customizations, Nuzky's tools in its prompt), reads one stream-json message from stdin, calls
-Nuzky's tools through call_mcp_tool as agy 1.5.21 does and answers in agy's stream-json; `models` lists two models. Signed out (FAKE_AGENT_SIGNED_OUT=1, or "signin"), it asks on stderr for a
-Google sign-in and waits for it, as agy does.
 With FAKE_AGENT_OLD=1, Claude is a version that does not know `--no-session-persistence`, so it names no models.
-`mcp get nuzky` reads the agent's own settings: Codex prints the entry as JSON, Claude really starts the server and
-reports whether it answered; with FAKE_AGENT_MCP=broken it starts it in an empty runtime folder, so it finds no app.
 """
-import base64, json, os, re, signal, struct, subprocess, sys, threading, queue, tempfile, time, tomllib, uuid
+import base64, json, os, re, signal, struct, subprocess, sys, threading, queue, time, tomllib, uuid
 from pathlib import Path
 
 # On Windows the .cmd that runs this names it (windows_stand_in in tests/e2e/harness.py).
 NAME = os.environ.get('FAKE_AGENT_AS') or Path(sys.argv[0]).name
 CODEX = NAME == 'fake_codex'
-OPENCODE = NAME == 'fake_opencode'
-AGY = NAME in ('fake_agy', 'agy')
 if len(sys.argv) > 1 and sys.argv[1] == '--version':
     if (Path(os.environ.get('NUZKY_FAKE_AGENT_LOG', '/tmp/fake-agent')) / 'vanish').exists():
         # Found, then gone before it starts, slower than the panel's polling. Windows runs any file, so there its
@@ -81,26 +58,10 @@ if len(sys.argv) > 1 and sys.argv[1] == '--version':
             os.remove(os.environ['FAKE_AGENT_LAUNCHER'])
         else:
             os.chmod(sys.argv[0], 0o644)
-    print('1.18.34' if OPENCODE else '1.5.21' if AGY else 'codex-cli 0.162.1' if CODEX else '2.1.292 (Claude Code)')
+    print('codex-cli 0.162.1' if CODEX else '2.1.292 (Claude Code)')
     sys.exit(0)
 
 args = sys.argv[1:]
-if AGY and args == ['models']:
-    if 'PATH' in os.environ:
-        print('fake agent: Nuzky left agy a PATH to open the browser by', file=sys.stderr)
-        sys.exit(2)
-    if os.environ.get('FAKE_AGENT_SIGNED_OUT') == '1':
-        print('Authentication required. Please visit the URL to log in:\n  https://accounts.google.com/o/oauth2/auth', file=sys.stderr, flush=True)
-        time.sleep(60)
-    print('Fetching available models...\ngemini-test-pro\tGemini Test Pro (High)\ngemini-test-flash\tGemini Test Flash (Low)')
-    sys.exit(0)
-if OPENCODE and args == ['models', '--pure']:
-    if not os.environ.get('PWD') or not os.environ.get('XDG_CONFIG_HOME') == os.environ.get('OPENCODE_TEST_HOME') == os.environ['PWD'] \
-            or os.environ.get('OPENCODE_DISABLE_PROJECT_CONFIG') != 'true':
-        print('fake agent: Nuzky left out the panel folder as XDG_CONFIG_HOME, OPENCODE_TEST_HOME and PWD, or OPENCODE_DISABLE_PROJECT_CONFIG', file=sys.stderr)
-        sys.exit(2)
-    print('openai/test-first\nanthropic/test-second')
-    sys.exit(0)
 if CODEX and args[:2] == ['debug', 'models']:
     print(json.dumps({'models': [
         {'slug': 'test-second', 'display_name': 'Test Second', 'visibility': 'list', 'priority': 2,
@@ -138,61 +99,6 @@ if not CODEX and args[:2] == ['auth', 'status']:
 if CODEX and args == ['login', 'status']:
     print('Not logged in' if signed_out else 'Logged in using ChatGPT', file=sys.stderr if signed_out else sys.stdout)
     sys.exit(1 if signed_out else 0)
-if args[:3] == ['mcp', 'get', 'nuzky']:
-    home = Path(os.environ['HOME'])
-    path = Path(os.environ.get('CODEX_HOME', home / '.codex')) / 'config.toml' if CODEX else \
-        Path(os.environ.get('CLAUDE_CONFIG_DIR', home)) / '.claude.json'
-    config = (tomllib.loads(path.read_text()) if CODEX else json.loads(path.read_text())) if path.exists() else {}
-    server = config.get('mcp_servers' if CODEX else 'mcpServers', {}).get('nuzky')
-    if server is None:
-        print('No MCP server named "nuzky" found.', file=sys.stderr)
-        sys.exit(1)
-    if CODEX:
-        transport = dict(type='stdio', command=server['command'], args=server.get('args', []),
-                         env=server.get('env'), env_vars=server.get('env_vars', []), cwd=server.get('cwd')) \
-            if 'command' in server else dict(type='streamable_http', url=server.get('url'))
-        print(json.dumps(dict(name='nuzky', enabled=server.get('enabled', True), disabled_reason=None, transport=transport)))
-        sys.exit(0)
-    connected, issue, process = False, '', None
-    with tempfile.TemporaryDirectory(prefix='fake-agent-mcp-') as runtime, tempfile.TemporaryFile(mode='w+') as errors:
-        env = dict(os.environ, **server.get('env', {}))
-        if os.environ.get('FAKE_AGENT_MCP') == 'broken':
-            env.update(TMPDIR=runtime, XDG_RUNTIME_DIR=runtime)
-        try:
-            process = subprocess.Popen([server['command'], *server.get('args', [])], env=env,
-                                       stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors, text=True)
-            lines = queue.Queue()
-            threading.Thread(target=lambda: [lines.put(line) for line in process.stdout], daemon=True).start()
-            deadline = time.monotonic() + 5
-            requests = [dict(jsonrpc='2.0', id=1, method='initialize', params={
-                'protocolVersion': '2025-03-26', 'capabilities': {}, 'clientInfo': {'name': 'fake-agent', 'version': '1'}}),
-                dict(jsonrpc='2.0', method='notifications/initialized'),
-                dict(jsonrpc='2.0', id=2, method='tools/list', params={})]
-            for request in requests:
-                process.stdin.write(json.dumps(request) + '\n')
-                process.stdin.flush()
-                if 'id' in request:
-                    while True:
-                        response = json.loads(lines.get(timeout=max(0, deadline - time.monotonic())))
-                        if response.get('id') == request['id']:
-                            if 'error' in response or 'result' not in response:
-                                raise RuntimeError(str(response))
-                            break
-            connected = True
-        except (OSError, ValueError, queue.Empty, RuntimeError) as error:
-            issue = str(error)
-        finally:
-            if process:
-                process.kill()
-                process.wait()
-            errors.seek(0)
-            issue = errors.read().strip().split('\n')[-1] or issue
-    print('nuzky:\n  Scope: User config (available in all your projects)')
-    print('  Status: ✔ Connected' if connected else '  Status: ✗ Failed to connect')
-    print(f"  Command: {server['command']}\n  Args: {' '.join(server.get('args', []))}")
-    if not connected and issue:
-        print(f'  Issue: {issue}')
-    sys.exit(0)
 
 LOG = Path(os.environ.get('NUZKY_FAKE_AGENT_LOG', '/tmp/fake-agent'))
 LOG.mkdir(parents=True, exist_ok=True)
@@ -203,75 +109,14 @@ def opt(name):
 
 
 def emit(obj):
-    if OPENCODE:
-        obj.update(timestamp=int(time.time() * 1000), sessionID=session)
-        if 'part' in obj:
-            obj['part'].update(id=f'prt_{uuid.uuid4().hex}', messageID=f'msg_{os.getpid()}', sessionID=session)
     print(json.dumps(obj, ensure_ascii=False), flush=True)
-
-
-# What "search the web" searches for; tests/e2e/ai_panel.py looks for these.
-SEARCHES = ['Spotify logo svg', 'Spotify brand colors']
 
 
 # The flags that keep the agent to Nuzky's tools and its own web search; without any of them this is a bug in Nuzky.
 REQUIRED = {'-p': None, '--input-format': 'stream-json', '--output-format': 'stream-json', '--tools': 'WebSearch', '--strict-mcp-config': None,
             '--permission-mode': 'dontAsk', '--allowedTools': 'mcp__nuzky,WebSearch', '--setting-sources': 'user',
             '--disable-slash-commands': None}
-if OPENCODE:
-    settings = json.loads(os.environ.get('OPENCODE_CONFIG_CONTENT', '{}'))
-    server = settings.get('mcp', {}).get('nuzky', {})
-    missing = [k for k, v in {'permission': {'*': 'deny', 'nuzky_*': 'allow'}, 'share': 'disabled', 'autoupdate': False}.items()
-               if settings.get(k) != v]
-    if set(settings.get('mcp', {})) != {'nuzky'} or server.get('type') != 'local' or server.get('enabled') is not True \
-            or not server.get('command') or not server.get('environment', {}).get('XDG_RUNTIME_DIR'):
-        missing.append('mcp.nuzky local command, enabled and environment')
-    panel_agent = settings.get('agent', {}).get('nuzky-panel', {})
-    if settings.get('agent') != {'nuzky-panel': {'mode': 'primary', 'prompt': panel_agent.get('prompt'),
-                                               'permission': {'*': 'deny', 'nuzky_*': 'allow'}}} \
-            or not panel_agent.get('prompt', '').startswith('You are the AI panel inside Nuzky, a video editor.'):
-        missing.append('agent.nuzky-panel mode, prompt and permission')
-    # getcwd() resolves symlinks, and on macOS the panel folder is under /tmp, a link to /private/tmp.
-    missing += [k for k in ('XDG_CONFIG_HOME', 'PWD', 'OPENCODE_TEST_HOME')
-                if not os.environ.get(k) or os.path.realpath(os.environ[k]) != os.getcwd()]
-    for k, v in {'OPENCODE_DISABLE_PROJECT_CONFIG': 'true', 'OPENCODE_DISABLE_EXTERNAL_SKILLS': 'true',
-                 'OPENCODE_DISABLE_CLAUDE_CODE': 'true', 'OPENCODE_DISABLE_AUTOUPDATE': 'true'}.items():
-        if os.environ.get(k) != v:
-            missing.append(k)
-    missing += [k for k in ('OPENCODE_CONFIG', 'OPENCODE_CONFIG_DIR', 'OPENCODE_PERMISSION') if k in os.environ]
-    remaining = args[6:]
-    for name in ('--session', '--model'):
-        if remaining[:1] == [name] and len(remaining) > 1 and remaining[1] and not remaining[1].startswith('-'):
-            remaining = remaining[2:]
-    if args[:6] != ['run', '--format', 'json', '--pure', '--agent', 'nuzky-panel'] \
-            or any(not a.startswith('--file=') or not a[7:] for a in remaining):
-        missing.append('run --format json --pure --agent nuzky-panel without a positional message')
-    resume = '--session' in args
-    session = opt('--session') or f'ses_{uuid.uuid4().hex}'
-elif AGY:
-    # The agent Nuzky wrote for this turn: front matter whose values are JSON, then its prompt.
-    agent_file = Path('.agents/agents/nuzky-panel/agent.md')
-    front, prompt_text = agent_file.read_text().removeprefix('---\n').split('\n---\n', 1) if agent_file.exists() else ('', '')
-    settings = {k: json.loads(v) for k, _, v in (line.partition(': ') for line in front.splitlines()) if v[:1] in '"[{tf'}
-    server = (settings.get('mcpServers') or [{}])[0]
-    expected = {'mainAgent': True, 'subagent': False, 'excludeDefaultComponents': True, 'inheritCustomizations': False,
-                'tools': ['search_web']}
-    missing = [f'{k}: {json.dumps(v)}' for k, v in expected.items() if settings.get(k) != v]
-    if [s['name'] for s in settings.get('mcpServers', [])] != ['nuzky-panel'] or not server.get('command') \
-            or not server.get('env', {}).get('XDG_RUNTIME_DIR'):
-        missing.append('mcpServers: nuzky-panel with its command and environment')
-    if not prompt_text.startswith('You are the AI panel inside Nuzky, a video editor.') or 'call_mcp_tool' not in prompt_text \
-            or "\n# Nuzky's tools\n\n## get_guide\n" not in prompt_text or '\n## apply_edits\n' not in prompt_text:
-        missing.append("the agent's prompt with Nuzky's tools")
-    if 'PATH' in os.environ:
-        missing.append('no PATH')
-    remaining = args[6:]
-    if args[:6] != ['--input-format', 'stream-json', '--output-format', 'stream-json', '--agent', 'nuzky-panel'] \
-            or remaining[:2] != ['--settings', '{"permissions":{"allow":["mcp(nuzky-panel/*)"]}}']:
-        missing.append('--input-format stream-json --output-format stream-json --agent nuzky-panel --settings')
-    resume = '--conversation' in args
-    session = opt('--conversation') or str(uuid.uuid4())
-elif CODEX:
+if CODEX:
     settings = dict(a.split('=', 1) for i, a in enumerate(args) if i and args[i - 1] == '-c')
     required = {'default_permissions': '"nuzky"', 'permissions.nuzky.filesystem': '{":minimal"="read"}', 'approval_policy': '"never"', 'features.shell_tool': 'false',
                 'features.code_mode.direct_only_tool_namespaces': '["mcp__nuzky"]', 'features.image_generation': 'true',
@@ -316,13 +161,9 @@ def unpack(content):
 
 
 messages = None
-if AGY:
-    line = json.loads(sys.stdin.readline())
-    prompt = '\n'.join(b['text'] for b in line['message']['content'] if b['type'] == 'text')
-    pictures = [b for b in line['message']['content'] if b['type'] != 'text']
-elif CODEX or OPENCODE:
+if CODEX:
     prompt = sys.stdin.read()
-    prefix = '--file=' if OPENCODE else '--image='
+    prefix = '--image='
     pictures = [jpeg_size(Path(a.removeprefix(prefix)).read_bytes()) for a in args if a.startswith(prefix)]
 else:
     prompt, pictures = unpack(json.loads(sys.stdin.readline())['message']['content'])
@@ -339,27 +180,17 @@ else:
     threading.Thread(target=read_messages, daemon=True).start()
 with open(LOG / 'runs.jsonl', 'a') as f:
     f.write(json.dumps({'pid': os.getpid(), 'argv': args, 'cwd': os.getcwd(), 'missing': missing, 'prompt': prompt,
-                        'pictures': pictures, 'resume': resume, 'session': session,
-                        **({'config': settings} if OPENCODE else {})}, ensure_ascii=False) + '\n')
+                        'pictures': pictures, 'resume': resume, 'session': session,}, ensure_ascii=False) + '\n')
 if missing:
     print(f'fake agent: Nuzky left out {missing}', file=sys.stderr)
     sys.exit(2)
-if AGY and (signed_out or 'signin' in prompt.split('\n\n[Nuzky]')[0].lower()):
-    # agy 1.5.21 finds no Google sign-in, would open the browser and waits for the code from Google.
-    print('Authentication required. Please visit the URL to log in:\n  https://accounts.google.com/o/oauth2/auth', file=sys.stderr, flush=True)
-    time.sleep(60)
-    sys.exit(1)
 sessions = LOG / 'sessions'
 sessions.mkdir(exist_ok=True)
-if AGY and resume and not (sessions / session).exists():
-    print(json.dumps({'event': 'result', 'result': {'conversation_id': session, 'status': 'ERROR', 'response': '',
-                      'error': f'conversation "{session}" not found', 'finished_reason': 'error'}}), flush=True)
-    sys.exit(1)
 # Claude's --fork-session goes on from the conversation --resume names in a new one, --session-id.
 goes_on = opt('--resume') if '--fork-session' in args else session
 if resume and not (sessions / goes_on).exists():
     print(f'Error: thread/resume: thread/resume failed: no rollout found for thread id {session} (code -32600)'
-          if CODEX else '\x1b[91m\x1b[1mError: \x1b[0mSession not found' if OPENCODE else f'No conversation found with session ID: {goes_on}', file=sys.stderr)
+          if CODEX else f'No conversation found with session ID: {goes_on}', file=sys.stderr)
     sys.exit(1)
 (sessions / session).write_text(prompt)
 
@@ -389,11 +220,7 @@ class Mcp:
                 return m
 
 
-if OPENCODE:
-    mcp = Mcp({'command': server['command'][0], 'args': server['command'][1:], 'env': server['environment']})
-elif AGY:
-    mcp = Mcp(server)
-elif CODEX:
+if CODEX:
     server = {k.removeprefix('mcp_servers.nuzky.'): tomllib.loads('v = ' + v)['v']
               for k, v in settings.items() if k in ('mcp_servers.nuzky.command', 'mcp_servers.nuzky.args')}
     server['env'] = {k.removeprefix('mcp_servers.nuzky.env.'): tomllib.loads('v = ' + v)['v']
@@ -403,28 +230,9 @@ else:
     mcp = Mcp(json.loads(opt('--mcp-config'))['mcpServers']['nuzky'])
 tools = [f"mcp__nuzky__{t['name']}" for t in mcp.rpc('tools/list', {})['result']['tools']]
 style = settings.get('outputStyle', 'Proactive')
-steps = 0
 
 
-def step(kind, state, **fields):
-    """One of agy's step updates; `fields` with `index` updates that step again."""
-    global steps
-    index = fields.pop('index', None)
-    if index is None:
-        index, steps = steps, steps + 1
-    emit({'event': 'step_update', 'step_update': {'conversation_id': session, 'step_index': index, 'state': state,
-                                                  'step_type': kind, **fields}})
-    return index
-
-
-if AGY:
-    # Its init lists every built-in tool agy has, whatever the agent offers.
-    emit({'event': 'init', 'conversation_id': session, 'init': {'cwd': os.getcwd(), 'agent': 'nuzky-panel',
-          'tools': ['run_command', 'view_file', 'search_web'], 'permission_mode': 'request-review'}})
-    step('user_input', 'DONE')
-elif OPENCODE:
-    emit({'type': 'step_start', 'part': {'type': 'step-start'}})
-elif CODEX:
+if CODEX:
     emit({'type': 'thread.started', 'thread_id': session})
     emit({'type': 'turn.started'})
 else:
@@ -442,16 +250,6 @@ def item_id():
 
 
 def say(text):
-    if AGY:
-        index = step('agent_response', 'ACTIVE', text_delta=text[:12])
-        for i in range(12, len(text), 12):
-            step('agent_response', 'ACTIVE', index=index, text_delta=text[i:i + 12])
-            time.sleep(0.02)
-        step('agent_response', 'DONE', index=index, text_delta='\n')
-        return
-    if OPENCODE:
-        emit({'type': 'text', 'part': {'type': 'text', 'text': text, 'time': {'start': 1, 'end': 2}}})
-        return
     if CODEX:
         emit({'type': 'item.completed', 'item': {'id': item_id(), 'type': 'agent_message', 'text': text}})
         return
@@ -465,30 +263,6 @@ def say(text):
 
 def call(tool, arguments, text=False):
     """The tool's structured result, or with `text` the JSON its first text block holds, as inspect_image answers."""
-    if AGY:
-        params = {'Arguments': arguments, 'ServerName': 'nuzky-panel', 'ToolName': tool}
-        index = step('tool', 'ACTIVE', tool_name='call_mcp_tool', tool_info={'name': 'call_mcp_tool', 'parameters': params})
-        result = mcp.rpc('tools/call', {'name': tool, 'arguments': arguments})['result']
-        output = '\n'.join(b['text'] for b in result.get('content', []) if b['type'] == 'text')
-        failed = bool(result.get('isError'))
-        step('tool', 'ERROR' if failed else 'DONE', index=index, tool_name='call_mcp_tool', tool_info={
-            'name': 'call_mcp_tool', 'parameters': params,
-            **({'error': {'type': 'TOOL_ERROR', 'message': output}} if failed else {'output': output})})
-        if failed:
-            raise RuntimeError(output)
-        return json.loads(result['content'][0]['text']) if text else result.get('structuredContent', {})
-    if OPENCODE:
-        result = mcp.rpc('tools/call', {'name': tool, 'arguments': arguments})['result']
-        output = '\n'.join(b['text'] for b in result.get('content', []) if b['type'] == 'text')
-        state = {'status': 'error' if result.get('isError') else 'completed', 'input': arguments,
-                 'error' if result.get('isError') else 'output': output, 'metadata': {'truncated': False},
-                 'title': '', 'time': {'start': 1, 'end': 2}}
-        emit({'type': 'tool_use', 'part': {'type': 'tool', 'tool': f'nuzky_{tool}', 'callID': item_id(), 'state': state}})
-        emit({'type': 'step_finish', 'part': {'type': 'step-finish', 'reason': 'tool-calls', 'cost': 0,
-              'tokens': {'input': 0, 'output': 0, 'reasoning': 0, 'cache': {'write': 0, 'read': 0}}}})
-        if result.get('isError'):
-            raise RuntimeError(output)
-        return json.loads(result['content'][0]['text']) if text else result.get('structuredContent', {})
     if CODEX:
         item = {'id': item_id(), 'type': 'mcp_tool_call', 'server': 'nuzky', 'tool': tool,
                 'arguments': arguments, 'result': None, 'error': None, 'status': 'in_progress'}
@@ -518,12 +292,6 @@ def call(tool, arguments, text=False):
 
 def unprefixed(tool):
     """A Nuzky tool called without Claude's prefix, as models do since the guide names them so; Claude Code 2.1.310 refuses it."""
-    if AGY:
-        # agy 1.5.21 refuses a tool it does not offer when it checks the call.
-        index = step('tool', 'ACTIVE', tool_name=tool, tool_info={'name': tool})
-        step('tool', 'ERROR', index=index, tool_name=tool,
-             tool_info={'name': tool, 'error': {'type': 'TOOL_ERROR', 'message': f'unknown tool: "{tool}" — check spelling'}})
-        return
     global calls
     calls += 1
     tid, block = f'toolu_{os.getpid()}_{calls}', {'type': 'tool_use', 'name': tool}
@@ -534,42 +302,8 @@ def unprefixed(tool):
           'content': f'<tool_use_error>Error: No such tool available: {tool}</tool_use_error>'}]}})
 
 
-def search(query, title='File:Spotify logo.svg', url='https://commons.wikimedia.org/wiki/File:Spotify_logo.svg'):
-    """The agent's own web search, which runs on its provider's servers, in the shape each one reports it."""
-    if AGY:
-        index = step('tool', 'ACTIVE', tool_name='search_web', tool_info={'name': 'search_web', 'parameters': {'query': query}})
-        step('tool', 'DONE', index=index, tool_name='search_web', tool_info={'name': 'search_web', 'parameters': {'query': query}})
-        return
-    global calls
-    calls += 1
-    if CODEX:
-        # codex-rs 0.164.0 flattens the search's own id after the item's, so its JSON names `id` twice.
-        tid, sid = item_id(), f'ws_{os.getpid()}_{calls}'
-        for kind, fields in (('item.started', '"query":"","action":{"type":"other"}'),
-                             ('item.completed', f'"query":{json.dumps(query)},"action":'
-                                                f'{json.dumps({"type": "search", "query": query, "queries": [query]})}')):
-            print(f'{{"type":"{kind}","item":{{"id":"{tid}","type":"web_search","id":"{sid}",{fields}}}}}', flush=True)
-        return
-    # As Claude Code 2.1.309 reports it with --tools WebSearch.
-    tid, block = f'toolu_{os.getpid()}_{calls}', {'type': 'tool_use', 'name': 'WebSearch', 'caller': {'type': 'direct'}}
-    emit({'type': 'stream_event', 'parent_tool_use_id': None, 'event': {'type': 'message_start'}})
-    emit({'type': 'stream_event', 'parent_tool_use_id': None, 'event': {'type': 'content_block_start', 'content_block': dict(block, id=tid, input={})}})
-    emit({'type': 'assistant', 'parent_tool_use_id': None, 'message': {'content': [dict(block, id=tid, input={'query': query})]}})
-    results = json.dumps([{'title': title, 'url': url}])
-    emit({'type': 'user', 'parent_tool_use_id': None, 'message': {'content': [
-        {'tool_use_id': tid, 'type': 'tool_result', 'content': f'Web search results for query: "{query}"\n\nLinks: {results}'}]}})
-
-
 def finish(error=False, text=''):
-    if AGY:
-        result = {'conversation_id': session, 'status': 'ERROR' if error else 'SUCCESS', 'response': ''}
-        emit({'event': 'result', 'result': {**result, 'error': text, 'finished_reason': 'interrupted'} if error else result})
-        mcp.p.stdin.close()
-        sys.exit(1 if error else 0)
-    if OPENCODE:
-        emit({'type': 'step_finish', 'part': {'type': 'step-finish', 'reason': 'stop', 'cost': 0,
-              'tokens': {'input': 0, 'output': 0, 'reasoning': 0, 'cache': {'write': 0, 'read': 0}}}})
-    elif CODEX:
+    if CODEX:
         emit({'type': 'turn.completed', 'usage': {'input_tokens': 1, 'cached_input_tokens': 0,
               'cache_write_input_tokens': 0, 'output_tokens': 1, 'reasoning_output_tokens': 0}})
     else:
@@ -583,10 +317,6 @@ def finish(error=False, text=''):
 
 
 def interrupted(*_):
-    if OPENCODE:
-        return
-    if AGY:
-        finish(error=True, text='interrupted')
     if CODEX:
         mcp.p.stdin.close()
         sys.exit(0)
@@ -634,7 +364,8 @@ def team():
             emit({'type': 'result', 'subtype': 'success', 'is_error': True, 'result': text})
             sys.exit(1)
         call('inspect_frames', {'times_us': [start + 200_000 * i for i in range(1, 9)], 'width': 640})
-        for _ in range(1200 if 'take long' in first else 25 * index):
+        (LOG / f'titled-{os.getpid()}').touch()
+        for _ in range(1200 if 'take long' in first else (8 if part else 25) * index):
             time.sleep(0.1)
         call('end_run', {'run_id': run, 'action': 'keep'})
         say(f'{name}: velký titulek přes celou šířku.')
@@ -654,18 +385,11 @@ if messages is not None and team():
     finish()
 # The thumbnail prompt carries Nuzky's guide, whose words would pick the other answers.
 thumbnail = message.startswith('make a 9:16 cover')
-if OPENCODE and message.startswith('think first'):
-    (LOG / 'thinking').write_text(session)
-    time.sleep(60)
 if CODEX and message.startswith('think first'):
     # Thinking before its first item: until then Codex keeps nothing of the turn.
     time.sleep(2)
 
 if 'signin' in message and not thumbnail:
-    if OPENCODE:
-        emit({'type': 'error', 'error': {'name': 'APIError', 'data': {'statusCode': 403, 'isRetryable': False,
-              'message': "OpenCode's free tier can only be used from within OpenCode. Download it at https://opencode.ai and keep building."}}})
-        sys.exit(1)
     if CODEX:
         error = 'unexpected status 401 Unauthorized: Missing bearer or basic authentication in header, url: https://api.openai.com/v1/responses'
         for n in range(1, 6):
@@ -680,13 +404,6 @@ if 'signin' in message and not thumbnail:
     emit({'type': 'result', 'subtype': 'success', 'is_error': True, 'result': 'Not logged in · Please run /login'})
     sys.exit(1)
 if 'limit' in message and not thumbnail:
-    if AGY:
-        finish(error=True, text='API error (attempt 7): Error 429, Message: Resource has been exhausted (e.g. check quota)., '
-                                'Status: RESOURCE_EXHAUSTED, Details: []')
-    if OPENCODE:
-        emit({'type': 'error', 'error': {'name': 'APIError', 'data': {'statusCode': 429, 'isRetryable': False,
-              'message': 'Rate limited'}}})
-        sys.exit(1)
     if CODEX:
         emit({'type': 'turn.failed', 'error': {'message': 'You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at 9:00 PM.'}})
         sys.exit(1)
@@ -750,31 +467,6 @@ elif message.startswith('translate the captions into english'):
     made = call('translate_captions', {'language': 'en', 'run_id': run, 'key': read['key'], 'translations': translations})
     call('end_run', {'run_id': run, 'action': 'keep'})
     say(f"Hotovo: {made['caption_count']} anglických titulků pod českými.")
-elif 'search the web' in message:
-    for query in SEARCHES:
-        search(query)
-    # Long enough for the flow to see the searches while it works.
-    time.sleep(1.5)
-    say('Logo Spotify je zelené, #1ED760.')
-elif 'logo of the company' in message and not CODEX:
-    site = os.environ['NUZKY_WEB_TEST_URL'] + '/acme'
-    search('Acme logo svg', 'Acme', site)
-    captions = next(t for t in call('get_state', {})['tracks'] if t['name'] == 'Captions')
-    run = call('begin_run', {'label': "Add Acme's logo"})['run_id']
-    logo = call('import_web_image', {'run_id': run, 'url': call('import_web_image', {'run_id': run, 'url': site})['pictures'][0]})
-    colors = [c for c in call('inspect_image', {'asset_id': logo['asset_id']}, text=True)['colors'] if not c.get('background')]
-    rgb = lambda color: [int(color['hex'][i:i + 2], 16) for i in (1, 3, 5)]
-    # The largest colour that is not near white, black or grey, outlined in black when it is light, else in white.
-    brand = next(c for c in colors if max(rgb(c)) - min(rgb(c)) > 40)
-    light = sum(w * (v / 255) ** 2.2 for w, v in zip((0.2126, 0.7152, 0.0722), rgb(brand))) > 0.18
-    brand, stroke = brand['hex'], '#000000' if light else '#ffffff'
-    call('apply_edits', {'run_id': run, 'request_id': 'brand', 'edits': [
-        {'type': 'addSticker', 'assetId': logo['asset_id'], 'startUs': 2_000_000, 'durationUs': 3_000_000,
-         'transform': {'x': 0.2, 'y': 0.02, 'scale': 0.25, 'rotation': 0, 'opacity': 1}},
-        {'type': 'restyleTrack', 'trackId': captions['id'], 'style': {'color': brand, 'strokeColor': stroke}}]})
-    call('inspect_frames', {'times_us': [3_000_000], 'safe_area': True})
-    call('end_run', {'run_id': run, 'action': 'keep'})
-    say(f'Hotovo: logo Acme z {site.split("/")[2]} je ve videu od 2 do 5 s a titulky mají jeho barvu {brand}.')
 elif 'work as reels' in message:
     transcript = call('get_transcript', {})
     words = [dict(zip(('i', 'start_us', 'end_us', 'text'), word)) for word in transcript['words']]
@@ -801,22 +493,6 @@ elif 'work as reels' in message:
     call('propose_reels', {'run_id': run, 'transcript_key': transcript['transcript_key'], 'candidates': found})
     call('end_run', {'run_id': run, 'action': 'keep'})
     say(f'Našel jsem {len(found)} momenty. Vyber si, které z nich udělat.')
-elif 'youtube chapters' in message:
-    transcript = call('get_transcript', {})
-    words = [dict(zip(('i', 'start_us', 'end_us', 'text'), word)) for word in transcript['words']]
-    starts = [i for i in range(len(words)) if i == 0 or words[i - 1]['text'].rstrip().endswith(('.', '!', '?', '…'))
-              or words[i]['start_us'] - words[i - 1]['end_us'] >= 600_000]
-    # The opening and the sentences that start nearest a third and two thirds of the way through; Nuzky times them.
-    last = words[-1]['start_us']
-    near = lambda share: min(starts, key=lambda i: abs(words[i]['start_us'] - share * last))
-    found = [{'from': 0, 'title': 'Úvod'}, {'from': near(1 / 3), 'title': 'Jak to funguje'}, {'from': near(2 / 3), 'title': 'Co z toho plyne'}]
-    say('Čtu přepis a hledám, kde se mění téma.')
-    run = call('begin_run', {'label': 'Suggest chapters'})['run_id']
-    # Long enough for the flow to see the agent at work.
-    time.sleep(2)
-    proposed = call('propose_chapters', {'run_id': run, 'transcript_key': transcript['transcript_key'], 'chapters': found})
-    call('end_run', {'run_id': run, 'action': 'keep'})
-    say('Kapitoly pro YouTube:\n\n' + proposed['text'])
 elif 'retakes' in message:
     for attempt in range(1, 5):
         started, error = time.monotonic(), None
@@ -845,122 +521,6 @@ elif 'retakes' in message:
             raise RuntimeError(error)
     else:
         say('Bez přepisu můžu vystřihnout dlouhá ticha.')
-elif 'cover frames' in message:
-    # Asks twice, as an agent might after a refusal; the second must fail at once.
-    for attempt in range(1, 3):
-        started, error = time.monotonic(), None
-        try:
-            job = call('analyze', {'kind': 'thumbnail_frames'})
-            while (status := call('job', {'job_id': job['job_id'], 'action': 'get'}))['status'] == 'running':
-                time.sleep(0.3)
-            if status['status'] != 'done':
-                raise RuntimeError(status['error'])
-        except RuntimeError as failed:
-            error = str(failed)
-        with open(LOG / 'frames.jsonl', 'a') as f:
-            f.write(json.dumps({'attempt': attempt, 'ok': error is None, 'error': error,
-                                'seconds': time.monotonic() - started}) + '\n')
-        if error is None:
-            best = status['result']['candidates'][0]['time_us']
-            say(f'Nejlepší snímek je v {best / 1e6:.1f} s.')
-            break
-        if 'MODEL_DECLINED' not in error:
-            raise RuntimeError(error)
-    else:
-        say('Bez modelů vyberu snímek sám.')
-elif CODEX and 'image' in message:
-    if 'import_media' not in tomllib.loads('v = ' + settings['developer_instructions'])['v']:
-        say('Obrázek umím vytvořit, ale nevím, jak ho dostat do projektu.')
-        finish()
-    import struct, zlib
-
-    def chunk(kind, data):
-        return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data))
-    cover = 'image gen' in message
-    width, height = (540, 960) if cover else (256, 256)
-    rows = b''.join(b'\0' + b'\xff\x80\x00' * width for _ in range(height))
-    png = b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, 2, 0, 0, 0)) \
-        + chunk(b'IDAT', zlib.compress(rows)) + chunk(b'IEND', b'')
-    if cover:
-        # Looks at the person first, as the guide asks; the stand-in picture does not use the frame.
-        call('inspect_frames', {'times_us': [500_000], 'width': 640})
-    # Under a Codex home of its own, which the app does not know, as a Codex started with another CODEX_HOME.
-    image = LOG / 'codex-home' / 'generated_images' / session / f'ig_{os.getpid()}.png'
-    image.parent.mkdir(parents=True, exist_ok=True)
-    image.write_bytes(png)
-    (LOG / 'generated.txt').write_text(str(image))
-    if cover:
-        say('Obrázek je hotový, dělám z něj náhled.')
-        run = call('begin_run', {'label': 'Make a cover from a generated image'})['run_id']
-        asset = call('import_media', {'run_id': run, 'paths': [str(image)]})['asset_ids'][0]
-        hook = {'text': 'GROKBOT', 'style': {'fontSize': 150, 'color': '#ffffff', 'strokeWidth': 0},
-                'transform': {'x': 0, 'y': -0.3, 'scale': 1, 'rotation': 0, 'opacity': 1}}
-        call('apply_edits', {'run_id': run, 'request_id': 'cover', 'edits': [{'type': 'setThumbnail', 'thumbnail': {
-            'format': 'cover_9x16', 'timeUs': 0, 'image': asset, 'texts': [hook],
-            'frame': {'x': 0, 'y': 0, 'scale': 1, 'rotation': 0, 'opacity': 1}}}]})
-        call('inspect_thumbnail', {'format': 'cover_9x16', 'safe_zones': True})
-        call('end_run', {'run_id': run, 'action': 'keep'})
-        say('Hotovo, náhled je z vygenerovaného obrázku.')
-        finish()
-    say('Obrázek je hotový, vkládám ho do videa.')
-    run = call('begin_run', {'label': 'Add a generated image'})['run_id']
-    asset = call('import_media', {'run_id': run, 'paths': [str(image)]})['asset_ids'][0]
-    call('apply_edits', {'run_id': run, 'request_id': 'image', 'edits': [
-        {'type': 'addPictureInPicture', 'assetId': asset, 'startUs': 0, 'durationUs': 3_000_000}]})
-    call('end_run', {'run_id': run, 'action': 'keep'})
-    say('Hotovo, obrázek je v prvních 3 s.')
-elif 'what is in the clips' in message:
-    # Every input an agent has about a clip beyond the timeline, as agent_inputs checks them.
-    def done(answer):
-        if 'job_id' in answer and 'status' in answer:
-            while (answer := call('job', {'job_id': answer['job_id'], 'action': 'wait', 'timeout_s': 5}))['status'] == 'running':
-                pass
-            if answer['status'] != 'done':
-                raise RuntimeError(answer.get('error'))
-            return answer['result']
-        return answer
-
-    def sound(tool, arguments):
-        try:
-            return call(tool, arguments)
-        except RuntimeError as waiting:
-            if not str(waiting).startswith('AUDIO_NOT_READY'):
-                raise
-            done({'job_id': str(waiting).split('as job ')[1].split(';')[0], 'status': 'running'})
-            return call(tool, arguments)
-
-    clip = call('get_state', {})['tracks'][0]['clips'][0]['id']
-    meta = call('clip_metadata', {})['assets'][0]
-    call('frame_sheet', {'clip_id': clip, 'count': 4})
-    quiet = sound('quiet_point', {'time_us': 2_000_000})
-    voice = call('mix_sound', {})['voice']
-    described = done(call('describe_clip', {'clip_id': clip, 'max_shots': 1}))
-    tracked = done(call('track_object', {'clip_id': clip, 'words': 'dog', 'every_us': 2_000_000}))
-    with open(LOG / 'inputs.json', 'w') as f:
-        json.dump({'meta': meta, 'quiet': quiet, 'voice': voice, 'described': described, 'tracked': tracked}, f)
-    place = meta['location']
-    say(f"Natočeno {meta['recorded_at'][:10]} na {meta['device']}, {place['latitude']:.2f} N {place['longitude']:.2f} E. "
-        f"{described['shots'][0]['description']} Pes je v záběru v {tracked['found'] * 100:.0f} % pohledů, "
-        f"brum {'je' if 'hum' in json.dumps(voice) else 'není'} slyšet.")
-elif 'two runs' in message:
-    try:
-        call('analyze', {'kind': 'retakes'})
-    except RuntimeError:
-        pass
-    call('get_waveform', {'range_us': [0, 4_000_000]})
-    first = call('begin_run', {'label': 'Rough cut'})['run_id']
-    try:
-        call('apply_edits', {'run_id': first, 'request_id': 'wrong', 'edits': [{'type': 'deleteClips', 'clipIds': ['no-such-clip']}, {'type': 'splitClip', 'clipId': 'no-such-clip', 'atUs': 1}]})
-    except RuntimeError:
-        pass
-    time.sleep(2)
-    call('apply_edits', {'run_id': first, 'request_id': 'cut', 'edits': [{'type': 'rippleDeleteRanges', 'ranges': [{'startUs': 1_000_000, 'endUs': 3_000_000}]}]})
-    call('end_run', {'run_id': first, 'action': 'keep'})
-    second = call('begin_run', {'label': 'Add a caption'})['run_id']
-    call('apply_edits', {'run_id': second, 'request_id': 'caption', 'edits': [{'type': 'addCaptions', 'style': {'fontSize': 95.0, 'color': '#ffffff'},
-         'segments': [{'startUs': 0, 'endUs': 1_000_000, 'text': 'Dneska vám'}]}]})
-    call('end_run', {'run_id': second, 'action': 'keep'})
-    say('Vystřiženo a otitulkováno.')
 elif 'discard' in message or 'take it back' in message:
     cut = {'type': 'rippleDeleteRanges', 'ranges': [{'startUs': 1_000_000, 'endUs': 3_000_000}]}
     caption = {'type': 'addCaptions', 'style': {'fontSize': 95.0, 'color': '#ffffff'},
@@ -987,15 +547,13 @@ elif 'cut' in message:
     run = call('begin_run', {'label': 'Tighten the start'})['run_id']
     say('Začínám.')
     time.sleep(1.5)
-    if not (CODEX or OPENCODE):
+    if not CODEX:
         unprefixed('apply_edits')
     call('apply_edits', {'run_id': run, 'request_id': 'cut', 'edits': [
         {'type': 'rippleDeleteRanges', 'ranges': [{'startUs': 1_000_000, 'endUs': 3_000_000}]}]})
     style = {'fontSize': 95.0, 'color': '#ffffff', 'strokeWidth': 7.5}
     call('apply_edits', {'run_id': run, 'request_id': 'captions', 'edits': [{'type': 'addCaptions', 'style': style, 'segments': [
         {'startUs': 0, 'endUs': 1_000_000, 'text': 'Dneska vám'}, {'startUs': 1_000_000, 'endUs': 2_000_000, 'text': 'ukážu jak'}]}]})
-    if OPENCODE:
-        time.sleep(0.6)
     # The same tool three times in a row, as an agent reading clip after clip calls it.
     for _ in range(3):
         call('get_state', {'clip_ids': [state['tracks'][0]['clips'][0]['id']]})
@@ -1006,12 +564,6 @@ elif 'options' in message:
     say('Mám dvě verze úvodu.')
     call('suggest_options', {'question': 'Kterou verzi úvodu nechat?', 'options': [
         {'label': 'The first take', 'detail': 'Shorter, a slip in the middle'}, {'label': 'The last take', 'detail': 'Clean, 2 s longer'}]})
-elif 'link the file' in message:
-    # As Claude links a file it saved: the absolute path, in angle brackets when it has spaces.
-    say(f'Na náhledu teď stojí "Limit ti dojde o 40 % rychleji".\n\n[Stáhnout aktualizovaný náhled v PNG](<{LOG / "Astra - náhled v4.png"}>)\n\n'
-        f'Starší verze: [**v3**]({LOG / "gone.png"})\n\nWeb: [Nuzky](https://nuzky.app).')
-elif 'odd links' in message:
-    say('Sdílená: [share](//server/share/cover.png), [remote](file://server/share/cover.png), [kopie](/tmp/Astra(v4).png).')
 elif 'numbered list' in message:
     # Loose lists as Claude and Codex write them: a blank line between items, bold first words, a wrapped line, a command under an item.
     say('Here is what went wrong:\n\n'
@@ -1027,7 +579,7 @@ elif 'as a table' in message:
         '| 0:40 | Altman okamžitě napsal, že se budou muset **zpoplatnit** | 5,0 s |\n'
         '| celé video | 3 delší pauzy zkrácené na `190 ms` a\\|b |\n'
         '3:01 | jen dvě buňky\n- Titulek `Before | After` zůstane\n\nBez vtipu vyjde video na 2:59,3.')
-elif 'steer me' in message and not (CODEX or OPENCODE):
+elif 'steer me' in message and not CODEX:
     clip = call('get_state', {})['tracks'][0]['clips'][0]
     run = call('begin_run', {'label': 'Steerable edit'})['run_id']
     call('apply_edits', {'run_id': run, 'request_id': 'split', 'edits': [{'type': 'splitClip', 'clipId': clip['id'], 'atUs': 2_000_000}]})
@@ -1060,9 +612,7 @@ elif 'slow' in message or 'steer me' in message:
     for _ in range(600):
         time.sleep(0.1)
 elif 'long job' in message:
-    folder = LOG / 'folder' if 'folder' in message else LOG
-    folder.mkdir(exist_ok=True)
-    job = call('export_video', {'path': str(folder / f'export-{uuid.uuid4().hex[:8]}.mp4'), 'resolution': 1080, 'fps': 30})['job_id']
+    job = call('export_video', {'path': str(LOG / f'export-{uuid.uuid4().hex[:8]}.mp4'), 'resolution': 1080, 'fps': 30})['job_id']
     say('Exportuju, chvíli to potrvá.')
     call('suggest_options', {'question': 'Počkat na export?', 'options': [{'label': 'Wait and continue'}, {'label': 'Stop the export'}]})
     running = call('job', {'job_id': job, 'action': 'get'})['status'] == 'running'

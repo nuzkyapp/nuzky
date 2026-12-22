@@ -142,7 +142,6 @@ def voiceover(r):
         hear(r, name)
         seen = wait(lambda: (p := panel(r)) and p['warning'] == warning and p, 6, 0.1)
         r.check(f'a {name} microphone gets the warning "{words}…" with what to do', seen and words in seen['warningText'], panel(r))
-        time.sleep(0.2)
         r.shot(f'warning-{warning}')
     hear(r, 'speech')
     r.check('a good voice again clears the warning', wait(lambda: (p := panel(r)) and p['warning'] is None and p['meter'] > 50, 6, 0.1), panel(r))
@@ -296,7 +295,6 @@ def voiceover(r):
         waiting = wait(lambda: (p := panel(r)) and phase(r) == 'ready' and 'Add to timeline' in p['buttons'] and p, 15)
         r.check('a take stopped while the AI edits is kept, waiting with Add', waiting and len(recordings(r)) == files + 1
                 and len(r.state()['assets']) == count, [panel(r), recordings(r)])
-        time.sleep(0.3)
         r.shot('not-added')
         bridge.call('end_run', {'run_id': run, 'action': 'keep'})
         wait(lambda: not r.state()['aiRun'], 10)
@@ -311,7 +309,6 @@ def voiceover(r):
     # The smallest window.
     webdriver('POST', r.s.path + '/window/rect', {'width': 1024, 'height': 640})
     wait(lambda: r.s.run('return window.innerWidth') == 1024, 5)
-    time.sleep(0.6)
     r.shot('ready-1024')
     webdriver('POST', r.s.path + '/window/rect', {'width': 1440, 'height': 900})
     wait(lambda: r.s.run('return window.innerWidth') == 1440, 5)

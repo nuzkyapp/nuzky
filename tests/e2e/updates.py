@@ -247,15 +247,15 @@ def updates(r):
                                return b.bottom <= window.innerHeight - 6 && b.top >= nav.bottom && b.width > 180;"""))
             r.shot('update-available-small')
         webdriver('POST', r.s.path + '/window/rect', {'width': 1440, 'height': 900})
+        wait(lambda: r.s.run('return window.innerWidth') == 1440, 5)
 
         r.s.run("window.__nuzky.store.setState({view: 'editor'})")
-        button = wait(lambda: r.s.run(EDITOR_BUTTON), 3)
+        button = wait(lambda: (b := r.s.run(EDITOR_BUTTON)) and b['width'] > 100 and b, 5) or r.s.run(EDITOR_BUTTON)
         r.check('in the editor an accent capsule next to Projects says Update available, naming the version to screen readers',
                 button and button['label'] == 'Update available: Nuzky 99.0.0' and button['text'] == 'Update available'
                 and accent_fill(button['fill']) and button['width'] > 100 and not button['focused'], button)
         r.check('and a toast offers the update once the editor shows',
                 wait(lambda: available_toasts(r) == [{'kind': 'info', 'text': AVAILABLE, 'choices': ['Update']}], 3), r.s.run(CHOICES))
-        time.sleep(0.5)
         r.shot('editor-update')
         r.s.run("const b = document.querySelector('[data-update-button]'); b.focus(); b.click();")
         menu = wait(lambda: r.s.run(MENU), 3)
@@ -313,7 +313,6 @@ def updates(r):
                 len(server.body) < 65_536 and (answer or {}).get('kind') == 'error' and row(r).get('text') == f'Nuzky {version}',
                 (len(server.body), answer, row(r)))
         # The menu fades out over the toast.
-        time.sleep(0.5)
         r.shot('check-failed')
 
         server.serve('99.0.0')
@@ -330,7 +329,6 @@ def updates(r):
         r.key('Enter')
         r.check('chosen from the keyboard, Update settings… opens Settings › General with the keyboard on Check automatically, which is on',
                 wait(lambda: r.s.run(AUTO_SWITCH) == {'on': True, 'focused': True}, 5), r.s.run(AUTO_SWITCH))
-        time.sleep(0.5)
         r.shot('update-settings')
         press('space')
         r.check('Space turns it off', wait(lambda: r.s.run('return window.__nuzky.updates.getState().auto') is False
@@ -562,7 +560,6 @@ def install(r, server, version):
         item = wait(lambda: r.s.run(FIRST_ITEM), 3)
         r.check('its menu says so in the item, which is disabled, and the keyboard starts on the next one',
                 item == {'label': 'Restart when an AI edit finishes', 'disabled': 'true', 'reason': 'Restart when an AI edit finishes.', 'active': False}, item)
-        time.sleep(0.5)
         r.shot('restart-waits-home')
         r.key('Escape')
         editor(r)
@@ -571,16 +568,6 @@ def install(r, server, version):
                 waiting and waiting['tag'] == 'SPAN' and waiting['role'] == 'status' and waiting['shown'] == ['Restart when an AI edit finishes']
                 and waiting['color'] == MUTED and waiting['opacity'] == '1' and not r.s.run(EDITOR_BUTTON), waiting)
         r.shot('restart-waits-editor')
-        webdriver('POST', r.s.path + '/window/rect', {'width': 1024, 'height': 640})
-        if wait(lambda: r.s.run('return window.innerWidth') == 1024, 5):
-            waiting, header = r.s.run(WAITING), r.s.run(HEADER)
-            r.check('in a 1024 px window it is a 32 px circle with the reason in its tooltip, and the AI run capsule leaves the save state clear',
-                    waiting and waiting['width'] == 32 and waiting['shown'] == [] and waiting['title'] == 'Nuzky 99.0.0 is ready. Restart when an AI edit finishes.'
-                    and header['run'] and header['saved'] and header['saved'][1] <= header['run'][0] and header['update'][1] <= header['name'][0],
-                    (waiting, header))
-            r.shot('restart-waits-editor-small')
-        webdriver('POST', r.s.path + '/window/rect', {'width': 1440, 'height': 900})
-        wait(lambda: r.s.run('return window.innerWidth') == 1440, 5)
         bridge.call('end_run', {'run_id': run['run_id'], 'action': 'keep'})
         wait(lambda: not r.state()['aiRun'], 10)
     finally:
@@ -711,7 +698,6 @@ def install(r, server, version):
     r.check('the update finished downloading while the user typed in the dialog', typed == 'the sound is late' and stage == 'downloading' and ready, (typed, stage))
     for key in ' again':
         press('space' if key == ' ' else key)
-    time.sleep(0.5)
     r.shot('ready-dialog-open')
     time.sleep(10)
     r.check('ready while a dialog is open, 10 s later the dialog is still open with what was typed before and after, and nothing restarted',

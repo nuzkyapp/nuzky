@@ -231,7 +231,6 @@ def first_reel(r):
     r.check('Remove retakes and pauses is ready once the video is transcribed',
             wait(lambda: r.s.run(f"const b = {RETAKES}; return !!b && b.getAttribute('aria-disabled') !== 'true'"), 30))
     if resize(r, 1024, 640):
-        time.sleep(0.5)
         r.shot('remove-retakes-small')
         whole = r.s.run(f'const b = {RETAKES}; const box = b.getBoundingClientRect();'
                         'return box.right <= innerWidth && box.bottom <= innerHeight && b.scrollWidth <= b.clientWidth')
@@ -290,7 +289,6 @@ def first_reel(r):
     time.sleep(0.3)
     r.s.run("[...document.querySelectorAll('[role=menu][aria-label=Preset] [role=menuitemradio]')]"
             ".find((i) => i.textContent.startsWith('Reels')).click()")
-    time.sleep(0.5)
     r.shot('export-dialog')
     dialog = r.s.run("return document.querySelector('[role=dialog]')?.textContent ?? ''")
     r.check('the export dialog offers Reels & TikTok at 1080x1920 with Reels loudness, ready to export',
