@@ -6722,7 +6722,7 @@ fn an_agent_mixes_the_sound_of_a_whole_video_in_one_call() {
         .flat_map(|track| track["clips"].as_array().unwrap())
         .collect();
     let (songs, hits): (Vec<&Value>, Vec<&Value>) =
-        audio.iter().partition(|clip| clip["content"]["duckDb"].as_f64().unwrap_or(0.0) >= 12.0);
+        audio.iter().partition(|clip| clip["content"]["duckDb"].as_f64().unwrap_or(0.0) >= 10.0);
     assert_eq!(songs.first().unwrap()["startUs"], 0, "{state}");
     let end = |clip: &Value| clip["startUs"].as_i64().unwrap() + clip["durationUs"].as_i64().unwrap();
     assert_eq!(songs.iter().map(|clip| end(clip)).max(), Some(length), "{state}");
