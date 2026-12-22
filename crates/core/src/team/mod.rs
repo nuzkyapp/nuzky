@@ -180,6 +180,8 @@ struct Work {
     members: Vec<Member>,
     looks: Vec<Look>,
     copies: Copies,
+    /// Why what an agent made could not be kept, so the user hears of it.
+    lost: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -307,7 +309,15 @@ impl Team {
                 .enumerate()
                 .map(|(i, share)| self.member(i, share, &base, &copies.path, &host, &queue))
                 .collect::<anyhow::Result<Vec<_>>>()?;
-            Ok(Work { host: host.clone(), run: run.clone(), base: base.clone(), members, looks: Vec::new(), copies })
+            Ok(Work {
+                host: host.clone(),
+                run: run.clone(),
+                base: base.clone(),
+                members,
+                looks: Vec::new(),
+                copies,
+                lost: None,
+            })
         });
         let work = match work {
             Ok(work) => work,
@@ -377,6 +387,10 @@ impl Team {
             return Ok(());
         }
         let Some(done) = self.finish() else { return Ok(()) };
+        let lost = done.lost.is_some();
+        if let Some(message) = done.lost {
+            failed = Some(AgentEvent::Error { code: ErrorCode::AgentFailed, message });
+        }
         if done.made == 0 {
             self.over();
             self.shell.end(failed.unwrap_or(AgentEvent::Done { stopped: false }));
@@ -385,7 +399,8 @@ impl Team {
         match self.ask.mode {
             Mode::Looks => {
                 self.over();
-                self.shell.end(AgentEvent::Done { stopped: false });
+                // An agent's own end shows in its tab; only a version that was lost ends the message with an error.
+                self.shell.end(failed.filter(|_| lost).unwrap_or(AgentEvent::Done { stopped: false }));
             }
             Mode::Split => {
                 self.together.store(true, Ordering::Release);
@@ -560,6 +575,7 @@ struct Finished {
     made: usize,
     said: Vec<(String, String)>,
     left_out: Vec<String>,
+    lost: Option<String>,
 }
 
 impl Work {
@@ -583,7 +599,10 @@ impl Work {
                 session: member.session.clone(),
                 finished: member.ended == Some(State::Done),
             }),
-            Err(error) => log::error!("Keeping {label}: {error:#}"),
+            Err(error) => {
+                log::error!("Keeping {label}: {error:#}");
+                self.lost = Some(format!("{label} could not be kept: {error:#}"));
+            }
         }
     }
 
@@ -591,7 +610,7 @@ impl Work {
         if mode == Mode::Looks {
             (0..self.members.len()).for_each(|i| self.keep_look(i));
             self.looks.sort_by_key(|look| look.member);
-            return Finished { made: self.looks.len(), ..Finished::default() };
+            return Finished { made: self.looks.len(), lost: self.lost.take(), ..Finished::default() };
         }
         let parts: Vec<Part> = (0..self.members.len())
             .filter_map(|i| {
@@ -614,10 +633,12 @@ impl Work {
                     .map(|member| (member.share.name.clone(), member.said.clone()))
                     .collect(),
                 left_out,
+                lost: None,
             },
             Err(error) => {
                 log::error!("Putting the agents' work together: {error:#}");
-                Finished::default()
+                let lost = Some(format!("The agents' work could not be put together: {error:#}"));
+                Finished { lost, ..Finished::default() }
             }
         }
     }
