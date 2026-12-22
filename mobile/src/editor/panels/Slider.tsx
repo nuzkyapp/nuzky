@@ -13,6 +13,8 @@ type Props = {
   onStep?: (value: number) => void;
   disabled?: boolean;
   knob?: number;
+  /** Only the finger's way, over something that shows the value itself. */
+  bare?: boolean;
   label: string;
   /** The value a screen reader says. */
   text?: string;
@@ -23,7 +25,7 @@ type Props = {
 const clamp = (v: number) => Math.min(1, Math.max(0, v));
 
 /** A track with an `accent` fill and a white knob, dragged or tapped anywhere along it. */
-export function Slider({ value, onChange, onDone, onStep, disabled, knob = 24, label, text, step = 0.05 }: Props) {
+export function Slider({ value, onChange, onDone, onStep, disabled, knob = 24, bare, label, text, step = 0.05 }: Props) {
   const [width, setWidth] = useState(0);
   const start = useRef(0);
   const last = useRef(value);
@@ -65,15 +67,19 @@ export function Slider({ value, onChange, onDone, onStep, disabled, knob = 24, l
       pointerEvents={disabled ? 'none' : 'auto'}
       style={[styles.track, { height: knob + 4, opacity: disabled ? 0.4 : 1 }]}
       {...responder.panHandlers}>
-      <View pointerEvents="none" style={styles.base} />
-      <View pointerEvents="none" style={[styles.fill, { width: x }]} />
-      <View
-        pointerEvents="none"
-        style={[
-          styles.knob,
-          { width: knob, height: knob, borderRadius: knob / 2, left: Math.min(Math.max(0, x - knob / 2), width - knob) },
-        ]}
-      />
+      {!bare && (
+        <>
+          <View pointerEvents="none" style={styles.base} />
+          <View pointerEvents="none" style={[styles.fill, { width: x }]} />
+          <View
+            pointerEvents="none"
+            style={[
+              styles.knob,
+              { width: knob, height: knob, borderRadius: knob / 2, left: Math.min(Math.max(0, x - knob / 2), width - knob) },
+            ]}
+          />
+        </>
+      )}
     </View>
   );
 }

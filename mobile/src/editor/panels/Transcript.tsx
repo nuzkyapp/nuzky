@@ -19,7 +19,7 @@ import { ActivityIndicator, Pressable, Share, StyleSheet, Text, View } from 'rea
 import { captionWordsIn, keyWordEdits } from '../../../../src/lib/keywords';
 import { isCaptionTrack } from '../../../../src/lib/project';
 import { offersReels } from '../../../../src/lib/reelRules';
-import { formatDuration } from '../../../../src/lib/time';
+import { formatDuration, lastFrame, nearestFrame } from '../../../../src/lib/time';
 import {
   CUT_KINDS,
   CUT_LEVEL_NAMES,
@@ -72,6 +72,7 @@ import { mainClips, openPanel, projectDuration, useEditor, useLock, type Transcr
 import { BrollTab, hasRecordings } from './Broll';
 import { ChaptersTab } from './Chapters';
 import { SelectionBar } from './Edit';
+import { Slider } from './Slider';
 import { Words } from './Words';
 
 const TABS: { id: TranscriptTab; label: string }[] = [
@@ -152,11 +153,18 @@ function openReels() {
   router.push({ pathname: '/reels-from-video', params: { from: 'editor' } });
 }
 
-/** The main track as a thin strip with the playhead, on its own so a played frame redraws nothing else. */
+/** The main track as a thin strip with the playhead, which a finger moves, on its own so a played frame redraws nothing
+ * else. */
 function Strip({ project }: { project: Project }) {
   const durationUs = projectDuration(project);
+  const { fps } = project.canvas;
   const second = useEngine((s) => Math.floor(s.transport.tUs / 1e6));
   const share = useEngine((s) => Math.round((Math.min(s.transport.tUs, durationUs) / Math.max(1, durationUs)) * 1000) / 10);
+  const go = (to: number) => {
+    const { playing } = useEngine.getState().transport;
+    if (playing) call('pause').catch(() => {});
+    seek(Math.max(0, Math.min(nearestFrame(to * durationUs, fps), lastFrame(durationUs, fps))));
+  };
   return (
     <View style={styles.strip}>
       <Text style={styles.stripTime}>{time(second * 1e6)}</Text>
@@ -165,6 +173,23 @@ function Strip({ project }: { project: Project }) {
           <View key={clip.id} style={{ flex: clip.durationUs, backgroundColor: isImage(project, clip) ? color.image : color.video }} />
         ))}
         <View style={[styles.stripHead, { left: `${share}%` }]} />
+        <View style={StyleSheet.absoluteFill}>
+          <Slider
+            bare
+            label="Playhead"
+            knob={20}
+            value={share / 100}
+            text={time(second * 1e6)}
+            onChange={(to) => {
+              useEngine.setState({ scrubbing: true });
+              go(to);
+            }}
+            onDone={(to) => {
+              go(to);
+              useEngine.setState({ scrubbing: false });
+            }}
+          />
+        </View>
       </View>
       <Text style={styles.stripTime}>{time(durationUs)}</Text>
     </View>

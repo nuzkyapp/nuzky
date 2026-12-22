@@ -84,6 +84,7 @@ export function Words({
   const seen = useRef({ top: 0, height: 0, offset: 0, from: 0, to: Infinity, free: false });
   const at = useEngine((s) => paragraphAt(paragraphs, startedAt(tokens, s.transport.tUs)));
   const playing = useEngine((s) => s.transport.playing);
+  const scrubbing = useEngine((s) => s.scrubbing);
   /**
    * The paragraph the list starts with. How far down a paragraph lies is known only once all before it were drawn, so
    * the list goes to one far away by starting anew with it, as list number `list`.
@@ -115,18 +116,26 @@ export function Words({
     [],
   );
 
-  const follow = useEffectEvent(() => {
+  const show = useEffectEvent(() => {
     const paragraph = paragraphs[at];
-    const { from, to, free } = seen.current;
-    if (!paragraph || !playing || free || (paragraph.to > from && paragraph.from <= to)) return;
+    const { from, to } = seen.current;
+    if (!paragraph || (paragraph.to > from && paragraph.from <= to)) return;
     Object.assign(seen.current, { offset: 0, from: paragraph.from, to: paragraph.to });
     setStart((s) => ({ first: at, list: s.list + 1 }));
+  });
+  const follow = useEffectEvent(() => {
+    if (playing && !seen.current.free) show();
   });
   useEffect(() => {
     if (playing) seen.current.free = false;
     follow();
   }, [playing]);
   useEffect(() => follow(), [at]);
+  const scrubbed = useRef(false);
+  useEffect(() => {
+    if (scrubbed.current && !scrubbing) show();
+    scrubbed.current = scrubbing;
+  }, [scrubbing]);
 
   const onViewable = useRef<NonNullable<FlatListProps<Paragraph>['onViewableItemsChanged']>>(({ viewableItems }) => {
     const visible = viewableItems.map(({ item }) => item);
