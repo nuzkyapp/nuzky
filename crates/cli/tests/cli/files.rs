@@ -196,3 +196,33 @@ fn frame_and_render_reject_bad_sizes_and_invalid_projects_without_panicking() {
     assert!(!out.exists());
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// Ends as the user expects also where the graphics driver restarts halfway: a whole video in the format asked for.
+#[test]
+fn render_finishes_in_software_when_the_hardware_encoder_fails() {
+    let dir = std::env::temp_dir().join(format!("nuzky-encoder-{}", new_id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (source, project, out) = (dir.join("source.mp4"), dir.join("project.nuzky"), dir.join("out.mov"));
+    let graph = ["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x240:r=30:d=2", "-c:v", "libx264"];
+    assert!(Command::new("ffmpeg").args(graph).arg(&source).status().unwrap().success());
+    let nuzky = |args: &[&std::path::Path], options: &[&str]| {
+        let mut cli = Command::new(env!("CARGO_BIN_EXE_nuzky"));
+        cli.args(args).args(options).env("NUZKY_BREAK_HARDWARE_ENCODER", "30").env("NUZKY_DATA_DIR", dir.join("data"));
+        let run = cli.output().unwrap();
+        let said = String::from_utf8_lossy(&run.stderr).into_owned();
+        assert!(run.status.success(), "{said}");
+        said
+    };
+    nuzky(&["new".as_ref(), &project, &source], &[]);
+    let options = ["240", "30", "--codec", "prores_422", "--encoder", "hardware"];
+    let said = nuzky(&["render".as_ref(), &project, &out], &options);
+    // Without a hardware encoder, as in CI, it says so from the start.
+    assert!(said.contains("software encoder") && said.contains("Warning: "), "{said}");
+    let args = ["-v", "error", "-count_packets", "-select_streams", "v", "-of", "csv=p=0"];
+    let entries = ["-show_entries", "stream=codec_name,nb_read_packets"];
+    let probe = Command::new("ffprobe").args(args).args(entries).arg(&out).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&probe.stdout).trim(), "prores,60");
+    let left: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|file| file.unwrap().file_name()).collect();
+    assert!(!left.iter().any(|name| name.to_string_lossy().starts_with(".nuzky-part-")), "{left:?}");
+    std::fs::remove_dir_all(dir).unwrap();
+}

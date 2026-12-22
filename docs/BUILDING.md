@@ -44,7 +44,7 @@ npm install
 npm run tauri dev
 ```
 
-If neither system Vulkan development packages nor `VULKAN_SDK` are available, the setup script downloads a pinned LunarG SDK, which links against the existing system `libvulkan.so.1`; install a working Vulkan driver separately. It generates ignored, machine-specific `.cargo/config.toml`. Rerun setup after changing your shell paths. Do not copy that config onto another machine. Export requires an FFmpeg build with the `libx264` encoder; Fedora's available codecs depend on installed packages. Check `ffmpeg -hide_banner -encoders` for `libx264` and `aac`.
+If neither system Vulkan development packages nor `VULKAN_SDK` are available, the setup script downloads a pinned LunarG SDK, which links against the existing system `libvulkan.so.1`; install a working Vulkan driver separately. It generates ignored, machine-specific `.cargo/config.toml`. Rerun setup after changing your shell paths. Do not copy that config onto another machine. Export requires an FFmpeg build with the `libx264` encoder; Fedora's available codecs depend on installed packages. Check `ffmpeg -hide_banner -encoders` for `libx264` and `aac`. The export also offers HEVC with `libx265`, AV1 with `libsvtav1` and ProRes with FFmpeg's own `prores_ks`; without one of them, and without a hardware encoder in its place, that format is listed with the reason.
 
 ### Speech recognition on the GPU
 
@@ -324,7 +324,7 @@ Installed copies offer a version when it is newer by semver precedence, so `0.1.
 
 ## Redistribution
 
-Nuzky is GPL-3.0-or-later. FFmpeg with x264 is a GPL combination; use GPL shared builds, never BtbN's `nonfree` variant or a build with `libfdk_aac`. See [FFmpeg's licensing guidance](https://ffmpeg.org/legal.html). Patent permissions are separate from copyright licences.
+Nuzky is GPL-3.0-or-later. FFmpeg with x264 is a GPL combination; use GPL shared builds, never BtbN's `nonfree` variant or a build with `libfdk_aac`. The export formats add no library to the installers: Ubuntu's, Homebrew's and BtbN's FFmpeg already link x265 (GPL-2.0-or-later) and SVT-AV1 (BSD-3-Clause-Clear with the Alliance for Open Media patent licence), both compatible with GPL-3.0, and ProRes is FFmpeg's own code (LGPL-2.1-or-later). Hardware encoders are reached through the system or the graphics driver, which is never bundled; FFmpeg holds only their headers and loaders under the MIT licence. See [FFmpeg's licensing guidance](https://ffmpeg.org/legal.html). Patent permissions are separate from copyright licences.
 
 Before publishing a draft, preserve the exact FFmpeg and transitive library versions, their licence/copyright notices, and complete corresponding source including patches and build scripts. Attach it to `third-party-source-<version>`; a link to upstream's latest branch or a list of versions is insufficient. Nuzky's own source is the Source code archive of the version tag. Each `build-info-<platform>.txt` names the exact FFmpeg its installer carries with a link to that source, and the ONNX Runtime archive with its source commit.
 

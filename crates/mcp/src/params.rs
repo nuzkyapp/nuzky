@@ -1,6 +1,6 @@
 use nuzky_engine::{
     edit::{CaptionPreset, EditCmd, MotionKind, TextStylePatch, TimeRange, TransformPatch},
-    export::{AudioLoudness, Delivery, Quality},
+    export::{AudioLoudness, Delivery, EncoderChoice, Quality, VideoCodec},
     model::{Animation, TextStyle, ThumbnailFormat, Transform},
 };
 use schemars::JsonSchema;
@@ -856,6 +856,20 @@ pub struct Export {
     /// video with HDR footage, which HDR_UNAVAILABLE says otherwise. Default false: H.264 in SDR, as the preview shows.
     #[serde(default)]
     pub hdr: bool,
+    /// The video's format, only when the user asks for one. "h264" (default) plays everywhere; "hevc" and "av1" are .mp4
+    /// for newer devices, smaller than h264 at the same quality with encoder "software"; "prores_422" is a large .mov for another editor, its flavour
+    /// set by quality (high HQ, recommended 422, small LT); "prores_4444" is that with a transparent background: the
+    /// canvas background is left out. ProRes needs a path ending in .mov and has PCM sound. Works with a preset, which
+    /// then gives size, fps and loudness. Not with hdr, which is always HEVC. FORMAT_UNAVAILABLE says why this computer
+    /// cannot write it.
+    pub codec: Option<VideoCodec>,
+    /// "auto" (default): the hardware encoder for hevc, av1 and ProRes where the computer has one, software for h264 and
+    /// hdr, whose files are then smaller. "hardware" is faster. One that is missing or fails partway is replaced by
+    /// software, which the result's warning says.
+    pub encoder: Option<EncoderChoice>,
+    /// Average bit rate of the picture in megabits per second, 0.1 to 500, in place of quality, when the user names a bit
+    /// rate or a file size (size in megabytes * 8 / seconds, less 0.2 for the sound). Not with ProRes.
+    pub bitrate_mbps: Option<f64>,
     /// Timeline ranges [start_us, end_us) left out of this file only, cut as rippleDeleteRanges cuts them, such
     /// as the other hooks when exporting one variant per hook. The project does not change.
     #[serde(default)]
@@ -869,7 +883,7 @@ pub struct Export {
     pub chapters: bool,
     /// true writes only the sound, as the timeline plays it and as long as it, 48 kHz stereo, in the format the path
     /// ends in: .wav (24-bit PCM) or .flac (24-bit lossless) to edit elsewhere, .m4a (AAC) or .mp3 at 192 kbps to share.
-    /// Takes no preset, resolution, fps, quality, hdr or chapters.
+    /// Takes no preset, resolution, fps, quality, hdr, codec, encoder, bitrate_mbps or chapters.
     #[serde(default)]
     pub audio_only: bool,
     /// With audio_only: "project" (default) keeps the project's levels, "podcast" levels to -16 LUFS and "social" to

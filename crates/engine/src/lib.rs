@@ -11,6 +11,7 @@ pub mod credits;
 pub mod dereverb;
 pub mod edit;
 pub mod effects;
+mod encoder;
 pub mod export;
 pub mod eyes;
 pub mod format;

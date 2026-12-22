@@ -1,6 +1,6 @@
 import { projectDuration } from "./project";
 import { US } from "./time";
-import type { AudioLoudness, Canvas, Delivery, ExportModels, ExportRequest, Project, TimeRange } from "./types";
+import type { AudioLoudness, Canvas, Delivery, EncoderChoice, ExportModels, ExportRequest, FormatOffer, Project, TimeRange, VideoCodec } from "./types";
 
 // What an export can be and what it starts from, for the desktop's export dialog and the phone's export screen
 // (mobile/src/editor/export), so nothing here may reach for Tauri, the page or the store.
@@ -36,6 +36,48 @@ export const LOUDNESS: { id: AudioLoudness; label: string; title?: string }[] = 
   { id: "podcast", label: "Podcast −16", title: "Up to −16 LUFS, as podcast apps expect, with music as far under speech as in the project" },
   { id: "social", label: "Social −14", title: "Up to −14 LUFS, where YouTube, Instagram and TikTok play, with music as far under speech as in the project" },
 ];
+type PerQuality = Record<ExportRequest["quality"], number>;
+/**
+ * The formats of a video, as `VideoCodec` in the engine's encoder.rs. `software` and `hardware` are the bits per pixel
+ * of each frame its encoders typically write; the real size depends on how much the picture moves, but not from a
+ * hardware encoder of an MP4, which the engine gives this very bit rate.
+ */
+export const FORMATS: { id: VideoCodec; label: string; about: string; ext: "mp4" | "mov"; software: PerQuality; hardware: PerQuality }[] = [
+  { id: "h264", label: "H.264", about: "MP4 · plays everywhere", ext: "mp4", software: { high: 0.12, recommended: 0.07, small: 0.035 }, hardware: { high: 0.26, recommended: 0.15, small: 0.085 } },
+  { id: "hevc", label: "HEVC", about: "MP4 · newer devices", ext: "mp4", software: { high: 0.085, recommended: 0.05, small: 0.025 }, hardware: { high: 0.19, recommended: 0.11, small: 0.056 } },
+  { id: "av1", label: "AV1", about: "MP4 · newest devices", ext: "mp4", software: { high: 0.11, recommended: 0.058, small: 0.028 }, hardware: { high: 0.19, recommended: 0.11, small: 0.056 } },
+  { id: "prores_422", label: "ProRes 422", about: "MOV · for editing", ext: "mov", software: { high: 2, recommended: 1.2, small: 0.8 }, hardware: { high: 2, recommended: 1.2, small: 0.8 } },
+  { id: "prores_4444", label: "ProRes 4444", about: "MOV · transparent background", ext: "mov", software: { high: 2.8, recommended: 2.8, small: 2.8 }, hardware: { high: 2.8, recommended: 2.8, small: 2.8 } },
+];
+export const formatOf = (id: VideoCodec) => FORMATS.find((f) => f.id === id)!;
+export const isProres = (id: VideoCodec) => formatOf(id).ext === "mov";
+/** The flavour of ProRes 422 each quality writes. */
+export const PRORES_422: Record<ExportRequest["quality"], string> = { high: "ProRes 422 HQ", recommended: "ProRes 422", small: "ProRes 422 LT" };
+/** The least and the most megabits per second the bit rate is set to, as `BITRATES` in the engine's export.rs. */
+export const MBPS = { min: 0.1, max: 500 };
+
+/** The format the video goes out in: HDR is always HEVC. */
+export const codecOf = (options: Pick<ExportRequest, "codec" | "hdr">): VideoCodec => (options.hdr ? "hevc" : options.codec);
+
+/** Whether a hardware encoder writes it, as `Target::encoder` in the engine picks it; `offer` is what this computer has. */
+export function inHardware(options: Pick<ExportRequest, "codec" | "hdr" | "encoder">, offer: FormatOffer | undefined) {
+  if (!offer?.hardware || !offer.software) return !!offer?.hardware;
+  return options.encoder === "auto" ? !options.hdr && options.codec !== "h264" : options.encoder === "hardware";
+}
+
+/** Bits per second of the picture: those set by hand, else what the format typically takes. */
+export function videoBps(w: number, h: number, options: Pick<ExportRequest, "fps" | "quality" | "codec" | "hdr" | "encoder" | "bitrate">, offer?: FormatOffer) {
+  const codec = codecOf(options);
+  if (options.bitrate && !isProres(codec)) return options.bitrate;
+  return w * h * options.fps * formatOf(codec)[inHardware(options, offer) ? "hardware" : "software"][options.quality];
+}
+
+/** The size of a file of `durationUs`, its sound at 192 kbps in MP4 and as 24-bit PCM in MOV. */
+export function estimateBytes(w: number, h: number, options: Parameters<typeof videoBps>[2], durationUs: number, offer?: FormatOffer) {
+  const sound = isProres(codecOf(options)) ? 48_000 * 2 * 24 : 192_000;
+  return ((videoBps(w, h, options, offer) + sound) * (durationUs / US)) / 8;
+}
+
 /**
  * What each preset fixes, as `Delivery` in the engine's export.rs, which refuses anything else with it. `fps: null`
  * keeps the frame rate free, starting from the project's: YouTube wants the rate the video was shot at.
@@ -48,15 +90,17 @@ export const PRESETS: { id: Delivery; label: string; ratio: [number, number]; re
   { id: "instagram_feed", label: "Instagram feed", ratio: [4, 5], resolution: 1080, fps: 30 },
   { id: "square", label: "Square", ratio: [1, 1], resolution: 1080, fps: 30 },
 ];
+/** The format of every export until someone picks another. */
+const H264 = { codec: "h264", encoder: "auto", bitrate: null } satisfies Partial<ExportRequest>;
 export const presetOf = (id: Delivery) => PRESETS.find((p) => p.id === id)!;
 export const fits = (id: Delivery, canvas: Canvas) => {
   const [w, h] = presetOf(id).ratio;
   return canvas.width * h === canvas.height * w;
 };
-/** The settings a preset sets when picked: its own size and frame rate, the project's rate where it keeps one. */
+/** The settings a preset sets when picked: its own size and frame rate, the project's rate where it keeps one, in H.264. */
 export function presetOptions(id: Delivery, canvas: Canvas): Partial<ExportRequest> {
   const { resolution, fps } = presetOf(id);
-  return { resolution, fps: fps ?? (FRAME_RATES.includes(canvas.fps) ? canvas.fps : 30), quality: "recommended", preset: id };
+  return { resolution, fps: fps ?? (FRAME_RATES.includes(canvas.fps) ? canvas.fps : 30), quality: "recommended", preset: id, ...H264 };
 }
 /** The size of the video a preset writes, "1080×1920", with the frame rate it fixes. */
 export function presetSize({ ratio: [width, height], resolution, fps }: (typeof PRESETS)[number]) {
@@ -104,7 +148,19 @@ export function heard(project: Project) {
 }
 
 /** What the export remembers for the next one. */
-export type SavedOptions = Partial<Pick<ExportRequest, "quality" | "srt" | "chapters" | "hdr"> & { resolution: number | null; preset: Delivery | null }>;
+export type SavedOptions = Partial<
+  Pick<ExportRequest, "quality" | "srt" | "chapters" | "hdr" | "codec" | "encoder" | "bitrate"> & { resolution: number | null; preset: Delivery | null }
+>;
+
+/** The format, encoder and bit rate the last export used. */
+export function savedFormat(saved: SavedOptions | null): Pick<ExportRequest, "codec" | "encoder" | "bitrate"> {
+  const encoders: EncoderChoice[] = ["auto", "hardware", "software"];
+  return {
+    codec: FORMATS.find((f) => f.id === saved?.codec)?.id ?? "h264",
+    encoder: encoders.find((e) => e === saved?.encoder) ?? "auto",
+    bitrate: typeof saved?.bitrate === "number" ? saved.bitrate : null,
+  };
+}
 
 /**
  * A canvas that exports at its own resolution: one whose quality someone chose for the project, or one above 1080p,
@@ -127,6 +183,7 @@ export function startOptions(canvas: Canvas, saved: SavedOptions | null, asked: 
     srt: false,
     chapters: false,
     hdr: false,
+    ...H264,
     audioOnly: false,
     audioLoudness: "project",
   };
@@ -141,9 +198,18 @@ export function startOptions(canvas: Canvas, saved: SavedOptions | null, asked: 
   return preset && fits(preset, canvas) ? { ...options, ...presetOptions(preset, canvas), quality: options.quality } : options;
 }
 
-/** `options` with `patch`: another resolution or a frame rate the preset fixes is no longer the preset; quality may change within it. */
+/**
+ * `options` with `patch`: another resolution or a frame rate the preset fixes is no longer the preset; quality and the
+ * format may change within it. A quality takes the place of a bit rate set by hand, and another format starts with its
+ * own encoder.
+ */
 export function changeOptions(options: ExportRequest, patch: Partial<ExportRequest>): ExportRequest {
-  const next = { ...options, ...patch };
+  const next = {
+    ...options,
+    ...(patch.quality && { bitrate: null }),
+    ...(patch.codec && { encoder: "auto" as const, ...(isProres(patch.codec) && { bitrate: null }) }),
+    ...patch,
+  };
   const preset = next.preset && presetOf(next.preset);
   if (preset && (next.resolution !== preset.resolution || (preset.fps !== null && next.fps !== preset.fps))) next.preset = null;
   return next;
@@ -155,7 +221,7 @@ export function changeOptions(options: ExportRequest, patch: Partial<ExportReque
  */
 export function rememberOptions(canvas: Canvas, next: ExportRequest, patch: Partial<ExportRequest>, saved: SavedOptions | null): SavedOptions {
   const resolution = patch.resolution ?? (ownResolution(canvas) ? saved?.resolution : next.resolution);
-  return { resolution, quality: next.quality, preset: next.preset ?? null, srt: next.srt, chapters: next.chapters, hdr: next.hdr };
+  return { resolution, quality: next.quality, preset: next.preset ?? null, srt: next.srt, chapters: next.chapters, hdr: next.hdr, codec: next.codec, encoder: next.encoder, bitrate: next.bitrate };
 }
 
 /** What Export downloads before it renders, as the clips' backgrounds, a person in a 3D graphic, eye contact and split sound need it. */

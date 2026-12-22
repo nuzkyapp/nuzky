@@ -3,7 +3,7 @@ import type { GalleryPlugin, GalleryState } from "./gallery";
 import type { StorageUsage, StyleSettings, TelemetryStatus } from "./types";
 import type { EffectIssue, ListedPlugin, PluginRow, PluginValues } from "./plugins";
 import type { ColorLook, LutInfo } from "./color";
-import type { AccountProvider, AccountStatus, AgentAccess, ImportedKeys, AgentConnection, AgentKind, AgentSetup, AgentStatus, Animation, BeatCutDone, BeatPlans, Boot, BrollChoice, BrollSuggestions, CapCutDraft, CaptionPreset, ChapterList, ChatGptStatus, Collection, CoverView, CutLevel, DeletedCollection, SpeechModel, SpeechSetup, EditCmd, ExportModels, ExportRequest, Filmstrip, FontFamilies, HistoryPeek, LayerBounds, Library, Mono, Part, PreviewStarted, PreviewWindowBoot, Project, ProjectPoster, ProjectSummary, ProjectTemplate, ProjectVersion, RecapInfo, ReelCandidate, RecordedClicks, ReelFinish, ReelFraming, Rhythm, Said, SampleRun, ScreenRecording, ScreenWindow, Snapshot, Stem, Sound, SoundKind, SoundPage, SoundSettings, Stabilizing, StickerCatalog, StyleAction, StylePair, StyleView, SyncRevision, SyncStatus, RevisionView, TemplatePreview, TemplateView, TakeChosen, TextStyle, Thumbnail, ThumbnailFormat, TileFrame, TileRequest, TimelineExport, TimelineFormat, TimelinePlan, TranscriptCut, TranscriptView, VideoPreview, VisionModels, WordsCorrected, YoutubeVideo, ZoomedOnClicks, ZoomSuggestions, ZoomsApplied, VoiceoverState } from "./types";
+import type { AccountProvider, AccountStatus, AgentAccess, ImportedKeys, AgentConnection, AgentKind, AgentSetup, AgentStatus, Animation, BeatCutDone, BeatPlans, Boot, BrollChoice, BrollSuggestions, CapCutDraft, CaptionPreset, ChapterList, ChatGptStatus, Collection, CoverView, CutLevel, DeletedCollection, SpeechModel, SpeechSetup, EditCmd, ExportModels, ExportRequest, FormatOffer, Filmstrip, FontFamilies, HistoryPeek, LayerBounds, Library, Mono, Part, PreviewStarted, PreviewWindowBoot, Project, ProjectPoster, ProjectSummary, ProjectTemplate, ProjectVersion, RecapInfo, ReelCandidate, RecordedClicks, ReelFinish, ReelFraming, Rhythm, Said, SampleRun, ScreenRecording, ScreenWindow, Snapshot, Stem, Sound, SoundKind, SoundPage, SoundSettings, Stabilizing, StickerCatalog, StyleAction, StylePair, StyleView, SyncRevision, SyncStatus, RevisionView, TemplatePreview, TemplateView, TakeChosen, TextStyle, Thumbnail, ThumbnailFormat, TileFrame, TileRequest, TimelineExport, TimelineFormat, TimelinePlan, TranscriptCut, TranscriptView, VideoPreview, VisionModels, WordsCorrected, YoutubeVideo, ZoomedOnClicks, ZoomSuggestions, ZoomsApplied, VoiceoverState } from "./types";
 import { WINDOWS } from "./system";
 
 /**
@@ -228,6 +228,8 @@ export const api = {
    */
   exportTimeline: (format: TimelineFormat, path: string, replaceTimeline: boolean, replaceCaptions: boolean, epoch: Epoch) =>
     invoke<TimelineExport>("export_timeline", { format, path, replaceTimeline, replaceCaptions, expectedEpoch: epoch }),
+  /** What each format offers at the size and frame rate of `options`. */
+  exportFormats: (options: ExportRequest) => invoke<FormatOffer[]>("export_formats", { options }),
   /** Why the project cannot export in HDR, as a sentence; null when it can. */
   exportHdrUnavailable: () => invoke<string | null>("export_hdr_unavailable"),
   filmstrip: (assetId: string) => invoke<Filmstrip | null>("filmstrip", { assetId }),
@@ -530,6 +532,7 @@ const PLAIN: Record<string, string | ((detail: string) => string)> = {
   DESTINATION_IN_USE: (detail) => `${detail.split(/[\\/]/).pop()} is open in another app. Close it there or export under another name.`,
   NOT_WRITABLE: `Nuzky isn't allowed to save in that folder. Export to another folder${WINDOWS ? ", or allow Nuzky in Windows Security › Ransomware protection" : ""}.`,
   HDR_UNAVAILABLE: (detail) => detail,
+  FORMAT_UNAVAILABLE: (detail) => detail,
   UNKNOWN_VERSION: "That version is no longer kept. Open the list of versions again.",
   RUN_UNAVAILABLE: "The project as it was before or after this AI run is no longer kept, so its recap can't be made.",
   HISTORY_CORRUPT: "That version could not be read, so the project is unchanged.",

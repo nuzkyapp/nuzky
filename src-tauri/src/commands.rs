@@ -67,6 +67,7 @@ pub const COMMANDS: &[&str] = &[
     "duplicate_project",
     "effect_issues",
     "export_captions",
+    "export_formats",
     "export_hdr_unavailable",
     "export_models",
     "export_timeline",

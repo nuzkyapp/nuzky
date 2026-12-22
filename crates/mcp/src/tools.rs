@@ -13,7 +13,10 @@ use nuzky_analysis::{SceneParams, SilenceParams};
 use nuzky_engine::{
     Pending, Project, Renderer, check,
     edit::{EditCmd, TimeRange, new_id},
-    export::{AudioFormat, ExportOptions, ExportPhase, Quality, check_options, export_again},
+    export::{
+        AudioFormat, BITRATES, ExportOptions, ExportPhase, Exported, Quality, check_extension, check_options,
+        export_again,
+    },
     graphics,
     layout::Layout,
     media::{probe, unplayable_sound},
@@ -3359,8 +3362,11 @@ impl Backend {
                     && args.fps.is_none()
                     && args.quality.is_none()
                     && !args.hdr
+                    && args.codec.is_none()
+                    && args.encoder.is_none()
+                    && args.bitrate_mbps.is_none()
                     && !args.chapters,
-                "INVALID_ARGUMENTS: audio_only takes no preset, resolution, fps, quality, hdr or chapters"
+                "INVALID_ARGUMENTS: audio_only takes no preset, resolution, fps, quality, hdr, codec, encoder, bitrate_mbps or chapters"
             );
             let sound =
                 sound.context("INVALID_ARGUMENTS: audio_only writes .wav, .flac, .m4a or .mp3; end path with one")?;
@@ -3382,6 +3388,11 @@ impl Backend {
         ensure!(
             args.resolution.is_none_or(|r| (2..=7680).contains(&r)) && args.fps.is_none_or(|f| (1..=240).contains(&f)),
             "Invalid export resolution or fps"
+        );
+        let bitrate = args.bitrate_mbps.map(|mbps| (mbps * 1e6).round());
+        ensure!(
+            bitrate.is_none_or(|bits| (f64::from(*BITRATES.start())..=f64::from(*BITRATES.end())).contains(&bits)),
+            "INVALID_ARGUMENTS: bitrate_mbps goes from 0.1 to 500"
         );
         let out = self.export_path(&args.path)?;
         ensure!(!out.exists(), "OUTPUT_EXISTS: choose a new export path");
@@ -3432,6 +3443,9 @@ impl Backend {
             replace_existing: false,
             delivery: args.preset,
             hdr: args.hdr,
+            codec: args.codec.unwrap_or_default(),
+            encoder: args.encoder.unwrap_or_default(),
+            bitrate: bitrate.map(|bits| bits as u32),
             chapters,
             audio_only: args.audio_only,
             audio_loudness: args.loudness.unwrap_or_default(),
@@ -3439,9 +3453,10 @@ impl Backend {
             ..ExportOptions::default()
         };
         check_options(&project, &options).map_err(|e| match e.to_string() {
-            e if e.starts_with("HDR_UNAVAILABLE") => anyhow!(e),
+            e if e.starts_with("HDR_UNAVAILABLE") || e.starts_with("FORMAT_UNAVAILABLE") => anyhow!(e),
             e => anyhow!("INVALID_ARGUMENTS: {e}"),
         })?;
+        check_extension(&out, &options).map_err(|e| anyhow!("INVALID_ARGUMENTS: {e}"))?;
         let options = if self.phone.is_some() { phone::in_hardware(&project, options)? } else { options };
         let on_a_phone = self.phone.is_some();
         let span = nuzky_engine::export::span(&project, &options)?;
@@ -3476,10 +3491,11 @@ impl Backend {
                 if !nuzky_engine::stems::missing(&cache, &project).is_empty() {
                     vision_models::ensure(nuzky_vision::models::SEPARATION, &separation_refused, &cancel, &progress)?;
                 }
-                let (measured, options) = export_again(&project, &cache, &out, options, &cancel, |p| {
+                let Exported { measured, options, note } = export_again(&project, &cache, &out, options, &cancel, |p| {
                     let phase = match p.phase {
                         ExportPhase::Loudness => "measuring_loudness",
                         ExportPhase::Rendering => "exporting",
+                        ExportPhase::RenderingAgain => "exporting_in_software",
                     };
                     progress.set(phase, Some(p.fraction * EXPORT_SHARE))
                 })?;
@@ -3500,15 +3516,23 @@ impl Backend {
                 let check = check_export(&project, &measured, &cancel, &progress);
                 let mut done =
                     json!({"path": out, "duration_us": span.end - span.start, "preset": options.delivery, "hdr": options.hdr, "audio_only": options.audio_only, "loudness": options.audio_only.then_some(options.audio_loudness), "check": check});
+                done["bytes"] = json!(std::fs::metadata(&out).map(|meta| meta.len()).ok());
                 if on_a_phone && !options.audio_only {
                     done["codec"] = json!(phone::codec(&options));
+                } else if !options.audio_only {
+                    done["codec"] = json!(options.video_codec());
+                    done["encoder"] = json!(options.encoder);
                 }
                 if let Some((path, _)) = &options.chapters {
                     done["chapters_path"] = json!(path);
                 }
+                let mut warnings: Vec<String> = note.into_iter().collect();
                 if !measured.drawn_without.is_empty() {
                     let issues = nuzky_engine::plugin_effects::issues(&project);
-                    done["warning"] = json!(nuzky_engine::plugin_effects::exported_without(&measured.drawn_without, &issues));
+                    warnings.push(nuzky_engine::plugin_effects::exported_without(&measured.drawn_without, &issues));
+                }
+                if !warnings.is_empty() {
+                    done["warning"] = json!(warnings.join(" "));
                 }
                 Ok(done)
             },

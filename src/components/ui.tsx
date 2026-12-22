@@ -709,7 +709,7 @@ export function Notice({ kind, children, className = "" }: { kind: keyof typeof 
  * A section folded to its title and a summary of what is inside, for settings that are seldom needed. `flush` drops
  * the section's own padding and line, for a fold inside a padded column such as the library's.
  */
-export function Disclosure({ title, summary, open, onToggle, flush = false, children }: { title: string; summary: string; open: boolean; onToggle: () => void; flush?: boolean; children: ReactNode }) {
+export function Disclosure({ title, summary, set = false, open, onToggle, flush = false, children }: { title: string; summary: string; /** The summary names what is set inside rather than what can be. */ set?: boolean; open: boolean; onToggle: () => void; flush?: boolean; children: ReactNode }) {
   return (
     <section className={`flex flex-col ${flush ? "gap-3" : "gap-2 px-4 pt-2.5 pb-3 [section+&]:border-t [section+&]:border-white/[.06] last:pb-7"}`}>
       <button
@@ -720,7 +720,7 @@ export function Disclosure({ title, summary, open, onToggle, flush = false, chil
       >
         {open ? <ChevronDown size={14} className="shrink-0 text-muted" /> : <ChevronRight size={14} className="shrink-0 text-muted" />}
         <span className="shrink-0">{title}</span>
-        {!open && <span className="truncate text-[12px] font-normal text-muted">{summary}</span>}
+        {!open && <span className={`truncate text-[12px] font-normal ${set ? "text-fg" : "text-muted"}`}>{summary}</span>}
       </button>
       {open && <div className={flush ? "flex flex-col gap-3" : GROUP}>{children}</div>}
     </section>
