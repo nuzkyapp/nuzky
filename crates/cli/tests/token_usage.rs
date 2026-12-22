@@ -161,7 +161,7 @@ fn quality(backend: &Backend, export: Option<&Value>, sample: bool) -> Vec<Strin
     }
     let transcript = structured(backend, "get_transcript", json!({}));
     let words = transcript["words"].as_array().cloned().unwrap_or_default();
-    let text = words_of(&words.iter().filter_map(|w| w["text"].as_str()).collect::<Vec<_>>().join(" "));
+    let text = words_of(&words.iter().filter_map(|w| w[3].as_str()).collect::<Vec<_>>().join(" "));
     if sample && text.contains(RETAKE) {
         problems.push("the restarted sentence is still there".into());
     }
@@ -175,10 +175,10 @@ fn quality(backend: &Backend, export: Option<&Value>, sample: bool) -> Vec<Strin
     let uncaptioned: Vec<&str> = words
         .iter()
         .filter(|word| {
-            let middle = (word["start_us"].as_i64().unwrap() + word["end_us"].as_i64().unwrap()) / 2;
+            let middle = (word[1].as_i64().unwrap() + word[2].as_i64().unwrap()) / 2;
             !captions.iter().any(|(start, end)| (*start..*end).contains(&middle))
         })
-        .filter_map(|word| word["text"].as_str())
+        .filter_map(|word| word[3].as_str())
         .collect();
     if !uncaptioned.is_empty() {
         problems.push(format!("{} words without a caption: {}", uncaptioned.len(), uncaptioned.join(" ")));
