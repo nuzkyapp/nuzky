@@ -145,6 +145,9 @@ pub(crate) fn crash_for_test() -> ! {
 /// Notes a crash for the next recognition. Runs in a crash handler, so it only writes, once.
 #[cfg(any(target_os = "linux", windows))]
 fn note() {
+    if platform::quitting() {
+        return;
+    }
     let handle = OPEN.swap(NONE, Ordering::AcqRel);
     if handle != NONE {
         platform::write(handle, CRASHED.as_bytes());
@@ -152,7 +155,7 @@ fn note() {
 }
 
 /// The process ends in order from here on: the driver's own cleanup, which can crash under a recognition that still
-/// runs, says nothing about the card.
+/// runs, says nothing about the card. Rust's `exit` skips this on Windows (`platform::quitting`).
 #[cfg(any(target_os = "linux", windows))]
 extern "C" fn quitting() {
     OPEN.store(NONE, Ordering::Release);
@@ -173,6 +176,11 @@ mod platform {
 
     /// The handlers before, such as the crash report's (nuzky-core's crash.rs), which run after this one.
     static PREVIOUS: OnceLock<[libc::sigaction; SIGNALS.len()]> = OnceLock::new();
+
+    /// `exit` always runs what `atexit` registered.
+    pub fn quitting() -> bool {
+        false
+    }
 
     pub fn write(handle: isize, bytes: &[u8]) {
         // SAFETY: write is async-signal-safe and the file is open while OPEN holds its descriptor.
@@ -246,6 +254,12 @@ mod platform {
         fn WriteFile(file: isize, bytes: *const u8, count: u32, written: *mut u32, overlapped: *mut c_void) -> i32;
     }
 
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        /// Whether the process ends in order and its libraries clean up.
+        fn RtlDllShutdownInProgress() -> u8;
+    }
+
     unsafe extern "C" {
         /// The C runtime's, which C and C++ libraries reach through abort().
         fn signal(signal: i32, handler: usize) -> usize;
@@ -257,6 +271,12 @@ mod platform {
     /// The handlers before, such as the crash report's (nuzky-core's crash.rs), which run after these.
     static FILTER: AtomicUsize = AtomicUsize::new(0);
     static ABORT: AtomicUsize = AtomicUsize::new(0);
+
+    /// ExitProcess, which Rust's `exit` calls, ends the other threads and then lets the libraries clean up.
+    pub fn quitting() -> bool {
+        // SAFETY: only reads the loader's state.
+        unsafe { RtlDllShutdownInProgress() != 0 }
+    }
 
     pub fn write(handle: isize, bytes: &[u8]) {
         let mut written = 0;
@@ -309,10 +329,40 @@ mod tests {
 
     unsafe extern "C" {
         fn abort() -> !;
+        #[cfg(not(windows))]
         fn _exit(code: i32) -> !;
         fn signal(signal: i32, handler: usize) -> usize;
         fn strlen(text: *const std::ffi::c_char) -> usize;
     }
+
+    /// Ends the process at once, also while its libraries clean up.
+    #[cfg(windows)]
+    unsafe fn _exit(code: i32) -> ! {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetCurrentProcess() -> isize;
+            fn TerminateProcess(process: isize, code: u32) -> i32;
+        }
+        unsafe { TerminateProcess(GetCurrentProcess(), code as u32) };
+        unreachable!()
+    }
+
+    /// Windows calls it as a library's cleanup when the process ends.
+    #[cfg(windows)]
+    #[used]
+    #[unsafe(link_section = ".CRT$XLB")]
+    static CLEANUP: unsafe extern "system" fn(*mut std::ffi::c_void, u32, *mut std::ffi::c_void) = cleanup;
+
+    #[cfg(windows)]
+    unsafe extern "system" fn cleanup(_: *mut std::ffi::c_void, reason: u32, _: *mut std::ffi::c_void) {
+        const DLL_PROCESS_DETACH: u32 = 0;
+        if reason == DLL_PROCESS_DETACH && CRASHES_WHILE_QUITTING.load(Ordering::Acquire) {
+            crash_while_quitting();
+        }
+    }
+
+    #[cfg(windows)]
+    static CRASHES_WHILE_QUITTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
     extern "C" fn end(_: i32) {
         unsafe { _exit(77) }
@@ -332,10 +382,12 @@ mod tests {
             signal(if cfg!(windows) { 22 } else { 6 }, end as *const () as usize);
             #[cfg(target_os = "linux")]
             signal(libc::SIGSEGV, end as *const () as usize);
+            #[cfg(target_os = "linux")]
             atexit(crash_while_quitting);
         }
         #[cfg(windows)]
         unsafe {
+            CRASHES_WHILE_QUITTING.store(true, Ordering::Release);
             unsafe extern "system" fn quit(_: *const std::ffi::c_void) -> i32 {
                 unsafe { _exit(77) }
             }
