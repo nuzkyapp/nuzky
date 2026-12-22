@@ -373,6 +373,7 @@ fn slice(clip: &Clip, range: TimeRange, origin: i64) -> Option<Clip> {
     piece.duration_us = length;
     if offset > 0 {
         piece.anim_in = None;
+        piece.anim_loop = piece.anim_loop.map(|looped| looped.later(offset));
         piece.transition_in = None;
     }
     if to < clip.end_us() {
@@ -428,6 +429,7 @@ fn continues(a: &Clip, b: &Clip) -> bool {
 
 /// Gives `into`, a part of the clip `from` is now, the settings `from` has, keeping where it plays in its file.
 fn adopt(from: &Clip, into: &mut Clip) {
+    into.anim_loop = from.anim_loop.map(|looped| looped.later(into.start_us - from.start_us));
     match (&from.content, &mut into.content) {
         (
             ClipContent::Media { .. },
@@ -462,6 +464,7 @@ fn joinable(a: &Clip, b: &Clip) -> bool {
         || b.transition_in.is_some()
         || faded(a, true)
         || faded(b, false)
+        || a.anim_loop.map(|looped| looped.later(a.duration_us)) != b.anim_loop
         || a.layer != b.layer
         || a.effects != b.effects
         || keyframes != b.keyframes
@@ -690,6 +693,34 @@ mod tests {
             restore(&mut p, &[&id]).unwrap();
             assert_eq!(p, before);
         }
+    }
+
+    /// A loop goes on across a cut's edges, so a cut brought back joins into the clip it was, also when the loop was
+    /// set on what the cut left.
+    #[test]
+    fn a_cut_in_a_looping_clip_comes_back_whole() {
+        use crate::model::{LoopAnimation, LoopKind};
+        let looped = |kind, duration_us| LoopAnimation { kind, duration_us, offset_us: 0 };
+        let set = |p: &mut Project, id: &str, l| p.apply(EditCmd::SetLoop { clip_id: id.into(), r#loop: Some(l) });
+        let (mut p, music) = talk();
+        let clip = p.tracks[0].clips[0].id.clone();
+        set(&mut p, &clip, looped(LoopKind::Float, 3 * S)).unwrap();
+        let before = p.clone();
+        let id = cut(&mut p, &music, 1000, 1500, CutKind::Manual);
+        let offsets: Vec<_> = p.tracks[0].clips.iter().map(|c| c.anim_loop.unwrap().offset_us).collect();
+        assert_eq!(offsets, [0, 1_500_000]);
+        restore(&mut p, &[&id]).unwrap();
+        assert_eq!(p, before);
+
+        let (mut p, music) = talk();
+        let id = cut(&mut p, &music, 1000, 1500, CutKind::Manual);
+        let pieces: Vec<String> = p.tracks[0].clips.iter().map(|c| c.id.clone()).collect();
+        let sway = looped(LoopKind::Sway, 2 * S);
+        set(&mut p, &pieces[0], sway).unwrap();
+        set(&mut p, &pieces[1], LoopAnimation { offset_us: 1_500_000, ..sway }).unwrap();
+        restore(&mut p, &[&id]).unwrap();
+        assert_eq!(p.tracks[0].clips.len(), 1);
+        assert_eq!(p.tracks[0].clips[0].anim_loop, Some(sway));
     }
 
     /// The main track's file runs, every caption word where it is said, and the video's length.

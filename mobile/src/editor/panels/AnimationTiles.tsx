@@ -1,12 +1,19 @@
 import {
   ArrowDown,
+  ArrowDownToLine,
   ArrowLeft,
   ArrowRight,
   ArrowUp,
+  ArrowUpFromLine,
   Ban,
+  Bell,
   Blend,
+  Droplet,
+  FlipHorizontal2,
   Keyboard,
+  PanelLeft,
   PartyPopper,
+  RotateCw,
   ZoomIn,
   ZoomOut,
   type LucideIcon,
@@ -29,6 +36,13 @@ const ICONS: Record<AnimationKind, LucideIcon> = {
   slideRight: ArrowRight,
   pop: PartyPopper,
   typewriter: Keyboard,
+  blur: Droplet,
+  spin: RotateCw,
+  swing: Bell,
+  bounce: ArrowDownToLine,
+  flip: FlipHorizontal2,
+  wipe: PanelLeft,
+  rise: ArrowUpFromLine,
 };
 
 /** The animations a clip can start or end with, each playing on the clip itself for `durationUs`. */

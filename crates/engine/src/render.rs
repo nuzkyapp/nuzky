@@ -9,7 +9,10 @@ use std::time::{Duration, Instant};
 use anyhow::{Result, bail};
 
 use crate::color::{self, Lut3d};
-use crate::effects::{max_animation_scale, source_time, transform_at, transition_at, transition_window};
+use crate::effects::{
+    Pose, framing_at, loop_headroom, looped_at, max_animation_scale, pose_at, source_time, transform_at, transition_at,
+    transition_window,
+};
 use crate::eyes::{Eyes, Found};
 use crate::gpu::{ClipColor, Draw, EffectPass, Fill, Gpu, GpuFault, Image, Layer, Mask, Matte, Reveal, Texels, Vector};
 use crate::matte::Mattes;
@@ -149,7 +152,8 @@ pub enum Pending {
 }
 
 struct Placement {
-    transform: Transform,
+    /// Its transform's crop is what shows, the pose's `window` included.
+    pose: Pose,
     size: (f32, f32),
     text: Option<Image>,
 }
@@ -209,23 +213,26 @@ fn placement(
     text_renderer: &mut TextRenderer,
 ) -> Option<Placement> {
     let clip = visible.clip;
-    let (mut transform, reveal) = transform_at(clip, t_us);
-    if transform.opacity <= 0.0 || transform.scale <= 0.0 || reveal <= 0.0 {
+    let mut pose = pose_at(clip, t_us);
+    if pose.hidden() {
         return None;
     }
     let canvas = &project.canvas;
+    let Pose { transform, reveal, .. } = &mut pose;
+    let mut enlarged = 1.0;
     let (size, text) = match &clip.content {
         ClipContent::Media { asset_id, .. } => {
             let asset = project.asset(asset_id)?;
             if asset.kind == AssetKind::Audio || asset.width == 0 || asset.height == 0 {
                 return None;
             }
-            let fit = (canvas.width as f32 / asset.width as f32).min(canvas.height as f32 / asset.height as f32);
-            ((asset.width as f32 * fit, asset.height as f32 * fit), None)
+            enlarged = headroom(project, clip, asset);
+            transform.scale *= enlarged;
+            (fitted(project, asset), None)
         }
         ClipContent::Text { text, style, words, .. } => {
             let style = style.bounded(canvas);
-            let count = (text.chars().count() as f32 * reveal).ceil() as usize;
+            let count = (text.chars().count() as f32 * *reveal).ceil() as usize;
             let end = text.char_indices().nth(count).map(|(i, _)| i).unwrap_or(text.len());
             let zoom = visible.transition.map_or(1.0, |t| transition_zoom(t.kind, t.progress, t.incoming));
             // A power of two keeps the raster through a scale animation. A small preview gets a small raster too:
@@ -247,7 +254,112 @@ fn placement(
         }
         ClipContent::Adjustment { .. } => return None,
     };
-    Some(Placement { transform, size, text })
+    if clip.anim_loop.is_some() {
+        let (rest, looped) = (framing_at(clip, t_us), looped_at(clip, t_us));
+        let grown = looped.transform.scale / rest.scale.max(1e-6) * enlarged;
+        let turned = looped.transform.rotation - rest.rotation;
+        let moved = hold_middle(&rest, size, turned, looped.stretch.map(|side| side * grown));
+        pose.transform.x += moved[0] / canvas.width.max(1) as f32;
+        pose.transform.y += moved[1] / canvas.height.max(1) as f32;
+    }
+    if pose.window != WHOLE {
+        let [left, top, right, bottom] = Crop::visible(pose.transform.crop);
+        let (width, height) = (right - left, bottom - top);
+        pose.shift = [pose.shift[0] * width, pose.shift[1] * height];
+        pose.transform.crop = Some(Crop {
+            left: left + pose.window[0] * width,
+            top: top + pose.window[1] * height,
+            right: 1.0 - (left + pose.window[2] * width),
+            bottom: 1.0 - (top + pose.window[3] * height),
+        });
+    }
+    Some(Placement { pose, size, text })
+}
+
+/// The size of a video or picture fitted inside the canvas, in canvas pixels.
+fn fitted(project: &Project, asset: &Asset) -> (f32, f32) {
+    let canvas = &project.canvas;
+    let fit = (canvas.width as f32 / asset.width as f32).min(canvas.height as f32 / asset.height as f32);
+    (asset.width as f32 * fit, asset.height as f32 * fit)
+}
+
+/// The part of a clip of `size` canvas pixels that the canvas shows where the clip rests, its animations apart, so a lens
+/// or a frame an effect draws stays on the screen while they move the clip: left, top, width and height, 0..1. It keeps
+/// its size while keyframes bring the clip in over the canvas's edge.
+fn frame_on(project: &Project, clip: &Clip, size: (f32, f32), t_us: i64) -> [f32; 4] {
+    let t = framing_at(clip, t_us);
+    let (w, h) = (project.canvas.width as f32, project.canvas.height as f32);
+    let [origin, right, _, down] = quad(&t, (size.0 * t.scale, size.1 * t.scale), w, h, 1.0);
+    let along = |to: [f32; 2], at: [f32; 2]| {
+        let (axis, off) = ([to[0] - origin[0], to[1] - origin[1]], [at[0] - origin[0], at[1] - origin[1]]);
+        (axis[0] * off[0] + axis[1] * off[1]) / (axis[0] * axis[0] + axis[1] * axis[1]).max(1e-6)
+    };
+    let corners = [[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]];
+    let crop = Crop::visible(t.crop);
+    let side = |to: [f32; 2], low: f32, high: f32| {
+        let at = corners.map(|corner| along(to, corner));
+        let (from, until) = (at.into_iter().fold(f32::INFINITY, f32::min), at.into_iter().fold(f32::MIN, f32::max));
+        let length = (until - from).min(high - low);
+        (from.min(high - length).max(low), length)
+    };
+    let ((left, width), (top, height)) = (side(right, crop[0], crop[2]), side(down, crop[1], crop[3]));
+    [left, top, width, height]
+}
+
+/// How much larger a video or picture is drawn for its loop: 1 without one, and while the canvas shows around it
+/// anyway, at rest or at any of its keyframes, so its size never jumps between two of them.
+fn headroom(project: &Project, clip: &Clip, asset: &Asset) -> f32 {
+    let (Some(looped), ClipContent::Media { transform, .. }) = (clip.anim_loop, &clip.content) else { return 1.0 };
+    let (w, h) = (project.canvas.width as f32, project.canvas.height as f32);
+    let size = fitted(project, asset);
+    let needed = |t: &Transform| {
+        let corners = quad(t, (size.0 * t.scale, size.1 * t.scale), w, h, 1.0);
+        let [topleft, _, bottomright, _] = sub_quad(&corners, Crop::visible(t.crop));
+        let covers = t.mask.is_none()
+            && t.rotation.rem_euclid(360.0) < 0.01
+            && topleft.iter().all(|v| *v <= 1.0)
+            && bottomright[0] >= w - 1.0
+            && bottomright[1] >= h - 1.0;
+        let half = [0, 1].map(|axis| (bottomright[axis] - topleft[axis]) / 2.0);
+        let (x, y) = (topleft[0] + half[0], topleft[1] + half[1]);
+        covers.then(|| loop_headroom(looped.kind, [-x, -y, w - x, h - y], half, [w, h]))
+    };
+    if clip.keyframes.is_empty() {
+        return needed(transform).unwrap_or(1.0);
+    }
+    clip.keyframes
+        .iter()
+        .map(|key| needed(&key.transform))
+        .try_fold(1.0_f32, |most, needed| Some(most.max(needed?)))
+        .unwrap_or(1.0)
+}
+
+/// How far a layer of `size` that rests as `rest` moves, in canvas pixels, so that the middle of what its crop leaves
+/// stays where it is while the layer is `grown` times as wide and high and `turned` degrees further about its own middle.
+fn hold_middle(rest: &Transform, size: (f32, f32), turned: f32, grown: [f32; 2]) -> [f32; 2] {
+    let [left, top, right, bottom] = Crop::visible(rest.crop);
+    let middle =
+        [((left + right) / 2.0 - 0.5) * size.0 * rest.scale, ((top + bottom) / 2.0 - 0.5) * size.1 * rest.scale];
+    let turn = |degrees: f32, [x, y]: [f32; 2]| {
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        [x * cos - y * sin, x * sin + y * cos]
+    };
+    let before = turn(rest.rotation, middle);
+    let after = turn(rest.rotation + turned, [middle[0] * grown[0], middle[1] * grown[1]]);
+    [before[0] - after[0], before[1] - after[1]]
+}
+
+/// `shown`, a still of the looping `clip`, as large as the loop draws the clip.
+pub(crate) fn as_looped(project: &Project, clip: &Clip, asset: &Asset, shown: Transform) -> Transform {
+    let grown = headroom(project, clip, asset);
+    let moved = hold_middle(&shown, fitted(project, asset), 0.0, [grown; 2]);
+    let canvas = &project.canvas;
+    Transform {
+        x: shown.x + moved[0] / canvas.width.max(1) as f32,
+        y: shown.y + moved[1] / canvas.height.max(1) as f32,
+        scale: shown.scale * grown,
+        ..shown
+    }
 }
 
 /// Layers visible at `t_us`, bottom to top: the clip, the corners of its visible part and of the whole
@@ -263,7 +375,7 @@ pub fn layer_bounds(project: &Project, t_us: i64, text: &mut TextRenderer) -> Ve
             let (x, y) = (frame.margin / frame.size.0, frame.margin / frame.size.1);
             corners = sub_quad(&corners, [x, y, 1.0 - x, 1.0 - y]);
         }
-        let mut opacity = place.transform.opacity;
+        let mut opacity = place.pose.transform.opacity;
         let mut clip_rect = None;
         if let Some(role) = visible.transition {
             (corners, opacity, clip_rect, _) = transition_geometry(
@@ -277,7 +389,7 @@ pub fn layer_bounds(project: &Project, t_us: i64, text: &mut TextRenderer) -> Ve
             );
         }
         let rect = clip_rect.unwrap_or([0.0, 0.0, project.canvas.width as f32, project.canvas.height as f32]);
-        let shown = sub_quad(&corners, Crop::visible(place.transform.crop));
+        let shown = sub_quad(&corners, Crop::visible(place.pose.transform.crop));
         if opacity > 0.0 && intersects_rect(&shown, rect) {
             bounds.push((visible.clip.id.clone(), shown, corners));
         }
@@ -344,14 +456,23 @@ fn intersects_rect(corners: &Quad, rect: [f32; 4]) -> bool {
 }
 
 fn placement_quad(project: &Project, place: &Placement, k: f32) -> Quad {
-    let scale = place.transform.scale * k;
-    quad(
-        &place.transform,
-        (place.size.0 * scale, place.size.1 * scale),
-        project.canvas.width as f32,
-        project.canvas.height as f32,
-        k,
-    )
+    let Pose { mut transform, stretch, shift, hinge, .. } = place.pose;
+    let scale = transform.scale * k;
+    let size = (place.size.0 * scale * stretch[0], place.size.1 * scale * stretch[1]);
+    let (cw, ch) = (project.canvas.width as f32, project.canvas.height as f32);
+    // From the layer's middle to the middle of its top edge, which stays where it is while the layer turns about it.
+    let arm = |degrees: f32| {
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        (sin * size.1 / 2.0, -cos * size.1 / 2.0)
+    };
+    let (before, after) = (arm(transform.rotation), arm(transform.rotation + hinge));
+    let (sin, cos) = transform.rotation.to_radians().sin_cos();
+    let (x, y) = (shift[0] * size.0, shift[1] * size.1);
+    let moved = (x * cos - y * sin + before.0 - after.0, x * sin + y * cos + before.1 - after.1);
+    transform.x += moved.0 / (cw * k);
+    transform.y += moved.1 / (ch * k);
+    transform.rotation += hinge;
+    quad(&transform, size, cw, ch, k)
 }
 
 fn decode_resolution(project: &Project, clip: &Clip, asset: &Asset, k: f32, max_side: u32) -> (u32, u32) {
@@ -363,7 +484,7 @@ fn decode_resolution(project: &Project, clip: &Clip, asset: &Asset, k: f32, max_
         ClipContent::Adjustment { .. } => 1.0,
     };
     let mut scale = clip.keyframes.iter().map(|key| key.transform.scale).reduce(f32::max).unwrap_or(base);
-    scale *= max_animation_scale(clip);
+    scale *= max_animation_scale(clip) * headroom(project, clip, asset);
     if project.tracks.iter().filter(|t| t.id == crate::edit::MAIN_TRACK).any(|t| {
         t.clips.windows(2).any(|pair| {
             let Some(t) = pair[1].transition_in else { return false };
@@ -478,12 +599,14 @@ impl Renderer {
     }
 
     /// The clip's effects that draw on this computer; the others are skipped by name. `size` is the clip's in canvas
-    /// pixels, `scale` its transform's, and `k` output pixels per canvas pixel.
+    /// pixels, `frame` the part of it the canvas shows, `scale` its transform's, and `k` output pixels per canvas pixel.
+    #[allow(clippy::too_many_arguments)]
     fn effect_passes(
         &mut self,
         clip: &Clip,
         transition: Option<Effect>,
         size: (f32, f32),
+        frame: [f32; 4],
         scale: f32,
         k: f32,
         t_us: i64,
@@ -517,6 +640,7 @@ impl Renderer {
                 time: (t_us - clip.start_us).max(0) as f32 / 1e6,
                 duration: clip.duration_us.max(0) as f32 / 1e6,
                 seed: plugin_effects::seed(&clip.id),
+                frame,
                 params: loaded.def.pack(&effect.params),
             });
             self.frame_effects.push((loaded.key, name, format!("effects/{}.wgsl", effect.effect)));
@@ -660,16 +784,20 @@ impl Renderer {
             if let Some(transition) = first.transition {
                 let p = transition.progress;
                 let mut pair = [None, None];
+                let mut crops = [WHOLE; 2];
                 for (index, visible) in std::iter::once(first).chain(visible).enumerate() {
                     let mut layer = self.layer_for(project, visible, t_us, k, wait, playing, stop)?;
                     if let (Some(layer), Some(role)) = (&mut layer, visible.transition) {
                         apply_transition(layer, role.kind, role.progress, role.incoming, out_w, out_h);
                     }
                     pair[index] = layer;
+                    crops[index] = Crop::visible(framing_at(visible.clip, t_us).crop);
                 }
                 if canvas.background_blur > 0.0 {
-                    let backgrounds = pair.each_ref().map(|layer| match layer {
-                        Some(layer) => self.background(layer, canvas.background_blur, out_w, out_h, &mut blur_used),
+                    let backgrounds = [0, 1].map(|i| match &pair[i] {
+                        Some(layer) => {
+                            self.background(layer, crops[i], canvas.background_blur, out_w, out_h, &mut blur_used)
+                        }
                         None => solid(&self.solids[0], out_w, out_h),
                     });
                     draws.push(Draw::Transition(backgrounds));
@@ -683,6 +811,10 @@ impl Renderer {
                 draws.push(Draw::Transition(
                     pair.map(|layer| layer.unwrap_or_else(|| solid(&self.solids[0], out_w, out_h))),
                 ));
+                let over = over_transition(transition.kind, p, t_us);
+                if let Some(layer) = over.and_then(|over| self.adjustment_for(project, &over, t_us, k, out_w, out_h)) {
+                    draws.push(Draw::Adjustment(layer));
+                }
             } else if matches!(first.clip.content, ClipContent::Adjustment { .. }) {
                 if let Some(layer) = self.adjustment_for(project, first.clip, t_us, k, out_w, out_h) {
                     draws.push(Draw::Adjustment(layer));
@@ -691,6 +823,7 @@ impl Renderer {
                 if track.id == crate::edit::MAIN_TRACK && canvas.background_blur > 0.0 {
                     draws.push(Draw::Layer(self.background(
                         &layer,
+                        Crop::visible(framing_at(first.clip, t_us).crop),
                         canvas.background_blur,
                         out_w,
                         out_h,
@@ -766,7 +899,17 @@ impl Renderer {
         }
     }
 
-    fn background(&mut self, layer: &Layer, strength: f32, w: u32, h: u32, used: &mut Vec<(usize, usize)>) -> Layer {
+    /// The blurred copy of `layer` behind it, of the part of it `rect` its own crop leaves. An entry or exit that uncovers
+    /// the layer brings the copy in as much as it shows of it, rather than moving it along.
+    fn background(
+        &mut self,
+        layer: &Layer,
+        rect: [f32; 4],
+        strength: f32,
+        w: u32,
+        h: u32,
+        used: &mut Vec<(usize, usize)>,
+    ) -> Layer {
         let radius = (1.0 + strength.clamp(0.0, 1.0) * (BACKGROUND_MAX_RADIUS - 1.0)).round() as usize;
         let key = (Arc::as_ptr(&layer.image.data) as usize, radius);
         used.push(key);
@@ -779,7 +922,8 @@ impl Renderer {
         let (iw, ih) =
             if layer.uv_rotation % 180 == 90 { (image.height, image.width) } else { (image.width, image.height) };
         // A cropped layer's visible part covers the canvas, so nothing cut off shows behind it.
-        let rect = layer.mask.map_or(WHOLE, |mask| mask.rect);
+        let area = |[left, top, right, bottom]: [f32; 4]| (right - left) * (bottom - top);
+        let uncovered = layer.mask.map_or(1.0, |mask| area(mask.rect) / area(rect).max(1e-6)).min(1.0);
         let (sw, sh) = (iw as f32 * (rect[2] - rect[0]), ih as f32 * (rect[3] - rect[1]));
         let cover = (w as f32 / sw).max(h as f32 / sh);
         let size = (iw as f32 * cover, ih as f32 * cover);
@@ -802,7 +946,7 @@ impl Renderer {
             corners: quad(&offset, size, w as f32, h as f32, 1.0),
             uv_rotation: layer.uv_rotation,
             mirror: layer.mirror,
-            opacity: layer.opacity,
+            opacity: layer.opacity * uncovered,
             adjust: layer.adjust,
             blur: 0.0,
             clip: layer.clip,
@@ -882,7 +1026,7 @@ impl Renderer {
             return None;
         }
         let canvas = (project.canvas.width as f32, project.canvas.height as f32);
-        let effects = self.effect_passes(clip, None, canvas, 1.0, k, t_us);
+        let effects = self.effect_passes(clip, None, canvas, [0.0, 0.0, 1.0, 1.0], 1.0, k, t_us);
         let color = ClipColor { log: None, lut: self.lut(lut) };
         if *adjust == Adjust::default() && color.lut.is_none() && effects.is_empty() {
             return None;
@@ -906,6 +1050,7 @@ impl Renderer {
         let clip = visible.clip;
         let Some(place) = placement(project, visible, t_us, k, &mut self.text) else { return Ok(None) };
         let corners = placement_quad(project, &place, k);
+        let Placement { pose: Pose { transform, blur, .. }, size, text } = place;
         let mut matte = None;
         let mut effects = Vec::new();
         let mut color = ClipColor::default();
@@ -914,7 +1059,7 @@ impl Renderer {
             ClipContent::Media { asset_id, adjust, background, eye_contact, log, lut, .. } => {
                 let Some(asset) = project.asset(asset_id) else { return Ok(None) };
                 // A stable conversion size avoids flushing the decoder queue on every animation frame.
-                let size = decode_resolution(project, clip, asset, k, self.gpu.max_texture_dimension());
+                let decoded = decode_resolution(project, clip, asset, k, self.gpu.max_texture_dimension());
                 let source_t = if asset.kind == AssetKind::Image {
                     0
                 } else {
@@ -927,7 +1072,7 @@ impl Renderer {
                     Wait::Within(within) => Some(Patience { stop, within: Some(within) }),
                 };
                 let worker = self.worker(&clip.id, &asset.path, patience.is_some());
-                let got = worker.get(source_t, size, playing, patience, backward);
+                let got = worker.get(source_t, decoded, playing, patience, backward);
                 if patience.is_some()
                     && let Some(error) = worker.error()
                 {
@@ -959,23 +1104,24 @@ impl Renderer {
                     frame = self.eyes_for(project, asset, source_t, frame)?;
                 }
                 if !background.is_none() {
-                    matte = self.matte_for(project, asset, source_t, &frame, background, place.size)?;
+                    matte = self.matte_for(project, asset, source_t, &frame, background, size)?;
                 }
                 let image = Image { texels: frame.texels, ..Image::new(frame.width, frame.height, frame.data) };
                 let glitch = visible.transition.and_then(transition_glitch);
-                effects = self.effect_passes(clip, glitch, place.size, place.transform.scale, k, t_us);
+                let on_canvas = frame_on(project, clip, size, t_us);
+                effects = self.effect_passes(clip, glitch, size, on_canvas, transform.scale, k, t_us);
                 color = ClipColor { log: color::log_conversion(*log), lut: self.lut(lut) };
                 // A log profile says how the picture encodes light, whatever its file's metadata claims.
                 let transfer = if log.is_none() { frame.transfer } else { Transfer::Sdr };
                 (image, (asset.rotation, asset.mirror), *adjust, transfer)
             }
             ClipContent::Text { .. } => {
-                let Some(text) = place.text else { return Ok(None) };
+                let Some(text) = text else { return Ok(None) };
                 (text, (0, false), Adjust::default(), Transfer::Sdr)
             }
             ClipContent::Graphic { .. } => {
-                let wanted = 2.0_f32.powf((k * place.transform.scale).clamp(1.0 / 64.0, MAX_TEXT_SCALE).log2().ceil());
-                let fits = (self.gpu.max_texture_dimension() - 1) as f32 / place.size.0.max(place.size.1).max(1.0);
+                let wanted = 2.0_f32.powf((k * transform.scale).clamp(1.0 / 64.0, MAX_TEXT_SCALE).log2().ceil());
+                let fits = (self.gpu.max_texture_dimension() - 1) as f32 / size.0.max(size.1).max(1.0);
                 let Some(image) = crate::graphics::picture(project, clip, t_us, wanted.min(fits)) else {
                     return Ok(None);
                 };
@@ -994,24 +1140,29 @@ impl Renderer {
             }
             ClipContent::Adjustment { .. } => return Ok(None),
         };
-        Ok(Some(Layer {
+        let mut layer = Layer {
             image,
             corners,
             uv_rotation: rotation,
             mirror,
-            opacity: place.transform.opacity,
+            opacity: transform.opacity,
             adjust,
             blur: 0.0,
             clip: None,
             reveal: None,
             transfer,
-            mask: layer_mask(project, clip, &place.transform, k),
-            shape_mask: place.transform.mask,
+            mask: layer_mask(project, clip, &transform, k),
+            shape_mask: transform.mask,
             matte,
             effects,
             color,
             vector,
-        }))
+        };
+        // A shape is drawn, not sampled, so there is no picture to blur and it only fades.
+        if layer.vector.is_none() {
+            layer.blur = blur * long_side(&layer);
+        }
+        Ok(Some(layer))
     }
 
     /// The clip's LUT from the LUT library, read again only when its file changes; `None` draws the clip without
@@ -1202,8 +1353,8 @@ fn transition_geometry(
     use TransitionKind::*;
     // A whip moves as a slide does, slowly at both ends and fast through the cut.
     let p = match kind {
-        WhipLeft | WhipRight if p < 0.5 => 4.0 * p.powi(3),
-        WhipLeft | WhipRight => 1.0 - 4.0 * (1.0 - p).powi(3),
+        WhipLeft | WhipRight | WhipUp | WhipDown if p < 0.5 => 4.0 * p.powi(3),
+        WhipLeft | WhipRight | WhipUp | WhipDown => 1.0 - 4.0 * (1.0 - p).powi(3),
         _ => p,
     };
     let weight = if incoming { p } else { 1.0 - p };
@@ -1215,8 +1366,8 @@ fn transition_geometry(
         FadeBlack | FadeWhite => alpha = (weight * 2.0 - 1.0).max(0.0),
         SlideLeft | WhipLeft => x = if incoming { 1.0 - p } else { -p },
         SlideRight | WhipRight => x = if incoming { p - 1.0 } else { p },
-        SlideUp => y = if incoming { 1.0 - p } else { -p },
-        SlideDown => y = if incoming { p - 1.0 } else { p },
+        SlideUp | WhipUp => y = if incoming { 1.0 - p } else { -p },
+        SlideDown | WhipDown => y = if incoming { p - 1.0 } else { p },
         // Both turn half a circle together, the incoming one finishing upright, and cross over in the middle.
         Spin => {
             alpha = ((weight - 0.5) * 4.0 + 0.5).clamp(0.0, 1.0);
@@ -1225,6 +1376,8 @@ fn transition_geometry(
         }
         CrossZoom => alpha = ((weight - 0.5) * 4.0 + 0.5).clamp(0.0, 1.0),
         Glitch => alpha = if incoming == (p >= 0.5) { 1.0 } else { 0.0 },
+        // The clips blend while the blocks over them are largest and the light covers most of them (`over_transition`).
+        Mosaic | FilmBurn => alpha = ((weight - 0.5) * 5.0 + 0.5).clamp(0.0, 1.0),
         // The outgoing clip shows around the incoming one until it covers the frame.
         Circle | Split => alpha = if incoming || p < 1.0 { 1.0 } else { 0.0 },
         WipeLeft | WipeRight | WipeUp | WipeDown => {}
@@ -1247,8 +1400,8 @@ fn transition_geometry(
     let clip = match kind {
         WipeLeft | SlideLeft | WhipLeft => split(w * (1.0 - p), true, false),
         WipeRight | SlideRight | WhipRight => split(w * p, true, true),
-        WipeUp | SlideUp => split(h * (1.0 - p), false, false),
-        WipeDown | SlideDown => split(h * p, false, true),
+        WipeUp | SlideUp | WhipUp => split(h * (1.0 - p), false, false),
+        WipeDown | SlideDown | WhipDown => split(h * p, false, true),
         Circle | Split => {
             let band = kind == Split;
             let centre = [w / 2.0, h / 2.0];
@@ -1274,23 +1427,45 @@ fn apply_transition(layer: &mut Layer, kind: TransitionKind, p: f32, incoming: b
         TransitionKind::Blur => layer.blur = if incoming { 1.0 - p } else { p } * 12.0,
         // Strongest at the cut and a share of the picture, so a smaller preview blurs it as much as the export.
         TransitionKind::CrossZoom | TransitionKind::WhipLeft | TransitionKind::WhipRight => {
-            let (tw, th) = layer.texture_size();
-            layer.blur = (std::f32::consts::PI * p).sin().powi(2) * TRANSITION_BLUR * tw.max(th) as f32;
+            layer.blur = (std::f32::consts::PI * p).sin().powi(2) * TRANSITION_BLUR * long_side(layer);
         }
         _ => {}
     }
 }
 
+/// The longer side of the layer's picture as it is blurred, in its texels.
+fn long_side(layer: &Layer) -> f32 {
+    let (width, height) = layer.texture_size();
+    width.max(height) as f32
+}
+
 /// Nuzky's own Glitch effect, which a Glitch transition draws over both clips, strongest at the cut.
 fn transition_glitch(role: TransitionRole) -> Option<Effect> {
     let amount = 1.0 - (2.0 * role.progress - 1.0).abs();
-    (role.kind == TransitionKind::Glitch && amount > 0.0).then(|| Effect {
+    (role.kind == TransitionKind::Glitch && amount > 0.0).then(|| own_effect("glitch", "Glitch", "amount", amount))
+}
+
+/// An adjustment layer over the whole frame for the length of a transition that changes the picture as one, whatever
+/// the size and place of its clips.
+fn over_transition(kind: TransitionKind, progress: f32, t_us: i64) -> Option<Clip> {
+    let effect = match kind {
+        TransitionKind::Mosaic => own_effect("mosaic", "Mosaic", "progress", progress),
+        TransitionKind::FilmBurn => own_effect("film-burn", "Film burn", "progress", progress),
+        TransitionKind::WhipUp | TransitionKind::WhipDown => own_effect("whip", "Whip", "progress", progress),
+        _ => return None,
+    };
+    let content = ClipContent::Adjustment { adjust: Adjust::default(), lut: Lut::None };
+    Some(Clip { effects: vec![effect], ..Clip::new(String::new(), t_us, 1, content) })
+}
+
+fn own_effect(id: &str, name: &str, param: &str, value: f32) -> Effect {
+    Effect {
         plugin: plugin_effects::BUILT_IN.into(),
-        effect: "glitch".into(),
-        name: "Glitch".into(),
+        effect: id.into(),
+        name: name.into(),
         version: String::new(),
-        params: [("amount".to_owned(), EffectValue::Number(amount.into()))].into(),
-    })
+        params: [(param.to_owned(), EffectValue::Number(value.into()))].into(),
+    }
 }
 
 pub(crate) fn solid(image: &Image, w: u32, h: u32) -> Layer {
@@ -1459,11 +1634,7 @@ mod tests {
             let rect = clip.unwrap_or([0.0, 0.0, w as f32, h as f32]);
             opacity > 0.0 && rect[2] > rect[0] && rect[3] > rect[1] && intersects_rect(&corners, rect)
         };
-        let kinds = [
-            Dissolve, FadeBlack, FadeWhite, SlideLeft, SlideUp, ZoomIn, WipeLeft, Blur, SlideRight, SlideDown,
-            WipeRight, WipeUp, WipeDown, ZoomOut, Spin, Circle, Split, CrossZoom, WhipLeft, WhipRight, Glitch,
-        ];
-        for kind in kinds {
+        for kind in TransitionKind::ALL {
             for (p, shown) in [(0.0, false), (1.0, true)] {
                 let whole = transition_geometry(frame, 1.0, kind, p, shown, w, h);
                 assert!(near(&whole.0, &frame) && whole.1 == 1.0, "{kind:?} at {p}: {whole:?}");
@@ -1497,6 +1668,92 @@ mod tests {
             [glitch(0.49, false), glitch(0.49, true), glitch(0.5, false), glitch(0.5, true)],
             [1.0, 0.0, 0.0, 1.0]
         );
+    }
+
+    /// Whatever part of a video fills the canvas, a loop keeps the canvas filled with it, enlarges it only a little and
+    /// ends each round where it began.
+    #[test]
+    fn a_loop_never_shows_the_edges_of_a_video_that_fills_the_canvas() {
+        use crate::model::{LoopAnimation, LoopKind};
+        let crop = |left, top, right, bottom| Some(Crop { left, top, right, bottom });
+        // A 16:9 video in a 9:16 canvas: filling it, panned to its edge, and with what each crop leaves filling it.
+        let fill = 256.0 / 81.0;
+        let layouts = [
+            (fill, [0.0, 0.0], None),
+            (fill, [1.07, 0.0], None),
+            (fill, [-0.79, 0.0], crop(0.5, 0.0, 0.0, 0.0)),
+            (fill * 2.0, [-1.58, -0.5], crop(0.5, 0.5, 0.0, 0.0)),
+            (fill * 1.5, [0.0, -0.25], crop(0.1, 0.333, 0.2, 0.0)),
+        ];
+        let mut text = TextRenderer::new();
+        for (scale, [x, y], crop) in layouts {
+            for kind in LoopKind::ALL.into_iter().filter(|kind| *kind != LoopKind::Spin) {
+                let mut project = Project::new("loops");
+                (project.canvas.width, project.canvas.height) = (1080, 1920);
+                let asset = serde_json::json!({"id": "v", "name": "v", "path": "/v.mp4", "kind": "video",
+                    "durationUs": 4_000_000, "width": 1920, "height": 1080, "fps": 30.0, "hasAudio": false});
+                project.assets.push(serde_json::from_value(asset).unwrap());
+                project.apply(EditCmd::AddClip { asset_id: "v".into(), start_us: None, track_id: None }).unwrap();
+                let clip = &mut project.tracks[0].clips[0];
+                clip.anim_loop = Some(LoopAnimation { kind, duration_us: 1_000_000, offset_us: 0 });
+                let ClipContent::Media { transform, .. } = &mut clip.content else { unreachable!() };
+                *transform = Transform { x, y, scale, crop, ..Transform::default() };
+                let mut shown = |t_us: i64| {
+                    let clip = &project.tracks[0].clips[0];
+                    let place = placement(&project, VisibleClip { clip, transition: None }, t_us, 1.0, &mut text);
+                    place.map(|place| {
+                        let whole = placement_quad(&project, &place, 1.0);
+                        (sub_quad(&whole, Crop::visible(place.pose.transform.crop)), place.pose.transform.scale / scale)
+                    })
+                };
+                for step in 0..100 {
+                    let Some((quad, grown)) = shown(step * 10_000) else {
+                        assert_eq!(kind, LoopKind::Blink);
+                        continue;
+                    };
+                    assert!((0.99..1.35).contains(&grown), "{kind:?} at {scale} {x} draws it {grown} times as large");
+                    let [origin, right, _, down] = quad;
+                    for corner in [[0.0, 0.0], [1080.0, 0.0], [1080.0, 1920.0], [0.0, 1920.0]] {
+                        for side in [right, down] {
+                            let axis = [side[0] - origin[0], side[1] - origin[1]];
+                            let long = axis[0].hypot(axis[1]);
+                            let at = ((corner[0] - origin[0]) * axis[0] + (corner[1] - origin[1]) * axis[1]) / long;
+                            assert!(
+                                (-1.5..long + 1.5).contains(&at),
+                                "{kind:?} at {scale} {x} shows an edge at {step}"
+                            );
+                        }
+                    }
+                }
+                let (first, round) = (shown(0).unwrap().0, shown(1_000_000).unwrap().0);
+                assert!(first.iter().flatten().zip(round.iter().flatten()).all(|(a, b)| (a - b).abs() < 0.1));
+            }
+        }
+    }
+
+    /// Effects are placed on every video and picture, whatever its crop: `high - (high - low)` can round to just under
+    /// `low`, which an ordinary crop of a few percent met.
+    #[test]
+    fn the_part_a_frame_shows_lies_in_the_crop_whatever_the_crop() {
+        let mut project = Project::new("crops");
+        (project.canvas.width, project.canvas.height) = (1920, 1080);
+        let content = serde_json::json!({"type": "media", "assetId": "v", "sourceInUs": 0});
+        let mut clip = Clip::new("c".into(), 0, 1_000_000, serde_json::from_value(content).unwrap());
+        for (near, far) in (0..=45).flat_map(|near| (0..=45).map(move |far| (near as f32 / 100.0, far as f32 / 100.0)))
+        {
+            for (x, scale) in [(0.0, 1.0), (-0.9, 1.0), (0.3, 0.35), (1.5, 2.0)] {
+                let ClipContent::Media { transform, .. } = &mut clip.content else { unreachable!() };
+                let crop = Some(Crop { left: near, top: far, right: far, bottom: near });
+                *transform = Transform { x, scale, crop, ..Transform::default() };
+                let [left, top, width, height] = frame_on(&project, &clip, (1920.0, 1080.0), 0);
+                for (from, length, low, high) in [(left, width, near, 1.0 - far), (top, height, far, 1.0 - near)] {
+                    assert!(
+                        length > 0.0 && from >= low && from + length <= high + 1e-5,
+                        "{near} {far}: {from} {length}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
@@ -1578,7 +1835,7 @@ mod tests {
                     if let Some(role) = visible.transition {
                         corners = transition_geometry(
                             corners,
-                            place.transform.opacity,
+                            place.pose.transform.opacity,
                             role.kind,
                             role.progress,
                             role.incoming,

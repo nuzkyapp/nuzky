@@ -304,7 +304,7 @@ pub(crate) fn label(cmds: &[EditCmd]) -> &'static str {
         }
         EditCmd::UpdateClip { volume: Some(_), .. } => "Volume",
         EditCmd::UpdateClip { .. } => "Change clip",
-        EditCmd::SetAnimation { .. } => "Animation",
+        EditCmd::SetAnimation { .. } | EditCmd::SetLoop { .. } => "Animation",
         EditCmd::SetTransition { .. } => "Transition",
         EditCmd::SetKeyframes { .. } => "Keyframes",
         EditCmd::SetEffects { .. } => "Effects",

@@ -27,7 +27,8 @@ pub const MAX_SOURCE_READS: usize = 16;
 /// The largest value an effect's own code may hold, so no shader asks the GPU for megabytes per pixel.
 const MAX_VARIABLE_BYTES: u32 = 1024;
 /// Nuzky's functions an effect may call; the others are its own parts, such as the texel read `nuzky_source` counts.
-const HELPERS: [&str; 5] = ["nuzky_source", "nuzky_hash", "nuzky_random", "nuzky_noise", "nuzky_duration"];
+const HELPERS: [&str; 6] =
+    ["nuzky_source", "nuzky_hash", "nuzky_random", "nuzky_noise", "nuzky_duration", "nuzky_frame"];
 const MAX_MANIFEST_BYTES: u64 = 64 << 10;
 
 /// An effect's setting, the same shapes as a plugin's number, toggle and colour inputs.
@@ -209,6 +210,7 @@ struct nuzky_uniforms {
     info: vec4<f32>,
     clip: vec4<f32>,
     seed: vec4<u32>,
+    frame: vec4<f32>,
     params: array<vec4<f32>, 4>,
 };
 @group(0) @binding(0) var<uniform> nuzky_effect: nuzky_uniforms;
@@ -254,6 +256,10 @@ fn nuzky_hash(v: vec3<u32>) -> u32 {
 
 fn nuzky_duration() -> f32 {
     return nuzky_effect.clip.x;
+}
+
+fn nuzky_frame() -> vec4<f32> {
+    return nuzky_effect.frame;
 }
 
 fn nuzky_random(v: vec3<u32>) -> f32 {
@@ -703,7 +709,7 @@ static BROKEN: LazyLock<Mutex<HashMap<u64, String>>> = LazyLock::new(Mutex::defa
 pub const BUILT_IN: &str = "nuzky";
 /// The built-in effects' definitions, shared with the app (`src/lib/plugins.ts`).
 pub const BUILT_IN_MANIFEST: &str = include_str!("../../../assets/effects/effects.json");
-const BUILT_IN_SOURCES: [(&str, &str); 10] = [
+const BUILT_IN_SOURCES: [(&str, &str); 17] = [
     ("blur", include_str!("../../../assets/effects/blur.wgsl")),
     ("zoom-blur", include_str!("../../../assets/effects/zoom-blur.wgsl")),
     ("shake", include_str!("../../../assets/effects/shake.wgsl")),
@@ -714,6 +720,19 @@ const BUILT_IN_SOURCES: [(&str, &str); 10] = [
     ("flash", include_str!("../../../assets/effects/flash.wgsl")),
     ("punch", include_str!("../../../assets/effects/punch.wgsl")),
     ("light-leak", include_str!("../../../assets/effects/light-leak.wgsl")),
+    ("vhs", include_str!("../../../assets/effects/vhs.wgsl")),
+    ("old-film", include_str!("../../../assets/effects/old-film.wgsl")),
+    ("glow", include_str!("../../../assets/effects/glow.wgsl")),
+    ("focus", include_str!("../../../assets/effects/focus.wgsl")),
+    ("fisheye", include_str!("../../../assets/effects/fisheye.wgsl")),
+    ("mirror", include_str!("../../../assets/effects/mirror.wgsl")),
+    ("halftone", include_str!("../../../assets/effects/halftone.wgsl")),
+];
+/// What transitions draw over the whole frame, by how far each has got; not effects for a clip, so no list offers them.
+const TRANSITION_SOURCES: [(&str, &str); 3] = [
+    ("mosaic", include_str!("../../../assets/effects/mosaic.wgsl")),
+    ("film-burn", include_str!("../../../assets/effects/film-burn.wgsl")),
+    ("whip", include_str!("../../../assets/effects/whip.wgsl")),
 ];
 
 static BUILT_INS: LazyLock<Vec<Arc<Loaded>>> = LazyLock::new(|| {
@@ -722,13 +741,31 @@ static BUILT_INS: LazyLock<Vec<Arc<Loaded>>> = LazyLock::new(|| {
         .map(|def| {
             let (_, source) =
                 BUILT_IN_SOURCES.iter().find(|(id, _)| *id == def.id).expect("a built-in effect's shader");
-            let shader: Arc<str> = shader(source).into();
-            let mut hasher = std::collections::hash_map::DefaultHasher::new();
-            (BUILT_IN, def.id.as_str(), &*shader).hash(&mut hasher);
-            Arc::new(Loaded { def, key: hasher.finish(), shader })
+            built_in_effect(def, source)
         })
         .collect()
 });
+
+static TRANSITIONS: LazyLock<Vec<Arc<Loaded>>> = LazyLock::new(|| {
+    let progress = EffectParam::Number {
+        id: "progress".into(),
+        label: "Progress".into(),
+        min: 0.0,
+        max: 1.0,
+        step: 0.01,
+        default: 0.0,
+        unit: None,
+    };
+    let def = |id: &str| EffectDef { id: id.into(), name: id.into(), params: vec![progress.clone()] };
+    TRANSITION_SOURCES.iter().map(|(id, source)| built_in_effect(def(id), source)).collect()
+});
+
+fn built_in_effect(def: EffectDef, source: &str) -> Arc<Loaded> {
+    let shader: Arc<str> = shader(source).into();
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    (BUILT_IN, def.id.as_str(), &*shader).hash(&mut hasher);
+    Arc::new(Loaded { def, key: hasher.finish(), shader })
+}
 
 /// The effects built into Nuzky, in the order the app lists them.
 pub fn built_in() -> impl Iterator<Item = &'static EffectDef> {
@@ -741,7 +778,9 @@ pub fn find(dir: Option<&Path>, plugin: &str, effect: &str) -> Option<Lookup> {
     if plugin != BUILT_IN {
         return dir.map(|dir| lookup(dir, plugin, effect));
     }
-    let Some(loaded) = BUILT_INS.iter().find(|loaded| loaded.def.id == effect) else { return Some(Lookup::Missing) };
+    let Some(loaded) = BUILT_INS.iter().chain(&*TRANSITIONS).find(|loaded| loaded.def.id == effect) else {
+        return Some(Lookup::Missing);
+    };
     Some(match BROKEN.lock().unwrap().get(&loaded.key) {
         Some(why) => Lookup::Broken(why.clone()),
         None => Lookup::Ready(loaded.clone()),
@@ -1003,6 +1042,11 @@ mod tests {
             defs.iter().map(|d| d.id.as_str()).collect::<Vec<_>>()
         );
         assert!(matches!(find(None, BUILT_IN, "from-a-newer-nuzky"), Some(Lookup::Missing)));
+        for (id, source) in TRANSITION_SOURCES {
+            check(source).unwrap_or_else(|why| panic!("{id}.wgsl: {why}"));
+            assert!(matches!(find(None, BUILT_IN, id), Some(Lookup::Ready(_))));
+            assert!(built_in().all(|def| def.id != id), "no list offers what only a transition draws");
+        }
         assert!(find(None, "vhs", "vhs").is_none());
     }
 

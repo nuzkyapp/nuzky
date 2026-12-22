@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 /// The newest project format this Nuzky reads and writes. A project's file says the oldest format that holds it
 /// (`Project::format`), so Nuzky 0.1.15, which reads format 1 only, still opens every project that needs nothing newer.
-pub const PROJECT_VERSION: u32 = 4;
+pub const PROJECT_VERSION: u32 = 5;
 pub const SAMPLE_RATE: u32 = 48_000;
 pub const CHANNELS: usize = 2;
 
@@ -647,6 +647,10 @@ pub struct Clip {
     /// Exit animation over the last `duration_us` of the clip.
     #[serde(default)]
     pub anim_out: Option<Animation>,
+    /// A movement that repeats for as long as the clip shows, under its entry and exit animations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub anim_loop: Option<LoopAnimation>,
     /// Transform keyframes, `t_us` relative to the clip start. When present they replace
     /// the content transform and are interpolated along each keyframe's `ease`; outside the
     /// range the nearest keyframe holds.
@@ -712,6 +716,41 @@ pub enum AnimationKind {
     Pop,
     /// Text only; media clips treat it as Fade.
     Typewriter,
+    /// Out of a blur, and back into one.
+    Blur,
+    /// Half a turn while it grows from nothing.
+    Spin,
+    /// Hangs from the middle of its top edge and swings to rest.
+    Swing,
+    /// Falls from above and bounces.
+    Bounce,
+    /// Turns over like a card, about its upright middle.
+    Flip,
+    /// Uncovered from the left edge to the right, and covered the same way.
+    Wipe,
+    /// Comes up from behind its own bottom edge, and leaves behind its top one.
+    Rise,
+}
+
+impl AnimationKind {
+    pub const ALL: [AnimationKind; 16] = [
+        AnimationKind::Fade,
+        AnimationKind::ZoomIn,
+        AnimationKind::ZoomOut,
+        AnimationKind::SlideUp,
+        AnimationKind::SlideDown,
+        AnimationKind::SlideLeft,
+        AnimationKind::SlideRight,
+        AnimationKind::Pop,
+        AnimationKind::Typewriter,
+        AnimationKind::Blur,
+        AnimationKind::Spin,
+        AnimationKind::Swing,
+        AnimationKind::Bounce,
+        AnimationKind::Flip,
+        AnimationKind::Wipe,
+        AnimationKind::Rise,
+    ];
 }
 
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -721,6 +760,74 @@ pub enum AnimationKind {
 pub struct Animation {
     pub kind: AnimationKind,
     pub duration_us: i64,
+}
+
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum LoopKind {
+    /// Grows a little and shrinks back.
+    Pulse,
+    /// Hops up and lands.
+    Bounce,
+    /// Drifts up and down.
+    Float,
+    /// Rocks from side to side about its middle.
+    Sway,
+    /// Trembles.
+    Shake,
+    /// Turns clockwise all the way round.
+    Spin,
+    /// Goes off and comes back on.
+    Blink,
+    /// Squashes and stretches.
+    Jelly,
+}
+
+impl LoopKind {
+    pub const ALL: [LoopKind; 8] = [
+        LoopKind::Pulse,
+        LoopKind::Bounce,
+        LoopKind::Float,
+        LoopKind::Sway,
+        LoopKind::Shake,
+        LoopKind::Spin,
+        LoopKind::Blink,
+        LoopKind::Jelly,
+    ];
+}
+
+/// The shortest and longest round of a loop.
+pub const LOOP_ROUND_US: std::ops::RangeInclusive<i64> = 200_000..=10_000_000;
+
+/// A movement repeated through the whole clip. A video or picture that fills the frame is enlarged just enough that a
+/// loop never shows what is behind its edges, apart from `spin`.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LoopAnimation {
+    pub kind: LoopKind,
+    /// How long one round takes, 200000 to 10000000.
+    pub duration_us: i64,
+    /// How far into a round the clip starts. Nuzky sets it on the second half of a split clip, so the movement goes on.
+    #[serde(default, skip_serializing_if = "is_zero_us")]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<i64>"))]
+    pub offset_us: i64,
+}
+
+impl LoopAnimation {
+    /// The same movement for a piece of the clip that starts `by_us` later.
+    pub fn later(self, by_us: i64) -> Self {
+        Self { offset_us: (self.offset_us + by_us).rem_euclid(self.duration_us.max(1)), ..self }
+    }
+
+    /// Within what the renderer draws and a project may hold.
+    pub fn bounded(self) -> Self {
+        let duration_us = self.duration_us.clamp(*LOOP_ROUND_US.start(), *LOOP_ROUND_US.end());
+        Self { duration_us, offset_us: self.offset_us.rem_euclid(duration_us), ..self }
+    }
 }
 
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -805,6 +912,42 @@ pub enum TransitionKind {
     WhipRight,
     /// Bands of the picture jump and split into colours around a hard cut.
     Glitch,
+    WhipUp,
+    WhipDown,
+    /// The picture breaks into blocks that grow until the cut and shrink after it.
+    Mosaic,
+    /// Warm light floods the outgoing clip as on burnt film and clears over the incoming one.
+    FilmBurn,
+}
+
+impl TransitionKind {
+    pub const ALL: [TransitionKind; 25] = [
+        TransitionKind::Dissolve,
+        TransitionKind::FadeBlack,
+        TransitionKind::FadeWhite,
+        TransitionKind::SlideLeft,
+        TransitionKind::SlideUp,
+        TransitionKind::ZoomIn,
+        TransitionKind::WipeLeft,
+        TransitionKind::Blur,
+        TransitionKind::SlideRight,
+        TransitionKind::SlideDown,
+        TransitionKind::WipeRight,
+        TransitionKind::WipeUp,
+        TransitionKind::WipeDown,
+        TransitionKind::ZoomOut,
+        TransitionKind::Spin,
+        TransitionKind::Circle,
+        TransitionKind::Split,
+        TransitionKind::CrossZoom,
+        TransitionKind::WhipLeft,
+        TransitionKind::WhipRight,
+        TransitionKind::Glitch,
+        TransitionKind::WhipUp,
+        TransitionKind::WhipDown,
+        TransitionKind::Mosaic,
+        TransitionKind::FilmBurn,
+    ];
 }
 
 /// Plays across [cut - d/2, cut + d/2]. The outgoing clip continues past its out point
@@ -849,6 +992,7 @@ impl Clip {
             content,
             anim_in: None,
             anim_out: None,
+            anim_loop: None,
             keyframes: Vec::new(),
             transition_in: None,
             effects: Vec::new(),
@@ -1812,10 +1956,13 @@ impl Project {
         }
     }
 
-    /// The oldest format that holds the project: 4 while it keeps transcript cuts, else 3 while a clip is a layer
-    /// copy, else 2 once its tracks are unlinked, else 1.
+    /// The oldest format that holds the project: 5 while a clip loops an animation, else 4 while it keeps transcript
+    /// cuts, else 3 while a clip is a layer copy, else 2 once its tracks are unlinked, else 1.
     pub fn format(&self) -> u32 {
-        if !self.speech_cuts.is_empty() {
+        let kept = self.speech_cuts.iter().flat_map(|c| &c.tracks).map(|t| &t.track);
+        if self.tracks.iter().chain(kept).any(|t| t.clips.iter().any(|c| c.anim_loop.is_some())) {
+            5
+        } else if !self.speech_cuts.is_empty() {
             4
         } else if self.tracks.iter().any(|t| t.clips.iter().any(|c| c.layer)) {
             3
@@ -1873,6 +2020,36 @@ pub fn parse_color(s: &str) -> [f32; 4] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only a loop needs format 5: a project without one saves as it did, and an older file has none.
+    #[test]
+    fn a_loop_is_saved_in_format_5_and_nothing_else_is() {
+        let mut project = Project::new("loops");
+        project.tracks[0].clips.push(Clip::new(
+            "text".into(),
+            0,
+            1_000_000,
+            ClipContent::Shape {
+                kind: ShapeKind::Arrow,
+                style: ShapeStyle::new(ShapeKind::Arrow, &project.canvas),
+                transform: Transform::default(),
+            },
+        ));
+        project.tracks[0].clips[0].anim_in = Some(Animation { kind: AnimationKind::Rise, duration_us: 300_000 });
+        assert_eq!(project.format(), 1);
+        assert!(!serde_json::to_string(&project).unwrap().contains("animLoop"));
+        let looped = LoopAnimation { kind: LoopKind::Bounce, duration_us: 800_000, offset_us: 0 };
+        project.tracks[0].clips[0].anim_loop = Some(looped);
+        assert_eq!(project.format(), 5);
+        let saved = serde_json::to_value(&project).unwrap();
+        assert_eq!(
+            saved["tracks"][0]["clips"][0]["animLoop"],
+            serde_json::json!({"kind": "bounce", "durationUs": 800_000})
+        );
+        assert_eq!(serde_json::from_value::<Project>(saved).unwrap(), project);
+        assert_eq!(looped.later(2_000_000).offset_us, 400_000);
+        assert_eq!(LoopAnimation { duration_us: 0, offset_us: -1, ..looped }.bounded().offset_us, 199_999);
+    }
 
     /// The curves and transitions a project saved before Ease in, Ease out and the newer transitions reads and saves
     /// as it was.

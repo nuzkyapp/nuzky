@@ -7,10 +7,10 @@ use serde::{Deserialize, Serialize};
 use crate::layout::{DEFAULT_BACKGROUND_BLUR, Layout};
 use crate::model::{
     Adjust, Animation, Asset, AssetKind, Background, CAPTIONS_TRACK, Canvas, CaptionWord, Chapter, Clip, ClipContent,
-    Crop, Cue, CutKind, Ease, Effect, GraphicValue, Keyframe, Keywords, LetterCase, LogProfile, Lut, MAX_CANVAS_SIDE,
-    MAX_CLIP_EFFECTS, MAX_FPS, MAX_SCRIPT_CHARS, Mono, Project, ProjectTemplate, ReelCandidate, Shape, ShapeKind,
-    ShapeStyle, SpeedPoint, TextAlign, TextShadow, TextStyle, Thumbnail, ThumbnailFormat, Track, TrackKind, Transform,
-    Transition, WordCorrection, word_ranges,
+    Crop, Cue, CutKind, Ease, Effect, GraphicValue, Keyframe, Keywords, LetterCase, LogProfile, LoopAnimation, Lut,
+    MAX_CANVAS_SIDE, MAX_CLIP_EFFECTS, MAX_FPS, MAX_SCRIPT_CHARS, Mono, Project, ProjectTemplate, ReelCandidate, Shape,
+    ShapeKind, ShapeStyle, SpeedPoint, TextAlign, TextShadow, TextStyle, Thumbnail, ThumbnailFormat, Track, TrackKind,
+    Transform, Transition, WordCorrection, word_ranges,
 };
 
 pub const MAIN_TRACK: &str = "main";
@@ -296,6 +296,8 @@ pub enum EditCmd {
         start_us: i64,
         duration_us: Option<i64>,
         adjust: Option<Adjust>,
+        /// As `setEffects` takes them, for a hit on one moment in one edit.
+        effects: Option<Vec<Effect>>,
     },
     /// Lays 2 to 4 video or image clips out side by side as a split screen: each fills its cell of `layout`, in the
     /// order given, scaled to cover it and cropped evenly to its shape, without rotation, mask or keyframes. Their clips
@@ -436,6 +438,12 @@ pub enum EditCmd {
         clip_id: String,
         slot: AnimationSlot,
         animation: Option<Animation>,
+    },
+    /// A movement that repeats for as long as a video, image, text or shape clip shows, under its entry and exit
+    /// animations; `loop: null` removes it. `durationUs` is how long one round takes, 200000 to 10000000.
+    SetLoop {
+        clip_id: String,
+        r#loop: Option<LoopAnimation>,
     },
     /// Main-track clips only, and not the first one.
     SetTransition {
@@ -1295,6 +1303,7 @@ impl Project {
         }
         clip.anim_out = None;
         second.anim_in = None;
+        second.anim_loop = second.anim_loop.map(|looped| looped.later(offset));
         second.transition_in = None;
         for k in &mut second.keyframes {
             k.t_us -= offset;
@@ -1676,6 +1685,7 @@ impl Project {
             | EditCmd::DuplicateAsLayer { .. } => self.apply_placement(cmd, &mut out, &mut moved)?,
             EditCmd::UpdateClip { .. }
             | EditCmd::SetAnimation { .. }
+            | EditCmd::SetLoop { .. }
             | EditCmd::SetTransition { .. }
             | EditCmd::SetKeyframes { .. }
             | EditCmd::SetEffects { .. } => self.apply_clip(cmd)?,
@@ -2020,7 +2030,9 @@ impl Project {
                 self.settle_graphic(&mut clip)?;
                 self.tracks[ti].clips[ci] = clip;
             }
-            EditCmd::AddAdjustment { start_us, duration_us, adjust } => {
+            EditCmd::AddAdjustment { start_us, duration_us, adjust, effects } => {
+                let effects = effects.unwrap_or_default();
+                ensure!(effects.len() <= MAX_CLIP_EFFECTS, "A clip has at most {MAX_CLIP_EFFECTS} effects");
                 let start = start_us.max(0);
                 let duration = duration_us.unwrap_or(ADJUSTMENT_DURATION_US).max(min);
                 // Above every video track, so it changes all of their pictures; text tracks stay above it.
@@ -2033,7 +2045,7 @@ impl Project {
                     at
                 };
                 let content = ClipContent::Adjustment { adjust: adjust.unwrap_or_default(), lut: Lut::None };
-                let clip = Clip::new(new_id(), start, duration, content);
+                let clip = Clip { effects, ..Clip::new(new_id(), start, duration, content) };
                 out.select.push(clip.id.clone());
                 self.tracks[track].clips.push(clip);
             }
@@ -2387,13 +2399,16 @@ impl Project {
                 still.id = new_id();
                 still.duration_us = duration;
                 if let ClipContent::Media { transform, .. } = &mut still.content {
-                    let shown = crate::effects::transform_at(&clip, at_us).0;
+                    let still = Clip { anim_loop: None, ..clip.clone() };
+                    let shown = crate::effects::transform_at(&still, at_us).0;
+                    let shown = crate::render::as_looped(self, &clip, asset, shown);
                     // A picture popping in from nothing is invisible there, and a scale of 0 is no transform.
                     *transform =
                         Transform { scale: if shown.scale > 0.0 { shown.scale } else { transform.scale }, ..shown };
                 }
                 still.anim_in = None;
                 still.anim_out = None;
+                still.anim_loop = None;
                 still.transition_in = None;
                 still.keyframes.clear();
                 if let ClipContent::Media {
@@ -2805,6 +2820,16 @@ impl Project {
                     AnimationSlot::In => clip.anim_in = animation,
                     AnimationSlot::Out => clip.anim_out = animation,
                 }
+            }
+            EditCmd::SetLoop { clip_id, r#loop } => {
+                let (ti, ci) = self.find_clip(&clip_id).ok_or_else(|| anyhow!("Unknown clip"))?;
+                let moves = self.tracks[ti].kind != TrackKind::Audio
+                    && matches!(
+                        self.tracks[ti].clips[ci].content,
+                        ClipContent::Media { .. } | ClipContent::Text { .. } | ClipContent::Shape { .. }
+                    );
+                ensure!(r#loop.is_none() || moves, "Loops go on video, image, text and shape clips");
+                self.tracks[ti].clips[ci].anim_loop = r#loop.map(LoopAnimation::bounded);
             }
             EditCmd::SetTransition { clip_id, transition } => {
                 let (ti, ci) = self.find_clip(&clip_id).ok_or_else(|| anyhow!("Unknown clip"))?;
@@ -3703,6 +3728,7 @@ impl Project {
             };
             clip.anim_in = fit(from.anim_in);
             clip.anim_out = fit(from.anim_out);
+            clip.anim_loop = from.anim_loop;
             clip.keyframes.dedup_by_key(|k| k.t_us);
             pasted += 1;
         }
@@ -4382,7 +4408,7 @@ mod tests {
         assert_eq!(framing(&p, &b), (left, 0));
         assert_eq!(framing(&p, &a), (Transform { x: 0.25, ..left }, 0));
 
-        let layer = add(&mut p, EditCmd::AddAdjustment { start_us: 0, duration_us: None, adjust: None });
+        let layer = add(&mut p, EditCmd::AddAdjustment { start_us: 0, duration_us: None, adjust: None, effects: None });
         let main = p.tracks[0].clips.clone();
         p.apply(EditCmd::MoveClip {
             clip_id: layer.clone(),
@@ -6362,6 +6388,65 @@ mod tests {
         p.apply(EditCmd::SplitClip { clip_id: id, at_us: 1_000_000 }).unwrap();
         let ClipContent::Media { source_in_us, .. } = &p.tracks[0].clips[1].content else { panic!() };
         assert_eq!(*source_in_us, 2_000_000);
+    }
+
+    #[test]
+    fn a_loop_goes_on_what_shows_and_survives_a_split_a_freeze_and_a_paste() {
+        use crate::model::LoopKind;
+        let mut p = project();
+        let add = |p: &mut Project, cmd| p.apply(cmd).unwrap().select[0].clone();
+        let clip = add(&mut p, EditCmd::AddClip { asset_id: "a".into(), start_us: None, track_id: None });
+        let float = LoopAnimation { kind: LoopKind::Float, duration_us: 3_000_000, offset_us: 0 };
+        let set = |id: &str, looped| EditCmd::SetLoop { clip_id: id.into(), r#loop: looped };
+        let of = |p: &Project, id: &str| p.find_clip(id).and_then(|(ti, ci)| p.tracks[ti].clips[ci].anim_loop);
+        p.apply(set(&clip, Some(float))).unwrap();
+        // A round outside what a project may hold is brought within it.
+        p.apply(set(&clip, Some(LoopAnimation { duration_us: 1, ..float }))).unwrap();
+        assert_eq!(of(&p, &clip).unwrap().duration_us, 200_000);
+        p.apply(set(&clip, Some(float))).unwrap();
+        let still = add(&mut p, EditCmd::FreezeFrame { clip_id: clip.clone(), at_us: 1_000_000, duration_us: None });
+        assert_eq!(of(&p, &still), None);
+        let rest = p.tracks[0].clips[2].id.clone();
+        assert_eq!(of(&p, &rest), Some(LoopAnimation { offset_us: 1_000_000, ..float }));
+
+        let style: TextStyle =
+            serde_json::from_value(serde_json::json!({"fontSize": 60.0, "color": "#ffffff"})).unwrap();
+        let text = |start_us| EditCmd::AddText { start_us, text: "Hi".into(), style: style.clone() };
+        let (first, second) = (add(&mut p, text(0)), add(&mut p, text(4_000_000)));
+        p.apply(set(&first, Some(float))).unwrap();
+        p.apply(EditCmd::PasteAttributes { source: copied(&p, &first), clip_ids: vec![second.clone()] }).unwrap();
+        assert_eq!(of(&p, &second), Some(float));
+        p.apply(set(&second, None)).unwrap();
+        assert_eq!(of(&p, &second), None);
+
+        let music = add(&mut p, EditCmd::AddClip { asset_id: "m".into(), start_us: Some(0), track_id: None });
+        let hit = Effect {
+            plugin: "nuzky".into(),
+            effect: "flash".into(),
+            name: "Flash".into(),
+            version: "1".into(),
+            params: Default::default(),
+        };
+        let layer = add(
+            &mut p,
+            EditCmd::AddAdjustment {
+                start_us: 500_000,
+                duration_us: Some(500_000),
+                adjust: None,
+                effects: Some(vec![hit.clone()]),
+            },
+        );
+        let (ti, ci) = p.find_clip(&layer).unwrap();
+        assert_eq!(p.tracks[ti].clips[ci].effects, std::slice::from_ref(&hit));
+        for refused in [&music, &layer] {
+            assert!(p.apply(set(refused, Some(float))).is_err());
+        }
+        let five = Some(vec![hit; MAX_CLIP_EFFECTS + 1]);
+        let tracks = p.tracks.len();
+        assert!(
+            p.apply(EditCmd::AddAdjustment { start_us: 0, duration_us: None, adjust: None, effects: five }).is_err()
+        );
+        assert_eq!(p.tracks.len(), tracks);
     }
 
     /// Trimming a clip played backwards or on a ramp cuts what plays at the moved edge and leaves the rest playing

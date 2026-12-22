@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
-import { BUILT_IN_EFFECTS, MAX_EFFECTS, newEffect, sameEffect, shownParam, withParam, type EffectParam } from '../../../../src/lib/effects';
+import { BUILT_IN_EFFECTS, MAX_EFFECTS, effectOf, sameEffect, shownParam, withParam, type EffectParam } from '../../../../src/lib/effects';
 import type { Effect, EffectValue } from '../../../../src/lib/types';
 import { message, useEngine } from '../../engine';
 import { sayWhy } from '../../Messages';
@@ -85,12 +85,12 @@ function Effects({ project, item, dock }: { project: Project; item: Item; dock?:
       const has = at >= 0;
       const add = () => {
         choose(effects.length);
-        apply((now) => (now.some((e) => sameEffect(e, def)) || now.length >= MAX_EFFECTS ? null : [...now, newEffect(def)]));
+        apply((now) => (now.some((e) => sameEffect(e, def)) || now.length >= MAX_EFFECTS ? null : [...now, effectOf(def)]));
       };
       return {
         id: def.id,
         label: def.name,
-        scene: sceneOf(has ? effects[at] : newEffect(def)),
+        scene: sceneOf(has ? effects[at] : effectOf(def)),
         on: has && at === open,
         checked: has,
         why: has ? null : (lock ?? (effects.length >= MAX_EFFECTS ? FULL : null)),

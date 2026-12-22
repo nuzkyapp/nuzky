@@ -5,8 +5,8 @@ use anyhow::{Context, Result, ensure};
 use nuzky_engine::{
     Project,
     model::{
-        Adjust, Asset, AssetKind, Background, Clip, ClipContent, EffectValue, LETTER_SPACING, LINE_SPACING, Lut,
-        MAX_BORDER_WIDTH, MAX_CANVAS_SIDE, MAX_CHAPTER_TITLE_CHARS, MAX_CHAPTERS, MAX_CLIP_EFFECTS,
+        Adjust, Asset, AssetKind, Background, Clip, ClipContent, EffectValue, LETTER_SPACING, LINE_SPACING,
+        LOOP_ROUND_US, Lut, MAX_BORDER_WIDTH, MAX_CANVAS_SIDE, MAX_CHAPTER_TITLE_CHARS, MAX_CHAPTERS, MAX_CLIP_EFFECTS,
         MAX_CORRECTION_CHARS, MAX_FONT_HEIGHT_RATIO, MAX_LEFT_OUT, MAX_LEFT_OUT_CHARS, MAX_MASK_OFFSET, MAX_MASK_SIZE,
         MAX_REEL_HOOK_CHARS, MAX_REEL_TITLE_CHARS, MAX_REEL_WHY_CHARS, MAX_SCRIPT_CHARS, MAX_SHADOW, MAX_SHAPE_SIDE,
         MAX_SHAPE_STROKE, MAX_SPEECH_CUTS, MAX_TEXT_WIDTH_RATIO, ReelCandidate, ReelStatus, TextStyle, Thumbnail,
@@ -666,6 +666,15 @@ fn validate_clip(project: &Project, clip: &Clip, kind: TrackKind) -> Result<()> 
     for animation in [clip.anim_in, clip.anim_out].into_iter().flatten() {
         ensure!(animation.duration_us >= 0, "INVALID_PROJECT: negative animation duration");
     }
+    if let Some(looped) = clip.anim_loop {
+        ensure!(
+            LOOP_ROUND_US.contains(&looped.duration_us) && (0..looped.duration_us).contains(&looped.offset_us),
+            "INVALID_PROJECT: the loop of {} needs a round of {} to {} microseconds and an offset inside it",
+            clip.id,
+            LOOP_ROUND_US.start(),
+            LOOP_ROUND_US.end()
+        );
+    }
     if let Some(transition) = clip.transition_in {
         ensure!(transition.duration_us >= 0, "INVALID_PROJECT: negative transition duration");
     }
@@ -1295,6 +1304,29 @@ mod tests {
                 let error = validate(&changed).unwrap_err().to_string();
                 assert!(error.starts_with("INVALID_PROJECT: clip "), "{error}");
             }
+        }
+    }
+
+    /// The renderer divides by a loop's round, and a project file can hold any number.
+    #[test]
+    fn a_loop_takes_a_round_the_renderer_draws() {
+        use nuzky_engine::model::{LoopAnimation, LoopKind};
+        let mut project = Project::new("loops");
+        let text = serde_json::json!({"type": "addText", "startUs": 0, "text": "Hi",
+            "style": {"fontSize": 80, "color": "#ffffff"}});
+        project.apply(serde_json::from_value(text).unwrap()).unwrap();
+        let ti = project.tracks.iter().position(|t| !t.clips.is_empty()).unwrap();
+        let mut with = |duration_us, offset_us| {
+            project.tracks[ti].clips[0].anim_loop =
+                Some(LoopAnimation { kind: LoopKind::Pulse, duration_us, offset_us });
+            project.version = project.format();
+            validate(&project)
+        };
+        with(200_000, 0).unwrap();
+        with(10_000_000, 9_999_999).unwrap();
+        for (duration_us, offset_us) in [(0, 0), (199_999, 0), (10_000_001, 0), (1_000_000, 1_000_000), (1_000_000, -1)]
+        {
+            assert!(with(duration_us, offset_us).is_err(), "{duration_us} µs from {offset_us}");
         }
     }
 
