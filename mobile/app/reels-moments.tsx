@@ -201,7 +201,7 @@ export default function ReelsMoments() {
                 return (
                   <View
                     key={c.id}
-                    style={[styles.mark, { left, width, backgroundColor: c.status === 'picked' ? color.accent : '#ffffff40' }]}
+                    style={[styles.mark, { left, width, backgroundColor: picked.includes(c) ? color.accent : '#ffffff40' }]}
                   />
                 );
               })}
