@@ -9,6 +9,9 @@ stream-json user messages from stdin while it works; Codex and OpenCode read one
              adds two captions and answers
   "two runs" asks for retakes before the speech is transcribed and sends an edit Nuzky refuses, then cuts 1-3 s out in one
              run and adds a caption in another, as an agent does that fixes something after rough_cut
+  "discard"  cuts 1-3 s out in a run and discards it; "keep one, discard one" first adds a caption in a run it keeps
+  "take it back"  adds a caption in a run it keeps and then takes that run back with undo_run; "fix, then take it back"
+             first cuts 1-3 s out in a run that stays
   "retakes"  transcribes, retries a declined model three times, or cuts the first two words in one run
   "options"  offers two takes with suggest_options
   "translate the captions into English"  (Translate in the Captions tab) reads the sentences with translate_captions,
@@ -896,6 +899,25 @@ elif 'two runs' in message:
          'segments': [{'startUs': 0, 'endUs': 1_000_000, 'text': 'Dneska vám'}]}]})
     call('end_run', {'run_id': second, 'action': 'keep'})
     say('Vystřiženo a otitulkováno.')
+elif 'discard' in message or 'take it back' in message:
+    cut = {'type': 'rippleDeleteRanges', 'ranges': [{'startUs': 1_000_000, 'endUs': 3_000_000}]}
+    caption = {'type': 'addCaptions', 'style': {'fontSize': 95.0, 'color': '#ffffff'},
+               'segments': [{'startUs': 0, 'endUs': 1_000_000, 'text': 'Dneska vám'}]}
+
+    def edit_run(label, edit, action):
+        run = call('begin_run', {'label': label})['run_id']
+        call('apply_edits', {'run_id': run, 'request_id': 'edit', 'edits': [edit]})
+        call('end_run', {'run_id': run, 'action': action})
+        return run
+    if 'discard' in message:
+        if 'keep one' in message:
+            edit_run('Add a caption', caption, 'keep')
+        edit_run('Try a cut', cut, 'discard')
+    else:
+        if 'fix, then' in message:
+            edit_run('Rough cut', cut, 'keep')
+        call('undo_run', {'run_id': edit_run('Add a caption', caption, 'keep')})
+    say('Vyzkoušeno.')
 elif 'cut' in message:
     state = call('get_state', {})
     call('activity', {})

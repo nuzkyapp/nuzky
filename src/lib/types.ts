@@ -2174,6 +2174,14 @@ export type Snapshot = {
   recovery: boolean,
   canUndo: boolean,
   canRedo: boolean,
+  /**
+   * The first AI run of the step Undo would take back, when a run made it.
+   */
+  undoRun: string | null,
+  /**
+   * The first AI run of the step Redo would make again, when a run made it.
+   */
+  redoRun: string | null,
   path: string,
   select: Array<string>,
   /**
