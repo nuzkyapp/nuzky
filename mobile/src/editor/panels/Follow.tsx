@@ -18,7 +18,7 @@ import type { Pt } from '../../../../src/lib/hit';
 import { transformAtPlayhead } from '../../../../src/lib/keyframes';
 import { findClip } from '../../../../src/lib/project';
 import { call, latestJob, runJob, seek, sessionEpoch, useEngine, type Offer } from '../../engine';
-import { say } from '../../Messages';
+import { say, sayDone } from '../../Messages';
 import { color } from '../../theme';
 import type { Clip, Project } from '../../types';
 import { Button } from '../../ui';
@@ -82,7 +82,8 @@ async function follow({ clipId, box, frame }: Picking) {
   if (epoch !== sessionEpoch() || !epoch || job.cancelled) return;
   if (job.error) throw new Error(job.error);
   const { revision } = job.result;
-  say(followedText(job.result), revision === null ? null : undoOffer({ sessionEpoch: epoch, revision }));
+  if (revision === null) say(followedText(job.result));
+  else sayDone(followedText(job.result), { sessionEpoch: epoch, revision }, undoOffer({ sessionEpoch: epoch, revision }));
   const { panel, selection } = useEditor.getState();
   if (panel === FOLLOW && selection?.clipId === clipId) openPanel(null);
 }

@@ -9,7 +9,7 @@ import type { ProjectVersion } from '../../src/lib/types';
 import { useLock } from '../src/editor/state';
 import { hourCycle } from '../src/phone';
 import { acceptSnapshot, call, isOpen, message, useEngine } from '../src/engine';
-import { say, sayWhy } from '../src/Messages';
+import { sayDone, sayWhy } from '../src/Messages';
 import { color, font } from '../src/theme';
 import type { Snapshot } from '../src/types';
 import { SheetHeader } from '../src/ui';
@@ -50,7 +50,7 @@ export default function Versions() {
       const snapshot = await call<Snapshot>('restoreVersion', { index: version.index, epoch });
       if (!isOpen(snapshot)) return;
       acceptSnapshot(snapshot);
-      say(`Restored "${version.label}". Undo takes it back.`);
+      sayDone(`Restored "${version.label}". Undo takes it back.`, snapshot);
       router.back();
     } catch (e) {
       useEngine.setState({ error: message(e) });

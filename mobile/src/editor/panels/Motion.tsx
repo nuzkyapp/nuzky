@@ -16,7 +16,7 @@ import {
 import { findClip } from '../../../../src/lib/project';
 import type { MotionKind, TimeRange } from '../../../../src/lib/types';
 import { edit, sessionEpoch, useEngine } from '../../engine';
-import { say } from '../../Messages';
+import { sayDone } from '../../Messages';
 import { readTranscript } from '../../transcript';
 import type { Project } from '../../types';
 import { undoOffer } from '../clipActions';
@@ -81,7 +81,7 @@ async function applyMotion(clipId: string, kind: MotionKind | null, strength: nu
   const cmds = motionEdits(now.clip, canvas, tUs, kind, strength, range);
   if (cmds.length === 0) return;
   const done = await edit(cmds);
-  if (own > 0) say(replacedText(own, kind), undoOffer(done));
+  if (own > 0) sayDone(replacedText(own, kind), done, undoOffer(done));
 }
 
 /** A slow camera move over the clip or the rest of a sentence, written as two keyframes. */

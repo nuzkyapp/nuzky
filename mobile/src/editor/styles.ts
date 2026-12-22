@@ -5,7 +5,7 @@ import { create } from 'zustand';
 import { ALL_WEIGHTS, textScale, type StylePatch } from '../../../src/lib/textStyle';
 import type { CaptionPreset, TextPreset, TextStyle } from '../../../src/lib/types';
 import { call, edit, localPath, message, sessionEpoch, undo, useEngine } from '../engine';
-import { say } from '../Messages';
+import { sayDone } from '../Messages';
 import type { Clip, EditCmd, Project, Snapshot } from '../types';
 import { endEdits, showEdits } from './previewEdits';
 
@@ -159,7 +159,7 @@ export function sayWithUndo(text: string, done: Snapshot) {
     if (now?.sessionEpoch === done.sessionEpoch && now.revision === done.revision) undo().catch(fail);
     else fail('The project changed since. Undo in the editor takes back its last step.');
   };
-  say(text, { label: 'Undo', run });
+  sayDone(text, done, { label: 'Undo', run });
 }
 
 /** A text's style, and how many times larger than its font size it is drawn. */

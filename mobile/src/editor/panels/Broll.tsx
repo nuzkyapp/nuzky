@@ -6,7 +6,7 @@ import { formatDuration } from '../../../../src/lib/time';
 import type { BrollSuggestions, SuggestedBroll } from '../../../../src/lib/types';
 import { clipsOf } from '../../../../src/lib/usage';
 import { acceptSnapshot, result, call, message, seek, sessionEpoch, useEngine } from '../../engine';
-import { say } from '../../Messages';
+import { sayDone } from '../../Messages';
 import { color, font } from '../../theme';
 import type { Project, Snapshot } from '../../types';
 import { Button } from '../../ui';
@@ -72,7 +72,7 @@ export function BrollTab({ project }: { project: Project }) {
       const { snapshot } = await call<{ snapshot: Snapshot }>('addBroll', { key: found.key, choices, epoch });
       if (snapshot.sessionEpoch !== sessionEpoch()) return;
       acceptSnapshot(snapshot);
-      say(`Added ${chosen.length === 1 ? chosen[0].assetName : `${chosen.length} recordings`} over the video`);
+      sayDone(`Added ${chosen.length === 1 ? chosen[0].assetName : `${chosen.length} recordings`} over the video`, snapshot);
     } catch (e) {
       useEngine.setState({ error: message(e) });
     } finally {

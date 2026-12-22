@@ -5,7 +5,7 @@ import { soundStart } from '../../../../src/lib/soundPlace';
 import { clipsOf, removedText } from '../../../../src/lib/usage';
 import { call, edit, useEngine } from '../../engine';
 import { Import, Stopped, type Progress } from '../../importMedia';
-import { say } from '../../Messages';
+import { say, sayDone } from '../../Messages';
 import type { Project } from '../../types';
 import { MAIN_TRACK, type Selection } from '../state';
 
@@ -104,9 +104,9 @@ export async function importAssets(assets: Asset[], step: string) {
 /** Removes assets and their clips, as one undo step. Their files stay, as Undo and other projects may need them. */
 export async function removeAssets(project: Project, assets: Asset[]) {
   const clips = assets.reduce((n, a) => n + clipsOf(project, a.id), 0);
-  await edit(assets.map((a) => ({ type: 'removeAsset', assetId: a.id })));
+  const done = await edit(assets.map((a) => ({ type: 'removeAsset', assetId: a.id })));
   const several = assets.length > 1;
-  say(removedText(several ? `${assets.length} files` : assets[0].name, clips, several));
+  sayDone(removedText(several ? `${assets.length} files` : assets[0].name, clips, several), done);
 }
 
 /** What removing assets takes with it, for the button that does it. */
