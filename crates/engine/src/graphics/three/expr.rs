@@ -29,8 +29,7 @@ pub struct Vars {
     pub copy: f64,
 }
 
-const NAMES: [&str; 14] =
-    ["t", "end", "i", "n", "I", "px", "py", "pz", "pw", "ph", "u", "v", "pi", "tau"];
+const NAMES: [&str; 14] = ["t", "end", "i", "n", "I", "px", "py", "pz", "pw", "ph", "u", "v", "pi", "tau"];
 const EASES: [(&str, &str); 9] = [
     ("linear", "linear"),
     ("in", "in"),

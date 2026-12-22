@@ -612,7 +612,8 @@ fn nuzky_haze(in: nuzky_whole) -> @location(0) vec4<f32> {
             }
             let t = nuzky.size.z;
             let dust = 0.55 + 0.9 * nuzky_noise3(p * 0.9 + vec3<f32>(t * 0.15, -t * 0.08, t * 0.05)) * nuzky_noise3(p * 2.7 - vec3<f32>(t * 0.1, t * 0.12, 0.0));
-            let fall = 1.0 - smoothstep(l.misc.z * 0.9, far, away);
+            // Thins out on its way, so what the lamp lights is not behind fog.
+            let fall = 1.0 - smoothstep(l.misc.z * 0.25, l.misc.z * 1.02, away);
             // Brightest at the lamp and along the beam's middle.
             beam += on * dust * fall / (0.12 + away / l.misc.z);
         }

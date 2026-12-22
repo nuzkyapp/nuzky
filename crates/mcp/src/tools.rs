@@ -318,6 +318,7 @@ impl Backend {
                     a.edits,
                     Expect { revision: a.expected_revision, speech_layout_key: a.expected_speech_layout_key },
                 )?)?;
+                result["clips"].as_array_mut().into_iter().flatten().for_each(name_scene);
                 if result["clips"].to_string().len() > MAX_CLIPS_CHARS
                     && let Some(clips) = result.as_object_mut().and_then(|r| r.remove("clips"))
                 {
@@ -3365,12 +3366,27 @@ pub(crate) fn state_value(state: &SessionState, args: State) -> Result<Value> {
     Ok(value)
 }
 
+/// A graphic's clip without its scene, which its writer knows and which may be longer than the rest of the state: its
+/// name, its inputs and how to read the whole.
+fn name_scene(clip: &mut Value) {
+    let Some(scene) = clip.pointer_mut("/content/scene") else { return };
+    let mut short = json!({"scene_omitted": "read it with get_state(clip_ids)"});
+    for key in ["name", "inputs"] {
+        if let Some(value) = scene.get(key) {
+            short[key] = value.clone();
+        }
+    }
+    *scene = short;
+}
+
 /// Clips of the unfiltered state leave out what says nothing: a field that is null, an empty list and an Adjust
 /// of zeros. A reel's hundred captions are then a third shorter, and a beat cut's hundred clips fit the result.
 fn compact_clips(value: &mut Value) {
     let says_nothing = |value: &Value| value.is_null() || value.as_array().is_some_and(Vec::is_empty);
     let clips = value["tracks"].as_array_mut().into_iter().flatten().flat_map(|track| track["clips"].as_array_mut());
-    for clip in clips.flatten().filter_map(Value::as_object_mut) {
+    for clip in clips.flatten() {
+        name_scene(clip);
+        let Some(clip) = clip.as_object_mut() else { continue };
         clip.retain(|_, value| !says_nothing(value));
         if let Some(content) = clip.get_mut("content").and_then(Value::as_object_mut) {
             content.retain(|key, value| {

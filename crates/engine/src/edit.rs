@@ -276,7 +276,9 @@ pub enum EditCmd {
         cues: Option<Vec<Cue>>,
         transform: Option<Transform>,
     },
-    /// Changes a graphic: a new scene keeps the user's values of the inputs it still has, `values` sets inputs by name
+    /// Changes a graphic: `set` changes parts of its scene, by path from the scene (`three.lights[1].haze`) or from the
+    /// node or object with an id (`#lamp.position`); null takes a part out, `[+]` adds to a list. A new `scene` replaces it
+    /// all. Both keep the user's values of the inputs it still has, `values` sets inputs by name
     /// (the others keep theirs), `cues` replaces its cues. Its place, length and transform change as for any clip.
     /// In a run the answer lists its findings in `graphics`.
     #[cfg_attr(feature = "ts", ts(optional_fields = nullable))]
@@ -284,6 +286,8 @@ pub enum EditCmd {
         clip_id: String,
         #[cfg_attr(feature = "ts", ts(optional = nullable, type = "unknown"))]
         scene: Option<serde_json::Value>,
+        #[cfg_attr(feature = "ts", ts(type = "{ [key in string]: unknown } | null"))]
+        set: Option<std::collections::BTreeMap<String, serde_json::Value>>,
         values: Option<std::collections::BTreeMap<String, GraphicValue>>,
         cues: Option<Vec<Cue>>,
     },
@@ -2018,12 +2022,18 @@ impl Project {
                 out.select.push(clip.id.clone());
                 self.tracks[track].clips.push(clip);
             }
-            EditCmd::UpdateGraphic { clip_id, scene, values, cues } => {
+            EditCmd::UpdateGraphic { clip_id, scene, set, values, cues } => {
                 let (ti, ci) = self.find_clip(&clip_id).ok_or_else(|| anyhow!("Unknown clip"))?;
                 let mut clip = self.tracks[ti].clips[ci].clone();
                 let ClipContent::Graphic { scene: was, values: kept, cues: tied, .. } = &mut clip.content else {
                     bail!("Only a graphic has a scene");
                 };
+                let mut scene = scene.or_else(|| set.is_some().then(|| was.clone()));
+                for (path, value) in set.into_iter().flatten() {
+                    let scene = scene.as_mut().expect("the scene to change");
+                    crate::graphics::scene::set(scene, &path, value)
+                        .map_err(|why| anyhow!("GRAPHIC_BROKEN: set \"{path}\": {why}"))?;
+                }
                 if let Some(scene) = scene {
                     kept.retain(|name, value| crate::graphics::scene::takes(&scene, name, value));
                     *was = scene;

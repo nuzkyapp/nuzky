@@ -1,8 +1,45 @@
 //! What an agent writes under a scene's `three`. Unknown fields are errors, as in the rest of the scene.
 
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use serde_json::Value;
 
 use super::expr::NumSpec;
+
+/// Reads `value` as a `T`; the error names the field that is wrong after `path`.
+pub fn read<T: DeserializeOwned + Default>(value: &Value, path: &str) -> Result<T, String> {
+    if value.is_null() {
+        return Ok(T::default());
+    }
+    let said = |e: serde_json::Error| {
+        let e = e.to_string();
+        if e.contains("untagged enum") {
+            "write a number, keyframes [{\"at\":…,\"value\":…}] or an expression in quotes".to_owned()
+        } else {
+            e
+        }
+    };
+    T::deserialize(value).map_err(|whole| {
+        let own = value.as_object().into_iter().flatten().find_map(|(key, value)| {
+            let alone = Value::Object(serde_json::Map::from_iter([(key.clone(), value.clone())]));
+            let why = said(T::deserialize(&alone).err()?);
+            Some(if why.starts_with("unknown field") {
+                format!("{path}: {why}")
+            } else {
+                format!("{path}.{key}: {why}")
+            })
+        });
+        own.unwrap_or_else(|| format!("{path}: {}", said(whole)))
+    })
+}
+
+/// The light along edges: its strength, or its colour.
+#[derive(Deserialize, Clone, Debug)]
+#[serde(untagged)]
+pub enum Rim {
+    Strength(f32),
+    Color(String),
+}
 
 /// One number for every axis, or one for each.
 #[derive(Deserialize, Clone, Debug)]
@@ -28,10 +65,10 @@ pub enum Front {
 #[derive(Deserialize, Clone, Debug, Default)]
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 pub struct ThreeSpec {
-    pub camera: CameraSpec,
-    pub lights: Option<Vec<LightSpec>>,
-    pub env: EnvSpec,
-    pub objects: Vec<ObjectSpec>,
+    pub camera: Value,
+    pub lights: Option<Vec<Value>>,
+    pub env: Value,
+    pub objects: Vec<Value>,
     pub floor: Option<PlaneSpec>,
     pub wall: Option<PlaneSpec>,
     pub background: Option<String>,
@@ -85,7 +122,7 @@ pub struct EnvSpec {
     pub top: Option<String>,
     pub side: Option<String>,
     pub bottom: Option<String>,
-    pub rim: Option<String>,
+    pub rim: Option<Rim>,
     pub rim_intensity: Option<f32>,
     pub intensity: Option<NumSpec>,
     pub footage: Option<f32>,
@@ -191,7 +228,7 @@ pub struct ObjectSpec {
     pub stand: Option<bool>,
     pub shadow: Option<bool>,
     pub vary: Option<f64>,
-    pub children: Vec<ObjectSpec>,
+    pub children: Vec<Value>,
 
     pub text: Option<String>,
     pub value: Option<NumSpec>,

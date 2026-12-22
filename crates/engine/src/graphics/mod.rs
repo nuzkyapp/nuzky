@@ -216,7 +216,10 @@ fn laid_in(
     let made = spec(parts, project.canvas.height > project.canvas.width).and_then(|(spec, moves)| {
         let duration = parts.scene_us as f64 / 1e6;
         let laid = layout::lay_out_scene(&mut state.fonts, &spec, &moves, &project.canvas, cues, duration, &images)?;
-        let built = spec.three.as_ref().map(|t| three::build(t, &spec.theme, cues, duration, canvas_size(project), &mut state.fonts));
+        let built = spec
+            .three
+            .as_ref()
+            .map(|t| three::build(t, &spec.theme, cues, duration, canvas_size(project), &mut state.fonts));
         Ok((laid, built.transpose()?))
     });
     if state.layouts.len() >= MAX_LAYOUTS {
@@ -317,12 +320,25 @@ pub fn behind_person(clip: &Clip) -> bool {
     matches!(&clip.content, ClipContent::Graphic { scene, .. } if front(scene))
 }
 
+/// Takes the person out of the objects of a 3D part, for a look at it that waits for no outline.
+pub fn without_person(objects: &mut Value) {
+    for object in objects.as_array_mut().into_iter().flatten() {
+        if object.get("type").and_then(Value::as_str) == Some("person") {
+            *object = serde_json::json!({"type": "group"});
+        } else if let Some(children) = object.get_mut("children") {
+            without_person(children);
+        }
+    }
+}
+
 /// Whether the graphic's 3D part has the person in the main footage standing in it.
 pub fn holds_person(clip: &Clip) -> bool {
     fn any(objects: Option<&Value>) -> bool {
-        objects.and_then(Value::as_array).into_iter().flatten().any(|o| {
-            o.get("type").and_then(Value::as_str) == Some("person") || any(o.get("children"))
-        })
+        objects
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .any(|o| o.get("type").and_then(Value::as_str) == Some("person") || any(o.get("children")))
     }
     matches!(&clip.content, ClipContent::Graphic { scene, .. } if any(scene.pointer("/three/objects")))
 }

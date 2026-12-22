@@ -1022,7 +1022,43 @@ fn with_graphic<T>(project: &Project, clip: &Clip, f: impl FnOnce(&Graphic) -> T
 
 /// Findings of the graphic `clip`, at its keyframes and every 250 ms of its scene, at most 64 moments.
 pub fn findings(project: &Project, clip: &Clip) -> Vec<Finding> {
-    with_graphic(project, clip, |g| g.findings()).unwrap_or_default()
+    let mut out = with_graphic(project, clip, |g| g.findings()).unwrap_or_default();
+    out.extend(three_findings(project, clip));
+    out
+}
+
+fn three_findings(project: &Project, clip: &Clip) -> Vec<Finding> {
+    let Some(parts) = Parts::of(clip).filter(|_| super::has_three(clip)) else { return Vec::new() };
+    let cues = cue_times(project, clip);
+    let canvas = super::canvas_size(project);
+    let ids: BTreeSet<&str> = project
+        .tracks
+        .iter()
+        .filter(|t| t.is_captions() && !t.hidden)
+        .flat_map(|t| &t.clips)
+        .map(|c| c.id.as_str())
+        .collect();
+    let start = clip.start_us - parts.offset_us;
+    // Laid out first: finding captions takes the same lock.
+    let count = 60;
+    let step = parts.scene_us / count;
+    let captions: Vec<Vec<[f32; 4]>> = (0..count)
+        .map(|k| {
+            let found = captions_at(project, &ids, start + k * step + step / 2, 1.0);
+            found
+                .into_iter()
+                .map(|r| [r[0] / canvas[0], r[1] / canvas[1], r[2] / canvas[0], r[3] / canvas[1]])
+                .collect()
+        })
+        .collect();
+    let mut state = state();
+    let (key, _) = laid_in(&mut state, project, parts, &cues);
+    let Some(built) = state.threes.get(&key).cloned() else { return Vec::new() };
+    let at = |t: f64| captions[((t * 1e6) as i64 / step.max(1)).clamp(0, count - 1) as usize].clone();
+    super::three::findings(&built, &mut state.fonts, canvas, at)
+        .into_iter()
+        .map(|(kind, node, at, message)| Finding { kind, node, at, message })
+        .collect()
 }
 
 /// Up to `count` timeline times across the part of the graphic its clip shows: its first and last frames, and the
@@ -1109,10 +1145,11 @@ pub fn solid_parts(project: &Project, clip: &Clip, t_us: i64) -> Vec<Solid> {
 /// Findings, motion numbers at `times_us` and the texts of the graphic `clip`, or `None` when it draws nothing.
 pub fn inspect(project: &Project, clip: &Clip, times_us: &[i64]) -> Option<Inspection> {
     let parts = Parts::of(clip)?;
+    let found = findings(project, clip);
     with_graphic(project, clip, |g| {
         let times: Vec<f64> = times_us.iter().map(|t| (t - g.scene_start_us) as f64 / 1e6).collect();
         Inspection {
-            findings: g.findings(),
+            findings: found.clone(),
             motion: g.motion(&times),
             texts: g.texts(),
             without_texts: hide_texts(parts.scene, g.laid),

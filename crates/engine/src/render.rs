@@ -101,6 +101,11 @@ pub struct Renderer {
     proxies: Option<PathBuf>,
     /// The person mattes of clips with a background (`crate::matte`), and what to draw while one is not made.
     mattes: Option<(Mattes, Pending)>,
+    /// The person drawn now stands in a 3D scene and brings what they hold.
+    holding: bool,
+    /// Pictures a playing 3D scene is averaged from on this GPU, and whether this frame has such a scene.
+    three_samples: u32,
+    three_live: bool,
     /// Each frame's copy blurred behind its person, by frame, matte and radius, kept while the frame is drawn.
     behind: HashMap<(usize, usize, usize), (Image, Image, Image)>,
     /// The measured eyes of clips with eye contact (`crate::eyes`), read beside the mattes.
@@ -138,8 +143,11 @@ type LutStamp = (u64, Option<std::time::SystemTime>);
 
 /// How long a frame without effects may take on the GPU before the device counts as stuck.
 /// Pictures averaged into one of a 3D scene: fewer while the preview plays, so it keeps up.
-const THREE_PLAYING: u32 = 8;
+const THREE_PLAYING: [u32; 2] = [2, 8];
 const THREE_STILL: u32 = 32;
+/// A 3D frame that takes longer while playing gets fewer pictures next time, and one well under it more.
+const THREE_SLOW: Duration = Duration::from_millis(24);
+const THREE_QUICK: Duration = Duration::from_millis(9);
 const FRAME_LIMIT: Duration = Duration::from_secs(60);
 /// The least a frame drawn again without effects may take, on a new device that uploads its textures anew.
 const RETRY_LIMIT: Duration = Duration::from_secs(2);
@@ -529,6 +537,9 @@ impl Renderer {
             solids: [[0, 0, 0, 0], [0, 0, 0, 255], [255; 4]].map(|c| Image::new(1, 1, Arc::new(c.to_vec()))),
             proxies: None,
             mattes: None,
+            holding: false,
+            three_samples: 4,
+            three_live: false,
             behind: HashMap::new(),
             eyes: None,
             eye_fixed: HashMap::new(),
@@ -672,11 +683,27 @@ impl Renderer {
         stop: &AtomicBool,
     ) -> Result<Vec<u8>> {
         let effects = !self.frame_effects.is_empty();
-        let limit = if effects { self.gpu_timeout } else { FRAME_LIMIT };
+        // A whole 3D frame of an export may take a phone seconds and is no sign of a shader that never ends.
+        let whole_three = !self.three_live && draws.iter().any(holds_three);
+        let limit = if effects && !whole_three { self.gpu_timeout } else { FRAME_LIMIT };
         self.gpu.compare = self.compare.map_or(0.0, |split| split * w as f32);
+        let started = Instant::now();
         let error = match self.gpu.render_within(w, h, background, draws, Some(limit), stop) {
             Err(error) if error.downcast_ref::<GpuFault>().is_some() => error,
-            done => return done,
+            done => {
+                if self.three_live {
+                    let [least, most] = THREE_PLAYING;
+                    let (took, now) = (started.elapsed(), self.three_samples);
+                    self.three_samples = if took > THREE_SLOW {
+                        (now / 2).max(least)
+                    } else if took < THREE_QUICK {
+                        (now * 2).min(most)
+                    } else {
+                        now
+                    };
+                }
+                return done;
+            }
         };
         if matches!(error.downcast_ref(), Some(GpuFault::Stopped)) {
             self.stale_gpu = true;
@@ -784,6 +811,7 @@ impl Renderer {
         self.needed.clear();
         self.skipped.clear();
         self.frame_effects.clear();
+        self.three_live = false;
         for track in &project.tracks {
             let visible = visible_clips(track, t_us).map(|v| v.clip);
             self.needed.extend(
@@ -850,7 +878,7 @@ impl Renderer {
                 }
                 let held = crate::graphics::holds_person(first.clip);
                 let mut person = if layer.three.is_some() && (held || crate::graphics::behind_person(first.clip)) {
-                    self.person_in_front(project, t_us, k, wait, playing, stop)?
+                    self.person_in_front(project, held, t_us, k, wait, playing, stop)?
                 } else {
                     None
                 };
@@ -1073,6 +1101,7 @@ impl Renderer {
     fn person_in_front(
         &mut self,
         project: &Project,
+        held: bool,
         t_us: i64,
         k: f32,
         wait: Wait,
@@ -1086,8 +1115,11 @@ impl Renderer {
         if Key::of(chroma_key).is_none() {
             *background = Background::Color { color: "#00000000".into() };
         }
-        let layer = self.layer_for(project, VisibleClip { clip: &clip, transition: None }, t_us, k, wait, playing, stop)?;
-        Ok(layer.filter(|layer| layer.matte.is_some() || layer.key.is_some()))
+        self.holding = held;
+        let layer =
+            self.layer_for(project, VisibleClip { clip: &clip, transition: None }, t_us, k, wait, playing, stop);
+        self.holding = false;
+        Ok(layer?.filter(|layer| layer.matte.is_some() || layer.key.is_some()))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1186,10 +1218,15 @@ impl Renderer {
                 let fits = (self.gpu.max_texture_dimension() - 1) as f32 / size.0.max(size.1).max(1.0);
                 let scale = wanted.min(fits);
                 let image = if crate::graphics::has_three(clip) {
-                    let samples = if playing && !matches!(wait, Wait::Exact) { THREE_PLAYING } else { THREE_STILL };
-                    let Some(frame) = crate::graphics::three_at(project, clip, t_us, scale, samples) else {
+                    let live = playing && !matches!(wait, Wait::Exact);
+                    let samples = if live { self.three_samples } else { THREE_STILL };
+                    self.three_live = live;
+                    let Some(mut frame) = crate::graphics::three_at(project, clip, t_us, scale, samples) else {
                         return Ok(None);
                     };
+                    if live && samples < THREE_PLAYING[1] {
+                        frame.shadow_side = 1024;
+                    }
                     let name = format!("the 3D part of {}", crate::graphics::name(scene));
                     let key = plugin_effects::seed(&format!("{name}{scene}")) as u64;
                     let ready = match plugin_effects::broken(key) {
@@ -1340,6 +1377,10 @@ impl Renderer {
                 frame.t_us as f64 / 1e6
             );
         };
+        let alpha = match &mut self.mattes {
+            Some((mattes, _)) if self.holding => mattes.with_held(&asset.path, frame.t_us, &alpha),
+            _ => alpha,
+        };
         let fill = match background {
             Background::Blur { strength } => {
                 let radius = (1.0 + strength.clamp(0.0, 1.0) * (BEHIND_MAX_RADIUS - 1.0)).round() as usize;
@@ -1447,6 +1488,13 @@ pub(crate) fn decode_picture(asset: &Asset, max_side: u32) -> Result<Image> {
     };
     let (data, width, height) = orient(&frame.data, frame.width, frame.height, asset);
     Ok(Image::new(width, height, Arc::new(data)))
+}
+
+fn holds_three(draw: &Draw) -> bool {
+    match draw {
+        Draw::Layer(layer) | Draw::Adjustment(layer) => layer.three.is_some(),
+        Draw::Transition(pair) => pair.iter().any(|layer| layer.three.is_some()),
+    }
 }
 
 /// How much a zoom transition enlarges the clip, at most twice; 1 for the other kinds.
@@ -1606,7 +1654,7 @@ pub(crate) fn solid(image: &Image, w: u32, h: u32) -> Layer {
         color: Default::default(),
         vector: None,
         person: None,
-            three: None,
+        three: None,
     }
 }
 

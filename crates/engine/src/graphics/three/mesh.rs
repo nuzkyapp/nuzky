@@ -639,7 +639,16 @@ mod tests {
         rings.sort_unstable();
         assert_eq!(rings, [1, 2]);
         // The V of Montserrat: its strokes cross below the notch.
-        let v = vec![[277., 0.], [-19., 700.], [235., 700.], [476., 109.], [325., 109.], [573., 700.], [805., 700.], [509., 0.]];
+        let v = vec![
+            [277., 0.],
+            [-19., 700.],
+            [235., 700.],
+            [476., 109.],
+            [325., 109.],
+            [573., 700.],
+            [805., 700.],
+            [509., 0.],
+        ];
         let made = extrude(&shapes(vec![v]), 100.0, 0.0, 0);
         let covers = |p: P2| {
             made.indices.as_chunks::<3>().0.iter().any(|t| {
@@ -650,7 +659,10 @@ mod tests {
                 at.iter().all(|v| v.part == FACE) && (s.iter().all(|v| *v > 0.0) || s.iter().all(|v| *v < 0.0))
             })
         };
-        assert!(covers([100.0, 600.0]) && covers([390.0, 50.0]) && !covers([400.0, 600.0]), "the notch of the V is filled");
+        assert!(
+            covers([100.0, 600.0]) && covers([390.0, 50.0]) && !covers([400.0, 600.0]),
+            "the notch of the V is filled"
+        );
         let points = scatter(&found, 500);
         assert!(
             points.iter().all(|p| p[1] > 2.6 || p[0].abs() > 0.49 || p[1].abs() > 0.49),
