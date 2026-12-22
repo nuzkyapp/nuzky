@@ -207,7 +207,19 @@ pub struct NodeSpec {
     pub note: Option<String>,
     pub asset_id: Option<String>,
     pub crop: Option<[f32; 4]>,
+    pub parts: Option<Vec<[f32; 4]>>,
+    pub mark: Option<MarkSpec>,
     pub blend: Option<String>,
+}
+
+/// A marker drawn over some `parts` of an image, one after another; over all of them unless it names them.
+#[derive(Deserialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct MarkSpec {
+    pub parts: Option<Vec<usize>>,
+    pub at: Option<At>,
+    pub dur: Option<f64>,
+    pub color: Option<String>,
 }
 
 #[derive(Deserialize, Clone, Debug)]
