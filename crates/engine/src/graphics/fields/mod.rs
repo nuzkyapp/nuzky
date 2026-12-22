@@ -45,7 +45,7 @@ const CONTRAST: f32 = 4.5;
 struct Spec {
     colors: Vec<String>,
     font: Option<String>,
-    head: Option<[f32; 3]>,
+    head: Option<Vec<f32>>,
     side: Option<String>,
     texture: Option<f32>,
     beats: Vec<Value>,
@@ -135,7 +135,16 @@ impl Palette {
             dark = dark.map(|v| v * 0.94);
         }
         let light = given.get(3).copied().unwrap_or_else(|| mix(main, [1.0; 3], 0.8));
-        Ok(Palette { dark, main, accent, light })
+        let mut made = Palette { dark, main, accent, light };
+        // A middling colour that neither light nor dark words read on goes a little darker, not its words to black.
+        for _ in 0..12 {
+            let lighter = mix(made.light, [1.0; 3], 0.7);
+            if [made.dark, lighter].iter().any(|c| contrast(*c, made.main) >= CONTRAST + 0.2) {
+                break;
+            }
+            made.main = made.main.map(|v| v * 0.97);
+        }
+        Ok(made)
     }
 
     fn named(&self, name: &str) -> Option<Rgb> {
@@ -222,7 +231,11 @@ fn bound(text: &str) -> String {
         out.push_str(word);
         if k + 1 < words.len() {
             let short = word.chars().count() == 1 && word.chars().all(char::is_alphabetic);
-            out.push(if short { '\u{a0}' } else { ' ' });
+            // A number stays whole and keeps its unit.
+            let next = words[k + 1];
+            let number = word.ends_with(|c: char| c.is_ascii_digit())
+                && (next.starts_with(|c: char| c.is_ascii_digit() || c == '%') || next.chars().count() <= 2);
+            out.push(if short || number { '\u{a0}' } else { ' ' });
         }
     }
     out
@@ -568,6 +581,8 @@ struct Maker<'a> {
     canvas: [f32; 2],
     /// The speaker's head: its middle, its top and its height in canvas pixels.
     head: [f32; 3],
+    /// How high the head is once the footage is as small as it may be.
+    smallest: f32,
     left: bool,
     order: Vec<String>,
 }
@@ -588,7 +603,12 @@ pub fn build(
         return Err(format!("fields.font: unknown font \"{family}\" (fonts: {})", fonts.families.join(", ")));
     }
     let tall = canvas[1] >= canvas[0];
-    let head = spec.head.unwrap_or(if tall { [0.5, 0.2, 0.26] } else { [0.5, 0.14, 0.42] });
+    let (head, least) = match spec.head.as_deref() {
+        Some(&[x, top, high]) => ([x, top, high], 1.0),
+        Some(&[x, top, high, least]) => ([x, top, high], least.clamp(0.2, 1.0)),
+        None => (if tall { [0.5, 0.2, 0.26] } else { [0.5, 0.14, 0.42] }, 1.0),
+        Some(_) => return Err("fields.head is the head's middle, its top and its height as shares of the frame".into()),
+    };
     let head = [head[0] * canvas[0], head[1] * canvas[1], head[2].clamp(0.05, 0.9) * canvas[1]];
     let left = match spec.side.as_deref() {
         None => head[0] >= canvas[0] * 0.42,
@@ -597,8 +617,18 @@ pub fn build(
         Some(other) => return Err(format!("fields.side is left or right, not \"{other}\"")),
     };
     let palette = Palette::of(&spec.colors)?;
-    let mut maker =
-        Maker { fonts, family, palette, clock: Clock { cues, duration }, canvas, head, left, order: Vec::new() };
+    let smallest = (head[2] * least).max(head[2].min(0.2 * canvas[1]));
+    let mut maker = Maker {
+        fonts,
+        family,
+        palette,
+        clock: Clock { cues, duration },
+        canvas,
+        head,
+        smallest,
+        left,
+        order: Vec::new(),
+    };
     let mut beats: Vec<Beat> = vec![maker.open(0.0)];
     for (k, state) in states(&spec.beats).iter().enumerate() {
         let path = format!("fields.beats[{k}]");
@@ -849,28 +879,42 @@ impl Maker<'_> {
             ];
             let area = |r: &Rect| (r[2] - r[0]).max(0.0) * (r[3] - r[1]).max(0.0);
             let band = bands.into_iter().max_by(|a, b| area(a).total_cmp(&area(b))).expect("four bands");
-            let head = (cover[1] + 0.05 * (cover[3] - cover[1])).max(self.head[1].min(cover[1] + 0.1 * h));
+            // Under the lowest the slanted edge gets over the head.
+            let slope = (beat.video[1][1] - beat.video[0][1]) / (beat.video[1][0] - beat.video[0][0]).max(1.0);
+            let middle = (cover[0] + cover[2]) / 2.0;
+            let edge = [-0.5, 0.5].map(|k| beat.video[0][1] + slope * (middle + k * self.smallest - beat.video[0][0]));
+            let top = edge[0].max(edge[1]).max(cover[1]);
+            let head = (top + 0.04 * (cover[3] - top)).max(self.head[1].min(top + 0.1 * h));
             beat.aim =
                 Some(Aim { head: [(cover[0] + cover[2]) / 2.0, head], height: 0.42 * (cover[3] - cover[1]), cover });
             self.fill(&mut beat, band, title, note, cells, times, has_things, path)?;
             return Ok(beat);
         }
         if self.tall() {
-            let head = self.head[2];
-            let over = if cells.is_empty() { 0.3 * head } else { 0.0 };
+            let head = self.smallest;
+            // Room for the top of the head under the words; less of it before things, none before cells.
+            let above = match (cells.is_empty(), has_things) {
+                (false, _) => 0.0,
+                (true, true) => 0.14,
+                (true, false) => 0.28,
+            };
+            let over = above * head;
             let most = (0.69 * h - head + over).clamp(0.36 * h, 0.5 * h);
             let edge = match share {
                 Some(share) => ((1.0 - share) * h).clamp(0.0, h),
                 None => {
                     // As much as its words and cells take, and no more.
                     let mut trial = Beat { base, ..self.open(0.0) };
-                    let used =
-                        self.fill(&mut trial, [0.0, 0.0, w, most], title, note, cells, times, has_things, path)?;
-                    used.clamp(0.3 * h, most)
+                    let band = [0.0, 0.0, w, most - over];
+                    let used = self.fill(&mut trial, band, title, note, cells, times, has_things, path)?;
+                    (used + over).clamp(0.3 * h, most)
                 }
             };
-            let used = self.fill(&mut beat, [0.0, 0.0, w, edge], title, note, cells, times, has_things, path)?;
-            let _ = used;
+            self.fill(&mut beat, [0.0, 0.0, w, edge - over], title, note, cells, times, has_things, path)?;
+            // The field of the things goes on behind the head.
+            if let Some(ground) = beat.cells.first_mut().filter(|_| cells.is_empty()) {
+                ground.rect[3] = edge;
+            }
             // The room's edge alone cuts the video off, so a beam opens to the sides before the fields come down.
             beat.video = quad([-PAST, -PAST, w + PAST, h + PAST]);
             (beat.room, beat.aim) = (edge, self.beside(edge, over));
@@ -970,6 +1014,7 @@ impl Maker<'_> {
         } else {
             [84.0, 132.0]
         }[1];
+        let each = if cells.len() == 1 { each * 1.7 } else { each };
         let least = u * if drawn {
             150.0
         } else if numbers {
@@ -1125,8 +1170,13 @@ impl Maker<'_> {
                 let low = inside[0] > 2.6 * inside[1];
                 let size = if low { [inside[0] * 0.5, inside[1]] } else { [inside[0], inside[1] * 0.62] };
                 let words = self.words(&shown, WEIGHT, size, [30.0 * u, 320.0 * u], 1);
-                counted.size = words.size;
-                let wide = words.lines.iter().map(|l| l.w).fold(0.0, f32::max);
+                // Counting digits are all as wide as the widest, so the number is measured with them.
+                let run = Run { text: shown.clone(), color: [1.0; 4], weight: WEIGHT };
+                let figures = TextStyle { tnum: true, ..style(&self.cut(WEIGHT), words.size, 1.0) };
+                let wide = lay_out(self.fonts, &[run], &figures, 1e5, None).w;
+                let fits = (size[0] / wide.max(1.0)).min(1.0);
+                counted.size = words.size * fits;
+                let wide = wide * fits;
                 if low {
                     counted.at[1] = rect[1] + (rect[3] - rect[1] - words.height()) / 2.0;
                     room = [inside[0] - wide - 36.0 * u, inside[1]];

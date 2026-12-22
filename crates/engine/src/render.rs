@@ -1751,8 +1751,9 @@ fn person_top(
 }
 
 /// The head of the person in the main footage over `times`, before colour fields move it: its middle, its highest top
-/// and its height down to the chin, as shares of the frame; `None` without an outline to tell it from.
-pub fn head_over(project: &Project, cache_dir: &Path, times: &[i64]) -> Option<[f32; 3]> {
+/// and its height down to the chin, as shares of the frame, and how small the footage may be drawn and still cover it;
+/// `None` without an outline to tell it from.
+pub fn head_over(project: &Project, cache_dir: &Path, times: &[i64]) -> Option<[f32; 4]> {
     let mut project = project.clone();
     for track in &mut project.tracks {
         track.clips.retain(|clip| !crate::graphics::has_fields(clip));
@@ -1773,13 +1774,22 @@ pub fn head_over(project: &Project, cache_dir: &Path, times: &[i64]) -> Option<[
         });
         heads.extend(found);
     }
+    let main = project.tracks.iter().find(|t| t.id == crate::edit::MAIN_TRACK)?;
+    let (w, h) = (project.canvas.width as f32, project.canvas.height as f32);
+    let least = times.iter().filter_map(|&t_us| {
+        let place = placement(&project, visible_clips(main, t_us).next()?, t_us, 1.0, &mut text)?;
+        let scale = place.pose.transform.scale;
+        Some((w / (place.size.0 * scale)).max(h / (place.size.1 * scale)).min(1.0))
+    });
+    let least = least.fold(0.0, f32::max);
+    let least = if least > 0.0 { least } else { 1.0 };
     let middle = |k: usize| {
         let mut values: Vec<f32> = heads.iter().map(|h| h[k]).collect();
         values.sort_by(f32::total_cmp);
         values.get(values.len() / 2).copied()
     };
     let top = heads.iter().map(|h| h[1]).reduce(f32::min)?;
-    Some([middle(0)?, top, middle(2)?].map(|v| (v * 1000.0).round() / 1000.0))
+    Some([middle(0)?, top, middle(2)?, least].map(|v| (v * 1000.0).round() / 1000.0))
 }
 
 fn each_layer(draws: &mut [Draw], change: &mut dyn FnMut(&mut Layer)) {
