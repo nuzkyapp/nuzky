@@ -1,6 +1,6 @@
 import { plural } from "./beatText";
 import { formatLength, when, type HourCycle } from "./time";
-import type { StyleConfidence, StyleFrozen, StyleRuleState, StyleSource, StyleView, TemplatePreview, TemplateView } from "./types";
+import type { StyleConfidence, StyleFrozen, StylePairResult, StyleRuleState, StyleSource, StyleView, TemplatePreview, TemplateView } from "./types";
 
 /** What Your style and Cut like a video say, on the computer and the phone. */
 
@@ -55,6 +55,13 @@ export function learnedNews(before: StyleView | null, now: StyleView): string | 
   const more = before ? now.suggestions.length - before.suggestions.length : 0;
   if (learned?.kind !== "project" || learned.atMs === before?.sources[0]?.atMs || more <= 0) return null;
   return `Learned from ${learned.title}: ${plural(more, "new suggestion")}`;
+}
+
+/** How learning from recordings with their finished videos ended, for when nobody watched it: one that was skipped counts. */
+export function learnedText(results: (StylePairResult | null)[], suggestions: number) {
+  const learned = results.filter((r) => r && !r.error).length;
+  const videos = learned < results.length ? `${learned} of ${plural(results.length, "video")}` : plural(learned, "video");
+  return `Learned from ${videos}: ${plural(suggestions, "suggestion")}`;
 }
 
 /** A change the AI made, in its panel or anywhere else, is news; the creator's own are not. */

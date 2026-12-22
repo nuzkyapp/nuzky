@@ -1,8 +1,7 @@
 import { router } from 'expo-router';
 import { create } from 'zustand';
 
-import { plural } from '../../src/lib/beatText';
-import { aiNews, learnedNews } from '../../src/lib/styleText';
+import { aiNews, learnedNews, learnedText } from '../../src/lib/styleText';
 import type { StyleAction, StylePairResult, StyleView } from '../../src/lib/types';
 import { listen } from '../modules/nuzky-engine';
 import { message, result, startJob, useEngine, waitJob } from './engine';
@@ -195,10 +194,9 @@ function ended(job: Job) {
     fail(job.error);
     return clearPairs();
   }
-  const learned = learning?.results.filter((r) => r && !r.error).length ?? 0;
   loadStyle().then(() => {
-    const found = plural(get().view?.suggestions.length ?? 0, 'suggestion');
-    say(`Learned from ${plural(learned, 'video')}: ${found}`, { label: 'Review', run: reviewSuggestions });
+    const text = learnedText(learning?.results ?? [], get().view?.suggestions.length ?? 0);
+    say(text, { label: 'Review', run: reviewSuggestions });
   });
 }
 

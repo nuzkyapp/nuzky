@@ -5,7 +5,7 @@ import { plural } from "./beatText";
 import { listDrafts, rememberDraftFolder } from "./capcut";
 import { showHome, useLibrary } from "./library";
 import { useEditor } from "./store";
-import { aiNews, learnedNews } from "./styleText";
+import { aiNews, learnedNews, learnedText } from "./styleText";
 import type { CapCutDraft, JobEvent, StyleAction, StylePair, StylePairResult, StyleTimelineResult, StyleView, TimelinePlan } from "./types";
 
 /** A job learning from videos: its pairs and how each ended, in order. */
@@ -218,9 +218,7 @@ export function listenStyle() {
         const what = projectsLearning.tab === "capcut" ? "draft" : "project";
         toast({ kind: "success", text: `Learned from ${plural(learned, what)}`, action: { ...details, label: "Review" } });
       } else if (job.status === "done" && learning) {
-        const learned = learning.results.filter((r) => r && !r.error).length;
-        const found = view?.suggestions.length ?? 0;
-        toast({ kind: "success", text: `Learned from ${plural(learned, "video")}: ${plural(found, "suggestion")}`, action: { label: "Review", run: openStyle } });
+        toast({ kind: "success", text: learnedText(learning.results, view?.suggestions.length ?? 0), action: { label: "Review", run: openStyle } });
       }
       if (job.status === "failed") toast({ kind: "error", text: plainError(job.message ?? "Learning failed"), action: details });
     }),
