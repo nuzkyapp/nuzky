@@ -1,8 +1,11 @@
+use crate::user_env::{user_command, user_var};
 use serde::{Deserialize, Serialize};
 use std::ffi::OsString;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+#[cfg(windows)]
+use std::process::Command;
+use std::process::{Output, Stdio};
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
@@ -87,7 +90,7 @@ fn executable(path: &Path) -> bool {
 /// found anyway could not start `node`. The login shell's `PATH` adds the folders the user's terminal has.
 pub fn agent_path() -> &'static OsString {
     static PATH: LazyLock<OsString> = LazyLock::new(|| {
-        let current = std::env::var_os("PATH").unwrap_or_default();
+        let current = user_var("PATH").unwrap_or_default();
         #[cfg(target_os = "macos")]
         if let Some(shell) = login_shell_path() {
             let mut dirs: Vec<PathBuf> = Vec::new();
@@ -181,7 +184,7 @@ fn run_in(
     timeout: Duration,
     path: Option<&OsString>,
 ) -> std::io::Result<Option<Output>> {
-    let mut command = Command::new(program);
+    let mut command = user_command(program);
     match path {
         Some(path) if path.is_empty() => {
             command.env_remove("PATH");

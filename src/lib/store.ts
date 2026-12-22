@@ -305,7 +305,7 @@ function isNewest({ revision, sessionEpoch }: Snapshot) {
  * Undoes the step that produced `snap` if it is still the newest, and with `steps` the ones right before it too;
  * resolves whether it did.
  */
-export function undoStep(snap: Snapshot, steps = 1): Promise<boolean> {
+function undoStep(snap: Snapshot, steps = 1): Promise<boolean> {
   if (aiLocked()) return Promise.resolve(false);
   // Checked again when its turn in the queue comes, after any edit made before it.
   return enqueue(async (epoch) => {
@@ -322,6 +322,12 @@ export function undoStep(snap: Snapshot, steps = 1): Promise<boolean> {
     }
     return done;
   }).then((done) => !!done);
+}
+
+/** Undoes the step of the AI run `runId` while it is the newest one, so nothing else is ever undone in its place. */
+export function undoRun(runId: string) {
+  if (aiLocked()) return;
+  void enqueue(async (epoch) => (useEditor.getState().snap?.undoRun === runId ? api.undo(epoch) : null));
 }
 
 /** Restores a kept version as one undo step, after the edits queued before it; a toast offers Undo. */
@@ -380,10 +386,7 @@ export async function stopAiRun(discard = false) {
   }
 }
 
-/**
- * Whether the user took back the run that just ended, asked once per run. Its end then offers no
- * Undo: the run is no longer in the history, so Undo would take back the change before it.
- */
+/** Whether the user took back the run that just ended, asked once per run. */
 export function runWasDiscarded() {
   const discarded = discarding;
   discarding = false;
