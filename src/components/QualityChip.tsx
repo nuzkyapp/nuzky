@@ -1,13 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { ChevronDown } from "lucide-react";
+import { FRAME_RATES, RESOLUTIONS, outputSize, resolutionName } from "../lib/exportOptions";
 import { canvasSize } from "../lib/presets";
 import { AI_EDITING, projectDuration, useAiLocked, useEditor } from "../lib/store";
 import { formatLength } from "../lib/time";
-import { FRAME_RATES, QUALITIES, RESOLUTIONS, estimateBytes, formatBytes, loadOptions, outputSize } from "./ExportDialog";
+import { QUALITIES, estimateBytes, formatBytes, loadOptions } from "./ExportDialog";
 import { AiLock, Button, Segmented } from "./ui";
-
-const NAMES: Record<number, string> = { 720: "HD", 1080: "FHD", 1440: "2K", 2160: "4K" };
-export const resolutionName = (short: number) => NAMES[short] ?? `${short}p`;
 
 /**
  * The video's quality, as the export starts from it: its resolution and frame rate ("FHD 30"). Its popover changes the

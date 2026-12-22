@@ -64,6 +64,7 @@ import { useSetup, stepsLeft } from "../../lib/setup";
 import { trySample } from "../../lib/tour";
 import { useEditor } from "../../lib/store";
 import { formatLength } from "../../lib/time";
+import { quotedAfter } from "../../lib/transcript";
 import type { Collection, LibraryProject, Said } from "../../lib/types";
 import { AiRunBar, JobIndicator } from "../TopBar";
 import { ShareButton } from "../ShareDialog";
@@ -670,8 +671,7 @@ export function Quote({ hit }: { hit: Said["hits"][number] }) {
   return (
     <span className="block truncate text-[12px] text-muted">
       “{hit.before && "…"}
-      {hit.before} <mark className="rounded-[3px] bg-accent/25 px-0.5 text-fg">{hit.text}</mark> {hit.after}
-      {hit.after && "…"}”
+      {hit.before} <mark className="rounded-[3px] bg-accent/25 px-0.5 text-fg">{hit.text}</mark> {hit.after && quotedAfter(hit.after)}”
     </span>
   );
 }

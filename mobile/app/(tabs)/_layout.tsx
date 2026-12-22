@@ -5,7 +5,7 @@ import { Keyboard, Platform, Pressable, StyleSheet, Text, View, useWindowDimensi
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Glass } from '../../src/Glass';
-import { color, font } from '../../src/theme';
+import { FIXED_TEXT, color, font } from '../../src/theme';
 import { GlassButton } from '../../src/ui';
 
 const TABS = [
@@ -56,7 +56,7 @@ function TabBar({ state, emitter, navigateToTab }: BottomTabBarProps) {
                 onPress={() => go(name)}
                 style={[styles.tab, { width: tabWidth }, on && styles.tabOn]}>
                 <Icon size={21} color={on ? color.accent : color.fg} />
-                <Text numberOfLines={1} style={[styles.label, on && styles.labelOn]}>
+                <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={[styles.label, on && styles.labelOn]}>
                   {label}
                 </Text>
               </Pressable>

@@ -1,0 +1,439 @@
+import {
+  AudioLines,
+  FileX,
+  Film,
+  Image as ImageIcon,
+  Layers,
+  Music2,
+  Rewind,
+  Shapes,
+  SlidersHorizontal,
+  Snowflake,
+  type LucideIcon,
+} from 'lucide-react-native';
+import { memo, useEffect, useState, type ReactNode } from 'react';
+import { Image, StyleSheet, Text, View } from 'react-native';
+import Svg, { Path } from 'react-native-svg';
+
+import { adjustmentName } from '../../../../src/lib/effects';
+import { graphicName } from '../../../../src/lib/graphics';
+import { isFreeze } from '../../../../src/lib/project';
+import { retime } from '../../../../src/lib/retime';
+import { shapeName } from '../../../../src/lib/shapes';
+import { useEngine } from '../../engine';
+import { FIXED_TEXT, color, font } from '../../theme';
+import type { Clip, Project } from '../../types';
+import { Waveform } from '../panels/Waveform';
+import { useEditor, type ClipKind } from '../state';
+import { useLift, type LiftHandlers } from './gestures';
+import { loadStrip, useStrips, type Strip } from './strips';
+
+const MISSING_FILL = '#3a1513';
+export const HEIGHT: Record<ClipKind, number> = { caption: 22, text: 24, overlay: 30, video: 56, audio: 30 };
+export const COMPACT: Record<ClipKind, number> = { caption: 20, text: 20, overlay: 24, video: 44, audio: 20 };
+export const FILL: Record<ClipKind, string> = {
+  caption: color.captions,
+  text: color.text,
+  overlay: color.image,
+  video: color.video,
+  audio: color.sound,
+};
+export const cornerOf = (kind: ClipKind) => (kind === 'caption' ? 5 : 6);
+
+const SOUND_BARS = '#7fe0a466';
+const VIDEO_BARS = '#ffffffb0';
+const FADE = { fill: '#00000073', stroke: '#ffffffb0', strokeWidth: 1 };
+/** How tall the strip of a video's own sound is along the bottom of its clip, and of an overlay's. */
+const SOUND_STRIP = 14;
+const OVERLAY_STRIP = 10;
+
+const KIND_NAMES: Record<ClipKind, string> = { video: 'Video clip', audio: 'Sound', caption: 'Caption', text: 'Text', overlay: 'Overlay' };
+
+export const assetOf = (project: Project, clip: Clip) => {
+  const content = clip.content;
+  return content.type === 'media' ? project.assets.find((a) => a.id === content.assetId) : undefined;
+};
+
+export function clipName(project: Project, kind: ClipKind, clip: Clip): string {
+  const { content } = clip;
+  if (content.type === 'text') return content.text;
+  if (content.type === 'graphic') return graphicName(content.scene);
+  if (content.type === 'shape') return shapeName(content.kind);
+  if (content.type === 'adjustment') return adjustmentName(clip);
+  const asset = assetOf(project, clip);
+  if (kind === 'audio' && asset?.credit) return [asset.credit.title, asset.credit.author].filter(Boolean).join(' · ');
+  return asset?.name ?? '';
+}
+
+function iconOf(project: Project, clip: Clip, kind: ClipKind): LucideIcon {
+  const { type } = clip.content;
+  if (type === 'shape') return Shapes;
+  if (type === 'adjustment') return SlidersHorizontal;
+  if (type === 'graphic') return Layers;
+  const asset = assetOf(project, clip);
+  if (kind === 'audio') return asset?.kind === 'video' ? AudioLines : Music2;
+  if (isFreeze(clip)) return Snowflake;
+  return asset?.kind === 'video' ? Film : ImageIcon;
+}
+
+const times = (speed: number) => Math.round(speed * 100) / 100;
+
+/** The clip's speed as it is marked on the timeline: "1.5×", "0.5–2×" on a ramp, nothing at 1× or for a still. */
+function speedText({ content }: Clip) {
+  if (content.type !== 'media' || content.speed === 0) return '';
+  const speeds = content.ramp?.length ? content.ramp.map((p) => p.speed) : [content.speed];
+  const [slowest, fastest] = [times(Math.min(...speeds)), times(Math.max(...speeds))];
+  if (slowest !== fastest) return `${slowest}–${fastest}×`;
+  return slowest === 1 ? '' : `${slowest}×`;
+}
+
+/** The clip as it says itself aloud: what it is, its name and what the marks on it mean. */
+function described(kind: ClipKind, clip: Clip, name: string, missing?: boolean) {
+  const reverse = clip.content.type === 'media' && clip.content.reverse;
+  const speed = speedText(clip);
+  return [KIND_NAMES[kind], name, missing && 'missing', speed, reverse && 'plays backwards'].filter(Boolean).join(', ');
+}
+
+type Props = {
+  clip: Clip;
+  kind: ClipKind;
+  project: Project;
+  /** Where the clip starts in the lanes, and how wide it is. */
+  left: number;
+  width: number;
+  /** The part of the clip that is drawn, from its start: a long clip reaches past the screen at both ends. */
+  from: number;
+  to: number;
+  zoom: number;
+  compact?: boolean;
+  selected: boolean;
+  /** Framed with its trim handles outside, so nothing marks it inside. */
+  framed?: boolean;
+  lifted?: boolean;
+  /** Its track is hidden, or a sound track is muted. */
+  off?: boolean;
+  muted?: boolean;
+  /** Its file is gone: drawn as missing with its name, in place of its picture. */
+  missing?: boolean;
+  before?: number;
+  after?: number;
+  /** Stays the same between renders, so a clip that did not change is not drawn again. */
+  handlers?: LiftHandlers;
+};
+
+export const ClipView = memo(function ClipView({
+  clip,
+  kind,
+  project,
+  left,
+  width: w,
+  from,
+  to,
+  zoom,
+  compact,
+  selected,
+  framed,
+  lifted,
+  off,
+  muted,
+  missing,
+  before = 0,
+  after = 0,
+  handlers,
+}: Props) {
+  const height = (compact ? COMPACT : HEIGHT)[kind];
+  const content = clip.content.type === 'media' ? clip.content : null;
+  const asset = assetOf(project, clip);
+  const pictured = !missing && !!asset && (kind === 'video' || (kind === 'overlay' && !compact));
+  const strip = useStrips((s) => (pictured ? s[asset.path] : undefined));
+  useEffect(() => {
+    if (pictured) loadStrip(asset);
+  }, [pictured, asset]);
+
+  const name = clipName(project, kind, clip);
+  const Icon = iconOf(project, clip, kind);
+  const speed = speedText(clip);
+  const first = kind === 'overlay' && content && strip ? pictureAt(strip, retime(content, clip.durationUs).sourceAt(0)) : undefined;
+  const soundStrip =
+    !missing &&
+    !!content &&
+    (kind === 'video' || kind === 'overlay') &&
+    asset?.kind === 'video' &&
+    asset.hasAudio &&
+    content.speed > 0 &&
+    content.volume > 0;
+  const stripHeight = kind === 'video' ? SOUND_STRIP : OVERLAY_STRIP;
+  const shown = to - from;
+  const corner = cornerOf(kind);
+  const corners = {
+    borderTopLeftRadius: from > 0 ? 0 : corner,
+    borderBottomLeftRadius: from > 0 ? 0 : corner,
+    borderTopRightRadius: to < w ? 0 : corner,
+    borderBottomRightRadius: to < w ? 0 : corner,
+  };
+  const bare = kind === 'video' ? name.replace(/\.[^./]+$/, '') : name;
+  const marks = !missing && (speed !== '' || content?.reverse || (kind === 'video' && isFreeze(clip)));
+  const markIcon =
+    isFreeze(clip) && kind === 'video' ? <Snowflake size={10} color="#fff" /> : content?.reverse ? <Rewind size={10} color="#fff" /> : null;
+  const panHandlers = useLift(handlers, clip.id);
+  return (
+    <View
+      accessible
+      accessibilityRole="button"
+      accessibilityLabel={described(kind, clip, name, missing)}
+      accessibilityState={{ selected }}
+      onAccessibilityTap={() => handlers?.onTap(clip.id)}
+      hitSlop={before || after ? { left: before, right: after } : undefined}
+      {...panHandlers}
+      style={[
+        styles.clip,
+        corners,
+        { left: left + from, width: shown, backgroundColor: missing ? MISSING_FILL : FILL[kind] },
+        off && styles.off,
+        lifted && styles.lifted,
+      ]}>
+      {kind === 'video' && strip && content && (
+        <Filmstrip
+          strip={strip}
+          clip={clip}
+          pitch={Math.max(16, Math.round(height * (project.canvas.width / project.canvas.height)))}
+          width={w}
+          from={from}
+          to={to}
+          zoom={zoom}
+        />
+      )}
+      {kind === 'audio' && !missing && (
+        <View style={styles.fill}>
+          <Waveform project={project} clip={clip} from={from} to={to} height={height} zoom={zoom} bars={SOUND_BARS} />
+          <Fades clip={clip} width={w} from={from} shown={shown} height={height} zoom={zoom} />
+        </View>
+      )}
+      {soundStrip && w > 8 && (
+        <View pointerEvents="none" style={[styles.soundStrip, { height: stripHeight }, muted && styles.off]}>
+          <Waveform project={project} clip={clip} from={from} to={to} height={stripHeight} zoom={zoom} bars={VIDEO_BARS} rising />
+        </View>
+      )}
+      {kind === 'video' && !missing && w > 24 && (bare !== '' || marks) && (
+        <Sticky left={left + from} width={shown} inset={4} style={styles.chipPlace}>
+          <View style={[styles.nameChip, { maxWidth: shown - 8 }]}>
+            {markIcon}
+            <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={styles.nameChipLabel}>
+              {[bare, speed].filter(Boolean).join(' · ')}
+            </Text>
+          </View>
+        </Sticky>
+      )}
+      {missing && w > 16 && (
+        <Sticky left={left + from} width={shown} inset={6} style={styles.middle}>
+          <View style={[styles.title, { maxWidth: shown - 12 }]}>
+            <FileX size={12} color={color.danger} />
+            {w > 34 && (
+              <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={styles.name}>
+                {name}
+              </Text>
+            )}
+          </View>
+        </Sticky>
+      )}
+      {!missing && (kind === 'audio' || kind === 'overlay') && w > 24 && (
+        <Sticky
+          left={left + from}
+          width={shown}
+          inset={kind === 'overlay' ? 4 : 6}
+          style={soundStrip ? [styles.middle, { bottom: stripHeight }] : styles.middle}>
+          <View style={[styles.title, { maxWidth: shown - 10 }]}>
+            {first && !soundStrip ? (
+              <Image fadeDuration={0} source={{ uri: first }} style={styles.picture} />
+            ) : (
+              <Icon size={11} color="#fff" />
+            )}
+            {w > 34 && markIcon}
+            {w > 34 && (
+              <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={kind === 'audio' ? styles.soundName : styles.name}>
+                {[name, speed].filter(Boolean).join(' · ')}
+              </Text>
+            )}
+          </View>
+        </Sticky>
+      )}
+      {!missing && kind === 'caption' && w > 14 && name !== '' && (
+        <View style={[styles.caption, { left: -from, width: w }]}>
+          <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} ellipsizeMode="clip" style={styles.words}>
+            {name}
+          </Text>
+        </View>
+      )}
+      {!missing && kind === 'text' && w > 14 && name !== '' && (
+        <Sticky left={left + from} width={shown} inset={8} style={styles.middle}>
+          <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={[styles.words, { maxWidth: shown - 16 }]}>
+            {name}
+          </Text>
+        </Sticky>
+      )}
+      {kind !== 'caption' && <AnimationBars clip={clip} width={w} from={from} zoom={zoom} />}
+      {selected && !framed && (
+        <View
+          pointerEvents="none"
+          style={[StyleSheet.absoluteFill, corners, styles.picked, { borderWidth: kind === 'caption' ? 1.5 : 2 }]}
+        />
+      )}
+      {framed &&
+        clip.keyframes
+          .map((k) => ({ t: k.tUs, x: Math.max(4, Math.min(w - 12, (k.tUs / 1e6) * zoom - 4)) - from }))
+          .filter(({ x }) => x > -10 && x < shown)
+          .map(({ t, x }) => <View key={t} pointerEvents="none" style={[styles.keyframe, { left: x }]} />)}
+    </View>
+  );
+});
+
+/** The picture of the file nearest `sourceUs`. */
+const pictureAt = ({ pictures, intervalUs }: Strip, sourceUs: number): string | undefined =>
+  pictures[Math.max(0, Math.min(pictures.length - 1, Math.round(sourceUs / intervalUs)))];
+
+/** One frame per tile, as wide as the canvas's shape at the clip's height, of the moment the clip plays there. */
+function Filmstrip({
+  strip,
+  clip,
+  pitch,
+  width,
+  from,
+  to,
+  zoom,
+}: {
+  strip: Strip;
+  clip: Clip;
+  pitch: number;
+  width: number;
+  from: number;
+  to: number;
+  zoom: number;
+}) {
+  if (clip.content.type !== 'media') return null;
+  const map = retime(clip.content, clip.durationUs);
+  const tiles = [];
+  for (let i = Math.floor(from / pitch); i * pitch < Math.min(to, width); i++) {
+    const uri = pictureAt(strip, map.sourceAt((((i + 0.5) * pitch) / zoom) * 1e6));
+    tiles.push(<Image key={i} fadeDuration={0} source={{ uri }} style={[styles.tile, { left: i * pitch - from, width: pitch - 1 }]} />);
+  }
+  return <View style={styles.strip}>{tiles}</View>;
+}
+
+/** A sound's fades as shaded corners over its waveform: the part above the line is how much quieter it plays there. */
+function Fades({
+  clip,
+  width,
+  from,
+  shown,
+  height,
+  zoom,
+}: {
+  clip: Clip;
+  width: number;
+  from: number;
+  shown: number;
+  height: number;
+  zoom: number;
+}) {
+  if (clip.content.type !== 'media') return null;
+  const { fadeInUs, fadeOutUs } = clip.content;
+  const [into, out] = [fadeInUs, fadeOutUs].map((us) => (us / 1e6) * zoom);
+  if (into + out === 0) return null;
+  const start = -from;
+  const end = width - from;
+  return (
+    <Svg width={shown} height={height} style={StyleSheet.absoluteFill}>
+      {into > 0 && <Path d={`M${start} 0H${start + into}L${start} ${height}Z`} {...FADE} />}
+      {out > 0 && <Path d={`M${end} 0H${end - out}L${end} ${height}Z`} {...FADE} />}
+    </Svg>
+  );
+}
+
+/** How long the clip's entry and exit animations are, as light bars along its top corners, with a fainter one between them
+ * while the clip loops. */
+function AnimationBars({ clip, width, from, zoom }: { clip: Clip; width: number; from: number; zoom: number }) {
+  const long = (us: number) => Math.min(width / 2, (us / 1e6) * zoom);
+  const [entry, exit] = [clip.animIn, clip.animOut].map((animation) => (animation ? long(animation.durationUs) : 0));
+  return (
+    <>
+      {clip.animLoop && (
+        <View pointerEvents="none" style={[styles.animation, styles.loop, { left: entry - from, width: width - entry - exit }]} />
+      )}
+      {clip.animIn && <View pointerEvents="none" style={[styles.animation, { left: -from, width: long(clip.animIn.durationUs) }]} />}
+      {clip.animOut && (
+        <View
+          pointerEvents="none"
+          style={[styles.animation, { left: width - long(clip.animOut.durationUs) - from, width: long(clip.animOut.durationUs) }]}
+        />
+      )}
+    </>
+  );
+}
+
+/** Keeps a clip's name at the visible left edge while the clip runs off it. */
+export function Sticky({
+  left,
+  width,
+  inset,
+  style,
+  children,
+}: {
+  left: number;
+  width: number;
+  inset: number;
+  style: object;
+  children: ReactNode;
+}) {
+  const [own, setOwn] = useState(0);
+  const zoom = useEditor((s) => s.zoom);
+  const offset = useEngine((s) =>
+    Math.max(inset, Math.min(width - own - inset, Math.round((s.transport.tUs / 1e6) * zoom) + inset - left)),
+  );
+  return (
+    <View pointerEvents="none" onLayout={(e) => setOwn(e.nativeEvent.layout.width)} style={[styles.sticky, style, { left: offset }]}>
+      {children}
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  clip: { position: 'absolute', top: 0, bottom: 0, overflow: 'hidden' },
+  fill: { ...StyleSheet.absoluteFill },
+  off: { opacity: 0.4 },
+  lifted: { opacity: 0.35 },
+  picked: { borderColor: '#ffffff' },
+  strip: { ...StyleSheet.absoluteFill, backgroundColor: color.well },
+  tile: { position: 'absolute', top: 0, bottom: 0 },
+  soundStrip: { position: 'absolute', left: 0, right: 0, bottom: 0, backgroundColor: '#00000080' },
+  animation: { position: 'absolute', top: 0, height: 3, backgroundColor: '#ffffffcc' },
+  loop: { backgroundColor: '#ffffff59' },
+  keyframe: {
+    position: 'absolute',
+    bottom: 5,
+    width: 8,
+    height: 8,
+    backgroundColor: color.accent,
+    borderWidth: 1,
+    borderColor: '#000',
+    transform: [{ rotate: '45deg' }],
+  },
+  sticky: { position: 'absolute' },
+  chipPlace: { top: 4 },
+  middle: { top: 0, bottom: 0, justifyContent: 'center' },
+  nameChip: {
+    height: 16,
+    borderRadius: 4,
+    paddingHorizontal: 5,
+    gap: 3,
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#000000a0',
+  },
+  nameChipLabel: { flexShrink: 1, color: '#ffffff', fontFamily: font.semibold, fontSize: 10 },
+  title: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  picture: { width: 22, height: 22, borderRadius: 4 },
+  name: { flexShrink: 1, color: color.fg, fontFamily: font.medium, fontSize: 11 },
+  soundName: { flexShrink: 1, color: '#ffffff', fontFamily: font.semibold, fontSize: 10 },
+  caption: { position: 'absolute', top: 0, bottom: 0, justifyContent: 'center', paddingHorizontal: 5 },
+  words: { color: '#ffffff', fontFamily: font.medium, fontSize: 11 },
+});

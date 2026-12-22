@@ -2,19 +2,18 @@
 
 import { useState, type FormEvent, type ReactNode } from "react";
 import { continueTo, explain, post, type Failure } from "@/lib/client";
-import { withQuery } from "@/lib/oauth-query";
+import { accountPage, nextPage, withQuery, type Flow } from "@/lib/oauth-query";
 import { Field, GoogleButton, Note, Or, PrimaryButton, Problem, TextLink } from "./ui";
 
-type Flow = { oauthQuery: string | null };
-
-function oauth(oauthQuery: string | null) {
+function oauth({ oauthQuery }: Flow) {
   return oauthQuery ? { oauth_query: oauthQuery } : {};
 }
 
-function WithGoogle({ oauthQuery, children }: Flow & { children: ReactNode }) {
+function WithGoogle({ flow, children }: { flow: Flow; children: ReactNode }) {
+  if (flow.phone) return children;
   return (
     <>
-      <GoogleButton href={withQuery("/sign-in/google", oauthQuery)} />
+      <GoogleButton href={withQuery("/sign-in/google", flow.oauthQuery)} />
       <Or />
       {children}
     </>
@@ -42,21 +41,21 @@ function Form({ onSubmit, children }: { onSubmit: () => Promise<void>; children:
   );
 }
 
-export function SignInForm({ oauthQuery, problem: initialProblem }: Flow & { problem?: string }) {
+export function SignInForm({ flow, problem: initialProblem }: { flow: Flow; problem?: string }) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [problem, setProblem] = useState(initialProblem ?? "");
   const [needsCode, setNeedsCode] = useState(false);
 
-  if (needsCode) return <CodeStep email={email} password={password} oauthQuery={oauthQuery} />;
+  if (needsCode) return <CodeStep email={email} password={password} flow={flow} />;
 
   return (
-    <WithGoogle oauthQuery={oauthQuery}>
+    <WithGoogle flow={flow}>
       <Form
         onSubmit={async () => {
           setProblem("");
-          const result = await post("/api/auth/sign-in/email", { email, password, ...oauth(oauthQuery) });
-          if (result.ok) return continueTo(result.data, "/account");
+          const result = await post("/api/auth/sign-in/email", { email, password, ...oauth(flow) });
+          if (result.ok) return continueTo(result.data, accountPage(flow.phone));
           if (result.code === "EMAIL_NOT_VERIFIED") return setNeedsCode(true);
           setProblem(explain(result));
         }}
@@ -83,26 +82,27 @@ export function SignInForm({ oauthQuery, problem: initialProblem }: Flow & { pro
         {problem ? <Problem>{problem}</Problem> : null}
         <PrimaryButton type="submit">Sign in</PrimaryButton>
         <div className="flex justify-between text-xs">
-          <TextLink href={withQuery("/forgot-password", oauthQuery)}>Forgot password?</TextLink>
+          <TextLink href={nextPage("/forgot-password", flow)}>Forgot password?</TextLink>
           <span className="text-muted">
-            New here? <TextLink href={withQuery("/sign-up", oauthQuery)}>Create an account</TextLink>
+            New here? <TextLink href={nextPage("/sign-up", flow)}>Create an account</TextLink>
           </span>
         </div>
+        {flow.phone ? <Note>Made your account with Google? Choose Forgot password to set a password for its email address.</Note> : null}
       </Form>
     </WithGoogle>
   );
 }
 
-export function SignUpForm({ oauthQuery }: Flow) {
+export function SignUpForm({ flow }: { flow: Flow }) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [problem, setProblem] = useState("");
   const [needsCode, setNeedsCode] = useState(false);
 
-  if (needsCode) return <CodeStep email={email} password={password} oauthQuery={oauthQuery} />;
+  if (needsCode) return <CodeStep email={email} password={password} flow={flow} />;
 
   return (
-    <WithGoogle oauthQuery={oauthQuery}>
+    <WithGoogle flow={flow}>
       <Form
         onSubmit={async () => {
           setProblem("");
@@ -135,14 +135,14 @@ export function SignUpForm({ oauthQuery }: Flow) {
         {problem ? <Problem>{problem}</Problem> : null}
         <PrimaryButton type="submit">Create account</PrimaryButton>
         <p className="text-center text-xs text-muted">
-          Have an account? <TextLink href={withQuery("/sign-in", oauthQuery)}>Sign in</TextLink>
+          Have an account? <TextLink href={nextPage("/sign-in", flow)}>Sign in</TextLink>
         </p>
       </Form>
     </WithGoogle>
   );
 }
 
-function CodeStep({ email, password, oauthQuery }: Flow & { email: string; password: string }) {
+function CodeStep({ email, password, flow }: { flow: Flow; email: string; password: string }) {
   const [code, setCode] = useState("");
   const [problem, setProblem] = useState("");
   const [note, setNote] = useState("");
@@ -150,8 +150,8 @@ function CodeStep({ email, password, oauthQuery }: Flow & { email: string; passw
   async function sendAgain() {
     setProblem("");
     setNote("");
-    const result = await post("/api/auth/sign-in/email", { email, password, ...oauth(oauthQuery) });
-    if (result.ok) return continueTo(result.data, "/account");
+    const result = await post("/api/auth/sign-in/email", { email, password, ...oauth(flow) });
+    if (result.ok) return continueTo(result.data, accountPage(flow.phone));
     if (result.status === 429) return setProblem(explain(result));
     setNote(`We sent a new code to ${email}.`);
   }
@@ -161,8 +161,8 @@ function CodeStep({ email, password, oauthQuery }: Flow & { email: string; passw
       onSubmit={async () => {
         setProblem("");
         setNote("");
-        const result = await post("/api/auth/email-otp/verify-email", { email, otp: code.trim(), ...oauth(oauthQuery) });
-        if (result.ok) return continueTo(result.data, "/account");
+        const result = await post("/api/auth/email-otp/verify-email", { email, otp: code.trim(), ...oauth(flow) });
+        if (result.ok) return continueTo(result.data, accountPage(flow.phone));
         setProblem(explain(result));
       }}
     >
@@ -186,7 +186,7 @@ function CodeStep({ email, password, oauthQuery }: Flow & { email: string; passw
       <button
         type="button"
         onClick={sendAgain}
-        className="self-center text-xs text-accent hover:underline focus-visible:underline focus-visible:outline-none"
+        className="self-center pointer-coarse:px-3 pointer-coarse:py-3.5 text-xs text-accent hover:underline focus-visible:underline focus-visible:outline-none"
       >
         Send a new code
       </button>
@@ -194,7 +194,7 @@ function CodeStep({ email, password, oauthQuery }: Flow & { email: string; passw
   );
 }
 
-export function ResetForm({ oauthQuery }: Flow) {
+export function ResetForm({ flow }: { flow: Flow }) {
   const [email, setEmail] = useState("");
   const [code, setCode] = useState("");
   const [password, setPassword] = useState("");
@@ -229,7 +229,7 @@ export function ResetForm({ oauthQuery }: Flow) {
         {problem ? <Problem>{problem}</Problem> : null}
         <PrimaryButton type="submit">Send code</PrimaryButton>
         <p className="text-center text-xs">
-          <TextLink href={withQuery("/sign-in", oauthQuery)}>Back to sign in</TextLink>
+          <TextLink href={nextPage("/sign-in", flow)}>Back to sign in</TextLink>
         </p>
       </Form>
     );
@@ -241,8 +241,8 @@ export function ResetForm({ oauthQuery }: Flow) {
         setProblem("");
         const reset = await post("/api/auth/email-otp/reset-password", { email, otp: code.trim(), password });
         if (!reset.ok) return fail(reset);
-        const signedIn = await post("/api/auth/sign-in/email", { email, password, ...oauth(oauthQuery) });
-        continueTo(signedIn.ok ? signedIn.data : null, signedIn.ok ? "/account" : withQuery("/sign-in", oauthQuery));
+        const signedIn = await post("/api/auth/sign-in/email", { email, password, ...oauth(flow) });
+        continueTo(signedIn.ok ? signedIn.data : null, signedIn.ok ? accountPage(flow.phone) : nextPage("/sign-in", flow));
       }}
     >
       <Note>
@@ -273,7 +273,7 @@ export function ResetForm({ oauthQuery }: Flow) {
       {problem ? <Problem>{problem}</Problem> : null}
       <PrimaryButton type="submit">Set password and sign in</PrimaryButton>
       <p className="text-center text-xs">
-        <TextLink href={withQuery("/sign-in", oauthQuery)}>Back to sign in</TextLink>
+        <TextLink href={nextPage("/sign-in", flow)}>Back to sign in</TextLink>
       </p>
     </Form>
   );

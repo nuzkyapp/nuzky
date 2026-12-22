@@ -1,44 +1,31 @@
 import { useEffect } from "react";
 import { Ban, MoveRight, ZoomIn, ZoomOut, type LucideIcon } from "lucide-react";
 import { api, errorText } from "../../lib/api";
-import { clipOffset, motionOf, ownTransform, transformAt } from "../../lib/keyframes";
-import { DEFAULT_CUT_LEVEL, useSpeech } from "../../lib/speech";
+import { motionOf } from "../../lib/keyframes";
+import { DEFAULT_MOTION_STRENGTH, MOTIONS, MOTION_STRENGTHS, motionEdits, motionSpan, ownKeyframes, replacedText, sentenceBlocker, sentenceRange } from "../../lib/motion";
+import { useSpeech } from "../../lib/speech";
+import { DEFAULT_CUT_LEVEL } from "../../lib/transcript";
 import { editClip, undoAction, useEditor } from "../../lib/store";
-import { US } from "../../lib/time";
-import type { Clip, EditCmd, MotionKind, TimeRange } from "../../lib/types";
+import type { Clip, MotionKind, TimeRange } from "../../lib/types";
 import { PresetTile, Section, Segmented } from "../ui";
 import { useFold } from "./folds";
 
-const MOTIONS: { kind: MotionKind; label: string; title: string; icon: LucideIcon }[] = [
-  { kind: "pushIn", label: "Push in", title: "Slowly zoom in", icon: ZoomIn },
-  { kind: "pullOut", label: "Pull out", title: "Start zoomed in and slowly zoom out to the clip's framing", icon: ZoomOut },
-  { kind: "kenBurns", label: "Ken Burns", title: "Slowly zoom in while drifting right", icon: MoveRight },
-];
-const STRENGTHS = [0.06, 0.1, 0.15];
-/** A pause this long ends a sentence, as in the engine's emphasis analysis. */
-const SENTENCE_GAP_US = 600_000;
+const ICONS: Record<MotionKind, LucideIcon> = { pushIn: ZoomIn, pullOut: ZoomOut, kenBurns: MoveRight };
 
 type Over = "clip" | "sentence";
 /** The strength of the motion shown last, for the next preset, also on another clip. */
-let lastStrength = 0.1;
+let lastStrength = DEFAULT_MOTION_STRENGTH;
 
-/** From the playhead to the end of the sentence said there, inside the clip; or why not. */
-async function sentenceRange(clip: Clip): Promise<TimeRange | string> {
+/** The rest of the sentence said at the playhead; or why there is none. */
+async function restOfSentence(clip: Clip): Promise<TimeRange | string> {
   const { timeUs, snap } = useEditor.getState();
-  const end = clip.startUs + clip.durationUs;
-  const frame = US / snap!.project.canvas.fps;
-  if (timeUs < clip.startUs || timeUs > end - frame) return "Move the playhead over this clip first.";
-  let view;
+  const why = sentenceBlocker(clip, timeUs, snap!.project.canvas.fps);
+  if (why) return why;
   try {
-    view = await api.transcriptView(useSpeech.getState().cutLevel ?? DEFAULT_CUT_LEVEL);
+    return sentenceRange(clip, timeUs, await api.transcriptView(useSpeech.getState().cutLevel ?? DEFAULT_CUT_LEVEL));
   } catch (e) {
     return errorText(e);
   }
-  const words = view.words.filter((w) => w.endUs > timeUs);
-  if (words.length === 0 || words[0].startUs >= end)
-    return view.untranscribed.length > 0 ? "Transcribe the timeline first, so the sentence end is known." : "No speech after the playhead in this clip.";
-  const last = words.find((w, i) => /[.!?…]\s*$/.test(w.text) || (i + 1 < words.length && words[i + 1].startUs - w.endUs >= SENTENCE_GAP_US));
-  return { startUs: Math.round(timeUs), endUs: Math.min(end, (last ?? words[words.length - 1]).endUs) };
 }
 
 /**
@@ -49,7 +36,7 @@ async function applyMotion(clip: Clip, kind: MotionKind | null, strength: number
   const { timeUs, toast } = useEditor.getState();
   let range: TimeRange | null = typeof over === "object" ? over : null;
   if (kind && over === "sentence") {
-    const found = await sentenceRange(clip);
+    const found = await restOfSentence(clip);
     if (typeof found === "string") {
       toast({ kind: "error", text: found });
       return;
@@ -58,17 +45,12 @@ async function applyMotion(clip: Clip, kind: MotionKind | null, strength: number
   }
   let own = 0;
   const done = await editClip(clip.id, (c, _track, project) => {
-    own = c.keyframes.length > 0 && !motionOf(c, project.canvas) ? c.keyframes.length : 0;
-    const cmds: EditCmd[] = [];
-    if (own > 0) cmds.push({ type: "updateClip", clipId: c.id, transform: transformAt(c, ownTransform(c), clipOffset(c, timeUs)) });
-    if (c.keyframes.length > 0) cmds.push({ type: "setKeyframes", clipId: c.id, keyframes: [] });
-    if (kind) cmds.push({ type: "applyMotion", clipId: c.id, range, kind, strength });
+    own = ownKeyframes(c, project.canvas);
+    const cmds = motionEdits(c, project.canvas, timeUs, kind, strength, range);
     return cmds.length > 0 ? cmds : null;
   });
   if (!done || own === 0) return;
-  const n = `${own} keyframe${own === 1 ? "" : "s"}`;
-  const label = MOTIONS.find((m) => m.kind === kind)?.label;
-  toast({ kind: "info", text: label ? `Replaced ${n} with ${label}` : `Removed ${n}`, action: undoAction(done) });
+  toast({ kind: "info", text: replacedText(own, kind), action: undoAction(done) });
 }
 
 /** The clip's thumbnail moving as the preset moves the picture, and its direction in a corner chip, which tells the tiles apart while still. */
@@ -94,8 +76,9 @@ export function MotionSection({ clip }: { clip: Clip }) {
   // The section shows the clip's motion; changing the strength or the range rewrites it. A new
   // preset runs over the whole clip at the strength shown last.
   const strength = motion?.strength ?? lastStrength;
-  const over: Over = motion && (ks[0].tUs > 0 || ks[1].tUs < clip.durationUs) ? "sentence" : "clip";
-  const kept: TimeRange | null = motion && { startUs: clip.startUs + ks[0].tUs, endUs: clip.startUs + ks[1].tUs };
+  const span = motion && motionSpan(clip);
+  const over: Over = span?.part ? "sentence" : "clip";
+  const kept = span?.range ?? null;
   // Another preset keeps the range of the motion it replaces.
   const range = kept ?? "clip";
   const shown = motion?.strength;
@@ -115,7 +98,7 @@ export function MotionSection({ clip }: { clip: Clip }) {
         </PresetTile>
         {MOTIONS.map((m) => (
           <PresetTile key={m.kind} label={m.label} title={m.title} selected={motion?.kind === m.kind} onClick={() => applyMotion(clip, m.kind, strength, range)}>
-            <MotionPreview kind={m.kind} icon={m.icon} thumb={thumb} />
+            <MotionPreview kind={m.kind} icon={ICONS[m.kind]} thumb={thumb} />
           </PresetTile>
         ))}
       </div>
@@ -125,9 +108,9 @@ export function MotionSection({ clip }: { clip: Clip }) {
           label="Motion strength"
           disabled={!motion}
           disabledReason="Pick a motion first"
-          value={STRENGTHS.find((s) => Math.abs(s - strength) < 1e-3) ?? null}
+          value={MOTION_STRENGTHS.find((s) => Math.abs(s - strength) < 1e-3) ?? null}
           onChange={(s) => motion && kept && s !== motion.strength && applyMotion(clip, motion.kind, s, kept)}
-          options={STRENGTHS.map((s) => ({ id: s, label: `${Math.round(s * 100)}%`, title: `Zoom ${Math.round(s * 100)}%` }))}
+          options={MOTION_STRENGTHS.map((s) => ({ id: s, label: `${Math.round(s * 100)}%`, title: `Zoom ${Math.round(s * 100)}%` }))}
         />
       </div>
       <div className="flex flex-col gap-0.5">

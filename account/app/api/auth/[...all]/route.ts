@@ -1,5 +1,6 @@
 import { getAuth } from "@/lib/server";
 import { forbidden, isSameOrigin } from "@/lib/origin";
+import { fromPhone } from "@/lib/oauth-query";
 import { isKind, MAX_BODY_BYTES } from "@/lib/sync";
 
 const BROWSER_POSTS = new Set([
@@ -13,8 +14,9 @@ const BROWSER_POSTS = new Set([
   "/delete-user",
 ]);
 const APP_POSTS = new Set(["/oauth2/token", "/oauth2/revoke"]);
+const AUTHORIZE = "/oauth2/authorize";
 const GETS = new Set([
-  "/oauth2/authorize",
+  AUTHORIZE,
   "/oauth2/userinfo",
   "/jwks",
   "/.well-known/openid-configuration",
@@ -59,12 +61,22 @@ async function sameForEveryAddress(response: Response): Promise<Response> {
   return Response.json({ code: "INVALID_OTP", message: "Invalid OTP" }, { status: 400 });
 }
 
+/** The error page a refused request ends on, which knows only the error, told that the phone app asked. */
+function errorForPhone(response: Response): Response {
+  const [page, query] = (response.headers.get("location") ?? "").split("?", 2);
+  if (!page.endsWith("/error")) return response;
+  const headers = new Headers(response.headers);
+  headers.set("location", `${page}?${query ? `${query}&` : ""}app=phone`);
+  return new Response(null, { status: response.status, headers });
+}
+
 const HISTORY = /^\/sync\/[a-z-]+\/history(\/[0-9]+)?$/;
 
 export async function GET(request: Request) {
   const path = endpoint(request);
   if (!GETS.has(path) && !HISTORY.test(path)) return notFound();
-  return (await getAuth()).handler(request);
+  const response = await (await getAuth()).handler(request);
+  return path === AUTHORIZE && fromPhone(new URL(request.url).searchParams) ? errorForPhone(response) : response;
 }
 
 export async function POST(request: Request) {

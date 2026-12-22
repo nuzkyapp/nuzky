@@ -1,11 +1,12 @@
 import { create } from "zustand";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { SPEEDS } from "./speeds";
+
+export { SPEEDS, speedLabel } from "./speeds";
 
 const MUTED_KEY = "nuzky.previewMuted";
 const SPEED_KEY = "nuzky.previewSpeed";
 
-/** The preview's playback speeds, also the steps J and L go through. */
-export const SPEEDS = [0.5, 1, 1.5, 2, 3];
 const savedSpeed = Number(localStorage.getItem(SPEED_KEY));
 
 /** How this computer plays the preview; none of it is part of the project or the export. */
@@ -28,9 +29,6 @@ export function rememberSpeed(speed: number) {
   localStorage.setItem(SPEED_KEY, String(speed));
   usePreview.setState({ speed });
 }
-
-/** "1.5x" */
-export const speedLabel = (speed: number) => `${speed}x`;
 
 export function toggleMuted() {
   const muted = !usePreview.getState().muted;

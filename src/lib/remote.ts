@@ -5,7 +5,8 @@ import { errorText, plainError } from "./api";
 import { agentName, choose, chooseAgent, loadAgents, loadChats, newChat, openChat, send, sendBlocked, steer, steerBlocked, stop, useAgent, type AgentId, type ChatItem } from "./agent";
 import { planReady, useChatGpt } from "./chatgpt";
 import { useDock } from "./dock";
-import { blocked, newProject, openProject, refreshLibrary, useLibrary, whenLabel } from "./library";
+import { blocked, newProject, openProject, refreshLibrary, useLibrary } from "./library";
+import { whenLabel } from "./time";
 import { EFFORTS, chooseEffort, chooseModel, effortLabel, ownDefault, ownDefaultLabel, resolved, useModels } from "./models";
 import { FORMATS } from "./presets";
 import { graphicName } from "./graphics";
@@ -30,7 +31,8 @@ import {
 } from "./store";
 import { toggleReelPlay, useReels } from "./reels";
 import { importPaths } from "../components/panel/assets";
-import { exportVideo, loadOptions, outputSize } from "../components/ExportDialog";
+import { exportVideo, loadOptions } from "../components/ExportDialog";
+import { outputSize } from "./exportOptions";
 
 /**
  * Share: a phone or another computer on the same network works on the open project through a web page that

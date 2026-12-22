@@ -73,7 +73,7 @@ pub fn write(timeline: &ImportedTimeline, format: Format) -> Result<Written> {
 /// reading a timeline leaves `ImportedTimeline::media` empty.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Media {
-    /// Absolute, as clips name it in `MediaClip::path`.
+    /// Absolute, or from the timeline file's folder, as clips name it in `MediaClip::path`.
     pub path: PathBuf,
     pub name: String,
     /// 0 for a still picture.
@@ -505,11 +505,19 @@ pub fn local_path(target: &str, folder: &Path) -> Option<PathBuf> {
     };
     // Two slashes start a path on another computer on Windows (\\server\share, //server/share or
     // \\?\UNC\…), which even looking at reaches over the network.
+    let elsewhere = |text: &str| ["//", r"\\", r"/\", r"\/"].iter().any(|start| text.starts_with(start));
     let text = path.to_string_lossy();
-    if ["//", r"\\", r"/\", r"\/"].iter().any(|start| text.starts_with(start)) {
+    if elsewhere(&text) {
         return None;
     }
-    Some(if path.is_absolute() { path } else { folder.join(path) })
+    if path.is_absolute() {
+        return Some(path);
+    }
+    // Some editors write a relative address as it is, others as a URL.
+    let beside = folder.join(&path);
+    let decoded = percent_encoding::percent_decode_str(&text).decode_utf8().ok();
+    let decoded = decoded.filter(|d| !elsewhere(d) && Path::new(d.as_ref()).is_relative() && !beside.exists());
+    Some(decoded.map(|d| folder.join(d.as_ref())).filter(|path| path.exists()).unwrap_or(beside))
 }
 
 /// A cut as Nuzky exports it, for the writers' tests: a talk on the main track at 30 frames per second with a
@@ -615,6 +623,26 @@ mod tests {
             assert_eq!(local_path(foreign, folder), None, "{foreign}");
         }
     }
+
+    #[test]
+    fn a_relative_address_names_the_file_beside_the_timeline() {
+        let folder = std::env::temp_dir().join(format!("nuzky-relative-{}", std::process::id()));
+        std::fs::create_dir_all(folder.join("Media")).unwrap();
+        for name in ["My Talk.mov", "50%25.mov"] {
+            std::fs::write(folder.join("Media").join(name), b"").unwrap();
+        }
+        let named = |target| local_path(target, &folder);
+        assert_eq!(named("Media/My%20Talk.mov"), Some(folder.join("Media/My Talk.mov")));
+        assert_eq!(named("Media/50%25.mov"), Some(folder.join("Media/50%25.mov")), "a file of that very name");
+        assert_eq!(named("Media/gone%20.mov"), Some(folder.join("Media/gone%20.mov")));
+        assert_eq!(
+            named("%2F%2Fnas/share/a.mov"),
+            Some(folder.join("%2F%2Fnas/share/a.mov")),
+            "never another computer"
+        );
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
     #[test]
     #[ignore = "writes the sample timeline into NUZKY_TIMELINE_OUT to validate it outside the tests"]
     fn write_the_sample_for_validation() {

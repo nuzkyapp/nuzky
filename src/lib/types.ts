@@ -419,6 +419,29 @@ export type ChatGptStatus = {
   plan: boolean,
 };
 
+/**
+ * What a chroma key takes out of a video or image clip (`crate::key`).
+ */
+export type ChromaKey = {
+  "type": "none"
+} | {
+  "type": "color",
+  color: string,
+  /**
+   * How far from the colour still goes, 0 to 1: more clears shadows and folds of the screen, less keeps
+   * clothes and hair close to its colour.
+   */
+  strength: number,
+  /**
+   * How gradually the edge fades, 0 (hard) to 1.
+   */
+  softness: number,
+  /**
+   * How much of the screen's light on the subject goes, 0 (as recorded) to 1 (every trace of its hue).
+   */
+  spill: number,
+};
+
 export type Clip = {
   id: string,
   startUs: number,
@@ -547,6 +570,11 @@ export type ClipContent = {
    * the adjustments.
    */
   lut?: Lut,
+  /**
+   * Chroma key: takes a green or blue screen out of the picture (video and image clips), so the tracks below
+   * show through, or the colour or image of `background`, which then needs no person's outline.
+   */
+  chromaKey?: ChromaKey,
 } | {
   "type": "text",
   text: string,
@@ -554,8 +582,8 @@ export type ClipContent = {
   transform: Transform,
   /**
    * The spoken words of a generated caption, in order, so `style.highlight` can mark the one
-   * being said. They count only while `text` is exactly their texts joined by single spaces;
-   * after a manual edit of the text nothing is highlighted.
+   * being said. They count only while `text` is exactly their texts joined by single spaces
+   * or line breaks; after a manual edit of the text nothing is highlighted.
    */
   words?: Array<CaptionWord>,
 } | {
@@ -995,6 +1023,12 @@ export type EditCmd = {
    * library over the clip at a strength from 0 to 1; `{"type": "none"}` removes it.
    */
   lut?: Lut | null,
+  /**
+   * Video and image clips: takes a green or blue screen out, `{"type": "color", "color": "#rrggbb"}`, or
+   * `"color": "auto"` to find the screen's colour in the footage; `{"type": "none"}` shows the picture as
+   * recorded. Send the whole key to change one of its values.
+   */
+  chromaKey?: ChromaKey | null,
   /**
    * Shape clips: their size, fill, outline and corners, all at once.
    */
@@ -1745,7 +1779,7 @@ export type ProjectTemplate = {
 };
 
 /**
- * A kept version of the open project, for the list of versions in the top bar.
+ * A kept version of the open project, for the editor's list of versions.
  */
 export type ProjectVersion = {
   /**

@@ -13,7 +13,7 @@ use nuzky_analysis::{SceneParams, SilenceParams};
 use nuzky_engine::{
     Pending, Project, Renderer, check,
     edit::{EditCmd, TimeRange, new_id},
-    export::{AudioFormat, ExportOptions, ExportPhase, Quality, check_options, export},
+    export::{AudioFormat, ExportOptions, ExportPhase, Quality, check_options, export_again},
     graphics,
     layout::Layout,
     media::{probe, unplayable_sound},
@@ -23,14 +23,14 @@ use nuzky_engine::{
 use nuzky_session::{
     Expect, Mode, ProjectSession, SessionState, Target,
     host::Host,
-    jobs::{Progress, check_cancel},
+    jobs::{Progress, check_cancel, wait_turn},
 };
 use rmcp::model::{CallToolResult, ContentBlock};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::{
-    activity, chapters, cuts, inputs, media, params::*, reels, transcript, translate, vision_models, waveform,
+    activity, chapters, cuts, inputs, media, params::*, phone, reels, transcript, translate, vision_models, waveform,
 };
 
 const PREVIEW_CHARS: usize = 400;
@@ -96,6 +96,7 @@ pub struct Backend {
     /// How long a job this client's tool starts, or the sound it prepares, is waited for before the tool answers: the
     /// panel's own agents, which have a Stop of their own; an MCP client gets the job at once, to cancel it if it wants.
     answer_within: Option<std::time::Duration>,
+    phone: Option<phone::Phone>,
 }
 
 /// The asset the sound became and the edits that add it.
@@ -140,6 +141,7 @@ impl Backend {
             vision_refused: Arc::default(),
             scene_refused: Arc::default(),
             answer_within: None,
+            phone: None,
         })
     }
 
@@ -163,6 +165,13 @@ impl Backend {
     /// then: for the panel's own agents, which spend a request of the whole conversation on every wait.
     pub fn answering_jobs(mut self) -> Self {
         self.answer_within = Some(std::time::Duration::from_secs(20));
+        self
+    }
+
+    /// For the agent in the phone's app.
+    pub fn on_a_phone(mut self, phone: phone::Phone) -> Self {
+        self.export_queue = phone.encoder.clone();
+        self.phone = Some(phone);
         self
     }
 
@@ -299,8 +308,9 @@ impl Backend {
                 Ok(serde_json::to_value(self.host.session.resolve_recovery(action)?)?)
             }
             "apply_edits" => {
-                let a: Apply = parse(arguments)?;
+                let mut a: Apply = parse(arguments)?;
                 check_new_assets(&a.edits)?;
+                self.find_screens(&mut a.edits)?;
                 let warnings = crate::fonts::warnings(a.edits.iter().flat_map(crate::fonts::edit_families));
                 let mut result = serde_json::to_value(self.host.session.apply_edits(
                     &a.run_id,
@@ -1687,7 +1697,12 @@ impl Backend {
             }
         }
         let ask = args.model.is_none().then(transcript::ask_for_model).flatten();
-        let mut name = args.model.unwrap_or_else(|| transcript::best_model().into());
+        let speech = self.phone.as_ref().map(|phone| phone.speech);
+        let installed = move || {
+            let chosen = speech.map(|speech| speech().model).filter(|model| transcript::models(model).is_ok());
+            chosen.unwrap_or_else(|| transcript::best_model().into())
+        };
+        let mut name = args.model.unwrap_or_else(installed);
         let (mut model_paths, mut asking) = (None, None);
         if !assets.is_empty() {
             match (transcript::models(&name), ask) {
@@ -1703,7 +1718,7 @@ impl Backend {
             }
         }
         let refused = self.model_refused.clone();
-        let language = args.language.unwrap_or_else(|| "auto".into());
+        let language = args.language.or(speech.map(|speech| speech().language)).unwrap_or_else(|| "auto".into());
         let store = self.host.transcripts.clone();
         let cache = self.host.cache_dir.clone();
         self.host.start_job(
@@ -1720,7 +1735,7 @@ impl Backend {
                         }
                         return Err(error);
                     }
-                    name = transcript::best_model().into();
+                    name = installed();
                     model_paths = Some(transcript::models(&name)?);
                 }
                 let mut recognised = Vec::new();
@@ -1749,8 +1764,10 @@ impl Backend {
                             progress.set("measuring_word_times", fraction(0.5 + part * 0.5))
                         }
                     };
-                    let record =
-                        transcript::recognise(&store, &asset, &cache, &name, models, &language, &cancel, stage)?;
+                    let timing = speech.map_or(transcript::Timing::Download, |speech| speech().timing);
+                    let record = transcript::recognise(
+                        &store, &asset, &cache, &name, models, &language, timing, &cancel, stage,
+                    )?;
                     done += weight;
                     recognised.push(json!({
                         "asset_id": asset.id,
@@ -1790,6 +1807,7 @@ impl Backend {
         };
         let link = args.link;
         let cache = self.host.cache_dir.clone();
+        let speech = self.phone.as_ref().map(|phone| phone.speech);
         let job = self.host.start_job(&self.client.id, None, "template", state.stamp.clone(), move |cancel, progress| {
             if let (Err(_), Some(ask)) = (transcript::models(transcript::best_model()), transcript::ask_for_model()) {
                 ask(&cancel, &progress)?;
@@ -1805,9 +1823,17 @@ impl Backend {
                 }
                 (None, None) => anyhow::bail!("INVALID_ARGUMENTS: give one of path, asset_id or link"),
             };
+            let mut hearing = crate::style::Hearing::default();
+            if let Some(speech) = speech.map(|speech| speech()) {
+                hearing.timing = speech.timing;
+                if transcript::models(&speech.model).is_ok() {
+                    hearing.model = speech.model;
+                }
+            }
             let measured = crate::style::measure(
                 &path,
                 name.as_deref(),
+                &hearing,
                 &cache,
                 &cancel,
                 |stage| match stage {
@@ -2014,6 +2040,10 @@ impl Backend {
         });
         if let Some(path) = &args.path {
             ensure!(!state.read_only, "READ_ONLY: --allow-write is required to write a file");
+            ensure!(
+                self.phone.is_none(),
+                "INVALID_ARGUMENTS: the user cannot open files on the phone; leave out path and read every page"
+            );
             let out = self.resolve(path);
             ensure!(
                 out.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("json")),
@@ -2279,10 +2309,9 @@ impl Backend {
         ensure!(!state.read_only, "READ_ONLY: restart with --allow-write");
         ensure!(state.open_run.is_none(), "RUN_ACTIVE: end your run first; rough_cut makes a run of its own");
         ensure!(args.path.is_some() == args.preset.is_some(), "INVALID_ARGUMENTS: give path and preset together");
-        ensure!(
-            args.path.as_ref().is_none_or(|path| !self.resolve(path).exists()),
-            "OUTPUT_EXISTS: choose a new export path"
-        );
+        if let Some(path) = &args.path {
+            ensure!(!self.export_path(path)?.exists(), "OUTPUT_EXISTS: choose a new export path");
+        }
         // The cut's hesitations and the check of its cuts read the sound; prepared before the run, which would otherwise
         // be kept on its own after two quiet minutes of a long file.
         let project = self.media_project(&state.project);
@@ -2797,7 +2826,7 @@ impl Backend {
             args.resolution.is_none_or(|r| (2..=7680).contains(&r)) && args.fps.is_none_or(|f| (1..=240).contains(&f)),
             "Invalid export resolution or fps"
         );
-        let out = self.resolve(&args.path);
+        let out = self.export_path(&args.path)?;
         ensure!(!out.exists(), "OUTPUT_EXISTS: choose a new export path");
         let parent = dunce::canonicalize(out.parent().context("Output has no parent")?)
             .context("Export directory must exist")?;
@@ -2856,6 +2885,8 @@ impl Backend {
             e if e.starts_with("HDR_UNAVAILABLE") => anyhow!(e),
             e => anyhow!("INVALID_ARGUMENTS: {e}"),
         })?;
+        let options = if self.phone.is_some() { phone::in_hardware(&project, options)? } else { options };
+        let on_a_phone = self.phone.is_some();
         let span = nuzky_engine::export::span(&project, &options)?;
         media::check_media(&project)?;
         let cache = self.host.cache_dir.clone();
@@ -2877,12 +2908,11 @@ impl Backend {
             state.stamp.clone(),
             move |cancel, progress| {
                 progress.set("waiting_for_export", None);
-                let exporting = queue.lock().unwrap();
-                check_cancel(&cancel)?;
+                let exporting = wait_turn(&queue, &cancel)?;
                 if !options.audio_only {
                     vision_models::prepare_mattes(&project, &cache, &refused, &cancel, &progress)?;
                 }
-                let measured = export(&project, &cache, &out, &options, &cancel, |p| {
+                let (measured, options) = export_again(&project, &cache, &out, options, &cancel, |p| {
                     let phase = match p.phase {
                         ExportPhase::Loudness => "measuring_loudness",
                         ExportPhase::Rendering => "exporting",
@@ -2906,6 +2936,9 @@ impl Backend {
                 let check = check_export(&project, &measured, &cancel, &progress);
                 let mut done =
                     json!({"path": out, "duration_us": span.end - span.start, "preset": options.delivery, "hdr": options.hdr, "audio_only": options.audio_only, "loudness": options.audio_only.then_some(options.audio_loudness), "check": check});
+                if on_a_phone && !options.audio_only {
+                    done["codec"] = json!(phone::codec(&options));
+                }
                 if let Some((path, _)) = &options.chapters {
                     done["chapters_path"] = json!(path);
                 }
@@ -3027,7 +3060,7 @@ impl Backend {
 
     fn export_thumbnail(&self, args: ExportThumbnail, state: &SessionState) -> Result<Value> {
         ensure!(!state.read_only, "READ_ONLY: --allow-write is required to write an export");
-        let out = self.resolve(&args.path);
+        let out = self.export_path(&args.path)?;
         let kind = ImageKind::of(&out).context("INVALID_ARGUMENTS: the path must end in .png, .jpg or .jpeg")?;
         ensure!(!out.exists(), "OUTPUT_EXISTS: choose a new export path");
         let parent = dunce::canonicalize(out.parent().context("Output has no parent")?)
@@ -3131,9 +3164,38 @@ impl Backend {
         )
     }
 
+    /// Where a video or a picture the agent exports goes.
+    fn export_path(&self, path: &str) -> Result<PathBuf> {
+        self.phone.as_ref().map_or_else(|| Ok(self.resolve(path)), |phone| phone.export_path(path))
+    }
+
     fn resolve(&self, path: &str) -> PathBuf {
         let path = PathBuf::from(path);
         if path.is_absolute() { path } else { self.project_dir.join(path) }
+    }
+
+    /// Puts the colour of the clip's screen in place of `auto` in chroma keys.
+    fn find_screens(&self, edits: &mut [EditCmd]) -> Result<()> {
+        for edit in edits {
+            let EditCmd::UpdateClip { clip_id, chroma_key: Some(key), .. } = edit else { continue };
+            let nuzky_engine::model::ChromaKey::Color { color, .. } = &mut **key else { continue };
+            if color == "auto" {
+                let project = self.media_project(&self.host.session.state()?.project);
+                *color =
+                    nuzky_engine::key::find_screen(&self.host.cache_dir, &project, clip_id)?.with_context(|| {
+                        format!(
+                            "SCREEN_NOT_FOUND: no green or blue screen fills enough of {clip_id}; look at it with \
+                         inspect_frames and give the screen's colour as #rrggbb, or use background to cut out a person"
+                        )
+                    })?;
+            } else {
+                ensure!(
+                    nuzky_engine::key::has_hue(nuzky_engine::model::parse_color(color)[..3].try_into()?),
+                    "INVALID_COLOR: {color} is too grey for a screen; give a green, a blue or another strong colour"
+                );
+            }
+        }
+        Ok(())
     }
 
     fn media_project(&self, project: &Project) -> Project {
@@ -3907,6 +3969,7 @@ mod transcript_tests {
             vision_refused: Arc::default(),
             scene_refused: Arc::default(),
             answer_within: None,
+            phone: None,
         };
         (dir, backend, project)
     }

@@ -26,6 +26,28 @@ pub fn projects_dir() -> PathBuf {
     data_dir().join("projects")
 }
 
+/// How the paths of `project`'s media in Nuzky's data folder start and how they have to start now, when the folder has
+/// moved since they were written: iOS moves an app's folder when the app is updated or installed again. `None` while
+/// the media is where the project says, or not in the folder either.
+pub fn moved_media(project: &Project) -> Option<(String, String)> {
+    moved_into(project, &data_dir())
+}
+
+pub(crate) fn moved_into(project: &Project, data: &Path) -> Option<(String, String)> {
+    project.assets.iter().find_map(|asset| moved_from(&asset.path, data))
+}
+
+/// Where Nuzky's folder was when `path` in it was written, and where it is now (`data`), when it moved since and the
+/// file came along.
+pub fn moved_from(path: &str, data: &Path) -> Option<(String, String)> {
+    let name = |path: Option<&Path>| path.and_then(Path::file_name).map(|n| n.to_string_lossy().into_owned());
+    let here = format!("{}/", data.display());
+    let marker = format!("/{}/{}/", name(data.parent())?, name(Some(data))?);
+    let (before, rest) = path.split_at(path.find(&marker)? + marker.len());
+    let moved = before != here && !Path::new(path).exists() && data.join(rest).exists();
+    moved.then(|| (before.to_owned(), here))
+}
+
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]

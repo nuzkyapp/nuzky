@@ -445,6 +445,7 @@ fn fade_out(clip_id: &str, fade_out_us: i64) -> EditCmd {
         mono: None,
         background: None,
         eye_contact: None,
+        chroma_key: None,
         log: None,
         lut: None,
         shape_style: None,

@@ -1,17 +1,12 @@
 import { useEffect, useState, type MouseEvent } from "react";
 import { AlertTriangle, Plus, Sparkles, X } from "lucide-react";
-import { MAX_EFFECTS, effectOf, fixEffectsWithAi, installedEffects, issueRow, loadPlugins, makeEffectWithAi, plainDetail, sameEffect, useEffectIssues, usePlugins, type EffectParam, type PluginEffect, type PluginValue } from "../../lib/plugins";
+import { MAX_EFFECTS, effectOf, sameEffect, shownParam, withParam, type PluginEffect } from "../../lib/effects";
+import { fixEffectsWithAi, installedEffects, issueRow, loadPlugins, makeEffectWithAi, plainDetail, useEffectIssues, usePlugins } from "../../lib/plugins";
 import { editClip } from "../../lib/store";
 import type { Clip, Effect } from "../../lib/types";
 import { Button, IconButton, Menu, Section } from "../ui";
 import { QUIET } from "./Header";
 import { Control } from "./PluginInspector";
-
-function shown(param: EffectParam, effect: Effect): PluginValue {
-  const v = effect.params[param.id];
-  if (param.type === "number") return typeof v === "number" ? Math.min(param.max, Math.max(param.min, v)) : param.default;
-  return typeof v === typeof param.default ? (v as PluginValue) : param.default;
-}
 
 /** A video or image clip's effects, Nuzky's own and plugins', drawn over its picture in order, with their settings. */
 export function EffectsSection({ clip }: { clip: Clip }) {
@@ -81,8 +76,8 @@ export function EffectsSection({ clip }: { clip: Clip }) {
                 <Control
                   key={param.id}
                   input={param}
-                  value={shown(param, effect)}
-                  onChange={(v) => !Array.isArray(v) && set((all) => all.map((e, i) => (i === index ? { ...e, params: { ...e.params, [param.id]: v } } : e)), `${clip.id}:effect:${index}:${param.id}`)}
+                  value={shownParam(param, effect)}
+                  onChange={(v) => !Array.isArray(v) && set((all) => withParam(all, index, param.id, v), `${clip.id}:effect:${index}:${param.id}`)}
                 />
               ))
             )}

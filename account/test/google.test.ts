@@ -118,6 +118,37 @@ describe("Google", () => {
     assert.equal((await browser.post("/api/account/set-password", { newPassword: "a password of my own" })).status, 200);
   });
 
+  test("the pages the phone app opens leave Google out, also after an error, and a Google account gets a password there", async () => {
+    const email = uniqueEmail("phone");
+    await signInWithGoogle(new Browser(stack.url), email);
+
+    const browser = new Browser(stack.url);
+    const redirectUri = loopback();
+    const { url } = authorizeUrl(stack.url, redirectUri, { app: "phone" });
+    const signIn = new URL((await browser.get(url)).headers.get("location")!, stack.url);
+    const seen = new Set<string>();
+    const pages = [signIn.toString(), `${signIn}&error=access_denied`, "/sign-in?deleted=1&app=phone", "/error?error=server_error&app=phone"];
+    for (let page = pages.shift(); page; page = pages.shift()) {
+      const response = await browser.get(page);
+      const next = response.headers.get("location");
+      const html = await response.text();
+      assert.doesNotMatch(html, /Continue with Google|\/sign-in\/google/, page);
+      const links = [...html.matchAll(/href="(\/(?:sign-in|sign-up|forgot-password|account)[^"]*)"/g)].map(([, link]) => link.replaceAll("&amp;", "&"));
+      for (const link of next ? [next] : links) if (!seen.has(link)) pages.push((seen.add(link), link));
+    }
+    for (const path of ["/sign-in", "/sign-up", "/forgot-password", "/account"])
+      assert.ok([...seen].some((link) => link.startsWith(path)), `no page leads to ${path}`);
+    const refused = await browser.get(url.replace("client_id=nuzky-desktop", "client_id=other"));
+    assert.match(refused.headers.get("location")!, /\/error\?.*app=phone/);
+
+    const password = "a password of my own";
+    assert.equal((await browser.post("/api/auth/email-otp/request-password-reset", { email })).status, 200);
+    const code = (await waitForMail(stack.mail, email)).at(-1)!.code;
+    assert.equal((await browser.post("/api/auth/email-otp/reset-password", { email, otp: code, password })).status, 200);
+    const signedIn = await browser.post("/api/auth/sign-in/email", { email, password, oauth_query: signIn.search.slice(1) });
+    assert.ok(((await signedIn.json()) as { url: string }).url.startsWith(`${redirectUri}?code=`));
+  });
+
   test("a second Google sign-in reaches the same account", async () => {
     const email = uniqueEmail("again");
     const first = await signInWithGoogle(new Browser(stack.url), email);

@@ -8,7 +8,7 @@ use anyhow::{Context, Result, bail, ensure};
 use nuzky_engine::edit::{EditCmd, new_id};
 use nuzky_engine::export::{Delivery, ExportOptions, check_source_path, export};
 use nuzky_engine::media::probe;
-use nuzky_engine::model::{AssetKind, ThumbnailFormat};
+use nuzky_engine::model::{AssetKind, ChromaKey, ClipContent, ThumbnailFormat};
 use nuzky_engine::thumbnail::ImageKind;
 use nuzky_engine::{Pending, Project, Renderer, Wait, proxy};
 
@@ -37,6 +37,9 @@ const USAGE: &str = "Usage:
       square: Square post, 1080x1080 at 30 fps, sound levelled to -14 LUFS (1:1 only)
       frame, bench, render, mask and thumbnail first find the person behind whom clip backgrounds go,
       downloading the person model when it is missing
+  nuzky chroma-key <project.json> <clip id> [auto|#rrggbb|off] [--strength <0-1>] [--softness <0-1>] [--spill <0-1>]
+      takes the green or blue screen out of a video or image clip and saves the project, which must not be open in
+      Nuzky; auto, the default, finds the screen's colour; what is not given stays as the clip has it, 0.5 at first
   nuzky vision-models                     download the face, person and subject models
   nuzky vision-models scene               download the scene model of describe_clip and track_object
   nuzky thumbnail-frames <project.json> [--format 9:16|16:9]
@@ -209,6 +212,64 @@ fn install_models(models: &[nuzky_vision::models::Model]) -> Result<()> {
             }
         })?;
     }
+    Ok(())
+}
+
+/// Sets, changes or removes the chroma key of one clip in the project file.
+fn chroma_key(path: &Path, clip_id: &str, rest: &[&str]) -> Result<()> {
+    let session = nuzky_session::ProjectSession::open(path, nuzky_session::Mode::Write, None)
+        .with_context(|| format!("Cannot open {} for writing; close it in Nuzky first", path.display()))?;
+    let project = session.state()?.project;
+    let clip = project.tracks.iter().flat_map(|t| &t.clips).find(|c| c.id == clip_id);
+    let clip = clip.with_context(|| format!("Unknown clip {clip_id}"))?;
+    let ClipContent::Media { chroma_key: now, .. } = &clip.content else {
+        bail!("Only video and image clips have a screen")
+    };
+    let (mut color, mut strength, mut softness, mut spill) = match now {
+        ChromaKey::None => (None, 0.5, 0.5, 0.5),
+        ChromaKey::Color { color, strength, softness, spill } => (Some(color.clone()), *strength, *softness, *spill),
+    };
+    let mut off = false;
+    let mut args = rest.iter();
+    while let Some(&arg) = args.next() {
+        let value = match arg {
+            "--strength" => &mut strength,
+            "--softness" => &mut softness,
+            "--spill" => &mut spill,
+            "off" => {
+                off = true;
+                continue;
+            }
+            "auto" => {
+                color = None;
+                continue;
+            }
+            _ => {
+                let hue = nuzky_engine::model::parse_color(arg);
+                ensure!(arg.starts_with('#'), "{USAGE}");
+                ensure!(nuzky_engine::key::has_hue([hue[0], hue[1], hue[2]]), "{arg} is too grey for a screen");
+                color = Some(arg.to_owned());
+                continue;
+            }
+        };
+        *value = args.next().with_context(|| format!("{arg} needs a number from 0 to 1"))?.parse()?;
+        ensure!((0.0..=1.0).contains(value), "{arg} takes a number from 0 to 1");
+    }
+    let key = if off {
+        ChromaKey::None
+    } else {
+        let color = match color {
+            Some(color) => color,
+            None => nuzky_engine::key::find_screen(&cache_dir(), &project, clip_id)?
+                .context("No green or blue screen fills enough of the clip; give its colour as #rrggbb")?,
+        };
+        ChromaKey::Color { color, strength, softness, spill }
+    };
+    println!("{}", serde_json::to_string(&key)?);
+    let edit = serde_json::from_value(serde_json::json!({"type": "updateClip", "clipId": clip_id, "chromaKey": key}))?;
+    session.edit(vec![edit], None, nuzky_session::Expect::default())?;
+    session.flush()?;
+    session.disconnect()?;
     Ok(())
 }
 
@@ -526,6 +587,7 @@ fn main() -> Result<()> {
             let result = serde_json::json!({"width": rendered.width, "height": rendered.height, "bytes": bytes.len(), "texts": texts});
             println!("{}", serde_json::to_string_pretty(&result)?);
         }
+        ["chroma-key", project, clip, rest @ ..] => chroma_key(Path::new(project), clip, rest)?,
         ["style", ..] => style::run(&args[1..], &cache_dir())?,
         _ => bail!("{USAGE}{}", style::USAGE),
     }

@@ -1,10 +1,8 @@
 import { useEffect, useState } from "react";
 import { api, errorText } from "./api";
+import { ALL_WEIGHTS, DEFAULT_FONT } from "./textStyle";
 import type { FontFamilies } from "./types";
 import manifest from "../../assets/fonts/manifest.json";
-
-/** What the engine draws when a text has no font set. */
-export const DEFAULT_FONT = "Inter";
 
 // The engine embeds the same files from the same manifest, so pickers and swatches show the real face. The emoji
 // font is no family to pick, so it stays out of the app's files.
@@ -52,20 +50,6 @@ export function useFontFamilies(): FontList {
   }, []);
   return state;
 }
-
-export const WEIGHT_NAMES: Record<number, string> = {
-  100: "Thin",
-  200: "Extra Light",
-  300: "Light",
-  400: "Regular",
-  500: "Medium",
-  600: "Semibold",
-  700: "Bold",
-  800: "Extra Bold",
-  900: "Black",
-};
-
-export const ALL_WEIGHTS = Object.keys(WEIGHT_NAMES).map(Number);
 
 const weights = new Map<string, Promise<number[]>>();
 

@@ -254,7 +254,7 @@ impl ChatGpt {
         };
         let saved_client = reg.client_id.as_deref().filter(|_| !another_account);
         let listener = Listener::bind()?;
-        let attempt = Attempt::new(listener.redirect_uri()?);
+        let attempt = Attempt::new(listener.redirect_uri());
         let request = Authorize {
             client_id: saved_client,
             host_id: &reg.host_id,

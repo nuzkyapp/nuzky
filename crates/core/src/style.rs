@@ -1,16 +1,18 @@
 //! Learning the creator's style as jobs do it: from recordings and the videos cut from them, from timelines cut in
 //! another editor, and measuring a finished video as a template. Each learns the way the CLI's `nuzky style` does, so
-//! the same files teach the same.
+//! the same files teach the same. And hearing of the style's changes, whoever makes them.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, SystemTime};
 
-use nuzky_mcp::style::{self, Evidence};
+use nuzky_mcp::style::{self, Evidence, Hearing};
 use nuzky_mcp::transcript::{self, download_speech};
 use nuzky_session::transcripts::TranscriptStore;
 use serde::{Deserialize, Serialize};
 
 use crate::jobs::{Report, check_cancelled};
+use crate::telemetry;
 
 /// A raw recording and the finished video the creator cut from it.
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -57,19 +59,21 @@ pub struct TimelineLessons {
     pub version: u64,
 }
 
-/// Learns from 1 to 3 pairs of job `job_id`, keeping what each teaches; a pair that does not match is skipped and
-/// `pair` hears why.
+/// Learns from 1 to 3 pairs of job `job_id`, heard as `hearing` says, keeping what each teaches; a pair that does not
+/// match is skipped and `pair` hears why.
 pub fn learn_pairs(
     job_id: &str,
     pairs: &[StylePair],
+    hearing: &Hearing,
     cache: &Path,
     cancel: &AtomicBool,
     report: Report,
     pair_ended: &mut dyn FnMut(&StylePairResult),
 ) -> anyhow::Result<()> {
-    download_speech(transcript::best_model(), cancel, |value, phase| report(value, Some(phase)))?;
+    download_speech(&hearing.model, cancel, |value, phase| report(value, Some(phase)))?;
     let transcripts = TranscriptStore::open()?;
     let store = style::Store::default();
+    pairs.iter().flat_map(|pair| [&pair.recording, &pair.cut]).for_each(|path| telemetry::forget_file(Path::new(path)));
     let mut learned = 0;
     for (index, pair) in pairs.iter().enumerate() {
         check_cancelled(cancel)?;
@@ -78,7 +82,7 @@ pub fn learn_pairs(
             let mut video = |path: &str, from: f32, to: f32| {
                 let half = (to - from) / 2.0;
                 report(at(from), Some("Recognising speech"));
-                style::video(Path::new(path), "auto", &transcripts, cache, cancel, |stage| match stage {
+                style::video(Path::new(path), "auto", hearing, &transcripts, cache, cancel, |stage| match stage {
                     transcript::Stage::Waiting => report(at(from), Some("Waiting for another transcription")),
                     transcript::Stage::Recognising(part) => report(at(from + part * half), Some("Recognising speech")),
                     transcript::Stage::DownloadingAligner(_) => {
@@ -120,7 +124,8 @@ pub fn learn_timelines(
     report: Report,
     timeline_ended: &mut dyn FnMut(&StyleTimelineResult),
 ) -> anyhow::Result<TimelineLessons> {
-    download_speech(transcript::best_model(), cancel, |value, phase| report(value, Some(phase)))?;
+    let hearing = Hearing::default();
+    download_speech(&hearing.model, cancel, |value, phase| report(value, Some(phase)))?;
     let transcripts = TranscriptStore::open()?;
     let store = style::Store::default();
     let mut kept = Vec::new();
@@ -143,7 +148,7 @@ pub fn learn_timelines(
                     let half = 0.5 / count / paths.len() as f32;
                     read += 1;
                     report(at, Some("Recognising speech"));
-                    style::video(media, "auto", &transcripts, cache, cancel, |stage| match stage {
+                    style::video(media, "auto", &hearing, &transcripts, cache, cancel, |stage| match stage {
                         transcript::Stage::Waiting => report(at, Some("Waiting for another transcription")),
                         transcript::Stage::Recognising(part) => report(at + part * half, Some("Recognising speech")),
                         transcript::Stage::DownloadingAligner(_) => {
@@ -179,35 +184,38 @@ pub fn learn_timelines(
 }
 
 /// Gets the speech model measuring a template reads, as the first 5% of its job.
-pub fn template_model(cancel: &AtomicBool, report: Report) -> anyhow::Result<()> {
-    download_speech(transcript::best_model(), cancel, |value, phase| report(value * 0.05, Some(phase)))?;
+pub fn template_model(hearing: &Hearing, cancel: &AtomicBool, report: Report) -> anyhow::Result<()> {
+    download_speech(&hearing.model, cancel, |value, phase| report(value * 0.05, Some(phase)))?;
     Ok(())
 }
 
-/// Measures the finished video at `path` as a template, called `name` when it came from a link, reporting from
-/// `start` of the job on.
+/// Measures the finished video at `path` as a template, called `name` when it came from a link and heard as `hearing`
+/// says, reporting from `start` of the job on.
 pub fn measure_template(
     path: &Path,
     name: Option<&str>,
     start: f32,
+    hearing: &Hearing,
     cache: &Path,
     cancel: &AtomicBool,
     report: Report,
 ) -> anyhow::Result<nuzky_analysis::style::Template> {
     let report = std::cell::RefCell::new(report);
+    let half = (0.4 - start) / 2.0;
+    telemetry::forget_file(path);
     style::measure(
         path,
         name,
+        hearing,
         cache,
         cancel,
         |stage| {
             let mut report = report.borrow_mut();
             match stage {
                 transcript::Stage::Waiting => report(start, Some("Waiting for another transcription")),
-                transcript::Stage::Recognising(part) | transcript::Stage::Aligning(part) => {
-                    report(start + part * (0.4 - start), Some("Recognising speech"))
-                }
-                transcript::Stage::DownloadingAligner(_) => report(start, Some("Downloading word timing model")),
+                transcript::Stage::Recognising(part) => report(start + part * half, Some("Recognising speech")),
+                transcript::Stage::DownloadingAligner(_) => report(start + half, Some("Downloading word timing model")),
+                transcript::Stage::Aligning(part) => report(start + (1.0 + part) * half, Some("Recognising speech")),
             }
         },
         &mut |part| report.borrow_mut()(0.4 + part * 0.55, Some("Reading the picture")),
@@ -242,4 +250,57 @@ pub fn use_learned(evidence: &[Evidence], seen: u64) -> anyhow::Result<style::St
         store.keep_evidence(evidence.clone())?;
     }
     store.view()
+}
+
+/// What `watch` saw change.
+pub enum Changed {
+    Style,
+    /// The Transcript slider's step.
+    CutLevel,
+}
+
+/// Tells `heard` whenever the style changes, whoever changes it: the AI panel's agent and other
+/// agents (their own processes), learning, `nuzky style learn`, another window or a text editor.
+/// A change of the style or of My caption styles, whoever made it, also syncs them with the
+/// Nuzky account. A change of the style or of the Transcript slider's step, which an agent can set
+/// and the style can suggest, moves the slider. It looks at their files twice a second, a few
+/// `stat`s each time.
+pub fn watch(heard: impl Fn(Changed) + Send + 'static) {
+    fn stamp(paths: &[PathBuf]) -> Vec<Option<(SystemTime, u64)>> {
+        paths.iter().map(|p| std::fs::metadata(p).ok().and_then(|m| Some((m.modified().ok()?, m.len())))).collect()
+    }
+    let style = || stamp(&style::Store::default().files());
+    let synced = || {
+        let [edit_md, versions, _] = style::Store::default().files();
+        stamp(&[edit_md, versions, nuzky_mcp::caption_styles::path().unwrap_or_default()])
+    };
+    let cut_level = || {
+        let [edit_md, ..] = style::Store::default().files();
+        stamp(&[edit_md, nuzky_mcp::cut_level::path().unwrap_or_default()])
+    };
+    let spawned = std::thread::Builder::new().name("style-watch".into()).spawn(move || {
+        let (mut last, mut last_synced, mut last_level) = (style(), synced(), cut_level());
+        loop {
+            std::thread::sleep(Duration::from_millis(500));
+            crate::rest::wait();
+            let now = style();
+            if now != last {
+                last = now;
+                heard(Changed::Style);
+            }
+            let now = cut_level();
+            if now != last_level {
+                last_level = now;
+                heard(Changed::CutLevel);
+            }
+            let now = synced();
+            if now != last_synced {
+                last_synced = now;
+                crate::sync::nudge();
+            }
+        }
+    });
+    if let Err(error) = spawned {
+        log::error!("Changes of the style made elsewhere will show only when the page opens again: {error}");
+    }
 }
