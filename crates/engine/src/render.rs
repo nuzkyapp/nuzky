@@ -313,6 +313,13 @@ fn push(project: &Project, clip: &Clip, t_us: i64, transform: &mut Transform, si
     let place = Transform { rotation: 0.0, ..*transform };
     let own = quad(&place, (size.0 * place.scale, size.1 * place.scale), w, h, 1.0);
     let [corner, _, far, _] = sub_quad(&own, Crop::visible(place.crop));
+    let main = project.tracks.iter().find(|t| t.id == crate::edit::MAIN_TRACK);
+    let (across, down) = ((far[0] - corner[0]) / w, (far[1] - corner[1]) / h);
+    let is_footage = main.is_some_and(|t| t.clips.iter().any(|c| c.id == clip.id));
+    let covers_footage = across.max(down) > 0.98 && across.min(down) > 0.2;
+    if !is_footage && !covers_footage {
+        return;
+    }
     // Footage smaller than the canvas grows into its field, unless it is blurred behind itself.
     let shown = if project.canvas.background_blur > 0.0 {
         [corner[0].min(0.0), corner[1].min(0.0), far[0].max(w), far[1].max(h)]

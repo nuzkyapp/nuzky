@@ -368,7 +368,10 @@ impl Backend {
                 ensure!(a.fix.is_none(), "INVALID_ARGUMENTS: fix maps paths to values");
                 check_new_assets(&a.edits)?;
                 self.find_screens(&mut a.edits)?;
-                let filled = self.fill_tall_frame(&a.run_id, &mut a.edits)?;
+                let filled = self.fill_tall_frame(&a.run_id, &mut a.edits).unwrap_or_else(|error| {
+                    log::warn!("The wide footage under the colour fields keeps its bars: {error:#}");
+                    false
+                });
                 self.find_heads(&a.run_id, &mut a.edits)?;
                 let warnings = crate::fonts::warnings(a.edits.iter().flat_map(crate::fonts::edit_families));
                 let expect = Expect { revision: a.expected_revision, speech_layout_key: a.expected_speech_layout_key };
@@ -3536,6 +3539,7 @@ impl Backend {
             return Ok(false);
         }
         let state = self.host.session.state()?;
+        let revision = state.stamp.revision;
         let project = self.media_project(&state.project);
         let mut then = project.clone();
         for edit in edits.iter() {
@@ -3595,7 +3599,11 @@ impl Backend {
         let job = started["job_id"].as_str().unwrap_or_default();
         self.host.jobs.wait_for(&self.client.id, job, WITHIN, &self.closed)?;
         let commands = std::mem::take(&mut *found.lock().unwrap());
-        let filled = !commands.is_empty();
+        let unchanged_meanwhile = self.host.session.state()?.stamp.revision == revision;
+        let filled = !commands.is_empty() && unchanged_meanwhile;
+        if !filled {
+            return Ok(false);
+        }
         edits.splice(0..0, commands);
         Ok(filled)
     }

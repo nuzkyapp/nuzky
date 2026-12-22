@@ -40,9 +40,10 @@ function finalNumber(node: Node) {
  */
 export function graphicInputs(content: { scene: unknown; values?: Record<string, GraphicValue> }): GraphicInput[] {
   const { scene, values } = content;
-  if (isNode(scene) && isNode(scene.fields)) return fieldInputs(scene.fields, values);
-  if (!isNode(scene) || !isNode(scene.inputs)) return [];
+  if (!isNode(scene)) return [];
   if (scene.api != null && (typeof scene.api !== "number" || scene.api > ENGINE_SCENE_API)) return [];
+  if (isNode(scene.fields)) return fieldInputs(scene.fields, values);
+  if (!isNode(scene.inputs)) return [];
   const nodes: Node[] = [];
   if (isNode(scene.three) && Array.isArray(scene.three.objects)) for (const object of scene.three.objects) walk(object, nodes);
   const flat = nodes.length;
