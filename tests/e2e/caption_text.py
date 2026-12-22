@@ -242,7 +242,7 @@ def caption_text(r):
     r.s.run(f'{segment(SECTION, "Apply style to", "All captions")}.click()')
     wait(lambda: pressed(r, SECTION, 'Apply style to') == 'All captions', 5)
 
-    time.sleep(1.5)  # Saved about a second after the edit; `nuzky frame` reads the saved file.
+    r.wait_saved()
     saved = [c['content'] for t in json.loads(r.saved_project().read_text())['tracks'] if t.get('name') == 'Captions' for c in t['clips']]
     r.check('the project file has the capitals, alignment, box and its corners on every caption, and the text as typed',
             len(saved) == 3 and all(c['style'].get('letterCase') == 'upper' and c['style'].get('align') == 'right' and c['style']['background'] == '#00000066'

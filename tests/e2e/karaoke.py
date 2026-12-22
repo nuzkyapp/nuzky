@@ -111,7 +111,7 @@ def karaoke(r):
     # The preview, then the engine's own frame of the saved project at the same moment.
     rect = preview_rect(r)
     preview, engine = [], []
-    time.sleep(1.5)  # The edit is saved about a second later; `nuzky frame` reads the saved file.
+    r.wait_saved()
     for (n, us), word, index in zip(moments, words, (1, 2)):
         r.seek(us)
         time.sleep(1.5)
@@ -164,7 +164,7 @@ def karaoke(r):
     tokens = caption['text'].split(' ')
     corrected = ' '.join([tokens[0] + 'y'] + tokens[1:])
     r.s.call(retext, caption['id'], corrected)
-    time.sleep(1.5)  # Saved about a second after the edit.
+    r.wait_saved()
     fixed = [lit(engine_frame(r, us, f'engine-corrected-{i}'))[0] for i, (_, us) in enumerate(moments, 1)]
     r.check(f'after correcting it to "{tokens[0]}y" that word still lights up when it is said, before the next one',
             fixed[0] and fixed[1] and reads_before(fixed[0], fixed[1]) and not r.s.run(note), fixed)
@@ -172,6 +172,6 @@ def karaoke(r):
     r.check('after adding a word the inspector says why no word lights up', wait(lambda: r.s.run(note), 5))
     r.s.run(show)
     r.shot('inspector-edited')
-    time.sleep(1.5)
+    r.wait_saved()
     r.check('the caption with an added word lights no word', lit(engine_frame(r, moments[0][1], 'engine-edited'))[1] == 0)
     r.check('no error toast', not r.errors(), r.errors())

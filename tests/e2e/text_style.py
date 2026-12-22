@@ -229,7 +229,7 @@ def text_style(r):
 
     r.focus_clip(text['id'])
     look(r, 'inspector-text-style')
-    time.sleep(1.5)  # Saved about a second after the edit; `nuzky frame` reads the saved file.
+    r.wait_saved()
     saved = saved_style(r)
     r.check('the project file has the case, spacing and the creator\'s shadow, and the text as typed',
             saved and saved['text'] == 'ahoj světe' and saved['style'].get('letterCase') == 'upper'
@@ -314,7 +314,7 @@ def several(r, first, font):
     r.key('z', ctrlKey=True)
     r.check('one Ctrl+Z takes the opacity back on all three',
             wait(lambda: same(shadows()[first], LOOK) and all(same(shadows()[i], SHADOW_ON) for i in others), 5), shadows())
-    time.sleep(1.5)  # Saved about a second after the edit; `nuzky frame` reads the saved file.
+    r.wait_saved()
     from PIL import Image
     drawn = Image.open(engine_frame(r, 'engine-three-shadows')).convert('RGB')
     w, h = drawn.size

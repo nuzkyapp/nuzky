@@ -321,6 +321,11 @@ class Run:
     def errors(self):
         return [t['text'] for t in self.state()['toasts'] if t['kind'] == 'error']
 
+    def wait_saved(self):
+        """Waits until the last edit is in the project file, which `nuzky frame` reads."""
+        if not wait(lambda: self.s.run('return window.__nuzky.store.getState().saveState') == 'saved', 10):
+            raise RuntimeError('the project was not saved')
+
     def saved_project(self):
         return next((self.work / 'data/nuzky/projects').glob('*.nuzky'))
 
