@@ -1,4 +1,4 @@
-import { daysAgo, whenLabel } from "./time";
+import { daysAgo, whenLabel, type HourCycle } from "./time";
 import type { CaptionChange, StyleVersion, SyncRevision } from "./types";
 
 /** What the Nuzky account keeps the versions of, and how the history of them reads, on the computer and the phone. */
@@ -76,9 +76,6 @@ export function withKept(synced: HistoryEntry[], kept: StyleVersion[], here: str
 }
 
 export const changeLabel = (e: HistoryEntry) => e.rev.label || `Changed ${e.kind === "style" ? "your style" : "caption styles"}`;
-
-/** The clock the phone's settings choose; the computer's is the system's own. */
-type HourCycle = "h12" | "h23";
 
 /** "today 14:02", "Nov 12 09:30". */
 export function whenChanged(ms: number, hourCycle?: HourCycle) {

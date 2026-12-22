@@ -6,6 +6,7 @@ import { FullWindowOverlay } from 'react-native-screens';
 
 import { useEngine, type Offer } from './engine';
 import { color, font } from './theme';
+import type { Snapshot } from './types';
 
 const SHOWN_MS = 5000;
 /** With something to press, long enough to read it and decide. */
@@ -20,13 +21,36 @@ export const say = (text: string, offer: Offer | null = null) => useEngine.setSt
 
 const forget = () => useEngine.setState({ info: null, offer: null, infoStays: false });
 
+let screens = 1;
+
+/** Told how many screens lie over one another. An Undo goes as another screen opens over the one it was offered on, where
+ * it would lie over that screen's own controls. */
+export function screensOpen(count: number) {
+  if (count > screens && useEngine.getState().offer?.label === 'Undo') forget();
+  screens = count;
+}
+
+type Snapshots = { snapshot: Snapshot | null };
+
+/** Lets the message `text` go once `over` says so. */
+function forgetOnce(text: string, over: (now: Snapshots, before: Snapshots) => boolean) {
+  const stop = useEngine.subscribe((now, before) => {
+    if (now.info !== text) return stop();
+    if (over(now, before)) forget();
+  });
+}
+
 /** Says why something cannot happen now, until the project changes, as it may be possible then. */
 export function sayWhy(why: string) {
   say(why);
-  const stop = useEngine.subscribe(({ info, snapshot }, before) => {
-    if (info !== why) return stop();
-    if (snapshot !== before.snapshot && !snapshot?.openRunLabel) forget();
-  });
+  forgetOnce(why, ({ snapshot }, before) => snapshot !== before.snapshot && !snapshot?.openRunLabel);
+}
+
+/** Says what an edit did, until the project is no longer as the edit left it (`done`): Undo or another edit may have made
+ * it untrue. */
+export function sayDone(text: string, done: Pick<Snapshot, 'revision' | 'sessionEpoch'>, offer: Offer | null = null) {
+  say(text, offer);
+  forgetOnce(text, ({ snapshot }) => snapshot?.sessionEpoch !== done.sessionEpoch || snapshot.revision > done.revision);
 }
 
 /** The app's messages, over every screen and sheet: they go by themselves unless they tell of a state that lasts. */

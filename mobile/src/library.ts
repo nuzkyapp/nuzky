@@ -2,7 +2,7 @@ import { Alert } from 'react-native';
 import { create } from 'zustand';
 
 import { prompt, showActionSheet } from './ActionSheet';
-import { AI_EDITING, useAi } from './ai';
+import { AI_EDITING, chatsSaved, useAi } from './ai';
 import { call, closeProject, edit, loadProjects, message, openProject, result, useEngine } from './engine';
 import { say, sayWhy } from './Messages';
 import { useReels } from './reels';
@@ -121,6 +121,7 @@ export async function trashProjects(projects: HomeProject[]) {
   if (behind && (open.openRunLabel || useAi.getState().turn)) return sayWhy(AI_EDITING);
   try {
     if (behind) await closeProject();
+    await chatsSaved();
     const { ids, failed } = await result<{ ids: string[]; failed: string[] }>('trashProjects', { paths });
     if (failed.length > 0) useEngine.setState({ error: failed.join(' ') });
     if (useReels.getState().source && paths.includes(useReels.getState().source!.path)) useReels.setState({ source: null });

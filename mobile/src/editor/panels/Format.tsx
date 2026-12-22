@@ -8,7 +8,7 @@ import { canvasSize } from '../../../../src/lib/presets';
 import { FRAME_RATES, RESOLUTIONS, resolutionName } from '../../../../src/lib/exportOptions';
 import { call, edit, latestJob, runJob, sessionEpoch, undo, useEngine } from '../../engine';
 import { allowVision } from '../../models';
-import { say } from '../../Messages';
+import { say, sayDone } from '../../Messages';
 import { useOnline } from '../../settings';
 import { FIXED_TEXT, color, font, time } from '../../theme';
 import type { Job, Project } from '../../types';
@@ -124,7 +124,7 @@ async function layOut(style: Style, size: Size, cellular: boolean, clipIds: stri
     const revision: number | null = job.result.revision;
     if (epoch !== sessionEpoch()) return;
     if (revision === null) say('Nothing to change: the clips already follow the face.');
-    else say(reframedText(job.result), followOffer());
+    else sayDone(reframedText(job.result), { sessionEpoch: epoch, revision }, followOffer());
     made(revision ?? useEngine.getState().snapshot?.revision ?? 0, revision !== null);
   } catch (e) {
     fail(e);

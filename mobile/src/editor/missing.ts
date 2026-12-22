@@ -8,7 +8,7 @@ import type { Asset } from '../../../src/lib/types';
 import { showActionSheet } from '../ActionSheet';
 import { acceptLate, message, result, useEngine } from '../engine';
 import { Import, together } from '../importMedia';
-import { say, sayWhy } from '../Messages';
+import { sayDone, sayWhy } from '../Messages';
 import { gallery } from '../theme';
 import type { Snapshot } from '../types';
 import { undoOffer } from './clipActions';
@@ -82,7 +82,8 @@ export async function findLost(asset: Asset) {
     }
     files.done();
     if (done.other || !acceptLate(done.snapshot)) return;
-    say(relinkedText(asset.name, done.relinked.length - 1, done.snapshot.missing.length), undoOffer(done.snapshot));
+    const text = relinkedText(asset.name, done.relinked.length - 1, done.snapshot.missing.length);
+    sayDone(text, done.snapshot, undoOffer(done.snapshot));
   } catch (e) {
     files.discard();
     useEngine.setState({ error: message(e) });

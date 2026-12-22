@@ -18,7 +18,7 @@ import { motionOf, ownTransform } from '../../../../src/lib/keyframes';
 import { isPip, placedIn, rotated, splitsFor } from '../../../../src/lib/splitScreen';
 import { edit } from '../../engine';
 import type { Clip, Project } from '../../types';
-import { fail } from '../controls';
+import { fail, useInView } from '../controls';
 import { MAIN_TRACK, select, useLock } from '../state';
 import type { Item, ItemTool } from '../tools';
 import { ToolPanel } from '../ToolPanel';
@@ -133,6 +133,7 @@ function layoutOf(project: Project, item: Item): Layout | null {
 }
 
 function LayoutPanel({ project, item }: { project: Project; item: Item }) {
+  useInView(item.clip);
   const lock = useLock();
   const [under] = clipsUnder(project, item);
   const current = layoutOf(project, item);

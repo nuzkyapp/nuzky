@@ -7,7 +7,7 @@ import { useAi } from './ai';
 import { undoOffer } from './editor/clipActions';
 import { openPanel } from './editor/state';
 import { call, edit, isOpen, message, result, sessionEpoch, startJob, useEngine, waitJob } from './engine';
-import { say } from './Messages';
+import { say, sayDone } from './Messages';
 import { allowModel, letGo, pickVideo } from './picked';
 import { speechArgs } from './speech';
 import { loadStyle, openLearning, showChanged } from './style';
@@ -112,7 +112,7 @@ export async function cutProjectLikeIt() {
     const done = await edit([{ type: 'setTemplate', template }]);
     if (!isOpen(done)) return;
     // The same template set again is no step to undo.
-    say(`The AI will cut this project like ${view.name}`, done.revision === before.revision ? null : undoOffer(done));
+    sayDone(`The AI will cut this project like ${view.name}`, done, done.revision === before.revision ? null : undoOffer(done));
     useAi.setState((s) => ({ draft: s.draft.trim() ? s.draft : `Cut this video like ${view.name}`, focus: s.focus + 1 }));
     openPanel('ai');
     router.dismissTo('/editor');
@@ -129,7 +129,7 @@ export async function stopUsing() {
   if (!name) return;
   try {
     const done = await edit([{ type: 'setTemplate', template: null }]);
-    if (isOpen(done)) say(`The AI no longer cuts this project like ${name}`, undoOffer(done));
+    if (isOpen(done)) sayDone(`The AI no longer cuts this project like ${name}`, done, undoOffer(done));
   } catch (e) {
     fail(e);
   }

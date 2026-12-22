@@ -121,6 +121,7 @@ function Measured({ mode, view }: { mode: TemplateMode; view: TemplateView }) {
           </Text>
           <Text style={styles.facts}>{measuredText(view)}</Text>
         </View>
+        <Button kind="raised" height={44} label="Choose another video" disabled={busy} onPress={chooseAnother} />
         <Group>
           {view.rules.map((rule) => (
             <Row
@@ -138,7 +139,6 @@ function Measured({ mode, view }: { mode: TemplateMode; view: TemplateView }) {
             ))}
           </Group>
         )}
-        <Button kind="raised" height={44} label="Choose another video" disabled={busy} onPress={chooseAnother} />
       </ScrollView>
       <View style={[styles.footer, { paddingBottom: Math.max(insets.bottom, 16) }]}>
         {note && <Text style={styles.facts}>{note}</Text>}

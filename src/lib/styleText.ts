@@ -1,6 +1,6 @@
 import { plural } from "./beatText";
-import { formatLength, when } from "./time";
-import type { StyleConfidence, StyleFrozen, StyleRuleState, StyleSource, StyleView, TemplatePreview, TemplateView } from "./types";
+import { formatLength, when, type HourCycle } from "./time";
+import type { StyleConfidence, StyleFrozen, StylePairResult, StyleRuleState, StyleSource, StyleView, TemplatePreview, TemplateView } from "./types";
 
 /** What Your style and Cut like a video say, on the computer and the phone. */
 
@@ -24,13 +24,17 @@ export const RULE_STATE: Record<Exclude<StyleRuleState, "backed" | "fromTemplate
 export const BY_YOU = "You changed this rule by hand, so learning leaves it as it is";
 export const fromTemplate = (video: string | null) => `Taken from ${video}, a video you like. Learning from your own videos can suggest changing it.`;
 
+/** What Revert did to the rule `title`, `now` being the style after it: one that was new in the style went. */
+export const revertedText = (title: string, now: StyleView | null) =>
+  now?.rules.some((r) => r.title === title) ? `Put back ${title} as it was` : `Removed ${title}`;
+
 /** Why learning leaves a rule alone. */
 export const REASON: Record<StyleFrozen, string> = { rejected: "Rejected", removed: "Removed", reverted: "Put back by you", edited: "Changed by you" };
 
 /** What a video taught from, and when. */
-export function sourceText(s: StyleSource) {
+export function sourceText(s: StyleSource, hourCycle?: HourCycle) {
   if (s.kind === "pair") return `Your recording and finished video · matched ${Math.round((s.matched ?? 0) * 100)}%`;
-  return s.kind === "timeline" ? `Your cut in another editor · ${when(s.atMs)}` : `Your edit of this project · ${when(s.atMs)}`;
+  return s.kind === "timeline" ? `Your cut in another editor · ${when(s.atMs, hourCycle)}` : `Your edit of this project · ${when(s.atMs, hourCycle)}`;
 }
 
 /** The rules that changed between two versions of the style, as "own:<text>" and "rule:<title>". */
@@ -51,6 +55,13 @@ export function learnedNews(before: StyleView | null, now: StyleView): string | 
   const more = before ? now.suggestions.length - before.suggestions.length : 0;
   if (learned?.kind !== "project" || learned.atMs === before?.sources[0]?.atMs || more <= 0) return null;
   return `Learned from ${learned.title}: ${plural(more, "new suggestion")}`;
+}
+
+/** How learning from recordings with their finished videos ended, for when nobody watched it: one that was skipped counts. */
+export function learnedText(results: (StylePairResult | null)[], suggestions: number) {
+  const learned = results.filter((r) => r && !r.error).length;
+  const videos = learned < results.length ? `${learned} of ${plural(results.length, "video")}` : plural(learned, "video");
+  return `Learned from ${videos}: ${plural(suggestions, "suggestion")}`;
 }
 
 /** A change the AI made, in its panel or anywhere else, is news; the creator's own are not. */

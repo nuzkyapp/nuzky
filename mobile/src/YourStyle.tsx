@@ -17,7 +17,7 @@ import {
   ZoomIn,
   type LucideIcon,
 } from 'lucide-react-native';
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ComponentRef, type ReactNode } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
@@ -26,6 +26,7 @@ import type { StyleConfidence, StyleView, Suggestion } from '../../src/lib/types
 import { prompt } from './ActionSheet';
 import { SignInCard } from './components/SignIn';
 import { useEngine } from './engine';
+import { hourCycle } from './phone';
 import { changeStyle, learningRuns, loadStyle, openLearning, useStyle } from './style';
 import { useTemplate } from './template';
 import { color, font, type } from './theme';
@@ -47,17 +48,27 @@ export function YourStyle({ bottom, onTalk }: { bottom: number; onTalk?: () => v
   const router = useRouter();
   const view = useStyle((s) => s.view);
   const error = useStyle((s) => s.error);
+  const reviews = useStyle((s) => s.reviews);
+  const shown = useRef(reviews);
+  const list = useRef<ComponentRef<typeof ScrollView>>(null);
 
   useFocusEffect(
     useCallback(() => {
       loadStyle();
     }, []),
   );
+  useFocusEffect(
+    useCallback(() => {
+      if (shown.current === reviews) return;
+      shown.current = reviews;
+      list.current?.scrollTo({ y: 0, animated: false });
+    }, [reviews]),
+  );
 
   const empty = !!view && view.text === null && view.suggestions.length === 0;
   return (
     <SafeAreaView edges={['top']} style={styles.screen}>
-      <ScrollView contentContainerStyle={[styles.content, { paddingBottom: bottom }]}>
+      <ScrollView ref={list} contentContainerStyle={[styles.content, { paddingBottom: bottom }]}>
         <View style={styles.header}>
           <View style={styles.titleRow}>
             <ScreenTitle large>Your style</ScreenTitle>
@@ -169,7 +180,6 @@ function Suggestions({ suggestions }: { suggestions: Suggestion[] }) {
         <View style={styles.count}>
           <Text style={styles.countLabel}>{suggestions.length}</Text>
         </View>
-        <View style={styles.flex} />
         {suggestions.length > 1 && (
           <Pressable
             accessibilityRole="button"
@@ -177,7 +187,7 @@ function Suggestions({ suggestions }: { suggestions: Suggestion[] }) {
             accessibilityState={{ disabled: busy }}
             disabled={busy}
             onPress={all}
-            style={[styles.link, busy && styles.off]}>
+            style={[styles.link, styles.all, busy && styles.off]}>
             <Text style={styles.linkLabel}>Add all</Text>
           </Pressable>
         )}
@@ -430,10 +440,11 @@ function NotLearned({ view }: { view: StyleView }) {
 }
 
 function LearnedFrom({ view }: { view: StyleView }) {
+  const clock = hourCycle();
   return (
     <Fold title="Learned from" count={view.sources.length}>
       {view.sources.map((source, i) => (
-        <Row key={i} label={source.title} detail={sourceText(source)} />
+        <Row key={i} label={source.title} detail={sourceText(source, clock)} />
       ))}
     </Fold>
   );
@@ -449,12 +460,12 @@ const styles = StyleSheet.create({
   intro: { color: color.muted, fontFamily: font.regular, fontSize: 15, lineHeight: 21 },
   failed: { gap: 16, paddingTop: 16 },
   section: { gap: 8 },
-  sectionHead: { minHeight: 32, flexDirection: 'row', alignItems: 'center', gap: 8 },
+  sectionHead: { minHeight: 32, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: 8 },
   sectionTitle: { color: color.muted, fontFamily: font.semibold, fontSize: 13 },
   count: {
-    height: 20,
+    minHeight: 20,
     minWidth: 20,
-    borderRadius: 10,
+    borderRadius: 999,
     paddingHorizontal: 6,
     backgroundColor: color.accentStrong,
     alignItems: 'center',
@@ -462,6 +473,7 @@ const styles = StyleSheet.create({
   },
   countLabel: { color: '#fff', fontFamily: font.bold, fontSize: 11, fontVariant: ['tabular-nums'] },
   link: { minHeight: 44, justifyContent: 'center' },
+  all: { marginLeft: 'auto' },
   linkLabel: { color: color.accent, fontFamily: font.semibold, fontSize: 14 },
   card: { backgroundColor: color.panel, borderRadius: 20, padding: 16, gap: 8 },
   learning: { flexDirection: 'row', alignItems: 'center', gap: 12 },

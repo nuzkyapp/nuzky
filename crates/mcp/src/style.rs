@@ -750,8 +750,13 @@ impl Store {
                     Some(a) => accepted.insert(title.clone(), a.clone()),
                     None => accepted.remove(&title),
                 };
-                frozen.insert(title.clone(), Frozen::Reverted);
-                format!("Reverted {title}")
+                // A rule that is new in the style had nothing before it, so it goes.
+                let (reason, done) = match then.get(heading) {
+                    Some(_) => (Frozen::Reverted, "Reverted"),
+                    None => (Frozen::Removed, "Removed"),
+                };
+                frozen.insert(title.clone(), reason);
+                format!("{done} {title}")
             }
             StyleAction::LearnAgain { title } => {
                 ensure!(frozen.remove(&title).is_some(), "UNKNOWN_RULE: learning does not leave {title} alone");
@@ -2338,7 +2343,7 @@ mod tests {
 
         let view = store.act(StyleAction::Revert { title: "Pauses".into() }).unwrap();
         assert!(!file(&dir).unwrap().contains("## Pauses"), "before it was accepted, the style had no Pauses");
-        assert!(view.not_learned.iter().any(|n| n.title == "Pauses" && n.reason == Frozen::Reverted));
+        assert!(view.not_learned.iter().any(|n| n.title == "Pauses" && n.reason == Frozen::Removed));
 
         // A write that stopped after its version is finished by the next change...
         let after = file(&dir).unwrap();
@@ -2346,7 +2351,7 @@ mod tests {
         fs::write(dir.join("style/writing"), view.version.to_string()).unwrap();
         let view = store.view().unwrap();
         assert_eq!(file(&dir).unwrap(), after);
-        assert!(!dir.join("style/writing").exists() && view.versions[0].label == "Reverted Pauses");
+        assert!(!dir.join("style/writing").exists() && view.versions[0].label == "Removed Pauses");
         // ...while the same text put back by hand is the creator's change.
         fs::write(dir.join("EDIT.md"), &learned).unwrap();
         let view = store.view().unwrap();

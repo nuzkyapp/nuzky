@@ -1,8 +1,7 @@
 import { router } from 'expo-router';
 import { create } from 'zustand';
 
-import { plural } from '../../src/lib/beatText';
-import { aiNews, learnedNews } from '../../src/lib/styleText';
+import { aiNews, learnedNews, learnedText } from '../../src/lib/styleText';
 import type { StyleAction, StylePairResult, StyleView } from '../../src/lib/types';
 import { listen } from '../modules/nuzky-engine';
 import { message, result, startJob, useEngine, waitJob } from './engine';
@@ -32,6 +31,8 @@ type StyleState = {
   tab: LearnTab;
   pairs: Pair[];
   learning: Learning | null;
+  /** Counts the presses of Review, each of which shows Your style from its top, where the suggestions are. */
+  reviews: number;
 };
 
 export const MAX_PAIRS = 3;
@@ -44,6 +45,7 @@ export const useStyle = create<StyleState>(() => ({
   tab: 'videos',
   pairs: [NO_PAIR],
   learning: null,
+  reviews: 0,
 }));
 
 const set = useStyle.setState;
@@ -62,7 +64,7 @@ export async function loadStyle() {
     const before = get().view;
     set({ view, error: null });
     const learned = learnedNews(before, view);
-    if (learned) say(learned, { label: 'Review', run: openStyle });
+    if (learned) say(learned, { label: 'Review', run: reviewSuggestions });
     const changed = aiNews(before, view);
     if (before && changed) say(changed, undoTo(before.version));
   } catch (e) {
@@ -82,13 +84,17 @@ export function showChanged(view: StyleView, said: string | null, before: number
   if (said) say(said, undoTo(before));
 }
 
+/** What to say of a change, given as it is or worked out from the style after it. */
+export type Said = string | ((now: StyleView) => string) | null;
+
 /** Changes the style, one change at a time, and says what it did with Undo; a failure is told. Resolves whether it did. */
-export async function changeStyle(action: StyleAction, said: string | null = null): Promise<boolean> {
+export async function changeStyle(action: StyleAction, said: Said = null): Promise<boolean> {
   const { busy, view } = get();
   if (busy) return false;
   set({ busy: true });
   try {
-    showChanged(await result<StyleView>('styleAct', { action }), said, view?.version ?? 0);
+    const now = await result<StyleView>('styleAct', { action });
+    showChanged(now, typeof said === 'function' ? said(now) : said, view?.version ?? 0);
     return true;
   } catch (e) {
     fail(e);
@@ -96,6 +102,12 @@ export async function changeStyle(action: StyleAction, said: string | null = nul
   } finally {
     set({ busy: false });
   }
+}
+
+/** Shows the suggestions, whatever screen is open. */
+export function reviewSuggestions() {
+  set((s) => ({ reviews: s.reviews + 1 }));
+  openStyle();
 }
 
 /** Shows Your style, whatever screen is open. */
@@ -182,10 +194,9 @@ function ended(job: Job) {
     fail(job.error);
     return clearPairs();
   }
-  const learned = learning?.results.filter((r) => r && !r.error).length ?? 0;
   loadStyle().then(() => {
-    const found = plural(get().view?.suggestions.length ?? 0, 'suggestion');
-    say(`Learned from ${plural(learned, 'video')}: ${found}`, { label: 'Review', run: openStyle });
+    const text = learnedText(learning?.results ?? [], get().view?.suggestions.length ?? 0);
+    say(text, { label: 'Review', run: reviewSuggestions });
   });
 }
 

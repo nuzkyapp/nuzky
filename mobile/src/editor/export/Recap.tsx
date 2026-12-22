@@ -5,6 +5,7 @@ import { when } from '../../../../src/lib/time';
 import type { ProjectVersion, RecapInfo } from '../../../../src/lib/types';
 import { showActionSheet } from '../../ActionSheet';
 import { call, message, useEngine } from '../../engine';
+import { hourCycle } from '../../phone';
 import { setSettings, useSettings } from '../../settings';
 import { gallery } from '../../theme';
 import type { Project } from '../../types';
@@ -19,7 +20,7 @@ const EVERYTHING = 'Everything cut since import';
 const RUNS = 8;
 
 type Run = { runId: string; label: string; atMs: number };
-const runLabel = (run: Run) => `${run.label} · ${when(run.atMs)}`;
+const runLabel = (run: Run) => `${run.label} · ${when(run.atMs, hourCycle())}`;
 
 /** A short vertical video of how the recording became the cut. */
 export function RecapExport({ project }: { project: Project }) {

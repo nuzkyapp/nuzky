@@ -31,7 +31,7 @@ import { transitionScene } from '../../../../src/lib/tileScenes';
 import { applyToAllBlocker, cutsToMatch, onAllCuts, transitionName } from '../../../../src/lib/transitions';
 import type { TransitionKind } from '../../../../src/lib/types';
 import { edit, message, useEngine } from '../../engine';
-import { say, sayWhy } from '../../Messages';
+import { sayDone, sayWhy } from '../../Messages';
 import { color, font, time } from '../../theme';
 import type { Clip, Project } from '../../types';
 import { mainClips, useEditor, useLock } from '../state';
@@ -101,7 +101,7 @@ export function TransitionTool({ project }: { project: Project }) {
     const { transition, cuts } = cutsToMatch(project, clipId);
     if (!transition) return;
     edit(cuts.map((c) => ({ type: 'setTransition', clipId: c.clipId, transition })))
-      .then(() => say(onAllCuts(project, transition.kind)))
+      .then((done) => sayDone(onAllCuts(project, transition.kind), done))
       .catch((e) => useEngine.setState({ error: message(e) }));
   };
   const span = maxUs - MIN_US;

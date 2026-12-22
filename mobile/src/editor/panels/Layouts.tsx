@@ -18,7 +18,7 @@ import {
 import { clipFacts } from '../../../../src/lib/project';
 import { prompt, showActionSheet } from '../../ActionSheet';
 import { edit, message, useEngine } from '../../engine';
-import { say, sayWhy } from '../../Messages';
+import { sayDone, sayWhy } from '../../Messages';
 import { setSettings, useSettings } from '../../settings';
 import { color, font } from '../../theme';
 import type { Clip, Project } from '../../types';
@@ -36,8 +36,9 @@ const share = (clips: Clip[], cmds: object[]) =>
   edit(cmds)
     .then((done) => {
       if (playTogether(clips)) return;
-      say(
+      sayDone(
         'These clips never play at the same time, so the rest of the frame stays empty. Put them over each other first.',
+        done,
         undoOffer(done),
       );
     })

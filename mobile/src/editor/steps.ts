@@ -43,6 +43,16 @@ export function passEntry({ project }: Snapshot, ids: string[]) {
   if (clip) seek(Math.min(clip.startUs + clip.animIn!.durationUs, lastFrame(clip.startUs + clip.durationUs - 1, project.canvas.fps)));
 }
 
+/** Moves a playhead that is on none of the clips to where the first of them shows, so a change of them shows too. */
+export function showClips(clips: Clip[]) {
+  const { snapshot, transport } = useEngine.getState();
+  const under = (c: Clip) => c.startUs <= transport.tUs && transport.tUs < c.startUs + c.durationUs;
+  if (!snapshot || clips.length === 0 || clips.some(under)) return;
+  const first = clips.reduce((a, b) => (b.startUs < a.startUs ? b : a));
+  seek(first.startUs);
+  passEntry(snapshot, [first.id]);
+}
+
 /** Says what Undo, or Redo, would take back or make again and how that changes the video, without doing it. */
 export async function tellStep(redo: boolean) {
   const { snapshot } = useEngine.getState();

@@ -12,7 +12,7 @@ import {
   splitEdits,
 } from '../../../src/lib/project';
 import { edit, isOpen, message, undo, useEngine, seek, type Offer } from '../engine';
-import { say, sayWhy } from '../Messages';
+import { say, sayDone, sayWhy } from '../Messages';
 import type { EditCmd, Project, Snapshot } from '../types';
 import { showEdits } from './previewEdits';
 import { clipKind, itemsOf, select, useEditor, type Item } from './state';
@@ -70,7 +70,7 @@ export async function cutClips(ids: string[]) {
   select(null);
   const what = copied.length === 1 ? 'Clip cut' : `${copied.length} clips cut`;
   const also = alsoGone(before, done.project, ids);
-  if (also) say(`${what}. ${also} over the same time went too, which Paste does not bring back.`, undoOffer(done));
+  if (also) sayDone(`${what}. ${also} over the same time went too, which Paste does not bring back.`, done, undoOffer(done));
   else say(what);
 }
 
@@ -105,8 +105,9 @@ export async function pasteLook(ids: string[]) {
   const pasted = groups.reduce((n, g) => n + g.clipIds.length, 0);
   if (done.revision === was) return say(pasted === 1 ? 'The clip already looks like that' : 'The clips already look like that');
   const left = ids.length - pasted;
-  say(
+  sayDone(
     `Look pasted to ${clips(pasted)}${left > 0 ? `; ${clips(left)} of another kind left as ${left === 1 ? 'it was' : 'they were'}` : ''}`,
+    done,
   );
 }
 

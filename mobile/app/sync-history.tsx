@@ -1,7 +1,7 @@
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { ChevronLeft } from 'lucide-react-native';
 import { useCallback, useMemo, useState } from 'react';
-import { ActivityIndicator, Alert, FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Alert, FlatList, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import {
@@ -24,7 +24,7 @@ import { checkAccount, useAccount } from '../src/account';
 import { message, result } from '../src/engine';
 import { hourCycle } from '../src/phone';
 import { changeStyle, loadStyle, useStyle } from '../src/style';
-import { color, font } from '../src/theme';
+import { LARGE_TEXT, color, font } from '../src/theme';
 import { Button, GlassButton, NavBar, Segmented } from '../src/ui';
 
 const TABS = HISTORY_TABS.map(({ id, label }) => ({ value: id, label }));
@@ -40,6 +40,7 @@ export default function SyncHistory() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const params = useLocalSearchParams<{ kind?: HistoryKind }>();
+  const large = useWindowDimensions().fontScale >= LARGE_TEXT;
   const status = useAccount((s) => s.status);
   const signedIn = status?.state === 'signedIn';
   const view = useStyle((s) => s.view);
@@ -117,7 +118,7 @@ export default function SyncHistory() {
             })
           }
           style={styles.row}>
-          <Text numberOfLines={2} style={styles.label}>
+          <Text numberOfLines={large ? undefined : 2} style={styles.label}>
             {tab === 'all' && <Text style={styles.kind}>{SYNCED_NAME[kind]} · </Text>}
             {changeLabel(item)}
           </Text>

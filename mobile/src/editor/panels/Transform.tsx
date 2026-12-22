@@ -135,6 +135,8 @@ function KeyframesPanel({ project, item }: { project: Project; item: Item }) {
     };
   });
   const count = clip.keyframes.length;
+  const step = (to: number, which: string) =>
+    to < 0 ? sayWhy(`No keyframe ${which} the playhead`) : seek(clip.startUs + clip.keyframes[to].tUs);
   const why = lock ?? (inside ? undefined : 'Move the playhead over this clip');
   const from = curve >= 0 ? clip.keyframes[curve] : null;
   const setCurve = (ease: Ease) => {
@@ -154,8 +156,7 @@ function KeyframesPanel({ project, item }: { project: Project; item: Item }) {
           accessibilityRole="button"
           accessibilityLabel="Previous keyframe"
           accessibilityState={{ disabled: prev < 0 }}
-          disabled={prev < 0}
-          onPress={() => seek(clip.startUs + clip.keyframes[prev].tUs)}
+          onPress={() => step(prev, 'before')}
           style={[styles.step, prev < 0 && styles.off]}>
           <ChevronLeft size={20} color={color.fg} />
         </Pressable>
@@ -172,8 +173,7 @@ function KeyframesPanel({ project, item }: { project: Project; item: Item }) {
           accessibilityRole="button"
           accessibilityLabel="Next keyframe"
           accessibilityState={{ disabled: next < 0 }}
-          disabled={next < 0}
-          onPress={() => seek(clip.startUs + clip.keyframes[next].tUs)}
+          onPress={() => step(next, 'after')}
           style={[styles.step, next < 0 && styles.off]}>
           <ChevronRight size={20} color={color.fg} />
         </Pressable>

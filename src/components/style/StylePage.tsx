@@ -4,7 +4,7 @@ import { useEditor } from "../../lib/store";
 import { useAccount } from "../../lib/account";
 import { openHistory } from "../../lib/history";
 import { changeStyle, loadStyle, useStyle } from "../../lib/style";
-import { BY_YOU, LEVEL, REASON, RULE_STATE, changedRules, fromTemplate, momentClock, seenIn, sourceText } from "../../lib/styleText";
+import { BY_YOU, LEVEL, REASON, RULE_STATE, changedRules, fromTemplate, momentClock, revertedText, seenIn, sourceText } from "../../lib/styleText";
 import { plural } from "../../lib/beatText";
 import { when } from "../../lib/time";
 import type { StyleConfidence, StyleRule, StyleView, Suggestion } from "../../lib/types";
@@ -247,7 +247,7 @@ function LearnedRules({ view, changed }: { view: StyleView; changed: Set<string>
   const [menu, setMenu] = useState<{ rule: StyleRule; at: { x: number; y: number; align: "end" }; keyboard: boolean; back: HTMLElement } | null>(null);
   if (view.rules.length === 0) return null;
   const items = (rule: StyleRule): MenuEntry[] => [
-    { label: "Revert", run: () => void changeStyle({ type: "revert", title: rule.title }).then((done) => done && toastUndo(`Put back ${rule.title} as it was`, view.version)) },
+    { label: "Revert", run: () => void changeStyle({ type: "revert", title: rule.title }).then((done) => done && toastUndo(revertedText(rule.title, useStyle.getState().view), view.version)) },
     { label: "Remove", danger: true, run: () => void changeStyle({ type: "remove", title: rule.title }).then((done) => done && toastUndo(`Removed ${rule.title}`, view.version)) },
   ];
   return (

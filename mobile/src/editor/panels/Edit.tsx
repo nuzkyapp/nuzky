@@ -22,7 +22,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { formatDuration } from '../../../../src/lib/time';
 import { edit, message, seek, useEngine } from '../../engine';
 import { Glass } from '../../Glass';
-import { say, sayWhy } from '../../Messages';
+import { sayDone, sayWhy } from '../../Messages';
 import { useSettings } from '../../settings';
 import { LARGE_TEXT, color, font, liquidGlass } from '../../theme';
 import { readTranscript, removePauses } from '../../transcript';
@@ -98,11 +98,12 @@ export async function freezeFrame(project: Project, clip?: Clip) {
 /** Links the other tracks to edits of main-track clips, or unlinks them, and says what that does. */
 async function toggleLink(project: Project) {
   const linked = !!project.unlinked;
-  await edit([{ type: 'linkTracks', linked }]);
-  say(
+  const done = await edit([{ type: 'linkTracks', linked }]);
+  sayDone(
     linked
       ? 'Tracks linked: trimming and deleting on the main track moves captions, overlays and sound with the picture again.'
       : 'Tracks unlinked: trimming and deleting on the main track leaves captions, overlays and sound where they are.',
+    done,
   );
 }
 
