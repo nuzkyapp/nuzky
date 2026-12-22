@@ -13,8 +13,8 @@ import {
   WifiOff,
   ZoomIn,
 } from 'lucide-react-native';
-import { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, Alert, Image, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useCallback, useEffect, useRef, useState, type ComponentRef } from 'react';
+import { ActivityIndicator, Alert, Image, Keyboard, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { LONG_VIDEO_US } from '../../src/lib/reelRules';
@@ -64,6 +64,8 @@ export function ReelsPick({ bottom, onBack, fixed }: { bottom: number; onBack?: 
   const claude = useAi((s) => s.claude);
   const ready = aiReady({ status, claude });
   const hasModels = models !== null;
+  const scroll = useRef<ComponentRef<typeof ScrollView>>(null);
+  const topicField = useRef<ComponentRef<typeof TextInput>>(null);
 
   useFocusEffect(
     useCallback(() => {
@@ -126,11 +128,13 @@ export function ReelsPick({ bottom, onBack, fixed }: { bottom: number; onBack?: 
   };
 
   const change = () => {
+    Keyboard.dismiss();
     setLast(source?.path);
     useReels.setState({ source: null });
   };
 
   const chooseProject = async (project: HomeProject, held?: Held) => {
+    Keyboard.dismiss();
     setChoosing(true);
     try {
       if (!(await open(project))) return;
@@ -159,9 +163,12 @@ export function ReelsPick({ bottom, onBack, fixed }: { bottom: number; onBack?: 
     <SafeAreaView edges={['top']} style={styles.screen}>
       {onBack && <NavBar left={<GlassButton Icon={ChevronLeft} label="Back" onPress={onBack} />} title="Reels from a video" />}
       <ScrollView
+        ref={scroll}
         contentInsetAdjustmentBehavior="never"
         contentContainerStyle={[styles.content, onBack && styles.underBar]}
-        keyboardShouldPersistTaps="handled">
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
+        onLayout={() => topicField.current?.isFocused() && scroll.current?.scrollToEnd()}>
         {!onBack && (
           <View style={styles.titleRow}>
             <ScreenTitle large>Reels</ScreenTitle>
@@ -300,6 +307,7 @@ export function ReelsPick({ bottom, onBack, fixed }: { bottom: number; onBack?: 
           <View style={styles.topic}>
             <Sparkles size={16} color={color.muted} />
             <TextInput
+              ref={topicField}
               value={topic}
               onChangeText={(text) => useReels.setState({ topic: text })}
               placeholder="What should the reels be about?"
