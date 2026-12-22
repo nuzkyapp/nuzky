@@ -106,11 +106,11 @@ pub(crate) const SKILLS: &[Skill] = &[
     skill!("sponsor-segue", "a sponsor segment recorded apart"),
     skill!(
         "motion-graphics",
-        "steps of a how-to (with graphics-3d), and small or calm graphics: a name, a source, a list, a chart, a quote, an end card"
+        "the steps of a how-to, and small or calm graphics: a name, a source, a list, a chart, a quote, an end card"
     ),
     skill!(
         "graphics-3d",
-        "graphics for a reel, a story, a creator, an explanation, its numbers too: what the video says as one 3D scene; first choice unless it should be calm"
+        "graphics for a reel, a story, a creator, an explanation, its numbers too: what the video says as one 3D scene; first choice unless it should be calm; not for a how-to done on camera, unless asked for graphics or to show how it works"
     ),
     skill!("visual-plan", "a richer or more dynamic edit: what the viewer sees through the whole video"),
 ];
