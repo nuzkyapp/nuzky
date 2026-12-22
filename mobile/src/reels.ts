@@ -132,6 +132,11 @@ useEngine.subscribe(({ snapshot }, before) => {
     set({ source: sourceOf(snapshot, source.bytes) });
 });
 
+// What the reels should be about was said of the video before.
+useReels.subscribe(({ source, topic }, before) => {
+  if (topic && before.source && !sameProject(source?.path, before.source.path)) set({ topic: '' });
+});
+
 /** Makes the open project the long video reels are found in. */
 export function chooseOpen() {
   const { snapshot } = useEngine.getState();
