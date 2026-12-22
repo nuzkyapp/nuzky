@@ -217,7 +217,7 @@ fn catalog() -> Result<Vec<Tool>> {
         tool::<params::GetGuide>("get_guide", &guide::DESCRIPTION)?,
         tool::<params::State>(
             "get_state",
-            "Read compact project assets (soundOnlyIn: \"left\" or \"right\" on a file whose prepared sound is on that side only; play it in both ears with updateClip mono), tracks and clips, thumbnails, reel_candidates (see propose_reels), imported (the CapCut draft the project was opened from and what did not come over; see the guide's Finish a draft from CapCut), unlinked (true when the user unlinked the tracks: trimClip, deleteClips, addClip, duplicateClip, freezeFrame and speed of main-track clips then change the main track alone; see the guide's edits topic), selection (empty headless), playhead (0 headless), timeline-layout speech_layout_key (for apply_edits), revision, session_epoch, open_run and recovery_checkpoint. Times are integer microseconds; ranges are [start,end). Without filters, text tracks put their most common style and transform in shared_style and shared_transform (clips keep overrides) and omit timed words with words_omitted: true; get_transcript gives speech words. Clips then leave out fields that are null or empty and an adjust that is all zeros, and when the state would pass 45000 characters the tracks with the longest clips, text tracks first, give clips_omitted (their count) instead of clips: read those with range. Assets and script always come whole. Optional range or clip_ids returns full clips including style, transform and words; read every clip you need in one call, not one call per clip. duration_us, caption_stats (count, max_chars, max_words) and missing_fonts (font families of text clips and covers that this computer does not have, so that text is drawn in Inter) always describe the full timeline. Use caption_stats after manual text corrections. Media source out = sourceInUs + durationUs * speed; speed 0 is a freeze frame, the frame at sourceInUs held for the whole clip without sound. reverse plays that part of the file from its end, sound included; ramp [{at, speed}] makes the speed move evenly between points along the clip (at 0 its start, 1 its end), and speed is then the ramp's average. The main track is magnetic: edits pack clips back-to-back from zero. Read the guide's topic with get_guide before editing.",
+            "Read compact project assets (soundOnlyIn: \"left\" or \"right\" on a file whose prepared sound is on that side only; play it in both ears with updateClip mono), tracks and clips, thumbnails, reel_candidates (see propose_reels), imported (the CapCut draft the project was opened from and what did not come over; see the guide's Finish a draft from CapCut), unlinked (true when the user unlinked the tracks: trimClip, deleteClips, addClip, duplicateClip, freezeFrame and speed of main-track clips then change the main track alone; see the guide's edits topic), selection (empty headless), playhead (0 headless), timeline-layout speech_layout_key (for apply_edits), revision, session_epoch, open_run and recovery_checkpoint. Times are integer microseconds; ranges are [start,end). Without filters, text tracks put their most common style and transform in shared_style and shared_transform (clips keep overrides) and omit timed words with words_omitted: true; get_transcript gives speech words. Clips then leave out what is null, empty or as every clip starts (adjust, transform, fades, speed 1), and when the state would pass 45000 characters the tracks with the longest clips, text tracks first, give clips_omitted (their count) instead of clips: read those with range. Assets and script always come whole. Optional range or clip_ids returns full clips including style, transform and words; read every clip you need in one call, not one call per clip. duration_us, caption_stats (count, max_chars, max_words) and missing_fonts (font families of text clips and covers that this computer does not have, so that text is drawn in Inter) always describe the full timeline. Use caption_stats after manual text corrections. Media source out = sourceInUs + durationUs * speed; speed 0 is a freeze frame, the frame at sourceInUs held for the whole clip without sound. reverse plays that part of the file from its end, sound included; ramp [{at, speed}] makes the speed move evenly between points along the clip (at 0 its start, 1 its end), and speed is then the ramp's average. The main track is magnetic: edits pack clips back-to-back from zero. Read the guide's topic with get_guide before editing.",
         )?,
         tool::<params::Begin>(
             "begin_run",
@@ -463,6 +463,17 @@ fn catalog() -> Result<Vec<Tool>> {
     ])
 }
 
+/// How long Claude Code's picture of a scene waits for the person's outline.
+const OUTLINE_WITHIN: std::time::Duration = std::time::Duration::from_secs(240);
+
+/// The job a refused picture waits for, when it waits for the person's outline.
+fn outline_job(result: &CallToolResult) -> Option<String> {
+    let text = result.is_error?.then(|| serde_json::to_string(&result.content).ok())??;
+    let (_, after) = text.split_once("MATTE_NOT_READY")?;
+    let (_, job) = after.split_once("as job ")?;
+    Some(job.split(';').next()?.to_owned())
+}
+
 impl ServerHandler for Server {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().enable_resources().enable_prompts().build())
@@ -498,7 +509,20 @@ impl ServerHandler for Server {
                 None => arguments.remove("agent"),
             };
         }
-        Ok(self.target.clone().call(request.name.to_string(), Value::Object(arguments)).await.into())
+        let name = request.name.to_string();
+        let mut result = self.target.clone().call(name.clone(), Value::Object(arguments.clone())).await;
+        // Claude Code lets a tool take minutes, and each time it asks again costs a request of the whole conversation, so
+        // the same outline is waited for here; other clients give a tool about a minute.
+        let patient = context.peer.peer_info().is_some_and(|info| info.client_info.name == "claude-code");
+        let started = std::time::Instant::now();
+        while patient && started.elapsed() < OUTLINE_WITHIN && !context.ct.is_cancelled() {
+            let Some(waited) = outline_job(&result) else { break };
+            result = self.target.clone().call(name.clone(), Value::Object(arguments.clone())).await;
+            if outline_job(&result).is_some_and(|job| job != waited) {
+                break;
+            }
+        }
+        Ok(result.into())
     }
 
     async fn list_resources(

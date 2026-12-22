@@ -911,6 +911,9 @@ export type EditCmd = {
   "type": "updateGraphic",
   clipId: string,
   scene?: unknown,
+  set?: {
+    [key in string]: unknown
+  },
   values?: {
     [key in string]: GraphicValue
   } | null,
