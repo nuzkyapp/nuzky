@@ -403,6 +403,14 @@ impl Mixer {
 
     /// Mixes `out.len() / 2` stereo frames starting at timeline sample `start`.
     pub fn mix(&mut self, project: &Project, start: i64, out: &mut [f32]) {
+        self.mix_unclipped(project, start, out);
+        for s in out.iter_mut() {
+            *s = s.clamp(-1.0, 1.0);
+        }
+    }
+
+    /// The mix before it is clipped at full scale, for a limiter to hold its peaks instead.
+    pub(crate) fn mix_unclipped(&mut self, project: &Project, start: i64, out: &mut [f32]) {
         out.fill(0.0);
         let frames = (out.len() / CHANNELS) as i64;
         let end = start + frames;
@@ -549,9 +557,6 @@ impl Mixer {
                     }
                 }
             }
-        }
-        for s in out.iter_mut() {
-            *s = s.clamp(-1.0, 1.0);
         }
     }
 }
