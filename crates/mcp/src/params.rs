@@ -496,6 +496,9 @@ pub struct EditTranscript {
     pub keep_before_word_us: Option<i64>,
     /// Maximum silence after a kept word at a cut, 0-1000000 us; overrides EDIT.md Settings.
     pub keep_after_word_us: Option<i64>,
+    /// Set by rough_cut when it reframes the footage for Reels, TikTok or Shorts; never an argument.
+    #[serde(skip)]
+    pub reel: bool,
     #[serde(default)]
     pub dry_run: bool,
 }

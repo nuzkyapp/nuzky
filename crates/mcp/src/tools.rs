@@ -2190,7 +2190,9 @@ impl Backend {
         let pauses = match (args.shorten_pauses_us, paced) {
             (Some(us), _) => transcript::PauseCut::worth_a_cut(us),
             (None, Some((pauses, _))) => pauses,
-            (None, None) => pacing::by_meaning(from.pause_us().unwrap_or_else(|| pacing::default_us(&state.project))),
+            (None, None) => {
+                pacing::by_meaning(from.pause_us().unwrap_or_else(|| pacing::default_us(&state.project, args.reel)))
+            }
         };
         let pause = pauses.keep_us;
         let margins = paced.map(|(_, margins)| margins);
@@ -2255,7 +2257,7 @@ impl Backend {
             response["sped_up"] = sped_up;
         }
         if foresee {
-            response["cuts"] = self.foresee(&self.media_project(&project), &derived, &words, true)?;
+            response["cuts"] = self.foresee(&state.project, &self.media_project(&project), &derived, &words, true)?;
         }
         Ok(PreparedTranscriptEdit {
             arguments: serde_json::to_value(args)?,
@@ -2415,8 +2417,10 @@ impl Backend {
         if !args.delete_hesitations.is_empty() {
             cut["delete_hesitations"] = json!(args.delete_hesitations);
         }
+        let before = self.host.session.state()?;
+        let cut = EditTranscript { reel: args.format.is_some(), ..parse(cut)? };
         // How the cuts look is foreseen once the picture is reframed.
-        let cut = self.prepare_transcript_edit(&parse(cut)?, &self.host.session.state()?, false)?;
+        let cut = self.prepare_transcript_edit(&cut, &before, false)?;
         let cut = self.apply_transcript_edit(run, &new_id(), &cut)?;
         let mut reframed = Value::Null;
         if let Some(format) = &args.format {
@@ -2450,7 +2454,10 @@ impl Backend {
             }
         }
         self.going()?;
-        let hidden = if args.jumps == Some(Jumps::Keep) { 0 } else { self.hide_jumps(run, args.jumps)? };
+        let hidden = match args.jumps {
+            Some(Jumps::Keep) => Ok(0),
+            asked => self.hide_jumps(run, asked, &before.project),
+        };
         self.going()?;
         let captions = if args.captions.unwrap_or(true) {
             let mut captions = json!({"run_id": run});
@@ -2463,9 +2470,12 @@ impl Backend {
         };
         let project = self.media_project(&self.host.session.state()?.project);
         let derived = transcript::derive(&project, &self.host.transcripts)?;
-        let mut cuts = self.foresee(&project, &derived, &derived.words, false)?;
-        if hidden > 0 {
-            cuts["jumps_hidden"] = json!(hidden);
+        let mut cuts = self.foresee(&before.project, &project, &derived, &derived.words, false)?;
+        match hidden {
+            Ok(0) => {}
+            Ok(hidden) => cuts["jumps_hidden"] = json!(hidden),
+            // The cut is good without it, so it is kept and the answer says what is missing.
+            Err(error) => cuts["picture_skipped"] = json!(format!("{error:#}")),
         }
         Ok(json!({
             "cut": {"duration_us": cut["duration_us"], "removed_us": cut["removed_us"], "preview_text": cut["preview_text"],
@@ -2487,11 +2497,14 @@ impl Backend {
 
     /// Hides the jumps of the speaker with punch-ins, `asked` for or as the creator's style has it; how many clips it
     /// brought closer.
-    fn hide_jumps(&self, run: &str, asked: Option<Jumps>) -> Result<usize> {
+    fn hide_jumps(&self, run: &str, asked: Option<Jumps>, before: &Project) -> Result<usize> {
         let state = self.host.session.state()?;
         let Some(scale) = self.punch(&state.project).or(asked.map(|_| foresight::PUNCH)) else { return Ok(0) };
         let project = self.media_project(&state.project);
-        let edits = foresight::hide_jumps(&project, &foresight::picture(&project, &self.closed)?, scale);
+        let edits = {
+            let new = foresight::new_cuts(before, &project);
+            foresight::hide_jumps(&project, &foresight::picture(&project, &self.closed)?, &new, scale)
+        };
         let closer = edits.iter().filter(|edit| matches!(edit, EditCmd::UpdateClip { .. })).count();
         if closer > 0 {
             let expect = Expect { revision: Some(state.stamp.revision), speech_layout_key: None };
@@ -2500,18 +2513,26 @@ impl Backend {
         Ok(closer)
     }
 
-    /// How the cuts of `project`, whose sound is that of `derived`'s files and whose words are `words`, will sound and,
-    /// with `picture`, look.
+    /// How the cuts of `project`, made from `before`, will sound and, with `picture`, look. Its sound is that of
+    /// `derived`'s files and its words are `words`.
     fn foresee(
         &self,
+        before: &Project,
         project: &Project,
         derived: &transcript::Derived,
         words: &[nuzky_engine::speech::TimelineWord],
         picture: bool,
     ) -> Result<Value> {
         let sound = foresight::sound(project, &derived.sources, words, &self.host.cache_dir);
-        let joins = if picture { foresight::picture(project, &self.closed)? } else { Vec::new() };
-        Ok(foresight::forecast(project, sound, &joins, words, self.punch(project)))
+        let joins = if picture { foresight::picture(project, &self.closed) } else { Ok(Vec::new()) };
+        self.going()?;
+        let new = foresight::new_cuts(before, project);
+        let seen = joins.as_deref().unwrap_or_default();
+        let mut answer = foresight::forecast(project, sound, seen, &new, words, self.punch(project));
+        if let Err(error) = &joins {
+            answer["picture_skipped"] = json!(format!("{error:#}"));
+        }
+        Ok(answer)
     }
 
     /// The cuts of the timeline that take part of a word, with those words, as get_waveform(each_cut) gives them.

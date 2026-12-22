@@ -17,7 +17,7 @@ pub fn cut_at(pace: Pace) -> (PauseCut, [i64; 2]) {
     match pace {
         Pace::Fast => (PauseCut { min_cut_us: 100_000, ..PauseCut::every(150_000) }, [40_000, 60_000]),
         Pace::Natural => (by_meaning(DEFAULT_PAUSE_US), [80_000, 120_000]),
-        Pace::Calm => (by_meaning(700_000), [150_000, 250_000]),
+        Pace::Calm => (by_meaning(700_000), [150_000, 350_000]),
     }
 }
 
@@ -26,10 +26,11 @@ pub fn by_meaning(pause_us: i64) -> PauseCut {
     PauseCut { by_meaning: true, ..PauseCut::worth_a_cut(pause_us) }
 }
 
-/// The pause length when neither the user nor the creator's style says one.
-pub fn default_us(project: &Project) -> i64 {
+/// The pause length when neither the user nor the creator's style says one; `reel` when it becomes a vertical or square
+/// video, whatever shape it was filmed in.
+pub fn default_us(project: &Project, reel: bool) -> i64 {
     let wide = project.canvas.width > project.canvas.height;
-    if wide && project.duration_us() > LONG_US { LONG_PAUSE_US } else { DEFAULT_PAUSE_US }
+    if wide && !reel && project.duration_us() > LONG_US { LONG_PAUSE_US } else { DEFAULT_PAUSE_US }
 }
 
 /// A pause this long before a new sentence ends the one before, also without a full stop.
