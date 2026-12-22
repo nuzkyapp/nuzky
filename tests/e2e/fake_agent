@@ -1013,7 +1013,7 @@ elif message in ('wait and continue', 'stop the export'):
         time.sleep(0.3)
     say(f"Job {job}: {state['status']}" + (f" {Path(state['result']['path']).name}" if state['status'] == 'done' else ''))
 elif 'transcribe' in message:
-    again = {'asset_ids': [a['id'] for a in call('get_state', {})['assets']]} if 'again' in message else {}
+    again = {'asset_ids': [a['id'] for a in call('get_state', {})['assets']], 'again': True} if 'again' in message else {}
     job = call('transcribe', {'model': 'small', **again})
     say('Přepisuju.')
     status = job

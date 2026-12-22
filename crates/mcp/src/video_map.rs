@@ -191,6 +191,14 @@ fn unused_times(asset: &Asset) -> Vec<i64> {
 /// How long get_transcript waits for looks that are still being taken.
 const ANSWER_WITHIN: Duration = Duration::from_secs(20);
 const JOB: &str = nuzky_session::jobs::MAP;
+static STARTING: Mutex<()> = Mutex::new(());
+
+/// Files the scene model failed on since this program started; what is measured on their frames stands.
+static UNTOLD: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+fn untold(asset: &Asset) -> bool {
+    UNTOLD.lock().is_ok_and(|all| all.contains(&nuzky_engine::media::file_key(&asset.path)))
+}
 
 /// Files that could not be looked at since this program started, as they were then, so they are not tried at every read.
 static UNREADABLE: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
@@ -209,6 +217,8 @@ fn give_up(asset: &Asset, error: &anyhow::Error) {
 /// Starts looking at what the map still misses, as a job of this client that ends with its connection. The map is a
 /// help: when the job cannot start, the tool that asked for it answers without.
 pub(crate) fn start(host: &Arc<Host>, client: &str, project: &Project, state: &SessionState) -> Option<String> {
+    // get_state and get_transcript in one step would each start it.
+    let _starting = STARTING.lock().ok()?;
     if let Some(running) = host.jobs.running_id(JOB) {
         return Some(running);
     }
@@ -289,11 +299,14 @@ pub(crate) fn prepare(
             if !Eyes::installed(models).words {
                 break;
             }
-            let Some(asset) = project.asset(id).filter(|a| !unreadable(a)) else { continue };
+            let Some(asset) = project.asset(id).filter(|a| !untold(a)) else { continue };
             let result = teller.tell(asset, *t, cache, models, cancel);
             nuzky_session::jobs::check_cancel(cancel)?;
             if let Err(error) = result {
-                give_up(asset, &error);
+                log::warn!("The video map does not say what {} shows: {error:#}", asset.name);
+                if let Ok(mut all) = UNTOLD.lock() {
+                    all.insert(nuzky_engine::media::file_key(&asset.path));
+                }
             }
         }
     }
@@ -328,7 +341,7 @@ fn to_describe(project: &Project, cache: &Path) -> Vec<(String, i64)> {
     let mut wanted: Vec<(String, i64)> = Vec::new();
     let mut want = |asset: &str, t: i64| {
         let new = (asset.to_owned(), t);
-        let readable = project.asset(asset).is_some_and(|a| !unreadable(a));
+        let readable = project.asset(asset).is_some_and(|a| !unreadable(a) && !untold(a));
         if readable && known.said(asset, t).is_none() && !wanted.contains(&new) {
             wanted.push(new);
         }
