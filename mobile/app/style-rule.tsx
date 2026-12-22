@@ -3,9 +3,9 @@ import { useEffect } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { BY_YOU, RULE_STATE, fromTemplate } from '../../src/lib/styleText';
+import { BY_YOU, RULE_STATE, fromTemplate, revertedText } from '../../src/lib/styleText';
 import type { StyleAction, StyleRule } from '../../src/lib/types';
-import { changeStyle, useStyle } from '../src/style';
+import { changeStyle, useStyle, type Said } from '../src/style';
 import { color, font, liquidGlass } from '../src/theme';
 import { Button, SheetHeader } from '../src/ui';
 import { Confidence } from '../src/YourStyle';
@@ -30,7 +30,7 @@ export default function StyleRuleSheet() {
   }, [gone, router]);
   if (!rule) return null;
   const why = standing(rule);
-  const change = async (action: StyleAction, said: string) => {
+  const change = async (action: StyleAction, said: Said) => {
     // Removing it closes the sheet by itself.
     if ((await changeStyle(action, said)) && useStyle.getState().view?.rules.some((r) => r.title === title)) router.back();
   };
@@ -46,7 +46,7 @@ export default function StyleRuleSheet() {
           kind="raised"
           label="Revert to how it was"
           disabled={busy}
-          onPress={() => change({ type: 'revert', title }, `Put back ${title} as it was`)}
+          onPress={() => change({ type: 'revert', title }, (now) => revertedText(title, now))}
           style={styles.first}
         />
         <Button

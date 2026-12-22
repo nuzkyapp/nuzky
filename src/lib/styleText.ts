@@ -24,6 +24,10 @@ export const RULE_STATE: Record<Exclude<StyleRuleState, "backed" | "fromTemplate
 export const BY_YOU = "You changed this rule by hand, so learning leaves it as it is";
 export const fromTemplate = (video: string | null) => `Taken from ${video}, a video you like. Learning from your own videos can suggest changing it.`;
 
+/** What Revert did to the rule `title`, `now` being the style after it: one that was new in the style went. */
+export const revertedText = (title: string, now: StyleView | null) =>
+  now?.rules.some((r) => r.title === title) ? `Put back ${title} as it was` : `Removed ${title}`;
+
 /** Why learning leaves a rule alone. */
 export const REASON: Record<StyleFrozen, string> = { rejected: "Rejected", removed: "Removed", reverted: "Put back by you", edited: "Changed by you" };
 

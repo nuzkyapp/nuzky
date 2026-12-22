@@ -82,13 +82,17 @@ export function showChanged(view: StyleView, said: string | null, before: number
   if (said) say(said, undoTo(before));
 }
 
+/** What to say of a change, given as it is or worked out from the style after it. */
+export type Said = string | ((now: StyleView) => string) | null;
+
 /** Changes the style, one change at a time, and says what it did with Undo; a failure is told. Resolves whether it did. */
-export async function changeStyle(action: StyleAction, said: string | null = null): Promise<boolean> {
+export async function changeStyle(action: StyleAction, said: Said = null): Promise<boolean> {
   const { busy, view } = get();
   if (busy) return false;
   set({ busy: true });
   try {
-    showChanged(await result<StyleView>('styleAct', { action }), said, view?.version ?? 0);
+    const now = await result<StyleView>('styleAct', { action });
+    showChanged(now, typeof said === 'function' ? said(now) : said, view?.version ?? 0);
     return true;
   } catch (e) {
     fail(e);
