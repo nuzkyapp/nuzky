@@ -73,7 +73,7 @@ export function SignOutButton({ phone }: { phone: boolean }) {
         window.location.assign(nextPage("/sign-in", { oauthQuery: null, phone }));
       }}
     >
-      Sign out of this browser
+      Sign out of this {phone ? "page" : "browser"}
     </SecondaryButton>
   );
 }

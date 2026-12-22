@@ -9,12 +9,12 @@ import { setSettings, useOnline, useSettings } from '../settings';
 import { color, font } from '../theme';
 import { Button, Row } from '../ui';
 
-const start = async (anotherAccount: boolean) => {
-  const why = await signIn(anotherAccount);
+const start = async () => {
+  const why = await signIn();
   if (why) useEngine.setState({ error: why });
 };
 
-/** Signs in on Nuzky's page, or creates an account there. After `email` signed in before, another one can. */
+/** Signs in on Nuzky's page, or creates an account there; `email` signed in last. */
 export function SignInButton({ email, height }: { email?: string | null; height?: number }) {
   const { online } = useOnline();
   const signing = useAccount((s) => s.action === 'signingIn');
@@ -25,15 +25,9 @@ export function SignInButton({ email, height }: { email?: string | null; height?
         height={height}
         disabled={signing}
         reason={online || signing ? null : 'Connect to the internet to sign in.'}
-        onPress={() => start(false)}
+        onPress={start}
       />
-      {!!email && !signing && (
-        <Pressable accessibilityRole="button" disabled={!online} onPress={() => start(true)} style={styles.another}>
-          <Text style={styles.last}>
-            Last signed in as {email}. <Text style={styles.link}>Use another account</Text>
-          </Text>
-        </Pressable>
-      )}
+      {!!email && !signing && <Text style={styles.last}>Last signed in as {email}.</Text>}
     </View>
   );
 }
@@ -87,10 +81,8 @@ export function SignInCard({ styled }: { styled: boolean }) {
 }
 
 const styles = StyleSheet.create({
-  buttons: { gap: 4 },
-  another: { minHeight: 44, justifyContent: 'center' },
+  buttons: { gap: 12 },
   last: { color: color.muted, fontFamily: font.regular, fontSize: 13, lineHeight: 18, textAlign: 'center' },
-  link: { color: color.accent, fontFamily: font.semibold },
   card: { backgroundColor: color.panel, borderRadius: 20, padding: 16, gap: 14 },
   head: { flexDirection: 'row', alignItems: 'flex-start', gap: 12 },
   title: { flex: 1, color: color.fg, fontFamily: font.semibold, fontSize: 15, lineHeight: 20 },

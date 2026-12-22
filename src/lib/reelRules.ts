@@ -23,6 +23,13 @@ export const offersReels = (project: Project) => projectDuration(project) >= LON
 export const moved = (c: ReelCandidate, words: TranscriptWord[] | null) =>
   !!words && c.status !== "made" && !(words[c.from]?.startUs === c.startUs && words[c.to]?.endUs === c.endUs);
 
+/** Why the reel `id` cannot go from word `from` to word `to`, or null: reels that can still be made never share words. */
+export function runsInto(project: Project | undefined, id: string, from: number, to: number): string | null {
+  const open = (project?.reelCandidates ?? []).filter((c) => c.id !== id && (c.status === "proposed" || c.status === "picked"));
+  const other = open.find((c) => c.from <= to && from <= c.to);
+  return other ? `The reel would run into “${other.title}”.` : null;
+}
+
 /** Width over height of the picture the reel starts on, which Center crop cuts to 9:16; 0 when there is none. */
 export function pictureAspect(project: Project | undefined, id: string | null): number {
   const c = candidateOf(project, id);

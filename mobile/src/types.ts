@@ -10,8 +10,9 @@ export type Trashed = { id: string; name: string; deletedMs: number; durationUs:
 /** What Nuzky takes on the phone, in bytes: the projects with their copied videos, the Trash, the models and the cache. */
 export type StorageUsage = { projects: number; trash: number; models: number; cache: number };
 
-/** The desktop's snapshot, and whether the engine has saved this revision. */
-export type Snapshot = DesktopSnapshot & { saved?: boolean };
+/** The desktop's snapshot, whether the engine has saved this revision, and the AI's run Undo would take back and Redo would
+ * make again, when the next step is one. */
+export type Snapshot = DesktopSnapshot & { saved?: boolean; undoRun?: string | null; redoRun?: string | null };
 
 export type Job = {
   id: string;

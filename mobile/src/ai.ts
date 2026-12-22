@@ -97,9 +97,8 @@ export type ChatItem =
       changed: boolean;
       /** It cut something a recap can show. */
       cut: boolean;
-      /** The project's revision once it ended: Undo works until the next one. */
-      revision: number;
       stopped: boolean;
+      /** It was taken back, here or with the editor's Undo, and not made again since. */
       undone?: boolean;
     }
   | ({ kind: 'file' } & AiFile)
@@ -724,12 +723,14 @@ export function askInstead({ retry }: Extract<ChatItem, { kind: 'error' }>, prov
   set((s) => ({ ...(retry ? giveBack(s, [retry]) : {}), focus: s.focus + 1 }));
 }
 
-/** Stops the answer, or between answers what the AI left running. */
+/** Stops the answer, or between answers what the AI left running, which the thread then says. */
 export async function stop() {
-  const { turn, demo } = useAi.getState();
+  const { turn, demo, chat } = useAi.getState();
   set({ stopping: turn });
   try {
     await call('aiStop', { turn: demo ? null : turn });
+    const { items, chat: open } = useAi.getState();
+    if (!turn && chat && chat === open && items.at(-1)?.kind !== 'stopped') set({ items: [...items, { kind: 'stopped' }] });
   } catch (e) {
     set({ stopping: null });
     throw e;
@@ -834,7 +835,6 @@ const words = (title: string) => (/^[a-z_]+$/.test(title) ? title.replace(/_/g, 
 
 type RunSummary = {
   epoch: string;
-  revision: number;
   runId: string;
   label: string;
   changes: RunChange[];
@@ -856,13 +856,21 @@ function onRun({ epoch, ...run }: RunSummary) {
   set({ items: [...items, { kind: 'run', ...run, stopped: !!s.stopping || (late && ended.stopped) }] });
 }
 
+// Undo and Redo in the editor take a run back and make it again too.
+useEngine.subscribe(({ snapshot }, before) => {
+  if (!snapshot || snapshot === before.snapshot) return;
+  const { undoRun, redoRun } = snapshot;
+  const undone = (runId: string) => (runId === redoRun ? true : runId === undoRun ? false : null);
+  const turned = (it: ChatItem) => it.kind === 'run' && undone(it.runId) !== null && undone(it.runId) !== !!it.undone;
+  if (!useAi.getState().items.some(turned)) return;
+  set((s) => ({ items: s.items.map((it) => (it.kind === 'run' && turned(it) ? { ...it, undone: !it.undone } : it)) }));
+});
+
 /** Takes a run back from its card, as one step. */
 export async function undoRun(runId: string) {
   const lock = useEngine.getState().snapshot?.openRunLabel;
   if (lock) return useEngine.setState({ error: AI_EDITING });
-  const snapshot = await call<Snapshot>('undoRun', { runId, epoch: sessionEpoch() });
-  if (!acceptLate(snapshot)) return;
-  set((s) => ({ items: s.items.map((it) => (it.kind === 'run' && it.runId === runId ? { ...it, undone: true } : it)) }));
+  acceptLate(await call<Snapshot>('undoRun', { runId, epoch: sessionEpoch() }));
 }
 
 /** Where the AI's exports wait for the user, a week at most (`forget_exports` in crates/mobile/src/assistant.rs). */

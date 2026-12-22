@@ -46,3 +46,6 @@ export const openMade = (file: AiFile | { path: string }) =>
   });
 
 export const closeMade = () => useMade.setState({ open: null });
+
+/** The name such a file is open under. */
+export const madeTitle = (path: string) => madeName(path.split('/').pop()!).replace(/\.\w+$/, '');

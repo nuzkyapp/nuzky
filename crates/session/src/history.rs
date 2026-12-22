@@ -78,6 +78,8 @@ struct Version {
     label: String,
     at_ms: u64,
     run_id: Option<String>,
+    /// The project as Nuzky made it from another one (`keep_made`).
+    made: bool,
     json: Arc<str>,
 }
 
@@ -141,6 +143,8 @@ struct LineOut<'a> {
     at_ms: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     run_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    made: bool,
 }
 
 #[derive(Deserialize)]
@@ -151,6 +155,8 @@ struct Line<'a> {
     at_ms: u64,
     #[serde(default)]
     run_id: Option<String>,
+    #[serde(default)]
+    made: bool,
     #[serde(borrow, default)]
     project: Option<&'a RawValue>,
 }
@@ -166,6 +172,7 @@ fn line(version: &Version, with_project: bool) -> String {
         label: &version.label,
         at_ms: version.at_ms,
         run_id: version.run_id.as_deref(),
+        made: version.made,
     };
     let mut line = serde_json::to_string(&meta).expect("plain fields serialize");
     if with_project {
@@ -386,6 +393,7 @@ impl History {
                 label: line.label,
                 at_ms: line.at_ms,
                 run_id: line.run_id,
+                made: line.made,
                 json,
             });
         }
@@ -406,7 +414,8 @@ impl History {
         }
         let json = self.versions.iter().find(|v| v.hash == hash).map_or_else(|| Arc::from(json), |v| v.json.clone());
         let label = tip.label.chars().take(200).collect();
-        self.versions.push(Version { index: self.next, hash, label, at_ms: tip.at_ms, run_id: tip.run_id, json });
+        let (at_ms, run_id) = (tip.at_ms, tip.run_id);
+        self.versions.push(Version { index: self.next, hash, label, at_ms, run_id, made: false, json });
         self.next += 1;
         self.evict();
         let version = self.versions.last().expect("just pushed");
@@ -488,10 +497,10 @@ impl History {
 
     /// The project after the newest kept AI run, and the version before that run.
     fn run_versions(&self, migrations: &[Migration]) -> Result<Option<(Project, Option<Project>)>> {
-        let Some(at) = self.versions.iter().rposition(|v| v.run_id.is_some()) else { return Ok(None) };
+        let Some(at) = self.versions.iter().rposition(|v| v.run_id.is_some() || v.made) else { return Ok(None) };
         let read = |v: &Version| {
             format::read_with(v.json.as_bytes(), migrations)
-                .map(|opened| opened.project)
+                .and_then(|opened| with_moved_media(&v.json, opened.project, migrations))
                 .with_context(|| format!("HISTORY_CORRUPT: version {} cannot be read", v.index))
         };
         let before = at.checked_sub(1).map(|i| read(&self.versions[i])).transpose()?;
@@ -502,6 +511,22 @@ impl History {
     fn run_label(&self, run_id: &str) -> Option<&str> {
         self.versions.iter().rev().find(|v| v.run_id.as_deref() == Some(run_id)).map(|v| v.label.as_str())
     }
+}
+
+/// Keeps `project`, which Nuzky just wrote to `path` from the words of another one, as its first version, called
+/// `label`: like an AI run, it is no cut of the user's, which `run_versions` tells from what they change later.
+pub fn keep_made(path: &Path, project: &Project, label: &str) -> Result<()> {
+    let json = serde_json::to_string(project)?;
+    let version = Version {
+        index: 0,
+        hash: sha256(json.as_bytes()),
+        label: label.to_owned(),
+        at_ms: now_ms(),
+        run_id: None,
+        made: true,
+        json: Arc::from(json),
+    };
+    fs::write(storage::sidecar(path, HISTORY_SUFFIX), line(&version, true)).context("Keeping the first version")
 }
 
 /// Whether the versions beside `path` hold anything but `project`, or cannot all be read: then
@@ -533,7 +558,8 @@ impl ProjectSession {
     }
 
     /// The project as the newest kept AI run left it and as it was just before that run; none
-    /// when no AI run was kept. Telling them from the project now shows what the user changed.
+    /// when no AI run was kept. A project Nuzky made from another one starts as an AI run would leave it, with
+    /// nothing before. Telling them from the project now shows what the user changed.
     pub fn run_versions(&self) -> Result<Option<(Project, Option<Project>)>> {
         let inner = self.inner.lock().unwrap();
         if inner.mode == Mode::ReadOnly {

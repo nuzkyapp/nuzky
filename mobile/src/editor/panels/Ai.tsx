@@ -11,7 +11,7 @@ import {
   WifiOff,
   type LucideIcon,
 } from 'lucide-react-native';
-import { Fragment, memo, useCallback, useEffect, useRef, useState, type ComponentRef, type ReactNode } from 'react';
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type ComponentRef, type ReactNode } from 'react';
 import {
   Animated,
   Image,
@@ -82,6 +82,30 @@ export function useAiPanelHeight() {
   return empty && fitted > 0 ? Math.min(full, fitted) : full;
 }
 
+/** The room around the floating sheet. */
+const EDGE = liquidGlass ? 16 : 0;
+/** The editor's bar with Back and Export, which the sheet leaves in view. */
+const TOP_BAR = 54;
+/** The row with Play under the video. */
+const PLAYBACK = 48;
+/** What stays of the video over the sheet and the keyboard, with the bar over it, also where the sheet then covers some. */
+const TYPING_ROOM = 160;
+
+const mostOver = (keyboard: number, window: number, top: number) =>
+  keyboard ? window - keyboard - top - 24 : window - top - TOP_BAR - EDGE;
+
+/** How much of the window the editor keeps over the AI sheet. With the keyboard up the row with Play goes under the sheet,
+ * so the video has all of the little room there is. */
+export function useRoomOverAi() {
+  const { height } = useWindowDimensions();
+  const insets = useSafeAreaInsets();
+  const keyboard = useKeyboardHeight();
+  const sheet = useAiPanelHeight();
+  if (!keyboard) return height - sheet - EDGE;
+  const room = height - keyboard - Math.min(sheet, mostOver(keyboard, height, insets.top)) - EDGE;
+  return Math.max(room, insets.top + TYPING_ROOM) + PLAYBACK;
+}
+
 export function AiTool() {
   return <AiPanel />;
 }
@@ -107,22 +131,36 @@ export function AiPanel({ about = 'project', onClose, header }: { about?: AiAbou
   const asking = useAsking();
   const [listing, setListing] = useState(false);
   const close = () => (onClose ? onClose() : openPanel(null));
+  const fit = !header && about === 'project' && empty && !listing && !asking;
+  const most = mostOver(keyboard, window.height, insets.top);
+  const room = fit ? 0 : Math.max(0, most - fullHeight);
+  /** How much taller than it opens a finger made the sheet. */
+  const [lift, setLift] = useState(0);
+  const height = Math.min(fullHeight + lift, most);
   const pull = useRef(new Animated.Value(0)).current;
+  const now = useRef({ close, room, lift, from: 0 });
+  Object.assign(now.current, { close, room, lift });
   const drag = useRef(
     PanResponder.create({
-      onMoveShouldSetPanResponder: (_, g) => g.dy > 6 && Math.abs(g.dy) > Math.abs(g.dx),
-      onPanResponderMove: (_, g) => pull.setValue(Math.max(0, g.dy)),
+      onMoveShouldSetPanResponder: (_, g) => Math.abs(g.dy) > 6 && Math.abs(g.dy) > Math.abs(g.dx),
+      onPanResponderGrant: () => {
+        now.current.from = Math.min(now.current.lift, now.current.room);
+      },
+      onPanResponderMove: (_, g) => {
+        const up = now.current.from - g.dy;
+        setLift(Math.max(0, Math.min(up, now.current.room)));
+        pull.setValue(Math.max(0, -up));
+      },
       onPanResponderRelease: (_, g) => {
-        if (g.dy > CLOSE_PT || g.vy > 0.8) {
+        const { from } = now.current;
+        if (g.dy - from > CLOSE_PT || (from === 0 && g.vy > 0.8)) {
           pull.setValue(0);
-          closeRef.current();
+          now.current.close();
         } else Animated.spring(pull, { toValue: 0, useNativeDriver: true }).start();
       },
       onPanResponderTerminate: () => Animated.spring(pull, { toValue: 0, useNativeDriver: true }).start(),
     }),
   ).current;
-  const closeRef = useRef(close);
-  closeRef.current = close;
   const ready = aiReady({ status, claude });
   const hasModels = models !== null;
 
@@ -150,8 +188,6 @@ export function AiPanel({ about = 'project', onClose, header }: { about?: AiAbou
     }, [about]),
   );
 
-  const height = keyboard ? Math.min(fullHeight, window.height - keyboard - insets.top - 24) : fullHeight;
-  const fit = !header && about === 'project' && empty && !listing && !asking;
   const fadeFrom = header || !liquidGlass ? color.panel : SHEET_FILL;
 
   const body = (
@@ -160,7 +196,13 @@ export function AiPanel({ about = 'project', onClose, header }: { about?: AiAbou
       onLayout={fit ? (e) => useEmptyHeight.setState({ height: Math.round(e.nativeEvent.layout.height) }) : undefined}>
       {header ?? (
         <View {...drag.panHandlers}>
-          <Pressable accessibilityRole="button" accessibilityLabel="Close AI" onPress={close} style={styles.grabberRow}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Close AI"
+            accessibilityActions={[{ name: 'activate' }, ...(room > 0 ? [{ name: 'height', label: lift > 0 ? 'Smaller' : 'Taller' }] : [])]}
+            onAccessibilityAction={(e) => (e.nativeEvent.actionName === 'height' ? setLift(lift > 0 ? 0 : room) : close())}
+            onPress={close}
+            style={styles.grabberRow}>
             <View style={styles.grabber} />
           </Pressable>
           <Head about={about} listing={listing} onList={setListing} />
@@ -223,7 +265,7 @@ export function AiPanel({ about = 'project', onClose, header }: { about?: AiAbou
   if (!liquidGlass)
     return <Animated.View style={[styles.solid, moved, { bottom: keyboard, height: fit ? undefined : height }]}>{body}</Animated.View>;
   return (
-    <Animated.View style={[styles.floating, moved, { bottom: keyboard, height: fit ? undefined : height + 16 }]}>
+    <Animated.View style={[styles.floating, moved, { bottom: keyboard, height: fit ? undefined : height + EDGE }]}>
       <Glass radius={40} tint={SHEET_TINT} shadow={SHEET_SHADOW} fill style={styles.full}>
         {body}
       </Glass>
@@ -373,9 +415,10 @@ function Thread({
     const on = contentSize.height - contentOffset.y - layoutMeasurement.height < AT_END_PT;
     if (on !== atEnd.current && (on || byHand.current)) pin(on);
   };
-  useEffect(() => pin(true), [chat]);
-
   const lastUser = items.findLastIndex((it) => it.kind === 'user');
+  // Before the thread tells how tall it is with the message just sent, which it then scrolls to.
+  useLayoutEffect(() => pin(true), [chat, lastUser]);
+
   const answering = working
     ? Math.max(
         0,
@@ -549,7 +592,7 @@ const SHEET_FILL = '#131316';
 const SHEET_SHADOW = '0px -6px 30px #00000099';
 
 const styles = StyleSheet.create({
-  replyActions: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  replyActions: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: -4, marginLeft: -6 },
   floating: { position: 'absolute', left: 0, right: 0, padding: 8, backgroundColor: color.bg },
   full: { width: '100%' },
   solid: {
@@ -629,7 +672,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   thumbPicture: { width: 64, height: 64 },
-  copy: { alignSelf: 'flex-start', width: 28, height: 28, alignItems: 'center', justifyContent: 'center', marginTop: -4, marginLeft: -6 },
+  copy: { width: 28, height: 28, alignItems: 'center', justifyContent: 'center' },
   starters: { flexGrow: 0 },
   chips: { gap: 8, paddingHorizontal: 16, paddingBottom: 10 },
   chipsWrap: { flexDirection: 'row', flexWrap: 'wrap', paddingHorizontal: 14 },
@@ -639,5 +682,5 @@ const styles = StyleSheet.create({
   runRow: { height: 48, marginBottom: 9, alignItems: 'center', justifyContent: 'center' },
   runPill: { height: 44, paddingLeft: 14, paddingRight: 4, gap: 8, flexDirection: 'row', alignItems: 'center' },
   liveDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: color.accent },
-  runLabel: { color: color.accent, fontFamily: font.semibold, fontSize: 12 },
+  runLabel: { color: color.fg, fontFamily: font.semibold, fontSize: 12 },
 });

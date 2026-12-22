@@ -4,7 +4,8 @@ import { useMemo } from 'react';
 import { Platform, Share } from 'react-native';
 import { create } from 'zustand';
 
-import { FIND_REELS, leftOut, whyNoReels } from '../../src/lib/reelRules';
+import { FIND_REELS, candidateOf, leftOut, runsInto, whyNoReels } from '../../src/lib/reelRules';
+import { count as counted } from '../../src/lib/transcript';
 import type { MadeReel, ReelCandidate, ReelStatus } from '../../src/lib/types';
 import { share } from '../modules/nuzky-engine';
 import { request, stop } from './ai';
@@ -20,16 +21,21 @@ import {
   localPath,
   message,
   openProject,
+  redo,
   result,
   runJob,
   sameProject,
+  seek,
   sessionEpoch,
   startJob,
+  undo,
   useEngine,
   waitJob,
+  type Step,
 } from './engine';
 import { fileName } from './files';
 import { keep } from './importMedia';
+import { say } from './Messages';
 import { onScreen } from './phone';
 import { useSettings } from './settings';
 import { speechArgs, speechMessage } from './speech';
@@ -43,6 +49,8 @@ export type Source = {
   durationUs: number;
   width: number;
   height: number;
+  /** The size of the video itself when the project plays only one, else the project's. */
+  picture: { width: number; height: number };
   bytes: number;
   candidates: ReelCandidate[];
   /** Some picture of it is not 9:16, so a reel has to crop it or put it over a blurred copy. */
@@ -54,6 +62,9 @@ export type Reel = { id: string; path: string | null; title: string; durationUs:
 
 /** The first and the last word of a moment. */
 type Bounds = { from: number; to: number };
+
+/** How many changes of the moment on screen Undo and Redo go through, while the project is at `revision`. */
+type Steps = { revision: number | undefined; done: number; undone: number };
 
 type ReelsState = {
   /** The long video's project, which the reels are made from and saved beside. */
@@ -68,6 +79,7 @@ type ReelsState = {
   transcribed: string | null;
   /** The words moments were moved to while the engine measures them, by moment, so they show at once. */
   trims: Record<string, Bounds>;
+  steps: Steps;
   /** The made reels Review shows, and the one it opens on. */
   review: { ids: string[]; at: string };
   /** What was left out of each reel made since Nuzky started, and why. */
@@ -83,6 +95,7 @@ export const useReels = create<ReelsState>(() => ({
   transcribing: null,
   transcribed: null,
   trims: {},
+  steps: { revision: undefined, done: 0, undone: 0 },
   review: { ids: [], at: '' },
   leftOut: {},
 }));
@@ -102,12 +115,21 @@ function nameOf(project: Project) {
   return project.name === 'Untitled project' && asset ? asset.name.replace(/\.\w+$/, '') : project.name;
 }
 
+/** The size of the one video the project plays, or its own when it plays more. */
+function pictureOf(project: Project) {
+  const played = new Set(mainClips(project).flatMap(({ content }) => (content.type === 'media' ? [content.assetId] : [])));
+  const only = played.size === 1 ? project.assets.find((a) => played.has(a.id)) : undefined;
+  const { width, height } = only?.width && only.height ? only : project.canvas;
+  return { width, height };
+}
+
 const sourceOf = ({ path, project }: Snapshot, bytes: number): Source => ({
   path,
   name: nameOf(project),
   durationUs: projectDuration(project),
   width: project.canvas.width,
   height: project.canvas.height,
+  picture: pictureOf(project),
   bytes,
   candidates: project.reelCandidates ?? [],
   reframed: mainClips(project).some(({ content }) => {
@@ -120,6 +142,11 @@ useEngine.subscribe(({ snapshot }, before) => {
   const { source } = useReels.getState();
   if (snapshot && source && snapshot !== before.snapshot && sameProject(snapshot.path, source.path))
     set({ source: sourceOf(snapshot, source.bytes) });
+});
+
+// What the reels should be about was said of the video before.
+useReels.subscribe(({ source, topic }, before) => {
+  if (topic && before.source && !sameProject(source?.path, before.source.path)) set({ topic: '' });
 });
 
 /** Makes the open project the long video reels are found in. */
@@ -223,16 +250,64 @@ export function useReelsLock() {
 
 export const isRunning = (job: { done?: boolean } | null) => !!job && !job.done;
 
-/** Changes the moments `ids` as one undo step, each as the edit before left it; a made one stays as it is. */
-const update = (ids: string[], change: (c: ReelCandidate) => ReelCandidate) =>
-  editNext((project) =>
-    (project.reelCandidates ?? [])
-      .filter((c) => ids.includes(c.id) && c.status !== 'made')
-      .map((c) => ({ type: 'updateReelCandidate', candidate: change(c) })),
-  );
+const revisionNow = () => useEngine.getState().snapshot?.revision;
 
-/** Checks, unchecks or rejects moments, as one undo step. */
-export const setStatus = (ids: string[], status: Exclude<ReelStatus, 'made'>) => update(ids, (c) => ({ ...c, status })).catch(fail);
+/** Changes the moments `ids` as one undo step, each as the edit before left it; a made one stays as it is. */
+async function update(ids: string[], change: (c: ReelCandidate) => ReelCandidate) {
+  let before: number | undefined;
+  const changed = await editNext((project) => {
+    before = revisionNow();
+    return (project.reelCandidates ?? [])
+      .filter((c) => ids.includes(c.id) && c.status !== 'made')
+      .map((c) => ({ type: 'updateReelCandidate', candidate: change(c) }));
+  });
+  if (changed)
+    set(({ steps }) => ({ steps: { revision: changed.revision, done: steps.revision === before ? steps.done + 1 : 1, undone: 0 } }));
+}
+
+/** Checks, unchecks, rejects or restores moments, as one undo step. */
+export async function setStatus(ids: string[], status: Exclude<ReelStatus, 'made'>) {
+  const project = useEngine.getState().snapshot?.project;
+  const why = (id: string) => {
+    const c = candidateOf(project, id);
+    return c?.status === 'rejected' ? runsInto(project, id, c.from, c.to) : null;
+  };
+  const taken = status === 'rejected' ? undefined : ids.map(why).find(Boolean);
+  if (taken) return useEngine.setState({ error: taken });
+  await update(ids, (c) => ({ ...c, status })).catch(fail);
+}
+
+/** Opens the long video at a moment, with no change of the moment to undo yet. */
+export async function openMoment({ startUs }: ReelCandidate) {
+  await openSource();
+  seek(startUs);
+  set({ steps: { revision: revisionNow(), done: 0, undone: 0 } });
+}
+
+/** Whether the moment on screen was changed since it was opened, for Undo, and whether that was undone, for Redo. */
+export function useMomentSteps() {
+  const { revision, done, undone } = useReels((s) => s.steps);
+  const current = useEngine((s) => s.snapshot?.revision === revision);
+  return { canUndo: current && done > 0, canRedo: current && undone > 0 };
+}
+
+let stepped: Promise<unknown> = Promise.resolve();
+
+/** Undoes the last change of the moment on screen, or makes it again, never one from before it was opened; resolves with
+ * what it was. */
+export function stepMoment(way: 'undo' | 'redo'): Promise<Step | null> {
+  const next = stepped.then(async () => {
+    await settled();
+    const { revision, done, undone } = useReels.getState().steps;
+    if (revision !== revisionNow() || (way === 'undo' ? done : undone) === 0) return null;
+    const step = await (way === 'undo' ? undo() : redo());
+    const by = way === 'undo' ? -1 : 1;
+    if (step) set({ steps: { revision: revisionNow(), done: done + by, undone: undone - by } });
+    return step;
+  });
+  stepped = next.catch(() => {});
+  return next;
+}
 
 /** The bounds being measured, which Make waits for. */
 let measuring: Promise<unknown> = Promise.resolve();
@@ -306,8 +381,8 @@ export function useMadeReels(): Reel[] {
 }
 
 /**
- * Exports the reels as one job, which goes on outside Nuzky, then puts them in Photos, or shares each when saving to
- * Photos is off. The ones finished before a stop or a failure are kept too.
+ * Exports the reels as one job, which goes on outside Nuzky, then puts them in Photos and says so, or shares each when
+ * saving to Photos is off. The ones finished before a stop or a failure are kept too.
  */
 export async function exportReels(reels: { path: string; title: string }[]): Promise<string | null> {
   const toAlbum = useSettings.getState().saveToAlbum;
@@ -324,6 +399,7 @@ export async function exportReels(reels: { path: string; title: string }[]): Pro
     resolution: useSettings.getState().exportResolution,
   });
   const job = await waitJob(id);
+  const finished = outs.filter((out) => fileAt(out).exists).length;
   const credits: string[] = [];
   for (const out of outs) {
     const file = fileAt(out);
@@ -341,6 +417,10 @@ export async function exportReels(reels: { path: string; title: string }[]): Pro
     await onScreen();
     if (Platform.OS === 'android') await share(file.contentUri, 'video/mp4');
     else await Share.share({ url: file.uri });
+  }
+  if (toAlbum && finished > 0) {
+    const which = finished < reels.length ? `${finished} of ${counted(reels.length, 'reel')} ` : finished > 1 ? `${finished} reels ` : '';
+    onScreen().then(() => say(`Saved ${which}to ${gallery}.`));
   }
   if (credits.length > 0) offerCredits(credits);
   if (!job.error || job.cancelled) return null;

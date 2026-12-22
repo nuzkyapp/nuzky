@@ -22,6 +22,7 @@ import {
 import type { StyleView, SyncRevision } from '../../src/lib/types';
 import { checkAccount, useAccount } from '../src/account';
 import { message, result } from '../src/engine';
+import { hourCycle } from '../src/phone';
 import { changeStyle, loadStyle, useStyle } from '../src/style';
 import { color, font } from '../src/theme';
 import { Button, GlassButton, NavBar, Segmented } from '../src/ui';
@@ -96,7 +97,7 @@ export default function SyncHistory() {
     const { rev, kind, version } = item;
     const day = dayLabel(rev.atMs);
     const now = current.has(entryKey(item));
-    const from = `${rev.computer}${rev.mine ? ', this phone' : ''} · ${clockLabel(rev.atMs)}${now ? ' · now' : ''}`;
+    const from = `${rev.computer}${rev.mine ? ', this phone' : ''} · ${clockLabel(rev.atMs, hourCycle())}${now ? ' · now' : ''}`;
     return (
       <>
         {(index === 0 || day !== dayLabel(shown[index - 1].rev.atMs)) && (

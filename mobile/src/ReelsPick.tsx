@@ -202,7 +202,7 @@ export function ReelsPick({ bottom, onBack, fixed }: { bottom: number; onBack?: 
                 {source.name}
               </Text>
               <Text style={styles.sourceInfo}>
-                {source.width} × {source.height} · {aspect(source)} · {megabytes(source.bytes)}
+                {source.picture.width} × {source.picture.height} · {aspect(source.picture)} · {megabytes(source.bytes)}
               </Text>
             </View>
           )}
@@ -210,7 +210,7 @@ export function ReelsPick({ bottom, onBack, fixed }: { bottom: number; onBack?: 
             <View style={styles.job}>
               <View style={styles.jobRow}>
                 <AudioLines size={16} color={color.accent} />
-                <Text style={styles.jobLabel}>Transcribing and finding moments</Text>
+                <Text style={styles.jobLabel}>{phase === 'transcribing' ? 'Transcribing' : 'Finding moments'}</Text>
                 {phase === 'transcribing' ? (
                   <Text style={styles.percent}>{Math.round(percent * 100)}%</Text>
                 ) : (

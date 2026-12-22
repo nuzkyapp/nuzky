@@ -1,5 +1,5 @@
 import { File } from 'expo-file-system';
-import { Fragment } from 'react';
+import { Fragment, useState } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { blocks, inline, linkAddress, localFile, type Block } from '../../../../src/lib/markdown';
@@ -49,16 +49,12 @@ function Part({ block }: { block: Block }) {
   );
 }
 
-/** How many points a letter of a cell takes, and the widest a column gets before its text wraps. */
-const LETTER = 7.5;
-const COLUMN = { min: 44, max: 190, pad: 14 };
+/** The room after a column, and the widest one with it before its text wraps. */
+const COLUMN = { max: 204, pad: 14 };
 
-/** A table as wide as it needs, scrolled sideways past the sheet. */
+/** A table as wide as it needs, scrolled sideways past the sheet. Its columns are drawn once out of sight for their widths. */
 function Table({ head, rows, align }: Extract<Block, { kind: 'table' }>) {
-  const widths = head.map((h, c) => {
-    const longest = Math.max(h.length, ...rows.map((r) => (r[c] ?? '').length));
-    return Math.min(COLUMN.max, Math.max(COLUMN.min, longest * LETTER)) + COLUMN.pad;
-  });
+  const [widths, setWidths] = useState<Record<number, number>>({});
   const row = (cells: string[], key: number, top: boolean) => (
     <View key={key} style={[styles.row, !top && styles.rowLine]}>
       {head.map((_, c) => (
@@ -71,6 +67,20 @@ function Table({ head, rows, align }: Extract<Block, { kind: 'table' }>) {
   return (
     <ScrollView horizontal showsHorizontalScrollIndicator={false}>
       <View>
+        <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants" pointerEvents="none" style={styles.measured}>
+          {head.map((_, c) => (
+            <View
+              key={c}
+              onLayout={({ nativeEvent: { layout } }) => setWidths((all) => ({ ...all, [c]: Math.ceil(layout.width) }))}
+              style={styles.column}>
+              {[head, ...rows].map((cells, r) => (
+                <Text key={r} style={[styles.cell, r === 0 && styles.cellHead]}>
+                  <Words text={cells[c] ?? ''} />
+                </Text>
+              ))}
+            </View>
+          ))}
+        </View>
         {row(head, -1, true)}
         {rows.map((cells, i) => row(cells, i, false))}
       </View>
@@ -122,6 +132,8 @@ const styles = StyleSheet.create({
   list: { gap: 4 },
   item: { flexDirection: 'row', gap: 8, paddingLeft: 2 },
   marker: { color: color.muted, fontFamily: font.regular, fontSize: 14, lineHeight: 20, fontVariant: ['tabular-nums'] },
+  measured: { position: 'absolute', flexDirection: 'row', opacity: 0 },
+  column: { maxWidth: COLUMN.max },
   row: { flexDirection: 'row' },
   rowLine: { borderTopWidth: 1, borderTopColor: '#ffffff12' },
   cell: {

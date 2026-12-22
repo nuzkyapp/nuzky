@@ -1,5 +1,5 @@
 import { useFocusEffect, useNavigation, useRouter } from 'expo-router';
-import { ArrowDownWideNarrow, Check, ChevronLeft, ChevronRight, Clapperboard, TriangleAlert } from 'lucide-react-native';
+import { ArrowDownWideNarrow, Check, ChevronLeft, ChevronRight, Clapperboard, Sparkles, TriangleAlert } from 'lucide-react-native';
 import { useCallback, useEffect, useEffectEvent, useMemo, useState } from 'react';
 import { Alert, Image, PixelRatio, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -10,9 +10,21 @@ import { showActionSheet } from '../src/ActionSheet';
 import { ProgressRow } from '../src/components/ProgressRow';
 import { findLost, lostAssets, lostKind } from '../src/editor/missing';
 import { Note } from '../src/editor/parts';
-import { call, latestJob, loadProjects, message, sameProject, seek, stopWork, useEngine } from '../src/engine';
+import { call, latestJob, loadProjects, message, sameProject, stopWork, useEngine } from '../src/engine';
 import { say } from '../src/Messages';
-import { isRunning, makeReels, moments, openSource, setStatus, useMadeReels, useReels, useReelsLock, type Reel } from '../src/reels';
+import {
+  findMoments,
+  isRunning,
+  makeReels,
+  moments,
+  openMoment,
+  openSource,
+  setStatus,
+  useMadeReels,
+  useReels,
+  useReelsLock,
+  type Reel,
+} from '../src/reels';
 import { useSettings } from '../src/settings';
 import { color, font, time } from '../src/theme';
 import { useTranscript } from '../src/transcript';
@@ -53,6 +65,8 @@ export default function ReelsMoments() {
   const pickedUs = picked.reduce((sum, c) => sum + c.durationUs, 0);
   const durationUs = source?.durationUs || 1;
   const making = isRunning(job) ? job : null;
+  const finding = useReels((s) => s.phase !== 'idle');
+  const outOfDate = found.length > 0 && found.every((c) => stale(c) || c.status === 'rejected') && found.some(stale);
 
   useFocusEffect(
     useCallback(() => {
@@ -108,10 +122,17 @@ export default function ReelsMoments() {
     }
   };
 
+  const findAgain = async () => {
+    const failed = (why: string) => Alert.alert('No moments found', why);
+    await findMoments().then(
+      ({ why }) => why && failed(why),
+      (e) => message(e) && failed(message(e)),
+    );
+  };
+
   const listen = async (c: ReelCandidate) => {
     try {
-      await openSource();
-      seek(c.startUs);
+      await openMoment(c);
       router.push({ pathname: '/reel-trim', params: { id: c.id } });
     } catch (e) {
       if (message(e)) tell(message(e));
@@ -191,7 +212,7 @@ export default function ReelsMoments() {
                 return (
                   <View
                     key={c.id}
-                    style={[styles.mark, { left, width, backgroundColor: c.status === 'picked' ? color.accent : '#ffffff40' }]}
+                    style={[styles.mark, { left, width, backgroundColor: picked.includes(c) ? color.accent : '#ffffff40' }]}
                   />
                 );
               })}
@@ -237,12 +258,18 @@ export default function ReelsMoments() {
             <Text style={styles.chosen}>
               {picked.length} chosen · {time(pickedUs)} in total
             </Text>
-            <Text numberOfLines={1} style={styles.looks}>
-              {looks.charAt(0).toUpperCase() + looks.slice(1)}
-            </Text>
+            <Text style={styles.looks}>{looks.charAt(0).toUpperCase() + looks.slice(1)}</Text>
           </View>
           {making ? (
             <ProgressRow label={making.phase || 'Making reels'} part={making.progress ?? 0} onCancel={() => stopWork(making)} />
+          ) : outOfDate || finding ? (
+            <Button
+              Icon={Sparkles}
+              label={finding ? 'Finding moments…' : 'Find again'}
+              disabled={finding || !open}
+              reason={finding ? null : lock}
+              onPress={findAgain}
+            />
           ) : (
             <Button
               Icon={Clapperboard}
@@ -453,7 +480,7 @@ const styles = StyleSheet.create({
   checkOn: { backgroundColor: color.accentStrong },
   checkOff: { borderWidth: 1.5, borderColor: '#ffffff40' },
   footer: { gap: 10, paddingTop: 12, paddingHorizontal: 16, borderTopWidth: 1, borderTopColor: color.hairline, backgroundColor: color.bg },
-  summary: { flexDirection: 'row', justifyContent: 'space-between', gap: 12, paddingHorizontal: 4 },
+  summary: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', columnGap: 12, rowGap: 2, paddingHorizontal: 4 },
   chosen: { color: color.fg, fontFamily: font.medium, fontSize: 13, ...tabular },
   looks: { flexShrink: 1, color: color.muted, fontFamily: font.regular, fontSize: 13 },
 });

@@ -200,6 +200,8 @@ fn snapshot(host: &Host, shared: &Shared) -> Result<Value> {
     let mut value = serde_json::to_value(host.session.snapshot(Vec::new(), None)?)?;
     let revision = value["revision"].as_u64().unwrap_or(0);
     value["saved"] = json!(revision <= shared.saved.load(Ordering::Acquire));
+    value["undoRun"] = json!(host.session.next_run(false));
+    value["redoRun"] = json!(host.session.next_run(true));
     Ok(value)
 }
 

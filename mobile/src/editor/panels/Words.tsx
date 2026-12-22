@@ -28,6 +28,9 @@ type Paragraph = { from: number; to: number; blocks: Block[] };
 const BAR = 120;
 /** How many paragraphs before the first one of the list join it when the user scrolls up to it. */
 const EARLIER = 12;
+/** The system keeps what it has drawn in place when paragraphs join before it, so they wait until a new list, which may
+ * come with a new screen, has been drawn. */
+const DRAWN_MS = 600;
 
 /** What a screen reader offers on a word besides pressing it. */
 export type WordAction = { name: string; label: string };
@@ -47,7 +50,7 @@ type Hands = {
  * The transcript as text: paragraphs led by their time, with pauses and hesitations as chips and what cuts took out
  * struck through. Only the paragraphs near the screen are drawn, and playing redraws the word that plays. While the
  * video plays the list keeps that word in view, until the user scrolls or selects. As a `band` the selection is one mark
- * over the text, and the words outside it are `muted` whatever was said.
+ * over the text, which the list starts at, and the words outside it are `muted` whatever was said.
  */
 export function Words({
   tokens,
@@ -81,8 +84,9 @@ export function Words({
   const paragraphs = useMemo(() => layout(tokens, takeRows(tokens)), [tokens]);
   const list = useRef<ComponentRef<typeof FlatList<Paragraph>>>(null);
   const frame = useRef<ComponentRef<typeof View>>(null);
-  /** The list's place on the screen, how far it is scrolled, the tokens it shows, and whether the user moved it. */
-  const seen = useRef({ top: 0, height: 0, offset: 0, from: 0, to: Infinity, free: false });
+  /** The list's place on the screen, how far it is scrolled, the tokens it shows, whether the user moved it, and when it
+   * was made. */
+  const seen = useRef({ top: 0, height: 0, offset: 0, from: 0, to: Infinity, free: false, made: Date.now() });
   const at = useEngine((s) => paragraphAt(paragraphs, startedAt(tokens, s.transport.tUs)));
   const playing = useEngine((s) => s.transport.playing);
   const scrubbing = useEngine((s) => s.scrubbing);
@@ -90,9 +94,18 @@ export function Words({
    * The paragraph the list starts with. How far down a paragraph lies is known only once all before it were drawn, so
    * the list goes to one far away by starting anew with it, as list number `list`.
    */
-  const [start, setStart] = useState(() => ({ first: Math.max(0, at), list: 0 }));
+  const [start, setStart] = useState(() => ({
+    first: Math.max(0, band && selection ? paragraphAt(paragraphs, selection.lo) : at),
+    list: 0,
+  }));
   const first = Math.min(start.first, Math.max(0, paragraphs.length - 1));
   const shown = useMemo(() => paragraphs.slice(first), [paragraphs, first]);
+
+  const joinEarlier = () => {
+    if (first === 0) return;
+    const join = () => setStart((s) => (s.list === start.list ? { ...s, first: Math.max(0, first - EARLIER) } : s));
+    setTimeout(join, Math.max(0, seen.current.made + DRAWN_MS - Date.now()));
+  };
 
   const latest = useRef({ onPress, onHold, onChoose, onAction });
   latest.current = { onPress, onHold, onChoose, onAction };
@@ -121,7 +134,7 @@ export function Words({
     const paragraph = paragraphs[at];
     const { from, to } = seen.current;
     if (!paragraph || (paragraph.to > from && paragraph.from <= to)) return;
-    Object.assign(seen.current, { offset: 0, from: paragraph.from, to: paragraph.to });
+    Object.assign(seen.current, { offset: 0, from: paragraph.from, to: paragraph.to, made: Date.now() });
     setStart((s) => ({ first: at, list: s.list + 1 }));
   });
   const follow = useEffectEvent(() => {
@@ -186,7 +199,7 @@ export function Words({
         }}
         onViewableItemsChanged={onViewable}
         maintainVisibleContentPosition={{ minIndexForVisible: 0 }}
-        onStartReached={() => first > 0 && setStart((s) => ({ ...s, first: Math.max(0, first - EARLIER) }))}
+        onStartReached={joinEarlier}
       />
     </View>
   );

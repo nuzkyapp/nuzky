@@ -39,12 +39,16 @@ const change = (status: AccountStatus) => {
   set({ status });
 };
 
-/** Signs in on Nuzky's page inside the app, or creates an account there; resolves with why it did not work, or null. */
-export async function signIn(anotherAccount = false): Promise<string | null> {
-  if (useAccount.getState().action) return null;
+/**
+ * Signs in on Nuzky's page inside the app, or creates an account there; resolves with why it did not work, or null. The
+ * page itself stays signed in after a sign-out, so once somebody signed in here it is told to ask who does now.
+ */
+export async function signIn(): Promise<string | null> {
+  const { action, status } = useAccount.getState();
+  if (action) return null;
   set({ action: 'signingIn' });
   try {
-    const job = await runJob('accountSignIn', { anotherAccount });
+    const job = await runJob('accountSignIn', { anotherAccount: status?.state === 'signedOut' && status.email !== null });
     if (job.error) return job.cancelled || job.error.startsWith('CANCELLED') ? null : message(job.error);
     change(job.result);
     return null;
