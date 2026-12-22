@@ -35,6 +35,7 @@ const LEFT: Record<string, string> = {
   proxy: 'The preview plays the original file, which can stutter.',
   matte: 'The clip shows as recorded; choose None in Background to export it.',
   eyes: 'The clip shows as recorded; turn Eye contact off to export it.',
+  stabilize: 'The clip shows as recorded; turn Stabilization off to export it.',
 };
 
 /** What to say of a piece of work that ended other than well when no screen shows it. The AI hears of its own jobs itself. */

@@ -232,6 +232,8 @@ function onJob(job: JobEvent) {
   if (job.kind === "matte" && job.output === "nobody") toast({ kind: "info", text: `No person was found in ${job.label.replace("Finding the person in ", "")}, so it shows and exports as recorded.` });
   if (job.kind === "eyes" && job.status === "failed")
     toast({ kind: "error", text: `${job.label} failed: ${plainError(job.message ?? "")}. The clip shows as recorded; turn Eye contact off to export it.` });
+  if (job.kind === "stabilize" && job.status === "failed")
+    toast({ kind: "error", text: `${job.label} failed: ${plainError(job.message ?? "")}. The clip shows as recorded; turn Stabilization off to export it.` });
   // The cover editor reports its own model downloads.
   if (job.kind === "vision-models" && job.label === "Person model" && job.status === "failed")
     toast({
@@ -265,8 +267,8 @@ function onJob(job: JobEvent) {
   if (((job.kind === "vision-models" && job.label === "Voice separation model") || job.kind === "separation-model") && job.status === "failed")
     toast({ kind: "error", text: `${job.label} failed: ${plainError(job.message ?? "")}` });
   if (job.kind === "scene-model" && job.status === "failed") toast({ kind: "error", text: `Scene model failed: ${plainError(job.message ?? "")}` });
-  // A cover shows the background once the person behind whom it goes is found, and the eyes once they are measured.
-  if ((job.kind === "matte" || job.kind === "eyes") && job.status === "done") useCover.setState((s) => ({ masks: s.masks + 1 }));
+  // A cover shows the background once the person behind whom it goes is found, and the eyes and a steady picture once they are measured.
+  if ((job.kind === "matte" || job.kind === "eyes" || job.kind === "stabilize") && job.status === "done") useCover.setState((s) => ({ masks: s.masks + 1 }));
   // The dialog shows the result itself; with it closed, a toast reports it.
   if (job.kind === "export" && job.id === exportJobId && !exportOpen) {
     if (job.status === "done") {

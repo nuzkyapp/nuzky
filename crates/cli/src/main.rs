@@ -8,7 +8,7 @@ use anyhow::{Context, Result, bail, ensure};
 use nuzky_engine::edit::{EditCmd, new_id};
 use nuzky_engine::export::{Delivery, ExportOptions, check_source_path, export};
 use nuzky_engine::media::probe;
-use nuzky_engine::model::{AssetKind, ChromaKey, Clip, ClipContent, Stem, ThumbnailFormat};
+use nuzky_engine::model::{AssetKind, ChromaKey, Clip, ClipContent, Stabilize, Stem, ThumbnailFormat};
 use nuzky_engine::thumbnail::ImageKind;
 use nuzky_engine::{Pending, Project, Renderer, Wait, proxy};
 
@@ -37,10 +37,13 @@ const USAGE: &str = "Usage:
       square: Square post, 1080x1080 at 30 fps, sound levelled to -14 LUFS (1:1 only)
       a preset leaves the sound under -14 LUFS where more would bring quiet music up to loud speech
       frame, bench, render, mask and thumbnail first find the person behind whom clip backgrounds go,
-      downloading the person model when it is missing
+      downloading the person model when it is missing, and measure how the camera of stabilized clips moved
   nuzky chroma-key <project.json> <clip id> [auto|#rrggbb|off] [--strength <0-1>] [--softness <0-1>] [--spill <0-1>]
       takes the green or blue screen out of a video or image clip and saves the project, which must not be open in
       Nuzky; auto, the default, finds the screen's colour; what is not given stays as the clip has it, 0.5 at first
+  nuzky stabilize <project.json> <clip id> [smooth|tripod|off] [--strength <0-1>]
+      takes the camera's shake out of a video clip, or holds it still as on a tripod, and saves the project, which must
+      not be open in Nuzky; prints how much the picture is enlarged and how much it shakes before and after
   nuzky vision-models                     download the face, person and subject models
   nuzky vision-models scene               download the scene model of describe_clip and track_object
   nuzky vision-models separation          download the model of split-voice
@@ -329,12 +332,40 @@ fn chroma_key(path: &Path, clip_id: &str, rest: &[&str]) -> Result<()> {
     Ok(())
 }
 
+/// Stabilizes one video clip in the project file, or shows it as recorded again.
+fn stabilize(path: &Path, clip_id: &str, rest: &[&str]) -> Result<()> {
+    let session = nuzky_session::ProjectSession::open(path, nuzky_session::Mode::Write, None)
+        .with_context(|| format!("Cannot open {} for writing; close it in Nuzky first", path.display()))?;
+    let how = match rest {
+        [] | ["smooth"] => Stabilize::Smooth { strength: 0.5 },
+        ["--strength", strength] | ["smooth", "--strength", strength] => {
+            let strength = strength.parse().context("--strength needs a number from 0 to 1")?;
+            ensure!((0.0..=1.0).contains(&strength), "--strength takes a number from 0 to 1");
+            Stabilize::Smooth { strength }
+        }
+        ["tripod"] => Stabilize::Tripod,
+        ["off"] => Stabilize::None,
+        _ => bail!("{USAGE}"),
+    };
+    let edit = serde_json::from_value(serde_json::json!({"type": "updateClip", "clipId": clip_id, "stabilize": how}))?;
+    session.edit(vec![edit], None, nuzky_session::Expect::default())?;
+    session.flush()?;
+    let project = session.state()?.project;
+    session.disconnect()?;
+    prepare_mattes(&project)?;
+    let clip = project.tracks.iter().flat_map(|t| &t.clips).find(|c| c.id == clip_id);
+    let result = clip.and_then(|c| nuzky_engine::stabilize::Cameras::new(cache_dir()).result(&project, c));
+    println!("{}", serde_json::json!({"stabilize": how, "result": result}));
+    Ok(())
+}
+
 /// Finds the person in the frames that clips with a background show and measures the eyes clips with eye contact
-/// show, downloading the person and face models first.
+/// show, downloading the person and face models first, and measures the camera's motion of stabilized clips.
 fn prepare_mattes(project: &Project) -> Result<()> {
     let missing = nuzky_engine::matte::missing(&cache_dir(), project);
     let eyes = nuzky_engine::eyes::missing(&cache_dir(), project);
-    if missing.is_empty() && eyes.is_empty() {
+    let motion = nuzky_engine::stabilize::missing(&cache_dir(), project);
+    if missing.is_empty() && eyes.is_empty() && motion.is_empty() {
         return Ok(());
     }
     if !missing.is_empty() {
@@ -348,18 +379,19 @@ fn prepare_mattes(project: &Project) -> Result<()> {
     if !eyes.is_empty() {
         install_models(nuzky_vision::models::EYES)?;
     }
-    let seconds: usize = missing.iter().chain(&eyes).map(|(_, chunks)| chunks.len() * 2).sum();
+    let what = if missing.is_empty() && eyes.is_empty() { "the camera's motion" } else { "the person" };
+    let seconds: usize = missing.iter().chain(&eyes).chain(&motion).map(|(_, chunks)| chunks.len() * 2).sum();
     let (start, cancel, mut shown) = (Instant::now(), AtomicBool::new(false), 0);
     nuzky_vision::matte::prepare(project, &cache_dir(), &nuzky_analysis::models_dir(), &cancel, &mut |done| {
         let pct = (done * 100.0) as u32;
         if pct >= shown + 10 {
             shown = pct;
-            eprintln!("{pct}%  Finding the person");
+            eprintln!("{pct}%  Finding {what}");
         }
     })?;
     let took = start.elapsed().as_secs_f64();
     eprintln!(
-        "Found the person in up to {seconds} s of video in {took:.1} s ({:.1} s per minute)",
+        "Found {what} in up to {seconds} s of video in {took:.1} s ({:.1} s per minute)",
         took / seconds as f64 * 60.0
     );
     Ok(())
@@ -661,6 +693,7 @@ fn main() -> Result<()> {
             println!("{}", serde_json::to_string_pretty(&result)?);
         }
         ["chroma-key", project, clip, rest @ ..] => chroma_key(Path::new(project), clip, rest)?,
+        ["stabilize", project, clip, rest @ ..] => stabilize(Path::new(project), clip, rest)?,
         ["style", ..] => style::run(&args[1..], &cache_dir())?,
         _ => bail!("{USAGE}{}", style::USAGE),
     }

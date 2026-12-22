@@ -418,14 +418,15 @@ fn encode(
 }
 
 /// The recording as the recap plays it fast: the main track as it was, without the person cut out, the eyes
-/// turned, the overlays or the text, which the recap draws itself.
+/// turned, the camera steadied, the overlays or the text, which the recap draws itself.
 fn recording(before: &Project) -> Project {
     let mut recording = before.clone();
     recording.tracks.retain(|track| track.id == MAIN_TRACK);
     for clip in recording.tracks.iter_mut().flat_map(|track| &mut track.clips) {
-        if let ClipContent::Media { background, eye_contact, chroma_key, .. } = &mut clip.content {
+        if let ClipContent::Media { background, eye_contact, stabilize, chroma_key, .. } = &mut clip.content {
             *background = Background::None;
             *eye_contact = false;
+            *stabilize = Default::default();
             *chroma_key = Default::default();
         }
     }
@@ -495,6 +496,7 @@ fn layer(image: Image, [x, y, w, h]: [f32; 4]) -> Layer {
         corners: [[x, y], [x + w, y], [x + w, y + h], [x, y + h]],
         uv_rotation: 0,
         mirror: false,
+        warp: None,
         opacity: 1.0,
         adjust: Adjust::default(),
         blur: 0.0,
@@ -1114,6 +1116,7 @@ impl Sound {
                 mono: Default::default(),
                 background: Background::None,
                 eye_contact: false,
+                stabilize: Default::default(),
                 chroma_key: Default::default(),
                 stem: Default::default(),
                 log: Default::default(),

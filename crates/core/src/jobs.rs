@@ -126,6 +126,7 @@ fn busy(jobs: &HashMap<String, Arc<AtomicBool>>, id: &str) -> bool {
             "proxy" => running == "proxy",
             "matte" => running == "matte",
             "eyes" => running == "eyes",
+            "stabilize" => running == "stabilize",
             _ => false,
         }
     };

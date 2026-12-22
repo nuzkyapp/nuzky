@@ -2,7 +2,8 @@
 //! frame to frame by how its patch of picture looks (normalised cross-correlation of brightness, at three sizes), ten
 //! times a second, back from where it was boxed to the clip's start and on to its end. The picture is then placed and
 //! moved as Reframe places it around a face, so it holds still while the thing moves a little and catches up on a
-//! smooth curve. No model: it runs wherever the preview does.
+//! smooth curve. In a stabilized clip that is where the steady picture shows it. No model: it runs wherever the preview
+//! does.
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
@@ -18,6 +19,7 @@ use nuzky_engine::{
 use crate::frame::Frame;
 use crate::nets::check_cancel;
 use crate::reframe::{DEAD_ZONE, LOOK_EVERY_US, Placement, keys, smooth, solo, update};
+use crate::steady::Steadied;
 
 /// Ten looks a second, so the thing moves little between two; a long clip is looked at more sparsely.
 const STEP_US: i64 = 100_000;
@@ -44,6 +46,7 @@ pub fn follow(
     clip_id: &str,
     at_us: i64,
     region: [f32; 4],
+    cache_dir: &Path,
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(f32),
 ) -> Result<Followed> {
@@ -78,6 +81,16 @@ pub fn follow(
         "NO_ROOM: the picture just fills the frame, so it has no room to follow anything. Zoom in on the clip first."
     );
 
+    // The box is on the picture as it shows, and the thing is followed in the picture as recorded.
+    let mut steadied = Steadied::new(project, &[clip], cache_dir, cancel)?;
+    let [x, y, w, h] = match steadied.warp(clip, at_us - clip.start_us) {
+        None => [x, y, w, h],
+        Some(warp) => {
+            let ([cx, cy], k) = (warp.recorded([x + w / 2.0, y + h / 2.0]), 1.0 / warp.zoom());
+            [(cx - w * k / 2.0).max(0.0), (cy - h * k / 2.0).max(0.0), w * k, h * k]
+        }
+    };
+
     // Drawn so the box's longer side is about `PATCH` pixels, within what a look can afford.
     let long = asset.width.max(asset.height).max(1) as f32;
     let boxed = (w * asset.width as f32).max(h * asset.height as f32) / long;
@@ -109,6 +122,11 @@ pub fn follow(
     // In clip order; the look at `from` is in both runs.
     let times: Vec<i64> = behind.iter().rev().chain(&ahead[1..]).copied().collect();
     let track: Vec<Option<[f32; 2]>> = behind_found.into_iter().rev().chain(ahead_found.into_iter().skip(1)).collect();
+    let track: Vec<Option<[f32; 2]>> = times
+        .iter()
+        .zip(track)
+        .map(|(&u, at)| at.map(|at| steadied.warp(clip, u).map_or(at, |warp| warp.shown(at))))
+        .collect();
     let found = track.iter().filter(|f| f.is_some()).count() as i64;
     // Placed and moved at Reframe's pace, from the looks half a second apart.
     let pace = (LOOK_EVERY_US / every).max(1) as usize;

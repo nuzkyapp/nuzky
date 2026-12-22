@@ -117,6 +117,21 @@ pub fn missing_in(cache_dir: &Path, project: &Project, ranges: &[(i64, i64)]) ->
     files
 }
 
+/// When clip `i` of a track is last shown: the outgoing clip of a transition plays on past its end, the incoming one
+/// holds its first frame. Only the `main` track has transitions.
+fn shown_until(clips: &[Clip], i: usize, main: bool) -> i64 {
+    let end = clips[i].end_us();
+    clips.get(i + 1).filter(|_| main).and_then(transition_window).map_or(end, |w| w.1.max(end))
+}
+
+/// The first and last source time of `asset` that clip `i` of a track shows.
+pub(crate) fn shown_span(clips: &[Clip], i: usize, asset: &Asset, main: bool) -> (i64, i64) {
+    let last = (asset.duration_us - 1).max(0);
+    let at = |t: i64| source_time(&clips[i], t).clamp(0, last);
+    let (a, b) = (at(clips[i].start_us), at(shown_until(clips, i, main)));
+    (a.min(b), a.max(b))
+}
+
 /// The part of the timeline `shown_chunks` takes for all a clip shows.
 pub(crate) const WHOLE_CLIP: [(i64, i64); 1] = [(i64::MIN, i64::MAX)];
 
@@ -138,9 +153,7 @@ pub(crate) fn shown_chunks(
             if asset.kind == AssetKind::Image {
                 chunks.insert(0);
             } else {
-                // The outgoing clip of a transition plays on past its end, the incoming one holds its first frame.
-                let next = track.clips.get(i + 1).filter(|_| track.id == crate::edit::MAIN_TRACK);
-                let end = next.and_then(transition_window).map_or(clip.end_us(), |w| w.1.max(clip.end_us()));
+                let end = shown_until(&track.clips, i, track.id == crate::edit::MAIN_TRACK);
                 let last = (asset.duration_us - 1).max(0);
                 for (from, to) in parts.into_iter().map(|(a, b)| (a.max(clip.start_us), b.min(end))) {
                     if from >= to {
@@ -895,14 +908,15 @@ impl Mattes {
     }
 }
 
-/// The project with every background and eye contact off, for what looks at where the picture changes rather than
-/// how it is finished, so it needs no matte and no measured eyes.
+/// The project with every background, eye contact and stabilization off, for what looks at where the picture changes
+/// rather than how it is finished, so it needs nothing measured.
 pub fn without_backgrounds(project: &Project) -> Project {
     let mut plain = project.clone();
     for clip in plain.tracks.iter_mut().flat_map(|t| &mut t.clips) {
-        if let ClipContent::Media { background, eye_contact, .. } = &mut clip.content {
+        if let ClipContent::Media { background, eye_contact, stabilize, .. } = &mut clip.content {
             *background = crate::model::Background::None;
             *eye_contact = false;
+            *stabilize = crate::model::Stabilize::None;
         }
         if let ClipContent::Graphic { scene, .. } = &mut clip.content
             && let Some(three) = scene.get_mut("three").and_then(serde_json::Value::as_object_mut)
@@ -917,17 +931,22 @@ pub fn without_backgrounds(project: &Project) -> Project {
 }
 
 /// Fails when a clip with a background shows a frame whose matte is not made yet, or a clip with eye contact one
-/// whose eyes are not measured yet (`crate::eyes`), naming the file.
+/// whose eyes are not measured yet (`crate::eyes`), or a stabilized one whose camera motion is not
+/// (`crate::stabilize`), naming the file.
 pub fn check(cache_dir: &Path, project: &Project) -> Result<()> {
     if let Some((asset, _)) = missing(cache_dir, project).first() {
         bail!("MATTE_MISSING: the person's outline in {} is not prepared yet", asset.name);
     }
-    crate::eyes::check(cache_dir, project)
+    crate::eyes::check(cache_dir, project)?;
+    crate::stabilize::check(cache_dir, project)
 }
 
-/// Whether everything the person and eye analyses of the project need is made, so nothing waits for them.
+/// Whether everything the person, eye and camera motion analyses of the project need is made, so nothing waits for
+/// them.
 pub fn prepared(cache_dir: &Path, project: &Project) -> bool {
-    missing(cache_dir, project).is_empty() && crate::eyes::missing(cache_dir, project).is_empty()
+    missing(cache_dir, project).is_empty()
+        && crate::eyes::missing(cache_dir, project).is_empty()
+        && crate::stabilize::missing(cache_dir, project).is_empty()
 }
 
 #[cfg(test)]

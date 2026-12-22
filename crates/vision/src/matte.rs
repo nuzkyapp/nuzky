@@ -13,8 +13,8 @@ use crate::models;
 use crate::nets::{Matting, check_cancel};
 
 /// Makes every matte the project's backgrounds show that is not made yet, then measures the eyes its clips with eye
-/// contact show (`crate::eyes`), file by file; `progress` gets 0..1. Fails with `MODEL_MISSING` before a file's work
-/// when the person or face models are not installed.
+/// contact show (`crate::eyes`) and the camera motion of its stabilized clips, file by file; `progress` gets 0..1.
+/// Fails with `MODEL_MISSING` before a file's work when the person or face models are not installed.
 pub fn prepare(
     project: &Project,
     cache_dir: &Path,
@@ -24,13 +24,22 @@ pub fn prepare(
 ) -> Result<()> {
     let mattes = matte::missing(cache_dir, project);
     let eyes = nuzky_engine::eyes::missing(cache_dir, project);
-    let files = (mattes.len() + eyes.len()) as f32;
+    let motion = nuzky_engine::stabilize::missing(cache_dir, project);
+    let files = (mattes.len() + eyes.len() + motion.len()) as f32;
     for (i, (asset, chunks)) in mattes.iter().enumerate() {
         prepare_file(asset, chunks, cache_dir, models_dir, cancel, &mut |p| progress((i as f32 + p) / files))?;
     }
     for (i, (asset, chunks)) in eyes.iter().enumerate() {
         let done = (mattes.len() + i) as f32;
         crate::eyes::prepare_file(asset, chunks, cache_dir, models_dir, cancel, &mut |p| progress((done + p) / files))?;
+    }
+    for (i, (asset, chunks)) in motion.iter().enumerate() {
+        let done = (mattes.len() + eyes.len() + i) as f32;
+        nuzky_engine::stabilize::prepare(cache_dir, asset, chunks, &mut |p| {
+            check_cancel(cancel)?;
+            progress((done + p) / files);
+            Ok(())
+        })?;
     }
     Ok(())
 }

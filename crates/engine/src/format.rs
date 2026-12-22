@@ -31,8 +31,9 @@ pub const MIGRATIONS: &[Migration] = &[];
 /// Formats that only add what files of the format before leave out, so those files read as they are: 2 adds unlinked
 /// tracks (`Project::unlinked`), 3 layer copies (`Clip::layer`), 4 transcript cuts kept to restore
 /// (`Project::speech_cuts`), 5 looping animations (`Clip::anim_loop`), 6 chroma keys (`ClipContent::Media::chroma_key`),
-/// 7 clips that play the voice or the background alone (`ClipContent::Media::stem`).
-const ADDS_ONLY: &[u32] = &[2, 3, 4, 5, 6, 7];
+/// 7 clips that play the voice or the background alone (`ClipContent::Media::stem`),
+/// 8 stabilization (`ClipContent::Media::stabilize`).
+const ADDS_ONLY: &[u32] = &[2, 3, 4, 5, 6, 7, 8];
 
 /// The formats from `version` on that a step brings a file up from.
 fn steps(version: u32) -> impl Iterator<Item = u32> {
@@ -309,6 +310,53 @@ mod tests {
             let opened = read(&serde_json::to_vec(&file).unwrap()).unwrap();
             assert!(!opened.newer() && !opened.migrated() && opened.project.speech_cuts.is_empty());
         }
+    }
+
+    /// A stabilized clip needs a format of its own: a Nuzky that knows split sound but not stabilization must see a newer
+    /// file, not open it and drop the setting.
+    #[test]
+    fn split_sound_and_stabilization_save_in_formats_of_their_own_and_read_back_whole_together() {
+        use crate::edit::EditCmd;
+        use crate::model::{ClipContent, Stabilize, Stem};
+        let mut project = read(OLD.as_bytes()).unwrap().project;
+        let asset = serde_json::json!({"id": "v", "name": "v", "path": "/tmp/v.mp4", "kind": "video",
+            "durationUs": 4_000_000, "width": 1080, "height": 1920, "fps": 30.0, "hasAudio": true});
+        project.apply(EditCmd::AddAssets { assets: vec![serde_json::from_value(asset).unwrap()] }).unwrap();
+        project.apply(EditCmd::AddClip { asset_id: "v".into(), start_us: None, track_id: None }).unwrap();
+        let clip_id = project.tracks[0].clips[0].id.clone();
+        let steady = |how: Stabilize| -> EditCmd {
+            serde_json::from_value(serde_json::json!({"type": "updateClip", "clipId": clip_id, "stabilize": how}))
+                .unwrap()
+        };
+        project.apply(steady(Stabilize::Smooth { strength: 0.7 })).unwrap();
+        project.apply(EditCmd::SplitSound { clip_id: clip_id.clone() }).unwrap();
+
+        let opened = read(&serde_json::to_vec(&Saved::new(&project)).unwrap()).unwrap();
+        assert_eq!(opened.version, 8);
+        assert!(opened.unknown.is_empty() && !opened.migrated() && !opened.newer());
+        assert_eq!(opened.project, project);
+        let of = |project: &Project| -> Vec<(Stem, Stabilize)> {
+            let clips = project.tracks.iter().flat_map(|t| &t.clips);
+            clips
+                .filter_map(|c| match &c.content {
+                    ClipContent::Media { stem, stabilize, .. } => Some((*stem, *stabilize)),
+                    _ => None,
+                })
+                .collect()
+        };
+        let clips = of(&opened.project);
+        assert_eq!(clips.len(), 3);
+        for clip in [
+            (Stem::Full, Stabilize::Smooth { strength: 0.7 }),
+            (Stem::Voice, Stabilize::None),
+            (Stem::Background, Stabilize::None),
+        ] {
+            assert!(clips.contains(&clip), "{clip:?} in {clips:?}");
+        }
+
+        // Without stabilization the split sound is all it holds, which format 7 says.
+        project.apply(steady(Stabilize::None)).unwrap();
+        assert_eq!(project.version, 7);
     }
 
     #[test]

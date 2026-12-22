@@ -7,7 +7,7 @@ import { DEFAULT_TRANSITION_US, canvasUnit } from "./presets";
 import { cutsToMatch, mainCuts, onAllCuts, type Cut } from "./transitions";
 import { soundStart } from "./soundPlace";
 import { clipAssets } from "./usage";
-import type { Animation, Asset, Background, Clip, CopiedClip, Delivery, EditCmd, Filmstrip, JobEvent, Project, ProjectVersion, ShapeKind, Snapshot, ModelQuestion, Stem, Track, Transform, TransitionKind, ZoomsApplied } from "./types";
+import type { Animation, Asset, Background, Clip, CopiedClip, Delivery, EditCmd, Filmstrip, JobEvent, Project, ProjectVersion, ShapeKind, Snapshot, Stabilize, ModelQuestion, Stem, Track, Transform, TransitionKind, ZoomsApplied } from "./types";
 import { keysOf } from "./keys";
 import { allClips, attributeTargets, copiesOf, duplicateEdits, findClip, isFreeze, lookNames, mainClips, MIN_ZOOM, onVideoTrack, perProject, projectDuration, rotateEdits, sideEdits, splitBlocker, splitEdits, splitTargets, transformEdit, type TransformPatch } from "./project";
 import { usePreview } from "./preview";
@@ -452,7 +452,7 @@ function stopsFor(job: JobEvent, project: Project): boolean {
   const [kind, key] = [job.id.slice(0, at), job.id.slice(at + 1)];
   if (["captions", "transcript", "reframe", "follow", "faces", "reels", "cover-pick", "cover-mask", "split-sound"].includes(kind)) return true;
   if (["audio", "split", "voice", "dereverb", "level", "beats"].includes(kind)) return !project.assets.some((a) => a.id === key);
-  if (kind === "proxy" || kind === "matte" || kind === "eyes") return !project.assets.some((a) => a.path === key);
+  if (kind === "proxy" || kind === "matte" || kind === "eyes" || kind === "stabilize") return !project.assets.some((a) => a.path === key);
   return false;
 }
 
@@ -1081,6 +1081,33 @@ export function setEyeContact(ids: string[], eyeContact: boolean) {
     const assetId = c.content.assetId;
     return project.assets.some((a) => a.id === assetId && a.kind === "video") ? { type: "updateClip", clipId: c.id, eyeContact } : null;
   });
+}
+
+export const stabilizeOf = (clip: Clip): Stabilize => (clip.content.type === "media" ? (clip.content.stabilize ?? { type: "none" }) : { type: "none" });
+
+/** Steadies the camera of these video clips, or shows them as recorded again (`crates/engine/src/stabilize.rs`). */
+export function setStabilize(ids: string[], stabilize: Stabilize, coalesce?: string) {
+  return editClips(
+    ids,
+    (c, _track, project) => {
+      if (c.content.type !== "media") return null;
+      const assetId = c.content.assetId;
+      return project.assets.some((a) => a.id === assetId && a.kind === "video") ? { type: "updateClip", clipId: c.id, stabilize } : null;
+    },
+    coalesce,
+  );
+}
+
+/** Stops measuring how the camera moved in the files at `paths`: every clip of them shows as recorded again, as one undo step. */
+export function stopStabilizing(paths: string[]) {
+  const project = useEditor.getState().snap?.project;
+  if (!project) return;
+  const files = new Set(project.assets.filter((a) => paths.includes(a.path)).map((a) => a.id));
+  const clips = project.tracks.flatMap((t) => t.clips).filter((c) => c.content.type === "media" && files.has(c.content.assetId) && stabilizeOf(c).type !== "none");
+  void setStabilize(
+    clips.map((c) => c.id),
+    { type: "none" },
+  );
 }
 
 /**

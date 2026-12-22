@@ -589,6 +589,11 @@ export type ClipContent = {
    */
   eyeContact?: boolean,
   /**
+   * Stabilization (video clips): the camera's shake out of the picture (`crate::stabilize`). The camera's motion
+   * is measured once per file in the background.
+   */
+  stabilize?: Stabilize,
+  /**
    * The log profile the camera recorded the clip in (video and image clips), turned into normal colour
    * before the LUT and the adjustments.
    */
@@ -1050,6 +1055,13 @@ export type EditCmd = {
    */
   eyeContact?: boolean | null,
   /**
+   * Video clips: takes the camera's shake out. `{"type": "smooth", "strength": 0.5}` keeps the camera's own
+   * moves, strength from 0 (only the jitter goes) to 1 (only slow moves stay, with the most cropped); `{"type":
+   * "tripod"}` holds the picture still; `{"type": "none"}` shows it as recorded. The picture is enlarged as
+   * little as hides its edges. The camera's motion is measured once per file in the background.
+   */
+  stabilize?: Stabilize | null,
+  /**
    * Video and image clips: the log profile the camera recorded in, such as `appleLog` for an iPhone's Apple
    * Log, turned into normal colour before the LUT and the adjustments; `none` shows the picture as recorded.
    */
@@ -1387,7 +1399,7 @@ export type ImportedKeys = {
 
 export type JobEvent = {
   id: string,
-  kind: "audio" | "proxy" | "matte" | "eyes" | "export" | "captions" | "transcript" | "style" | "vision-models" | "scene-model" | "separation-model" | "split-sound" | "cover" | "reframe" | "follow" | "faces" | "reels" | "speech-model" | "agent" | "beats",
+  kind: "audio" | "proxy" | "matte" | "eyes" | "stabilize" | "export" | "captions" | "transcript" | "style" | "vision-models" | "scene-model" | "separation-model" | "split-sound" | "cover" | "reframe" | "follow" | "faces" | "reels" | "speech-model" | "agent" | "beats",
   label: string,
   status: "running" | "done" | "failed" | "cancelled",
   progress: number,
@@ -2391,6 +2403,58 @@ export type SpeedPoint = {
  * How a split screen divides the picture.
  */
 export type SplitLayout = "sideBySide" | "topAndBottom" | "threeColumns" | "threeRows" | "oneOverTwo" | "grid" | "pictureInPicture";
+
+/**
+ * How a video clip's camera is steadied (`crate::stabilize`). The picture is enlarged as little as keeps its edges out
+ * of sight.
+ */
+export type Stabilize = {
+  "type": "none"
+} | {
+  "type": "smooth",
+  /**
+   * 0 takes only the jitter out, 1 leaves only slow moves and enlarges the picture the most, up to 1.25 times.
+   */
+  strength: number,
+} | {
+  "type": "tripod"
+};
+
+/**
+ * What stabilizing a clip came to.
+ */
+export type Stabilized = {
+  /**
+   * How much the picture is enlarged so no edge shows, 1 for not at all.
+   */
+  zoom: number,
+  /**
+   * Whether it stands still, as asked for with `tripod`; `false` where the camera moved too far for it and moves
+   * smoothly instead.
+   */
+  still: boolean,
+  /**
+   * How much the picture jerks from frame to frame as recorded and stabilized, in thousandths of its longer side.
+   */
+  shakeBefore: number,
+  shakeAfter: number,
+};
+
+/**
+ * How stabilizing the clips of a project is getting on.
+ */
+export type Stabilizing = {
+  /**
+   * Files whose camera motion waits to be measured, whether or not a job works on them now.
+   */
+  waiting: Array<string>,
+  /**
+   * What came of the clips asked for that are stabilized and measured, by clip.
+   */
+  clips: {
+    [key in string]: Stabilized
+  },
+};
 
 /**
  * A part of a file's sound.

@@ -240,6 +240,7 @@ mod tests {
             mono: None,
             background: None,
             eye_contact: None,
+            stabilize: None,
             chroma_key: None,
             log: None,
             lut: None,

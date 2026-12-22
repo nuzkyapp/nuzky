@@ -5,6 +5,7 @@ use nuzky_engine::{
     Pending, Project, Renderer, Wait,
     media::{DecodedFrame, VideoDecoder},
     model::{Background, ClipContent, ThumbnailFormat},
+    stabilize::Cameras,
 };
 use serde_json::{Value, json};
 
@@ -26,6 +27,20 @@ pub fn check_media(project: &Project) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// What stabilizing came to for the clips of `project` whose camera motion is measured.
+pub fn stabilized(project: &Project, cache_dir: &Path) -> Vec<Value> {
+    let mut cameras = Cameras::new(cache_dir.to_owned());
+    let clips = project.tracks.iter().flat_map(|t| &t.clips);
+    let results = clips.filter_map(|clip| Some((clip, cameras.result(project, clip)?)));
+    results
+        .map(|(clip, result)| {
+            let round = |v: f32| (v as f64 * 1000.0).round() / 1000.0;
+            json!({"clip_id": clip.id, "zoom": round(result.zoom), "still": result.still,
+                "shake_before": round(result.shake_before), "shake_after": round(result.shake_after)})
+        })
+        .collect()
 }
 
 pub fn contact_sheet(

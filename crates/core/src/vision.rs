@@ -102,8 +102,9 @@ fn models_to_get(project: &Project, cache: &Path) -> Vec<(&'static [Model], &'st
 }
 
 /// Finds the person behind whom the project's clip backgrounds go and measures the eyes of its clips with eye
-/// contact, downloading the person and face models first when they need them, so an export or a cover has them as
-/// the preview shows them. A person in a 3D scene does without what they hold when the subject model cannot be had.
+/// contact and the camera's motion of its stabilized ones, downloading the person and face models first when they need
+/// them, so an export or a cover has them as the preview shows them. A person in a 3D scene does without what they hold
+/// when the subject model cannot be had.
 pub fn prepare_mattes(project: &Project, cache: &Path, cancel: &AtomicBool, report: Report) -> anyhow::Result<()> {
     if nuzky_engine::matte::prepared(cache, project) && !nuzky_engine::matte::held_unseen(cache, project) {
         return Ok(());
@@ -131,7 +132,30 @@ pub fn prepare_mattes(project: &Project, cache: &Path, cancel: &AtomicBool, repo
         }
     }
     nuzky_engine::matte::look_again();
-    nuzky_vision::matte::prepare(project, cache, &models_dir(), cancel, &mut |p| report(p, Some("Finding the person")))
+    let person = !nuzky_engine::matte::missing(cache, project).is_empty()
+        || !nuzky_engine::eyes::missing(cache, project).is_empty();
+    let phase = if person { "Finding the person" } else { "Measuring the camera's motion" };
+    nuzky_vision::matte::prepare(project, cache, &models_dir(), cancel, &mut |p| report(p, Some(phase)))
+}
+
+/// How stabilizing the clips of a project is getting on.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Serialize, Clone, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Stabilizing {
+    /// Files whose camera motion waits to be measured, whether or not a job works on them now.
+    pub waiting: Vec<String>,
+    /// What came of the clips asked for that are stabilized and measured, by clip.
+    pub clips: std::collections::HashMap<String, nuzky_engine::stabilize::Stabilized>,
+}
+
+pub fn stabilizing(project: &Project, cache: &Path, clip_ids: &[String]) -> Stabilizing {
+    let mut cameras = nuzky_engine::stabilize::Cameras::new(cache.to_owned());
+    let clips = project.tracks.iter().flat_map(|t| &t.clips).filter(|c| clip_ids.contains(&c.id));
+    Stabilizing {
+        clips: clips.filter_map(|c| Some((c.id.clone(), cameras.result(project, c)?))).collect(),
+        waiting: nuzky_engine::stabilize::missing(cache, project).into_iter().map(|(asset, _)| asset.path).collect(),
+    }
 }
 
 /// What an export of `project` would download first, for the export dialog to say so.
@@ -202,12 +226,14 @@ pub fn reframe(
     cancel: &AtomicBool,
     report: Report,
 ) -> anyhow::Result<Placed<nuzky_vision::reframe::Reframe>> {
+    let switched = "Another project was opened, so the reframe result was not applied.";
+    let cache = open.read(switched, &mut |host| Ok(host.cache_dir.clone()))?;
+    let models = models_dir();
     let mut result =
-        nuzky_vision::reframe::reframe(&view.project, &models_dir(), (width, height), clip_ids, cancel, &mut |p| {
+        nuzky_vision::reframe::reframe(&view.project, &models, (width, height), clip_ids, &cache, cancel, &mut |p| {
             report(p, Some("Following the face"))
         })?;
     check_cancelled(cancel)?;
-    let switched = "Another project was opened, so the reframe result was not applied.";
     let changed = "The project changed while following the face. Reframe again.";
     let step = place(open, view, std::mem::take(&mut result.commands), switched, changed)?;
     Ok(Placed { found: result, step })
@@ -224,11 +250,12 @@ pub fn follow(
     cancel: &AtomicBool,
     report: Report,
 ) -> anyhow::Result<Placed<nuzky_vision::follow::Followed>> {
-    let mut followed = nuzky_vision::follow::follow(&view.project, clip_id, at_us, region, cancel, &mut |p| {
+    let switched = "Another project was opened, so the clip was not moved.";
+    let cache = open.read(switched, &mut |host| Ok(host.cache_dir.clone()))?;
+    let mut followed = nuzky_vision::follow::follow(&view.project, clip_id, at_us, region, &cache, cancel, &mut |p| {
         report(p, Some("Following"))
     })?;
     check_cancelled(cancel)?;
-    let switched = "Another project was opened, so the clip was not moved.";
     let changed = "The project changed while following. Follow it again.";
     let step = place(open, view, std::mem::take(&mut followed.commands), switched, changed)?;
     Ok(Placed { found: followed, step })

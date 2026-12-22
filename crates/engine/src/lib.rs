@@ -34,6 +34,7 @@ pub mod render;
 pub mod replace;
 pub mod retime;
 pub mod speech;
+pub mod stabilize;
 pub mod stems;
 mod stretch;
 pub mod subtitles;

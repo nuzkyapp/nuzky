@@ -436,7 +436,8 @@ fn work_of(kinds: &[String]) -> Option<&'static str> {
     } else if any(&["voiceover"]) {
         Some("the voiceover recording")
     } else {
-        let restarts = ["audio", "split", "voice", "dereverb", "level", "proxy", "matte", "glance", "eyes", "map"];
+        let restarts =
+            ["audio", "split", "voice", "dereverb", "level", "proxy", "matte", "glance", "eyes", "stabilize", "map"];
         kinds.iter().any(|kind| !restarts.contains(&kind.as_str())).then_some("the analysis")
     }
 }

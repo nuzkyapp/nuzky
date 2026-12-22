@@ -13,6 +13,7 @@ use crate::graphics::three::draw::{Canvas, Place, Three};
 use crate::key::{KEY_WGSL, Key};
 use crate::media::Transfer;
 use crate::model::{self, Adjust};
+use crate::stabilize::Warp;
 
 /// HDR to SDR conversion, shared by the compositor and plugin effects, whose own names never start with `nuzky_`.
 pub(crate) const HDR_WGSL: &str = r#"
@@ -186,6 +187,7 @@ const SHADER: &str = r#"
 struct Layer {
     corners: array<vec4<f32>, 4>, // xy = clip-space position, zw = uv
     local: array<vec4<f32>, 4>, // xy = output pixels from the centre of the visible part
+    recorded: array<vec4<f32>, 4>, // xy = uv in the picture as recorded, which effects may already have steadied
     // opacity, transfer (0 SDR, 1 PQ, 2 HLG), compare: output x left of which no adjustments apply, output HLG (1) or SDR
     opacity: vec4<f32>,
     adjust: vec4<f32>,
@@ -226,6 +228,7 @@ struct VsOut {
     @location(0) uv: vec2<f32>,
     @location(1) local: vec2<f32>,
     @location(2) layer_uv: vec2<f32>, // where in the whole layer, upright, 0..1
+    @location(3) recorded: vec2<f32>, // where in the person's matte and the footage behind them
 };
 
 @vertex
@@ -236,6 +239,7 @@ fn vs(@builtin(vertex_index) i: u32) -> VsOut {
     out.uv = c.zw;
     out.local = layer.local[i].xy;
     out.layer_uv = layer.local[i].zw;
+    out.recorded = layer.recorded[i].xy;
     return out;
 }
 
@@ -476,11 +480,11 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
                 let offset = vec2<f32>(f32(x), f32(y)) * step;
                 var tap = sample_premultiplied(in.uv + offset);
                 if layer.matte.w > 0.0 {
-                    picked_fill += fill_at(in.uv + offset, in.layer_uv + offset) * (1.0 - tap.a) / 25.0;
+                    picked_fill += fill_at(in.recorded + offset, in.layer_uv + offset) * (1.0 - tap.a) / 25.0;
                 } else if matte {
                     // A blur transition blurs the finished picture, so no part of the room shows around the person.
-                    let a = person(in.uv + offset);
-                    let fill = fill_at(in.uv + offset, in.layer_uv + offset) * (1.0 - a);
+                    let a = person(in.recorded + offset);
+                    let fill = fill_at(in.recorded + offset, in.layer_uv + offset) * (1.0 - a);
                     tap *= a;
                     if picked {
                         picked_fill += fill / 25.0;
@@ -492,10 +496,10 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
             }
         }
     } else if matte && layer.matte.w == 0.0 {
-        person_a = person(in.uv);
+        person_a = person(in.recorded);
         if layer.matte.x < 1.5 {
             // The blurred footage is the clip's own picture: tone mapped and adjusted with the person.
-            c = c * person_a + fill_at(in.uv, in.layer_uv) * (1.0 - person_a);
+            c = c * person_a + fill_at(in.recorded, in.layer_uv) * (1.0 - person_a);
         }
     }
     var rgb = c.rgb;
@@ -582,16 +586,16 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
             rgb = fit(mix(vec3<f32>(luma), rgb, 1.0 + layer.adjust.z));
             // Fade maps black to 0.25 and white to 0.95 at full strength, without changing hue.
             rgb = rgb * (1.0 - layer.effects.w * (FADE_BLACK + FADE_WHITE)) + layer.effects.w * FADE_BLACK;
-            let edge = smoothstep(0.2, 0.72, distance(in.uv, vec2<f32>(0.5)));
+            let edge = smoothstep(0.2, 0.72, distance(in.layer_uv, vec2<f32>(0.5)));
             rgb *= 1.0 - edge * layer.effects.x * 0.85;
         }
         rgb = clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0)) * c.a;
     }
     var color = vec4<f32>(rgb, c.a);
     if picked && layer.effects.y <= 0.0 && layer.matte.w > 0.0 {
-        color += fill_at(in.uv, in.layer_uv) * (1.0 - color.a);
+        color += fill_at(in.recorded, in.layer_uv) * (1.0 - color.a);
     } else if picked && layer.effects.y <= 0.0 {
-        color = color * person_a + fill_at(in.uv, in.layer_uv) * (1.0 - person_a);
+        color = color * person_a + fill_at(in.recorded, in.layer_uv) * (1.0 - person_a);
     } else if picked {
         color += picked_fill;
     }
@@ -624,6 +628,7 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
 struct LayerUniform {
     corners: [[f32; 4]; 4],
     local: [[f32; 4]; 4],
+    recorded: [[f32; 4]; 4],
     opacity: [f32; 4],
     adjust: [f32; 4],
     effects: [f32; 4],
@@ -719,6 +724,9 @@ pub struct Layer {
     pub uv_rotation: u32,
     /// Mirrors the rotated image left to right.
     pub mirror: bool,
+    /// Where the picture is taken from to stand steady (`crate::stabilize`); its matte and the footage behind the
+    /// person go with it.
+    pub warp: Option<Warp>,
     pub opacity: f32,
     pub adjust: Adjust,
     pub blur: f32,
@@ -748,6 +756,12 @@ impl Layer {
     /// An upright size in the image's own orientation, as its textures keep it.
     fn upright(&self, [x, y]: [u32; 2]) -> (u32, u32) {
         if self.uv_rotation % 180 == 90 { (y.max(1), x.max(1)) } else { (x.max(1), y.max(1)) }
+    }
+
+    /// Where in the texture the point (u, v) of a steadied layer is taken from; `None` for a layer shown as recorded.
+    fn recorded(&self, at: [f32; 2]) -> Option<[f32; 2]> {
+        let [u, v] = self.warp?.recorded(at);
+        Some(texture_uv(u, v, self.uv_rotation, self.mirror))
     }
 
     /// The texels the layer draws from: its image's, or the result of its effects, no larger than it is shown.
@@ -1472,6 +1486,9 @@ impl Gpu {
         let shift = (layer.uv_rotation / 90) as usize % 4;
         let mut corners = [[0.0; 4]; 4];
         let mut local = [[0.0; 4]; 4];
+        let mut recorded = [[0.0; 4]; 4];
+        // Effects drew the picture steady already.
+        let steady = layer.effects.is_empty();
         let clip_space = |p: [f32; 2]| [p[0] / w as f32 * 2.0 - 1.0, 1.0 - p[1] / h as f32 * 2.0];
         // Triangle strip order: top-left, top-right, bottom-left, bottom-right.
         let strip = [0usize, 1, 3, 2];
@@ -1487,7 +1504,10 @@ impl Gpu {
                     let p = clip_space(layer.corners[cyclic]);
                     // Mirrored, each corner shows what its left-right partner would.
                     let source = if layer.mirror { [1, 0, 3, 2][cyclic] } else { cyclic };
-                    let uv = base[(source + 4 - shift) % 4];
+                    let plain = base[(source + 4 - shift) % 4];
+                    let taken = layer.recorded(base[cyclic]).unwrap_or(plain);
+                    let uv = if steady { taken } else { plain };
+                    recorded[slot] = [taken[0], taken[1], 0.0, 0.0];
                     corners[slot] = [p[0], p[1], uv[0], uv[1]];
                     local[slot] = [0.0, 0.0, base[cyclic][0], base[cyclic][1]];
                 }
@@ -1507,7 +1527,10 @@ impl Gpu {
                 for (slot, cyclic) in strip.into_iter().enumerate() {
                     let [u, v] = drawn[cyclic];
                     let p = clip_space([tl[0] + u * across[0] + v * down[0], tl[1] + u * across[1] + v * down[1]]);
-                    let uv = texture_uv(u, v, layer.uv_rotation, layer.mirror);
+                    let plain = texture_uv(u, v, layer.uv_rotation, layer.mirror);
+                    let taken = layer.recorded([u, v]).unwrap_or(plain);
+                    let uv = if steady { taken } else { plain };
+                    recorded[slot] = [taken[0], taken[1], 0.0, 0.0];
                     corners[slot] = [p[0], p[1], uv[0], uv[1]];
                     local[slot] = [(u - centre[0]) * size[0], (v - centre[1]) * size[1], u, v];
                 }
@@ -1557,6 +1580,7 @@ impl Gpu {
         let uniform = LayerUniform {
             corners,
             local,
+            recorded,
             opacity: [layer.opacity.clamp(0.0, 1.0), picture_transfer, self.compare, self.hdr as u8 as f32],
             adjust: [a.brightness, a.contrast, a.saturation, a.temperature],
             effects: [a.vignette, layer.blur, premult as u8 as f32, a.fade],
@@ -1897,6 +1921,18 @@ impl Gpu {
             let pipeline =
                 self.effect_pipelines.get(&effect.key).context("An effect was drawn before it was prepared")?;
             let p = effect.params;
+            // The first effect takes the picture steady, so the others and the layer find it so.
+            let (to_texture, offsets) = match (i, layer.warp) {
+                (0, Some(warp)) => {
+                    let at = |u: f32, v: f32| {
+                        let [u, v] = warp.recorded([u, v]);
+                        texture_uv(u, v, layer.uv_rotation, layer.mirror)
+                    };
+                    let (o, x, y) = (at(0.0, 0.0), at(1.0, 0.0), at(0.0, 1.0));
+                    ([x[0] - o[0], x[1] - o[1], y[0] - o[0], y[1] - o[1]], [o[0], o[1], offsets[2], offsets[3]])
+                }
+                _ => (to_texture, offsets),
+            };
             let uniform = EffectUniform {
                 to_texture,
                 to_upright,
@@ -2246,6 +2282,7 @@ impl Gpu {
                             [1.0, -1.0, 1.0, 1.0],
                         ],
                         local: [[0.0; 4]; 4],
+                        recorded: [[0.0; 4]; 4],
                         // Its layers drew it in the frames' colour already: HLG stays HLG.
                         opacity: if self.hdr {
                             [1.0, Transfer::Hlg as u8 as f32, 0.0, 1.0]
@@ -2472,6 +2509,7 @@ mod tests {
             corners: [[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0]],
             uv_rotation: 0,
             mirror: false,
+            warp: None,
             opacity: 1.0,
             adjust: Adjust::default(),
             blur: 0.0,
@@ -2515,6 +2553,7 @@ mod tests {
                 corners: [[0.0, 0.0], [4.0, 0.0], [4.0, 4.0], [0.0, 4.0]],
                 uv_rotation: 0,
                 mirror: false,
+                warp: None,
                 opacity: 1.0,
                 adjust: Adjust::default(),
                 blur: 0.0,

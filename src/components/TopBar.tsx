@@ -10,7 +10,7 @@ import { useStyle } from "../lib/style";
 import { openTemplate, useTemplate } from "../lib/template";
 import { formatLength, when } from "../lib/time";
 import { editCopy } from "../lib/library";
-import { AI_EDITING, PLUGIN_RUN, READ_ONLY, openExport, projectDuration, restoreVersion, stopAiRun, useAiLocked, useEditor, whenIdle } from "../lib/store";
+import { AI_EDITING, PLUGIN_RUN, READ_ONLY, openExport, projectDuration, restoreVersion, stopAiRun, stopStabilizing, useAiLocked, useEditor, whenIdle } from "../lib/store";
 import type { ProjectVersion } from "../lib/types";
 import { Button, IconButton, Menu, ProgressBar } from "./ui";
 import { ShareButton } from "./ShareDialog";
@@ -107,7 +107,7 @@ function ProjectsButton() {
   );
 }
 
-/** Background work. A model download shows first, with its Stop; export reopens its dialog; captions and transcripts open their tab; a preview proxy and work an AI agent started can be stopped. */
+/** Background work. A model download shows first, with its Stop; export reopens its dialog; captions and transcripts open their tab; a preview proxy, measuring a camera's motion and work an AI agent started can be stopped. */
 export function JobIndicator() {
   const jobs = useEditor((s) => s.jobs);
   const running = Object.values(jobs).filter((j) => j.status === "running");
@@ -118,7 +118,7 @@ export function JobIndicator() {
     running.find((x) => x.kind === "export") ??
     running.find((x) => x.kind === "captions" || x.kind === "transcript") ??
     // Ahead of the audio prepared beside them, so their Stop is there.
-    running.find((x) => x.kind === "proxy" || x.kind === "agent" || x.kind === "beats") ??
+    running.find((x) => x.kind === "proxy" || x.kind === "agent" || x.kind === "beats" || x.kind === "stabilize") ??
     running[0];
   // Finding the beat waits while the song's sound is prepared by its own job; that is most of the wait.
   const progress = j.kind === "beats" && j.progress === 0 ? (jobs[j.id.replace("beats:", "audio:")]?.progress ?? 0) * 0.95 : j.progress;
@@ -139,7 +139,7 @@ export function JobIndicator() {
         {body}
       </span>
     );
-  if (j.kind === "proxy" || j.kind === "agent" || j.kind === "beats")
+  if (j.kind === "proxy" || j.kind === "agent" || j.kind === "beats" || j.kind === "stabilize")
     return (
       <span className="bar flex h-8 items-center gap-1.5 rounded-full pl-3 pr-1 text-[12px] font-medium text-fg" role="status">
         {body}
@@ -151,9 +151,11 @@ export function JobIndicator() {
               ? `Stop ${j.label.toLowerCase()}. The AI sees that it was stopped.`
               : j.kind === "beats"
                 ? "Stop finding the beat. Nothing in the video changes."
-                : "Stop preparing the preview. It keeps playing the original file, which can stutter."
+                : j.kind === "stabilize"
+                  ? "Stop measuring the camera's motion and turn Stabilization off for this video"
+                  : "Stop preparing the preview. It keeps playing the original file, which can stutter."
           }
-          onClick={() => void api.cancelJob(j.id)}
+          onClick={() => (j.kind === "stabilize" ? stopStabilizing([j.id.slice("stabilize:".length)]) : void api.cancelJob(j.id))}
         >
           Stop
         </Button>
