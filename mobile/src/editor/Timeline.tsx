@@ -134,6 +134,9 @@ function lanesOf(tracks: Track[], compact: boolean | undefined, chapters: boolea
 
 const playhead = () => useEngine.getState().transport.tUs;
 
+/** How long Android takes to lay the timeline out anew. */
+const GROWN_MS = 120;
+
 export function Timeline({ project, bottomInset, compact, missing, onMissing, onSeek, onScrubbing }: Props) {
   const width = useEditorWidth();
   const half = width / 2;
@@ -444,6 +447,12 @@ export function Timeline({ project, bottomInset, compact, missing, onMissing, on
     [follow],
   );
   useLayoutEffect(() => follow(playhead()), [zoom, half, follow]);
+  useEffect(() => {
+    if (Platform.OS !== 'android') return;
+    // Android stops a scroll at the end the content had before it grew for a wider timeline, and tells no one once it has.
+    const grown = setTimeout(() => !useTrim.getState().trim && !useMove.getState().move && follow(playhead()), GROWN_MS);
+    return () => clearTimeout(grown);
+  }, [half, follow]);
   useEffect(() => {
     if (useTrim.getState().trim || useEngine.getState().transport.playing) return;
     const last = Math.max(0, lastFrame(durationUs, live.current.project.canvas.fps));

@@ -467,7 +467,10 @@ export default function Editor() {
               ]}>
               {besides ? (
                 <>
-                  {sideHead}
+                  <View>
+                    {sideHead}
+                    <VoiceoverGuard quiet />
+                  </View>
                   <EditorWidth.Provider value={sideWidth}>
                     <View style={styles.sidePanel}>
                       <View style={(item || picking) && liquidGlass ? [styles.floatingPanel, { bottom: dockBottom }] : styles.sidePanel}>
@@ -479,7 +482,6 @@ export default function Editor() {
               ) : (
                 <AiPanel header={sideHead} />
               )}
-              <VoiceoverGuard quiet />
             </View>
           </View>
         ) : (

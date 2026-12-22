@@ -32,6 +32,8 @@ const FORMATS = [
   { value: '1:1', shape: { width: 12, height: 12 } },
   { value: 'original', label: 'Original' },
 ] as const;
+/** Android has no date of recording for a video that was not filmed on the phone, such as one Nuzky exported. */
+const NEWEST = Platform.OS === 'android' ? AssetField.MODIFICATION_TIME : AssetField.CREATION_TIME;
 const PAGE = 90;
 const COLUMNS = 4;
 const PHOTO_US = 3_000_000;
@@ -122,7 +124,7 @@ export default function NewProject() {
 
   const load = useCallback(
     async (offset: number) => {
-      let query = new Query().orderBy({ key: AssetField.CREATION_TIME, ascending: false }).limit(PAGE).offset(offset);
+      let query = new Query().orderBy({ key: NEWEST, ascending: false }).limit(PAGE).offset(offset);
       if (album) query = query.album(album.album);
       if (filter === 'Videos') query = query.eq(AssetField.MEDIA_TYPE, MediaType.VIDEO);
       else if (filter === 'Photos') query = query.eq(AssetField.MEDIA_TYPE, MediaType.IMAGE);

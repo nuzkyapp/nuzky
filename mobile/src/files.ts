@@ -25,16 +25,17 @@ export async function saveText(name: string, text: string): Promise<boolean> {
 
 /**
  * Makes `file` in a folder the user chooses in Files, numbered when its name is taken, and fills it with `write`, which
- * puts others beside it; one that fails is deleted. Resolves whether a folder was chosen.
+ * puts others beside it under the same name with the endings `beside`; one that fails is deleted. Resolves whether a folder was chosen.
  */
 export async function saveToFolder(
   file: string,
   type: string,
   write: (target: File, folder: Directory, name: string) => Promise<unknown>,
+  beside: string[] = [],
 ): Promise<boolean> {
   const folder = await pickFolder();
   if (!folder) return false;
-  const name = freeName(folder, file);
+  const name = freeName(folder, file, beside);
   const target = folder.createFile(name, type);
   try {
     await write(target, folder, name);
@@ -63,13 +64,14 @@ export async function pickFolder(): Promise<Directory | null> {
   }
 }
 
-/** `file`, numbered when the folder has one of that name. */
-export function freeName(folder: Directory, file: string) {
+/** `file`, numbered when the folder has one of that name, or of its name with one of the endings `beside`. */
+export function freeName(folder: Directory, file: string, beside: string[] = []) {
   const dot = file.includes('.') ? file.lastIndexOf('.') : file.length;
   const taken = new Set(folder.list().map((f) => f.name));
-  let name = file;
-  for (let n = 2; taken.has(name); n++) name = `${file.slice(0, dot)} ${n}${file.slice(dot)}`;
-  return name;
+  const endings = [file.slice(dot), ...beside];
+  let stem = file.slice(0, dot);
+  for (let n = 2; endings.some((end) => taken.has(stem + end)); n++) stem = `${file.slice(0, dot)} ${n}`;
+  return stem + file.slice(dot);
 }
 
 /** A name a file can have, from a project's. */

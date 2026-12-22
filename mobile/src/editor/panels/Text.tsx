@@ -132,7 +132,7 @@ function TextStyles({ project }: { project: Project }) {
   const samples = useSamples(presets && presets.map((p) => ['Aa', p.style]), 66);
   const stickers = useStickers((s) => s.catalog)?.groups[0]?.items.slice(0, 6) ?? [];
   const [width, setWidth] = useState(0);
-  const tile = width > 0 ? (width - 3 * 8) / 4 : 0;
+  const tile = width > 0 ? Math.floor((width - 3 * 8) / 4) : 0;
   return (
     <>
       <ScrollView

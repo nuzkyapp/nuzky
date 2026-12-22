@@ -1,5 +1,5 @@
 import { useEvent } from 'expo';
-import { File } from 'expo-file-system';
+import { Directory, File } from 'expo-file-system';
 import { Asset, getPermissionsAsync, requestPermissionsAsync } from 'expo-media-library/next';
 import { useVideoPlayer, VideoView } from 'expo-video';
 import {
@@ -37,7 +37,7 @@ import { saveCaptions } from '../captionFiles';
 import { BrandIcon } from '../components/BrandIcons';
 import { copyCredits } from '../credits';
 import { message, runJob, useEngine } from '../engine';
-import { fill, freeName, saveFile, saveToFolder } from '../files';
+import { fill, saveFile, saveToFolder } from '../files';
 import { say } from '../Messages';
 import { useSettings } from '../settings';
 import { color, font, gallery, time } from '../theme';
@@ -154,19 +154,15 @@ export function creditsOf(path: string) {
 
 /** Copies a finished file where the user picks, and into a folder with the captions, chapters and credits under its name. */
 export function saveToFiles({ path, beside }: Pick<Made, 'path' | 'beside'>): Promise<boolean> {
-  const file = path
-    .split('/')
-    .pop()!
-    .replace(/ \d{13}(?=( cover| recap)?\.\w+$)/, '');
+  const file = path.split('/').pop()!;
   const texts = beside ?? (creditsFile(path).exists ? [`${stem(path)}.credits.txt`] : []);
   if (texts.length === 0) return saveFile(file, typeOf(path), path);
-  return saveToFolder(file, typeOf(path), async (target, folder, name) => {
+  const endings = texts.map((text) => text.slice(stem(path).length));
+  const write = async (target: File, folder: Directory, name: string) => {
     await fill(target, path);
-    for (const text of texts) {
-      const beside = freeName(folder, stem(name) + text.slice(stem(path).length));
-      await fill(folder.createFile(beside, typeOf(text)), text);
-    }
-  });
+    for (const [i, text] of texts.entries()) await fill(folder.createFile(stem(name) + endings[i], typeOf(text)), text);
+  };
+  return saveToFolder(file, typeOf(path), write, endings);
 }
 
 export function ExportDone({ result, title, cover, back = 'Back to export settings', onBack, onKeepEditing }: Props) {

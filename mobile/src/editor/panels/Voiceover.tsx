@@ -1,6 +1,6 @@
 import { Mic, Plus, Square, TriangleAlert } from 'lucide-react-native';
 import { useEffect, useRef, useState } from 'react';
-import { Keyboard, Linking, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Keyboard, Linking, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
 
 import { MIC_ADVICE } from '../../../../src/lib/soundPlace';
 import { edit, message, useEngine, useMic } from '../../engine';
@@ -178,7 +178,9 @@ export function VoiceoverTool({ project }: { project: Project }) {
 export function VoiceoverGuard({ quiet }: { quiet?: boolean }) {
   const phase = useVoiceover((s) => s.phase);
   const count = useVoiceover((s) => s.count);
-  const covered = useEditor((s) => s.covered);
+  const window = useWindowDimensions();
+  const panel = useEditor((s) => s.covered);
+  const covered = window.width > window.height ? SIDE_LANES : panel;
   const typing = useVoiceover((s) => s.typing);
   if (typing) return <Pressable accessibilityLabel="Close the keyboard" onPress={Keyboard.dismiss} style={styles.guard} />;
   if (phase !== 'countdown' && phase !== 'recording' && phase !== 'stopping') return null;
@@ -211,6 +213,8 @@ export function RecordingClip({ playhead, bottom, pxPerSecond }: { playhead: num
 }
 
 const WORDS = 116;
+/** The lanes and the row with Play under the video with the phone held sideways, where the panel stands beside it. */
+const SIDE_LANES = 172;
 
 const styles = StyleSheet.create({
   meter: { gap: 6 },

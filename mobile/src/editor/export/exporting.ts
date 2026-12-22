@@ -276,7 +276,8 @@ export const saveTimeline = (format: TimelineFormat, bytes: number) =>
         await fill(media.createFile(file.name, ANY), file.path);
         if (get().copying) set({ copying: { done: i + 1, of: made.media.length } });
       }
-      if (get().copying) say('Saved the timeline, its captions and its media to Files.');
+      const captions = made.texts.length > 1 ? ', its captions' : '';
+      if (get().copying) say(`Saved the timeline${captions} and its media to Files.`);
       else target.delete();
     } catch (e) {
       if (target.exists) target.delete();
