@@ -30,13 +30,18 @@ const DRIFT_LU: f64 = 8.0;
 const CLIPS_PER_MIN: f64 = 20.0;
 /// Takes are matched when they differ by this much, and a voice this quiet is raised.
 const TAKES_LU: f64 = 3.0;
-const FAINT_LUFS: f64 = -28.0;
+const FAINT_LUFS: f64 = -21.0;
 
 /// Where nobody speaks the music plays this far under the voice, and under the speech further down by its ducking.
 const MUSIC_UNDER_LU: f64 = 8.0;
 const DUCK_DB: f32 = 12.0;
 /// Music that starts or ends inside the video fades in this long.
 const FADE_IN_US: i64 = 500_000;
+/// In a loud place music plays this far over it between the words, and at most this far under it below them.
+const OVER_PLACE_LU: f64 = 3.0;
+const UNDER_PLACE_LU: f64 = 4.0;
+/// Half a second of words, or of the place between them, is enough to measure.
+const SPOKEN_BLOCKS: usize = 50;
 const DUCK_STEP_DB: f32 = 3.0;
 const MOST_DUCK_DB: f32 = 21.0;
 /// Loudness of the music of a video in which nobody speaks, which the export then levels.
@@ -108,23 +113,50 @@ pub fn plan(
     let changing = ask.run_id.is_some();
     ready(missing(&trial.project, cache))?;
     let asked = asked_song(&trial.project, ask);
-    let mut voices = voices(&trial.project, asked.as_deref(), cache, going)?;
+    let (mut voices, leveled_by_hand) = voices(&trial.project, asked.as_deref(), cache, going)?;
     if let Some(wanted) = &ask.voice {
         let wanted: Vec<String> = wanted.iter().map(name).collect();
         voices.iter_mut().for_each(|voice| voice.set.retain(|setting, _| wanted.contains(setting)));
     }
+    let speakers: Vec<String> = voices.iter().map(|voice| voice.asset.clone()).collect();
+    let speakers: Vec<&str> = speakers.iter().map(String::as_str).collect();
     let mut answer = json!({});
-    answer["voice"] = said_voices(&voices);
-    if changing {
-        let edits = voice_edits(&trial.project, &voices)?;
-        if !edits.is_empty() {
-            trial.apply(edits)?;
-            ready(missing(&trial.project, cache))?;
+    let listen = |trial: &Trial| -> Result<(Heard, Option<Voiced>)> {
+        let speech = Heard::of(&only(&trial.project, &speakers, true), cache, length, going)?;
+        let place = place_of(&trial.project, &speakers);
+        let around = (place.len() > speakers.len())
+            .then(|| Heard::of(&only(&trial.project, &place, true), cache, length, going))
+            .transpose()?;
+        let voiced = Voiced::of(&speech.blocks, &around.as_ref().unwrap_or(&speech).blocks, words);
+        Ok((speech, voiced.filter(|_| !speakers.is_empty())))
+    };
+    let fix = |trial: &mut Trial, voices: &[Voice]| -> Result<bool> {
+        let edits = voice_edits(&trial.project, voices)?;
+        if !changing || edits.is_empty() {
+            return Ok(false);
+        }
+        trial.apply(edits)?;
+        ready(missing(&trial.project, cache))?;
+        Ok(true)
+    };
+    fix(&mut trial, &voices)?;
+    let (mut speech, mut voiced) = listen(&trial)?;
+    let may_level = ask.voice.as_ref().is_none_or(|wanted| wanted.iter().any(|fix| name(fix) == "normalize"));
+    if let Some(quiet_once_clean) = voiced.map(|voiced| voiced.lufs).filter(|&lufs| lufs < FAINT_LUFS)
+        && changing
+        && may_level
+        && !leveled_by_hand
+    {
+        for voice in voices.iter_mut().filter(|voice| !voice.set.contains_key("normalize")) {
+            voice.problems.push(format!("quiet, {quiet_once_clean:.0} LUFS"));
+            voice.set.insert("normalize".into(), json!(true));
+        }
+        if fix(&mut trial, &voices)? {
+            (speech, voiced) = listen(&trial)?;
         }
     }
-    let speakers: Vec<&str> = voices.iter().map(|voice| voice.asset.as_str()).collect();
-    let speech = Heard::of(&only(&trial.project, &speakers, true), cache, length, going)?;
-    let voice_lufs = integrated_lufs(&speech.blocks).filter(|_| !voices.is_empty());
+    answer["voice"] = said_voices(&voices);
+    let voice_lufs = voiced.map(|voiced| voiced.lufs);
     let mut effects = Vec::new();
     // A level the user chose is theirs: what it covers is only said.
     let mut free = Free { music: false, effects: ask.effects_db.is_none() };
@@ -133,11 +165,11 @@ pub fn plan(
         let usual = ask.music_under_db.is_none() && ask.duck_db.is_none();
         if stays(&trial.project, &there, ask, asked.as_deref()) {
             free.music = usual && there.iter().all(untouched);
-            answer["music"] = keep_music(&mut trial, &there, ask, length, voice_lufs, cache, going)?;
+            answer["music"] = keep_music(&mut trial, &there, ask, length, voiced, cache, going)?;
         } else if let Some(song) = song(&trial.project, ask, asked, &there, cache, going)? {
             free.music = usual && song.was.is_none();
             let until = last_word(words, length);
-            answer["music"] = place_music(&mut trial, &song, ask, (length, until), voice_lufs, cache, going)?;
+            answer["music"] = place_music(&mut trial, &song, ask, (length, until), voiced, cache, going)?;
         }
         let already;
         (effects, already) = place_effects(&mut trial, ask, length, voice_lufs, cache, going)?;
@@ -160,11 +192,107 @@ pub fn plan(
         }
         if free.music {
             let duck = |(_, clip, _): (&Track, &Clip, &Asset)| ducking(clip);
-            answer["music"]["duck_db"] = json!(sounding(&trial.project).map(duck).fold(0.0, f32::max));
+            answer["music"]["duck_db"] = json!(tenth(sounding(&trial.project).map(duck).fold(0.0, f32::max)));
         }
         answer["speech"] = said_clarity(&trial.project, &covered, &speakers);
     }
+    if let (Some(voiced), true) = (voiced.filter(|voiced| voiced.place.is_some()), answer["music"].is_object()) {
+        let laid: Vec<&str> = songs(&trial.project, &speakers).iter().map(|(_, asset)| asset.id.as_str()).collect();
+        let others: Vec<&str> =
+            trial.project.assets.iter().map(|asset| asset.id.as_str()).filter(|id| !laid.contains(id)).collect();
+        let music = Heard::of(&only(&trial.project, &others, false), cache, length, going)?;
+        if let Some(why) = voiced.hides(&music.blocks, words) {
+            answer["music"]["hard_to_hear"] = json!(why);
+        }
+    }
     Ok(Mixed { edits: trial.edits, answer })
+}
+
+/// How loud the words are and how loud the place they are said in is, in LUFS.
+#[derive(Clone, Copy, Debug)]
+struct Voiced {
+    lufs: f64,
+    /// Between the words; None without a transcript or without a gap to hear it in.
+    place: Option<f64>,
+}
+
+impl Voiced {
+    /// With a transcript its words say when somebody speaks, however loud the place is.
+    fn of(speech: &[Block], around: &[Block], words: &[TimelineWord]) -> Option<Self> {
+        let lufs = integrated_lufs(speech)?;
+        let (said, between) = apart(speech.len(), words);
+        let lufs = mean_lufs(speech, &said).filter(|_| said.len() >= SPOKEN_BLOCKS).unwrap_or(lufs);
+        let place = usual_lufs(around, &between).filter(|_| between.len() >= SPOKEN_BLOCKS);
+        Some(Self { lufs, place })
+    }
+
+    /// How far under the voice music plays, and how much further it goes down under words, when nobody chose: as usual,
+    /// or as much louder as the place asks for, but under the voice.
+    fn music(self) -> (f64, f32) {
+        let place = self.place.unwrap_or(f64::NEG_INFINITY);
+        let between = (self.lufs - MUSIC_UNDER_LU).max(place + OVER_PLACE_LU).min(self.lufs - 2.0);
+        let below = (self.lufs - MUSIC_UNDER_LU - f64::from(DUCK_DB)).max(place - UNDER_PLACE_LU).min(self.lufs - 10.0);
+        (self.lufs - between, (between - below).clamp(3.0, DUCK_DB.into()) as f32)
+    }
+
+    /// Where the place hides `music`, in words, when it does.
+    fn hides(self, music: &[Block], words: &[TimelineWord]) -> Option<String> {
+        let place = self.place?;
+        let (said, between) = apart(music.len(), words);
+        let louder = |blocks: &[usize]| Some(place - mean_lufs(music, blocks)?);
+        let (under, pauses) = (louder(&said)?, louder(&between)?);
+        if pauses > 3.0 {
+            Some(format!("also between the words the place is {pauses:.0} dB louder than the music"))
+        } else if under > 10.0 {
+            Some(format!(
+                "under the words the place is {under:.0} dB louder than the music; louder it would cover them"
+            ))
+        } else {
+            None
+        }
+    }
+}
+
+/// The blocks inside words, and those a third of a second and more away from any.
+fn apart(blocks: usize, words: &[TimelineWord]) -> (Vec<usize>, Vec<usize>) {
+    let at = |us: i64| ((us / 10_000).max(0) as usize).min(blocks);
+    let (mut said, mut between, mut free) = (Vec::new(), Vec::new(), 0);
+    for word in words {
+        between.extend(free..at(word.start_us - 300_000).max(free));
+        said.extend(at(word.start_us)..at(word.end_us));
+        free = free.max(at(word.end_us + 300_000));
+    }
+    if !words.is_empty() {
+        between.extend(free..blocks);
+    }
+    (said, between)
+}
+
+fn tenth(db: f32) -> f64 {
+    (f64::from(db) * 10.0).round() / 10.0
+}
+
+fn mean_lufs(blocks: &[Block], at: &[usize]) -> Option<f64> {
+    let power = at.iter().filter_map(|&i| blocks.get(i)).map(|block| block[0] as f64).sum::<f64>();
+    Some(power_lufs(power / at.len() as f64)).filter(|lufs| lufs.is_finite())
+}
+
+/// The level half of the blocks are under, which a word the transcript missed does not move.
+fn usual_lufs(blocks: &[Block], at: &[usize]) -> Option<f64> {
+    let mut powers: Vec<f32> = at.iter().filter_map(|&i| blocks.get(i)).map(|block| block[0]).collect();
+    powers.sort_by(f32::total_cmp);
+    powers.get(powers.len() / 2).map(|&power| power_lufs(power.into())).filter(|lufs| lufs.is_finite())
+}
+
+/// Everything filmed or said, without the songs and the effects.
+fn place_of<'a>(project: &'a Project, speakers: &[&'a str]) -> Vec<&'a str> {
+    let mut place = speakers.to_vec();
+    for (_, _, asset) in sounding(project) {
+        if asset.kind == AssetKind::Video && !place.contains(&asset.id.as_str()) {
+            place.push(&asset.id);
+        }
+    }
+    place
 }
 
 /// What may be turned down to keep the words clear.
@@ -337,7 +465,7 @@ fn is_song(asset: &Asset, asked: Option<&str>, cache: &Path, going: Going) -> bo
                 .is_ok_and(|beats| beats.confidence >= SONG_BEAT))
 }
 
-fn voices(project: &Project, asked: Option<&str>, cache: &Path, going: Going) -> Result<Vec<Voice>> {
+fn voices(project: &Project, asked: Option<&str>, cache: &Path, going: Going) -> Result<(Vec<Voice>, bool)> {
     let mut voices: Vec<Voice> = Vec::new();
     let mut leveled_by_hand = false;
     for asset in &project.assets {
@@ -372,7 +500,7 @@ fn voices(project: &Project, asked: Option<&str>, cache: &Path, going: Going) ->
         let why = if loudest - quietest >= TAKES_LU {
             format!("{:.0} LUFS, takes differ by {:.0} LU", level(voice), loudest - quietest)
         } else if level(voice) < FAINT_LUFS {
-            format!("faint, {:.0} LUFS", level(voice))
+            format!("quiet, {:.0} LUFS", level(voice))
         } else {
             continue;
         };
@@ -387,7 +515,7 @@ fn voices(project: &Project, asked: Option<&str>, cache: &Path, going: Going) ->
             voice.problems.retain(|problem| problem.starts_with("clipped") || problem.starts_with("whine"));
         }
     }
-    Ok(voices)
+    Ok((voices, leveled_by_hand))
 }
 
 /// Whether the clip already has a voice setting on.
@@ -560,13 +688,13 @@ fn keep_music(
     there: &[Clip],
     ask: &MixSound,
     length: i64,
-    voice_lufs: Option<f64>,
+    voiced: Option<Voiced>,
     cache: &Path,
     going: Going,
 ) -> Result<Value> {
     let fresh = there.iter().all(untouched);
-    let full = voice_lufs.unwrap_or(ALONE_LUFS);
-    let (usual_under, usual_duck) = if voice_lufs.is_some() { (MUSIC_UNDER_LU, DUCK_DB) } else { (0.0, 0.0) };
+    let full = voiced.map_or(ALONE_LUFS, |voiced| voiced.lufs);
+    let (usual_under, usual_duck) = voiced.map_or((0.0, 0.0), Voiced::music);
     let under = ask.music_under_db.or(fresh.then_some(usual_under));
     let duck = ask.duck_db.or(fresh.then_some(usual_duck));
     let mut titles: Vec<String> = Vec::new();
@@ -616,10 +744,10 @@ fn keep_music(
     let to = left.iter().map(Clip::end_us).max().unwrap_or(length);
     let mut said = json!({"title": titles.join(", "), "range_us": [from, to], "kept": true});
     if let Some(under) = under {
-        said["under_db"] = json!(under);
+        said["under_db"] = json!(under.round() + 0.0);
     }
     if let Some(duck) = duck {
-        said["duck_db"] = json!(duck);
+        said["duck_db"] = json!(tenth(duck));
     }
     Ok(said)
 }
@@ -714,7 +842,7 @@ fn place_music(
     song: &Song,
     ask: &MixSound,
     (length, spoken_until): (i64, i64),
-    voice_lufs: Option<f64>,
+    voiced: Option<Voiced>,
     cache: &Path,
     going: Going,
 ) -> Result<Value> {
@@ -724,18 +852,15 @@ fn place_music(
     let blocks = blocks(&nuzky_engine::audio::ensure_pcm(cache, asset, |_| going())?, going)?;
     // By its loud passages rather than its average, so a chorus is no louder under the voice than a verse.
     let loud = loud_passages(&blocks[..blocks.len().min(((to - from) / 10_000) as usize)]).unwrap_or(ALONE_LUFS);
-    let full = voice_lufs.unwrap_or(ALONE_LUFS);
+    let full = voiced.map_or(ALONE_LUFS, |voiced| voiced.lufs);
+    let (usual_under, usual_duck) = voiced.map_or((0.0, 0.0), Voiced::music);
     let volume = match (ask.music_under_db, song.was) {
         (None, Some(was)) => was.volume,
-        (under, _) => {
-            let usual = if voice_lufs.is_some() { MUSIC_UNDER_LU } else { 0.0 };
-            db_to_gain((full - under.unwrap_or(usual) - loud).clamp(-60.0, 12.0))
-        }
+        (under, _) => db_to_gain((full - under.unwrap_or(usual_under) - loud).clamp(-60.0, 12.0)),
     };
-    let usual = if voice_lufs.is_some() { DUCK_DB } else { 0.0 };
-    let duck = ask.duck_db.or(song.was.map(|was| was.duck_db)).unwrap_or(usual);
+    let duck = ask.duck_db.or(song.was.map(|was| was.duck_db)).unwrap_or(usual_duck);
     let mut said = json!({
-        "title": asset.name, "under_db": (full - loud - 20.0 * f64::from(volume).log10()).round() + 0.0, "duck_db": duck,
+        "title": asset.name, "under_db": (full - loud - 20.0 * f64::from(volume).log10()).round() + 0.0, "duck_db": tenth(duck),
     });
     let mut gone: Vec<String> = sounding(&trial.project)
         .filter(|(_, clip, other)| song.replaces.contains(&clip.id) && other.id != asset.id)
@@ -1243,6 +1368,42 @@ mod tests {
         let at = hit(&whoosh).unwrap().at_us;
         assert!((290_000..360_000).contains(&at), "{at}");
         assert!(hit(&[[0.0; 2]; 30]).is_none());
+    }
+
+    #[test]
+    fn music_stays_audible_in_a_loud_place_and_under_the_voice() {
+        let word = |i: i64| TimelineWord {
+            start_us: i * 1_000_000,
+            end_us: i * 1_000_000 + 400_000,
+            text: "word".into(),
+            probability: 1.0,
+            clip_id: "clip".into(),
+            asset_id: "talk".into(),
+            source_start_us: i * 1_000_000,
+        };
+        let words: Vec<TimelineWord> = (0..10).filter(|i| !(4..7).contains(i)).map(word).collect();
+        let sound = |said: f64, between: f64| -> Vec<Block> {
+            let level = |lufs: f64| 10f64.powf((lufs + 0.691) / 10.0) as f32;
+            let spoken = |i: i64| words.iter().any(|word| (word.start_us..word.end_us).contains(&(i * 10_000)));
+            (0..1_000).map(|i| [level(if spoken(i) { said } else { between }), 0.0]).collect()
+        };
+        let voiced = |place: f64| {
+            let speech = sound(-18.0, place);
+            Voiced::of(&speech, &speech, &words).unwrap()
+        };
+        let (quiet, loud, louder) = (voiced(-60.0), voiced(-26.0), voiced(-20.0));
+        assert!((loud.lufs + 18.0).abs() < 0.1 && (loud.place.unwrap() + 26.0).abs() < 0.1, "{loud:?}");
+        assert_eq!(quiet.music().1, DUCK_DB);
+        assert!((quiet.music().0 - MUSIC_UNDER_LU).abs() < 0.1, "{:?}", quiet.music());
+        for place in [loud, louder] {
+            let (under, duck) = place.music();
+            assert!(under >= 2.0 && under + f64::from(duck) >= 9.9, "{place:?} {under} {duck}");
+        }
+        assert!(loud.lufs - loud.music().0 > loud.place.unwrap() + 2.0, "{:?}", loud.music());
+        assert_eq!(loud.hides(&sound(-32.0, -23.0), &words), None);
+        assert!(loud.hides(&sound(-46.0, -40.0), &words).unwrap().starts_with("also between"));
+        assert!(loud.hides(&sound(-46.0, -23.0), &words).unwrap().starts_with("under the words"));
+        assert_eq!(Voiced::of(&sound(-18.0, -26.0), &sound(-18.0, -26.0), &[]).unwrap().place, None);
     }
 
     #[test]
