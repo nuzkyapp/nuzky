@@ -81,4 +81,4 @@ export function fileName(name: string) {
 }
 
 /** `name` without what would end a file's address or start a code in it, for a file other apps get. */
-export const plainAddress = (name: string) => name.replace(/[#?%]/g, ' ');
+export const plainAddress = (name: string) => name.replace(/[#?%\s]+/g, ' ').trim() || 'Nuzky';
