@@ -17,6 +17,7 @@ use ff::util::{color, format::Pixel, frame};
 use ffmpeg_next as ff;
 
 use crate::audio::PeakWriter;
+use crate::card::Card;
 use crate::gpu::Texels;
 use crate::model::{Asset, AssetKind, CHANNELS, SAMPLE_RATE};
 
@@ -958,6 +959,7 @@ pub struct VideoDecoder {
     /// `convert` gives HDR frames in 16-bit floats, for an HDR export.
     pub deep: bool,
     pub activity: Arc<Activity>,
+    card: Option<Box<Card>>,
 }
 
 unsafe impl Send for VideoDecoder {}
@@ -1033,6 +1035,7 @@ impl VideoDecoder {
             frame_duration_us: (1_000_000.0 / fps.clamp(1.0, 240.0)) as i64,
             deep: false,
             activity: Arc::default(),
+            card: None,
         })
     }
 
@@ -1043,13 +1046,17 @@ impl VideoDecoder {
         Ok(decoder)
     }
 
-    /// Decodes on the hardware's video decoder (VideoToolbox, or MediaCodec on Android), which gives the software
-    /// decoder's frames for a fraction of its CPU time. Errs where FFmpeg has no hardware decoder for the video, and
-    /// `next_frame` errs on a frame the hardware does not decode, instead of skipping it or decoding it in software.
+    /// Decodes on the hardware's video decoder (VideoToolbox, Direct3D 11 on Windows, or MediaCodec on Android), which
+    /// gives the software decoder's frames for a fraction of its CPU time. Errs where FFmpeg has no hardware decoder for
+    /// the video, and `next_frame` errs on a frame the hardware does not decode, instead of skipping it or decoding it in
+    /// software. On Windows it also errs on a picture unlike the software decoder's (`Card::compare`).
     pub(crate) fn open_hardware(path: &Path) -> Result<Self> {
         // Elsewhere there is none: fail before opening the file, which the software decoder opens again.
-        if !cfg!(any(target_os = "macos", target_os = "ios", target_os = "android")) {
+        if !cfg!(any(target_os = "macos", target_os = "ios", target_os = "android", windows)) {
             bail!("FFmpeg has no hardware video decoder here");
+        }
+        if cfg!(windows) && CARD_AVOIDED.load(Ordering::Relaxed) {
+            bail!("Nuzky crashed before, perhaps in the graphics driver");
         }
         let mut decoder = Self::open(path)?;
         let picture = Picture::of(&decoder.decoder);
@@ -1061,11 +1068,16 @@ impl VideoDecoder {
             let codec = mediacodec(ctx.id()).with_context(|| format!("No MediaCodec decoder for {:?}", ctx.id()))?;
             ctx.decoder().open_as(codec)?.video()?
         } else {
-            if !on_videotoolbox(ctx.id()) {
+            if !on_gpu(ctx.id()) {
                 bail!("FFmpeg does not decode {:?} on the GPU", ctx.id());
             }
             // The codec context owns the reference and lets it go when it is freed.
             unsafe { (*ctx.as_mut_ptr()).hw_device_ctx = hardware_device()? };
+            if cfg!(windows) {
+                // Without it FFmpeg's H.264 decoder logs some failures of the card and gives the picture all the same.
+                unsafe { (*ctx.as_mut_ptr()).err_recognition |= ff::ffi::AV_EF_EXPLODE };
+                decoder.card = Some(Box::new(Card::new(path)));
+            }
             ctx.decoder().video()?
         };
         decoder.hardware = Some(picture);
@@ -1177,7 +1189,7 @@ impl VideoDecoder {
                 Ok(()) => {
                     self.activity.step();
                     if let Some(picture) = &self.hardware {
-                        f = picture.read(f)?;
+                        f = picture.read(f, self.card.as_deref_mut())?;
                     }
                     if self.is_image
                         && let Some((rotation, _)) = frame_orientation(&f)
@@ -1185,6 +1197,9 @@ impl VideoDecoder {
                         self.rotation = rotation;
                     }
                     let t = self.micros(f.timestamp().or(f.pts()).unwrap_or(0));
+                    if let Some(card) = &mut self.card {
+                        card.compare(t, &f)?;
+                    }
                     if self.is_image {
                         self.image = Some((t, f.clone()));
                     }
@@ -1263,26 +1278,44 @@ impl VideoDecoder {
 /// First step back when a seek lands after the frame it was asked for; doubled on every retry.
 const SEEK_BACK_OFF_US: i64 = 1_000_000;
 
-/// VideoToolbox, the video decoder of Apple's GPUs, when FFmpeg was built with it.
+/// The GPU's video decoder in FFmpeg, and the format of the pictures it leaves in the GPU's memory.
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+const GPU: Option<(ff::ffi::AVHWDeviceType, Pixel)> =
+    Some((ff::ffi::AVHWDeviceType::AV_HWDEVICE_TYPE_VIDEOTOOLBOX, Pixel::VIDEOTOOLBOX));
+#[cfg(windows)]
+const GPU: Option<(ff::ffi::AVHWDeviceType, Pixel)> =
+    Some((ff::ffi::AVHWDeviceType::AV_HWDEVICE_TYPE_D3D11VA, Pixel::D3D11));
+#[cfg(not(any(target_os = "macos", target_os = "ios", windows)))]
+const GPU: Option<(ff::ffi::AVHWDeviceType, Pixel)> = None;
+
+static CARD_AVOIDED: AtomicBool = AtomicBool::new(false);
+
+/// Keeps video off a Windows graphics card's decoder until Nuzky quits. The app asks for it after a crash: one in the
+/// graphics driver would otherwise come back every time the project opens and its preview copies are made.
+pub fn avoid_graphics_card() {
+    CARD_AVOIDED.store(true, Ordering::Relaxed);
+}
+
+/// The GPU's video decoder, when FFmpeg was built with it and the computer has it.
 fn hardware_device() -> Result<*mut ff::ffi::AVBufferRef> {
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    let mut device = std::ptr::null_mut();
+    if let Some((kind, _)) = GPU
+        && unsafe { ff::ffi::av_hwdevice_ctx_create(&mut device, kind, std::ptr::null(), std::ptr::null_mut(), 0) } >= 0
     {
-        let mut device = std::ptr::null_mut();
-        let kind = ff::ffi::AVHWDeviceType::AV_HWDEVICE_TYPE_VIDEOTOOLBOX;
-        if unsafe { ff::ffi::av_hwdevice_ctx_create(&mut device, kind, std::ptr::null(), std::ptr::null_mut(), 0) } >= 0
-        {
-            return Ok(device);
-        }
+        return Ok(device);
     }
     bail!("FFmpeg has no hardware video decoder here")
 }
 
-/// Whether FFmpeg decodes `codec` with VideoToolbox. It does not decode Motion JPEG there, for one.
-fn on_videotoolbox(codec: ff::codec::Id) -> bool {
-    let Some(decoder) = ff::decoder::find(codec) else { return false };
+/// Whether FFmpeg decodes `codec` on the GPU. VideoToolbox does not decode Motion JPEG there, for one. On Windows only
+/// what phones record is, as their standards define every sample and `Card::compare` can compare them.
+fn on_gpu(codec: ff::codec::Id) -> bool {
+    if cfg!(windows) && !matches!(codec, ff::codec::Id::H264 | ff::codec::Id::HEVC) {
+        return false;
+    }
+    let (Some((kind, _)), Some(decoder)) = (GPU, ff::decoder::find(codec)) else { return false };
     (0..).map_while(|i| unsafe { ff::ffi::avcodec_get_hw_config(decoder.as_ptr(), i).as_ref() }).any(|config| {
-        config.device_type == ff::ffi::AVHWDeviceType::AV_HWDEVICE_TYPE_VIDEOTOOLBOX
-            && config.methods & ff::ffi::AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX as i32 != 0
+        config.device_type == kind && config.methods & ff::ffi::AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX as i32 != 0
     })
 }
 
@@ -1321,19 +1354,21 @@ impl Picture {
 
     /// The picture of a frame the hardware decoded. VideoToolbox's is read in place from the GPU's memory, which
     /// Apple's chips share with the CPU; MediaCodec's is in memory already, with the colours the phone's maker says,
-    /// so the file's are put back. FFmpeg decodes in software what VideoToolbox refuses; that and a frame of another
-    /// size than the file's are errors, so a caller can decode the whole file in software instead.
-    fn read(&self, f: frame::Video) -> Result<frame::Video> {
+    /// so the file's are put back; a Windows graphics `card`'s is copied out of it. FFmpeg decodes in software what
+    /// VideoToolbox or the card refuses; that and a frame of another size than the file's are errors, so a caller can
+    /// decode the whole file in software instead.
+    fn read(&self, f: frame::Video, card: Option<&mut Card>) -> Result<frame::Video> {
         use ff::ffi::{
             AVColorPrimaries::AVCOL_PRI_UNSPECIFIED, AVColorRange::AVCOL_RANGE_UNSPECIFIED,
             AVColorSpace::AVCOL_SPC_UNSPECIFIED, AVColorTransferCharacteristic::AVCOL_TRC_UNSPECIFIED,
         };
         let mut picture = if cfg!(target_os = "android") {
             f
+        } else if GPU.is_none_or(|(_, format)| f.format() != format) {
+            bail!("The hardware decoder does not decode this video");
+        } else if let Some(card) = card {
+            card.picture(&f)?
         } else {
-            if f.format() != Pixel::VIDEOTOOLBOX {
-                bail!("The hardware decoder does not decode this video");
-            }
             let mut mapped = frame::Video::empty();
             unsafe {
                 let flags = ff::ffi::AV_HWFRAME_MAP_READ as i32;

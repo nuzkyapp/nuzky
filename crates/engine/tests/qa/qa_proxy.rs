@@ -72,6 +72,31 @@ fn render(project: &nuzky_engine::Project, renderer: &mut Renderer, t: i64) -> V
     renderer.render(project, t, 270, 480, Wait::Exact, false).unwrap()
 }
 
+/// The most any picture of the proxy differs from FFmpeg's of the original, whose colours `scale` names. Checks that
+/// the proxy has all its frames, at the times FFmpeg reads.
+fn worst_error(source: &Path, proxy: &Path, scale: &str, transfer: Transfer) -> f64 {
+    let reference = pts(source);
+    assert_eq!(frame_times(VideoDecoder::open_proxy(proxy).unwrap()), reference, "proxy frame times");
+    let (w, h) = SMALL;
+    let truth = run(Command::new("ffmpeg")
+        .args(["-v", "error", "-noautorotate", "-i"])
+        .arg(source)
+        .args(["-vf", &format!("scale={w}:{h}:flags=bilinear:{scale},format=rgba")])
+        .args(["-f", "rawvideo", "-fps_mode", "passthrough", "-"]))
+    .stdout;
+    let size = (w * h * 4) as usize;
+    assert_eq!(truth.len(), size * reference.len());
+    let mut decoder = VideoDecoder::open_proxy(proxy).unwrap();
+    let mut worst = 0f64;
+    for i in 0..reference.len() {
+        let (t, f) = decoder.next_frame().unwrap().unwrap();
+        let rgba = decoder.convert(&f, t, w, h).unwrap();
+        assert_eq!(rgba.transfer, transfer, "frame {i} keeps its transfer");
+        worst = worst.max(mae(&rgba.data, &truth[i * size..(i + 1) * size]));
+    }
+    worst
+}
+
 /// Every frame of an export, as RGBA.
 fn frames(path: &Path) -> Vec<u8> {
     raw(path, &[])
@@ -108,30 +133,12 @@ fn proxy_keeps_the_frame_times_colours_and_orientation_and_export_never_reads_it
     );
     assert_eq!(stream["has_b_frames"].as_u64(), Some(0));
 
-    // The proxy has the original's frames at the original's times, as FFmpeg reads them.
+    // The proxy has the original's frames at the original's times, as FFmpeg reads them, and its pictures match
+    // FFmpeg's of the original, HLG and its BT.2020 matrix included.
     let reference = pts(&source);
     assert_eq!(reference.len(), 48);
     assert_eq!(frame_times(VideoDecoder::open(&source).unwrap()), reference);
-    assert_eq!(frame_times(VideoDecoder::open_proxy(&made).unwrap()), reference, "proxy frame times");
-
-    // Its pictures match FFmpeg's of the original, HLG and its BT.2020 matrix included.
-    let (w, h) = SMALL;
-    let truth = run(Command::new("ffmpeg")
-        .args(["-v", "error", "-noautorotate", "-i"])
-        .arg(&source)
-        .args(["-vf", &format!("scale={w}:{h}:flags=bilinear:in_color_matrix=bt2020:in_range=limited,format=rgba")])
-        .args(["-f", "rawvideo", "-fps_mode", "passthrough", "-"]))
-    .stdout;
-    let size = (w * h * 4) as usize;
-    assert_eq!(truth.len(), size * reference.len());
-    let mut decoder = VideoDecoder::open_proxy(&made).unwrap();
-    let mut worst = 0f64;
-    for i in 0..reference.len() {
-        let (t, f) = decoder.next_frame().unwrap().unwrap();
-        let rgba = decoder.convert(&f, t, w, h).unwrap();
-        assert_eq!(rgba.transfer, Transfer::Hlg, "frame {i} keeps its HDR transfer");
-        worst = worst.max(mae(&rgba.data, &truth[i * size..(i + 1) * size]));
-    }
+    let worst = worst_error(&source, &made, "in_color_matrix=bt2020:in_range=limited", Transfer::Hlg);
     assert!(worst < 2.5, "proxy pixels differ from FFmpeg's original by MAE {worst:.2}");
 
     // The preview from the proxy shows what it shows from the original: turned upright and tone mapped.
@@ -146,7 +153,6 @@ fn proxy_keeps_the_frame_times_colours_and_orientation_and_export_never_reads_it
     // Swap in a proxy that is plainly another picture: the preview shows it, export still shows the file.
     let magenta = d.join("magenta.mp4");
     ff(&["-f", "lavfi", "-i", "color=magenta:s=192x108:r=30:d=3", "-c:v", "libx264", "-threads", "2"], &magenta);
-    drop(decoder);
     drop(preview);
     std::fs::rename(&magenta, &made).unwrap();
     let mut fresh = Renderer::new().unwrap();
@@ -164,4 +170,35 @@ fn proxy_keeps_the_frame_times_colours_and_orientation_and_export_never_reads_it
     export(&project, &cache, &with, &options, &AtomicBool::new(false), |_| {}).unwrap();
     export(&project, &d.join("cache-without"), &without, &options, &AtomicBool::new(false), |_| {}).unwrap();
     assert!(frames(&with) == frames(&without), "export reads the original whether a proxy exists or not");
+}
+
+/// The 8-bit video phones record beside HDR: H.264 and HEVC at a variable frame rate, turned upright, with B-frames.
+#[test]
+fn proxy_of_8_bit_phone_video_has_the_pictures_ffmpeg_decodes() {
+    if !available() {
+        return;
+    }
+    let d = dir("proxy-8-bit");
+    let cache = d.join("cache");
+    std::fs::remove_dir_all(&cache).ok();
+    let encoders = run(Command::new("ffmpeg").args(["-hide_banner", "-encoders"]));
+    for (encoder, tag) in [("libx264", "avc1"), ("libx265", "hvc1")] {
+        if !String::from_utf8_lossy(&encoders.stdout).contains(encoder) {
+            eprintln!("SKIP: ffmpeg without {encoder}");
+            continue;
+        }
+        let (stored, clip) = (d.join(format!("{encoder}-stored.mov")), d.join(format!("{encoder}.mov")));
+        let times = "settb=1/600,setpts='if(lt(N,24),N*20+eq(mod(N,4),1)*7,480+(N-24)*50)'";
+        let colours =
+            ["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv"];
+        let encode = ["-c:v", encoder, "-preset", "ultrafast", "-bf", "3", "-g", "30", "-tag:v", tag];
+        let vf = format!("{times},scale=out_color_matrix=bt709:out_range=tv,format=yuv420p");
+        let input = ["-f", "lavfi", "-i", "testsrc2=s=2560x1440:r=30:d=1.6", "-vf", &vf];
+        let rate = ["-fps_mode", "vfr", "-enc_time_base", "1/600", "-video_track_timescale", "600"];
+        ff(&[&input[..], &rate, &encode, &colours].concat(), &stored);
+        ff(&["-display_rotation", "-90", "-i", stored.to_str().unwrap(), "-c", "copy"], &clip);
+        let made = proxy::ensure_proxy(&cache, &clip, |_| Ok(())).unwrap();
+        let worst = worst_error(&clip, &made, "in_color_matrix=bt709:in_range=limited", Transfer::Sdr);
+        assert!(worst < 2.5, "{encoder}: proxy pixels differ from FFmpeg's original by MAE {worst:.2}");
+    }
 }

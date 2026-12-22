@@ -139,8 +139,9 @@ const PARTS_AHEAD: usize = 4;
 /// GPU decoders for the parts of the video, and where the parts start.
 fn on_gpu(source: &Path, progress: &mut impl FnMut(f32) -> Result<()>) -> Result<(Vec<VideoDecoder>, Vec<i64>)> {
     let first = VideoDecoder::open_hardware(source)?;
-    // A phone has one decoder for 4K, so its video is one part.
-    if PHONE {
+    // A phone has one decoder for 4K. On Windows a decoder of 4K takes about half a gigabyte of the graphics card's
+    // memory, and how many an old card holds is unknown. So their video is one part.
+    if PHONE || cfg!(windows) {
         return Ok((vec![first], vec![i64::MIN]));
     }
     let starts = part_starts(source, progress)?;
@@ -454,8 +455,9 @@ fn open_encoder(
         options.set("crf", "20");
         // Four threads, eight cores for the two parts at once: 10 minutes of 1080p phone HEVC on an M4 Pro take 40 s
         // instead of 58 s with two (docs/PERFORMANCE.md). Decoding the original for the preview meanwhile takes about
-        // a quarter of a core.
-        options.set("threads", "4");
+        // a quarter of a core. A processor of fewer than eight cores keeps half of them for the preview.
+        let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+        options.set("threads", &(cores / 2).clamp(1, 4).to_string());
     } else {
         // A phone's encoder takes a bit rate in place of a quality.
         let pixels = f64::from(w) * f64::from(h) * 1e6 / frame_us.max(1) as f64;

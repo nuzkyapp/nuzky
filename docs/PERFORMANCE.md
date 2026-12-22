@@ -61,7 +61,7 @@ What people wait for on a long project is the work in the background: transcript
 
 - **Transcription**: recognition is 2/3 of the job. 89 % of its samples wait for the GPU in Whisper's encoder (`whisper_encode_internal`), while the CPU is nearly idle. Nuzky recognises each stretch of speech the voice detector finds on its own, so the words of one stretch never drift into the next, and Whisper's encoder works on a full 30 s window each time: the talk has 68 stretches, many under a second, so the encoder runs more than three times as often as 10 minutes of speech would need. Measuring word times with the wav2vec2 model on the CPU is the other third: its matrix products kept about 8 cores busy, with threads waiting between them.
 - **Export** keeps about 9.5 of the 12 cores busy. x264 at `medium` takes about half of that: alone it encodes this 1080×1920 video at about 300 frames a second, while the whole export makes about 160. Decoding the phone's HEVC in software takes about 15 % (31 s of CPU for 2 minutes of video; on the GPU 3 s), converting colours and rendering the rest. Nuzky's own code takes under 1 %.
-- **Preview copies** decode on the GPU and encode with x264 at `veryfast`, two parts at once (#152), each encoder on two threads before the change below.
+- **Preview copies** decode on the GPU of a Mac and encode with x264 at `veryfast`, two parts at once (#152), each encoder on two threads before the change below.
 - The debug build took three times as long to transcribe: measure with `NUZKY_REPRO_RELEASE=1`.
 
 ## Changes
@@ -92,6 +92,23 @@ The whole transcription of the talk (`recognise`, as the app runs it), six runs 
 Measuring after recognition now takes 2 to 6 s instead of 20 to 24 s, but recognition itself takes 43 to 60 s instead of 42 to 48 s while the CPU works beside it; giving the model only half the cores did not change that (57.2, 62.4, 64.7 s). The heavy runs at the start of each table are other work on the computer.
 
 **Preview copies with four encoder threads** (`crates/engine/src/proxy.rs`). Each of the two parts' x264 encoders had two threads, to leave cores to the preview. With four, the copy of the talk took 36.9 and 43.2 s instead of 59.8 and 56.6 s (three: 44.0 and 43.0 s), measured with `nuzky bench --proxy`. Decoding the original for the preview meanwhile takes about a quarter of a core, and four cores stay free. The copies keep the same frames at the same times; only x264's own choices inside the file can differ.
+
+**Preview copies on Windows and on small processors** (`crates/engine/src/media.rs`, `card.rs`, `proxy.rs`). On Windows the copy of H.264 and HEVC is decoded on the graphics card through Direct3D 11 (D3D11VA), and in software when there is no card, it refuses the video or it fails on the way. The video is one part, not two as on a Mac: a decoder of 4K takes about half a gigabyte of the card's memory, and how many an old card holds is unknown. The card's pictures are laid out as the software decoder's before they are scaled, so the copy is the same file, byte for byte. A card that decodes wrongly reports no error, so the first five pictures, and five from a keyframe every 10 s, are compared with the software decoder's, and one sample that differs sends the whole file to software. After a crash the next start keeps off the card, as the crash may have been in its driver. Export decodes in software, as before.
+
+x264 gets half the processor's threads, at most four: four from eight threads on, as the M4 Pro above, two on four threads and one on two.
+
+**No copy has been made on a real card on Windows yet, nor timed there.** What follows ran on Linux: the same code read the pictures of a Radeon RX 6800 XT through VAAPI instead of Direct3D 11, in a test build with the engine optimised as in a release, on a Ryzen 7 5800X3D (8 cores, 16 threads) whose other work kept the load average at 17 to 39. Each clip has 45 Mbit/s 4K or 14 Mbit/s 1080p 10-bit HEVC. Five runs each, alternating, 10 s of 4K and 30 s of 1080p:
+
+| | Time (s) | Median | Processor time, median |
+|---|---|---|---|
+| 4K, software | 14.9, 13.8, 15.9, 5.4, 9.5 | 13.8 s | 32.4 s |
+| 4K, card | 8.9, 9.0, 9.5, 4.0, 8.5 | 8.9 s | 15.0 s |
+| 1080p, software | 20.7, 27.9, 20.9, 6.4, 10.4 | 20.7 s | 46.0 s |
+| 1080p, card | 17.0, 18.7, 11.8, 6.7, 13.1 | 13.1 s | 32.0 s |
+
+The processor time is the steady number: a card saves half of it at 4K and a third at 1080p, where x264 takes most of the rest. How long a copy takes changed threefold with the other work. A clip that is light to decode gains no time on a processor this fast: 11 s of a 1440p test pattern in 10-bit HEVC took 4.6 s with the card and 3.5 s without, one run each.
+
+To see what is left for the preview, the 1080p clip was also decoded at its own speed while its copy was made, both kept on four processor threads, and frames ready more than 0.2 s late were counted. In software with four x264 threads 21 to 84 % of the frames were late in ten runs (median 52 %), with two 3 to 77 % (median 23 %), fewer in nine of the ten pairs; the copy took no measurably different time. With the card 0 to 70 % were late in five runs (median 40 %), against 63 % for the software runs beside them with two threads.
 
 ## Not changed
 
