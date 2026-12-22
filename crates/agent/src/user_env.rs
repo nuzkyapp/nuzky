@@ -43,7 +43,7 @@ fn mount() -> Option<String> {
     inside.then(|| mount.to_owned())
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", all(test, unix)))]
 fn restore(command: &mut Command, vars: impl Iterator<Item = (OsString, OsString)>, mount: &str) {
     for (name, value) in vars {
         match users(&name, &value, mount) {

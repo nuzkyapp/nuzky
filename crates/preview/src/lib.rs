@@ -67,7 +67,7 @@ pub trait Events: Send + 'static {
     fn error(&self, error: Option<&str>);
     /// The plugin effects the preview now draws without, by name, whenever they change.
     fn effects_skipped(&self, _names: &[String]) {}
-    /// The computer has a sound output, but it did not open, so playback is silent.
+    /// The computer has a sound output, but it did not open, so playback is silent. Linux does not tell.
     fn sound_failed(&self) {}
 }
 
