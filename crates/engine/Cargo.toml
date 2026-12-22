@@ -38,6 +38,10 @@ half = "2.7.1"
 # (MIT OR Apache-2.0). resvg already builds both for stickers.
 tiny-skia = "0.12.0"
 kurbo = "0.13.1"
+# Triangles of the outlines of 3D text and shapes (MIT OR Apache-2.0).
+earcut = "0.4.12"
+# Joins the crossing strokes of a font into one outline before it is pushed out (MIT OR Apache-2.0).
+i_overlay = "9.4.0"
 
 [features]
 schema = ["dep:schemars"]

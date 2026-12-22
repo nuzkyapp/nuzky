@@ -18,6 +18,7 @@ use nuzky_engine::{
     text::TextRenderer,
 };
 use nuzky_session::{SessionState, host::Host};
+use nuzky_vision::covered::Overlays;
 use nuzky_vision::looks::{self, Eyes, GRID, Look, Looks, Said, Teller};
 use serde_json::json;
 
@@ -46,6 +47,8 @@ const AROUND: usize = 4;
 /// Changes named, one per this much time at most.
 const CHANGE_EVERY_US: i64 = 8_000_000;
 const MAX_CHANGES: usize = 24;
+/// Titles, graphics and emoji named with their place.
+const MAX_THINGS: usize = 16;
 
 type Quad = [[f32; 2]; 4];
 /// A line of writing with its left, top, width and height in fractions of the picture.
@@ -67,8 +70,9 @@ struct Sample<'a> {
     t: i64,
     /// Bottom to top.
     layers: Vec<Layer<'a>>,
-    /// Texts, shapes and graphics over the picture, in canvas pixels.
-    over: Vec<Quad>,
+    /// What is put over the picture, such as captions, titles, graphics and emoji: left, top, width and height in canvas
+    /// pixels.
+    over: Vec<[f32; 4]>,
 }
 
 impl<'a> Sample<'a> {
@@ -539,23 +543,21 @@ fn samples<'a>(project: &'a Project, known: &'a Known, range: (i64, i64)) -> Vec
     let main = project.tracks.iter().find(|t| t.kind == TrackKind::Video);
     let on_main: BTreeSet<&str> = main.into_iter().flat_map(|t| &t.clips).map(|c| c.id.as_str()).collect();
     let mut text = TextRenderer::new();
+    let overlays = Overlays::of(project, &mut text);
     sample_times(project, range)
         .into_iter()
         .map(|t| {
-            let (mut layers, mut over) = (Vec::new(), Vec::new());
-            for (id, shown, whole) in layer_bounds(project, t, &mut text) {
+            let mut layers = Vec::new();
+            let bounds = layer_bounds(project, t, &mut text);
+            let over = overlays.at(t, &bounds).into_iter().flat_map(|o| o.rects).collect();
+            for (id, shown, whole) in bounds {
                 let Some(clip) = clips.get(id.as_str()) else { continue };
-                match &clip.content {
-                    ClipContent::Media { asset_id, .. } => {
-                        let Some(asset) = project.asset(asset_id) else { continue };
-                        let source_us = look_time(clip, asset, t);
-                        let look = known.look(asset_id, source_us);
-                        let main = on_main.contains(id.as_str());
-                        layers.push(Layer { asset, main, source_us, look, whole, shown });
-                    }
-                    ClipContent::Adjustment { .. } => {}
-                    _ => over.push(shown),
-                }
+                let ClipContent::Media { asset_id, .. } = &clip.content else { continue };
+                let Some(asset) = project.asset(asset_id) else { continue };
+                let source_us = look_time(clip, asset, t);
+                let look = known.look(asset_id, source_us);
+                let main = on_main.contains(id.as_str());
+                layers.push(Layer { asset, main, source_us, look, whole, shown });
             }
             Sample { t, layers, over }
         })
@@ -855,7 +857,7 @@ fn free_places(
                 if !inside
                     || on_thing
                     || sample.layers.iter().any(covered)
-                    || sample.over.iter().any(|q| within(q, p).is_some())
+                    || sample.over.iter().any(|[x, y, w, h]| (*x..x + w).contains(&p[0]) && (*y..y + h).contains(&p[1]))
                 {
                     *count += 1;
                 }
@@ -1664,6 +1666,16 @@ fn timeline_lines(
     }
     moments
         .extend(smiles(samples, &shots.of).into_iter().map(|(a, b)| (a, format!("{} smiles or laughs", span((a, b))))));
+    let mut text = TextRenderer::new();
+    let overlays = Overlays::of(project, &mut text);
+    let shows = |thing: &Clip| thing.start_us < range.1 && range.0 < thing.end_us();
+    let placed = overlays.placed(&mut text).into_iter().filter(|(thing, _)| shows(thing.clip));
+    for (thing, [x, y, w, h]) in placed.take(MAX_THINGS) {
+        let ([left, top], [wide, high]) = (percent(project, [x, y]), percent(project, [w, h]));
+        let when = span((thing.clip.start_us, thing.clip.end_us()));
+        let what = format!("{} \"{}\"", thing.kind, gist(thing.label, 30));
+        moments.push((thing.clip.start_us.max(range.0), format!("{when} {what} lies at {left},{top},{wide},{high}")));
+    }
     moments.retain(|(t, _)| inside(*t));
     let mut voice = voice(project, derived, cache);
     voice.retain(|(from, to, _)| derived.words[*to].end_us > range.0 && derived.words[*from].start_us < range.1);

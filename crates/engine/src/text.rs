@@ -27,6 +27,8 @@ const MAX_GLYPH_CACHE_BYTES: usize = 32 * 1024 * 1024;
 const MAX_LAYOUT_CACHE_BYTES: usize = 32 * 1024 * 1024;
 const MAX_RASTER_SCALE: f32 = 8.0;
 const MIN_RASTER_SCALE: f32 = 0.01;
+/// How close to the evenest width of its lines a text is laid out, as a share of its size.
+const EVEN_WITHIN: f32 = 0.1;
 /// Layout bounds in canvas pixels; tall text may also use up to MAX_TEXT_LINES lines.
 const MAX_LAYOUT_SIDE: f32 = 4.0 * 7680.0;
 /// Bounds layout work for pasted walls of text at any font size.
@@ -435,6 +437,21 @@ impl TextRenderer {
         (buffer, line_starts, shown_to_typed)
     }
 
+    /// The narrowest width `text` takes as many lines at as in `laid`, which wrapped at `wrap`: its lines are then as even
+    /// as its words allow.
+    fn even_wrap(&mut self, text: &str, style: &TextStyle, size: f32, wrap: f32, laid: &Buffer) -> f32 {
+        let lines = laid.layout_runs().count();
+        let total: f32 = laid.layout_runs().map(|run| run.line_w).sum();
+        let (mut narrow, mut wide) = (total / lines as f32 * 0.9, wrap);
+        while wide - narrow > EVEN_WITHIN * size {
+            let width = (narrow + wide) / 2.0;
+            let (buffer, ..) = self.shape(text, style, size, width, Align::Left);
+            let fits = buffer.layout_runs().count() <= lines && buffer.layout_runs().all(|run| run.line_w <= width);
+            if fits { wide = width } else { narrow = width }
+        }
+        wide
+    }
+
     /// Shapes `text`, rasterises its glyphs into one coverage mask and dilates it for the outline.
     fn lay_out(&mut self, text: &str, style: &TextStyle, scale: f32, max_width: f32) -> Layout {
         self.stats.layouts += 1;
@@ -453,13 +470,20 @@ impl TextRenderer {
         let pad = (text_pad + room) as i32;
 
         // Text wraps where it would without a shadow.
-        let wrap = (max_width - 2.0 * text_pad).max(size);
+        let mut wrap = (max_width - 2.0 * text_pad).max(size);
         let align = match style.align {
             TextAlign::Left => Align::Left,
             TextAlign::Center => Align::Center,
             TextAlign::Right => Align::Right,
         };
-        let (buffer, line_starts, shown_to_typed) = self.shape(text, style, size, wrap, align);
+        let (mut buffer, mut line_starts, mut shown_to_typed) = self.shape(text, style, size, wrap, align);
+        if style.even_lines && buffer.lines.len() == 1 && buffer.layout_runs().count() > 1 {
+            let even = self.even_wrap(text, style, size, wrap, &buffer);
+            if even < wrap {
+                wrap = even;
+                (buffer, line_starts, shown_to_typed) = self.shape(text, style, size, wrap, align);
+            }
+        }
 
         let mut line_w: f32 = 0.0;
         let (mut left, mut right) = (f32::MAX, f32::MIN);
@@ -900,6 +924,7 @@ mod tests {
             align: TextAlign::Center,
             box_radius: BOX_RADIUS,
             max_lines: None,
+            even_lines: false,
         }
     }
 
@@ -1000,6 +1025,32 @@ mod tests {
         assert_eq!(lines(&mut renderer, Some(1), width / 2.0), 1, "drawn smaller instead");
         assert!(lines(&mut renderer, None, width / 3.0) > 2);
         assert_eq!(lines(&mut renderer, Some(2), width / 3.0), 2);
+    }
+
+    #[test]
+    fn even_lines_leave_no_short_rest_and_take_no_more_lines() {
+        let mut renderer = bundled_renderer();
+        for (text, width) in [
+            ("I have nothing to lose.", 720.0),
+            ("to upload 100 videos", 720.0),
+            ("So I don't have anything to lose at all", 900.0),
+        ] {
+            let look = |even_lines| TextStyle { bold: true, stroke_width: 5.0, even_lines, ..style("Inter") };
+            let widths = |lines: Vec<(usize, usize)>| lines.iter().map(|(l, r)| (r - l) as f32).collect::<Vec<_>>();
+            let full = widths(line_edges(&renderer.render(text, &look(false), 1.0, width)));
+            let even = widths(line_edges(&renderer.render(text, &look(true), 1.0, width)));
+            assert_eq!(full.len(), even.len(), "{text}");
+            let shortest = |lines: &[f32]| {
+                lines.iter().copied().fold(f32::MAX, f32::min) / lines.iter().copied().fold(0.0, f32::max)
+            };
+            assert!(shortest(&even) >= shortest(&full) && shortest(&even) > 0.5, "{text}: {full:?} -> {even:?}");
+        }
+        let one = TextStyle { even_lines: true, ..style("Inter") };
+        let plain = style("Inter");
+        assert_eq!(
+            renderer.render("Ahoj", &one, 1.0, 900.0).image.width,
+            renderer.render("Ahoj", &plain, 1.0, 900.0).image.width
+        );
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! Where new captions go: the usual place for the format unless it hides the speaker's eyes or mouth, text that is
-//! already in the picture or the project's own titles and graphics; then the nearest height that stays clear. All the
-//! captions share one place, as captions that jump around are harder to read than ones slightly off.
+//! already in the picture or anything put over it, such as a title, a graphic or an emoji; then the nearest height that
+//! stays clear. All the captions share one place, as captions that jump around are harder to read than ones slightly
+//! off.
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
@@ -10,12 +11,12 @@ use nuzky_engine::{
     Project, Renderer, Wait,
     edit::{EditCmd, caption_layout},
     matte::without_backgrounds,
-    model::{ClipContent, TextStyle, TrackKind},
+    model::{Clip, ClipContent, TextStyle, TrackKind},
     render::layer_bounds,
     text::TextRenderer,
 };
 
-use crate::covered::{bbox, eyes_to_mouth, overlap, shifted};
+use crate::covered::{Overlays, bbox, eyes_to_mouth, overlap, shifted};
 use crate::frame::{Frame, Rect};
 use crate::models;
 use crate::nets::Yunet;
@@ -83,7 +84,20 @@ pub fn caption_height(
         })
         .unwrap_or(0.0);
     let every = made.len().div_ceil(LOOKS).max(1);
-    let looks: Vec<(&str, i64)> = made.iter().skip(every / 2).step_by(every).copied().collect();
+    let overlays = Overlays::of(&captioned, &mut TextRenderer::new());
+    let speech = |clip: &Clip| made.iter().any(|(id, _)| *id == clip.id);
+    // A title or an emoji can come and go between two of them.
+    let during = |clip: &Clip| {
+        let middle = clip.start_us + clip.duration_us / 2;
+        let shows = made.iter().filter(|(_, t)| clip.start_us <= *t && *t < clip.end_us());
+        shows.min_by_key(|(_, t)| (t - middle).abs()).copied()
+    };
+    let mut looks: Vec<(&str, i64)> = made.iter().skip(every / 2).step_by(every).copied().collect();
+    for look in overlays.things().filter_map(during).take(LOOKS) {
+        if !looks.contains(&look) {
+            looks.push(look);
+        }
+    }
     let mut picture = without_backgrounds(project);
     picture.tracks.retain(|t| t.kind != TrackKind::Text);
     let size = timeline::size(&picture, LOOK_SIDE);
@@ -113,14 +127,11 @@ pub fn caption_height(
                 }
             }
             hidden.extend(text_in(&now, &before).into_iter().map(|r| (r.map(|v| v * k), TEXT)));
-            let mut captions = Vec::new();
-            for (layer, shown, _) in layer_bounds(&captioned, t, text) {
-                if layer == id {
-                    captions.push(within(bbox(&shown), shadow));
-                } else if overlays(&captioned, &layer) {
-                    hidden.push((bbox(&shown), TEXT));
-                }
-            }
+            let bounds = layer_bounds(&captioned, t, text);
+            let captions =
+                bounds.iter().filter(|(layer, ..)| layer == id).map(|(_, r, _)| within(bbox(r), shadow)).collect();
+            let things = overlays.at(t, &bounds).into_iter().filter(|o| !speech(o.clip));
+            hidden.extend(things.flat_map(|o| o.rects).map(|r| (r, TEXT)));
             Ok(Some(Look { captions, hidden }))
         },
     )?;
@@ -183,19 +194,6 @@ fn within([x, y, w, h]: Rect, room: f32) -> Rect {
 
 /// Captions measured to find how far all of them reach.
 const LONGEST: usize = 40;
-
-/// Whether layer `id` is a title, a graphic or a translation rather than the picture or another caption of the speech.
-fn overlays(project: &Project, id: &str) -> bool {
-    project.tracks.iter().filter(|t| !t.is_speech_captions()).any(|track| {
-        track.clips.iter().any(|clip| {
-            clip.id == id
-                && matches!(
-                    clip.content,
-                    ClipContent::Text { .. } | ClipContent::Graphic { .. } | ClipContent::Shape { .. }
-                )
-        })
-    })
-}
 
 fn clearest(looks: &[Look], project: &Project) -> Option<f32> {
     let height = project.canvas.height as f32;

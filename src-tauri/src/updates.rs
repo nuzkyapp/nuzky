@@ -421,7 +421,8 @@ fn busy(app: &AppHandle) -> Option<&'static str> {
     work_of(&state.running_kinds())
 }
 
-/// Preparing sound, a preview copy or a person outline starts again after the restart.
+/// Preparing sound, a preview copy, a person outline or what an agent reads of the picture starts again after the
+/// restart.
 fn work_of(kinds: &[String]) -> Option<&'static str> {
     let any = |names: &[&str]| kinds.iter().any(|kind| names.contains(&kind.as_str()));
     if any(&["export", "cover-export"]) {
@@ -435,7 +436,7 @@ fn work_of(kinds: &[String]) -> Option<&'static str> {
     } else if any(&["voiceover"]) {
         Some("the voiceover recording")
     } else {
-        let restarts = ["audio", "voice", "dereverb", "level", "proxy", "matte", "eyes", "map"];
+        let restarts = ["audio", "voice", "dereverb", "level", "proxy", "matte", "glance", "eyes", "map"];
         kinds.iter().any(|kind| !restarts.contains(&kind.as_str())).then_some("the analysis")
     }
 }

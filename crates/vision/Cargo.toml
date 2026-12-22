@@ -11,6 +11,7 @@ doctest = false
 nuzky-engine.workspace = true
 anyhow.workspace = true
 dunce = "1.0.5"
+log.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.11.0"

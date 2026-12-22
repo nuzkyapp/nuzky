@@ -50,7 +50,7 @@ def ai_team_looks(r):
     before = r.state()['tracks']
     r.shot('one-agent')
     price = choose(r, 3, 'Different looks')
-    r.check('choosing three agents says before sending that they use more of the plan', 'about 3× as much of your Claude plan as one agent' in price, price)
+    r.check('choosing three agents says before sending that they use more of the plan', 'about 3 to 6× as much of your Claude plan as one agent' in price, price)
     r.shot('menu')
     r.key('Escape')
     send(r, 'Make it nice until one runs out')

@@ -1,13 +1,13 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::Sender;
 use std::sync::{
-    Arc, Mutex, MutexGuard, TryLockError,
+    Arc, LazyLock, Mutex, MutexGuard, TryLockError,
     atomic::{AtomicBool, AtomicU64, Ordering},
 };
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use crate::turns::{self, Turns};
+use crate::turns::{self, Queue, Turns};
 use crate::{SessionEvent, Stamp};
 use anyhow::{Context, Result, ensure};
 use nuzky_engine::edit::new_id;
@@ -16,6 +16,13 @@ use serde_json::{Value, json};
 const MAX_ACTIVE: usize = 4;
 /// Looking at the files for the agent, which starts by itself beside the jobs an agent asks for.
 pub const MAP: &str = "map";
+/// Finds the person in every frame the project shows.
+pub const MATTE: &str = "matte";
+/// Finds the person in the few frames a picture shows, while a `MATTE` job gives way to it.
+pub const GLANCE: &str = "glance";
+/// One project at a time looks at its files. The copies several agents work on have the same ones, so the next finds
+/// done what the one before it saw, and none holds a place their frames wait for.
+static LOOKING: LazyLock<Arc<Queue>> = LazyLock::new(|| Queue::new(1));
 /// Results of the most recent finished jobs stay readable; older ones are forgotten.
 const MAX_FINISHED: usize = 32;
 
@@ -153,12 +160,14 @@ impl Jobs {
             "RUN_STOPPED: run was stopped by the user"
         );
         let mut entries = self.entries.lock().unwrap();
+        // The pictures an agent asks for at once each take a glance, beside the jobs it asks for.
+        let counts = |other: &str| other != MAP && (other == GLANCE) == (kind == GLANCE);
         ensure!(
             kind == MAP
                 || entries
                     .values()
                     .map(|j| j.lock().unwrap())
-                    .filter(|j| j.status == "running" && j.kind != MAP)
+                    .filter(|j| j.status == "running" && counts(j.kind))
                     .count()
                     < MAX_ACTIVE,
             "JOB_LIMIT: wait for or cancel an active job"
@@ -200,7 +209,12 @@ impl Jobs {
             state.json()
         };
         let owned = state.clone();
-        let turns = self.turns.clone();
+        let turns = match kind {
+            MAP => Some(Turns::new(LOOKING.clone(), |_| {})),
+            // A picture takes its own turn back once the glance is done; a long search for the person would hold it.
+            GLANCE | MATTE => None,
+            _ => self.turns.clone(),
+        };
         let worker = std::thread::Builder::new()
             .name(format!("nuzky-{kind}"))
             .spawn(move || {
@@ -209,7 +223,9 @@ impl Jobs {
                     let progress = Progress(owned.clone());
                     let _turn = match &turns {
                         Some(turns) => {
-                            progress.set("waiting_for_other_agents", None);
+                            if kind != MAP {
+                                progress.set("waiting_for_other_agents", None);
+                            }
                             Some(turns.take(|| cancel.load(Ordering::Relaxed)).context("CANCELLED: job cancelled")?)
                         }
                         None => None,
@@ -272,7 +288,8 @@ impl Jobs {
 
     /// `closed`: the waiting connection ended. A conversation's jobs outlive it, but its open run must not wait.
     pub fn wait_for(&self, client: &str, id: &str, timeout: Duration, closed: &AtomicBool) -> Result<Value> {
-        turns::let_go(|| closed.load(Ordering::Acquire), || self.wait(client, id, timeout, closed))
+        let ended = |state: &Result<Value>| state.as_ref().is_ok_and(|state| state["status"] != "running");
+        turns::let_go(|| closed.load(Ordering::Acquire), || self.wait(client, id, timeout, closed), ended)
     }
 
     fn wait(&self, client: &str, id: &str, timeout: Duration, closed: &AtomicBool) -> Result<Value> {

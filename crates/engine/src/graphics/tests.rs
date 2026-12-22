@@ -1,7 +1,7 @@
 use serde_json::json;
 
 use super::*;
-use crate::edit::{EditCmd, TimeRange};
+use crate::edit::{CaptionSegment, EditCmd, TimeRange};
 use crate::model::{Asset, AssetKind, Canvas, Keyframe, Transform};
 
 fn talk() -> Asset {
@@ -208,7 +208,7 @@ fn guide_examples() -> Vec<Value> {
         .split("```json\n")
         .skip(1)
         .filter_map(|block| serde_json::from_str::<Value>(block.split("\n```").next()?).ok())
-        .filter(|scene| scene.get("root").is_some())
+        .filter(|scene| scene.get("root").is_some() || scene.get("three").is_some())
         .collect()
 }
 
@@ -226,21 +226,28 @@ fn the_guide_examples_and_a_lower_third_have_no_findings_and_mistakes_each_have_
     let mut p = project();
     p.apply(EditCmd::AddAssets { assets: vec![picture_asset("headline", (1200, 1100))] }).unwrap();
     let examples = guide_examples();
-    assert_eq!(examples.len(), 6);
-    let six = Cue { name: "six".into(), asset_id: String::new(), source_us: 0, at_us: 0, time_us: Some(7_000_000) };
+    assert_eq!(examples.len(), 4);
     let said = Cue { name: "said".into(), asset_id: String::new(), source_us: 0, at_us: 0, time_us: Some(8_000_000) };
-    let tip = Cue { name: "tip".into(), asset_id: String::new(), source_us: 0, at_us: 0, time_us: Some(7_000_000) };
     for (scene, cues) in [
         (examples[0].clone(), None),
         (examples[1].clone(), Some(vec![twelve(7_120_000)])),
-        (examples[2].clone(), Some(vec![six])),
-        (examples[3].clone(), None),
-        (examples[4].clone(), Some(vec![said])),
-        (examples[5].clone(), Some(vec![tip])),
+        (examples[3].clone(), Some(vec![said])),
     ] {
         let id = add(&mut p, scene, 6_500_000, 5_000_000, cues);
         assert_eq!(check::findings(&p, clip(&p, &id)), vec![]);
     }
+
+    let mut vertical = project();
+    (vertical.canvas.width, vertical.canvas.height) = (1080, 1920);
+    let steps = [("press", 7_500_000), ("drill", 9_000_000), ("drive", 10_500_000)].map(|(name, at)| Cue {
+        name: name.into(),
+        asset_id: String::new(),
+        source_us: 0,
+        at_us: 0,
+        time_us: Some(at),
+    });
+    let id = add(&mut vertical, examples[2].clone(), 6_500_000, 6_000_000, Some(steps.into()));
+    assert_eq!(check::findings(&vertical, clip(&vertical, &id)), vec![]);
 
     let mut cut = examples[0].clone();
     cut["artboard"]["w"] = 420.into();
@@ -285,6 +292,57 @@ fn the_guide_examples_and_a_lower_third_have_no_findings_and_mistakes_each_have_
         "text": "A sentence far too long to read in this little time"}});
     let id = add(&mut p, quick, 0, 1_200_000, None);
     assert_eq!(kinds(&p, &id), ["reading_time"]);
+}
+
+#[test]
+fn a_label_a_phone_cannot_show_readably_is_small_on_a_vertical_video_only() {
+    let label = |size: f32| json!({"artboard": {"anchor": "topLeft"}, "root": {"type": "text", "role": "label", "size": size, "text": "Tip"}});
+    let mut p = project();
+    let id = add(&mut p, label(24.0), 0, 3_000_000, None);
+    assert_eq!(kinds(&p, &id), Vec::<&str>::new());
+    (p.canvas.width, p.canvas.height) = (1080, 1920);
+    assert_eq!(kinds(&p, &id), ["text_small"]);
+    let id = add(&mut p, label(32.0), 4_000_000, 3_000_000, None);
+    assert_eq!(kinds(&p, &id), Vec::<&str>::new());
+}
+
+#[test]
+fn a_centred_graphic_a_little_beside_centred_captions_is_off_centre() {
+    let mut p = project();
+    (p.canvas.width, p.canvas.height) = (1080, 1920);
+    p.apply(EditCmd::AddCaptions {
+        segments: vec![CaptionSegment { start_us: 0, end_us: 9_000_000, text: "said here".into(), words: Vec::new() }],
+        style: serde_json::from_value(json!({"fontSize": 60, "color": "#ffffff"})).unwrap(),
+        anim_in: None,
+        anim_out: None,
+        transform: None,
+        translation: None,
+    })
+    .unwrap();
+    let title =
+        |artboard: Value| json!({"artboard": artboard, "root": {"type": "text", "role": "title", "text": "Title"}});
+    let id = add(&mut p, title(json!({"anchor": "top"})), 0, 3_000_000, None);
+    let found = check::findings(&p, clip(&p, &id));
+    assert_eq!(found.iter().map(|f| f.kind).collect::<Vec<_>>(), ["off_centre"], "{found:?}");
+    assert!(found[0].message.contains("add 48 "), "{}", found[0].message);
+    let moving = |enter: &str| {
+        let mut scene = title(json!({"anchor": "top", "offset": [48, 0]}));
+        scene["root"]["enter"] = enter.into();
+        scene["root"]["exit"] = enter.into();
+        scene
+    };
+    for fine in [
+        title(json!({"anchor": "top", "offset": [48, 0]})),
+        title(json!({"anchor": "topLeft"})),
+        title(json!({"anchor": "top", "w": 672})),
+        json!({"three": {"objects": [{"type": "sphere", "radius": 2}]}}),
+        moving("slide"),
+        moving("wipe"),
+    ] {
+        let id = add(&mut p, fine, 4_000_000, 3_000_000, None);
+        assert_eq!(kinds(&p, &id), Vec::<&str>::new());
+        p.apply(EditCmd::DeleteClips { clip_ids: vec![id] }).unwrap();
+    }
 }
 
 #[test]
@@ -361,4 +419,16 @@ fn an_image_refuses_media_it_cannot_show_and_goes_with_its_picture() {
     assert!(graphics(&p).is_empty(), "a graphic that shows the picture goes with it");
     let paste = EditCmd::PasteClips { clips: vec![copied], at_us: 0 };
     assert_eq!(p.apply(paste).unwrap_err().to_string(), "The copied media is no longer in the project");
+}
+
+#[test]
+fn a_set_replaces_or_removes_a_whole_named_object() {
+    let mut scene = json!({"three": {"objects": [{"type": "group", "children": [
+        {"type": "sphere", "id": "sun", "radius": 1}, {"type": "box", "id": "crate"},
+    ]}]}});
+    super::scene::set(&mut scene, "#sun", json!({"type": "sphere", "radius": 3})).unwrap();
+    super::scene::set(&mut scene, "#crate", Value::Null).unwrap();
+    assert_eq!(scene["three"]["objects"][0]["children"], json!([{"type": "sphere", "id": "sun", "radius": 3}]));
+    assert!(super::scene::set(&mut scene, "#crate", Value::Null).is_err());
+    assert!(super::scene::set(&mut scene, "#sun", json!(4)).is_err());
 }

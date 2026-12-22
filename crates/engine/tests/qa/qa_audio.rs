@@ -393,6 +393,99 @@ fn music_ducks_under_speech_and_comes_back_in_the_pause() {
     }
 }
 
+/// Beside a roar about as loud as the speaker, whose level tells no words apart, music still goes down while they speak
+/// and comes back in a gap. The sample's speech plays in 0–8 s and 11–19 s over steady low noise.
+#[test]
+fn music_comes_back_between_the_words_of_somebody_beside_a_loud_roar() {
+    use nuzky_engine::audio::Mixer;
+    if !available() {
+        return;
+    }
+    let d = dir("ducking-roar");
+    let (talk, music) = (d.join("talk.mkv"), d.join("music.wav"));
+    let sample = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/sample/spotlight-effect.mp4");
+    let layers = "[0:a]aresample=48000,aformat=channel_layouts=stereo,volume=-3.5dB,asplit[a][b];\
+        [a]atrim=0:8[first];[b]atrim=8:16,asetpts=PTS-STARTPTS,adelay=11000:all=1[second];\
+        [2:a]highpass=f=60,lowpass=f=900,volume=-2dB,aformat=channel_layouts=stereo[roar];\
+        [first][second][roar]amix=inputs=3:normalize=0:duration=longest[a]";
+    ff(
+        &[
+            "-i",
+            sample.to_str().unwrap(),
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=0x2b3a4a:s=108x192:r=30:d=19",
+            "-f",
+            "lavfi",
+            "-i",
+            "anoisesrc=color=white:amplitude=0.5:seed=1:sample_rate=48000:duration=19",
+            "-filter_complex",
+            layers,
+            "-map",
+            "1:v",
+            "-map",
+            "[a]",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "pcm_f32le",
+        ],
+        &talk,
+    );
+    ff(&["-f", "lavfi", "-i", "sine=f=5000:r=48000:d=19", "-c:a", "pcm_f32le"], &music);
+    let mut p = project(&talk, 19_000_000);
+    let song = probe(&music, "qa-music".into()).unwrap();
+    p.tracks.push(Track {
+        id: "music".into(),
+        kind: TrackKind::Audio,
+        name: "Music".into(),
+        muted: false,
+        hidden: false,
+        keep_in_place: true,
+        clips: vec![clip("qa-song", &song.id, 0, 19_000_000)],
+        translation: None,
+    });
+    p.assets.push(song.clone());
+    let cache = d.join("cache");
+    for asset in &p.assets {
+        ensure_pcm(&cache, asset, |_| Ok(())).unwrap();
+    }
+    let level = |samples: &[f32], from: f64, to: f64| {
+        let part = &samples[(from * 96_000.0) as usize..(to * 96_000.0) as usize];
+        10.0 * (part.iter().map(|s| f64::from(s * s)).sum::<f64>() / part.len() as f64).log10()
+    };
+    let heard = pcm(&ensure_pcm(&cache, &p.assets[0], |_| Ok(())).unwrap());
+    eprintln!("QA roar: {:.1} dBFS with speech, {:.1} without", level(&heard, 1.0, 7.0), level(&heard, 8.5, 10.5));
+    let mix = |p: &Project, chunk: usize| {
+        let mut out = vec![0.0; 19 * 48_000 * CHANNELS];
+        let mut mixer = Mixer::new(cache.clone());
+        for (index, part) in out.chunks_mut(chunk * CHANNELS).enumerate() {
+            mixer.mix(p, (index * chunk) as i64, part);
+        }
+        out
+    };
+    let plain = mix(&p, 19 * 48_000);
+    let ClipContent::Media { duck_db, .. } = &mut p.tracks[1].clips[0].content else { unreachable!() };
+    *duck_db = 12.0;
+    let ducked = mix(&p, 19 * 48_000);
+    assert!(mix(&p, 1024) == ducked, "playback-sized buffers mix differently from one buffer");
+    let tone = pcm(&ensure_pcm(&cache, &song, |_| Ok(())).unwrap());
+    let down = |from: f64, to: f64| {
+        let gains: Vec<f64> = ((from * 48_000.0) as usize..(to * 48_000.0) as usize)
+            .filter(|i| tone[i * 2].abs() > 0.05)
+            .map(|i| f64::from(1.0 + (ducked[i * 2] - plain[i * 2]) / tone[i * 2]))
+            .collect();
+        -20.0 * (gains.iter().sum::<f64>() / gains.len() as f64).log10()
+    };
+    let (first, gap, second) = (down(1.0, 7.0), down(9.0, 10.5), down(12.0, 18.0));
+    eprintln!("QA roar: music {first:.1} and {second:.1} dB down under speech, {gap:.1} dB in the gap");
+    assert!(first > 6.0 && second > 6.0, "the music stays up under speech");
+    assert!(gap < 1.0, "the music does not come back in the gap");
+}
+
 /// How far one channel of 48 kHz stereo strays from the steadiest `hz` tone in each 20 ms from `at` to
 /// `to` seconds: the largest error left after fitting a sine, against the level of the sound.
 fn tone_error(samples: &[f32], hz: f64, at: f64, to: f64) -> f64 {

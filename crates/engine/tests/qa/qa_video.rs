@@ -1155,6 +1155,7 @@ fn captions_in_a_small_preview_match_the_export_scaled_down_by_ffmpeg() {
         align: TextAlign::Center,
         box_radius: BOX_RADIUS,
         max_lines: None,
+        even_lines: false,
     };
     let error = caption_preview_error("preview-captions", style, 1.0);
     assert!(error < 4.0, "caption pixel MAE={error}");

@@ -57,6 +57,7 @@ impl App {
                     align: nuzky_engine::model::TextAlign::Center,
                     box_radius: nuzky_engine::model::BOX_RADIUS,
                     max_lines: None,
+                    even_lines: false,
                 },
             })
             .unwrap();

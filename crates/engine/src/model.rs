@@ -1352,7 +1352,7 @@ pub struct CaptionWord {
     pub text: String,
     pub start_us: i64,
     pub end_us: i64,
-    /// A key word of the speech, a number or a word said with emphasis, found when the caption was made.
+    /// A key word of the speech, a number or a name, found when the caption was made.
     /// `style.keywords` with `KeywordPick::Emphasis` colours it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub key: bool,
@@ -1403,7 +1403,7 @@ pub fn key_words(text: &str, words: &[CaptionWord], pick: Option<KeywordPick>) -
     let said = || words.iter().enumerate().filter(|(_, w)| letters(w) > 0);
     let picked: Vec<usize> = match pick {
         None => Vec::new(),
-        Some(KeywordPick::Emphasis) => said().filter(|(_, w)| w.key).map(|(i, _)| i).collect(),
+        Some(KeywordPick::Emphasis) => words.iter().enumerate().filter(|(_, w)| w.key).map(|(i, _)| i).collect(),
         Some(KeywordPick::First) => said().next().map(|(i, _)| i).into_iter().collect(),
         Some(KeywordPick::Last) => said().next_back().map(|(i, _)| i).into_iter().collect(),
         // The first of the longest, so a tie always marks the same word.
@@ -1763,6 +1763,12 @@ pub struct TextStyle {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional = nullable))]
     pub max_lines: Option<u8>,
+    /// Lines of about the same length instead of full ones and a rest, so no word stays alone on the last. Captions are
+    /// made with it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<bool>"))]
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    pub even_lines: bool,
 }
 
 /// Where the lines of a text line up.
@@ -1876,8 +1882,7 @@ fn emphasis() -> Option<KeywordPick> {
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "camelCase")]
 pub enum KeywordPick {
-    /// Numbers and words said louder than the rest, as `analyze(kind: "emphasis")` scores speech; some
-    /// captions have none.
+    /// Numbers, and names where they are first said; some captions have none.
     #[default]
     Emphasis,
     /// The first word of every caption.

@@ -15,7 +15,7 @@ export const wordsShown = (text: string, words: CaptionWord[]) =>
 function picks(words: CaptionWord[], pick: KeywordPick | null | undefined): boolean[] {
   const said = words.flatMap((w, i) => (letters(w) > 0 ? [i] : []));
   let picked: number[] = [];
-  if (pick === "emphasis") picked = said.filter((i) => words[i].key);
+  if (pick === "emphasis") picked = words.flatMap((w, i) => (w.key ? [i] : []));
   else if (pick === "first") picked = said.slice(0, 1);
   else if (pick === "last") picked = said.slice(-1);
   else if (pick === "longest") picked = said.length ? [said.reduce((a, b) => (letters(words[b]) > letters(words[a]) ? b : a))] : [];

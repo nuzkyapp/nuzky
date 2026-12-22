@@ -9,6 +9,7 @@ use anyhow::{Context as _, Result};
 use wgpu::util::DeviceExt;
 
 use crate::color::{LogConversion, Lut3d};
+use crate::graphics::three::draw::{Canvas, Place, Three};
 use crate::key::{KEY_WGSL, Key};
 use crate::media::Transfer;
 use crate::model::{self, Adjust};
@@ -735,6 +736,10 @@ pub struct Layer {
     pub color: ClipColor,
     /// A shape drawn in place of `image`, which is then not read.
     pub vector: Option<Vector>,
+    /// A 3D scene drawn in place of `image`, which is then not read, over what the frame shows below the layer.
+    pub three: Option<Arc<crate::graphics::three::Frame>>,
+    /// The person of the main footage, who stands in that scene.
+    pub person: Option<Box<Layer>>,
 }
 
 impl Layer {
@@ -945,6 +950,8 @@ pub struct Gpu {
     layout: wgpu::BindGroupLayout,
     effect_layout: wgpu::BindGroupLayout,
     effect_pipelines: HashMap<u64, wgpu::RenderPipeline>,
+    /// The shaders of the effects prepared so far, for a device that takes over in the middle of a frame.
+    pub effect_shaders: HashMap<u64, Arc<str>>,
     shrink: wgpu::RenderPipeline,
     /// Draws a layer's chroma key (`crate::key`).
     key: wgpu::RenderPipeline,
@@ -972,6 +979,9 @@ pub struct Gpu {
     blank_curve: wgpu::Texture,
     blank_lut: wgpu::Texture,
     pub adapter_name: String,
+    /// Draws 3D scenes, made with the first one; an error is a GPU that cannot.
+    three: Option<std::result::Result<Box<Three>, String>>,
+    crown: Option<crate::graphics::three::crown::Crown>,
     /// Frames are HLG BT.2020 in 16-bit floats, for an HDR export, instead of SDR BT.709 in 8 bits.
     hdr: bool,
 }
@@ -1255,6 +1265,7 @@ impl Gpu {
             layout,
             effect_layout,
             effect_pipelines: HashMap::new(),
+            effect_shaders: HashMap::new(),
             shrink,
             key,
             keyed: Vec::new(),
@@ -1271,6 +1282,8 @@ impl Gpu {
             blank_curve,
             blank_lut,
             adapter_name,
+            three: None,
+            crown: None,
             hdr,
         })
     }
@@ -1648,7 +1661,47 @@ impl Gpu {
             return Err(format!("the GPU cannot build it: {error}"));
         }
         self.effect_pipelines.insert(key, pipeline);
+        self.effect_shaders.entry(key).or_insert_with(|| shader.into());
         Ok(())
+    }
+
+    /// Makes what a 3D scene is drawn with, once per device, and the code of its own materials. The error is the GPU's.
+    pub fn prepare_three(&mut self, frame: &crate::graphics::three::Frame) -> std::result::Result<(), String> {
+        let three = self.three.get_or_insert_with(|| Three::new(&self.device, &self.queue).map(Box::new));
+        three.as_mut().map_err(|why| why.clone())?.prepare(&self.device, &frame.shaders)
+    }
+
+    /// Draws the layer's 3D scene over `below`, the frame so far, and returns its picture.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_three(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        layer: &Layer,
+        frame: &crate::graphics::three::Frame,
+        below: Option<&wgpu::Texture>,
+        person: Option<&wgpu::Texture>,
+        w: u32,
+        h: u32,
+        slot: usize,
+    ) -> Result<wgpu::Texture> {
+        self.prepare_three(frame).map_err(anyhow::Error::msg)?;
+        let max = self.max_texture_dimension() as f32;
+        let [corner, right, _, down] = layer.corners;
+        let along = |to: [f32; 2]| [to[0] - corner[0], to[1] - corner[1]];
+        let side = |[x, y]: [f32; 2]| x.hypot(y).round().clamp(1.0, max.min(8192.0)) as u32;
+        let share = |[x, y]: [f32; 2]| [x / w as f32, y / h as f32];
+        let canvas = Canvas {
+            device: &self.device,
+            queue: &self.queue,
+            below,
+            hlg: self.hdr,
+            person,
+            place: Place { corner: share(corner), right: share(along(right)), down: share(along(down)) },
+            size: (side(along(right)), side(along(down))),
+            slot,
+        };
+        let Some(Ok(three)) = &mut self.three else { anyhow::bail!("A 3D scene was drawn before it was prepared") };
+        Ok(three.draw(encoder, &canvas, frame))
     }
 
     /// Draws the layer's effects over `image` on their own grid, then shrinks the result to the size the layer is
@@ -1687,6 +1740,11 @@ impl Gpu {
             self.effect_targets.push(targets);
         } else {
             self.effect_targets[slot] = targets;
+        }
+        for effect in &layer.effects {
+            if let Some(shader) = self.effect_shaders.get(&effect.key).cloned() {
+                self.prepare_effect(effect.key, &shader).map_err(anyhow::Error::msg)?;
+            }
         }
         let EffectTargets { passes, shrunk } = &self.effect_targets[slot];
         let (passes, shrunk) = (passes.clone(), shrunk.clone());
@@ -1863,13 +1921,91 @@ impl Gpu {
         let mut adjusted_index = 0;
         let mut effect_slots = 0;
         let mut key_slots = 0;
+        let mut three_slots = 0;
         let hung = self.hung_frames > 0;
         self.hung_frames = self.hung_frames.saturating_sub(1);
         for draw in layers {
+            // A 3D scene mirrors and bends the frame below it, so that is drawn first.
+            let scenes = match draw {
+                Draw::Layer(layer) => std::slice::from_ref(layer),
+                Draw::Transition(pair) => &pair[..],
+                Draw::Adjustment(_) => &[],
+            };
+            let mut drawn = [None, None];
+            if scenes.iter().any(|layer| layer.three.is_some()) {
+                let below = self.adjusted_target(adjusted_index, w, h);
+                adjusted_index += 1;
+                let view = below.create_view(&Default::default());
+                self.draw_pass(&mut encoder, &view, background, &bind_groups, false);
+                bind_groups.clear();
+                let blank = Image::new(1, 1, Arc::new(vec![0; 4]));
+                let transfer = if self.hdr { Transfer::Hlg } else { Transfer::Sdr };
+                let plain = Layer { transfer, ..crate::render::solid(&blank, w, h) };
+                let textures = self.layer_textures(&plain, Some(&below), &mut used, &mut encoder, &mut 0, &mut 0)?;
+                bind_groups.push(self.bind(&plain, textures.each_ref(), w, h, true));
+                for (layer, drawn) in scenes.iter().zip(&mut drawn) {
+                    let Some(frame) = &layer.three else { continue };
+                    // Without an outline the whole picture stands there, so the speaker is never gone.
+                    let shown = layer.person.as_deref().unwrap_or(&plain);
+                    let below_too = layer.person.is_none().then_some(&below);
+                    // Wider than the frame: footage cropped by it goes on beside it once the person is made smaller.
+                    let room = crate::graphics::three::PERSON_ROOM;
+                    let fits = (self.max_texture_dimension() as f32 / (w.max(h) as f32 * room)).min(1.0);
+                    let (pw, ph) = ((w as f32 * room * fits) as u32, (h as f32 * room * fits) as u32);
+                    let aside = [w as f32 * (room - 1.0) / 2.0, h as f32 * (room - 1.0) / 2.0];
+                    let mut moved = shown.clone();
+                    moved.corners = shown.corners.map(|c| [(c[0] + aside[0]) * fits, (c[1] + aside[1]) * fits]);
+                    let person = self.adjusted_target(adjusted_index, pw, ph);
+                    adjusted_index += 1;
+                    let textures = self.layer_textures(
+                        &moved,
+                        below_too,
+                        &mut used,
+                        &mut encoder,
+                        &mut effect_slots,
+                        &mut key_slots,
+                    )?;
+                    let group = self.bind(&moved, textures.each_ref(), pw, ph, below_too.is_some());
+                    let view = person.create_view(&Default::default());
+                    self.draw_pass(&mut encoder, &view, [0.0; 4], &[group], false);
+                    let [corner, right, _, down] = moved.corners;
+                    let level = (corner[1] - right[1]).abs() < 0.5 && corner[1] < down[1];
+                    let cut_off = layer.person.is_some() && level && (1.0..ph as f32).contains(&corner[1]);
+                    let person = if cut_off {
+                        let whole = self.adjusted_target(adjusted_index, pw, ph);
+                        adjusted_index += 1;
+                        let format = self.frame_format();
+                        let crown = self
+                            .crown
+                            .get_or_insert_with(|| crate::graphics::three::crown::Crown::new(&self.device, format));
+                        crown.draw((&self.device, &self.queue), &mut encoder, &person, &whole, corner[1]);
+                        whole
+                    } else {
+                        person
+                    };
+                    *drawn = Some(self.draw_three(
+                        &mut encoder,
+                        layer,
+                        frame,
+                        Some(&below),
+                        Some(&person),
+                        w,
+                        h,
+                        three_slots,
+                    )?);
+                    three_slots += 1;
+                }
+            }
             match draw {
                 Draw::Layer(layer) => {
-                    let textures =
-                        self.layer_textures(layer, None, &mut used, &mut encoder, &mut effect_slots, &mut key_slots)?;
+                    let textures = self.layer_textures(
+                        layer,
+                        drawn[0].as_ref(),
+                        &mut used,
+                        &mut encoder,
+                        &mut effect_slots,
+                        &mut key_slots,
+                    )?;
                     bind_groups.push(self.bind(layer, textures.each_ref(), w, h, false));
                 }
                 Draw::Adjustment(layer) => {
@@ -1897,10 +2033,10 @@ impl Gpu {
                 }
                 Draw::Transition(pair) => {
                     let mut groups = Vec::new();
-                    for layer in pair {
+                    for (layer, drawn) in pair.iter().zip(&drawn) {
                         let textures = self.layer_textures(
                             layer,
-                            None,
+                            drawn.as_ref(),
                             &mut used,
                             &mut encoder,
                             &mut effect_slots,
@@ -2125,6 +2261,8 @@ mod tests {
             effects: Vec::new(),
             color: Default::default(),
             vector: None,
+            person: None,
+            three: None,
         };
         let without = gpu.render(2, 2, [0.0, 0.0, 0.0, 1.0], &[Draw::Layer(layer.clone())]).unwrap();
         assert!(without[0] < 140, "the footage is tone mapped: {:?}", &without[..4]);
@@ -2165,6 +2303,8 @@ mod tests {
                 effects: Vec::new(),
                 color: Default::default(),
                 vector: None,
+                person: None,
+                three: None,
             };
             assert_eq!(gpu.render(1, 1, [0.0; 4], &[Draw::Layer(layer)]).unwrap(), [80, 100, 120, 255]);
         };

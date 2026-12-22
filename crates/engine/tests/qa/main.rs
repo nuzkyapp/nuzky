@@ -18,4 +18,5 @@ mod qa_retime;
 mod qa_shapes;
 #[path = "../qa_support/mod.rs"]
 mod qa_support;
+mod qa_three;
 mod qa_video;

@@ -161,6 +161,7 @@ fn job_blocks(group: StorageGroupId, kinds: &[String]) -> Option<String> {
         StorageGroupId::Sound => &[
             "proxy",
             "matte",
+            "glance",
             "eyes",
             "cover-mask",
             "cover-pick",
@@ -194,7 +195,7 @@ fn job_blocks(group: StorageGroupId, kinds: &[String]) -> Option<String> {
         "style" => "learning your style",
         "audio" | "voice" | "dereverb" | "level" => "Nuzky to finish preparing the sound",
         "proxy" => "the preview copy of your video",
-        "matte" | "cover-mask" | "cover-pick" => "Nuzky to finish finding the person",
+        "matte" | "glance" | "cover-mask" | "cover-pick" => "Nuzky to finish finding the person",
         "eyes" => "Nuzky to finish measuring the eyes",
         "map" => "Nuzky to finish looking at your videos",
         "posters" | "thumbs" | "still" | "filmstrip" => "Nuzky to finish drawing the pictures",

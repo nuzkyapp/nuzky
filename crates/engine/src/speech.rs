@@ -213,6 +213,7 @@ mod tests {
             align: TextAlign::Center,
             box_radius: BOX_RADIUS,
             max_lines: None,
+            even_lines: false,
         };
         p.apply(EditCmd::AddText { start_us: 0, text: "Title".into(), style }).unwrap();
         let video = main_id(&p, 0);

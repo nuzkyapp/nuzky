@@ -1811,7 +1811,7 @@ fn emphasis_suggests_and_apply_zooms_punches_in_as_one_undo_over_stdio() {
         .as_array()
         .unwrap()
         .iter()
-        .map(|clip| (clip["startUs"].as_i64().unwrap(), clip["content"]["transform"]["scale"].as_f64().unwrap()))
+        .map(|clip| (clip["startUs"].as_i64().unwrap(), clip["content"]["transform"]["scale"].as_f64().unwrap_or(1.0)))
         .collect();
     assert_eq!(main.iter().map(|m| m.0).collect::<Vec<_>>(), [0, 4_850_000, 7_050_000]);
     assert!((main[1].1 - 1.24).abs() < 1e-6 && main[0].1 == 1.0 && main[2].1 == 1.0, "{main:?}");
@@ -3252,8 +3252,9 @@ fn cut_to_beats_recuts_the_main_track_on_frames_and_undoes_over_stdio() {
     apply["request_id"] = json!("cut");
     let applied = c.call("cut_to_beats", apply.clone());
     assert_eq!(applied["cut_us"], planned["cut_us"]);
-    // A cut on every beat is more clips than the unfiltered state holds: it gives their count, a range gives them.
-    assert_eq!(c.call("get_state", json!({}))["tracks"][0]["clips_omitted"], expected.len());
+    // Without what every clip starts with, the unfiltered state holds a cut on every beat too.
+    let whole = c.call("get_state", json!({}));
+    assert_eq!(whole["tracks"][0]["clips"].as_array().unwrap().len(), expected.len());
     let after = c.call("get_state", json!({"range":{"startUs":0,"endUs":end}}));
     let main = after["tracks"][0]["clips"].as_array().unwrap();
     assert_eq!(

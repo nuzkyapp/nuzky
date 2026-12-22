@@ -385,6 +385,117 @@ pub fn check(source: &str) -> Result<(), String> {
     sizes(&module, &info, &|span| at(&full, source.len(), span))
 }
 
+/// Checks code an agent wrote into a shader of Nuzky's own, `host`, in place of `plain`, which does nothing: the same
+/// rules as for an effect, so it reads no texture or buffer, has no loops and costs a bounded amount per pixel. Of the
+/// host's functions it may call `callable`. The error starts with `line:column: ` when it points into the code.
+pub(crate) fn check_hook(source: &str, host: &str, plain: &str, callable: &[&str]) -> Result<(), String> {
+    if source.len() as u64 > MAX_SOURCE_BYTES {
+        return Err(format!("larger than {} KB", MAX_SOURCE_BYTES >> 10));
+    }
+    reserved_names(source)?;
+    let hook = plain.strip_prefix("fn ").and_then(|p| p.split('(').next()).unwrap_or_default();
+    let ours = naga::front::wgsl::parse_str(&format!("{plain}\n{host}")).map_err(|e| e.message().to_owned())?;
+    let mut names: std::collections::HashSet<&str> = declared(&ours).map(|(name, _)| name).collect();
+    names.remove(hook);
+    let full = format!("{source}\n{host}");
+    let at = |span| at(&full, source.len(), span);
+    let place = |spans: &mut dyn Iterator<Item = naga::Span>, message: &str| match spans
+        .map(&at)
+        .find(|place| !place.is_empty())
+    {
+        Some(place) => format!("{place}{message}"),
+        None => format!(
+            "{message} (write {} and the functions it calls)",
+            plain.split('{').next().unwrap_or_default().trim()
+        ),
+    };
+    let module =
+        naga::front::wgsl::parse_str(&full).map_err(|e| place(&mut e.labels().map(|(span, _)| span), e.message()))?;
+    let entries = |m: &naga::Module| m.entry_points.iter().map(|e| e.name.clone()).collect::<Vec<_>>();
+    if entries(&module).len() != entries(&ours).len() || module.overrides.iter().next().is_some() {
+        return Err("no entry points or override constants of its own".into());
+    }
+    let ctx = module.to_ctx();
+    for (name, item) in declared(&module) {
+        if name.starts_with("nuzky_") && !names.contains(name) {
+            let span = match item {
+                Item::Function(h) => module.functions.get_span(h),
+                Item::Other(span) => span,
+            };
+            return Err(format!("{}names starting with nuzky_ are Nuzky's; rename {name}", at(span)));
+        }
+    }
+    let mut foreign = Vec::new();
+    for (h, global) in module.global_variables.iter() {
+        if names.contains(global.name.as_deref().unwrap_or_default()) {
+            continue;
+        }
+        foreign.push(h);
+        let small = module.types[global.ty].inner.size(ctx) <= MAX_VARIABLE_BYTES;
+        if global.space != AddressSpace::Private || !small {
+            let span = module.global_variables.get_span(h);
+            return Err(format!("{}only small var<private> globals; no buffers or textures", at(span)));
+        }
+    }
+    let helper = |callee: Handle<naga::Function>| {
+        let name = module.functions[callee].name.as_deref().unwrap_or_default();
+        !names.contains(name) || callable.contains(&name)
+    };
+    let mut cost: HashMap<Handle<naga::Function>, usize> = HashMap::new();
+    let mut whole = None;
+    for (h, function) in module.functions.iter() {
+        let name = function.name.as_deref().unwrap_or_default();
+        if !names.contains(name) {
+            let big = |ty: Handle<naga::Type>| module.types[ty].inner.size(ctx) > MAX_VARIABLE_BYTES;
+            if function.local_variables.iter().any(|(_, local)| big(local.ty)) {
+                let span = module.functions.get_span(h);
+                return Err(format!("{}a variable takes at most {MAX_VARIABLE_BYTES} bytes", at(span)));
+            }
+            for (e, expression) in function.expressions.iter() {
+                if let Some(what) = forbidden_expression(&module, expression) {
+                    return Err(format!("{}it cannot use {what}", at(function.expressions.get_span(e))));
+                }
+            }
+            statements(&function.body, &at, &helper).map_err(|why| {
+                why.replace("an effect cannot use", "it cannot use").replace(
+                    "only nuzky_source, nuzky_hash, nuzky_random and nuzky_noise",
+                    &format!("only {}", callable.join(", ")),
+                )
+            })?;
+        }
+        let mut total = function.expressions.len();
+        calls(&function.body, &mut |callee| total = total.saturating_add(cost.get(&callee).copied().unwrap_or(0)));
+        cost.insert(h, total);
+        if name == hook {
+            whole = Some(total);
+        }
+    }
+    match whole {
+        None => return Err(format!("needs {}", plain.split('{').next().unwrap_or_default().trim())),
+        Some(total) if total > MAX_EXPRESSIONS => {
+            return Err(format!("{total} operations per pixel with what it calls; at most {MAX_EXPRESSIONS}"));
+        }
+        Some(_) => {}
+    }
+    let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+        .validate(&module)
+        .map_err(|e| place(&mut e.spans().map(|(span, _)| *span), &chain(e.as_inner())))?;
+    for (h, function) in module.functions.iter() {
+        if names.contains(function.name.as_deref().unwrap_or_default()) {
+            continue;
+        }
+        for (e, _) in function.expressions.iter() {
+            if info[h][e].ty.inner_with(&module.types).size(ctx) > MAX_VARIABLE_BYTES {
+                return Err(format!(
+                    "{}a value takes at most {MAX_VARIABLE_BYTES} bytes",
+                    at(function.expressions.get_span(e))
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Refuses a value larger than `MAX_VARIABLE_BYTES` anywhere in the effect's own functions: an argument, a result, a
 /// `let` or any expression, as variables are in `rules`.
 fn sizes(
@@ -540,35 +651,7 @@ fn rules(module: &naga::Module, full: &str, source_len: usize) -> Result<(), Str
                 }
             }
             for (e, expression) in function.expressions.iter() {
-                let forbidden = match expression {
-                    Expression::ImageSample { .. } | Expression::ImageLoad { .. } | Expression::ImageQuery { .. } => {
-                        Some("textures; read the picture with nuzky_source(uv)")
-                    }
-                    Expression::GlobalVariable(g) if module.global_variables[*g].space != AddressSpace::Private => {
-                        Some("Nuzky's texture or settings; read the picture with nuzky_source(uv)")
-                    }
-                    Expression::Derivative { .. } => Some("derivatives, which differ between GPUs"),
-                    Expression::Literal(_)
-                    | Expression::Constant(_)
-                    | Expression::ZeroValue(_)
-                    | Expression::Compose { .. }
-                    | Expression::Access { .. }
-                    | Expression::AccessIndex { .. }
-                    | Expression::Splat { .. }
-                    | Expression::Swizzle { .. }
-                    | Expression::FunctionArgument(_)
-                    | Expression::GlobalVariable(_)
-                    | Expression::LocalVariable(_)
-                    | Expression::Load { .. }
-                    | Expression::Unary { .. }
-                    | Expression::Binary { .. }
-                    | Expression::Select { .. }
-                    | Expression::Relational { .. }
-                    | Expression::Math { .. }
-                    | Expression::As { .. }
-                    | Expression::CallResult(_) => None,
-                    _ => Some("this operation"),
-                };
+                let forbidden = forbidden_expression(module, expression);
                 if let Some(what) = forbidden {
                     return Err(format!("{}an effect cannot use {what}", at(function.expressions.get_span(e))));
                 }
@@ -614,6 +697,39 @@ fn rules(module: &naga::Module, full: &str, source_len: usize) -> Result<(), Str
         ));
     }
     Ok(())
+}
+
+/// What agent-written code reads or does that it may not, if this expression does.
+fn forbidden_expression(module: &naga::Module, expression: &Expression) -> Option<&'static str> {
+    match expression {
+        Expression::ImageSample { .. } | Expression::ImageLoad { .. } | Expression::ImageQuery { .. } => {
+            Some("textures; read the picture with nuzky_source(uv)")
+        }
+        Expression::GlobalVariable(g) if module.global_variables[*g].space != AddressSpace::Private => {
+            Some("Nuzky's texture or settings; read the picture with nuzky_source(uv)")
+        }
+        Expression::Derivative { .. } => Some("derivatives, which differ between GPUs"),
+        Expression::Literal(_)
+        | Expression::Constant(_)
+        | Expression::ZeroValue(_)
+        | Expression::Compose { .. }
+        | Expression::Access { .. }
+        | Expression::AccessIndex { .. }
+        | Expression::Splat { .. }
+        | Expression::Swizzle { .. }
+        | Expression::FunctionArgument(_)
+        | Expression::GlobalVariable(_)
+        | Expression::LocalVariable(_)
+        | Expression::Load { .. }
+        | Expression::Unary { .. }
+        | Expression::Binary { .. }
+        | Expression::Select { .. }
+        | Expression::Relational { .. }
+        | Expression::Math { .. }
+        | Expression::As { .. }
+        | Expression::CallResult(_) => None,
+        _ => Some("this operation"),
+    }
 }
 
 /// `callable` says whether a function may be called from the effect's code.
@@ -881,6 +997,11 @@ fn load(folder: &Path, plugin: &str, effect: &str) -> Lookup {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     (plugin, effect, &*shader).hash(&mut hasher);
     Lookup::Ready(Arc::new(Loaded { def, key: hasher.finish(), shader }))
+}
+
+/// Why an effect stopped drawing in this process, if it did.
+pub(crate) fn broken(key: u64) -> Option<String> {
+    BROKEN.lock().unwrap().get(&key).cloned()
 }
 
 /// Keeps an effect from drawing again in this process, in every renderer.

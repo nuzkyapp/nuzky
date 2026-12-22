@@ -207,7 +207,19 @@ pub struct NodeSpec {
     pub note: Option<String>,
     pub asset_id: Option<String>,
     pub crop: Option<[f32; 4]>,
+    pub parts: Option<Vec<[f32; 4]>>,
+    pub mark: Option<MarkSpec>,
     pub blend: Option<String>,
+}
+
+/// A marker drawn over some `parts` of an image, one after another; over all of them unless it names them.
+#[derive(Deserialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct MarkSpec {
+    pub parts: Option<Vec<usize>>,
+    pub at: Option<At>,
+    pub dur: Option<f64>,
+    pub color: Option<String>,
 }
 
 #[derive(Deserialize, Clone, Debug)]
@@ -240,6 +252,12 @@ impl Default for Theme {
     }
 }
 
+impl Default for ArtboardSpec {
+    fn default() -> Self {
+        ArtboardSpec { anchor: "center".into(), w: None, h: None, offset: None }
+    }
+}
+
 #[derive(Deserialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct ArtboardSpec {
@@ -260,6 +278,9 @@ pub struct Portrait {
     pub artboard: Option<ArtboardSpec>,
     #[serde(default)]
     pub root: Option<Value>,
+    /// Keys of `three` a vertical canvas replaces, such as its camera.
+    #[serde(default)]
+    pub three: Option<serde_json::Map<String, Value>>,
 }
 
 #[derive(Deserialize, Clone, Debug)]
@@ -274,10 +295,16 @@ pub struct SceneSpec {
     /// Input name to the id of the text or number node it changes.
     #[serde(default)]
     pub inputs: BTreeMap<String, String>,
+    #[serde(default)]
     pub artboard: ArtboardSpec,
     #[serde(default)]
     pub portrait: Option<Portrait>,
+    /// The flat part; a scene without one has a `three`.
+    #[serde(default)]
     pub root: Value,
+    /// Its 3D part, under the flat one (`crate::graphics::three`).
+    #[serde(default)]
+    pub three: Option<Value>,
 }
 
 pub fn parse_node(v: &Value, path: &str) -> Result<NodeSpec, String> {
@@ -297,6 +324,11 @@ fn find_node<'a>(v: &'a Value, id: &str) -> Option<&'a Value> {
 /// Whether `scene` has an input `name` that takes `value`: a number for a number node, a text for a text node.
 pub fn takes(scene: &Value, name: &str, value: &GraphicValue) -> bool {
     let Some(id) = scene.get("inputs").and_then(|i| i.get(name)).and_then(Value::as_str) else { return false };
+    if let Some(objects) = scene.pointer("/three/objects")
+        && let Some(object) = find_object_mut(&mut objects.clone(), id)
+    {
+        return object.get("value").is_some() == matches!(value, GraphicValue::Number(_));
+    }
     let roots = [scene.get("root"), scene.get("portrait").and_then(|p| p.get("root"))];
     roots.into_iter().flatten().filter_map(|root| find_node(root, id)).any(|node| {
         matches!(
@@ -318,12 +350,130 @@ pub fn images(scene: &Value) -> std::collections::BTreeSet<String> {
             walk(c, out);
         }
     }
+    fn maps(v: &Value, out: &mut std::collections::BTreeSet<String>) {
+        for object in v.as_array().into_iter().flatten() {
+            if let Some(id) = object.get("map").and_then(Value::as_str) {
+                out.insert(id.to_owned());
+            }
+            maps(object.get("children").unwrap_or(&Value::Null), out);
+        }
+    }
     let mut out = std::collections::BTreeSet::new();
     let roots = [scene.get("root"), scene.get("portrait").and_then(|p| p.get("root"))];
     for root in roots.into_iter().flatten() {
         walk(root, &mut out);
     }
+    maps(scene.get("three").and_then(|t| t.get("objects")).unwrap_or(&Value::Null), &mut out);
     out
+}
+
+/// Puts `value` at `path` in the scene: keys and list places from its top, `three.lights[1].haze`, or from the node or
+/// object with an id, `#lamp.position`, or that whole object, `#lamp`. Null takes the part out; `[+]` adds to a list.
+/// The error says where it ends.
+pub fn set(scene: &mut Value, path: &str, value: Value) -> Result<(), String> {
+    let (mut at, rest) = match path.strip_prefix('#') {
+        None => (scene, path),
+        Some(named) => {
+            let end = named.find(['.', '[']).unwrap_or(named.len());
+            let (id, rest) = (&named[..end], named[end..].trim_start_matches('.'));
+            let unknown = || format!("nothing has the id \"{id}\"");
+            if rest.is_empty() && value.is_null() {
+                return if remove_id(scene, id) { Ok(()) } else { Err(unknown()) };
+            }
+            let node = find_id_mut(scene, id).ok_or_else(unknown)?;
+            if rest.is_empty() {
+                let Value::Object(mut new) = value else { return Err(format!("\"#{id}\" takes a whole object")) };
+                new.entry("id").or_insert_with(|| id.into());
+                *node = Value::Object(new);
+                return Ok(());
+            }
+            (node, rest)
+        }
+    };
+    let steps: Vec<&str> = rest.split(['.', '[']).map(|s| s.trim_end_matches(']')).filter(|s| !s.is_empty()).collect();
+    let Some((last, before)) = steps.split_last() else { return Err("give the part of the scene to change".into()) };
+    let missing = |step: &str| format!("there is no {step}");
+    for step in before {
+        at = match step.parse::<usize>() {
+            Ok(k) if at.is_array() => at.get_mut(k),
+            _ => at.as_object_mut().map(|map| map.entry(*step).or_insert_with(|| Value::Object(Default::default()))),
+        }
+        .ok_or_else(|| missing(step))?;
+    }
+    match at {
+        Value::Array(list) => match (last.parse::<usize>(), value) {
+            (Ok(k), Value::Null) if k < list.len() => drop(list.remove(k)),
+            (Ok(k), value) if k < list.len() => list[k] = value,
+            (_, value) if *last == "+" && !value.is_null() => list.push(value),
+            _ => return Err(missing(last)),
+        },
+        Value::Object(map) if value.is_null() => {
+            map.remove(*last).ok_or_else(|| missing(last))?;
+        }
+        Value::Object(map) => {
+            map.insert((*last).to_owned(), value);
+        }
+        _ => return Err(missing(last)),
+    }
+    Ok(())
+}
+
+/// Takes the member of a list with the id out, and says whether there was one.
+fn remove_id(value: &mut Value, id: &str) -> bool {
+    match value {
+        Value::Object(map) => map.values_mut().any(|v| remove_id(v, id)),
+        Value::Array(list) => match list.iter().position(|v| v.get("id").and_then(Value::as_str) == Some(id)) {
+            Some(k) => {
+                list.remove(k);
+                true
+            }
+            None => list.iter_mut().any(|v| remove_id(v, id)),
+        },
+        _ => false,
+    }
+}
+
+fn find_id_mut<'a>(value: &'a mut Value, id: &str) -> Option<&'a mut Value> {
+    if value.get("id").and_then(Value::as_str) == Some(id) {
+        return Some(value);
+    }
+    match value {
+        Value::Object(map) => map.values_mut().find_map(|v| find_id_mut(v, id)),
+        Value::Array(list) => list.iter_mut().find_map(|v| find_id_mut(v, id)),
+        _ => None,
+    }
+}
+
+fn find_object_mut<'a>(objects: &'a mut Value, id: &str) -> Option<&'a mut Value> {
+    objects.as_array_mut()?.iter_mut().find_map(|o| {
+        if o.get("id").and_then(Value::as_str) == Some(id) {
+            return Some(o);
+        }
+        find_object_mut(o.get_mut("children")?, id)
+    })
+}
+
+/// Puts the user's values into the 3D part's texts and numbers, and gives back the values its flat part takes.
+pub fn apply_to_three(
+    three: &mut Value,
+    inputs: &BTreeMap<String, String>,
+    values: &BTreeMap<String, GraphicValue>,
+) -> Result<BTreeMap<String, GraphicValue>, String> {
+    let mut left = BTreeMap::new();
+    for (name, value) in values {
+        let object = inputs.get(name).and_then(|id| find_object_mut(three.get_mut("objects")?, id));
+        let Some(object) = object else {
+            left.insert(name.clone(), value.clone());
+            continue;
+        };
+        let number = object.get("value").is_some();
+        match value {
+            GraphicValue::Text(text) if !number => object["text"] = Value::String(text.clone()),
+            GraphicValue::Number(n) if number => object["value"] = (*n).into(),
+            _ => return Err(format!("input \"{name}\" needs a {}", if number { "number" } else { "text" })),
+        }
+    }
+    Ok(left)
 }
 
 fn find_node_mut<'a>(v: &'a mut Value, id: &str) -> Option<&'a mut Value> {
@@ -428,4 +578,29 @@ fn respan(old: &[SpanSpec], text: &str) -> (Vec<Value>, Vec<Option<usize>>) {
         spans.push(Value::String(text[cursor..].to_owned()));
     }
     (spans, moved)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_part_of_a_scene_changes_by_its_path_or_id() {
+        let mut scene = serde_json::json!({"three": {"lights": [{"haze": 1}, {"haze": 2}],
+            "objects": [{"type": "group", "children": [{"id": "lamp", "color": "#fff"}]}]}});
+        set(&mut scene, "three.lights[1].haze", 0.2.into()).unwrap();
+        set(&mut scene, "#lamp.color", "#000".into()).unwrap();
+        set(&mut scene, "three.lights[0]", Value::Null).unwrap();
+        set(&mut scene, "three.objects[+]", serde_json::json!({"type": "box"})).unwrap();
+        set(&mut scene, "three.camera.fov", 40.into()).unwrap();
+        assert_eq!(
+            scene,
+            serde_json::json!({"three": {"lights": [{"haze": 0.2}], "camera": {"fov": 40},
+            "objects": [{"type": "group", "children": [{"id": "lamp", "color": "#000"}]}, {"type": "box"}]}})
+        );
+        for (path, why) in [("three.lights[4].haze", "no 4"), ("#sun.color", "the id \"sun\""), ("", "give the part")] {
+            let error = set(&mut scene, path, 1.into()).unwrap_err();
+            assert!(error.contains(why), "{error}");
+        }
+    }
 }
