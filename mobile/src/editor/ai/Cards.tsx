@@ -165,7 +165,7 @@ function Mark({ status }: { status: Step['status'] }) {
   return <View style={[styles.mark, styles.markStopped]} />;
 }
 
-export function Spinner() {
+export function Spinner({ size = 20 }: { size?: number }) {
   const turn = useRef(new Animated.Value(0)).current;
   const still = useReducedMotion();
   useEffect(() => {
@@ -174,15 +174,15 @@ export function Spinner() {
     loop.start();
     return () => loop.stop();
   }, [turn, still]);
-  const r = 8.9;
+  const r = size / 2 - 1.1;
   const around = 2 * Math.PI * r;
   return (
     <Animated.View
-      style={[styles.mark, { transform: [{ rotate: turn.interpolate({ inputRange: [0, 1], outputRange: ['0deg', '360deg'] }) }] }]}>
-      <Svg width={20} height={20}>
+      style={[styles.mark, { width: size, height: size }, { transform: [{ rotate: turn.interpolate({ inputRange: [0, 1], outputRange: ['0deg', '360deg'] }) }] }]}>
+      <Svg width={size} height={size}>
         <Circle
-          cx={10}
-          cy={10}
+          cx={size / 2}
+          cy={size / 2}
           r={r}
           stroke={color.accent}
           strokeWidth={2.2}
@@ -239,10 +239,36 @@ function show(change: RunChange) {
   if (found.length > 1) useEditor.setState({ picked: found.map(({ clip }) => clip.id) });
 }
 
+/** What changed, a line each; one about clips shows them on the timeline, unless it was `undone` or is from an earlier visit. */
+export function Changes({ changes, past, undone }: { changes: RunChange[]; past: boolean; undone?: boolean }) {
+  const project = useEngine((s) => s.snapshot?.project);
+  const shows = (change: RunChange) =>
+    !undone && !past && !!project && (change.atUs !== null || change.clipIds.some((id) => findClip(project, id)));
+  return (
+    <View style={styles.changes}>
+      {changes.map((change, i) => {
+        const go = shows(change);
+        return (
+          <Pressable
+            key={i}
+            accessibilityRole={go ? 'button' : 'text'}
+            accessibilityHint={go ? 'Shows it on the timeline' : undefined}
+            disabled={!go}
+            onPress={() => show(change)}
+            style={[styles.change, go && styles.changeGoes]}>
+            <Text style={[styles.changeText, undone && styles.quiet]}>{change.text}</Text>
+            {change.atUs !== null && change.atUs >= 500_000 && <Text style={styles.at}>{time(change.atUs)}</Text>}
+            {go && <ChevronRight size={14} color={color.subtle} />}
+          </Pressable>
+        );
+      })}
+    </View>
+  );
+}
+
 /** What a run of the AI changed, from comparing the project before and after it, with Undo for all of it. `past`: from an
  * earlier visit, which Undo cannot take back any more; Versions can. */
 export function RunCard({ item, past }: { item: Extract<ChatItem, { kind: 'run' }>; past: boolean }) {
-  const project = useEngine((s) => s.snapshot?.project);
   const newest = useEngine((s) => s.snapshot?.undoRun === item.runId);
   const lock = useEngine((s) => (s.snapshot?.openRunLabel ? AI_EDITING : null));
   const [undoing, setUndoing] = useState(false);
@@ -254,8 +280,6 @@ export function RunCard({ item, past }: { item: Extract<ChatItem, { kind: 'run' 
   };
   const Icon = item.undone ? Undo2 : item.stopped ? CircleStop : Check;
   const label = item.undone ? `Undone: ${item.label}` : item.stopped ? `Stopped: ${item.label}` : item.label;
-  const shows = (change: RunChange) =>
-    !item.undone && !past && !!project && (change.atUs !== null || change.clipIds.some((id) => findClip(project, id)));
   return (
     <Card
       icon={<Icon size={16} color={item.undone || item.stopped ? color.muted : color.ok} strokeWidth={2.5} />}
@@ -272,24 +296,7 @@ export function RunCard({ item, past }: { item: Extract<ChatItem, { kind: 'run' 
         ) : undefined
       }>
       {item.changes.length > 0 ? (
-        <View style={styles.changes}>
-          {item.changes.map((change, i) => {
-            const go = shows(change);
-            return (
-              <Pressable
-                key={i}
-                accessibilityRole={go ? 'button' : 'text'}
-                accessibilityHint={go ? 'Shows it on the timeline' : undefined}
-                disabled={!go}
-                onPress={() => show(change)}
-                style={[styles.change, go && styles.changeGoes]}>
-                <Text style={[styles.changeText, item.undone && styles.quiet]}>{change.text}</Text>
-                {change.atUs !== null && change.atUs >= 500_000 && <Text style={styles.at}>{time(change.atUs)}</Text>}
-                {go && <ChevronRight size={14} color={color.subtle} />}
-              </Pressable>
-            );
-          })}
-        </View>
+        <Changes changes={item.changes} past={past} undone={item.undone} />
       ) : (
         !item.changed && !past && <Text style={styles.muted}>Nothing in the project changed.</Text>
       )}

@@ -222,6 +222,23 @@ impl Backend {
         if name == "get_guide" {
             return guide_text(arguments);
         }
+        let _turn = match self.host.jobs.turns() {
+            Some(turns) => {
+                ensure!(
+                    !crate::rules::NOT_ON_A_COPY.contains(&name),
+                    "NOT_ON_A_COPY: you work on your own copy of the project, so {name} is not for you; Nuzky puts your work together with the others' and the user exports it"
+                );
+                match crate::rules::HEAVY.contains(&name) {
+                    true => Some(
+                        turns
+                            .hold(|| self.closed.load(Ordering::Acquire))
+                            .context("CLIENT_CLOSED: client disconnected")?,
+                    ),
+                    false => None,
+                }
+            }
+            None => None,
+        };
         let rules = crate::rules::find(name);
         let read = rules.is_some_and(|rules| rules.reads(&arguments));
         let mut runs = (!read).then(|| self.runs.lock().unwrap());
