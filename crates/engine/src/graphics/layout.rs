@@ -4,16 +4,14 @@
 use std::collections::{BTreeMap, HashMap};
 
 use kurbo::{Affine, BezPath, PathEl};
-use serde::Deserialize;
 use serde_json::Value;
 
-use crate::graphics::anim::{Clock, Dir, Motion, Target, Track, apply_enter, apply_exit, dir, entered, left};
+use crate::graphics::anim::{Clock, Motion, Target, Track, apply_enter, apply_exit, entered, left};
 use crate::graphics::depth::{self, Drop};
 use crate::graphics::grow::{Axis, Grow, Slot};
-use crate::graphics::ink::{self, Block, Print};
 use crate::graphics::scene::{
-    AnimSpec, ArtboardSpec, BlockSpec, Dim, Pad, Pivot, PresetFull, PresetSpec, PrintSpec, SceneSpec, ShadowSpec,
-    SpanMoves, SpanSpec, Theme, parse_node,
+    AnimSpec, ArtboardSpec, Dim, Pad, Pivot, PresetFull, PresetSpec, SceneSpec, ShadowSpec, SpanMoves, SpanSpec, Theme,
+    parse_node,
 };
 use crate::graphics::text::{Fonts, Run, Shadow, TextLayout, TextStyle, lay_out};
 
@@ -50,13 +48,13 @@ pub fn role(name: &str) -> Option<Role> {
 pub const VERTICAL_SCALE: f32 = 1.25;
 
 /// Bounds a scene from any file stays within, so it cannot hang a frame or ask for unbounded memory.
-const MAX_NODES: usize = 400;
+const MAX_NODES: usize = 200;
 const MAX_DEPTH: usize = 8;
 const MAX_TEXT_CHARS: usize = 2000;
 const MAX_PATH_BYTES: usize = 32 << 10;
 const MAX_KEYS: usize = 64;
 const MAX_STROKE: f32 = 100.0;
-const MAX_SIDE: f32 = 12_000.0;
+const MAX_SIDE: f32 = 4000.0;
 /// Rows stop sharing their width again once a scene has laid out this many nodes.
 const MAX_BUILDS: usize = 4 * MAX_NODES;
 /// Times a scene is laid out again so the texts of a list share one size.
@@ -107,16 +105,6 @@ pub struct ShapeData {
     pub polys: Vec<Poly>,
     pub total: f32,
     pub blend: Blend,
-    /// The side the fill thins out towards until nothing of it is left.
-    pub fade: Option<Dir>,
-    /// The area an icon's outline encloses, in its own colour, under the outline.
-    pub under: Option<(BezPath, [f32; 4])>,
-    pub block: Option<Block>,
-    /// A pale edge that wide around it, as a cut-out has.
-    pub rim: f32,
-    /// What the fill, or an icon's area, is printed with, and its dots laid out over it.
-    pub print: Option<Print>,
-    pub dots: Option<BezPath>,
 }
 
 /// How a shape's paint mixes with what the graphic drew under it, never with the footage.
@@ -183,33 +171,7 @@ impl ShapeData {
             _ => {}
         });
         let total = polys.iter().map(|p| p.cum[p.cum.len() - 1]).sum();
-        ShapeData {
-            path,
-            fill,
-            stroke,
-            dash,
-            round_cap,
-            polys,
-            total,
-            blend: Blend::Normal,
-            fade: None,
-            under: None,
-            block: None,
-            rim: 0.0,
-            print: None,
-            dots: None,
-        }
-    }
-
-    /// The shape printed with `print`.
-    pub fn printed(mut self, print: Option<Print>) -> ShapeData {
-        let on = self.under.as_ref().map_or(&self.path, |(area, _)| area);
-        self.dots = print
-            .filter(|p| p.kind == ink::Kind::Dots)
-            .map(|p| ink::dots(kurbo::Shape::bounding_box(on), p.step))
-            .filter(|d| !d.elements().is_empty());
-        self.print = print;
-        self
+        ShapeData { path, fill, stroke, dash, round_cap, polys, total, blend: Blend::Normal }
     }
 }
 
@@ -310,37 +272,6 @@ pub struct LNode {
     pub shadow: Option<Drop>,
 }
 
-/// The thick side `spec` gives what is drawn in `own`.
-fn block_of(spec: &Option<Value>, own: [f32; 4], theme: &Theme) -> Result<Option<Block>, String> {
-    let Some(spec) = spec else { return Ok(None) };
-    let spec = BlockSpec::deserialize(spec).map_err(|_| "block is a depth in u, or {depth, color}")?;
-    let (depth, color) = match &spec {
-        BlockSpec::Depth(depth) => (*depth, None),
-        BlockSpec::Full(b) => (b.depth, b.color.as_deref()),
-    };
-    if !(0.0..=ink::MAX_BLOCK).contains(&depth) {
-        return Err(format!("block is from 0 to {} u deep", ink::MAX_BLOCK));
-    }
-    let color = color.map(|c| parse_color(c, theme)).transpose()?.unwrap_or(ink::shaded(own, 0.45));
-    Ok((depth > 0.0).then_some(Block { depth, color }))
-}
-
-fn print_of(spec: &Option<Value>, on: [f32; 4], theme: &Theme) -> Result<Option<Print>, String> {
-    let Some(spec) = spec else { return Ok(None) };
-    let spec = PrintSpec::deserialize(spec).map_err(|_| "print is \"dots\", \"grain\", or {kind, color, step}")?;
-    let (kind, color, step) = match &spec {
-        PrintSpec::Name(name) => (name.as_str(), None, None),
-        PrintSpec::Full(p) => (p.kind.as_str(), p.color.as_deref(), p.step),
-    };
-    let kind = match kind {
-        "dots" => ink::Kind::Dots,
-        "grain" => ink::Kind::Grain,
-        o => return Err(format!("bad print \"{o}\" (dots, grain)")),
-    };
-    let color = color.map(|c| parse_color(c, theme)).transpose()?.unwrap_or(ink::shaded(on, 0.2));
-    Ok(Some(Print { kind, color, step: step.unwrap_or(14.0).clamp(4.0, 200.0) }))
-}
-
 /// The drop shadow `spec` gives a node that fills its outline with `fill`.
 fn drop_of(spec: &Option<ShadowSpec>, fill: Option<[f32; 4]>, theme: &Theme) -> Result<Option<Drop>, String> {
     let filled = fill.is_some_and(|f| f[3] > 0.0);
@@ -373,8 +304,6 @@ struct Ctx<'a> {
     theme: &'a Theme,
     images: &'a Images,
     clock: Clock<'a>,
-    /// What `"padding": "safe"` keeps free: how far the title-safe area is from each edge of what the scene is placed in.
-    safe: [f32; 4],
     on_plate: bool,
     ids: Vec<String>,
     numbers: HashMap<String, f64>,
@@ -415,19 +344,14 @@ struct Inherit {
     exit: Option<(PresetFull, Option<f64>)>,
 }
 
-fn pads(p: &Option<Pad>, auto: f32, safe: [f32; 4]) -> Result<[f32; 4], String> {
+fn pads(p: &Option<Pad>, auto: f32) -> Result<[f32; 4], String> {
     Ok(match p {
         None => [0.0; 4],
         Some(Pad::All(v)) => [*v; 4],
         Some(Pad::List(l)) if l.len() == 2 => [l[0], l[1], l[0], l[1]],
         Some(Pad::List(l)) if l.len() == 4 => [l[0], l[1], l[2], l[3]],
         Some(Pad::Word(w)) if w == "auto" => [auto * 0.85, auto * 1.1, auto * 0.85, auto * 1.1],
-        Some(Pad::Word(w)) if w == "safe" => safe,
-        _ => {
-            return Err(
-                "padding is a number, [vertical, horizontal], [top, right, bottom, left], \"auto\" or \"safe\"".into(),
-            );
-        }
+        _ => return Err("padding is a number, [vertical, horizontal], [top, right, bottom, left] or \"auto\"".into()),
     })
 }
 
@@ -536,8 +460,7 @@ fn is_container(kind: &str) -> bool {
     matches!(kind, "stack" | "row" | "group" | "plate")
 }
 
-const KINDS: &[&str] =
-    &["text", "number", "box", "ellipse", "path", "stack", "row", "group", "plate", "image", "icon", "person"];
+const KINDS: &[&str] = &["text", "number", "box", "ellipse", "path", "stack", "row", "group", "plate", "image"];
 
 fn stroke_of(
     color: &Option<String>,
@@ -640,19 +563,6 @@ fn build(
     inherit: Inherit,
 ) -> Result<LNode, String> {
     let spec = parse_node(v, &path)?;
-    if spec.kind == "person" {
-        let (w, _) = dim(&spec.w, &ctx.numbers).map_err(|e| format!("{path}: {e}"))?;
-        let w = w.or(forced_w).unwrap_or(240.0);
-        let mut whole = v.clone();
-        for key in ["name", "color", "fill", "block", "print", "rim"] {
-            whole.as_object_mut().map(|fields| fields.remove(key));
-        }
-        whole["type"] = Value::from("group");
-        whole["w"] = Value::from(w);
-        whole["h"] = Value::from(w);
-        whole["children"] = super::person::nodes(&spec, w, ctx.nodes);
-        return build(ctx, &whole, path, depth, avail, Some(w), forced_h, inherit);
-    }
     let err =
         |e: String| format!("{}{}: {e}", path, spec.id.as_ref().map(|i| format!(" (id \"{i}\")")).unwrap_or_default());
     ctx.nodes += 1;
@@ -733,11 +643,11 @@ fn build(
                 if spec.fill.is_some() || kind == "plate" {
                     let n = spec.children.len().max(1) as f64;
                     let last = at.map(|a| a + (n - 1.0) * stagger);
-                    apply_exit(&mut motion, &plain_fade, last, ctx.clock.duration, Target::Container).map_err(err)?;
+                    apply_exit(&mut motion, &plain_fade, last, ctx.clock.duration).map_err(err)?;
                 }
             }
             _ => {
-                let pv = apply_exit(&mut motion, &p, at, ctx.clock.duration, target_of(&kind)).map_err(err)?;
+                let pv = apply_exit(&mut motion, &p, at, ctx.clock.duration).map_err(err)?;
                 // A flip out turns about its own edge, also after an entrance from another one.
                 if let Some(pv) = pv.filter(|_| p.preset == "flip") {
                     flip_out = Some((at.unwrap_or(ctx.clock.duration - super::anim::exit_dur(&p)), pv));
@@ -799,10 +709,6 @@ fn build(
     let color_of = |s: &Option<String>, d: &str| parse_color(s.as_deref().unwrap_or(d), theme);
     let dash = check_dash(spec.dash).map_err(err)?;
     let blend = blend_of(spec.blend.as_deref()).map_err(err)?;
-    let fade = spec.fade.as_deref().map(|side| dir(Some(side), Dir::Left)).transpose().map_err(err)?;
-    if fade.is_some() && kind != "box" && !is_container(&kind) {
-        return Err(err("fade works on a box, or a container with a fill".into()));
-    }
 
     let mut children = Vec::new();
     let mut pad = [0.0; 4];
@@ -854,10 +760,8 @@ fn build(
                 Some(ShadowSpec::On(on)) => *on,
                 Some(ShadowSpec::Drop(_)) => return Err(err(format!("a {kind}'s shadow is true or false"))),
             };
-            let block = block_of(&spec.block, base_color, theme).map_err(err)?;
-            let soft = Shadow { dy: size * 0.04, blur: size * 0.16, color: [0.0, 0.0, 0.0, 0.5], block };
             let shadow =
-                shadow_on.then_some(soft).or(block.map(|_| Shadow { dy: 0.0, blur: 0.0, color: [0.0; 4], ..soft }));
+                shadow_on.then_some(Shadow { dy: size * 0.04, blur: size * 0.16, color: [0.0, 0.0, 0.0, 0.5] });
             if kind == "text" {
                 let mut runs = Vec::new();
                 if let Some(spans) = &spec.spans {
@@ -953,29 +857,7 @@ fn build(
             shadow = drop_of(&spec.shadow, fill, theme).map_err(err)?;
             let p = if kind == "box" { rounded_rect(w, h, spec.radius.unwrap_or(0.0)) } else { ellipse(w, h) };
             let shape = ShapeData::new(p, fill, stroke, dash, spec.cap.as_deref() != Some("butt"));
-            let block = block_of(&spec.block, fill.unwrap_or([0.0; 4]), theme).map_err(err)?;
-            let print = print_of(&spec.print, fill.unwrap_or([0.0; 4]), theme).map_err(err)?;
-            content = Content::Shape(ShapeData { blend, fade, block, ..shape }.printed(print));
-        }
-        "icon" => {
-            let name =
-                spec.name.as_deref().ok_or_else(|| err("icon needs \"name\", what it shows in English".into()))?;
-            let icon = super::icons::find(name).map_err(err)?;
-            let side = forced_w.or(w_spec).or(w_fill.then_some(avail)).or(forced_h.or(h_spec)).unwrap_or(240.0);
-            (w, h) = (side, side);
-            let scaled = |d: &str| -> Result<BezPath, String> {
-                let mut p = parse_d(d).map_err(err)?;
-                p.apply_affine(Affine::scale((side / super::icons::SIDE) as f64));
-                Ok(p)
-            };
-            let line = color_of(&spec.color, "ink").map_err(err)?;
-            let area = color_of(&spec.fill, "accent").map_err(err)?;
-            let under = if icon.area.is_empty() { None } else { Some((scaled(icon.area)?, area)) };
-            let shape = ShapeData::new(scaled(icon.outline)?, Some(line), None, None, true);
-            let block = block_of(&spec.block, area, theme).map_err(err)?;
-            let print = print_of(&spec.print, area, theme).map_err(err)?.filter(|_| under.is_some());
-            let rim = spec.rim.unwrap_or(0.0).clamp(0.0, 60.0);
-            content = Content::Shape(ShapeData { under, block, rim, ..shape }.printed(print));
+            content = Content::Shape(ShapeData { blend, ..shape });
         }
         "image" => {
             let id = spec
@@ -1063,18 +945,13 @@ fn build(
                         h = (b.y1.max(0.0) as f32).min(MAX_SIDE);
                     }
                 }
-                let own = fill.unwrap_or([0.0; 4]);
-                let block = block_of(&spec.block, own, theme).map_err(err)?;
-                let print = print_of(&spec.print, own, theme).map_err(err)?.filter(|_| fill.is_some());
-                let rim = spec.rim.unwrap_or(0.0).clamp(0.0, 60.0);
-                let shape = ShapeData { blend, block, rim, ..ShapeData::new(p, fill, stroke, dash, round_cap) };
-                content = Content::Shape(shape.printed(print));
+                content = Content::Shape(ShapeData { blend, ..ShapeData::new(p, fill, stroke, dash, round_cap) });
             }
         }
         _ => {
             let auto = first_text_size(v).map_or(24.0, |s| s * 0.73);
             let pad_spec = spec.padding.clone().or(if kind == "plate" { Some(Pad::Word("auto".into())) } else { None });
-            pad = pads(&pad_spec, auto, ctx.safe).map_err(err)?;
+            pad = pads(&pad_spec, auto).map_err(err)?;
             if pad.iter().any(|p| !(0.0..=MAX_SIDE).contains(p)) {
                 return Err(err(format!("padding is from 0 to {MAX_SIDE} u")));
             }
@@ -1317,14 +1194,7 @@ fn build(
             let stroke = stroke_of(&spec.stroke, spec.stroke_width, 2.0, theme).map_err(err)?;
             let radius = spec.radius.unwrap_or(if kind == "plate" { theme.radius } else { 0.0 });
             let bg = (bg_fill.is_some() || stroke.is_some())
-                .then(|| -> Result<ShapeData, String> {
-                    let own = bg_fill.unwrap_or([0.0; 4]);
-                    let (block, print) = (block_of(&spec.block, own, theme)?, print_of(&spec.print, own, theme)?);
-                    let shape = ShapeData::new(rounded_rect(w, h, radius), bg_fill, stroke, dash, true);
-                    Ok(ShapeData { fade, block, ..shape }.printed(print))
-                })
-                .transpose()
-                .map_err(err)?;
+                .then(|| ShapeData::new(rounded_rect(w, h, radius), bg_fill, stroke, dash, true));
             let grows = spec.grow == Some(true);
             if grows {
                 let (justify, between) = match spec.justify.as_deref() {
@@ -1530,8 +1400,8 @@ pub struct Laid {
     pub duration: f64,
     /// Laid out from the scene's `portrait` root.
     pub portrait: bool,
-    /// How far the video below moves over the scene's time, in u, and how large it is.
-    pub push: Option<[Track; 3]>,
+    /// How far the video below moves over the scene's time, in u.
+    pub push: Option<[Track; 2]>,
     /// Room around the artboard that moves, shadows, blur and overshoot may reach, in u.
     pub margin: f32,
 }
@@ -1645,13 +1515,11 @@ pub fn lay_out_scene(
     let artboard: &ArtboardSpec = portrait.and_then(|p| p.artboard.as_ref()).unwrap_or(&scene.artboard);
     let mut root_v = portrait.and_then(|p| p.root.clone()).unwrap_or_else(|| scene.root.clone());
     let clock = Clock { cues, duration };
-    let title_safe = canvas.safe();
     let safe = match artboard.area.as_deref() {
-        None | Some("safe") => title_safe,
+        None | Some("safe") => canvas.safe(),
         Some("canvas") => [0.0, 0.0, canvas.w as f32 / canvas.u_px(), canvas.h as f32 / canvas.u_px()],
         Some(o) => return Err(format!("artboard.area: bad area \"{o}\" (safe, canvas)")),
     };
-    let inset = [title_safe[1] - safe[1], safe[2] - title_safe[2], safe[3] - title_safe[3], title_safe[0] - safe[0]];
     let (sw, sh) = (safe[2] - safe[0], safe[3] - safe[1]);
     let aw_spec = artboard.w.map(|w| w.clamp(1.0, sw));
     if let Some(o) = root_v.as_object_mut() {
@@ -1669,7 +1537,6 @@ pub fn lay_out_scene(
         theme: &scene.theme,
         images,
         clock,
-        safe: inset,
         on_plate: false,
         ids: Vec::new(),
         numbers,
@@ -1681,8 +1548,6 @@ pub fn lay_out_scene(
     };
     let root_fill = root_v.get("w").and_then(|w| w.as_str()) == Some("fill");
     let forced = if root_fill { Some(aw_spec.unwrap_or(sw)) } else { None };
-    let forced_h =
-        (root_v.get("h").and_then(|h| h.as_str()) == Some("fill")).then(|| artboard.h.map_or(sh, |h| h.clamp(1.0, sh)));
     let lists = joined_lists(&root_v);
     let mut pass = 0;
     let mut root = loop {
@@ -1695,7 +1560,7 @@ pub fn lay_out_scene(
             1,
             aw_spec.unwrap_or(sw),
             forced,
-            forced_h,
+            None,
             Inherit { enter: None, exit: None },
         )?;
         pass += 1;
@@ -1755,12 +1620,12 @@ pub fn lay_out_scene(
         .map_or(&scene.push, |p| &p.push)
         .as_ref()
         .map(|p| {
-            let along = |a: &Option<AnimSpec>, rest: f64| match a {
+            let along = |a: &Option<AnimSpec>| match a {
                 Some(a) if a.keys() > MAX_KEYS => Err(format!("push has more than {MAX_KEYS} keyframes")),
                 Some(a) => Clock { cues, duration }.track(a).map_err(|e| format!("push: {e}")),
-                None => Ok(Track::constant(rest)),
+                None => Ok(Track::constant(0.0)),
             };
-            Ok::<_, String>([along(&p.x, 0.0)?, along(&p.y, 0.0)?, along(&p.scale, 1.0)?])
+            Ok::<_, String>([along(&p.x)?, along(&p.y)?])
         })
         .transpose()?;
     let portrait = portrait.is_some_and(|p| p.root.is_some());

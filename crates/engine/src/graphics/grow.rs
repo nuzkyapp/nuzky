@@ -133,11 +133,7 @@ pub fn background(n: &LNode, t: f64) -> Option<Cow<'_, ShapeData>> {
     let Content::Container { bg: Some(bg), .. } = &n.content else { return None };
     let Some(g) = &n.grow else { return Some(Cow::Borrowed(bg)) };
     let (w, h) = size_at(n, t);
-    Some(Cow::Owned(ShapeData {
-        fade: bg.fade,
-        block: bg.block,
-        ..ShapeData::new(rounded_rect(w, h, g.radius), bg.fill, bg.stroke, bg.dash, true).printed(bg.print)
-    }))
+    Some(Cow::Owned(ShapeData::new(rounded_rect(w, h, g.radius), bg.fill, bg.stroke, bg.dash, true)))
 }
 
 /// The size of the growing container `n` at `t` and how each of its children moves.

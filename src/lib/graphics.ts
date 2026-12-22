@@ -36,10 +36,7 @@ function finalNumber(node: Node) {
 /** The looks a graphic Nuzky designed can take, as the engine names them. */
 export const GRAPHIC_LOOKS = [
   { id: "studio", label: "Studio" },
-  { id: "poster", label: "Poster" },
-  { id: "paper", label: "Paper" },
   { id: "clean", label: "Clean" },
-  { id: "shot", label: "Shot" },
 ] as const;
 
 export type GraphicDesign = { look: string; color: string; accent: string };

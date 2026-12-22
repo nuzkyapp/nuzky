@@ -1,15 +1,13 @@
-//! The studio look: a built set around who speaks, with a wall of blocks, thick lettering, solid things that act and a
+//! The studio look: a built set around who speaks, with a wall of blocks, thick lettering, solid pictures and a
 //! lamp that comes on with the first word. It is made as a scene's `three` (`crate::graphics::three`).
 //!
 //! Units are the scene's: the shorter side of the picture is 10 of them where the wall's front is.
 
 use serde_json::{Value, json};
 
-use super::actor::{Act, chance, usual};
-use super::collage::broken;
 use super::kinds::Drawn;
 use super::nodes::later;
-use super::{Item, Kind, Side};
+use super::{Kind, Side};
 use crate::graphics::icons;
 
 /// How far the wall stands back, and the front of what is mounted on it.
@@ -19,13 +17,10 @@ const PLATE: f32 = -1.0;
 const OVER_HEAD: f32 = 3.95;
 const FORWARD: f32 = 1.75;
 
-/// What the set shows at one place.
+/// What the set shows at one place: its middle and size, and when.
 struct Prop<'a> {
     icon: &'a str,
-    with: Option<&'a str>,
-    act: Option<Act>,
     at: String,
-    /// Its middle and size.
     x: f32,
     y: f32,
     size: f32,
@@ -37,8 +32,8 @@ impl Drawn<'_> {
     pub fn studio(&self, vertical: bool) -> Result<Value, String> {
         let (w, h): (f32, f32) = if vertical { (10.0, 17.78) } else { (17.78, 10.0) };
         let spec = self.spec;
-        // On a vertical picture the counter is up before who speaks moves down behind it.
-        let begin = self.times.wait + if vertical { 0.3 } else { 0.0 };
+        super::kinds::check(spec)?;
+        let begin = self.times.wait;
         let c = self.colors;
         let left = spec.side.unwrap_or_default() == Side::Left;
         // Beside who speaks on a wide picture, over and around them on a vertical one.
@@ -57,16 +52,21 @@ impl Drawn<'_> {
             Kind::Number => {
                 let value = spec.value.ok_or("a number needs \"value\"")?;
                 let digits = format!("{:.*}", spec.decimals.unwrap_or(0) as usize, value.abs()).len() as f32 + 0.3;
-                let size = (bw * 0.92 / (digits * 0.8)).min(if vertical { 2.3 } else { 3.0 });
-                let y = if vertical { by - 0.4 } else { -0.3 };
+                let size = (bw * 0.92 / (digits * 0.8)).min(if vertical { 1.6 } else { 3.0 });
+                let told = spec.unit.is_some() || spec.note.is_some();
+                // On a vertical picture it all hangs before the head, ending over its top.
+                let y = match (vertical, told) {
+                    (true, true) => OVER_HEAD + size * (0.56 + 0.42 * 1.8),
+                    (true, false) => OVER_HEAD + size * 0.6,
+                    _ => -0.3,
+                };
+                let from = objects.len();
                 if let Some(title) = &spec.title {
                     objects.extend(self.board(
                         "title",
                         title,
-                        bx,
-                        y + size * 0.56 + 0.62,
-                        bw,
-                        0.72,
+                        (bx, y + size * 0.56 + 0.62),
+                        (bw, 0.72),
                         &format!("{:.2}", begin + 0.4),
                         &c.ink,
                     ));
@@ -97,42 +97,30 @@ impl Drawn<'_> {
                         objects.extend(self.board(
                             id,
                             line,
-                            x,
-                            down,
-                            w,
-                            small,
+                            (x, down),
+                            (w, small),
                             &later(at, 0.2 + 0.15 * k as f64),
                             &c.ink,
                         ));
                     }
                 }
+                if vertical {
+                    hang(&mut objects[from..], 0.0);
+                }
                 if let Some(icon) = &spec.icon {
                     let (x, iy) = if vertical { (3.55, 1.5) } else { (bx + bw * 0.3, y - size * 0.56 - 1.72) };
-                    let prop = Prop {
-                        icon,
-                        with: spec.with.as_deref(),
-                        act: spec.act,
-                        at: format!("{:.2}", begin + 0.7),
-                        x,
-                        y: iy,
-                        size: 3.0,
-                        no: false,
-                    };
+                    let prop = Prop { icon, at: format!("{:.2}", begin + 0.7), x, y: iy, size: 3.0, no: false };
                     objects.extend(self.prop(&prop, 0));
                 }
                 lit.push(at.clone());
             }
             Kind::Compare => objects.extend(self.bars(bx, bw, vertical, h, begin)?),
-            Kind::Share => objects.extend(self.people(bx, bw, vertical, begin)?),
-            _ => {
+            Kind::List | Kind::Quote => {
                 let title = spec.title.as_deref();
                 let mut y = by;
                 if let Some(title) = title {
-                    let at = if matches!(spec.kind, Kind::Title | Kind::Quote) {
-                        self.times.at.clone()
-                    } else {
-                        format!("{:.2}", begin + 0.4)
-                    };
+                    let at =
+                        if spec.kind == Kind::Quote { self.times.at.clone() } else { format!("{:.2}", begin + 0.4) };
                     let room = match (vertical, spec.kind, spec.items.len()) {
                         (true, _, _) => 3.2,
                         (_, Kind::Quote, _) => 5.6,
@@ -141,17 +129,11 @@ impl Drawn<'_> {
                         _ => 1.6,
                     };
                     let from = objects.len();
-                    y = self.billboard(title, bx, if vertical { 7.7 } else { 4.5 }, bw, room, &at, &mut objects);
+                    y = self.billboard(title, (bx, if vertical { 7.7 } else { 4.5 }), (bw, room), &at, &mut objects);
                     if vertical {
                         // Hung before the head, over where the footage cuts its top off.
                         let down = (y - OVER_HEAD).clamp(0.0, 1.2);
-                        for part in &mut objects[from..] {
-                            part["position"][1] = json!(part["position"][1].as_f64().unwrap_or(0.0) - f64::from(down));
-                            part["position"][2] = match &part["position"][2] {
-                                Value::String(z) => json!(format!("{z} + {FORWARD}")),
-                                z => json!(z.as_f64().unwrap_or(0.0) + f64::from(FORWARD)),
-                            };
-                        }
+                        hang(&mut objects[from..], down);
                         y -= down;
                     }
                     if let Some(note) = &spec.note {
@@ -159,7 +141,7 @@ impl Drawn<'_> {
                         // On a vertical picture the head is under the title, so the note stands beside it.
                         let (x, down, w, most) =
                             if vertical { (-3.2, 2.2, 2.9, 0.5) } else { (bx, y - 0.55, bw, 0.62) };
-                        let mut board = self.board("note", note, x, down, w, most, &come, &c.ink);
+                        let mut board = self.board("note", note, (x, down), (w, most), &come, &c.ink);
                         if vertical {
                             for part in &mut board {
                                 part["position"][2] = json!(part["position"][2].as_f64().unwrap_or(0.0) + 1.5);
@@ -180,10 +162,8 @@ impl Drawn<'_> {
                             objects.extend(self.board(
                                 &id,
                                 text,
-                                prop.x.signum() * 3.3,
-                                prop.y - prop.size * 0.5 - 0.36,
-                                2.5,
-                                0.52,
+                                (prop.x.signum() * 3.3, prop.y - prop.size * 0.5 - 0.36),
+                                (2.5, 0.52),
                                 &later(&prop.at, 0.12),
                                 &c.ink,
                             ));
@@ -194,22 +174,38 @@ impl Drawn<'_> {
                             }
                         } else {
                             let wide = bw - prop.size - 0.5;
-                            objects.extend(self.sign_of(
+                            objects.extend(self.wide_board(
                                 &id,
                                 text,
-                                prop.x + prop.size * 0.5 + 0.35 + wide / 2.0,
-                                prop.y,
-                                wide,
-                                (prop.size * 0.62).min(1.1),
+                                (prop.x + prop.size * 0.5 + 0.35 + wide / 2.0, prop.y),
+                                (wide, (prop.size * 0.62).min(1.1)),
                                 &later(&prop.at, 0.12),
                                 &c.accent,
                             ));
                         }
                     }
                 }
-                if !matches!(spec.kind, Kind::Title | Kind::Quote) {
+                if spec.kind != Kind::Quote {
                     lit.extend(props.first().map(|p| p.at.clone()));
                 }
+            }
+        }
+        if vertical {
+            // A counter before who speaks, over where their picture ends.
+            let up = format!("- 4.5*(1-outQuint({begin:.2}, 0.6))");
+            objects.push(json!({"type": "box", "size": [13, 4, 0.4], "color": c.edge, "roughness": 0.6, "grain": 0.2, "position": [0, format!("-8.75 {up}"), 0.8]}));
+            objects.push(json!({"type": "box", "size": [13, 0.24, 0.5], "color": c.accent, "roughness": 0.4, "clearcoat": 0.5, "position": [0, format!("-6.7 {up}"), 0.82]}));
+            // Something always hangs before the top of the head, where the footage may cut it off.
+            let hidden = objects.iter().any(|o| {
+                let at = |k: usize| o["position"][k].as_f64().unwrap_or(f64::MAX);
+                o["type"] == "box" && at(0).abs() < 1.0 && (3.4..5.0).contains(&at(1))
+            });
+            if !hidden {
+                let front = f64::from(PLATE + FORWARD);
+                objects.push(json!({"type": "box", "size": [bw, 0.62, 0.55], "radius": 0.1, "bevel": 0.08, "color": c.near, "roughness": 0.45, "clearcoat": 0.4, "grain": 0.25,
+                    "position": [bx, OVER_HEAD + 0.36, front], "scale": [format!("0.001+outBack({:.2}, 0.5)", begin + 0.35), 1, 1]}));
+                objects.push(json!({"type": "sphere", "count": 6, "radius": 0.07, "color": "#C9A45C", "metalness": 0.95, "roughness": 0.28,
+                    "position": [format!("(i-2.5)*{:.2}", bw * 0.18), OVER_HEAD + 0.36, front + 0.28], "scale": format!("out({:.2}, 0.3)", begin + 0.7)}));
             }
         }
         // The side of the picture they are on, as a print on the wall, until they are cut out of it.
@@ -278,16 +274,30 @@ impl Drawn<'_> {
     }
 
     /// Words on a board as wide as the room it has, so boards under each other line up.
-    #[allow(clippy::too_many_arguments)]
-    fn sign_of(&self, id: &str, text: &str, x: f32, y: f32, w: f32, most: f32, at: &str, color: &str) -> Vec<Value> {
-        let mut out = self.board(id, text, x, y, w, most, at, color);
+    fn wide_board(
+        &self,
+        id: &str,
+        text: &str,
+        (x, y): (f32, f32),
+        (w, most): (f32, f32),
+        at: &str,
+        color: &str,
+    ) -> Vec<Value> {
+        let mut out = self.board(id, text, (x, y), (w, most), at, color);
         out[0]["size"] = json!([w, most * 1.5, 0.4]);
         out
     }
 
     /// Words on a board of their own, letter by letter.
-    #[allow(clippy::too_many_arguments)]
-    fn board(&self, id: &str, text: &str, x: f32, y: f32, w: f32, most: f32, at: &str, color: &str) -> Vec<Value> {
+    fn board(
+        &self,
+        id: &str,
+        text: &str,
+        (x, y): (f32, f32),
+        (w, most): (f32, f32),
+        at: &str,
+        color: &str,
+    ) -> Vec<Value> {
         let text = text.replace('*', "");
         let set = lettered(&text, w * 0.9, most);
         let board = (set.longest * set.size * set.wide * 1.1 + set.size * 0.9).min(w);
@@ -304,8 +314,14 @@ impl Drawn<'_> {
     }
 
     /// The title in lines as wide as the board, each on a plank, in up to `room` under `top`; how far down the last ends.
-    #[allow(clippy::too_many_arguments)]
-    fn billboard(&self, title: &str, x: f32, top: f32, w: f32, room: f32, at: &str, out: &mut Vec<Value>) -> f32 {
+    fn billboard(
+        &self,
+        title: &str,
+        (x, top): (f32, f32),
+        (w, room): (f32, f32),
+        at: &str,
+        out: &mut Vec<Value>,
+    ) -> f32 {
         let title = title.replace('*', "").to_uppercase();
         let fitted = |most: usize| {
             let lines = broken(&title, most);
@@ -335,83 +351,15 @@ impl Drawn<'_> {
         y
     }
 
-    /// People on the wall, those the share is of lit up one by one, over the figure.
-    fn people(&self, bx: f32, bw: f32, vertical: bool, begin: f64) -> Result<Vec<Value>, String> {
-        let spec = self.spec;
-        let value = spec.value.ok_or("a share needs \"value\", and \"of\" when it is not a percentage")?;
-        let of = spec.of.unwrap_or(100.0);
-        if !(1.0..=1e12).contains(&of) || !(0.0..=of).contains(&value) {
-            return Err("a share's \"value\" is from 0 to \"of\"".into());
-        }
-        let (total, marked) = if of <= 12.0 && of.fract() == 0.0 {
-            (of as usize, value.round() as usize)
-        } else {
-            (10, (value / of * 10.0).round() as usize)
-        };
-        let c = self.colors;
-        let at = &self.times.at;
-        let mut out = Vec::new();
-        let mut top = if vertical { 7.7 } else { 4.5 };
-        if let Some(title) = &spec.title {
-            let room = if vertical { 1.3 } else { 1.9 };
-            top = self.billboard(title, bx, top, bw, room, &format!("{:.2}", begin + 0.4), &mut out);
-        }
-        let floor = if vertical { 4.2 } else { -1.7 };
-        let columns = if vertical || total > 8 { total.div_ceil(2).max(1) } else { total.min(4) };
-        let rows = total.div_ceil(columns) as f32;
-        let (across, down) = (bw / columns as f32, (top - floor) / rows);
-        let size = across.min(down) * 0.98;
-        for i in 0..total {
-            let (x, y) = (
-                bx + across * ((i % columns) as f32 - (columns as f32 - 1.0) / 2.0),
-                top - down * ((i / columns) as f32 + 0.5),
-            );
-            let come = format!("{:.2}", begin + 0.6 + i as f64 * 0.05);
-            let hop = later(at, i as f64 * 0.09);
-            let on = i < marked;
-            let name = spec.icon.as_deref().unwrap_or("person");
-            let stands = |color: &str| self.solid(name, size, color, i, (x, y));
-            let body = if on {
-                json!([{"type": "group", "scale": format!("1-step({hop}, t)"), "children": [stands(&c.faint)]},
-                    {"type": "group", "scale": format!("step({hop}, t)"), "children": [stands(&c.accent)]}])
-            } else {
-                json!([stands(&c.faint)])
-            };
-            let jump = if on { format!("{:.2}*sin(pi*linear({hop}, 0.35))", size * 0.3) } else { "0".into() };
-            out.push(json!({"type": "group", "position": [x, format!("{y:.2} + {jump}"), PLATE + 0.3], "scale": format!("0.001+outBack({come}, 0.4)"), "children": body}));
-            out.push(json!({"type": "box", "size": [across * 0.9, 0.16, 0.9], "radius": 0.05, "color": c.near, "roughness": 0.5, "position": [x, y - size * 0.5, PLATE + 0.1], "scale": format!("0.001+outBack({come}, 0.4)")}));
-        }
-        let unit = spec.unit.clone().unwrap_or(if spec.of.is_none() { "%".into() } else { format!("/ {of}") });
-        let (x, y, w, size) = if vertical { (-3.2, 2.4, 2.9, 1.1) } else { (bx, -2.75, bw, 1.35) };
-        let digits = format!("{:.*} {unit}", spec.decimals.unwrap_or(0) as usize, value).chars().count() as f32;
-        let size = (w * 0.9 / (digits * 0.62)).min(size);
-        let front = if vertical { 1.5 } else { 0.0 };
-        out.push(json!({"type": "box", "size": [w, size * 1.45, 0.5], "radius": 0.1, "bevel": 0.08, "color": c.near, "roughness": 0.45, "clearcoat": 0.4, "grain": 0.25, "position": [x, y, PLATE - 0.12 + front], "scale": format!("0.001+outBack({}, 0.4)", later(at, -0.1))}));
-        out.push(json!({"type": "text", "id": "value", "value": value, "decimals": spec.decimals.unwrap_or(0), "separator": " ", "suffix": format!(" {unit}"), "text": "0", "font": "Archivo", "weight": 850, "size": size, "depth": size * 0.2,
-            "position": [x, y, PLATE + 0.3 + front], "color": c.accent, "sideColor": c.side, "roughness": 0.35, "clearcoat": 0.6, "scale": format!("0.001+outBack({at}, 0.5)")}));
-        if let Some(note) = &spec.note {
-            let (x, y, w) = if vertical { (3.2, 2.4, 2.9) } else { (bx, y - size * 0.72 - 0.6, bw) };
-            let mut board = self.board("note", note, x, y, w, 0.62, &later(at, 0.3), &c.ink);
-            for part in &mut board {
-                part["position"][2] = json!(part["position"][2].as_f64().unwrap_or(0.0) + f64::from(front));
-            }
-            out.extend(board);
-        }
-        Ok(out)
-    }
-
     fn props(&self, bx: f32, bw: f32, below: f32, vertical: bool, titled: bool) -> Vec<Prop<'_>> {
         let spec = self.spec;
         let marks = (spec.kind == Kind::Quote).then_some("quotes");
         let picture = spec.icon.as_deref().or(marks);
-        let own = picture.map(|icon| Item { icon: Some(icon.to_owned()), ..Default::default() });
         if spec.items.is_empty() {
-            return own
+            return picture
                 .iter()
-                .map(|_| Prop {
-                    icon: picture.unwrap_or("star"),
-                    with: spec.with.as_deref(),
-                    act: spec.act,
+                .map(|icon| Prop {
+                    icon,
                     at: format!("{:.2}", self.times.wait + 0.7),
                     x: if vertical { 3.55 } else { bx },
                     y: if vertical { 1.9 } else { (below - 4.7) / 2.0 - 0.05 },
@@ -456,8 +404,6 @@ impl Drawn<'_> {
                 };
                 Prop {
                     icon: item.icon.as_deref().unwrap_or("star"),
-                    with: item.with.as_deref(),
-                    act: item.act,
                     at: self.times.items[i].clone(),
                     x,
                     y,
@@ -478,94 +424,13 @@ impl Drawn<'_> {
             json!({"type": "box", "size": [s, s * 0.92, 0.42], "radius": s * 0.09, "bevel": 0.08, "color": plate, "roughness": 0.4, "clearcoat": 0.5, "grain": 0.2}),
             json!({"type": "sphere", "count": 4, "radius": s * 0.026, "position": [format!("(mod(i,2)*2-1)*{:.3}", s * 0.43), format!("(floor(i/2)*2-1)*{:.3}", s * 0.39), 0.22], "color": "#E8C98B", "metalness": 0.9, "roughness": 0.25}),
         ];
-        let looks = p.icon.to_lowercase().contains("eye");
-        let mut thing = vec![self.solid(
-            p.icon,
-            s * 0.78,
-            if looks {
-                plate
-            } else if std::ptr::eq(plate, &c.far) {
-                &c.accent
-            } else {
-                "#FFF3DF"
-            },
-            i,
-            (p.x, p.y),
-        )];
-        let mut scale = json!([1, 1, 1]);
-        let mut turn = json!([0, 0, format!("3*sin(t*1.1+{i})")]);
+        let paint = if std::ptr::eq(plate, &c.far) { &c.accent } else { "#FFF3DF" };
+        let thing = self.solid(p.icon, s * 0.78, paint);
+        let turn = json!([0, 0, format!("3*sin(t*1.1+{i})")]);
         let t = |s: f64| later(at, s);
-        let other = p.with;
-        let piece = |name: &str, k: f32| self.solid(name, s * k, &c.second, i + 7, (p.x, p.y));
-        match p.act {
-            Some(Act::Fill | Act::Pile | Act::Rain | Act::Spill) => {
-                let coin = other.map_or(usual(p.icon) == "coin-vertical", |o| o.contains("coin") || o.contains("money"));
-                let (count, first, every) = (7usize, 0.6, 0.27);
-                let start = format!("{}+i*{every}", t(first));
-                let up = matches!(p.act, Some(Act::Spill));
-                let (x, y, z) = if up {
-                    (format!("(rnd(i,3)-0.5)*{:.2}*linear({start}, 1.1)", s * 3.0), format!("{:.2}*linear({start}, 1.1) - {:.2}*pow(linear({start}, 1.1), 2)", s * 2.6, s * 4.8), format!("0.6 + 1.6*linear({start}, 1.1)"))
-                } else {
-                    (format!("mix({:.2}, 0, linear({start}, 0.42)) + (rnd(i,3)-0.5)*{:.2}", s * 0.7, s * 0.2), format!("mix({:.2}, {:.2}, in({start}, 0.42)) + {:.2}*sin(pi*linear({start}, 0.42))", -s * 0.5, s * 0.1, s * 0.55), format!("mix(4.2, 0.5, linear({start}, 0.42))"))
-                };
-                let there = if up { format!("step({start}, t)*(1-step({start}+1.1, t))") } else { format!("step({start}, t)*(1-step({start}+0.42, t))") };
-                let spin = [format!("90+300*linear({start}, 0.9)*rnd(i,4)"), format!("200*linear({start}, 0.9)*rnd(i,5)"), "0".to_owned()];
-                let body = if coin {
-                    json!({"type": "cylinder", "radius": s * 0.115, "height": s * 0.05, "color": "#FFC53D", "metalness": 0.35, "roughness": 0.25, "clearcoat": 0.8, "emissive": 0.22})
-                } else {
-                    let mut one = piece(other.unwrap_or(usual(p.icon)), 0.24);
-                    one["position"] = json!([0, 0, 0]);
-                    one
-                };
-                let mut pieces = json!({"type": "group", "count": count, "position": [x, y, z], "rotation": spin, "scale": there, "children": [body]});
-                if !coin {
-                    pieces["rotation"] = json!([0, 0, format!("160*linear({start}, 1)*(rnd(i,4)-0.5)")]);
-                }
-                thing.push(pieces);
-                let hit = format!("max(0, 1-abs(mod(t-{}, {every})-0.07)/0.07)*step({}, t)*step(t, {})", t(first + 0.38), t(first + 0.38), t(first + 0.38 + every * count as f64));
-                scale = json!([format!("1+0.07*{hit}"), format!("1-0.1*{hit}"), 1]);
-            }
-            Some(Act::Fly) => {
-                let mut flying = piece(other.unwrap_or("airplane-tilt"), 0.5);
-                flying["position"] = json!([format!("mix({:.2}, {:.2}, inOut({}, 1.6))", -s * 1.7, s * 1.7, t(0.4)), format!("{:.2}*sin(pi*linear({}, 1.6))", s * 0.55, t(0.4)), 1.5]);
-                flying["rotation"] = json!([format!("30*sin(t*3)"), 0, format!("30 - 60*linear({}, 1.6)", t(0.4))]);
-                flying["scale"] = json!(format!("step({}, t)*(1-step({}, t))", t(0.4), t(2.0)));
-                thing.push(flying);
-            }
-            Some(Act::Hit) => {
-                let mut flying = piece(other.unwrap_or("lightning"), 0.55);
-                flying["position"] = json!([format!("mix({:.2}, 0, in({}, 0.3)) - {:.2}*out({}, 0.5)", -s * 2.0, t(0.45), s * 0.9, t(0.75)), 0, 1.0]);
-                flying["scale"] = json!(format!("step({}, t)*(1-out({}, 0.3))", t(0.45), t(1.1)));
-                thing.push(flying);
-                turn = json!([0, format!("26*sin((t-{})*26)*exp(-(t-{})*4)*step({}, t)", t(0.74), t(0.74), t(0.74)), 0]);
-            }
-            Some(Act::Grow) => scale = json!(format!("0.45 + 0.55*(outBack({}, 0.3)+outBack({}, 0.3)+outBack({}, 0.3))/3", t(0.6), t(1.0), t(1.4))),
-            Some(Act::Shrink) => scale = json!(format!("1 - 0.55*(outBack({}, 0.3)+outBack({}, 0.3)+outBack({}, 0.3))/3", t(0.6), t(1.0), t(1.4))),
-            Some(Act::Shine) => thing.push(json!({"type": "group", "position": [0, 0, 0.3], "rotation": [0, 0, "t*22"], "scale": format!("outBack({}, 0.5)", t(0.4)),
-                "children": [{"type": "box", "count": 10, "size": [s * 0.05, s * 0.2, 0.08], "position": [format!("{:.2}*cos(i*tau/10)", s * 0.47), format!("{:.2}*sin(i*tau/10)", s * 0.47), 0], "rotation": [0, 0, "i*36-90"], "color": "#FFE9B0", "emissive": 1.6}]})),
-            Some(Act::Watch) => {
-                for (k, x) in [-0.62f32, 0.62].into_iter().enumerate() {
-                    let mut one = self.solid("eyes", s * 0.38, &c.accent, i + k, (p.x + x * s, p.y));
-                    one["position"] = json!([x * s * 0.62, s * 0.62, 0.9]);
-                    one["scale"] = json!(format!("outBack({}, 0.45)", t(0.4 + k as f64 * 0.15)));
-                    thing.push(one);
-                }
-            }
-            Some(Act::Cut) => {
-                let mut blade = piece(other.unwrap_or("scissors"), 0.7);
-                let cut = t(0.55);
-                blade["position"] = json!([format!("{:.2}*linear({cut}, 0.45) - {:.2}", s * 1.5, s * 0.95), format!("{:.2} - {:.2}*linear({cut}, 0.45)", s * 0.75, s * 0.75), 1.1]);
-                blade["rotation"] = json!([0, 0, -30]);
-                blade["scale"] = json!(format!("step({cut}, t)*(1-step({cut}+0.5, t))"));
-                thing.push(blade);
-            }
-            None => {}
-        }
-        inside.push(
-            json!({"type": "group", "position": [0, 0, 0.42], "scale": scale, "rotation": turn, "children": thing}),
-        );
+        inside.push(json!({"type": "group", "position": [0, 0, 0.42], "rotation": turn, "children": [thing]}));
         // Crossed out or cut loose, it drops from three of its bolts and hangs from the last.
-        let falls = p.no || p.act == Some(Act::Cut);
+        let falls = p.no;
         let swing = t(0.95);
         let hang = if falls {
             format!("-{}*spring({swing}, 0.9)", if p.x.abs() > 3.0 && s < 2.2 { 13 } else { 34 })
@@ -582,15 +447,7 @@ impl Drawn<'_> {
     }
 
     /// The thing `name` says as a solid body `size` wide, about 0.
-    fn solid(&self, name: &str, size: f32, color: &str, i: usize, at: (f32, f32)) -> Value {
-        let lower = name.to_lowercase();
-        let has = |w: &str| lower.split(|c: char| !c.is_alphanumeric()).any(|part| part == w);
-        if has("eye") || has("eyes") {
-            return self.eyes(size, color, i, at);
-        }
-        if ["person", "man", "woman", "people", "user", "users"].into_iter().any(has) {
-            return self.pawn(size, color, i, &lower, at);
-        }
+    fn solid(&self, name: &str, size: f32, color: &str) -> Value {
         let Ok(icon) = icons::find(name) else {
             return json!({"type": "sphere", "radius": size * 0.4, "color": color});
         };
@@ -609,97 +466,6 @@ impl Drawn<'_> {
             parts.push(json!({"type": "extrude", "d": d, "size": across, "depth": size * depth, "bevel": size * 0.018, "position": [x, y, z], "color": color, "roughness": rough, "clearcoat": 0.6}));
         }
         json!({"type": "group", "children": parts})
-    }
-
-    /// A pair of eyes that open, look about and turn to who speaks; each pair blinks when it likes.
-    fn eyes(&self, size: f32, color: &str, i: usize, (x, y): (f32, f32)) -> Value {
-        let r = size * 0.27;
-        let iris = ["#6B4BC2", "#2F8F6B", "#C2702E", "#2C6FC2"][i % 4];
-        let own = chance(i, 71) * 3.0;
-        // Towards the middle of the picture, with a glance aside now and then.
-        let (ry, rx) = ((-x / 6.0).atan().to_degrees() * 0.9, ((y - 1.0) / 7.0).atan().to_degrees());
-        let glance = format!("step(0.86, fract(t*0.21+{own:.2}))");
-        let shut = format!("max(0, 1-abs(mod(t+{own:.2}, 3.3)-0.1)/0.1)");
-        // One pair stares, another can hardly believe it.
-        let open = [-46.0, -26.0, -52.0, -34.0][i % 4];
-        let lid: Vec<[f32; 2]> = (0..=8)
-            .map(|k| {
-                let a = k as f32 / 8.0 * std::f32::consts::FRAC_PI_2;
-                [r * 1.07 * a.sin(), r * 1.07 * a.cos()]
-            })
-            .collect();
-        let eye = |side: f32| {
-            json!({"type": "group", "position": [side * r * 1.12, 0, 0], "children": [
-                {"type": "group", "rotation": [format!("{rx:.1} - 14*{glance}"), format!("{ry:.1} + {:.0}*{glance}", 40.0 * side.signum() * if i % 2 == 0 { 1.0 } else { -1.0 }), 0], "children": [
-                    {"type": "sphere", "radius": r, "color": "#FBF6EC", "roughness": 0.18, "clearcoat": 1},
-                    {"type": "sphere", "radius": r * 0.56, "position": [0, 0, r * 0.53], "color": iris, "roughness": 0.25, "clearcoat": 1},
-                    {"type": "sphere", "radius": r * 0.3, "position": [0, 0, r * 0.86], "color": "#120D10", "roughness": 0.12, "clearcoat": 1}]},
-                {"type": "lathe", "path": lid, "rotation": [format!("mix({open:.0}, 66, {shut})"), 0, 0], "color": color, "roughness": 0.45},
-                {"type": "lathe", "path": lid, "rotation": [format!("mix(228, 150, {shut})"), 0, 0], "color": color, "roughness": 0.45},
-                {"type": "capsule", "radius": r * 0.12, "height": r * 1.3, "position": [0, format!("{:.2} - {:.2}*{shut}", r * 1.32, r * 0.3), r * 0.5], "rotation": [0, 0, 90.0 + side * if i % 3 == 0 { 14.0 } else { -10.0 }], "color": self.colors.floor}
-            ]})
-        };
-        json!({"type": "group", "children": [eye(-1.0), eye(1.0)]})
-    }
-
-    /// Somebody as a turned figure with eyes, brows and a mood.
-    fn pawn(&self, size: f32, color: &str, i: usize, said: &str, (x, _): (f32, f32)) -> Value {
-        let has = |w: &str| said.split(|c: char| !c.is_alphanumeric()).any(|part| part == w);
-        let k = size;
-        let turn = if has("left") {
-            -38.0
-        } else if has("right") {
-            38.0
-        } else {
-            (-x / 6.0).atan().to_degrees()
-        };
-        let body: Vec<[f32; 2]> = [
-            [0.0, 0.12],
-            [0.1, 0.1],
-            [0.17, 0.02],
-            [0.2, -0.14],
-            [0.27, -0.34],
-            [0.32, -0.45],
-            [0.3, -0.5],
-            [0.0, -0.5],
-        ]
-        .map(|[r, y]: [f32; 2]| [r * k, y * k])
-        .to_vec();
-        let brow = if has("worried") || has("sad") {
-            18.0
-        } else if has("angry") {
-            -20.0
-        } else {
-            0.0
-        };
-        let shut = format!("max(0, 1-abs(mod(t+{:.2}, 3.1)-0.09)/0.09)", chance(i, 81) * 3.0);
-        let lids = if has("asleep") { "0.12".to_owned() } else { format!("1-0.9*{shut}") };
-        let grin = if has("happy") {
-            -0.05
-        } else if has("sad") || has("worried") {
-            0.045
-        } else {
-            0.0
-        };
-        let mouth: Vec<[f32; 3]> = [-1.0f32, -0.5, 0.0, 0.5, 1.0]
-            .map(|u| [u * 0.075 * k, (0.17 + grin * (1.0 - u * u)) * k, 0.215 * k])
-            .to_vec();
-        let mut children = vec![
-            json!({"type": "lathe", "path": body, "color": color, "roughness": 0.35, "clearcoat": 0.8}),
-            json!({"type": "sphere", "radius": 0.24 * k, "position": [0, 0.26 * k, 0], "color": color, "roughness": 0.35, "clearcoat": 0.8}),
-            json!({"type": "tube", "path": mouth, "radius": 0.013 * k, "color": "#1A1214"}),
-        ];
-        if has("woman") {
-            children.push(json!({"type": "sphere", "radius": 0.27 * k, "position": [0, 0.3 * k, -0.07 * k], "color": self.colors.floor, "roughness": 0.5}));
-            children.push(json!({"type": "capsule", "count": 2, "radius": 0.075 * k, "height": 0.2 * k, "position": [format!("(i*2-1)*{:.3}", 0.23 * k), 0.14 * k, -0.04 * k], "color": self.colors.floor, "roughness": 0.5}));
-        }
-        for side in [-1.0f32, 1.0] {
-            children.push(json!({"type": "group", "position": [side * 0.088 * k, 0.3 * k, 0.195 * k], "scale": [1, lids, 1], "children": [
-                {"type": "sphere", "radius": 0.066 * k, "color": "#FBF6EC", "roughness": 0.2, "clearcoat": 1},
-                {"type": "sphere", "radius": 0.034 * k, "position": [0, if has("up") { 0.02 } else if has("down") { -0.02 } else { 0.0 } * k, 0.044 * k], "color": "#120D10", "roughness": 0.15, "clearcoat": 1}]}));
-            children.push(json!({"type": "capsule", "radius": 0.014 * k, "height": 0.08 * k, "position": [side * 0.09 * k, 0.4 * k, 0.215 * k], "rotation": [0, 0, 90.0 + side * brow], "color": "#1A1214"}));
-        }
-        json!({"type": "group", "position": [0, 0.04 * k, 0], "rotation": [0, format!("{turn:.0} + 7*sin(t*0.8+{i})"), format!("2.5*sin(t*1.3+{i})")], "children": children})
     }
 
     /// Columns that rise from below the picture, as high as their values.
@@ -721,10 +487,8 @@ impl Drawn<'_> {
             let mut lines = Vec::new();
             let end = self.billboard(
                 title,
-                bx,
-                if vertical { 7.7 } else { 4.5 },
-                bw,
-                if vertical { 1.6 } else { 1.3 },
+                (bx, if vertical { 7.7 } else { 4.5 }),
+                (bw, if vertical { 1.6 } else { 1.3 }),
                 &format!("{:.2}", begin + 0.4),
                 &mut lines,
             );
@@ -748,8 +512,8 @@ impl Drawn<'_> {
             out.push(json!({"type": "group", "position": [x, foot, PLATE + 0.55], "children": [
                 {"type": "group", "scale": [1, format!("0.001+{grow}"), 1], "children": [{"type": "box", "size": [each, high, 1.1], "radius": 0.08, "bevel": 0.07, "position": [0, high / 2.0, 0], "color": color, "roughness": 0.4, "clearcoat": 0.6, "grain": 0.2}]},
                 {"type": "group", "position": [0, format!("{high:.2}*{grow}"), 0], "children": item.icon.as_deref().map(|icon| {
-                    let mut stands = self.solid(icon, 1.7, if first { &c.second } else { &c.accent }, i, (x, 0.0));
-                    let lift = if icon.contains("person") || icon.contains("man") { 0.86 } else { 0.95 };
+                    let mut stands = self.solid(icon, 1.7, if first { &c.second } else { &c.accent });
+                    let lift = 0.95;
                     stands["position"] = json!([0, format!("{lift} + 0.5*(1-outBack({}, 0.5))", later(at, 0.6)), 0]);
                     stands["scale"] = json!(format!("0.001+outBack({}, 0.5)", later(at, 0.55)));
                     vec![stands]
@@ -790,7 +554,7 @@ impl Drawn<'_> {
         let mut out = Vec::new();
         let mut top = 7.7;
         if let Some(title) = &self.spec.title {
-            top = self.billboard(title, bx, top, bw, 1.15, &format!("{:.2}", begin + 0.4), &mut out);
+            top = self.billboard(title, (bx, top), (bw, 1.15), &format!("{:.2}", begin + 0.4), &mut out);
         }
         let step = ((top - OVER_HEAD) / items.len() as f32).min(1.25);
         let high = step - 0.08;
@@ -840,12 +604,7 @@ impl Drawn<'_> {
             }
         }
         // Before the head, as the title is.
-        for part in &mut out {
-            part["position"][2] = match &part["position"][2] {
-                Value::String(z) => json!(format!("{z} + {FORWARD}")),
-                z => json!(z.as_f64().unwrap_or(0.0) + f64::from(FORWARD)),
-            };
-        }
+        hang(&mut out, 0.0);
         out
     }
 }
@@ -891,5 +650,33 @@ fn lettered(text: &str, w: f32, most: f32) -> Lettered {
         two
     } else {
         narrow
+    }
+}
+
+/// `text` in lines of at most about `most` letters.
+fn broken(text: &str, most: usize) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for word in text.split_whitespace() {
+        match lines.last_mut() {
+            Some(line) if line.chars().count() + word.chars().count() < most => {
+                line.push(' ');
+                line.push_str(word);
+            }
+            _ => lines.push(word.to_owned()),
+        }
+    }
+    lines
+}
+
+/// Brings `parts` before the head of who speaks, `down` lower.
+fn hang(parts: &mut [Value], down: f32) {
+    for part in parts {
+        if down != 0.0 {
+            part["position"][1] = json!(part["position"][1].as_f64().unwrap_or(0.0) - f64::from(down));
+        }
+        part["position"][2] = match &part["position"][2] {
+            Value::String(z) => json!(format!("{z} + {FORWARD}")),
+            z => json!(z.as_f64().unwrap_or(0.0) + f64::from(FORWARD)),
+        };
     }
 }

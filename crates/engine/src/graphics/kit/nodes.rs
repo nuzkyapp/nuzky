@@ -1,8 +1,15 @@
-//! The pieces kits are put together from, as nodes of a scene: lettering, numbers, pictures and how they come and go.
+//! The pieces a page is put together from, as nodes of a scene.
 
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
-use super::look::{Ground, Palette, Style, Type};
+use super::look::Palette;
+use crate::graphics::icons;
+
+/// How wide a digit of the page's type is, as a share of its size.
+pub const DIGIT: f32 = 0.6;
+/// The page's type: its tracking, its leading and its weight when it is large.
+const TRACKING: f32 = -0.03;
+pub const LEADING: f32 = 1.02;
 
 /// `more` laid over the fields of `node`.
 pub fn with(mut node: Value, more: Value) -> Value {
@@ -23,116 +30,45 @@ fn unbroken(text: &str) -> String {
     (0..chars.len()).map(|i| if keeps(i) { '\u{a0}' } else { chars[i] }).collect()
 }
 
-/// Drops the fields that are null, so an option left out is not in the scene.
-fn tidy(node: Value) -> Value {
-    match node {
-        Value::Object(fields) => Value::Object(fields.into_iter().filter(|(_, v)| !v.is_null()).collect::<Map<_, _>>()),
-        node => node,
-    }
+fn lettering(colors: &Palette, id: &str, weight: u16, size: f32) -> Value {
+    // The role decides how small a long text may get; the size is the design's.
+    let role = if size >= 104.0 {
+        "display"
+    } else if size >= 52.0 {
+        "title"
+    } else {
+        "body"
+    };
+    json!({"id": id, "role": role, "size": size, "font": "Archivo", "weight": weight, "tracking": TRACKING, "lineHeight": LEADING,
+        "color": colors.ink, "shadow": false, "case": "none"})
 }
 
-pub struct Pen<'a> {
-    pub style: &'a Style,
-    pub colors: &'a Palette,
+/// Words that rise in as `at` comes.
+pub fn words(colors: &Palette, id: &str, text: &str, weight: u16, size: f32, lines: usize, at: &str) -> Value {
+    with(
+        lettering(colors, id, weight, size),
+        json!({"type": "text", "text": unbroken(&text.replace('*', "")), "maxLines": lines, "enter": {"preset": "rise", "at": at, "distance": size * 0.4}}),
+    )
 }
 
-impl Pen<'_> {
-    fn lettering(&self, id: &str, cut: Type, family: Option<&str>, size: f32) -> Value {
-        // The role decides how small a long text may get; the size is the design's.
-        let role = if size >= 104.0 {
-            "display"
-        } else if size >= 52.0 {
-            "title"
-        } else {
-            "body"
-        };
-        json!({"id": id, "role": role, "size": size, "font": family.unwrap_or(cut.family), "weight": cut.weight,
-            "tracking": cut.tracking, "lineHeight": cut.leading, "color": self.colors.ink, "shadow": self.colors.shadow, "case": "none"})
-    }
+/// A figure that counts up as `at` comes and is not there before, as a 0 would be read as its value.
+pub fn number(colors: &Palette, id: &str, value: f64, decimals: u32, size: f32, at: &str) -> Value {
+    with(
+        lettering(colors, id, 600, size),
+        json!({"type": "number", "value": value, "decimals": decimals, "separator": " ", "enter": {"preset": "count", "at": at},
+            "opacity": [{"at": later(at, -0.02), "value": 0, "ease": "hold"}, {"at": at, "value": 1, "ease": "hold"}]}),
+    )
+}
 
-    /// Words, those between asterisks underlined as with a thick marker once the rest has come in.
-    pub fn words(&self, id: &str, text: &str, cut: Type, size: f32, lines: usize, at: &str) -> Value {
-        let text = &unbroken(text);
-        // Each marked word has a mark of its own, so a mark follows its words onto the next line.
-        let marked: Vec<(String, bool)> = text
-            .split('*')
-            .enumerate()
-            .flat_map(|(i, part)| {
-                let words: Vec<_> = if i % 2 == 1 { part.split_inclusive(' ').collect() } else { vec![part] };
-                words.into_iter().map(move |word| (word.to_owned(), i % 2 == 1))
-            })
-            .filter(|(t, _)| !t.is_empty())
-            .collect();
-        let enter = json!({"preset": "lines", "at": at});
-        let node = with(
-            self.lettering(id, cut, None, size),
-            json!({"type": "text", "maxLines": lines, "enter": enter, "exit": {"preset": "lines", "dur": 0.35}}),
-        );
-        if !marked.iter().any(|(_, m)| *m) {
-            return with(node, json!({"text": text.replace('*', "")}));
-        }
-        let behind = self.colors.marks_behind;
-        let spans: Vec<Value> = marked.iter().map(|(t, _)| json!({"text": t})).collect();
-        let lines = marked.iter().enumerate().filter(|(_, (_, m))| *m).map(|(i, _)| {
-            json!({"type": "path", "on": format!("{id}#{i}"), "d": if behind { "M-4 90 L104 84" } else { "M-2 121 L102 117" }, "cap": "butt",
-                "stroke": self.colors.accent, "strokeWidth": size * if behind { 0.3 } else { 0.11 }, "enter": {"preset": "draw", "at": later(at, 0.45), "dur": 0.5}})
-        });
-        json!({"type": "group", "children": lines.chain([with(node, json!({"spans": spans}))]).collect::<Vec<_>>()})
-    }
-
-    pub fn number(&self, id: &str, value: f64, decimals: u32, size: f32, at: &str) -> Value {
-        let depth = (size * self.style.block).round();
-        tidy(with(
-            self.lettering(id, self.style.display, None, size),
-            json!({"type": "number", "value": value, "decimals": decimals, "separator": " ",
-                "block": (depth > 0.0).then(|| json!({"depth": depth, "color": if self.style.ground == Ground::Shot { &self.colors.side } else { &self.colors.accent }})),
-                "enter": {"preset": "roll", "at": at}, "exit": {"preset": "fade", "dur": 0.3}}),
-        ))
-    }
-
-    /// A picture of what `name` says, `size` u wide.
-    pub fn picture(&self, name: &str, size: f32, fill: &str) -> Value {
-        let size = size * self.style.pictures;
-        let depth = (size * self.style.block).round().min(40.0);
-        let lower = name.to_lowercase();
-        let people = lower
-            .split([' ', '-'])
-            .any(|w| matches!(w, "user" | "users" | "people" | "man" | "woman" | "human" | "male" | "female"));
-        let named;
-        let (name, lower) = if people {
-            let woman = ["woman", "female"].iter().any(|w| lower.split([' ', '-']).any(|part| part == *w));
-            let mood = lower
-                .split([' ', '-'])
-                .filter(|w| super::super::person::WORDS.contains(w))
-                .collect::<Vec<_>>()
-                .join(" ");
-            named = format!("person {} {mood}", if woman { "woman" } else { "" });
-            (named.as_str(), "person".to_owned())
-        } else {
-            (name, lower)
-        };
-        let person =
-            lower.split([' ', '-']).next() == Some("person") && !lower.contains("simple") && !lower.contains("arms");
-        tidy(
-            json!({"type": if person { "person" } else { "icon" }, "name": name, "w": size, "color": self.colors.ink, "fill": fill,
-            "print": self.style.dots.then_some("dots"), "rim": (self.style.ground == Ground::Sheet).then_some((size * 0.035).clamp(4.0, 14.0)),
-            "block": (depth > 0.0).then(|| json!({"depth": depth, "color": self.colors.side}))}),
-        )
-    }
-
-    /// A rule across what holds it, drawn as `at` comes.
-    pub fn rule(&self, at: &str) -> Value {
-        json!({"type": "box", "w": "fill", "h": 3, "fill": self.colors.ink,
-            "enter": {"preset": "grow", "from": "left", "at": at, "dur": 0.7, "ease": "swift"}})
-    }
+/// The outline of what `name` says, `size` u wide; nothing when there is no picture of it.
+pub fn picture(name: &str, size: f32, color: &str) -> Option<Value> {
+    let icon = icons::find(name).ok()?;
+    let side = size * 100.0 / icons::SIDE;
+    Some(json!({"type": "path", "d": icon.outline, "fill": color, "w": side, "h": side}))
 }
 
 pub fn stack(gap: f32, children: Vec<Value>) -> Value {
     json!({"type": "stack", "gap": gap, "children": children})
-}
-
-pub fn row(gap: f32, children: Vec<Value>) -> Value {
-    json!({"type": "row", "gap": gap, "align": "end", "children": children})
 }
 
 pub fn group(w: f32, h: f32, children: Vec<Value>) -> Value {
@@ -150,28 +86,4 @@ pub fn later(at: &str, by: f64) -> String {
     };
     let by: f64 = own + by;
     format!("{name}{}{:.2}", if by < 0.0 { "-" } else { "+" }, by.abs())
-}
-
-/// Keyframes that bring a node from `off` u away to its place as `at` comes, and take it on past it when `next` does.
-pub fn pass(off: f32, at: &str, next: Option<&str>) -> Value {
-    let mut keys = vec![
-        json!({"at": later(at, -0.12), "value": off}),
-        json!({"at": later(at, 0.63), "value": 0, "ease": "swift"}),
-    ];
-    if let Some(next) = next {
-        keys.push(json!({"at": later(next, -0.2), "value": 0, "ease": "hold"}));
-        keys.push(json!({"at": later(next, 0.35), "value": -off, "ease": "swift"}));
-    }
-    json!(keys)
-}
-
-/// A slow sway by `degrees`, out of step with the picture before it, so a scene at rest still lives.
-pub fn sway(degrees: f64, i: usize) -> Value {
-    let keys: Vec<Value> = (0..24)
-        .map(|k| {
-            let side = if (k + i) % 2 == 0 { 1.0 } else { -1.0 };
-            json!({"at": k as f64 * 1.9 + i as f64 * 0.3, "value": side * degrees, "ease": "inOut"})
-        })
-        .collect();
-    json!(keys)
 }

@@ -16,10 +16,8 @@ mod draw;
 mod grow;
 mod icons;
 mod image;
-mod ink;
 pub mod kit;
 mod layout;
-mod person;
 pub mod scene;
 mod text;
 pub mod three;
@@ -37,7 +35,7 @@ use crate::retime::Retime;
 /// The scene format this Nuzky draws; a scene with a higher `api` draws nothing and says so.
 pub const API: u32 = 2;
 /// The largest scene, as JSON.
-pub const MAX_SCENE_BYTES: usize = 192 << 10;
+pub const MAX_SCENE_BYTES: usize = 96 << 10;
 pub const MAX_CUES: usize = 32;
 const MAX_PICTURE_BYTES: usize = 128 << 20;
 const MAX_LAYOUTS: usize = 64;
@@ -318,10 +316,10 @@ fn canvas_size(project: &Project) -> [f32; 2] {
     [project.canvas.width.max(1) as f32, project.canvas.height.max(1) as f32]
 }
 
-/// Whether the person in the main footage stands in front of the graphic, or of its 3D part.
+/// Whether the person in the main footage stands in front of the graphic's 3D part.
 pub fn behind_person(clip: &Clip) -> bool {
     let front = |scene: &Value| scene.pointer("/three/front").and_then(Value::as_str) == Some("person");
-    behind(clip) || matches!(&clip.content, ClipContent::Graphic { scene, .. } if front(scene))
+    matches!(&clip.content, ClipContent::Graphic { scene, .. } if front(scene))
 }
 
 /// Takes the person out of the objects of a 3D part, for a look at it that waits for no outline.
@@ -393,34 +391,12 @@ pub fn board(project: &Project, clip: &Clip) -> Option<Frame> {
     })
 }
 
-/// Whether who speaks stands in front of the graphic `clip`, cut out of the main track's picture.
-pub fn behind(clip: &Clip) -> bool {
-    matches!(&clip.content, ClipContent::Graphic { scene, .. } if scene.get("behind").and_then(Value::as_bool) == Some(true))
-}
-
-/// The part of the graphic `clip` that stands in front of who speaks, as a graphic of its own.
-pub fn front(clip: &Clip) -> Option<Clip> {
-    let mut front = clip.clone();
-    let ClipContent::Graphic { scene, values, .. } = &mut front.content else { return None };
-    let root = scene.get_mut("front").map(Value::take).filter(|root| !root.is_null())?;
-    let scene = scene.as_object_mut()?;
-    scene.retain(|key, _| matches!(key.as_str(), "api" | "theme" | "artboard" | "portrait"));
-    if let Some(portrait) = scene.get_mut("portrait") {
-        let own = portrait.get_mut("front").map(Value::take).unwrap_or_else(|| root.clone());
-        *portrait = serde_json::json!({"artboard": portrait["artboard"].take(), "root": own});
-    }
-    scene.insert("root".into(), root);
-    values.clear();
-    front.id = format!("{}~front", clip.id);
-    Some(front)
-}
-
 fn pushes(clip: &Clip) -> bool {
     matches!(&clip.content, ClipContent::Graphic { scene, .. } if scene.get("push").is_some())
 }
 
-/// How far `graphic` moves the video at `t_us`, in canvas pixels, and how large it draws it; at its most without a time.
-fn push_of(project: &Project, graphic: &Clip, t_us: Option<i64>) -> Option<[f32; 3]> {
+/// How far `graphic` moves the video at `t_us`, in canvas pixels; at its most without a time.
+fn push_of(project: &Project, graphic: &Clip, t_us: Option<i64>) -> Option<[f32; 2]> {
     let parts = Parts::of(graphic)?;
     let cues = cue_times(project, graphic);
     let (_, laid) = laid_in(&mut state(), project, parts, &cues);
@@ -430,26 +406,17 @@ fn push_of(project: &Project, graphic: &Clip, t_us: Option<i64>) -> Option<[f32;
         Some(t) => push[i].at(scene_time(graphic, parts.offset_us, t)),
         None => push[i].values().into_iter().max_by(|a, b| a.abs().total_cmp(&b.abs())).unwrap_or(0.0),
     } as f32;
-    Some([at(0) * laid.u_px, at(1) * laid.u_px, at(2).clamp(0.05, 10.0)])
+    Some([at(0) * laid.u_px, at(1) * laid.u_px])
 }
 
-/// How far the graphics shown at `t_us` above `clip` move it aside, in canvas pixels, and how large they draw it: a
-/// panel that takes a part of the picture pushes the video, so who speaks stays in the middle of what is left.
-pub fn pushed(project: &Project, clip: &Clip, t_us: i64) -> [f32; 3] {
+/// How far the graphics shown at `t_us` above `clip` move it aside, in canvas pixels: a panel that takes
+/// a part of the picture pushes the video, so who speaks stays in the middle of what is left.
+pub fn pushed(project: &Project, clip: &Clip, t_us: i64) -> [f32; 2] {
     let above = project.tracks.iter().skip_while(|track| !track.clips.iter().any(|c| c.id == clip.id)).skip(1);
     let graphics = above.filter(|t| !t.hidden).flat_map(|t| &t.clips).filter(|c| c.contains(t_us) && pushes(c));
     graphics
         .filter_map(|graphic| push_of(project, graphic, Some(t_us)))
-        .fold([0.0, 0.0, 1.0], |[x, y, scale], by| [x + by[0], y + by[1], scale * by[2]])
-}
-
-/// Whether a graphic that moves the video at `t_us` wants the room it leaves filled with the video itself, blurred.
-pub fn filled(project: &Project, t_us: i64) -> bool {
-    let fills = |clip: &Clip| {
-        let ClipContent::Graphic { scene, .. } = &clip.content else { return false };
-        scene.get("push").and_then(|push| push.get("fill")) == Some(&Value::Bool(true))
-    };
-    project.tracks.iter().filter(|t| !t.hidden).flat_map(|t| &t.clips).any(|c| c.contains(t_us) && fills(c))
+        .fold([0.0; 2], |[x, y], by| [x + by[0], y + by[1]])
 }
 
 /// How far to the side the caption `clip` goes with the video at `t_us`, and how wide it may be then, in canvas pixels:
@@ -485,13 +452,12 @@ pub fn only_push(scene: &mut Value) -> bool {
     let nothing = || serde_json::json!({"type": "box", "w": 1, "h": 1, "fill": "transparent"});
     let moves = scene.get("push").is_some();
     scene["root"] = nothing();
-    // Its 3D part and what it puts before or behind who speaks would need them cut out.
-    let drawn = ["three", "front", "behind"];
+    // Its 3D part would need who speaks cut out.
     if let Some(fields) = scene.as_object_mut() {
-        fields.retain(|key, _| !drawn.contains(&key.as_str()));
+        fields.remove("three");
     }
     if let Some(portrait) = scene.get_mut("portrait").and_then(Value::as_object_mut) {
-        portrait.retain(|key, _| !drawn.contains(&key.as_str()));
+        portrait.remove("three");
         if portrait.contains_key("root") {
             portrait.insert("root".into(), nothing());
         }

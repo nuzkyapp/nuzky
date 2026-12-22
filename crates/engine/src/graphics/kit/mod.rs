@@ -1,18 +1,14 @@
-//! Designed graphics an agent asks for by what they say instead of drawing them: `{"kind": "number", "title": …}` in
+//! Designed graphics for data, which an agent asks for by what they say instead of drawing them: `{"kind": "number", "title": …}` in
 //! place of a scene. Each is made into an ordinary scene when it is added, so what draws, checks and edits scenes knows
 //! nothing of kits, a project keeps the graphic it was saved with when a later Nuzky changes a design, and the user
 //! changes its words and numbers as in any graphic. The scene keeps what it was made from in `kit`, so an agent changes
 //! one value of it by sending that value alone.
 
-mod actor;
-mod collage;
 mod kinds;
 mod ledger;
 mod look;
 mod nodes;
-mod poster;
 mod studio;
-mod world;
 
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -20,15 +16,13 @@ use serde_json::{Map, Value, json};
 use super::Parts;
 use crate::model::{Clip, ClipContent, Cue, Project};
 
-pub use actor::Act;
 pub use look::Look;
 
 /// The most items a list, a comparison or a chart holds, so each stays large enough to read on a phone.
 const MAX_ITEMS: usize = 6;
 /// How long a graphic stays after its last word is said, before it has been read, and how it leaves.
 const HOLD_S: f64 = 1.6;
-/// How long after its word what happens to a picture is over.
-const ACT_S: f64 = 2.7;
+const LEAVE_S: f64 = 0.6;
 const READ_CHARS_PER_S: f64 = 15.0;
 
 #[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,38 +32,10 @@ pub enum Kind {
     Number,
     /// Bars as long as their values.
     Compare,
-    /// So many of so many.
-    Share,
-    /// Items one after another, each with its picture.
+    /// Items one after another, each on its word.
     List,
-    /// Pictures put together so they say one thing.
-    Scene,
+    /// Somebody's words and whose they are.
     Quote,
-    Title,
-    /// A picture of the project, with the part that matters marked.
-    Proof,
-}
-
-/// How the pictures of a scene stand to each other.
-#[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub enum Layout {
-    /// The first in the middle, the others around it.
-    Around,
-    Row,
-    /// The first in front, the others behind it on both sides.
-    Crowd,
-}
-
-#[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub enum Size {
-    /// Beside who speaks, or above them on a vertical video.
-    Side,
-    /// The whole picture.
-    Full,
-    /// The whole picture, with who speaks cut out and standing in it.
-    Set,
 }
 
 #[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -86,9 +52,6 @@ pub struct Item {
     pub text: String,
     /// What its picture shows, in English.
     pub icon: Option<String>,
-    /// What happens to it, and the other thing in that.
-    pub act: Option<Act>,
-    pub with: Option<String>,
     pub value: Option<f64>,
     /// Crossed out once it has been read.
     pub no: bool,
@@ -107,8 +70,6 @@ pub struct Spec {
     #[serde(default)]
     pub value: Option<f64>,
     #[serde(default)]
-    pub of: Option<f64>,
-    #[serde(default)]
     pub unit: Option<String>,
     #[serde(default)]
     pub decimals: Option<u32>,
@@ -117,26 +78,9 @@ pub struct Spec {
     #[serde(default)]
     pub at: Option<f64>,
     #[serde(default)]
-    pub asset_id: Option<String>,
-    #[serde(default)]
-    pub crop: Option<[f32; 4]>,
-    /// The part of the picture a highlighter marks: left, top, right and bottom, shares of the whole picture.
-    #[serde(default)]
-    pub mark: Option<[f32; 4]>,
-    #[serde(default)]
     pub icon: Option<String>,
     #[serde(default)]
-    pub act: Option<Act>,
-    #[serde(default)]
-    pub with: Option<String>,
-    #[serde(default)]
-    pub layout: Option<Layout>,
-    #[serde(default)]
-    pub size: Option<Size>,
-    #[serde(default)]
     pub accent: Option<String>,
-    #[serde(default)]
-    pub font: Option<String>,
     #[serde(default)]
     pub look: Option<Look>,
     #[serde(default)]
@@ -166,26 +110,18 @@ fn cue_name(i: Option<usize>) -> String {
 pub(super) struct Times {
     pub at: String,
     pub items: Vec<String>,
-    /// The least time one item has before the next, in seconds.
-    pub pace: f64,
     /// How long after the graphic starts its ground comes in, so it never stands empty before its first picture.
     pub wait: f64,
     /// The last of them in seconds from the graphic's start.
     last: f64,
 }
 
-impl Times {
-    /// Whether each of `items` stays long enough to be read before the next takes its place.
-    pub fn unhurried(&self, items: &[Item]) -> bool {
-        let longest = items.iter().map(|i| i.text.chars().count()).max().unwrap_or(0);
-        items.len() < 2 || self.pace >= 1.15 + longest as f64 / READ_CHARS_PER_S
-    }
-}
-
 /// Seconds after the graphic starts that what has no word of its own comes in, and between two such items.
 const FIRST_S: f64 = 0.5;
 /// How long before the first thing on it the ground starts to come in.
-const GROUND_S: f64 = 0.65;
+const GROUND_S: f64 = 0.45;
+/// A set takes longer to be built, and who speaks is in it all the while.
+const SET_S: f64 = 0.65;
 const EACH_S: f64 = 0.45;
 
 fn times(spec: &Spec, start_us: i64) -> (Times, Vec<Cue>) {
@@ -202,19 +138,22 @@ fn times(spec: &Spec, start_us: i64) -> (Times, Vec<Cue>) {
     let mut last = own;
     let mut first = if spec.at.is_some() { own } else { f64::MAX };
     let mut items = Vec::new();
-    let mut pace = f64::MAX;
     for (i, item) in spec.items.iter().enumerate() {
         let next = if i == 0 { own } else { last + EACH_S };
         let (name, time) = place(item.at, Some(i), next);
         items.push(name);
         first = first.min(time);
-        pace = if i == 0 { pace } else { pace.min(time - last) };
         last = last.max(time);
     }
     // A title or a picture of its own shows at once; without one the ground waits for the first word.
-    let shows = spec.title.is_some() && spec.kind != Kind::Title && spec.kind != Kind::Quote || spec.icon.is_some();
-    let wait = if shows || first == f64::MAX { 0.0 } else { (first - GROUND_S).max(0.0) };
-    (Times { at, items, pace, wait, last }, cues)
+    let shows = spec.title.is_some() && spec.kind != Kind::Quote || spec.icon.is_some();
+    let wait = if shows || first == f64::MAX {
+        0.0
+    } else {
+        let ground = if spec.look.unwrap_or_default() == Look::Studio { SET_S } else { GROUND_S };
+        (first - ground).max(0.0)
+    };
+    (Times { at, items, wait, last }, cues)
 }
 
 /// The kit graphic that decides how the next one looks: the one before `start_us` nearest it, else the first after.
@@ -243,7 +182,7 @@ pub fn make(
 ) -> Result<Made, String> {
     let fields = kit.as_object_mut().ok_or("a scene is an object")?;
     for (key, value) in family(project, start_us, clip).into_iter().flatten() {
-        if matches!(key.as_str(), "look" | "color" | "accent" | "font") && !fields.contains_key(key) {
+        if matches!(key.as_str(), "look" | "color" | "accent") && !fields.contains_key(key) {
             fields.insert(key.clone(), value.clone());
         }
     }
@@ -253,40 +192,21 @@ pub fn make(
     }
     let look = spec.look.unwrap_or_default();
     let (times, cues) = times(&spec, start_us);
-    let mut style = look.style();
-    if let Some(font) = &spec.font {
-        let families = &crate::text::BUNDLED_FONT_FAMILIES;
-        let family = families.iter().find(|f| f.eq_ignore_ascii_case(font));
-        let family =
-            family.ok_or_else(|| format!("font \"{font}\" is not bundled (fonts: {})", families.join(", ")))?;
-        (style.display.family, style.text.family) = (family, family);
-        // Room for the widest of them, as a brand's font may be.
-        style.display.digit = 0.72;
-    }
     let seed = project.assets.first().map_or("", |asset| asset.id.as_str());
     let (own_color, own_accent) = look::fallback(seed);
     let color = spec.color.as_deref().unwrap_or(own_color);
     let accent = spec.accent.as_deref().or(spec.color.is_none().then_some(own_accent));
-    let colors = look::palette(&style, color, accent)?;
+    let colors = look::palette(color, accent)?;
     // The canvas in u; a vertical one has a layout of its own, beside the one for a wide picture.
     let (width, height) = (project.canvas.width.max(1) as f32, project.canvas.height.max(1) as f32);
     let short = width.min(height) / 1080.0;
     let canvas = if project.canvas.safe_area().is_some() { (1920.0, 1080.0) } else { (width / short, height / short) };
-    let shot = spec.asset_id.as_deref().and_then(|id| project.asset(id)).filter(|a| a.width > 0 && a.height > 0);
-    let shot = shot.map(|asset| {
-        let [l, t, r, b] = spec.crop.unwrap_or([0.0; 4]);
-        asset.width as f32 * (1.0 - l - r).max(0.05) / (asset.height as f32 * (1.0 - t - b).max(0.05))
-    });
-    let built = match spec.kind {
-        Kind::Proof => false,
-        // A long one has to be read more than looked at.
-        Kind::Quote => spec.title.as_deref().is_some_and(|t| t.chars().count() <= 64),
-        _ => true,
-    };
-    let mut scene = if look == Look::Studio && built {
-        kinds::set(&spec, &style, &colors, &times)?
+    // Words that have to be read more than looked at go on a page, in whichever look.
+    let long = spec.kind == Kind::Quote && spec.title.as_deref().is_some_and(|t| t.chars().count() > 64);
+    let mut scene = if look == Look::Studio && !long {
+        kinds::set(&spec, &colors, &times)?
     } else {
-        kinds::scene(&spec, &style, &colors, &times, (canvas, shot))?
+        kinds::page(&spec, &colors, &times, canvas)?
     };
     let fields = kit.as_object_mut().expect("read above");
     fields.insert("look".into(), json!(look.name()));
@@ -300,10 +220,8 @@ pub fn make(
     let longest =
         spec.items.iter().map(|i| &i.text).chain(&spec.title).chain(&spec.note).map(|t| t.chars().count()).max();
     let settle = 1.1 + longest.unwrap_or(0) as f64 / READ_CHARS_PER_S;
-    // What happens to a picture takes its time after its word.
-    let acts = spec.act.is_some() || spec.items.last().is_some_and(|item| item.act.is_some());
-    let needed = (times.last + settle.max(if acts { ACT_S } else { 0.0 })).max(FIRST_S + read) + look::LEAVE_S;
-    let natural = needed.max(times.last + HOLD_S + look::LEAVE_S);
+    let needed = (times.last + settle).max(FIRST_S + read) + LEAVE_S;
+    let natural = needed.max(times.last + HOLD_S + LEAVE_S);
     // One asked for shorter than it takes to read lasts that long, up to the next graphic.
     let next = project.tracks.iter().flat_map(|t| &t.clips).filter(|c| Some(c.id.as_str()) != clip);
     let next = next
@@ -367,7 +285,7 @@ mod tests {
     use crate::edit::EditCmd;
     use crate::graphics::check::findings;
 
-    const LOOKS: [&str; 5] = ["poster", "studio", "shot", "clean", "paper"];
+    const LOOKS: [&str; 2] = ["studio", "clean"];
 
     fn project(size: (u32, u32)) -> Project {
         let mut project = Project::new("kits");
@@ -409,16 +327,9 @@ mod tests {
             json!({"kind": "number", "title": "Medián mzdy", "value": 41115, "unit": "Kč", "note": "hrubého měsíčně", "icon": "wallet"}),
             json!({"kind": "compare", "title": "Kdo bere víc", "unit": "Kč", "items": items(2, true)}),
             json!({"kind": "compare", "title": "Čtyři roky", "items": items(4, true)}),
-            json!({"kind": "share", "title": "Bez rezervy", "value": 35}),
-            json!({"kind": "share", "value": 3, "of": 10, "icon": "person sad", "note": "nemají rezervu"}),
             json!({"kind": "list", "title": "Na co šetříš?", "items": items(4, false)}),
-            json!({"kind": "scene", "layout": "around", "items": items(4, false)}),
-            json!({"kind": "scene", "layout": "row", "title": "Od nápadu k penězům", "items": items(3, false)}),
-            json!({"kind": "scene", "layout": "crowd", "items": items(4, false)}),
-            json!({"kind": "scene", "size": "set", "title": "Všichni *koukají*", "items": items(4, false)}),
-            json!({"kind": "title", "title": "Peníze *nespí*", "note": "a ty taky ne", "icon": "moon", "size": "full"}),
+            json!({"kind": "list", "items": items(2, false)}),
             json!({"kind": "quote", "title": "Průměr je hloupá metrika", "note": "Andrew"}),
-            json!({"kind": "proof", "title": "Psali o tom", "assetId": "pic", "mark": [0.1, 0.2, 0.6, 0.3]}),
         ]
     }
 
@@ -433,7 +344,7 @@ mod tests {
                     let clip = add(&mut project, scene.clone());
                     let found = findings(&project, &clip).into_iter();
                     let named = |f: crate::graphics::check::Finding| {
-                        format!("{size:?} {look} {} {}: {} {}", scene["kind"], scene["layout"], f.node, f.message)
+                        format!("{size:?} {look} {}: {} {}", scene["kind"], f.node, f.message)
                     };
                     wrong.extend(found.map(named));
                 }
@@ -454,6 +365,8 @@ mod tests {
             for text in objects.iter().filter(|o| o["type"] == "text") {
                 let at = |k: usize| text["position"][k].as_f64().unwrap_or(0.0);
                 assert!(at(0).abs() > 2.4 || !(-1.5..3.7).contains(&at(1)), "{scene}: {text}");
+                // Over the top of the head it hangs before it, not behind.
+                assert!(at(0).abs() > 2.4 || !(3.7..5.2).contains(&at(1)) || at(2) > 0.3, "{scene}: {text}");
             }
         }
     }
@@ -479,10 +392,10 @@ mod tests {
     #[test]
     fn a_video_keeps_the_look_and_colours_of_its_first_graphic() {
         let mut project = project((1920, 1080));
-        add(&mut project, json!({"kind": "number", "value": 3, "look": "paper", "color": "#1F4D3A"}));
+        add(&mut project, json!({"kind": "number", "value": 3, "look": "clean", "color": "#1F4D3A"}));
         let next = add(&mut project, json!({"kind": "number", "value": 4}));
         let kit = told(&project, &next).unwrap();
-        assert_eq!((&kit["look"], &kit["color"]), (&json!("paper"), &json!("#1F4D3A")));
+        assert_eq!((&kit["look"], &kit["color"]), (&json!("clean"), &json!("#1F4D3A")));
         let own = add(&mut project, json!({"kind": "number", "value": 5, "color": "#E8472B"}));
         assert_eq!(told(&project, &own).unwrap()["color"], "#E8472B");
     }

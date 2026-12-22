@@ -8,7 +8,7 @@ use serde_json::json;
 fn project(dir: &Path) -> PathBuf {
     let video = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/sample/spotlight-effect.mp4");
     let mut project = Project::new("Set");
-    let asset = nuzky_engine::media::probe(&video.canonicalize().unwrap(), "talk.mp4".into()).unwrap();
+    let asset = nuzky_engine::media::probe(&dunce::canonicalize(video).unwrap(), "talk.mp4".into()).unwrap();
     let id = asset.id.clone();
     project.assets.push(asset);
     let clip = json!({"type": "addClip", "assetId": id, "startUs": 0, "sourceInUs": 0, "durationUs": 3_000_000});

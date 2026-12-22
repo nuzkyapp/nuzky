@@ -664,13 +664,6 @@ pub fn without_backgrounds(project: &Project) -> Project {
             *background = crate::model::Background::None;
             *eye_contact = false;
         }
-        // Without the person in front of it, a graphic would hide them.
-        if crate::graphics::behind(clip)
-            && let ClipContent::Graphic { scene, .. } = &mut clip.content
-        {
-            crate::graphics::only_push(scene);
-            scene["behind"] = false.into();
-        }
         if let ClipContent::Graphic { scene, .. } = &mut clip.content
             && let Some(three) = scene.get_mut("three").and_then(serde_json::Value::as_object_mut)
         {

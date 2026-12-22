@@ -4,8 +4,7 @@ use std::collections::BTreeMap;
 
 use crate::graphics::scene::{AnimSpec, At, PresetFull};
 
-pub const EASES: &[&str] =
-    &["linear", "in", "out", "inOut", "outQuint", "outExpo", "outBack", "spring", "hold", "swift"];
+pub const EASES: &[&str] = &["linear", "in", "out", "inOut", "outQuint", "outExpo", "outBack", "spring", "hold"];
 
 pub fn ease(name: &str, t: f64) -> f64 {
     let t = t.clamp(0.0, 1.0);
@@ -41,7 +40,6 @@ pub fn ease(name: &str, t: f64) -> f64 {
             let wd = omega * (1.0 - zeta * zeta).sqrt();
             1.0 - (-zeta * omega * t).exp() * ((wd * t).cos() + (zeta * omega / wd) * (wd * t).sin())
         }
-        "swift" => bezier(0.7, 0.0, 0.08, 1.0, t),
         "hold" => {
             if t >= 1.0 {
                 1.0
@@ -51,20 +49,6 @@ pub fn ease(name: &str, t: f64) -> f64 {
         }
         _ => 1.0 - (1.0 - t).powi(3),
     }
-}
-
-/// The height at `t` of the curve from (0, 0) to (1, 1) with these two control points, as CSS's cubic-bezier.
-fn bezier(x1: f64, y1: f64, x2: f64, y2: f64, t: f64) -> f64 {
-    let along = |a: f64, b: f64, s: f64| {
-        let r = 1.0 - s;
-        3.0 * r * r * s * a + 3.0 * r * s * s * b + s * s * s
-    };
-    let (mut lo, mut hi) = (0.0, 1.0);
-    for _ in 0..30 {
-        let mid = (lo + hi) / 2.0;
-        if along(x1, x2, mid) < t { lo = mid } else { hi = mid }
-    }
-    along(y1, y2, (lo + hi) / 2.0)
 }
 
 #[derive(Clone, Debug)]
@@ -206,51 +190,6 @@ impl WordsReveal {
     }
 }
 
-/// Lines of a text or digits of a number that come in from behind an edge of their own, one after another, and leave
-/// the same way.
-#[derive(Clone, Debug)]
-pub struct Masked {
-    pub enter: Option<Steps>,
-    pub exit: Option<Steps>,
-}
-
-#[derive(Clone, Debug)]
-pub struct Steps {
-    pub start: f64,
-    pub stagger: f64,
-    pub dur: f64,
-    pub ease: String,
-}
-
-impl Steps {
-    fn part(&self, i: usize, t: f64) -> f64 {
-        ease(&self.ease, (t - self.start - i as f64 * self.stagger) / self.dur)
-    }
-
-    /// How much of part `i`'s way is left at `t`, from 1 to 0.
-    pub fn left(&self, i: usize, t: f64) -> f64 {
-        1.0 - self.part(i, t)
-    }
-
-    pub fn end(&self, n: usize) -> f64 {
-        self.start + n.saturating_sub(1) as f64 * self.stagger + self.dur
-    }
-}
-
-impl Masked {
-    /// How far line `i` is below its place at `t`, in heights of the line: 1 before it comes in, -1 once it has left.
-    pub fn line(&self, i: usize, t: f64) -> f32 {
-        let below = self.enter.as_ref().map_or(0.0, |s| 1.0 - s.part(i, t));
-        let above = self.exit.as_ref().map_or(0.0, |s| s.part(i, t));
-        (below - above) as f32
-    }
-
-    /// Whether every one of `n` lines rests in its place at `t`.
-    pub fn rests(&self, n: usize, t: f64) -> bool {
-        self.enter.as_ref().is_none_or(|s| t >= s.end(n)) && self.exit.as_ref().is_none_or(|s| t <= s.start)
-    }
-}
-
 #[derive(Clone, Debug)]
 pub struct Count {
     pub at: f64,
@@ -275,9 +214,6 @@ pub struct Motion {
     pub trim_start: Option<Track>,
     pub wipe: Vec<(Track, Dir)>,
     pub words: Option<WordsReveal>,
-    pub lines: Option<Masked>,
-    /// A number whose digits turn like a counter's wheels until they show its value.
-    pub roll: Option<Steps>,
     pub value: Option<Track>,
     pub count: Option<Count>,
 }
@@ -367,12 +303,9 @@ pub enum Target {
     Leaf,
 }
 
-pub const ENTER_PRESETS: &[&str] = &[
-    "fade", "rise", "drop", "slide", "pop", "grow", "wipe", "draw", "words", "count", "flip", "focus", "lines", "roll",
-    "none",
-];
-pub const EXIT_PRESETS: &[&str] =
-    &["fade", "sink", "lift", "slide", "pop", "shrink", "wipe", "flip", "focus", "lines", "none"];
+pub const ENTER_PRESETS: &[&str] =
+    &["fade", "rise", "drop", "slide", "pop", "grow", "wipe", "draw", "words", "count", "flip", "focus", "none"];
+pub const EXIT_PRESETS: &[&str] = &["fade", "sink", "lift", "slide", "pop", "shrink", "wipe", "flip", "focus", "none"];
 
 /// How far `flip` turns a node out of the picture, in degrees, and how blurred `focus` starts or ends, in u.
 const FLIP_DEG: f64 = 75.0;
@@ -419,8 +352,6 @@ fn enter_defaults(name: &str, target: &Target) -> (f64, &'static str) {
         "draw" => (0.7, "outQuint"),
         "words" => (0.5, "outQuint"),
         "count" => (1.4, "outExpo"),
-        "lines" => (0.7, "outQuint"),
-        "roll" => (1.1, "outQuint"),
         "flip" => (0.7, "outQuint"),
         "focus" => (0.6, "outQuint"),
         _ => (0.0, "linear"),
@@ -487,19 +418,6 @@ pub fn apply_enter(m: &mut Motion, p: &PresetFull, at: f64, target: Target) -> R
             }
             _ => return Err("preset \"count\" works on number nodes only".into()),
         },
-        "lines" => match target {
-            Target::Text => {
-                let steps = Steps { start: at, stagger: p.stagger.unwrap_or(0.08), dur, ease: ease.to_owned() };
-                m.lines.get_or_insert(Masked { enter: None, exit: None }).enter = Some(steps);
-            }
-            _ => return Err("preset \"lines\" works on text nodes only".into()),
-        },
-        "roll" => match target {
-            Target::Number => {
-                m.roll = Some(Steps { start: at, stagger: p.stagger.unwrap_or(0.07), dur, ease: ease.to_owned() });
-            }
-            _ => return Err("preset \"roll\" works on number nodes only".into()),
-        },
         "flip" => {
             let d = dir(p.from.as_deref(), Dir::Bottom)?;
             let (tr, angle) = flip_track(m, d, p.from_value.unwrap_or(FLIP_DEG));
@@ -554,13 +472,7 @@ pub fn exit_dur(p: &PresetFull) -> f64 {
 }
 
 /// Adds an exit preset. `at` is when it starts, or `None` to end it at the scene's end.
-pub fn apply_exit(
-    m: &mut Motion,
-    p: &PresetFull,
-    at: Option<f64>,
-    end: f64,
-    target: Target,
-) -> Result<Option<[f32; 2]>, String> {
+pub fn apply_exit(m: &mut Motion, p: &PresetFull, at: Option<f64>, end: f64) -> Result<Option<[f32; 2]>, String> {
     let name = p.preset.as_str();
     if !EXIT_PRESETS.contains(&name) {
         return Err(format!("unknown exit preset \"{name}\" (presets: {})", EXIT_PRESETS.join(", ")));
@@ -606,13 +518,6 @@ pub fn apply_exit(
             fade_out(m);
             pivot = Some(axis_pivot(d));
         }
-        "lines" => match target {
-            Target::Text => {
-                let steps = Steps { start: t0, stagger: p.stagger.unwrap_or(0.04), dur, ease: e("in") };
-                m.lines.get_or_insert(Masked { enter: None, exit: None }).exit = Some(steps);
-            }
-            _ => return Err("exit \"lines\" works on text nodes only".into()),
-        },
         "focus" => {
             m.blur.push(Track::tween(t0, 0.0, t1, p.from_value.unwrap_or(FOCUS_BLUR), &e("in")));
             fade_out(m);

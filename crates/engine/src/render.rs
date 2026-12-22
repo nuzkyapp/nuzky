@@ -26,8 +26,6 @@ use crate::plugin_effects::{self, Lookup};
 use crate::text::{TextRenderer, TextStats};
 use crate::worker::{Missed, Patience, STALL, VideoWorker};
 
-/// How blurred the video is that fills the room a graphic leaves when it moves it.
-const PUSHED_BLUR: f32 = 0.6;
 const BACKGROUND_SIZE: f32 = 96.0;
 /// Samples per block side when shrinking a frame for the background blur.
 const BLOCK_SAMPLES: usize = 4;
@@ -169,15 +167,6 @@ pub enum Pending {
     Original,
 }
 
-/// A person's outline drawn in by the half of its soft edge that still holds what was behind them, which shows as a rim
-/// on another ground.
-fn trimmed(alpha: &Image) -> Image {
-    const FROM: f32 = 96.0;
-    let data =
-        alpha.data.iter().map(|&a| ((a as f32 - FROM) / (255.0 - FROM) * 255.0).clamp(0.0, 255.0) as u8).collect();
-    Image { texels: alpha.texels, ..Image::new(alpha.width, alpha.height, Arc::new(data)) }
-}
-
 struct Placement {
     /// Its transform's crop is what shows, the pose's `window` included.
     pose: Pose,
@@ -256,9 +245,8 @@ fn placement(
             enlarged = headroom(project, clip, asset);
             transform.scale *= enlarged;
             let aside = crate::graphics::pushed(project, clip, t_us);
-            transform.scale *= aside[2];
-            transform.x = transform.x * aside[2] + aside[0] / canvas.width.max(1) as f32;
-            transform.y = (transform.y - 0.5) * aside[2] + 0.5 + aside[1] / canvas.height.max(1) as f32;
+            transform.x += aside[0] / canvas.width.max(1) as f32;
+            transform.y += aside[1] / canvas.height.max(1) as f32;
             (fitted(project, asset), None)
         }
         ClipContent::Text { text, style, words, .. } => {
@@ -884,24 +872,18 @@ impl Renderer {
                 }
             } else if let Some(layer) = self.layer_for(project, first, t_us, k, wait, playing, stop)? {
                 // The blurred copy would bring back the screen a key took out.
-                let blur = if canvas.background_blur > 0.0 || !crate::graphics::filled(project, t_us) {
-                    canvas.background_blur
-                } else {
-                    PUSHED_BLUR
-                };
-                if track.id == crate::edit::MAIN_TRACK && blur > 0.0 && layer.key.is_none() {
+                if track.id == crate::edit::MAIN_TRACK && canvas.background_blur > 0.0 && layer.key.is_none() {
                     draws.push(Draw::Layer(self.background(
                         &layer,
                         Crop::visible(framing_at(first.clip, t_us).crop),
-                        blur,
+                        canvas.background_blur,
                         out_w,
                         out_h,
                         &mut blur_used,
                     )));
                 }
                 let held = crate::graphics::holds_person(first.clip);
-                let in_scene = held && layer.three.is_some();
-                let mut person = if in_scene || crate::graphics::behind_person(first.clip) {
+                let mut person = if layer.three.is_some() && (held || crate::graphics::behind_person(first.clip)) {
                     self.person_in_front(project, held, t_us, k, wait, playing, stop)?
                 } else {
                     None
@@ -912,11 +894,6 @@ impl Renderer {
                 }
                 draws.push(Draw::Layer(layer));
                 draws.extend(person.map(Draw::Layer));
-                if let Some(front) = crate::graphics::front(first.clip) {
-                    let visible = VisibleClip { clip: &front, transition: None };
-                    let layer = self.layer_for(project, visible, t_us, k, wait, playing, stop)?;
-                    draws.extend(layer.map(Draw::Layer));
-                }
             }
         }
         // The decoders of this frame stay in use however long another of its layers took to decode.
@@ -1125,7 +1102,7 @@ impl Renderer {
         Some(layer)
     }
 
-    /// The person of the main footage cut out of it, to draw again over a graphic they stand in front of; `None`
+    /// The person of the main footage cut out of it, to draw again over a 3D scene they stand in front of; `None`
     /// during a transition, where nobody was found, and while their outline is not made, when the renderer may.
     #[allow(clippy::too_many_arguments)]
     fn person_in_front(
@@ -1143,10 +1120,7 @@ impl Renderer {
             return Ok(None);
         }
         let Some(main) = project.tracks.iter().find(|t| t.id == crate::edit::MAIN_TRACK) else { return Ok(None) };
-        // In a transition, whoever shows more.
-        let part =
-            |v: &VisibleClip| v.transition.map_or(1.0, |t| if t.incoming { t.progress } else { 1.0 - t.progress });
-        let Some(shown) = visible_clips(main, t_us).max_by(|a, b| part(a).total_cmp(&part(b))) else { return Ok(None) };
+        let Some(shown) = visible_clips(main, t_us).next().filter(|v| v.transition.is_none()) else { return Ok(None) };
         let mut clip = shown.clip.clone();
         let ClipContent::Media { background, chroma_key, .. } = &mut clip.content else { return Ok(None) };
         if Key::of(chroma_key).is_none() {
@@ -1156,12 +1130,7 @@ impl Renderer {
         let layer =
             self.layer_for(project, VisibleClip { clip: &clip, transition: None }, t_us, k, wait, playing, stop);
         self.holding = false;
-        Ok(layer?.filter(|layer| layer.matte.is_some() || layer.key.is_some()).map(|mut layer| {
-            if let Some(alpha) = layer.matte.as_mut().and_then(|matte| matte.alpha.as_mut()) {
-                *alpha = trimmed(alpha);
-            }
-            layer
-        }))
+        Ok(layer?.filter(|layer| layer.matte.is_some() || layer.key.is_some()))
     }
 
     #[allow(clippy::too_many_arguments)]

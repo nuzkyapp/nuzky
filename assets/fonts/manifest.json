@@ -40,11 +40,6 @@
     "weight": "100 900"
   },
   {
-    "family": "Newsreader Display",
-    "file": "newsreader/NewsreaderDisplay[wght].ttf",
-    "weight": "300 800"
-  },
-  {
     "family": "Oswald",
     "file": "oswald/Oswald[wght].ttf",
     "weight": "200 700"

@@ -247,12 +247,12 @@ def graphics_flow(r):
     look = f"[...document.querySelectorAll('{INSPECTOR} [role=group][aria-label=Look] button')]"
     r.check('Look offers the looks with its own chosen',
             r.s.run(f"return {look}.map((b) => [b.dataset.seg, b.getAttribute('aria-pressed')])")
-            == [['studio', 'true'], ['poster', 'false'], ['paper', 'false'], ['clean', 'false'], ['shot', 'false']])
-    r.s.run(f"{look}.find((b) => b.dataset.seg === 'paper').click()")
-    r.check('another look designs it again with the same words', wait(lambda: kit()['look'] == 'paper', 5) and kit()['title'] == 'Customers', kit())
+            == [['studio', 'true'], ['clean', 'false']])
+    r.s.run(f"{look}.find((b) => b.dataset.seg === 'clean').click()")
+    r.check('another look designs it again with the same words', wait(lambda: kit()['look'] == 'clean', 5) and kit()['title'] == 'Customers', kit())
     time.sleep(2)
-    paper = preview(r)
-    r.shot('graphic-designed-paper')
-    r.check('and the preview shows it', changed_share(built, paper) > 0.2, changed_share(built, paper))
+    clean = preview(r)
+    r.shot('graphic-designed-clean')
+    r.check('and the preview shows it', changed_share(built, clean) > 0.2, changed_share(built, clean))
     r.key('z', ctrlKey=True)
     r.check('one Undo brings the look back', wait(lambda: kit()['look'] == 'studio', 5), kit())
