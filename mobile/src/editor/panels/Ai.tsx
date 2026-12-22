@@ -131,22 +131,36 @@ export function AiPanel({ about = 'project', onClose, header }: { about?: AiAbou
   const asking = useAsking();
   const [listing, setListing] = useState(false);
   const close = () => (onClose ? onClose() : openPanel(null));
+  const fit = !header && about === 'project' && empty && !listing && !asking;
+  const most = mostOver(keyboard, window.height, insets.top);
+  const room = fit ? 0 : Math.max(0, most - fullHeight);
+  /** How much taller than it opens a finger made the sheet. */
+  const [lift, setLift] = useState(0);
+  const height = Math.min(fullHeight + lift, most);
   const pull = useRef(new Animated.Value(0)).current;
+  const now = useRef({ close, room, lift, from: 0 });
+  Object.assign(now.current, { close, room, lift });
   const drag = useRef(
     PanResponder.create({
-      onMoveShouldSetPanResponder: (_, g) => g.dy > 6 && Math.abs(g.dy) > Math.abs(g.dx),
-      onPanResponderMove: (_, g) => pull.setValue(Math.max(0, g.dy)),
+      onMoveShouldSetPanResponder: (_, g) => Math.abs(g.dy) > 6 && Math.abs(g.dy) > Math.abs(g.dx),
+      onPanResponderGrant: () => {
+        now.current.from = Math.min(now.current.lift, now.current.room);
+      },
+      onPanResponderMove: (_, g) => {
+        const up = now.current.from - g.dy;
+        setLift(Math.max(0, Math.min(up, now.current.room)));
+        pull.setValue(Math.max(0, -up));
+      },
       onPanResponderRelease: (_, g) => {
-        if (g.dy > CLOSE_PT || g.vy > 0.8) {
+        const { from } = now.current;
+        if (g.dy - from > CLOSE_PT || (from === 0 && g.vy > 0.8)) {
           pull.setValue(0);
-          closeRef.current();
+          now.current.close();
         } else Animated.spring(pull, { toValue: 0, useNativeDriver: true }).start();
       },
       onPanResponderTerminate: () => Animated.spring(pull, { toValue: 0, useNativeDriver: true }).start(),
     }),
   ).current;
-  const closeRef = useRef(close);
-  closeRef.current = close;
   const ready = aiReady({ status, claude });
   const hasModels = models !== null;
 
@@ -174,8 +188,6 @@ export function AiPanel({ about = 'project', onClose, header }: { about?: AiAbou
     }, [about]),
   );
 
-  const height = keyboard ? Math.min(fullHeight, window.height - keyboard - insets.top - 24) : fullHeight;
-  const fit = !header && about === 'project' && empty && !listing && !asking;
   const fadeFrom = header || !liquidGlass ? color.panel : SHEET_FILL;
 
   const body = (
@@ -184,7 +196,13 @@ export function AiPanel({ about = 'project', onClose, header }: { about?: AiAbou
       onLayout={fit ? (e) => useEmptyHeight.setState({ height: Math.round(e.nativeEvent.layout.height) }) : undefined}>
       {header ?? (
         <View {...drag.panHandlers}>
-          <Pressable accessibilityRole="button" accessibilityLabel="Close AI" onPress={close} style={styles.grabberRow}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Close AI"
+            accessibilityActions={[{ name: 'activate' }, ...(room > 0 ? [{ name: 'height', label: lift > 0 ? 'Smaller' : 'Taller' }] : [])]}
+            onAccessibilityAction={(e) => (e.nativeEvent.actionName === 'height' ? setLift(lift > 0 ? 0 : room) : close())}
+            onPress={close}
+            style={styles.grabberRow}>
             <View style={styles.grabber} />
           </Pressable>
           <Head about={about} listing={listing} onList={setListing} />
@@ -398,6 +416,9 @@ function Thread({
     if (on !== atEnd.current && (on || byHand.current)) pin(on);
   };
   const lastUser = items.findLastIndex((it) => it.kind === 'user');
+  // Before the thread tells how tall it is with the message just sent, which it then scrolls to.
+  useLayoutEffect(() => pin(true), [chat, lastUser]);
+
   const answering = working
     ? Math.max(
         0,
@@ -440,9 +461,6 @@ function Thread({
                 <View style={styles.replyActions}>
                   <CopyReply text={said.get(i)!} />
                   <ReportAnswer text={said.get(i)!} />
-  // Before the thread tells how tall it is with the message just sent, which it then scrolls to.
-  useLayoutEffect(() => pin(true), [chat, lastUser]);
-
                 </View>
               )}
             </Fragment>
