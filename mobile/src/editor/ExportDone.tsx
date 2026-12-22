@@ -250,6 +250,8 @@ export function ExportDone({ result, title, cover, back = 'Back to export settin
 
   const below = sideways ? Math.max(insets.bottom, 16) : 0;
   const still = !!done && typeOf(done.path).startsWith('image/');
+  // A sound and a YouTube thumbnail are nothing to post to the apps for short videos.
+  const plain = sound || (still && done.aspect > 1);
   const card = box && fit(done?.aspect ?? result.aspect, Math.min(box.width - 40, 358), Math.min(box.height - 4 - below, 398));
   const hero = (
     <View style={[styles.hero, { paddingBottom: below }]} onLayout={(e) => setBox(e.nativeEvent.layout)}>
@@ -297,10 +299,10 @@ export function ExportDone({ result, title, cover, back = 'Back to export settin
     <View style={[styles.body, { paddingBottom: Math.max(insets.bottom, 20) }, sideways && styles.sideBody]}>
       {saved}
       {!!lacking && <Note text={lacking} />}
-      {sound ? (
+      {plain && done ? (
         <View style={styles.beside}>
-          <Button label="Save to Files" Icon={Folder} onPress={() => toFiles(result)} style={styles.half} />
-          <Button label="Share" kind="raised" Icon={ShareIcon} onPress={() => post('more', result).catch(() => {})} style={styles.half} />
+          <Button label="Save to Files" Icon={Folder} onPress={() => toFiles(done)} style={styles.half} />
+          <Button label="Share" kind="raised" Icon={ShareIcon} onPress={() => post('more', done).catch(() => {})} style={styles.half} />
         </View>
       ) : (
         <View style={styles.targets}>
@@ -353,7 +355,7 @@ export function ExportDone({ result, title, cover, back = 'Back to export settin
         left={<GlassButton Icon={ChevronLeft} label={back} onPress={onBack} />}
         title={title}
         right={
-          !sound && (
+          !plain && (
             <GlassButton Icon={ShareIcon} label="Share" disabled={!done} onPress={() => done && post('more', done).catch(() => {})} />
           )
         }
