@@ -29,7 +29,7 @@ import { readTranscript, removePauses } from '../../transcript';
 import type { Clip, Project } from '../../types';
 import { NOTHING_COPIED, deleteSides, pasteClips } from '../clipActions';
 import { PanelTabs } from '../parts';
-import { mainClips, openPanel, openTranscript, useEditor, useEditorWidth, useLock } from '../state';
+import { mainClips, openPanel, openTranscript, useEditor, useLock } from '../state';
 import { ToolPanel } from '../ToolPanel';
 
 const playhead = () => Math.round(useEngine.getState().transport.tUs);
@@ -114,8 +114,6 @@ async function pauses() {
 }
 
 export function EditTool({ project }: { project: Project }) {
-  const half = (useEditorWidth() - 24 - 32 - 10) / 2;
-  const quarter = (useEditorWidth() - 24 - 32) / 4;
   const lock = useLock();
   const speed = useSettings((s) => s.pauseSpeed);
   const [busy, setBusy] = useState<string | null>(null);
@@ -213,7 +211,7 @@ export function EditTool({ project }: { project: Project }) {
   return (
     <ToolPanel title="Edit" detail={said ?? 'Whole video'} dock>
       <View style={styles.entries}>
-        <Pressable accessibilityRole="button" onPress={() => openTranscript('words')} style={[styles.entry, { width: half }]}>
+        <Pressable accessibilityRole="button" onPress={() => openTranscript('words')} style={styles.entry}>
           <View style={styles.entryIcon}>
             <TextCursorInput size={18} color={color.accent} />
           </View>
@@ -226,7 +224,7 @@ export function EditTool({ project }: { project: Project }) {
             </Text>
           </View>
         </Pressable>
-        <Pressable accessibilityRole="button" onPress={() => openPanel('format')} style={[styles.entry, { width: half }]}>
+        <Pressable accessibilityRole="button" onPress={() => openPanel('format')} style={styles.entry}>
           <View style={styles.entryIcon}>
             <Proportions size={18} color={color.accent} />
           </View>
@@ -258,7 +256,7 @@ export function EditTool({ project }: { project: Project }) {
             accessibilityHint={blocked ?? undefined}
             disabled={!!busy}
             onPress={onPress}
-            style={[styles.action, { width: quarter }, ((lock && !always) || blocked) && styles.off]}>
+            style={[styles.action, ((lock && !always) || blocked) && styles.off]}>
             <View style={[styles.actionIcon, on && styles.actionOn]}>
               {busy === id ? <ActivityIndicator color={color.fg} /> : <Icon size={20} color={on ? color.accent : color.fg} />}
             </View>
@@ -338,13 +336,13 @@ const ROW = 48 + 6 + 14;
 
 const styles = StyleSheet.create({
   entries: { flexDirection: 'row', gap: 10 },
-  entry: { backgroundColor: color.raised, borderRadius: 14, padding: 14, gap: 10 },
+  entry: { flex: 1, backgroundColor: color.raised, borderRadius: 14, padding: 14, gap: 10 },
   entryIcon: { width: 34, height: 34, borderRadius: 10, backgroundColor: '#2997ff26', alignItems: 'center', justifyContent: 'center' },
   entryText: { gap: 2 },
   entryTitle: { color: color.fg, fontFamily: font.semibold, fontSize: 15 },
   entryDetail: { color: color.muted, fontFamily: font.regular, fontSize: 12 },
   actions: { minHeight: ROW * 2 + 14 + 4, flexDirection: 'row', flexWrap: 'wrap', rowGap: 14, paddingBottom: 4 },
-  action: { alignItems: 'center', gap: 6 },
+  action: { width: '25%', alignItems: 'center', gap: 6 },
   actionIcon: { width: 48, height: 48, borderRadius: 24, backgroundColor: color.raised, alignItems: 'center', justifyContent: 'center' },
   actionOn: { backgroundColor: '#2997ff26' },
   actionLabel: { color: color.fg, fontFamily: font.medium, fontSize: 11, textAlign: 'center' },
