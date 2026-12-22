@@ -352,7 +352,7 @@ mod tests {
         let style = &schema["properties"]["style"];
         assert_eq!(style["type"], json!(["null", "object"]));
         let text = style["description"].as_str().unwrap();
-        assert!(text.contains("Type: ") && text.contains("fontSize: number") && !text.contains("//"), "{text}");
+        assert!(text.contains("Type: ") && text.contains("fontSize?: number") && !text.contains("//"), "{text}");
         // OpenAI refuses a whole request whose function has an array parameter without `items`.
         for tool in tools.as_array().unwrap() {
             for (name, field) in tool["inputSchema"]["properties"].as_object().into_iter().flatten() {

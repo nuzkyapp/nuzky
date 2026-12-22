@@ -9,26 +9,30 @@ import { useSettings } from './settings';
 import type { CutLevel, Snapshot, TranscriptView } from './types';
 
 /** The step from Natural (1) to Aggressive (5) the creator chose for every project, on the phone or the computer, or
- * the one their style suggests; null until read. */
-export const useCutLevel = create<{ level: number | null }>(() => ({ level: null }));
+ * the one their style suggests; null until read. One they chose paces the AI's cuts too. */
+export const useCutLevel = create<{ level: number | null; chosen: boolean }>(() => ({ level: null, chosen: false }));
 
 /** Counts moves to another step, so an answer read before one does not undo it. */
 let moves = 0;
 
 async function loadCutLevel() {
   const at = moves;
-  const level = await call<CutLevel>('cutLevel').then(
-    (c) => c.level,
-    () => useCutLevel.getState().level ?? DEFAULT_CUT_LEVEL,
+  const read = await call<CutLevel>('cutLevel').then(
+    (c) => ({ level: c.level, chosen: c.source === 'chosen' }),
+    () => ({ level: useCutLevel.getState().level ?? DEFAULT_CUT_LEVEL, chosen: useCutLevel.getState().chosen }),
   );
-  if (at === moves) useCutLevel.setState({ level });
-  return level;
+  if (at === moves) useCutLevel.setState(read);
+  return read.level;
 }
 
 export function setCutLevel(level: number) {
   moves++;
-  useCutLevel.setState({ level });
-  call('setCutLevel', { level }).catch((e) => useEngine.setState({ error: message(e) }));
+  const { chosen } = useCutLevel.getState();
+  useCutLevel.setState({ level, chosen: true });
+  call('setCutLevel', { level }).catch((e) => {
+    useCutLevel.setState({ chosen });
+    useEngine.setState({ error: message(e) });
+  });
 }
 
 /** The transcript now, for a tool that needs its words or pauses once. */

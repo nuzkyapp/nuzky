@@ -1,5 +1,13 @@
 use super::*;
 
+/// Whether the leftover checkpoint at `path` holds `project` as it is, so either answer to it would change nothing.
+pub(crate) fn is_unchanged(path: &Path, project: &Project, migrations: &[Migration]) -> bool {
+    let checkpoint: Option<Value> = fs::read(path).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok());
+    checkpoint
+        .and_then(|mut checkpoint| format::read_value_with(checkpoint["project"].take(), migrations).ok())
+        .is_some_and(|opened| !opened.newer() && opened.project == *project)
+}
+
 impl ProjectSession {
     pub fn resolve_recovery(&self, action: RecoveryAction) -> Result<Stamp> {
         let mut inner = self.inner.lock().unwrap();

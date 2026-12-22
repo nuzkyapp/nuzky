@@ -28,9 +28,17 @@ const CUT_FADE_US: i64 = 10_000;
 pub(crate) const QUIET_RMS: f32 = 0.0056;
 const QUIET_BELOW_KEPT: f32 = 0.1;
 const KEPT_CONTEXT_US: i64 = 200_000;
-/// Ducking listens to speech in 10 ms blocks of the files: a block louder than -40 dBFS is speech.
+/// Ducking listens to speech in 10 ms blocks of the files: a block louder than -40 dBFS is speech, or in a recording
+/// whose room is louder than -50 dBFS or whose voice is fainter than -20 dBFS, one between the two (`speech_level`).
 const SPEECH_BLOCK: i64 = (SAMPLE_RATE / 100) as i64;
 const SPEECH_RMS: f32 = 0.01;
+/// The loud blocks of a recording stand this far, 12 dB, over its quiet ones when somebody speaks in it.
+const SPOKEN: f32 = 4.0;
+/// How far speech stands out of its room, 10 dB, and its quiet syllables lie under its loud ones, 20 dB.
+const OVER_ROOM: f32 = 3.162;
+const UNDER_VOICE: f32 = 0.1;
+/// How many blocks spread over a file tell its room and its voice, so an hour is read as little as a minute.
+const SPEECH_LOOKS: usize = 1024;
 /// A ducked clip starts going down this long before speech, so the first word is clear, stays down
 /// through gaps between words up to the hold and comes back over the release.
 const DUCK_ATTACK: i64 = SAMPLE_RATE as i64 * 150 / 1000;
@@ -312,9 +320,9 @@ pub struct Mixer {
     sources: HashMap<PathBuf, Option<Arc<Pcm>>>,
     /// How far each cut's crossfade reads past its clips, measured once from the files.
     cuts: HashMap<CutKey, (i64, i64)>,
-    /// Which 10 ms blocks of each raw cache are speech, measured once when ducking first asks:
-    /// 0 not yet, 1 quiet, 2 speech.
-    speech: HashMap<PathBuf, Vec<u8>>,
+    /// The level from which a block of each raw cache is speech, and which of its 10 ms blocks are, measured
+    /// once when ducking first asks: 0 not yet, 1 quiet, 2 speech.
+    speech: HashMap<PathBuf, (f32, Vec<u8>)>,
     /// Pieces of sound that keeps its pitch, by cache, the file frame at the anchor and speed.
     stretches: HashMap<(PathBuf, i64, u32), Stretch>,
     /// Gains of Match loudness and Even out volume per block of a file, by the caches they were
@@ -397,6 +405,14 @@ impl Mixer {
 
     /// Mixes `out.len() / 2` stereo frames starting at timeline sample `start`.
     pub fn mix(&mut self, project: &Project, start: i64, out: &mut [f32]) {
+        self.mix_unclipped(project, start, out);
+        for s in out.iter_mut() {
+            *s = s.clamp(-1.0, 1.0);
+        }
+    }
+
+    /// The mix before it is clipped at full scale, for a limiter to hold its peaks instead.
+    pub(crate) fn mix_unclipped(&mut self, project: &Project, start: i64, out: &mut [f32]) {
         out.fill(0.0);
         let frames = (out.len() / CHANNELS) as i64;
         let end = start + frames;
@@ -543,9 +559,6 @@ impl Mixer {
                     }
                 }
             }
-        }
-        for s in out.iter_mut() {
-            *s = s.clamp(-1.0, 1.0);
         }
     }
 }
@@ -787,8 +800,10 @@ impl Mixer {
                 let path = pcm_path(&self.cache_dir, asset);
                 let Some(pcm) = self.open(path.clone(), asset) else { continue };
                 let samples = pcm.samples();
-                let file =
-                    self.speech.entry(path).or_insert_with(|| vec![0; pcm.frames().div_ceil(SPEECH_BLOCK as usize)]);
+                let (threshold, file) = self
+                    .speech
+                    .entry(path)
+                    .or_insert_with(|| (speech_level(samples), vec![0; pcm.frames().div_ceil(SPEECH_BLOCK as usize)]));
                 let Some(map) = Retime::of(clip) else { continue };
                 let src0 = *source_in_us as f64 * SAMPLE_RATE as f64 / 1_000_000.0;
                 let origin = clip.start_us as f64 * SAMPLE_RATE as f64 / 1_000_000.0;
@@ -804,10 +819,7 @@ impl Mixer {
                     for i in from as usize..=to as usize {
                         let Some(level) = file.get_mut(i) else { break };
                         if *level == 0 {
-                            let size = SPEECH_BLOCK as usize * CHANNELS;
-                            let part = &samples[i * size..((i + 1) * size).min(samples.len())];
-                            let rms = (part.iter().map(|s| s * s).sum::<f32>() / part.len().max(1) as f32).sqrt();
-                            *level = if rms > SPEECH_RMS { 2 } else { 1 };
+                            *level = if block_rms(samples, i) > *threshold { 2 } else { 1 };
                         }
                         speech[(block - first) as usize] |= *level == 2;
                     }
@@ -840,6 +852,32 @@ impl Mixer {
             })
             .collect()
     }
+}
+
+/// RMS of the 10 ms block `index` of interleaved `samples`.
+fn block_rms(samples: &[f32], index: usize) -> f32 {
+    let size = SPEECH_BLOCK as usize * CHANNELS;
+    let part = &samples[(index * size).min(samples.len())..((index + 1) * size).min(samples.len())];
+    (part.iter().map(|s| s * s).sum::<f32>() / part.len().max(1) as f32).sqrt()
+}
+
+/// The level from which a block of a recording counts as speech: -40 dBFS, higher where the room alone is about that
+/// loud, so music still comes back in the pauses, and lower where the voice is faint, so it still goes down. A
+/// recording that is as loud throughout, such as the street under a shot nobody speaks in, tells neither.
+fn speech_level(samples: &[f32]) -> f32 {
+    let blocks = samples.len() / (SPEECH_BLOCK as usize * CHANNELS);
+    let looks = blocks.min(SPEECH_LOOKS);
+    let mut levels: Vec<f32> =
+        (0..looks).map(|i| block_rms(samples, i * blocks / looks)).filter(|level| *level > 1e-5).collect();
+    if levels.len() < 20 {
+        return SPEECH_RMS;
+    }
+    levels.sort_by(f32::total_cmp);
+    let (room, voice) = (levels[levels.len() / 20], levels[levels.len() * 19 / 20]);
+    if voice < SPEECH_RMS || voice < room * SPOKEN {
+        return SPEECH_RMS;
+    }
+    SPEECH_RMS.min(voice * UNDER_VOICE).max((room * OVER_ROOM).min(voice / 2.0))
 }
 
 /// `edges` are the de-click ramp lengths at the start and the end; 0 leaves that edge open.
@@ -1037,6 +1075,29 @@ mod tests {
             bytes.extend_from_slice(&sample.to_le_bytes());
         }
         std::fs::write(path, bytes).unwrap();
+    }
+
+    #[test]
+    fn speech_stands_out_of_a_loud_room_and_a_faint_voice_still_counts() {
+        // Half a second of voice, half a second of room, by their RMS.
+        let recording = |voice: f32, room: f32| -> Vec<f32> {
+            (0..SAMPLE_RATE as usize * 8 * CHANNELS)
+                .map(|i| {
+                    let level =
+                        if (i / (SAMPLE_RATE as usize * CHANNELS / 2)).is_multiple_of(2) { voice } else { room };
+                    if (i / CHANNELS).is_multiple_of(2) { level } else { -level }
+                })
+                .collect()
+        };
+        assert_eq!(speech_level(&recording(0.2, 0.001)), SPEECH_RMS);
+        let street = speech_level(&recording(0.2, 0.03));
+        assert!(street > 0.03 && street < 0.2, "{street}");
+        let faint = speech_level(&recording(0.02, 0.0005));
+        assert!(faint > 0.0005 && faint < 0.01, "{faint}");
+        for ambience in [recording(0.004, 0.003), recording(0.008, 0.0005), recording(0.03, 0.02)] {
+            assert_eq!(speech_level(&ambience), SPEECH_RMS);
+        }
+        assert_eq!(speech_level(&[0.0; 9_600]), SPEECH_RMS);
     }
 
     #[test]

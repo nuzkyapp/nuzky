@@ -28,6 +28,7 @@ pub mod speech;
 pub mod storage;
 pub mod style;
 pub mod sync;
+pub mod team;
 pub mod telemetry;
 pub mod thumbs;
 pub mod tiles;

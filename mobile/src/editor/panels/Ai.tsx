@@ -61,6 +61,7 @@ import { ErrorCard, FileCard, GoneCard, Options, RunCard, Steps, Stopped } from 
 import { Chats, dayAndTime } from '../ai/Chats';
 import { Composer, Doing, StopButton } from '../ai/Composer';
 import { ModelCards, useAsking } from '../ai/Questions';
+import { LooksCard, MemberView, SharedPart, TeamDone, TeamTabs, teamAtWork } from '../ai/Team';
 import { openPanel } from '../state';
 
 const STARTERS = ['Cut retakes and long pauses', 'Add captions', 'Make it 30 s', 'Make a reel and export it', CUT_LIKE, MAKE_COVER];
@@ -129,6 +130,7 @@ export function AiPanel({ about = 'project', onClose, header }: { about?: AiAbou
   const modelsError = useAi((s) => s.modelsError);
   const readOnly = useAi((s) => !!s.gone || longChat(s.items));
   const asking = useAsking();
+  const team = useAi(teamAtWork);
   const [listing, setListing] = useState(false);
   const close = () => (onClose ? onClose() : openPanel(null));
   const fit = !header && about === 'project' && empty && !listing && !asking;
@@ -219,6 +221,7 @@ export function AiPanel({ about = 'project', onClose, header }: { about?: AiAbou
               <Text style={styles.offlineText}>AI chat needs the internet. Connect to send a message. Editing still works.</Text>
             </View>
           )}
+          {team && about === 'project' && <TeamTabs team={team} narrow={!!header} />}
           <Thread about={about} fit={fit} narrow={!!header} fadeFrom={fadeFrom}>
             {!ready && status && !demo && (
               <View style={styles.signIn}>
@@ -408,6 +411,8 @@ function Thread({
   const pastCount = useAi((s) => s.pastCount);
   const gone = useAi((s) => s.gone);
   const chat = useAi((s) => s.chat);
+  const team = useAi(teamAtWork);
+  const member = useAi((s) => s.member);
   const still = useReducedMotion();
   const scroll = useRef<ComponentRef<typeof ScrollView>>(null);
   const atEnd = useRef(true);
@@ -426,7 +431,9 @@ function Thread({
   };
   const lastUser = items.findLastIndex((it) => it.kind === 'user');
   // Before the thread tells how tall it is with the message just sent, which it then scrolls to.
-  useLayoutEffect(() => pin(true), [chat, lastUser]);
+  useLayoutEffect(() => pin(true), [chat, lastUser, member]);
+  const teamAt = team ? items.indexOf(team) : -1;
+  const askedAt = items.slice(0, Math.max(0, teamAt)).findLastIndex((it) => it.kind === 'user');
 
   const answering = working
     ? Math.max(
@@ -455,17 +462,32 @@ function Thread({
         onContentSizeChange={() => atEnd.current && toEnd(true)}>
         {children}
         {items.map((item, i) => {
+          // While agents work, the open one's work comes first: what the first one made for all is one row.
+          if (team && i > askedAt && i < teamAt)
+            return i > askedAt + 1 ? null : (
+              <SharedPart key={i}>
+                {items.slice(i, teamAt).map((it, j) => (
+                  <Item key={j} item={it} about={about} past={false} last={false} collapsed />
+                ))}
+              </SharedPart>
+            );
+          // A version in the project says what the whole message changed.
+          if (item.kind === 'run' && items.some((it) => it.kind === 'looks' && it.used?.runId === item.runId && !it.used.undone)) return null;
           const date = dates.get(i);
           return (
             <Fragment key={i}>
               {date && <Text style={styles.date}>{dayAndTime(date)}</Text>}
-              <Item
-                item={item}
-                about={about}
-                past={pastCount !== null && i < pastCount}
-                last={i === items.length - 1}
-                collapsed={i < lastUser || (!working && items.slice(i + 1).some((it) => it.kind === 'agent'))}
-              />
+              {item === team ? (
+                <MemberView team={team} />
+              ) : (
+                <Item
+                  item={item}
+                  about={about}
+                  past={pastCount !== null && i < pastCount}
+                  last={i === items.length - 1}
+                  collapsed={i < lastUser || (!working && items.slice(i + 1).some((it) => it.kind === 'agent' || it.kind === 'team'))}
+                />
+              )}
               {said.has(i) && (
                 <View style={styles.replyActions}>
                   <CopyReply text={said.get(i)!} />
@@ -525,6 +547,10 @@ const Item = memo(function Item({ item, about, past, last, collapsed }: ItemProp
       return <RunCard item={item} past={past} />;
     case 'file':
       return <FileCard file={item} />;
+    case 'team':
+      return <TeamDone team={item} />;
+    case 'looks':
+      return <LooksCard item={item} past={past} />;
     case 'stopped':
       return <Stopped />;
     case 'error':

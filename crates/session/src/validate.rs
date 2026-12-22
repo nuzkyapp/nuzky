@@ -16,6 +16,7 @@ use nuzky_engine::{
 
 /// More words than any caption shows; bounds the per-frame search for the spoken word.
 const MAX_CAPTION_WORDS: usize = 1000;
+const MAX_TEXT_LINES: u8 = 20;
 /// A LUT's name is its file's name, which file systems keep under 256 characters.
 const MAX_LUT_NAME: usize = 255;
 
@@ -287,6 +288,10 @@ pub fn text_style(style: &TextStyle, (width, height): (u32, u32)) -> Result<()> 
                 .max_width
                 .is_none_or(|max| max.is_finite() && max > 0.0 && max <= MAX_TEXT_WIDTH_RATIO * width as f32),
         "INVALID_PROJECT: text style"
+    );
+    ensure!(
+        style.max_lines.is_none_or(|lines| (1..=MAX_TEXT_LINES).contains(&lines)),
+        "INVALID_PROJECT: a text keeps to 1 to {MAX_TEXT_LINES} lines"
     );
     ensure!(
         style.font_weight.is_none_or(|weight| (100..=900).contains(&weight) && weight % 100 == 0),

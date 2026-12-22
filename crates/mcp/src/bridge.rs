@@ -92,9 +92,44 @@ impl Current {
 /// Attaches to the app when it has the project open, else edits it headless.
 pub fn run(project: &Path, allow_write: bool, cache: PathBuf) -> Result<()> {
     if let Some(remote) = crate::ipc::Remote::connect(project, allow_write, false)? {
-        return serve(Target::App(Arc::new(remote)));
+        let remote = Arc::new(remote);
+        #[cfg(unix)]
+        if std::env::var_os(CONVERSATION_VAR).is_some() {
+            end_with_app(remote.clone())?;
+        }
+        return serve(Target::App(remote));
     }
     serve(Target::Local(Arc::new(Backend::open(project, allow_write, cache)?)))
+}
+
+/// Ends the AI panel's agent when Nuzky is gone without having stopped it, as after a crash: it could change nothing
+/// any more, and would go on using the user's plan. The panel starts the agent as the leader of a process group, which
+/// this bridge is in; anywhere else nothing is touched.
+#[cfg(unix)]
+fn end_with_app(remote: Arc<crate::ipc::Remote>) -> Result<()> {
+    let (group, parent) = unsafe { (libc::getpgrp(), libc::getppid()) };
+    if group != parent {
+        return Ok(());
+    }
+    std::thread::Builder::new()
+        .name("nuzky-app-gone".into())
+        .spawn(move || {
+            while !remote.closed() {
+                std::thread::sleep(std::time::Duration::from_millis(500));
+            }
+            if remote.hung_up() {
+                return;
+            }
+            // This process is in the group too, so it must outlive the first signal to send the second.
+            unsafe {
+                libc::signal(libc::SIGINT, libc::SIG_IGN);
+                libc::kill(-group, libc::SIGINT);
+            }
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            unsafe { libc::kill(-group, libc::SIGKILL) };
+        })
+        .context("MCP_FAILED: watching the app")?;
+    Ok(())
 }
 
 fn serve(target: Target) -> Result<()> {

@@ -94,9 +94,6 @@ export function useSamples(items: [string, TextStyle][] | null, px: number, spok
   return uris;
 }
 
-/** Where captions sit that nobody moved, a little below the middle, as the engine places new ones. */
-export const CAPTION_Y = 0.15;
-
 /** How long an animation lasts when it is turned on. */
 export const ANIMATION_US = 500_000;
 

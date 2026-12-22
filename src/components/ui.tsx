@@ -6,7 +6,7 @@ import { chose } from "../lib/exit";
 import { fontCss } from "../lib/fonts";
 import { parseNumber } from "../lib/numbers";
 import { weightOf } from "../lib/presets";
-import { AI_EDITING, previewHandlers, useAiLocked, type EditInput } from "../lib/store";
+import { AI_EDITING, COMPARING, previewHandlers, useAiLocked, useEditor, type EditInput } from "../lib/store";
 import { reducedMotion, useCanvasRatio, useTilePicture, type TileSource } from "../lib/tiles";
 import type { AnimationKind, TextShadow, TextStyle } from "../lib/types";
 
@@ -347,7 +347,8 @@ export function Tooltip() {
  */
 export function AiLock({ children }: { children: ReactNode }) {
   const locked = useAiLocked();
-  return <LockReason.Provider value={locked ? AI_EDITING : null}>{children}</LockReason.Provider>;
+  const comparing = useEditor((s) => s.comparing !== null);
+  return <LockReason.Provider value={comparing ? COMPARING : locked ? AI_EDITING : null}>{children}</LockReason.Provider>;
 }
 
 export function Field({ label, children, hint }: { label: string; children: ReactNode; hint?: string }) {

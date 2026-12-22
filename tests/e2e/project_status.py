@@ -59,7 +59,7 @@ def project_status(r):
     r.check('captions finish', job and job['status'] == 'done', job)
     captions = sum(len(t['clips']) for t in r.state()['tracks'] if t['kind'] == 'text')
     r.check('Captions counts the captions and names their style',
-            wait(lambda: step(r, 'Captions') == f'{captions} caption{"" if captions == 1 else "s"} · Reel', 10),
+            wait(lambda: step(r, 'Captions') == f'{captions} caption{"" if captions == 1 else "s"} · Nuzky', 10),
             {'shown': step(r, 'Captions'), 'captions': captions})
     r.check('a finished step tells a screen reader it is done', r.s.run(f'return {STEP}.querySelector("span").textContent', 'Captions') == 'Captions, done')
     view = json.loads(r.s.call('window.__nuzky.api.transcriptView(3).then(JSON.stringify)')['value'])
