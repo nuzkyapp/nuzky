@@ -106,6 +106,8 @@ pub struct Renderer {
     /// The step of `THREE_PLAYING` this GPU keeps up with, and whether this frame has such a scene.
     three_level: usize,
     three_live: bool,
+    /// Scenes this GPU cannot play even at their simplest: they rest while playing and are whole in a still or an export.
+    three_rest: HashSet<u64>,
     /// Each frame's copy blurred behind its person, by frame, matte and radius, kept while the frame is drawn.
     behind: HashMap<(usize, usize, usize), (Image, Image, Image)>,
     /// The measured eyes of clips with eye contact (`crate::eyes`), read beside the mattes.
@@ -146,6 +148,8 @@ type LutStamp = (u64, Option<std::time::SystemTime>);
 const THREE_PLAYING: [(u32, f32, u32); 5] =
     [(2, 0.5, 1024), (2, 0.75, 1024), (2, 1.0, 1024), (4, 1.0, 1024), (8, 1.0, 2048)];
 const THREE_STILL: (u32, f32, u32) = (32, 1.0, 2048);
+/// What stands for a file among a frame's effects when it is a 3D scene.
+const THREE: &str = "three";
 /// A 3D frame that takes longer while playing is drawn more simply next time, and one well under it in more detail.
 const THREE_SLOW: Duration = Duration::from_millis(24);
 const THREE_QUICK: Duration = Duration::from_millis(9);
@@ -542,6 +546,7 @@ impl Renderer {
             holding: false,
             three_level: 3,
             three_live: false,
+            three_rest: HashSet::new(),
             behind: HashMap::new(),
             eyes: None,
             eye_fixed: HashMap::new(),
@@ -713,22 +718,50 @@ impl Renderer {
             return Err(error);
         }
         log::error!("Drawing a frame failed on the GPU: {error:#}");
+        let spare = self.gpu_timeout.max(RETRY_LIMIT);
+        if self.three_live {
+            // Too slow to play is not broken: only this renderer plays without the scene.
+            if self.three_level == 0 {
+                self.three_rest.extend(self.frame_effects.iter().filter(|(.., file)| file == THREE).map(|e| e.0));
+            }
+            self.three_level = 0;
+            self.frame_effects.retain(|(.., file)| file != THREE);
+            each_layer(draws, &mut |layer| layer.three = None);
+            let without = self.retry(w, h, background, draws, spare, stop);
+            let failed = without.as_ref().is_err_and(|error| error.downcast_ref::<GpuFault>().is_some());
+            if !failed || self.frame_effects.is_empty() {
+                return without;
+            }
+        } else if whole_three && matches!(error.downcast_ref(), Some(GpuFault::Lost(_))) {
+            // A driver that restarted took the device from whatever was drawing.
+            let again = self.gpu.render_within(w, h, background, draws, Some(limit), stop);
+            if !again.as_ref().is_err_and(|error| error.downcast_ref::<GpuFault>().is_some()) {
+                return again;
+            }
+            self.renew_gpu()?;
+        }
         for (key, name, file) in std::mem::take(&mut self.frame_effects) {
             plugin_effects::mark_broken(key, &format!("{file}: {error}"));
             self.skip(name);
         }
-        let plain = |layer: &mut Layer| {
+        each_layer(draws, &mut |layer| {
             layer.effects.clear();
             layer.three = None;
-        };
-        for draw in draws.iter_mut() {
-            match draw {
-                Draw::Layer(layer) | Draw::Adjustment(layer) => plain(layer),
-                Draw::Transition(pair) => pair.iter_mut().for_each(plain),
-            }
-        }
-        // A GPU still stuck must not hold the preview or the export either.
-        let retried = self.gpu.render_within(w, h, background, draws, Some(self.gpu_timeout.max(RETRY_LIMIT)), stop);
+        });
+        self.retry(w, h, background, draws, spare, stop)
+    }
+
+    /// The frame without what failed; a GPU still stuck must not hold the preview or the export either.
+    fn retry(
+        &mut self,
+        w: u32,
+        h: u32,
+        background: [f32; 4],
+        draws: &[Draw],
+        limit: Duration,
+        stop: &AtomicBool,
+    ) -> Result<Vec<u8>> {
+        let retried = self.gpu.render_within(w, h, background, draws, Some(limit), stop);
         if retried.as_ref().is_err_and(|error| error.downcast_ref::<GpuFault>().is_some()) {
             self.renew_gpu()?;
         }
@@ -1232,19 +1265,23 @@ impl Renderer {
                     (frame.detail, frame.shadow_side) = (detail, shadow_side);
                     let name = format!("the 3D part of {}", crate::graphics::name(scene));
                     let key = plugin_effects::seed(&format!("{name}{scene}")) as u64;
+                    let rests = live && self.three_rest.contains(&key);
                     let ready = match plugin_effects::broken(key) {
                         Some(why) => Err(why),
+                        None if rests => Err(String::new()),
                         None => self.gpu.prepare_three(&frame),
                     };
                     match ready {
                         Ok(()) => {
-                            self.frame_effects.push((key, name, "three".into()));
+                            self.frame_effects.push((key, name, THREE.into()));
                             three = Some(Arc::new(frame));
                             self.solids[0].clone()
                         }
                         Err(why) => {
-                            plugin_effects::mark_broken(key, &why);
-                            self.skip(name);
+                            if !why.is_empty() {
+                                plugin_effects::mark_broken(key, &why);
+                                self.skip(name);
+                            }
                             // The flat part still says what the graphic is about.
                             let Some((image, [x, y, w, h])) = frame.overlay else { return Ok(None) };
                             corners = sub_quad(&corners, [x, y, x + w, y + h]);
@@ -1491,6 +1528,140 @@ pub(crate) fn decode_picture(asset: &Asset, max_side: u32) -> Result<Image> {
     };
     let (data, width, height) = orient(&frame.data, frame.width, frame.height, asset);
     Ok(Image::new(width, height, Arc::new(data)))
+}
+
+/// Words of a 3D scene that lie on the speaker's head or right against it.
+#[derive(Debug, serde::Serialize)]
+pub struct OnHead {
+    pub clip_id: String,
+    pub node: String,
+    pub time_us: i64,
+    pub message: String,
+}
+
+/// Words of the 3D scenes shown at `times` that touch the speaker's head, each once, as far as the outlines in
+/// `cache_dir` tell where the head is.
+pub fn on_heads(project: &Project, cache_dir: &Path, times: &[i64]) -> Vec<OnHead> {
+    let (mut mattes, mut text) = (Mattes::new(cache_dir.to_path_buf()), TextRenderer::new());
+    let mut out: Vec<OnHead> = Vec::new();
+    let canvas = [project.canvas.width as f32, project.canvas.height as f32];
+    for &t_us in times {
+        let shown = project.tracks.iter().filter(|t| !t.hidden).flat_map(|t| &t.clips);
+        let scenes: Vec<&Clip> = shown.filter(|c| c.contains(t_us) && crate::graphics::has_three(c)).collect();
+        if scenes.is_empty() {
+            continue;
+        }
+        let Some(head) = head_at(project, &mut mattes, &mut text, t_us) else { continue };
+        for clip in scenes {
+            let words = |t_us: i64| words_and_person(project, clip, t_us);
+            let (Some((now, person)), Some((soon, _))) = (words(t_us), words(t_us + 100_000)) else { continue };
+            let head = match person {
+                Some(at) => at(head),
+                None if crate::graphics::holds_person(clip) => continue,
+                None => head,
+            };
+            for (node, r) in now {
+                let still =
+                    soon.iter().any(|(name, s)| *name == node && r.iter().zip(s).all(|(a, b)| (a - b).abs() < 0.01));
+                let near = ((r[3] - r[1]) * 0.35).clamp(0.008, 0.03);
+                let across = r[2].min(head[2]) - r[0].max(head[0]);
+                let into = r[3] + near - head[1];
+                if !still || across < 0.1 * (head[2] - head[0]) || into <= 0.0 || r[1] > head[3] {
+                    continue;
+                }
+                if out.iter().any(|o| o.clip_id == clip.id && o.node == node) {
+                    continue;
+                }
+                let units = into * canvas[1] / canvas[0].min(canvas[1]) * 10.0;
+                out.push(OnHead {
+                    clip_id: clip.id.clone(),
+                    node,
+                    time_us: t_us,
+                    message: format!(
+                        "touches the speaker's head: move it and what it stands on up by {units:.1}, or make the \
+                         speaker smaller"
+                    ),
+                });
+            }
+        }
+    }
+    out
+}
+
+type OnFrame = [f32; 4];
+
+/// The boxes of a scene's words on the frame, as shares of it, and where the scene shows a box of the footage's frame
+/// when the speaker stands in it.
+#[allow(clippy::type_complexity)]
+fn words_and_person(
+    project: &Project,
+    clip: &Clip,
+    t_us: i64,
+) -> Option<(Vec<(String, OnFrame)>, Option<impl Fn(OnFrame) -> OnFrame + use<>>)> {
+    let frame = crate::graphics::three_at(project, clip, t_us, 0.05, 1)?;
+    let [left, top, wide, high] = frame.view;
+    let aspect = project.canvas.width as f32 * wide / (project.canvas.height as f32 * high);
+    let place = crate::graphics::three::draw::projection(&frame, aspect);
+    let on_frame = move |p: [f32; 3]| place(p).map(|[x, y]| [left + x * wide, top + y * high]);
+    let around = |points: &[[f32; 3]]| {
+        points.iter().map(|&p| on_frame(p)).try_fold([f32::MAX, f32::MAX, f32::MIN, f32::MIN], |r, p| {
+            let [x, y] = p?;
+            Some([r[0].min(x), r[1].min(y), r[2].max(x), r[3].max(y)])
+        })
+    };
+    let words = frame.marks.iter().filter(|m| !m.person && m.opacity > 0.5 && !m.corners.is_empty());
+    let words = words.filter_map(|m| Some((m.name.clone(), around(&m.corners)?)));
+    let words = words.collect();
+    let person = frame.marks.iter().find(|m| m.person).and_then(|m| {
+        let c: Vec<[f32; 2]> = m.corners.iter().map(|&c| on_frame(c)).collect::<Option<_>>()?;
+        let [low, right, _, up]: [[f32; 2]; 4] = c.try_into().ok()?;
+        Some(move |r: OnFrame| {
+            let at = |x: f32, y: f32| [0, 1].map(|k| low[k] + (right[k] - low[k]) * x + (up[k] - low[k]) * (1.0 - y));
+            let ([l, t], [r, b]) = (at(r[0], r[1]), at(r[2], r[3]));
+            [l.min(r), t.min(b), l.max(r), t.max(b)]
+        })
+    });
+    Some((words, person))
+}
+
+/// The top of the head of the person in the main footage at `t_us`, as shares of the frame.
+fn head_at(project: &Project, mattes: &mut Mattes, text: &mut TextRenderer, t_us: i64) -> Option<OnFrame> {
+    const DEEP: f32 = 0.11;
+    let main = project.tracks.iter().find(|t| t.id == crate::edit::MAIN_TRACK)?;
+    let visible = visible_clips(main, t_us).next().filter(|v| v.transition.is_none())?;
+    let clip = visible.clip;
+    let ClipContent::Media { asset_id, .. } = &clip.content else { return None };
+    let asset = project.asset(asset_id)?;
+    let source_t = if asset.kind == AssetKind::Image { 0 } else { source_time(clip, t_us).min(asset.duration_us - 1) };
+    let matte = mattes.alpha(&asset.path, source_t, source_t)?;
+    let ((w, h), pixels) = crate::matte::upright_pixels((matte.width, matte.height), asset);
+    let row = |y: u32| {
+        let of = &pixels[(y * w) as usize..((y + 1) * w) as usize];
+        let is = |&i: &usize| matte.data[i * 4 + 3] > 127;
+        Some((of.iter().position(is)?, of.iter().rposition(is)?))
+    };
+    let top = (0..h).find(|&y| row(y).is_some_and(|(a, b)| b - a >= (w / 100).max(2) as usize))?;
+    let deep = (top + (h as f32 * DEEP) as u32).min(h - 1);
+    let (a, b) = (top..=deep).filter_map(row).reduce(|(a, b), (c, d)| (a.min(c), b.max(d)))?;
+    let place = placement(project, visible, t_us, 1.0, text)?;
+    let [cl, ct, cr, cb] = Crop::visible(place.pose.transform.crop);
+    let quad = placement_quad(project, &place, 1.0);
+    let at = |x: f32, y: f32| {
+        let (u, v) = ((x / w as f32 - cl) / (cr - cl), (y / h as f32 - ct) / (cb - ct));
+        let k = |c: usize| quad[0][c] + (quad[1][c] - quad[0][c]) * u + (quad[3][c] - quad[0][c]) * v;
+        [k(0) / project.canvas.width as f32, k(1) / project.canvas.height as f32]
+    };
+    let ([l, t], [r, b]) = (at(a as f32, top as f32), at(b as f32 + 1.0, deep as f32 + 1.0));
+    Some([l.min(r), t.min(b), l.max(r), t.max(b)])
+}
+
+fn each_layer(draws: &mut [Draw], change: &mut dyn FnMut(&mut Layer)) {
+    for draw in draws {
+        match draw {
+            Draw::Layer(layer) | Draw::Adjustment(layer) => change(layer),
+            Draw::Transition(pair) => pair.iter_mut().for_each(&mut *change),
+        }
+    }
 }
 
 fn holds_three(draw: &Draw) -> bool {

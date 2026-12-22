@@ -612,6 +612,10 @@ impl Backend {
         self.await_mattes(&project, state)?;
         let bytes = media::contact_sheet(&project, &times, args.width, args.safe_area, &self.host.cache_dir)?;
         info["times_us"] = json!(times);
+        let on_head = nuzky_engine::render::on_heads(&project, &self.host.cache_dir, &times);
+        if !on_head.is_empty() {
+            info["on_head"] = json!(on_head);
+        }
         Ok(CallToolResult::success(vec![
             ContentBlock::text(info.to_string()),
             ContentBlock::image(BASE64_STANDARD.encode(bytes), "image/png"),
@@ -679,7 +683,8 @@ impl Backend {
             .collect();
         let info = json!({"revision": state.stamp.revision, "session_epoch": state.stamp.session_epoch,
             "labels": "seconds.microseconds", "times_us": times, "clip_id": clip_id,
-            "findings": seen.findings, "contrast": contrast, "motion": seen.motion});
+            "findings": seen.findings, "contrast": contrast, "motion": seen.motion,
+            "on_head": nuzky_engine::render::on_heads(&project, &self.host.cache_dir, &times)});
         Ok(CallToolResult::success(vec![
             ContentBlock::text(info.to_string()),
             ContentBlock::image(BASE64_STANDARD.encode(bytes), "image/png"),
@@ -3465,8 +3470,12 @@ fn name_scene(clip: &mut Value) {
 /// of zeros. A reel's hundred captions are then a third shorter, and a beat cut's hundred clips fit the result.
 fn compact_clips(value: &mut Value) {
     let says_nothing = |value: &Value| value.is_null() || value.as_array().is_some_and(Vec::is_empty);
-    let clips = value["tracks"].as_array_mut().into_iter().flatten().flat_map(|track| track["clips"].as_array_mut());
-    for clip in clips.flatten() {
+    let clips = value["tracks"].as_array_mut().into_iter().flatten().flat_map(|track| {
+        // Beside a shared one, a clip's own usual transform is what tells it apart.
+        let shared = track.get("shared_transform").is_some();
+        track["clips"].as_array_mut().into_iter().flatten().map(move |clip| (shared, clip))
+    });
+    for (shared, clip) in clips {
         name_scene(clip);
         let Some(clip) = clip.as_object_mut() else { continue };
         clip.retain(|_, value| !says_nothing(value));
@@ -3478,7 +3487,9 @@ fn compact_clips(value: &mut Value) {
                     "cleanVoice" => *value == json!(false),
                     "fadeInUs" | "fadeOutUs" => value.as_i64() == Some(0),
                     "speed" => value.as_f64() == Some(1.0),
-                    "transform" => *value == json!({"x": 0.0, "y": 0.0, "scale": 1.0, "rotation": 0.0, "opacity": 1.0}),
+                    "transform" => {
+                        !shared && *value == json!({"x": 0.0, "y": 0.0, "scale": 1.0, "rotation": 0.0, "opacity": 1.0})
+                    }
                     _ => false,
                 };
                 !says_nothing(value) && !neutral && !usual
