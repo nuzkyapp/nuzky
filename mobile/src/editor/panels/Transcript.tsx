@@ -256,11 +256,7 @@ function WordsTab({
   if (download.running && waiting) return <WaitingForModel what="Transcribing starts" onChange={() => openModels('Transcript')} />;
   if (error) return <Note text={error} />;
   if (!view) return <ActivityIndicator color={color.muted} style={styles.loading} />;
-  const recognition = running ? (
-    <SpeechProgress job={running} />
-  ) : (
-    failure && <Note text={failure} />
-  );
+  const recognition = running ? <SpeechProgress job={running} /> : failure && <Note text={failure} />;
   if (view.words.length === 0 && view.cuts.length === 0)
     return (
       <Start project={project} view={view} running={!!running}>
@@ -276,12 +272,13 @@ function WordsTab({
 
 const transcribe = (refresh = false) => startSpeech({ refresh }).catch((e) => useEngine.setState({ error: speechMessage(e) }));
 
-/** The files whose words do not show and the clips not transcribed yet, each with what brings its words. */
-function Missing({ project, view, running }: { project: Project; view: TranscriptView; running: boolean }) {
+/** The files whose words do not show and the clips not transcribed yet, each with what brings its words; `first` before
+ * there are any words, when Transcribe itself stands under it. */
+function Missing({ project, view, running, first }: { project: Project; view: TranscriptView; running: boolean; first?: boolean }) {
   const note = (u: UnavailableTranscript) => {
     const asset = project.assets.find((a) => a.id === u.assetId);
     const lost = u.kind === 'missing' ? asset : undefined;
-    const again = u.kind === 'changed' && !running;
+    const again = u.kind === 'changed' && !running && !first;
     return (
       <Note
         key={u.assetId}
@@ -295,7 +292,7 @@ function Missing({ project, view, running }: { project: Project; view: Transcrip
   return (
     <>
       {view.unavailable.map(note)}
-      {clips > 0 && (
+      {clips > 0 && !first && (
         <Note text={`${count(clips, 'clip')} not transcribed`} action={running ? undefined : 'Transcribe'} onAction={() => transcribe()} />
       )}
     </>
@@ -320,7 +317,7 @@ function Start({ project, view, running, children }: { project: Project; view: T
     <View style={styles.start}>
       <Option label="Spoken language" value={languageName(speechLanguage)} onPress={chooseLanguage} />
       <Option label="Recognition" value={choiceLabel(speechModel)} onPress={() => openModels('Transcript')} />
-      <Missing project={project} view={view} running={running} />
+      <Missing project={project} view={view} running={running} first />
       {children}
       {silent && !running && <Note text="No words were recognised." />}
       {!running && (
