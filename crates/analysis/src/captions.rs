@@ -369,6 +369,14 @@ mod tests {
             let captions = texts(&said(speech), CaptionGrouping::default());
             assert!(captions.iter().any(|c| c.contains(whole)), "{captions:?}");
         }
+        let short = CaptionGrouping { max_words: 3, max_chars: 18, ..TWO };
+        for (speech, unit) in [
+            ("I came back two or three days later", "three days"),
+            ("We got between 5 and 10 people a week", "10 people"),
+        ] {
+            let captions = texts(&said(speech), short);
+            assert!(captions.iter().any(|c| c.contains(unit)), "{captions:?}");
+        }
     }
 
     #[test]

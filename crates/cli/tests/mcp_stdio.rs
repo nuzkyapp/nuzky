@@ -1080,6 +1080,7 @@ fn get_state_shares_caption_defaults_and_keeps_filtered_clips_full_over_stdio() 
     let after = compact.to_string().chars().count();
     eprintln!("get_state, 150 karaoke captions: full {before}, unfiltered {after} characters");
     let (track, original) = (&compact["tracks"][1], &full["tracks"][1]);
+    assert!(!full.to_string().contains("evenLines") && !compact.to_string().contains("evenLines"));
     assert_eq!(track["shared_style"], original["clips"][1]["content"]["style"]);
     assert_eq!(track["shared_transform"], original["clips"][1]["content"]["transform"]);
     assert_eq!(track["words_omitted"], true);

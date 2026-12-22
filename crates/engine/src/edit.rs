@@ -823,6 +823,10 @@ pub struct TextStylePatch {
     #[cfg_attr(feature = "ts", ts(as = "Option<Option<u8>>"))]
     #[cfg_attr(feature = "schema", schemars(with = "Option<Option<u8>>"))]
     pub max_lines: Option<Option<u8>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(skip))]
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    pub even_lines: Option<bool>,
 }
 
 /// The `Transform` fields to change.
@@ -890,6 +894,7 @@ impl TextStylePatch {
         set(&mut style.align, &self.align);
         set(&mut style.box_radius, &self.box_radius);
         set(&mut style.max_lines, &self.max_lines);
+        set(&mut style.even_lines, &self.even_lines);
     }
 }
 
@@ -2870,7 +2875,7 @@ impl Project {
                             *tx = x;
                         }
                         if let Some(x) = style {
-                            *st = x;
+                            *st = TextStyle { even_lines: st.even_lines || x.even_lines, ..x };
                         }
                     }
                     ClipContent::Adjustment { adjust: adj, lut: lt } => {

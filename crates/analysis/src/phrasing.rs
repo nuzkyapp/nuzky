@@ -40,7 +40,8 @@ const HELPS_NEXT: i32 = 60;
 const MODIFIES_NEXT: i32 = 70;
 const LEANS_BACK: i32 = 110;
 const NUMBER_AND_UNIT: i32 = 260;
-/// Inside "10 až 15 procent": only a limit of words or characters parts it.
+/// Inside "10 až 15 procent", on top of what else holds the words together: only a limit of words or characters parts it,
+/// and then the number still stays with its unit.
 const RANGE: i32 = 1_000;
 const NAME: i32 = 130;
 const SHORT_WORD: i32 = 60;
@@ -212,9 +213,13 @@ impl Language {
     /// the last: "10 až 15 procent", "od pěti do 10 minut" from "pěti", "two or three days", "between 5 and 10".
     pub(crate) fn number_ranges(self, texts: &[&str]) -> Vec<(usize, usize)> {
         let counts = match self {
-            Self::English => "one two",
+            Self::English => {
+                "one two eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen sixty seventy \
+                 eighty ninety"
+            }
             Self::Czech => {
-                "jeden jedna jedno jednu dva dvě dvou tří čtyř pěti šesti sedmi osmi devíti deseti patnáct patnácti \
+                "jeden jedna jedno jednu dva dvě dvou tří čtyř pěti šesti sedmi osmi devíti deseti jedenáct dvanáct třináct \
+                 čtrnáct patnáct patnácti šestnáct sedmnáct osmnáct devatenáct šedesát sedmdesát osmdesát devadesát stě \
                  dvaceti třiceti čtyřicet padesáti sta set stovky tisíce tisíců miliony milióny"
             }
             Self::Other => "",
@@ -253,9 +258,10 @@ impl Language {
                 continue;
             };
             let unit = !closes(texts[end])
-                && texts
-                    .get(end + 1)
-                    .is_some_and(|text| self.role(&core(text)) == Role::Plain && !core(text).is_empty());
+                && texts.get(end + 1).is_some_and(|text| match core(text).as_str() {
+                    "" => ["%", "€", "$", "°"].contains(&text.trim_end_matches(['.', ',', '!', '?'])),
+                    word => self.role(word) == Role::Plain,
+                });
             ranges.push((i, end + usize::from(unit)));
             i = end + 1 + usize::from(unit);
         }
@@ -343,7 +349,9 @@ pub(crate) fn break_costs(words: &[&Word], cuts: &[i64], language: Language) -> 
     }
     let texts: Vec<&str> = words.iter().map(|w| w.text.as_str()).collect();
     for (first, last) in language.number_ranges(&texts) {
-        costs[first..last].fill(RANGE);
+        for cost in &mut costs[first..last] {
+            *cost += RANGE;
+        }
     }
     costs
 }
@@ -368,6 +376,8 @@ mod tests {
             ("10 – 15 procent", vec!["10 – 15 procent"]),
             ("stálo to 10, až 15 lidí přišlo", vec![]),
             ("mám 3 psy a 2 kočky", vec![]),
+            ("zhruba 10 až 15 % nákladů", vec!["10 až 15 %"]),
+            ("za dvě stě až tři sta korun", vec!["dvě stě až tři sta korun"]),
             ("jdu do 10 obchodů", vec![]),
         ] {
             assert_eq!(found(Language::Czech, text), ranges, "{text}");
@@ -375,6 +385,7 @@ mod tests {
         for (text, ranges) in [
             ("it takes 10 to 15 percent of it", vec!["10 to 15 percent"]),
             ("two or three days later", vec!["two or three days"]),
+            ("about fifteen to twenty minutes", vec!["fifteen to twenty minutes"]),
             ("between 5 and 10 people came", vec!["5 and 10 people"]),
             ("I have 5 and 10 is enough", vec![]),
             ("I went to 3 shops", vec![]),
