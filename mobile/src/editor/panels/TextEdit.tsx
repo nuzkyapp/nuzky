@@ -1,6 +1,6 @@
 import { Image } from 'expo-image';
 import { Check } from 'lucide-react-native';
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode } from 'react';
 import { Keyboard, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { sameStyle } from '../../../../src/lib/presets';
@@ -58,10 +58,11 @@ export function TextEditPanel({ project, item }: { project: Project; item: Item 
       }),
     [clip.id],
   );
+  const presets = usePresets()?.texts;
   if (clip.content.type !== 'text') return null;
-  const { style } = clip.content;
+  const { style, text } = clip.content;
   return (
-    <WordsField key={clip.id} clip={clip} lock={lock}>
+    <WordsField key={clip.id} clip={clip} lock={lock} sample={presets?.some((p) => p.text === text)}>
       <ScrollView horizontal keyboardShouldPersistTaps="handled" showsHorizontalScrollIndicator={false} contentContainerStyle={styles.tabs}>
         {TABS.map((t) => (
           <Pressable
@@ -111,16 +112,21 @@ function PlaceTab({ clip }: { clip: Clip }) {
 }
 
 let sessions = 0;
+/** iOS puts the cursor where the finger was right after the field takes it, and selects the text only when it is focused
+ * by code, so the selection follows a moment later. */
+const SELECT_MS = 50;
 
 /**
  * A panel over the item toolbar that starts with the words of a text, several lines of them, and the check that closes
- * it. What is typed goes into the project after a short pause; one visit to the panel is one undo step.
+ * it. What is typed goes into the project after a short pause; one visit to the panel is one undo step. While the words
+ * are the `sample` a style came with, a tap selects them, so typing replaces them.
  */
-export function WordsField({ clip, lock, children }: { clip: Clip; lock: string | null; children: ReactNode }) {
+export function WordsField({ clip, lock, sample, children }: { clip: Clip; lock: string | null; sample?: boolean; children: ReactNode }) {
   const width = useEditorWidth();
   const text = clip.content.type === 'text' ? clip.content.text : '';
   const [words, setWords] = useState(text);
   const typing = useRef<{ timer: ReturnType<typeof setTimeout>; words: string } | null>(null);
+  const field = useRef<ComponentRef<typeof TextInput>>(null);
   const [session] = useState(() => `text-words:${clip.id}:${++sessions}`);
 
   useEffect(() => {
@@ -156,11 +162,14 @@ export function WordsField({ clip, lock, children }: { clip: Clip; lock: string 
     <View style={[styles.content, liquidGlass && { width: width - 24 }]}>
       <View style={styles.inputRow}>
         <TextInput
+          ref={field}
           accessibilityLabel="Text"
           value={words}
           onChangeText={type}
           editable={!lock}
           multiline
+          selectTextOnFocus={sample}
+          onFocus={() => sample && setTimeout(() => field.current?.setSelection(0, words.length), SELECT_MS)}
           keyboardAppearance="dark"
           selectionColor={color.accent}
           style={styles.field}
