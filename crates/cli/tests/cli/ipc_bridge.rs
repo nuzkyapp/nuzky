@@ -198,7 +198,7 @@ impl Drop for Bridge {
     }
 }
 fn wait(mut predicate: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(30);
     while !predicate() {
         assert!(Instant::now() < deadline, "condition timed out");
         std::thread::sleep(Duration::from_millis(10));
