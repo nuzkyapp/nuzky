@@ -302,6 +302,20 @@ fn real_bridge_shares_app_and_preserves_access_runs_images_and_disconnect() {
     attached.finish();
 }
 
+/// Lets drawing go on when the test ends, also by failing: closing the app waits for the jobs that wait to draw.
+struct Held;
+impl Held {
+    fn new() -> Self {
+        nuzky_engine::hold::hold(true);
+        Self
+    }
+}
+impl Drop for Held {
+    fn drop(&mut self) {
+        nuzky_engine::hold::hold(false);
+    }
+}
+
 /// Drawing is held, so a job that looks at the picture runs until the test lets it end.
 #[test]
 fn only_the_panels_agent_waits_for_its_jobs_and_a_stop_or_a_closing_project_ends_the_wait() {
@@ -311,7 +325,7 @@ fn only_the_panels_agent_waits_for_its_jobs_and_a_stop_or_a_closing_project_ends
     let args = ["--project", project.as_str(), "--allow-write"];
     let look = json!({"name":"activity","arguments":{}});
     let mut answers = Vec::new();
-    nuzky_engine::hold::hold(true);
+    let held = Held::new();
     let mut panel = Bridge::in_conversation(&app, &args, Some("chat"));
     let mut unknown = Bridge::in_conversation(&app, &args, Some("someone else's"));
     let mut terminal = Bridge::with(&app, &args);
@@ -324,24 +338,23 @@ fn only_the_panels_agent_waits_for_its_jobs_and_a_stop_or_a_closing_project_ends
     }
     assert_eq!(answers, ["running", "running"]);
     assert!(panel.output.recv_timeout(Duration::from_secs(1)).is_err(), "the panel's agent still waits");
-    nuzky_engine::hold::hold(false);
+    drop(held);
     let done = panel.output.recv_timeout(Duration::from_secs(8)).unwrap();
     assert_eq!(done["result"]["structuredContent"]["status"], "done", "{done}");
     assert!(done["result"]["structuredContent"]["result"]["peaks"].is_object(), "{done}");
 
-    nuzky_engine::hold::hold(true);
+    let _held = Held::new();
     panel.send("tools/call", look.clone());
     std::thread::sleep(Duration::from_millis(500));
     panel.finish();
 
     let mut panel = Bridge::in_conversation(&app, &args, Some("chat"));
     panel.send("tools/call", look);
-    std::thread::sleep(Duration::from_millis(500));
+    std::thread::sleep(Duration::from_secs(11));
     let closing = Instant::now();
     app.host.jobs.begin_shutdown();
     panel.output.recv_timeout(Duration::from_secs(3)).unwrap();
     assert!(closing.elapsed() < Duration::from_secs(1), "{:?}", closing.elapsed());
-    nuzky_engine::hold::hold(false);
 }
 
 /// An agent configured once with `--current` attaches to whichever project the app has open, live,
