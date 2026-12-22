@@ -189,7 +189,7 @@ fn unused_times(asset: &Asset) -> Vec<i64> {
 }
 
 /// How long get_transcript waits for looks that are still being taken.
-const ANSWER_WITHIN: Duration = Duration::from_secs(40);
+const ANSWER_WITHIN: Duration = Duration::from_secs(20);
 const JOB: &str = nuzky_session::jobs::MAP;
 
 /// Files that could not be looked at since this program started, as they were then, so they are not tried at every read.
@@ -213,7 +213,7 @@ pub(crate) fn start(host: &Arc<Host>, client: &str, project: &Project, state: &S
         return Some(running);
     }
     let models = nuzky_analysis::models_dir();
-    if !project.assets.iter().any(shows_picture) || ready(project, &host.cache_dir, &models) {
+    if ready(project, &host.cache_dir, &models) {
         return None;
     }
     let (project, cache) = (project.clone(), host.cache_dir.clone());
@@ -254,6 +254,16 @@ pub(crate) fn prepare(
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(&'static str, f32),
 ) -> Result<()> {
+    // First, as it takes a moment and the analyses of the speech, which an agent asks for next, would each send it to
+    // wait for a job.
+    for asset in unheard(project, cache) {
+        progress("preparing_audio", 0.0);
+        let result = nuzky_engine::audio::ensure_pcm(cache, asset, |_| nuzky_session::jobs::check_cancel(cancel));
+        nuzky_session::jobs::check_cancel(cancel)?;
+        if let Err(error) = result {
+            give_up(asset, &error);
+        }
+    }
     let eyes = Eyes::installed(models);
     let needed = needed(project);
     let total: usize = needed.iter().map(|(_, times)| times.len()).sum();
@@ -290,10 +300,24 @@ pub(crate) fn prepare(
     Ok(())
 }
 
+/// The files heard on the timeline whose sound is not prepared.
+fn unheard<'a>(project: &'a Project, cache: &Path) -> Vec<&'a Asset> {
+    let heard = transcript::heard_assets(project);
+    project
+        .assets
+        .iter()
+        .filter(|a| heard.contains(&a.id) && nuzky_engine::audio::has_audio(a) && !unreadable(a))
+        .filter(|a| !nuzky_engine::audio::pcm_path(cache, a).exists())
+        .collect()
+}
+
 /// Whether the map has all it can get with the models installed now.
 pub(crate) fn ready(project: &Project, cache: &Path, models: &Path) -> bool {
     let eyes = Eyes::installed(models);
-    needed(project).iter().all(|(asset, times)| looks::missing(&looks::read(cache, asset), times, eyes).is_empty())
+    unheard(project, cache).is_empty()
+        && needed(project)
+            .iter()
+            .all(|(asset, times)| looks::missing(&looks::read(cache, asset), times, eyes).is_empty())
         && (!eyes.words || to_describe(project, cache).is_empty())
 }
 
@@ -1007,6 +1031,56 @@ fn smiles(samples: &[Sample], setups: &[Option<usize>]) -> Vec<(i64, i64)> {
     out
 }
 
+/// Cells of a person that a view seldom has before a hand counts as reaching there, and the most: more is someone moving.
+const REACHED: std::ops::RangeInclusive<usize> = 3..=24;
+const MAX_REACHES: usize = 6;
+
+/// When and where a hand reaches out of where the people of a held view usually are: from, to and the place in per cent.
+fn reaches(project: &Project, samples: &[Sample], setup: &Setup) -> Vec<(i64, i64, [i64; 2])> {
+    let looks: Vec<(usize, &Layer, &Look)> = setup
+        .samples
+        .iter()
+        .filter_map(|&i| samples[i].picture().and_then(|l| Some((i, l, l.look?))))
+        .filter(|(_, _, look)| look.person.is_some() && look.drift <= 2)
+        .collect();
+    if looks.len() < 8 {
+        return Vec::new();
+    }
+    let mut often = [0usize; GRID * GRID];
+    for (c, count) in often.iter_mut().enumerate() {
+        *count = looks.iter().filter(|(_, _, look)| look.person_at(c % GRID, c / GRID)).count();
+    }
+    let middle = |c: usize| [(c % GRID) as f32 + 0.5, (c / GRID) as f32 + 0.5].map(|v| v / GRID as f32);
+    let mut out: Vec<(usize, usize, [f32; 2], usize)> = Vec::new();
+    for (i, layer, look) in looks.iter().copied() {
+        let head = |[x, y]: [f32; 2]| {
+            look.faces.iter().flatten().any(|f| {
+                let [fx, fy, fw, fh] = f.rect;
+                (fx - fw..fx + fw * 2.0).contains(&x) && (fy - fh..fy + fh * 1.5).contains(&y)
+            })
+        };
+        let reached: Vec<[f32; 2]> = (0..GRID * GRID)
+            .filter(|&c| look.person_at(c % GRID, c / GRID) && often[c] * 5 < looks.len())
+            .map(middle)
+            .filter(|&p| !head(p))
+            .collect();
+        if !REACHED.contains(&reached.len()) {
+            continue;
+        }
+        let n = reached.len() as f32;
+        let place = reached.iter().fold([0.0, 0.0], |s, p| [s[0] + p[0] / n, s[1] + p[1] / n]);
+        let place = at(&layer.whole, place[0], place[1]);
+        let near = project.canvas.width as f32 * 0.2;
+        match out.last_mut().filter(|(_, to, p, _)| i - *to <= 2 && (p[0] - place[0]).hypot(p[1] - place[1]) < near) {
+            Some(last) => (last.1, last.3) = (i, last.3 + reached.len()),
+            None => out.push((i, i, place, reached.len())),
+        }
+    }
+    out.sort_by_key(|(.., cells)| std::cmp::Reverse(*cells));
+    out.truncate(MAX_REACHES);
+    out.into_iter().map(|(a, b, place, _)| (samples[a].t, samples[b].t, percent(project, place))).collect()
+}
+
 /// A line of the map: a setup with the times it shows, or quick shots after each other.
 struct Row {
     spans: Vec<(i64, i64)>,
@@ -1050,7 +1124,7 @@ fn rows(spans: &[(i64, i64, Option<usize>)]) -> Vec<Row> {
 }
 
 const LEGEND: &str = "Seconds of the timeline; places are left,top,width,height in % of the frame. free: nothing but background \
-there and inside the Reels safe area. A letter is one view, with every time it shows. What is shown is a small model's guess.";
+there and inside the Reels safe area. A letter is one view, with every time it shows. Times, places and faults are measured, words on what is shown are a small model's guess.";
 
 /// The map of `range` of the timeline as text, or none when the project has no picture.
 pub(crate) fn text(
@@ -1187,7 +1261,7 @@ fn timeline_lines(
             parts.extend(reads(&said.texts, &[], &mut read));
             parts.extend(cut_off(project, &of, known, &told));
             parts.extend(holds(project, &of, said));
-            parts.push(gist(&said.about, 130));
+            parts.push(gist(&said.about, 80));
         }
         out.push(format!("{name} {times}: {}", parts.join("; ")));
         names.insert(row.setups[0], name);
@@ -1212,14 +1286,25 @@ fn timeline_lines(
         parts.insert(0, format!("{} {name} {place}", seconds(t)));
         moments.push((t, parts.join("; ")));
     }
+    for (&setup, name) in &names {
+        for (a, b, [x, y]) in reaches(project, samples, &shots.setups[setup]) {
+            let when = if a == b { seconds(a) } else { span((a, b)) };
+            moments.push((a, format!("{when} {name} a hand reaches to {x},{y}")));
+        }
+    }
     moments
         .extend(smiles(samples, &shots.of).into_iter().map(|(a, b)| (a, format!("{} smiles or laughs", span((a, b))))));
     let mut voice = voice(project, derived, cache);
     voice.retain(|(from, to, _)| derived.words[*to].end_us > range.0 && derived.words[*from].start_us < range.1);
     voice.sort_by(|a, b| b.2.total_cmp(&a.2));
+    let loudest = voice.first().map_or(0.0, |v| v.2);
     let level = |(from, to, db): &(usize, usize, f64)| {
         let (a, b) = (derived.words[*from].start_us, derived.words[*to].end_us);
-        let how = if *db > 0.0 { "louder" } else { "quieter" };
+        let how = match db {
+            db if *db == loudest => "the loudest sentence",
+            db if *db > 0.0 => "louder",
+            _ => "quieter",
+        };
         (a, format!("{} words {from}-{to} {how}, {db:+.0} dB", span((a, b))))
     };
     // The loudest one is named even when it stands out little, as an agent would measure it otherwise.
@@ -1256,7 +1341,7 @@ fn unused_line(asset: &Asset, known: &Known) -> String {
             parts.push(format!("writing over {},{},{},{} of it", share(x), share(y), share(w), share(h)));
         }
         parts.extend(reads(&said.texts, &[], &mut read));
-        parts.push(gist(&said.about, 130));
+        parts.push(gist(&said.about, 80));
     }
     format!("unused {} ({}): {}", asset.name, asset.id, parts.join("; "))
 }
@@ -1333,6 +1418,21 @@ mod tests {
         assert!(cut[0].contains("free 4,"), "{cut:?}");
         assert!(cut[0].starts_with("A 0-1.8 5-8: face 34,20,32,20;"), "{cut:?}");
         assert!(cut[1].starts_with("B "), "{cut:?}");
+    }
+
+    #[test]
+    fn a_hand_that_reaches_out_is_told_from_a_body_that_stays() {
+        let asset = footage("talk", 20);
+        let mut known = known(&asset, |_| 40);
+        for (t, look) in &mut known.0.get_mut("talk").unwrap().looks {
+            if (8_000_000..9_000_000).contains(t) {
+                let person = look.person.as_mut().unwrap();
+                (person[12], person[13]) = (person[12] | 0b11, person[13] | 0b11);
+            }
+        }
+        let found = lines(&project(&asset, vec![clip("a", &asset, 0, 20_000_000, 0, 1.0, 1.0)]), &known);
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert_eq!(found[1], "8-8.5 A a hand reaches to 6,60");
     }
 
     #[test]
