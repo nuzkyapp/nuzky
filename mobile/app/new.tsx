@@ -11,7 +11,7 @@ import {
 } from 'expo-media-library/next';
 import { useRouter } from 'expo-router';
 import { AudioLines, Folder, Images, Scan, X } from 'lucide-react-native';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type ComponentRef } from 'react';
 import { FlatList, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -101,6 +101,8 @@ export default function NewProject() {
   const [picking, setPicking] = useState(false);
   const [album, setAlbum] = useState<{ album: Album; title: string } | null>(null);
   const files = useRef(NO_FILES()).current;
+  const strip = useRef<ComponentRef<typeof ScrollView>>(null);
+  const stripWidth = useRef(0);
   const tile = (width - (COLUMNS - 1) * 2) / COLUMNS;
   const narrow = width < 390;
   const busy = creating || picking || progress !== null;
@@ -315,7 +317,16 @@ export default function NewProject() {
       <View style={[styles.panel, { paddingBottom: Math.max(insets.bottom, 20) }]}>
         {chosen.length > 0 && (
           <View style={styles.strip}>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.flex} contentContainerStyle={styles.thumbs}>
+            <ScrollView
+              ref={strip}
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              onContentSizeChange={(width) => {
+                if (width > stripWidth.current) strip.current?.scrollToEnd({ animated: true });
+                stripWidth.current = width;
+              }}
+              style={styles.flex}
+              contentContainerStyle={styles.thumbs}>
               {chosen.map((pick, i) => (
                 <Pressable
                   key={pick.key}
