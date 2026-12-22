@@ -1,8 +1,9 @@
 //! Clauses broken off after a few words and begun again with the same word: "Because in reality, because of the
 //! spotlight effect, they…", "protože to, protože jsem…". Lists, questions and echoes repeat words the same way
-//! ("because it's fun, because it's easy", "Who are we, who are they?"), so what counts is what a cut would lose. One is
-//! sure only when every word given up is said again but a last article, link or "is", and in one case more: a clause
-//! that has no verb though its first word asks for one. Whatever else reads like a new start is for a person or an agent.
+//! ("because it's fun, because it's easy", "Who are we, who are they?"), so what counts is what a cut would leave. One
+//! is sure only when the words given up are said again and the clause still opens where it did, or when it stops on a
+//! word no clause ends on. In one case more words go that were said once: "because" with a preposition and its noun,
+//! which has no verb yet. The rest stays, for a stammer left in does less harm than a sentence that lost its sense.
 
 use nuzky_engine::speech::TimelineWord;
 
@@ -45,43 +46,32 @@ const SELDOM_LAST: &[&str] = &[
     "ta", "se", "si", "mi", "me", "co", "jak", "kde",
 ];
 const COPULAS: &[&str] = &["is", "are", "was", "je", "jsou"];
-const PRONOUNS: &[&str] = &["i", "we", "they", "you", "he", "she", "my", "ja", "ty", "vy", "on", "ona", "oni"];
-/// Words that open a clause with a verb of its own.
-const NEEDS_VERB: &[&str] = &["because", "although", "whether", "protoze", "jelikoz", "ackoli", "jestli", "aby", "ze"];
-/// Besides these, only a preposition with its noun can stand in a clause that has not come to its verb yet.
+/// A clause goes on after these as it would at the start of a sentence. After "if", "what" or "whatever" the same words
+/// said twice are two clauses: "If you can, you can try it for free."
+const JOINS: &[&str] = &["and", "but", "so", "a", "ale", "tak"];
+/// These also end a list, which a cut would tear: "It's for my wife and I, and I love it."
+const LISTS: &[&str] = &["and", "or", "a", "nebo", "i"];
+/// Words that open a clause with a verb of its own, each with the prepositions of its language. A verb never follows a
+/// preposition, while "protože na to nemám" and "protože on stojí" have one.
+const NEEDS_VERB: &[(&[&str], &[&str])] = &[
+    (&["because", "although"], &["in", "on", "at", "for", "with", "from", "after", "before", "during", "without"]),
+    (
+        &["protoze", "jelikoz", "ackoli"],
+        &[
+            "v", "ve", "na", "do", "z", "ze", "s", "k", "ke", "o", "u", "po", "pro", "pri", "za", "od", "bez", "mezi",
+            "pred", "nad", "pod", "pres", "kvuli", "diky",
+        ],
+    ),
+];
+/// One of these alone after them is no clause either.
 const NO_VERB: &[&str] = &[
-    "i",
-    "you",
-    "he",
-    "she",
     "it",
-    "we",
-    "they",
     "this",
-    "these",
-    "those",
-    "the",
-    "a",
-    "an",
     "my",
-    "your",
-    "our",
-    "their",
     "actually",
     "basically",
     "really",
     "maybe",
-    "also",
-    "just",
-    "always",
-    "often",
-    "ja",
-    "ty",
-    "on",
-    "ona",
-    "ono",
-    "vy",
-    "oni",
     "to",
     "ten",
     "ta",
@@ -89,34 +79,18 @@ const NO_VERB: &[&str] = &[
     "se",
     "si",
     "mi",
-    "me",
     "mu",
     "vlastne",
     "proste",
-    "jakoby",
     "treba",
-    "taky",
-    "tady",
-    "ted",
-    "potom",
-    "vzdycky",
-    "casto",
-    "vetsinou",
 ];
-const PREPOSITIONS: &[&str] = &[
-    "in", "on", "at", "for", "with", "from", "after", "before", "during", "without", "v", "ve", "na", "do", "z", "ze",
-    "s", "k", "ke", "o", "u", "po", "pro", "pri", "za", "od", "bez", "mezi", "pred", "nad", "pod", "pres", "kvuli",
-    "diky",
-];
-const DETERMINERS: &[&str] =
-    &["the", "a", "an", "my", "your", "our", "their", "this", "these", "those", "ten", "ta", "to", "tom", "te", "tech"];
 
 /// A clause given up: the inclusive words `from..=to`, hesitation sounds before the new start included.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct FalseStart {
     pub from: usize,
     pub to: usize,
-    /// Nothing is lost with it. Else the new start says something else, so a person or an agent decides.
+    /// The sentence keeps its sense without it. Else the new start says something else, so a person or an agent decides.
     pub sure: bool,
 }
 
@@ -177,7 +151,7 @@ impl Said<'_> {
     }
 }
 
-/// Whether the words from `start` were given up for the ones from `again`, and if so, whether nothing is lost with them.
+/// Whether the words from `start` were given up for the ones from `again`, and if so, whether they can go by themselves.
 fn given_up(said: &[Said], start: usize, again: usize) -> Option<bool> {
     let (first, last, next) = (&said[start], &said[again - 1], &said[again]);
     // Given up in one go: a sentence end inside belongs to something said whole.
@@ -193,7 +167,13 @@ fn given_up(said: &[Said], start: usize, again: usize) -> Option<bool> {
         return None;
     }
     let lost = &said[start + same..again];
-    if same >= OPENING_WORDS && !last.ends_sentence() {
+    let before = start.checked_sub(1).map(|k| &said[k]);
+    let opens = match before {
+        Some(before) if first.is_one_of(LISTS) => before.ends_sentence(),
+        Some(before) => before.has_punctuation() || before.is_one_of(JOINS),
+        None => true,
+    };
+    if opens && same >= OPENING_WORDS && !last.ends_sentence() {
         let only_is = lost.len() == 1 && last.is_one_of(COPULAS) && !last.has_punctuation();
         if lost.is_empty() || only_is {
             return Some(true);
@@ -203,20 +183,17 @@ fn given_up(said: &[Said], start: usize, again: usize) -> Option<bool> {
         && !said[again + same - 1].stops_before(goes_on)
         && next.word.start_us - first.word.start_us <= SPAN_US;
     if short {
-        let opens = start == 0 || said[start - 1].stops_before(first) || said[start - 1].is_one_of(LINKS);
         let repeated = lost.is_empty()
             && match same {
                 1 => last.is_one_of(STUTTERS),
                 // Said whole: "I will. I will wait here." "…anything but that. But that was enough."
                 _ if last.ends_sentence() && !last.trails_off() => false,
-                // "What you did, you did out of love" keeps both.
-                _ if last.is_one_of(SELDOM_LAST) => opens,
-                _ => last.needs_another() || last.is_one_of(LINKS),
+                _ => last.needs_another() || opens && (last.is_one_of(SELDOM_LAST) || last.is_one_of(LINKS)),
             };
         let unfinished = lost.split_last().is_some_and(|(end, before)| {
             end.needs_another() && before.iter().all(|s| s.is_one_of(LINKS) || s.token == "the" || s.token == "an")
         });
-        if repeated || unfinished || opens && same == 1 && no_verb_yet(said, start, again) {
+        if repeated || unfinished || opens && same == 1 && no_verb_yet(first, lost, goes_on) {
             return Some(true);
         }
     }
@@ -234,46 +211,14 @@ fn given_up(said: &[Said], start: usize, again: usize) -> Option<bool> {
     new_start.then_some(false)
 }
 
-/// The clause from `start` opens with a word that asks for a verb and breaks off for the one from `again` before it has
-/// any, and is no item of a list such as "protože v Praze, protože na Moravě a protože…".
-fn no_verb_yet(said: &[Said], start: usize, again: usize) -> bool {
-    let tokens = |range: &[Said]| -> Vec<String> { range.iter().map(|s| s.token.clone()).collect() };
-    if !said[start].is_one_of(NEEDS_VERB)
-        || again - start < 2
-        || said[again - 1].is_one_of(PRONOUNS)
-        || !verbless(&tokens(&said[start + 1..again]))
-    {
-        return false;
-    }
-    let goes_on = |next: &Said| next.is_one_of(&["and", "or", "a", "nebo", "i"]) || next.token == said[start].token;
-    let end = (again + 1..said.len()).find(|&k| said[k - 1].stops_before(&said[k]) || goes_on(&said[k]));
-    let end = end.unwrap_or(said.len());
-    let listed = said[end - 1].ends_sentence() || said.get(end).is_none_or(goes_on);
-    !(listed && verbless(&tokens(&said[again + 1..end])))
-}
-
-/// No word of a clause so far can be its verb: every one is a pronoun or an adverb, or a noun with its preposition.
-fn verbless(tokens: &[String]) -> bool {
-    let is = |k: usize, list: &[&str]| tokens.get(k).is_some_and(|t| list.contains(&t.as_str()));
-    let mut k = 0;
-    while k < tokens.len() {
-        if is(k, PREPOSITIONS) {
-            k += 1;
-            while is(k, DETERMINERS) {
-                k += 1;
-            }
-            // Its noun, after a Czech adjective or without one.
-            if k + 1 < tokens.len() && ["em", "ych", "ym", "eho"].iter().any(|e| tokens[k].ends_with(e)) {
-                k += 1;
-            }
-            k += 1;
-        } else if is(k, NO_VERB) {
-            k += 1;
-        } else {
-            return false;
-        }
-    }
-    true
+/// `first` asks for a verb and `lost`, all that was said after it, holds none, while the new start does not go on as an
+/// item of a list would: "protože v Praze, protože na Moravě a protože…".
+fn no_verb_yet(first: &Said, lost: &[Said], goes_on: &Said) -> bool {
+    NEEDS_VERB.iter().filter(|(openers, _)| first.is_one_of(openers)).any(|(_, prepositions)| match lost {
+        [only] => only.is_one_of(NO_VERB),
+        [preposition, _] => preposition.is_one_of(prepositions) && !goes_on.is_one_of(prepositions),
+        _ => false,
+    })
 }
 
 #[cfg(test)]
@@ -313,7 +258,7 @@ mod tests {
         for (text, given_up) in [
             ("as empowered. Because in reality, | because of the spotlight effect, they aren't", "Because in reality,"),
             ("Nejde to, protože to, protože jsem to nezkusil.", "protože to,"),
-            ("Protože v běžném životě, protože kvůli tomu efektu si nikdo nevšimne.", "Protože v běžném životě,"),
+            ("Protože ve skutečnosti, protože si toho nikdo nevšimne, je to jedno.", "Protože ve skutečnosti,"),
             ("We walked to the, to the shop.", "to the,"),
             ("And I, uh, and I think it works.", "And I, uh,"),
             ("Když jsem, když jsem přišel domů, spal.", "Když jsem,"),
@@ -389,6 +334,21 @@ mod tests {
             "He came without saying anything but that. But that was enough.",
             "When you log in, in the app you see it.",
             "Víme, kdo jsme byli my, kdo jsme dneska my všichni.",
+            "Kupte si ji, protože to za to stojí, protože kvalita je úplně jinde.",
+            "Točím to sám, protože mi na tom záleží, protože chci mít jistotu.",
+            "Nedělám to, protože na to nemám, protože ten stativ stojí hodně.",
+            "Říkám to, protože o to jde, protože jinak vás nikdo neuvidí.",
+            "Mám ho rád, protože on stojí, protože se nebojí.",
+            "Beru ho s sebou, protože s Petrem točím, protože to umí.",
+            "I need two cameras, because I do weddings, because you can't repeat a wedding.",
+            "If you can, you can try it for free.",
+            "If it is, it is a problem with your camera.",
+            "Film in daylight if you can, you can always add a lamp later.",
+            "Whatever you do, you do it for yourself.",
+            "I love what I do, what I do helps people.",
+            "I know what I want to do, what I want to do is help.",
+            "If you want to do this, you want to do this properly.",
+            "It's for my wife and I, and I love it.",
             "The best camera for beginners | The best camera for professionals costs more.",
         ] {
             assert_eq!(cut(text), Vec::<String>::new(), "{text}");
