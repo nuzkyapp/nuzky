@@ -19,7 +19,7 @@ use nuzky_analysis::style::{
     self as learning, Alignment, Caption, CaptionLook, Choice, Correction, Framing, Learned, Picture, Piece, Place,
     Rule, Source, Template, ZoomChange,
 };
-use nuzky_engine::effects::transform_at;
+use nuzky_engine::effects::framing_at;
 use nuzky_engine::model::{Asset, AssetKind, ClipContent, Project, TextStyle, unit_of};
 use nuzky_engine::speech::is_heard;
 use nuzky_session::ProjectSession;
@@ -1675,8 +1675,8 @@ fn project_picture(project: &Project, clips: &[&nuzky_engine::model::Clip]) -> P
             words: text.split_whitespace().count(),
         });
         heights.push(0.5 + transform.y);
-        // The size viewers see: keyframes set the scale drawn, and its middle is past any animation.
-        let scale = transform_at(clip, clip.start_us + clip.duration_us / 2).0.scale;
+        // The size viewers see: keyframes set the scale drawn, and animations come and go.
+        let scale = framing_at(clip, clip.start_us + clip.duration_us / 2).scale;
         // Half pixels, so Reel's 7.5 pixel outline stays as it is.
         let px = |v: f32| (v * scale * to_reel * 2.0).round() / 2.0;
         looks.push(CaptionLook {
@@ -1724,12 +1724,12 @@ fn project_picture(project: &Project, clips: &[&nuzky_engine::model::Clip]) -> P
     for (i, clip) in pictured.iter().enumerate() {
         let mut t = clip.start_us + EDGE_US;
         while t < clip.end_us() - EDGE_US {
-            let (transform, _) = transform_at(clip, t);
+            let transform = framing_at(clip, t);
             framing.push(Framing { time_us: t, scale: transform.scale, x: transform.x, y: transform.y });
             t += SAMPLE_US;
         }
         if let Some(next) = pictured.get(i + 1).filter(|n| n.start_us == clip.end_us()) {
-            let (from, to) = (transform_at(clip, clip.end_us() - 1).0.scale, transform_at(next, next.start_us).0.scale);
+            let (from, to) = (framing_at(clip, clip.end_us() - 1).scale, framing_at(next, next.start_us).scale);
             if (to - from).abs() >= MIN_ZOOM {
                 zooms.push(ZoomChange { start_us: next.start_us, end_us: next.start_us, from, to, at_cut: true });
             }

@@ -577,7 +577,7 @@ const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 function settingsTab(a: Clip, b: Clip) {
   const [ca, cb] = [a.content as Record<string, unknown>, b.content as Record<string, unknown>];
   const differs = (keys: string[]) => keys.some((k) => !same(ca[k], cb[k]));
-  if (!same([a.animIn, a.animOut], [b.animIn, b.animOut])) return "animation";
+  if (!same([a.animIn, a.animOut, a.animLoop], [b.animIn, b.animOut, b.animLoop])) return "animation";
   if (differs(["text", "style"])) return cb.type === "shape" ? "shape" : "text";
   if (differs(AUDIO)) return "audio";
   if (differs(SPEED)) return "speed";
