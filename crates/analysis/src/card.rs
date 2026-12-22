@@ -21,8 +21,9 @@ const TOLD: &str = "told\n";
 static OPEN: AtomicIsize = AtomicIsize::new(NONE);
 const NONE: isize = -1;
 
-/// A graphics card's own memory below which the largest model is not recommended.
-const SMALL_MEMORY: usize = 3 << 30;
+/// A graphics card's own memory below which the largest model is not recommended: recognising with it took 1.6 GB at
+/// its peak on a Radeon RX 6800 XT and the small model 0.6 GB, and the desktop and the preview need some of 2 GB too.
+const SMALL_MEMORY: usize = 5 << 29;
 
 #[derive(Clone, Copy)]
 struct Card {
