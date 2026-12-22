@@ -317,6 +317,7 @@ fn layer(image: Image, corners: Quad, opacity: f32, rect: [f32; 4]) -> Layer {
         effects: Vec::new(),
         color: Default::default(),
         vector: None,
+        three: None,
     }
 }
 

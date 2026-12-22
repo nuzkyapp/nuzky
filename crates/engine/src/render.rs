@@ -137,6 +137,9 @@ pub struct Renderer {
 type LutStamp = (u64, Option<std::time::SystemTime>);
 
 /// How long a frame without effects may take on the GPU before the device counts as stuck.
+/// Pictures averaged into one of a 3D scene: fewer while the preview plays, so it keeps up.
+const THREE_PLAYING: u32 = 8;
+const THREE_STILL: u32 = 32;
 const FRAME_LIMIT: Duration = Duration::from_secs(60);
 /// The least a frame drawn again without effects may take, on a new device that uploads its textures anew.
 const RETRY_LIMIT: Duration = Duration::from_secs(2);
@@ -688,10 +691,14 @@ impl Renderer {
             plugin_effects::mark_broken(key, &format!("{file}: {error}"));
             self.skip(name);
         }
+        let plain = |layer: &mut Layer| {
+            layer.effects.clear();
+            layer.three = None;
+        };
         for draw in draws.iter_mut() {
             match draw {
-                Draw::Layer(layer) | Draw::Adjustment(layer) => layer.effects.clear(),
-                Draw::Transition(pair) => pair.iter_mut().for_each(|layer| layer.effects.clear()),
+                Draw::Layer(layer) | Draw::Adjustment(layer) => plain(layer),
+                Draw::Transition(pair) => pair.iter_mut().for_each(plain),
             }
         }
         // A GPU still stuck must not hold the preview or the export either.
@@ -970,6 +977,7 @@ impl Renderer {
             effects: Vec::new(),
             color: layer.color.clone(),
             vector: None,
+            three: None,
         }
     }
 
@@ -1061,12 +1069,13 @@ impl Renderer {
     ) -> Result<Option<Layer>> {
         let clip = visible.clip;
         let Some(place) = placement(project, visible, t_us, k, &mut self.text) else { return Ok(None) };
-        let corners = placement_quad(project, &place, k);
+        let mut corners = placement_quad(project, &place, k);
         let Placement { pose: Pose { transform, blur, .. }, size, text } = place;
         let mut matte = None;
         let mut effects = Vec::new();
         let mut color = ClipColor::default();
         let mut vector = None;
+        let mut three = None;
         let mut key = None;
         let (image, (rotation, mirror), adjust, transfer) = match &clip.content {
             ClipContent::Media { asset_id, adjust, background, eye_contact, log, lut, chroma_key, .. } => {
@@ -1138,11 +1147,40 @@ impl Renderer {
                 let Some(text) = text else { return Ok(None) };
                 (text, (0, false), Adjust::default(), Transfer::Sdr)
             }
-            ClipContent::Graphic { .. } => {
+            ClipContent::Graphic { scene, .. } => {
                 let wanted = 2.0_f32.powf((k * transform.scale).clamp(1.0 / 64.0, MAX_TEXT_SCALE).log2().ceil());
                 let fits = (self.gpu.max_texture_dimension() - 1) as f32 / size.0.max(size.1).max(1.0);
-                let Some(image) = crate::graphics::picture(project, clip, t_us, wanted.min(fits)) else {
-                    return Ok(None);
+                let scale = wanted.min(fits);
+                let image = if crate::graphics::has_three(clip) {
+                    let samples = if playing && !matches!(wait, Wait::Exact) { THREE_PLAYING } else { THREE_STILL };
+                    let Some(frame) = crate::graphics::three_at(project, clip, t_us, scale, samples) else {
+                        return Ok(None);
+                    };
+                    let name = format!("the 3D part of {}", crate::graphics::name(scene));
+                    let key = plugin_effects::seed(&format!("{name}{scene}")) as u64;
+                    let ready = match plugin_effects::broken(key) {
+                        Some(why) => Err(why),
+                        None => self.gpu.prepare_three(&frame),
+                    };
+                    match ready {
+                        Ok(()) => {
+                            self.frame_effects.push((key, name, "three".into()));
+                            three = Some(Arc::new(frame));
+                            self.solids[0].clone()
+                        }
+                        Err(why) => {
+                            eprintln!("DEBUG3D {why}");
+                            plugin_effects::mark_broken(key, &why);
+                            self.skip(name);
+                            // The flat part still says what the graphic is about.
+                            let Some((image, [x, y, w, h])) = frame.overlay else { return Ok(None) };
+                            corners = sub_quad(&corners, [x, y, x + w, y + h]);
+                            image
+                        }
+                    }
+                } else {
+                    let Some(image) = crate::graphics::picture(project, clip, t_us, scale) else { return Ok(None) };
+                    image
                 };
                 (image, (0, false), Adjust::default(), Transfer::Sdr)
             }
@@ -1176,6 +1214,7 @@ impl Renderer {
             effects,
             color,
             vector,
+            three,
             key,
         };
         // Under the picture, a shadow would darken the track below wherever the key took the screen out.
@@ -1532,6 +1571,7 @@ pub(crate) fn solid(image: &Image, w: u32, h: u32) -> Layer {
         effects: Vec::new(),
         color: Default::default(),
         vector: None,
+        three: None,
     }
 }
 

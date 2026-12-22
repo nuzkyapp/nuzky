@@ -403,6 +403,12 @@ fn main() -> Result<()> {
             renderer.use_mattes(cache_dir(), Pending::Fail);
             let start = Instant::now();
             let rgba = renderer.render(&project, t, width, height, Wait::Exact, false)?;
+            for (clip, why) in nuzky_engine::graphics::issues(&project) {
+                eprintln!("graphic {clip}: {why}");
+            }
+            for name in renderer.skipped_effects() {
+                eprintln!("drawn without {name}");
+            }
             eprintln!("Rendered {width}x{height} at {secs}s in {:?} on {}", start.elapsed(), renderer.adapter_name());
             write_png(Path::new(out), width, height, &rgba)?;
             if !renderer.skipped_effects().is_empty() {
