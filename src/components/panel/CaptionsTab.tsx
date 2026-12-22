@@ -5,7 +5,7 @@ import { useFollow } from "../../lib/follow";
 import { useReframe } from "../../lib/reframe";
 import { isLook, scaleStyle } from "../../lib/presets";
 import { translateBlocked, translateCaptions, useAgent } from "../../lib/agent";
-import { startSpeech, useSpeech } from "../../lib/speech";
+import { PHRASE_WORDS, startSpeech, useSpeech } from "../../lib/speech";
 import { type CaptionLook, builtInStyles, forTrack } from "../../lib/textStyle";
 import { languageName, speaks, speechBlocker } from "../../lib/transcript";
 import { MAIN_TRACK, isCaptionTrack, isSpeechCaptionTrack, presetOver, useCanvasUnit, useEditor } from "../../lib/store";
@@ -18,10 +18,18 @@ import { Button, LockReason, PictureGrid, Segmented, useLockReason } from "../ui
 import { JobError, SpeechFields, SpeechJobCard, useSpeechJobs } from "./SpeechControls";
 
 const WORDS = [
+  { id: 0, label: "Auto", title: "As the captions there, or what suits the video: short phrases on a vertical one, longer lines on a wide one" },
   { id: 1, label: "1", title: "One word at a time" },
-  { id: 2, label: "2", title: "Up to two words, at most 15 characters, like reels" },
-  { id: 3, label: "3", title: "Up to three words, at most 15 characters" },
-  { id: 0, label: "Phrases", title: "Whole phrases" },
+  { id: 2, label: "2", title: "Up to two words, at most 15 characters" },
+  { id: 3, label: "3", title: "Up to three words, at most 18 characters" },
+  { id: PHRASE_WORDS, label: "Phrases", title: "Whole phrases" },
+];
+
+const LINES = [
+  { id: 0, label: "Auto", title: "One line on a wide video, up to two on others" },
+  { id: 1, label: "1", title: "Every caption on one line: longer ones split into more captions" },
+  { id: 2, label: "2", title: "At most two lines" },
+  { id: 3, label: "3", title: "At most three lines" },
 ];
 
 const BUSY = "Wait for speech recognition to finish";
@@ -92,7 +100,9 @@ export function CaptionsTab() {
   const hasCaptions = onTimeline !== null;
   const unit = useCanvasUnit();
   // The look Generate gives: that of the captions on the timeline, or the one waiting, made for 1080p like a preset.
-  const look = onTimeline ?? { ...pending, style: scaleStyle(pending.style, unit) };
+  const shown = onTimeline ?? { ...pending, style: scaleStyle(pending.style, unit) };
+  const lines = useSpeech((s) => s.captionLines) ?? shown.style.maxLines ?? 0;
+  const look = { ...shown, style: { ...shown.style, maxLines: lines || null } };
   const mine = useMyStyles();
   const busy = !!running;
   const faceBlocker = useEditor((s) =>
@@ -122,7 +132,7 @@ export function CaptionsTab() {
     <StyleTile
       key={preset.name}
       preset={preset}
-      source={generated({ style: scaleStyle(presetOver(preset.style, pending.style, 1), unit), animIn: preset.animIn ?? null, animOut: preset.animOut ?? null })}
+      source={generated({ style: { ...scaleStyle(presetOver(preset.style, pending.style, 1), unit), maxLines: lines || null }, animIn: preset.animIn ?? null, animOut: preset.animOut ?? null })}
       current={isLook(preset, pending.style, pending.animIn, pending.animOut)}
       disabled={busy || !!lock}
       title={lock ?? (busy ? BUSY : `Use ${preset.name} for new captions`)}
@@ -144,6 +154,12 @@ export function CaptionsTab() {
                 Words per caption
               </span>
               <Segmented label="Words per caption" value={captionWords} onChange={(n) => useSpeech.setState({ captionWords: n })} options={WORDS} disabled={busy} disabledReason={BUSY} />
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <span className="truncate text-[12px] text-muted" title={hasCaptions ? "Applies when you regenerate" : undefined}>
+                Lines
+              </span>
+              <Segmented label="Lines" value={lines} onChange={(n) => useSpeech.setState({ captionLines: n })} options={LINES} disabled={busy} disabledReason={BUSY} />
             </div>
           </>
         )}

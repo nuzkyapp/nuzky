@@ -22,7 +22,9 @@ import { ExportDone } from '../src/editor/ExportDone';
 import { format } from '../src/editor/ExportSheet';
 import { Exports } from '../src/editor/export/Exports';
 import { openExport, useExportCovers } from '../src/editor/export/exporting';
+import { CompareVersions } from '../src/editor/ai/CompareVersions';
 import { closeMade, madeTitle, useMade } from '../src/editor/ai/made';
+import { closeVersions, useVersions } from '../src/editor/ai/versions';
 import { useFaces } from '../src/editor/faces';
 import { Compare, useComparing } from '../src/editor/Compare';
 import { FullScreen } from '../src/editor/FullScreen';
@@ -113,6 +115,7 @@ export default function Editor() {
   const faces = useFaces((s) => s.found !== null);
   const comparing = useComparing() && !fullScreen;
   const made = useMade((s) => s.open);
+  const versions = useVersions((s) => s.looks);
   const lock = useLock();
 
   useEffect(() => {
@@ -123,11 +126,11 @@ export default function Editor() {
   const epoch = snapshot?.sessionEpoch;
   useFocusEffect(
     useCallback(() => {
-      if (epoch && box.width > 0 && !fullScreen) {
+      if (epoch && box.width > 0 && !fullScreen && !versions) {
         const pixels = PixelRatio.get();
         call('view', { width: Math.round(box.width * pixels), height: Math.round(box.height * pixels) }).catch(() => {});
       }
-    }, [epoch, box.width, box.height, fullScreen]),
+    }, [epoch, box.width, box.height, fullScreen, versions]),
   );
 
   useMutedPreview();
@@ -152,7 +155,8 @@ export default function Editor() {
   const item = selected(project, selection);
 
   useBack(() => {
-    if (fullScreen) setFullScreen(false);
+    if (versions) closeVersions();
+    else if (fullScreen) setFullScreen(false);
     else if (missing && missing.path !== skipped) setSkipped(missing.path);
     else if (panel) openPanel(null);
     else if (selection || picking) select(null);
@@ -368,8 +372,8 @@ export default function Editor() {
       {exportButton}
     </View>
   );
-  const lostNotice = !!missing && missing.path !== skipped && !exports && !fullScreen;
-  const covering = fullScreen || exports || !!made || lostNotice;
+  const lostNotice = !!missing && missing.path !== skipped && !exports && !fullScreen && !versions;
+  const covering = fullScreen || !!versions || exports || !!made || lostNotice;
   return (
     <View style={styles.screen}>
       <View
@@ -578,6 +582,7 @@ export default function Editor() {
       </View>
       {!covering && <Tour />}
       {fullScreen && <FullScreen project={project} durationUs={durationUs} onClose={() => setFullScreen(false)} />}
+      {versions && <CompareVersions project={project} looks={versions} />}
       <Exports project={project} />
       {made && (
         <ExportDone

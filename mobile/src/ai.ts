@@ -20,6 +20,18 @@ import {
   type RunChange,
   type Step,
 } from '../../src/lib/agentSteps';
+import {
+  isTeamEvent,
+  teamContext,
+  withTeam,
+  withTeamsEnded,
+  type Look,
+  type LooksItem,
+  type TeamAsk,
+  type TeamEvent,
+  type TeamItem,
+  type TeamMode,
+} from '../../src/lib/agentTeam';
 import type { ModelKind, ModelQuestion } from '../../src/lib/types';
 import { listen } from '../modules/nuzky-engine';
 import {
@@ -104,6 +116,8 @@ export type ChatItem =
       undone?: boolean;
     }
   | ({ kind: 'file' } & AiFile)
+  | TeamItem
+  | LooksItem
   | { kind: 'stopped' }
   /** `retry`: the message that failed after the AI had begun answering, for Try again. */
   | { kind: 'error'; code: AiError; message: string; retry?: Message };
@@ -143,6 +157,13 @@ type AiState = {
   frame: boolean;
   /** The next message asks for covers, and its text is a wish for them. */
   cover: boolean;
+  /** How many agents the next message goes to, and how they work when it is several. */
+  agentCount: number;
+  teamMode: TeamMode;
+  /** The team the last message asked for. */
+  sentTeam: TeamAsk | null;
+  /** The agent of the team whose work the sheet shows. */
+  member: number;
   /** Sent while the AI worked but too late for its answer: it goes once that ends. */
   next: (Message & { context: PromptContext }) | null;
   /** What the AI left running failed; until the next message. */
@@ -182,6 +203,10 @@ export const useAi = create<AiState>(() => ({
   dropPlayhead: false,
   frame: false,
   cover: false,
+  agentCount: 1,
+  teamMode: 'looks',
+  sentTeam: null,
+  member: 0,
   questions: {},
   downloads: {},
   shown: 0,
@@ -476,7 +501,7 @@ export async function openChat(id: string) {
     if (ready) editWith(opened.agent);
     await call('aiNewChat');
     if (epoch !== sessionEpoch()) return;
-    const items = settled(opened.items ?? [], 'interrupted');
+    const items = withTeamsEnded(settled(opened.items ?? [], 'interrupted'), Date.now(), 'interrupted');
     set({
       ...NO_CHAT,
       chat: opened.id,
@@ -559,6 +584,13 @@ export function sendBlocked(): string | null {
   return null;
 }
 
+/** How many agents work at once on a phone (`AT_ONCE` in crates/mobile/src/ai.rs); the others wait their turn. */
+export const AT_ONCE = 2;
+
+/** Why several agents cannot work on the next message, or null. */
+export const teamBlocked = (model = useSettings.getState().aiModel) =>
+  isClaude(model) ? null : 'Several agents work only with Claude for now, not with ChatGPT.';
+
 /** The chat ends with the error that it grew too long. */
 export const longChat = (items: ChatItem[]) => {
   const last = items.at(-1);
@@ -569,13 +601,13 @@ export const longChat = (items: ChatItem[]) => {
 const SENT = { draft: '', attachments: [], dropSelection: false, dropPlayhead: false, frame: false, cover: false };
 
 /** A message as the conversation shows it. */
-const shownAs = (message: Message, context: PromptContext): ChatItem => {
+const shownAs = (message: Message, context: PromptContext, team: TeamAsk | null = null): ChatItem => {
   const bare = message.cover && !message.text;
   return {
     kind: 'user',
     ...message,
     text: bare ? MAKE_COVER : message.text,
-    context: describeContext(bare ? { ...context, thumbnail: false } : context, MAKE_COVER),
+    context: [describeContext(bare ? { ...context, thumbnail: false } : context, MAKE_COVER), team && teamContext(team)].filter(Boolean).join(' · ') || null,
     at: Date.now(),
   };
 };
@@ -608,8 +640,11 @@ export async function send(given?: Message, about: AiAbout = 'project'): Promise
       .getState()
       .items.filter((it) => it.kind !== 'error')
       .map((it) => (it.kind === 'options' && it.chosen === null ? { ...it, chosen: '' } : it));
-    set({ items: [...items, shownAs(message, context)], ...(given ? {} : SENT) });
-    await start(message.text, context);
+    const { agentCount, teamMode } = useAi.getState();
+    // A cover, or a talk about the style, is one agent's work.
+    const team = agentCount > 1 && !teamBlocked() && about === 'project' && !message.cover ? { agents: agentCount, mode: teamMode } : null;
+    set({ items: [...items, shownAs(message, context, team)], ...(given ? {} : SENT), agentCount: 1, sentTeam: team, member: 0 });
+    await start(message.text, context, team);
     return true;
   } finally {
     sending = false;
@@ -617,14 +652,14 @@ export async function send(given?: Message, about: AiAbout = 'project'): Promise
 }
 
 /** Starts an answer to a message the conversation already shows. */
-async function start(text: string, context: PromptContext) {
+async function start(text: string, context: PromptContext, team: TeamAsk | null = null) {
   const chat = useAi.getState().chat ?? newId();
   const turn = newId();
   const model = useSettings.getState().aiModel;
   const { effort } = effortOf(useAi.getState().models, model);
   set({ chat, turn, stopping: null, startedAt: Date.now(), failedJob: null, next: null });
   try {
-    await call('aiSend', { turn, chat, text, model, effort, context, speech: await speechArgs() });
+    await call('aiSend', { turn, chat, text, model, effort, context, team, speech: await speechArgs() });
     // Kept from its first message, so an answer the app does not live to see does not lose the chat.
     if (useAi.getState().chat === chat) keepChat();
   } catch (e) {
@@ -758,7 +793,7 @@ export async function stop() {
 function fail(code: AiError, text: string) {
   const s = useAi.getState();
   ended = { at: Date.now(), stopped: false };
-  let items = settled(s.items, 'interrupted');
+  let items = withTeamsEnded(settled(s.items, 'interrupted'), Date.now(), 'interrupted');
   const from = items.findLastIndex((it) => it.kind !== 'user') + 1;
   const unanswered = items.slice(from).filter((it) => it.kind === 'user');
   items = items.slice(0, from);
@@ -778,6 +813,7 @@ function fail(code: AiError, text: string) {
 type AgentEvent = { turn: string } & (
   | { type: 'text'; text: string }
   | { type: 'tool'; id: string; name: string; status: 'running' | 'done' | 'failed'; input?: unknown }
+  | TeamEvent
   | { type: 'done'; stopped: boolean }
   | { type: 'error'; code: AiError; message: string }
 );
@@ -790,6 +826,7 @@ function onAgent(e: AgentEvent) {
   const s = useAi.getState();
   if (e.turn !== s.turn) return;
   if ((e.type === 'done' || e.type === 'error') && steering) return void steering.then(() => onAgent(e));
+  if (isTeamEvent(e)) return set({ items: withTeam(s.items, e, Date.now(), (tool) => HIDDEN.has(toolName(tool))) });
   const items = [...s.items];
   const last = items.at(-1);
   if (e.type === 'text') {
@@ -813,16 +850,27 @@ function onAgent(e: AgentEvent) {
     ended = { at: Date.now(), stopped: e.stopped };
     // What the answer changed and exported comes last, after the AI's closing words.
     const from = items.findLastIndex((it) => it.kind === 'user' && (it.at ?? 0) <= (s.startedAt ?? Infinity)) + 1;
-    const made = (it: ChatItem) => it.kind === 'run' || it.kind === 'file';
-    const said = settled(items.slice(from), e.stopped ? 'stopped' : 'done');
+    const made = (it: ChatItem) => it.kind === 'run' || it.kind === 'file' || it.kind === 'looks';
+    const said = withTeamsEnded(settled(items.slice(from), e.stopped ? 'stopped' : 'done'), Date.now(), 'stopped');
     const results = said.filter(made).map((it) => (it.kind === 'run' && e.stopped ? { ...it, stopped: true } : it));
-    const ordered: ChatItem[] = [...items.slice(0, from), ...said.filter((it) => !made(it)), ...results];
-    const runs = results.some((it) => it.kind === 'run');
+    const looks = results.filter((it) => it.kind === 'looks');
+    const ordered: ChatItem[] = [
+      ...withTeamsEnded(items.slice(0, from), Date.now(), 'stopped'),
+      ...said.filter((it) => !made(it)),
+      ...results.filter((it) => it.kind !== 'looks'),
+      ...looks,
+    ];
+    const runs = results.length > 0;
+    // The first agent asked something before the others started, so the answer goes to as many.
+    const asked =
+      !e.stopped && s.sentTeam && !said.some((it) => it.kind === 'team') && said.some((it) => it.kind === 'options' && it.chosen === null);
     set({
       items: e.stopped && !runs ? [...ordered, { kind: 'stopped' }] : ordered,
       turn: null,
       stopping: null,
       next: null,
+      sentTeam: next ? null : s.sentTeam,
+      ...(asked ? { agentCount: s.sentTeam!.agents } : {}),
       ...(s.next && !next ? giveBack(s, [s.next]) : {}),
     });
     if (next) start(next.text, next.context);
@@ -858,6 +906,22 @@ type RunSummary = {
 function onRun({ epoch, label, ...run }: RunSummary) {
   const s = useAi.getState();
   if (epoch !== s.epoch || s.demo) return;
+  if (puttingIn !== null) {
+    const used = { version: puttingIn, changes: run.changes, runId: run.runId };
+    puttingIn = null;
+    return set({
+      items: s.items.map((it) => (it.kind === 'looks' && it.looks.some((l) => l.version === used.version) ? { ...it, used } : it)),
+    });
+  }
+  // A version of an agent's joined the first agent's step, so its card says what the message changed.
+  if (s.items.some((it) => it.kind === 'looks' && it.used?.runId === run.runId))
+    return set({
+      items: s.items.map((it) =>
+        it.kind === 'looks' && it.used?.runId === run.runId ? { ...it, used: { ...it.used, changes: run.changes } } : it,
+      ),
+    });
+  // The run that only kept the project locked while the agents worked on copies.
+  if (s.sentTeam && !run.changed && s.items.some((it) => it.kind === 'team')) return;
   if (s.items.some((it) => it.kind === 'run' && it.runId === run.runId)) {
     const { changes, changed, cut } = run;
     return set({ items: s.items.map((it) => (it.kind === 'run' && it.runId === run.runId ? { ...it, changes, changed, cut } : it)) });
@@ -877,10 +941,42 @@ useEngine.subscribe(({ snapshot }, before) => {
   if (!snapshot || snapshot === before.snapshot) return;
   const { undoRun, redoRun } = snapshot;
   const undone = (runId: string) => (runId === redoRun ? true : runId === undoRun ? false : null);
-  const turned = (it: ChatItem) => it.kind === 'run' && undone(it.runId) !== null && undone(it.runId) !== !!it.undone;
-  if (!useAi.getState().items.some(turned)) return;
-  set((s) => ({ items: s.items.map((it) => (it.kind === 'run' && turned(it) ? { ...it, undone: !it.undone } : it)) }));
+  const turned = (it: { runId: string | null; undone?: boolean }) =>
+    it.runId !== null && undone(it.runId) !== null && undone(it.runId) !== !!it.undone;
+  const turn = (it: ChatItem): ChatItem => {
+    if (it.kind === 'run' && turned(it)) return { ...it, undone: !it.undone };
+    if (it.kind === 'looks' && it.used && turned(it.used)) return { ...it, used: { ...it.used, undone: !it.used.undone } };
+    return it;
+  };
+  const { items } = useAi.getState();
+  const next = items.map(turn);
+  if (next.some((it, i) => it !== items[i])) set({ items: next });
 });
+
+/** Stops one agent of the team; what it did so far stays, and the others go on. */
+export const stopMember = (member: number) => call('aiStopMember', { member }).catch(tell);
+
+/** The version being put in the project now, whose run its card shows once it ends. */
+let puttingIn: number | null = null;
+
+/** Shows a version in the preview in place of the project, or the project again; resolves how long it is. */
+export const showLook = (version: number | null) => call<number>('aiShowLook', { version, epoch: sessionEpoch() });
+
+/** A telling frame of a version, as a data URL. */
+export const lookStill = (version: number) => result<string>('aiLookStill', { version, epoch: sessionEpoch() });
+
+/** Puts a version an agent made in the project, as one undo step; the chat goes on with the agent that made it. */
+export async function putLook({ version, session }: Look) {
+  const { chat } = useAi.getState();
+  if (!chat) return;
+  puttingIn = version;
+  try {
+    acceptLate(await call<Snapshot>('aiUseLook', { chat, version, session, epoch: sessionEpoch() }));
+  } catch (e) {
+    puttingIn = null;
+    throw e;
+  }
+}
 
 /** Takes a run back from its card, as one step. */
 export async function undoRun(runId: string) {

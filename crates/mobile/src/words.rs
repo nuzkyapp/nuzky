@@ -6,7 +6,7 @@ use std::path::Path;
 use anyhow::{Error, Result, bail};
 use nuzky_analysis::{ALIGN_MODELS, VAD_MODEL, align_model, models_dir, use_gpu};
 use nuzky_core::broll;
-use nuzky_core::speech::{self, CaptionRequest, SpeechRequest};
+use nuzky_core::speech::{self, CaptionRequest, PHRASE_MAX_WORDS, SpeechRequest};
 use nuzky_core::transcript::{self, PauseSpeed, Target};
 use nuzky_engine::edit::{CaptionPreset, caption_preset};
 use nuzky_mcp::glossary;
@@ -122,8 +122,8 @@ fn remove(args: &Args, app: &App) -> Result<Value> {
     Ok(models(language(args)))
 }
 
-/// Captions in `look`, whose sizes are the canvas's, or else in the built-in style `preset`: up to `maxWords` words and
-/// 15 characters each like the computer's Generate, whole phrases with 0; over the clips `clipIds` alone when given.
+/// Captions in `look`, whose sizes are the canvas's, or else in the built-in style `preset`: up to `maxWords` words
+/// each like the computer's Generate, whole phrases with 0, what suits the video without it; over the clips `clipIds` alone when given.
 fn caption_request(args: &Args, open: &Open) -> Result<CaptionRequest> {
     let look = match args.read::<Option<CaptionPreset>>("look")? {
         Some(look) => look,
@@ -134,7 +134,7 @@ fn caption_request(args: &Args, open: &Open) -> Result<CaptionRequest> {
             look
         }
     };
-    let max_words = Some(u8::try_from(args.0["maxWords"].as_u64().unwrap_or(2))?).filter(|&words| words > 0);
+    let max_words = args.0["maxWords"].as_u64().map(|words| if words == 0 { PHRASE_MAX_WORDS } else { words as u8 });
     Ok(CaptionRequest {
         model: args.text("model")?,
         language: language(args).to_owned(),
@@ -142,7 +142,7 @@ fn caption_request(args: &Args, open: &Open) -> Result<CaptionRequest> {
         anim_in: look.anim_in,
         anim_out: look.anim_out,
         max_words,
-        max_chars: max_words.map(|_| 15),
+        max_chars: None,
         clip_ids: args.read("clipIds")?,
     })
 }

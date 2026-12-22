@@ -225,7 +225,18 @@ fn late_decay(t60: f64) -> f64 {
 /// A phrase stops where the level has a peak within 20 dB of the speech and is 3 dB lower or more 100 to
 /// 300 ms later; its decay lasts while no 10 ms is 1 dB louder than the one before. On recordings with a
 /// reverb time of 0.4 and 0.8 s this read 0.42 and 0.82 s, and 0.3 s on dry speech.
-fn reverb_time(input: &[f32]) -> f64 {
+pub(crate) fn reverb_time(input: &[f32]) -> f64 {
+    middle_decay(decays(input)).unwrap_or(T60_DEFAULT)
+}
+
+/// The reverb time in the middle of those of `decays`, within what a room can have.
+pub fn middle_decay(mut times: Vec<f64>) -> Option<f64> {
+    times.sort_by(f64::total_cmp);
+    times.get(times.len() / 2).map(|time| time.clamp(T60_RANGE.0, T60_RANGE.1))
+}
+
+/// The reverb time each phrase end in `input` gives, as `reverb_time` reads it.
+pub fn decays(input: &[f32]) -> Vec<f64> {
     let step = SAMPLE_RATE as usize / 100 * CHANNELS;
     let level: Vec<f64> = input
         .chunks(step)
@@ -275,11 +286,7 @@ fn reverb_time(input: &[f32]) -> f64 {
         }
         e = lowest.max(e + 1);
     }
-    if times.is_empty() {
-        return T60_DEFAULT;
-    }
-    times.sort_by(f64::total_cmp);
-    times[times.len() / 2].clamp(T60_RANGE.0, T60_RANGE.1)
+    times
 }
 
 /// One band: `y` holds `HISTORY` frames before the ones to process and then them, `x` gets those
