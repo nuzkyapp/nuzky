@@ -206,7 +206,7 @@ impl Language {
             }
             Self::Other => "",
         };
-        numbers.split(' ').any(|n| n == core(text))
+        numbers.split_whitespace().any(|n| n == core(text))
     }
 
     /// The ranges and choices of numbers in `texts` as inclusive runs of words, from the first number to the unit after
@@ -268,7 +268,7 @@ impl Language {
         ranges
     }
 
-    /// Whether `text`, inside a sentence, is a name: a capital, in a language that gives one to no other word there.
+    /// Whether `text` inside a sentence reads as a name: a capital, in a language that gives one to few other words there.
     pub(crate) fn is_name(self, text: &str) -> bool {
         self != Self::Other
             && starts_upper(text)

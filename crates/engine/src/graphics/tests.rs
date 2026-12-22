@@ -393,7 +393,7 @@ fn a_centred_graphic_a_little_beside_centred_captions_is_off_centre() {
     (p.canvas.width, p.canvas.height) = (1080, 1920);
     p.apply(EditCmd::AddCaptions {
         segments: vec![CaptionSegment { start_us: 0, end_us: 9_000_000, text: "said here".into(), words: Vec::new() }],
-        style: Default::default(),
+        style: serde_json::from_value(json!({"fontSize": 60, "color": "#ffffff"})).unwrap(),
         anim_in: None,
         anim_out: None,
         transform: None,
@@ -406,8 +406,20 @@ fn a_centred_graphic_a_little_beside_centred_captions_is_off_centre() {
     let found = check::findings(&p, clip(&p, &id));
     assert_eq!(found.iter().map(|f| f.kind).collect::<Vec<_>>(), ["off_centre"], "{found:?}");
     assert!(found[0].message.contains("add 48 "), "{}", found[0].message);
-    for fine in [json!({"anchor": "top", "offset": [48, 0]}), json!({"anchor": "topLeft"})] {
-        let id = add(&mut p, title(fine), 4_000_000, 3_000_000, None);
+    let moving = |enter: &str| {
+        let mut scene = title(json!({"anchor": "top", "offset": [48, 0]}));
+        scene["root"]["enter"] = enter.into();
+        scene["root"]["exit"] = enter.into();
+        scene
+    };
+    for fine in [
+        title(json!({"anchor": "top", "offset": [48, 0]})),
+        title(json!({"anchor": "topLeft"})),
+        title(json!({"anchor": "top", "w": 672})),
+        moving("slide"),
+        moving("wipe"),
+    ] {
+        let id = add(&mut p, fine, 4_000_000, 3_000_000, None);
         assert_eq!(kinds(&p, &id), Vec::<&str>::new());
         p.apply(EditCmd::DeleteClips { clip_ids: vec![id] }).unwrap();
     }

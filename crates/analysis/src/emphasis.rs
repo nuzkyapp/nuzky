@@ -19,7 +19,7 @@ use nuzky_engine::{
 };
 use serde::Serialize;
 
-use crate::phrasing::Language;
+use crate::phrasing::{Language, ends_sentence};
 
 /// A pause this long ends a sentence, as in get_transcript and the retake analysis.
 const SENTENCE_GAP_US: i64 = 600_000;
@@ -57,8 +57,8 @@ pub struct Zoom {
     pub scale: f64,
 }
 
-/// Which of two key words too close to each other stays: a number, which a viewer should not miss, then the one said
-/// louder or in an exclamation.
+/// Which of two key words too close to each other stays: a number, which a viewer should not miss, and of two numbers the
+/// one said louder or in an exclamation.
 const NUMBER_WEIGHT: f64 = 1.0;
 /// Time between the starts of two key words, so a caption never has a row of them.
 const MIN_KEY_SPACING_US: i64 = 2_500_000;
@@ -256,13 +256,14 @@ fn select_paced(words: &[TimelineWord], energy: &[Energy], timeline_us: i64, pun
 }
 
 /// Which of the words are key words for captions: numbers, and names where they are first said, at least
-/// `MIN_KEY_SPACING_US` apart. How loud a word is says nothing of what it means, so it only decides between two too close
-/// together. A range such as "10 to 15 percent" stands out whole.
+/// `MIN_KEY_SPACING_US` apart. How loud a word is says nothing of what it means, so it only decides between two numbers
+/// too close together. A range such as "10 to 15 percent" stands out whole.
 pub fn key_words(words: &[TimelineWord], energy: &[Energy]) -> Vec<bool> {
     let language = Language::of(words.iter().map(|w| w.text.as_str()));
     let number = |w: &TimelineWord| w.text.chars().any(|c| c.is_ascii_digit()) || language.is_number(&w.text);
-    let names = first_names(words, language);
-    let candidate = |i: usize| number(&words[i]) || names[i];
+    let names = names(words, language);
+    let name = |i: usize| names.iter().copied().find(|&(first, _)| first == i);
+    let candidate = |i: usize| number(&words[i]) || name(i).is_some();
     let level = |e: &Energy| (e.samples > 0).then(|| 10.0 * (e.sum / e.samples as f64).max(1e-12).log10());
     let mut levels: Vec<f64> =
         words.iter().zip(energy).filter(|(w, _)| !language.is_weak(&w.text)).filter_map(|(_, e)| level(e)).collect();
@@ -283,9 +284,12 @@ pub fn key_words(words: &[TimelineWord], energy: &[Energy]) -> Vec<bool> {
                 (Some(level), Some(median)) => ((level - median) / FULL_LOUDNESS_DB).clamp(0.0, 1.0),
                 _ => 0.0,
             };
-            let score = LOUDNESS_WEIGHT * louder
-                + if exclaimed[i] { EXCLAMATION_WEIGHT } else { 0.0 }
-                + if number(word) { NUMBER_WEIGHT } else { 0.0 };
+            // A name counts alike wherever it is said, so its first mention is the one picked.
+            let score = if number(word) {
+                NUMBER_WEIGHT + LOUDNESS_WEIGHT * louder + if exclaimed[i] { EXCLAMATION_WEIGHT } else { 0.0 }
+            } else {
+                0.0
+            };
             // In whole hundredths, so the result does not hang on the last bits of a float.
             ((score * 100.0).round() as i64, i)
         })
@@ -296,16 +300,18 @@ pub fn key_words(words: &[TimelineWord], energy: &[Energy]) -> Vec<bool> {
     let ranges = language.number_ranges(&texts);
     let mut key = vec![false; words.len()];
     let mut picked: Vec<usize> = Vec::new();
+    let mut said = HashSet::new();
     for (_, i) in scored {
         let apart = |&other: &usize| {
             let numbers = number(&words[i]) && number(&words[other]);
             let spacing = if numbers { MIN_NUMBER_SPACING_US } else { MIN_KEY_SPACING_US };
             (words[i].start_us - words[other].start_us).abs() >= spacing
         };
-        if picked.iter().all(apart) {
+        let range = ranges.iter().copied().find(|&(a, b)| (a..=b).contains(&i));
+        let (first, last) = range.or(name(i)).unwrap_or_else(|| whole_number(&texts, i));
+        let written = texts[first..=last].concat().to_lowercase();
+        if picked.iter().all(apart) && (number(&words[i]) || said.insert(written)) {
             picked.push(i);
-            let (first, last) =
-                ranges.iter().copied().find(|&(a, b)| (a..=b).contains(&i)).unwrap_or_else(|| whole_number(&texts, i));
             key[first..=last].fill(true);
         }
     }
@@ -326,26 +332,39 @@ fn whole_number(texts: &[&str], i: usize) -> (usize, usize) {
     while goes_on(last) && thousands(last + 1) {
         last += 1;
     }
+    let number = |text: &str| text.split([',', '.']).all(digits);
     let unit =
-        digits(texts[last].trim()) && texts.get(last + 1).is_some_and(|text| UNITS.contains(&bare(text).as_str()));
+        number(texts[last].trim()) && texts.get(last + 1).is_some_and(|text| UNITS.contains(&bare(text).as_str()));
     (first, last + usize::from(unit))
 }
 
-/// Where a name is said for the first time: a capital inside a sentence. Only in languages known not to capitalize other
-/// words there.
-fn first_names(words: &[TimelineWord], language: Language) -> Vec<bool> {
-    let mut name = vec![false; words.len()];
-    let mut said = HashSet::new();
+/// The names in `words` as inclusive ranges, "Elon Musk" whole: capitals inside a sentence, only in languages known not to
+/// give one to other words there. One right behind the word a sentence starts with may begin with that word, so it is left
+/// out unless that word is a small one, as is what may start a quotation.
+fn names(words: &[TimelineWord], language: Language) -> Vec<(usize, usize)> {
+    let mut out: Vec<(usize, usize)> = Vec::new();
     for (from, to) in sentences(words) {
+        let mut unsure = !language.is_weak(&words[from].text);
         for i in from + 1..=to {
             let (before, word) = (&words[i - 1], &words[i]);
             let joined = word.clip_id == before.clip_id && word.start_us - before.end_us < MAX_NAME_GAP_US;
-            if joined && language.is_name(&word.text) {
-                name[i] = said.insert(word.text.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase());
+            let starts = ends_sentence(&before.text)
+                || before.text.trim_end().ends_with(':')
+                || word.text.trim_start().starts_with(['"', '„', '“', '”', '«', '»']);
+            if !joined || starts {
+                unsure = true;
+            } else if language.is_name(&word.text) {
+                match out.last_mut() {
+                    _ if unsure => {}
+                    Some(last) if last.1 + 1 == i && !before.text.trim_end().ends_with(',') => last.1 = i,
+                    _ => out.push((i, i)),
+                }
+            } else {
+                unsure = false;
             }
         }
     }
-    name
+    out
 }
 
 /// Inclusive word ranges of sentences. They end at . ! ? …, at a pause of `SENTENCE_GAP_US` and
@@ -584,6 +603,11 @@ mod tests {
             ("Dneska jsem za Janou jel já a Jana nebyla doma.", CALM, 900_000),
         ]);
         assert_eq!(keys(&words, &key_words(&words, &energy)), ["Jana", "Janou"], "once each, never the first word");
+        let (words, energy) = timeline(&[
+            ("Včera to řekl Elon Musk a pak zase Elon Musk.", CALM, 900_000),
+            ("Potom řekl: Pojď sem na 21,5 °C nebo na 3,5 % z toho.", CALM, 900_000),
+        ]);
+        assert_eq!(keys(&words, &key_words(&words, &energy)), ["Elon", "Musk", "21,5", "°C", "3,5", "%"]);
         let (words, energy) = timeline(&[("Und dann kam der Hund mit dem Ball nach Hause", CALM, 900_000)]);
         assert!(key_words(&words, &energy).iter().all(|key| !key), "nouns of another language are no names");
     }

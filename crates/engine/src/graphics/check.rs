@@ -773,14 +773,25 @@ impl Graphic<'_> {
             }
         }
         let middle = |b: &[f32; 4]| (b[0] + b[2]) / 2.0;
-        let beside = moments.iter().enumerate().find_map(|(i, t)| {
+        // Where it comes closest, so neither a move in or out nor a wipe counts.
+        let beside = moments.iter().enumerate().filter_map(|(i, t)| {
             let root = seen[i][laid.root.index].filter(|s| s.opacity >= 0.5)?;
-            let by = middle(captions[i].first()?) - middle(&boxes(&laid.root, &root).1);
-            (laid.centred && by.abs() > SLACK && by.abs() <= MAX_NEAR_MISS_U).then_some((*t, by))
+            let caption = middle(captions[i].first()?);
+            Some((*t, caption - middle(&boxes(&laid.root, &root).0), caption))
         });
-        if let Some((at, by)) = beside {
-            let message =
-                format!("its middle is {by:.0} u beside the captions'; add {by:.0} to the artboard's x offset");
+        let closest = beside.min_by(|a, b| a.1.abs().total_cmp(&b.1.abs()));
+        let fills = laid.artboard[2] - laid.artboard[0] >= safe[2] - safe[0] - SLACK;
+        if let Some((at, by, caption)) = closest
+            && laid.centred
+            && !fills
+            && by.abs() > SLACK
+            && by.abs() <= MAX_NEAR_MISS_U
+        {
+            let most = 2.0 * (safe[2] - caption).min(caption - safe[0]);
+            let message = format!(
+                "its middle is {by:.0} u beside the captions'; add {by:.0} to the artboard's x offset and keep it at most \
+                 {most:.0} u wide"
+            );
             found("off_centre", &laid.root, at, message);
         }
         let by_index = |i: usize| all.iter().copied().find(|n| n.index == i);

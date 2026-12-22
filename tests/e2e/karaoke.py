@@ -216,15 +216,15 @@ def tile_js(name):
 
 
 # Said with emphasis: espeak speaks every sentence at about the same level, so this one is made twice as loud.
-LOUDER = 'Kamera musí stát pevně na stativu.'
+LOUDER = 'Napište mi do komentáře, co chcete vidět příště.'
 
 
 def styles_setup(r):
     from e2e.reel import truth
     karaoke_setup(r)
-    (start, end), = [(s, e) for take, _, text, s, e in truth() if take == 2 and text == LOUDER]
+    (start, end), = [(s, e) for take, _, text, s, e in truth() if take == 3 and text == LOUDER]
     r.louder = (start, end)
-    subprocess.run(['ffmpeg', '-v', 'error', '-y', '-i', str(FIXTURES / 'reel-2.mp4'), '-c:v', 'copy', '-af',
+    subprocess.run(['ffmpeg', '-v', 'error', '-y', '-i', str(FIXTURES / 'reel-3.mp4'), '-c:v', 'copy', '-af',
                     f"volume=2:enable='between(t,{start - 0.05:.3f},{end + 0.05:.3f})'", '-c:a', 'aac', '-b:a', '192k',
                     str(r.work / 'loud-take.mp4')], check=True)
 
@@ -256,7 +256,7 @@ def caption_styles(r):
     keyed = [(c['startUs'] + w['startUs'], w['text']) for c in captions for w in c['words'] if w.get('key')]
     print(f"  key words: {keyed}", flush=True)
     r.check('only numbers and names are key, however loud another sentence is',
-            all(any(c.isdigit() for c in text) or text.strip(' "„(')[:1].isupper() or text.strip(' .,!?').lower() in NUMBERS for _, text in keyed),
+            keyed and all(any(c.isdigit() for c in text) or text.strip(' "„(')[:1].isupper() or text.strip(' .,!?').lower() in NUMBERS for _, text in keyed),
             {'key': keyed, 'louder': r.louder})
 
     # Key words by length instead, for every caption at once, in the inspector Edit style shows.
