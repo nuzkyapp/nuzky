@@ -23,13 +23,14 @@ type Props = {
 };
 
 /** The short error overlay at the bottom of a screen: what happened and the one thing to do next; or with `asks`, a
- * question that comes by itself. */
+ * question that comes by itself. The dimmed screen takes no taps until it is answered; without a Not now the screen's own
+ * way out has to work. */
 export function Notice({ Icon, title, text, action, onAction, more, onClose, asks, bottom }: Props) {
   const insets = useSafeAreaInsets();
   useAnnounced(`${title}. ${text}`);
   return (
     <>
-      <View pointerEvents="none" style={styles.dim} />
+      <View pointerEvents={onClose ? 'auto' : 'none'} style={styles.dim} />
       <View accessibilityViewIsModal style={[styles.wrap, { bottom: bottom ?? Math.max(28, insets.bottom - 6) }]} pointerEvents="box-none">
         <Glass radius={20} fill style={styles.card}>
           <View style={styles.inner}>

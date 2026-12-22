@@ -4,6 +4,7 @@
 use std::path::Path;
 
 use anyhow::{Context, Error, Result};
+use nuzky_core::library::fold;
 use nuzky_core::transcript::explain;
 use nuzky_engine::model::{Clip, ClipContent, Project};
 use nuzky_engine::speech::is_heard;
@@ -60,13 +61,43 @@ fn font_weights(family: Option<&str>) -> Value {
     json!(TEXT.lock().unwrap().get_or_insert_with(TextRenderer::new).font_weights(family))
 }
 
-/// The language of the speech, null when it is not known, and the clips with speech that no caption is over.
+/// The language of the speech, null when it is not known, the clips with speech that no caption is over, and whether
+/// the captions say other words than the transcript.
 fn caption_facts(args: &Args, open: &Open) -> Result<Value> {
     open.check_epoch(args.epoch())?;
     reading(open, explain, |host| {
         let project = host.session.state()?.project;
         let derived = derive(&project, &host.transcripts)?;
-        Ok(json!({ "language": spoken_language(&derived), "uncaptioned": uncaptioned(&project, &derived) }))
+        Ok(json!({
+            "language": spoken_language(&derived),
+            "uncaptioned": uncaptioned(&project, &derived),
+            "reworded": reworded(&project, &derived),
+        }))
+    })
+}
+
+/// How far the middle of a caption's word may lie outside the word it was made from.
+const SAME_WORD_US: i64 = 50_000;
+
+/// Whether a caption of the speech shows another word than the transcript has there: it was made from an earlier
+/// transcript, or changed by hand. Where the transcript has no words, as over a lost file, there is nothing to compare.
+fn reworded(project: &Project, derived: &Derived) -> bool {
+    let mut said: Vec<_> = derived.words.iter().map(|w| (w.start_us, w.end_us, fold(&w.text))).collect();
+    said.sort_unstable();
+    let longest = said.iter().map(|(start, end, _)| end - start).max().unwrap_or(0) + 2 * SAME_WORD_US;
+    let other = |at: i64, text: String| {
+        let from = said.partition_point(|(start, ..)| *start < at - longest);
+        let mut there = said[from..]
+            .iter()
+            .take_while(|(start, ..)| *start <= at + SAME_WORD_US)
+            .filter(|(_, end, _)| at <= end + SAME_WORD_US)
+            .peekable();
+        // A long word may be split over captions.
+        there.peek().is_some() && !there.any(|(.., word)| word.contains(&text))
+    };
+    project.tracks.iter().filter(|track| track.is_speech_captions()).flat_map(|track| &track.clips).any(|clip| {
+        let ClipContent::Text { words, .. } = &clip.content else { return false };
+        words.iter().any(|word| other(clip.start_us + (word.start_us + word.end_us) / 2, fold(&word.text)))
     })
 }
 

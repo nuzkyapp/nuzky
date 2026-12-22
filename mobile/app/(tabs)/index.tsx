@@ -26,7 +26,7 @@ import {
 import { setSettings, useSettings } from '../../src/settings';
 import { startTour } from '../../src/tour';
 import type { Collection, HomeProject, Project } from '../../src/types';
-import { color, font, time } from '../../src/theme';
+import { FIXED_TEXT, LARGE_TEXT, color, font, time } from '../../src/theme';
 import { Button, GlassButton, ScreenTitle } from '../../src/ui';
 import { useBack } from '../../src/useBack';
 
@@ -52,6 +52,8 @@ export const aspect = ({ width, height }: { width: number; height: number }) => 
 
 const EDGE = 20;
 const COLUMNS = 3;
+/** From this text size on the cards stand two in a row, so their names fit. */
+const TWO_COLUMNS_FROM = 1.5;
 const GAP = 10;
 const RESUME_HEIGHT = 232;
 const TAB_BAR = 62;
@@ -84,14 +86,17 @@ async function pictured(path: string): Promise<Area> {
   return { x: x0 / cw, y: y0 / ch, width: (x1 - x0) / cw, height: (y1 - y0) / ch };
 }
 
+/** Where a picture of the shape `ratio` lies so `area` of it fills the box, a tall one around its upper third, where a
+ * face is. */
 function covering(area: Area, ratio: number, box: Box) {
   const width = Math.max(box.width / area.width, (box.height / area.height) * ratio);
   const height = width / ratio;
+  const top = box.height / 2 - (area.y + area.height / 3) * height;
   return {
     width,
     height,
     left: box.width / 2 - (area.x + area.width / 2) * width,
-    top: box.height / 2 - (area.y + area.height / 2) * height,
+    top: Math.min(-area.y * height, Math.max(box.height - (area.y + area.height) * height, top)),
   };
 }
 
@@ -101,11 +106,12 @@ function usePicture(project: HomeProject | undefined, box: Box) {
   const path = project?.path;
   const [pw, ph] = [project?.width ?? 0, project?.height ?? 0];
   const key = `${path}:${project?.modifiedMs}:${box.width}x${box.height}`;
-  const wanted = !!project && !project.missing && project.durationUs > 0;
-  const cover = project?.cover && project.poster ? project.poster : null;
+  /** The picture of its card, when that is a cover or when a file is gone and the frame itself could be black. */
+  const still = project && (project.cover || project.missing) ? project.poster : null;
+  const wanted = !!project && project.durationUs > 0 && (!project.missing || !!still);
   const [, redraw] = useState(0);
   useEffect(() => {
-    if (!wanted || !path || cover || pictures.has(key)) return;
+    if (!wanted || !path || still || pictures.has(key)) return;
     let live = true;
     (async () => {
       const area = await pictured(path).catch(() => WHOLE);
@@ -125,12 +131,15 @@ function usePicture(project: HomeProject | undefined, box: Box) {
     return () => {
       live = false;
     };
-  }, [key, wanted, cover, path, pw, ph, box]);
+  }, [key, wanted, still, path, pw, ph, box]);
   // The file is gone once the cache was cleared: it is drawn again.
   const onError = () => {
     if (pictures.delete(key)) redraw((n) => n + 1);
   };
-  if (wanted && cover) return { uri: `file://${cover}`, style: { left: 0, top: 0, width: box.width, height: box.height }, onError };
+  if (wanted && still) {
+    const ratio = project.cover ? (project.cover === 'cover_9x16' ? 9 / 16 : 16 / 9) : pw / ph;
+    return { uri: `file://${still}`, style: covering(WHOLE, ratio, box), onError };
+  }
   const picture = pictures.get(key);
   if (!wanted || !picture) return null;
   const uri = picture.uri ?? (project.poster ? `file://${project.poster}` : null);
@@ -169,7 +178,8 @@ export default function Home() {
   const last = (working && projects?.find((p) => sameProject(p.path, openPath))) || projects?.find((p) => !damaged(p));
   const resumeBox = useMemo(() => ({ width: window.width - 2 * EDGE, height: RESUME_HEIGHT }), [window.width]);
   const resume = usePicture(whole ? last : undefined, resumeBox);
-  const tile = Math.floor((window.width - 2 * EDGE - (COLUMNS - 1) * GAP) / COLUMNS);
+  const columns = window.fontScale >= TWO_COLUMNS_FROM ? 2 : COLUMNS;
+  const tile = Math.floor((window.width - 2 * EDGE - (columns - 1) * GAP) / columns);
   const tabTop = Math.max(insets.bottom, 16) + TAB_BAR;
   const shown = useMemo(() => {
     const some = (projects ?? []).filter((p) => (collection === null ? !whole || p !== last : p.collection === collection));
@@ -201,7 +211,7 @@ export default function Home() {
   };
 
   const more = () => {
-    const sorts = sort === 'name' ? 'Sort by date' : 'Sort by name';
+    const sorts = sort === 'name' ? 'Sort by last opened' : 'Sort by name';
     const options = [...(projects?.length ? [sorts, 'Select projects'] : []), 'New collection…', 'Trash', 'Cancel'];
     showActionSheet({ options, cancelButtonIndex: options.length - 1, userInterfaceStyle: 'dark' }, (i) => {
       if (options[i] === sorts) setSettings({ projectSort: sort === 'name' ? 'recent' : 'name' });
@@ -239,17 +249,17 @@ export default function Home() {
               onLongPress={() => projectMenu(last)}
               style={styles.resume}>
               {resume && <Image source={{ uri: resume.uri }} onError={resume.onError} style={[styles.picture, resume.style]} />}
-              {last.missing && <Lost label="Media missing" />}
+              {last.missing && <Lost label="Media missing" over={!!resume} />}
               <View pointerEvents="none" style={styles.scrim} />
               <View style={styles.resumeInfo}>
                 <View style={styles.resumeText}>
-                  <Text numberOfLines={1} style={styles.resumeTitle}>
+                  <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={styles.resumeTitle}>
                     {last.name}
                   </Text>
                   {working ? (
                     <WorkLine />
                   ) : (
-                    <Text numberOfLines={1} style={styles.resumeMeta}>
+                    <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={styles.resumeMeta}>
                       {time(last.durationUs)}
                       {'  ·  '}
                       {aspect(last)}
@@ -261,7 +271,9 @@ export default function Home() {
                 <Glass radius={20} tint="#26262a80" shadow={false}>
                   <Pressable accessible={false} onPress={() => press(last)} style={styles.continue}>
                     <Play size={15} color="#fff" />
-                    <Text style={styles.continueLabel}>Continue</Text>
+                    <Text maxFontSizeMultiplier={FIXED_TEXT} style={styles.continueLabel}>
+                      Continue
+                    </Text>
                   </Pressable>
                 </Glass>
               </View>
@@ -355,7 +367,7 @@ function Collections({ collections, current }: { collections: Collection[]; curr
             onPress={() => useLibrary.setState({ collection: id, selection: null })}
             onLongPress={menu}
             style={[styles.chip, on && styles.chipOn]}>
-            <Text numberOfLines={1} style={[styles.chipLabel, on && styles.chipLabelOn]}>
+            <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={[styles.chipLabel, on && styles.chipLabelOn]}>
               {name}
             </Text>
           </Pressable>
@@ -416,11 +428,14 @@ function ListError({ why }: { why: string }) {
   );
 }
 
-function Lost({ label }: { label: string }) {
+/** What is wrong with a project's files, `over` its picture when it still has one. */
+function Lost({ label, over }: { label: string; over: boolean }) {
   return (
-    <View style={styles.missing}>
-      <FileX size={22} color={color.muted} />
-      <Text style={styles.missingText}>{label}</Text>
+    <View style={[styles.missing, over && styles.missingOver]}>
+      <FileX size={22} color={over ? color.fg : color.muted} />
+      <Text maxFontSizeMultiplier={FIXED_TEXT} style={[styles.missingText, over && styles.missingTextOver]}>
+        {label}
+      </Text>
     </View>
   );
 }
@@ -450,13 +465,13 @@ function Card({
       onLongPress={selected === null ? menu : undefined}
       style={[styles.card, { width }]}>
       <View style={styles.thumb}>
-        {project.poster && !project.missing && (
-          <Image source={{ uri: `file://${project.poster}` }} style={StyleSheet.absoluteFill} resizeMode="cover" />
-        )}
-        {(project.missing || broken) && <Lost label={broken ? 'Damaged file' : 'Media missing'} />}
+        {project.poster && <Image source={{ uri: `file://${project.poster}` }} style={StyleSheet.absoluteFill} resizeMode="cover" />}
+        {(project.missing || broken) && <Lost label={broken ? 'Damaged file' : 'Media missing'} over={!!project.poster} />}
         {project.durationUs > 0 && (
           <View style={styles.duration}>
-            <Text style={styles.durationLabel}>{time(project.durationUs)}</Text>
+            <Text maxFontSizeMultiplier={FIXED_TEXT} style={styles.durationLabel}>
+              {time(project.durationUs)}
+            </Text>
           </View>
         )}
         {selected && <View pointerEvents="none" style={styles.picked} />}
@@ -465,10 +480,10 @@ function Card({
         )}
       </View>
       <View style={styles.caption}>
-        <Text numberOfLines={1} style={styles.name}>
+        <Text numberOfLines={1} maxFontSizeMultiplier={LARGE_TEXT} style={styles.name}>
           {project.name}
         </Text>
-        <Text numberOfLines={1} style={styles.date}>
+        <Text numberOfLines={1} maxFontSizeMultiplier={LARGE_TEXT} style={styles.date}>
           {when(project.modifiedMs)}
         </Text>
       </View>
@@ -481,7 +496,7 @@ const tabular = { fontVariant: ['tabular-nums' as const] };
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: color.bg },
   content: { paddingTop: 4, paddingHorizontal: EDGE, gap: 16 },
-  titleRow: { minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  titleRow: { minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 },
   chipRow: { flexGrow: 0, marginHorizontal: -EDGE },
   chips: { gap: 8, paddingHorizontal: EDGE },
   chip: { height: 36, maxWidth: 200, borderRadius: 18, paddingHorizontal: 14, justifyContent: 'center', backgroundColor: '#ffffff14' },
@@ -516,9 +531,12 @@ const styles = StyleSheet.create({
   continue: { height: 40, paddingHorizontal: 16, gap: 6, flexDirection: 'row', alignItems: 'center' },
   continueLabel: { color: '#fff', fontFamily: font.semibold, fontSize: 15 },
   missing: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center', gap: 8 },
+  missingOver: { backgroundColor: '#00000080' },
   missingText: { color: color.muted, fontFamily: font.medium, fontSize: 13 },
+  missingTextOver: { color: color.fg },
   reels: {
-    height: 60,
+    minHeight: 60,
+    paddingVertical: 10,
     borderRadius: 18,
     backgroundColor: color.panel,
     flexDirection: 'row',
@@ -529,7 +547,14 @@ const styles = StyleSheet.create({
   },
   reelsIcon: { width: 36, height: 36, borderRadius: 10, backgroundColor: color.raised, alignItems: 'center', justifyContent: 'center' },
   reelsLabel: { flex: 1, color: color.fg, fontFamily: font.semibold, fontSize: 15 },
-  recentHeader: { paddingTop: 4, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  recentHeader: {
+    paddingTop: 4,
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    columnGap: 12,
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
   recent: { color: color.fg, fontFamily: font.bold, fontSize: 20, letterSpacing: -0.3 },
   count: { color: color.muted, fontFamily: font.medium, fontSize: 13, ...tabular },
   section: { gap: 16 },

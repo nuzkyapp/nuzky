@@ -101,14 +101,20 @@ export function wordsPer(clips: Clip[]) {
   return [1, 2, 3].find((n) => counts.filter((c) => c <= n).length >= 0.9 * counts.length) ?? 0;
 }
 
-/** The language of the speech as Whisper names it, and the clips with speech that no caption is over. */
-type CaptionFacts = { language: string | null; uncaptioned: string[] };
+/** The language of the speech as Whisper names it, the clips with speech that no caption is over, and whether the captions
+ * say other words than the transcript, made from an earlier one or changed by hand. */
+type CaptionFacts = { language: string | null; uncaptioned: string[]; reworded: boolean };
 
-/** What decides the facts besides what was heard: where every clip but the texts plays, and where the captions are. */
+const NO_FACTS: CaptionFacts = { language: null, uncaptioned: [], reworded: false };
+
+/** What decides the facts besides what was heard: where every clip but the texts plays, and the captions. */
 const spoken: (project: Project) => string = perProject((project) =>
   project.tracks
     .filter((t) => t.kind !== 'text' || isSpeechCaptionTrack(t))
-    .map((t) => `${t.muted} ${t.clips.map((c) => `${c.id}:${c.startUs}:${c.durationUs}`).join()}`)
+    .map(
+      (t) =>
+        `${t.muted} ${t.clips.map((c) => `${c.id}:${c.startUs}:${c.durationUs}:${c.content.type === 'text' ? c.content.text : ''}`).join()}`,
+    )
     .join('|'),
 );
 
@@ -116,7 +122,7 @@ const spoken: (project: Project) => string = perProject((project) =>
 export function useCaptionFacts(project: Project): CaptionFacts {
   const epoch = useEngine((s) => s.snapshot?.sessionEpoch);
   const heard = useEngine((s) => s.heard);
-  const [facts, setFacts] = useState<CaptionFacts & { epoch?: string }>({ language: null, uncaptioned: [] });
+  const [facts, setFacts] = useState<CaptionFacts & { epoch?: string }>(NO_FACTS);
   const layout = spoken(project);
   useEffect(() => {
     let live = true;
@@ -130,9 +136,7 @@ export function useCaptionFacts(project: Project): CaptionFacts {
   }, [epoch, heard, layout]);
   return useMemo(() => {
     const here = new Set(allClips(project).map((c) => c.id));
-    return facts.epoch === epoch
-      ? { language: facts.language, uncaptioned: facts.uncaptioned.filter((id) => here.has(id)) }
-      : { language: null, uncaptioned: [] };
+    return facts.epoch === epoch ? { ...facts, uncaptioned: facts.uncaptioned.filter((id) => here.has(id)) } : NO_FACTS;
   }, [facts, epoch, project]);
 }
 

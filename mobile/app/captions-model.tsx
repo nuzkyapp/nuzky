@@ -8,6 +8,7 @@ import { MAX_NAMES, SPEECH_MODEL_IDS, SPEECH_WER, languageName, recommendSpeechM
 import { prompt } from '../src/ActionSheet';
 import { DownloadProgress, DownloadStopped, useSpeechDownload } from '../src/components/SpeechDownload';
 import { useEngine } from '../src/engine';
+import { say } from '../src/Messages';
 import {
   SPEECH_CHOICES,
   choiceBytes,
@@ -33,10 +34,18 @@ const askRemove = (label: string, model: Model) =>
     { text: 'Remove', style: 'destructive', onPress: () => removeSpeech(model.id) },
   ]);
 
+/** Saves a name and says so when it was saved before: then only how it is spelled changes, as on the computer. */
+async function addName(name: string) {
+  const before = useNames.getState().names ?? [];
+  const saved = await saveName(name);
+  const had = before.find((n) => n.toLowerCase() === saved?.toLowerCase());
+  if (had) say(had === saved ? `“${saved}” is already saved.` : `“${had}” is now spelled “${saved}”.`);
+}
+
 /** Asks for a name, the saved one `was` or a new one, which stays as it was when nothing is typed. */
 function editName(was: string | null) {
   prompt(
-    was === null ? 'Add a name' : 'Your name',
+    was === null ? 'Add a name' : 'Change the name',
     undefined,
     [
       { text: 'Cancel', style: 'cancel' },
@@ -46,7 +55,7 @@ function editName(was: string | null) {
         isPreferred: true,
         onPress: (typed?: string) => {
           const name = typed?.trim();
-          if (name && name !== was) (was === null ? saveName(name) : renameName(was, name)).catch(() => {});
+          if (name && name !== was) (was === null ? addName(name) : renameName(was, name)).catch(() => {});
         },
       },
     ],
@@ -77,7 +86,7 @@ export default function CaptionsModel() {
     const wrong = SPEECH_WER[speechLanguage]?.[SPEECH_MODEL_IDS.indexOf(id)];
     return wrong === undefined ? detail : `${Math.round(wrong)}% of words wrong in ${languageName(speechLanguage)}`;
   };
-  const addName = () =>
+  const askName = () =>
     (names?.length ?? 0) >= MAX_NAMES
       ? useEngine.setState({ error: `Nuzky keeps up to ${MAX_NAMES} names. Delete one you no longer say first.` })
       : editName(null);
@@ -139,11 +148,13 @@ export default function CaptionsModel() {
           <Row
             label="Exact word timing"
             detail={
-              timing
-                ? `Highlights each word as it's spoken · +${megabytes(timing.bytes)}`
-                : speechLanguage === 'auto'
-                  ? 'Downloads with the first video in Czech or English'
-                  : 'Only for Czech and English'
+              timing?.installed || (speechLanguage === 'auto' && speech?.timingInstalled)
+                ? "Highlights each word as it's spoken · On this phone"
+                : timing
+                  ? `Highlights each word as it's spoken · +${megabytes(timing.bytes)}`
+                  : speechLanguage === 'auto'
+                    ? 'Downloads with the first video in Czech or English'
+                    : 'Only for Czech and English'
             }
             disabled={running || (!timing && speechLanguage !== 'auto')}
             toggle={{
@@ -171,7 +182,7 @@ export default function CaptionsModel() {
         <Group title="Names">
           {[
             ...(names ?? []).map((name) => <Row key={name} label={name} onPress={() => editName(name)} />),
-            <Row key="add" Icon={Plus} label="Add a name" onPress={addName} />,
+            <Row key="add" Icon={Plus} label="Add a name" onPress={askName} />,
           ]}
         </Group>
       </ScrollView>

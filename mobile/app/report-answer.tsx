@@ -7,6 +7,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useReported } from '../src/components/ReportAnswer';
 import { message, result } from '../src/engine';
 import { say } from '../src/Messages';
+import { useKeyboardHeight } from '../src/phone';
 import { useOnline } from '../src/settings';
 import { color, font } from '../src/theme';
 import { Button, GlassButton, NavBar } from '../src/ui';
@@ -18,6 +19,7 @@ const MAX_CHARS = 4000;
 /** Report of an AI answer to Nuzky's author. What is sent stands in the field, and the user cuts from it what they want. */
 export default function ReportAnswerScreen() {
   const insets = useSafeAreaInsets();
+  const typing = useKeyboardHeight() > 0;
   const router = useRouter();
   const { online } = useOnline();
   const model = useReported((s) => s.model);
@@ -48,9 +50,7 @@ export default function ReportAnswerScreen() {
         ? 'Leave the part of the answer you want to report.'
         : null;
   return (
-    <KeyboardAvoidingView
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-      style={[styles.screen, { paddingTop: insets.top, paddingBottom: Math.max(insets.bottom, 16) }]}>
+    <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={[styles.screen, { paddingTop: insets.top }]}>
       <NavBar left={<GlassButton Icon={ChevronLeft} label="Back" onPress={() => router.back()} />} title="Report this answer" />
       <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.content}>
         <View accessibilityRole="radiogroup" accessibilityLabel="What is wrong with it" style={styles.reasons}>
@@ -87,7 +87,7 @@ export default function ReportAnswerScreen() {
           </Text>
         )}
       </ScrollView>
-      <View style={styles.footer}>
+      <View style={[styles.footer, { paddingBottom: typing ? 16 : Math.max(insets.bottom, 16) }]}>
         <Button label={sending ? 'Sending…' : 'Send report'} reason={why} disabled={sending} onPress={send} />
       </View>
     </KeyboardAvoidingView>

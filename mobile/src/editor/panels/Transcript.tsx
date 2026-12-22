@@ -138,7 +138,7 @@ export function TranscriptTool({ project }: { project: Project }) {
           <PanelTabs tabs={tabs} value={shown} onChange={(id) => useEditor.setState({ transcriptTab: id })} label="Transcript" />
         )}
         {shown === 'chapters' && <ChaptersTab project={project} />}
-        {shown === 'broll' && <BrollTab />}
+        {shown === 'broll' && <BrollTab project={project} />}
         {shown === 'words' && <WordsTab project={project} view={view} error={error} stale={stale} />}
       </View>
     </View>
@@ -497,6 +497,14 @@ function WordsEditor({
             onPress={() => editNext(() => keyWordEdits(under, !allKey)).catch((e) => useEngine.setState({ error: message(e) }))}
           />
         )}
+        {view.cuts.length > 0 && (
+          <Action
+            label={`${cutCount(view.cuts.length, null)}${showCuts ? '' : ' hidden'}`}
+            Icon={ChevronDown}
+            trailing
+            onPress={chooseCuts}
+          />
+        )}
         {view.roughCutUs > 0 || roughWhy ? (
           <Action
             main
@@ -527,7 +535,6 @@ function WordsEditor({
           expanded={tight}
           onPress={() => setTight(!tight)}
         />
-        {view.cuts.length > 0 && <Action label={cutCount(view.cuts.length, null)} Icon={ChevronDown} trailing onPress={chooseCuts} />}
       </Actions>
       {tight && (
         <View style={styles.tight}>

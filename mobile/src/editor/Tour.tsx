@@ -29,7 +29,12 @@ export function Tour() {
   const ready = useAi(aiReady);
   if (!step) return null;
   const low = step === 'play' || step === 'undo' || step === 'export';
-  const text = step === 'watch' && stopped ? 'You stopped it. Undo takes back what it changed.' : CARD[step].text;
+  const text =
+    step === 'watch' && stopped
+      ? 'You stopped it. Undo takes back what it changed.'
+      : step === 'undo' && undone
+        ? 'Undone. The video is back as it was. Redo brings the edit back.'
+        : CARD[step].text;
 
   const own = async () => {
     endTour();
@@ -90,9 +95,11 @@ export function Tour() {
           <Text style={styles.text}>{text}</Text>
           {step === 'ask' && <Text style={styles.request}>“{SAMPLE_REQUEST}”</Text>}
           <View style={styles.foot}>
-            <Pressable accessibilityRole="button" onPress={endTour} style={styles.skip}>
-              <Text style={styles.skipLabel}>{step === 'export' ? 'Close' : 'Skip tour'}</Text>
-            </Pressable>
+            {(step !== 'export' || !ready) && (
+              <Pressable accessibilityRole="button" onPress={endTour} style={styles.skip}>
+                <Text style={styles.skipLabel}>{step === 'export' ? 'Close' : 'Skip tour'}</Text>
+              </Pressable>
+            )}
             <Text style={styles.count}>
               {TOUR_STEPS.indexOf(step) + 1} of {TOUR_STEPS.length}
             </Text>

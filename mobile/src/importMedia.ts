@@ -128,7 +128,10 @@ export class Import {
   /** Copies the videos, pictures and sounds chosen in Files, any number of them unless `multiple` is off. Android hands
    * over only their addresses, as a copy made by its picker would show no progress. */
   async pickFiles(onProgress: (progress: Progress) => void, type = ['video/*', 'image/*', 'audio/*'], multiple = true): Promise<string[]> {
-    const picked = await getDocumentAsync({ type, multiple, copyToCacheDirectory: Platform.OS === 'ios' });
+    const picked = await getDocumentAsync({ type, multiple, copyToCacheDirectory: Platform.OS === 'ios' }).catch((e) => {
+      // iOS now and then names a file it did not hand over.
+      throw /no such file/.test(String(e)) ? new Error('Files did not hand over what you picked. Pick it again.') : e;
+    });
     return this.run(
       (picked.assets ?? []).map((item) => ({ uri: item.uri, name: item.name })),
       onProgress,

@@ -2,7 +2,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { currentChapter } from '../../../src/lib/transcript';
 import { seek, useEngine } from '../engine';
-import { color, font } from '../theme';
+import { FIXED_TEXT, color, font } from '../theme';
 import { useChapterList } from '../transcript';
 import { openTranscript } from './state';
 import { Sticky } from './timeline/ClipView';
@@ -43,7 +43,10 @@ export function ChapterBand({ x, durationUs }: { x: (us: number) => number; dura
             onLongPress={open}
             style={[styles.segment, i === current && styles.current, { left, width }]}>
             <Sticky left={left} width={width} inset={6} style={styles.name}>
-              <Text numberOfLines={1} style={[styles.label, i === current && styles.labelNow, { maxWidth: width - 12 }]}>
+              <Text
+                numberOfLines={1}
+                maxFontSizeMultiplier={FIXED_TEXT}
+                style={[styles.label, i === current && styles.labelNow, { maxWidth: width - 12 }]}>
                 {chapter.title}
               </Text>
             </Sticky>
@@ -60,7 +63,9 @@ export function ChapterBand({ x, durationUs }: { x: (us: number) => number; dura
             hitSlop={14}
             onPress={open}
             style={[styles.mark, { left: x(chapter.startUs) - 8 }]}>
-            <Text style={styles.markLabel}>!</Text>
+            <Text maxFontSizeMultiplier={FIXED_TEXT} style={styles.markLabel}>
+              !
+            </Text>
           </Pressable>
         ))}
     </View>

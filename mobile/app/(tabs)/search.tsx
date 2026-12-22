@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { quotedAfter } from '../../../src/lib/transcript';
 import { openPanel } from '../../src/editor/state';
 import { call, message, result, useEngine } from '../../src/engine';
 import { fold, matches, open, refresh } from '../../src/library';
@@ -82,11 +83,7 @@ export default function Search() {
 
   return (
     <SafeAreaView edges={['top']} style={styles.screen}>
-      <ScrollView
-        contentInsetAdjustmentBehavior="never"
-        keyboardShouldPersistTaps="handled"
-        keyboardDismissMode="on-drag"
-        contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 96 }]}>
+      <View style={styles.top}>
         <View style={styles.titleRow}>
           <ScreenTitle large>Search</ScreenTitle>
         </View>
@@ -107,6 +104,12 @@ export default function Search() {
           />
           {searching && <ActivityIndicator size="small" color={color.muted} />}
         </View>
+      </View>
+      <ScrollView
+        contentInsetAdjustmentBehavior="never"
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
+        contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 96 }]}>
         {found.length > 0 && (
           <Group title={hits.length > 0 ? 'Projects' : undefined}>
             {found.map((p) => (
@@ -126,7 +129,7 @@ export default function Search() {
                 <Text numberOfLines={2} style={styles.quote}>
                   “{hit.before && `…${hit.before} `}
                   <Text style={styles.words}>{hit.text}</Text>
-                  {hit.after && ` ${hit.after}…`}”
+                  {hit.after && ` ${quotedAfter(hit.after)}`}”
                 </Text>
                 <Text numberOfLines={1} style={styles.where}>
                   {hit.project.name} · {time(hit.startUs)}
@@ -146,7 +149,8 @@ export default function Search() {
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: color.bg },
-  content: { paddingTop: 4, paddingHorizontal: 20, gap: 16 },
+  top: { paddingTop: 4, paddingHorizontal: 20, gap: 16 },
+  content: { paddingTop: 16, paddingHorizontal: 20, gap: 16 },
   titleRow: { minHeight: 44, justifyContent: 'center' },
   field: {
     height: 44,

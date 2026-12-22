@@ -212,7 +212,13 @@ fn call(method: &str, args: &Value) -> Result<Value> {
         }
         "open" => open::open(app, &PathBuf::from(text("path")?)),
         "close" => {
+            let path = app.open.as_ref().map(|open| open.path.clone());
             open::close(app);
+            // An empty project goes from the next list, once nothing holds it.
+            if let Some(path) = path.filter(|_| given.flag("wait")) {
+                drop(guard);
+                open::wait_released(&path);
+            }
             Ok(Value::Null)
         }
         "flush" => {

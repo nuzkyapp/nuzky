@@ -3,7 +3,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { stopWork, useEngine } from '../engine';
 import { Glass } from '../Glass';
-import { color, font } from '../theme';
+import { FIXED_TEXT, color, font } from '../theme';
 import { Progress } from '../ui';
 import { projectWork, workText } from '../work';
 
@@ -16,7 +16,7 @@ export function WorkLine() {
   if (!job) return null;
   return (
     <View style={styles.line}>
-      <Text numberOfLines={1} style={styles.text}>
+      <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={styles.text}>
         {workText(job)}
       </Text>
       <View style={styles.bar}>{job.progress !== undefined && <Progress value={job.progress} />}</View>

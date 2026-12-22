@@ -4,6 +4,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { formatDuration } from '../../../../src/lib/time';
 import type { BrollSuggestions, SuggestedBroll } from '../../../../src/lib/types';
+import { clipsOf } from '../../../../src/lib/usage';
 import { acceptSnapshot, result, call, message, seek, sessionEpoch, useEngine } from '../../engine';
 import { say } from '../../Messages';
 import { color, font } from '../../theme';
@@ -12,8 +13,17 @@ import { Button } from '../../ui';
 import { Note, TickRow } from '../parts';
 import { useLock } from '../state';
 
-/** Whether the project has a silent video, such as a screen recording, to show over what is said. */
-export const hasRecordings = (project: Project) => project.assets.some((a) => a.kind === 'video' && !a.hasAudio && a.durationUs > 0);
+/** The project's silent videos, such as screen recordings, to show over what is said. */
+const recordings = (project: Project) => project.assets.filter((a) => a.kind === 'video' && !a.hasAudio && a.durationUs > 0);
+
+export const hasRecordings = (project: Project) => recordings(project).length > 0;
+
+/** Why there is nothing to add. */
+function noneText(project: Project) {
+  const all = recordings(project);
+  if (all.some((a) => clipsOf(project, a.id) === 0)) return 'No recording here is named after an app or tool you mention.';
+  return all.length === 1 ? 'Your recording is in the video.' : 'All your recordings are in the video.';
+}
 
 const id = (item: SuggestedBroll) => `${item.from} ${item.assetId}`;
 
@@ -24,7 +34,7 @@ const lengthOf = (item: SuggestedBroll) => {
 };
 
 /** Recordings to show where the speaker names what is in them, found again whenever the words or the timeline change. */
-export function BrollTab() {
+export function BrollTab({ project }: { project: Project }) {
   const insets = useSafeAreaInsets();
   const lock = useLock();
   const epoch = useEngine((s) => s.snapshot?.sessionEpoch);
@@ -52,7 +62,7 @@ export function BrollTab() {
 
   if (error) return <Note text={error} />;
   if (!found) return <ActivityIndicator color={color.muted} style={styles.loading} />;
-  if (found.items.length === 0) return <Text style={styles.none}>No recording here is named after an app or tool you mention.</Text>;
+  if (found.items.length === 0) return <Text style={styles.none}>{noneText(project)}</Text>;
 
   const chosen = found.items.filter((item) => !skipped.includes(id(item)));
   const add = async () => {

@@ -7,7 +7,7 @@ import { JetBrainsMono_400Regular } from '@expo-google-fonts/jetbrains-mono/400R
 import { JetBrainsMono_500Medium } from '@expo-google-fonts/jetbrains-mono/500Medium';
 import { JetBrainsMono_600SemiBold } from '@expo-google-fonts/jetbrains-mono/600SemiBold';
 import { useFonts } from 'expo-font';
-import { Stack, type ErrorBoundaryProps, type NativeStackNavigationOptions } from 'expo-router';
+import { DarkTheme, Stack, ThemeProvider, type ErrorBoundaryProps, type NativeStackNavigationOptions } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect } from 'react';
 import { AppState, Platform, Text, View } from 'react-native';
@@ -21,6 +21,9 @@ import { MessageHost } from '../src/Messages';
 import { noteError, watchErrors } from '../src/telemetry';
 import { color, font, liquidGlass } from '../src/theme';
 import { Button } from '../src/ui';
+
+/** The colours of the navigation itself: its background shows behind the corners of a screen that moves. */
+const THEME = { ...DarkTheme, colors: { ...DarkTheme.colors, background: color.bg } };
 
 /** In place of a screen that broke. */
 export function ErrorBoundary({ error, retry }: ErrorBoundaryProps) {
@@ -73,7 +76,7 @@ export default function Root() {
     );
   }
   return (
-    <>
+    <ThemeProvider value={THEME}>
       <StatusBar style="light" />
       <Stack screenOptions={{ headerShown: false, orientation: 'portrait', contentStyle: { backgroundColor: color.bg } }}>
         <Stack.Screen name="(tabs)" />
@@ -95,7 +98,7 @@ export default function Root() {
       <ColorPickerHost />
       <ModelQuestionHost />
       <MessageHost />
-    </>
+    </ThemeProvider>
   );
 }
 

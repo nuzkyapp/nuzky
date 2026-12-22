@@ -4,6 +4,7 @@ import { router } from 'expo-router';
 import { create } from 'zustand';
 
 import { languageName } from '../../src/lib/transcript';
+import { useEditor } from './editor/state';
 import type { CaptionPreset } from './editor/styles';
 import { message, runJob, sessionEpoch, useEngine } from './engine';
 import { say } from './Messages';
@@ -35,15 +36,19 @@ export async function speechArgs() {
   return { model: speechModel, language: speechLanguage, timing };
 }
 
-/** Starts recognition, after downloading the model when the phone lacks it; its job says how far it is. */
+/** Starts recognition, after downloading the model when the phone lacks it; its job says how far it is. How it ended is
+ * a message when its panel does not show it. */
 export async function startSpeech(request: SpeechRequest) {
   const epoch = sessionEpoch();
   const { captions, refresh } = request;
   const args = { ...(await speechArgs()), refresh, epoch };
   try {
     const job = await (captions ? runJob('captions', { ...args, ...captions }) : runJob('transcribe', args));
+    const { panel } = useEditor.getState();
+    const seen = panel === (captions ? 'captions' : 'transcript');
     const note: string | undefined = job.result?.note;
-    if (note?.includes('. ')) say(onPhone(note));
+    if (note && (!seen || note.includes('. '))) say(onPhone(`${captions ? 'Added' : 'Transcribed'} ${note}`).replace(/\.?$/, '.'));
+    if (job.error && !job.cancelled && !seen) useEngine.setState({ error: speechMessage(job.error) });
   } catch (e) {
     if (!String(e).includes('MODEL_MISSING')) throw e;
     await refreshModels();

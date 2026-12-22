@@ -5,7 +5,7 @@ import { create } from 'zustand';
 import { call, listen } from '../modules/nuzky-engine';
 import { setLimits } from '../../src/lib/limits';
 import type { Limits, MicLevel } from '../../src/lib/types';
-import { plain } from './errors';
+import { plain, startedAnew } from './errors';
 import type { Collection, HomeProject, Job, Snapshot } from './types';
 import { endText, lower, projectWork, stoppedOutside } from './work';
 
@@ -46,7 +46,7 @@ type EngineState = {
   jobs: Record<string, Job>;
   /** Counts what changes the transcript without an edit: words recognised and sound prepared. */
   heard: number;
-  /** Every project, the one changed last first; `null` until the first list came. */
+  /** Every project, the one opened or changed last first; `null` until the first list came. */
   projects: HomeProject[] | null;
   collections: Collection[];
   /** Why the projects could not be listed, until a list comes. */
@@ -177,10 +177,10 @@ export async function startEngine() {
 /** Deleting what is no longer needed reads every project, so it waits until the app has started. */
 const TIDY_AFTER_MS = 8000;
 
-/** Tells which settings files could not be read and were kept aside. */
+/** Tells which settings could not be read, so they start anew; the log names the files kept aside. */
 function tellSetAside() {
   call<string[]>('settingsSetAside')
-    .then((said) => said.length > 0 && set({ info: said.join(' '), offer: null, infoStays: true }))
+    .then((said) => said.length > 0 && set({ info: said.map(startedAnew).join(' '), offer: null, infoStays: true }))
     .catch(() => {});
 }
 
@@ -327,8 +327,9 @@ export async function createProject(media: string[], format: string) {
   return snapshot;
 }
 
-export async function closeProject() {
-  await call('close');
+/** Closes the open project; with `wait` only once nothing holds its file any more. */
+export async function closeProject(wait = false) {
+  await call('close', { wait });
   set((s) => ({ ...NO_PROJECT, error: s.error === NOT_SAVED || s.error === s.previewError ? null : s.error }));
 }
 

@@ -56,9 +56,9 @@ import { LayerGestures } from '../src/editor/LayerGestures';
 import { VoiceoverGuard } from '../src/editor/panels/Voiceover';
 import { DOCK_TOOLS, ITEM_TOOLS, ItemToolbar } from '../src/editor/tools';
 import { closeVoiceover } from '../src/editor/voiceover';
-import { Preview, call, message, redo, seek, undo, useEngine, resolveRecovery, type Step } from '../src/engine';
+import { Preview, call, closeProject, message, redo, seek, undo, useEngine, resolveRecovery, type Step } from '../src/engine';
 import { Glass } from '../src/Glass';
-import { renameOpen } from '../src/library';
+import { nothingIn, renameOpen } from '../src/library';
 import { refreshModels } from '../src/models';
 import { useKeyboardHeight } from '../src/phone';
 import { useSpeechAfterDownload } from '../src/speech';
@@ -174,10 +174,12 @@ export default function Editor() {
     Alert.alert(title, `Nuzky needs ${it} to export the video. Find ${it} first.`, [{ text: 'Cancel', style: 'cancel' }, find]);
   };
 
-  /** The project stays open with its work, as on the computer; only playback and a voiceover stop. */
+  /** The project stays open with its work, as on the computer; only playback and a voiceover stop. One with nothing in
+   * it is closed, so it goes instead of standing on Home. */
   async function leave() {
     await closeVoiceover();
-    call('pause').catch(() => {});
+    if (nothingIn(snapshot!)) await closeProject(true).catch(() => {});
+    else call('pause').catch(() => {});
     router.back();
   }
 
@@ -796,7 +798,7 @@ const styles = StyleSheet.create({
   floatingPanel: { position: 'absolute', left: 12, right: 12, gap: 8 },
   solidDock: { backgroundColor: color.panel, borderTopWidth: 1, borderTopColor: color.hairline },
   dockItems: { height: 62, paddingHorizontal: 6, alignItems: 'center' },
-  tool: { width: 56, height: 50, alignItems: 'center', justifyContent: 'center', gap: 4 },
+  tool: { minWidth: 56, paddingHorizontal: 2, height: 50, alignItems: 'center', justifyContent: 'center', gap: 4 },
   toolLabel: { color: color.fg, fontFamily: font.medium, fontSize: 11 },
   locked: { opacity: 0.35 },
   underDock: { position: 'absolute', left: 0, right: 0, bottom: 0, backgroundColor: color.well },
