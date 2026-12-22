@@ -315,12 +315,14 @@ fn recorded(recording: Recording) -> Option<Unsaved> {
     }
 }
 
-/// Stops the recording. `keep` adds it to the project's media as one undo step; otherwise it is deleted. When the
-/// project refuses it, as while the AI edits, it is kept for another Stop.
+/// Stops the recording. `keep` adds it to the project's media as one undo step; otherwise it is deleted. With
+/// `take_shape` a project still empty takes the recording's shape in the same step. When the project refuses it, as
+/// while the AI edits, it is kept for another Stop.
 #[tauri::command]
 pub async fn screen_record_stop(
     app: AppHandle,
     keep: bool,
+    take_shape: bool,
     expected_epoch: Option<String>,
 ) -> CmdResult<Option<Snapshot>> {
     let recording = app.state::<AppState>().screen.current.lock().unwrap().take();
@@ -342,7 +344,10 @@ pub async fn screen_record_stop(
             delete(&unsaved.asset);
             return Ok(None);
         }
-        let add = vec![EditCmd::AddAssets { assets: vec![unsaved.asset.clone()] }];
+        let empty = if take_shape { state.project().ok() } else { None };
+        let shape = empty.and_then(|project| crate::store::first_canvas(&project, &unsaved.asset));
+        let mut add: Vec<EditCmd> = shape.into_iter().collect();
+        add.push(EditCmd::AddAssets { assets: vec![unsaved.asset.clone()] });
         match state.apply_batch(add, None, Expect::default(), expected_epoch.as_deref()) {
             Ok(snap) => {
                 crate::jobs::prepare_media(&state, &snap.project);

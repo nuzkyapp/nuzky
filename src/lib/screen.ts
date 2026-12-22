@@ -7,6 +7,13 @@ import type { ScreenRecording, ScreenWindow } from "./types";
 /** The screen recording running, whose Stop is in the top bar. */
 export const useScreen = create<{ recording: ScreenRecording | null; stopping: boolean }>(() => ({ recording: null, stopping: false }));
 
+/** The project whose format the user picked, which its first recording leaves alone. */
+let formatPicked: string | undefined;
+
+export function pickedFormat() {
+  formatPicked = useEditor.getState().snap?.path;
+}
+
 let listening = false;
 
 /** The recording that runs after the window reloaded, and the end of one the system stopped. */
@@ -30,13 +37,15 @@ export async function startRecording(window: ScreenWindow | null) {
 export async function stopRecording(keep: boolean) {
   if (!useScreen.getState().recording || useScreen.getState().stopping) return;
   useScreen.setState({ stopping: true });
-  const { toast, setSnap } = useEditor.getState();
+  const { toast, setSnap, snap: before } = useEditor.getState();
   try {
-    const snap = await api.screenRecordStop(keep, currentEpoch());
+    const snap = await api.screenRecordStop(keep, before?.path !== formatPicked, currentEpoch());
     if (snap) {
       setSnap(snap);
       const added = snap.project.assets[snap.project.assets.length - 1];
-      toast({ kind: "success", text: `${added?.name ?? "The recording"} is in Media`, action: undoAction(snap) });
+      const { width, height } = snap.project.canvas;
+      const shaped = before && (before.project.canvas.width !== width || before.project.canvas.height !== height);
+      toast({ kind: "success", text: `${added?.name ?? "The recording"} is in Media${shaped ? ", and the project has its shape" : ""}`, action: undoAction(snap) });
     } else if (!keep) toast({ kind: "info", text: "Recording deleted" });
     useScreen.setState({ recording: null });
   } catch (e) {
